@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from "svelte";
-  import { agents as agentList, api, requestId, type BoardOp, type ChatAgent, type PlanItem } from "$lib/api";
+  import { agents as agentList, api, requestId, type BoardJob, type BoardOp, type PlanItem } from "$lib/api";
   import { Badge, Button, Chip, Dialog, EmptyState, IconButton, IdChip, Icon, Input, Menu, TextArea, toast, type MenuEntry } from "$lib/ui";
   import { composing } from "$lib/ui/keyboard";
   import PlanMark from "./PlanMark.svelte";
@@ -26,7 +26,7 @@
     chatId: string;
     plan: PlanItem[];
     awaitingGo: ReadonlySet<string>;
-    agents?: ChatAgent[];
+    agents?: BoardJob[];
     where: "panel" | "page";
     focus?: string | null;
     onboardid?: (id: string) => void;
@@ -97,7 +97,7 @@
     return () => clearTimeout(timer);
   });
 
-  function agentOf(step: Step): ChatAgent | undefined {
+  function agentOf(step: Step): BoardJob | undefined {
     return agents.find(agent => agent.steps.includes(step.id) || (step.sessionId && agent.sessionId === step.sessionId) || (step.job && agent.job === step.job));
   }
 

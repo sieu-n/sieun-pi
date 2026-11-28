@@ -712,6 +712,8 @@ export type PickerAgent = Pick<AgentSummary, "id" | "name" | "status" | "archive
  * a wait and drew every open message's mentions again.
  */
 export type ListedRoom = Omit<Room, "lastSeq" | "members"> & { members: Omit<Member, "status">[] };
+/** A job of a chat as its board shows it: the steps it owns, by its name or thread, and the thread its chip opens. */
+export type BoardJob = Pick<ChatAgent, "sessionId" | "name" | "job" | "steps">;
 export const listedRoom = ({ lastSeq: _lastSeq, members, ...room }: Room): ListedRoom => ({ ...room, members: members.map(({ status: _status, ...member }) => member) });
 
 /** The reads of the panels the owner opens: the Agents page, an agent's page, and a chat's board with its duties, check-in and jobs. */
@@ -759,7 +761,15 @@ export const reads = {
   board: (chat: string) => read<BoardView>(`${boardBase(chat)}/board`, true),
   duties: (chat: string) => read<{ duties: DutyRow[] }>(`${boardBase(chat)}/duties`, true),
   checkIn: (chat: string) => read<CheckInView>(`${boardBase(chat)}/check-in`),
-  chatAgents: (chat: string) => read<{ agents: ChatAgent[] }>(`${boardBase(chat)}/agents`),
+  /**
+   * A chat's jobs as its board shows them, on a step's owner chip. The page keeps only that part: a job thread's time moves while it
+   * waits, so in a walk of live :5184 on 11-29 7 of 10 opens of a kept board got a jobs answer that differed only in `lastActivityAt`
+   * or `activity`, which no board shows, and each counted as a wait of his, 224 to 743 ms (~/work/d2-panels/summary.md).
+   */
+  chatAgents: (chat: string): Read<{ agents: BoardJob[] }> => ({
+    path: `${boardBase(chat)}/agents`,
+    pick: (answer: { agents: ChatAgent[] }) => ({ agents: answer.agents.map(({ sessionId, name, job, steps }) => ({ ...(sessionId ? { sessionId } : {}), name, job, steps })) }),
+  }),
   /**
    * The Hosts page: every box's figures and thread counts, and the threads of `box` (this box when unset) that `threads` picks, working
    * unless asked, test threads only with `tests`. The page keeps it and reads it again every 2 s.
