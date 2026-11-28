@@ -1391,10 +1391,18 @@ export class App {
    */
   async patch(id: ConversationId, patch: ConversationPatch, owner = false): Promise<ConversationHeader> {
     if (this.isGroup(id)) {
-      this.groups.update(id, { ...(patch.name !== undefined ? { name: patch.name } : {}), ...(patch.archived !== undefined ? { archived: patch.archived } : {}) });
+      this.groups.update(id, {
+        ...(patch.name !== undefined ? { name: patch.name } : {}), ...(patch.archived !== undefined ? { archived: patch.archived } : {}), ...(patch.test !== undefined ? { test: patch.test } : {}),
+      });
       return this.header(id);
     }
     const { thread, conversation } = parseConversationId(isRoomId(id) ? this.roomAgent(id).workThread : id);
+    if (patch.test !== undefined) {
+      const record = conversation === 1 ? this.agents.ofWorkThread(thread) : undefined;
+      if (patch.test !== true) throw new Error("An agent only turns into a test agent; test is true when given.");
+      if (!record) throw new Error("Only an agent or a room turns into a test one; name the agent's DM room or its work thread.");
+      this.agents.markTest(record);
+    }
     if (conversation !== 1 && patch.name !== undefined) throw new Error("Rename the job's thread instead; a job inside a thread has no name of its own in pi-host.");
     if (conversation !== 1 && patch.cwd !== undefined) throw new Error("A job inside a thread runs in its thread's folder; move the thread's root instead.");
     // pi-host archives only a root thread, so the archive of a job inside a thread is the chat server's own flag.

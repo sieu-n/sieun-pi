@@ -582,8 +582,11 @@ export interface RoomPatch {
   emoji?: string | null;
 }
 
-/** `cwd` moves a root thread to another project folder; its next request runs there. */
-export interface ConversationPatch { name?: string; archived?: boolean; model?: string; thinkingLevel?: ThinkingLevel; cwd?: string }
+/**
+ * `cwd` moves a root thread to another project folder; its next request runs there. `test` turns an agent, named by its DM room or work
+ * thread, or a channel or Solo room into a walk's test one, which no owner list shows.
+ */
+export interface ConversationPatch { name?: string; archived?: boolean; model?: string; thinkingLevel?: ThinkingLevel; cwd?: string; test?: true }
 
 /** `GET /api/projects`: the project checkouts on this box a new agent can run in, the default first, and the home folder the server refuses. */
 export interface ProjectFolder { path: string; name: string }

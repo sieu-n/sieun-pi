@@ -6,6 +6,8 @@
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none --test-timeout=120000 test/server/test-flag.test.ts
  */
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { AgentSummary, ConversationHeader, ConversationSummary, ForYouItem, LiveEvent, Room, SearchResult, Sidebar } from "../../web/src/lib/api/types.ts";
 import { FIXTURE_AGENTS as agents } from "../../server/fixture/seed.ts";
@@ -144,5 +146,23 @@ describe("a walk's test agent, test channel and test DM", () => {
     assert.deepEqual(post.mentions, [agents.vent]);
     assert.deepEqual(post.deliveries, []);
     for (const real of [agents.vent, plainAgent.id]) assert.equal(s.app.agents.record(real)!.comm?.[channel.id], undefined, `${real} got no comm thread for the test channel`);
+  });
+
+  test("PATCH /api/c/<dm> {test: true} turns an archived walk agent into a test agent, and no list shows it after", async () => {
+    // Nine walk agents of 10-29, 11-19 and 11-20 were made without test: true and stood in Agents > Archived beside real agents.
+    const walk = (await s.send<AgentSummary>("POST", "/api/agents", { name: "p99 upload walk" })).body;
+    assert.equal((await s.send("PATCH", `/api/c/${walk.room}`, { archived: true })).status, 200);
+    const archived = async () => (await s.get<AgentSummary[]>("/api/agents?archived=1")).map(a => a.id);
+    await until(archived, ids => ids.includes(walk.id));
+    const folder = join(s.app.config.agentsDir, s.app.agents.record(walk.id)!.slug);
+    mkdirSync(folder, { recursive: true });
+
+    assert.notEqual((await s.send("PATCH", `/api/c/${walk.room}`, { test: false })).status, 200, "an agent only turns into a test agent");
+    assert.equal((await s.send("PATCH", `/api/c/${walk.room}`, { test: true })).status, 200);
+    assert.equal(s.app.agents.record(walk.id)!.test, true);
+    await until(archived, ids => !ids.includes(walk.id));
+    assert.ok((await s.get<AgentSummary[]>("/api/agents?archived=1&test=1")).some(a => a.id === walk.id));
+    assert.ok(!(await s.get<ConversationSummary[]>("/api/conversations?archived=1")).some(c => c.id === walk.room || c.agent === walk.id));
+    await until(async () => existsSync(folder), there => !there);
   });
 });

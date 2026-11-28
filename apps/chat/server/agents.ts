@@ -247,6 +247,18 @@ export class Agents {
   }
 
   /**
+   * Turns an agent into a walk's test agent, as `POST /api/agents {test: true}` makes one: every owner list leaves it out from the next
+   * thread list read, the ref sweep after that read writes `test` into each thread's agent.ref, and an archived one loses its folder. Nine
+   * walk agents of 10-29, 11-19 and 11-20 were made without the flag and stood in Agents > Archived and Cmd K until 11-29.
+   */
+  markTest(record: AgentRecord): void {
+    if (record.test) return;
+    record.test = true;
+    if (record.archived) this.archivedTests.add(record);
+    this.store.saveAgents();
+  }
+
+  /**
    * Root job threads aliased to the agent, from the store's lookup: a scan of every alias for each agent took 60 to 80 ms of each 2 s thread
    * list read on 11-21, as every work thread's summary asked it, and stalled every request that waited behind it (p156).
    */
