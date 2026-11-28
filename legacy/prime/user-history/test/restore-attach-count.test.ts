@@ -20,19 +20,22 @@ type Counts = { attach: number; refused: number; getState: number; frames: numbe
  * A supervisor for `size` sessions. `restart(downMs)` closes every client with daemon_closing "update", stays down for `downMs`, then
  * comes back with new active ids. Session i's worker runs `readyMs(i)` after the restart: until then an attach is refused with
  * "Session worker is starting" and a get_state is held until the worker runs, as the real supervisor answered at 10:22:44Z and 10:22:46Z.
+ * One timer per worker sets `running` and answers its held get_state, so the attach after that answer reads the state the answer came from.
+ * An attach that compared Date.now() instead was refused a second time when the timer ran in the millisecond before (6bdf7802e's release, 11-28 18:43Z).
  */
 async function supervisor(path: string, size: number, readyMs: (session: number) => number) {
   let generation = 0;
-  let restartedAt = 0;
   let server: Server | null = null;
   let lists = 0;
   let connections = 0;
   const sockets = new Set<Socket>();
   const counts: Counts[] = Array.from({ length: size }, () => ({ attach: 0, refused: 0, getState: 0, frames: 0 }));
   const held = new Map<number, Socket>();
+  const workers = Array.from({ length: size }, () => ({ running: true, answers: [] as Array<() => void> }));
+  const starts: NodeJS.Timeout[] = [];
   const activeId = (session: number) => `${generation === 0 ? "old" : "new"}-${session}`;
   const sessionOf = (id: string | undefined) => (id ? Number(/^(?:old|new)-(\d+)$/.exec(id)?.[1] ?? NaN) : NaN);
-  const ready = (session: number) => generation === 0 || Date.now() - restartedAt >= readyMs(session);
+  const ready = (session: number) => workers[session]!.running;
   const summary = (session: number) => ({ sessionId: `s-${session}`, activeSessionId: activeId(session), sessionFile: `/s-${session}.jsonl`, cwd: "/", lifecycle: "live", messageCount: 0 });
   const reply = (socket: Socket, line: Line, answer: { data?: unknown; error?: string }) => {
     if (socket.destroyed) return;
@@ -52,8 +55,8 @@ async function supervisor(path: string, size: number, readyMs: (session: number)
       counts[session]!.getState++;
       if (ready(session)) return reply(socket, line, { data: {} });
       held.set(session, socket);
-      const timer = setTimeout(() => { held.delete(session); reply(socket, line, { data: {} }); }, readyMs(session) - (Date.now() - restartedAt));
-      socket.once("close", () => { clearTimeout(timer); held.delete(session); });
+      workers[session]!.answers.push(() => { held.delete(session); reply(socket, line, { data: {} }); });
+      socket.once("close", () => held.delete(session));
       return;
     }
     const data = type === "get_messages" ? { messages: [] } : type === "get_session_context" ? { context: { messages: [], thinkingLevel: "off", model: null } }
@@ -79,6 +82,7 @@ async function supervisor(path: string, size: number, readyMs: (session: number)
     }).listen(path, resolve);
   });
   const stop = () => new Promise<void>(resolve => {
+    for (const start of starts.splice(0)) clearTimeout(start);
     for (const socket of sockets) socket.destroy();
     if (server) server.close(() => resolve()); else resolve();
     server = null;
@@ -91,7 +95,10 @@ async function supervisor(path: string, size: number, readyMs: (session: number)
       await stop();
       await new Promise(resolve => setTimeout(resolve, downMs));
       generation = 1;
-      restartedAt = Date.now();
+      for (const [i, worker] of workers.entries()) {
+        worker.running = false;
+        starts.push(setTimeout(() => { worker.running = true; for (const send of worker.answers.splice(0)) send(); }, readyMs(i)));
+      }
       lists = 0;
       for (const count of counts) Object.assign(count, { attach: 0, refused: 0, getState: 0, frames: 0 });
       await listen();
