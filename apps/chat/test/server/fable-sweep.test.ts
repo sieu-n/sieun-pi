@@ -28,7 +28,7 @@ import { promisify } from "node:util";
 import { after, test } from "node:test";
 import { measure } from "../../server/duty-run.ts";
 import {
-  answerOf, dutyContext, jobFindings, lastEntries, noModelTurn, notMeasured, parkedTrees, passedOn, unmovedMetrics, postFindings, reportState, stalledSteps, sweepMode, turnOf,
+  answerOf, dutyContext, jobFindings, lastEntries, lastMoved, noModelTurn, notMeasured, parkedTrees, passedOn, unmovedMetrics, postFindings, reportState, stalledSteps, sweepMode, turnOf,
   waitsForAccount, worthALook, type AgentWait, type DutyRunView, type Item, type Job, type PlanItem, type Post,
 } from "../../scripts/duties/fable-sweep.ts";
 import { judge, type Duty, type DutyMetric, type DutyRunRecord } from "../../web/src/lib/api/shared/chat-duties.ts";
@@ -127,6 +127,30 @@ test("a working job with no entry for 45 min is stuck, and a failure is listed f
   const jobs = [job("quiet", "working"), job("busy", "working"), job("broke", "failed"), job("old", "failed")];
   const last = (j: Job) => ({ quiet: now - 50 * MIN, busy: now - 2 * MIN, broke: now - 60 * MIN, old: now - 30 * 60 * MIN })[j.name];
   assert.deepEqual(jobFindings(jobs, last, now).map(i => [i.kind, i.sig]), [["job_stuck", "stuck:t:quiet"], ["job_failed", "failed:t:broke"]]);
+});
+
+test("a working job whose subagent wrote inside 45 min is not stuck (agent factory's d2 duty job, 11-29 04:32 KST)", () => {
+  const duty = job("sw factory stays snappy duty 261128-220423", "working", { id: "d", thread: "d", conversation: 1 });
+  const sub = job("small agent config answer", "working", { id: "d:102", thread: "d", conversation: 102, parent: { id: "d" } });
+  // The duty job's own turn ended with its answer 71 min before the sweep, and its subagent wrote 18 min before.
+  const at = (subAgo: number) => (j: Job) => now - (j.id === "d" ? 71 : subAgo) * MIN;
+  const all = [duty, sub, job("other", "idle")];
+  assert.equal(lastMoved(duty, all, at(18)), now - 18 * MIN);
+  assert.equal(lastMoved(duty, [duty], () => undefined), undefined);
+  assert.deepEqual(jobFindings([duty, sub], at(18), now, () => "pi-host task terminal", new Set(), all), []);
+  assert.deepEqual(jobFindings([duty], at(18), now, undefined, new Set(), [duty, { ...sub, status: "idle" }]), [], "a subagent that ended 18 min ago moved the job too");
+
+  const quiet = jobFindings([duty, sub], at(50), now, () => "pi-host task running", new Set(), all);
+  assert.deepEqual(quiet.map(i => [i.sig, i.at, i.context]), [["stuck:d:102", now - 50 * MIN, ["started 5 h ago, pi-host task running", `a subagent of job "${duty.name}"`]]],
+    "one item, at the quiet subagent, which names the job it works for");
+  assert.match(quiet[0]!.text, /"small agent config answer" reads working with no new entry for 50 min$/);
+
+  const flag = "retrying since 08:22: pi-pool token hook lock_wait_timeout";
+  assert.deepEqual(jobFindings([duty, { ...sub, retrying: flag }], at(50), now).map(i => i.sig), ["retrying:d:102"], "a job that waits on a retrying subagent is not stuck");
+  assert.deepEqual(jobFindings([duty, sub], at(50), now, undefined, new Set(["d:102"])).map(i => i.sig), ["stuck:d"], "a waiting subagent alone leaves its quiet job listed");
+  const ended = jobFindings([duty], at(50), now, undefined, new Set(), [duty, { ...sub, status: "idle" }]);
+  assert.deepEqual(ended.map(i => [i.sig, i.at]), [["stuck:d", now - 50 * MIN]], "a job whose only subagent ended 50 min ago is stuck itself");
+  assert.match(ended[0]!.text, /reads working with no new entry from it or its subagent for 50 min$/);
 });
 
 test("a job pi-host flags as retrying reads retrying since, not stuck, while it works or sleeps", () => {

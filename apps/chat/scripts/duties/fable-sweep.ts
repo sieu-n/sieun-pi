@@ -11,7 +11,8 @@
  *     earlier reply by one of the thread's agents. A thread reply is owed by the agents its root names or that replied in it, not by every
  *     member the room delivered it to. The 10 min are ten times the about one minute a comm thread takes to ack (c224).
  *   delivery_error: an owner post of the last 3 h whose delivery to an agent failed, still queued after 10 min, or that reached no agent.
- *   job_stuck: a job that reads working whose newest entry is 45 min old or more (sieun-pi AGENTS.md rule 6 reads that as stalled), unless
+ *   job_stuck: a job that reads working whose newest entry, its own or of a job under it (`lastMoved`), is 45 min old or more (sieun-pi
+ *     AGENTS.md rule 6 reads that as stalled), listed once per quiet branch at its deepest working job (`jobFindings`), unless
  *     it waits for a model account (`waitsForAccount`, the one rule every kind reads): its turn, or the turn of a working job under it,
  *     sleeps on pi-pool's account slot, or is in flight while pi-pool holds its thread's tree `pi-durable:<thread>` in an account wait
  *     (`parkedTrees`). Such a job is alive, and `n.poolWaits` counts it. On 11-27 the 07:27, 10:28 and 12:07 KST sweeps listed two such
@@ -208,6 +209,19 @@ function withSubagents(named: readonly Job[], all: readonly Job[]): Job[] {
 }
 
 /**
+ * When a job last moved: the newest entry of the job and of every job under it at any depth and in any status (`withSubagents`), or
+ * undefined when none of them has an entry on this box. A job that hands its work to subagents ends its own turn and still reads working,
+ * so its own newest entry says only when it handed the work over. A subagent that ended counts too, as a step's jobs do in `stalledSteps`:
+ * its last entry is the report its parent's next turn starts from. At 04:32 KST on 11-29 the sweep listed agent factory's duty job "sw
+ * factory stays snappy duty 261128-220423" as stuck with no entry for 71 min, while its subagent "small agent config answer" had written
+ * 18 min before.
+ */
+export function lastMoved(job: Job, all: readonly Job[], last: (job: Job) => number | undefined): number | undefined {
+  const times = [job, ...withSubagents([job], all).filter(each => each.id !== job.id)].flatMap(each => last(each) ?? []);
+  return times.length ? Math.max(...times) : undefined;
+}
+
+/**
  * The open steps of a plan with no live job, no running wait, no board.wake the app still owes for it and no open owner todo (`stalled`),
  * and how many more are left out because they wait for a model account (`waiting`): one of the step's jobs or their subagents waits
  * (`wait.job`), or none of them moves it and the work thread does (`wait.thread`). A step moves while one of its jobs or their subagents
@@ -375,27 +389,39 @@ export function modelFindings(agents: readonly Agent[], self: string | undefined
 }
 
 /**
- * The jobs pi-host flags as retrying, the working jobs with no entry for 45 min and the jobs that failed in the last 24 h; `task` gives a
- * stuck job's pi-host task state. A retrying job reads as retrying, never as stuck, since its run still tries. A quiet job that waits for a
- * model account, one of `waits` (`waitsForAccount`), is alive and is no item.
+ * The jobs pi-host flags as retrying, the working jobs that did not move for 45 min and the jobs that failed in the last 24 h; `task` gives
+ * a stuck job's pi-host task state. A retrying job reads as retrying, never as stuck, since its run still tries. A quiet job that waits for
+ * a model account, one of `waits` (`waitsForAccount`), is alive and is no item.
+ *
+ * A working job is quiet by `lastMoved`, the newest entry of it and of the jobs under it, which are read from `all`. A quiet job with a
+ * working job under it that is listed itself, as stuck or as retrying, is no item: its turn ended or waits on that job, so the one cause
+ * gets one line, at the deepest job, which names the job it works for. Two lines would count the cause twice in findings_unposted. A
+ * parent that hangs in its own turn as well shows at the first sweep after the job under it ends or moves.
  */
 export function jobFindings(jobs: readonly Job[], last: (job: Job) => number | undefined, now: number, task?: (job: Job) => string | undefined,
-  waits: ReadonlySet<string> = new Set()): Item[] {
+  waits: ReadonlySet<string> = new Set(), all: readonly Job[] = jobs): Item[] {
   const items: Item[] = [];
+  const retries = (job: Job): boolean => !!job.retrying && (job.status === "working" || job.status === "sleeping");
+  const quiet = (job: Job): boolean => job.status === "working" && !retries(job) && !waits.has(job.id) && now - (lastMoved(job, all, last) ?? now) >= STUCK_MS;
   for (const job of jobs) {
     const at = last(job);
     const agent = job.agent?.name ?? "";
-    if (job.retrying && (job.status === "working" || job.status === "sleeping")) {
+    if (retries(job)) {
       items.push({
         kind: "job_retrying", sig: `retrying:${job.id}`, agent, text: `${agent} job "${job.name}" is ${job.retrying}`, link: `#/c/${job.id}`,
         ...(at === undefined ? {} : { at }), context: [`started ${ago(now - job.createdAt)} ago, ${job.retrying}`],
       });
-    } else if (job.status === "working" && at !== undefined && now - at >= STUCK_MS) {
-      if (waits.has(job.id)) continue;
+    } else if (quiet(job)) {
+      const under = withSubagents([job], all).filter(each => each.id !== job.id);
+      if (under.some(each => retries(each) || quiet(each))) continue;
+      const moved = lastMoved(job, all, last)!;
       const state = task?.(job);
+      const parent = all.find(each => each.id === job.parent?.id);
+      const context = [...(state ? [`started ${ago(now - job.createdAt)} ago, ${state}`] : []), ...(parent ? [`a subagent of job "${parent.name}"`] : [])];
       items.push({
-        kind: "job_stuck", sig: `stuck:${job.id}`, agent, text: `${agent} job "${job.name}" reads working with no new entry for ${ago(now - at)}`,
-        link: `#/c/${job.id}`, at, ...(state ? { context: [`started ${ago(now - job.createdAt)} ago, ${state}`] } : {}),
+        kind: "job_stuck", sig: `stuck:${job.id}`, agent,
+        text: `${agent} job "${job.name}" reads working with no new entry ${under.length ? `from it or its ${under.length === 1 ? "subagent" : `${under.length} subagents`} ` : ""}for ${ago(now - moved)}`,
+        link: `#/c/${job.id}`, at: moved, ...(context.length ? { context } : {}),
       });
     } else if (job.status === "failed" && at !== undefined && now - at < FAILED_WINDOW_MS) {
       items.push({ kind: "job_failed", sig: `failed:${job.id}`, agent, text: `${agent} job "${job.name}" failed ${ago(now - at)} ago`, link: `#/c/${job.id}`, at });
@@ -617,7 +643,7 @@ if (isMain(import.meta.url)) {
   };
   const fileOf = (thread: string): string => join(threadsDir, `${thread}.sqlite`);
   const taskOf = (job: Job): string | undefined => taskState(fileOf(job.thread), job.conversation);
-  const quiet = liveJobs.filter(job => job.status === "working" && !job.retrying && now - (lastOf(job) ?? now) >= STUCK_MS);
+  const quiet = liveJobs.filter(job => job.status === "working" && !job.retrying && now - (lastMoved(job, liveJobs, lastOf) ?? now) >= STUCK_MS);
   // Who waits for a model account, by the one rule (`waitsForAccount`): each agent's work thread in its own turn, and each quiet working job
   // when it or a working job under it does, since a duty job whose own turn ended reads working while a subagent waits (11-27). pi-pool is
   // asked only about the trees of turns in flight that do not sleep on the slot themselves.
@@ -629,7 +655,7 @@ if (isMain(import.meta.url)) {
   const waitingTurns = new Set([...judged].filter(([, each]) => waitsForAccount(each.turn, parked.has(each.thread))).map(([key]) => key));
   const waitingJobs = new Set(quiet.filter(job => families.get(job.id)!.some(each => waitingTurns.has(turnKey(each.thread, each.conversation)))).map(job => job.id));
   const agentWait = (agent: Agent): AgentWait => ({ job: job => waitingJobs.has(job.id), thread: waitingTurns.has(turnKey(agent.thread, 1)) });
-  items.push(...jobFindings(liveJobs.filter(job => job.status === "working" || job.status === "failed"), lastOf, now, taskOf, waitingJobs));
+  items.push(...jobFindings(liveJobs.filter(job => job.status === "working" || job.status === "failed"), lastOf, now, taskOf, waitingJobs, liveJobs));
   items.push(...modelFindings(agents, values.agent));
   for (const agent of agents) {
     if (agent.status === "failed") items.push({ kind: "job_failed", sig: `failed:${agent.thread}`, agent: agent.name, text: `${agent.name}'s work thread failed`, link: `#/c/${agent.thread}` });
