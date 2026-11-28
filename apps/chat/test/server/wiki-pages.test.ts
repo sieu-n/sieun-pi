@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FRESH_MS, titleRank, WikiPageList } from "../../server/wiki/pages.ts";
+import { FRESH_MS, testAgentPage, titleRank, WikiPageList } from "../../server/wiki/pages.ts";
 
 const IDEAL = "agents/agent-factory/jobs/2026/11/20/1139-slack-style-replies/ideal-replies.html";
 
@@ -57,6 +57,21 @@ test("with no words it lists the favorites by title and the recent pages without
   const got = await new WikiPageList(stub).get("");
   assert.deepEqual(got.favorites.map(p => p.title), ["Platform parity"]);
   assert.deepEqual(got.pages.map(p => p.path), ["domains/devops/sw-factory-threads/index.html"]);
+});
+
+test("a page under a test agent's folder is in no list and no search, and the pages after it fill its place", async () => {
+  const BLIND = "agents/blind-replies-112822205617/jobs/2026/11/29/0720-count/test-count.html";
+  const results = [
+    { path: BLIND, title: "Symphony Elixir Test Count Per Module", updated: "2026-11-28" },
+    { path: IDEAL, title: "Ideal Slack replies in sw factory rooms", updated: "2026-11-20" },
+    { path: "domains/devops/symphony/tests.html", title: "Symphony tests", updated: "2026-11-19" },
+  ];
+  const stub = engine({ "/api/agent/favorites": { favorites: [] }, "/api/agent/recent": { results }, "/api/agent/search": { results } });
+  const hidden = testAgentPage([{ slug: "blind-replies-112822205617", test: true }, { slug: "agent-factory" }]);
+  const list = new WikiPageList(stub);
+  assert.deepEqual((await list.get("", 2, hidden)).pages.map(p => p.path), [IDEAL, "domains/devops/symphony/tests.html"]);
+  assert.deepEqual((await list.get("symphony", 2, hidden)).pages.map(p => p.path), ["domains/devops/symphony/tests.html", IDEAL]);
+  assert.deepEqual((await list.get("", 1)).pages.map(p => p.path), [BLIND], "the kept list holds every page, so each answer hides by the agents of its own moment");
 });
 
 test("an engine that does not answer is an error the route reports", async () => {

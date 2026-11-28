@@ -5,7 +5,8 @@
  *   GET /api/pages                       the owner's favorite pages and the pages updated last
  *
  * Both read the wiki engine's agent API (search, recent, favorites, find) with session and job folders included, because the pages
- * agents write land in their job folders. Only pages are listed, HTML and markdown, so a job's .txt and .json files stay out.
+ * agents write land in their job folders. Only pages are listed, HTML and markdown, so a job's .txt and .json files stay out, and so does
+ * every page under a test agent's `agents/<slug>/` folder, as the agent lists leave the test agent out (`testAgentPage`).
  *
  * The list with no words is kept (`WikiPageList`) and answered at once. Read fresh, it took 196 to 260 ms on 11-24 and up to 826 ms on the
  * owner's own call of 11-23 22:18Z: the engine's recent rows came to 4.6 MB for 160 rows, since a job's harness_state.json carries 320 KB
@@ -47,6 +48,15 @@ export function titleRank(title: string, query: string): number {
   return q.split(" ").every(word => t.includes(word)) ? 2 : 3;
 }
 
+/**
+ * Whether a page sits in the wiki folder of a walk's test agent. On 11-29 "Symphony Elixir Test Count Per Module", a blind test agent's page,
+ * was the second row of the owner's Recently updated list while that agent ran.
+ */
+export function testAgentPage(agents: readonly { slug: string; test?: true }[]): (path: string) => boolean {
+  const slugs = new Set(agents.filter(agent => agent.test).map(agent => agent.slug));
+  return path => slugs.has(/^agents\/([^/]+)\//.exec(path)?.[1] ?? "");
+}
+
 async function rows(engine: Engine, path: string): Promise<WikiPageRow[]> {
   const got = await engine.call("GET", path);
   const body = got.body as { results?: EngineRow[] } | null;
@@ -66,13 +76,13 @@ async function favorites(engine: Engine): Promise<WikiPageRow[]> {
   return found.filter((row): row is WikiPageRow => row !== null);
 }
 
-/** The favorites and the pages updated last, `MAX_LIMIT` of them, which each answer cuts to its own limit. */
+/** The favorites and the pages updated last, which each answer cuts to the pages it shows and its own limit. */
 async function listed(engine: Engine): Promise<Omit<WikiPages, "query" | "refreshing">> {
   const [liked, recent] = await Promise.all([
     favorites(engine),
     rows(engine, `/api/agent/recent?${new URLSearchParams({ limit: String(POOL * 2), includeSessions: "true" })}`),
   ]);
-  return { favorites: liked, pages: recent.filter(row => !SESSION_LOG.test(row.path)).slice(0, MAX_LIMIT) };
+  return { favorites: liked, pages: recent.filter(row => !SESSION_LOG.test(row.path)) };
 }
 
 /**
@@ -84,7 +94,8 @@ export const FRESH_MS = 1_000;
 /**
  * GET /api/pages. A search asks the engine each time, so its matches are the engine's own. The list with no words comes from the last read
  * of it, and an answer from a read older than `FRESH_MS` starts the next read behind it and says so (`refreshing`), so the page asks once
- * more for the pages written since. Only the first call, or one after a failed first read, waits on the engine.
+ * more for the pages written since. Only the first call, or one after a failed first read, waits on the engine. `hidden` names the pages an
+ * answer leaves out, read at each answer, since a test agent made after the last read hides its pages at once.
  */
 export class WikiPageList {
   private readonly engine: Engine;
@@ -97,18 +108,19 @@ export class WikiPageList {
     this.now = now;
   }
 
-  async get(q: string, limit = DEFAULT_LIMIT): Promise<WikiPages> {
+  async get(q: string, limit = DEFAULT_LIMIT, hidden: (path: string) => boolean = () => false): Promise<WikiPages> {
     const query = q.trim().slice(0, 256);
     const size = Math.min(Math.max(1, Math.floor(limit) || DEFAULT_LIMIT), MAX_LIMIT);
+    const shown = (row: WikiPageRow): boolean => !hidden(row.path);
     if (query) {
       const found = await rows(this.engine, `/api/agent/search?${new URLSearchParams({ q: query, limit: String(POOL), includeSessions: "true" })}`);
-      const ranked = found.map((row, at) => ({ row, at, rank: titleRank(row.title, query) })).sort((a, b) => a.rank - b.rank || a.at - b.at);
+      const ranked = found.filter(shown).map((row, at) => ({ row, at, rank: titleRank(row.title, query) })).sort((a, b) => a.rank - b.rank || a.at - b.at);
       return { query, favorites: [], pages: ranked.slice(0, size).map(one => one.row), refreshing: false };
     }
     if (!this.kept) await this.read();
     else if (this.now() - this.kept.at >= FRESH_MS) void this.read().catch(() => undefined);
     const { list } = this.kept!;
-    return { query, favorites: list.favorites, pages: list.pages.slice(0, size), refreshing: this.reading !== undefined };
+    return { query, favorites: list.favorites.filter(shown), pages: list.pages.filter(shown).slice(0, size), refreshing: this.reading !== undefined };
   }
 
   /** One read of the list at a time; a call that comes while one runs shares it. */

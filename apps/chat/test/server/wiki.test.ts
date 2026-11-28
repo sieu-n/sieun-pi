@@ -9,7 +9,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { FIXTURE_IDS } from "../../server/fixture/seed.ts";
-import { start, type Running } from "./helpers.ts";
+import type { WikiPages } from "../../web/src/lib/api/types.ts";
+import { start, until, type Running } from "./helpers.ts";
 import { noWikiEngine as skip, startWikiEngine, type ScratchWiki } from "./wiki-engine.ts";
 
 const HUB = "apps/search/index.html";
@@ -129,4 +130,21 @@ test("a test agent writes only under its own agents/<slug>/ folder, so no curate
   assert.equal(engineWrite.status, 403);
   const own = await fetch(`${server.base}/wiki/agents/${slug}/no-page.html`, { method: "PATCH", headers: as, body: miss });
   assert.notEqual(own.status, 403, "a write in its own folder reaches the engine, which finds no page there");
+});
+
+test("GET /api/pages lists a real agent's page and leaves out a test agent's, with and without words", { skip }, async () => {
+  const walk = await server.send<{ id: string; thread: string }>("POST", "/api/agents", { name: "wiki pages walk", test: true });
+  const real = await server.send<{ id: string; thread: string }>("POST", "/api/agents", { name: "wiki pages keeper" });
+  const paths: string[] = [];
+  for (const made of [walk, real]) {
+    const slug = server.app.agents.store.agents.agents.find(record => record.id === made.body.id)!.slug;
+    paths.push(`agents/${slug}/zebra-count.html`);
+    const put = await fetch(`${server.base}/wiki/${paths.at(-1)}`, { method: "PUT", headers: { "x-pi-conversation": made.body.thread }, body: "<h1>Zebra count</h1>\n<p>One page per agent.</p>" });
+    assert.equal(put.status, 201, await put.clone().text());
+  }
+  const [hiddenPage, shownPage] = paths;
+  for (const query of ["", "?q=zebra+count"]) {
+    const listed = await until(async () => (await server.get<WikiPages>(`/api/pages${query}`)).pages.map(p => p.path), got => got.includes(shownPage!));
+    assert.ok(!listed.includes(hiddenPage!), `GET /api/pages${query} lists ${hiddenPage}`);
+  }
 });
