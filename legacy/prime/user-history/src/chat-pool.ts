@@ -242,11 +242,27 @@ async function poolPart(args: readonly string[], timeout = 15000): Promise<PoolP
 const UNKNOWN_COMMAND = /^usage: pi-pool \[command\]/;
 
 /**
- * One `pi-pool snapshot --json` for `threads`. A pool installed before the command answers with its usage text, and then the tick runs
- * the separate reads the snapshot stands for (`queue --json`, `config`, and per thread `who --json` and `ls --json` for each provider),
- * so a chat released ahead of the pool keeps working.
+ * How many threads one `pi-pool snapshot` reads. A snapshot prints about 121 KB a thread on us-metal02 (07:27 KST 11-29: 3.76 MB for 31,
+ * with 42 Anthropic accounts in each thread's `ls`), and the CLI path takes 4 MB of stdout (`poolPart`), so a read of 40 threads failed with
+ * "stdout maxBuffer length exceeded" and one of 31 passed. 20 threads are 2.4 MB. hookd's answer has no such limit, and it reads 54 threads in
+ * 2.6 s, so 20 threads also stay well inside its 10 s wait (`HOOKD_TIMEOUT_MS`).
+ */
+export const SNAPSHOT_THREADS = 20;
+
+/**
+ * `pi-pool snapshot --json` for `threads`, SNAPSHOT_THREADS at a time, one read after the other, so no read fails on its size however many
+ * threads a tick asks for; the queue and config are the first read's. A pool installed before the command answers with its usage text, and
+ * then the tick runs the separate reads the snapshot stands for (`queue --json`, `config`, and per thread `who --json` and `ls --json` for
+ * each provider), so a chat released ahead of the pool keeps working.
  */
 export async function readSnapshot(threads: readonly PoolThread[], part: (args: readonly string[]) => Promise<PoolPart> = poolPart): Promise<PoolSnapshot> {
+  const first = await readSnapshotOf(threads.slice(0, SNAPSHOT_THREADS), part);
+  const all = [...first.threads];
+  for (let from = SNAPSHOT_THREADS; from < threads.length; from += SNAPSHOT_THREADS) all.push(...(await readSnapshotOf(threads.slice(from, from + SNAPSHOT_THREADS), part)).threads);
+  return { queue: first.queue, config: first.config, threads: all };
+}
+
+async function readSnapshotOf(threads: readonly PoolThread[], part: (args: readonly string[]) => Promise<PoolPart>): Promise<PoolSnapshot> {
   const said = await part(snapshotArgs(threads));
   if (said.code === 0 || !UNKNOWN_COMMAND.test(said.err.trimStart())) return parsePoolSnapshot(JSON.parse(partOut(said)));
   const flags = (thread: PoolThread) => [...thread.session ? ["--session", thread.session] : [], ...thread.model ? ["--model", thread.model] : []];
@@ -545,6 +561,28 @@ export function reservedSlot(parts: Pick<ThreadParts, "who">, provider: string):
     const said = isRecord(who) && isRecord(who.providers) ? who.providers[provider] : null;
     return isRecord(said) && isRecord(said.wait) && said.wait.reserved === true ? parsePoolWait(said.wait)?.slotAt ?? null : null;
   } catch { return null; }
+}
+
+/**
+ * The trees of `sessions` that pi-pool holds in an account wait past `now`, each with the provider of the wait: a wait that holds the
+ * tree's own cell (`reservedSlot`), never a slot `who` only dry-runs. The duty runner (boards.ts `poolWaitSince`), the fable sweep and d7
+ * (fable-sweep.ts `reservedTrees`) all read who waits with it. It throws when the pool cannot be read, and when the reading of a tree is
+ * older than `maxAgeMs` before `now`: the reader answers a failed read with its last good reading (`PoolStatusReader`), and that reading
+ * knows no wait that began after it, so a caller must never take it as "no wait".
+ */
+export async function reservedWaits(sessions: readonly string[], now: number, { read = readPoolStatus, maxAgeMs = 0 }: { read?: typeof readPoolStatus; maxAgeMs?: number } = {}): Promise<Map<string, PooledProvider>> {
+  const trees = [...new Set(sessions)].map((session): PoolThread => ({ session, model: null }));
+  const waits = new Map<string, PooledProvider>();
+  if (!trees.length) return waits;
+  const status = await read(trees, { maxAgeMs });
+  for (const tree of trees) {
+    const parts = status.threads.get(threadKey(tree));
+    if (!parts) throw new Error(`pi-pool gave no reading of ${tree.session}`);
+    if (parts.at < now - maxAgeMs) throw new Error(`pi-pool's read failed: the newest reading of ${tree.session} is from ${new Date(parts.at).toISOString()}`);
+    const provider = pooledProviders.find(name => (reservedSlot(parts, name) ?? 0) > now);
+    if (provider) waits.set(tree.session!, provider);
+  }
+  return waits;
 }
 
 /**

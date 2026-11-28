@@ -80,7 +80,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { appsOwnerReads, wokenStep, type AppsChat } from "../../../../legacy/prime/user-history/src/apps-step-owners.ts";
-import { pooledProviders, readPoolStatus, reservedSlot, threadKey } from "../../../../legacy/prime/user-history/src/chat-pool.ts";
+import { readPoolStatus, reservedWaits } from "../../../../legacy/prime/user-history/src/chat-pool.ts";
 import type { Wake } from "../../../../legacy/prime/user-history/src/wakes.ts";
 import { boardHold } from "../../../../legacy/prime/user-history/src/unmoved-steps.ts";
 import type { HoldingTodo } from "../../../../legacy/prime/user-history/src/shared/todo-hold.ts";
@@ -325,30 +325,14 @@ export function noModelTurn(file: string): boolean {
 }
 
 /**
- * How many trees one pool read asks for. A `pi-pool snapshot` prints about 134 KB a tree (one tree, 133,871 bytes at 07:20 KST on 11-29) and
- * the reader takes 4 MB of it (chat-pool.ts `poolPart`): a read of 54 trees failed with "stdout maxBuffer length exceeded", and one of 20
- * answered in 1.1 s.
- */
-const TREES_PER_READ = 20;
-
-/**
- * The `threads` whose pool tree `pi-durable:<thread>` pi-pool holds in an account wait past `now`, read as the duty card reads it (boards.ts
- * `poolWaitSince`, with the same `readPoolStatus` and `reservedSlot`). A work thread, its jobs and their subagents all ask pi-pool under that
- * one tree, so this says the tree waits and not which conversation of it does (`turnOf`). A slot `who` only dry-runs (reserved false) is no
- * wait: on 11-28 every tree read a slot on openai-codex on 12-02, a provider it never asked. It throws when the pool cannot be read.
+ * The `threads` whose pool tree `pi-durable:<thread>` pi-pool holds in an account wait past `now`, read by the function the duty card reads
+ * it with (chat-pool.ts `reservedWaits`, as boards.ts `poolWaitSince` does). A work thread, its jobs and their subagents all ask pi-pool
+ * under that one tree, so this says the tree waits and not which conversation of it does (`turnOf`). A slot `who` only dry-runs (reserved
+ * false) is no wait: on 11-28 every tree read a slot on openai-codex on 12-02, a provider it never asked. It throws when the pool cannot be read.
  */
 export async function reservedTrees(threads: readonly string[], now: number, read: typeof readPoolStatus = readPoolStatus): Promise<Set<string>> {
-  const trees = [...new Set(threads)].map(thread => ({ session: `pi-durable:${thread}`, model: null }));
-  const held = new Set<string>();
-  for (let from = 0; from < trees.length; from += TREES_PER_READ) {
-    const asked = trees.slice(from, from + TREES_PER_READ);
-    const status = await read(asked, { maxAgeMs: 0 });
-    for (const tree of asked) {
-      const parts = status.threads.get(threadKey(tree));
-      if (parts && pooledProviders.some(provider => (reservedSlot(parts, provider) ?? 0) > now)) held.add(tree.session.slice("pi-durable:".length));
-    }
-  }
-  return held;
+  const waits = await reservedWaits(threads.map(thread => `pi-durable:${thread}`), now, { read });
+  return new Set([...waits.keys()].map(session => session.slice("pi-durable:".length)));
 }
 
 /** `reservedTrees` for the sweep: empty when the pool cannot be read, so a failed read lists a waiting job as stuck and hides none. */

@@ -17,11 +17,11 @@ import { newestAskFirst } from "../web/src/lib/api/shared/board-lists.ts";
 import { boardDelta, boardKey, boardStep } from "../web/src/lib/api/shared/board-delta.ts";
 import { CHECK_IN_DUTY_ID, morningTime, upsertDuty, verdictMetrics, type AfterMeasure, type Duty, type DutyRunRecord, type DutySchedule, type DutyTrigger } from "../web/src/lib/api/shared/chat-duties.ts";
 import { asAfter, clearPrecheck, detailItems, fixesOn, measure, measureAfter, newItemsText, replacedSection, runStamp, unheldMisses, type PrecheckLaunch } from "./duty-run.ts";
-import { beside, givenTo, heldPastLimit, itemKey, runKeys, unseen, type RunItems } from "./duty-items.ts";
+import { beside, failedSection, givenTo, heldPastLimit, itemKey, runKeys, unseen, type RunItems } from "./duty-items.ts";
 import { sentMessages } from "./timeline.ts";
 import { closedFixes } from "../web/src/lib/api/shared/duty-fixes.ts";
 import { closedUntil, pushMisses } from "../../../legacy/prime/user-history/src/duty-push.ts";
-import { poolDir, pooledProviders, readPoolStatus, reservedSlot, threadKey } from "../../../legacy/prime/user-history/src/chat-pool.ts";
+import { POOL_TICK_MS, poolDir, reservedWaits } from "../../../legacy/prime/user-history/src/chat-pool.ts";
 import { dutyCard, judgedRun, missStreak } from "../web/src/lib/api/shared/duty-card.ts";
 import type { ChatAgent } from "../web/src/lib/api/shared/types.ts";
 import { threadModel, type Agents } from "./agents.ts";
@@ -956,6 +956,10 @@ export class Boards {
         record.job = { id: busy.id, name: busy.name };
       }
     }
+    // A job that starts after the duty's last job failed reads that, with the error its last turn ended on.
+    if (!busy && brief && lastJob && !record.replaced && this.threads.thread(lastJob.id)?.status === "failed") {
+      brief = `${brief}\n\n${failedSection({ job: lastJob.name, error: await this.lastError(lastJob.id).catch(() => "") })}`;
+    }
     if (!busy && brief) {
       // The duty job works where its precheck runs, else in its chat's project folder, so it reads that folder's AGENTS.md chain.
       const cwd = duty.precheck.cwd || this.threads.thread(thread)?.cwd;
@@ -1199,12 +1203,17 @@ export class Boards {
         return { given: [], waits: true, words: `; its job ${job.name} still waits for a model account, and reaching it failed` };
       }
     }
-    const since = await this.poolWaitSince(job.id).catch(() => null);
-    const waits = since !== null;
-    const state = since === null ? "still works" : `is waiting for a model account since ${new Date(since + OWNER_ZONE_OFFSET_MS).toISOString().slice(11, 16)} KST`;
+    // A pool read that failed says nothing about a wait, so the job stays for this run: until 11-29 the failure read as "no wait", and a run
+    // past the job's limit would have replaced a job that pi-pool held in its line.
+    const since = await this.poolWaitSince(job.id).catch(error => {
+      this.log(`duty ${chat.slice(0, 8)}/${duty.id}: pi-pool gave no reading of its job ${job.name}, so this run leaves it: ${String(error)}`);
+      return undefined;
+    });
+    const waits = typeof since === "number";
+    const state = typeof since !== "number" ? "still works" : `is waiting for a model account since ${new Date(since + OWNER_ZONE_OFFSET_MS).toISOString().slice(11, 16)} KST`;
     const jobRuns = runsOfJob(run.runs, job.id).sort((a, b) => a.at - b.at);
     const fresh = unseen(run.items, await givenTo(jobRuns, detail => detailItems(detail, duty.id)));
-    const input = { now: record.at, schedule: duty.schedule, jobRuns, record, due: run.brief !== null, waitsForAccount: waits, answeredAt, fresh: fresh.keys.length };
+    const input = { now: record.at, schedule: duty.schedule, jobRuns, record, due: run.brief !== null, waitsForAccount: waits || since === undefined, answeredAt, fresh: fresh.keys.length };
     // The tree is read only for a job the limit alone would replace: a tree that wrote in the last 45 min is in the middle of its work.
     const act = beside(input).do === "replace" ? beside({ ...input, movedAt: await this.treeMovedAt(job.id, record.at) }) : beside(input);
     if (act.do === "replace") {
@@ -1241,6 +1250,12 @@ export class Boards {
     this.accountWaits.delete(`${chat}/${dutyId}`);
     this.log(`duty ${chat.slice(0, 8)}/${dutyId}: replaced its job ${job.name}${wakes.length ? ` and dropped its ${wakes.length} wake${wakes.length === 1 ? "" : "s"}` : ""}`);
     return report;
+  }
+
+  /** The error the newest failed model call of a job ended on, among its newest 60 entries; "" when none names one. */
+  private async lastError(job: string): Promise<string> {
+    const { entries } = await this.host.entries(job, { limit: 60, lean: true });
+    return entries.flatMap(entry => entry.model ?? []).find(message => message.role === "assistant" && message.stopReason === "error")?.errorMessage ?? "";
   }
 
   /** The last thing a job said among its newest 60 entries: its newest send_message text, else the text of its newest answer. */
@@ -1334,11 +1349,14 @@ export class Boards {
 
   /**
    * Whether a duty job has ended, as Prime's `jobs.ended` reads it: its thread is listed and idle with no wake set on it, in pi-host or in this
-   * server's wakes, and every conversation of its tree is idle, read from pi-host now. A failed job is not ended: its run keeps its own verdict.
+   * server's wakes, and every conversation of its tree is idle, read from pi-host now. A job whose thread failed has ended too: it works no
+   * more, so its duty gets the after-job measure and, while it still reads not met, its push run (`pushDuty`). Until 11-29 a failed job was
+   * not ended, no after-job measure ran, and the push waited for that measure: each of the 30 duty jobs that failed from 11-10 to 11-16 was
+   * followed by a new job only at the duty's next scheduled run, 24 h later for 26 of them.
    */
   private async jobEnded(job: string): Promise<boolean> {
     const row = this.threads.thread(job);
-    if (!row || row.status !== "idle" || row.wakeAt !== undefined || this.waiting.has(job)) return false;
+    if (!row || (row.status !== "idle" && row.status !== "failed") || row.wakeAt !== undefined || this.waiting.has(job)) return false;
     if (this.pendingWakes().some(wake => wakeTarget(wake.session).thread === job)) return false;
     const nodes = await this.host.tree(job).catch(() => null);
     return nodes !== null && nodes.every(node => node.status === "idle");
@@ -1621,7 +1639,8 @@ export class Boards {
     if (this.archiving.has(job)) return;
     this.archiving.add(job);
     try {
-      if (!(await this.jobEnded(job).catch(() => false))) return;
+      // A check-in job that failed stays listed, so the Jobs list and the fable sweep's job_failed item still show it.
+      if (this.threads.thread(job)?.status === "failed" || !(await this.jobEnded(job).catch(() => false))) return;
       this.threads.put(await this.host.set(job, { archived: true }));
       const file = this.file(chat);
       if (file.checkIn?.job?.id === job) {
@@ -1756,14 +1775,16 @@ export class Boards {
    * subagents ask pi-pool under the same tree, so this reads a parked subagent too: on 11-26 five duty jobs whose root turns had ended read
    * "still works" for up to 6 h while a subagent sat parked for a Claude account (~/work/stale-duty-jobs/findings.md). `pi-pool who` says
    * whether the tree waits (a wait it marks `reserved`); pi-pool's state.json says since when, which `who` does not print, so it is read once per wait.
+   *
+   * It throws when the pool cannot be read or answers with a reading from before this ask (chat-pool.ts `reservedWaits`). A caller never
+   * takes that as "no wait": `besideBusyJob` leaves the job in place for that run, and `pushDuty` starts no push run.
    */
   private async poolWaitSince(job: string): Promise<number | null> {
-    const thread = { session: `pi-durable:${job}`, model: null };
-    const parts = (await readPoolStatus([thread])).threads.get(threadKey(thread));
+    const thread = { session: `pi-durable:${job}` };
     const now = Date.now();
     // Only a wait that holds the tree's own cell counts. `who` also dry-runs the slot a tree would get on a provider it never asked, and
     // that read as a wait until 11-28, when a job on an Anthropic account read "waiting for a model account" for a slot on openai-codex.
-    const provider = parts && pooledProviders.find(name => (reservedSlot(parts, name) ?? 0) > now);
+    const provider = (await reservedWaits([thread.session], now, { maxAgeMs: POOL_TICK_MS })).get(thread.session);
     if (!provider) {
       this.poolWaits.delete(job);
       return null;

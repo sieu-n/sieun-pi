@@ -119,6 +119,17 @@ export function beside(input: { now: number; schedule: Duty["schedule"]; jobRuns
 export const heldPastLimit = (schedule: Duty["schedule"], jobRuns: readonly DutyRunRecord[], now: number, answeredAt = 0, movedAt = 0): boolean =>
   jobRuns.length > 0 && now - heldSince(jobRuns, answeredAt) > stuckAfterMs(schedule) && now - movedAt >= TREE_QUIET_MS;
 
+/**
+ * The section a new job's brief gets when the duty's last job ended failed: which job, and the error its last model call ended on, so the
+ * new job knows that job's work may be half done and that no report of it reached the chat.
+ */
+export function failedSection(input: { job: string; error: string }): string {
+  const error = (input.error.trim().split("\n")[0] ?? "").replace(/[.\s]+$/, "");
+  return ["## The job before you",
+    `The duty's last job, "${input.job}", failed${error ? `: ${error}` : " with no error message on record"}. ` +
+      "It may have stopped in the middle of a fix and sent no report, so read what it left on the board and in the repo before you repeat a step of it."].join("\n\n");
+}
+
 /** A kind or key with each word in the singular, so the kind `line_over_pace` reads as the metric `lines_over_pace`. */
 const singular = (name: string): string => name.toLowerCase().split(/[^a-z0-9]+/).map(word => word.replace(/s$/, "")).join("_");
 /** The name a step owns a flagged item by: its sig, else its item. */
