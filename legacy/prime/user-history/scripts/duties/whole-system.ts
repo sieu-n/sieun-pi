@@ -812,6 +812,24 @@ export function treeOffline(watch: readonly WatchLine[], hosts: ReadonlyMap<stri
     return box ? offlineMs(watch, box, from, to) : 0;
   };
 }
+
+/**
+ * The box of each pi-pool tree that asks from another box, by the address pi-pool's state.json keeps for it (`host`) and the hosts.json box with
+ * that address. No catalog copy lists a pi-durable tree, so before 11-28 its box never read offline: pi-durable:4f9dad47, on the owner's Mac, read
+ * as passed for 55.5 min at 18:12Z on 11-28 while the watch read the Mac offline from 16:37:30Z to 18:11:30Z but for one line at 17:15:30Z.
+ */
+export function poolHosts(state: unknown, boxes: readonly { name: string; address: string }[]): Map<string, string> {
+  const sessions = typeof state === "object" && state !== null ? (state as { sessions?: unknown }).sessions : undefined;
+  const out = new Map<string, string>();
+  if (typeof sessions !== "object" || sessions === null) return out;
+  for (const [session, record] of Object.entries(sessions)) {
+    const address = typeof record === "object" && record !== null ? (record as { host?: unknown }).host : undefined;
+    const box = boxes.find(candidate => candidate.address === address);
+    if (box) out.set(session, box.name);
+  }
+  return out;
+}
+const POOL_STATE = join(process.env.PI_POOL_DIR || join(homedir(), ".config", "pi-pool"), "state.json");
 const RANK: Readonly<Record<string, number>> = { high: 0, normal: 1, low: 2 };
 /** pi-pool's WAIT_STALE_SEC (packages/pi-pool/pool/sched.py): a wait whose cell passed this long ago with no ask gives up its cell. */
 const CELL_STALE_MS = 15 * MINUTE;
@@ -2631,7 +2649,8 @@ async function main(): Promise<void> {
     // 10-23 "three things 3" (01a1664f), a lead the owner chat list did not name, started ahead of 01a1164b and read as a job run that passed a
     // head. An archived chat still runs jobs but leads nothing: counting archived chats as heads read 01a14210's 2,330 s wait as a head held at
     // the 10:21Z run.
-    smooth: readSmoothness(poolLines, new Set(live), now - WINDOW_MS, now, treeOffline(day, await sessionHosts(dataDir, box))),
+    smooth: readSmoothness(poolLines, new Set(live), now - WINDOW_MS, now, treeOffline(day, new Map([
+      ...poolHosts(await readJson(POOL_STATE), (await loadHosts().catch(() => null))?.hosts ?? []), ...await sessionHosts(dataDir, box)]))),
     daemonFaults,
     primeUpdates: [...(await readUpdateSpans(join(dataDir, ".."))).map(update => ({ ...update, host: box })), ...await otherBoxUpdates(box, since)],
     prime: { host: box, events: readPrimeEvents(await readCallLogs(join(dataDir, "..", "logs"), since), since, now) },

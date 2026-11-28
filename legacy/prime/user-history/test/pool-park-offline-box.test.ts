@@ -3,7 +3,7 @@
 // Tailscale read the Mac offline in every watch line of that span, and tailscaled got packets from it only at 00:43:47Z, 01:00:08Z and 01:13:42Z.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { measure, offlineMs, readSmoothness, treeOffline } from "../scripts/duties/whole-system.ts";
+import { measure, offlineMs, poolHosts, readSmoothness, treeOffline } from "../scripts/duties/whole-system.ts";
 import type { WatchLine } from "../src/mac-usable-watch.ts";
 
 // readSmoothness dates each entry (`end`, `at`) for queue_holds_30's lastEventAt; these checks compare the rest.
@@ -63,4 +63,60 @@ test("each watch line covers the time to the next, so a stopped service's extra 
   const watch = [watchLine("01:00:30", true), watchLine("01:01:12", true), watchLine("01:01:30", true)];
   assert.equal(offlineMs(watch, "mac", Date.parse("2026-10-30T01:00:30Z"), Date.parse("2026-10-30T01:02:30Z")), 2 * 60_000);
   assert.equal(offlineMs([watchLine("01:00:30", true), watchLine("01:20:30", true)], "mac", Date.parse("2026-10-30T01:00:30Z"), Date.parse("2026-10-30T01:20:30Z")), 2 * 60_000);
+});
+
+
+// Guards d7's queue_holds_30 1 at 18:12Z on 11-28: pi-durable:4f9dad47, a tree on the owner's Mac, read as passed for 55.5 min by
+// pi-durable:c4de6e7f, which entered claude-virev1 at 16:40:00Z. No catalog copy lists a pi-durable tree, so d7 mapped it to no box, while pi-pool's
+// state.json gives its address, 100.66.173.18, the Mac's in hosts.json, and the watch read the Mac offline from 16:37:30Z to 18:11:30Z but
+// for the 17:15:30Z line. These are its pi-pool.log lines from that day, with the passer's last refusal and entry.
+const TREE = "pi-durable:4f9dad47-ee36-446b-a689-7611335e0354";
+const PASSER = "pi-durable:c4de6e7f-4a36-48bc-9d06-3f98d24fc8e7";
+const RUN_1128 = Date.parse("2026-11-28T18:12:00Z");
+const line = (fields: Record<string, unknown>): string => JSON.stringify({ provider: "anthropic", ...fields });
+const refusal = (ts: string, at: number, account: string, slot: number, room: string[]) =>
+  line({ ts: `2026-11-28T${ts}`, event: "parked", session: TREE, at, account, slot_at: slot, since: 1795865405.4, priority: "normal", room });
+const wait = (ts: string, account: string, slot: string, vend: string | null) =>
+  line({ ts: `2026-11-28T${ts}`, event: "wait", session: TREE, account, slot_at: `2026-11-28T${slot}`, priority: "normal", vend, left: "budget_overrun" });
+const pool1128 = [
+  refusal("16:34:51", 1795883691.8, "claude-virev1@slack.green", 1795883760, ["claude-virev1@slack.green"]),
+  wait("16:34:51", "claude-virev1@slack.green", "16:36:00", null),
+  line({ ts: "2026-11-28T16:39:32", event: "parked", session: PASSER, at: 1795883972.6, account: "claude-virev1@slack.green", slot_at: 1795884000, since: 1795865488.0,
+    priority: "normal", room: ["claude-virev1@slack.green"] }),
+  line({ ts: "2026-11-28T16:40:00", event: "unparked", session: PASSER, at: 1795884000.0, account: "claude-virev1@slack.green" }),
+  line({ ts: "2026-11-28T16:40:00", event: "vend", session: PASSER, account: "claude-virev1@slack.green", source: "store", reason: "new" }),
+  refusal("16:52:03", 1795884723.6, "claude-virev1@slack.green", 1795884840, ["claude-virev1@slack.green"]),
+  wait("16:52:03", "claude-virev1@slack.green", "16:54:00", null),
+  refusal("17:08:54", 1795885734.3, "claude16@slack.green", 1795888950, []),
+  wait("17:08:54", "claude16@slack.green", "18:02:30", "claude-virev1@slack.green"),
+  line({ ts: "2026-11-28T18:06:00", event: "unparked", session: TREE, at: 1795889160.7, account: "claude16@slack.green" }),
+  line({ ts: "2026-11-28T18:06:00", event: "vend", session: TREE, account: "claude16@slack.green", source: "store", reason: "switch" }),
+];
+const watch1128 = (): WatchLine[] => {
+  const out: WatchLine[] = [];
+  for (let t = Date.parse("2026-11-28T16:30:30Z"); t <= Date.parse("2026-11-28T18:11:30Z"); t += 60_000) {
+    const clock = new Date(t).toISOString().slice(11, 19);
+    out.push({ ...watchLine(clock, !(clock < "16:37:30" || clock === "17:15:30")), at: new Date(t).toISOString() });
+  }
+  return out;
+};
+const state1128 = { sessions: { [TREE]: { uuid: TREE, host: "100.66.173.18" }, [PASSER]: { uuid: PASSER } } };
+const boxes = [{ name: "us-metal02", address: "100.83.139.73" }, { name: "mac", address: "100.66.173.18" }];
+
+test("a pi-durable tree takes its box from pi-pool's state, so the Mac's offline minutes leave its park", () => {
+  const hosts = poolHosts(state1128, boxes);
+  assert.deepEqual([...hosts], [[TREE, "mac"]]);
+  const before = readSmoothness(pool1128, new Set(), RUN_1128 - 30 * 60_000, RUN_1128, treeOffline(watch1128(), new Map()));
+  assert.equal(before.overtaken.find(park => park.session === TREE)?.minutes, 55.5);
+  const smooth = readSmoothness(pool1128, new Set(), RUN_1128 - 30 * 60_000, RUN_1128, treeOffline(watch1128(), hosts));
+  const park = smooth.overtaken.find(entry => entry.session === TREE);
+  assert.ok(park && park.minutes < 10, JSON.stringify(park));
+  assert.equal(park?.offline, 85);
+  const { metrics } = measure({ now: RUN_1128, watch: [], log: { holds: [] }, chats: [], smooth });
+  assert.equal(metrics.parked_overtaken_over_10min, 0);
+});
+
+test("pi-pool's state with no address, or an address no box has, maps no tree", () => {
+  assert.equal(poolHosts({ sessions: { [TREE]: { host: "100.1.2.3" }, [PASSER]: {} } }, boxes).size, 0);
+  assert.equal(poolHosts(null, boxes).size, 0);
 });
