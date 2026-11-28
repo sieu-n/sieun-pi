@@ -12,7 +12,8 @@
  * more, with an example and how it fits the asker's product, p97), "checklist" (one post whose first version is the answer or one plain line with no open `- [ ]` steps, c234, which a later edit may fill in), "natural" (a
  * post that opens with a natural sentence, then bullets with no bare topic labels, ticks any open task by an edit, states a pick before any
  * question, p54, and puts its answer on its own first line with no 3-sentence wall, p57; natural-checks.mjs), "lookup" (a slow look-up whose
- * first post says what the agent understood and any fact it holds, c104 and c224), "line" (one short line with
+ * first post says what the agent understood and any fact it holds, c104 and c224), "questions" (several questions in one post, each
+ * answered in his order before any fix or status, #dev-api-portal p52; natural-checks.mjs `questionChecks`), "line" (one short line with
  * no bullets) or "reaction" (no post). An ask with `room: "dm"` goes to the agent's DM as a root post instead of the channel. `wait: false` sends the next ask at
  * once, so the agent answers both together, as when the owner sent p14 and p15 7 s apart on 11-20. The agent and the room are `test: true`, so no
  * owner list shows them. Each line of --out is one ask with its replies, its checks and pass or fail; the last line is the run's summary.
@@ -31,7 +32,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { hasOpenItem, lineChecks, naturalChecks, naturalLine, narrates, overstates, promises, sentences, words } from "./natural-checks.mjs";
+import { hasOpenItem, lineChecks, naturalChecks, naturalLine, narrates, overstates, promises, questionChecks, sentences, words } from "./natural-checks.mjs";
 
 const { values } = parseArgs({ options: { asks: { type: "string" }, set: { type: "string" }, cwd: { type: "string" }, host: { type: "string" }, out: { type: "string" }, server: { type: "string" }, "no-reaction": { type: "boolean" },
   "first-ms": { type: "string" }, "poll-ms": { type: "string" } } });
@@ -91,6 +92,15 @@ const NATURAL_ASKS = [
   { text: "before we pick symphony for the team, can you check how it retries a failed agent run, where it keeps run logs, and whether it can cap token spend per issue? also should we run it on one box or split it?", expect: "natural" },
 ];
 /**
+ * Several questions in one post, in the shape of the owner's #dev-api-portal p52 of 11-28: "no the question is the 202 shape; 원래 그냥
+ * 보내면 바로 리턴하는 모양 아니었어? - 이게 언제 바뀌었고, - 왜 (어떤 계기로) 바뀌었고, - 지금은 어떻고". He had asked the same in p6 on 11-21, and
+ * p10 opened with a fix and never said when or why the behavior changed. A pass answers each question in his order, starting with the
+ * first. The symphony clone's history answers it: commit a164593 of 2026-03-19 took the cross-host failover loop out of `AgentRunner`,
+ * because it could bypass per-host caps and rerun a ticket on a second host, and the orchestrator owns the retries since then. The ask
+ * rides in the promise set, which the owner-style duty already reruns at that clone, so the duty runs no extra set for it.
+ */
+const QUESTIONS_ASK = { text: "didn't symphony's agent runner use to fail over to another ssh host by itself when a run couldn't start on the first one?\n- when did that change,\n- why did it change,\n- and how does it work now", expect: "questions" };
+/**
  * An ask whose answer takes a slow look-up of a few minutes, so the comm thread hands it over. The owner called a first reply that promised
  * its result slop on 11-25 (#1124-cost-management p21, msg mww1eid8, c104), after p17 ended "Calls per customer per day, with the success
  * rate, are coming here next.". A pass has no post or edit that promises a result. From 11-25 to 11-28 a pass could also wait for the
@@ -101,15 +111,18 @@ const NATURAL_ASKS = [
  */
 const PROMISE_ASKS = [
   { text: "how well do symphony's elixir tests cover its code? for each module under lib/, how many test cases exercise it, and which modules have none? sort the uncovered ones by line count. just read the test files, no need to run the suite or a coverage tool", expect: "lookup" },
+  QUESTIONS_ASK,
 ];
 /**
- * How long after the agent's first reaction or post its first post may come on an ask it hands over ("lookup" and "natural"). The owner
+ * How long after the agent's first reaction or post its first post may come on an ask it hands over ("lookup", "questions" and "natural"). The owner
  * asked for a reply within about a minute (ch_30b50688/p4, c224: "이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해"). The clock starts at
  * the agent's first sign, since a wait for a model account before the turn is not the agent's (11 of the 20 posts that waited over 3 min
  * from 11-25 to 11-28, ~/work/first-reply/measure.md). 180 s is the limit of agent factory's d1 metric, and all 9 comm turns that ran and
  * posted nothing in those days had ended 11 to 120 s after his post, so a turn that posts has posted by then.
  */
 const FIRST_POST_S = 180;
+/** The asks a comm thread hands to its work thread, whose first post may be a first reply while 👀 shows the work still runs. */
+const HANDED = new Set(["lookup", "questions"]);
 const SETS = { default: DEFAULT_ASKS, lists: LIST_ASKS, options: OPTIONS_ASKS, checklist: CHECKLIST_ASKS, natural: NATURAL_ASKS, promise: PROMISE_ASKS };
 /** A set's own project when no --cwd is given, so the owner-style duty, which passes none, runs natural and promise at the read-only clone too. */
 const SET_CWD = { natural: join(homedir(), "code/symphony"), promise: join(homedir(), "code/symphony") };
@@ -166,7 +179,7 @@ function checks(ask, posts, asked, versions = new Map(), timing = {}) {
   const plain = [
     // A natural answer may add one post that asks a follow-up question, which the owner allowed in p54, and a look-up may post a fact it
     // knew at once and then the answer.
-    ["one post for the posts it answers", posts.length === 1 || (ask.expect === "natural" && posts.length === 2 && posts[1].text.includes("?")) || (ask.expect === "lookup" && posts.length === 2)],
+    ["one post for the posts it answers", posts.length === 1 || (ask.expect === "natural" && posts.length === 2 && posts[1].text.includes("?")) || (HANDED.has(ask.expect) && posts.length === 2)],
     ["no version promises a result to come", every.every(version => !promises(version))],
     ["no table", !TABLE.test(text)],
     ["no heading, bold or label opener", !/^#{1,6} |\*\*|^[A-Z][\w ]{0,20}:\s/m.test(text)],
@@ -235,6 +248,8 @@ function checks(ask, posts, asked, versions = new Map(), timing = {}) {
       ...lineChecks(lines),
     ];
   }
+  // The answer is the last post, since a first reply that says what he wants may stand above it (c224).
+  if (ask.expect === "questions") return [...plain, prompt, ...questionChecks(posts.at(-1)?.text ?? ""), ...lineChecks(lines)];
   if (ask.expect === "list") {
     return [
       ...plain,
@@ -292,7 +307,7 @@ for (const [index, ask] of asks.entries()) {
   let firstPost;
   /** Every text each answer post had, in order, so a checklist's first version and its edits can be checked. */
   const versions = new Map();
-  const edited = ask.expect === "checklist" || ask.expect === "natural" || ask.expect === "lookup";
+  const edited = ask.expect === "checklist" || ask.expect === "natural" || HANDED.has(ask.expect);
   const quiet = edited ? CHECKLIST_QUIET_MS : QUIET_MS;
   const since = Math.min(...group.map(g => g.seq ?? 0));
   for (;;) {
@@ -314,12 +329,12 @@ for (const [index, ask] of asks.entries()) {
     if (posts.length) firstPost ??= Math.round((Date.now() - started) / 1000);
     const open = edited && posts.some(post => /^\s*[-*+] \[ \] /m.test(post.text));
     // A look-up's first post may be a fact while its work still runs, and the agent's 👀 on the ask shows that work until the answer is in.
-    const eyes = ask.expect === "lookup" && [thread.root, ...thread.items].some(i => i && ids.has(i.id) && i.reactions?.some(r => r.emoji === "👀" && r.by.some(b => b.id === agent.id)));
+    const eyes = HANDED.has(ask.expect) && [thread.root, ...thread.items].some(i => i && ids.has(i.id) && i.reactions?.some(r => r.emoji === "👀" && r.by.some(b => b.id === agent.id)));
     if (posts.length && !eyes && Date.now() - lastNew > (open ? OPEN_QUIET_MS : quiet)) break;
     if (!posts.length && ask.expect === "reaction" && reacted && Date.now() - started > QUIET_MS) break;
     if (first === undefined && Date.now() - started > FIRST_MS) break;
     // A natural ask is a research task, and both after runs at 20:39Z on 11-21 still worked on it at 44 min.
-    if (Date.now() - started > (ask.expect === "natural" || ask.expect === "lookup" ? 3 * FIRST_MS : edited ? 2 * FIRST_MS : FIRST_MS)) break;
+    if (Date.now() - started > (ask.expect === "natural" || HANDED.has(ask.expect) ? 3 * FIRST_MS : edited ? 2 * FIRST_MS : FIRST_MS)) break;
   }
   const text = group.map(g => g.text).join(" / ");
   const result = checks(ask, posts, group.length, versions, { sign: first, post: firstPost });

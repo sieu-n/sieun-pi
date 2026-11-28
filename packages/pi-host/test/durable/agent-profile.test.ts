@@ -322,6 +322,27 @@ test("a post to him says what he would see, names no metric key or job name, and
   assert.ok(ROOM_EXAMPLES.some(pair => pair.bad.at === "dm_fable-auditor p14"), "the sweep post he called slop is a bad example");
 });
 
+test("a post answers each of his questions in his order before any fix or status, and the work thread's edit does too (owner, #dev-api-portal p52, 11-28)", () => {
+  const skill = readFileSync(new URL("../../../../skills/sw-factory/SKILL.md", import.meta.url), "utf8");
+  for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
+    const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    assert.match(text, /When his post asks several questions, answer each one in his order, starting with the first, and put a fix, a status or what you changed after those answers, never in their place\./);
+    assert.match(text, /When he asks whether, when or why something changed, say yes or no, the date, the cause, which is his own ask when that caused it, and how it is now \(#dev-api-portal p52\)\./);
+  }
+  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /When his post asks several questions, the edit answers each one in his order before any fix or status/);
+  assert.match(skill, /When his post asks several questions, the reply answers each one, in his order, starting with the first\.\n   A fix, a status or what the agent changed comes after those answers, never instead of them\./);
+  const pair = ROOM_EXAMPLES.find(example => example.case === "Several questions in one post");
+  assert.ok(pair, "the several-questions pair is in the examples");
+  assert.match(pair.bad.at, /#dev-api-portal p10/);
+  assert.match(pair.good.at, /#dev-api-portal p55/);
+  // p10 led with a fix and gave no date, and p55 says yes with the date on its first line, then when, why and how it is now.
+  assert.match(pair.bad.text, /^Scalar Test now sends max_pages=1/);
+  assert.doesNotMatch(pair.bad.text, /\b\d{2}-\d{2}\b/);
+  assert.deepEqual(pair.good.text.split("\n").map(line => /^(?:- )?(\S+ \S+)/.exec(line)?.[1]), ["Yes, a", "On 09-21", "It came", "Today user_feed?handle=nike"]);
+  // The pair answers no blind ask: blind-replies.mjs asks about symphony's SSH failover, the checkout's state and other apps' snooze.
+  assert.doesNotMatch(`${pair.bad.text}\n${pair.good.text}`, /symphony|ssh|fail ?over|uncommitted|comm[- ]guard|origin\/main|snooz/i);
+});
+
 test("an answer to an older post names it with reply_to and quotes nothing (owner, #dev-app-search-prospect p33, 11-21)", () => {
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });

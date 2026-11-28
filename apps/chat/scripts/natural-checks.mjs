@@ -1,5 +1,5 @@
 /**
- * The checks of blind-replies.mjs `--set natural` and of its list and checklist lines, kept apart so natural-checks.test.mjs can run them on real posts. The owner asked in
+ * The checks of blind-replies.mjs `--set natural`, of its list and checklist lines and of its several-questions ask, kept apart so natural-checks.test.mjs can run them on real posts. The owner asked in
  * dm_agent-factory p54 on 11-21 (msg mwqt6ry1): "todo를 리스트하는건 좋은데, 자연스럽게 해야지 메시지면 메시지 context에 맞게, channel 도중이면
  * channel message concept에 맞게. 그리고 follow-up question 물어도 돼 괜찮아 대신 primary suggestion은 꼭 두고", and in p57 (msg mwqtjlth):
  * "이런것도 엔터, bullet point 똑바로 쓰고". He praised a DM reply of an answer line, a short paragraph, a lead-in line, bullets and a closing
@@ -18,9 +18,10 @@ const ABBREVIATION = /(?:^|[\s(])(?:e\.g|i\.e|vs|misc|al|approx)\.$/i;
 /**
  * One line's sentences, split where a period, "!" or "?" meets a space outside a code span or link target and after no abbreviation. On
  * 11-24 #sw-factory-build p199 held "Tokens: $2,984 in the last 24 h. Search product, misc. used $808 ..." as two sentences, and a plain
- * split read three.
+ * split read three. An ellipsis ends no sentence either: #dev-api-portal p55 quotes the owner in one bullet as "DON'T CAP IT AT 5 pages,
+ * make it unlimited ... ALWAYS ... rename pages as max_pages", which read as three.
  */
-export const lineParts = line => line.replace(/`[^`\n]*`|\]\([^)]*\)/g, span => span.replace(/[.!?]/g, "_")).split(/(?<=[.!?])\s+/)
+export const lineParts = line => line.replace(/`[^`\n]*`|\]\([^)]*\)|\.{2,}/g, span => span.replace(/[.!?]/g, "_")).split(/(?<=[.!?])\s+/)
   .reduce((parts, part) => (parts.length && ABBREVIATION.test(parts.at(-1)) ? parts.with(-1, `${parts.at(-1)} ${part}`) : [...parts, part]), [])
   .filter(part => /\w/.test(part));
 /**
@@ -32,6 +33,36 @@ export const lineChecks = lines => [
   ["no line holds more than two sentences", lines.every(line => lineParts(line).length <= 2)],
   ["no sentence over 35 words", lines.every(line => lineParts(line).every(sentence => words(sentence) <= 35))],
 ];
+/** A first line that says whether the thing used to be so: it opens with yes or no, or it says what was, such as "used to" or "until". */
+const WHETHER = /^\W*(?:yes|no|yep|yeah|nope|right|correct|not quite|not exactly)\b|\b(?:used to|until|originally|at first|never|always|from the start|changed|was|were|did|didn't|wasn't|had)\b/i;
+/** A first line that leads with what the agent did, such as "Fixed, ..." or "I changed the default". */
+const FIX_LEAD = /^\W*(?:fixed|done|shipped|i(?:'ve| have)? (?:fixed|changed|set|made|added|updated|patched))\b/i;
+/** A date: 2026-03-19, 03-19 or 3/19, a month with a day or year, or a count of days, weeks or months ago. */
+const DATE = /\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[-/]\d{1,2}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? (?:\d{1,2}|20\d\d)\b|\b\d{1,2} (?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b|\b\d+ (?:days?|weeks?|months?) ago\b/i;
+/** Words that give a cause. */
+const CAUSE = /\b(?:because|since|so that|reason|came from|comes from|caused|led to|prompted|in order to|to (?:avoid|stop|let|make|keep|prevent|allow|fix)|why)\b/i;
+/** Words that say how it is now. */
+const NOW = /\b(?:now|today|currently|at present|still|as of|these days)\b/i;
+/**
+ * The checks of an answer to a post that asks whether something used to work another way, when it changed, why, and how it is now. The
+ * owner asked API portal those four on 11-28 (#dev-api-portal p52: "no the question is the 202 shape; 원래 그냥 보내면 바로 리턴하는 모양
+ * 아니었어? - 이게 언제 바뀌었고, - 왜 (어떤 계기로) 바뀌었고, - 지금은 어떻고"), after p10 had opened with a fix and given no date and no
+ * cause of the change. A pass says whether on its first line, gives a date, a cause and how it is now, and keeps his order: the line
+ * with the first date comes no later than the first line with a cause, and that one no later than the last line on how it is now.
+ */
+export const questionChecks = text => {
+  const lines = text.replace(/\]\([^)]*\)/g, "]").split("\n").filter(line => line.trim());
+  const when = lines.findIndex(line => DATE.test(line));
+  const why = lines.findIndex(line => CAUSE.test(line));
+  const now = lines.findLastIndex(line => NOW.test(line));
+  return [
+    ["the first line says whether it changed, before any fix or status", WHETHER.test(lines[0] ?? "") && !FIX_LEAD.test(lines[0] ?? "")],
+    ["it says when, with a date", when >= 0],
+    ["it says why", why >= 0],
+    ["it says how it is now", now >= 0],
+    ["the answers keep his order: when, why, how it is now", when >= 0 && when <= why && why <= now],
+  ];
+};
 /** A word that makes a line a sentence: a pronoun, an auxiliary, a common verb, or a word ending in -ed or -ing. */
 const VERB = /\b(isn't|aren't|wasn't|weren't|doesn't|don't|didn't|hasn't|haven't|hadn't|couldn't|shouldn't|wouldn't|i|i'll|i'm|i've|i'd|we|we'll|we're|we'd|you|you'd|it|it's|they|here's|there's|let's|let me|is|are|was|were|be|been|has|have|had|do|does|did|can|can't|could|will|won't|would|should|need|needs|check|look|pull|read|reads|diff|compare|run|runs|ran|find|found|work|works|go|goes|start|dig|see|map|trace|test|write|pass|passes|fail|fails|pick|picks|keep|keeps|use|uses|handle|handles|get|gets|got|show|shows|take|takes|make|makes|stay|stays|lives|sits|holds|\w+ed|\w+ing)\b/i;
 /** A bullet's text with no list or task marker. */

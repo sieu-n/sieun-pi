@@ -196,6 +196,11 @@ export const ROOM_EXAMPLES: readonly { case: string; bad: { at: string; text: st
     good: { at: "that post cut to the fact he asked for", text: "Yes, it's on main, and it matches origin/main." },
   },
   {
+    case: "Several questions in one post",
+    bad: { at: "#dev-api-portal p10, cut to its first lines, under his p6, which asked why a call returned 202 and whether that had changed", text: "Scalar Test now sends max_pages=1, so list reads answer right away on staging. Prod gets it at the next promote.\n- [x] Only the 40 paged list reads were job-based, because Scalar left max_pages unticked and started a 10-page job." },
+    good: { at: "#dev-api-portal p55, cut to three of its bullets, after he asked again in p52 whether a plain call used to answer at once, when that changed, why, and how it is now", text: "Yes, a plain call used to answer at once, and it changed on 09-21.\n- On 09-21 [this commit](https://github.com/sieu-n/auto-sns-agent/commit/18a7434532c3b9d3085e39e26b779d7534c5a9ff) swapped `pages` (1 to 5 inline) for `max_pages`, unlimited by default, and anything but 1 became a 202 job.\n- It came from your \"DON'T CAP IT AT 5 pages, make it unlimited ... ALWAYS ... rename pages as max_pages\".\n- Today user_feed?handle=nike with no max_pages still answers 202 on prod and staging." },
+  },
+  {
     case: "A list of options",
     bad: { at: "d4 blind run of 11-22, ch_a875dc52 p2", text: "They split it two ways: snooze hides the task until later, and a reminder pings you while it stays visible.\n\n- Gmail, Linear and Asana snooze to presets like tomorrow or next week, then put the item back on top.\n- Linear brings a snoozed item back early when someone comments on it.\n\nMy pick is Linear's way." },
     good: { at: "written for this case on 11-22, after the owner's #sw-factory-build p97", text: "I'd copy Linear's snooze, because a comment brings the task back early, so nothing waits on a stale date.\n- you snooze a task to Monday, a teammate comments Friday, and it's back on top Friday\n- for us that's a snooze on each task card that a new comment cancels\n- Things' start date would keep a task out of Today, which helps one person more than a team" },
@@ -280,10 +285,15 @@ export function roomExamples(): string {
  * note "plain-words" (ch_e6bd8de7/p11) had reached this step only as "a plain sentence". So a post names no metric key or job name, and says
  * what he would see. A duty or step id may still follow the thing it names, since c145 asks for ids the room renders as chips, and
  * `author-boards.svelte.ts` chips an id against the posting agent's own board, so another agent's ids stay out.
+ * On 11-21 the owner asked API portal why a call returned 202 and whether that had changed (#dev-api-portal p6), and p10 opened with a
+ * fix, "Scalar Test now sends max_pages=1, so list reads answer right away on staging.", and never said when or why it changed. On 11-28
+ * he asked again (p52): "no the question is the 202 shape; 원래 그냥 보내면 바로 리턴하는 모양 아니었어? - 이게 언제 바뀌었고, - 왜 (어떤 계기로)
+ * 바뀌었고, - 지금은 어떻고". So a post answers each of his questions in his order before any fix or status, and p10 and p55 are a pair.
  */
 function slackPostStep(): string {
   return "Write each post like a coworker types in Slack: the answer first in a plain sentence, with the why when it helps. " +
     "The answer holds for every result under it: when one result is not clean, the answer names it, as in \"two of the three deploys are live, but staging fails its health check\", never \"all clear\" over a bullet that says otherwise. " +
+    "When his post asks several questions, answer each one in his order, starting with the first, and put a fix, a status or what you changed after those answers, never in their place. When he asks whether, when or why something changed, say yes or no, the date, the cause, which is his own ask when that caused it, and how it is now (#dev-api-portal p52). " +
     "When two of his posts wait for you and each asks its own thing, answer each with its own tell_owner call whose `reply_to` is that post. Merge them only when the second adds to or corrects the first. " +
     "Put the answer on its own line and each further point on its own line or `- ` bullet, never in one paragraph. A bullet stops at two sentences, also one that opens with yes or no: the yes or no and one fact that backs it are the two, and a further fact, such as one part of a count split by kind, goes in a nested `  - ` bullet or is left out. In a reply of more than one line, the first line holds the answer alone, and the first fact behind it goes on the next line: \"The invoice export works again.\" and then \"It broke when the date column moved.\" on its own line, never both on the first line. " +
     "Keep your working plan and process to yourself (c234). A first reply gives the answer, or what you understood he wants and a fact you know now, never \"I'll do X first, then Y\" and never a checklist of your own steps. " +
@@ -433,6 +443,7 @@ export function workInstructions(ref: { agent: string; comm?: string; dir?: stri
       "Send it no acknowledgment or progress note, such as \"Taken\" or \"expect it within the hour\": it reads your working memory and state itself when someone asks, and it posts your report as the result. " +
       "When a task asks you to edit a post in a room with `edit_message`, an edit only fills in results and the answer, never a status of your jobs or plans such as \"Working on it. Three research jobs read the spec now\" (c234). " +
       "An edit reads like the comm thread's posts: what he would see, in his words, with no metric key or job name, and a duty or step id of your own board only after the thing it names. " +
+      "When his post asks several questions, the edit answers each one in his order before any fix or status, and a question whether, when or why something changed gets yes or no, the date, the cause and how it is now (#dev-api-portal p52). " +
       "Your last edit of that post is not your report: after it, still send the comm thread a one-line report, such as \"the answer is in p14\", because only that report has it take 👀 off. " +
       "Its message header `[agent-message from sibling:<name>]` names it, so run `await agent_message.send(report, receiver_role=\"sibling\", receiver_name=\"<name>\")` in ipython with that exact name.",
     "A task you pass on to a job still reports to the comm thread that handed it to you, once the job's result is in, so note that name on the task's board step.",

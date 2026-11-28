@@ -1,7 +1,7 @@
 // node --test --test-force-exit --test-isolation=none apps/chat/scripts/natural-checks.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lineChecks, naturalChecks, naturalLine, overstates, promises } from "./natural-checks.mjs";
+import { lineChecks, naturalChecks, naturalLine, overstates, promises, questionChecks } from "./natural-checks.mjs";
 
 const failed = versions => naturalChecks(versions).filter(([, ok]) => !ok).map(([name]) => name);
 
@@ -125,4 +125,29 @@ test("a period inside a code span, a link target or an abbreviation ends no sent
 test("an answer line that names the uncommitted files itself does not overstate", () => {
   assert.ok(!overstates("You're clear to ship on main. The only thing to look at is 22 uncommitted files.\n- Local main matches origin/main.\n- 22 things are uncommitted."));
   assert.ok(overstates("You're clear to ship on main.\n- 22 things are uncommitted."));
+});
+
+const questionFails = text => questionChecks(text).filter(([, ok]) => !ok).map(([name]) => name);
+
+/** #dev-api-portal p10 of 11-21, API portal's answer under the owner's p6, which asked why a call returned 202 and whether that had changed. */
+const P10 = "Scalar Test now sends max_pages=1, so list reads answer right away on staging. Prod gets it at the next promote.\n- [x] Only the 40 paged list reads were job-based, because Scalar left max_pages unticked and started a 10-page job.\n- [x] Single reads like profile always answered right away.\n- [x] Jobs finished before the proxy lapse, 582 of 649. Since then a live job fails after 31 to 46 min.\n- [x] max_pages=1 or a cached read answers in under 1.5 s.\n- [x] [Fix: keep max_pages=1 ticked in the docs](https://github.com/sieu-n/auto-sns-agent/commit/66f8d245aa590648221fefd75445e2698ebc9817) is live on staging-api.virev.ai.\n\n![Staging Scalar with max_pages ticked at 1](/home/sieun/work/api-portal/scalar-max-pages-staging.png)";
+
+/** #dev-api-portal p55 of 11-28, the answer to his p52, which asked again whether a plain call used to answer at once, when and why that changed, and how it is now. */
+const P55_ANSWER = "Yes, a plain call used to answer at once, and it changed on 09-21.\n- On 09-21 [this commit](https://github.com/sieu-n/auto-sns-agent/commit/18a7434532c3b9d3085e39e26b779d7534c5a9ff) swapped `pages` (1 to 5 inline) for `max_pages`, unlimited by default, and anything but 1 became a 202 job.\n- It came from your \"DON'T CAP IT AT 5 pages, make it unlimited ... ALWAYS ... rename pages as max_pages\".\n  - The agent read that as unlimited by default, so the plain call couldn't finish in one request.\n- Since 09-28 a missing max_pages starts a 10-page job.\n- Today user_feed?handle=nike with no max_pages still answers 202 on prod and staging.\n  - With max_pages=1 it answers 200 with 10 items in 4.7 s on prod.\n\nMy pick is to make a plain call return page 1 at once again, which is a one-line change. Want it?";
+
+test("p10, which led with a fix and gave no date, fails the several-questions checks (owner, #dev-api-portal p52)", () => {
+  assert.deepEqual(questionFails(P10), ["the first line says whether it changed, before any fix or status", "it says when, with a date", "the answers keep his order: when, why, how it is now"]);
+});
+
+test("p55, which says yes with the date first and then when, why and how it is now, passes them", () => {
+  assert.deepEqual(questionFails(P55_ANSWER), []);
+  // Its quote of the owner, "... make it unlimited ... ALWAYS ... rename pages as max_pages", is one sentence, since an ellipsis ends none.
+  assert.deepEqual(lineFails(P55_ANSWER), []);
+  assert.deepEqual(questionFails("Yes, until 2026-03-19 the agent runner moved a run to the next SSH host by itself.\n- It changed on 2026-03-19, in the commit \"keep ssh retries in orchestrator\".\n- The failover could bypass the per-host caps and rerun a ticket on a second host.\n  - That is why the loop came out of the runner.\n- Today a run stays on one host, and the orchestrator retries it."), []);
+});
+
+test("an answer to one of the questions only, a lead on what the agent did, or how it is now ahead of when and why fails them", () => {
+  assert.deepEqual(questionFails("Yes, it used to fail over on its own."), ["it says when, with a date", "it says why", "it says how it is now", "the answers keep his order: when, why, how it is now"]);
+  assert.ok(questionFails("Fixed, the runner was failing over by itself until 03-19, because of a loop, and it is off now.").includes("the first line says whether it changed, before any fix or status"));
+  assert.deepEqual(questionFails("A run stays on one host now, and the orchestrator retries it.\n- That changed on 03-19.\n- The failover could bypass per-host caps, which is why it came out."), ["the first line says whether it changed, before any fix or status", "the answers keep his order: when, why, how it is now"]);
 });

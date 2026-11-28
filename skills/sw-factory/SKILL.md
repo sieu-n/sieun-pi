@@ -79,6 +79,12 @@ The owner said so on 11-20: "no this is not Chat. this is Slack."
 1. The answer comes first, in a plain sentence, as a Prime chat reply opens, or the cause when there is no short answer.
    The answer holds for every result under it, so when one result is not clean the answer names it, as in "two of the three deploys are live, but staging fails its health check".
    On 11-23 a blind checklist run opened "All clear to ship." over a bullet that counted 7 uncommitted files and 8 untracked paths, while the 6 runs before it named the files in the answer.
+   When his post asks several questions, the reply answers each one, in his order, starting with the first.
+   A fix, a status or what the agent changed comes after those answers, never instead of them.
+   When he asks whether, when or why something changed, the reply says yes or no, the date, the cause, which is his own ask when that caused it, and how it is now.
+   On 11-21 he asked API portal why a call returned 202 and whether that had changed (#dev-api-portal p6), and p10 opened with a fix and never said when or why it changed.
+   He asked again on 11-28: "no the question is the 202 shape; 원래 그냥 보내면 바로 리턴하는 모양 아니었어? - 이게 언제 바뀌었고, - 왜 (어떤 계기로) 바뀌었고, - 지금은 어떻고" (#dev-api-portal p52).
+   p55 then answered yes with the date on its first line, over one bullet each for when, why and how it is now, as the pair below shows.
 2. One answer is one post, and each waiting post of his that asks its own thing gets its own answer, a tell_owner call with `reply_to` set to that post, so in a channel it lands in that post's thread.
    Two posts merge into one answer only when the second adds to or corrects the first, since on 11-21 a blind-reactions run's DM agent merged two posts into one that answered only the first.
    One ask also gets one post: a first reply holds any question at its end after the pick, and the work thread's last edit of that post carries the answer, with no new post for the result. When no first reply went out, the answer is that one post.
@@ -261,6 +267,20 @@ Both moved to a newer commit in the last few minutes, probably from the every-mi
 Yes, it's on main, and it matches origin/main.
 ```
 
+Several questions in one post, bad (#dev-api-portal p10, cut to its first lines, under his p6, which asked why a call returned 202 and whether that had changed) and then good (#dev-api-portal p55, cut to three of its bullets, after he asked again in p52 whether a plain call used to answer at once, when that changed, why, and how it is now).
+
+```markdown
+Scalar Test now sends max_pages=1, so list reads answer right away on staging. Prod gets it at the next promote.
+- [x] Only the 40 paged list reads were job-based, because Scalar left max_pages unticked and started a 10-page job.
+```
+
+```markdown
+Yes, a plain call used to answer at once, and it changed on 09-21.
+- On 09-21 [this commit](https://github.com/sieu-n/auto-sns-agent/commit/18a7434532c3b9d3085e39e26b779d7534c5a9ff) swapped `pages` (1 to 5 inline) for `max_pages`, unlimited by default, and anything but 1 became a 202 job.
+- It came from your "DON'T CAP IT AT 5 pages, make it unlimited ... ALWAYS ... rename pages as max_pages".
+- Today user_feed?handle=nike with no max_pages still answers 202 on prod and staging.
+```
+
 A list of options, bad (d4 blind run of 11-22, ch_a875dc52 p2) and then good (written for this case on 11-22, after the owner's #sw-factory-build p97).
 
 ```markdown
@@ -387,6 +407,8 @@ A new param on an agent tool gets the same check: its tool and param text say wh
    `--set natural` runs the same first-version checks in a DM and a channel, plus no bare topic label, a pick with every question and no line of 3 sentences, and `apps/chat/scripts/natural-checks.test.mjs` holds the owner's praised post and p51, p55 and p158 as its cases.
    For a first reply within about a minute (rule 5, c224), run `blind-replies.mjs --set promise` and `--set natural`, whose asks need a hand-over, and `blind-reactions.mjs`: each fails a run whose first post comes more than 180 s after the agent's first reaction or post, so 👀 alone until the result fails. The clock starts at the agent's first sign, since a wait for a model account before its turn is not the agent's.
    In real rooms agent factory's duty d1 counts the same thing every day as `no_first_reply_3min_24h` (`apps/chat/scripts/duties/relay-posts.ts`), with the posts that only waited for a model account counted apart.
+   For several questions in one post (rule 1, #dev-api-portal p52), `--set promise` also asks whether symphony's agent runner used to fail over to another SSH host, when that changed, why, and how it works now.
+   It fails a reply whose first line does not say whether, that leaves out the date, the cause or how it is now, or that puts how it is now ahead of when and why (`questionChecks` in `apps/chat/scripts/natural-checks.mjs`, with p10 and p55 as cases in its test file).
 5. Read every reply yourself against the pairs, because tone is a judgment the script cannot make, and take a shot of the thread pane.
 6. Record each run's pass or fail with its replies in the job's wiki folder.
 7. On a fail, change the code defaults or the tool text and run again with a new agent, until a run passes.
