@@ -82,10 +82,21 @@ export function heldSince(runs: readonly DutyRunRecord[], answeredAt = 0): numbe
 }
 
 /**
+ * How long a job's tree, the job and every subagent under it, must have written no entry before a run may replace it: 45 min, the time after
+ * which the fable sweep reads a working job as stuck (STUCK_MS in scripts/duties/fable-sweep.ts, from AGENTS.md rule 6: a job with no new
+ * session entry for 45 min reads as stalled). Replacing a job archives its thread, which ends its subagents, so a tree that still writes is
+ * in the middle of work: on 11-29 agent factory's d2 job 387afa9c had ended its own turn at 03:19 KST while its subagent wrote entries, and
+ * the limit alone would have stopped both at the first run after 10:04 KST.
+ */
+export const TREE_QUIET_MS = 45 * 60_000;
+
+/**
  * What a run with something due does beside the duty's job that answered and still works:
  * - `replace`: the job held the duty past `stuckAfterMs` of its schedule (one interval, at least 90 min and at most 12 h, Prime's rule) with
- *   no missed number closer to its target, so the run stops it and starts a new job. A job that sleeps on its own board.wake is replaced the
- *   same way: the wake says the job chose to wait, and its number did not move in a whole limit. d17's job slept on a wake for 2026-11-28T03:00Z.
+ *   no missed number closer to its target, and its tree wrote no entry for TREE_QUIET_MS (`movedAt`, the newest entry the job or a subagent
+ *   under it wrote), so the run stops it and starts a new job. A job that sleeps on its own board.wake is replaced the same way: the wake
+ *   says the job chose to wait, and its number did not move in a whole limit. d17's job slept on a wake for 2026-11-28T03:00Z.
+ * - a job past its limit whose tree still writes is not replaced. It gets new items by steer, and d7's duties_held_by_one_job still counts it.
  * - a job pi-pool holds for a model account is never replaced for its age: a new job would join the same line behind it (c250, and Prime's
  *   IN_POOL_LINE measure of 10 replaced jobs that each got an account later than the job they replaced). The time it waited does not count
  *   toward its limit either (`heldSince`), as Prime's `keptAt` gives a job that waited a whole limit of work once it runs.
@@ -93,19 +104,20 @@ export function heldSince(runs: readonly DutyRunRecord[], answeredAt = 0): numbe
  * - `leave`: the job has all of it.
  */
 export type Beside = { do: "replace"; heldMs: number; limitMs: number } | { do: "steer" } | { do: "leave" };
-export function beside(input: { now: number; schedule: Duty["schedule"]; jobRuns: readonly DutyRunRecord[]; record: DutyRunRecord; due: boolean; waitsForAccount: boolean; answeredAt?: number; fresh: number }): Beside {
+export function beside(input: { now: number; schedule: Duty["schedule"]; jobRuns: readonly DutyRunRecord[]; record: DutyRunRecord; due: boolean; waitsForAccount: boolean; answeredAt?: number; movedAt?: number; fresh: number }): Beside {
   const heldMs = input.now - heldSince([...input.jobRuns, input.record], input.answeredAt);
   const limitMs = stuckAfterMs(input.schedule);
-  if (input.due && !input.waitsForAccount && heldMs > limitMs) return { do: "replace", heldMs, limitMs };
+  if (input.due && !input.waitsForAccount && heldMs > limitMs && input.now - (input.movedAt ?? 0) >= TREE_QUIET_MS) return { do: "replace", heldMs, limitMs };
   return input.fresh > 0 ? { do: "steer" } : { do: "leave" };
 }
 
 /**
- * Whether a job's runs, oldest first, show at `now` that it held the duty past its stuck limit. A red duty with such a job gets its push run
- * though the job still works (`Boards.pushDuty`), so a daily duty's job is replaced at the first push after 12 h and not at the next day's slot.
+ * Whether a job's runs, oldest first, show at `now` that it held the duty past its stuck limit, with its tree quiet for TREE_QUIET_MS when
+ * `movedAt` is given. A red duty with such a job gets its push run though the job still works (`Boards.pushDuty`), so a daily duty's job is
+ * replaced at the first push after 12 h and not at the next day's slot.
  */
-export const heldPastLimit = (schedule: Duty["schedule"], jobRuns: readonly DutyRunRecord[], now: number, answeredAt = 0): boolean =>
-  jobRuns.length > 0 && now - heldSince(jobRuns, answeredAt) > stuckAfterMs(schedule);
+export const heldPastLimit = (schedule: Duty["schedule"], jobRuns: readonly DutyRunRecord[], now: number, answeredAt = 0, movedAt = 0): boolean =>
+  jobRuns.length > 0 && now - heldSince(jobRuns, answeredAt) > stuckAfterMs(schedule) && now - movedAt >= TREE_QUIET_MS;
 
 /** A kind or key with each word in the singular, so the kind `line_over_pace` reads as the metric `lines_over_pace`. */
 const singular = (name: string): string => name.toLowerCase().split(/[^a-z0-9]+/).map(word => word.replace(/s$/, "")).join("_");

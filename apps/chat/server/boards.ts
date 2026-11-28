@@ -1036,7 +1036,8 @@ export class Boards {
         // then stops and replaces it (`besideBusyJob`), or resets its limit when it reads the number closer to its target.
         const jobRuns = runsOfJob(runs, last.id).sort((a, b) => a.at - b.at);
         const answeredAt = heldPastLimit(duty.schedule, jobRuns, now) ? await this.firstAnswerAt(last.id).catch(() => null) : null;
-        const stuck = answeredAt !== null && heldPastLimit(duty.schedule, jobRuns, now, answeredAt) && (await this.poolWaitSince(last.id).catch(() => 0)) === null;
+        const stuck = answeredAt !== null && heldPastLimit(duty.schedule, jobRuns, now, answeredAt) && (await this.poolWaitSince(last.id).catch(() => 0)) === null
+          && heldPastLimit(duty.schedule, jobRuns, now, answeredAt, await this.treeMovedAt(last.id, now));
         if (!stuck) return;
       } else if (last && runs.some(run => run.job?.id === last.id && !run.after)) return;
       // A metric that counts flagged items has a fix only while an open step names each item its newest run counted (`fixesOn`), so a live
@@ -1168,8 +1169,9 @@ export class Boards {
    *
    * A job that answered works its brief (`beside` in duty-items.ts). The run steers it with the flagged items and missed metrics no run gave
    * it yet, once each. A due run stops and replaces it once it held the duty past its stuck limit with no missed number closer to its target,
-   * unless pi-pool holds its tree for a model account (`poolWaitSince`), where a new job would wait in the same line. Until 11-28 such a run
-   * said "so this run started none" and gave the job nothing: one job held devops guy's d17 for 62 h and 7 runs.
+   * unless pi-pool holds its tree for a model account (`poolWaitSince`), where a new job would wait in the same line, or its tree wrote an
+   * entry in the last 45 min (`treeMovedAt`), where a subagent still works. Until 11-28 such a run said "so this run started none" and gave
+   * the job nothing: one job held devops guy's d17 for 62 h and 7 runs.
    */
   private async besideBusyJob(chat: string, duty: Duty, job: { id: string; name: string }, record: DutyRunRecord,
     run: { brief: string | null; holds: boolean; items: RunItems; findingsFile?: string; runs: readonly DutyRunRecord[] }): Promise<{ words: string; given: string[]; waits: boolean; replaced?: string }> {
@@ -1197,7 +1199,9 @@ export class Boards {
     const state = since === null ? "still works" : `is waiting for a model account since ${new Date(since + OWNER_ZONE_OFFSET_MS).toISOString().slice(11, 16)} KST`;
     const jobRuns = runsOfJob(run.runs, job.id).sort((a, b) => a.at - b.at);
     const fresh = unseen(run.items, await givenTo(jobRuns, detail => detailItems(detail, duty.id)));
-    const act = beside({ now: record.at, schedule: duty.schedule, jobRuns, record, due: run.brief !== null, waitsForAccount: waits, answeredAt, fresh: fresh.keys.length });
+    const input = { now: record.at, schedule: duty.schedule, jobRuns, record, due: run.brief !== null, waitsForAccount: waits, answeredAt, fresh: fresh.keys.length };
+    // The tree is read only for a job the limit alone would replace: a tree that wrote in the last 45 min is in the middle of its work.
+    const act = beside(input).do === "replace" ? beside({ ...input, movedAt: await this.treeMovedAt(job.id, record.at) }) : beside(input);
     if (act.do === "replace") {
       const report = await this.retireJob(chat, duty.id, job);
       return { given: [], waits, replaced: replacedSection({ job: job.name, heldMs: act.heldMs, report }),
@@ -1246,6 +1250,25 @@ export class Boards {
       if (text.trim()) return text;
     }
     return "";
+  }
+
+  /**
+   * When a duty job's tree last wrote: the newest time of an entry its model or its tools wrote, in the job's own conversation or in a
+   * subagent's at any depth, which all live in the job's thread (`tree`). A run's steer and a wake's message are written to the job, not by
+   * it, so they do not count. A read that fails gives `now`, so a tree nobody could read is not stopped for being quiet.
+   */
+  private async treeMovedAt(job: string, now: number): Promise<number> {
+    try {
+      const nodes = await this.host.tree(job);
+      const times = await Promise.all(nodes.map(async node => {
+        const { entries } = await this.host.entries(job, { conversation: node.id, limit: 10, lean: true });
+        return Math.max(0, ...entries.flatMap(entry => (entry.model ?? []).flatMap(message => (message.role === "user" ? [] : [message.timestamp ?? 0]))));
+      }));
+      return Math.max(0, ...times);
+    } catch (error) {
+      this.log(`reading when the tree of duty job ${job.slice(0, 8)} last wrote failed: ${String(error)}`);
+      return now;
+    }
   }
 
   /** Whether a duty job got a model answer that is no error; pi-pool's "the token hook gave no token" errors are no answer (`readAccountWait`). */

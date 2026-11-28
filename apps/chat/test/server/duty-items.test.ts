@@ -87,6 +87,10 @@ test("a due run replaces a job past its stuck limit whose number did not move, a
   assert.deepEqual(at(26.5, 1), { do: "leave" }, "the number moved in this run");
   assert.deepEqual(at(26.5, 3, { due: false }), { do: "leave" }, "a run with nothing due has nothing for a new job");
   assert.deepEqual(at(26.5, 3, { answeredAt: T0 + 20 * HOUR }), { do: "leave" }, "a job that waited 20 h for its first answer has worked 6.5 h");
+  // Past the limit, a job is replaced only once its tree, the job and its subagents, wrote no entry for 45 min.
+  assert.deepEqual(at(26.5, 3, { movedAt: T0 + 26.5 * HOUR - 60_000 }), { do: "leave" }, "a subagent wrote a minute ago");
+  assert.deepEqual(at(26.5, 3, { movedAt: T0 + 26.5 * HOUR - 60_000, fresh: 1 }), { do: "steer" }, "a tree that still writes gets the new items");
+  assert.equal(at(26.5, 3, { movedAt: T0 + 26.5 * HOUR - 50 * 60_000 }).do, "replace", "the tree's newest entry is 50 min old");
   const often = (minutes: number) => beside({ now: T0 + minutes * 60_000, schedule: { kind: "every", minutes: 10 }, jobRuns: [first], record: run(T0 + minutes * 60_000, 2), due: true, waitsForAccount: false, fresh: 0 });
   assert.equal(often(80).do, "leave", "a 10-minute duty's job has 90 min, as in Prime");
   assert.equal(often(100).do, "replace");

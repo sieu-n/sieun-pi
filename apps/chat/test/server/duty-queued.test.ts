@@ -21,6 +21,7 @@ import { landAfter, type DutyFile } from "../../server/boards.ts";
 import { start, until, type Running } from "./helpers.ts";
 
 const HOUR = 3_600_000;
+const MIN = 60_000;
 const metric = { key: "up", label: "Up", op: ">=" as const, target: 99, headline: true };
 
 let s: Running;
@@ -116,6 +117,16 @@ before(async () => {
   working("job-hung", "d12", 13);
   // d13: its job started 13 h ago and waited 12 h for its first model answer, so it has worked 1 h.
   working("job-late", "d13", 13, undefined, 12);
+  // d14 and d15: each job answered 13 h ago and ended its own turn, and a subagent under it runs, as agent factory's d2 job 387afa9c did on
+  // 11-29 (own turn ended 03:19 KST, its subagent writing). d14's subagent wrote a tool result a minute ago, d15's 50 min ago. Each job also
+  // got a steer a minute ago, which is written to the job and not by it.
+  for (const [id, dutyId, minutes] of [["job-sub-works", "d14", 1], ["job-sub-quiet", "d15", 50]] as const) {
+    const thread = host.addThread({ id, name: `Duty ${dutyId} job`, status: "running", createdAt: now - 13 * HOUR });
+    host.append(thread, 1, answer("stop", "up is 90. My subagent looks at it.", now - 13 * HOUR));
+    const sub = host.addChild(thread, 1, "looks at up", now - 2 * HOUR, "running");
+    host.append(thread, sub.id, { kind: "pi.toolResult", model: [{ role: "toolResult", content: [{ type: "text", text: "ok" }], toolCallId: "t1", toolName: "ipython", timestamp: now - minutes * MIN }] });
+    host.append(thread, 1, { kind: "agent.message", model: [{ role: "user", content: "an older run's new items", timestamp: now - MIN }] });
+  }
   for (const id of ["d8", "d9"]) writeFileSync(join(work, `${id}.out`), JSON.stringify({ n: 1, metrics: { up: 90 } }));
   writeFileSync(join(work, "d12.up"), "90");
   const pool = process.env.PI_POOL_DIR!;
@@ -133,14 +144,15 @@ before(async () => {
   await s.app.threads.refresh();
   await s.app.boards.addWake("job-stuck", { on: { kind: "time", at: now + 24 * HOUR }, note: "look at the bill again" });
   await s.app.boards.saveDuties(ids.vent, {
-    duties: [duty("d1"), duty("d2"), duty("d3"), duty("d4", 100), fixable("d5"), duty("d6"), noN("d7"), flagging("d8"), flagging("d9"), duty("d10"), duty("d11"), fixable("d12"), duty("d13")]
+    duties: [duty("d1"), duty("d2"), duty("d3"), duty("d4", 100), fixable("d5"), duty("d6"), noN("d7"), flagging("d8"), flagging("d9"), duty("d10"), duty("d11"), fixable("d12"), duty("d13"), duty("d14"), duty("d15")]
       .map(entry => ({ ...entry, precheck: { ...entry.precheck, cwd: work } })),
     runs: { d1: [missed("d1", now - HOUR, "job-asleep")], d2: [missed("d2", now - HOUR, "job-queued")], d3: [missed("d3", now - HOUR, "job-done")], d4: [missed("d4", now - HOUR, "job-held")],
       d5: [missed("d5", now - HOUR, "job-d5")], d6: [missed("d6", now - 3 * HOUR, "job-parked")],
       d7: [{ ...missed("d7", now - HOUR, "job-holds"), flagged: [{ kind: "no_sample_size", excerpt: "add n", handOff: true, sig: "d7/n" }] }],
       d8: [missed("d8", now - HOUR, "job-works")], d9: [missed("d9", now - 13 * HOUR, "job-stuck")], d10: [missed("d10", now - 13 * HOUR, "job-old-parked")],
       d11: [{ ...missed("d11", now - HOUR, "job-moving"), metrics: { up: { value: 95, target: 99, op: ">=", met: false } } }, missed("d11", now - 13 * HOUR, "job-moving")],
-      d12: [missed("d12", now - 13 * HOUR, "job-hung")], d13: [missed("d13", now - 13 * HOUR, "job-late")] },
+      d12: [missed("d12", now - 13 * HOUR, "job-hung")], d13: [missed("d13", now - 13 * HOUR, "job-late")],
+      d14: [missed("d14", now - 13 * HOUR, "job-sub-works")], d15: [missed("d15", now - 13 * HOUR, "job-sub-quiet")] },
   } as DutyFile);
 });
 after(async () => {
@@ -236,6 +248,21 @@ test("a due run stops a job that slept on its own wake past the duty's limit wit
   assert.equal(older!.after?.verdict, "missed", "the old job's run is judged by this run's measure");
 });
 
+test("a job past the limit is replaced only once its whole tree wrote no entry for 45 min", async () => {
+  // d14's own turn ended 13 h ago and its subagent wrote a minute ago: an archive of the job's thread would end that subagent mid-work.
+  await run("d14");
+  await until(() => Promise.resolve(runsOf("d14")), runs => runs.length === 2);
+  assert.match(runsOf("d14")[0]!.summary, /its job Duty d14 job still works, so this run started none$/);
+  assert.deepEqual(runsOf("d14")[0]!.job, { id: "job-sub-works", name: "Duty d14 job" });
+  assert.equal(runsOf("d14")[0]!.replaced, undefined);
+  assert.equal((s.host as FixtureHost).threadsById.get("job-sub-works")!.row.archived, false);
+  // d15's subagent wrote 50 min ago, and the steer of a minute ago is no entry the tree wrote, so the run replaces the job.
+  await run("d15");
+  await until(() => Promise.resolve(runsOf("d15")), runs => runs.length === 2 && !!runs[0]!.job);
+  assert.deepEqual(runsOf("d15")[0]!.replaced, { id: "job-sub-quiet", name: "Duty d15 job" });
+  assert.equal((s.host as FixtureHost).threadsById.get("job-sub-quiet")!.row.archived, true);
+});
+
 test("a tick gives a red duty whose working job held it past the limit a push run, which stops and replaces the job", async () => {
   await s.app.boards.tick();
   await until(() => Promise.resolve(runsOf("d12")), runs => runs.length === 2 && !!runs[0]!.job);
@@ -245,6 +272,7 @@ test("a tick gives a red duty whose working job held it past the limit a push ru
   // The same tick pushed neither the job that waits for a model account nor the one that moved its number an hour ago.
   assert.deepEqual([runsOf("d10").length, (await row("d10")).running, runsOf("d11").length, (await row("d11")).running], [1, false, 2, false]);
   assert.deepEqual([runsOf("d13").length, (await row("d13")).running], [1, false], "nor the job that got its first model answer an hour ago");
+  assert.deepEqual([runsOf("d14").length, (await row("d14")).running], [2, false], "nor the job whose subagent wrote a minute ago");
 });
 
 test("a job past the limit that waits for a model account, that moved its number, or that got its first answer late, is not replaced", async () => {
