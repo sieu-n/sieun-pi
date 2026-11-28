@@ -68,8 +68,22 @@ export function searchHitLine(hit: SearchHit, full = false): string {
   return full && hit.text ? `${line}\n  ${unescape(hit.text).replace(/\n/g, "\n  ")}` : line;
 }
 
+const KST = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const kst = (at: number): string => {
+  const part = Object.fromEntries(KST.formatToParts(at).map(p => [p.type, p.value]));
+  return `${part.month}-${part.day} ${part.hour}:${part.minute} KST`;
+};
+
+/**
+ * The line for a box whose threads the search could not read. The server gives an offline box's last contact as `since`, a time value, and
+ * the line ends with it in KST, such as "It was last seen 11-29 06:13 KST.", so the agent knows up to when that box's threads are in the hits.
+ */
+export function missingLine(missing: NonNullable<SearchResult["missing"]>[number]): string {
+  return missing.since === undefined ? missing.note : `${missing.note} It was last seen ${kst(missing.since)}.`;
+}
+
 export function searchResultText(result: SearchResult, args: SearchMessagesArgs): string {
-  const notes = (result.missing ?? []).map(m => m.note);
+  const notes = (result.missing ?? []).map(missingLine);
   const head = `${result.hits.length} of ${result.total} hits${args.sort === "recent" ? ", newest first" : ""}.`;
   const more = result.nextCursor ? [`More: pass cursor=${result.nextCursor}.`] : [];
   if (!result.hits.length) return [head + " Try fewer words or drop a filter.", ...notes].join("\n");

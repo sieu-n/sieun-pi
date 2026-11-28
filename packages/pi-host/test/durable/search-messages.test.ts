@@ -17,7 +17,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import type { SearchHit, SearchResult } from "../../../../apps/chat/web/src/lib/api/types.ts";
 import { ChatApp } from "../../src/durable/chat-app.ts";
 import { roomTools } from "../../src/durable/room-tools.ts";
-import { SEARCH_MESSAGES_TOOL, searchHitLine, searchQuery, searchTools } from "../../src/durable/search-messages.ts";
+import { SEARCH_MESSAGES_TOOL, missingLine, searchHitLine, searchQuery, searchResultText, searchTools } from "../../src/durable/search-messages.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -102,6 +102,15 @@ test("a hit line says where it sits, who wrote it, its plain words, its id and i
   assert.match(searchHitLine({ ...tool, inCall: true }), /tool call bash/);
   assert.equal(searchHitLine({ ...tool, text: "v0.2 &lt;new&gt;\nv0.1" }, true), `${searchHitLine(tool)}\n  v0.2 <new>\n  v0.1`);
   assert.equal(searchHitLine({ ...tool, text: "long" }), searchHitLine(tool));
+});
+
+test("an offline box's line says in KST when the box was last seen, and a box that is only being indexed has no time", () => {
+  const note = "mac is offline, so its threads show what it wrote before that.";
+  const mac = { box: "mac", note, since: Date.UTC(2026, 10, 28, 21, 13, 48) };
+  assert.equal(missingLine(mac), `${note} It was last seen 11-29 06:13 KST.`);
+  const indexing = { box: "mac", note: "mac's threads are still being indexed, so some are not in these results yet." };
+  assert.equal(missingLine(indexing), indexing.note);
+  assert.equal(searchResultText({ hits: [], total: 0, missing: [mac] }, { query: "designer" }), `0 of 0 hits. Try fewer words or drop a filter.\n${note} It was last seen 11-29 06:13 KST.`);
 });
 
 test("the tool returns the count, the hits and the next page, and the server's refusal as the call's error", async () => {
