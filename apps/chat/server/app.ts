@@ -53,7 +53,8 @@ import { movedNote, movedPosts, readMoved } from "./moved.ts";
 import { applyPrefs, withPrefs } from "./sidebar-prefs.ts";
 import { parseLayout } from "../web/src/lib/api/shared/sidebar-layout.ts";
 import { answerTag } from "../web/src/lib/api/shared/answer-tag.ts";
-import { bucketOf, changedBuckets, digests, PARTIAL_LISTS, threadTimes, timed, type PartialList, type ThreadTimes, type Timed } from "../web/src/lib/api/shared/hello-buckets.ts";
+import { PARTIAL_LISTS, type PartialList } from "../web/src/lib/api/shared/hello-buckets.ts";
+import { helloLists, type HelloBase, type HelloLists } from "./hello-lists.ts";
 import { boardDelta, boardKey, boardStep, parseBoardsParam } from "../web/src/lib/api/shared/board-delta.ts";
 import { openNotes, openNotesDelta } from "../web/src/lib/api/shared/board-notes.ts";
 import type { ChatBoard } from "../web/src/lib/api/shared/types.ts";
@@ -1694,7 +1695,7 @@ export class App {
 
   /** http.ts `serve` sets it; without it a page's socket read answers 503 and the page reads over HTTP. */
   socketRead: SocketRead | undefined;
-  /** The last hello's lists, which the next hello reuses while they hold the same items (`helloLists`). */
+  /** The last hello's lists, which the next hello reuses item by item (hello-lists.ts `helloLists`). */
   private readonly hello: { base?: HelloBase } = {};
   /** The most characters of list items one hello message carries (`helloMessages`); a spec sets it lower to split a fixture's hello. */
   helloPartChars = HELLO_PART_CHARS;
@@ -1860,19 +1861,6 @@ export class NotFound extends Error {}
 export { modelRef };
 
 /**
- * A hello's lists as `helloLists` last built them: the lists it read, each thread's time, their `Timed` form, each timed item's JSON and
- * each digest a page asked for.
- */
-type HelloBase = {
-  jobs: AgentSummary[]; conversations: ConversationSummary[]; times: ThreadTimes;
-  timed: { jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[] }; json: Record<PartialList, string[]>;
-  digests: Partial<Record<PartialList, string>>;
-};
-
-/** A hello's lists as `helloMessages` sends them: each item's JSON, each thread's time and the buckets a partial hello carries. */
-type HelloLists = Record<PartialList, string[]> & Pick<Extract<LiveEvent, { type: "hello" }>, "partial" | "times">;
-
-/**
  * The most characters of list items one hello message carries. A browser builds each socket message's string in one task before any
  * script runs: on 11-25 a cold load of live :5184 got a 2.5 MB hello (2,731 jobs, 3,025 conversations), and Chrome built its string for
  * 130 to 145 ms and the whole task took 528 to 697 ms at CPU rate 1 and 2,101 ms at rate 4 (~/work/p300-channel-open/trace-summary.md).
@@ -1883,7 +1871,7 @@ export const HELLO_PART_CHARS = 128 * 1024;
 /**
  * The hello as socket messages. While its lists' items fit in `budget` characters it is one whole hello. Else the hello carries the first
  * part of the items and `parts`, the number of `list_part` messages that follow it with the rest, in list order, which the page joins
- * before it takes the lists (stores.svelte.ts). The item JSON comes from `helloLists`, so no item is stringified again here.
+ * before it takes the lists (stores.svelte.ts). The item JSON comes from `helloLists` (hello-lists.ts), so no item is stringified again here.
  */
 export function helloMessages(head: Pick<Extract<LiveEvent, { type: "hello" }>, "type" | "me" | "sidebar" | "agents">, lists: HelloLists, budget: number): string[] {
   const empty = (): Record<PartialList, string[]> => ({ jobs: [], conversations: [] });
@@ -1903,40 +1891,4 @@ export function helloMessages(head: Pick<Extract<LiveEvent, { type: "hello" }>, 
   const [first, ...rest] = parts;
   const hello = JSON.stringify({ ...head, times: lists.times, ...(lists.partial ? { partial: lists.partial } : {}), ...(rest.length ? { parts: rest.length } : {}) });
   return [`${hello.slice(0, -1)},${body(first!)}}`, ...rest.map(part => `{"type":"list_part",${body(part)}}`)];
-}
-
-/** The two lists hold the same items in the same order: the same objects, or equal JSON for the few a list builds anew at each read. */
-function sameItems(a: readonly object[], b: readonly object[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && JSON.stringify(a[i]) !== JSON.stringify(b[i])) return false;
-  return true;
-}
-
-/**
- * The hello's jobs and conversations in their `Timed` form with each thread's time in `times`: whole for a page that named nothing it
- * holds, else only the buckets whose digest differs from the page's (shared/hello-buckets.ts), with their numbers in `partial`.
- *
- * `kept` holds the last hello's lists, timed forms and digests, which the next hello reuses while the lists hold the same items. Every page
- * opens its socket again at each release, and in the first seconds after the 10:02Z start on 11-24 each hello held the loop 130 to 150 ms,
- * `digests` the top function (~/work/p279-search/p279-meili.md).
- */
-function helloLists(held: URLSearchParams, lists: { jobs: AgentSummary[]; conversations: ConversationSummary[] }, kept: { base?: HelloBase } = {}): HelloLists {
-  let base = kept.base;
-  if (!base || !sameItems(base.jobs, lists.jobs) || !sameItems(base.conversations, lists.conversations)) {
-    const times = threadTimes(lists.jobs);
-    const timedLists = { jobs: timed("jobs", lists.jobs, times), conversations: timed("conversations", lists.conversations, times) };
-    const json = { jobs: timedLists.jobs.map(item => JSON.stringify(item)), conversations: timedLists.conversations.map(item => JSON.stringify(item)) };
-    base = kept.base = { ...lists, times, timed: timedLists, json, digests: {} };
-  }
-  const out = { ...base.json };
-  const partial: Partial<Record<PartialList, number[]>> = {};
-  for (const name of PARTIAL_LISTS) {
-    const page = held.get(name);
-    const items: readonly { id: string }[] = base.timed[name];
-    const changed = page ? changedBuckets(page, base.digests[name] ??= digests(items)) : null;
-    if (!changed) continue;
-    partial[name] = [...changed];
-    out[name] = out[name].filter((_, index) => changed.has(bucketOf(items[index]!.id)));
-  }
-  return { ...out, times: base.times, ...(Object.keys(partial).length ? { partial } : {}) };
 }

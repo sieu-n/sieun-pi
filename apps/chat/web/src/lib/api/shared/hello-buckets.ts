@@ -28,7 +28,7 @@ export type ThreadTimes = Record<string, number>;
 
 const TIME_FIELD: Record<PartialList, "updatedAt" | "lastActivityAt"> = { jobs: "updatedAt", conversations: "lastActivityAt" };
 /** The thread of a job (`thread`) or of a conversation, whose id is the thread's or `<thread>:<conversation>`. */
-const threadOf = (item: Keyed & { thread?: string }): string => item.thread ?? item.id.split(":")[0]!;
+export const threadOf = (item: Keyed & { thread?: string }): string => item.thread ?? item.id.split(":")[0]!;
 
 /** Each thread's newest job time, which its running jobs carry. */
 export function threadTimes(jobs: readonly (Keyed & { thread: string; updatedAt: number })[]): ThreadTimes {
@@ -78,9 +78,12 @@ export function byBucket<T extends Keyed>(items: readonly T[]): T[][] {
   return groups;
 }
 
+/** One bucket's digest as 8 hex digits from its items' JSON in id order, for a caller that holds each item's JSON (server/hello-lists.ts). */
+export const digestOfJson = (json: readonly string[]): string => fnv(json.join("\n")).toString(16).padStart(8, "0");
+
 /** One bucket's digest as 8 hex digits: FNV-1a over its items' JSON in id order. */
 export function bucketDigest(items: readonly Keyed[]): string {
-  return fnv([...items].sort(byId).map(item => JSON.stringify(item)).join("\n")).toString(16).padStart(8, "0");
+  return digestOfJson([...items].sort(byId).map(item => JSON.stringify(item)));
 }
 
 /** Each bucket's digest as 8 hex digits, all in one string. */
