@@ -28,6 +28,7 @@ test("a projection takes the last rates and never waits for the usage store", as
   const asked: string[][] = [];
   let answer: (rates: Record<string, TokenRate>) => void = () => {};
   catalog.ratesSource = async ids => { asked.push([...ids]); return new Promise(resolve => { answer = resolve; }); };
+  catalog.wantRates("chat");
   await catalog.refresh();
 
   const late = Symbol("late");
@@ -41,5 +42,5 @@ test("a projection takes the last rates and never waits for the usage store", as
   assert.notEqual(second, late);
   const job = (second as Awaited<ReturnType<Catalog["event"]>>).sessions.find(row => row.id === "chat")?.agents?.find(agent => agent.sessionId === "job");
   assert.deepEqual(job?.rate, { outputTokensPerSecond: 42 }, "the next projection carries the answer");
-  assert.equal(asked.length, 1, "rates answered under RATES_MS ago are not asked again");
+  assert.equal(asked.length, 1, "rates answered under LIVE_RATE_MS ago are not asked again");
 });

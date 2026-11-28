@@ -7,6 +7,7 @@
   import { elapsed } from "./organize.ts";
   import { groupTodos, isEmptyBoard, isFinished, linkChip, planProgress, planTotals, planWait, treeRows, type TreeRow, type TreeView } from "./board.ts";
   import { store } from "./store.svelte.ts";
+  import { api } from "./api.ts";
   import { ui } from "./ui.svelte.ts";
   import { ChatDuties, dutiesCount } from "./duties.svelte.ts";
   import DutyList from "./DutyList.svelte";
@@ -44,6 +45,14 @@
   const workingCount = $derived(agents.filter(agent => agent.state === "working").length);
   const agentsCount = $derived(workingCount ? `${workingCount} running` : agents.length ? String(agents.length) : "");
   const agentsOpen = $derived(ui.boardCards.agents ?? true);
+  /** The server reads the agents' tok/s only while a page shows this card open (api.ts `ratesWatch`), so a hidden tab asks for none. */
+  let pageShown = $state(document.visibilityState === "visible");
+  $effect(() => {
+    const sync = () => { pageShown = document.visibilityState === "visible"; };
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  });
+  $effect(() => { if (agentsOpen && pageShown) return api.ratesWatch(id); });
   /** How long since the agent last did anything, on the minute. */
   const agentAge = (agent: ChatAgent): string => { const at = Date.parse(agent.lastActivityAt ?? ""); return at ? elapsed(Math.max(0, now - at)) : ""; };
   /** "48 tok/s", one decimal under 10. */

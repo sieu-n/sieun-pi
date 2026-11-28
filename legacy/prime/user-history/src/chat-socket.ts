@@ -9,7 +9,8 @@ import type { ThreadHave } from "./shared/types.ts";
  *
  * The upgrade URL may name the first subscriptions (`parseUrlSubscriptions`), so a fresh page's first frames need no subscribe round trip.
  * Client to server: `{ type: "subscribe", sub, feed: "sessions" | "login" | "refresh" | "usage" }` (sessions with `delta: true` for changed rows only, and archived rows only with `archived: true` too), `{ type: "subscribe", sub, feed: "thread", id }` (board changes as deltas with `delta: true`),
- * `{ type: "subscribe", sub, feed: "agents", id }` (the agents of a chat, or of the chat a job belongs to; changed agents only with `delta: true`)
+ * `{ type: "subscribe", sub, feed: "agents", id }` (the agents of a chat, or of the chat a job belongs to; changed agents only with `delta: true`),
+ * `{ type: "subscribe", sub, feed: "rates", id }` (the page shows that chat's Agents card, so its agents get rates; it sends no frames)
  * and `{ type: "unsubscribe", sub }`. `sub` is a number the page picks. Server to client: `{ sub, event, data }` for a feed
  * event, and `{ event: "ping" }` every `pingMs` so proxies keep the socket open and the page can tell a dead socket.
  */
@@ -20,7 +21,7 @@ import type { ThreadHave } from "./shared/types.ts";
  */
 /** A thread feed with `background: true` comes from a page no person waits on (client/feeds.ts `background`): it wakes no dormant chat. */
 export type Feed = { feed: "sessions"; delta?: true; archived?: true; have?: string } | { feed: "login" } | { feed: "refresh" } | { feed: "usage" }
-  | { feed: "thread"; id: string; delta?: true; have?: ThreadHave; background?: true } | { feed: "agents"; id: string; delta?: true; have?: string };
+  | { feed: "thread"; id: string; delta?: true; have?: ThreadHave; background?: true } | { feed: "agents"; id: string; delta?: true; have?: string } | { feed: "rates"; id: string };
 export type FeedSend = (event: string, data: unknown) => void;
 /** Starts one feed. A thread feed opens the thread first, so it may resolve later; the returned function stops it. */
 export type FeedSubscriber = (feed: Feed, send: FeedSend) => (() => void) | Promise<() => void>;
@@ -61,6 +62,7 @@ function parseValue(value: unknown): { type: "subscribe"; sub: number; feed: Fee
     const have = message.delta === true && typeof message.have === "string" ? message.have : undefined;
     return { type: "subscribe", sub, feed: { feed: "agents", id: message.id, ...(message.delta === true ? { delta: true } : {}), ...(have ? { have } : {}) } };
   }
+  if (message.feed === "rates" && typeof message.id === "string" && message.id.length <= 512) return { type: "subscribe", sub, feed: { feed: "rates", id: message.id } };
   return { type: "reject", sub, message: `Unknown feed: ${String(message.feed).slice(0, 40)}.` };
 }
 

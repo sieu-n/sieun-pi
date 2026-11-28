@@ -108,13 +108,49 @@ export function ratesSql(spanMs: number, end: number, ids: readonly string[] | n
   GROUP BY session HAVING isFinite(value)`;
 }
 
-/** Output tokens per second of generation time per session id: over the last minute (live), else over the last 24 h. */
-export async function sessionRates(otel: Otel, sessionIds: readonly string[], now = Date.now()): Promise<Record<string, TokenRate>> {
-  const ids = [...new Set(sessionIds)].filter(id => /^[\w-]+$/.test(id));
-  if (!ids.length) return {};
-  const [live, longer] = await Promise.all([otel.rows(ratesSql(MINUTE, now, ids)), otel.rows(ratesSql(RATE_FALLBACK_MS, now, ids))]);
-  const rates: Record<string, TokenRate> = {};
-  for (const sample of samples(longer)) if (sample.labels.session) rates[sample.labels.session] = { tps: Math.round(sample.value * 10) / 10, live: false };
-  for (const sample of samples(live)) if (sample.labels.session) rates[sample.labels.session] = { tps: Math.round(sample.value * 10) / 10, live: true };
-  return rates;
+/**
+ * How long a session's 24 h rate is kept. The 24 h window slides, so a kept rate drifts by what left the window in this time. Until 11-29 the
+ * chat asked the 24 h rate with every live read, 1,667 times an hour, and those reads were 19.4 of the 19.9 GB the chat's rate reads took an
+ * hour from prod ClickHouse (query_log, 11-28 17:30 to 18:30 UTC).
+ */
+export const RATE_FALLBACK_KEEP_MS = 3_600_000;
+/**
+ * A kept 24 h rate holds only while live reads cover its session at most this far apart: output the session made between two such reads lands
+ * in the second one's minute even when its point reaches ClickHouse up to 30 s late, and a session with output drops its kept rate.
+ */
+const COVERED_MS = MINUTE / 2;
+
+/** One session's 24 h rate as last read (null when it had none), when it was read, and the last live read that covered the session. */
+type Kept = { tps: number | null; at: number; covered: number };
+const tenths = (value: number): number => Math.round(value * 10) / 10;
+
+/**
+ * Output tokens per second of generation time per session id: over the last minute (live), else over the last 24 h. Each call reads the
+ * live minute, and the 24 h rate only for the sessions with no live rate and no kept one (`Kept`); a session with a live rate drops its kept
+ * one, because its 24 h rate moves.
+ */
+export function sessionRates(otel: Otel): (sessionIds: readonly string[], now?: number) => Promise<Record<string, TokenRate>> {
+  const kept = new Map<string, Kept>();
+  return async (sessionIds, now = Date.now()) => {
+    const ids = [...new Set(sessionIds)].filter(id => /^[\w-]+$/.test(id));
+    if (!ids.length) return {};
+    const rates: Record<string, TokenRate> = {};
+    for (const sample of samples(await otel.rows(ratesSql(MINUTE, now, ids)))) if (sample.labels.session) rates[sample.labels.session] = { tps: tenths(sample.value), live: true };
+    for (const id of ids) {
+      const held = kept.get(id);
+      if (held && (rates[id] || now - held.covered > COVERED_MS || now - held.at >= RATE_FALLBACK_KEEP_MS)) kept.delete(id);
+      else if (held) held.covered = now;
+    }
+    for (const [id, held] of kept) if (now - held.at >= RATE_FALLBACK_KEEP_MS) kept.delete(id);
+    const missing = ids.filter(id => !rates[id] && !kept.has(id));
+    if (missing.length) {
+      const longer = new Map(samples(await otel.rows(ratesSql(RATE_FALLBACK_MS, now, missing))).map(sample => [sample.labels.session, sample.value]));
+      for (const id of missing) kept.set(id, { tps: longer.has(id) ? tenths(longer.get(id)!) : null, at: now, covered: now });
+    }
+    for (const id of ids) {
+      const held = kept.get(id);
+      if (!rates[id] && held && held.tps !== null) rates[id] = { tps: held.tps, live: false };
+    }
+    return rates;
+  };
 }

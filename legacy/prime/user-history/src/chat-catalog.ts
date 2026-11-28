@@ -784,8 +784,14 @@ export function mainThreadBusy(now: () => number = () => loopPerformance.now(), 
   };
 }
 
-/** How often a working agent's output rate is read again and pushed with the rows; the usage feed's own cadence. */
+/** How often the rows go out again while an agent works or waits in a queue, so its pulse and its queue place stay current (`scheduleRates`). */
 export const RATES_MS = 2000;
+/**
+ * How often the Agents card's rates are read again from prod otel: Prime's counters land there every 10 s (11-29, one session's points on
+ * us-metal02 were 10 to 15 s apart), so a read every RATES_MS repeated the last one four times in five. Until 11-29 the chat read them every
+ * RATES_MS for every chat's agents, 3,334 queries an hour, with or without a page showing a card.
+ */
+export const LIVE_RATE_MS = 10_000;
 
 /**
  * Whether a session the rows lack may still be too new for them, so a lookup lists this box's roster again before it answers: one whose UUIDv7
@@ -827,6 +833,8 @@ export class Catalog {
   /** Stores a chat's step owners' session ids on its board (`stepSessions`), once the backend wires the board store; it never rejects. The default stores none. */
   linkSessions: (chatId: string, links: ReadonlyMap<string, { job: string; sessionId: string }>) => Promise<void> = async () => {};
   private rates: { key: string; at: number; value: Record<string, TokenRate> } | undefined;
+  /** The ids of the chats or job sessions whose Agents card a page shows now, with how many pages show each (`wantRates`). */
+  private readonly ratesWanted = new Map<string, number>();
   private ratesTimer: ReturnType<typeof setTimeout> | undefined;
   private summaries = new Map<string, SessionSummary>();
   private childSummaries: SessionSummary[] = [];
@@ -1228,7 +1236,8 @@ export class Catalog {
         else row.unread = false;
       }
     }
-    const rates = this.ratesFor(chatRows.flatMap(({ row }) => (row.agents ?? []).flatMap(agent => agent.sessionId ? [agent.sessionId] : [])), now);
+    const shown = chatRows.filter(({ row }) => this.ratesWanted.has(row.id) || row.agents?.some(agent => agent.sessionId && this.ratesWanted.has(agent.sessionId)));
+    const rates = this.ratesFor(shown.flatMap(({ row }) => (row.agents ?? []).flatMap(agent => agent.sessionId ? [agent.sessionId] : [])), now);
     const queued = await wait(queuedRead);
     const wakes = await wait(wakesRead);
     // A run that waits in pi-pool's turn queue or for an account emits nothing, so its pulse says why instead of reading stalled. A chat row
@@ -1427,24 +1436,46 @@ export class Catalog {
   }
 
   /**
-   * Output rates per session from prod otel (src/usage/otel.ts sessionRates), asked at most once per RATES_MS for the same ids; nothing when no source is wired. A
-   * projection never waits for the answer: it takes the last answer and asks again in the background, and the next frame, which comes within
-   * RATES_MS while an agent works (`scheduleRates`), carries the new one. On 10-18 a scratch serve at the live rate waited about 225 ms for
-   * the usage worker on every fourth projection, and those waits were the projections' whole 90th percentile (300 ms against 60 ms median).
+   * Output rates per session from prod otel (src/usage/otel.ts sessionRates) for the agents of the chats whose Agents card a page shows, asked
+   * at most once per LIVE_RATE_MS for the same ids; nothing when no source is wired or no card shows. A projection never waits for the answer:
+   * it takes the last answer and asks again in the background, and an answer that differs from the last one sends a new frame. On 10-18 a
+   * scratch serve at the live rate waited about 225 ms for the usage worker on every fourth projection, and those waits were the projections'
+   * whole 90th percentile (300 ms against 60 ms median).
    */
   private ratesFor(sessionIds: string[], now: number): Record<string, TokenRate> {
     const ids = [...new Set(sessionIds)].sort();
     const key = ids.join(",");
     const known = this.rates;
-    if (!this.ratesReading && !(known && known.key === key && now - known.at < RATES_MS)) {
+    if (!this.ratesReading && !(known && known.key === key && now - known.at < LIVE_RATE_MS)) {
       const reading = this.ratesReading = (ids.length ? this.ratesSource(ids).catch(() => ({})) : Promise.resolve({}))
-        .then(value => { this.rates = { key, at: now, value }; }).finally(() => { if (this.ratesReading === reading) this.ratesReading = undefined; });
+        .then(value => {
+          const changed = JSON.stringify(value) !== JSON.stringify(known?.value ?? {});
+          this.rates = { key, at: now, value };
+          if (changed && !this.closed) void this.emit();
+        }).finally(() => { if (this.ratesReading === reading) this.ratesReading = undefined; });
     }
     return known?.value ?? {};
   }
+
+  /**
+   * A page shows the Agents card of `id`, a chat or a job session of one (client BoardPanel.svelte), until the returned function runs. Only
+   * these chats' agents get rates, so prod otel is asked nothing while no page shows a card.
+   */
+  wantRates(id: string): () => void {
+    this.ratesWanted.set(id, (this.ratesWanted.get(id) ?? 0) + 1);
+    void this.emit();
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      const left = (this.ratesWanted.get(id) ?? 1) - 1;
+      if (left > 0) this.ratesWanted.set(id, left);
+      else this.ratesWanted.delete(id);
+    };
+  }
   private ratesReading: Promise<void> | undefined;
 
-  /** While an agent of a chat works, the rows go out again every RATES_MS with fresh rates; the timer stops once nothing works. */
+  /** While an agent of a chat works, the rows go out again every RATES_MS; the timer stops once nothing works. */
   private scheduleRates(working: boolean): void {
     if (!working || this.ratesTimer || this.closed || this.listeners.size === 0) return;
     this.ratesTimer = setTimeout(() => { this.ratesTimer = undefined; void this.emit(); }, RATES_MS);

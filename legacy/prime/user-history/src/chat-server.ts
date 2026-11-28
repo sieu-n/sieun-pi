@@ -533,6 +533,7 @@ export async function startChatServer({ backend, bundle, port, listenFd = null, 
         if (text !== sent) { sent = text; send("agents", view); }
       });
     }
+    if (feed.feed === "rates") return backend.catalog.wantRates(feed.id);
     if (feed.feed === "login") return logins.subscribe(login => send("login", login));
     if (feed.feed === "refresh") return refreshes.subscribe(refresh => send("refresh", refresh));
     if (feed.feed === "usage") {

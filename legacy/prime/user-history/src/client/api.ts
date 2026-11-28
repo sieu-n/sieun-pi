@@ -3,7 +3,7 @@ import type { AccountAction, AccountLogin, AgentQueueInput, AgentQueuePool, Agen
 import type { NewChatSettings } from "../shared/start-skill.ts";
 import type { OutboxAccepted } from "../shared/outbox.ts";
 import { type PromptFrame, type PromptView, withTexts } from "../shared/prompt-view.ts";
-import { subscribeFeed } from "./feeds.ts";
+import { background, subscribeFeed } from "./feeds.ts";
 import type { MessageKey } from "../shared/message-key.ts";
 import type { ThreadSide } from "../shared/thread-side.ts";
 import { agentsHave, applyAgentsFrame, applySessionsDelta, sessionsHave, type AgentsDelta, type AgentsView } from "../shared/sessions-delta.ts";
@@ -92,6 +92,13 @@ export const api = {
       view = applyAgentsFrame(view, data as AgentsView | AgentsDelta);
       onView(view);
     });
+  },
+  /**
+   * Tells the server the page shows the Agents card of `id`, a chat or a job's session, until the returned function runs, so that chat's agents
+   * get rates from prod otel (chat-catalog.ts `wantRates`). A page no person waits on (`background`) asks for none.
+   */
+  ratesWatch(id: string): () => void {
+    return background ? () => {} : subscribeFeed({ feed: "rates", id }, () => {});
   },
   /** `onSide` gets the feed's `side` frames: what the view shows beside the messages, pushed after the snapshot (shared/thread-side.ts). */
   threadStream(id: string, onEvent: (event: ThreadEvent) => void, onError: () => void, onSide: (side: ThreadSide) => void = () => {}, have: () => ThreadHave | undefined = () => undefined): () => void {

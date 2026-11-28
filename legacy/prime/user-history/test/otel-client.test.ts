@@ -28,20 +28,21 @@ async function grafana(answer: (sql: string) => Record<string, unknown[]>, statu
   return { asked, otel: grafanaOtel(config), close: () => server.close() };
 }
 
-test("the Agents card's rates read Prime's session counters from prod otel, the last minute over the last 24 h", async () => {
+test("the Agents card's rates read Prime's session counters from prod otel, the last minute, else the last 24 h", async () => {
   const { asked, otel, close } = await grafana(sql => sql.includes("toInt64(1795593540000)")
     ? { session: ["a"], value: [41.26] }
     : { session: ["a", "b"], value: [30, 12.04] });
   try {
-    const rates = await sessionRates(otel, ["a", "b", "a; DROP"], Date.parse("2026-11-25T08:00:00Z"));
+    const rates = await sessionRates(otel)(["a", "b", "a; DROP"], Date.parse("2026-11-25T08:00:00Z"));
     assert.deepEqual(rates, { a: { tps: 41.3, live: true }, b: { tps: 12, live: false } });
     assert.equal(asked.length, 2);
     for (const { auth, uid, sql } of asked) {
       assert.equal(auth, "Bearer viewer");
       assert.equal(uid, "grafana_clickhouse");
       assert.match(sql, /ServiceName = 'prime-agent' AND ResourceAttributes\['deployment\.environment\.name'\] = 'shared'/);
-      assert.match(sql, /Attributes\['session'\] IN \('a', 'b'\)/, "an id that is no session id is never asked");
     }
+    assert.match(asked[0]!.sql, /Attributes\['session'\] IN \('a', 'b'\)/, "an id that is no session id is never asked");
+    assert.match(asked[1]!.sql, /Attributes\['session'\] IN \('b'\)/, "the 24 h rate is asked only for a session with no live rate");
   } finally { close(); }
 });
 

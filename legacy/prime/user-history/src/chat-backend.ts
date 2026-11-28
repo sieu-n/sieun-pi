@@ -382,8 +382,7 @@ export async function createChatBackend(options: { socketPath?: string; dataDir?
   // reads Prime's own counters in prod otel (src/usage/otel.ts); neither is queried until a page subscribes or the Agents card asks for rates.
   const grafana = join(sharedDataDir(dataDir), "grafana-alerts.json");
   const usage = new Usage(grafanaStore(grafana), Date.now, line => process.stderr.write(`${line}\n`));
-  const otel = grafanaOtel(grafana);
-  catalog.ratesSource = ids => sessionRates(otel, ids);
+  catalog.ratesSource = sessionRates(grafanaOtel(grafana));
   catalog.queueSource = async () => (await queued()).queued;
   catalog.accountWaitSource = (asks, now) => treeAccountWaits(asks, now);
   catalog.wakesSource = now => pendingWakes(join(dataDir, "wakes"), now);
