@@ -13,12 +13,15 @@ const MINUTE = 60_000;
 const START = Date.parse("2026-11-29T05:00:00Z");
 
 /** A prod otel that answers the 60 s window from `live` and the 24 h window from `day`, and logs each query's window in ms. */
-function fakeOtel(live: () => Row[], day: () => Row[]): Otel & { spans: number[] } {
+function fakeOtel(live: () => Row[], day: () => Row[]): Otel & { spans: number[]; sql: string[] } {
   const spans: number[] = [];
+  const sql: string[] = [];
   return {
     spans,
-    async rows(sql) {
-      const [from, to] = [...sql.matchAll(/toInt64\((\d+)\)/g)].map(match => Number(match[1]));
+    sql,
+    async rows(text) {
+      sql.push(text);
+      const [from, to] = [...text.matchAll(/toInt64\((\d+)\)/g)].map(match => Number(match[1]));
       const span = to! - from!;
       spans.push(span);
       return span === MINUTE ? live() : day();
@@ -114,4 +117,18 @@ test("a kept 24 h rate is read again after a live minute, a gap in the live read
 
   for (let step = 0; step < 360; step++) await read(["job"], now += 10_000);
   assert.equal(dayReads(), 4, "an hour later the 24 h rate is read again");
+});
+
+test("a kept 24 h rate ends when its first counter change leaves the window", async () => {
+  const start = START;
+  const otel = fakeOtel(() => [], () => [{ session: "job", value: 12.04, moves: start - 86_400_000 + 5 * MINUTE }]);
+  const read = sessionRates(otel);
+  let now = start;
+  await read(["job"], now);
+  for (let step = 0; step < 29; step++) await read(["job"], now += 10_000);
+  assert.equal(otel.spans.filter(span => span !== MINUTE).length, 1, "kept for the first 4 min 50 s");
+  await read(["job"], now += 10_000);
+  assert.equal(otel.spans.filter(span => span !== MINUTE).length, 2, "read again at 5 min, when the step leaves the window");
+  assert.match(otel.sql.at(-1)!, /minIf\(moves, moves > 0\)/);
+  assert.doesNotMatch(otel.sql[0]!, /moves/, "the live minute asks no moves");
 });

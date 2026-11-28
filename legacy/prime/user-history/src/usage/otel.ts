@@ -85,11 +85,17 @@ const at = (ms: number): string => `fromUnixTimestamp64Milli(toInt64(${Math.roun
  * SQL of each series' rise over (from, to], as Prometheus increase() counts it without its extrapolation to the window's edges: the sum of a
  * series' steps up, where a step down is a restart that counts the new value. A series is one MetricName, ResourceAttributes and Attributes,
  * so a restarted sender with a new service.instance.id is a new series. Columns: metric, resource, attributes, rise. `table` is sum for a
- * counter and gauge for a counter a scrape writes untyped, such as node_vmstat_oom_kill.
+ * counter and gauge for a counter a scrape writes untyped, such as node_vmstat_oom_kill. With `firstMove` a column `moves` adds the time in
+ * epoch ms of the point before the series' first change in the window, 0 when it never changes: the rise stays the same until the window's
+ * start passes that point.
  */
-export function risesSql({ service, metrics, from, to, where = "", table = "sum" }: { service: string; metrics: readonly string[]; from: number; to: number; where?: string; table?: "sum" | "gauge" }): string {
+export function risesSql({ service, metrics, from, to, where = "", table = "sum", firstMove = false }: { service: string; metrics: readonly string[]; from: number; to: number; where?: string; table?: "sum" | "gauge"; firstMove?: boolean }): string {
+  const points = firstMove
+    ? `arraySort(p -> p.1, groupArray((TimeUnix, Value))) AS timed, arrayMap(p -> p.2, timed) AS points,
+    arrayFirstIndex(d -> d != 0, arrayDifference(points)) AS changed, if(changed > 1, toInt64(toUnixTimestamp(timed[changed - 1].1)) * 1000, 0) AS moves,`
+    : "arrayMap(p -> p.2, arraySort(p -> p.1, groupArray((TimeUnix, Value)))) AS points,";
   return `SELECT MetricName AS metric, ResourceAttributes AS resource, Attributes AS attributes,
-    arrayMap(p -> p.2, arraySort(p -> p.1, groupArray((TimeUnix, Value)))) AS points,
+    ${points}
     arraySum(arrayMap((d, v) -> if(d < 0, v, d), arrayDifference(points), points)) AS rise
   FROM otel.otel_metrics_${table}
   WHERE ServiceName = ${quote(service)} AND ResourceAttributes['deployment.environment.name'] = 'shared'
@@ -99,19 +105,19 @@ export function risesSql({ service, metrics, from, to, where = "", table = "sum"
 
 /**
  * Output tokens per second of generation time per session over the `spanMs` before `end`, of `ids` or of every session; a session with no
- * generation time in the window has no rate.
+ * generation time in the window has no rate. With `firstMove` a column `moves` adds the earliest `moves` of the session's series (risesSql),
+ * so the caller knows until when the rate holds as the window slides with no new output.
  */
-export function ratesSql(spanMs: number, end: number, ids: readonly string[] | null): string {
+export function ratesSql(spanMs: number, end: number, ids: readonly string[] | null, firstMove = false): string {
   const where = ids ? `Attributes['session'] IN (${ids.map(quote).join(", ")})` : "";
-  return `SELECT attributes['session'] AS session, toFloat64(sumIf(rise, metric = '${SESSION_OUTPUT}') / sumIf(rise, metric = '${SESSION_SECONDS}')) AS value
-  FROM (${risesSql({ service: PRIME, metrics: [SESSION_OUTPUT, SESSION_SECONDS], from: end - spanMs, to: end, where })})
+  return `SELECT attributes['session'] AS session, toFloat64(sumIf(rise, metric = '${SESSION_OUTPUT}') / sumIf(rise, metric = '${SESSION_SECONDS}')) AS value${firstMove ? ", toFloat64(minIf(moves, moves > 0)) AS moves" : ""}
+  FROM (${risesSql({ service: PRIME, metrics: [SESSION_OUTPUT, SESSION_SECONDS], from: end - spanMs, to: end, where, firstMove })})
   GROUP BY session HAVING isFinite(value)`;
 }
 
 /**
- * How long a session's 24 h rate is kept. The 24 h window slides, so a kept rate drifts by what left the window in this time. Until 11-29 the
- * chat asked the 24 h rate with every live read, 1,667 times an hour, and those reads were 19.4 of the 19.9 GB the chat's rate reads took an
- * hour from prod ClickHouse (query_log, 11-28 17:30 to 18:30 UTC).
+ * The longest a session's 24 h rate is kept. Until 11-29 the chat asked the 24 h rate with every live read, 1,667 times an hour, and those
+ * reads were 19.4 of the 19.9 GB the chat's rate reads took an hour from prod ClickHouse (query_log, 11-28 17:30 to 18:30 UTC).
  */
 export const RATE_FALLBACK_KEEP_MS = 3_600_000;
 /**
@@ -120,14 +126,17 @@ export const RATE_FALLBACK_KEEP_MS = 3_600_000;
  */
 const COVERED_MS = MINUTE / 2;
 
-/** One session's 24 h rate as last read (null when it had none), when it was read, and the last live read that covered the session. */
-type Kept = { tps: number | null; at: number; covered: number };
+/**
+ * One session's 24 h rate as last read (null when it had none), the time it ends: an hour after the read, or sooner when the window's start
+ * passes the session's first counter change in it (ratesSql `moves`), and the last live read that covered the session.
+ */
+type Kept = { tps: number | null; until: number; covered: number };
 const tenths = (value: number): number => Math.round(value * 10) / 10;
 
 /**
  * Output tokens per second of generation time per session id: over the last minute (live), else over the last 24 h. Each call reads the
  * live minute, and the 24 h rate only for the sessions with no live rate and no kept one (`Kept`); a session with a live rate drops its kept
- * one, because its 24 h rate moves.
+ * one, because its 24 h rate moves. A kept rate equals the one a fresh read would give.
  */
 export function sessionRates(otel: Otel): (sessionIds: readonly string[], now?: number) => Promise<Record<string, TokenRate>> {
   const kept = new Map<string, Kept>();
@@ -138,14 +147,21 @@ export function sessionRates(otel: Otel): (sessionIds: readonly string[], now?: 
     for (const sample of samples(await otel.rows(ratesSql(MINUTE, now, ids)))) if (sample.labels.session) rates[sample.labels.session] = { tps: tenths(sample.value), live: true };
     for (const id of ids) {
       const held = kept.get(id);
-      if (held && (rates[id] || now - held.covered > COVERED_MS || now - held.at >= RATE_FALLBACK_KEEP_MS)) kept.delete(id);
+      if (held && (rates[id] || now - held.covered > COVERED_MS)) kept.delete(id);
       else if (held) held.covered = now;
     }
-    for (const [id, held] of kept) if (now - held.at >= RATE_FALLBACK_KEEP_MS) kept.delete(id);
+    for (const [id, held] of kept) if (now >= held.until) kept.delete(id);
     const missing = ids.filter(id => !rates[id] && !kept.has(id));
     if (missing.length) {
-      const longer = new Map(samples(await otel.rows(ratesSql(RATE_FALLBACK_MS, now, missing))).map(sample => [sample.labels.session, sample.value]));
-      for (const id of missing) kept.set(id, { tps: longer.has(id) ? tenths(longer.get(id)!) : null, at: now, covered: now });
+      const read = new Map((await otel.rows(ratesSql(RATE_FALLBACK_MS, now, missing, true))).flatMap(row => {
+        const value = Number(row.value);
+        const moves = Number(row.moves);
+        return typeof row.session === "string" && row.value !== null && Number.isFinite(value) ? [[row.session, { value, moves: moves > 0 ? moves : null }] as const] : [];
+      }));
+      for (const id of missing) {
+        const row = read.get(id);
+        kept.set(id, { tps: row ? tenths(row.value) : null, until: Math.min(now + RATE_FALLBACK_KEEP_MS, row?.moves ? row.moves + RATE_FALLBACK_MS : Infinity), covered: now });
+      }
     }
     for (const id of ids) {
       const held = kept.get(id);
