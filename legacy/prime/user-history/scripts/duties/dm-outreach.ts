@@ -5,10 +5,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { DutyMetric, FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
-import { REPO, SOURCE_DEADLINE_MS, grafanaClient, prodReader, readGrafanaAuth, settle, unmeasuredFlag, utc } from "./estate-reads.ts";
+import { PG, REPO, SOURCE_DEADLINE_MS, grafanaClient, prodReader, readGrafanaAuth, settle, sqlRows, unmeasuredFlag, utc } from "./estate-reads.ts";
+import { PROD_KEY_CMD } from "./portal-parity.ts";
 
 /**
- * The api portal vp chat's "DM outreach works" precheck (`node --import tsx scripts/duties/dm-outreach.ts`). No model call, reads only, sends nothing.
+ * The api portal vp chat's "DM outreach works" precheck (`node --import tsx scripts/duties/dm-outreach.ts`). No model call. Its one write is
+ * a daily probe DM between two of our own Instagram accounts.
  * It answers what the owner checks by hand on https://api.virev.ai/playground/dm-playground: can a new conversation go out, does the page say so, and do sends go out.
  * 1. It reads `sendable_now` from the prod crawler's GET /ops/engage/health: the accounts the outreach claim can take whose exit passes the send's
  *    stored egress admission. On 11-20 at 18:34Z prod held 58 active accounts and no paid proxy, so no send could go out, while the census sum this
@@ -19,6 +21,13 @@ import { REPO, SOURCE_DEADLINE_MS, grafanaClient, prodReader, readGrafanaAuth, s
  * 3. It reads prod ig_engage_messages through Grafana's estate_pg_prod (estate-reads.ts prodReader): outbound rows of the last 24 h whose
  *    status is failed or delivery_unknown. A daily_send_limit_reached refusal writes no row (fleet/budget charges before the row), and the query
  *    leaves one out if it ever does. When 24 h hold no send, it judges every send of the last 7 days instead.
+ * 0. Before those reads it sends one probe DM through prod's POST https://api.virev.ai/v1/instagram/dm/outreach with the house org
+ *    org_virev_d2_monitoring's key, then reads it back with Check conversation, so the 24 h read always holds a send. Prod sent 3 DMs in the
+ *    30 days to 11-29 and none after 11-02, so d3 read not measured every day. The crawler picks the sender from prod's engage pool. The
+ *    recipient is a staging engage account: our account store holds its row, its purchase batch and a login we made (credential_generation),
+ *    and prod's claim cannot take it as its own sender. The client_token d3-probe-<UTC day>-<handle> makes a rerun on the same day free and
+ *    silent. Instagram allows one message request until the person accepts (crawler errors.py RecipientRequestPendingError), so each day
+ *    takes the staging account the probe reached longest ago, and a recipient-side refusal moves on to the next one.
  *
  * Targets in dm-outreach.duty.json (the JSON cannot hold comments):
  * - sending_available >= 1: 1 when sendable_now is at least 1, the owner's p17 done line of a customer who can start a conversation.
@@ -39,15 +48,25 @@ export const DAILY_LIMIT_CODE = "daily_send_limit_reached";
 export type Sending = "available" | "paused" | "unknown";
 export type SendWindow = "24 hours" | "7 days";
 export interface FailedSend { id: number; status: string; code: string; at: number }
-export type Source = "prod deployment" | "prod sendingState" | "crawler engage health" | "prod sends";
+export type Source = "prod deployment" | "prod sendingState" | "crawler engage health" | "prod sends" | "probe";
 export const FEEDS: Readonly<Record<Source, readonly string[]>> = {
+  "probe": [],
   "prod deployment": [],
   "prod sendingState": [],
   "crawler engage health": ["sending_available", "sendable_accounts"],
   "prod sends": ["failed_sends_24h"],
 };
+/** A staging engage account the probe may write to, with the account store facts that prove it is ours. */
+export interface ProbeTarget { id: number; username: string; batch: string; generation: number }
+/** A d3 probe DM that prod's outreach already took: its client_token and its created_at in ms. */
+export interface PastProbe { token: string; at: number }
+export type Probe =
+  | { kind: "sent"; to: ProbeTarget; token: string; at: number; from?: string; status: string; arrived: boolean; conversation: number }
+  | { kind: "refused"; to: ProbeTarget; token: string; at: number; status: number; code: string; refusals: string[] }
+  | { kind: "skipped"; at: number; reason: string };
 export interface DmData {
   now: number;
+  probe?: Probe;
   sha?: string;
   sending?: Sending;
   sendable?: number;
@@ -134,6 +153,69 @@ export function failedOf(tsv: string): FailedSend[] {
   });
 }
 
+// ---- the daily probe ----
+
+export const PROBE_PREFIX = "d3-probe-";
+/** Instagram's answers about the person, not our send path: the next of our accounts may still take the day's probe (dm.ts DM_FAILURES). */
+export const RECIPIENT_REFUSALS: ReadonlySet<string> = new Set(["recipient_pending", "recipient_not_found", "message_undeliverable"]);
+export const probeDay = (now: number): string => new Date(now).toISOString().slice(0, 10);
+export const probeToken = (day: string, handle: string): string => `${PROBE_PREFIX}${day}-${handle}`;
+/** The handle a probe token names: d3-probe-2026-11-29-yumekaakiho is yumekaakiho. */
+export const probeHandle = (token: string): string => token.slice(PROBE_PREFIX.length + "YYYY-MM-DD-".length);
+export const probeText = (day: string): string => `virev d3 daily DM check ${day} (internal test between our own accounts, please ignore)`;
+
+/**
+ * Our staging engage accounts: bought in a batch we hold (source_batch), logged in by our crawler (credential_generation) and holding a
+ * valid Instagram browser jar of that login (ig_engage_browser_jars). Rows: id, username, source_batch, credential_generation.
+ */
+export const ourAccountsSql = `select a.id, a.username, a.source_batch, a.credential_generation from ig_engage_accounts a
+where a.world = 'staging' and a.status = 'active' and a.credential_generation > 0 and coalesce(a.source_batch, '') <> ''
+  and exists (select 1 from ig_engage_browser_jars j where j.account_id = a.id and j.valid) order by a.id`;
+/** The prod accounts an outreach claim can take as its sender. */
+export const prodSendersSql = `select lower(username) from ig_engage_accounts where world = 'prod' and status = 'active'`;
+export const pastProbesSql = `select client_token, round(extract(epoch from created_at) * 1000) from ig_engage_messages
+where direction = 'out' and client_token like '${PROBE_PREFIX}%' order by created_at`;
+export const probeSenderSql = (token: string) => `select a.username from ig_engage_messages m join ig_engage_accounts a on a.id = m.account_id
+where m.client_token = '${token.replace(/'/g, "''")}' order by m.id desc limit 1`;
+
+export function ourAccountsOf(rows: readonly Record<string, unknown>[]): ProbeTarget[] {
+  return rows.map(row => {
+    const [id, username, batch, generation] = [Number(row.id), String(row.username ?? "").toLowerCase(), String(row.source_batch ?? ""), Number(row.credential_generation)];
+    if (!Number.isFinite(id) || !/^[a-z0-9._]{1,30}$/.test(username) || !batch || !(generation > 0)) throw new Error(`probe: unexpected staging account row ${JSON.stringify(row).slice(0, 120)}`);
+    return { id, username, batch, generation };
+  });
+}
+
+export function pastProbesOf(tsv: string): PastProbe[] {
+  return tsv.split("\n").filter(line => line.trim()).map(line => {
+    const [token = "", at = ""] = line.split("\t");
+    if (!token.startsWith(PROBE_PREFIX) || !Number.isFinite(Number(at))) throw new Error(`probe: unexpected past probe row ${line.slice(0, 80)}`);
+    return { token, at: Number(at) };
+  });
+}
+
+/**
+ * The accounts the day's probe tries, in order. A probe already taken today keeps its recipient, so a rerun replays the same client_token.
+ * Otherwise every account of ours that prod cannot send from, the one the probe reached longest ago (or never) first.
+ */
+export function probeRecipients(day: string, ours: readonly ProbeTarget[], prodSenders: ReadonlySet<string>, past: readonly PastProbe[]): ProbeTarget[] {
+  const open = ours.filter(account => !prodSenders.has(account.username));
+  const today = past.find(probe => probe.token.startsWith(`${PROBE_PREFIX}${day}-`));
+  if (today) return open.filter(account => account.username === probeHandle(today.token));
+  const last = new Map<string, number>();
+  for (const probe of past) last.set(probeHandle(probe.token), Math.max(last.get(probeHandle(probe.token)) ?? 0, probe.at));
+  return [...open].sort((a, b) => (last.get(a.username) ?? 0) - (last.get(b.username) ?? 0) || a.id - b.id);
+}
+
+const ours = (to: ProbeTarget) => `${to.username} (our staging engage account ${to.id}, batch ${to.batch.split("/")[0]}, valid login jar, generation ${to.generation})`;
+
+/** The probe's one line: "probe DM <from> to <to> at <time>: sent/arrived". */
+export function probeExcerpt(probe: Probe): string {
+  if (probe.kind === "skipped") return `probe DM not sent at ${utc(probe.at)}: ${probe.reason}`;
+  if (probe.kind === "refused") return `probe DM to ${ours(probe.to)} at ${utc(probe.at)}: refused ${probe.status} ${probe.code}, nothing sent${probe.refusals.length ? `; before it ${probe.refusals.join(", ")}` : ""}`;
+  return `probe DM ${probe.from ?? "an unread sender"} to ${ours(probe.to)} at ${utc(probe.at)}: ${probe.status === "sent" ? "sent" : `status ${probe.status}`}, ${probe.arrived ? "arrived" : "not arrived"} (conversation ${probe.conversation}, ${probe.token})`;
+}
+
 /** The duty's metrics and flags from what the sources returned. */
 export function report(data: DmData, dutyMetrics: readonly DutyMetric[]): PrecheckOutput & { n: Record<string, number> } {
   const at = data.now;
@@ -144,6 +226,7 @@ export function report(data: DmData, dutyMetrics: readonly DutyMetric[]): Preche
     for (const key of FEEDS[error.source]) unmeasured.add(key);
     flagged.push({ at, kind: "source_error", excerpt: `${error.source}: ${error.message}`.slice(0, 300) });
   }
+  if (data.probe) flagged.push({ at, kind: "probe", excerpt: probeExcerpt(data.probe).slice(0, 300) });
   const sha = data.sha?.slice(0, 10) ?? "unknown";
   if (data.sendable !== undefined) {
     metrics.sending_available = data.sendable >= 1 ? 1 : 0;
@@ -182,12 +265,67 @@ const sh = (command: string, cwd: string, signal: AbortSignal) => new Promise<st
     error ? reject(new Error(`${error.message.split("\n")[0]} ${String(stderr).trim().slice(-200)}`)) : resolve(stdout));
 });
 
+const PORTAL = "https://api.virev.ai";
+
+/** POSTs or GETs one prod /v1 DM call with the house key: its status, and its `data` on a 2xx or its error body otherwise. */
+async function portal(key: string, path: string, signal: AbortSignal, body?: unknown): Promise<{ status: number; body: Record<string, unknown> | null }> {
+  const response = await fetch(`${PORTAL}${path}`, {
+    method: body === undefined ? "GET" : "POST", signal,
+    headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const answer = await response.json().catch(() => null) as { data?: Record<string, unknown> } & Record<string, unknown> | null;
+  return { status: response.status, body: response.ok ? answer?.data ?? null : answer };
+}
+
+const errorCode = (body: Record<string, unknown> | null): string => String((body?.error as { code?: unknown } | undefined)?.code ?? "no error code");
+
+/**
+ * The day's probe: one Send outreach to the first account of ours that takes it, then Check conversation on it. Every outcome is a Probe,
+ * so a refusal, a missing key or no account of ours reads as an item, never a thrown run.
+ */
+async function sendProbe(now: number, signal: AbortSignal, read: (sql: string) => Promise<string>, staging: (sql: string) => Promise<Record<string, unknown>[]>): Promise<Probe> {
+  const day = probeDay(now);
+  const [rows, senders, past] = await Promise.all([staging(ourAccountsSql), read(prodSendersSql), read(pastProbesSql)]);
+  const targets = probeRecipients(day, ourAccountsOf(rows), new Set(senders.split("\n").map(line => line.trim()).filter(Boolean)), pastProbesOf(past));
+  if (!targets.length) return { kind: "skipped", at: now, reason: "no active staging engage account with our login that prod cannot send from" };
+  const key = process.env.VIREV_API_KEY_PROD_MONITOR?.trim() || (await sh(PROD_KEY_CMD, REPO, signal)).trim();
+  if (!key.startsWith("kb_live_")) return { kind: "skipped", at: now, reason: "no org_virev_d2_monitoring key (VIREV_API_KEY_PROD_MONITOR)" };
+  const refusals: string[] = [];
+  for (const to of targets) {
+    const token = probeToken(day, to.username);
+    const at = Date.now();
+    const sent = await portal(key, "/v1/instagram/dm/outreach", signal, { to: to.username, text: probeText(day), client_token: token });
+    if (sent.status !== 200) {
+      const code = errorCode(sent.body);
+      if (RECIPIENT_REFUSALS.has(code) && to !== targets.at(-1)) { refusals.push(`${to.username} ${code}`); continue; }
+      return { kind: "refused", to, token, at, status: sent.status, code, refusals };
+    }
+    const conversation = Number(sent.body?.id);
+    const checked = await portal(key, `/v1/instagram/dm/conversations/${conversation}`, signal);
+    const messages = (checked.body?.messages ?? sent.body?.messages ?? []) as { client_token?: unknown; status?: unknown; sent_at?: unknown }[];
+    const message = messages.find(one => one.client_token === token);
+    const status = String(message?.status ?? (sent.body?.sent as { status?: unknown } | undefined)?.status ?? "unknown");
+    const from = (await read(probeSenderSql(token)).catch(() => "")).trim().split("\n")[0] || undefined;
+    const sentAt = Date.parse(String(message?.sent_at ?? ""));
+    return { kind: "sent", to, token, at: Number.isFinite(sentAt) ? sentAt : at, ...(from ? { from } : {}), status, arrived: checked.status === 200 && status === "sent", conversation };
+  }
+  return { kind: "skipped", at: now, reason: "no account of ours was left to try" };
+}
+
 async function measure(now: number, signal: AbortSignal): Promise<DmData> {
   const data: DmData = { now, errors: [] };
   const step = async <T>(source: Source, run: () => Promise<T>): Promise<T | undefined> => {
     try { return await run(); } catch (error) { data.errors.push({ source, message: error instanceof Error ? error.message : String(error) }); return undefined; }
   };
   const prod = JSON.parse(await readFile(join(REPO, "apps/specs/envs/prod.json"), "utf8")) as { urls: { crawler: string }; keySources: Record<string, { cmd: string }> };
+  const grafana = async () => grafanaClient(fetch, await readGrafanaAuth(), now, signal);
+  // The probe goes first, so the prod sends read below judges it.
+  const probe = await step("probe", async () => {
+    const query = await grafana();
+    return sendProbe(now, signal, prodReader(query), sql => sqlRows(query, PG.staging, sql));
+  });
+  if (probe) data.probe = probe;
   const [sha, health, failed] = await Promise.all([
     step("prod deployment", async () => {
       const vercel = await import(pathToFileURL(join(REPO, "scripts/repo/env/vercel-blobs.mjs")).href) as {
@@ -207,7 +345,7 @@ async function measure(now: number, signal: AbortSignal): Promise<DmData> {
       return { status: response.status, body };
     }),
     step("prod sends", async () => {
-      const read = prodReader(grafanaClient(fetch, await readGrafanaAuth(), now, signal));
+      const read = prodReader(await grafana());
       const sends = async (window: SendWindow) => {
         const [rows, count] = await Promise.all([read(failedSql(window)), read(sentSql(window))]);
         const [total = "", newest = ""] = count.trim().split("\t");

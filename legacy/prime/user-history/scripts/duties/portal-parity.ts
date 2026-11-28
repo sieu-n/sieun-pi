@@ -60,7 +60,7 @@ const PROD_OPENAPI = "https://api.virev.ai/openapi.json";
  * VIREV_API_KEY_PROD names the demo Cosmetics brands org, whose every live d2 read got 409 crawl_unpaid_paused on 11-23. The key source in apps/specs/envs/prod.json exits 1 since auto-sns-agent 4a68dc4b85 (2026-10-18 11:28Z), which left
  * the 12:36Z run with prod_working_pct -1 and 150 routes unprobed. The key is never printed.
  */
-const PROD_KEY_CMD = "cd apps/api-portal && npx dotenvx get VIREV_API_KEY_PROD_MONITOR -f .env";
+export const PROD_KEY_CMD = "cd apps/api-portal && npx dotenvx get VIREV_API_KEY_PROD_MONITOR -f .env";
 /** The "could not measure" value, the same one auto-sns-agent scripts/duties/ci/ci-guarantees.mjs prints. */
 export const UNMEASURED = 999999;
 /**
