@@ -218,10 +218,11 @@ test("the repo key scan's provider class counts, and a Slack alarm webhook count
 
 // On 10-24 at 04:28Z the share script exited non-zero on a ClickHouse TIMEOUT_EXCEEDED, the precheck wrote through_vent_pct -1 and the
 // runner judged that a measured miss of the 100 target. A failed read leaves the metric out, so the runner reads it as not measured.
+// The other reads carry their samples, because since 5e65ce40e judge() also names a metric on target from its own n = 0 as not measured.
 test("a failed share script leaves through_vent_pct unmeasured with a source error, never -1", async () => {
   const { judge } = await import("../src/shared/chat-duties.ts");
   const duty = JSON.parse(await readFile(new URL("../scripts/duties/vent-gateway.duty.json", import.meta.url), "utf8"));
-  const output = ventMetrics(reads({ share: { error: "exit 1" }, testSends: [] }), 0);
+  const output = ventMetrics(reads({ share: { error: "exit 1" }, removed: { grep: "", tables: TABLES, files: 9120 }, testSends: [], testSendsRead: 41 }), 0);
   assert.equal("through_vent_pct" in output.metrics, false);
   assert.ok(Object.values(output.metrics).every(value => value !== -1));
   assert.equal(output.metrics.source_errors, 1);
