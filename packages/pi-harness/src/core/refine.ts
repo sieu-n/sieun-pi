@@ -1,6 +1,7 @@
 import { KINDS, type HarnessEntry, type HarnessState, type Kind, type Scope } from "./store.ts";
 import { plannerOverview, truncate, malformedEntry, MAX_CONTENT } from "./digest.ts";
 import { PLANNER_PROMPT, REVIEW_PROMPT } from "./prompts.ts";
+import type { MemoryRowEntry } from "./memory-row.ts";
 
 /**
  * One refine, rebuilt from Prime 0.9.8's host: the planner and review calls' prompts, parsing and validation of the planner's JSON edits,
@@ -428,6 +429,7 @@ export const agentPolicy = (agent: string): string =>
   `Do not save session state, step status, progress, open waits, job names in flight or next steps, which belong on the agent's board, and do not copy a rule the corrections ledger already gives every agent. ` +
   `Update the local entry that covers the point instead of adding a near copy, and delete a local entry the conversation shows is wrong or is session scratch. ` +
   "Put the fact a later thread needs first and keep an entry under 600 characters, since the agent's digest shows only its first 600; split a longer lesson into entries by point. " +
+  "Never shorten an entry to get it under 600 characters: when an entry is already longer, or a new fact does not fit beside what it holds, change only what the conversation shows is wrong in it and create a second entry for the new fact. " +
   "Global entries in the overview are read-only context: do not propose update or delete edits for them; create a local entry instead if an override is needed.";
 
 /**
@@ -440,15 +442,41 @@ export const ROUTE_POLICY =
   "The thread then makes that edit through a commit, as sieun-pi's refine-harness skill says. Leave out a rule the conversation shows was already put in that file. " +
   "Keep memory for facts and decisions about this session's or agent's own products and systems, and route a one-off request or a task nowhere.";
 
-/** The planner's user prompt for one conversation text; `agent` names the sw factory agent whose memory the local store is, and `routes` adds `ROUTE_POLICY`. */
+/**
+ * The keep policy every scope gets: an update replaces an entry's whole text, so it carries over what the entry holds. The planner sees
+ * each entry of the scope it edits in full (`plannerOverview` `whole`), so it has that text to carry.
+ */
+export const KEEP_POLICY =
+  "An update replaces the entry's whole text, and the harness state above shows each entry of the requested scope in full. " +
+  "Write an update from that full text: keep every fact, reason, owner quote and source id the entry holds now, such as a message, correction, step, duty or commit id or a path, change only what the conversation shows is wrong or out of date, and add the new fact to them. " +
+  "Never drop what an entry holds to make room for a new fact, and never update an entry whose full text the harness state does not show.";
+
+/**
+ * The agent's memory row for the planner (`memory-row.ts`): the words its memory check needs each expected entry to keep, so a rewrite
+ * that the check would read as a miss is visible to the planner before it writes.
+ */
+export function memoryRowText(agent: string, row: readonly MemoryRowEntry[]): string {
+  return [
+    `${agent}'s memory check reads the entries below from its memory row. For each line, one entry of ${agent}'s memory must hold every listed word in its title or content, and a word written a|b takes either form. ` +
+      "An update, a split or a delete keeps those words together in one entry, unless the conversation shows the fact behind them is wrong.",
+    ...row.map(entry => `- ${entry.title}: ${entry.match.join("; ")}`),
+  ].join("\n");
+}
+
+/**
+ * The planner's user prompt for one conversation text; `agent` names the sw factory agent whose memory the local store is, `routes` adds
+ * `ROUTE_POLICY`, and `row` is that agent's memory row.
+ */
 export function plannerPrompt(
   state: HarnessState, history: RefineResult[], conversation: string,
-  args: { global: boolean; instructions?: string; agent?: string; routes?: boolean; localShown?: readonly string[] },
+  args: { global: boolean; instructions?: string; agent?: string; routes?: boolean; localShown?: readonly string[]; row?: readonly MemoryRowEntry[] },
 ): string {
-  const policy = args.global ? GLOBAL_POLICY : args.agent ? agentPolicy(args.agent) : LOCAL_POLICY;
+  const policy = `${args.global ? GLOBAL_POLICY : args.agent ? agentPolicy(args.agent) : LOCAL_POLICY}\n${KEEP_POLICY}`;
   const shown = args.localShown ? { localShown: args.localShown } : {};
+  const whole: Scope = args.global ? "global" : "local";
   return [
-    `<current_harness_state>\n${plannerOverview(state, { localFirst: !args.global && args.agent !== undefined, ...shown })}\n</current_harness_state>`,
+    `<current_harness_state>\n${plannerOverview(state, { localFirst: !args.global && args.agent !== undefined, whole, ...shown })}\n</current_harness_state>`,
+    args.agent && args.row?.length ? `<memory_row>\n${memoryRowText(args.agent, args.row)}\n</memory_row>` : "",
     `<refinement_history>\n${historyText(history)}\n</refinement_history>`,
     `<conversation>\n${conversation}\n</conversation>`,
     `<scope_policy>\n${args.routes ? `${policy}\n${ROUTE_POLICY}` : policy}\n</scope_policy>`,

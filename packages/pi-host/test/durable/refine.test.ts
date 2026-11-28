@@ -4,7 +4,7 @@
  *    the edit lands in the thread's local store with its refinement event, and the `[self-refinement]` notice arrives as a refine input.
  * 2. `refine.run(global=True)` writes the global store and appends Prime's `refinements.jsonl`.
  * 3. In an agent's thread, Prime's auto-refine reviews after the turn interval and writes the agent's store, told it is the agent's memory;
- *    the review and the plan each leave a usage row.
+ *    the review and the plan each leave a usage row. The planner prompt shows the memory row in the agent's folder and the keep policy.
  * 4. Outside a run it answers Prime's "no active turn", and a child conversation gets no refine, as Prime registers it only at depth 0, unless
  *    the thread belongs to an agent, whose store outlives the job. A job gets no auto-refine review, as Prime reviews only at depth 0.
  * 5. A walk's test agent (`agent.ref` `test: true`) gets no skill route, and its refine writes its own store even when asked for global.
@@ -148,6 +148,8 @@ test("in an agent's thread, auto-refine reviews after the turn interval and writ
   const kept = existsSync(settings) ? readFileSync(settings, "utf8") : undefined;
   writeFileSync(settings, JSON.stringify({ ...(kept ? JSON.parse(kept) : {}), autoRefine: { turnInterval: 2, cooldownMs: 0 } }));
   const folder = join(dir, "agents", "vent");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "memory-ideal.json"), JSON.stringify({ slug: "vent", expected: [{ kind: "memory", title: "How vent releases", match: ["release-apps-chat", "staging|prod"] }] }));
   const threads = new DurableThreads({
     dir: join(dir, "threads-auto"),
     models: () => {
@@ -172,6 +174,9 @@ test("in an agent's thread, auto-refine reviews after the turn interval and writ
     assert.match(reviewed[0]!, /a fact agent vent will need again in a later thread/);
     assert.match(planned.at(-1)!, /Requested refinement scope: agent vent's memory/);
     assert.match(planned.at(-1)!, /Automatic refine review triggered by turn_interval\. Only create\/update\/delete entries of agent vent's memory/);
+    assert.match(planned.at(-1)!, /<memory_row>\n[^\n]*one entry of vent's memory must hold every listed word[^\n]*\n- How vent releases: release-apps-chat; staging\|prod\n<\/memory_row>/);
+    assert.match(planned.at(-1)!, /keep every fact, reason, owner quote and source id the entry holds now/);
+    assert.ok(!reviewed[0]!.includes("<memory_row>"), "the review gate writes no entry and gets no row");
     assert.equal(reviewed.length, 1, "the next settle counts turns after the review");
     const ledger = readUsageRows(openIndexReadOnly(join(dir, "threads-auto", "index.sqlite")), undefined).rows.filter(row => row.entryId < 0);
     assert.equal(ledger.length, 2, "the review and the plan each leave a usage row");

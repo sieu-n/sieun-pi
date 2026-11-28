@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { KINDS, type HarnessEntry, type HarnessState, type RefinementEvent } from "./store.ts";
+import { KINDS, type HarnessEntry, type HarnessState, type RefinementEvent, type Scope } from "./store.ts";
 
 /**
  * The `# Continual Harness State` digest, rebuilt from Prime 0.9.8's host (`qFn`, `jFn`, `JFn`, `GFn`) so readers of digest lines and
@@ -293,8 +293,12 @@ export function buildDelta(state: HarnessState, delivered: string[], since: numb
  * store's 758 memories (11-21) ahead of them, Prime's order showed the planner none of an agent's own entries, so it saved near copies it could not see.
  * `localShown` lists the local entries to show, as `<kind>:<id>` in rank order; the review gate passes the 40 nearest the conversation, since
  * on 11-23 agent factory's 762 entries made each review prompt about 390k characters.
+ * `whole` names the scope whose entries show their full content: the planner passes the scope it may edit, because an update replaces an
+ * entry's whole text. Until 11-29 the planner wrote each update from the 240-character cut: contact finder's refine_20261128222738212
+ * rewrote a 614-character entry from "...the portal playground route and the landing con", wrote "the landing content." and dropped the
+ * three ownership lines after the cut, with the words its memory row needs.
  */
-export function plannerOverview(state: HarnessState, options: { localFirst?: boolean; localShown?: readonly string[] } = {}): string {
+export function plannerOverview(state: HarnessState, options: { localFirst?: boolean; localShown?: readonly string[]; whole?: Scope } = {}): string {
   const lines: string[] = [];
   const order = options.localShown ? new Map(options.localShown.map((key, index) => [key, index])) : undefined;
   for (const kind of Object.keys(state.entries) as (keyof HarnessState["entries"])[]) {
@@ -312,7 +316,8 @@ export function plannerOverview(state: HarnessState, options: { localFirst?: boo
         lines.push(`- harness: skipped malformed entry ${e.id} (${bad})`);
         continue;
       }
-      const content = e.content.replace(/\s+/g, " ").slice(0, 240);
+      const flat = e.content.replace(/\s+/g, " ");
+      const content = (e.scope ?? "global") === options.whole ? flat : flat.slice(0, 240);
       const args = e.kind === "skill" && Object.keys(e.arguments).length > 0 ? ` args=${JSON.stringify(e.arguments).slice(0, 240)}` : "";
       const ref = e.kind === "skill" && Object.keys(e.reference).length > 0 ? ` ref=${JSON.stringify(e.reference).slice(0, 240)}` : "";
       lines.push(`- [${e.scope ?? "global"}:${e.id}] ${e.title} (${e.path}, v${e.version})${ref}${args}: ${content}`);

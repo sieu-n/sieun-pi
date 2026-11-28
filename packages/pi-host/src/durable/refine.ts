@@ -9,7 +9,8 @@
  * Prime's auto-refine runs here too: at a settle with no request, after Prime's turn interval or a compaction and its cooldown, Prime's review
  * gate asks the model whether the turns hold something to keep, and a yes runs the planner with Prime's auto instructions. In an agent's
  * thread the root and every job conversation refine into the agent's store, and the root auto-refines into it, with the planner and review
- * told it is the agent's memory (pi-harness `agentPolicy`), so an agent keeps its own memory with no one asking.
+ * told it is the agent's memory (pi-harness `agentPolicy`), so an agent keeps its own memory with no one asking. The planner sees each
+ * entry it may edit in full and the agent's memory row (pi-harness `KEEP_POLICY`, `memory-row.ts`), so an update keeps what the entry held.
  *
  * A general standard, such as a coding standard or how every agent writes, goes to a skill rather than a store (owner, #sw-factory-build p110):
  * the planner returns it as a skill route (pi-harness `ROUTE_POLICY`), and the thread's root gets a `[skill-route]` input that has it make the
@@ -28,6 +29,7 @@ import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { clampThinkingLevel } from "@earendil-works/pi-ai/models";
 import { defineDoc, ROOT_CONVERSATION_ID, type ConversationId, type JsonObject } from "@earendil-works/pi-durable";
 import { conversationText, fitPrompt } from "../../../pi-harness/src/core/conversation.ts";
+import { readMemoryRow } from "../../../pi-harness/src/core/memory-row.ts";
 import {
   applyProposal, autoRefineInstructions, mergeHistory, newRefineId, noticeContent, outcomeContent, parseProposal, parseReview, plannerPrompt, PLANNER_PROMPT,
   REVIEW_PROMPT, reviewPrompt, skillRouteContent, type AutoReason, type RefineResult,
@@ -218,9 +220,11 @@ export function refineModule(options: RefineModuleOptions): HostModule {
       const localShown = scope === "local" && call.agent
         ? await harnessNearest({ agentDir: options.agentDir, localDir: call.harnessDir, agent: call.agent, flags: NO_DIGEST_FLAGS, recent: [...messages.slice(-4).map(textOfMessage), ask.instructions ?? ""], limit: REVIEW_LOCAL_ENTRIES }, call.log)
         : undefined;
+      // The agent's memory check grades its store against the row in its folder, so the planner sees the words each expected entry keeps.
+      const row = scope === "local" && call.agent ? readMemoryRow(call.harnessDir) : [];
       const args = {
         global: scope === "global", routes: !call.test, ...(ask.instructions ? { instructions: ask.instructions } : {}), ...(scope === "local" && call.agent ? { agent: call.agent } : {}),
-        ...(localShown ? { localShown } : {}),
+        ...(localShown ? { localShown } : {}), ...(row.length ? { row } : {}),
       };
       const reply = await planner(call, PLANNER_PROMPT, text, c => plannerPrompt(scope === "global" ? global : mergeStates(global, local), records, c, args), signal);
       const proposal = parseProposal(reply);
