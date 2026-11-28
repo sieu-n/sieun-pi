@@ -45,6 +45,8 @@ export interface RequestTiming {
   err?: string;
   /** On a client line, the page gave up on the send and showed it as Not delivered; `ms` is 0, since it times no call. */
   shown?: true;
+  /** On a client line, the page's name and the line's number (web client.ts `recordTiming`), which `firstTake` and the speed check read to count a line once. */
+  id?: string;
   /**
    * On a client line, the screen did not wait on the call (web client.ts `Wait`): `ahead` is a read ahead of any view, such as a room's
    * page before the owner opens it, and `shown` is a refresh behind a page the screen already showed, whose answer changed nothing on it.
