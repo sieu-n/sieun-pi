@@ -67,20 +67,28 @@ const percentile = (sorted: readonly number[], q: number): number => sorted[Math
 
 /**
  * The request log's lines in the window ending at `now`; a line that does not parse is skipped, and so is a server line with status 0, a
- * request the caller dropped. A client line with status 0 stays, since it is a call that never reached the server.
+ * request the caller dropped. A client line with status 0 stays, since it is a call that never reached the server. A client line whose id
+ * the log already holds is the same wait stored twice, so only its first copy counts: the server's own check (RequestLog.firstTake) forgets
+ * an id after 1 h and at a restart, and on 11-28 the owner's sleeping Mac posted lines .944 to .946 again 60 min and 17 min after the first.
  */
 export function readTimings(dir: string, now: number, windowMs: number): RequestTiming[] {
   const logDir = join(dir, "requests");
   if (!existsSync(logDir)) return [];
   const from = now - windowMs;
   const out: RequestTiming[] = [];
+  const taken = new Set<string>();
   for (const name of readdirSync(logDir).filter(name => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)).sort()) {
     if (Date.parse(name.slice(0, 10)) + 86_400_000 < from) continue;
     for (const line of readFileSync(join(logDir, name), "utf8").split("\n")) {
       if (!line) continue;
       try {
         const timing = JSON.parse(line) as RequestTiming;
-        if (timing.at >= from && timing.at <= now && (timing.s > 0 || (timing.src === "client" && timing.err !== undefined))) out.push(timing);
+        if (!(timing.at >= from && timing.at <= now && (timing.s > 0 || (timing.src === "client" && timing.err !== undefined)))) continue;
+        if (timing.src === "client" && timing.id !== undefined) {
+          if (taken.has(timing.id)) continue;
+          taken.add(timing.id);
+        }
+        out.push(timing);
       } catch { /* a torn last line */ }
     }
   }

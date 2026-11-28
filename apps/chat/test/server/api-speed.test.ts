@@ -546,6 +546,21 @@ test("a route the owner called in the window reads over the window's calls alone
   assert.deepEqual(unmeasured(routeSpeeds([]), []), ["GET /api/search", "GET /api/c/:id/items", "GET /api/c/:id/replies/:root"]);
 });
 
+test("a client line the log holds twice counts once", () => {
+  const dir = tempDir();
+  mkdirSync(join(dir, "requests"));
+  const now = Date.UTC(2026, 10, 28, 21, 30);
+  const row = (id: string | undefined, ago: number, more: Record<string, unknown> = {}) =>
+    JSON.stringify({ at: now - ago, src: "client", via: "tailnet", ...(id ? { id } : {}), m: "POST", r: "/api/c/:id/send", p: "/api/c/ch_room/send", s: 200, ms: 30, net: 20, ...more });
+  writeFileSync(join(dir, "requests", "2026-11-28.jsonl"), `${[
+    row("page.1", 3 * 3600_000, { s: 0, ms: 0, err: "TypeError: Failed to fetch", shown: true }), row("page.2", 3 * 3600_000), row(undefined, 3 * 3600_000), row(undefined, 3 * 3600_000),
+    row("page.1", 3600_000, { s: 0, ms: 0, err: "TypeError: Failed to fetch", shown: true }), row("page.2", 3600_000), row("page.3", 3600_000),
+  ].join("\n")}\n`);
+  const timings = readTimings(dir, now, 24 * 3600_000);
+  assert.deepEqual(timings.map(t => [t.id, now - t.at]), [["page.1", 3 * 3600_000], ["page.2", 3 * 3600_000], [undefined, 3 * 3600_000], [undefined, 3 * 3600_000], ["page.3", 3600_000]]);
+  assert.equal(apiSpeed(dir, now, 24 * 3600_000).metrics.failed_sends_24h, 1);
+});
+
 test("a wait of the owner's over 1 s that his route's p90 hides is one slow_call row per route, with how many passed 1 s", () => {
   const dir = tempDir();
   mkdirSync(join(dir, "requests"));
