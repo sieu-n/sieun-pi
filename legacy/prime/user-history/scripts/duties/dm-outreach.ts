@@ -25,7 +25,8 @@ import { REPO, SOURCE_DEADLINE_MS, grafanaClient, prodReader, readGrafanaAuth, s
  * - sendable_accounts >= 1: sendable_now itself.
  * - failed_sends_24h <= 0: a failed send is a customer's message that did not go out. 3 of 4 prod sends went out on 10-15 and the 4th failed
  *   ui_no_compose, so no failure is normal.
- * A source that failed makes the metrics it feeds read missValue() and adds a source_error flag.
+ * A source that failed makes the metrics it feeds read missValue() and adds a source_error flag. A day with no prod send leaves
+ * failed_sends_24h out with a gap item, so the run reads not measured instead of met.
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -148,14 +149,17 @@ export function report(data: DmData, dutyMetrics: readonly DutyMetric[]): Preche
     if (data.sending !== "paused" && data.sendable < 1) flagged.push({ at, kind: "page_offers_start", excerpt: `the prod DM playground keeps Start conversation enabled while nothing can send: ${page}` });
     if (data.sending === "paused" && data.sendable >= 1) flagged.push({ at, kind: "paused", excerpt: `the prod DM playground shows Paused while sends can go: ${page}` });
   }
+  // A day with no send leaves failed_sends_24h out, so the run reads not measured: from 11-25 to 11-28 it read 0 failed of 0 sent and met in
+  // 4 runs (fable auditor, ~/work/fable-waste-look-261129/alerts.md row 6). A failed row is still a send, so it never reads 0 samples.
+  const noSends = data.failed !== undefined && !data.sent && !data.failed.length;
+  if (data.failed && !noSends) metrics.failed_sends_24h = data.failed.length;
   if (data.failed) {
-    metrics.failed_sends_24h = data.failed.length;
     const codes = new Map<string, number>();
     for (const send of data.failed) codes.set(send.code, (codes.get(send.code) ?? 0) + 1);
-    if (!data.sent) flagged.push({ at, kind: "no_sends", excerpt: "failed_sends_24h read 0 sends: prod sent no outbound DM in 24 h, so its 0 failures measured nothing" });
+    if (noSends) flagged.push({ at, kind: "gap", excerpt: "failed_sends_24h is not measured: prod sent no outbound DM in 24 h, so there is no send to judge" });
     if (data.failed.length) flagged.push({ at, kind: "failed_sends", excerpt: `${data.failed.length} prod DM sends did not go out in 24 h: ${[...codes].map(([code, count]) => `${code} x${count}`).join(", ")}; messages ${data.failed.map(send => `${send.id} ${send.status} ${utc(send.at)}`).join(", ")}`.slice(0, 300) });
   }
-  const replaced = settle(dutyMetrics, metrics, unmeasured);
+  const replaced = settle(dutyMetrics.filter(metric => !(noSends && metric.key === "failed_sends_24h")), metrics, unmeasured);
   if (replaced.length) flagged.push(unmeasuredFlag(replaced, at));
   const accounts = data.sendable === undefined ? 0 : data.accounts ?? 0;
   const n = { sending_available: accounts, sendable_accounts: accounts, failed_sends_24h: data.failed ? data.sent ?? 0 : 0 };

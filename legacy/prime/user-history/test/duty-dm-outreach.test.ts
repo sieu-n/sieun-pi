@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DutyMetric } from "../src/shared/chat-duties.ts";
+import { judge } from "../src/shared/chat-duties.ts";
 import { codeOf, failedOf, report, runSendingState, sendableOf } from "../scripts/duties/dm-outreach.ts";
 
 /** sendingState as prod runs it on 11-20, counting census.new plus census.active, and as auto-sns-agent dev/sieun has it after it read sendable_now. */
@@ -37,14 +38,14 @@ const SHA = "a8f85b4206990cd73b4adbb87a88f04af8507040";
 test("with nothing sendable the duty reads red and flags a deployed page that still offers Start conversation (prod 11-20 18:34Z)", async () => {
   assert.equal(await runSendingState(CENSUS_SUM, HEALTH), "available");
   assert.equal(await runSendingState(SENDABLE, HEALTH), "paused");
-  const output = report({ now: NOW, sha: SHA, sending: "available", sendable: sendableOf(HEALTH.body), failed: [], errors: [] }, METRICS);
+  const output = report({ now: NOW, sha: SHA, sending: "available", sendable: sendableOf(HEALTH.body), failed: [], sent: 1, errors: [] }, METRICS);
   assert.deepEqual(output.metrics, { sending_available: 0, sendable_accounts: 0, failed_sends_24h: 0 });
   assert.ok(output.flagged!.some(flag => flag.kind === "no_capacity"));
   assert.match(output.flagged!.find(flag => flag.kind === "page_offers_start")!.excerpt, /deployed a8f85b4206 answers available while sendable_now is 0/);
 });
 
 test("with an account to send from the duty reads green, and a page that shows Paused is flagged", () => {
-  const output = report({ now: NOW, sha: SHA, sending: "paused", sendable: 3, failed: [], errors: [] }, METRICS);
+  const output = report({ now: NOW, sha: SHA, sending: "paused", sendable: 3, failed: [], sent: 1, errors: [] }, METRICS);
   assert.deepEqual(output.metrics, { sending_available: 1, sendable_accounts: 3, failed_sends_24h: 0 });
   assert.match(output.flagged!.find(flag => flag.kind === "paused")!.excerpt, /answers paused while sendable_now is 3/);
   assert.deepEqual(report({ now: NOW, sha: SHA, sending: "available", sendable: 3, failed: [], sent: 4, errors: [] }, METRICS).flagged, []);
@@ -61,7 +62,7 @@ test("the 10-15 ui_no_compose send counts as failed", () => {
 
 test("an unread source misses every metric it feeds instead of reading green, and a crawler without sendable_now is unread", () => {
   assert.throws(() => sendableOf({ ok: true, data: { census: { new: 0, active: 58 } } }), /no sendable_now/);
-  const output = report({ now: NOW, failed: [], errors: [{ source: "crawler engage health", message: "GET /ops/engage/health has no sendable_now" }] }, METRICS);
+  const output = report({ now: NOW, failed: [], sent: 1, errors: [{ source: "crawler engage health", message: "GET /ops/engage/health has no sendable_now" }] }, METRICS);
   assert.ok(output.metrics.sending_available! < 1);
   assert.ok(output.metrics.sendable_accounts! < 1);
   assert.equal(output.metrics.failed_sends_24h, 0);
@@ -71,7 +72,19 @@ test("an unread source misses every metric it feeds instead of reading green, an
 test("n is the census accounts health judged and the 24 h sends read, and a day with no send reads n 0 and says so (c249)", () => {
   const out = report({ now: NOW, sendable: 0, accounts: 161, failed: [], sent: 0, errors: [] }, METRICS);
   assert.deepEqual(out.n, { sending_available: 161, sendable_accounts: 161, failed_sends_24h: 0 });
-  assert.match(out.flagged!.find(slice => slice.kind === "no_sends")!.excerpt, /read 0 sends/);
+  assert.match(out.flagged!.find(slice => slice.kind === "gap")!.excerpt, /no outbound DM in 24 h/);
   const unread = report({ now: NOW, errors: [{ source: "crawler engage health", message: "HTTP 502" }, { source: "prod sends", message: "HTTP 500" }] }, METRICS);
   assert.deepEqual(unread.n, { sending_available: 0, sendable_accounts: 0, failed_sends_24h: 0 });
+});
+
+test("a day with no prod send leaves failed_sends_24h out, so the run reads not measured, not met (fable auditor 11-29: 4 runs met on 0 sends)", () => {
+  const out = report({ now: NOW, sendable: 3, accounts: 161, failed: [], sent: 0, errors: [] }, METRICS);
+  assert.equal("failed_sends_24h" in out.metrics, false);
+  assert.ok(!out.flagged!.some(slice => slice.kind === "unmeasured"), "no 999999 placeholder for a metric left out on purpose");
+  const judged = judge(METRICS, out);
+  assert.notEqual(judged.verdict, "met");
+  assert.match(judged.summary, /not measured: the precheck gave no value for failed_sends_24h \(failed_sends_24h is not measured: prod sent no outbound DM/);
+  const sent = report({ now: NOW, sendable: 3, accounts: 161, failed: [], sent: 2, errors: [] }, METRICS);
+  assert.equal(sent.metrics.failed_sends_24h, 0);
+  assert.equal(judge(METRICS, sent).verdict, "met");
 });

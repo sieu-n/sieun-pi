@@ -1,7 +1,7 @@
 {
   "name": "DM outreach works",
   "ownerWords": "why the fuck would Making the readers send is real engineering work\n\nyes, just limit num outbound to 1/day.\n\n2/day/account\n\nthings are meant to be first written in plan -> achieved -> cleared & written on duty for maintanence only -> and valiantly persued whenever not met. JUST DO IT",
-  "goal": "A signed-in customer on https://api.virev.ai/playground/dm-playground can start a conversation that goes out: prod has an account a new outreach can claim and send from, the page says so, and every prod DM send of the last 24 h went out.",
+  "goal": "A signed-in customer on https://api.virev.ai/playground/dm-playground can start a conversation that goes out: prod has an account a new outreach can claim and send from, the page says so, and every prod DM send of the last 24 h went out. A day with no prod send leaves failed_sends_24h not measured, with a gap item, so 0 failed of 0 sent never reads met (fable auditor 11-29: it read met in 4 runs on 0 sends).",
   "metrics": [
     {
       "key": "sending_available",
