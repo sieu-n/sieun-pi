@@ -185,12 +185,15 @@ const at = (time: string) => `toDateTime64('${time}', 3, 'UTC')`;
 const routeList = SLOW_ROUTES.map(endpoint => `'${endpoint}'`).join(", ");
 /** One row per keyed call (crawl_read or data_api_request) in [start, end): its operation, final status, error code, org and time. The
  *  portal's own row wins over the crawler's, and a crawl_read row before the crawler names its operation reads its route as one
- *  (/api/live/search/bing as search.bing). */
+ *  (/api/live/search/bing as search.bing). A crawl job's crawler row of its Convex submit (route /api/jobs/<platform>, 202) is no
+ *  call, because the job's data_api_request rows, one per target, are its calls: on 11-28 its 13,595 submit rows made about 21% of
+ *  the day's keyed calls (auto-sns-agent architecture review 11-29), as the alert api-portal-customer-calls-failing leaves them out. */
 const callsSql = (table: string, start: string, end: string, where = "") => `SELECT if(charge_id = '', event_id, charge_id) AS call,
  argMax(if(operation != '', operation, replaceAll(replaceRegexpOne(route, '^/api/(live/)?', ''), '/', '.')), (action = 'data_api_request', ts)) AS endpoint,
  argMax(http_status, (action = 'data_api_request', ts)) AS status, argMax(error_code, (action = 'data_api_request', ts)) AS error_code,
  any(org_id) AS org, max(ts) AS at
-FROM ${table} WHERE ts >= ${at(start)} AND ts < ${at(end)} AND action IN ('crawl_read', 'data_api_request') AND api_key_id != ''${where}
+FROM ${table} WHERE ts >= ${at(start)} AND ts < ${at(end)} AND action IN ('crawl_read', 'data_api_request') AND api_key_id != ''
+ AND NOT (action = 'crawl_read' AND startsWith(route, '/api/jobs/'))${where}
 GROUP BY call`;
 const CUSTOMER = "product.customer_usage_events";
 const NOT_PROOF = " AND NOT startsWith(org_id, 'org_test_')";

@@ -32,7 +32,7 @@ test("customer calls come from the house-free view less org_test_, and route p90
   const day = lastFullDay(Date.parse("2026-11-26T02:40:00Z"));
   const calls = daySql(day);
   assert.match(calls, /FROM product\.customer_usage_events WHERE ts >= toDateTime64\('2026-11-25 00:00:00', 3, 'UTC'\)/);
-  assert.match(calls, /action IN \('crawl_read', 'data_api_request'\) AND api_key_id != '' AND NOT startsWith\(org_id, 'org_test_'\)/);
+  assert.match(calls, /action IN \('crawl_read', 'data_api_request'\) AND api_key_id != ''\n AND NOT \(action = 'crawl_read' AND startsWith\(route, '\/api\/jobs\/'\)\) AND NOT startsWith\(org_id, 'org_test_'\)/);
   assert.doesNotMatch(calls, /posthog|is_internal/i);
   for (const sql of [routesSql(day), poolSql(day)]) {
     assert.match(sql, /FROM product\.usage_events\s+WHERE action = 'data_api_call' AND kind = 'charge' AND http_status BETWEEN 200 AND 399/);
@@ -147,4 +147,6 @@ test("the pairs read every org's keyed calls over the day and the 7 before, less
   assert.match(sql, /FROM product\.usage_events WHERE ts >= toDateTime64\('2026-11-19 00:00:00', 3, 'UTC'\) AND ts < toDateTime64\('2026-11-27 00:00:00', 3, 'UTC'\)/);
   assert.match(sql, /NOT startsWith\(org_id, 'org_test_'\) AND NOT match\(org_id, '_\[0-9\]\{13\}\$'\)/);
   assert.match(sql, /GROUP BY day, org, endpoint/);
+  // 11-29: a crawl job's crawler row of its submit (202, /api/jobs/<platform>) counted as one more call beside its targets' rows.
+  assert.match(sql, /NOT \(action = 'crawl_read' AND startsWith\(route, '\/api\/jobs\/'\)\)/);
 });
