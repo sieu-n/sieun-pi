@@ -689,8 +689,17 @@ export class Boards {
   dutiesKept(id: string): DutyFile | undefined {
     return this.peek(this.chatId(id));
   }
+  /** A copy of the chat's duties file, for a caller that changes it and saves it. */
   private file(chat: string): DutyFile {
     return this.db.duties.get(this.dutiesKey(chat));
+  }
+  /** The chat's duties file as kept, or an empty one, for a caller that only reads it: no copy, where `file` copies up to 255 KB. */
+  private kept(chat: string): Readonly<DutyFile> {
+    return this.peek(chat) ?? { duties: [], runs: {} };
+  }
+  /** The names of the jobs at work now (`workingJobs`), from one list of every summary. */
+  private workingNow(): Set<string> {
+    return workingJobs(this.threads.allSummaries(), new Set(this.pendingWakes().map(wake => wake.session)));
   }
   /** The duties file as kept, for a read that changes nothing. */
   private peek(chat: string): DutyFile | undefined {
@@ -753,21 +762,25 @@ export class Boards {
     this.events.row(chat, row);
   }
 
-  /** The jobs of an agent: the conversations inside its work thread, and its root job threads. */
-  chatAgents(id: string): ChatAgent[] {
+  /**
+   * The jobs of an agent: the conversations inside its work thread, and its root job threads. A caller that reads many agents at once
+   * hands in `summaries`, one `allSummaries()` list for all of them: on 11-29, with 7,328 summaries on the box, one list took the loop
+   * 5 to 10 ms, GET /steps built 34 of them for the 17 agents it compares and held the loop 300 to 450 ms a call, and a duty precheck
+   * asks /steps for all 17 agents at once (~/work/p155-sweep/rig-split.md).
+   */
+  chatAgents(id: string, summaries: readonly AgentSummary[] = this.threads.allSummaries()): ChatAgent[] {
     const chat = this.chatId(id);
     const thread = this.threadOf(chat);
-    return this.threads.allSummaries({ archived: false }).filter(a => a.kind === "job" && ((a.thread === thread && a.conversation !== 1) || a.parent?.id === chat)).map(a => ({
+    return summaries.filter(a => a.kind === "job" && ((a.thread === thread && a.conversation !== 1) || a.parent?.id === chat)).map(a => ({
       key: `thread:${a.id}`, sessionId: a.id, name: a.name, job: a.name, sender: a.name, link: a.thread === thread ? "subagent" as const : "root" as const,
       state: a.status === "working" ? "working" as const : a.status === "failed" ? "failed" as const : "idle" as const,
       ...(a.preview ? { activity: a.preview } : {}), lastActivityAt: new Date(a.updatedAt).toISOString(), steps: [],
     }));
   }
 
-  duties(id: string): DutyRow[] {
+  duties(id: string, agents: readonly ChatAgent[] = this.chatAgents(id)): DutyRow[] {
     const chat = this.chatId(id);
     const file = this.peek(chat) ?? { duties: [], runs: {} };
-    const agents = this.chatAgents(chat);
     return file.duties.map(duty => {
       const runs = [...(file.runs[duty.id] ?? [])].sort((a, b) => b.at - a.at).slice(0, 20);
       const view: DutyView = {
@@ -1001,9 +1014,10 @@ export class Boards {
    */
   async steps(id: string): Promise<{ open: number; stuck: Pick<PlanItem, "id" | "text" | "status" | "job" | "waitFor" | "waitUntil">[]; gaps: Pick<PlanItem, "id" | "text">[] }> {
     const chat = this.chatId(id);
-    const working = workingJobs(this.threads.allSummaries(), new Set(this.pendingWakes().map(wake => wake.session)));
-    const unmoved = new Set((await this.owners.stuck(chat)).map(item => item.id));
-    const precheck = checkInPrecheck(await this.board(chat), this.chatAgents(chat), working, unmoved);
+    const summaries = this.threads.allSummaries();
+    const working = workingJobs(summaries, new Set(this.pendingWakes().map(wake => wake.session)));
+    const unmoved = new Set((await this.owners.stuck(chat, Date.now(), summaries)).map(item => item.id));
+    const precheck = checkInPrecheck(await this.board(chat), this.chatAgents(chat, summaries), working, unmoved);
     return {
       open: precheck.open,
       stuck: precheck.stuck.map(item => ({ id: item.id, text: item.text, status: item.status, ...(item.job ? { job: item.job } : {}),
@@ -1024,18 +1038,18 @@ export class Boards {
    * (~/work/duty-and-nudge/part2-practice.md). A duty job that still works but held the duty past its stuck limit holds no push
    * (`heldPastLimit`): d17's job passed 12 h at 09:10Z on 11-26 and the next run of any kind came 14.5 h later.
    */
-  private async pushDuty(chat: string, duty: Duty, now: number): Promise<void> {
+  private async pushDuty(chat: string, duty: Duty, now: number, workingNow: () => ReadonlySet<string> = () => this.workingNow()): Promise<void> {
     const key = `${chat}/${duty.id}`;
     if (this.pushing.has(key) || this.dutyRuns.has(key)) return;
     this.pushing.add(key);
     try {
-      const file = this.file(chat);
+      const file = this.kept(chat);
       if (file.starts?.[duty.id]) return;
       const runs = [...(file.runs[duty.id] ?? [])].sort((a, b) => b.at - a.at);
       const misses = pushMisses(runs, new Set(verdictMetrics(duty.metrics).map(metric => metric.key)), this.checkIn(chat).everyMs, now);
       if (!misses?.length) return;
       const last = runs.find(run => run.job)?.job;
-      const working = workingJobs(this.threads.allSummaries(), new Set(this.pendingWakes().map(wake => wake.session)));
+      const working = workingNow();
       if (last && this.jobBusy(last, working)) {
         // A job that still works holds the push, unless it held the duty past its stuck limit and waits for no model account: the push run
         // then stops and replaces it (`besideBusyJob`), or resets its limit when it reads the number closer to its target.
@@ -1373,7 +1387,7 @@ export class Boards {
     const going = this.afters.get(key);
     if (going) return going;
     if (this.dutyRuns.has(key) || this.endChecks.has(key)) return Promise.resolve();
-    const file = this.file(chat);
+    const file = this.kept(chat);
     const duty = file.duties.find(d => d.id === dutyId);
     const runs = [...(file.runs[dutyId] ?? [])].sort((a, b) => b.at - a.at);
     const run = runs.find(entry => entry.job);
@@ -1439,7 +1453,7 @@ export class Boards {
    * A board's check-in setting: the one its file holds, else every 2 hours from the agent's or root chat's start (Prime's CHECK_IN_MS). A
    * walk's test agent gets no check-in until one is set for it.
    */
-  private checkInState(chat: string, file = this.file(chat)): CheckInState | null {
+  private checkInState(chat: string, file: Readonly<DutyFile> = this.kept(chat)): CheckInState | null {
     if (file.checkIn) return file.checkIn;
     return this.agents.store.isTest(chat) ? null : { everyMs: DEFAULT_CHECK_IN_MS, pausedUntil: null, lastAt: null };
   }
@@ -1701,9 +1715,18 @@ export class Boards {
     this.stopWakes?.();
   }
 
+  /**
+   * One pass of the clock. It reads each duties file as kept and builds the working jobs once for all its duties. Until 11-29 it copied
+   * the chat's whole duties file for every duty, twice or more (`file` in `afterJob`, `pushDuty` and `checkIn`), and listed every
+   * summary on the box for every duty, twice (`readAccountWait`, `pushDuty`). With 17 agents, about 120 duties, files of up to 255 KB and
+   * 7,328 summaries, a pass held the server's loop 2.6 to 3.3 s on CPU about once a minute, and each call that arrived in it waited that
+   * long before its handler ran (~/work/p155-sweep/rig-split.md).
+   */
   async tick(now = Date.now()): Promise<void> {
+    let working: ReadonlySet<string> | undefined;
+    const workingNow = () => (working ??= this.workingNow());
     for (const chat of this.chats()) {
-      const file = this.file(chat);
+      const file = this.kept(chat);
       const state = this.checkInState(chat, file);
       const last = state?.job;
       // A check-in job's report that a restart of this server cut off goes now, under the same request id, so it lands once.
@@ -1724,9 +1747,9 @@ export class Boards {
         const start = file.starts?.[duty.id];
         if (start && start.retryAt <= now) void this.retryDutyStart(chat, duty.id);
         void this.afterJob(chat, duty.id);
-        void this.readAccountWait(chat, duty.id, file.runs[duty.id] ?? []);
+        void this.readAccountWait(chat, duty.id, file.runs[duty.id] ?? [], workingNow);
         if (duty.status !== "active" || this.afters.has(`${chat}/${duty.id}`)) continue;
-        if (nextRun(duty.schedule, duty.lastRunAt ?? duty.createdAt) > now) void this.pushDuty(chat, duty, now);
+        if (nextRun(duty.schedule, duty.lastRunAt ?? duty.createdAt) > now) void this.pushDuty(chat, duty, now, workingNow);
         else void this.runDuty(chat, duty, "schedule");
       }
     }
@@ -1740,7 +1763,7 @@ export class Boards {
    * its only answers are errors such as "the token hook gave no token" (the fable auditor's sweep jobs, 11-22), so an error is no answer. A
    * job that answered and still works waits too while pi-pool parks its tree, since the pool's wait began (`poolWaitSince`).
    */
-  private async readAccountWait(chat: string, dutyId: string, runs: readonly DutyRunRecord[]): Promise<void> {
+  private async readAccountWait(chat: string, dutyId: string, runs: readonly DutyRunRecord[], workingNow: () => ReadonlySet<string> = () => this.workingNow()): Promise<void> {
     const key = `${chat}/${dutyId}`;
     if (this.waitReads.has(key)) return;
     this.waitReads.add(key);
@@ -1756,7 +1779,7 @@ export class Boards {
         if (ticket?.place.state === "queued" || !(await this.answeredOnce(job))) since = runsOfJob(sorted, job).at(-1)!.at;
       }
       // A job that answered once still waits while pi-pool parks its tree, as it parks a subagent's call (`poolWaitSince`).
-      if (since === undefined && run?.job && this.jobBusy(run.job, workingJobs(this.threads.allSummaries(), new Set(this.pendingWakes().map(wake => wake.session))))) {
+      if (since === undefined && run?.job && this.jobBusy(run.job, workingNow())) {
         since = (await this.poolWaitSince(run.job.id)) ?? undefined;
       }
       if (since === this.accountWaits.get(key)) return;

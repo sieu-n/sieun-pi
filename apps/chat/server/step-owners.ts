@@ -32,20 +32,22 @@ export class StepOwners {
   }
 
   /** Each chat of the app (not archived, its box up) as d9 reads it through `GET /api/agents/:id/...`. */
-  async chats(): Promise<AppsChat[]> {
-    return Promise.all(this.listed().map(agent => this.listedChat(agent)));
+  async chats(summaries: readonly AgentSummary[] = this.boards.threads.allSummaries()): Promise<AppsChat[]> {
+    return Promise.all(this.listed().map(agent => this.listedChat(agent, summaries)));
   }
 
   private listed(): AgentSummary[] {
     return this.boards.threads.agents().filter(agent => agent.kind === "chat" && !agent.archived && agent.hostState !== "away");
   }
 
-  private async listedChat(agent: AgentSummary): Promise<AppsChat> {
+  /** One chat's read; `summaries` is one list of every summary, shared by all the chats of a pass (`Boards.chatAgents`). */
+  private async listedChat(agent: AgentSummary, summaries: readonly AgentSummary[] = this.boards.threads.allSummaries()): Promise<AppsChat> {
+    const jobs = this.boards.chatAgents(agent.id, summaries);
     return {
       id: agent.id, name: agent.name, board: await this.boards.board(agent.id), thread: agent.thread, working: agent.status === "working", updatedAt: agent.updatedAt,
-      duties: this.boards.duties(agent.id).map(row => ({ duty: row.duty, paused: row.paused, running: row.running, runs: row.runs, schedule: row.schedule,
+      duties: this.boards.duties(agent.id, jobs).map(row => ({ duty: row.duty, paused: row.paused, running: row.running, runs: row.runs, schedule: row.schedule,
         ...row.nextAt !== null ? { nextAt: row.nextAt } : {} })),
-      jobs: this.boards.chatAgents(agent.id), everyMs: this.boards.checkIn(agent.id).everyMs,
+      jobs, everyMs: this.boards.checkIn(agent.id).everyMs,
     };
   }
 
@@ -56,9 +58,9 @@ export class StepOwners {
    * the check-in precheck read this one rule: until 11-24 the check-in credited only a working job named in the step's job field, and d5's first
    * run counted 15 stuck steps where this rule finds fewer, such as Crawler guy's six steps that wait on its work thread's prod-lanes wake.
    */
-  async stuck(id: string, now = Date.now()): Promise<PlanItem[]> {
-    const chats = await this.chats();
-    const chat = chats.find(each => each.id === id) ?? await this.rootChat(id);
+  async stuck(id: string, now = Date.now(), summaries: readonly AgentSummary[] = this.boards.threads.allSummaries()): Promise<PlanItem[]> {
+    const chats = await this.chats(summaries);
+    const chat = chats.find(each => each.id === id) ?? await this.rootChat(id, summaries);
     const [sessions, wakes] = [this.boards.threads.conversations(), await this.boards.owedWakes(now)];
     const links = { self: chat.id, others: new Map(chats.map(each => [each.id, each.board] as const)), chats: chats.map(each => ({ id: each.id, name: each.name })) };
     return appsStuckSteps(chat, appsOwnerReads(chat, sessions, wakes, now), now, links);
@@ -76,13 +78,14 @@ export class StepOwners {
   }
 
   /** A board that no agent of the app owns, such as a root chat's, read as `chats` reads an agent's. */
-  private async rootChat(id: string): Promise<AppsChat> {
+  private async rootChat(id: string, summaries: readonly AgentSummary[] = this.boards.threads.allSummaries()): Promise<AppsChat> {
     const thread = this.boards.threadOf(id);
     const row = this.boards.threads.thread(thread);
+    const jobs = this.boards.chatAgents(id, summaries);
     return {
       id, name: this.boards.nameOf(id), board: await this.boards.board(id), thread, working: this.boards.rootRunning(thread), ...(row ? { updatedAt: row.updatedAt } : {}),
-      duties: this.boards.duties(id).map(row => ({ duty: row.duty, paused: row.paused, running: row.running, runs: row.runs, schedule: row.schedule, ...row.nextAt !== null ? { nextAt: row.nextAt } : {} })),
-      jobs: this.boards.chatAgents(id), everyMs: this.boards.checkIn(id).everyMs,
+      duties: this.boards.duties(id, jobs).map(row => ({ duty: row.duty, paused: row.paused, running: row.running, runs: row.runs, schedule: row.schedule, ...row.nextAt !== null ? { nextAt: row.nextAt } : {} })),
+      jobs, everyMs: this.boards.checkIn(id).everyMs,
     };
   }
 
