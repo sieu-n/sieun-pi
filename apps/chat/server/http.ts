@@ -690,11 +690,12 @@ export function serve(app: App, parts: SkillsParts = skillsParts(app.config, app
     if (path === "/api/timings" && method === "POST") return void takeTimings(table, requests, app.log, req, res);
     if (path.startsWith("/api/")) {
       const started = performance.now();
+      const late = Math.round(stalls.before(started));
       const phase: Phase = {};
       phases.set(req, phase);
       res.once("close", () => requests.write({
         at: Date.now(), src: "server", m: method, r: routeLabel(table, method, path), p: path, ...queryOf(req.url), s: res.writableFinished ? res.statusCode : 0, ms: performance.now() - started,
-        ...phase, ...stalls.worst(started), via: viaOf(req), ...uaOf(req),
+        ...phase, ...stalls.worst(started), ...(late ? { late } : {}), via: viaOf(req), ...uaOf(req),
       }));
     }
     void handle(app, table, req, res);

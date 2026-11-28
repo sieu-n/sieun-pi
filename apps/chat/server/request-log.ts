@@ -36,6 +36,8 @@ export interface RequestTiming {
   body?: number; run?: number; stall?: number;
   /** On a server line with a stall, the parts of it `LoopStalls.worst` names. */
   stallCpu?: number; stallGc?: number; stallBy?: string;
+  /** On a server line, the ms the loop had stood still when the handler began (`LoopStalls.before`): the call may have waited that long before `ms` began. */
+  late?: number;
   /** On a server line of GET /api/search, where its handler time went by part, with its pending count and filter size (search-engine.ts `SearchSplit`). */
   split?: Record<string, number>;
   /**
@@ -111,6 +113,19 @@ export class LoopStalls {
     while (this.gc.length && this.gc[0]!.start < now - 60_000) this.gc.shift();
   }
 
+  /**
+   * The ms the loop had stood still when a handler began at `at` (performance.now()): the stall still open then, else one that ended in the
+   * `LATE_MS` before it, else 0. A request that arrives while the loop stands still waits in its socket, and its line's `ms` starts only
+   * when the handler runs: on 11-28 the board clock held the loop 1.6 to 3.4 s twice a minute, and 34 sweep calls that waited 1.0 to 3.5 s
+   * in it had server lines of 1 to 219 ms with no stall (~/work/p155-sweep/rig-split.md).
+   */
+  before(at: number): number {
+    const open = at - this.last - 20;
+    if (open > 50) return open;
+    const stall = this.stalls.findLast(each => each.end <= at && each.end > at - LATE_MS);
+    return stall ? stall.ms : 0;
+  }
+
   /** The longest stall that ended after `since` (performance.now()), counting one still running now. */
   longest(since: number): number {
     return this.worst(since).stall;
@@ -139,6 +154,9 @@ export class LoopStalls {
     this.profiler?.stop();
   }
 }
+
+/** A handler that begins this soon after a stall ended began right behind it: the stall timer and the waiting requests run in the same loop turn. */
+const LATE_MS = 50;
 
 /** One stall: when it ended, its length and the loop thread's CPU ms in it (performance.now() ms), and the profiler's summary of it. */
 interface Stall { end: number; ms: number; cpu: number; by?: string }
