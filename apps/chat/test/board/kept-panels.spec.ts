@@ -128,13 +128,13 @@ test("a reload shows the board, its duties and check-in from the answers the las
     if (route.request().method() !== "GET") return route.fallback();
     asked.push(new URL(route.request().url()).pathname);
   });
-  const checked = socket.get(`${AGENT}/board`)?.length ?? 0;
+  const checked = socket.get(`${AGENT}/board?notes=open`)?.length ?? 0;
   await page.reload();
   await expect(page.getByRole("region", { name: "For you" })).toContainText("Pick the day for the production cutover.");
   await expect(page.getByRole("region", { name: "Duties" })).toContainText("Relay uptime");
   await expect(page.getByRole("region", { name: "Check-in" })).toContainText("Check-in every");
   // The reload checks the kept board, over HTTP or over the socket with its tag.
-  await expect.poll(() => asked.includes(`${AGENT}/board`) || (socket.get(`${AGENT}/board`)?.length ?? 0) > checked).toBe(true);
+  await expect.poll(() => asked.includes(`${AGENT}/board`) || (socket.get(`${AGENT}/board?notes=open`)?.length ?? 0) > checked).toBe(true);
 });
 
 test("a board the socket kept current opens again with no read of it or its duties, and shows a step added while it was closed", async ({ page, request, chatServer }) => {

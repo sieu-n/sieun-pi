@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from "svelte";
-  import { agents as agentList, api, requestId, type BoardJob, type BoardOp, type PlanItem } from "$lib/api";
+  import { agents as agentList, api, reads, requestId, view as keptView, type BoardJob, type BoardOp, type PlanItem } from "$lib/api";
+  import type { NoteCut } from "$lib/api/shared/board-notes";
   import { Badge, Button, Chip, Dialog, EmptyState, IconButton, IdChip, Icon, Input, Menu, TextArea, toast, type MenuEntry } from "$lib/ui";
   import { composing } from "$lib/ui/keyboard";
   import PlanMark from "./PlanMark.svelte";
@@ -58,6 +59,31 @@
   const view = $derived({ open: isOpen, showDone: (parent: string) => filtering || shownDone.has(parent) });
   const shownSteps = $derived((cut?.plan ?? steps).filter(step => !deleting.has(step.id)));
   const doneOpen = $derived(filtering || shownDone.has("top"));
+
+  /**
+   * The board comes without its finished steps' notes (shared/board-notes.ts). While the Board page shows finished steps, behind an open
+   * Done fold or a filter, it reads each one's first sentence, which its row shows, and a click on one reads that step's whole note.
+   */
+  const showsDone = $derived(where === "page" && (filtering || shownDone.size > 0));
+  const doneNotes = keptView(() => (showsDone ? reads.boardNotes(chatId) : null));
+  let wholeNotes = $state<Record<string, string>>({});
+  // A step that finished while its fold shows has its note in the next read.
+  $effect(() => {
+    void steps;
+    if (showsDone) untrack(() => void doneNotes.refresh());
+  });
+  const noteOf = (step: Step): NoteCut | undefined => (step.note ? firstSentence(step.note) : isFinished(step) ? doneNotes.value?.notes[step.id] : undefined);
+  async function toggleNote(step: Step): Promise<void> {
+    if (!notesOpen.has(step.id) && !step.note && wholeNotes[step.id] === undefined) {
+      try {
+        wholeNotes = { ...wholeNotes, [step.id]: await api.boardNote(chatId, step.id) };
+      } catch (error) {
+        toast.error(message(error));
+        return;
+      }
+    }
+    notesOpen = toggle(notesOpen, step.id);
+  }
   /** A new top-level step is a To do step, so its field sits at the end of To do, which shows for it while it is typed. */
   const groups = $derived.by(() => {
     const list = planGroups(shownSteps);
@@ -308,10 +334,11 @@
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <span class="text t-body-sm" class:struck={isFinished(step)} ondblclick={onops ? () => rename(step) : undefined}>{step.text}</span>
           {/if}
-          {#if where === "page" && step.note}
-            {@const cut = firstSentence(step.note)}
-            {@const whole = notesOpen.has(step.id)}
-            <button type="button" class="note t-caption" disabled={!cut.cut} onclick={() => { notesOpen = toggle(notesOpen, step.id); }}>{whole ? step.note : cut.text}</button>
+          {#if where === "page"}
+            {@const note = noteOf(step)}
+            {#if note}
+              <button type="button" class="note t-caption" disabled={!note.cut} onclick={() => void toggleNote(step)}>{notesOpen.has(step.id) ? (step.note ?? wholeNotes[step.id] ?? note.text) : note.text}</button>
+            {/if}
           {/if}
           {#if where === "page" && step.requirements?.length}
             <ul class="reqs">

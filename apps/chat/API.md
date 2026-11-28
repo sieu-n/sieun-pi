@@ -191,7 +191,9 @@ Pages call the server through `web/src/lib/api` (`import { api, timeline, agents
 
 | Call | Endpoint | Returns |
 |---|---|---|
-| `api.board(chat)` | `GET /api/agents/:id/board` | `BoardView`: `{board, awaitingGo}`, with the ids of plan steps that wait for the owner's go. |
+| `reads.board(chat)` | `GET /api/agents/:id/board?notes=open` | `BoardView`: `{board, awaitingGo}`, with the ids of plan steps that wait for the owner's go. With `notes=open`, as the page reads and writes the board, a done or dropped step comes without its `note` (`shared/board-notes.ts`); without it, as an agent reads its own board, every step has its note. |
+| `reads.boardNotes(chat)` | `GET /api/agents/:id/board/notes` | `{notes}`: each done or dropped step's note as its row shows it, `{text, cut}` by step id, where `text` is the first sentence and `cut` says the note has more. The Board page reads it when a Done fold opens. |
+| `api.boardNote(chat, step)` | `GET /api/agents/:id/board/notes/:step` | `{note}`: the whole note of one done or dropped step; 404 when the board has no such step or it has no note. |
 | `api.boardOps(chat, ops)` | `POST /api/agents/:id/board` | The new `BoardView` and `summaries`, one line per applied op; the ops are today's `BoardOp`s, applied as the owner. |
 | `api.chatAgents(chat)` | `GET /api/agents/:id/agents` | `{agents: ChatAgent[]}` for the step owner chips. |
 | `api.duties(chat)` | `GET /api/agents/:id/duties` | `{duties: DutyRow[]}`: today's `DutyView` with its newest 20 runs newest first and `running` while a run measures, plus `card` (`dutyCard`) and `last` (`judgedRun`, `missStreak`). |
@@ -356,7 +358,7 @@ The page's wiki pickers read the engine through two routes of their own (`server
 | `conversation` | every tab | A conversation's summary row changed. |
 | `status` | every tab | A thread started or stopped working. A DM's `status` follows its agent, so the page draws typing dots while the agent works. |
 | `jobs` | every tab | A thread's job tree changed. |
-| `board` | every tab | A board changed, with its row in All boards and its asks in For you. A tab that holds the board before the change, as its `boards=`, its `boards` command or the last `board` event left it, gets what changed in `delta` (`shared/board-delta.ts`); any other tab gets the whole `board`. |
+| `board` | every tab | A board changed, with its row in All boards and its asks in For you. A tab that holds the board before the change, as its `boards=`, its `boards` command or the last `board` event left it, gets what changed in `delta` (`shared/board-delta.ts`); any other tab gets the whole `board`. Both come without the notes of done and dropped steps, as `notes=open` reads the board. |
 | `board_row` | every tab | A board's row changed with no board change, such as a check-in's next time or a duty's last verdict. |
 | `for_you` | every tab | The open For you count changed. |
 | `duties` | every tab | A chat's `DutyRow[]`, when a run starts or ends and when a duty is paused, resumed or rescheduled. |

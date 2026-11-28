@@ -11,6 +11,7 @@ import { networkInterfaces } from "node:os";
 import { extname, join, normalize } from "node:path";
 import type { AgentId, ConversationPatch, DutyAction, LaterPatch, MemoryInput, ReadPoint, RoomAfterRemove, RoomInput, RoomPatch, SendRequest } from "../web/src/lib/api/types.ts";
 import { parseSchedule } from "../web/src/lib/api/shared/chat-duties.ts";
+import { NOTES_OPEN, finishedNote, finishedNotes, openNotesAnswer } from "../web/src/lib/api/shared/board-notes.ts";
 import { agentConfig, agentJobList, agentRecordOf } from "./agent-config.ts";
 import { agentPromptAnswer, agentPromptOutlineAnswer } from "./agent-prompt.ts";
 import type { Config } from "./config.ts";
@@ -524,13 +525,25 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     // An agent's board, duties, check-in and jobs by agent id. The thread routes take a thread id and resolve it to its agent through the
     // aliases, because pi-host's chat_board tool and the duty briefs name the thread.
     ...(["agents", "threads"] as const).flatMap(scope => [
-      route("GET", `/api/${scope}/:id/board`, async (_r, p) => app.boards.view(p.id!)),
-      route("POST", `/api/${scope}/:id/board`, async (r, p, _q, body) => {
+      // A page reads and writes the board with `notes=open` and gets it without its finished steps' notes, a Done fold reads their first
+      // sentences and a click one whole note (shared/board-notes.ts). An agent names no `notes` and gets every note.
+      route("GET", `/api/${scope}/:id/board`, async (_r, p, q) => {
+        const view = await app.boards.view(p.id!);
+        return q.get("notes") === NOTES_OPEN ? openNotesAnswer(view) : view;
+      }),
+      route("GET", `/api/${scope}/:id/board/notes`, async (_r, p) => ({ notes: finishedNotes((await app.boards.view(p.id!)).board) })),
+      route("GET", `/api/${scope}/:id/board/notes/:step`, async (_r, p) => {
+        const note = finishedNote((await app.boards.view(p.id!)).board, p.step!);
+        if (note === undefined) throw new NotFound(`No finished step ${p.step} with a note on the board of ${p.id}.`);
+        return { note };
+      }),
+      route("POST", `/api/${scope}/:id/board`, async (r, p, q, body) => {
         const input = (await body()) as { ops: unknown; actor?: string; base?: unknown };
         // A refused op (a bad shape, or an agent answering a todo) is the caller's error.
-        return app.boards.apply(p.id!, input.ops, input.actor === "agent" ? "agent" : "owner", input.base, splitOf(r)).catch(error => {
+        const answer = await app.boards.apply(p.id!, input.ops, input.actor === "agent" ? "agent" : "owner", input.base, splitOf(r)).catch(error => {
           throw new BadRequest(error instanceof Error ? error.message : String(error));
         });
+        return q.get("notes") === NOTES_OPEN ? openNotesAnswer(answer) : answer;
       }),
       route("GET", `/api/${scope}/:id/agents`, async (_r, p) => ({ agents: app.boards.chatAgents(p.id!) })),
       route("GET", `/api/${scope}/:id/duties`, async (_r, p) => ({ duties: app.boards.duties(p.id!) })),

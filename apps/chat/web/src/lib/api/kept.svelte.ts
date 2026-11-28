@@ -229,7 +229,9 @@ let listening = false;
 
 /** Takes the answers the last page load kept (page-db.ts), the newest `KEEP`, before the first view mounts. */
 export function restoreKept(pages: readonly KeptPage[]): void {
-  const mine = pages.filter(page => page.cache === STORED);
+  const stored = pages.filter(page => page.cache === STORED);
+  const mine = stored.filter(page => !WHOLE_BOARD_PATH.test(page.key));
+  for (const page of stored) if (WHOLE_BOARD_PATH.test(page.key)) void pageDb.drop(STORED, page.key);
   const extra = Math.max(0, mine.length - KEEP);
   for (const page of mine.slice(0, extra)) void pageDb.drop(STORED, page.key);
   for (const page of mine.slice(extra)) if (!entries.has(page.key)) restored.set(page.key, page.value);
@@ -278,7 +280,9 @@ function boardView(view: BoardView, event: Extract<LiveEvent, { type: "board" }>
   return board === view.board ? view : board && { board, awaitingGo: event.awaitingGo };
 }
 
-const BOARD_PATH = /^\/api\/(?:agents|threads)\/([^/]+)\/board$/;
+const BOARD_PATH = /^\/api\/(?:agents|threads)\/([^/]+)\/board\?notes=open$/;
+/** The board read's path until 11-29, when it brought every note; a page load of that week may still keep one, 409 KB for agent factory's. */
+const WHOLE_BOARD_PATH = /^\/api\/(?:agents|threads)\/[^/]+\/board$/;
 
 /**
  * The `boardKey` of each board the page keeps, by chat, also one the last page load kept that no view opened yet. The socket names them

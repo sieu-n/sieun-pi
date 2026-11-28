@@ -44,7 +44,7 @@ test("an agent's board change reaches an open board as what changed, and the pag
   expect(boardReads.slice(readsBefore)).toEqual([]);
 
   // The kept board the page built from the delta is the server's board.
-  const server = await (await request.get(`${chatServer}/api/agents/${HARNESS_AGENT}/board`)).json();
+  const server = await (await request.get(`${chatServer}/api/agents/${HARNESS_AGENT}/board?notes=open`)).json();
   const kept = await page.evaluate(path => new Promise<unknown>((resolve, reject) => {
     const open = indexedDB.open("chat.pages");
     open.onerror = () => reject(open.error);
@@ -52,6 +52,6 @@ test("an agent's board change reaches an open board as what changed, and the pag
       const all = open.result.transaction("pages").objectStore("pages").getAll();
       all.onsuccess = () => resolve((all.result as { cache: string; key: string; value: unknown }[]).find(p => p.cache === "kept" && p.key === path)?.value);
     };
-  }), `/api/agents/${HARNESS_AGENT}/board`);
+  }), `/api/agents/${HARNESS_AGENT}/board?notes=open`);
   expect(kept).toEqual(server);
 });

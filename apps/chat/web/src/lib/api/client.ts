@@ -11,6 +11,7 @@ import type {
   AdoptBody, ApplyBody, ApplyResult, InstallBody, MergeBody, MoveBody, OwnBody, RemoveBody, SkillDoc, SkillMoves, SkillScan, SkillsChange, SkillsCheck,
   SkillsView, UndoBody,
 } from "./shared/skills.ts";
+import { NOTES_OPEN, type NoteCut } from "./shared/board-notes.ts";
 import type { ConsolesReport } from "./shared/consoles.ts";
 import type { OwnerSettings, SavedSettings } from "./shared/owner-settings.ts";
 import type { ReviewDecideBody, ReviewItem, ReviewReport, ReviewResult, ReviewUndoBody } from "./shared/skills-review.ts";
@@ -41,6 +42,8 @@ export const isSoloRoom = (id: ConversationId): boolean => id.startsWith("so_");
  * thread that no agent owns yet.
  */
 const boardBase = (chat: string): string => (chat.startsWith("ag_") ? `/api/agents/${enc(chat)}` : `/api/threads/${enc(chat)}`);
+/** The board as a page reads and writes it: without its finished steps' notes (shared/board-notes.ts). */
+const boardPath = (chat: string): string => `${boardBase(chat)}/board?notes=${NOTES_OPEN}`;
 
 /**
  * How long the page waited for each call, posted in batches to POST /api/timings for the daily speed duty (server/request-log.ts). It holds
@@ -758,7 +761,10 @@ export const reads = {
   agentPromptOutline: (id: AgentId) => read<AgentPromptOutline>(`/api/agents/${enc(id)}/prompt/outline`),
   /** An agent's For list, newest activity first; the counts cover the whole list whatever `status` picks (API.md, For <agent>). */
   forMe: (agent: AgentId, status: ForMeStatus | "all" = "pending") => read<ForMeList>(`/api/agents/${enc(agent)}/for-me${query({ status })}`),
-  board: (chat: string) => read<BoardView>(`${boardBase(chat)}/board`, true),
+  /** A chat's board without its finished steps' notes, which a Done fold reads apart (shared/board-notes.ts). */
+  board: (chat: string) => read<BoardView>(boardPath(chat), true),
+  /** Each finished step's note as its row shows it, its first sentence, by step id; the Board page reads it when a Done fold opens. */
+  boardNotes: (chat: string) => read<{ notes: Record<string, NoteCut> }>(`${boardBase(chat)}/board/notes`),
   duties: (chat: string) => read<{ duties: DutyRow[] }>(`${boardBase(chat)}/duties`, true),
   checkIn: (chat: string) => read<CheckInView>(`${boardBase(chat)}/check-in`),
   /**
@@ -902,10 +908,12 @@ export const api = {
    * the same board a read or event brings, and a refresh whose answer equals it changes nothing on the screen.
    */
   boardOps: (chat: string, ops: BoardOp[]) =>
-    call<BoardView & { summaries: string[] }>("POST", `${boardBase(chat)}/board`, { ops }).then(({ board, awaitingGo }): BoardView => ({ board, awaitingGo })),
+    call<BoardView & { summaries: string[] }>("POST", boardPath(chat), { ops }).then(({ board, awaitingGo }): BoardView => ({ board, awaitingGo })),
   /** Board ops from a page that shows the board `base` names (`boardKey`): the answer is what changed from it, or the whole board (`BoardWrite`). */
   boardOpsAfter: (chat: string, base: string, ops: BoardOp[]) =>
-    call<BoardWrite & { summaries: string[] }>("POST", `${boardBase(chat)}/board`, { ops, base }).then(({ summaries: _summaries, ...answer }): BoardWrite => answer),
+    call<BoardWrite & { summaries: string[] }>("POST", boardPath(chat), { ops, base }).then(({ summaries: _summaries, ...answer }): BoardWrite => answer),
+  /** A finished step's whole note, which the board the page reads leaves out. */
+  boardNote: (chat: string, step: string) => call<{ note: string }>("GET", `${boardBase(chat)}/board/notes/${enc(step)}`).then(answer => answer.note),
   /** Copies a Prime chat's board, duties and check-in interval into the thread it moved to. */
   importPrime: (chat: string, prime: string) =>
     call<{ board: boolean; duties: number; runs: number; checkInMs: number | null }>("POST", `/api/threads/${enc(chat)}/import-prime`, { prime }),

@@ -10,6 +10,8 @@ test.describe.configure({ mode: "serial" });
 test.beforeEach(async ({ request, chatServer }) => { await resetFixture(request, chatServer); });
 
 const AGENT = `/api/agents/${HARNESS_AGENT}`;
+/** The board as the page reads it, without its finished steps' notes (shared/board-notes.ts). */
+const BOARD = `${AGENT}/board?notes=open`;
 
 type Frame = { out: boolean; text: string };
 const WRAP = () => {
@@ -79,10 +81,13 @@ test("a reopen reads Saved once, and its three tabs still list their rows", asyn
   expect(reads.length).toBeLessThanOrEqual(2);
 
   const before = reads.length;
+  const from = (await frames(page)).length;
   await reopen(page);
-  await expect.poll(() => reads.length).toBeGreaterThan(before);
+  // The reopen's read goes over the socket with the held list's tag, and over HTTP only when that read fails (later.svelte.ts `recheck`).
+  const again = async () => reads.length - before + (await socketReads(page, "/api/later", from)).length;
+  await expect.poll(again).toBeGreaterThan(0);
   await page.waitForTimeout(1_000);
-  expect(reads).toHaveLength(before + 1);
+  expect(await again()).toBe(1);
 
   await tabs.getByRole("tab", { name: "Archived" }).click();
   await expect(tabs.locator(`[data-later-id="ch_cutover:${posts[1]}"]`)).toBeVisible();
@@ -97,9 +102,9 @@ test("a reopen reads an open board and its duties over the socket with no answer
   await page.waitForLoadState("networkidle");
   const from = (await frames(page)).length;
   await reopen(page);
-  await expect.poll(async () => (await socketReads(page, `${AGENT}/board`, from)).filter(read => "same" in read || "value" in read)).toHaveLength(1);
+  await expect.poll(async () => (await socketReads(page, BOARD, from)).filter(read => "same" in read || "value" in read)).toHaveLength(1);
   await expect.poll(async () => (await socketReads(page, `${AGENT}/duties`, from)).filter(read => "same" in read || "value" in read)).toHaveLength(1);
-  for (const path of [`${AGENT}/board`, `${AGENT}/duties`]) {
+  for (const path of [BOARD, `${AGENT}/duties`]) {
     const [read] = await socketReads(page, path, from);
     expect(read!.same, path).toBe(true);
     expect(read!.value, path).toBeUndefined();
@@ -123,7 +128,7 @@ test("a reopen brings a board change the page missed while its socket was down",
   const from = (await frames(page)).length;
   await reopen(page);
   await expect(page.getByText(step).first()).toBeVisible();
-  const [read] = await socketReads(page, `${AGENT}/board`, from);
+  const [read] = await socketReads(page, BOARD, from);
   expect(read?.same).toBeUndefined();
 });
 
@@ -145,10 +150,10 @@ test("a board closed during a reopen opens again over the socket with no answer 
   const from = (await frames(page)).length;
   await page.evaluate(hash => { location.hash = hash; }, `#/board/${HARNESS_AGENT}`);
   await expect(page.getByRole("region", { name: "Duties" })).toContainText("Relay uptime");
-  await expect.poll(async () => (await socketReads(page, `${AGENT}/board`, from)).filter(read => "same" in read || "value" in read)).toHaveLength(1);
+  await expect.poll(async () => (await socketReads(page, BOARD, from)).filter(read => "same" in read || "value" in read)).toHaveLength(1);
   await page.waitForTimeout(500);
   expect(reads.slice(before)).toEqual([]);
-  for (const path of [`${AGENT}/board`, `${AGENT}/duties`]) {
+  for (const path of [BOARD, `${AGENT}/duties`]) {
     const [read] = await socketReads(page, path, from);
     expect(read?.same, path).toBe(true);
   }
@@ -170,14 +175,14 @@ test("a reload reads the kept board and duties ahead over the socket with no ans
   });
   await page.reload();
   await expect(page.locator(`[role="gridcell"][data-agent-id="${HARNESS_AGENT}"]`)).toBeVisible({ timeout: 20_000 });
-  await expect.poll(async () => (await socketReads(page, `${AGENT}/board`, 0)).filter(read => "same" in read || "value" in read), { timeout: 15_000 }).toHaveLength(1);
+  await expect.poll(async () => (await socketReads(page, BOARD, 0)).filter(read => "same" in read || "value" in read), { timeout: 15_000 }).toHaveLength(1);
   await expect.poll(async () => (await socketReads(page, `${AGENT}/duties`, 0)).filter(read => "same" in read || "value" in read), { timeout: 15_000 }).toHaveLength(1);
   await page.waitForLoadState("networkidle");
   expect(reads).toEqual([]);
-  for (const path of [`${AGENT}/board`, `${AGENT}/duties`]) {
+  for (const path of [BOARD, `${AGENT}/duties`]) {
     const [read] = await socketReads(page, path, 0);
     expect(read?.tag, path).toBeTruthy();
   }
   // The board did not change, so its answer came with no body. A duty's card moves with the clock, so the duties may come whole.
-  expect((await socketReads(page, `${AGENT}/board`, 0))[0]?.same).toBe(true);
+  expect((await socketReads(page, BOARD, 0))[0]?.same).toBe(true);
 });

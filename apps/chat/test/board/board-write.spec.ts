@@ -127,7 +127,7 @@ test("a refresh of a board the page built from a write's answer counts as no wai
     upstream.on("close", () => void route.close().catch(() => undefined));
     route.onMessage(message => {
       const command = JSON.parse(String(message)) as { type: string; path?: string };
-      if (command.type === "read" && command.path === `/api/agents/${HARNESS_AGENT}/board`) socketReads += 1;
+      if (command.type === "read" && command.path === `/api/agents/${HARNESS_AGENT}/board?notes=open`) socketReads += 1;
       return upstream.readyState === WebSocket.OPEN ? upstream.send(message) : early.push(String(message));
     });
     route.onClose(() => upstream.close());
@@ -163,7 +163,7 @@ test("the board the page keeps after a write is the board a read answers", async
       const all = open.result.transaction("pages").objectStore("pages").getAll();
       all.onsuccess = () => resolve((all.result as { cache: string; key: string; value: unknown }[]).find(p => p.cache === "kept" && p.key === path)?.value);
     };
-  }), `/api/agents/${HARNESS_AGENT}/board`);
-  const server = await (await request.get(`${chatServer}/api/agents/${HARNESS_AGENT}/board`)).json();
+  }), `/api/agents/${HARNESS_AGENT}/board?notes=open`);
+  const server = await (await request.get(`${chatServer}/api/agents/${HARNESS_AGENT}/board?notes=open`)).json();
   await expect.poll(kept).toEqual(server);
 });

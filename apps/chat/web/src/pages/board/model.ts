@@ -138,16 +138,7 @@ export function parentIds(plan: readonly Step[]): string[] {
   return ids;
 }
 
-/** A step note cut to its first sentence or first line, with `cut` true when the rest is hidden. */
-export function firstSentence(note: string): { text: string; cut: boolean } {
-  const whole = note.trim();
-  const line = whole.split(/\n/, 1)[0]!.trim();
-  const match = /^.*?[.!?](?=\s|$)/.exec(line);
-  const sentence = match ? match[0] : line;
-  const words = sentence.split(/\s+/).filter(Boolean);
-  const text = words.length > 25 ? words.slice(0, 25).join(" ").replace(/[,;:.]+$/, "") + "\u2026" : sentence;
-  return { text, cut: text !== whole };
-}
+export { firstSentence } from "../../lib/api/shared/board-notes.ts";
 
 /** Open asks newest first, and the done ones newest first behind the "Done (n)" fold. */
 export function groupAsks<T extends Pick<Ask, "done" | "at">>(asks: readonly T[]): { open: T[]; done: T[] } {

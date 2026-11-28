@@ -55,6 +55,7 @@ import { parseLayout } from "../web/src/lib/api/shared/sidebar-layout.ts";
 import { answerTag } from "../web/src/lib/api/shared/answer-tag.ts";
 import { bucketOf, changedBuckets, digests, PARTIAL_LISTS, threadTimes, timed, type PartialList, type ThreadTimes, type Timed } from "../web/src/lib/api/shared/hello-buckets.ts";
 import { boardDelta, boardKey, boardStep, parseBoardsParam } from "../web/src/lib/api/shared/board-delta.ts";
+import { openNotes, openNotesDelta } from "../web/src/lib/api/shared/board-notes.ts";
 import type { ChatBoard } from "../web/src/lib/api/shared/types.ts";
 import { OwnerSettingsStore } from "./owner-settings.ts";
 import { ownerPatch } from "./owner-patch.ts";
@@ -1813,14 +1814,15 @@ export class App {
    * A board change to every page: what changed to a page that holds the board kept before it, and the whole board to any other, which then
    * holds this one. On 11-23 agent factory's whole board was 219 KB of JSON and 80 KB on the wire in each event, to every open tab, while a
    * change touched one step; what changed came to 0.1 to 0.3 KB on the wire (~/work/p231-slow-calls/p231-board-event).
+   * Both come without the finished steps' notes, as a page reads the board (shared/board-notes.ts).
    */
   private boardChanged(chatId: string, board: ChatBoard, before: ChatBoard | null, rest: Omit<Extract<LiveEvent, { type: "board" }>, "type" | "chatId" | "board" | "delta">): void {
-    const whole: LiveEvent = { type: "board", chatId, board, ...rest };
+    const whole: LiveEvent = { type: "board", chatId, board: openNotes(board), ...rest };
     if (this.aboutTest(whole)) return;
     const base = before && boardKey(before);
     const step = before && boardStep(before, board);
     let wholeJson: string | undefined;
-    const deltaJson = base && step ? JSON.stringify({ type: "board", chatId, delta: boardDelta(base, board, [step]), ...rest } satisfies LiveEvent) : undefined;
+    const deltaJson = base && step ? JSON.stringify({ type: "board", chatId, delta: openNotesDelta(boardDelta(base, board, [step])), ...rest } satisfies LiveEvent) : undefined;
     const key = boardKey(board);
     for (const client of this.clients) {
       if (client.socket.readyState !== WebSocket.OPEN) continue;
