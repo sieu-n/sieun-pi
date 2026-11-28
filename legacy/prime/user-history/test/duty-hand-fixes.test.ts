@@ -445,6 +445,17 @@ test("a --rm helper of komodo-periphery's own image is Komodo's call, while a --
   assert.deepEqual(oneOffs(containers, Date.parse("2026-11-23T07:00:00Z")).map(container => container.name), ["hand_run"]);
 });
 
+test("an obs hook's ansible runner counts only while a Komodo helper runs (d3 11-28 18:45Z, thirsty_mcnulty)", () => {
+  const runner = "ghcr.io/astral-sh/uv:0.9.30-python3.12-bookworm-slim@sha256:e5b6";
+  const periphery = "C\tkomodo-periphery\trunning|periphery||||unless-stopped|bridge,|ghcr.io/moghtech/komodo-periphery:2.3.4|2026-11-22T00:00:00Z||sha256:fb4b|false";
+  const helper = "C\tmagical_hopper\trunning||||||host,|sha256:fb4b|2026-11-28T18:44:30Z||sha256:fb4b|true";
+  const uv = `C\tthirsty_mcnulty\trunning||||||host,|${runner}|2026-11-28T18:45:04Z||sha256:e5b6|true`;
+  const now = Date.parse("2026-11-28T18:45:27Z");
+  const names = (lines: string[]) => oneOffs(parseBox(lines.join("\n")).containers, now, runner).map(container => container.name);
+  assert.deepEqual(names([periphery, helper, uv]), []);
+  assert.deepEqual(names([periphery, uv]), ["thirsty_mcnulty"]);
+});
+
 // 10-19 19:50Z: a one-shot read-only ClickHouse query run through docker exec in crawler-api counted as a hand writer. An exec counts only
 // when it still runs at the read's second sample; a read with no second sample counts every running exec, as before.
 test("an exec gone by the second sample is not a hand-run writer; one that lasts is", () => {

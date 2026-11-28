@@ -386,9 +386,24 @@ export const keptOneOff = (container: BoxContainer, now: number): boolean => {
 export const komodoHelper = (container: BoxContainer, containers: readonly BoxContainer[]): boolean =>
   !container.service && container.autoRemove === true && container.imageId !== undefined &&
   containers.some(other => other.name === "komodo-periphery" && other.service !== "" && other.imageId === container.imageId);
+/**
+ * The ansible runner of an obs hook: the hook's uvx (auto-sns-agent apps/infra/komodo/hook-uvx.mjs) starts a nameless `docker run --rm` of
+ * ansible-call.mjs RUNNER_IMAGE from inside a Komodo helper, so it runs only while that helper, and so the Komodo update, runs. On 11-28 at 18:45Z
+ * d3 counted thirsty_mcnulty, the read-only runner of Komodo update 6b0b20e7d0956b71f960ac83, which ran 39 s, as a hand-run writer.
+ */
+export const komodoRunner = (container: BoxContainer, containers: readonly BoxContainer[], runnerImage: string | undefined): boolean =>
+  runnerImage !== undefined && !container.service && container.autoRemove === true && container.image === runnerImage &&
+  containers.some(other => other.status === "running" && komodoHelper(other, containers));
+/** RUNNER_IMAGE of the auto-sns-agent checkout's ansible-call.mjs, read from the module itself so a new pin needs no change here. */
+export async function runnerImageOf(repo: string): Promise<string> {
+  const module = await import(pathToFileURL(join(repo, "apps/infra/komodo/ansible-call.mjs")).href) as { RUNNER_IMAGE?: unknown };
+  if (typeof module.RUNNER_IMAGE !== "string") throw new Error("ansible-call.mjs exports no RUNNER_IMAGE string");
+  return module.RUNNER_IMAGE;
+}
 /** Running containers with no compose service and no kept one-off; an exited one runs nothing, as posts-backfill-handrun after promote 12 on 10-18. */
-export const oneOffs = (containers: readonly BoxContainer[], now: number): BoxContainer[] =>
-  containers.filter(container => !container.service && container.status === "running" && !keptOneOff(container, now) && reachesTier(container) && !komodoHelper(container, containers));
+export const oneOffs = (containers: readonly BoxContainer[], now: number, runnerImage?: string): BoxContainer[] =>
+  containers.filter(container => !container.service && container.status === "running" && !keptOneOff(container, now) && reachesTier(container) &&
+    !komodoHelper(container, containers) && !komodoRunner(container, containers, runnerImage));
 /**
  * Whether a container can reach prod or staging: it joins a virev-prod or virev-staging network, or the read did not list its networks.
  * A bench on the default bridge reaches no store by name: on 10-19 tblspc-bench and two signer A/B containers (p438-sig-new, -head)
@@ -448,7 +463,7 @@ export interface HandData {
   now: number;
   registry?: Registry; refs?: Map<string, RefState>;
   audit: Partial<Record<World, AuditRow[]>>; events: Partial<Record<World, StatusEvent[]>>;
-  box?: { containers: BoxContainer[]; execs: BoxExec[]; hosts?: HostLoop[] }; mac?: MacProcess[];
+  box?: { containers: BoxContainer[]; execs: BoxExec[]; hosts?: HostLoop[]; runnerImage?: string }; mac?: MacProcess[];
   errors: { source: Source; message: string }[];
   /** The faults earlier runs filed (HandState.filed). */
   filed?: Filed[];
@@ -559,7 +574,7 @@ export function report(data: HandData, dutyMetrics: readonly DutyMetric[]): Prec
   }
   if (data.box) {
     const execs = handExecs(data.box.execs, registry?.exempt.box_exec_regex);
-    const left = oneOffs(data.box.containers, at);
+    const left = oneOffs(data.box.containers, at, data.box.runnerImage);
     const kept = data.box.containers.filter(container => !container.service && container.status === "running" && keptOneOff(container, at));
     const loops = hostWriters(data.box.hosts ?? []);
     metrics.unsupervised_box_processes = execs.length + left.length + loops.length;
@@ -849,6 +864,8 @@ export interface HandDeps {
   /** Whether a prod release (a sha from deploy.log) holds a commit; throws when either cannot be read. */
   releaseHolds: (release: string, commit: string) => Promise<boolean>;
   box: () => Promise<string>; mac: () => Promise<MacProcess[]>;
+  /** The obs hooks' ansible runner image (runnerImageOf). */
+  runnerImage: () => Promise<string>;
 }
 
 export async function measure(deps: HandDeps): Promise<HandData> {
@@ -869,7 +886,7 @@ export async function measure(deps: HandDeps): Promise<HandData> {
   const [registry, board, box, mac, prodAudit, stagingAudit, prodEvents, stagingEvents] = await Promise.all([
     step("registry", async () => parseRegistry(await deps.registry())),
     step("board", async () => { const board = await deps.board(CHAT); if (!board) throw new Error(`no board for chat ${CHAT}`); return board; }),
-    step("box", async () => parseBox(await deps.box())),
+    step("box", async () => ({ ...parseBox(await deps.box()), runnerImage: await deps.runnerImage() })),
     step("mac", deps.mac),
     query ? audit("prod") : undefined, query ? audit("staging") : undefined,
     query ? events("prod") : undefined, query ? events("staging") : undefined,
@@ -952,6 +969,7 @@ async function main(): Promise<void> {
     gitRef: ref => run("git", ["-C", REPO, "rev-parse", "--verify", "--quiet", ref.startsWith("branch:") ? `refs/heads/${ref.slice(7)}` : `${ref.slice(7)}^{commit}`], signal).then(() => true, () => false),
     releaseHolds: gitReleaseHolds(args => run("git", ["-C", REPO, ...args], signal)),
     box: () => run("ssh", ["-o", "BatchMode=yes", BOX, "bash -s"], signal, BOX_SCRIPT),
+    runnerImage: () => runnerImageOf(REPO),
     mac: () => macProcesses(signal) });
   const result = report(data, dutyMetrics);
   await writeFile(output, JSON.stringify(result, null, 2) + "\n");
