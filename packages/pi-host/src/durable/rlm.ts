@@ -56,6 +56,7 @@ import { agentIdOf, artifactDirOf, childWakes, childWork, DeliverTask, RlmChildD
 import { childTitle } from "./job-title.ts";
 import { durableTool, loadPiExtension, type PiTool, type PiToolResult } from "./pi-extensions.ts";
 import { PrimeChatName } from "./prime-chat.ts";
+import { stopThreadUnits } from "./thread-units.ts";
 import { RoomToolsName } from "./room-tools.ts";
 import { piThreadHeader } from "./prime-roots.ts";
 import { bundledSkillsDir, primeResources } from "./prime-prompt.ts";
@@ -1036,8 +1037,32 @@ export class DurableRlm {
     }
   }
 
-  /** The end of every conversation of an archived thread that has a session folder (`endJob`). */
+  /**
+   * Stops every kernel of a thread, with the `bash()` handles it holds, and drops the `[bash-done]` notices it kept for a later run. The
+   * thread stays open, so its next cell starts a fresh kernel, which revives what the snapshot holds.
+   */
+  private async endKernels(threadId: string): Promise<void> {
+    const slots = [...this.slots.entries()].filter(([key]) => key.startsWith(`${threadId}:`));
+    await Promise.all(slots.map(async ([key, slot]) => {
+      await slot.starting?.catch(() => undefined);
+      slot.notices.clear();
+      await this.free(slot, 5_000);
+      if (this.slots.get(key) === slot) this.slots.delete(key);
+    }));
+  }
+
+  /**
+   * The end of an archived thread, after its runs were aborted (`DurableThreads.set`): its kernels stop (`endKernels`), then the systemd
+   * units that still hold its processes, each kernel's scope and each service it started with `systemd-run` (`thread-units.ts`), and every
+   * conversation that has a session folder ends as a removed job does (`endJob`). It reaches the same end however often it runs.
+   */
   async endThread(threadId: string, threadFile: string): Promise<void> {
+    await this.endKernels(threadId).catch(error => this.log(`${threadId}: its kernels did not end: ${error instanceof Error ? error.message : String(error)}`));
+    const units = await stopThreadUnits(threadId).catch(error => {
+      this.log(`${threadId}: its units were not read: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    });
+    if (units.length) this.log(`${threadId} archived: stopped ${units.join(", ")}`);
     const prefix = `${threadId}-`;
     const dir = join(dirname(dirname(threadFile)), "session-artifacts");
     for (const entry of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {

@@ -296,6 +296,8 @@ export class DurableThreads {
   private readonly peeks = new Map<string, Promise<void>>();
   /** The slot release of each conversation's last settled input, by `<thread>:<conversation>`, until it is done. */
   private readonly releasing = new Map<string, Promise<void>>();
+  /** Each archived thread whose end is running (`endArchived`). */
+  private readonly ending = new Map<string, Promise<void>>();
   /** Each open thread's conversations whose run sleeps on a retry, with the retrying's start once read and the last error. */
   private readonly retries = new Map<string, Map<number, { since?: number; error: string }>>();
   /** Each thread's retrying flag as `listSince` last saw it, with the retry change number it got then. */
@@ -347,7 +349,9 @@ export class DurableThreads {
     const due = this.index.due(this.now());
     for (const id of due) {
       try {
-        await this.thread(id);
+        // An archived thread's leftover work, from an archive a stop cut off or one made before archives ended a thread, is ended, not run.
+        if (this.index.get(id)?.archived) void this.endArchived(id);
+        else await this.thread(id);
       } catch (error) {
         this.log(`recover ${id} failed: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -378,7 +382,7 @@ export class DurableThreads {
       if (this.closing) break;
       // Each look is a synchronous read, 1.9 ms on average over the 1,265 files on us-metal02 on 11-22, so the loop yields between files.
       await new Promise(resolve => setImmediate(resolve));
-      if (!existsSync(this.fileOf(row.id)) || !mayRetry(this.fileOf(row.id))) continue;
+      if (row.archived || !existsSync(this.fileOf(row.id)) || !mayRetry(this.fileOf(row.id))) continue;
       try {
         const open = await this.thread(row.id);
         const ref = await threadAgent(open.harness, context);
@@ -576,7 +580,8 @@ export class DurableThreads {
       const commits = harness.observeCommits({ advance: publication => this.onCommit(opened, publication), end: () => {} });
       opened.stopCommits = () => commits.detach();
       this.onWake(opened, harness.wake());
-      harness.resume();
+      // An archived thread's file opens for reads and for its end only; work a stopped process left in it is not run again.
+      if (!this.index.get(id)?.archived) harness.resume();
       return opened;
     } catch (error) {
       this.leases.release(real);
@@ -898,7 +903,7 @@ export class DurableThreads {
     if (open.sleepTimer) clearTimeout(open.sleepTimer);
     open.sleepTimer = undefined;
     const at = open.wake.at;
-    if (at === undefined || this.closing || this.open.get(open.id) === undefined) return;
+    if (at === undefined || this.closing || this.open.get(open.id) === undefined || this.index.get(open.id)?.archived) return;
     open.sleepTimer = setTimeout(() => {
       open.sleepTimer = undefined;
       open.harness.resume();
@@ -923,6 +928,7 @@ export class DurableThreads {
   private async fireWakes(): Promise<void> {
     for (const id of this.index.due(this.now())) {
       try {
+        if (this.index.get(id)?.archived) continue;
         const open = await this.thread(id);
         open.harness.resume();
       } catch (error) {
@@ -998,6 +1004,14 @@ export class DurableThreads {
    * holds its slot and takes the input as a steer or follow-up.
    */
   async submit(id: string, input: SubmitInput): Promise<SubmitResult> {
+    if (this.index.get(id)?.archived) {
+      // An archived thread takes no input, so nothing starts a run on it: on 11-29 the [bash-done] input of a handle the archived test agent
+      // ag_blind-replies-1128184354mb still held started a turn that ran 12 parallel `mix test` runs. A wake answers `{dropped}`, as for a
+      // removed job, so apps/chat's ticker deletes it; any other sender gets the error.
+      this.log(`${id} is archived: refused its ${input.entry?.data.via ?? (input.entry ? `message from ${input.entry.data.from}` : "input")} ${input.requestId ?? ""}, no run`);
+      if (scheduled(input)) throw new InputDropped(`${id} is archived`);
+      throw new Error(`Thread ${id} is archived and takes no input; unarchive it first`);
+    }
     const open = await this.thread(id);
     if (scheduled(input) && input.conversation !== undefined && input.conversation !== ROOT_CONVERSATION_ID) {
       const gone = await this.removedJob(open, input.conversation);
@@ -1084,6 +1098,8 @@ export class DurableThreads {
    */
   async set(id: string, change: { name?: string; model?: ModelRef; thinkingLevel?: ModelThinkingLevel; archived?: boolean; cwd?: string; jobs?: boolean }): Promise<ThreadInfo> {
     const before = this.info(id);
+    // An unarchive waits for the end of the archive before it, so that end stops nothing the unarchived thread then starts.
+    if (change.archived === false) await this.ending.get(id);
     if (change.cwd !== undefined) {
       if (!isAbsolute(change.cwd)) throw new Error(`cwd must be an absolute path, got ${JSON.stringify(change.cwd)}`);
       if (!existsSync(change.cwd) || !statSync(change.cwd).isDirectory()) throw new Error(`cwd ${change.cwd} is not a folder on this box`);
@@ -1104,9 +1120,40 @@ export class DurableThreads {
       ...(change.archived === undefined ? {} : { archived: change.archived }),
       updatedAt: this.now(),
     });
-    // An archive ends the thread's jobs, as Prime's chat service ends an archived job's leftovers (`DurableRlm.endThread`).
-    if (change.archived === true && !before.archived) void this.options.rlm?.endThread(id, this.fileOf(id)).catch(error => this.log(`${id} job ends failed: ${error instanceof Error ? error.message : String(error)}`));
+    // An archive of an archived thread ends it again, which finds nothing to stop unless the first end was cut off.
+    if (change.archived === true) void this.endArchived(id);
     return this.info(id);
+  }
+
+  /**
+   * Ends an archived thread, so nothing of it runs afterwards: every run, queued input and background task of its file is aborted, the root's
+   * and each job's, then its kernels, their processes and its jobs' leftovers end (`DurableRlm.endThread`). `submit` refuses the archived
+   * thread meanwhile and after. One end runs per thread at a time; it resolves when the thread is over and never rejects.
+   */
+  endArchived(id: string): Promise<void> {
+    const running = this.ending.get(id);
+    if (running) return running;
+    const run = this.end(id).catch(error => this.log(`${id} archive end failed: ${error instanceof Error ? error.message : String(error)}`)).finally(() => {
+      if (this.ending.get(id) === run) this.ending.delete(id);
+    });
+    this.ending.set(id, run);
+    return run;
+  }
+
+  private async end(id: string): Promise<void> {
+    const row = this.index.get(id);
+    if (!row || this.closing) return;
+    // A closed file whose row holds no wake has nothing to abort, so it stays closed.
+    if (this.open.has(id) || row.wakeActive || row.wakeAt !== undefined) {
+      const open = await this.thread(id);
+      await open.root.abort(context, { background: true });
+      // What the root's abort did not reach, such as a task made while it ran.
+      const left = (await open.harness.inspect(context)).tasks;
+      await Promise.all(left.map(task => open.harness.abortTask(task.record.id, context).catch(() => undefined)));
+      this.onWake(open, open.harness.wake());
+      this.log(`${id} archived: aborted its runs${left.length ? ` and ${left.length} tasks its root's abort did not reach` : ""}`);
+    }
+    await this.options.rlm?.endThread(id, this.fileOf(id));
   }
 
   /**

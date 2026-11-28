@@ -474,9 +474,9 @@ export class ThreadIndex {
     return (this.db.prepare("SELECT id FROM threads WHERE wake_active = 1 OR (wake_at IS NOT NULL AND wake_at <= ?)").all(now) as Row[]).map(row => String(row.id));
   }
 
-  /** The earliest sleep across threads that have no runnable work. */
+  /** The earliest sleep across threads that have no runnable work. An archived thread's sleep wakes nothing (`DurableThreads.endArchived`). */
   nextWake(): { id: string; at: number } | undefined {
-    const row = this.db.prepare("SELECT id, wake_at FROM threads WHERE wake_active = 0 AND wake_at IS NOT NULL ORDER BY wake_at LIMIT 1").get() as Row | undefined;
+    const row = this.db.prepare("SELECT id, wake_at FROM threads WHERE wake_active = 0 AND wake_at IS NOT NULL AND archived = 0 ORDER BY wake_at LIMIT 1").get() as Row | undefined;
     return row ? { id: String(row.id), at: Number(row.wake_at) } : undefined;
   }
 

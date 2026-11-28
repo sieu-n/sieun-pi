@@ -133,7 +133,7 @@ Each command is one JSON line with `type` and `id`, and the response is a v7 `re
 |---|---|---|
 | `durable_threads` | `archived?`, `cursor?` | `threads`: id, name, provider, modelId, cwd, createdAt, updatedAt, status (idle, running, sleeping, failed), wakeAt, preview, children. With `cursor` (a string, or null for the first read) it adds `removed`, `cursor` and `full`: `threads` holds only the rows changed since that cursor and `removed` the ids that left the list, or every row with `full: true` when pi-host does not know the cursor. |
 | `durable_create` | `thread?` (a uuid for the new thread's id), `name?`, `model?` ("provider/id"), `thinkingLevel?`, `cwd?` | `thread`; with `thread` set and that thread there, the existing thread and nothing made, so a create sent again after a timeout makes one thread |
-| `durable_submit` | `thread`, `conversation?`, `text?`, `images?` ({data, mimeType}), `requestId?`, `whenBusy?` (steer, followUp, reject), `entry?` ({kind: "agent.message", data: {from, via?}}), `ownerTurn?` | `submission`, `requestId`, `status`, `ticket` ({session, tree, place}), `owner?` ({state: marked, off or failed, ahead?}); `{dropped, requestId}` and no run for a wake or heartbeat to a job conversation that was removed or does not exist |
+| `durable_submit` | `thread`, `conversation?`, `text?`, `images?` ({data, mimeType}), `requestId?`, `whenBusy?` (steer, followUp, reject), `entry?` ({kind: "agent.message", data: {from, via?}}), `ownerTurn?` | `submission`, `requestId`, `status`, `ticket` ({session, tree, place}), `owner?` ({state: marked, off or failed, ahead?}); `{dropped, requestId}` and no run for a wake or heartbeat to a job conversation that was removed or does not exist, or to an archived thread. Any other input to an archived thread fails with "is archived and takes no input" |
 | `durable_ticket` | `thread`, `conversation?` | `ticket`: the conversation's run in pi-pool's turn queue, read from `turns.json`. |
 | `durable_wait` | `thread`, `submission` | `settled`: the submission record once done or unanswered. |
 | `durable_watch` | `thread`, `conversation?`, `fromEntry?` | `watch`; then `durable_event` lines. |
@@ -145,7 +145,7 @@ Each command is one JSON line with `type` and `id`, and the response is a v7 `re
 | `durable_index_read` | `cursor?` (the cursor the last read gave; none reads from the first row) | `rows`: thread, conversation, entryId, kind, author, at and text of each index row after the cursor, up to 10 MB of text a page; `cursor`: where the next read goes on; `more`: rows past this page are already there. The chat reads every box's rows into its one Meilisearch index. |
 | `durable_doc_get` | `thread`, `name`, `conversation?` | `value` |
 | `durable_doc_put` | `thread`, `name`, `value`, `conversation?`, `newerOnly?` (keep the held doc when its `rev` is above `value.rev`, as apps/chat puts a board) | `written`: false when newerOnly kept the held doc. |
-| `durable_set` | `thread`, `name?`, `model?`, `thinkingLevel?`, `archived?`, `cwd?` (an absolute folder on this box; the thread's next request runs its tools, prompt and kernels there) | `thread` |
+| `durable_set` | `thread`, `name?`, `model?`, `thinkingLevel?`, `archived?`, `cwd?` (an absolute folder on this box; the thread's next request runs its tools, prompt and kernels there) | `thread`. `archived: true` ends the thread after the answer: see "What an archive ends" below. |
 | `durable_import` | `path` (a Prime or Pi session JSONL), `name?`, `model?`, `cwd?` | `thread` with `imported` and `skipped` counts. |
 | `durable_feed` | `after?` (an outbox seq, default 0) | `feed`, written before any row; then `durable_feed_event` lines. |
 | `durable_feed_stop` | `feed` | `stopped` |
@@ -160,6 +160,26 @@ A `durable_event` line is `{type: "durable_event", thread, watch, event}`, and `
 5. `{type: "closed", reason}` ends the watch when the file closes at shutdown.
 
 Every entry reaches a watcher once, so a client that reconnects with `fromEntry` set to the newest id it has misses nothing.
+
+## What an archive ends
+
+`durable_set` with `archived: true` writes the row, answers, and then ends the thread (`DurableThreads.endArchived`), so nothing of it runs afterwards.
+On 11-29 the archived test agent ag_blind-replies-1128184354mb ran on: the `[bash-done]` input of a `bash()` handle its kernel still held started a turn, which started 12 parallel `mix test` runs.
+
+| What the thread had | What the archive does |
+|---|---|
+| a run, a queued input or a background task, the root's or a job's | The root's abort crosses background tasks, so every job conversation and delivery stops, and each input settles unanswered. |
+| a kernel per conversation | Each kernel takes a snapshot when idle and stops, with its `bash()` handles; a held `[bash-done]` notice is dropped. |
+| processes a kernel left in its systemd scope | The scope `pi-rlm-kernel-<id>-*.scope` is stopped (`thread-units.ts`). |
+| services started with `systemd-run` | Each transient service that carries the thread's tag `LC_PRIME_SESSION=<thread>@` is stopped. |
+| session folders, owned units and paths | Each conversation ends as a removed job does (`DurableRlm.endJob`). |
+| a later input | `durable_submit` refuses it: `{dropped}` for a wake or heartbeat, an error for any other sender. |
+| a sleep or work left in the file | No timer wakes it, an open of the file does not run it, and a pi-host start ends it. |
+
+`archived: false` waits for a running end and clears the flag.
+The thread then takes a new input, and its next cell starts a fresh kernel that revives what the snapshot holds; the stopped run is not resumed.
+apps/chat sets the flag on every thread of an archived agent: its work thread, its comm threads and its root job threads (`App.archiveRest`).
+A box with no systemd user manager, such as the Mac, stops the kernels and their `bash()` handles only.
 
 ## The outbox and durable_feed
 
