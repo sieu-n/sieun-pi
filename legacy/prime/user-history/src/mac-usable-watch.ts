@@ -329,6 +329,13 @@ export function servicesLine(services: readonly OrphanServiceLine[]): ServicesLi
 export interface AgentLine extends AgentCounts { gb: number | null; swapGb?: number; cacheGb?: number; servicesGb?: number;
   /** The group that held the most of the box's memory that minute, which the Whole system duty books a memory stall to (whole-system.ts `minuteSide`). */
   largest?: MemoryGroupId;
+  /**
+   * Every memory group of the reading with what it held in RAM and swap and its 3 largest holders, in GB, so the Whole system duty can name the
+   * group and holder that grew into a swap storm (whole-system.ts `stormWords`); absent when the groups could not be read and on lines written
+   * before 11-29, and when no group names a holder, as the agents-only groups a Mac relay line builds from its feed. At 18:12Z on 11-28 us-metal02 swapped out 16,412 pages a second and a Prime worker stalled 17.2 s, and the line held only
+   * the agents group, which the storm had swapped out.
+   */
+  groups?: GroupLine[];
   /** The sw factory threads at work this minute (`threadsAtWork`), which the Prime rows behind the counts never list; absent when none. */
   threadsWorking?: number }
 
@@ -353,6 +360,9 @@ const withThreads = (agents: AgentLine, usable: HostUsable | null | undefined, r
   return threads ? { ...agents, threadsWorking: threads } : agents;
 };
 
+/** One memory group of a watch line (AgentLine.groups): what it held in GB and its largest holders by label. */
+export interface GroupLine { id: MemoryGroupId; gb: number; top: { label: string; gb: number }[] }
+
 /** The agents group of a memory reading and the session counts of `rows`, as one AgentLine. */
 export function agentLine(memory: { groups: readonly MemoryGroup[] | null; cacheBytes?: number | null } | null, rows: readonly unknown[], hung?: ReadonlySet<string>): AgentLine {
   const group = memory?.groups ? memory.groups.find(entry => entry.id === "agents") ?? { bytes: 0, swapBytes: 0 } : null;
@@ -360,7 +370,9 @@ export function agentLine(memory: { groups: readonly MemoryGroup[] | null; cache
   const largest = memory?.groups && memory.groups.length > 1 ? memory.groups.reduce((most, entry) => entry.bytes > most.bytes ? entry : most) : null;
   return { gb: group ? round(group.bytes / GB) : null, ...group?.swapBytes !== undefined ? { swapGb: round(group.swapBytes / GB) } : {},
     ...services ? { servicesGb: round(services.bytes / GB) } : {},
-    ...typeof memory?.cacheBytes === "number" ? { cacheGb: round(memory.cacheBytes / GB) } : {}, ...largest ? { largest: largest.id } : {}, ...agentCounts(rows, hung) };
+    ...typeof memory?.cacheBytes === "number" ? { cacheGb: round(memory.cacheBytes / GB) } : {}, ...largest ? { largest: largest.id } : {},
+    ...memory?.groups?.some(entry => entry.top.length) ? { groups: memory.groups.map(entry => ({ id: entry.id, gb: round(entry.bytes / GB),
+      top: entry.top.map(holder => ({ label: holder.label, gb: round(holder.bytes / GB) })) })) } : {}, ...agentCounts(rows, hung) };
 }
 
 /** The daemon row fields the watch reads, parsed at the boundary from the catalog's raw rows. */

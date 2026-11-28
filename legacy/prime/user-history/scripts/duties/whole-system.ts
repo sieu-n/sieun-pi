@@ -521,6 +521,50 @@ export function memoryWords(view: HostView): string {
 }
 
 /**
+ * Swap-outs a second from which a Linux minute reads as a swap storm. Over us-metal02's 40,417 watch minutes from 10-31 to 11-28, a Prime stall
+ * of 5 s or more or a chat loop stall of 1 s or more came in 1.6% of the minutes at 1,000 to 2,000 swap-outs a second, 5.7% at 2,000 to 4,000,
+ * and 22 to 31% from 4,000 up (84 minutes). Three of those stalls came at a memory full stall under MEMORY_STALL_PCT, so d7 named no memory
+ * cause: a worker 5.4 s at 15,958 a second and 9.1% on 11-26 at 03:06Z, the supervisor 8.0 s at 9,770 and 2.77% that day at 07:17Z, and a
+ * worker 17.2 s at 16,412 and 6.98% on 11-28 at 18:12Z, while the chat's loop stalled 24.3 s in the minute after.
+ */
+export const SWAP_STORM_PER_S = 4000;
+
+/**
+ * A Linux swap storm under the memory stall line in the flag's words: the swap-outs, and the groups that grew since the same box in the line
+ * before, within 2 minutes, with the holder in each that grew the most, since the group that grew pushed the others' pages out. A line with
+ * no groups (AgentLine.groups, from 11-29) names the agents' swap and the file cache instead. Empty for any other reading and for a memory stall,
+ * which `memoryWords` names. At 18:12Z on 11-28 d7 named only the Prime stall.
+ */
+export function stormWords(lines: readonly WatchLine[], name: (fault: DaemonFault) => string | undefined): (line: WatchLine, view: HostView) => string {
+  const previous = new Map(lines.map((line, at) => [line, lines[at - 1]] as const));
+  return (line, view) => {
+    const usable = view.usable;
+    if (!usable || !isLinuxReading(usable) || (usable.swapoutsPerS ?? 0) < SWAP_STORM_PER_S || memoryStalled(usable)) return "";
+    const before = previous.get(line);
+    const same = before && Date.parse(line.at) - Date.parse(before.at) <= 2 * MINUTE ? hostViews(before).find(candidate => candidate.name === view.name) : undefined;
+    const storm = `; a swap storm of ${usable.swapoutsPerS} swap-outs a second`;
+    if (!same) return storm;
+    const since = clock(Date.parse(before!.at));
+    const now = view.agents?.groups, then = same.agents?.groups;
+    if (!now?.length || !then?.length) {
+      const change = (label: string, from?: number, to?: number) => from !== undefined && to !== undefined ? [`${label} ${from} to ${to} GB`] : [];
+      const words = [...change("the agents' swap", same.agents?.swapGb, view.agents?.swapGb), ...change("the file cache", same.agents?.cacheGb, view.agents?.cacheGb)];
+      return `${storm}${words.length ? ` since ${since}, ${words.join(" and ")}` : ""}, with no memory groups in the line to name what grew`;
+    }
+    const holder = (label: string) => /^[0-9a-f]{8}$/.test(label) ? name({ at: 0, host: view.name, session: label, what: "rig" }) ?? `chat ${label}` : label;
+    const grown = now.map(group => {
+      const old = then.find(entry => entry.id === group.id);
+      const top = group.top.map(entry => ({ ...entry, growth: entry.gb - (old?.top.find(prior => prior.label === entry.label)?.gb ?? 0) }))
+        .reduce<{ label: string; gb: number; growth: number } | undefined>((most, entry) => entry.growth > (most?.growth ?? 0) ? entry : most, undefined);
+      return { id: group.id, growth: gbRound(group.gb - (old?.gb ?? 0)), gb: group.gb, top };
+    }).filter(group => group.growth >= 1).sort((a, b) => b.growth - a.growth).slice(0, 2);
+    if (!grown.length) return `${storm}, and no memory group grew 1 GB or more since ${since}`;
+    return `${storm}, the groups that grew since ${since} ` + grown.map(group => `${group.id} +${group.growth} GB to ${group.gb} GB` +
+      (group.top ? ` (${holder(group.top.label)} +${gbRound(group.top.growth)} GB to ${group.top.gb} GB)` : "")).join(" and ");
+  };
+}
+
+/**
  * Whether a reading's harness cores went mostly to job rigs (rig-cpu.ts), or on the Mac whether job rigs held most of the harness's memory: the
  * rig dirs outside every worker tree (`jobRigGb`) and the commands sessions run under their kernels (`kernelRigGb`), as a Linux box counts the
  * commands kernels run as rigs.
@@ -1913,6 +1957,7 @@ export function measure(input: Inputs): PrecheckOutput {
   const jumpAt = jumpWords(input.watch, rigOwner);
   const swapFell = swapFellAt(input.watch);
   const holdersAt = holderWords(input.day ?? input.watch, rigOwner);
+  const stormAt = stormWords(input.watch, faultName);
   const dirty: string[] = [];
   const busy: string[] = [];
   const unknownLines: string[] = [];
@@ -1927,6 +1972,8 @@ export function measure(input: Inputs): PrecheckOutput {
     const sides = new Set<MinuteSide>();
     let rigged = false;
     const offline = new Set<string>();
+    // A swap storm on a box the minute read usable, named once the minute is dirty for another cause, such as a Prime stall it caused.
+    const storms: string[] = [];
     if (line?.uplinkDark) darkMin.push(from);
     if (!line) { unwatched++; unknown.push("no watch line"); }
     else for (const view of hostViews(line)) {
@@ -1954,7 +2001,12 @@ export function measure(input: Inputs): PrecheckOutput {
         const runnable = isLinuxReading(view.usable) ? ` at ${view.usable.runnablePerCore} runnable a core` : "";
         busy.push(`${clock(from)} ${view.name} busy${runnable}${rigWords(view, faultName).replace(/^; /, ", ")}`);
       }
-      if (!miss.length) { count.usable++; continue; }
+      if (!miss.length) {
+        count.usable++;
+        const storm = stormAt(line, view);
+        if (storm) storms.push(`${view.name} read${storm.replace(/^; a/, " a")}`);
+        continue;
+      }
       count.unusable++;
       // A slow read or loop stall of the chat service is the harness's own code, whoever used the most cores: at 20:32Z on 10-24
       // api/threads/<id>/agents took 2.8 s waiting for a projection at 1.09 runnable a core, and the minute went to the apps' side for their
@@ -1971,7 +2023,7 @@ export function measure(input: Inputs): PrecheckOutput {
       const daemonOnly = miss.every(kind => kind === "cpu") && slow.length > 0 && slow.every(words => !words.startsWith("the chat"));
       const led = side(line, view);
       const read = found.includes("cpu") && (slowChat(own, line.chat) || started !== undefined || daemonOnly) ? "harness" : led;
-      why.push(`${view.name} unusable (${miss.join(", ")}${slow.length ? `: ${slow.join(", ")}` : ""}${startWords}${memoryWords(view)}${jumpAt(line, view)}${holdersAt(line, view)}${led === "ci" ? ciAt(line, view) : ""}${rigWords(view, faultName)}${jobRigWords(view, rigOwner)}${rigsLead(view) ? kernelRigWords(view) : ""})`);
+      why.push(`${view.name} unusable (${miss.join(", ")}${slow.length ? `: ${slow.join(", ")}` : ""}${startWords}${memoryWords(view)}${stormAt(line, view)}${jumpAt(line, view)}${holdersAt(line, view)}${led === "ci" ? ciAt(line, view) : ""}${rigWords(view, faultName)}${jobRigWords(view, rigOwner)}${rigsLead(view) ? kernelRigWords(view) : ""})`);
       sides.add(read);
       if (read === "harness" && rigsLead(view)) {
         rigged = true;
@@ -2021,6 +2073,7 @@ export function measure(input: Inputs): PrecheckOutput {
       hungMin++;
       why.push(`${hungHere.length} tool call${hungHere.length === 1 ? "" : "s"} hung (${hungHere.slice(0, 3).map(call => `${call.name} ${call.silentMin} min`).join(", ")}${hungHere.length > 3 ? ` and ${hungHere.length - 3} more` : ""})`);
     }
+    if (why.length) why.push(...storms);
     if (why.length) dirty.push(`${clock(from)} ${why.join(", ")}`);
     else if (unknown.length) { unknownMin++; unknownLines.push(`${clock(from)} ${unknown.join(", ")}`); }
     else clean++;
