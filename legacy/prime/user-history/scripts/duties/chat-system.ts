@@ -860,6 +860,15 @@ const SPOT_PICKS_FILE = join(homedir(), "work/plan-audit/spot-picks.jsonl");
  * seo on 10-30, both duties and the check-in paused) drew 5 of the audits from 10-30 to 11-21 and each found nothing; designer bro, metal-management and spec and monitoring system read the same way on 11-21.
  * Falls back to every unmoved chat when all are dormant.
  */
+/**
+ * The chats that hold a duty of their own. The check-in's runs sit in the same runs file under CHECK_IN_DUTY_ID, so `dutyFleet` lists a
+ * check-in as a duty; counting it kept ops guy (+observability), whose work moved to :5184 devops guy with no duty left, out of the dormant set,
+ * and it drew the 19:28Z audit on 11-28 with nothing to find.
+ */
+export function dutyChats(duties: readonly Pick<FleetDuty, "chat" | "duty">[]): Set<string> {
+  return new Set(duties.filter(duty => duty.duty !== CHECK_IN_DUTY_ID).map(duty => duty.chat));
+}
+
 export function spotCandidates(ids: readonly string[], moved: ReadonlySet<string>, paused: ReadonlySet<string>, boards: ReadonlyMap<string, ChatBoard | null>): string[] {
   const live = ids.filter(id => !moved.has(id));
   const awake = live.filter(id => !paused.has(id) || planHasOpenStep(boards.get(id) ?? null));
@@ -1166,7 +1175,7 @@ async function main(): Promise<void> {
   const picks = (await readFile(SPOT_PICKS_FILE, "utf8").catch(() => "")).split("\n").flatMap(line => {
     try { const pick = JSON.parse(line) as { at: number; chat: string }; return typeof pick.at === "number" && typeof pick.chat === "string" ? [pick] : []; } catch { return []; }
   });
-  const withDuty = new Set(fleet.duties.map(duty => duty.chat));
+  const withDuty = dutyChats(fleet.duties);
   const dormant = new Set([...standings.filter(standing => standing.state === "paused").map(standing => standing.chat), ...ids.filter(id => !withDuty.has(id))]);
   const spot = spotPick(spotCandidates(ids, moved, dormant, plan.boards), picks);
   const session = localCopy(listed.get(spot)?.file);

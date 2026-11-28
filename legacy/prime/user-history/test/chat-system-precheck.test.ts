@@ -1,7 +1,7 @@
 // Guards the Chat system duty's precheck (d9), built 10-19 for the owner's rule that a plan holds only tasks that finish (msg mvfb7zt0).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agingSince, chatSystemOutput, failingTurns, fixNotMoving, fixWorkUnread, leadHold, unreadFixes, manualSelection, goalsWithNoJob, downRoutes, jobPushRecords, jobPushTells, jobsByChat, ownerMessages, planUpkeep, pushedFile, pushList, pushReached, pushRecords, pushSettled, pushesSince, pushTells, spotAuditLines, spotCandidates, spotPick, spread, unknownOwners, waitsOnStep, withCatalogOwners, withoutWorkingRuns } from "../scripts/duties/chat-system.ts";
+import { agingSince, chatSystemOutput, failingTurns, fixNotMoving, fixWorkUnread, leadHold, unreadFixes, manualSelection, goalsWithNoJob, downRoutes, jobPushRecords, jobPushTells, jobsByChat, ownerMessages, planUpkeep, pushedFile, pushList, pushReached, pushRecords, pushSettled, pushesSince, pushTells, spotAuditLines, spotCandidates, spotPick, dutyChats, spread, unknownOwners, waitsOnStep, withCatalogOwners, withoutWorkingRuns } from "../scripts/duties/chat-system.ts";
 import { type PlanInputs, planCounts } from "../scripts/duties/whole-system.ts";
 import type { MetricStreak } from "../src/shared/duty-streak.ts";
 import type { DutyRunRecord } from "../src/shared/chat-duties.ts";
@@ -421,6 +421,11 @@ test("the spot audit skips a moved copy and a chat whose check-in the owner paus
   const boards = new Map<string, ChatBoard | null>([["seo", board("done")], ["design", board("todo")], ["ci", board("done")], ["gone", null]]);
   assert.deepEqual(spotCandidates(["seo", "design", "ci", "gone", "vent"], new Set(["vent"]), new Set(["seo", "design", "gone"]), boards), ["design", "ci"]);
   assert.deepEqual(spotCandidates(["seo", "vent"], new Set(["vent"]), new Set(["seo"]), boards), ["seo"]);
+});
+
+test("a chat whose only fleet entry is its check-in holds no duty, so the spot audit reads it as dormant", () => {
+  const duties = [{ chat: "ops", duty: "checkin" }, { chat: "slack", duty: "checkin" }, { chat: "slack", duty: "d1" }];
+  assert.deepEqual([...dutyChats(duties)], ["slack"]);
 });
 
 test("a down chat's stuck step whose job is a root session is pushed to that job straight, tagged and recorded, and the chat still gets none", async () => {
