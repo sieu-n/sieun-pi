@@ -254,11 +254,33 @@ function folderView(agent: AgentRecord, dir: string, brief: FolderFile, working:
   };
 }
 
+/** A file's change time and size, which name its content for `foldersRead`; empty for a file that is not there. */
+function fileStamp(path: string): string {
+  const stat = statSync(path, { throwIfNoEntry: false });
+  return stat ? `${stat.mtimeMs}:${stat.size}` : "";
+}
+
+/**
+ * Each folder's last view read from this box's disk, kept until one of its files changes: the brief, the working memory, the harness
+ * store, and the memory store with its write-ahead log, which takes every write to it. Each config read builds this view, and for agent
+ * factory on 11-29 that parsed its 785 KB harness store and read a page of its memory, 7 ms of the read's 30 at box load 160
+ * (~/work/p383-config/summary.md).
+ */
+const foldersRead = new Map<string, { stamp: string; folder: AgentFolder }>();
+
 /** The agent's brief and memory store, entries of every kind with the newest `updatedAt` first. */
 export function readAgentFolder(agentsDir: string, agent: AgentRecord): AgentFolder {
   const dir = agentFolderDir(agentsDir, agent);
+  const store = memoryDbPath(dirname(harnessPath(dir)));
+  const stampOf = (): string => [briefPath(dir), workingPath(dir), harnessPath(dir), store, `${store}-wal`].map(fileStamp).join("|");
+  const stamp = stampOf();
+  const kept = foldersRead.get(dir);
+  if (kept?.folder.agent === agent.id && kept.stamp === stamp) return kept.folder;
   const page = memoryRequest(dirname(harnessPath(dir)), { action: "page", limit: MEMORY_PAGE });
-  return folderView(agent, dir, readLocalFile(briefPath(dir)), readLocalFile(workingPath(dir)), readStore(harnessPath(dir)), page, (label, path, opts) => fileInfo(label, path, opts));
+  const folder = folderView(agent, dir, readLocalFile(briefPath(dir)), readLocalFile(workingPath(dir)), readStore(harnessPath(dir)), page, (label, path, opts) => fileInfo(label, path, opts));
+  // A view is kept only when no file changed while it was read; a folder's first read makes its memory store, so its second is the one kept.
+  if (stampOf() === stamp) foldersRead.set(dir, { stamp, folder });
+  return folder;
 }
 
 /** Memory entries of the agent's store on this box: the `limit` best matches of `query`, or the newest after `offset` when it is blank. */

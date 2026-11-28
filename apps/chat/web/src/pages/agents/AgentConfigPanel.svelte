@@ -1,6 +1,7 @@
 <script lang="ts">
   import { kept, reads, view, type AgentConfig, type AgentSummary, type ModelCatalog, type RunStatus, type ThinkingLevel } from "$lib/api";
   import { get } from "$lib/api/client";
+  import { goalRows } from "$lib/api/shared/board-goals";
   import { Avatar, Badge, Button, EmptyState, IconButton, LoadingText, Menu, Meter, ModelPicker, PanelHeader, Tabs, TypingDots, stampLabel, type MenuEntry } from "$lib/ui";
   import { hrefFor, router } from "$lib/router.svelte";
   import { SECTIONS, STATUS_LABEL, canRename, forLabel, hasForList, levelsFor, modelKey, modelOptions, type ConfigSection } from "./agents-model";
@@ -69,6 +70,12 @@
   });
   const running = $derived(agent?.status === "working" || agent?.status === "sleeping");
   const boardHref = $derived(config?.board ? hrefFor("board", [config.board.chat]) : null);
+  /**
+   * The Board tab's goals come from the board the page keeps and the socket's events keep current, the one its Board page and each room's
+   * board pane show. The configuration carries the board's counts and open asks, and no row per goal.
+   */
+  const boardRead = view(() => (section === "board" && config?.board ? reads.board(config.board.chat) : null));
+  const goals = $derived(boardRead.value?.board ? goalRows(boardRead.value.board.plan) : boardRead.value ? [] : null);
   let menuOpen = $state(false);
   let menuAnchor = $state<HTMLButtonElement>();
   /** The header's "..." menu, the agent's one menu (`agentMenu`) after Open board; Message and the model sit in the header itself. */
@@ -161,13 +168,19 @@
         </section>
         <section class="block" aria-label="Goals">
           <h3 class="t-caption heading">Goals</h3>
-          <ul class="list">
-            {#each board.goals as goal (goal.id)}
-              <li><a class="t-mono id" href={hrefFor("board", [board.chat], { focus: goal.id })}>{goal.id}</a><span class="grow">{goal.text}</span><span class="t-caption meta">{goal.status}{goal.open + goal.done ? ` · ${goal.done}/${goal.open + goal.done}` : ""}</span></li>
-            {:else}
-              <li class="t-caption meta">No goals yet.</li>
-            {/each}
-          </ul>
+          {#if goals}
+            <ul class="list">
+              {#each goals as goal (goal.id)}
+                <li><a class="t-mono id" href={hrefFor("board", [board.chat], { focus: goal.id })}>{goal.id}</a><span class="grow">{goal.text}</span><span class="t-caption meta">{goal.status}{goal.open + goal.done ? ` · ${goal.done}/${goal.open + goal.done}` : ""}</span></li>
+              {:else}
+                <li class="t-caption meta">No goals yet.</li>
+              {/each}
+            </ul>
+          {:else if boardRead.error}
+            <p class="t-caption warn">{boardRead.error}</p>
+          {:else}
+            <LoadingText text="Reading its goals…" />
+          {/if}
         </section>
         <section class="block" aria-label="Open asks">
           <h3 class="t-caption heading">Open asks for you</h3>

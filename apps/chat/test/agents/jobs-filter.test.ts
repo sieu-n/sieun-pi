@@ -1,10 +1,10 @@
 /**
- * The Jobs tab's filters and search (agents-model.ts).
+ * The Jobs tab's filters and search (shared/agent-jobs.ts).
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/agents/jobs-filter.test.ts
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { jobFilterCounts, jobFilterOf, jobFilterOfJob, jobsShown } from "../../web/src/pages/agents/agents-model.ts";
+import { jobFilterCounts, jobFilterOf, jobFilterOfJob, jobsShown } from "../../web/src/lib/api/shared/agent-jobs.ts";
 
 const jobs = [
   { id: "a", name: "skills tab design", status: "working" as const, archived: false },

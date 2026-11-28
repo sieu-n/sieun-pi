@@ -3,7 +3,7 @@
  * message. Paths are relative, so the page works behind Vite's proxy on :5185 and from the server on :5184 alike.
  */
 import type {
-  AgentConfig, AgentFolder, AgentHostList, AgentPrompt, AgentPromptOutline, AgentId, AgentSummary, BoardOp, BoardRow, BoardView, BoardWrite, CheckInPatch, CheckInView, ChatAgent, ConversationHeader, ConversationId,
+  AgentConfig, AgentFolder, AgentHostList, AgentJobList, AgentPrompt, AgentPromptOutline, AgentId, AgentSummary, BoardOp, BoardRow, BoardView, BoardWrite, CheckInPatch, CheckInView, ChatAgent, ConversationHeader, ConversationId,
   AboutReport, ConversationPatch, ConversationSummary, DutyAction, DutyRow, ForMeItem, ForMeList, ForMeStatus, ForYouItem, HarnessEntryView, HostsReport, HostThreadFilter, ImageRef, Item, JobNode, Me, Member, MemoryInput, MemoryPage, ModelCatalog, OpenedPage, ProjectList, SearchQuery, SearchResult, SendRequest, WikiPages,
   LaterItem, LaterList, LaterPatch, LaterRequest, LaterState, ReactionRequest, ReadAllRequest, ReadPoint, Room, RoomAfterRemove, RoomInput, RoomPatch, SendResult, Sidebar, StepOutputRef, ThinkingLevel, ThreadDoneRequest, TimelinePage, UsageBucket, UsageRange, UsageReport, UsageSplit, AccountsView,
 } from "./types.ts";
@@ -685,6 +685,8 @@ export function attach(file: Blob): Attached {
  */
 export interface Read<T> {
   readonly path: string; readonly live?: true; readonly pick?: (answer: never) => T; readonly answer?: T;
+  /** Whether an answer an earlier build's page kept has the shape this build draws; one that does not counts as none kept and is read. */
+  readonly fits?: (kept: unknown) => boolean;
   /** How long a read may take before it fails with `error`, so a panel with nothing to show offers Retry instead of loading forever. */
   readonly deadline?: { ms: number; error: string };
 }
@@ -739,7 +741,13 @@ export const reads = {
     deadline: { ms: FOR_YOU_DEADLINE_MS, error: `For you did not answer in ${FOR_YOU_DEADLINE_MS / 1000} s.` },
   }),
   /** One agent as a role: purpose, where it runs, its board, memory, instructions and swarm (API.md, Agents). */
-  agentConfig: (id: AgentId) => read<AgentConfig>(`/api/agents/${enc(id)}/config`),
+  agentConfig: (id: AgentId): Read<AgentConfig> => ({
+    path: `/api/agents/${enc(id)}/config`,
+    // Until 11-29 its `swarm.jobs` was the array of every job, which a page load of that week may still keep.
+    fits: kept => !Array.isArray((kept as AgentConfig).swarm.jobs),
+  }),
+  /** Every row of an agent's Jobs list, whose first screen its config carries (shared/agent-jobs.ts). */
+  agentJobs: (id: AgentId) => read<AgentJobList>(`/api/agents/${enc(id)}/jobs`),
   /** An agent's folder: its brief and every entry of its memory, which its config counts but does not send (API.md, Agent folder). */
   agentFolder: (id: AgentId) => read<AgentFolder>(`/api/agents/${enc(id)}/folder`),
   /** The prompt each kind of the agent's threads runs with and the skills it lists, built by the pi-host code that runs them (API.md, Agent prompt). */

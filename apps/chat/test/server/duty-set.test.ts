@@ -64,7 +64,7 @@ test("a second set with the same name updates the duty and keeps its id, runs an
   assert.equal(rows[0]!.duty.goal, "the probe answers fast");
   assert.deepEqual(rows[0]!.schedule, { kind: "every", minutes: 60 });
   assert.deepEqual(rows[0]!.runs.map(run => run.at), measured!.runs.map(run => run.at));
-  assert.equal((await s.get(`/api/agents/${agent}/config`)).swarm.duties[0].runs, 1);
+  assert.equal(s.app.boards.dutiesKept(agent)?.duties[0]?.runCount, 1);
   assert.equal((await set({ ...definition, goal: "the probe answers fast" })).body.result, "unchanged d2", "a set with no schedule keeps the duty's schedule");
 });
 

@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import { composerInput, conversation, open } from "../channel/helpers.ts";
-import { card, grid, listAgents, listJobs, openAgents, roomOf, type Agent } from "./helpers.ts";
+import { card, grid, jobsOf, listAgents, listJobs, openAgents, roomOf, type Agent } from "./helpers.ts";
 
 /**
  * The owner's model (apps/chat/docs/agent-model.md): an agent is a registered template such as Vent, and its threads and jobs are its
@@ -97,8 +97,8 @@ test("the Agents page shows agent cards only, and a job shows inside its agent's
 
   const swarm = page.getByTestId("agent-config").getByRole("tabpanel");
   await expect(async () => {
-    const config = (await (await request.get(`/api/agents/${encodeURIComponent(busiest.agent.id)}/config`)).json()) as { swarm: { jobs: { id: string }[] } };
-    expect(config.swarm.jobs.length).toBeGreaterThan(0);
+    const all = await jobsOf(request, busiest.agent.id);
+    expect(all.length).toBeGreaterThan(0);
     let listed = 0;
     for (const filter of ["active", "finished", "archived"]) {
       await page.goto(`/#/agents/${encodeURIComponent(busiest.agent.id)}?section=threads&jobs=${filter}`);
@@ -106,6 +106,6 @@ test("the Agents page shows agent cards only, and a job shows inside its agent's
       if (await swarm.getByTestId("jobs-show-all").count()) await swarm.getByTestId("jobs-show-all").click();
       listed += await swarm.locator("li[data-job-id]").count();
     }
-    expect(listed).toBe(config.swarm.jobs.length);
+    expect(listed).toBe(all.length);
   }).toPass();
 });

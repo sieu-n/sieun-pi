@@ -645,11 +645,17 @@ export class Threads {
 
   /**
    * Every thread and every conversation in it as a summary, registered or not, newest first, except comm threads. Lookups read it; no list
-   * the owner sees does, because it holds threads no agent owns.
+   * the owner sees does, because it holds threads no agent owns. `keep` picks summaries before the sort: on 11-29 the box had 7,328
+   * summaries over 5,065 threads, and listing and sorting them all for the 1,076 jobs of one agent took 3 ms of each read of its config at box load 160
+   * (~/work/p383-config/summary.md).
    */
-  allSummaries(opts: { archived?: boolean } = {}): AgentSummary[] {
-    return [...this.list.values()].filter(t => (opts.archived || !t.archived) && !this.isComm(t.id)).flatMap(t => this.agentsOf(t))
-      .filter(a => opts.archived || !a.archived).sort(newestFirst);
+  allSummaries(opts: { archived?: boolean } = {}, keep: (summary: AgentSummary) => boolean = () => true): AgentSummary[] {
+    const out: AgentSummary[] = [];
+    for (const thread of this.list.values()) {
+      if ((!opts.archived && thread.archived) || this.isComm(thread.id)) continue;
+      for (const summary of this.agentsOf(thread)) if ((opts.archived || !summary.archived) && keep(summary)) out.push(summary);
+    }
+    return out.sort(newestFirst);
   }
 
   /** The registered agents (`agents.json`), newest first. A thread is an agent only through a record. */
@@ -667,8 +673,10 @@ export class Threads {
    * agent's too, though the whole list leaves them out.
    */
   jobList(opts: { archived?: boolean; agent?: AgentId } = {}): AgentSummary[] {
-    const jobs = this.allSummaries(opts).filter(a => a.kind === "job" && a.agent !== undefined);
-    return opts.agent ? jobs.filter(a => a.agent!.id === opts.agent) : jobs.filter(a => !this.agentRecords?.record(a.agent!.id)?.test);
+    const listed = opts.agent
+      ? (a: AgentSummary) => a.agent?.id === opts.agent
+      : (a: AgentSummary) => a.agent !== undefined && !this.agentRecords?.record(a.agent.id)?.test;
+    return this.allSummaries(opts, a => a.kind === "job" && listed(a));
   }
 
   /** A thread's rows of `jobList({ archived: true })`. */

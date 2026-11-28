@@ -7,8 +7,9 @@
  * | purpose | the conversation's first input among its first 20 entries (`durable_entries after 0`): the owner's first message or the brief its parent or a duty sent, never a tagged notice such as an imported `[harness-digest]` |
  * | system text | pi-host's durable Preamble, `PRIME_BASE_PROMPT` in packages/pi-family/preamble.ts of the pi-host that runs |
  * | thread file | `<durable dir>/threads/<thread>.sqlite`, beside pi-host's `index.sqlite` |
- * | board | the `chat.board` document of its chat's root conversation, the last read of it through `Boards.latest` |
- * | duties, check-in | `<data dir>/agents/<agent>/duties.json`, or chat.sqlite's `duties_files` when APPS_CHAT_DB_KINDS names duties (`duties-db.ts`), and each duty's precheck state in `<data dir>/agents/<agent>/duties/` |
+ * | board | the counts and open asks of the `chat.board` document of its chat's root conversation, the last read of it through `Boards.latest`; the Board tab draws the goals from the board itself |
+ * | jobs | the first screen of its Jobs list (`agent-jobs.ts`); `GET /api/agents/:id/jobs` answers every row |
+ * | duty files | `<data dir>/agents/<agent>/duties.json`, or chat.sqlite's `duties_files` when APPS_CHAT_DB_KINDS names duties (`duties-db.ts`), and each duty's precheck state in `<data dir>/agents/<agent>/duties/`; the Duties tab reads the duties and the check-in themselves from their own routes |
  * | folder | its agent's folder, `<agents dir>/<slug>/` with `brief.md` and the harness store's file and entry count (`agent-folder.ts`); `GET /api/agents/:id/folder` gives the entries |
  * | memory | Prime's harness digest in pi-host: Prime's global store merged with the agent's store, or with the thread's own store when no agent holds it |
  * | instructions | AGENTS.md and CLAUDE.md in its cwd and each folder above it, and `<agent dir>/AGENTS.md`, which pi-host loads through Prime's resource loader plus the CLAUDE.md beside each AGENTS.md (`context-files.ts`), read on the box that runs the thread |
@@ -18,14 +19,14 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { AgentConfig, AgentFolderSummary, AgentId, AgentSummary, AgentWake, ChatBoard, CommMembership, ConfigFile, PlanItem, ThreadKind, UsagePart } from "../web/src/lib/api/types.ts";
-import { CHECK_IN_DUTY, type Duty, type DutyRunRecord } from "../web/src/lib/api/shared/chat-duties.ts";
+import type { AgentConfig, AgentFolderSummary, AgentId, AgentJobList, AgentSummary, AgentWake, ChatBoard, CommMembership, ConfigFile, ThreadKind, UsagePart } from "../web/src/lib/api/types.ts";
+import { stepCounts } from "../web/src/lib/api/shared/board-goals.ts";
 import { fileInfo, instructionFiles } from "./agent-folder.ts";
+import { agentSwarm, dutyJobsOf } from "./agent-jobs.ts";
 import { agentScripts } from "./agent-scripts.ts";
 import type { AgentRecord } from "./agent-store.ts";
 import { NotFound, type App } from "./app.ts";
-import { judgedRun } from "../web/src/lib/api/shared/duty-card.ts";
-import { awaitingGo, BOARD_DOC, nextRun, type DutyFile } from "./boards.ts";
+import { awaitingGo, BOARD_DOC } from "./boards.ts";
 import { isNoProject } from "./projects.ts";
 import type { EntryRecord, Ping } from "./host/types.ts";
 import type { UsageTotal } from "./usage-store.ts";
@@ -123,33 +124,14 @@ function harnessStore(label: string, path: string, note: string): ConfigFile {
   return info;
 }
 
-function walk(plan: readonly PlanItem[], visit: (item: PlanItem) => void): void {
-  for (const item of plan) {
-    visit(item);
-    walk(item.children, visit);
-  }
-}
-
 function boardSummary(board: ChatBoard): Omit<NonNullable<AgentConfig["board"]>, "chat" | "chatName" | "own"> {
-  const count = (items: readonly PlanItem[]) => {
-    let open = 0;
-    let done = 0;
-    walk(items, item => {
-      if (item.status === "done") done += 1;
-      else if (item.status !== "dropped") open += 1;
-    });
-    return { open, done };
-  };
-  const all = count(board.plan);
+  const all = stepCounts(board.plan);
   return {
     doc: BOARD_DOC, rev: board.rev, updatedAt: board.updatedAt,
-    goals: board.plan.map(item => ({ id: item.id, text: item.text, status: item.status, ...count(item.children) })),
     steps: { ...all, total: all.open + all.done }, awaitingGo: awaitingGo(board).length,
     openTodos: board.todos.filter(todo => waiting(todo, Date.now())).map(todo => ({ id: todo.id, text: todo.text, at: todo.at, ...(todo.step ? { step: todo.step } : {}) })),
   };
 }
-
-const scheduleText = (duty: Duty): string => (duty.schedule.kind === "daily" ? `daily at ${duty.schedule.at} KST` : `every ${duty.schedule.minutes} min`);
 
 /** The chat whose board, duties and check-in an agent works under: itself for a chat, else the chat its thread or root job belongs to. */
 export function homeChat(app: App, id: AgentId): string | null {
@@ -240,13 +222,10 @@ function weekUsage(app: App, threads: readonly string[], wait: boolean, now = Da
  * a thread runs in that thread's file, so its turns count with the thread that holds it. Until p233 the 7 days counted the main thread alone,
  * which left 12.6% of agent factory's week out (~/work/agent-definition/surface.md).
  */
-function threadKinds(agent: AgentSummary, jobs: readonly SwarmJob[]): Map<string, ThreadKind> {
+function threadKinds(agent: AgentSummary, jobThreads: readonly string[]): Map<string, ThreadKind> {
   const kinds = new Map<string, ThreadKind>([[agent.thread, "main"]]);
   for (const comm of agent.comm ?? []) if (!kinds.has(comm.thread)) kinds.set(comm.thread, "comm");
-  for (const job of jobs) {
-    const { thread } = parseConversationId(job.id);
-    if (!kinds.has(thread)) kinds.set(thread, "jobs");
-  }
+  for (const thread of jobThreads) if (!kinds.has(thread)) kinds.set(thread, "jobs");
   return kinds;
 }
 
@@ -266,7 +245,7 @@ function usageSplit(totals: readonly UsageTotal[], kinds: ReadonlyMap<string, Th
 }
 
 /** A pending wake as the Threads tab lists it, named by the conversation it wakes. */
-function agentWake(app: App, wake: Wake, kinds: ReadonlyMap<string, ThreadKind>, agent: AgentSummary, jobs: readonly SwarmJob[]): AgentWake {
+function agentWake(app: App, wake: Wake, kinds: ReadonlyMap<string, ThreadKind>, agent: AgentSummary, jobNames: ReadonlyMap<AgentId, string>): AgentWake {
   const { thread, conversation } = wakeTarget(wake.session);
   const id = conversationIdOf(thread, conversation);
   const kind = kinds.get(thread) ?? "main";
@@ -274,7 +253,7 @@ function agentWake(app: App, wake: Wake, kinds: ReadonlyMap<string, ThreadKind>,
   const room = comm ? app.groups.row(comm.room) : undefined;
   const name = id === agent.id || (thread === agent.thread && conversation === 1) ? "Main thread"
     : comm && conversation === 1 ? (comm.room.startsWith("dm_") ? "DM comm thread" : `Comm thread in ${room?.kind === "solo" ? "" : "#"}${room?.name ?? comm.room}`)
-    : jobs.find(job => job.id === id)?.name ?? app.threads.tree(thread).find(node => node.id === conversation)?.name ?? id;
+    : jobNames.get(id) ?? app.threads.tree(thread).find(node => node.id === conversation)?.name ?? id;
   return { id, kind, name, on: wake.on, note: wake.note, since: wake.since };
 }
 
@@ -292,80 +271,37 @@ function commMembership(row: { members: readonly { agent: AgentId }[]; memberLog
 /** Run wakes first, since they wait on CI with no clock, then the soonest. */
 const wakeOrder = (a: AgentWake, b: AgentWake): number => (a.on.kind === "run" ? 0 : a.on.at) - (b.on.kind === "run" ? 0 : b.on.at);
 
-type SwarmJob = AgentConfig["swarm"]["jobs"][number];
-type DutyJobs = ReadonlyMap<string, unknown>;
-
-/**
- * A row of a registered agent's Jobs tab. A root job thread sits at depth 1 under the agent, or under the job it is filed under; a job inside
- * the work thread sits at its depth there, and a job inside a root job thread one deeper, under that root job.
- */
-function agentJob(app: App, job: AgentSummary, agentId: AgentId, workThread: string, dutyJobs: DutyJobs): SwarmJob {
-  const base = { id: job.id, name: job.name, status: job.status, createdAt: job.createdAt, archived: job.archived };
-  if (job.conversation === 1) {
-    const parent = job.parent?.id ?? agentId;
-    return { ...base, kind: dutyJobs.has(job.id) ? "duty" : "root job", parent, depth: parent === agentId ? 1 : 2 };
-  }
-  const nodes = app.threads.tree(job.thread);
-  const node = nodes.find(n => n.id === job.conversation);
-  const top = nodes.find(n => n.id === 1)?.depth ?? 0;
-  const depth = (node?.depth ?? top + 1) - top + (job.thread === workThread ? 0 : 1);
-  return { ...base, kind: "job", parent: node?.parent ? conversationIdOf(job.thread, node.parent) : null, depth };
-}
-
-/** A job's own swarm: the conversations under it in its thread file, and the root job threads filed under it. */
-function jobJobs(app: App, id: AgentId, thread: string, conversation: number, dutyJobs: DutyJobs): SwarmJob[] {
-  const nodes = app.threads.tree(thread);
-  const below = (conv: number): number[] => nodes.filter(n => n.parent === conv).flatMap(n => [n.id, ...below(n.id)]);
-  const children = new Set(below(conversation));
-  const jobs: SwarmJob[] = nodes.filter(n => children.has(n.id)).map(n => ({
-    id: conversationIdOf(thread, n.id), name: n.name, kind: "job" as const, status: app.threads.statusOfConversation(thread, n.id), createdAt: n.createdAt,
-    parent: n.parent === null ? null : conversationIdOf(thread, n.parent), depth: n.depth - (nodes.find(x => x.id === conversation)?.depth ?? 0),
-    archived: app.threads.jobArchived(thread, n.id),
-  }));
-  for (const other of app.threads.threadsList()) {
-    const meta = app.threads.meta(other.id);
-    if (meta.kind !== "job" || (meta.parent !== id && meta.parent !== thread) || other.id === thread) continue;
-    jobs.push({
-      id: other.id, name: other.name || "Untitled", kind: dutyJobs.has(other.id) ? "duty" : "root job", status: app.threads.statusOfConversation(other.id, 1),
-      createdAt: other.createdAt, parent: id, depth: 1, archived: other.archived,
-    });
-  }
-  return jobs;
-}
-
-/** `wait` holds the answer until the usage sums are read; without it a new server answers at once, marked `pending`. */
-export async function agentConfig(app: App, id: AgentId, wait = false): Promise<AgentConfig> {
+/** The agent or job an id names, read again from pi-host once when this server does not know it yet. */
+async function agentOf(app: App, id: AgentId): Promise<AgentSummary> {
   let agent = app.threads.agent(id);
   if (!agent) {
     await app.threads.refresh().catch(() => undefined);
     agent = app.threads.agent(id);
   }
   if (!agent) throw new NotFound(`No agent ${id}.`);
+  return agent;
+}
+
+/** `GET /api/agents/:id/jobs`: every row of the Jobs list whose first screen the agent's config carries, with the tag both name. */
+export async function agentJobList(app: App, id: AgentId): Promise<AgentJobList> {
+  const agent = await agentOf(app, id);
+  return agentSwarm(app, agent, dutyJobsOf(app, homeChat(app, agent.id))).list;
+}
+
+/** `wait` holds the answer until the usage sums are read; without it a new server answers at once, marked `pending`. */
+export async function agentConfig(app: App, id: AgentId, wait = false): Promise<AgentConfig> {
+  const agent = await agentOf(app, id);
   const { thread, conversation } = agent;
   const row = app.threads.thread(thread)!;
   const agentDir = primeAgentDir(app);
   const chat = homeChat(app, agent.id);
   const dutiesPath = chat ? app.boards.dutiesPath(chat) : null;
-  const dutyFile: DutyFile | null = chat ? app.boards.dutyFile(chat) : null;
+  const dutyFile = chat ? app.boards.dutiesKept(chat) : undefined;
+  const dutyJobs = dutyJobsOf(app, chat);
 
-  // Which duty run started each root job, from the run records' `job`.
-  const dutyJobs = new Map<string, { chat: string; id: string; name: string }>();
-  if (chat && dutyFile) {
-    for (const [dutyId, runs] of Object.entries(dutyFile.runs ?? {})) {
-      // The check-in's runs sit beside the duties' as the built-in duty `checkin` (`Boards.checkInRun`), so its jobs read as duty jobs too.
-      const duty = dutyId === CHECK_IN_DUTY.id ? CHECK_IN_DUTY : dutyFile.duties.find(d => d.id === dutyId);
-      for (const run of runs as DutyRunRecord[]) if (run.job) dutyJobs.set(run.job.id, { chat, id: dutyId, name: duty?.name ?? dutyId });
-    }
-  }
-
-  // Its swarm. A registered agent's jobs are its rows of GET /api/jobs (`jobsOf`), so the Jobs list, the profile card and the Agents card count
-  // the same jobs; on 11-23 this list missed the jobs inside root job threads, and agent factory's tab showed 466 where /api/jobs had 529.
-  // A job's own swarm is the conversations under it in its thread file, and the root jobs filed under it.
-  const jobs: AgentConfig["swarm"]["jobs"] = app.threads.registered(agent.id)?.id === agent.id
-    ? app.threads.jobsOf(agent.id).map(job => agentJob(app, job, agent.id, thread, dutyJobs))
-    : jobJobs(app, agent.id, thread, conversation, dutyJobs);
-  jobs.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-  const kinds = threadKinds(agent, jobs);
+  // Every job counts here, for the list's first screen, its threads' usage and its wakes' names; the answer carries the first screen alone.
+  const swarm = agentSwarm(app, agent, dutyJobs);
+  const kinds = threadKinds(agent, swarm.threads);
 
   const [first, ping, week, board, instructions] = await Promise.all([
     firstInput(app, thread, conversation),
@@ -385,18 +321,6 @@ export async function agentConfig(app: App, id: AgentId, wait = false): Promise<
   const threadFile = durableDir ? fileInfo("pi-durable thread file", join(durableDir, "threads", `${thread}.sqlite`), { note: "Its transcript, every job conversation and its documents, such as chat.board." }) : null;
 
   const isChatRoot = agent.kind === "chat" && conversation === 1;
-  const duties: AgentConfig["swarm"]["duties"] = isChatRoot && dutyFile ? dutyFile.duties.map(duty => {
-    const runs = [...(dutyFile.runs?.[duty.id] ?? [])].sort((a, b) => b.at - a.at);
-    return {
-      id: duty.id, name: duty.name, goal: duty.goal, schedule: scheduleText(duty), paused: duty.status === "paused",
-      nextAt: duty.status === "paused" ? null : nextRun(duty.schedule, duty.lastRunAt ?? duty.createdAt), lastVerdict: runs[0] ? judgedRun(runs[0], duty.metrics).verdict : null, lastAt: runs[0]?.at ?? null,
-      runs: duty.runCount ?? runs.length,
-    };
-  }) : [];
-  const checkIn = isChatRoot && dutyFile?.checkIn ? (() => {
-    const view = app.boards.checkIn(thread);
-    return { everyMs: view.everyMs, paused: view.paused, nextAt: view.nextAt, lastAt: view.lastAt };
-  })() : null;
 
   const record = chat ? app.agents.record(chat) : undefined;
   const read = record ? await app.folders.read(record).catch(() => null) : null;
@@ -470,7 +394,7 @@ export async function agentConfig(app: App, id: AgentId, wait = false): Promise<
     },
     scripts,
     swarm: {
-      parent: agent.parent ?? null, jobs,
+      parent: agent.parent ?? null, jobs: swarm.first,
       rooms: (() => {
         const member = app.threads.registered(id) ?? app.agents.ofComm(id)?.record;
         return member ? app.groups.memberRooms(member.id).map(row => ({
@@ -484,13 +408,12 @@ export async function agentConfig(app: App, id: AgentId, wait = false): Promise<
           ? { id: room, kind: "dm" as const, name: "DM", archived: false, membership: "member" as const }
           : { id: room, kind: "channel" as const, name: room, archived: false, membership: "mentioned" as const };
       }),
-      duties, checkIn,
       dutiesOf: !isChatRoot && chat ? { id: chat, name: app.boards.nameOf(chat) } : null,
       dutiesFile: isChatRoot && dutiesPath
         ? fileInfo("duties, runs and check-in", dutiesPath, app.config.dbKinds?.includes("duties") ? { note: "Kept in chat.sqlite's duties_files; this file is its JSON export for a week after the move." } : {})
         : null,
       dutyStates,
-      wakes: app.boards.wakesOn(new Set(kinds.keys())).map(wake => agentWake(app, wake, kinds, agent, jobs)).sort(wakeOrder),
+      wakes: app.boards.wakesOn(new Set(kinds.keys())).map(wake => agentWake(app, wake, kinds, agent, swarm.names)).sort(wakeOrder),
     },
     usage: usage === null ? null : {
       days: 7, turns: totals.reduce((sum, t) => sum + t.turns, 0), cost: totals.reduce((sum, t) => sum + t.cost, 0),

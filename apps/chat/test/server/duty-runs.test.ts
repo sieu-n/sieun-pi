@@ -12,7 +12,7 @@ import type { DutyRow, LiveEvent } from "../../web/src/lib/api/types.ts";
 import type { DutyRunRecord } from "../../web/src/lib/api/shared/chat-duties.ts";
 import { nextRun, type DutyFile } from "../../server/boards.ts";
 import { FIXTURE_AGENTS as agents, FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
-import { start, until, type Running } from "./helpers.ts";
+import { start, type Running } from "./helpers.ts";
 
 const HOUR = 3_600_000;
 const PRIME_ID = "01a14dd5-e9d3-705d-bd63-245c21b2eee2";
@@ -96,8 +96,3 @@ test("an import run again keeps the runs this server recorded", async () => {
   assert.equal(s.app.boards.dutyFile(agents.vent).runs.d1!.length, 4);
 });
 
-test("the agent's config reads the same judged verdict as the Duties card", async () => {
-  await until(() => duties(), rows => !rows[0]!.running);
-  const config = await s.get(`/api/agents/${ids.vent}/config`);
-  assert.equal(config.swarm.duties[0].lastVerdict, "met");
-});

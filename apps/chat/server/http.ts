@@ -11,7 +11,7 @@ import { networkInterfaces } from "node:os";
 import { extname, join, normalize } from "node:path";
 import type { AgentId, ConversationPatch, DutyAction, LaterPatch, MemoryInput, ReadPoint, RoomAfterRemove, RoomInput, RoomPatch, SendRequest } from "../web/src/lib/api/types.ts";
 import { parseSchedule } from "../web/src/lib/api/shared/chat-duties.ts";
-import { agentConfig, agentRecordOf } from "./agent-config.ts";
+import { agentConfig, agentJobList, agentRecordOf } from "./agent-config.ts";
 import { agentPromptAnswer, agentPromptOutlineAnswer } from "./agent-prompt.ts";
 import type { Config } from "./config.ts";
 import { EntryExists, EntryMissing, HARNESS_KINDS, type HarnessKind } from "./agent-folder.ts";
@@ -305,6 +305,7 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       return app.threads.jobList({ archived: q.get("archived") === "1", ...(agent ? { agent } : {}) });
     }),
     route("GET", "/api/agents/:id/config", async (_r, p, q) => agentConfig(app, p.id!, q.get("wait") === "1")),
+    route("GET", "/api/agents/:id/jobs", async (_r, p) => agentJobList(app, p.id!)),
     route("POST", "/api/agents/:id/model-set", async (_r, p, _q, body) => {
       const { at } = ((await body()) ?? {}) as { at?: unknown };
       if (typeof at !== "number" || !Number.isFinite(at)) throw new BadRequest("at is the ms time of the owner's PATCH line in the request log.");

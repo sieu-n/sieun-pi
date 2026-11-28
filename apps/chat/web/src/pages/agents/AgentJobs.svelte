@@ -1,44 +1,61 @@
 <script lang="ts">
-  import { jobs as liveJobs, type AgentConfig, type RunStatus } from "$lib/api";
-  import { Button, Chip, EmptyState, IconButton, Menu, SearchField, StatusDot, Tabs, stampLabel, type MenuEntry } from "$lib/ui";
+  import { untrack } from "svelte";
+  import { jobs as liveJobs, kept, reads, type AgentJob, type AgentJobsFirst, type RunStatus } from "$lib/api";
+  import { jobsView, type JobFilter } from "$lib/api/shared/agent-jobs";
+  import { Button, Chip, EmptyState, IconButton, LoadingText, Menu, SearchField, StatusDot, Tabs, stampLabel, type MenuEntry } from "$lib/ui";
   import { hrefFor, router } from "$lib/router.svelte";
   import { archiveAgent, messageAgent, onAgentsChanged, stopAgent, unarchiveAgent } from "./agent-actions.svelte";
-  import { JOB_KIND_LABEL, STATUS_LABEL, jobFilterCounts, jobFilterOf, jobsShown, type JobFilter } from "./agents-model";
+  import { JOB_KIND_LABEL, STATUS_LABEL } from "./agents-model";
   import { capped, ROWS_SHOWN } from "./threads-tab";
 
-  type Job = AgentConfig["swarm"]["jobs"][number];
+  type Job = AgentJob;
   type Props = {
-    jobs: readonly Job[];
+    agentId: string;
+    /** The list's first screen from the agent's configuration, with the tag of the whole list. */
+    first: AgentJobsFirst;
     /** Reads the agent's configuration again after an archive, restore or stop. */
     onchanged: () => void;
   };
-  let { jobs, onchanged }: Props = $props();
+  let { agentId, first, onchanged }: Props = $props();
 
-  /** An archive or restore moves its row at once, until the next read of the configuration says where it stands. */
+  /**
+   * Every row, kept by the page. The configuration names the tag of the whole list in each answer, so the rows are read again only when
+   * the kept ones carry another tag: agent factory's 1,076 rows were 26 KB with br on 11-29, and its jobs change far less often than its
+   * page reads its configuration. A search, another filter and Show all draw from these rows, and until they are here the list shows the
+   * configuration's first screen.
+   */
+  const all = $derived(kept(reads.agentJobs(agentId)));
+  $effect(() => {
+    const rows = all;
+    const tag = first.tag;
+    untrack(() => {
+      if (rows.value?.tag !== tag) void rows.read();
+    });
+  });
+  const jobs = $derived(all.value?.jobs ?? null);
+
+  /** An archive or restore moves its row at once, until the next read of the list says where it stands. */
   let archived = $state<Record<string, boolean>>({});
   $effect.pre(() => {
     void jobs;
     archived = {};
   });
   $effect(() => onAgentsChanged(onchanged));
-  const list = $derived(jobs.map((job) => (job.id in archived ? { ...job, archived: archived[job.id]! } : job)));
+  const moved = (job: Job): Job => (job.id in archived ? { ...job, archived: archived[job.id]! } : job);
 
   /** The filter and the search live in the URL, so Back from a job's page lands on the same view. */
   const query = $derived(router.route.params.jobq ?? "");
-  const counts = $derived(jobFilterCounts(list, query));
-  const filter = $derived(jobFilterOf(router.route.params.jobs, jobFilterCounts(list, "")));
-  const shown = $derived(jobsShown(list, filter, query));
+  const drawn = $derived(jobsView(first, jobs && jobs.map(moved), router.route.params.jobs, query));
+  const filter = $derived(drawn.filter);
   /** The view whose whole list shows; another filter or search starts again at 10 rows (owner rule c123). */
   let allOf = $state<string | null>(null);
   const view = $derived(`${filter}\u0000${query}`);
-  const rows = $derived(capped(shown, allOf === view));
-  const names = $derived(new Map(list.map((job) => [job.id, job.name])));
   /** Each count shows in full, as a string, since a number badge stops at 99+ and agent factory has over 300 finished jobs. */
-  const count = (n: number) => (n ? String(n) : null);
+  const count = (n: number | undefined) => (n ? String(n) : null);
   const tabs = $derived([
-    { id: "active" as const, label: "Active", badge: count(counts.active) },
-    { id: "finished" as const, label: "Finished", badge: count(counts.finished) },
-    { id: "archived" as const, label: "Archived", badge: count(counts.archived) },
+    { id: "active" as const, label: "Active", badge: count(drawn.counts?.active) },
+    { id: "finished" as const, label: "Finished", badge: count(drawn.counts?.finished) },
+    { id: "archived" as const, label: "Archived", badge: count(drawn.counts?.archived) },
   ]);
   const setFilter = (next: JobFilter) => router.setParams({ jobs: next }, { replace: true });
   const setQuery = (next: string) => router.setParams({ jobq: next || null }, { replace: true });
@@ -86,15 +103,16 @@
       <SearchField value={query} placeholder="Search jobs" label="Search jobs" oninput={setQuery} onkeydown={(e) => e.key === "Escape" && query && (e.preventDefault(), setQuery(""))} />
     </div>
   </div>
-  {#if shown.length}
+  {#if !drawn.rows}
+    {#if all.error}<p class="t-caption warn">{all.error}</p>{:else}<LoadingText text="Reading its jobs…" />{/if}
+  {:else if drawn.rows.length}
     <ul class="list">
-      {#each rows as job (job.id)}
-        {@const parent = job.depth > 1 && job.parent ? names.get(job.parent) : undefined}
+      {#each capped(drawn.rows, allOf === view) as job (job.id)}
         <li data-job-id={job.id} data-status={job.status} data-archived={job.archived || undefined} class:open={menuOpen && menu?.job.id === job.id}>
           <StatusDot status={dotOf(job.status)} label={STATUS_LABEL[job.status]} />
           <span class="grow">
             <a href={hrefFor("agents", [job.id])}>{job.name}</a>
-            {#if parent}<span class="t-caption meta">under {parent}</span>{/if}
+            {#if job.under}<span class="t-caption meta">under {job.under}</span>{/if}
             {#if liveJobs.byId(job.id)?.retrying}<span class="t-caption meta" data-retrying>{liveJobs.byId(job.id)?.retrying}</span>{/if}
           </span>
           {#if job.kind !== "job"}<Chip size="sm" label={JOB_KIND_LABEL[job.kind]} />{/if}
@@ -109,8 +127,8 @@
           </span>
         </li>
       {/each}
-      {#if shown.length > ROWS_SHOWN}
-        <li><button type="button" class="more t-caption" data-testid="jobs-show-all" onclick={() => (allOf = allOf === view ? null : view)}>{allOf === view ? "Show fewer" : `Show all ${shown.length.toLocaleString("en-US")} jobs`}</button></li>
+      {#if drawn.total > ROWS_SHOWN}
+        <li><button type="button" class="more t-caption" data-testid="jobs-show-all" onclick={() => (allOf = allOf === view ? null : view)}>{allOf === view ? "Show fewer" : `Show all ${drawn.total.toLocaleString("en-US")} jobs`}</button></li>
       {/if}
     </ul>
   {:else if query}
@@ -118,16 +136,16 @@
       {#snippet action()}<Button size="sm" onclick={() => setQuery("")}>Clear search</Button>{/snippet}
     </EmptyState>
   {:else if filter === "active"}
-    <EmptyState icon="robot" title="No job is running" description={counts.finished ? "Every job has finished." : "It has started no jobs yet."} size="sm">
-      {#snippet action()}{#if counts.finished}<Button size="sm" onclick={() => setFilter("finished")}>Show {counts.finished} finished</Button>{/if}{/snippet}
+    <EmptyState icon="robot" title="No job is running" description={drawn.counts.finished ? "Every job has finished." : "It has started no jobs yet."} size="sm">
+      {#snippet action()}{#if drawn.counts.finished}<Button size="sm" onclick={() => setFilter("finished")}>Show {drawn.counts.finished} finished</Button>{/if}{/snippet}
     </EmptyState>
   {:else if filter === "finished"}
-    <EmptyState icon="check" title="No finished jobs" description={counts.archived ? "Every finished job is archived." : "A job shows here once it ends."} size="sm">
-      {#snippet action()}{#if counts.archived}<Button size="sm" onclick={() => setFilter("archived")}>Show {counts.archived} archived</Button>{/if}{/snippet}
+    <EmptyState icon="check" title="No finished jobs" description={drawn.counts.archived ? "Every finished job is archived." : "A job shows here once it ends."} size="sm">
+      {#snippet action()}{#if drawn.counts.archived}<Button size="sm" onclick={() => setFilter("archived")}>Show {drawn.counts.archived} archived</Button>{/if}{/snippet}
     </EmptyState>
   {:else}
     <EmptyState icon="archive" title="No archived jobs" description="Archive a finished job from its menu to clear it from Finished." size="sm">
-      {#snippet action()}{#if counts.finished}<Button size="sm" onclick={() => setFilter("finished")}>Show finished</Button>{/if}{/snippet}
+      {#snippet action()}{#if drawn.counts.finished}<Button size="sm" onclick={() => setFilter("finished")}>Show finished</Button>{/if}{/snippet}
     </EmptyState>
   {/if}
 </section>

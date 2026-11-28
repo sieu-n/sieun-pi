@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { card, listAgents, openAgents, uniqueName, type Agent } from "./helpers.ts";
+import { card, jobsOf, listAgents, openAgents, uniqueName, type Agent } from "./helpers.ts";
 
 /**
  * The agent folder on the Agents card: the owner edits Vent's brief and memory, and a job of Vent shows the same folder read-only.
@@ -140,8 +140,7 @@ test("the owner adds a memory to Vent, sees it listed and deletes it", async ({ 
 
 test("a job of Vent shows Vent's folder read-only and links back to Vent", async ({ page, request }) => {
   const agent = await vent(request);
-  const config = (await (await request.get(`/api/agents/${agent.id}/config`)).json()) as { swarm: { jobs: { id: string }[] } };
-  const job = config.swarm.jobs[0];
+  const job = (await jobsOf(request, agent.id))[0];
   test.skip(!job, "Vent has no jobs on this server");
   await page.goto(`/#/agents/${encodeURIComponent(job!.id)}`);
   await expect(panel(page)).toBeVisible({ timeout: 20_000 });

@@ -1,12 +1,12 @@
 /**
- * Every count of one thing reads one source. An agent's Jobs tab and profile card (its config's `swarm.jobs`) count the jobs GET /api/jobs and
- * the Agents card list for it, jobs inside its root job threads included. Each board's row on All boards and the Board sidebar, a board's own
+ * Every count of one thing reads one source. An agent's Jobs tab (GET /api/agents/:id/jobs) and profile card (its config's `swarm.jobs.counts`)
+ * count the jobs GET /api/jobs and the Agents card list for it, jobs inside its root job threads included. Each board's row on All boards and the Board sidebar, a board's own
  * For you heading and the For you badge leave out an ask Remind me hides, and count it again when its time comes.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/counts-agree.test.ts
  */
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import type { AgentConfig, AgentSummary, BoardRow } from "../../web/src/lib/api/types.ts";
+import type { AgentConfig, AgentJobList, AgentSummary, BoardRow } from "../../web/src/lib/api/types.ts";
 import { waitingAsks } from "../../web/src/lib/api/shared/snooze.ts";
 import { FIXTURE_AGENTS as agents, FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
 import type { FixtureHost } from "../../server/host/fixture.ts";
@@ -36,19 +36,22 @@ test("an agent's Jobs tab, profile card and Agents card count the jobs /api/jobs
   const live = await s.get<AgentSummary[]>("/api/jobs");
   const all = await s.get<AgentSummary[]>("/api/jobs?archived=1");
   for (const agent of await s.get<AgentSummary[]>("/api/agents")) {
-    const config = await s.get<AgentConfig>(`/api/agents/${encodeURIComponent(agent.id)}/config`);
-    // The Jobs tab's Active and Finished and the profile card hold its unarchived jobs (agents-model.ts `jobFilterCounts`), and the Agents
-    // card counts the unarchived jobs of the live list, the hello's GET /api/jobs (`jobCounts`).
-    const tab = config.swarm.jobs.filter(j => !j.archived).length;
+    const { counts } = (await s.get<AgentConfig>(`/api/agents/${encodeURIComponent(agent.id)}/config`)).swarm.jobs;
+    const { jobs } = await s.get<AgentJobList>(`/api/agents/${encodeURIComponent(agent.id)}/jobs`);
+    // The Jobs tab's Active and Finished and the profile card hold its unarchived jobs (shared/agent-jobs.ts `jobFilterCounts`), and the
+    // Agents card counts the unarchived jobs of the live list, the hello's GET /api/jobs (`jobCounts`).
+    const tab = jobs.filter(j => !j.archived).length;
     const mine = (list: AgentSummary[]) => list.filter(j => j.agent?.id === agent.id);
-    assert.deepEqual(config.swarm.jobs.map(j => j.id).sort(), mine(all).map(j => j.id).sort(), `${agent.name}: the tab lists the jobs /api/jobs?archived=1 lists`);
+    assert.deepEqual(jobs.map(j => j.id).sort(), mine(all).map(j => j.id).sort(), `${agent.name}: the tab lists the jobs /api/jobs?archived=1 lists`);
     assert.equal(tab, mine(live).length, `${agent.name}: Active and Finished hold the jobs /api/jobs and the Agents card count`);
-    assert.equal(config.swarm.jobs.length - tab, mine(all).filter(j => j.archived).length, `${agent.name}: Archived holds the archived ones`);
+    assert.equal(jobs.length - tab, mine(all).filter(j => j.archived).length, `${agent.name}: Archived holds the archived ones`);
+    assert.equal(counts.active + counts.finished, tab, `${agent.name}: the profile card counts the tab's Active and Finished`);
+    assert.equal(counts.archived, jobs.length - tab, `${agent.name}: the config counts the tab's Archived`);
   }
-  const harness = await s.get<AgentConfig>(`/api/agents/${encodeURIComponent(agents.harness)}/config`);
-  const job = (name: string) => harness.swarm.jobs.find(j => j.name === name);
+  const harness = (await s.get<AgentJobList>(`/api/agents/${encodeURIComponent(agents.harness)}/jobs`)).jobs;
+  const job = (name: string) => harness.find(j => j.name === name);
   assert.deepEqual([job("relay move list")?.parent, job("relay move list")?.depth, job("relay move list")?.kind], [ids.cutover, 2, "job"], "a job inside a root job sits under it");
-  assert.deepEqual([job("relay port check")?.depth, job("relay port check")?.status], [3, "working"]);
+  assert.deepEqual([job("relay port check")?.depth, job("relay port check")?.status, job("relay port check")?.under], [3, "working", "relay move list"]);
   assert.equal(job("old pool notes")?.archived, true);
   assert.equal(job("pi cutover prep")?.kind, "root job");
 });

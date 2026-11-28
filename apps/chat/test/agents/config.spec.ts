@@ -1,6 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { jobFilterCounts, jobFilterOf, jobsShown } from "../../web/src/pages/agents/agents-model.ts";
-import { card, grid, listAgents, openAgents, type Agent } from "./helpers.ts";
+import { card, grid, jobsOf, listAgents, openAgents, type Agent, type JobRow } from "./helpers.ts";
 
 // Chrome drops in-flight dev-server loads with ERR_NETWORK_CHANGED when the box's interfaces change, so one rerun covers that.
 test.describe.configure({ retries: 1 });
@@ -8,11 +7,11 @@ test.describe.configure({ retries: 1 });
 /** The AgentConfig fields the specs read; the full type is web/src/lib/api/types.ts. */
 interface Config {
   runs: { host: string; cwd: string; thread: string };
-  board: { chat: string; chatName: string; own: boolean; steps: { open: number; done: number }; openTodos: { id: string; text: string }[]; goals: { id: string; text: string }[] } | null;
+  board: { chat: string; chatName: string; own: boolean; steps: { open: number; done: number }; openTodos: { id: string; text: string }[] } | null;
   folder: { agent: string; memory: { entries: unknown[] } } | null;
   memory: { kind: "none" | "agent"; note: string; related: { path: string }[] };
   instructions: { files: { path: string }[] };
-  swarm: { jobs: { id: string; name: string; kind: string; status: "working" | "idle" | "sleeping" | "failed"; archived: boolean }[]; duties: { id: string; name: string }[]; rooms: { id: string; name: string }[] };
+  swarm: { jobs: { counts: { active: number; finished: number; archived: number }; shown: JobRow[] }; rooms: { id: string; name: string }[] };
 }
 
 const configOf = async (request: APIRequestContext, id: string): Promise<Config> => {
@@ -30,7 +29,8 @@ async function richChat(request: APIRequestContext): Promise<{ chat: Agent; conf
   let best: { chat: Agent; config: Config; score: number } | null = null;
   for (const chat of chats.slice(0, 8)) {
     const config = await configOf(request, chat.id);
-    const score = (config.board ? 2 : 0) + (config.swarm.jobs.length ? 1 : 0) + (config.swarm.duties.length ? 1 : 0);
+    const duties = ((await (await request.get(`/api/agents/${encodeURIComponent(chat.id)}/duties`)).json()) as { duties: unknown[] }).duties;
+    const score = (config.board ? 2 : 0) + (config.swarm.jobs.shown.length ? 1 : 0) + (duties.length ? 1 : 0);
     if (!best || score > best.score) best = { chat, config, score };
   }
   return best;
@@ -69,15 +69,19 @@ test("the agent's page shows its host, home directory, board and memory, and eac
   for (const file of config.instructions.files) await expect(panel(page).locator(`li[data-path="${file.path}"]`)).toContainText(tail(file.path));
 
   await section(page, "Threads").click();
-  const filter = jobFilterOf(undefined, jobFilterCounts(config.swarm.jobs, ""));
-  for (const job of jobsShown(config.swarm.jobs, filter, "").slice(0, 5)) await expect(panel(page).locator(`li[data-job-id="${job.id}"]`)).toContainText(job.name.slice(0, 20));
+  for (const job of config.swarm.jobs.shown.slice(0, 5)) await expect(panel(page).locator(`li[data-job-id="${job.id}"]`)).toContainText(job.name.slice(0, 20));
   await section(page, "Duties").click();
   await expect(page).toHaveURL(/section=duties/);
-  for (const duty of config.swarm.duties) await expect(panel(page).locator(`li[data-board-id="${duty.id}"]`)).toContainText(duty.name);
+  const { duties } = (await (await request.get(`/api/agents/${encodeURIComponent(chat.id)}/duties`)).json()) as { duties: { duty: { id: string; name: string } }[] };
+  for (const { duty } of duties) await expect(panel(page).locator(`li[data-board-id="${duty.id}"]`)).toContainText(duty.name);
 
   await section(page, "Board").click();
   if (config.board) {
     for (const todo of config.board.openTodos) await expect(panel(page).getByRole("tabpanel")).toContainText(todo.text);
+    // The goals come from the board itself, which the page reads when the tab opens.
+    const { board } = (await (await request.get(`/api/agents/${encodeURIComponent(config.board.chat)}/board`)).json()) as { board: { plan: { id: string; text: string }[] } | null };
+    const goals = panel(page).getByRole("region", { name: "Goals" });
+    for (const goal of (board?.plan ?? []).slice(0, 5)) await expect(goals.getByRole("listitem").filter({ hasText: goal.text })).toContainText(goal.id);
     await panel(page).getByRole("tabpanel").getByRole("link", { name: "Open board" }).click();
     await expect(page).toHaveURL(new RegExp(`#/board/${config.board.chat}$`));
     await page.goBack();
@@ -132,7 +136,7 @@ test("a duty run's configuration names its coordinator and shares its chat's boa
   const agents = await listAgents(request);
   let duty: { id: string; chat: Agent } | null = null;
   for (const chat of agents.filter((agent) => agent.kind === "chat").slice(0, 8)) {
-    const job = (await configOf(request, chat.id)).swarm.jobs.find((j) => j.kind === "duty");
+    const job = (await jobsOf(request, chat.id)).find((j) => j.kind === "duty");
     if (job) {
       duty = { id: job.id, chat };
       break;

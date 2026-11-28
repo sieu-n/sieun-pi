@@ -28,6 +28,16 @@ export async function listJobs(request: APIRequestContext): Promise<Agent[]> {
   return ((await response.json()) as Agent[]).filter((job) => !job.archived);
 }
 
+/** A row of an agent's Jobs list; the full type is `AgentJob` in web/src/lib/api/types.ts. */
+export interface JobRow { id: string; name: string; kind: "job" | "duty" | "root job"; status: Agent["status"]; createdAt: number | null; parent: string | null; depth: number; archived: boolean; under?: string }
+
+/** Every row of an agent's Jobs list, archived ones too, as its page reads them; its config carries only the list's first screen. */
+export async function jobsOf(request: APIRequestContext, agent: string): Promise<JobRow[]> {
+  const response = await request.get(`/api/agents/${encodeURIComponent(agent)}/jobs`);
+  expect(response.ok()).toBeTruthy();
+  return ((await response.json()) as { jobs: JobRow[] }).jobs;
+}
+
 /** An agent's DM room: `ag_<slug>` talks in `dm_<slug>`; a job opens as itself. */
 export const roomOf = (id: string): string => (id.startsWith("ag_") ? `dm_${id.slice(3)}` : id);
 

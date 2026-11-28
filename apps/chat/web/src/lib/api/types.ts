@@ -10,6 +10,7 @@ import type { SkillScan } from "./shared/skills.ts";
 import type { ReviewEvent } from "./shared/skills-review.ts";
 import type { SavedSettings } from "./shared/owner-settings.ts";
 import type { ThreadTimes, Timed } from "./shared/hello-buckets.ts";
+import type { JobFilter } from "./shared/agent-jobs.ts";
 
 export type { BoardOp, ChatBoard, CheckInPause, CheckInView, ChatAgent, OwnerTodo, PlanItem, PlanStatus, AccountsView, MachineView } from "./shared/types.ts";
 export type { DutyView } from "./shared/chat-duties.ts";
@@ -908,8 +909,24 @@ export type AgentPromptOutline = Omit<AgentPrompt, "kinds"> & {
 };
 
 /**
+ * One row of an agent's Jobs list. A root job thread sits at depth 1 under the agent, or under the job it is filed under; a job inside the
+ * work thread sits at its depth there, and a job inside a root job thread one deeper, under that root job.
+ */
+export interface AgentJob {
+  id: AgentId; name: string; kind: "job" | "duty" | "root job"; status: RunStatus; createdAt: Ms | null; parent: AgentId | null; depth: number; archived: boolean;
+  /** For a job below the first level: the name of the job it runs under, which its row shows. */
+  under?: string;
+}
+/** `GET /api/agents/:id/jobs`: every job of an agent, archived ones too, newest first, and the tag of the list (shared/agent-jobs.ts). */
+export interface AgentJobList { tag: string; jobs: AgentJob[] }
+/** The first screen of an agent's Jobs list: the tag of the whole list, each filter's count over it, and the first rows of the filter the list opens on. */
+export interface AgentJobsFirst { tag: string; counts: Record<JobFilter, number>; shown: AgentJob[] }
+
+/**
  * `GET /api/agents/:id/config`: one agent as a role, not a thread. Who it is and what it is for, where it runs, the data it shares with its
- * jobs (board, memory, instructions), and its swarm (jobs, channels, duties, check-in). Every field is read from where it lives; see API.md.
+ * jobs (board, memory, instructions), and its swarm (the first screen of its jobs, its channels and wakes). Every field is read from where
+ * it lives; see API.md. It holds no list that grows with the agent's age: the Jobs list reads its rows from `GET /api/agents/:id/jobs`, the
+ * Board tab its goals from the board, the Duties tab its duties and check-in from their own reads, and the Memory tab its entries from the folder.
  */
 export interface AgentConfig {
   agent: AgentSummary;
@@ -941,6 +958,7 @@ export interface AgentConfig {
     threadFile: ConfigFile | null;
     dataDir: string;
   };
+  /** Its board's counts and open asks; the Board tab draws the goals from the board itself (`GET /api/agents/:id/board`, shared/board-goals.ts). */
   board: {
     chat: AgentId;
     chatName: string;
@@ -949,7 +967,6 @@ export interface AgentConfig {
     doc: string;
     rev: number;
     updatedAt: string;
-    goals: { id: string; text: string; status: PlanStatus; open: number; done: number }[];
     steps: { open: number; done: number; total: number };
     awaitingGo: number;
     openTodos: { id: string; text: string; at: string; step?: string }[];
@@ -967,7 +984,8 @@ export interface AgentConfig {
   scripts: AgentScript[] | null;
   swarm: {
     parent: { id: AgentId; name: string } | null;
-    jobs: { id: AgentId; name: string; kind: "job" | "duty" | "root job"; status: RunStatus; createdAt: Ms | null; parent: AgentId | null; depth: number; archived: boolean }[];
+    /** The first screen of its Jobs list; `GET /api/agents/:id/jobs` has every row (shared/agent-jobs.ts). */
+    jobs: AgentJobsFirst;
     /** The channels and Solo rooms it is a member of, each with whether it wakes on every post there or only on mentions. */
     rooms: { id: RoomId; kind: "channel" | "solo"; name: string; wakeOn: Member["wakeOn"] }[];
     /**
@@ -975,9 +993,6 @@ export interface AgentConfig {
      * there: an @mention reaches any registered agent (group-rooms.ts rule 5), so a comm thread can sit in a room it never joined or left.
      */
     commRooms: { id: RoomId; kind: "dm" | "channel" | "solo"; name: string; archived: boolean; membership: CommMembership }[];
-    duties: { id: string; name: string; goal: string; schedule: string; paused: boolean; nextAt: Ms | null; lastVerdict: string | null; lastAt: Ms | null; runs: number }[];
-    /** The check-in clock of its chat, when one is set. */
-    checkIn: { everyMs: number; paused: boolean; nextAt: Ms | null; lastAt: Ms | null } | null;
     /** On a job, the agent or chat its duties and check-in belong to; null on that agent or chat itself. */
     dutiesOf: { id: AgentId; name: string } | null;
     /** The file that holds the duties, their runs and the check-in. */

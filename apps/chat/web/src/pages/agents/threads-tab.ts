@@ -1,7 +1,7 @@
 import type { AgentConfig, AgentWake, ThreadKind } from "$lib/api";
+import { ROWS_SHOWN } from "../../lib/api/shared/agent-jobs.ts";
 
-/** A long list shows 10 rows and then a Show all control (owner rule c123). */
-export const ROWS_SHOWN = 10;
+export { ROWS_SHOWN };
 export const capped = <T>(list: readonly T[], all: boolean): readonly T[] => (all ? list : list.slice(0, ROWS_SHOWN));
 
 /** The 7 days split rows, in the order the tab lists the threads. */

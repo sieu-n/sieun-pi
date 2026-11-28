@@ -44,23 +44,3 @@ test("a wake set on an agent's main thread shows on its Threads tab with its not
     await request.patch(`/api/c/${encodeURIComponent(made.id)}`, { data: { archived: true } });
   }
 });
-
-test("a long jobs list shows 10 rows and then Show all", async ({ page }) => {
-  await page.route(`**/api/agents/${AGENT}/config`, async (route) => {
-    const body = (await (await route.fetch()).json()) as { swarm: { jobs: unknown[] } };
-    const extra = Array.from({ length: 14 }, (_, i) => ({
-      id: `cap-job-${i}`, name: `cap job ${i}`, kind: "root job", status: "idle", createdAt: Date.now() - i * 60_000, parent: AGENT, depth: 1, archived: false,
-    }));
-    await route.fulfill({ json: { ...body, swarm: { ...body.swarm, jobs: [...extra, ...body.swarm.jobs] } } });
-  });
-  await page.goto(`/#/agents/${AGENT}?section=threads&jobs=finished`);
-  const jobs = agentPage(page).getByTestId("agent-jobs");
-  await expect(jobs.locator("li[data-job-id]")).toHaveCount(10);
-  const more = jobs.getByTestId("jobs-show-all");
-  await expect(more).toHaveText(/^Show all \d+ jobs$/);
-  const total = Number((await more.textContent())!.match(/\d+/)![0]);
-  expect(total).toBeGreaterThan(14);
-  await more.click();
-  await expect(jobs.locator("li[data-job-id]")).toHaveCount(total);
-  await expect(more).toHaveText("Show fewer");
-});

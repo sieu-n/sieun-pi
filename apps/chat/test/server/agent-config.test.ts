@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import type { AgentConfig, ConversationSummary, Sidebar } from "../../web/src/lib/api/types.ts";
+import type { AgentConfig, AgentJobList, ConversationSummary, Sidebar } from "../../web/src/lib/api/types.ts";
 import { readPreamble } from "../../server/agent-config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { FIXTURE_AGENTS as agents, FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
@@ -24,6 +24,7 @@ after(async () => {
 });
 
 const config = (id: string) => s.get<AgentConfig>(`/api/agents/${encodeURIComponent(id)}/config`);
+const jobsOf = async (id: string) => (await s.get<AgentJobList>(`/api/agents/${encodeURIComponent(id)}/jobs`)).jobs;
 
 test("a chat's config names its purpose, host, cwd, board, memory, instructions and swarm", async () => {
   const c = await config(agents.harness);
@@ -47,7 +48,7 @@ test("a chat's config names its purpose, host, cwd, board, memory, instructions 
   assert.equal(c.board.chat, agents.harness);
   assert.equal(c.board.own, true);
   assert.equal(c.board.doc, "chat.board");
-  assert.deepEqual(c.board.goals.map(g => g.id), ["p1", "p7"]);
+  assert.equal("goals" in c.board, false, "the Board tab draws the goals from the board itself");
   assert.deepEqual(c.board.steps, { open: 5, done: 1, total: 6 });
   assert.equal(c.board.awaitingGo, (await s.get(`/api/agents/${agents.harness}/board`)).awaitingGo.length);
   assert.deepEqual(c.board.openTodos.map(t => t.id).sort(), ["t1", "t2"]);
@@ -74,13 +75,13 @@ test("a chat's config names its purpose, host, cwd, board, memory, instructions 
   assert.ok(c.instructions.files.every(f => f.loaded === true && f.exists && (f.size ?? 0) > 0), "pi-host loads them through Prime's resource loader");
   assert.match(c.instructions.files[0]!.preview ?? "", /Ask the owner before a deploy/);
 
-  const jobs = new Map(c.swarm.jobs.map(j => [j.id, j]));
+  const listed = await jobsOf(agents.harness);
+  const jobs = new Map(listed.map(j => [j.id, j]));
   assert.equal(jobs.get(ids.uptimeDuty)?.kind, "duty");
   assert.equal(jobs.get(ids.cutover)?.kind, "root job");
-  assert.ok(c.swarm.jobs.some(j => j.kind === "job" && j.id.startsWith(`${ids.harness}:`) && j.status === "working"));
+  assert.ok(listed.some(j => j.kind === "job" && j.id.startsWith(`${ids.harness}:`) && j.status === "working"));
   assert.deepEqual(c.swarm.rooms, [{ id: "ch_cutover", kind: "channel", name: "pi-cutover", wakeOn: "all" }]);
-  assert.deepEqual(c.swarm.duties.map(d => [d.id, d.schedule, d.paused]), [["d1", "daily at 07:40 KST", false], ["d2", "daily at 07:40 KST", true]]);
-  assert.equal(c.swarm.checkIn?.everyMs, 120 * 60_000);
+  assert.equal("duties" in c.swarm || "checkIn" in c.swarm, false, "the Duties tab reads the duties and the check-in from their own routes");
   assert.equal(c.swarm.dutiesFile?.path, join(s.app.config.dataDir, "agents", agents.harness, "duties.json"));
   assert.equal(c.swarm.dutiesOf, null);
   assert.ok(c.usage && c.usage.days === 7);
@@ -95,7 +96,6 @@ test("a duty thread names its duty and the brief it was given, and shares its ch
   assert.match(c.identity.purpose?.text ?? "", /^You are the duty job/);
   assert.equal(c.board?.chat, agents.harness);
   assert.equal(c.board?.own, false);
-  assert.deepEqual(c.swarm.duties, [], "duties belong to the chat");
   assert.deepEqual(c.swarm.dutiesOf, { id: agents.harness, name: "AI harness developer environment VP" }, "the Duties tab links the agent that holds them");
   assert.equal(c.swarm.parent?.id, agents.harness);
   assert.equal(c.folder?.agent, agents.harness, "a duty thread shares its agent's folder");
@@ -140,7 +140,7 @@ test("a second config read takes its first input and ping from the first, and it
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(c.runs.hostVersion, "the kept ping answers");
     const report = await s.get<{ rows: { thread: string; turns: number; cost: { total: number } }[] }>("/api/usage?range=7d&bucket=hour");
-    const jobThreads = new Set(c.swarm.jobs.map(job => job.id.split(":")[0]!));
+    const jobThreads = new Set((await jobsOf(agents.harness)).map(job => job.id.split(":")[0]!));
     const comm = new Set((c.agent.comm ?? []).map(row => row.thread));
     const mine = new Set([ids.harness, ...comm, ...jobThreads]);
     const sum = (keep: (thread: string) => boolean) => {
@@ -211,7 +211,7 @@ test("an agent's wakes list the board.wakes of its main thread and its root jobs
   ];
   try {
     const c = await config(agents.harness);
-    const cutover = c.swarm.jobs.find(job => job.id === ids.cutover)!;
+    const cutover = (await jobsOf(agents.harness)).find(job => job.id === ids.cutover)!;
     assert.deepEqual(c.swarm.wakes.map(w => [w.id, w.kind, w.name, w.on.kind, w.note]), [
       [ids.cutover, "jobs", cutover.name, "run", "ci"],
       [ids.cutover, "jobs", cutover.name, "time", "cutover window"],
@@ -224,20 +224,20 @@ test("an agent's wakes list the board.wakes of its main thread and its root jobs
 });
 
 test("an idle job with a pending board.wake reads Waiting and lists under Active, and idle again once the wake is gone", async () => {
-  const before = await config(agents.harness);
-  const job = before.swarm.jobs.find(j => j.kind !== "job" && j.status === "idle" && !j.archived);
+  const job = (await jobsOf(agents.harness)).find(j => j.kind !== "job" && j.status === "idle" && !j.archived);
   assert.ok(job, "the fixture's harness agent has an idle root job");
   const made = await s.app.boards.addWake(job.id, { on: { kind: "time", at: Date.now() + 3_600_000 }, note: "waits on CI" });
   try {
     await s.app.threads.refresh();
-    assert.equal((await config(agents.harness)).swarm.jobs.find(j => j.id === job.id)?.status, "sleeping");
+    assert.equal((await jobsOf(agents.harness)).find(j => j.id === job.id)?.status, "sleeping");
+    assert.ok((await config(agents.harness)).swarm.jobs.shown.some(j => j.id === job.id && j.status === "sleeping"), "the list opens on Active with it");
     const listed = (await s.get<{ id: string; status: string }[]>("/api/jobs")).find(j => j.id === job.id);
     assert.equal(listed?.status, "sleeping", "/api/jobs and the agent card count it as the tab does");
   } finally {
     await dropWake(made.wake);
   }
   await s.app.threads.refresh();
-  assert.equal((await config(agents.harness)).swarm.jobs.find(j => j.id === job.id)?.status, "idle");
+  assert.equal((await jobsOf(agents.harness)).find(j => j.id === job.id)?.status, "idle");
 });
 
 test("an unknown agent is a 404", async () => {

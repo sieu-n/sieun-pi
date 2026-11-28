@@ -22,6 +22,7 @@
   const hostLine = $derived(hostLineOf(config));
   const commThreads = $derived(commThreadsOf(config, agent));
   const wakes = $derived(config.swarm.wakes ?? []);
+  const jobCount = $derived(config.swarm.jobs.counts.active + config.swarm.jobs.counts.finished + config.swarm.jobs.counts.archived);
   const whereDetail = $derived(hostLine.startsWith(config.runs.host) ? hostLine : `${config.runs.host} · ${hostLine}`);
   const wakeHref = (wake: AgentWake) => (wake.kind === "jobs" || wake.id.includes(":") ? hrefFor("agents", [wake.id]) : conversationHref(wake.id));
 </script>
@@ -121,8 +122,8 @@
 {/if}
 <section class="block" aria-label="Jobs list">
   <h3 class="t-caption heading">Jobs</h3>
-  {#if config.swarm.jobs.length}
-    <AgentJobs jobs={config.swarm.jobs} onchanged={reload} />
+  {#if jobCount}
+    <AgentJobs {agentId} first={config.swarm.jobs} onchanged={reload} />
   {:else}
     <span class="t-caption meta" data-testid="no-jobs">{config.agent.name} has started no jobs yet.</span>
   {/if}

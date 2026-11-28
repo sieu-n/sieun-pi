@@ -682,6 +682,13 @@ export class Boards {
   saveDuties(id: string, file: DutyFile): Promise<void> {
     return this.save(this.chatId(id), file);
   }
+  /**
+   * A board's duties, their runs and its check-in as kept, for a read that changes nothing. `dutyFile` copies the whole file: for agent
+   * factory's, with 9 duties' runs, that copy took 4 ms of each config read on 11-29 (~/work/p383-config/summary.md).
+   */
+  dutiesKept(id: string): DutyFile | undefined {
+    return this.peek(this.chatId(id));
+  }
   private file(chat: string): DutyFile {
     return this.db.duties.get(this.dutiesKey(chat));
   }

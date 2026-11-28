@@ -327,7 +327,8 @@ export function kept<T>(of: Read<T>): Kept<T> {
   let entry = known(of);
   entries.delete(of.path);
   if (!entry) {
-    entry = outsideReactions(of, restored.has(of.path) ? (restored.get(of.path) as T) : null);
+    const held = restored.get(of.path);
+    entry = outsideReactions(of, held !== undefined && (of.fits?.(held) ?? true) ? (held as T) : null);
     restored.delete(of.path);
   }
   entries.set(of.path, entry as Kept<unknown>);
