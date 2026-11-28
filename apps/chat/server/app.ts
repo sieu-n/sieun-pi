@@ -1408,6 +1408,8 @@ export class App {
     const known = patch.model === undefined || MODELS.models.some(m => `${m.provider}/${m.id}` === patch.model);
     if (!Object.keys(set).length) void this.threads.poll();
     else if (!(patch.cwd === undefined && known && this.threads.change(thread, set))) this.threads.put(await this.host.set(thread, set));
+    const archivedAgent = conversation === 1 && patch.archived !== undefined ? this.agents.ofWorkThread(thread) : undefined;
+    if (archivedAgent) await this.archiveRest(archivedAgent, patch.archived!);
     const model = { ...(set.model !== undefined ? { model: set.model } : {}), ...(set.thinkingLevel !== undefined ? { thinkingLevel: set.thinkingLevel } : {}) };
     const record = conversation === 1 && Object.keys(model).length ? this.agents.ofWorkThread(thread) : undefined;
     if (record) this.agents.modelSet(record, { owner, model: this.modelOf(thread), newModel: set.model !== undefined, at: Date.now() });
@@ -1416,6 +1418,25 @@ export class App {
       await Promise.all(comms.map(async comm => { if (!(known && this.threads.change(comm, model))) this.threads.put(await this.host.set(comm, model)); }));
     }
     return this.header(id);
+  }
+
+  /**
+   * An agent's archive reaches every thread of it, since pi-host ends and refuses each archived thread on its own (`durable_set`): its comm
+   * threads follow the work thread both ways, and its root job threads, such as a duty's or a check-in's, are archived with it and stay
+   * archived when it comes back. Before this an archived agent's comm and job threads kept their kernels and took follow-ups. It sets only
+   * the threads that differ, so the same archive sent again finishes one that was cut off.
+   */
+  private async archiveRest(record: AgentRecord, archived: boolean): Promise<void> {
+    const rest = [...Object.values(record.comm ?? {}), ...(archived ? this.agents.jobThreads(record) : [])];
+    await Promise.all(rest.map(async id => {
+      const row = this.threads.thread(id);
+      if (!row || row.archived === archived) return;
+      try {
+        if (!this.threads.change(id, { archived })) this.threads.put(await this.host.set(id, { archived }));
+      } catch (error) {
+        this.log(`agents: ${record.id}'s thread ${id} was not ${archived ? "archived" : "unarchived"}: ${String(error)}`);
+      }
+    }));
   }
 
   /** The model a thread runs, as `provider/id`. */

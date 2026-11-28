@@ -1,7 +1,8 @@
 /**
  * An archived agent in a room (server/group-rooms.ts point 7): it stays a member, marked `archived`, as Slack keeps a deactivated member,
  * but no owner post, @mention, agent post or mention from outside the room wakes it, and its DM refuses the owner's post. Its unarchive
- * brings the deliveries back with the same membership.
+ * brings the deliveries back with the same membership. The archive reaches the agent's comm threads and root job threads in pi-host, which
+ * ends and refuses each archived thread, and its wakes are deleted; the unarchive brings the comm threads back.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none --test-timeout=120000 test/server/archived-agent.test.ts
  */
 import assert from "node:assert/strict";
@@ -10,6 +11,7 @@ import type { ContentBlock } from "../../server/host/types.ts";
 import type { Room } from "../../web/src/lib/api/types.ts";
 import { FIXTURE_AGENTS as agents, FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
+import { startThreadWakes } from "../../server/wakes.ts";
 import { start, until, type Running } from "./helpers.ts";
 
 let s: Running;
@@ -77,4 +79,29 @@ test("an archived member stays listed as archived and no post, @mention or agent
   assert.deepEqual(targets(back.body), [agents.harness, agents.crawler, agents.frontend], "the unarchive brings deliveries back with the same membership");
   const ventBack = await s.send("POST", `/api/c/${room}/send`, { text: "@Vent quiet", mentions: [agents.vent], requestId: "arch-5" });
   assert.ok(targets(ventBack.body).includes(agents.vent));
+});
+
+test("an agent's archive archives its comm threads and root job threads and deletes its wakes; its unarchive brings the comm threads back", async () => {
+  const record = s.app.agents.record(agents.harness)!;
+  const comm = await until(async () => s.app.agents.record(agents.harness)!.comm?.[room], id => id !== undefined);
+  const jobs = [ids.cutover, ids.uptimeDuty];
+  const archivedOf = (thread: string) => host.threadsById.get(thread)!.row.archived;
+  assert.deepEqual([record.workThread, comm!, ...jobs].map(archivedOf), [false, false, false, false]);
+  const armed = await s.send("POST", `/api/threads/${ids.uptimeDuty}/wakes`, { id: "arch-wake", conversation: 1, on: { kind: "time", at: Date.now() + 3600_000 }, note: "look again", since: Date.now() });
+  assert.equal(armed.status, 200, JSON.stringify(armed.body));
+
+  await setArchived(agents.harness, true);
+  await until(async () => [record.workThread, comm!, ...jobs].map(archivedOf), all => all.every(Boolean));
+  const stop = startThreadWakes({ wakes: s.app.boards.db.wakes, host: s.host, log: () => {}, everyMs: 50, archived: thread => s.app.threads.thread(thread)?.archived === true });
+  try {
+    await until(async () => s.app.boards.db.wakes.list().filter(({ id }) => id === "arch-wake").length, count => count === 0);
+  } finally {
+    stop();
+  }
+
+  await setArchived(agents.harness, false);
+  await until(async () => [record.workThread, comm!].map(archivedOf), all => all.every(flag => !flag));
+  assert.deepEqual(jobs.map(archivedOf), [true, true], "a job thread archived with its agent stays archived");
+  const back = await s.send("POST", `/api/c/${room}/send`, { text: "quiet, after the second unarchive", requestId: "arch-6" });
+  assert.ok(targets(back.body).includes(agents.harness));
 });

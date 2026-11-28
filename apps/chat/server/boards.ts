@@ -1668,7 +1668,10 @@ export class Boards {
     for (const chat of this.unput.keys()) void this.putBoards(chat);
     this.resumePrechecks();
     this.timer = setInterval(() => void this.tick().catch(error => this.log(`board tick failed: ${String(error)}`)), everyMs);
-    this.stopWakes = startThreadWakes({ wakes: this.db.wakes, host: this.host, log: this.log, checkOn: thread => this.checkOn(thread), ...this.wakeHooks });
+    this.stopWakes = startThreadWakes({
+      wakes: this.db.wakes, host: this.host, log: this.log, checkOn: thread => this.checkOn(thread), ...this.wakeHooks,
+      archived: thread => this.threads.thread(thread)?.archived === true,
+    });
   }
   stop(): void {
     // A precheck at work runs on outside this process, and its wait ends here with its pending entry kept for the next server process.

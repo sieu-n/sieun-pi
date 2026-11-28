@@ -74,6 +74,11 @@ export interface ThreadWakeOptions {
   expand?: (text: string) => string;
   /** Runs once the thread took a due wake's text, with the ticker's text. */
   delivered?: (text: string) => void;
+  /**
+   * Whether a thread is archived. Its wakes are deleted at the next beat, so no check of it runs on and none goes out when it is unarchived;
+   * pi-host refuses an archived thread's input anyway (`{dropped}`).
+   */
+  archived?: (thread: string) => boolean;
 }
 
 /**
@@ -162,8 +167,17 @@ export function startThreadWakes(options: ThreadWakeOptions): () => void {
       return sent.submission;
     },
   }, options.everyMs);
-  watch();
-  const timer = setInterval(watch, options.everyMs ?? TICK_MS);
+  const dropArchived = (): void => {
+    for (const { id, wake } of options.archived ? wakes.list() : []) {
+      const { thread } = wakeTarget(wake.session);
+      if (!options.archived!(thread)) continue;
+      log(`wakes: ${id} deleted, its thread ${thread} is archived`);
+      void wakes.remove(id).catch((error: unknown) => log(`wakes: ${id} not deleted: ${String(error)}`));
+    }
+  };
+  const beat = (): void => { dropArchived(); watch(); };
+  beat();
+  const timer = setInterval(beat, options.everyMs ?? TICK_MS);
   timer.unref();
   return () => { stopWakes(); clearInterval(timer); };
 }
