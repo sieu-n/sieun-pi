@@ -7,7 +7,7 @@ import { vercelToken } from "./vercel-login.ts";
 
 /**
  * Replays the two jump checks over stored days and prints one line per day (`node --import tsx scripts/duties/portal-jumps-replay.ts [days]`).
- * function_time_jump (d6) reads Vercel's billing charges of the last 40 days. org_operation_jumps (d4) reads every org's keyed calls of the
+ * The jump flag of d6's vercel_hours_flags reads Vercel's billing charges of the last 40 days. org_operation_jumps (d4) reads every org's keyed calls of the
  * last `days` UTC days (default 21) from prod ClickHouse. portal-jumps.replay.md holds the output that picked FUNCTION_JUMP_TIMES, JUMP_TIMES
  * and JUMP_FLOOR.
  */
@@ -21,7 +21,7 @@ async function main(): Promise<void> {
     { headers: { Authorization: `Bearer ${await vercelToken()}` } });
   const charges = (await response.text()).split("\n").filter(line => line.trim()).map(line => JSON.parse(line) as Charge);
   const days = billedDays(charges, now).slice(1);
-  console.log(`d6 function_time_jump at ${FUNCTION_JUMP_TIMES} times, billing day, instance hours, median of the 7 before, times, flagged`);
+  console.log(`d6 vercel_hours_flags jump flag at ${FUNCTION_JUMP_TIMES} times, billing day, instance hours, median of the 7 before, times, flagged`);
   for (let end = JUMP_DAYS; end <= days.length; end += 1) {
     const jump = functionJump(days.slice(0, end))!;
     console.log(`${jump.day.start.slice(0, 10)} ${jump.hours} ${jump.medianHours} ${jump.medianHours ? Math.round((100 * jump.hours) / jump.medianHours) / 100 : "-"} ${isJump(jump) ? "jump" : ""}`);

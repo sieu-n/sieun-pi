@@ -14,10 +14,11 @@ import { vercelToken } from "./vercel-login.ts";
  * - slow_endpoints_24h, the endpoints whose p90 over real customers' calls in 24 h is over their own target (p90TargetS),
  * - failing_endpoints_24h, the endpoints where over FAILED_PCT of those calls failed on our side,
  * - broken_panels_24h, the live board's panels whose query errors or answers nothing over 24 h,
- * - function_hours_day, the Fluid instance hours Vercel billed prod api-portal (project auto-sns-api) over its newest ended billing day:
- *   provisioned memory GB-hours from Vercel's charges API over the 2 GB function size, held to 8 h (auto-sns-agent p243),
- * - function_time_jump, 1 when that day's instance hours are over FUNCTION_JUMP_TIMES times the median of the 7 billing days before it, also
- *   under 8 h, because a fixed line let a PostHog sync cost up to $80 a day for 11 days unseen (owner, #1124-cost-management p52 and p54, 11-28).
+ * - vercel_hours_flags, the count of two flags on the Fluid instance hours Vercel billed prod api-portal (project auto-sns-api) over its newest
+ *   ended billing day (provisioned memory GB-hours from Vercel's charges API over the 2 GB function size): the day is over 8 h (auto-sns-agent
+ *   p243), and the day is over FUNCTION_JUMP_TIMES times the median of the 7 billing days before it, also under 8 h, because a fixed line let a
+ *   PostHog sync cost up to $80 a day for 11 days unseen (owner, #1124-cost-management p52 and p54, 11-28). Each flag has its own item, and the
+ *   day's hours stay in the output as vercel_hours_flags_day_h. One metric holds both, because a duty keeps one headline and 3 more (c75).
  * Customer calls are keyed `crawl_read` rows of product.customer_usage_events, the view that leaves out every org of auto-sns-agent
  * convex/org/houseOrgs.json, less the org_test_ orgs a prod proof makes as paying customers: the filter of the alert
  * api-portal-customer-calls-failing and board 52 (auto-sns-agent b046150074). On 11-25 one proof org ran 20 of the day's 21 Bing calls. The board and
@@ -46,12 +47,12 @@ export const OUR_4XX = ["rate_limited", "crawl_unpaid_paused", "not_cached", "ta
 /** The function hours a day prod api-portal may bill: auto-sns-agent step p243's target, set by the API portal chat on 11-26. */
 export const FUNCTION_HOURS_TARGET = 8;
 /**
- * How many times the median of the 7 billing days before it a day's instance hours may reach before function_time_jump flags it. Replayed
+ * How many times the median of the 7 billing days before it a day's instance hours may reach before vercel_hours_flags counts a jump. Replayed
  * over the 32 billing days from 10-27 to 11-27 (portal-jumps.replay.md): 2 flags the six real jumps (11-08 at 3.89 times, the 11-23 to
  * 11-27 probe and CRM web-scraping days at 3.42, 6.70, 20.36, 9.54 and 2.73 times) and none of the 26 other days, whose highest was 1.59.
  */
 export const FUNCTION_JUMP_TIMES = 2;
-/** The billing days function_time_jump reads: the newest ended day and the 7 before it. */
+/** The billing days the jump flag of vercel_hours_flags reads: the newest ended day and the 7 before it. */
 export const JUMP_DAYS = 8;
 /** Vercel's project for api.virev.ai and its team; the functions run at 2048 MB (the REPORT lines' Memory Size). */
 export const VERCEL_PROJECT = "auto-sns-api";
@@ -139,8 +140,8 @@ export function report(rows: EndpointRow[], panels: PanelCheck[], errors: string
     slow_endpoints_24h: sourceDown("endpoints") ? UNMEASURED : slow.length,
     failing_endpoints_24h: sourceDown("endpoints") ? UNMEASURED : failing.length,
     broken_panels_24h: sourceDown("board") ? UNMEASURED : broken.length,
-    function_hours_day: sourceDown("function") || !fn ? UNMEASURED : instanceHours(fn),
-    function_time_jump: sourceDown("function") || !jump ? UNMEASURED : Number(isJump(jump)),
+    vercel_hours_flags: sourceDown("function") || !fn ? UNMEASURED : Number(instanceHours(fn) > FUNCTION_HOURS_TARGET) + Number(jump !== null && isJump(jump)),
+    ...fn && !sourceDown("function") ? { vercel_hours_flags_day_h: instanceHours(fn) } : {},
   };
   const flagged: FlaggedSlice[] = [
     ...slow.map(row => ({ kind: "slow_endpoint", excerpt: line(row) })),
@@ -159,13 +160,13 @@ export function report(rows: EndpointRow[], panels: PanelCheck[], errors: string
   if (!sourceDown("endpoints") && !calls) flagged.push({ kind: "no_calls", excerpt: `No endpoint had ${MIN_CALLS} or more customer calls in 24 h, so slow_endpoints_24h and failing_endpoints_24h read 0 calls and measured nothing.` });
   if (!sourceDown("board") && !panels.length) flagged.push({ kind: "no_panels", excerpt: `The board ${BOARD_UID} has no panel with a query, so broken_panels_24h read 0 panels and measured nothing.` });
   const n = { slow_endpoints_24h: calls, failing_endpoints_24h: calls, broken_panels_24h: sourceDown("board") ? 0 : panels.length,
-    function_hours_day: fn && !sourceDown("function") ? fn.invocations : 0, function_time_jump: jump && !sourceDown("function") ? JUMP_DAYS : 0 };
+    vercel_hours_flags: fn && !sourceDown("function") ? fn.invocations : 0 };
   const lastEventAt: Record<string, number> = {};
   const slowAt = newest(slow);
   const failingAt = newest(failing);
   if (slowAt) lastEventAt.slow_endpoints_24h = slowAt;
   if (failingAt) lastEventAt.failing_endpoints_24h = failingAt;
-  return { metrics, flagged, lastEventAt, windowMs: { slow_endpoints_24h: DAY, failing_endpoints_24h: DAY, function_hours_day: DAY, function_time_jump: DAY }, n };
+  return { metrics, flagged, lastEventAt, windowMs: { slow_endpoints_24h: DAY, failing_endpoints_24h: DAY, vercel_hours_flags: DAY }, n };
 }
 
 interface Frame { schema: { fields: { name: string }[] }; data: { values: unknown[][] } }
@@ -265,7 +266,7 @@ export async function measure(now: number): Promise<StatusBoardOutput> {
     fn = days.at(-1) ?? null;
     if (!fn) throw new Error(`Vercel billing charges hold no ended day for ${VERCEL_PROJECT}`);
     jump = functionJump(days.slice(1));
-    if (!jump) errors.push(`jump: Vercel billing charges hold ${days.length} ended days for ${VERCEL_PROJECT}, under the ${JUMP_DAYS + 1} function_time_jump reads`);
+    if (!jump) errors.push(`jump: Vercel billing charges hold ${days.length} ended days for ${VERCEL_PROJECT}, under the ${JUMP_DAYS + 1} the jump flag of vercel_hours_flags reads, so it counts only the 8 h line`);
   } catch (error) { errors.push(`function: ${error instanceof Error ? error.message : String(error)}`); }
   try {
     const response = await fetch(`${VIEWER}/api/dashboards/uid/${BOARD_UID}`, { headers: { authorization: auth }, signal: AbortSignal.timeout(30_000) });

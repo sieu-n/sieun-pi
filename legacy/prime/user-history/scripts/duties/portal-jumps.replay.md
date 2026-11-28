@@ -4,7 +4,7 @@ The owner asked on 11-28 in #1124-cost-management (p52, p54) that duties surface
 
 To regenerate it, run `node --import tsx scripts/duties/portal-jumps-replay.ts 21` from `legacy/prime/user-history`. The stored d4 and d6 run files only start on 11-26, so the replay reads the sources: Vercel's billing charges of 40 days and the keyed calls in prod ClickHouse `product.usage_events`, which start on 11-07.
 
-## d6 function_time_jump, picked at 2 times
+## d6 vercel_hours_flags jump flag (function_time_jump until 11-29), picked at 2 times
 
 Each row is one Vercel billing day of `auto-sns-api` (08:00Z to 08:00Z), its billed instance hours and the median of the 7 days before it.
 
