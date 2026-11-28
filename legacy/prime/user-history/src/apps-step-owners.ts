@@ -110,34 +110,77 @@ export const wakeRowSession = (session: string): string => {
 
 
 /**
- * A :5184 chat's owner reads, as `rowOwnerReads` builds a Prime chat's from its catalog row: the chat and each job wrote at its last activity,
- * or now while it works, each job's name and sender name its session, and a session asleep on a wake the app still owes is live.
+ * What `appsOwnerReads` reads from every session of the app, whatever the chat: when each session last wrote, raised to the newest write
+ * below it (`withDescendantActivity`), each session's parent, and for each session the named sessions below it at any depth, by their place
+ * in `sessions`. One pass over many chats builds it once (apps/chat server/step-owners.ts `tick`): on 11-29, with 5,354 sessions and 22
+ * chats, building all of it again for each chat took 15 ms a chat at the median and 33 ms for the largest, as one 300 to 490 ms hold of the
+ * server's loop (~/work/p155-sweep/rig-split.md).
  */
-export function appsOwnerReads(chat: AppsChat, sessions: readonly AppsSession[], wakes: readonly Wake[], now: number): AppsOwnerReads {
+export interface AppsSessionIndex {
+  sessions: readonly AppsSession[];
+  now: number;
+  activity: ReadonlyMap<string, number>;
+  parents: ReadonlyMap<string, string>;
+  below: ReadonlyMap<string, readonly number[]>;
+}
+
+export function appsSessionIndex(sessions: readonly AppsSession[], now: number): AppsSessionIndex {
   const activity = new Map<string, number>();
+  for (const row of sessions) {
+    const at = row.status === "working" ? now : row.lastActivityAt ?? NaN;
+    if (Number.isFinite(at) && at > (activity.get(row.id) ?? -Infinity)) activity.set(row.id, at);
+  }
+  const parents = new Map(sessions.flatMap(row => row.parent ? [[row.id, row.parent] as const] : []));
+  const below = new Map<string, number[]>();
+  sessions.forEach((row, place) => {
+    if (!row.name) return;
+    const seen = new Set<string>();
+    for (let up = row.parent; up !== undefined && !seen.has(up); up = parents.get(up)) {
+      seen.add(up);
+      const list = below.get(up);
+      if (list) list.push(place);
+      else below.set(up, [place]);
+    }
+  });
+  return { sessions, now, activity: withDescendantActivity(activity, parents), parents, below };
+}
+
+/**
+ * A :5184 chat's owner reads, as `rowOwnerReads` builds a Prime chat's from its catalog row: the chat and each job wrote at its last activity,
+ * or now while it works, each job's name and sender name its session, and a session asleep on a wake the app still owes is live. `index`
+ * is `appsSessionIndex(sessions, now)`, which a caller that reads many chats builds once.
+ */
+export function appsOwnerReads(chat: AppsChat, sessions: readonly AppsSession[], wakes: readonly Wake[], now: number,
+  index: AppsSessionIndex = appsSessionIndex(sessions, now)): AppsOwnerReads {
+  if (index.sessions !== sessions || index.now !== now) throw new Error("appsOwnerReads: the index is of other sessions or another time");
+  // Every thread and job of the app is in the index, so a step owned by a root job (a solo thread no chat row lists) reads its job's last write.
+  const activity = new Map(index.activity);
   const named = new Map<string, string[]>();
-  const wrote = (session: string, at: number) => { if (Number.isFinite(at) && at > (activity.get(session) ?? -Infinity)) activity.set(session, at); };
+  // A write of the chat or of one of its jobs also raises every session above it: a job waiting on its own subagents moves its step while
+  // they work (`withDescendantActivity`).
+  const wrote = (session: string, at: number) => {
+    if (!Number.isFinite(at)) return;
+    const seen = new Set<string>();
+    for (let up: string | undefined = session; up !== undefined && !seen.has(up); up = index.parents.get(up)) {
+      seen.add(up);
+      if (at > (activity.get(up) ?? -Infinity)) activity.set(up, at);
+    }
+  };
   if (chat.thread) wrote(chat.thread, chat.working ? now : chat.updatedAt ?? NaN);
-  // Every thread and job of the app, so a step owned by a root job (a solo thread no chat row lists) reads its job's last write.
-  for (const row of sessions) wrote(row.id, row.status === "working" ? now : row.lastActivityAt ?? NaN);
   for (const job of chat.jobs) {
     if (job.sessionId === undefined) continue;
     wrote(job.sessionId, job.state === "working" ? now : Date.parse(job.lastActivityAt ?? ""));
     for (const name of new Set([job.name, job.sender])) if (name && !named.get(name)?.includes(job.sessionId)) named.set(name, [...named.get(name) ?? [], job.sessionId]);
   }
-  // A job waiting on its own subagents moves its step while they work (`withDescendantActivity`).
-  const parents = new Map(sessions.flatMap(row => row.parent ? [[row.id, row.parent] as const] : []));
   // A subagent of a job, at any depth below the chat, names its session too. At 09:16Z on 11-03 d9 counted agent factory's p72 and p73 stuck while
   // "fast agents list" and "fast accounts and usage", subagents of its d2 duty job, worked on them, since the chat's job rows list no subagent of a root job.
-  const roots = new Set([chat.id, ...chat.thread ? [chat.thread] : []]);
-  const below = (row: AppsSession): boolean => {
-    const seen = new Set<string>();
-    for (let up = row.parent; up !== undefined && !seen.has(up); up = parents.get(up)) { if (roots.has(up)) return true; seen.add(up); }
-    return false;
-  };
-  for (const row of sessions) if (row.name && below(row) && !named.get(row.name)?.includes(row.id)) named.set(row.name, [...named.get(row.name) ?? [], row.id]);
+  const places = new Set([chat.id, ...chat.thread ? [chat.thread] : []].flatMap(root => index.below.get(root) ?? []));
+  for (const place of [...places].sort((a, b) => a - b)) {
+    const row = sessions[place]!;
+    if (row.name && !named.get(row.name)?.includes(row.id)) named.set(row.name, [...named.get(row.name) ?? [], row.id]);
+  }
   const threadWakes = chat.thread ? wakes.filter(wake => wake.session.startsWith(`${chat.thread}--`)) : [];
-  return { activity: withDescendantActivity(activity, parents), live: new Set(wakes.map(wake => wakeRowSession(wake.session))), named, threadWakes };
+  return { activity, live: new Set(wakes.map(wake => wakeRowSession(wake.session))), named, threadWakes };
 }
 
 /** A :5184 chat's owner reads with the wakes its own thread still owes, which hold a step their note names (`heldByChat`). */
@@ -196,8 +239,8 @@ export function appsStuckSteps(chat: AppsChat, reads: AppsOwnerReads, now: numbe
 /** What nobody owns in a :5184 chat: its open steps nobody moves (`appsStuckSteps`) and its red duties with no live fix (`appsChatDuties` stuck). */
 export interface AppsOwnerGaps { steps: PlanItem[]; duties: AppsDuty[]; reads: AppsOwnerReads }
 
-export function appsOwnerGaps(chat: AppsChat, sessions: readonly AppsSession[], wakes: readonly Wake[], now: number, links?: WaitLinks): AppsOwnerGaps {
-  const reads = appsOwnerReads(chat, sessions, wakes, now);
+export function appsOwnerGaps(chat: AppsChat, sessions: readonly AppsSession[], wakes: readonly Wake[], now: number, links?: WaitLinks, index?: AppsSessionIndex): AppsOwnerGaps {
+  const reads = appsOwnerReads(chat, sessions, wakes, now, index);
   return { steps: appsStuckSteps(chat, reads, now, links), duties: appsChatDuties(chat, now, reads).filter(duty => duty.stuck), reads };
 }
 

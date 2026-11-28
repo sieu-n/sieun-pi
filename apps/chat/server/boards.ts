@@ -35,7 +35,7 @@ import type { DutyStore } from "./duties-db.ts";
 import { retryWait, type Outbox } from "./outbox.ts";
 import type { SearchSplit } from "./search-engine.ts";
 import { OWNER_ZONE_OFFSET_MS } from "./search.ts";
-import type { Threads } from "./threads.ts";
+import { yieldLoop, type Threads } from "./threads.ts";
 import { StepOwners } from "./step-owners.ts";
 import { armWake, startThreadWakes, wakeSession, wakeTarget, type BoxCheckRun, type ThreadWakeOptions, type Wake } from "./wakes.ts";
 import type { WakeStore } from "./wakes-db.ts";
@@ -1767,6 +1767,10 @@ export class Boards {
    * summary on the box for every duty, twice (`readAccountWait`, `pushDuty`). With 17 agents, about 120 duties, files of up to 255 KB and
    * 7,328 summaries, a pass held the server's loop 2.6 to 3.3 s on CPU about once a minute, and each call that arrived in it waited that
    * long before its handler ran (~/work/p155-sweep/rig-split.md).
+   *
+   * The loop gets a turn after each chat, so a call that arrives in a pass waits for one chat's work. Without that the pass still held the
+   * loop 304 to 488 ms as one block, 18 times between 23:07Z and 23:23Z on 11-28 (`late` on the server's request lines). A pass that
+   * finds the server stopped after a turn ends there, since the next server process runs what is due.
    */
   async tick(now = Date.now()): Promise<void> {
     let working: ReadonlySet<string> | undefined;
@@ -1801,9 +1805,16 @@ export class Boards {
         if (nextRun(duty.schedule, duty.lastRunAt ?? duty.createdAt) > now) void this.pushDuty(chat, duty, now, workingNow);
         else void this.runDuty(chat, duty, "schedule");
       }
+      await yieldLoop();
+      if (this.stopped) return;
     }
     void this.owners.tick(now).catch(error => this.log(`owners tick failed: ${String(error)}`));
-    this.dropArchivedTests();
+    await this.dropArchivedTests();
+  }
+
+  /** True once `stop` ran and until the next `start`: a pass or a notice in progress ends at its next turn. */
+  get stopped(): boolean {
+    return this.stopping.signal.aborted;
   }
 
   /**
@@ -1811,9 +1822,15 @@ export class Boards {
    * (app.ts `commonDuties`), and the folder beside it. Nothing removed them before 11-29, when 480 of the 508 folders under `agents/` and
    * 440 of the 541 duties files belonged to archived test agents. It runs on each pass, so a file a late turn wrote again goes too.
    */
-  private dropArchivedTests(): void {
+  private async dropArchivedTests(): Promise<void> {
+    let read = 0;
     for (const record of this.agents.list()) {
       if (!record.test || !record.archived) continue;
+      // Each record costs two file checks (`dir`), and the box held 480 archived test agents on 11-29, so the loop gets a turn every 50.
+      if (++read % 50 === 0) {
+        await yieldLoop();
+        if (this.stopped) return;
+      }
       const key = this.dutiesKey(record.id);
       if (this.db.duties.peek(key) === undefined) continue;
       void this.db.duties.remove(key).catch(error => this.log(`duties of test agent ${record.id} were not removed: ${String(error)}`));

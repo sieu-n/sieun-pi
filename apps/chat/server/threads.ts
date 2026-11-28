@@ -106,7 +106,7 @@ const itemsSplit = new AsyncLocalStorage<ItemsSplit>();
 
 const THREADS_CACHE = "threads";
 /** Lets the calls waiting on the event loop run, such as a search whose Meilisearch answer came in. */
-const yieldLoop = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+export const yieldLoop = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 type ThreadsCache = { threads: DurableThread[]; trees: [string, { updatedAt: number; nodes: TreeNode[] }][] };
 
 export class Threads {

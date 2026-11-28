@@ -6,13 +6,14 @@
  * check-in only said "move each open step", and d9 found vent's p126 and chrome extension's p20 each waiting with no wake and no job, which
  * no part of the app had named to its chat.
  */
-import { appsGapsKey, appsOwnerGaps, appsOwnerNotice, appsOwnerReads, appsStuckSteps, movedFix, type AppsChat } from "../../../legacy/prime/user-history/src/apps-step-owners.ts";
+import { appsGapsKey, appsOwnerGaps, appsOwnerNotice, appsOwnerReads, appsSessionIndex, appsStuckSteps, movedFix, type AppsChat } from "../../../legacy/prime/user-history/src/apps-step-owners.ts";
 import type { PlanItem } from "../web/src/lib/api/shared/types.ts";
 import type { AgentSummary } from "../web/src/lib/api/types.ts";
 import { liveWindowMs } from "../../../legacy/prime/user-history/src/checkin-steps.ts";
 import type { Boards } from "./boards.ts";
 import { heldForOwner } from "./duty-run.ts";
 import { isBusy } from "./host/types.ts";
+import { yieldLoop } from "./threads.ts";
 
 const TOLD_CACHE = "step-owners";
 
@@ -33,7 +34,13 @@ export class StepOwners {
 
   /** Each chat of the app (not archived, its box up) as d9 reads it through `GET /api/agents/:id/...`. */
   async chats(summaries: readonly AgentSummary[] = this.boards.threads.allSummaries()): Promise<AppsChat[]> {
-    return Promise.all(this.listed().map(agent => this.listedChat(agent, summaries)));
+    const chats: AppsChat[] = [];
+    // One chat a turn of the loop: each read picks the chat's jobs out of every summary and builds its duty rows.
+    for (const agent of this.listed()) {
+      chats.push(await this.listedChat(agent, summaries));
+      await yieldLoop();
+    }
+    return chats;
   }
 
   private listed(): AgentSummary[] {
@@ -108,11 +115,17 @@ export class StepOwners {
       const sessions = this.boards.threads.conversations();
       const wakes = await this.boards.owedWakes(now);
       const links = { others: new Map(chats.map(chat => [chat.id, chat.board] as const)), chats: chats.map(chat => ({ id: chat.id, name: chat.name })) };
+      // Listing every conversation is a turn of its own, and so is the one walk of them that all the chats share (`appsSessionIndex`).
+      await yieldLoop();
+      const index = appsSessionIndex(sessions, now);
       for (const listed of chats) {
+        // The loop gets a turn before each chat's read, as in the board clock's own pass (`Boards.tick`).
+        await yieldLoop();
+        if (this.boards.stopped) return;
         if (!listed.thread) continue;
         // The board as it is now: telling the chats before this one can take seconds each while pi-host is slow.
         const chat = { ...listed, thread: listed.thread, board: await this.boards.board(listed.id) };
-        const found = appsOwnerGaps(chat, sessions, wakes, now, { self: chat.id, ...links });
+        const found = appsOwnerGaps(chat, sessions, wakes, now, { self: chat.id, ...links }, index);
         // A red duty whose every miss waits on the owner is his to move (`heldForOwner`, the rule its own runs start no job by), so the
         // chat is told nothing for it, as it is told nothing for a step an open For you todo holds.
         const gaps = { ...found, duties: found.duties.filter(duty => {
