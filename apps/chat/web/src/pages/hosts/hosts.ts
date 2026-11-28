@@ -1,13 +1,14 @@
 /** Pure helpers for the Hosts page: each box's state, its service lines, its memory and CPU groups, and the CPU spark. */
 import type { HostThreadFilter, HostView, MachineView, RunCounts, RunStatus } from "$lib/api";
 import type { Status } from "$lib/ui";
+import { stampPhrase } from "../../lib/ui/datetime.ts";
+import { lastSeen } from "../agents/host-badge.ts";
 
 export const gb = (bytes: number): string => (bytes / 1024 ** 3).toFixed(1);
 
 /** Whether the chat server reaches the box: by its agent relay link when it has one, else by its machine relay. */
 export const reachable = (host: HostView): boolean => (host.agentRelay ? host.agentRelay.state === "up" : host.relay.state === "up");
 
-const hhmm = (at: number): string => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 const ago = (at: number, now: number): string => {
   const s = Math.max(0, Math.round((now - at) / 1000));
   return s < 120 ? `${s} s ago` : s < 7200 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
@@ -20,7 +21,7 @@ const ago = (at: number, now: number): string => {
 export interface HostState { dot: Status; text: string | null; tip: string | null }
 export function hostState(host: HostView): HostState {
   const link = host.agentRelay;
-  if (link?.state === "away") return { dot: "away", text: `Offline, last seen ${hhmm(link.lastPongAt ?? link.since)}`, tip: `Agent relay away since ${hhmm(link.since)}` };
+  if (link?.state === "away") return { dot: "away", text: `Offline, ${lastSeen(link.since)}`, tip: `Agent relay away since ${stampPhrase(link.since)}` };
   if (!host.agentRelay && host.relay.state === "reading") return { dot: "offline", text: "Reading…", tip: null };
   if (!reachable(host)) return { dot: "offline", text: "Not answering", tip: host.relay.state === "unreachable" ? host.relay.error : null };
   if (host.piHost.state === "down") return { dot: "busy", text: "pi-host down", tip: host.piHost.error };
@@ -49,7 +50,7 @@ export function agentRelayLine(host: HostView, now: number): ServiceLine | null 
   const link = host.agentRelay;
   if (!link) return null;
   const pong = link.lastPongAt ? `pong ${ago(link.lastPongAt, now)}` : "no pong yet";
-  const text = `${link.state === "up" ? "Linked" : "Away"} since ${hhmm(link.since)} · ${pong}`;
+  const text = `${link.state === "up" ? "Linked" : "Away"} since ${stampPhrase(link.since, now)} · ${pong}`;
   const tip = [link.version ? `relay ${link.version}` : null, `feed cursor ${link.feedCursor}`].filter(Boolean).join(" · ");
   return { name: "Agent relay", dot: link.state === "up" ? "online" : "away", text, tip };
 }
@@ -60,18 +61,20 @@ export function machineRelayLine(host: HostView): ServiceLine {
   return { name: "Machine relay", dot: "online", text: host.self ? "This box" : `${Math.round(host.relay.pingMs)} ms`, tip: null };
 }
 
-export const RUN_LABEL: Readonly<Record<RunStatus, string>> = { working: "Working", idle: "Idle", sleeping: "Sleeping", failed: "Failed" };
-export const RUN_DOT: Readonly<Record<RunStatus, Status>> = { working: "online", idle: "offline", sleeping: "away", failed: "busy" };
+export const RUN_LABEL: Readonly<Record<RunStatus, string>> = { working: "Working", idle: "Idle", sleeping: "Sleeping", failed: "Failed", away: "Paused" };
+export const RUN_DOT: Readonly<Record<RunStatus, Status>> = { working: "online", idle: "offline", sleeping: "away", failed: "busy", away: "away" };
 
-const FILTER_ORDER: readonly HostThreadFilter[] = ["working", "failed", "sleeping", "idle", "all"];
+const FILTER_ORDER: readonly HostThreadFilter[] = ["working", "failed", "away", "sleeping", "idle", "all"];
 
 /** A box's thread counts by run status, its walks' test threads added when `tests`. */
 export const countsOf = (host: HostView, tests: boolean): RunCounts => {
   const { real, test } = host.counts;
-  return tests ? { working: real.working + test.working, idle: real.idle + test.idle, sleeping: real.sleeping + test.sleeping, failed: real.failed + test.failed } : real;
+  return tests
+    ? { working: real.working + test.working, idle: real.idle + test.idle, sleeping: real.sleeping + test.sleeping, failed: real.failed + test.failed, away: real.away + test.away }
+    : real;
 };
 
-export const totalOf = (counts: RunCounts): number => counts.working + counts.idle + counts.sleeping + counts.failed;
+export const totalOf = (counts: RunCounts): number => Object.values(counts).reduce((sum, count) => sum + count, 0);
 
 /** The filter tabs with exact counts (c191). Working and All always show; another status shows only when a thread has it. */
 export function threadTabs(counts: RunCounts): { id: HostThreadFilter; label: string; count: number }[] {

@@ -454,13 +454,15 @@ export class Rooms {
   /**
    * The DM's status: working while its comm thread answers and sleeping while its turn waits for a working slot or an account, which
    * pi-durable holds as a sleep (pi-pool's pool-provider.ts), else the agent's (its work thread and jobs). Both threads' own runs read live
-   * while watched (`Threads.runStatus`).
+   * while watched (`Threads.runStatus`). A run on an away box reads away here as on the agent's card.
    */
   status(record: AgentRecord): RunStatus {
     const comm = this.commStatus(record);
-    if (comm === "working" || comm === "sleeping") return comm;
-    const jobs = this.deps.threads.agent(record.id)?.status === "working" && this.deps.threads.statusOfConversation(record.workThread, 1) !== "working";
-    return jobs ? "working" : this.deps.threads.runStatus(record.workThread, 1);
+    if (comm === "working" || comm === "sleeping" || comm === "away") return comm;
+    const agent = this.deps.threads.agent(record.id)?.status;
+    // The agent's jobs work, or every run of its sits on an away box, while its work thread's own turn has ended.
+    const jobs = (agent === "working" || agent === "away") && this.deps.threads.statusOfConversation(record.workThread, 1) !== "working";
+    return jobs ? agent : this.deps.threads.runStatus(record.workThread, 1);
   }
 
   /** The DM comm thread's own state, when the agent has one. */

@@ -8,10 +8,10 @@ import type {
 } from "../web/src/lib/api/types.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
-import type { AgentEvent, CreateOptions, DurableEvent, DurableThread, EntriesQuery, EntryRecord, Host, TreeNode } from "./host/types.ts";
+import { statusOf, type AgentEvent, type CreateOptions, type DurableEvent, type DurableThread, type EntriesQuery, type EntryRecord, type Host, type ThreadStatus, type TreeNode } from "./host/types.ts";
 import type { Store } from "./store.ts";
 import type { AgentRecord } from "./agent-store.ts";
-import { agentSummary, isAgentId, isRoomId, rootRetrying, type AgentRows, type Agents } from "./agents.ts";
+import { agentSummary, hostFields, isAgentId, isRoomId, rootRetrying, type AgentRows, type Agents } from "./agents.ts";
 import { TailCache } from "./tail-cache.ts";
 import { wakeSession, wakeTarget } from "./wakes.ts";
 import { buildItems, earliest, entryOf, firstSendIn, isInput, openSendIn, itemIdFor, sentMessages, speaks, speaksThroughSendMessage, stepOutputOf, type TimelineContext } from "./timeline.ts";
@@ -35,8 +35,6 @@ export function modelRef(spec: string | null | undefined): ModelRef | null {
   const id = rest.join("/");
   return { provider: provider!, id, label: MODEL_LABELS[id] ?? id };
 }
-
-export const statusOf = (status: DurableThread["status"] | TreeNode["status"]): RunStatus => (status === "running" ? "working" : status);
 
 /** `<thread>` or `<thread>:<conversation>`. */
 export function parseConversationId(id: ConversationId): { thread: string; conversation: number } {
@@ -77,6 +75,8 @@ interface LiveConversation {
   running: boolean;
   /** pi-host's newest status event: "sleeping" while the run waits for a working slot or an account, which no run event says. */
   hostStatus?: RunStatus;
+  /** Set while the list reads the conversation away, so its run reads from the list again once its box is back. */
+  away?: true;
   runningTools: Set<string>;
   stop?: () => Promise<void>;
   watchers: number;
@@ -130,7 +130,7 @@ export class Threads {
   private keyHosts = "\u0000";
   /** Each thread's conversation rows (`rowConversations`), kept while its summaries and the store versions they read stay the same. */
   private readonly convRows = new Map<string, { out: AgentSummary[]; key: string; rows: ConversationSummary[] }>();
-  /** The link state of each box the agents run on, read at each thread list read; a change builds every summary again (`hostState`). */
+  /** The link of each box that holds a thread or an agent, read at each thread list read; a change builds every summary again (`hostStates`). */
   private hostKey = "";
   /**
    * What changed since the list cache was last saved (`saveListCache`): "threads" for a thread made, gone, renamed or archived or a tree
@@ -296,7 +296,7 @@ export class Threads {
 
   /** Reads the thread list, and the tree of every thread whose file changed, and sends what changed. */
   async refresh(): Promise<void> {
-    // A box link that went up or down reads in hostState before the list does.
+    // A box link that went up or down reads in the summaries before the list does.
     this.hostKey = this.hostStates();
     // A job whose board.wake went out or came reads another status (`jobStatus`).
     const waking = new Set(this.pendingWakes());
@@ -376,7 +376,10 @@ export class Threads {
     if (conversations.changed.length || conversations.removed.length) this.events.conversations(conversations.changed);
     for (const live of this.live.values()) {
       const status = this.statusOfConversation(live.thread, live.conversation);
-      if ((status === "working") !== live.running && !live.recent.length) {
+      // A watched run on a box that went away gets no run event, so the list ends it here and starts it again when the box is back.
+      const away = status === "away";
+      if (away !== !!live.away || ((status === "working") !== live.running && !live.recent.length)) {
+        live.away = away || undefined;
         live.running = status === "working";
         this.events.status(conversationIdOf(live.thread, live.conversation), status);
       }
@@ -419,12 +422,22 @@ export class Threads {
     this.store.saveState();
   }
 
+  /** Whether the chat server has no link to the box that holds the thread, so the row and tree it lists are that box's last answer. */
+  away(row: DurableThread | undefined): boolean {
+    return !!row && this.agentRecords?.link(row.box ?? this.box)?.state === "away";
+  }
+
+  /** A listed thread's own run status (`statusOf`). */
+  rowStatus(row: DurableThread, status: ThreadStatus = row.status): RunStatus {
+    return statusOf(status, this.away(row));
+  }
+
   statusOfConversation(thread: string, conversation: number): RunStatus {
     const row = this.list.get(thread);
     if (!row) return "idle";
-    if (conversation === 1) return statusOf(row.status);
+    if (conversation === 1) return this.rowStatus(row);
     const node = this.tree(thread).find(n => n.id === conversation);
-    return node ? statusOf(node.status) : "idle";
+    return node ? this.rowStatus(row, node.status) : "idle";
   }
 
   /**
@@ -435,7 +448,7 @@ export class Threads {
   runStatus(thread: string, conversation: number): RunStatus {
     const listed = this.statusOfConversation(thread, conversation);
     const live = this.live.get(conversationIdOf(thread, conversation));
-    if (!live) return listed;
+    if (!live || listed === "away") return listed;
     if (live.running) return "working";
     if (live.hostStatus && live.hostStatus !== "working") return live.hostStatus;
     return listed === "working" ? "idle" : listed;
@@ -487,7 +500,7 @@ export class Threads {
       const record = this.agentRecords?.record(id);
       const row = record && this.list.get(record.workThread);
       if (!record) return undefined;
-      return row ? this.agentsOf(row)[0] : agentSummary(record, { tree: [], jobs: [], comm: this.commRows(record) }, { model: null, rooms: this.roomsOf(record.id), hostState: this.agentRecords?.hostState(record.host) });
+      return row ? this.agentsOf(row)[0] : agentSummary(record, { tree: [], jobs: [], comm: this.commRows(record) }, { model: null, rooms: this.roomsOf(record.id), link: this.agentRecords?.link(record.host) });
     }
     const { thread, conversation } = parseConversationId(id);
     const row = this.list.get(thread);
@@ -581,11 +594,13 @@ export class Threads {
     }
   }
 
-  /** Each box the agents run on with its link state, which their summaries carry. */
+  /** Each box that holds an agent or a listed thread with its link state, which their summaries and statuses carry. */
   private hostStates(): string {
     const records = this.agentRecords;
     if (!records) return "";
-    return [...new Set(records.list().map(record => record.host))].map(box => `${box}=${records.hostState(box) ?? ""}`).join(",");
+    const boxes = new Set(records.list().map(record => record.host));
+    for (const row of this.list.values()) boxes.add(row.box ?? this.box);
+    return [...boxes].map(box => `${box}=${records.link(box)?.state ?? ""}`).join(",");
   }
 
   /**
@@ -607,18 +622,21 @@ export class Threads {
     const meta = this.meta(row.id);
     const rootModel = modelRef(`${row.provider}/${row.modelId}`);
     const record = this.agentRecords?.ofWorkThread(row.id);
+    const host = row.box ?? this.box;
+    // A job and a thread no agent holds name their box's link only while it is away, which the pages read to ask that box for nothing.
+    const gone = this.away(row) ? hostFields(this.agentRecords?.link(host)) : {};
     const root: AgentSummary = record
       ? agentSummary(record, {
         row, tree: this.tree(row.id),
         jobs: this.agentRecords!.jobThreads(record).flatMap(id => (this.list.has(id) ? [this.list.get(id)!] : [])),
-        comm: this.commRows(record),
-      }, { model: rootModel, rooms: this.roomsOf(record.id), hostState: this.agentRecords!.hostState(record.host) })
+        comm: this.commRows(record), away: thread => this.away(thread),
+      }, { model: rootModel, rooms: this.roomsOf(record.id), link: this.agentRecords!.link(record.host) })
       : {
         id: row.id, kind: meta.kind, name: row.name || "Untitled", avatar: avatarOf(row.name || row.id), model: rootModel,
-        thinkingLevel: (row.thinkingLevel as ThinkingLevel) ?? null, status: meta.kind === "job" ? this.jobStatus(row.id, 1, row.status) : statusOf(row.status),
+        thinkingLevel: (row.thinkingLevel as ThinkingLevel) ?? null, status: meta.kind === "job" ? this.jobStatus(row.id, 1, row.status) : this.rowStatus(row),
         parent: meta.kind === "job" ? this.parentOf(meta) : null,
         thread: row.id, conversation: 1, archived: row.archived, createdAt: row.createdAt, updatedAt: row.updatedAt,
-        preview: row.preview.split("\n").find(line => line.trim()) ?? "", rooms: [], host: row.box ?? this.box,
+        preview: row.preview.split("\n").find(line => line.trim()) ?? "", rooms: [], host, ...gone,
         ...(rootRetrying({ row, tree: this.tree(row.id) }) ? { retrying: rootRetrying({ row, tree: this.tree(row.id) })! } : {}),
       };
     const owner = this.ownerOf(row);
@@ -636,7 +654,7 @@ export class Threads {
       out.push({
         id, kind: "job", name: node.name, avatar: avatarOf(node.name), model: modelRef(node.model), thinkingLevel: root.thinkingLevel,
         status: this.jobStatus(row.id, node.id, node.status), parent: { id: parentId, name: parentName }, thread: row.id, conversation: node.id, archived: row.archived || this.jobArchived(row.id, node.id),
-        createdAt: node.createdAt ?? row.createdAt, updatedAt: this.jobTime(row, node), preview: "", rooms: [], host: this.box,
+        createdAt: node.createdAt ?? row.createdAt, updatedAt: this.jobTime(row, node), preview: "", rooms: [], host, ...gone,
         ...(worksFor ? { agent: worksFor } : {}), ...(node.retrying ? { retrying: node.retrying } : {}),
       });
     }
@@ -700,7 +718,7 @@ export class Threads {
   jobs(thread: string): JobNode[] {
     return this.tree(thread).map(node => ({
       id: conversationIdOf(thread, node.id), parent: node.parent === null ? null : conversationIdOf(thread, node.parent), name: node.name, depth: node.depth,
-      status: node.parent === null ? statusOf(node.status) : this.jobStatus(thread, node.id, node.status), model: node.model, createdAt: node.createdAt,
+      status: node.parent === null ? statusOf(node.status, this.away(this.list.get(thread))) : this.jobStatus(thread, node.id, node.status), model: node.model, createdAt: node.createdAt,
     }));
   }
 
@@ -709,15 +727,15 @@ export class Threads {
    * Waiting and listed under Active, as Prime's chat counts a job asleep on its wakes as live (legacy wakes.ts `treeWakes`). On 11-23 the
    * Threads tab listed "release handover race" under Finished while it slept on a check wake.
    */
-  private jobStatus(thread: string, conversation: number, status: TreeNode["status"] | DurableThread["status"]): RunStatus {
-    const run = statusOf(status);
-    return run === "idle" && this.waking.has(wakeSession(thread, conversation)) ? "sleeping" : run;
+  private jobStatus(thread: string, conversation: number, status: ThreadStatus): RunStatus {
+    const waits = status === "idle" && this.waking.has(wakeSession(thread, conversation));
+    return statusOf(waits ? "sleeping" : status, this.away(this.list.get(thread)));
   }
 
-  /** Unread for a thread: it changed after the owner's read mark and is not working now. */
+  /** Unread for a thread: it changed after the owner's read mark and its run has ended. */
   private unread(id: ConversationId, updatedAt: number, status: RunStatus): number {
     const mark = this.store.state.reads[id];
-    return status !== "working" && updatedAt > (mark?.at ?? 0) ? 1 : 0;
+    return status !== "working" && status !== "away" && updatedAt > (mark?.at ?? 0) ? 1 : 0;
   }
 
   /**
@@ -770,7 +788,7 @@ export class Threads {
     const record = this.agentRecords?.ofWorkThread(row.id);
     const comm = this.agentRecords?.ofComm(row.id);
     const working = agents.filter(a => a.status === "working").map(a => ({ id: a.id, name: a.name }));
-    const status = statusOf(row.status);
+    const status = this.rowStatus(row);
     const solo = !record && !comm && meta.kind !== "job";
     const parent = record ? record.room : comm ? comm.room : meta.kind === "job" ? root.parent?.id : undefined;
     return {
@@ -1078,7 +1096,8 @@ export class Threads {
     }
     if (event.type === "status") {
       if (live.conversation === 1) {
-        const status = statusOf(event.status);
+        // The event came from the thread's box, so the box is linked.
+        const status = statusOf(event.status, false);
         live.hostStatus = status;
         const running = status === "working";
         if (running !== live.running) {

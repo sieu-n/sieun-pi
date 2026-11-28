@@ -21,7 +21,7 @@ import { mergeBuckets, untimed, type Timed } from "./shared/hello-buckets.ts";
 import { boardAfterDelta, boardKey, boardsParam } from "./shared/board-delta.ts";
 import { SvelteMap } from "svelte/reactivity";
 import type {
-  AgentId, AgentSummary, BoardOp, BoardView, ConversationHeader, ConversationId, ConversationSummary, ImageRef, Item, Me,
+  AgentId, AgentSummary, AwayBox, BoardOp, BoardView, ConversationHeader, ConversationId, ConversationSummary, ImageRef, Item, Me,
   LiveEvent, OpenedPage, RunStatus, SendRequest, SendResult, Sidebar, TurnPlace,
 } from "./types.ts";
 
@@ -360,6 +360,11 @@ class Global {
   readonly agentsById = $derived(indexBy(this.agents));
   readonly jobsById = $derived(indexBy(this.jobs));
   readonly conversationsById = $derived(indexBy(this.conversations));
+  /**
+   * The threads of the agents and jobs on a box the chat server has no link to (`hostState` away), each with its box and when the box last
+   * answered. The box answers no read of them, so the page asks for none until the box is back.
+   */
+  readonly awayThreads = $derived(new Map([...this.agents, ...this.jobs].filter(run => run.hostState === "away").map((run): [string, AwayBox] => [run.thread, { box: run.host, seenAt: run.hostSeenAt }])));
   readonly jobsByAgent = $derived.by(() => {
     const out = new Map<string, AgentSummary[]>();
     for (const job of this.jobs) {
@@ -852,6 +857,12 @@ const warmTimeline = (limit?: number, opts: { first?: boolean; listed?: boolean 
       return { items: shownItems(id, page.items), older: page.older, header, ...(limit ? { limit } : {}) };
     }, opts);
 const viewingTimeline = (id: string): boolean => timelinePages.viewing(id);
+/**
+ * The ones a read ahead can ask for: not a thread or a job on an away box, whose every read answers 503 until the box is back. On 11-29
+ * each page load read the work thread and the job of 5180 designer on the sleeping Mac and logged those 503s to the console.
+ */
+const awayBoxOf = (id: ConversationId): AwayBox | undefined => global.awayThreads.get(id.split(":")[0]!);
+const reachable = <T extends { id: ConversationId }>(list: readonly T[]): T[] => list.filter(item => !awayBoxOf(item.id));
 
 /** A panel to keep read: the reads it shows when it opens (`reads` in client.ts). */
 type PanelAhead = Ahead & { reads: Read<unknown>[] };
@@ -910,7 +921,7 @@ function roomsAhead(sidebar: Sidebar | null = global.sidebar): void {
   const work = global.agents.filter(agent => agent.kind === "chat" && !agent.archived && agent.conversation === 1)
     .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, WORK_AHEAD)
     .map(agent => ({ id: agent.thread, at: agent.updatedAt, status: agent.status }));
-  const wanted = [...list, ...work.filter(thread => !list.some(room => room.id === thread.id))];
+  const wanted = reachable([...list, ...work.filter(thread => !list.some(room => room.id === thread.id))]);
   rooms.want(wanted);
   follow("rooms", wanted.map(room => room.id));
 }
@@ -990,7 +1001,7 @@ export function listedAhead(listed: readonly { conversation: ConversationId; mes
     (messageId ? { pages: aroundPages, key: aroundKey(id, messageId) } : { pages: timelinePages, key: id }));
   for (const old of listedPages) if (!next.some(row => row.pages === old.pages && row.key === old.key)) old.pages.drop(old.key);
   listedPages = next;
-  for (const { conversation: id, messageId } of listed) {
+  for (const { conversation: id, messageId } of reachable(listed.map(row => ({ ...row, id: row.conversation })))) {
     if (!messageId) {
       if (!timelinePages.has(id)) void warmTimeline(undefined, { first: true, listed: true })({ id, at: 0, status: "idle" });
     } else if (!aroundPages.has(aroundKey(id, messageId))) {
@@ -1016,7 +1027,7 @@ const shownJobs = new Map<ConversationId, Ahead>();
 let threadJobs: Ahead[] = [];
 const jobsWanted = () => {
   const pills = [...shownJobs.values()].sort((a, b) => b.at - a.at).slice(0, JOBS_AHEAD);
-  jobPills.want([...pills, ...threadJobs.filter(job => !shownJobs.has(job.id))]);
+  jobPills.want(reachable([...pills, ...threadJobs.filter(job => !shownJobs.has(job.id))]));
 };
 /** A job pill came onto the screen or left it (ThreadPill.svelte `onshown`). */
 export function jobShown(job: { conversation: ConversationId; lastAt: number; status: RunStatus }, shown: boolean): void {
@@ -1126,6 +1137,15 @@ export class Timeline {
   loading = $state(true);
   loadingOlder = $state(false);
   error = $state<string | null>(null);
+  /**
+   * The away box that holds this thread or job, if one does. The view asks that box for nothing: it shows its kept page, and `followBox`
+   * reads the thread once the box is back.
+   */
+  get awayBox(): AwayBox | null {
+    return awayBoxOf(this.id) ?? null;
+  }
+  private boxWasAway = false;
+  private opened: { around?: string; root?: string } = {};
   /** With `around`: the item that holds the asked message, to scroll to. */
   focus = $state<string | undefined>(undefined);
   private stopWatch: (() => void) | undefined;
@@ -1157,12 +1177,28 @@ export class Timeline {
       else if (event.type === "status" && event.conversation === id) this.status = event.status;
       else if (event.type === "queue" && event.conversation === id) this.queue = event.place;
       else if (event.type === "room" && event.room.id === id) void this.refreshHeader();
+      else if (event.type === "agent" || event.type === "job" || event.type === "hello" || event.type === "list_part") this.followBox();
     });
     this.stopOpen = live.onOpen(() => this.missed());
     timelinePages.open(id, () => this.showing());
     this.openedFrom = markedUnread.get(id);
+    this.opened = opts;
+    this.boxWasAway = !!this.awayBox;
     this.loaded = this.load(opts.around, opts.root);
     for (const id of this.sends.restore()) this.retrySend(id);
+  }
+
+  /** Reads the thread when its box's link came back, after the lists took the event that says so (the lists listen first). */
+  private followBox(): void {
+    const away = !!this.awayBox;
+    const back = this.boxWasAway && !away;
+    this.boxWasAway = away;
+    if (!back) return;
+    this.stopWatch?.();
+    this.stopWatch = undefined;
+    this.error = null;
+    this.loading = !this.items.length;
+    void this.load(this.opened.around, this.opened.root);
   }
 
   private around: string | undefined;
@@ -1194,6 +1230,10 @@ export class Timeline {
       this.items = last.items;
       this.older = last.older;
       this.loading = false;
+    }
+    if (this.awayBox) {
+      this.loading = false;
+      return;
     }
     try {
       // With the kept page on the screen, this read is a refresh behind it, unless it changes what the screen shows.
@@ -1284,7 +1324,7 @@ export class Timeline {
       header => (header === UNCHANGED ? undefined : this.showHeader(header as ConversationHeader)),
       () => this.refreshHeader({ background: "shown" }),
     );
-    if (this.around || this.items.some(item => !isPending(item))) return;
+    if (this.around || this.awayBox || this.items.some(item => !isPending(item))) return;
     const items = () => api.items(this.id, {}, { background: "shown" });
     live.read(`${path}/items`).then(page => page as Awaited<ReturnType<typeof api.items>>, items).then(page => this.upsert(page.items), () => undefined);
   }
@@ -1321,7 +1361,7 @@ export class Timeline {
   }
 
   async loadOlder(wait?: Wait): Promise<void> {
-    if (!this.older || this.loadingOlder) return;
+    if (!this.older || this.loadingOlder || this.awayBox) return;
     this.loadingOlder = true;
     try {
       const page = await api.items(this.id, { before: this.older }, wait);

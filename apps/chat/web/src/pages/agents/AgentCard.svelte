@@ -1,7 +1,7 @@
 <script lang="ts">
   import { me, type AgentSummary, type ModelCatalog, type ThinkingLevel } from "$lib/api";
   import { ModelPicker, IconButton, TypingDots, ageLabel, pictureStyle, pictureSvg } from "$lib/ui";
-  import { STATUS_LABEL, levelsFor, modelKey, modelOptions } from "./agents-model";
+  import { STATUS_LABEL, levelsFor, modelKey, modelOptions, statusLabel } from "./agents-model";
   import HostBadge from "./HostBadge.svelte";
 
   type Props = {
@@ -30,7 +30,7 @@
     if (agent.model && !list.some((option) => option.id === current)) list.push({ id: current, label: agent.model.label, family: "Other" });
     return list;
   });
-  const status = $derived(agent.status === "idle" ? `Idle · ${ageLabel(agent.updatedAt, now)}` : STATUS_LABEL[agent.status]);
+  const status = $derived(agent.status === "idle" ? `Idle · ${ageLabel(agent.updatedAt, now)}` : statusLabel(agent, now));
   let menuButton = $state<HTMLButtonElement>();
   let pickerOpen = $state(false);
 

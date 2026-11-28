@@ -172,7 +172,7 @@
             <div class="line box-line" role="presentation" onclick={() => ((focusId = id), toggle(id))}>
               <span class="chevron" class:open={open.has(id)}><Icon name="chevron-right" size={16} /></span>
               <Icon name="server" size={16} />
-              <span class="text"><span class="name">{boxLabel(b.box)}</span>{#if b.state.state !== "ok"}<span class="sub" title={b.state.error ?? undefined}>{b.state.state === "offline" ? "asleep or offline" : "no scan yet"}</span>{/if}</span>
+              <span class="text"><span class="name">{boxLabel(b.box)}</span>{#if b.state.state !== "ok"}<span class="sub" title={b.state.error ?? undefined}>{b.state.state === "offline" ? "scan failed" : "no scan yet"}</span>{/if}</span>
             </div>
             {#if open.has(id)}
               <ul role="group">

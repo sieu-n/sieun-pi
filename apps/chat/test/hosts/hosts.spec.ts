@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-type Status = "working" | "idle" | "sleeping" | "failed";
+type Status = "working" | "idle" | "sleeping" | "failed" | "away";
 type Counts = Record<Status, number>;
 type Thread = { id: string; name: string; status: Status; model?: string | null; updatedAt?: number; children?: number; test?: true };
 type Host = {
@@ -14,10 +14,10 @@ type Host = {
 };
 type Report = { checkedAt: number; registryError: string | null; hosts: Host[] };
 
-const STATUSES: readonly Status[] = ["working", "idle", "sleeping", "failed"];
-const total = (counts: Counts): number => STATUSES.reduce((sum, status) => sum + counts[status], 0);
+const noRuns = (): Counts => ({ working: 0, idle: 0, sleeping: 0, failed: 0, away: 0 });
+const total = (counts: Counts): number => Object.values(counts).reduce((sum, count) => sum + count, 0);
 const isHosts = (url: URL): boolean => url.pathname === "/api/hosts";
-const noThreads = { counts: { real: { working: 0, idle: 0, sleeping: 0, failed: 0 }, test: { working: 0, idle: 0, sleeping: 0, failed: 0 } }, threads: [] };
+const noThreads = { counts: { real: noRuns(), test: noRuns() }, threads: [] };
 
 /** Keeps the live socket shut, so the page reads the hosts only over HTTP: a read at the socket's open goes over it (kept.svelte.ts `readOverSocket`). */
 const noSocket = (page: Page) => page.routeWebSocket(/\/api\/live/, () => {});
@@ -33,7 +33,7 @@ async function withHosts(page: Page, change: (data: Report, query: URLSearchPara
 
 /** A box holding `threads`, counted and listed as the server does for the read's query (server/usage.ts `hostsReport`). */
 function holding(host: Host, threads: Thread[], query: URLSearchParams, listed: boolean): Host {
-  const counts = { real: { working: 0, idle: 0, sleeping: 0, failed: 0 }, test: { working: 0, idle: 0, sleeping: 0, failed: 0 } };
+  const counts = { real: noRuns(), test: noRuns() };
   for (const thread of threads) counts[thread.test ? "test" : "real"][thread.status] += 1;
   const filter = query.get("threads") ?? "working";
   const shown = listed ? threads.filter(thread => (!thread.test || query.get("tests") === "1") && (filter === "all" || thread.status === filter)) : [];
@@ -217,6 +217,8 @@ test("a box's agent relay link shows up with its last pong, away with the hello 
     const away: Host = {
       ...linked, name: "away-box", piHost: { state: "down", error: "away-box is offline" },
       agentRelay: { state: "away", since: now - 20_000, lastPongAt: now - 31_000, version: "0.1.0", piHost: { up: true, version: "0.1.0" }, feedCursor: 7 },
+      // One of its 3 threads worked when the box went away (server/host/types.ts `statusOf`).
+      counts: { real: { ...noRuns(), idle: 2, away: 1 }, test: noRuns() },
     };
     return { ...data, hosts: [...data.hosts, linked, away] };
   });
@@ -228,8 +230,11 @@ test("a box's agent relay link shows up with its last pong, away with the hello 
   await linked.getByText(/^Linked since/).hover();
   await expect(page.getByRole("tooltip")).toHaveText("relay 0.1.0 · feed cursor 7");
   await expect(page.getByTestId("host-row-away-box")).toContainText("Offline, last seen");
+  await expect(page.getByTestId("host-paused-away-box")).toHaveText("· 1 paused");
+  await expect(page.getByTestId("host-row-away-box")).not.toContainText("working");
   await page.getByTestId("host-row-away-box").click();
   const away = page.getByTestId("host-away-box");
+  await expect(away.getByRole("tab", { name: "Paused 1", exact: true })).toBeVisible();
   await expect(away.getByTestId("agent-relay-away-box")).toContainText("Away since");
   await expect(away.getByTestId("agent-relay-away-box")).toContainText("pong 31 s ago");
   await expect(away.getByText("Posts to its agents wait until the box is back.")).toBeVisible();

@@ -1,11 +1,12 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { jobs as liveJobs, kept, reads, type AgentJob, type AgentJobsFirst, type RunStatus } from "$lib/api";
+  import { jobs as liveJobs, kept, reads, type AgentJob, type AgentJobsFirst } from "$lib/api";
   import { jobsView, type JobFilter } from "$lib/api/shared/agent-jobs";
   import { Button, Chip, EmptyState, IconButton, LoadingText, Menu, SearchField, StatusDot, Tabs, stampLabel, type MenuEntry } from "$lib/ui";
   import { hrefFor, router } from "$lib/router.svelte";
   import { archiveAgent, messageAgent, onAgentsChanged, stopAgent, unarchiveAgent } from "./agent-actions.svelte";
   import { JOB_KIND_LABEL, STATUS_LABEL } from "./agents-model";
+  import { statusDot } from "./agent-tab";
   import { capped, ROWS_SHOWN } from "./threads-tab";
 
   type Job = AgentJob;
@@ -60,7 +61,6 @@
   const setFilter = (next: JobFilter) => router.setParams({ jobs: next }, { replace: true });
   const setQuery = (next: string) => router.setParams({ jobq: next || null }, { replace: true });
 
-  const dotOf = (status: RunStatus) => (status === "working" ? "online" : status === "sleeping" ? "away" : status === "failed" ? "busy" : "offline");
   const running = (job: Job) => job.status === "working" || job.status === "sleeping";
 
   function setArchived(job: Job, next: boolean) {
@@ -109,7 +109,7 @@
     <ul class="list">
       {#each capped(drawn.rows, allOf === view) as job (job.id)}
         <li data-job-id={job.id} data-status={job.status} data-archived={job.archived || undefined} class:open={menuOpen && menu?.job.id === job.id}>
-          <StatusDot status={dotOf(job.status)} label={STATUS_LABEL[job.status]} />
+          <StatusDot status={statusDot(job.status)} label={STATUS_LABEL[job.status]} />
           <span class="grow">
             <a href={hrefFor("agents", [job.id])}>{job.name}</a>
             {#if job.under}<span class="t-caption meta">under {job.under}</span>{/if}

@@ -13,7 +13,7 @@ import type { Host, Ping } from "./host/types.ts";
 import { OWNER_ZONE_OFFSET_MS } from "./search.ts";
 import { addSums, LIVE_SPAN_MS, LIVE_TICK_MS, type UsageSums, type UsageTotal } from "./usage-store.ts";
 import type { Store } from "./store.ts";
-import { statusOf, type Threads } from "./threads.ts";
+import type { Threads } from "./threads.ts";
 
 /** One row's cost by kind, as the store keeps each call's own cost of each kind. */
 export const costOf = (total: UsageTotal): UsageRow["cost"] => ({
@@ -273,14 +273,14 @@ const piHostView = (ping: NonNullable<Ping["boxes"]>[string], socket?: string): 
 /** The box whose threads the Hosts page lists, which of them, and whether walks' test threads count in (`GET /api/hosts?box=&threads=&tests=1`). */
 export interface HostsQuery { box?: string; threads?: HostThreadFilter; tests?: boolean }
 
-const RUN_STATUSES: readonly RunStatus[] = ["working", "idle", "sleeping", "failed"];
-const noRuns = (): RunCounts => ({ working: 0, idle: 0, sleeping: 0, failed: 0 });
+const noRuns = (): RunCounts => ({ working: 0, idle: 0, sleeping: 0, failed: 0, away: 0 });
+const isRunStatus = (value: string | null): value is RunStatus => value !== null && Object.hasOwn(noRuns(), value);
 
 export function hostsQuery(params: URLSearchParams): HostsQuery {
   const threads = params.get("threads");
   return {
     ...(params.get("box") ? { box: params.get("box")! } : {}),
-    ...(threads === "all" || RUN_STATUSES.includes(threads as RunStatus) ? { threads: threads as HostThreadFilter } : {}),
+    ...(threads === "all" || isRunStatus(threads) ? { threads } : {}),
     ...(params.get("tests") === "1" ? { tests: true } : {}),
   };
 }
@@ -329,7 +329,7 @@ export async function hostsReport(host: Host, threads: Threads, box: string, soc
     if (piHost.state !== "absent") {
       for (const t of rows) {
         if ((t.box ?? box) !== name) continue;
-        const status = statusOf(t.status);
+        const status = threads.rowStatus(t);
         const test = threads.agentRecords?.store.isTest(t.id) ?? false;
         counts[test ? "test" : "real"][status] += 1;
         if (name !== listed || (test && !query.tests) || (filter !== "all" && filter !== status)) continue;

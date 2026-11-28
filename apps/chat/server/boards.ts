@@ -59,13 +59,14 @@ export function landAfter(runs: readonly DutyRunRecord[], job: string, after: Af
  * The names of the jobs at work: each summary that works or has a pending wake (its `<thread>--<conversation>` in `waking`), and every summary
  * above it through `parent`. A job that is idle only because it waits on its own working subagents, or on a wake it or a subagent set, counts
  * as working: a duty brief once called such jobs "not working", and duty runs nearly started duplicate fix jobs (11-21, p155-fix on a check wake).
+ * A job that worked when its box went away counts too, since its run has not ended.
  */
 export function workingJobs(summaries: readonly AgentSummary[], waking: ReadonlySet<string>): Set<string> {
   const byId = new Map(summaries.map(a => [a.id, a]));
   const names = new Set<string>();
   const seen = new Set<string>();
   for (const summary of summaries) {
-    if (summary.status !== "working" && !waking.has(wakeSession(summary.thread, summary.conversation))) continue;
+    if (summary.status !== "working" && summary.status !== "away" && !waking.has(wakeSession(summary.thread, summary.conversation))) continue;
     for (let at: AgentSummary | undefined = summary; at && !seen.has(at.id); at = at.parent ? byId.get(at.parent.id) : undefined) {
       seen.add(at.id);
       names.add(at.name);

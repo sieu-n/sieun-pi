@@ -206,7 +206,7 @@ export class App {
       if (config.dbKinds?.includes(HOST_ROUTES_KIND.kind)) routing.keep(new KeptJson(this.chatDb, HOST_ROUTES_KIND, kind => this.move(kind)));
       for (const relay of routing.relays()) if (this.store.caches) relay.kept = this.store.caches;
       routing.agentHost = thread => this.agents.record(thread)?.host;
-      this.agents.hostState = box => routing.link(box).state;
+      this.agents.link = box => routing.link(box);
     }
     this.folders = new AgentFolders(record => ({ agentsDir: this.agents.agentsDirOf(record), ...(routing && record.host !== config.box ? { files: this.boxFiles(record.host) } : {}) }));
     this.forMe = new ForMe({ store: this.agentStore, item: (row, post) => (row.kind === "dm" ? this.rooms.item(post) : this.groups.item(row, post)) });

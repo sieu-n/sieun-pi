@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, mock, test } from "node:test";
-import type { AgentHostList, AgentSummary, Item, Room, SearchResult, TimelinePage } from "../../web/src/lib/api/types.ts";
+import type { AgentHostList, AgentSummary, ConversationHeader, HostsReport, Item, Room, SearchResult, TimelinePage } from "../../web/src/lib/api/types.ts";
 import { App } from "../../server/app.ts";
 import { drained } from "../../server/disk.ts";
 import { fixtureFolders, readConfig } from "../../server/config.ts";
@@ -340,7 +340,8 @@ describe("agents on another box", () => {
     const away = (await s.call<SearchResult>("GET", "/api/search?q=zebracorn")).body;
     assert.deepEqual([away.total, away.hits.map(hit => hit.id)], [found.total, found.hits.map(hit => hit.id)]);
     assert.deepEqual(away.missing?.map(m => m.box), ["mac"]);
-    assert.match(away.missing![0]!.note, /^mac is offline since \d\d:\d\dZ, so its threads show what it wrote until then\.$/);
+    // The moment is a time value the page prints in the viewer's clock, never a UTC clock string in the note.
+    assert.deepEqual(away.missing![0], { box: "mac", since: s.remote.state().since, note: "mac is offline, so its threads show what it wrote before that." });
     s.relay.down = false;
     await until(async () => s.remote.state().state, state => state === "up");
   });
@@ -377,6 +378,34 @@ describe("agents on another box", () => {
     const submits = s.relay.calls.filter(c => c.op === "durable_submit" && String(c.args.requestId).startsWith("b:"));
     assert.deepEqual(submits.map(c => c.args.requestId), [`b:${first.id}:${agent.id}`]);
     for (const post of stored) assert.deepEqual(post.delivery!.bundle, { requestId: `b:${first.id}:${agent.id}`, members: stored.map(p => p.id) });
+  });
+
+  test("a run on the Mac reads away, never working, on every list while the Mac is away, and works again by itself once it is back", async () => {
+    const agents = async () => (await s.call<AgentSummary[]>("GET", "/api/agents")).body.find(a => a.id === agent.id);
+    const macRuns = async () => (await s.call<HostsReport>("GET", "/api/hosts?box=mac&threads=all")).body.hosts.find(h => h.name === "mac")!;
+    const row = s.relay.host.threadsById.get(agent.thread)!.row;
+    row.status = "running";
+    row.updatedAt += 1;
+    await until(agents, a => a?.status === "working");
+    assert.equal((await macRuns()).counts.real.working, 1);
+
+    s.relay.drop(true);
+    await until(async () => s.remote.state().state, state => state === "away");
+    const seenAt = s.remote.state().since;
+    const away = await until(agents, a => a?.status === "away");
+    assert.deepEqual([away!.hostState, away!.hostSeenAt], ["away", seenAt], "the agent names when its box last answered");
+    const mac = await macRuns();
+    assert.deepEqual([mac.counts.real.working, mac.counts.real.away], [0, 1], "Hosts counts the run as paused, not working");
+    assert.equal(mac.threads.find(t => t.id === agent.thread)?.status, "away");
+    assert.equal((await s.call<ConversationHeader>("GET", `/api/c/${agent.room}`)).body.summary.status, "away", "the DM row reads away too");
+    assert.deepEqual((await s.call<ConversationHeader>("GET", `/api/c/${agent.room}`)).body.summary.working, []);
+
+    s.relay.down = false;
+    const back = await until(agents, a => a?.status === "working");
+    assert.deepEqual([back!.hostState, back!.hostSeenAt], ["up", undefined]);
+    row.status = "idle";
+    row.updatedAt += 1;
+    await until(agents, a => a?.status === "idle");
   });
 
   test("a Solo room's posts that waited for the Mac go to the agent's comm thread there as one bundled input with their ages", async () => {

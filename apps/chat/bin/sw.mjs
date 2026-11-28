@@ -72,7 +72,7 @@ function printView(view) {
   if (view.usefulDefinition) console.log(view.usefulDefinition);
   const local = iso => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   for (const box of view.boxes) {
-    const line = box.state === "ok" ? `scanned ${local(box.scannedAt)}` : box.lastOkAt ? `asleep or offline since ${local(box.since ?? box.scannedAt)}, showing its scan from ${local(box.lastOkAt)}` : "has not answered a scan yet";
+    const line = box.state === "ok" ? `scanned ${local(box.scannedAt)}` : box.lastOkAt ? `last scanned ${local(box.lastOkAt)}, and its scans have failed since ${local(box.since ?? box.scannedAt)}` : "has not answered a scan yet";
     console.log(`${box.box}: ${line}`);
   }
 }

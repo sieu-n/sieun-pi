@@ -43,7 +43,7 @@
   /** Mentions only switches whose header refresh has not landed yet, so the row shows the new setting at once. */
   let switching = $state<Record<string, Member["wakeOn"]>>({});
 
-  const statusText: Record<RunStatus, string> = { working: "Working now", idle: "Idle", sleeping: "Waiting for a model slot", failed: "Last run failed" };
+  const statusText: Record<RunStatus, string> = { working: "Working now", idle: "Idle", sleeping: "Waiting for a model slot", failed: "Last run failed", away: "Paused while its box is offline" };
   const isOwner = (m: Member) => m.principal.id === "owner";
   const present = $derived(members.filter((m) => !leaving.includes(m.principal.id)));
   const agentsFirst = $derived([...present].sort((a, b) => Number(isOwner(a)) - Number(isOwner(b))));

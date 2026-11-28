@@ -4,7 +4,7 @@
 
   type Props = {
     /** The agent's box and, while the chat server has no live link to it, `hostState` "away". */
-    agent: { host: string; hostState?: AgentHostState };
+    agent: { host: string; hostState?: AgentHostState; hostSeenAt?: number };
     /** The chat's own box (`me.host`); an agent on it shows no badge. */
     self: string | null | undefined;
   };

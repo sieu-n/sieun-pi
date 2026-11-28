@@ -3,6 +3,16 @@
  * system note), where (# channel, a chat, a DM, a job under its parent agent, archived), what kind of text holds the match (tool output,
  * a tool call), and when.
  */
+import { lastSeen } from "../agents/host-badge.ts";
+
+/**
+ * The line for a box whose threads a search could not read. An offline box's line ends with when the box last answered, in the viewer's
+ * own time: "mac is offline, so its threads show what it wrote before that. It was last seen 6:13 AM."
+ */
+export function missingLine(missing: { note: string; since?: number }, now = Date.now()): string {
+  return missing.since === undefined ? missing.note : `${missing.note} It was ${lastSeen(missing.since, now)}.`;
+}
+
 export type HitConversation = {
   id: string;
   kind: "solo" | "channel" | "dm" | "job";

@@ -46,6 +46,7 @@
   import { AuthorBoards } from "./author-boards.svelte";
   import { avatarOf, mentionContext, placeText, type Outgoing } from "./present";
   import { unarchiveAgent } from "$pages/agents/agent-actions.svelte";
+  import { dotOf } from "$pages/agents/agents-model";
 
   type Props = { id: string; around?: string };
   let { id, around }: Props = $props();
@@ -114,7 +115,7 @@
 
   function statusOf(principal: string): Status | null {
     const status = (agents.byId(principal) ?? jobs.byId(principal))?.status;
-    return status === "working" ? "online" : status === "sleeping" ? "away" : status === "failed" ? "busy" : null;
+    return status ? dotOf(status) : null;
   }
 
   const threadParam = $derived(router.route.params.thread ?? null);
@@ -644,6 +645,7 @@
     introActions={isChannel && header && !archived ? channelIntroActions : undefined}
     loading={store.loading}
     error={store.error}
+    away={store.awayBox}
     hasOlder={!!store.older}
     loadingOlder={store.loadingOlder}
     loadOlder={(wait) => store.loadOlder(wait)}

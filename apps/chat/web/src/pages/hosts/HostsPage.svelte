@@ -98,6 +98,7 @@
             {@const real = totalOf(host.counts.real)}
             {@const tests = totalOf(host.counts.test)}
             {@const working = host.counts.real.working}
+            {@const paused = host.counts.real.away}
             {@const line = spark(host.name)}
             <button
               type="button"
@@ -124,7 +125,7 @@
               <span class="count right">
                 {#if host.piHost.state === "absent"}<span class="of">No pi-host</span>
                 {:else if machine && state.text}<span class="problem" use:tooltip={state.tip}>{state.text}</span>
-                {:else}<span class="num" use:tooltip={tests ? `Plus ${tests} test ${tests === 1 ? "thread" : "threads"}` : null}>{real}</span>{#if working}<span class="of working">· {working} working</span>{/if}{/if}
+                {:else}<span class="num" use:tooltip={tests ? `Plus ${tests} test ${tests === 1 ? "thread" : "threads"}` : null}>{real}</span>{#if working}<span class="of working">· {working} working</span>{/if}{#if paused}<span class="of" data-testid="host-paused-{host.name}">· {paused} paused</span>{/if}{/if}
               </span>
             </button>
           {/each}

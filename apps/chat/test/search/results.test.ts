@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Item, TimelinePage } from "../../web/src/lib/api/types.ts";
 import { contextOf, replyContextOf } from "../../web/src/pages/search/context.ts";
-import { author, location, locationText, longStamp, shortAge, what, type Hit } from "../../web/src/pages/search/hit-view.ts";
+import { author, location, locationText, longStamp, missingLine, shortAge, what, type Hit } from "../../web/src/pages/search/hit-view.ts";
 import { NO_FILTERS } from "../../web/src/pages/search/filters.ts";
 import { readResults, resultCount, resultParams, searchable, searchParams } from "../../web/src/pages/search/results-model.ts";
 
@@ -69,4 +69,11 @@ test("context is the message before and after the hit's item; a hit in tool outp
   assert.deepEqual(contextOf(envelope, hit()).before, { id: "e3", author: "vent grafana", kind: "agent", at: 1, text: "The folder is Vent." });
   const thread = { root: message("p1", "what blocks the migration?"), items: [message("p2", "two items", person("c2", "Harness")), message("p3", "the relay port")] };
   assert.deepEqual(Object.values(replyContextOf(thread, hit({ messageId: "p2", where: "thread" }))).map(l => l?.text), ["what blocks the migration?", "the relay port"]);
+});
+
+test("an offline box's line gives its last contact in the viewer's own clock, as Hosts does, never as a UTC clock string", () => {
+  const now = new Date(2026, 10, 29, 7, 45).getTime();
+  const note = "mac is offline, so its threads show what it wrote before that.";
+  assert.equal(missingLine({ note, since: new Date(2026, 10, 29, 6, 13).getTime() }, now), `${note} It was last seen 6:13 AM.`);
+  assert.equal(missingLine({ note: "mac's threads are not indexed yet, so they are not in these results." }, now), "mac's threads are not indexed yet, so they are not in these results.");
 });

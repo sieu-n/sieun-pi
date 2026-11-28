@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ACTION_LABEL, actionsFor, agentFromRoute, agentGroups, agentOfRoute, agentsFilterFromParams, agentsShown, bytesLabel, canRename, everyLabel, forCount, forTarget, hasForList, jobCounts, jobsLabel, levelsFor, modelOptions, openTarget, previewText, reasonChips, renamedSection, SECTIONS, sectionFromParams, shortPath } from "../../web/src/pages/agents/agents-model.ts";
+import { ACTION_LABEL, actionsFor, agentFromRoute, agentGroups, agentOfRoute, agentsFilterFromParams, agentsShown, bytesLabel, canRename, dotOf, everyLabel, forCount, forTarget, hasForList, jobCounts, jobsLabel, levelsFor, modelOptions, openTarget, previewText, reasonChips, renamedSection, SECTIONS, sectionFromParams, shortPath, statusLabel } from "../../web/src/pages/agents/agents-model.ts";
 
 type Agent = Parameters<typeof agentsShown>[0][number];
 const agent = (over: Partial<Agent>): Agent => ({
@@ -136,4 +136,19 @@ test("docs/agent-model.md names every tab of an agent's page, in the page's orde
   const doc = readFileSync(new URL("../../docs/agent-model.md", import.meta.url), "utf8");
   const tabs = /Agents page \(tabs ([^)]*?)(?:, where [^)]*)?\)/.exec(doc)?.[1]?.split(", ").map((tab) => tab.replace(/ <agent name>$/, ""));
   assert.deepEqual(tabs, SECTIONS.map((section) => section.label));
+});
+
+test("an agent whose runs sit on an away box reads Paused with when the box was last seen, in its own sidebar block, with no working count or Stop", () => {
+  const now = new Date(2026, 10, 29, 7, 45).getTime();
+  const seen = new Date(2026, 10, 29, 6, 13).getTime();
+  const designer = agent({ id: "ag_designer", name: "5180 designer", status: "away", host: "mac", hostState: "away", hostSeenAt: seen });
+  assert.equal(statusLabel(designer, now), "Paused, Mac last seen 6:13 AM");
+  assert.equal(statusLabel({ ...designer, hostSeenAt: new Date(2026, 10, 28, 21, 13).getTime() }, now), "Paused, Mac last seen yesterday at 9:13 PM");
+  assert.equal(statusLabel(agent({ status: "working" }), now), "Working");
+  assert.equal(dotOf("away"), "away");
+  const groups = agentGroups([designer, agent({ id: "ag_vent", name: "vent", status: "working" }), agent({ id: "ag_seo", name: "seo" })]);
+  assert.deepEqual(groups.map((g) => [g.label, g.agents.map((a) => a.name)]), [["Working", ["vent"]], ["Paused", ["5180 designer"]], ["Idle", ["seo"]]]);
+  assert.deepEqual(actionsFor(designer), ["open", "rename", "archive"]);
+  const job = agent({ id: "t9:3", kind: "job", conversation: 3, status: "away", agent: { id: "ag_designer", name: "5180 designer" } });
+  assert.deepEqual(jobCounts([job]).get("ag_designer"), { total: 1, working: 0 });
 });

@@ -3,10 +3,23 @@
  * name, which dims and says "away" while the chat server has no live link to that box. A post to an away box waits as
  * "queued, <box> is offline" and goes when the box comes back.
  */
-import type { AgentHost, AgentHostState, ProjectList } from "$lib/api";
+import type { AgentHost, AgentHostState, AwayBox, ProjectList } from "../../lib/api/types.ts";
+import { stampPhrase } from "../../lib/ui/datetime.ts";
 
 /** The word a box shows as: "Mac" for the owner's Mac, and the box name for any other box. */
 export const boxLabel = (box: string): string => (box === "mac" ? "Mac" : box);
+
+/**
+ * When the chat server last heard an away box, in the viewer's own time, such as "last seen 6:13 AM" or "last seen yesterday at 9:13 PM".
+ * Hosts, the agent badge, a paused run's status and ⌘K all print the box's moment through it, so they read the same.
+ */
+export const lastSeen = (at: number, now = Date.now()): string => `last seen ${stampPhrase(at, now)}`;
+
+/** What an open thread or job on an away box shows in place of its messages, since the box answers no read until it is back. */
+export function awayNotice(away: AwayBox, now = Date.now()): string {
+  const label = boxLabel(away.box);
+  return `${label} is offline${away.seenAt === undefined ? "" : `, ${lastSeen(away.seenAt, now)}`}. Its threads open again when ${label} is back.`;
+}
 
 export interface HostBadgeView {
   label: string;
@@ -15,11 +28,12 @@ export interface HostBadgeView {
 }
 
 /** The badge beside an agent's name, or null when the agent runs on the chat's own box or the page does not know that box yet. */
-export function hostBadge(agent: { host: string; hostState?: AgentHostState }, self: string | null | undefined): HostBadgeView | null {
+export function hostBadge(agent: { host: string; hostState?: AgentHostState; hostSeenAt?: number }, self: string | null | undefined, now = Date.now()): HostBadgeView | null {
   if (!self || !agent.host || agent.host === self) return null;
   const label = boxLabel(agent.host);
   const away = agent.hostState === "away";
-  return { label, away, title: away ? `Runs on ${label}, which is offline. Posts to it wait until it is back.` : `Runs on ${label}` };
+  const seen = agent.hostSeenAt === undefined ? "" : `, ${lastSeen(agent.hostSeenAt, now)}`;
+  return { label, away, title: away ? `Runs on ${label}, which is offline${seen}. Posts to it wait until it is back.` : `Runs on ${label}` };
 }
 
 const OFFLINE = /^queued, (.+) is offline$/;

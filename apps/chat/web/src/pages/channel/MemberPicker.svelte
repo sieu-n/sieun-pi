@@ -23,7 +23,7 @@
   };
   let { open = $bindable(), anchor, target, refresh, onpick, placement = "bottom-end" }: Props = $props();
 
-  const statusText: Record<RunStatus, string> = { working: "Working now", idle: "Idle", sleeping: "Waiting for a model slot", failed: "Last run failed" };
+  const statusText: Record<RunStatus, string> = { working: "Working now", idle: "Idle", sleeping: "Waiting for a model slot", failed: "Last run failed", away: "Paused while its box is offline" };
   const testAgents = view(() => (open && target.kind === "room" && target.test ? reads.testAgents() : null));
   const testRooms = view(() => (open && target.kind === "agent" && target.test ? reads.testRooms() : null));
   const where = $derived(target.kind === "room" && target.room.startsWith("ch_") ? `#${target.name}` : target.name);

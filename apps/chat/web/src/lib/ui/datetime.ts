@@ -40,6 +40,11 @@ export function stampLabel(t: number, now = Date.now()): string {
   return day === "Today" ? timeLabel(t) : `${day} at ${timeLabel(t)}`;
 }
 
+/** A stamp inside a sentence: "9:41 PM" for today, "yesterday at 8:10 PM", then `stampLabel`'s own day. */
+export function stampPhrase(t: number, now = Date.now()): string {
+  return stampLabel(t, now).replace(/^Yesterday at /, "yesterday at ");
+}
+
 /** "now", "5m", "3h", "2d", then a short date. */
 export function ageLabel(t: number, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - t) / 1000));

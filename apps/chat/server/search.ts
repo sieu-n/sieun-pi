@@ -241,16 +241,20 @@ function hitText(text: string, marks: string[], brief: boolean, fallback = ""): 
 /** Another box whose rows the index reads through its agent relay (`MultiHost`). */
 export interface SearchBox { box: string; link(): LinkState }
 
-const clock = (at: number): string => new Date(at).toISOString().slice(11, 16) + "Z";
-
-/** Why some of a box's threads may be missing from the results, or nothing when the index holds every row the box has. */
-function boxNote(box: SearchBox, state: BoxIndexState): string | undefined {
+/**
+ * Why some of a box's threads may be missing from the results, or nothing when the index holds every row the box has. An offline box's line
+ * carries when the box last answered as `since`, a time value the reader prints in its own clock. On 11-29 ⌘K read "mac is offline since
+ * 21:13Z" from a UTC clock string in the note, while Hosts showed the same moment as 06:13 in the owner's time.
+ */
+function boxMissing(box: SearchBox, state: BoxIndexState): SearchMissing | undefined {
   const link = box.link();
-  if (state === "indexing") return `${box.box}'s threads are still being indexed, so some are not in these results yet.`;
-  if (link.state === "up") return state === "unread" ? `${box.box}'s threads are not indexed yet, so they are not in these results.` : undefined;
-  return state === "unread"
-    ? `${box.box} is offline since ${clock(link.since)} and was never indexed, so its threads are not in these results.`
-    : `${box.box} is offline since ${clock(link.since)}, so its threads show what it wrote until then.`;
+  const name = box.box;
+  if (state === "indexing") return { box: name, note: `${name}'s threads are still being indexed, so some are not in these results yet.` };
+  if (link.state === "up") return state === "unread" ? { box: name, note: `${name}'s threads are not indexed yet, so they are not in these results.` } : undefined;
+  return {
+    box: name, since: link.since,
+    note: state === "unread" ? `${name} is offline and was never indexed, so its threads are not in these results.` : `${name} is offline, so its threads show what it wrote before that.`,
+  };
 }
 
 export class Search {
@@ -342,10 +346,7 @@ export class Search {
     const total = mine.total;
     const missing: SearchMissing[] = [
       ...(mine.partial ? [{ box: "index", note: "Search could not reach its index, so these hits hold only room posts and the newest thread messages." }] : []),
-      ...(inChannel ? [] : this.boxes().flatMap(box => {
-        const note = boxNote(box, this.engine.boxState(box.box));
-        return note ? [{ box: box.box, note }] : [];
-      })),
+      ...(inChannel ? [] : this.boxes().flatMap(box => boxMissing(box, this.engine.boxState(box.box)) ?? [])),
     ];
     let hits = mine.docs.slice(offset, offset + limit).flatMap(doc => this.docHit(doc, scope?.thread, look, marks, testOf, rootChats.sets, !!query.brief) ?? []);
     // An answer whose match sits only in a tool call's arguments is found by its text, so it sinks below the messages of its own page.

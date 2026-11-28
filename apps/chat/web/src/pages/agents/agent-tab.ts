@@ -1,5 +1,5 @@
 import { agents, conversations, type AgentConfig, type AgentFolder, type AgentSummary, type CommMembership, type RunStatus } from "$lib/api";
-import type { ConfigSection } from "./agents-model";
+import { dotOf, type ConfigSection } from "./agents-model";
 
 /**
  * What the agent page's shell (AgentConfigPanel.svelte) hands each tab: the agent's live card, its configuration, and the calls that read
@@ -30,8 +30,8 @@ export function folderOwner(config: AgentConfig, agent: AgentSummary | null, age
   return { own, name };
 }
 
-export const statusDot = (status: RunStatus): "online" | "away" | "busy" | "offline" =>
-  status === "working" ? "online" : status === "sleeping" ? "away" : status === "failed" ? "busy" : "offline";
+/** `dotOf` for a row that always draws a dot: an idle run's is hollow. */
+export const statusDot = (status: RunStatus): "online" | "away" | "busy" | "offline" => dotOf(status) ?? "offline";
 
 /** A comm thread is named by its room, never as an agent or a job; an archived room keeps its name. */
 export function commLabel(config: AgentConfig, room: string): string {

@@ -84,6 +84,7 @@
       replyCount={layout === "slack" && posts?.root ? posts.items.length : null}
       loading={job ? job.loading : (posts?.loading ?? false)}
       error={job ? job.error : (posts?.error ?? null)}
+      away={job?.awayBox ?? null}
       hasOlder={!!job?.older}
       loadingOlder={job?.loadingOlder ?? false}
       loadOlder={(wait) => job?.loadOlder(wait) ?? Promise.resolve()}

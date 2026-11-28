@@ -20,7 +20,7 @@
   import Highlight from "./Highlight.svelte";
   import HitAvatar from "./HitAvatar.svelte";
   import HitMeta from "./HitMeta.svelte";
-  import { shortAge } from "./hit-view";
+  import { missingLine, shortAge } from "./hit-view";
   import { localHits } from "./local-index";
   import { pieces } from "./match";
   import { PAGES_ASKED } from "./search-model";
@@ -470,7 +470,7 @@
                 {/if}
               </h2>
               {#if group.label === messageLabel && messages.state === "ready"}
-                {#each missing as box (box.box)}<p class="empty" data-testid="search-missing">{box.note}</p>{/each}
+                {#each missing as box (box.box)}<p class="empty" data-testid="search-missing">{missingLine(box)}</p>{/each}
               {/if}
               {#each group.rows as row (row.key)}
                 {#if row.action.type === "recall"}

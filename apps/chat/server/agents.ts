@@ -11,11 +11,12 @@
 import { createHash } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { AgentHostState, AgentId, AgentSummary, RunStatus, ThinkingLevel } from "../web/src/lib/api/types.ts";
+import type { AgentId, AgentSummary, RunStatus, ThinkingLevel } from "../web/src/lib/api/types.ts";
 import { AGENT_REF_DOC, agentRef, commRef, sameRef, type AgentRef } from "./agent-folder.ts";
 import { freeSlug, isGroupRoom, isUntitled, type AgentRecord, type AgentStore, type RoomId } from "./agent-store.ts";
 import { DEFAULT_MODEL, DEFAULT_THINKING, type Config } from "./config.ts";
-import type { CreateOptions, DurableThread, Host, TreeNode } from "./host/types.ts";
+import type { LinkState } from "./host/relay-host.ts";
+import { statusOf, type CreateOptions, type DurableThread, type Host, type TreeNode } from "./host/types.ts";
 import { isSealed } from "./disk.ts";
 import type { Store } from "./store.ts";
 
@@ -63,9 +64,11 @@ export interface AgentRows {
   jobs: DurableThread[];
   /** The agent's comm threads, with each row pi-host listed. */
   comm?: { room: RoomId; thread: string; row?: DurableThread }[];
+  /** Whether the chat server has no link to a row's box (`statusOf`); absent on a server with one box. */
+  away?: (row: DurableThread) => boolean;
 }
 
-const runStatus = (row: DurableThread | undefined): RunStatus => (row?.status === "running" ? "working" : row?.status ?? "idle");
+const rowStatus = (rows: AgentRows, row: DurableThread | undefined): RunStatus => (row ? statusOf(row.status, rows.away?.(row) ?? false) : "idle");
 
 /**
  * pi-host's "retrying since HH:MM: <kind>" of the agent's own turn: its work thread's root conversation node, or the row while the thread
@@ -79,16 +82,27 @@ export function rootRetrying(rows: Pick<AgentRows, "row" | "tree">): string | un
 /**
  * An agent works while its work thread, any conversation in it, or any of its root job threads runs. A comm thread's turn does not count,
  * so the Work pill stays off while it answers; only the DM's own status counts it (rooms.ts). A failed work thread reads failed ahead of a
- * running job: on 11-23 agent factory read working all day while 11 of its own turns failed.
+ * running job: on 11-23 agent factory read working all day while 11 of its own turns failed. Each run reads through `statusOf` with its
+ * own thread's box, so an agent on an away box still works while a root job thread of its runs on a linked box, and reads away when
+ * every run of its sits on the away box.
  */
 export function agentStatus(rows: AgentRows): RunStatus {
-  if (rows.row?.status === "failed") return "failed";
-  if (rows.row?.status === "running" || rows.tree.some(n => n.status === "running") || rows.jobs.some(j => j.status === "running")) return "working";
-  return rows.row?.status ?? "idle";
+  const row = rows.row;
+  if (row?.status === "failed") return "failed";
+  const running = [...(row && (row.status === "running" || rows.tree.some(n => n.status === "running")) ? [row] : []), ...rows.jobs.filter(j => j.status === "running")];
+  if (running.some(r => statusOf("running", rows.away?.(r) ?? false) === "working")) return "working";
+  return running.length ? "away" : rowStatus(rows, row);
 }
 
-/** The agent as the pages see it: its record, with the name, model, status, preview and archived flag of its work thread. */
-export function agentSummary(record: AgentRecord, rows: AgentRows, extra: { model: AgentSummary["model"]; rooms: RoomId[]; hostState?: AgentHostState }): AgentSummary {
+/** A summary's `hostState`, and for an away box when it last answered. */
+export const hostFields = (link: LinkState | undefined): Pick<AgentSummary, "hostState" | "hostSeenAt"> =>
+  (!link ? {} : link.state === "away" ? { hostState: "away", hostSeenAt: link.since } : { hostState: "up" });
+
+/**
+ * The agent as the pages see it: its record, with the name, model, status, preview and archived flag of its work thread. `link` is the
+ * chat server's link to the agent's box, on a server with several boxes.
+ */
+export function agentSummary(record: AgentRecord, rows: AgentRows, extra: { model: AgentSummary["model"]; rooms: RoomId[]; link?: LinkState }): AgentSummary {
   const row = rows.row;
   const name = row?.name || record.name;
   return {
@@ -98,9 +112,9 @@ export function agentSummary(record: AgentRecord, rows: AgentRows, extra: { mode
     status: agentStatus(rows), parent: null, thread: record.workThread, conversation: 1, archived: row?.archived ?? record.archived,
     createdAt: record.createdAt, updatedAt: Math.max(row?.updatedAt ?? record.createdAt, ...rows.jobs.map(j => j.updatedAt)),
     preview: row?.preview.split("\n").find(line => line.trim()) ?? "", rooms: extra.rooms, host: record.host, room: record.room, home: record.home,
-    ...(rows.comm?.length ? { comm: rows.comm.map(c => ({ room: c.room, thread: c.thread, status: runStatus(c.row), ...(c.row?.retrying ? { retrying: c.row.retrying } : {}) })) } : {}),
+    ...(rows.comm?.length ? { comm: rows.comm.map(c => ({ room: c.room, thread: c.thread, status: rowStatus(rows, c.row), ...(c.row?.retrying ? { retrying: c.row.retrying } : {}) })) } : {}),
     ...(rootRetrying(rows) ? { retrying: rootRetrying(rows)! } : {}),
-    ...(extra.hostState ? { hostState: extra.hostState } : {}),
+    ...hostFields(extra.link),
     ...(record.test ? { test: true as const } : {}),
   };
 }
@@ -142,8 +156,8 @@ export class Agents {
     claim(thread);
     return thread;
   };
-  /** Whether the server has a live link to a box; undefined on a server with one box. The App sets it over its `MultiHost`. */
-  hostState: (box: string) => AgentHostState | undefined = () => undefined;
+  /** The server's link to a box; undefined on a server with one box. The App sets it over its `MultiHost`. */
+  link: (box: string) => LinkState | undefined = () => undefined;
   /** The `from` of each unrecorded root's first input as `fileSpawned` read it, or null for an owner input, so a run reads each root once. */
   private readonly starters = new Map<string, string | null>();
   private filing?: Promise<string[]>;

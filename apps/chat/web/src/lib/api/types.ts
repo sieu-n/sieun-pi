@@ -37,8 +37,11 @@ export type AgentId = string;
 export type RoomId = string;
 
 export type ConversationKind = "solo" | "dm" | "channel" | "job";
-/** A thread's or job's run state. pi-host says idle, running, sleeping or failed, and the server names running "working". */
-export type RunStatus = "working" | "idle" | "sleeping" | "failed";
+/**
+ * A thread's or job's run state. pi-host says idle, running, sleeping or failed, and the server names running "working". A run that worked
+ * or slept when the chat server lost its link to the run's box reads "away" until the box is back (server/host/types.ts `statusOf`).
+ */
+export type RunStatus = "working" | "idle" | "sleeping" | "failed" | "away";
 
 /** Who wrote an item: the owner, a chat (a root thread) or a job (a child conversation or a root a chat started). */
 export interface Principal {
@@ -97,12 +100,19 @@ export interface AgentSummary {
    * 5 minutes. The retry goes on; the room's working line and the Jobs list show it.
    */
   retrying?: string;
-  /** "away" while the chat server has no live link to the agent's box (`host`); absent on a server with one box. */
+  /**
+   * "away" on an agent, a job or a thread while the chat server has no live link to its box (`host`), so the box answers no read of it. An
+   * agent on a linked box of a server with several boxes reads "up".
+   */
   hostState?: AgentHostState;
+  /** While `hostState` is "away": when the box last answered. */
+  hostSeenAt?: Ms;
 }
 
 /** Whether the chat server has a live link to a box's agent relay. */
 export type AgentHostState = "up" | "away";
+/** A box the chat server has no link to, and when it last answered. */
+export interface AwayBox { box: string; seenAt?: Ms | undefined }
 /** One box agents can run on, as `GET /api/agent-hosts` lists it; `since` is when its link last changed state. */
 export interface AgentHost {
   box: string; label: string; self: boolean; state: AgentHostState; since?: Ms;
@@ -642,8 +652,11 @@ export interface SearchHit {
   /** A post's reactions as agents read them (server/reactions.ts `reactionsLine`), such as `[reactions: 👀 vent · 👍 Sieun (owner)]`. */
   reactionsLine?: string;
 }
-/** A box whose threads a search could not read, such as a Mac that is offline, with the line the page shows. */
-export interface SearchMissing { box: string; note: string }
+/**
+ * A box whose threads a search could not read, such as a Mac that is offline, with the line the page shows. For an offline box, `since` is
+ * when it last answered, which the page adds to the line in the viewer's own time.
+ */
+export interface SearchMissing { box: string; note: string; since?: Ms }
 /**
  * `missing` names each box whose threads are not in `hits` or `total`. `pending`, only in a `local=1` answer, names the boxes whose hits
  * and count are still to come, so `total` is not final until the same request without `local=1` answers. `partial` marks an answer the

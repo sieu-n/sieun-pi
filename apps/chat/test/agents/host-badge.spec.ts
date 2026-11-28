@@ -12,22 +12,26 @@ import { uniqueName } from "./helpers.ts";
 test.describe.configure({ retries: 1 });
 
 type Json = Record<string, unknown>;
-type Agent = { id: string; name: string; room?: string; archived: boolean };
+type Agent = { id: string; name: string; thread: string; room?: string; archived: boolean };
 
 const MAC = { host: "mac", hostState: "away" };
 
 // A page read still in a rewriting route when the test ends would fail the worker.
 test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
 
-/** Rewrites the server's answers so `agent` runs on the away Mac: the live hello and agent events, the agent list and its DM header. */
-async function onMac(page: Page, agent: Agent): Promise<void> {
-  const move = (summary: Json): Json => (summary.id === agent.id ? { ...summary, ...MAC } : summary);
+/**
+ * Rewrites the server's answers so `agent` runs on the away Mac: the live hello and agent events, the agent list and its DM header. `more`
+ * adds what the server says of a run that worked when the Mac went away.
+ */
+async function onMac(page: Page, agent: Agent, more: Json = {}): Promise<void> {
+  const move = (summary: Json): Json => (summary.id === agent.id ? { ...summary, ...MAC, ...more } : summary);
   await page.routeWebSocket(/\/api\/live/, (ws) => {
     const server = ws.connectToServer();
     server.onMessage((message) => {
       const event = JSON.parse(String(message)) as Json;
       if (event.type === "hello") ws.send(JSON.stringify({ ...event, agents: (event.agents as Json[]).map(move) }));
       else if (event.type === "agent") ws.send(JSON.stringify({ ...event, agent: move(event.agent as Json) }));
+      else if (event.type === "status" && more.status && [agent.id, agent.thread, agent.room].includes(event.conversation as string)) ws.send(JSON.stringify({ ...event, status: more.status }));
       else ws.send(String(message));
     });
     ws.onMessage((message) => server.send(message));
@@ -73,6 +77,39 @@ test("an agent on the away Mac shows a dimmed Mac badge on its card and in its D
   await expect(page.getByTestId("conversation-title")).toHaveText(agent.name, { timeout: 20_000 });
   await expect(page.locator(".panel-header").getByTestId("host-badge")).toHaveText("Mac · away");
   await expect(page.locator(`[data-sidebar-row][href$="/${agent.room}"]`).getByTestId("host-badge")).toHaveText("Mac · away");
+});
+
+test("an agent that worked when the Mac went away reads Paused with the Mac's last contact, shows no working dots, and the page reads none of its thread", async ({ page }) => {
+  const agent = await newAgent(page, "spec mac paused");
+  const seenAt = Date.now() - 90 * 60_000;
+  const lastSeen = `last seen ${new Date(seenAt).toLocaleDateString() === new Date().toLocaleDateString() ? "" : "yesterday at "}${new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(seenAt)}`;
+  await onMac(page, agent, { status: "away", hostSeenAt: seenAt });
+  // The away Mac answers no read of the thread, so the page must ask for none: each one logged a 503 on 11-29.
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes(`/api/c/${agent.thread}/`)) asked.push(request.url());
+  });
+  const failed: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") failed.push(message.text());
+  });
+  await page.route(new RegExp(`/api/c/${agent.thread}/`), (route) => route.fulfill({ status: 503, json: { error: "mac is offline" } }));
+
+  await page.goto("/#/agents");
+  const card = page.locator(`[role="gridcell"][data-agent-id="${agent.id}"]`);
+  await expect(card.locator(".status")).toHaveAttribute("data-status", "away", { timeout: 20_000 });
+  await expect(card.locator(".status-text")).toHaveText(`Paused, Mac ${lastSeen}`);
+  await expect(card.locator(".status .dots")).toHaveCount(0);
+  const row = `a[href="#/agents/${encodeURIComponent(agent.id)}"]`;
+  await expect(page.locator('[data-root="agents"] [data-section="away"]').filter({ has: page.locator(row) })).toContainText("Paused");
+  await expect(page.locator(`[data-root="agents"] [data-section="working"] ${row}`)).toHaveCount(0);
+
+  await page.goto(`/#/c/${agent.thread}`);
+  await expect(page.getByTestId("away-notice")).toHaveText(`Mac is offline, ${lastSeen}. Its threads open again when Mac is back.`, { timeout: 20_000 });
+  // Long enough for the read ahead of the sidebar's rooms and work threads to have run.
+  await page.waitForTimeout(2_000);
+  expect(asked).toEqual([]);
+  expect(failed.filter((line) => line.includes("503"))).toEqual([]);
 });
 
 test("a DM post that waits on an away box reads Queued, Mac is offline instead of Not delivered", async ({ page }) => {

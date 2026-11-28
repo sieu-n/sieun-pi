@@ -19,6 +19,10 @@ test("a job is Active while it works or waits, Finished once it ends, and Archiv
   assert.deepEqual(jobFilterCounts(jobs, ""), { active: 2, finished: 2, archived: 1 });
 });
 
+test("a job paused by an away box stays Active, since its run has not ended", () => {
+  assert.equal(jobFilterOfJob({ name: "5180 home after brand added", status: "away", archived: false }), "active");
+});
+
 test("search matches job names in any case and counts each filter's hits", () => {
   assert.deepEqual(jobFilterCounts(jobs, " SKILLS "), { active: 1, finished: 1, archived: 1 });
   assert.deepEqual(jobsShown(jobs, "finished", "skills").map((j) => j.id), ["d"]);

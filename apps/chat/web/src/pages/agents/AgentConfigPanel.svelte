@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { kept, reads, view, type AgentConfig, type AgentSummary, type ModelCatalog, type RunStatus, type ThinkingLevel } from "$lib/api";
+  import { kept, reads, view, type AgentConfig, type AgentSummary, type ModelCatalog, type ThinkingLevel } from "$lib/api";
   import { get } from "$lib/api/client";
   import { goalRows } from "$lib/api/shared/board-goals";
   import { Avatar, Badge, Button, EmptyState, IconButton, LoadingText, Menu, Meter, ModelPicker, PanelHeader, Tabs, TypingDots, stampLabel, type MenuEntry } from "$lib/ui";
   import { hrefFor, router } from "$lib/router.svelte";
-  import { SECTIONS, STATUS_LABEL, canRename, forLabel, hasForList, levelsFor, modelKey, modelOptions, type ConfigSection } from "./agents-model";
+  import { SECTIONS, canRename, dotOf, forLabel, hasForList, levelsFor, modelKey, modelOptions, statusLabel, type ConfigSection } from "./agents-model";
   import type { AgentTabProps } from "./agent-tab";
   import AccountChip from "$pages/accounts/AccountChip.svelte";
   import AgentBriefTab from "./AgentBriefTab.svelte";
@@ -89,7 +89,6 @@
   const tabs = $derived(
     SECTIONS.filter((item) => item.id !== "for" || forList).map((item) => (item.id === "for" ? { ...item, label: forLabel(forName) } : { ...item })),
   );
-  const dotOf = (status: RunStatus) => (status === "working" ? "online" : status === "sleeping" ? "away" : status === "failed" ? "busy" : "offline");
   const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
   /** What every tab gets from the page: the card, its configuration and the calls that read it again or keep a new answer. */
   const tabProps = $derived(config ? ({ agentId, agent, config, reload: load, onconfig: (next) => answer.set(next), onsection, onmessage } satisfies AgentTabProps) : null);
@@ -100,13 +99,13 @@
     <PanelHeader>
       {#snippet titleContent()}
         <span class="identity">
-          <Avatar name={agent.name} kind="agent" seed={agent.id} size={24} status={agent.status === "idle" ? null : dotOf(agent.status)} />
+          <Avatar name={agent.name} kind="agent" seed={agent.id} size={24} status={dotOf(agent.status)} />
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
           <h1 class="t-label-sm name" title={canRename(agent) ? `${agent.name} · double-click to rename` : agent.name} ondblclick={() => canRename(agent) && renameAgent(agent)}>{agent.name}</h1>
           {#if agent.archived}<Badge>Archived</Badge>{/if}
           <span class="t-caption line" data-status={agent.status}>
             {#if running}<TypingDots mode={agent.status === "working" ? "working" : "waiting"} size={4} />{/if}
-            <span>{STATUS_LABEL[agent.status]}</span>
+            <span>{statusLabel(agent)}</span>
             {#if agent.kind !== "chat"}<span>·</span><span>{config?.identity.duty ? "duty run" : "job"}</span>{/if}
             {#if agent.parent}<span>· in</span><a href={hrefFor("agents", [agent.parent.id])}>{agent.parent.name}</a>{/if}
           </span>

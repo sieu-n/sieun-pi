@@ -12,11 +12,17 @@ const at = (h: number, m: number, dayOffset = 0): string => {
   return d.toISOString();
 };
 
-test("an offline box reads in local time with no Z, and the date only when not today", () => {
+test("a box whose scan failed reads in local time with no Z, and the date only when not today", () => {
   const now = new Date(2026, 10, 22, 16, 0).getTime();
-  assert.equal(boxStateLine(box({ since: at(15, 0), lastOkAt: at(14, 27) }), now), "Mac asleep or offline since 3:00 PM, showing its scan from 2:27 PM.");
-  assert.equal(boxStateLine(box({ since: at(23, 5, -1), lastOkAt: at(22, 40, -1) }), now), "Mac asleep or offline since yesterday at 11:05 PM, showing its scan from yesterday at 10:40 PM.");
+  assert.equal(boxStateLine(box({ since: at(15, 0), lastOkAt: at(14, 27) }), now), "Mac was last scanned at 2:27 PM, and its scans have failed since 3:00 PM.");
+  assert.equal(boxStateLine(box({ since: at(23, 5, -1), lastOkAt: at(22, 40, -1) }), now), "Mac was last scanned yesterday at 10:40 PM, and its scans have failed since yesterday at 11:05 PM.");
   assert.doesNotMatch(boxStateLine(box({ since: at(15, 0), lastOkAt: at(14, 27) }), now) ?? "", /Z|UTC/);
+});
+
+test("the line names the scan and never calls the box offline, which only its agent relay link says (Hosts)", () => {
+  const now = new Date(2026, 10, 22, 16, 0).getTime();
+  assert.doesNotMatch(boxStateLine(box({ since: at(15, 0), lastOkAt: at(14, 27) }), now) ?? "", /offline|asleep/);
+  assert.equal(boxStateLine(box({ lastOkAt: at(14, 27) }), now), "Mac was last scanned at 2:27 PM, and its last scan failed.");
 });
 
 test("an ok box has no line, and a box with no good scan says so", () => {

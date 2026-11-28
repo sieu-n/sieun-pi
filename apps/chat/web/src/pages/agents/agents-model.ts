@@ -1,5 +1,6 @@
 import type { AgentSummary, ForMeItem, ForMeList, ForMeReason, ForMeStatus, HarnessEntryView, ModelCatalog, RunStatus } from "$lib/api";
 import type { ModelOption } from "$lib/ui";
+import { boxLabel, lastSeen } from "./host-badge.ts";
 
 /**
  * `#/agents` shows the card grid; `#/agents/<id>` opens one agent's page in its place, or a job's page from its agent's Jobs tab, so a link
@@ -13,27 +14,30 @@ export function agentOfRoute(id: string | null, jobs: readonly AgentSummary[]): 
   return jobs.find((job) => job.id === id)?.agent?.id ?? id;
 }
 
-export type AgentGroup = "working" | "failed" | "idle";
+export type AgentGroup = "working" | "failed" | "away" | "idle";
 
 /**
- * The Agents sidebar's blocks: Working (working or waiting for a slot), Failed only when one failed, then Idle. Each block lists live agents
- * by name, so a row keeps its place while its agent stays in that state.
+ * The Agents sidebar's blocks: Working (working or waiting for a slot), Failed only when one failed, Paused only while an agent's runs sit
+ * on an away box, then Idle. Each block lists live agents by name, so a row keeps its place while its agent stays in that state.
  */
 export function agentGroups(agents: readonly AgentSummary[]): { id: AgentGroup; label: string; agents: AgentSummary[] }[] {
   const live = agents.filter((agent) => !agent.archived).sort((a, b) => a.name.localeCompare(b.name));
   const of = (group: AgentGroup) => live.filter((agent) => groupOf(agent.status) === group);
   const failed = of("failed");
+  const away = of("away");
   return [
     { id: "working", label: "Working", agents: of("working") },
     ...(failed.length ? [{ id: "failed" as const, label: "Failed", agents: failed }] : []),
+    ...(away.length ? [{ id: "away" as const, label: STATUS_LABEL.away, agents: away }] : []),
     { id: "idle", label: "Idle", agents: of("idle") },
   ];
 }
-const groupOf = (status: RunStatus): AgentGroup => (status === "working" || status === "sleeping" ? "working" : status === "failed" ? "failed" : "idle");
+const GROUP: Record<RunStatus, AgentGroup> = { working: "working", sleeping: "working", failed: "failed", away: "away", idle: "idle" };
+const groupOf = (status: RunStatus): AgentGroup => GROUP[status];
 
-/** The status dot an agent's avatar shows: green while working, away while waiting, red when failed, none when idle. */
-export const dotOf = (status: RunStatus): "online" | "away" | "busy" | null =>
-  status === "working" ? "online" : status === "sleeping" ? "away" : status === "failed" ? "busy" : null;
+const DOT: Record<RunStatus, "online" | "away" | "busy" | null> = { working: "online", sleeping: "away", failed: "busy", away: "away", idle: null };
+/** The status dot a run shows on every screen: green while working, amber while waiting or paused by an away box, red when failed, none when idle. */
+export const dotOf = (status: RunStatus): "online" | "away" | "busy" | null => DOT[status];
 
 /** The Agents page's two lists: live agents, and the archived ones Unarchive brings back. */
 export type AgentsFilter = "active" | "archived";
@@ -48,8 +52,15 @@ export const STATUS_LABEL: Record<RunStatus, string> = {
   working: "Working",
   sleeping: "Waiting",
   failed: "Failed",
+  away: "Paused",
   idle: "Idle",
 };
+
+/** A run's status in words. A run paused by an away box names the box and when the chat server last heard it (`lastSeen`). */
+export function statusLabel(run: Pick<AgentSummary, "status" | "host" | "hostSeenAt">, now = Date.now()): string {
+  if (run.status !== "away" || run.hostSeenAt === undefined) return STATUS_LABEL[run.status];
+  return `${STATUS_LABEL.away}, ${boxLabel(run.host)} ${lastSeen(run.hostSeenAt, now)}`;
+}
 
 export type AgentAction = "open" | "model" | "rename" | "stop" | "archive" | "unarchive";
 

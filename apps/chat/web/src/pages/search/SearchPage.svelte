@@ -21,6 +21,7 @@
   import { hasFilters, NO_FILTERS } from "./filters";
   import { recentSearches } from "./recent-searches.svelte";
   import ResultCard from "./ResultCard.svelte";
+  import { missingLine } from "./hit-view";
   import { readResults, resultCount, resultParams, searchable, searchParams, type Results, type ResultTab } from "./results-model";
   import { channelMatches, NO_HITS, peopleMatches, widenRows, type Person } from "./search-model";
   import { composing } from "$lib/ui/keyboard";
@@ -345,7 +346,7 @@
   {:else}
   <section class="results" aria-label="Search results" bind:this={list} data-search-results>
     {#if status.state === "ready"}
-      {#each missing as box (box.box)}<p class="missing" data-testid="search-missing">{box.note}</p>{/each}
+      {#each missing as box (box.box)}<p class="missing" data-testid="search-missing">{missingLine(box)}</p>{/each}
     {/if}
     {#if status.state === "idle"}
       <p class="note">Type what to look for and press Enter. Cmd K searches from anywhere.</p>

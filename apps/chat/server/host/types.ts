@@ -2,9 +2,19 @@
  * The one seam between the chat server and pi-host. Every host call goes through `Host`, which pi-host's socket (`pi-host.ts`) and the
  * fixture (`fixture.ts`) both implement. The shapes mirror pi-host's `durable_*` commands (packages/pi-host/src/durable/README.md).
  */
-import type { TurnPlace } from "../../web/src/lib/api/types.ts";
+import type { RunStatus, TurnPlace } from "../../web/src/lib/api/types.ts";
 
 export type ThreadStatus = "idle" | "running" | "sleeping" | "failed";
+
+/**
+ * A thread's or a job's run status as every screen and count reads it. `away` says the chat server has no link to the thread's box, so the
+ * status is that box's last answer: a run that worked or slept then reads away, never working. On 11-29, with the Mac asleep since 06:13
+ * KST, 5180 designer and its job showed working dots beside "Mac · away" and Hosts counted "1 working" on the offline box.
+ */
+export function statusOf(status: ThreadStatus, away: boolean): RunStatus {
+  const run = status === "running" ? "working" : status;
+  return away && (run === "working" || run === "sleeping") ? "away" : run;
+}
 
 export interface DurableThread {
   /** The box whose pi-host holds the thread; `MultiHost` sets it, and a host with one box leaves it out. */

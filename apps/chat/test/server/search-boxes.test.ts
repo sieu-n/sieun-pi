@@ -92,5 +92,5 @@ test("a row the Mac adds is found after its next read, and an offline Mac's thre
   const away = await search("quokka");
   assert.equal(away.total, 3);
   assert.equal(away.missing?.length, 1);
-  assert.match(away.missing![0]!.note, /^mac is offline since \d\d:\d\dZ, so its threads show what it wrote until then\.$/);
+  assert.deepEqual(away.missing![0], { box: "mac", since: app.routing!.link("mac").since, note: "mac is offline, so its threads show what it wrote before that." });
 });

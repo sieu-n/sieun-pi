@@ -8,7 +8,7 @@
   import type { Anchor } from "$lib/ui/floating";
   import type { Status } from "$lib/ui/types";
   import HostBadge from "./HostBadge.svelte";
-  import { STATUS_LABEL } from "./agents-model";
+  import { dotOf, statusLabel } from "./agents-model";
 
   type Props = {
     agent: string;
@@ -24,8 +24,8 @@
   const config = view(() => reads.agentConfig(agentId));
   const agent = $derived(agents.byId(agentId) ?? config.value?.agent ?? null);
   const shownName = $derived(agent?.name ?? name);
-  const dot = $derived<Status | null>(agent?.status === "working" ? "online" : agent?.status === "sleeping" ? "away" : agent?.status === "failed" ? "busy" : null);
-  const statusText = $derived(!agent ? "" : agent.archived ? "Archived" : agent.status === "idle" ? `Idle · ${ageLabel(agent.updatedAt)}` : STATUS_LABEL[agent.status]);
+  const dot = $derived<Status | null>(agent ? dotOf(agent.status) : null);
+  const statusText = $derived(!agent ? "" : agent.archived ? "Archived" : agent.status === "idle" ? `Idle · ${ageLabel(agent.updatedAt)}` : statusLabel(agent));
   /** The counts its Jobs tab shows on its Active and Finished filters, which the line links to. */
   const jobCount = $derived(config.value?.swarm.jobs.counts ?? null);
   const jobsText = $derived(

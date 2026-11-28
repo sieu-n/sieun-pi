@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, type Snippet } from "svelte";
-  import { newestReply, type Item, type TurnPlace, type Wait } from "$lib/api";
+  import { newestReply, type AwayBox, type Item, type TurnPlace, type Wait } from "$lib/api";
   import Avatar from "$lib/ui/Avatar.svelte";
   import Button from "$lib/ui/Button.svelte";
   import Icon from "$lib/ui/Icon.svelte";
@@ -13,6 +13,7 @@
   import type { Status } from "$lib/ui/types";
   import { hrefFor } from "$lib/router.svelte";
   import MessageRow from "./MessageRow.svelte";
+  import { awayNotice } from "$pages/agents/host-badge";
   import { avatarOf, waitingSend } from "./present";
   import { dayGroups, keepGroups, layoutRows, newestRows, type DayGroup } from "./rows";
 
@@ -20,6 +21,8 @@
     items: Item[];
     loading: boolean;
     error: string | null;
+    /** The away box that holds the thread, whose messages the page does not ask for (stores `Timeline.awayBox`). */
+    away?: AwayBox | null;
     hasOlder: boolean;
     loadingOlder: boolean;
     /** Reads the page above the first row; `wait` tags a read the view asked for on its own, which no one waits on (api `Wait`). */
@@ -65,7 +68,7 @@
     onmarkread?: () => void;
   };
   let {
-    items, loading, error, hasOlder, loadingOlder, loadOlder, focus, flashFocus = true, context, liveLabel = null, queue = null, openThread = null, canReply = false, compact = false,
+    items, loading, error, away = null, hasOlder, loadingOlder, loadOlder, focus, flashFocus = true, context, liveLabel = null, queue = null, openThread = null, canReply = false, compact = false,
     layout = "bubble", beginning = null, introActions, replyCount = null, newLine = null,
     statusOf, onretry, onretrysend, ondiscardsend, onthread, oncopylink, onmention, onboardid, onartifact, onbottom, onmarkread,
   }: Props = $props();
@@ -408,6 +411,8 @@
   <div class="feed" bind:this={scroller} {onscroll} data-testid="timeline">
     {#if loading}
       <div class="state"><LoadingText text="Loading messages…" /></div>
+    {:else if away && !items.length}
+      <div class="state"><p data-testid="away-notice">{awayNotice(away)}</p></div>
     {:else if error && !items.length}
       <div class="state">
         <p>Could not load messages. {error}</p>

@@ -13,13 +13,13 @@ import type { AgentJob, AgentJobList, AgentJobsFirst } from "../types.ts";
 /** A long list shows this many rows and then a Show all control (owner rule c123), so the first screen of the Jobs list holds as many. */
 export const ROWS_SHOWN = 10;
 
-/** The Jobs list's filters: Active runs or waits, Finished ended and stays until archived, Archived the owner put away. */
+/** The Jobs list's filters: Active runs, waits or is paused by an away box, Finished ended and stays until archived, Archived the owner put away. */
 export type JobFilter = "active" | "finished" | "archived";
 type FilteredJob = Pick<AgentJob, "name" | "status" | "archived">;
 
 export function jobFilterOfJob(job: FilteredJob): JobFilter {
   if (job.archived) return "archived";
-  return job.status === "working" || job.status === "sleeping" ? "active" : "finished";
+  return job.status === "idle" || job.status === "failed" ? "finished" : "active";
 }
 
 const matches = (job: FilteredJob, query: string): boolean => job.name.toLowerCase().includes(query.trim().toLowerCase());
