@@ -9,6 +9,7 @@ import { POOL_LEAD_MS, type PoolHold, pooledProviders } from "./chat-pool.ts";
 import { WAIT_READ_TREES } from "./idle-unload.ts";
 import { GOAL_PUSH_LINK } from "./checkin-goals.ts";
 import { goalReadingOps } from "./goal-readings.ts";
+import { isWikiDreamJob } from "./chat-pool-priority.ts";
 import { type AfterMeasure, CHECK_IN_DUTY, CHECK_IN_DUTY_ID, dailySlot, dutyDue, ERROR_RUNS_TARGET, errorStreak, headlineMetric, hostAwayOf, judge, outsideWaitOf, nextRunAt, outputReadings, overrunWords, parseSchedule, type Duty, type DutyJobRef,
   type DutyCut, type DutyMetric, type DutyRunRecord, type DutySchedule, type DutyTrigger, type DutyView, type FixLink, type FlaggedSlice, type PrecheckOutput, type PrecheckOverrun, STILL_WORKING, verdictMetrics } from "./shared/chat-duties.ts";
 import { briefFindings, headlineWords } from "./shared/brief-cap.ts";
@@ -166,6 +167,18 @@ export { intervalMs, STUCK_MAX_MS, STUCK_MIN_MS, stuckAfterMs };
  * was a 52 min pi-pool park, and its longest gap with no failed call was 6 min. The value is STUCK_MIN_MS.
  */
 export const STALLED_MS = 90 * 60_000;
+
+/**
+ * How long an ended Wiki dream job (`isWikiDreamJob`) stays up after its last model reply to take a later run's pages, in place of a new job.
+ * The job's report ends its turn, and until 11-29 the next scan archived it, so a page that fell behind a few minutes later started a job of
+ * its own. Of the 95 job starts a replay of 11-21 to 11-28 gave after 1f4669c14, 81 came less than 60 min after the last job ended, 26 of them
+ * for a page that fell behind while that job still worked. Keeping each job up until it is idle this long gave 24 starts in place of 95 and
+ * 1,603 minutes with a page past its window in place of 2,877 (~/work/d4-job-starts-261129/keep-idle.py). An idle job holds no worker: the idle
+ * unload stops it and the hand-off's message loads it again. A job whose run started over STUCK_MAX_MS ago gets no more pages.
+ */
+export const DREAM_KEEP_IDLE_MS = 60 * 60_000;
+/** What a run says when the duty's ended last job takes its items (`DREAM_KEEP_IDLE_MS`) and it starts no job. */
+export const IDLE_TAKES = `skipped: the last job is idle under ${DREAM_KEEP_IDLE_MS / 60_000} min and takes the run's items`;
 
 /**
  * Why a run keeps the duty's last job whose report is not in, up to STUCK_MAX_MS after its run started, and hands it the run's items: pi-pool
@@ -582,6 +595,8 @@ export class Duties {
         this.log(`duty job ${run.job.name}: kept for its pi-pool slot at ${new Date(cut.slotAt).toISOString()}; it continues once pi-pool admits its tree`);
         return;
       }
+      // A Wiki dream job stays up to take later pages until it is idle DREAM_KEEP_IDLE_MS; a later scan archives it then.
+      if (!cut && await this.keepsIdle(run.job, run.at)) { this.stopped.delete(run.job.id); return; }
       // The measure can take minutes, and the job's tree can wake meanwhile, so it is read again right before the stop; a held stop is tried at a later scan.
       const still = !jobs.ended || (await jobs.ended([], [run.job])).some(job => job.id === run.job.id);
       if (!still || await this.updateRunning()) { this.stopped.delete(run.job.id); return; }
@@ -1371,6 +1386,14 @@ export class Duties {
     }
     const { last, lastRun, replaced } = previous;
     if (!chat) return { skipped: "skipped: the catalog does not list the chat" };
+    // An ended Wiki dream job still inside DREAM_KEEP_IDLE_MS takes the run's items when they are all its work: every miss is the headline,
+    // whose items the run hands off.
+    const headline = brief.duty.metrics.find(metric => metric.headline)?.key;
+    if (last && lastRun && !replaced && !idle && handOff && dutyId !== CHECK_IN_DUTY_ID && (brief.misses ?? []).every(streak => streak.key === headline) &&
+      !(await this.cutOf(chatId, { ...lastRun, job: last })) && await this.keepsIdle(last, lastRun.at)) {
+      const handed = await this.handOff(chatId, dutyId, last, handOff, brief.duty.name, at, true);
+      if (handed) return { skipped: `${IDLE_TAKES} (job ${last.name}); handed it ${handed} new flagged item${handed === 1 ? "" : "s"}` };
+    }
     // A last job cut on a failed model call that pi-pool keeps in no line is replaced, and its replacement asks for an account too: on 11-08
     // d4's jobs of 03:42Z and 03:58Z were each cut within 6 min on credential_unavailable, so the makers are asked here as beside a held job.
     const askable = handOff?.items.filter(slice => !slice.waits) ?? [];
@@ -1421,14 +1444,25 @@ export class Duties {
    * 1,221 page-hours the Wiki dream counted were pages that fell behind after its live job's brief was written, and the 14:23 job held d4
    * from 05:25Z on 10-22 to 04:16Z on 10-23 on its first brief while the count went from 14 to 44 (~/work/wiki-problems-follow-fix).
    */
-  private async handOff(chatId: string, dutyId: string, job: DutyJobRef, handOff: HandOff, dutyName: string, at: number): Promise<number> {
+  private async handOff(chatId: string, dutyId: string, job: DutyJobRef, handOff: HandOff, dutyName: string, at: number, woke = false): Promise<number> {
     const steer = this.host.jobs.steer;
     if (!steer) return 0;
     const taken = await this.chatTaken(chatId, dutyId);
     const mine = { ...handOff, items: handOff.items.filter(slice => !taken.includes(handOffKey(slice))) };
+    const end = woke ? `Your last turn ended, and this duty keeps you up to take its new items until you are idle ${DREAM_KEEP_IDLE_MS / 60_000} min. ` +
+      "Work them like your brief's items, then send the chat a short report the way your brief says." : "Work them like your brief's items before you end.";
     return await this.handNew(chatId, dutyId, job, mine, fresh => steer(job, [`The ${dutyName} run of ${new Date(at).toISOString().slice(0, 16)}Z found ` +
-      `${fresh.length} flagged item${fresh.length === 1 ? "" : "s"} that your brief and earlier runs did not name. Work them like your brief's items ` +
-      `before you end. The run's findings are in ${handOff.detail}.`, ...fresh.map(itemLine)].join("\n")), job.name);
+      `${fresh.length} flagged item${fresh.length === 1 ? "" : "s"} that your brief and earlier runs did not name. ${end} ` +
+      `The run's findings are in ${handOff.detail}.`, ...fresh.map(itemLine)].join("\n")), job.name);
+  }
+
+  /**
+   * Whether the duty's ended last job stays up to take a run's items (`DREAM_KEEP_IDLE_MS`): a Wiki dream job whose run started within
+   * STUCK_MAX_MS and whose tree wrote a model reply in the last DREAM_KEEP_IDLE_MS. A host that cannot read replies (test fakes) keeps none.
+   */
+  private async keepsIdle(job: DutyJobRef, startedAt: number): Promise<boolean> {
+    if (!isWikiDreamJob(job.name) || !this.host.jobs.repliedSince || this.now() - startedAt > STUCK_MAX_MS) return false;
+    return await this.repliedSince(job, this.now() - DREAM_KEEP_IDLE_MS);
   }
 
   /**

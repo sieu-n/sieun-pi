@@ -180,7 +180,10 @@ writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ metrics: { wiki_problems
     const lines = transcript(job.id, "2026-11-09T10:07:32.146Z", "2026-11-09T10:07:33.226Z", slotError("2026-11-09T10:14:30.000Z", 7), "2026-11-09T10:11:14.829Z");
     await addJob(job.id, job.name, lines);
     const logs: string[] = [];
-    const duties = new Duties(store, { isChat: async () => true, now: () => clock.now, tickMs: 0, node: process.execPath, log: line => { logs.push(line); }, jobs,
+    // The job's newest model reply: this host lists no tree files, so its own repliedSince reads every job as replying.
+    let lastReply = Date.parse("2026-11-09T10:07:33.226Z");
+    const duties = new Duties(store, { isChat: async () => true, now: () => clock.now, tickMs: 0, node: process.execPath, log: line => { logs.push(line); },
+      jobs: { ...jobs, repliedSince: async (_job, since) => lastReply >= since },
       checkIn: { view: async () => ({ everyMs: 120 * MIN, paused: false }) as CheckInView, set: async () => null, run: async () => {} },
       poolAdmits: async () => clock.now >= Date.parse("2026-11-09T10:17:17.013Z") });
 
@@ -217,6 +220,7 @@ writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ metrics: { wiki_problems
 
     await writeFile(join(dir, "sessions", `${job.id}.jsonl`), lines + JSON.stringify({ type: "message", timestamp: "2026-11-09T10:40:00.000Z",
       message: { role: "assistant", content: [{ type: "text", text: "fixed the 11 pages" }], provider: "anthropic", stopReason: "stop" } }) + "\n");
+    lastReply = Date.parse("2026-11-09T10:40:00.000Z");
     rows.get(job.id)!.working = false;
     clock.now = Date.parse("2026-11-09T10:41:00.000Z");
     await duties.tick();
@@ -224,7 +228,12 @@ writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ metrics: { wiki_problems
     const [ended] = await store.runs(HARNESS);
     assert.equal(ended!.after?.verdict, "met", "the continued job's run gets its after-job measure");
     assert.equal((await readFile(count, "utf8")).length, 2, "measured again after the job");
-    assert.equal(rows.get(job.id)!.archived, true, "and the job is archived once it ended");
+    assert.equal(rows.get(job.id)!.archived, false, "an ended dream job stays up to take pages until it is idle DREAM_KEEP_IDLE_MS");
+
+    clock.now = Date.parse("2026-11-09T11:41:00.000Z");
+    await duties.tick();
+    await duties.settled();
+    assert.equal(rows.get(job.id)!.archived, true, "and the job is archived once it is idle 60 min");
     assert.equal((await store.list(HARNESS))[0]!.lastRunAt, lastSlotAt, "the schedule stays where it was");
     duties.close();
   } finally { await rm(dir, { recursive: true, force: true }); }

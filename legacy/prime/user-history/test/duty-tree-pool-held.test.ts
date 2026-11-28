@@ -120,7 +120,9 @@ test("the duty runner archives the 17:52 job only after pi-pool lets go of its s
   await store.appendRun(CHAT, { duty: "d4", at: started, slot: started, trigger: "schedule", ms: 900, verdict: "missed",
     metrics: { wiki_problems: { value: 1, target: 0, op: "<=", met: false } }, summary: "wiki_problems 1", job: JOB });
   const duties = new Duties(store, { isChat: async () => true, now: r.now, tickMs: 0, node: process.execPath, log: line => r.lines.push(line),
-    jobs: { ...r.host, chat: async id => ({ id, name: "AI harness developer environment", cwd: dir, board: id }), start: async (_chat, name) => ({ id: `job-${name}`, name }) } });
+    // The root's last model reply came at 09:15Z, so at 10:20Z it is idle past DREAM_KEEP_IDLE_MS and no longer kept to take pages.
+    jobs: { ...r.host, chat: async id => ({ id, name: "AI harness developer environment", cwd: dir, board: id }), start: async (_chat, name) => ({ id: `job-${name}`, name }),
+      repliedSince: async (_job, since) => at("09:15:00") >= since } });
   const tick = async () => { await duties.tick(); await duties.settled(); };
   try {
     r.set("10:07:06", { root: summary(JOB.id, JOB.name, undefined, false), subagents: all(false), held: new Set(ids) });
