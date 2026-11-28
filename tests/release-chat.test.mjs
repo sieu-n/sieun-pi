@@ -11,8 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../scripts/release-chat.mjs");
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
 // A build control is <STEP>_MS, _WAIT (a file the step waits for), _FAIL, _FAIL_NAME or _HANG for the step it names: BOOT for the boot check in the release folder, TYPECHECK and
-// TEST for the old helper's in-release steps, TSC and SVELTE for the scoped type checks in the release folder, and SCOPED_TEST for the scoped tests
-// in the checkout, which take it from CHECKOUT.
+// TEST for the old helper's in-release steps, and SCOPED_TEST, TSC and SVELTE for the scoped tests and type checks in the release folder.
 const BUILD_CONTROL = /^(BOOT|TYPECHECK|TEST|SCOPED_TEST|TSC|SVELTE)_(MS|WAIT|FAIL|FAIL_NAME|HANG)$/;
 // Each step runs from the release folder it builds (id release-<sha7>) or from the checkout (id checkout), and appends what it ran to seen/steps.log.
 const BUILD_STEP = `import { connect } from "node:net";
@@ -207,8 +206,7 @@ function fixture(t) {
   const env = (args, extra = {}) => {
     const control = Object.fromEntries(Object.entries(extra).filter(([key]) => BUILD_CONTROL.test(key)));
     writeFileSync(path.join(dir, "controls", `${id(args[0])}.json`), JSON.stringify(control));
-    writeFileSync(path.join(dir, "controls", "checkout.json"), JSON.stringify(extra.CHECKOUT ?? {}));
-    const rest = Object.fromEntries(Object.entries(extra).filter(([key]) => !BUILD_CONTROL.test(key) && key !== "CHECKOUT"));
+    const rest = Object.fromEntries(Object.entries(extra).filter(([key]) => !BUILD_CONTROL.test(key)));
     return { ...cleanEnv, SIEUN_PI_HOSTS: path.join(dir, "no-hosts.json"), SIEUN_PI_CHAT_HOME: home, SIEUN_PI_CHAT_LAUNCHCTL: launchctl, SIEUN_PI_CHAT_SYSTEMCTL: launchctl, SIEUN_PI_CHAT_SERVICE_MANAGER: "launchd",
       SIEUN_PI_CHAT_URL: `http://127.0.0.1:${port}/`, SIEUN_PI_CHAT_HOLD_MS: "300", ...rest };
   };
@@ -1026,12 +1024,14 @@ test("after a failed scoped test the log names it, and the next waiter retries o
   f.write("legacy/prime/user-history/test/flaky.test.ts", "// flaky\n");
   const flaky = f.commit("flaky test");
   f.publish();
-  const failing = { CHECKOUT: { SCOPED_TEST_FAIL: "1", SCOPED_TEST_FAIL_NAME: "the shell came while the service thread was still importing" } };
+  const failing = { SCOPED_TEST_FAIL: "1", SCOPED_TEST_FAIL_NAME: "the shell came while the service thread was still importing" };
   const failed = f.release([flaky], failing);
   assert.equal(failed.status, 1, failed.stderr);
   assert.match(failed.stderr, /npm run --silent test:one -- --test-concurrency=20 --test-isolation=none test\/flaky\.test\.ts failed \(1\); failing tests: test\/flaky\.test\.ts: the shell came while the service thread was still importing\n/);
   assert.equal(JSON.parse(readFileSync(path.join(f.home, "build.failed"), "utf8")).sha, flaky);
   assert.equal(existsSync(path.join(f.home, id(flaky))), false);
+  // The flake passes on the retry, whose build of the tip reads that release's controls.
+  writeFileSync(path.join(f.dir, "controls", `${id(flaky)}.json`), "{}");
   const [waiter] = await queued(f, [[[f.c2]]]);
   assert.equal(waiter.status, 0, waiter.stderr);
   assert.match(waiter.stderr, new RegExp(`the last build, of ${flaky.slice(0, 7)}, failed on test/flaky\\.test\\.ts: the shell came while the service thread was still importing; trying origin main's tip ${flaky.slice(0, 7)} first`));
@@ -1052,7 +1052,7 @@ test("after a failed scoped test the log names it, and the next waiter retries o
   assert.notEqual(c6, c5);
 });
 
-test("a release runs the scoped tests of its range in the checkout and only tsc, svelte-check and the boot check in its release folder (c193)", { timeout: 120000 }, async (t) => {
+test("a release runs the scoped tests of its range, tsc, svelte-check and the boot check in its release folder and nothing in the checkout (c193)", { timeout: 120000 }, async (t) => {
   // Owner rule c193, 10-28: "Copying the repo to do the test: THIS MUST BE BANNED". Each release ran npm run typecheck and the whole
   // npm test of 592 files inside its release folder; on 10-28 from 02:52Z four releases queued 10 to 25 min each and every one failed on
   // load-timing tests their diffs did not touch.
@@ -1072,16 +1072,14 @@ test("a release runs the scoped tests of its range in the checkout and only tsc,
   const result = f.release([changed]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(f.current(), id(changed));
-  const app = path.join(f.repo, "legacy/prime/user-history");
   const ran = (sha) => f.steps().filter((entry) => entry.id === id(sha)).map((entry) => entry.step);
-  assert.deepEqual(ran(added), ["tsc", "svelte", "boot"]);
-  assert.deepEqual(ran(changed), ["tsc", "boot"]);
-  const checkout = f.steps().filter((entry) => entry.id === "checkout");
-  for (const entry of checkout) assert.equal(entry.cwd, app);
-  assert.deepEqual(checkout.map((entry) => [entry.step, entry.args.filter((arg) => !arg.startsWith("--"))]), [
-    ["scoped-test", ["test/other.test.ts", "test/thing.test.ts"]],
-    ["scoped-test", ["test/thing.test.ts"]],
+  assert.deepEqual(ran(added), ["scoped-test", "tsc", "svelte", "boot"]);
+  assert.deepEqual(ran(changed), ["scoped-test", "tsc", "boot"]);
+  assert.deepEqual(f.steps().filter((entry) => entry.step === "scoped-test").map((entry) => [entry.id, entry.args.filter((arg) => !arg.startsWith("--"))]), [
+    [id(added), ["test/other.test.ts", "test/thing.test.ts"]],
+    [id(changed), ["test/thing.test.ts"]],
   ]);
+  assert.deepEqual(f.steps().filter((entry) => entry.id === "checkout"), [], "no step runs in the checkout");
   assert.match(result.stderr, new RegExp(`${added.slice(0, 7)}\\.\\.${changed.slice(0, 7)} changes 2 file\\(s\\) of legacy/prime/user-history; scoped checks: 1 test file\\(s\\), tsc\\n`));
   assert.match(result.stderr, /boot check: the release answered http:\/\/127\.0\.0\.1:\d+\/ with 404/);
   assert.doesNotMatch(result.stderr, /npm run --silent (typecheck|test)\b(?!:)/);
@@ -1119,6 +1117,42 @@ if (bad.length) { console.error("type errors in " + bad.join(", ")); process.exi
   assert.equal(refused.status, 1, refused.stderr);
   assert.match(refused.stderr, /type errors in broken\.ts\n/);
   assert.match(refused.stderr, /npm run --silent typecheck:ts failed/);
+  assert.equal(f.current(), id(clean));
+});
+
+test("another session's uncommitted test or source edit in the checkout fails no scoped test, while a failing test in the commit still does", { timeout: 120000 }, (t) => {
+  // On 11-28 at 18:20Z the release of 1f4669c14 failed quiet-agents.test.ts and watch-minutes.test.ts in the checkout, on an AgentLine.groups
+  // field that only a d7 job's uncommitted mac-usable-watch.ts held.
+  const f = fixture(t);
+  assert.equal(f.release([f.c4]).status, 0);
+  const app = "legacy/prime/user-history";
+  // A test runner that, like node --test, judges the files of the folder it runs in: a test fails when the source it reads says so.
+  f.write(`${app}/run-tests.mjs`, `import { readFileSync } from "node:fs";
+const bad = process.argv.slice(2).filter((file) => !file.startsWith("--") && readFileSync(file, "utf8").includes("fails") || readFileSync("src/line.ts", "utf8").includes("groups"));
+if (bad.length) { console.log("✖ failing tests:\\n\\ntest at test/line.test.ts:1:1\\n✖ the line has no groups field (1ms)"); process.exit(1); }
+`);
+  const manifest = JSON.parse(readFileSync(path.join(f.repo, app, "package.json"), "utf8"));
+  manifest.scripts["test:one"] = "node run-tests.mjs";
+  f.write(`${app}/package.json`, JSON.stringify(manifest));
+  f.write(`${app}/src/line.ts`, "export const line = { gb: 1 };\n");
+  f.write(`${app}/test/line.test.ts`, 'import { line } from "../src/line.ts";\n');
+  const runner = f.commit("test runner");
+  f.write(`${app}/src/line.ts`, "export const line = { gb: 2 };\n");
+  const clean = f.commit("clean change");
+  f.publish();
+  assert.equal(f.release([runner]).status, 0);
+  f.write(`${app}/src/line.ts`, "export const line = { gb: 2, groups: [] };\n");
+  f.write(`${app}/test/line.test.ts`, 'import { line } from "../src/line.ts";\n// fails\n');
+  const released = f.release([clean]);
+  assert.equal(released.status, 0, released.stderr);
+  assert.equal(f.current(), id(clean));
+  f.git("add", "--", `${app}/src/line.ts`);
+  f.git("commit", "-q", "-m", "groups without a test change");
+  const broken = f.git("rev-parse", "HEAD");
+  f.publish();
+  const refused = f.release([broken]);
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /failing tests: test\/line\.test\.ts: the line has no groups field/);
   assert.equal(f.current(), id(clean));
 });
 

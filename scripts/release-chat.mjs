@@ -22,9 +22,9 @@ until then it makes that restart and installs those units (after --no-kickstart,
 Any other commit that does not descend from the live release's commit is refused, so a late release never rolls back a newer one. --rollback allows it.
 --rollback onto a release folder already built skips the origin check and needs no network, so a known-good release stays usable offline
 or when its commit was rebased off main. --rollback onto a commit not built yet is checked against origin like any release.
-Before it builds, the release runs the scoped tests in this checkout (--repo): the legacy/prime/user-history tests that reach a file changed
-since the live release's commit (scripts/release-chat-scope.mjs). A --rollback runs none. The release folder, which holds only the commit, runs tsc
-when a changed file is typed and svelte-check when one is a .svelte file, so another session's uncommitted edit in the checkout fails no release.
+The release folder, which git archive fills with only the commit, runs the scoped checks: the legacy/prime/user-history tests that reach a file
+changed since the live release's commit (scripts/release-chat-scope.mjs), tsc when a changed file is typed and svelte-check when one is a .svelte
+file, so another session's uncommitted edit in the checkout (--repo) fails no release. A --rollback runs none.
 It then writes the packed client and service bundles, and a boot check starts the service from the folder on a scratch port and data dir,
 waits until it answers GET /, and stops it.
 Those steps get PATH and the locale from this shell and a private HOME, TMPDIR and XDG dirs, so they see no agent socket, token, session dir or key.
@@ -300,19 +300,16 @@ function scope(repo, from, to) {
   return plan;
 }
 
-/** Runs the plan's tests in the checkout `repo`, which holds their fixtures and may hold other sessions' edits. */
-async function testScoped(repo, to, plan) {
+/**
+ * Runs the plan's tests in the release folder `app`, which holds exactly the commit, so another session's uncommitted edit in the shared checkout
+ * fails no release. On 11-28 at 18:20Z the release of 1f4669c14 failed quiet-agents.test.ts and watch-minutes.test.ts on an AgentLine.groups
+ * field that only a d7 job's working copy of mac-usable-watch.ts held. The folder is built from git archive for the bundles anyway, so the
+ * tests need no copy of the repo (c193).
+ */
+async function testScoped(app, plan, env) {
   if (!plan?.tests.length) return;
-  const app = join(repo, chatAppPath(repo));
-  const head = git(repo, ["rev-parse", "HEAD"]);
-  if (head && !contains(repo, head, to)) log(`the checkout's HEAD ${shortSha(head)} does not hold ${shortSha(to)}; the scoped tests run the checkout's files`);
-  const checks = mkdtempSync("/tmp/release-chat-");
-  try {
-    // One file runs with --test-isolation=none: under --test-force-exit the default isolation drops trailing cases (nodejs/node#64857, AGENTS.md rule 6).
-    await runNamingFailures("npm", ["run", "--silent", "test:one", "--", "--test-concurrency=20", ...(plan.tests.length === 1 ? ["--test-isolation=none"] : []), ...plan.tests], app, checkEnv(checks));
-  } finally {
-    rmSync(checks, { recursive: true, force: true });
-  }
+  // One file runs with --test-isolation=none: under --test-force-exit the default isolation drops trailing cases (nodejs/node#64857, AGENTS.md rule 6).
+  await runNamingFailures("npm", ["run", "--silent", "test:one", "--", "--test-concurrency=20", ...(plan.tests.length === 1 ? ["--test-isolation=none"] : []), ...plan.tests], app, env);
 }
 
 /**
@@ -400,6 +397,7 @@ async function build(options, home, sha, dir, plan = null) {
     }
     const app = join(scratch, appPath);
     const env = checkEnv(checks);
+    await testScoped(app, plan, env);
     typecheck(app, plan, env);
     // The packed client bundle, so the service start reads it instead of compiling it (6.5 s at a load of 50 on 10-18) while every shell waits.
     run("node", ["src/chat-assets-prebuild.mjs"], app, env);
@@ -862,7 +860,6 @@ async function main() {
       else {
         const live = liveRelease(home);
         const checks = scope(options.repo, options.rollback || !live ? null : releaseCommit(options.repo, resolve(home, live)), plan.sha);
-        await testScoped(options.repo, plan.sha, checks);
         await build(options, home, plan.sha, planDir, checks);
       }
     } catch (error) {
