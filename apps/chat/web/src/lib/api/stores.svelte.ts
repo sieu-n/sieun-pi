@@ -8,6 +8,7 @@
  */
 import { api, ApiError, attach, attachedFacts, dropAhead, isSoloRoom, reads, reportNotDelivered, roomOf, shownRef, takeOver, type Attached, type Read, type Wait } from "./client.ts";
 import { heldBoards, kept, restoreKept, STORED as KEPT_CACHE, type Kept } from "./kept.svelte.ts";
+import { agentStatusAfter } from "./agent-status.ts";
 import { heldImages } from "./held-images.ts";
 import { pageDb, type KeptPage } from "./page-db.ts";
 import { heldSends, type HeldSend } from "./held-sends.ts";
@@ -486,7 +487,8 @@ class Global {
         case "status": {
           const { conversation: id, status } = event;
           // A split agent's DM status counts its comm thread too, so only its work thread's own status moves the agent's.
-          this.agents = withStatus(this.agents, this.agents.find(a => a.id === id || a.thread === id || (a.room === id && !a.comm?.length)), status);
+          const agent = this.agents.find(a => a.id === id || a.thread === id || (a.room === id && !a.comm?.length));
+          this.agents = withStatus(this.agents, agent, agent ? agentStatusAfter(status, agent.id, this.jobs) : status);
           this.jobs = withStatus(this.jobs, this.jobsById.get(id), status);
           this.conversations = withStatus(this.conversations, this.conversationsById.get(id), status);
           boardsAhead(this.agents);
