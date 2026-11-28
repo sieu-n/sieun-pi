@@ -112,8 +112,12 @@ Every documentation page has these parts.
 5. A bullet list holds parallel items only, each one full sentence, and no bullet opens with a bold label.
 6. Numbered steps appear only where the reader does things in order.
 7. A flow or structure the page describes gets a mermaid diagram, and a screen it describes gets a screenshot.
-8. Every number a reader may question keeps its source on hover in a `<wiki-cite>` (c202), and every date is UTC.
-9. The page ends with links to the next pages, each named by its title.
+8. A page that names a set of things a service exposes, such as its API routes, its tables or its tools, lists each one by name, one bullet each, folded in `<details>` when the list is long.
+9. Every number a reader may question keeps its source on hover in a `<wiki-cite>` (c202), and every date is UTC.
+10. The page ends with links to the next pages, each named by its title.
+
+A diagram box or a count alone does not show such a set. On 2026-11-28 the owner read the API portal architecture page, whose diagram held one box named "v2 and MCP routes", and wrote (#dev-api-portal p62): "exposed api routes같은건 실제로 bullet point로 리스트업해줘. so i can get a grasp."
+API portal's [Architecture questions](wiki:agents/api-portal/architecture-questions.html) page now lists all 425 routes, one bullet each, in 26 folds under 5 groups, and each bullet is a sentence that opens with the route, such as "`GET /v1/jobs/{job_id}` is free and had 6,968 requests in 1 day."
 
 | `doc_kind`    | The reader                             | Sections, in order                                                                 |
 | ------------- | -------------------------------------- | ---------------------------------------------------------------------------------- |
