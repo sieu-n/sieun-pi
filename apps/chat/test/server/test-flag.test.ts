@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import type { AgentSummary, ConversationHeader, ConversationSummary, ForYouItem, LiveEvent, Room, SearchResult, Sidebar } from "../../web/src/lib/api/types.ts";
+import type { AgentConfig, AgentSummary, ConversationHeader, ConversationSummary, ForYouItem, LiveEvent, Room, SearchResult, Sidebar } from "../../web/src/lib/api/types.ts";
 import { FIXTURE_AGENTS as agents } from "../../server/fixture/seed.ts";
 import type { FixtureHost } from "../../server/host/fixture.ts";
 import type { ContentBlock } from "../../server/host/types.ts";
@@ -146,6 +146,19 @@ describe("a walk's test agent, test channel and test DM", () => {
     assert.deepEqual(post.mentions, [agents.vent]);
     assert.deepEqual(post.deliveries, []);
     for (const real of [agents.vent, plainAgent.id]) assert.equal(s.app.agents.record(real)!.comm?.[channel.id], undefined, `${real} got no comm thread for the test channel`);
+  });
+
+  test("a real agent's Threads list leaves out its comm thread in a test room, and the test agent's own list keeps it", async () => {
+    // Agent factory's Threads tab listed #blind-replies-1120070805tc and two more test channels on 11-29, from mentions before rule 8.
+    const old = (await s.send<Room>("POST", "/api/rooms", { kind: "channel", name: "walk-before-the-flag", members: [plainAgent.id] })).body;
+    await s.send("POST", `/api/c/${old.id}/send`, { text: "quiet, hello", requestId: "walk-old-1" });
+    await until(async () => s.app.agents.record(plainAgent.id)?.comm?.[old.id], Boolean);
+    const commRooms = async (id: string) => (await s.get<AgentConfig>(`/api/agents/${id}/config`)).swarm.commRooms.map(room => room.id);
+    await until(() => commRooms(plainAgent.id), ids => ids.includes(old.id));
+    assert.equal((await s.send("PATCH", `/api/rooms/${old.id}`, { test: true })).status, 200);
+    assert.ok(!(await commRooms(plainAgent.id)).includes(old.id));
+    assert.ok(!(await s.get<AgentSummary[]>("/api/agents")).find(a => a.id === plainAgent.id)!.comm?.some(c => c.room === old.id));
+    assert.ok((await commRooms(testAgent.id)).includes(channel.id));
   });
 
   test("PATCH /api/c/<dm> {test: true} turns an archived walk agent into a test agent, and no list shows it after", async () => {

@@ -515,8 +515,14 @@ export class Threads {
     return (isAgentId(id) || isRoomId(id)) ? this.agentRecords?.record(id)?.workThread ?? id : id;
   }
 
+  /**
+   * The agent's comm threads, one per room it talks in. A real agent's comm thread in a walk's test room is left out, as every owner list
+   * leaves the room out: until 11-29 a blind test agent's "@agent factory" gave agent factory comm threads in #blind-replies-* rooms, and
+   * its Threads tab listed them.
+   */
   private commRows(record: AgentRecord): NonNullable<AgentRows["comm"]> {
-    return Object.entries(record.comm ?? {}).map(([room, thread]) => ({ room, thread, ...(this.list.has(thread) ? { row: this.list.get(thread)! } : {}) }));
+    const shown = ([room]: [string, string]): boolean => record.test === true || !this.agentRecords?.store.isTest(room);
+    return Object.entries(record.comm ?? {}).filter(shown).map(([room, thread]) => ({ room, thread, ...(this.list.has(thread) ? { row: this.list.get(thread)! } : {}) }));
   }
 
   /** Whether the thread is an agent's comm thread, which no list shows (phase 4). */
