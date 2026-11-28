@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prune } from "./release-prune.mjs";
+import { owesRestart } from "./release-unit-start.mjs";
 
 const USAGE = `usage: node scripts/release-apps-chat.mjs <commit|release-id> [--rollback] [--no-restart] [--repo <dir>]
 
@@ -20,6 +21,8 @@ The rules follow scripts/release-chat.mjs.
 4. A commit the live release holds already ends as done once the unit's main process runs from the live release, and the lock's holder releases
    the newest commit a waiting release asked for when that one holds its own, so releases queued behind one lock start the unit once. When the
    main process runs from another release, as after a --no-restart release that took a waiting release's commit, the run starts the live one.
+   It also restarts the unit when systemd started it before its installed unit file was written, as after a --no-restart release that
+   installed a changed unit (scripts/release-unit-start.mjs).
 APPS_CHAT_RELEASE_HOME, APPS_CHAT_RELEASE_UNIT and APPS_CHAT_RELEASE_PORT point it at another release folder, unit and port, as the hand-over
 rig's release race does (apps/chat/scripts/handoff-rig/release-race.mjs); the defaults are the live ones.
 The build copies the commit with git archive, runs npm ci, the server typecheck and the fixture specs in apps/chat with a private HOME and TMPDIR,
@@ -284,13 +287,18 @@ function serving(home) {
   return { cwd, current: cwd !== null && cwd === want };
 }
 
+/** Whether systemd started the unit before its installed unit file was written, so the unit runs on settings the file no longer has. */
+const unitOwesRestart = () => owesRestart(UNIT, join(homedir(), ".config/systemd/user", UNIT));
+
 /**
  * Starts the release: a reload when the unit runs and its units did not change, so the running server hands the port to a successor and the
  * port never closes (apps/chat/server/handoff.ts), else a restart, during which calls wait in the socket's queue.
  */
 function startRelease(home, unitsChanged) {
   const handsOver = existsSync(join(homedir(), ".config/systemd/user", SOCKET));
-  const how = handsOver && !unitsChanged && isActive() ? "reload" : "restart";
+  const owed = !unitsChanged && unitOwesRestart();
+  if (owed) log(`${UNIT} was started before its installed unit file was written, so this release restarts it`);
+  const how = handsOver && !unitsChanged && !owed && isActive() ? "reload" : "restart";
   run("systemctl", ["--user", how, UNIT], home);
   return how;
 }
@@ -332,12 +340,14 @@ async function main() {
     const live = checkNewer(options.repo, home, sha, options.rollback);
     if (live) {
       const server = serving(home);
-      if (!options.restart || server.current) {
+      if (!options.restart || (server.current && !unitOwesRestart())) {
         log(`${sha.slice(0, 7)} is live already in ${live}`);
         console.log(live);
         return;
       }
-      log(`${sha.slice(0, 7)} is in ${live}, which current names, but ${UNIT}'s main process runs from ${server.cwd ?? "nothing"}; starting ${live}`);
+      log(server.current
+        ? `${sha.slice(0, 7)} is in ${live}, which ${UNIT}'s main process runs from; starting ${live} again`
+        : `${sha.slice(0, 7)} is in ${live}, which current names, but ${UNIT}'s main process runs from ${server.cwd ?? "nothing"}; starting ${live}`);
     }
     const own = live ? releaseCommit(options.repo, resolve(home, live)) : sha;
     let target = own;
