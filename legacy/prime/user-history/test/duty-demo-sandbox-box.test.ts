@@ -15,6 +15,7 @@ test("a Mac Tailscale lists offline gives a host_away output and no ssh", async 
   assert.equal(result.code, 0);
   const output = JSON.parse(result.text) as PrecheckOutput;
   assert.deepEqual(output.metrics, {});
+  assert.equal(output.n, 0);
   assert.equal(hostAwayOf(output), MAC_HOST);
 });
 
@@ -33,6 +34,8 @@ test("an ssh that times out on a Mac that answers no tailscale ping gives a host
     ssh: async () => ({ code: 255, stdout: "", stderr: "ssh: connect to host 100.66.173.18 port 22: Connection timed out" }),
   });
   assert.equal(result.code, 0);
-  assert.equal(hostAwayOf(JSON.parse(result.text) as PrecheckOutput), MAC_HOST);
+  const output = JSON.parse(result.text) as PrecheckOutput;
+  assert.equal(output.n, 0);
+  assert.equal(hostAwayOf(output), MAC_HOST);
   assert.match(result.stderr, /Connection timed out/);
 });
