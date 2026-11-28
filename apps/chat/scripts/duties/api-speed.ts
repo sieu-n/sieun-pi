@@ -6,7 +6,9 @@
  * window reads his newest FILL_CALLS on it from the log's older lines, else, with none in the log's last 72 h, an estimate from the
  * server's handler time plus his network p50 from his other tailnet lines (the handler time alone when fewer than MIN_NETWORK_LINES of
  * them carry a network time), and each metric says which in `metricSources`. A wait of his over 1 s that his route's p90 does not show is
- * a slow_call row. A box
+ * a slow_call row. A slow_api or slow_call row whose wait has a server line of the same call with `late` (request-log.ts) of at least half the
+ * wait says the server's loop stood still that long before the handler ran, and the seconds of the window in which a handler began over
+ * LOOP_FREEZE_MS behind a stall are one loop_freeze row. A box
  * browser's line, such as a job's walk, never sets a metric; its slowest routes are walk_slow_api rows apart. A call the screen did not
  * wait on says so in `bg` (request-log.ts): a read ahead of any view counts nowhere, and a refresh behind a page already on the screen
  * counts as a 0 ms wait. A client line's `net` is the
@@ -213,13 +215,68 @@ const WHO: Record<SpeedSource, string> = {
  * held by the page's main thread in long tasks (render, markdown, the hello lists), as GET /api/rooms was on 11-03 at 654 ms p50 against a
  * 7.2 ms handler; otherwise the network or the server held it.
  */
-export function finding(s: RouteSpeed): string {
+export function finding(s: RouteSpeed, frozen?: RequestTiming): string {
   const head = `${s.route} p90 ${s.p90} ms, p50 ${s.p50} ms, max ${s.max} ms over ${s.count} requests from ${WHO[s.src]}`;
+  const held = frozen ? `${stoodStill(frozen)} on its slowest call, so the server held that wait` : "the network or the server held the wait";
   const net = s.netP90 === undefined
     ? s.src === "server" ? "" : "; no line carries the network time yet, so read the server's line for this route beside it"
     : `; on the ${s.netCount} lines that carry the network time, the network and the server took p90 ${s.netP90} ms, p50 ${s.netP50} ms, so ${
-      s.p90 >= 2 * s.netP90 ? "the page's main thread held the rest in long tasks; trace a page load in the box Chrome to find them" : "the network or the server held the wait"}`;
+      s.p90 >= 2 * s.netP90 ? "the page's main thread held the rest in long tasks; trace a page load in the box Chrome to find them" : held}`;
   return `${head}${net}; the slowest was ${s.slowestPath}`;
+}
+
+/**
+ * How long before a client line's `at` its call can have ended at the server: the page posts its lines in a batch 10 s after the first of
+ * them (web client.ts `sendTimings`), and a batch that failed goes again 10 s later.
+ */
+const POSTED_WITHIN_MS = 25_000;
+
+/**
+ * The server's line of an owner's wait when its handler began behind a loop stall of at least half the wait (`late`, request-log.ts
+ * `LoopStalls.before`): the same method and path, ended in the POSTED_WITHIN_MS and the wait before the page posted its line. Such a call
+ * waited in its socket while the server's loop stood still, and its server line's own ms starts only when the handler runs: on 11-28, 34
+ * walk calls that waited 1.0 to 3.5 s behind the board clock had server lines of 1 to 219 ms (~/work/p155-sweep/rig-split.md), and this
+ * precheck read each such wait as "the network or the server held the wait".
+ */
+export function frozenBehind(t: RequestTiming, late: readonly RequestTiming[]): RequestTiming | undefined {
+  const wait = waitOf(t);
+  return late.filter(s => s.m === t.m && s.p === t.p && (s.late ?? 0) >= wait / 2 && s.at <= t.at + 1000 && s.at >= t.at - POSTED_WITHIN_MS - t.ms)
+    .sort((a, b) => (b.late ?? 0) - (a.late ?? 0))[0];
+}
+
+/** The owner's longest counted wait on `route` in `timings`. */
+const ownSlowest = (timings: readonly RequestTiming[], route: string): RequestTiming | undefined =>
+  timings.filter(t => sourceOf(t) === "tailnet" && counted(t) && `${t.m} ${t.r}` === route).reduce<RequestTiming | undefined>((a, b) => (a && waitOf(a) >= waitOf(b) ? a : b), undefined);
+
+const stoodStill = (s: RequestTiming): string => `the server's loop stood still ${Math.round(s.late ?? 0)} ms before the handler ran (the server's line at ${new Date(s.at).toISOString()})`;
+
+/**
+ * A handler that began this far behind a loop stall counts as a freeze. Before 99a06e4e7 each pass of the board clock held the loop 304 to
+ * 488 ms, and after it a pass held 21 to 41 ms in a replay on the live data, so a line over 300 ms is a hold that came back or a new one.
+ */
+export const LOOP_FREEZE_MS = 300;
+/** A new server process reads its state in its first minute: on 11-28 `late` read up to 1,802 ms 20 s after a start, and under 500 ms after the minute. */
+const AFTER_START_MS = 60_000;
+
+/**
+ * The window's loop freezes: the seconds in which a handler began over LOOP_FREEZE_MS behind a stall, outside the AFTER_START_MS after a
+ * start of the server (`restarts`), with the worst line and the second of the minute most of them fall on, since work on a timer freezes
+ * the loop at the same second each time (the board clock's pass did at seconds 10 and 40 on 11-28).
+ */
+export function loopFreezes(timings: readonly RequestTiming[], restarts: readonly number[]): { seconds: number; afterStart: number; worst: RequestTiming; second: number; onSecond: number } | undefined {
+  const began = (t: RequestTiming): number => t.at - t.ms;
+  const frozen = timings.filter(t => t.src === "server" && (t.late ?? 0) > LOOP_FREEZE_MS);
+  const starting = (t: RequestTiming): boolean => restarts.some(start => began(t) >= start && began(t) - start <= AFTER_START_MS);
+  const kept = frozen.filter(t => !starting(t));
+  if (!kept.length) return undefined;
+  const seconds = [...new Set(kept.map(t => Math.floor(began(t) / 1000)))];
+  const onSecond = new Map<number, number>();
+  for (const second of seconds) onSecond.set(second % 60, (onSecond.get(second % 60) ?? 0) + 1);
+  const [second, count] = [...onSecond].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]!;
+  return {
+    seconds: seconds.length, afterStart: new Set(frozen.filter(starting).map(t => Math.floor(began(t) / 1000))).size,
+    worst: kept.reduce((a, b) => ((b.late ?? 0) > (a.late ?? 0) ? b : a)), second, onSecond: count,
+  };
 }
 
 /** The routes a send of the owner's goes through: the post, its retry and the image upload it waits on. */
@@ -246,8 +303,8 @@ const fromBox = (t: RequestTiming): boolean => t.via === "local";
 const who = (t: RequestTiming): string => (t.via ? `${t.src} via ${t.via}` : t.src);
 
 /** A slow route's flagged excerpt: the owner's own wait with its network split, or the fallback reading with its source. */
-const slowExcerpt = (o: OwnerSpeed): string =>
-  o.speed.src === "tailnet" ? finding(o.speed) : `${o.route} p90 about ${o.p90} ms for the owner: ${o.source}; the slowest was ${o.speed.slowestPath}`;
+const slowExcerpt = (o: OwnerSpeed, frozen?: RequestTiming): string =>
+  o.speed.src === "tailnet" ? finding(o.speed, frozen) : `${o.route} p90 about ${o.p90} ms for the owner: ${o.source}; the slowest was ${o.speed.slowestPath}`;
 
 /**
  * The precheck's own GETs of one metric route against the live server, for a route no request of the window reached: the wall time of each
@@ -425,6 +482,13 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
     ["thread_open_p90_ms_replies", replies], ["thread_open_p90_ms", threadOpen], ["send_p90_ms", send]] as const) dated(key, o?.lastAt, o?.filled ? ownerLookback : windowMs);
   const failures = [...owners, ...hits.map(hit => hit.line)];
   if (failures.length) dated("failed_sends_24h", Math.max(...failures.map(t => t.at)), windowMs);
+  const late = timings.filter(t => t.src === "server" && (t.late ?? 0) > 0);
+  /** The server line the route's slowest wait of the owner's began behind, when a loop stall explains at least half of it. */
+  const frozenOn = (route: string): RequestTiming | undefined => {
+    const slowestWait = ownSlowest(timings, route);
+    return slowestWait && frozenBehind(slowestWait, late);
+  };
+  const freezes = loopFreezes(timings, restarts);
   return {
     n: timings.length,
     metrics,
@@ -444,12 +508,19 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
         excerpt: `${new Date(t.at).toISOString()} ${t.m} ${t.p} ${t.s ? `answered ${t.s}` : "never reached the server"} on the owner's page, logged ${Math.round((t.at - restart) / 100) / 10} s after the apps/chat restart or hand-over at ${new Date(restart).toISOString()}: ${t.err ?? "no reason logged"}`,
       })),
       ...probes.flatMap(p => ("error" in p ? [{ kind: "probe_failed", sig: `probe:${p.route}`, excerpt: `${p.route} has no value: a probe from the box at ${new Date(p.at).toISOString()} failed: ${p.error}` }] : [])),
-      ...slowest.map(o => ({ kind: "slow_api", sig: `${o.speed.src}:${o.route}`, excerpt: slowExcerpt(o) })),
-      ...slowCalls(timings, route => speedOf(route)?.p90).map(({ line: t, count }) => ({
+      ...slowest.map(o => ({ kind: "slow_api", sig: `${o.speed.src}:${o.route}`, excerpt: slowExcerpt(o, frozenOn(o.route)) })),
+      ...slowCalls(timings, route => speedOf(route)?.p90).map(({ line: t, count }) => ({ line: t, count, frozen: frozenBehind(t, late) })).map(({ line: t, count, frozen }) => ({
         kind: "slow_call", sig: `slow_call:${t.m} ${t.r}`,
         excerpt: `${new Date(t.at).toISOString()} ${t.m} ${t.p} waited ${waitOf(t)} ms on the owner's page${t.net === undefined ? "" : `, ${t.net} ms of it on the network`}, above the p90 of ${
-          speedOf(`${t.m} ${t.r}`)?.p90 ?? 0} ms its route reads${count > 1 ? `; ${count} of his waits on this route in the window passed ${SLOW_CALL_MS} ms` : ""}`,
+          speedOf(`${t.m} ${t.r}`)?.p90 ?? 0} ms its route reads${count > 1 ? `; ${count} of his waits on this route in the window passed ${SLOW_CALL_MS} ms` : ""}${frozen ? `; ${stoodStill(frozen)}` : ""}`,
       })),
+      ...(freezes ? [{
+        kind: "loop_freeze", sig: "loop_freeze",
+        excerpt: `a handler began over ${LOOP_FREEZE_MS} ms behind a stall of the server's loop in ${freezes.seconds} seconds of the window${
+          freezes.afterStart ? `, and in ${freezes.afterStart} more within ${AFTER_START_MS / 1000} s after a start of the server, which are left out` : ""}; the worst was ${
+          Math.round(freezes.worst.late ?? 0)} ms at ${new Date(freezes.worst.at - freezes.worst.ms).toISOString()} before ${freezes.worst.m} ${freezes.worst.p}; ${
+          freezes.onSecond} of the ${freezes.seconds} fall on second ${freezes.second} of a minute`,
+      }] : []),
       ...walkSlowest.map(s => ({ kind: "walk_slow_api", sig: `${s.src}:${s.route}`, excerpt: finding(s) })),
     ],
   };

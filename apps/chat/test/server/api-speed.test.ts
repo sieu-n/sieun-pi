@@ -579,6 +579,55 @@ test("a wait of the owner's over 1 s that his route's p90 hides is one slow_call
   ]]);
 });
 
+test("a slow wait whose server line began behind a loop stall of half the wait or more says the loop stood still, and the window's freezes are one row", () => {
+  const dir = tempDir();
+  mkdirSync(join(dir, "requests"));
+  const now = Date.UTC(2026, 10, 29, 2, 0);
+  const at = now - 3600_000;
+  const own = (r: string, ms: number, more: Record<string, unknown> = {}) => JSON.stringify({ at, src: "client", via: "tailnet", m: "GET", r, p: r, s: 200, ms, net: ms - 5, ...more });
+  // A server line ends about 10 s before the page posts its line of the same call; `began` is the second its handler started.
+  const server = (r: string, began: number, late: number | undefined, ms = 4) => JSON.stringify({ at: began + ms, src: "server", via: "tailnet", m: "GET", r, p: r, s: 200, ms, ...(late ? { late } : {}) });
+  const minute = Date.UTC(2026, 10, 29, 0, 30);
+  const start = Date.UTC(2026, 10, 29, 0, 40);
+  writeFileSync(join(dir, "requests", "2026-11-29.jsonl"), `${[
+    // GET /api/later: 20 fast waits and one of 2,900 ms whose server line began 2,650 ms behind a stall, 9 s before the page's post.
+    ...Array.from({ length: 20 }, () => own("/api/later", 220)), own("/api/later", 2900), server("/api/later", at - 9000, 2650),
+    // GET /api/hosts: its one wait of 2,400 ms has a server line with a stall of 400 ms, under half the wait.
+    own("/api/hosts", 2400), server("/api/hosts", at - 9000, 400),
+    // GET /api/pool: a wait of 1,800 ms whose only late server line of that path ended an hour before it.
+    ...Array.from({ length: 20 }, () => own("/api/pool", 200)), own("/api/pool", 1800), server("/api/pool", at - 3600_000, 1700),
+    // Freezes on a timer: three minutes in a row at second 40, one at second 7, and two in the minute after a start, which are left out.
+    server("/api/me", minute + 40_100, 450), server("/api/rooms", minute + 40_300, 420), server("/api/me", minute + 60_000 + 40_200, 480), server("/api/me", minute + 120_000 + 40_900, 310),
+    server("/api/me", minute + 180_000 + 7_000, 350), server("/api/me", start + 20_000, 1802), server("/api/me", start + 21_500, 900), server("/api/me", minute + 5_000, 300),
+  ].join("\n")}\n`);
+  const out = apiSpeed(dir, now, 24 * 3600_000, [], [start]);
+  const stood = (late: number, began: number) => `the server's loop stood still ${late} ms before the handler ran (the server's line at ${new Date(began + 4).toISOString()})`;
+  const rows = (kind: string) => out.flagged.filter(row => row.kind === kind).map(row => row.excerpt);
+  assert.deepEqual(rows("slow_call"), [
+    `${new Date(at).toISOString()} GET /api/later waited 2900 ms on the owner's page, 2895 ms of it on the network, above the p90 of 220 ms its route reads; ${stood(2650, at - 9000)}`,
+    `${new Date(at).toISOString()} GET /api/pool waited 1800 ms on the owner's page, 1795 ms of it on the network, above the p90 of 200 ms its route reads`,
+  ]);
+  const hosts = out.flagged.find(row => row.sig === "tailnet:GET /api/hosts")!.excerpt;
+  assert.match(hosts, /so the network or the server held the wait; the slowest was/);
+  // The route's slowest wait began behind the stall, so its slow_api row names it in place of "the network or the server".
+  const later = out.routes.find(s => s.src === "tailnet" && s.route === "GET /api/later")!;
+  assert.match(finding(later, JSON.parse(server("/api/later", at - 9000, 2650)) as RequestTiming), new RegExp(`, so ${stood(2650, at - 9000).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} on its slowest call, so the server held that wait; the slowest was`));
+  assert.match(finding(later), /so the network or the server held the wait/);
+  assert.deepEqual(rows("loop_freeze"), [
+    `a handler began over 300 ms behind a stall of the server's loop in 6 seconds of the window, and in 2 more within 60 s after a start of the server, which are left out; ` +
+      `the worst was 2650 ms at ${new Date(at - 9000).toISOString()} before GET /api/later; 3 of the 6 fall on second 40 of a minute`,
+  ]);
+  assert.deepEqual(Object.keys(out.metrics).filter(key => /freeze|late/.test(key)), [], "a freeze is a flagged row, not a metric");
+});
+
+test("a window with no handler behind a long stall has no loop_freeze row", () => {
+  const dir = tempDir();
+  mkdirSync(join(dir, "requests"));
+  const now = Date.UTC(2026, 10, 29, 2, 0);
+  writeFileSync(join(dir, "requests", "2026-11-29.jsonl"), `${[60, 300].map(late => JSON.stringify({ at: now - 60_000, src: "server", via: "tailnet", m: "GET", r: "/api/me", p: "/api/me", s: 200, ms: 3, late })).join("\n")}\n`);
+  assert.deepEqual(apiSpeed(dir, now, 24 * 3600_000).flagged.filter(row => row.kind === "loop_freeze"), []);
+});
+
 test("a red reading with no call of the owner's since the run before gets no push until his newest line leaves the 24 h window", () => {
   const dir = tempDir();
   mkdirSync(join(dir, "requests"));
