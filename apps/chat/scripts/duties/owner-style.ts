@@ -43,7 +43,8 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { holds, lastMeasured } from "./agent-memory.ts";
+import { lastMeasured } from "./agent-memory.ts";
+import { holds } from "./memory-ideal.ts";
 import { AgentStore } from "../../server/agent-store.ts";
 
 const DAY_MS = 86_400_000;

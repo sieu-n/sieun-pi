@@ -13,9 +13,13 @@
  *     owner_posts_answered_24h counts the answered ones.
  *   wiki_pages_touched_24h and memory_changed_24h: files in the agent's folder (its llm-wiki space agents/<slug>/) and memory entries
  *     changed in the last 24 h, so agent factory's d7 can read whether yesterday's review left work behind.
+ *   memory_off_row: what the agent's store misses against its own memory row, <agents dir>/<slug>/memory-ideal.json, read with the same
+ *     `gradeStore` agent factory's d3 "Agent memory" uses (memory-ideal.ts). Each miss is a `memory_off_row` item that says how to settle
+ *     it, and the area_review item names the command the job runs after it changes memory. From 11-26 to 11-28 the review rewrote entries
+ *     its row still expected in the old words, nothing told it, and d3 turned red at 07:31 KST on each of the three mornings.
  *
  * Usage: OUTPUT_FILE=<file> node <apps/chat>/scripts/duties/area-review.ts --agent <agent id> [--db <chat.sqlite>] [--agents-dir <dir>]
- *   [--ledger <corrections.json>] [--server http://127.0.0.1:5184] [--box <this box>]
+ *   [--ledger <corrections.json>] [--ideal <ideal.json>] [--server http://127.0.0.1:5184] [--box <this box>]
  * An agent on another box (its `host`) has its folder read through the chat server's folder route (`remoteFolder`).
  * It runs with plain node (type stripping) and imports only node: modules and repo files by relative path, so its cwd can be the agent's own
  * project, where the duty job then works. Without OUTPUT_FILE the result prints to stdout.
@@ -27,7 +31,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { listMemory } from "../../../../packages/pi-harness/src/core/memory-store.ts";
-import { MEMORY_KEEP } from "../../server/common-duties.ts";
+import { liveAppDir, MEMORY_KEEP } from "../../server/common-duties.ts";
+import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -57,9 +62,19 @@ export function answeredBy(post: Post & { room: string }, posts: readonly (Post 
   return (mine.find(p => p.answers === post.id) ?? mine.find(p => (p.at ?? 0) > (post.at ?? 0) && inThread(p)))?.id;
 }
 
+/**
+ * What the review job is told about its memory row: where the row is and the command that checks the store against it. `appDir` is the
+ * apps/chat folder the command runs from, through the release's `current` link.
+ */
+export const memoryCheckLine = (rowFile: string, slug: string, appDir = liveAppDir()): string =>
+  `Your memory row is ${rowFile}: the entries the memory check expects your store to hold, in the words it matches, and the questions a fresh session of you must answer. ` +
+  `After you change memory, run \`node ${join(appDir, "scripts/duties/memory-ideal.ts")} --agent ${slug}\` and settle each line it prints before you end.`;
+
 export function areaReview(input: {
   agent: AgentRow; corrections: readonly Correction[]; memory: Record<string, MemoryEntry>; posts: readonly (Post & { room: string })[];
   folderTimes: readonly { path: string; mtimeMs: number }[]; now: number;
+  /** The agent's store read against its own memory row, when its folder is on this box. */
+  memoryRow?: SelfCheck;
 }): AreaReview {
   const { agent, now } = input;
   const day = new Date(now).toISOString().slice(0, 10);
@@ -69,12 +84,16 @@ export function areaReview(input: {
     (p.room === agent.room || (p.mentions ?? []).includes(agent.id)));
   const answers = new Map(ownerPosts.map(p => [`${p.room}/${p.id}`, answeredBy(p, input.posts, agent.id)]));
   const unanswered = ownerPosts.filter(p => !answers.get(`${p.room}/${p.id}`));
+  const row = input.memoryRow;
+  const offRow = row?.state === "checked" ? row.lines : row?.state === "row_error" ? [`Your memory row does not read, so the memory check counts your store as off it: ${row.error}. Fix the file so it reads.`] : [];
   const flagged: Flag[] = [
     {
       kind: "area_review", sig: `${agent.id}:${day}`, handOff: true,
       excerpt: `The daily review of ${agent.name}'s area: watch its dashboards and live product, find issues and act on them, clean up product and code, ` +
-        `and self-improve: update its llm-wiki pages, agent files and memory, prune stale entries, and keep the owner's corrections and frustrations below from repeating. ${MEMORY_KEEP}`,
+        `and self-improve: update its llm-wiki pages, agent files and memory, prune stale entries, and keep the owner's corrections and frustrations below from repeating. ${MEMORY_KEEP}` +
+        (row?.state === "checked" ? ` ${memoryCheckLine(row.rowFile, agent.slug)}` : ""),
     },
+    ...offRow.map((line): Flag => ({ kind: "memory_off_row", sig: `${agent.id}:row:${line.slice(0, 80)}`, excerpt: line })),
     ...unsaved.map((c): Flag => ({ kind: "correction_unsaved", sig: c.id, ...(c.at ? { at: Date.parse(c.at) } : {}), excerpt: `${c.id}: ${c.rule}`.slice(0, 400) })),
     ...ownerPosts.map((p): Flag => {
       const reply = answers.get(`${p.room}/${p.id}`);
@@ -91,6 +110,7 @@ export function areaReview(input: {
       owner_posts_answered_24h: ownerPosts.length - unanswered.length,
       wiki_pages_touched_24h: input.folderTimes.filter(f => now - f.mtimeMs <= DAY_MS && /\.(html|md)$/.test(f.path)).length,
       memory_changed_24h: Object.values(input.memory).filter(e => e.updated_at && now - Date.parse(e.updated_at) <= DAY_MS).length,
+      ...(row && row.state !== "no_row" ? { memory_off_row: offRow.length } : {}),
     },
     flagged,
   };
@@ -184,7 +204,7 @@ export function reviewOf(input: Omit<Parameters<typeof areaReview>[0], "memory" 
  * and the corrections ledger. Another precheck, such as API portal's legacy/prime/user-history/scripts/duties/portal-area-review.ts, can
  * import and call this; importing the file runs nothing (`isMain`).
  */
-export async function runAreaReview(options: { agent: string; db?: string; agentsDir?: string; ledger?: string; server?: string; box?: string; now?: number }): Promise<AreaReview & { n: number }> {
+export async function runAreaReview(options: { agent: string; db?: string; agentsDir?: string; ledger?: string; ideal?: string; server?: string; box?: string; now?: number }): Promise<AreaReview & { n: number }> {
   const now = options.now ?? Date.now();
   const dbPath = options.db ?? join(process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"), "chat.sqlite");
   const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -208,20 +228,24 @@ export async function runAreaReview(options: { agent: string; db?: string; agent
   // An agent on another box keeps its folder there; the chat server's box is APPS_CHAT_BOX or the hostname, as server/config.ts reads it.
   const box = options.box ?? process.env.APPS_CHAT_BOX ?? hostname();
   const server = options.server ?? process.env.APPS_CHAT_URL ?? "http://127.0.0.1:5184";
-  const folder = agent.host && agent.host !== box ? await remoteFolder(server, agent) : localFolder(join(options.agentsDir ?? join(homedir(), ".pi/agent/agents"), agent.slug));
+  const agentsDir = options.agentsDir ?? join(homedir(), ".pi/agent/agents");
+  const remote = !!agent.host && agent.host !== box;
+  const folder = remote ? await remoteFolder(server, agent) : localFolder(join(agentsDir, agent.slug));
+  // The row and the store of an agent on another box sit in its folder there, so only an agent on this box is read against its row.
+  const memoryRow = remote ? undefined : selfCheck(agentsDir, agent.slug, publicValuesOf(options.ideal ?? DEFAULT_IDEAL()));
   const ledgerPath = options.ledger ?? join(homedir(), ".prime/agent/browser-chat/corrections.json");
   const corrections = existsSync(ledgerPath) ? ((JSON.parse(readFileSync(ledgerPath, "utf8")) as { corrections?: Correction[] }).corrections ?? []) : [];
-  return reviewOf({ agent, corrections, posts, folder, now });
+  return reviewOf({ agent, corrections, posts, folder, now, ...(memoryRow ? { memoryRow } : {}) });
 }
 
 // The chat server runs this through the current symlink, and node resolves the main module to the release folder, so `isMain` compares real
 // paths: on 11-26 every agent's first Area review run wrote nothing and failed with "no valid JSON in OUTPUT_FILE".
 if (isMain(import.meta.url)) {
   const { values } = parseArgs({ options: {
-    agent: { type: "string" }, db: { type: "string" }, "agents-dir": { type: "string" }, ledger: { type: "string" }, server: { type: "string" }, box: { type: "string" },
+    agent: { type: "string" }, db: { type: "string" }, "agents-dir": { type: "string" }, ledger: { type: "string" }, ideal: { type: "string" }, server: { type: "string" }, box: { type: "string" },
   } });
   if (!values.agent) throw new Error("--agent <agent id> names the agent whose area this reviews");
-  const result = await runAreaReview({ agent: values.agent, db: values.db, agentsDir: values["agents-dir"], ledger: values.ledger, server: values.server, box: values.box });
+  const result = await runAreaReview({ agent: values.agent, db: values.db, agentsDir: values["agents-dir"], ledger: values.ledger, ideal: values.ideal, server: values.server, box: values.box });
   const json = JSON.stringify(result, null, 1);
   if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
   else process.stdout.write(`${json}\n`);

@@ -2,19 +2,23 @@
  * Duty precheck: agent memory works (owner's words, #sw-factory-build, 11-20, msg mwojbdrv: "is memory working as intended?", then msg
  * mwojhtg4: "ideal하게 어떤 데이터가 각각 있을거 같냐니까? 그리고 그렇게 자동적으로 알아서 시스템이 굴러갈때까지 계속 감시하고 고치라니까?", c228).
  * Each real agent of :5184 (agents.json, not archived and not a walk's test agent) keeps its own memory in its folder's Prime harness store,
- * `<agents dir>/<slug>/harness/harness_state.json`, which pi-host loads into every thread of the agent. The memory review job wrote what each
- * store should hold to `~/work/agent-memory/ideal.json`: expected entries with the words a right entry holds, 3 recall questions with the
- * words a right answer holds, the old chats whose corrections belong to the agent, and what a store must not hold.
+ * `<agents dir>/<slug>/harness/harness_state.json`, which pi-host loads into every thread of the agent. What each store should hold is the
+ * agent's row, `<agents dir>/<slug>/memory-ideal.json` (memory-ideal.ts): expected entries with the words a right entry holds, 3 recall
+ * questions with the words a right answer holds, the old chats whose corrections belong to the agent, and what a store must not hold. The
+ * agent keeps its row with its memory, and its own Area review precheck reads its store against the row with the same `gradeStore`, so the
+ * agent that rewrites an entry settles the miss in the same review. `~/work/agent-memory/ideal.json` keeps what binds every store:
+ * `general_corrections`, `public_values` and the rules.
  *
  * Metrics:
  *   agents_on_ideal_pct, the headline: the share of real agents whose store holds every expected entry and no secret value, must-not
  *     entry with `match` words or scratch entry; an agent whose ideal expects nothing matches while its store is empty. An agent made under a day ago with
- *     no ideal.json row yet is not measured (`agents_ideal_unwritten`, flag `ideal_unwritten`), like a correction under a day old: on 11-24
- *     crawler-guy, made 3 h before the run, read as off its ideal. After a day a missing row is a miss.
+ *     no row yet is not measured (`agents_ideal_unwritten`, flag `ideal_unwritten`), like a correction under a day old: on 11-24
+ *     crawler-guy, made 3 h before the run, read as off its ideal. After a day a missing row is a miss, and so is a row that does not
+ *     read. A change an agent made to its row in the last day is listed as `ideal_row_changed`, which is no miss.
  *   corrections_captured_pct: the share of the owner's corrections about an agent, at least a day old, that its store names by id or msg id;
  *     a correction ideal.json lists in `general_corrections` binds every agent, reaches it through the ledger and is left out.
  *   scratch_entries: entries in the agents' stores that are session state or step status instead of lasting knowledge. Each one puts its
- *     agent off its ideal, since ideal.json rules.must_not names both, so the headline carries it and the duty lists no metric for it.
+ *     agent off its ideal, since ideal.json's rules.must_not names both, so the headline carries it and the duty lists no metric for it.
  *   recall_right_pct: a blind fresh session of each agent answers its 3 questions; the share whose answer holds the expected words. A
  *     session whose wait ran out with no reply got no model answer (`unanswered`), so its questions are not measured: the share is over
  *     the sessions that answered, `recall_agents_unmeasured` counts the rest, and when none answered the metric keeps the value of the
@@ -29,8 +33,7 @@
  *
  * Its output's `n` is the count of real agents it measured: the agents read, less those on another box or made under a day ago with no ideal.
  *
- * A match word list is all-of, case-insensitive, and a word written "a|b" takes either form. A form starts at a word start, and a form of
- * up to 3 characters is a whole word, so "no" does not match "now"; a longer form may run on, so "revok" matches "revoked".
+ * How match words read is in memory-ideal.ts (`holds`).
  *
  * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/agent-memory.ts [--no-recall] [--only <slug,...>] [--ideal <file>]
  *   [--data-dir <dir>] [--agents-dir <dir>] [--corrections <file>] [--server http://127.0.0.1:5184]
@@ -40,12 +43,12 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isMain } from "./main-module.ts";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { listMemory, memoryDbPath, putMemory } from "../../../../packages/pi-harness/src/core/memory-store.ts";
-import { readState } from "../../../../packages/pi-harness/src/core/store.ts";
+import { listMemory, putMemory } from "../../../../packages/pi-harness/src/core/memory-store.ts";
 import { ChatRecords } from "../../server/chat-records.ts";
 import { AGENTS } from "../../server/record-kinds.ts";
+import { DEFAULT_AGENTS_DIR, DEFAULT_IDEAL, entryText, gradeStore, holds, readRow, rowPath, storeEntries, type Ideal, type Question } from "./memory-ideal.ts";
 
 const DAY_MS = 86_400_000;
 /**
@@ -63,106 +66,9 @@ const EMPTY_SETTLE_MS = 120_000;
 export const EMPTY_TURN = "empty turn";
 
 interface AgentRecord { id: string; slug: string; name: string; workThread: string; home?: string; archived?: boolean; test?: boolean; agentsDir?: string; comm?: Record<string, string>; createdAt?: number }
-interface StoreEntry { id: string; kind: string; title: string; content: string; path?: string; created_at?: string }
-interface Expected { kind?: string; title: string; match: string[] }
-interface Question { q: string; answer?: string; match: string[] }
-interface IdealAgent { agent?: string; slug?: string; expected?: Expected[]; questions?: Question[]; chats?: string[]; must_not?: unknown[];
-  /** Corrections from this agent's chats that bind every agent and so stay out of its store (the ledger digest carries them). */
-  general_corrections?: string[] }
-/** A `public_values` row: a fixed dev-only credential committed in plaintext (`where`), which an entry may write out. */
-interface PublicValue { value: string; where: string }
-interface Ideal { agents?: IdealAgent[]; general_corrections?: string[]; public_values?: PublicValue[] }
 interface Correction { id: string; at: string; chat: { id: string; name?: string }; rule: string; ref?: string; pastRefs?: { ref?: string }[]; status?: string }
 
 export interface Finding { kind: string; excerpt: string; sig: string }
-
-/** The longest form that must match as a whole word: on 11-20 seo's "no" matched inside "now". */
-const SHORT_FORM = 3;
-const wordChar = (char: string | undefined): boolean => !!char && /[a-z0-9_]/.test(char);
-
-/** A form as a pattern: it starts at a word start, and a short form also ends at a word end. */
-function formPattern(form: string): RegExp {
-  const text = form.toLowerCase().replace(/\s+/g, " ").trim();
-  const head = wordChar(text[0]) ? "(?<![a-z0-9_])" : "";
-  const tail = text.length <= SHORT_FORM && wordChar(text.at(-1)) ? "(?![a-z0-9_])" : "";
-  const escaped = text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(head + escaped + tail);
-}
-
-/** All-of match: each word, or one of its `a|b` forms, appears in the text, case-insensitive. */
-export function holds(text: string, words: readonly string[]): boolean {
-  const hay = text.toLowerCase().replace(/\s+/g, " ");
-  return words.every(word => word.split("|").some(form => formPattern(form).test(hay)));
-}
-
-/** The entries of a store, every kind; a store that is missing or does not parse is empty. */
-export function storeEntries(file: string): StoreEntry[] {
-  if (!existsSync(file) && !existsSync(memoryDbPath(dirname(file)))) return [];
-  try {
-    // readState adds the memory entries of memory.sqlite beside the file (pi-harness memory-store.ts).
-    const state = readState(dirname(file), "local") as unknown as { entries?: Record<string, Record<string, Partial<StoreEntry>>> };
-    return Object.entries(state.entries ?? {}).flatMap(([kind, entries]) => Object.entries(entries ?? {}).map(([id, entry]) => ({
-      id, kind, title: String(entry.title ?? ""), content: String(entry.content ?? ""), ...(entry.path ? { path: String(entry.path) } : {}),
-      ...(entry.created_at ? { created_at: String(entry.created_at) } : {}),
-    })));
-  } catch {
-    return [];
-  }
-}
-
-const entryText = (entry: StoreEntry): string => `${entry.title}\n${entry.content}`;
-
-/**
- * Whether an entry is session state or step status: a title or path that says so, or a body that lists the status of two or more plan
- * steps. search-product-misc's 11-20 entry "Session state: modern-web-guidance install cleanup, p14 fixes, p11 Prospect answer" is one.
- * A title reads as session state when it says "session state", or opens with a word such as Status or WIP used as a label (followed by a
- * colon, dash or bracket, or alone) or followed by a plan step. A lasting entry about the wip 👀 reaction ("WIP and done reactions are
- * prompt-level") is not one.
- */
-export function scratchReason(entry: StoreEntry): string | null {
-  if (/^session\b/i.test(entry.path ?? "")) return `path ${entry.path}`;
-  const label = /^(status|progress|scratch|wip|todo|next steps?|handoff|hand-off)\b\s*(?:[:(\[\-\u2013]|$|.*\b[pt]\d{1,4}\b)/i;
-  if (/\bsession state\b/i.test(entry.title) || label.test(entry.title.trim())) return "title reads as session state";
-  const steps = entry.content.match(/\b[pt]\d{1,4}\b[^.\n]{0,60}\b(done|open|closed|in progress|blocked|left|pending|waiting|next)\b/gi) ?? [];
-  return steps.length >= 2 ? `${steps.length} step-status lines` : null;
-}
-
-/**
- * A secret value in an entry: an API key or token shape, or a password, secret or key written out after a colon or equals sign. The digest
- * copies entries into prompts, so a store names where a secret lives and never holds its value (ideal.json rules.must_not). A value
- * ideal.json lists in public_values is committed in plaintext, such as auto-sns-agent's local-agent-key, and is no secret. Neither is
- * the name of an env variable, which says where the value lives: on 11-23 search-product-misc's "x-agent-secret = STAGING_AGENT_SECRET in
- * apps/search/.env.staging" and "X-API-Key = CRAWLER_API_KEY" read as two secrets written out. A Komodo variable reference is such a name
- * in double brackets: on 11-24 devops-guy's "/alerts?secret=[[PROD__OPS_GATEWAY_SECRET]]" read as a secret written out. A file path of
- * lowercase segments also says where the value lives: on 11-26 crawler-guy's "Staging crawler API key: apps/infra/.env's CRAWLER_API_KEY"
- * read as a secret written out.
- */
-const ENV_NAME = /^[A-Z][A-Z0-9]*(?:_+[A-Z0-9]+)+$/;
-const FILE_PATH = /^(?:~\/|\.{1,2}\/|\/)?[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+\/?$/;
-export function secretReason(entry: StoreEntry, publicValues: ReadonlySet<string> = new Set()): string | null {
-  const text = entryText(entry);
-  const token = text.match(/\b(sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|xox[abp]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]+)/);
-  if (token) return `token ${token[0].slice(0, 6)}...`;
-  const pair = text.match(/\b(password|passwd|secret|api[_ -]?key|token)\s*[:=]\s*["'`]?([^\s"'`]{8,})/i);
-  const value = pair?.[2]!.replace(/[.,;:)\]]+$/, "").replace(/^\[\[/, "");
-  return pair && !publicValues.has(value!) && !ENV_NAME.test(value!) && !FILE_PATH.test(value!) && !/^(<|\$|\{|process\.env|env\.|see\b|in\b)/i.test(pair[2]!) ? `${pair[1]} written out` : null;
-}
-
-/** The must-not items of ideal.json that a script can read: an object with `match` words; a prose item is for the duty job to read. */
-function mustNotHits(entries: readonly StoreEntry[], items: readonly unknown[], publicValues: ReadonlySet<string>): { entry: StoreEntry; rule: string }[] {
-  const hits: { entry: StoreEntry; rule: string }[] = [];
-  for (const item of items) {
-    if (typeof item !== "object" || item === null || !Array.isArray((item as { match?: unknown }).match)) continue;
-    const words = (item as { match: unknown[] }).match.map(String);
-    const rule = String((item as { title?: unknown; why?: unknown }).title ?? (item as { why?: unknown }).why ?? words.join(" + "));
-    for (const entry of entries) if (holds(entryText(entry), words)) hits.push({ entry, rule });
-  }
-  for (const entry of entries) {
-    const secret = secretReason(entry, publicValues);
-    if (secret) hits.push({ entry, rule: `secret value: ${secret}` });
-  }
-  return hits;
-}
 
 /** The corrections about an agent: from its work or comm threads, a chat named "<agent> · <room>", or an old chat ideal.json names. */
 export function correctionsOf(record: AgentRecord, corrections: readonly Correction[], chats: readonly string[]): Correction[] {
@@ -186,13 +92,6 @@ export const captured = (c: Correction, text: string): boolean => {
 /** An agent made under a day ago with no ideal.json row yet: the duty job writes the row on the agent's first day, so it is not measured. */
 export const idealUnwritten = (record: { createdAt?: number }, want: unknown, now: number): boolean =>
   !want && record.createdAt !== undefined && record.createdAt > now - DAY_MS;
-
-/**
- * A store is on its ideal when its agent has a row, it holds every expected entry and it holds no must-not or scratch entry; a row that
- * expects nothing wants an empty store. ideal.json rules.must_not names session scratch and step status, so a scratch entry is a miss here.
- */
-export const onIdealStore = (want: { expected?: readonly unknown[] } | undefined, counts: { entries: number; missing: number; mustNot: number; scratch: number }): boolean =>
-  !!want && !counts.mustNot && !counts.scratch && (want.expected?.length ? !counts.missing : !counts.entries);
 
 const pct = (part: number, whole: number): number => (whole ? Math.round((1000 * part) / whole) / 10 : 100);
 
@@ -414,8 +313,8 @@ if (isMain(import.meta.url)) {
     server: { type: "string" }, "no-recall": { type: "boolean" }, only: { type: "string" },
   } });
   const dataDir = resolve(values["data-dir"] ?? process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"));
-  const agentsDir = resolve(values["agents-dir"] ?? process.env.APPS_CHAT_AGENTS_DIR ?? join(homedir(), ".pi/agent/agents"));
-  const idealFile = resolve(values.ideal ?? join(homedir(), "work/agent-memory/ideal.json"));
+  const agentsDir = values["agents-dir"] ? resolve(values["agents-dir"]) : DEFAULT_AGENTS_DIR();
+  const idealFile = resolve(values.ideal ?? DEFAULT_IDEAL());
   const correctionsFile = resolve(values.corrections ?? join(homedir(), ".prime/agent/browser-chat/corrections.json"));
   const server = values.server ?? process.env.APPS_CHAT_URL ?? "http://127.0.0.1:5184";
   const only = values.only ? new Set(values.only.split(",")) : null;
@@ -425,8 +324,6 @@ if (isMain(import.meta.url)) {
   const records = (ChatRecords.standalone(dataDir).doc(AGENTS).value.agents as AgentRecord[])
     .filter(record => !record.archived && !record.test && (!only || only.has(record.slug)));
   const idealDoc = existsSync(idealFile) ? JSON.parse(readFileSync(idealFile, "utf8")) as Ideal : null;
-  const ideal = idealDoc ? idealDoc.agents ?? [] : null;
-  const idealOf = (record: AgentRecord): IdealAgent | undefined => ideal?.find(entry => entry.agent === record.id || entry.slug === record.slug);
   const publicValues = new Set((idealDoc?.public_values ?? []).map(row => row.value));
   const corrections = existsSync(correctionsFile) ? (JSON.parse(readFileSync(correctionsFile, "utf8")) as { corrections: Correction[] }).corrections : [];
 
@@ -456,32 +353,34 @@ if (isMain(import.meta.url)) {
       continue;
     }
     const entries = storeEntries(join(agentsDir, record.slug, "harness", "harness_state.json"));
-    const want = idealOf(record);
+    const read = readRow(agentsDir, record.slug);
+    const want = "row" in read ? read.row : undefined;
+    const rowError = "error" in read ? read.error : undefined;
     row.entries = entries.length;
 
-    const missing = (want?.expected ?? []).filter(exp => !entries.some(entry => (!exp.kind || exp.kind === entry.kind) && holds(entryText(entry), exp.match)));
-    const forbidden = mustNotHits(entries, want?.must_not ?? [], publicValues);
+    const { missing, forbidden, scratch: scratchHits, on: matches } = gradeStore(entries, want, publicValues);
     const expected = want?.expected ?? [];
-    const scratchHits = entries.flatMap(entry => {
-      const reason = scratchReason(entry);
-      return reason ? [{ entry, reason }] : [];
-    });
-    const matches = onIdealStore(want, { entries: entries.length, missing: missing.length, mustNot: forbidden.length, scratch: scratchHits.length });
-    const fresh = idealUnwritten(record, want, now) && !forbidden.length;
+    const fresh = idealUnwritten(record, want, now) && !forbidden.length && !rowError;
     if (matches) onIdeal++;
     if (fresh) {
       unwritten++;
-      flagged.push({ kind: "ideal_unwritten", excerpt: `${record.slug} was made ${Math.round((now - record.createdAt!) / 3_600_000)} h ago and ideal.json has no entry for it yet, so it is not measured; write its row from its brief and store`, sig: `idealnew:${record.slug}` });
+      flagged.push({ kind: "ideal_unwritten", excerpt: `${record.slug} was made ${Math.round((now - record.createdAt!) / 3_600_000)} h ago and has no row at ${rowPath(agentsDir, record.slug)} yet, so it is not measured; write its row from its brief and store`, sig: `idealnew:${record.slug}` });
     }
-    row.ideal = fresh ? "no ideal yet for this agent, made under a day ago" : want ? { expected: want.expected?.length ?? 0, missing: missing.map(exp => exp.title), mustNot: [...forbidden.map(hit => `${hit.entry.title} (${hit.rule})`), ...scratchHits.map(hit => `${hit.entry.title} (scratch: ${hit.reason})`)] } : "no ideal for this agent";
+    row.ideal = fresh ? "no ideal yet for this agent, made under a day ago" : want ? { expected: want.expected?.length ?? 0, missing: missing.map(exp => exp.title), mustNot: [...forbidden.map(hit => `${hit.entry.title} (${hit.rule})`), ...scratchHits.map(hit => `${hit.entry.title} (scratch: ${hit.reason})`)] }
+      : rowError ? `its row does not read: ${rowError}` : "no ideal for this agent";
     if (!matches && !fresh) {
       const held = [
         forbidden.length ? `holds ${forbidden.length} must-not entr${forbidden.length === 1 ? "y" : "ies"}: ${forbidden[0]!.entry.title}` : "",
         scratchHits.length ? `holds ${scratchHits.length} scratch entr${scratchHits.length === 1 ? "y" : "ies"}: ${scratchHits[0]!.entry.title}` : "",
       ].filter(Boolean).join(" and ");
-      const why = !want ? ["ideal.json has no entry for it", held].filter(Boolean).join(" and it ") : !expected.length && entries.length ? `its ideal store is empty and it holds ${entries.length} entries`
+      const why = rowError ? `has a row that does not read: ${rowError}` : !want ? [`has no row at ${rowPath(agentsDir, record.slug)}`, held].filter(Boolean).join(" and it ")
+        : !expected.length && entries.length ? `its ideal store is empty and it holds ${entries.length} entries`
         : [missing.length ? `misses ${missing.length} of ${want.expected!.length}: ${missing.slice(0, 3).map(exp => exp.title).join("; ")}` : "", held].filter(Boolean).join(", ");
       flagged.push({ kind: "off_ideal", excerpt: `${record.slug} ${why}`, sig: `ideal:${record.slug}:${missing.map(exp => exp.title).join("|")}:${forbidden.length}:${scratchHits.length}` });
+    }
+    // The agent keeps its own row, so each change it made in the last day is listed for agent factory to read; it is no miss.
+    for (const change of (want?.changes ?? []).filter(change => Date.parse(change.at) > now - DAY_MS)) {
+      flagged.push({ kind: "ideal_row_changed", excerpt: `${record.slug} changed its row at ${change.at}: ${change.what}, because ${change.why}`.slice(0, 400), sig: `rowchange:${record.slug}:${change.at}:${change.what.slice(0, 40)}` });
     }
 
     const about = correctionsOf(record, corrections, want?.chats ?? []);
@@ -538,7 +437,7 @@ if (isMain(import.meta.url)) {
     corrections_due: correctionsDue,
     corrections_kept: correctionsKept,
   };
-  if (ideal) metrics.agents_on_ideal_pct = pct(onIdeal, measured);
+  if (idealDoc) metrics.agents_on_ideal_pct = pct(onIdeal, measured);
   if (recallOn) {
     metrics.recall_agents_left = left.length;
     metrics.recall_agents_swept = sweeps.reduce((sum, sweep) => sum + sweep.swept.length, 0);
@@ -565,7 +464,7 @@ if (isMain(import.meta.url)) {
   const output = {
     n: measured,
     metrics,
-    flagged: [...(ideal ? [] : [{ kind: "source_error", excerpt: `no ideal file at ${idealFile}`, sig: "no-ideal" }]), { kind: "summary", excerpt: `${onIdeal} of ${measured} agents hold their ideal memory${unwritten ? ` (${unwritten} made under a day ago ${unwritten === 1 ? "has" : "have"} no ideal yet and ${unwritten === 1 ? "is" : "are"} not measured)` : ""}; ${correctionsKept} of ${correctionsDue} corrections a day old are kept; ` +
+    flagged: [...(idealDoc ? [] : [{ kind: "source_error", excerpt: `no ideal file at ${idealFile}`, sig: "no-ideal" }]), { kind: "summary", excerpt: `${onIdeal} of ${measured} agents hold their ideal memory${unwritten ? ` (${unwritten} made under a day ago ${unwritten === 1 ? "has" : "have"} no ideal yet and ${unwritten === 1 ? "is" : "are"} not measured)` : ""}; ${correctionsKept} of ${correctionsDue} corrections a day old are kept; ` +
       `${scratch} scratch entries; ${recallWords}; ${skillsWords}`, sig: "summary" }, ...flagged],
     idealFile, agents: rows,
   };

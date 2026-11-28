@@ -23,7 +23,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { call, captured, EMPTY_TURN, emptyTurn, finishedReply, holds, idealUnwritten, lastMeasuredRecall, onIdealStore, recall, recallCount, scratchReason, secretReason, splitAnswers, sweepRecallAgents, unanswered } from "../../scripts/duties/agent-memory.ts";
+import { call, captured, EMPTY_TURN, emptyTurn, finishedReply, idealUnwritten, lastMeasuredRecall, recall, recallCount, splitAnswers, sweepRecallAgents, unanswered } from "../../scripts/duties/agent-memory.ts";
+import { holds, onIdealStore, scratchReason, secretReason } from "../../scripts/duties/memory-ideal.ts";
 
 const ask = { kind: "message", text: "Quick questions" };
 
@@ -368,7 +369,9 @@ test("the precheck writes n, the real agents it measured, beside its metrics", (
       agent("ag_a"), agent("ag_mac", { agentsDir: "/Users/x/.pi/agent/agents" }), agent("ag_new", { createdAt: Date.now() }),
       agent("ag_walk", { test: true }), agent("ag_old", { archived: true }),
     ] }));
-    writeFileSync(join(dir, "ideal.json"), JSON.stringify({ agents: [{ agent: "ag_a", expected: [] }] }));
+    mkdirSync(join(dir, "agents", "a"), { recursive: true });
+    writeFileSync(join(dir, "agents", "a", "memory-ideal.json"), JSON.stringify({ agent: "ag_a", expected: [] }));
+    writeFileSync(join(dir, "ideal.json"), JSON.stringify({ general_corrections: [] }));
     writeFileSync(join(dir, "corrections.json"), JSON.stringify({ corrections: [] }));
     const out = join(dir, "out.json");
     execFileSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../../scripts/duties/agent-memory.ts"), "--no-recall", "--data-dir", join(dir, "data"),
