@@ -13,7 +13,7 @@ import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AgentHostState, AgentId, AgentSummary, RunStatus, ThinkingLevel } from "../web/src/lib/api/types.ts";
 import { AGENT_REF_DOC, agentRef, commRef, sameRef, type AgentRef } from "./agent-folder.ts";
-import { freeSlug, isUntitled, type AgentRecord, type AgentStore, type RoomId } from "./agent-store.ts";
+import { freeSlug, isGroupRoom, isUntitled, type AgentRecord, type AgentStore, type RoomId } from "./agent-store.ts";
 import { DEFAULT_MODEL, DEFAULT_THINKING, type Config } from "./config.ts";
 import type { CreateOptions, DurableThread, Host, TreeNode } from "./host/types.ts";
 import { isSealed } from "./disk.ts";
@@ -462,7 +462,8 @@ export class Agents {
   /**
    * Names and archived flags follow the work threads; answers whether a record changed. A walk's test agent that gets archived loses its
    * folder in this box's agents dir, which the wiki shows as `agents/<slug>/`: by 11-25, 511 of the 536 folders there belonged to test
-   * agents, and the owner called the tree "full of slop" (#sw-factory-build p237). A real agent keeps its folder on archive.
+   * agents, and the owner called the tree "full of slop" (#sw-factory-build p237). A real agent keeps its folder on archive. The test
+   * rooms the test agent was in are archived with it once no member of theirs is left to answer (`archiveSpentRooms`).
    */
   follow(rows: ReadonlyMap<string, DurableThread>): boolean {
     let changed = false;
@@ -475,6 +476,7 @@ export class Agents {
         record.archived = row.archived;
         const room = this.store.rooms.rooms.find(r => r.id === record.room);
         if (room) room.archived = row.archived;
+        if (record.test && row.archived) this.archiveSpentRooms(record);
         changed = true;
       }
     }
@@ -484,6 +486,18 @@ export class Agents {
       this.store.saveRooms();
     }
     return changed;
+  }
+
+  /**
+   * Archives each test channel and test Solo room the archived test agent `record` is a member of, once no test agent in it is left unarchived: a
+   * walk ends with the archive of its agents, and a test room wakes no other agent (group-rooms.ts rule 8). blind-replies.mjs archived its agent and never its
+   * channel, so on 11-29 the rooms store held 405 open channels named blind-replies-*.
+   */
+  private archiveSpentRooms(record: AgentRecord): void {
+    for (const room of this.store.rooms.rooms) {
+      if (!isGroupRoom(room) || !room.test || room.archived || !room.members.some(m => m.agent === record.id)) continue;
+      if (!room.members.some(m => { const member = this.record(m.agent); return member?.test === true && !member.archived; })) room.archived = true;
+    }
   }
 
   /**

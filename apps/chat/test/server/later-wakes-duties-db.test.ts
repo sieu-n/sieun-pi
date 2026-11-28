@@ -15,7 +15,7 @@ import { FIXTURE_AGENTS as agents, FIXTURE_IDS as ids } from "../../server/fixtu
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { seedFixture } from "../../server/fixture/seed.ts";
 import { owedWakesOf } from "../../server/wakes-db.ts";
-import { start, type Running } from "./helpers.ts";
+import { start, until, type Running } from "./helpers.ts";
 
 const KINDS = "later,wakes,duties,board-writes";
 let kept: string | undefined;
@@ -87,4 +87,25 @@ test("a boot imports the JSON files once, the records survive a restart, and an 
   const owed = await owedWakesOf(dataDir, Date.now());
   process.env.APPS_CHAT_DB_KINDS = KINDS;
   assert.deepEqual(owed.map(wake => wake.note).filter(note => ["a", "b", "z"].includes(note)), ["b"]);
+});
+
+test("an archived test agent's duties row and its exported file are removed by the board clock, and the next boot brings neither back", async () => {
+  let s = await boot([]);
+  const made = (await s.send<{ id: string; thread: string }>("POST", "/api/agents", { name: "duty row probe", test: true })).body;
+  const file = join(dataDir, "agents", made.id, "duties.json");
+  await s.app.boards.db.duties.written();
+  await until(async () => existsSync(file), Boolean);
+  assert.equal((await s.send("PATCH", `/api/c/${made.thread}`, { archived: true })).status, 200);
+  await until(async () => s.app.agents.record(made.id)?.archived, Boolean);
+  await s.app.boards.tick();
+  assert.equal(s.app.boards.dutiesKept(made.id), undefined);
+  assert.equal(existsSync(join(dataDir, "agents", made.id)), false);
+  await s.close();
+
+  const lines: string[] = [];
+  s = await boot(lines);
+  assert.deepEqual(imports(lines), [], lines.join("\n"));
+  assert.equal(s.app.boards.dutiesKept(made.id), undefined);
+  assert.equal(existsSync(file), false);
+  await s.close();
 });

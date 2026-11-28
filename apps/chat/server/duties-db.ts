@@ -8,7 +8,7 @@
  * file's key order stays the code's. The precheck files in the `duties/` folder beside it (state, outputs, findings) stay files, since
  * the precheck scripts write them by path and duty jobs read them by path.
  */
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { DutyFile } from "./boards.ts";
@@ -76,6 +76,8 @@ export interface DutyStore {
   get(path: string): DutyFile;
   /** Stores the file at `path`; the promise settles once it is stored. */
   save(path: string, file: DutyFile): Promise<void>;
+  /** Drops the file at `path`, so `peek` finds none; the promise settles once it is gone. */
+  remove(path: string): Promise<void>;
   /** Settles once every save so far is stored. */
   written(): Promise<void>;
 }
@@ -94,6 +96,10 @@ export class DutyJsonFiles implements DutyStore {
 
   async save(path: string, file: DutyFile): Promise<void> {
     writeJson(join(this.dataDir, path), file);
+  }
+
+  async remove(path: string): Promise<void> {
+    rmSync(join(this.dataDir, path), { force: true });
   }
 
   async written(): Promise<void> {}
@@ -130,6 +136,14 @@ export class DutyFiles implements DutyStore {
     const body = JSON.stringify(file);
     this.files.set(path, JSON.parse(body) as DutyFile);
     const done = this.chat.write([{ sql: "INSERT OR REPLACE INTO duties_files (path, body) VALUES (?, ?)", params: [path, body] }], `duties ${path}`);
+    this.move.touch(path);
+    return done;
+  }
+
+  /** Deletes the row at `path`; its export then finds no row and removes the file (json-move.ts `dump`). */
+  remove(path: string): Promise<void> {
+    this.files.delete(path);
+    const done = this.chat.write([{ sql: "DELETE FROM duties_files WHERE path = ?", params: [path] }], `duties ${path}`);
     this.move.touch(path);
     return done;
   }

@@ -9,7 +9,7 @@
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import type { AgentSummary, BoardOp, BoardRow, BoardView, BoardWrite, ChatBoard, CheckInPatch, CheckInView, DutyAction, DutyRow, DutyView, ForYouItem, PlanItem } from "../web/src/lib/api/types.ts";
 import { applyBoardOp, BOARD_PREFIX, emptyBoard, idsTop, needsGo, nextIds, parseBoard, parseBoardOps, stepGo } from "../web/src/lib/api/shared/chat-board.ts";
 import { snoozed, waitingAsks } from "../web/src/lib/api/shared/snooze.ts";
@@ -1754,6 +1754,22 @@ export class Boards {
       }
     }
     void this.owners.tick(now).catch(error => this.log(`owners tick failed: ${String(error)}`));
+    this.dropArchivedTests();
+  }
+
+  /**
+   * Removes what the data dir keeps for each archived test agent: its duties file, which holds the paused Area review every new agent gets
+   * (app.ts `commonDuties`), and the folder beside it. Nothing removed them before 11-29, when 480 of the 508 folders under `agents/` and
+   * 440 of the 541 duties files belonged to archived test agents. It runs on each pass, so a file a late turn wrote again goes too.
+   */
+  private dropArchivedTests(): void {
+    for (const record of this.agents.list()) {
+      if (!record.test || !record.archived) continue;
+      const key = this.dutiesKey(record.id);
+      if (this.db.duties.peek(key) === undefined) continue;
+      void this.db.duties.remove(key).catch(error => this.log(`duties of test agent ${record.id} were not removed: ${String(error)}`));
+      rmSync(dirname(join(this.store.dir, key)), { recursive: true, force: true });
+    }
   }
 
   /**
