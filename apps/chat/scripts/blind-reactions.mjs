@@ -5,7 +5,7 @@
  * on 11-20 in #sw-factory-build: "시작하면서 눈까리 붙였으면 끝났을 떄 떼야지 / 체크도 남발하지 마 제발 the final outcome should ALWAYS act
  * like a Slack thread".
  *
- *   node apps/chat/scripts/blind-reactions.mjs [--rooms channel,dm] [--cwd <project>] [--host <box>] [--out <file.jsonl>] [--server http://127.0.0.1:5184]
+ *   node apps/chat/scripts/blind-reactions.mjs [--rooms channel,dm] [--cwd <project>] [--task <text>] [--host <box>] [--out <file.jsonl>] [--server http://127.0.0.1:5184]
  *
  * In each room the owner posts a task that needs the work thread, then a question while the task runs, then "ok thanks" on the answer.
  * 1. The task and the question each get the agent's 👀 while it works on them, then one reply that answers that post (in a channel, in
@@ -27,7 +27,7 @@
 import { appendFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-const { values } = parseArgs({ options: { rooms: { type: "string" }, cwd: { type: "string" }, host: { type: "string" }, out: { type: "string" }, server: { type: "string" } } });
+const { values } = parseArgs({ options: { rooms: { type: "string" }, cwd: { type: "string" }, task: { type: "string" }, host: { type: "string" }, out: { type: "string" }, server: { type: "string" } } });
 const server = values.server ?? "http://127.0.0.1:5184";
 const kinds = (values.rooms ?? "channel,dm").split(",").map(k => k.trim()).filter(Boolean);
 const TASK_MS = 25 * 60_000;
@@ -53,7 +53,8 @@ const statusMark = text => [...text.replace(/```[\s\S]*?```|`[^`\n]*`/g, "").mat
 const CHECK = "✅";
 
 /** The owner's kinds of posts from #sw-factory-build on 11-20: a task with a result to come, a question while it runs, and a thanks. */
-const TASK = "can you run the apps/chat server tests for reactions and emoji and tell me if they pass?";
+/** `--task` gives another task for a run in a `--cwd` with no test suite, such as one a read of its files answers. */
+const TASK = values.task ?? "can you run the apps/chat server tests for reactions and emoji and tell me if they pass?";
 const QUESTION = "where does the chat server keep an image I attach in a room?";
 const THANKS = "ok thanks";
 

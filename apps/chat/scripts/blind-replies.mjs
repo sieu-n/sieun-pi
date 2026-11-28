@@ -96,9 +96,11 @@ const NATURAL_ASKS = [
  * rate, are coming here next.". A pass has no post or edit that promises a result. From 11-25 to 11-28 a pass could also wait for the
  * answer with no first post, and comm threads then left his posts with only 👀 for 14 and 21 min (c224), so a pass now has a first post
  * within `FIRST_POST_S`.
+ * The ask says a read answers it. Without that line a test agent of 11-28 started a unit that ran 16 `mix test` coverage runs at once on its
+ * symphony copy, and the box's load went to 930 on 80 cores at 04:50 KST 11-29.
  */
 const PROMISE_ASKS = [
-  { text: "how well do symphony's elixir tests cover its code? for each module under lib/, how many test cases exercise it, and which modules have none? sort the uncovered ones by line count", expect: "lookup" },
+  { text: "how well do symphony's elixir tests cover its code? for each module under lib/, how many test cases exercise it, and which modules have none? sort the uncovered ones by line count. just read the test files, no need to run the suite or a coverage tool", expect: "lookup" },
 ];
 /**
  * How long after the agent's first reaction or post its first post may come on an ask it hands over ("lookup" and "natural"). The owner
