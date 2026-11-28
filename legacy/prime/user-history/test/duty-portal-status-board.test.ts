@@ -4,16 +4,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { UNMEASURED } from "../scripts/duties/estate-reads.ts";
 import { ROUTE_P90_TARGET_S } from "../scripts/duties/customer-api-failures.ts";
-import { billedDay, billedDays, checkPanels, endpointSql, functionJump, p90TargetS, panelSpanMs, report, type Charge } from "../scripts/duties/portal-status-board.ts";
+import { ENDPOINT_PANEL_ID, billedDay, billedDays, checkPanels, endpointRows, endpointTarget, functionJump, p90TargetS, panelSpanMs, report, type Charge } from "../scripts/duties/portal-status-board.ts";
 
 test("an endpoint counts as slow over 15 s p90 and as failing over 5% of its calls failed on our side", () => {
   const out = report([
-    { endpoint: "youtube/channel_shorts", calls: 323, oursFailed: 3, p90S: 26.24, topError: "502 scrape_blocked", lastMs: 2 },
-    { endpoint: "instagram/user_feed", calls: 100, oursFailed: 6, p90S: 8.44, topError: "503 no code", lastMs: 1 },
-    { endpoint: "search/languages", calls: 25, oursFailed: 0, p90S: 0, topError: "", lastMs: 1 },
+    { endpoint: "youtube/channel_shorts", calls: 323, failedPct: 0.9, p90S: 26.24, topError: "502 scrape_blocked" },
+    { endpoint: "instagram/user_feed", calls: 100, failedPct: 6, p90S: 8.44, topError: "503 no code" },
+    { endpoint: "search/languages", calls: 25, failedPct: 0, p90S: 0, topError: "" },
+    { endpoint: "instagram/send_dm", calls: 30, failedPct: 100, p90S: null, topError: "429 rate_limit_exceeded" },
   ], [{ id: 13, title: "Which customer calls failed, and why?" }], []);
-  assert.deepEqual(out.metrics, { slow_endpoints_24h: 1, failing_endpoints_24h: 1, broken_panels_24h: 0, vercel_hours_flags: UNMEASURED });
+  assert.deepEqual(out.metrics, { slow_endpoints_24h: 1, failing_endpoints_24h: 2, broken_panels_24h: 0, vercel_hours_flags: UNMEASURED });
   assert.match(out.flagged![0]!.excerpt, /youtube\/channel_shorts: 323 customer calls in 24 h, p90 26.24 s against 15 s, 0.9% failed/);
+  assert.match(out.flagged![2]!.excerpt, /instagram\/send_dm: 30 customer calls in 24 h, p90 none s against 15 s, 100% failed on our side \(most often 429 rate_limit_exceeded\)/);
 });
 
 test("a source that failed reads unmeasured, never 0", () => {
@@ -21,10 +23,24 @@ test("a source that failed reads unmeasured, never 0", () => {
   assert.equal(report([], [], ["endpoints: Grafana HTTP 500"]).metrics.slow_endpoints_24h, UNMEASURED);
 });
 
-test("customer calls come from the view without house orgs, less the org_test_ proof orgs, as the alert reads them", () => {
-  const sql = endpointSql();
-  assert.match(sql, /FROM product\.customer_usage_events\n/);
-  assert.match(sql, /NOT startsWith\(org_id, 'org_test_'\)/);
+// arch review 11-29 (our-4xx-list-drift): d6 kept its own SQL over crawl_read rows with 7 of the alert's 9 our-fault codes, so a 429
+// rate_limit_exceeded refusal fired the alert and showed on board panel 20 while d6 read the endpoint as fine.
+test("the endpoint rows come from running the board's own panel 20 query, so d6 counts the calls and codes the alert and board count", () => {
+  const panelSql = "SELECT 1 AS endpoint\nFROM (\n  SELECT org_id FROM ${events}\n  WHERE $__timeFilter(ts) AND error_code IN ('sender_paused', 'rate_limit_exceeded')\n)\nGROUP BY endpoint\nLIMIT 50";
+  const dashboard = { templating: { list: [{ name: "events", type: "constant", query: "product.customer_usage_events" }] }, panels: [
+    { id: 1, type: "row", title: "Endpoints", panels: [
+      { id: ENDPOINT_PANEL_ID, type: "table", title: "Which endpoints fail or answer slowly?", targets: [{ refId: "A", rawSql: panelSql, datasource: { uid: "estate_ch_prod" } }] },
+    ] },
+  ] };
+  const target = endpointTarget(dashboard);
+  assert.equal(target.rawSql, panelSql.replace("${events}", "product.customer_usage_events").replace("\nLIMIT 50", ""));
+  assert.deepEqual(target.datasource, { uid: "estate_ch_prod" });
+  assert.throws(() => endpointTarget({ panels: [] }), /no panel 20/);
+  const frame = (names: string[], values: unknown[][]) => ({ schema: { fields: names.map(name => ({ name })) }, data: { values } });
+  const columns = ["endpoint", "calls", "failed_pct", "customer_pct", "top_error", "p50_s", "p90_s"];
+  assert.deepEqual(endpointRows([frame(columns, [["instagram/send_dm"], [30], [100], [0], ["429 rate_limit_exceeded"], [null], [null]])]),
+    [{ endpoint: "instagram/send_dm", calls: 30, failedPct: 100, p90S: null, topError: "429 rate_limit_exceeded" }]);
+  assert.throws(() => endpointRows([frame(["endpoint", "calls", "p90_s"], [[], [], []])]), /no failed_pct, top_error column/);
 });
 
 test("an endpoint is held to d4's p90 target for its route, so search/bing gets 22 s and others 15 s", () => {
@@ -32,8 +48,8 @@ test("an endpoint is held to d4's p90 target for its route, so search/bing gets 
   assert.equal(p90TargetS("search/bing"), 22);
   assert.equal(p90TargetS("youtube/channel_shorts"), 15);
   const out = report([
-    { endpoint: "search/bing", calls: 21, oursFailed: 0, p90S: 21.5, topError: "", lastMs: 1 },
-    { endpoint: "youtube/channel_shorts", calls: 23, oursFailed: 0, p90S: 15.2, topError: "", lastMs: 1 },
+    { endpoint: "search/bing", calls: 21, failedPct: 0, p90S: 21.5, topError: "" },
+    { endpoint: "youtube/channel_shorts", calls: 23, failedPct: 0, p90S: 15.2, topError: "" },
   ], [], []);
   assert.equal(out.metrics.slow_endpoints_24h, 1);
   assert.match(out.flagged![0]!.excerpt, /youtube\/channel_shorts: .*p90 15.2 s against 15 s/);
@@ -53,7 +69,7 @@ test("a panel that errors or answers nothing is broken, unless its noValue text 
 });
 
 test("n is the customer calls behind the endpoint rows and the panels checked, and no rows read n 0 and say so (c249)", () => {
-  const out = report([{ endpoint: "youtube/channel_shorts", calls: 323, oursFailed: 3, p90S: 26.24, topError: "", lastMs: 2 }], [{ id: 13, title: "x" }], []);
+  const out = report([{ endpoint: "youtube/channel_shorts", calls: 323, failedPct: 0.9, p90S: 26.24, topError: "" }], [{ id: 13, title: "x" }], []);
   assert.deepEqual(out.n, { slow_endpoints_24h: 323, failing_endpoints_24h: 323, broken_panels_24h: 1, vercel_hours_flags: 0 });
   const empty = report([], [], []);
   assert.deepEqual(empty.n, { slow_endpoints_24h: 0, failing_endpoints_24h: 0, broken_panels_24h: 0, vercel_hours_flags: 0 });

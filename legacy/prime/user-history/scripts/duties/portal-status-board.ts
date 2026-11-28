@@ -21,19 +21,21 @@ import { vercelToken } from "./vercel-login.ts";
  *   day's hours stay in the output as billed_vercel_hours_day. One metric holds both, because a duty keeps one headline and 3 more (c75).
  *   The hours key must not start with vercel_hours_flags_, because the :5184 duty runner reads a <metricKey>_<suffix> number as a part of
  *   that metric, and the hours are an info number.
- * Customer calls are keyed `crawl_read` rows of product.customer_usage_events, the view that leaves out every org of auto-sns-agent
- * convex/org/houseOrgs.json, less the org_test_ orgs a prod proof makes as paying customers: the filter of the alert
- * api-portal-customer-calls-failing and board 52 (auto-sns-agent b046150074). On 11-25 one proof org ran 20 of the day's 21 Bing calls. The board and
- * this file read Grafana through prod Vent with the grafana-read key: grafana-viewer (Main Org, where the board lives) for the board and its queries.
+ * The endpoint rows come from running the live board's own panel ENDPOINT_PANEL_ID, so this file holds no copy of its SQL. That panel reads
+ * the calls the alert api-portal-customer-calls-failing reads: keyed crawl_read and data_api_request rows of product.customer_usage_events
+ * (no org of auto-sns-agent convex/org/houseOrgs.json), less the org_test_ orgs a prod proof makes as paying customers, one row per request
+ * id, with the alert's list of 4xx codes that are our refusal. auto-sns-agent apps/infra/grafana/tests/api_portal_alerts_fire.py checks
+ * that the panel counts the calls and failed calls the alert counts. Until 11-29 this file kept its own SQL over crawl_read rows only, with
+ * 7 of the alert's 9 codes, so a portal refusal such as 429 rate_limit_exceeded or a failed job target never made an endpoint fail here.
+ * The board and this file read Grafana through prod Vent with the grafana-read key: grafana-viewer (Main Org, where the board lives).
  */
 
 export const BOARD_UID = "virev-api-portal";
 const VIEWER = GRAFANA.replace(/grafana-agents$/, "grafana-viewer");
-const CLICKHOUSE = { uid: "estate_ch_prod", type: "grafana-clickhouse-datasource" };
+/** The board panel "Which endpoints fail or answer slowly?", whose query d6 runs for its endpoint rows. */
+export const ENDPOINT_PANEL_ID = 20;
 /** The owner's latency bar for an endpoint, from p26 (11-25): youtube/channel_shorts answered p90 25 s and its fix targets 15 s. */
 export const SLOW_P90_S = 15;
-/** The org prefix of a prod proof job's throwaway orgs, which are not in houseOrgs.json because they pay like customers. */
-export const PROOF_ORG_PREFIX = "org_test_";
 /**
  * An endpoint's p90 target: d4's ROUTE_P90_TARGET_S entry for its operation id (search/bing is search.bing, 22 s, because the crawler gives
  * up on a Bing decoy at 20 s), else SLOW_P90_S. d4 owns the table, so both duties hold a route to one number.
@@ -43,8 +45,6 @@ export const p90TargetS = (endpoint: string): number =>
 export const FAILED_PCT = 5;
 /** The board's endpoint table skips an endpoint with fewer calls in its range, because a p90 of a few calls is its slowest call. */
 export const MIN_CALLS = 20;
-/** The 4xx codes that are our refusal, not the caller's mistake: the list of board panel 20 "Which endpoints fail or answer slowly?". */
-export const OUR_4XX = ["rate_limited", "crawl_unpaid_paused", "not_cached", "target_refused", "acquisition_credential_unavailable", "scrape_blocked", "login_required"];
 
 /** The function hours a day prod api-portal may bill: auto-sns-agent step p243's target, set by the API portal chat on 11-26. */
 export const FUNCTION_HOURS_TARGET = 8;
@@ -106,21 +106,9 @@ export const isJump = (jump: FunctionJump): boolean => jump.hours > FUNCTION_JUM
 /** The billed instance hours of a billing day: its provisioned memory GB-hours over the functions' memory size. */
 export const instanceHours = (day: FunctionTime): number => Math.round((1000 * day.gbHours) / FUNCTION_MEMORY_GB) / 1000;
 
-export interface EndpointRow { endpoint: string; calls: number; oursFailed: number; p90S: number; topError: string; lastMs: number }
+/** One endpoint of the panel: its share of calls failed on our side, and its p90 over the calls the crawler answered (null with none). */
+export interface EndpointRow { endpoint: string; calls: number; failedPct: number; p90S: number | null; topError: string }
 export interface PanelCheck { id: number; title: string; problem?: "error" | "no_data"; detail?: string }
-
-const quote = (value: string): string => `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
-const ourFailure = `http_status >= 500 OR (http_status >= 400 AND error_code IN (${OUR_4XX.map(quote).join(", ")}))`;
-
-export const endpointSql = (): string => [
-  "SELECT replaceRegexpOne(route, '^/api/(live/)?', '') AS endpoint, count() AS calls,",
-  `countIf(${ourFailure}) AS ours_failed, round(quantile(0.9)(duration_ms) / 1000, 2) AS p90_s,`,
-  `topKIf(1)(concat(toString(http_status), ' ', if(error_code = '', 'no code', error_code)), ${ourFailure})[1] AS top_error,`,
-  "toUnixTimestamp64Milli(max(ts)) AS last_ms",
-  "FROM product.customer_usage_events",
-  `WHERE $__timeFilter(ts) AND action = 'crawl_read' AND api_key_id != '' AND NOT startsWith(org_id, ${quote(PROOF_ORG_PREFIX)})`,
-  `GROUP BY endpoint HAVING calls >= ${MIN_CALLS} ORDER BY p90_s DESC`,
-].join("\n");
 
 /**
  * The precheck output with `n`, what each duty metric read (agent factory's sampleSize in apps/chat/scripts/duties/agent-boards.ts): the
@@ -130,13 +118,11 @@ export type StatusBoardOutput = PrecheckOutput & { n: Record<string, number> };
 
 export function report(rows: EndpointRow[], panels: PanelCheck[], errors: string[], fn: FunctionTime | null = null,
   jump: FunctionJump | null = null): StatusBoardOutput {
-  const slow = rows.filter(row => row.p90S > p90TargetS(row.endpoint));
-  const failing = rows.filter(row => (100 * row.oursFailed) / row.calls > FAILED_PCT);
+  const slow = rows.filter(row => row.p90S !== null && row.p90S > p90TargetS(row.endpoint));
+  const failing = rows.filter(row => row.failedPct > FAILED_PCT);
   const broken = panels.filter(panel => panel.problem);
-  const failedPct = (row: EndpointRow): number => Math.round((1000 * row.oursFailed) / row.calls) / 10;
-  const line = (row: EndpointRow): string => `${row.endpoint}: ${row.calls} customer calls in 24 h, p90 ${row.p90S} s against ${p90TargetS(row.endpoint)} s, ${failedPct(row)}% failed on our side` +
-    `${row.topError ? ` (most often ${row.topError})` : ""}.`;
-  const newest = (list: EndpointRow[]): number | undefined => list.length ? Math.max(...list.map(row => row.lastMs)) : undefined;
+  const line = (row: EndpointRow): string => `${row.endpoint}: ${row.calls} customer calls in 24 h, p90 ${row.p90S ?? "none"} s against ${p90TargetS(row.endpoint)} s, ` +
+    `${row.failedPct}% failed on our side${row.topError ? ` (most often ${row.topError})` : ""}.`;
   const sourceDown = (name: string): boolean => errors.some(error => error.startsWith(name));
   const metrics = {
     slow_endpoints_24h: sourceDown("endpoints") ? UNMEASURED : slow.length,
@@ -163,12 +149,7 @@ export function report(rows: EndpointRow[], panels: PanelCheck[], errors: string
   if (!sourceDown("board") && !panels.length) flagged.push({ kind: "no_panels", excerpt: `The board ${BOARD_UID} has no panel with a query, so broken_panels_24h read 0 panels and measured nothing.` });
   const n = { slow_endpoints_24h: calls, failing_endpoints_24h: calls, broken_panels_24h: sourceDown("board") ? 0 : panels.length,
     vercel_hours_flags: fn && !sourceDown("function") ? fn.invocations : 0 };
-  const lastEventAt: Record<string, number> = {};
-  const slowAt = newest(slow);
-  const failingAt = newest(failing);
-  if (slowAt) lastEventAt.slow_endpoints_24h = slowAt;
-  if (failingAt) lastEventAt.failing_endpoints_24h = failingAt;
-  return { metrics, flagged, lastEventAt, windowMs: { slow_endpoints_24h: DAY, failing_endpoints_24h: DAY, vercel_hours_flags: DAY }, n };
+  return { metrics, flagged, windowMs: { slow_endpoints_24h: DAY, failing_endpoints_24h: DAY, vercel_hours_flags: DAY }, n };
 }
 
 interface Frame { schema: { fields: { name: string }[] }; data: { values: unknown[][] } }
@@ -193,21 +174,45 @@ export const panelSpanMs = (timeFrom: string | undefined): number => {
 const substitute = (value: unknown, vars: Record<string, string>): unknown => typeof value !== "string" ? value
   : value.replace(/\$\{(\w+)\}|\$(\w+)/g, (whole, braced: string | undefined, bare: string | undefined) => vars[braced ?? bare ?? ""] ?? whole);
 
-/** Each panel of the board, its repeat copies run once per value, with the first error or "no data" when nothing came back. */
-export async function checkPanels(dashboard: { panels: Panel[]; templating?: { list?: Record<string, unknown>[] } }, query: Query, now: number): Promise<PanelCheck[]> {
-  const vars: Record<string, string> = {};
-  const repeats: Record<string, string[]> = {};
-  for (const variable of dashboard.templating?.list ?? []) {
-    const name = String(variable.name);
-    if (variable.type === "constant") vars[name] = String(variable.query);
+type Dashboard = { panels: Panel[]; templating?: { list?: Record<string, unknown>[] } };
+
+const flat = (panels: Panel[]): Panel[] => panels.flatMap(panel => [panel, ...flat(panel.panels ?? [])]);
+
+const constants = (dashboard: Dashboard): Record<string, string> => Object.fromEntries((dashboard.templating?.list ?? [])
+  .filter(variable => variable.type === "constant").map(variable => [String(variable.name), String(variable.query)]));
+
+/**
+ * The query of panel ENDPOINT_PANEL_ID with the board's constants filled in and its LIMIT dropped, because the panel lists 50 endpoints
+ * failing first and a slow endpoint with no failures could fall past them.
+ */
+export function endpointTarget(dashboard: Dashboard): Record<string, unknown> {
+  const target = flat(dashboard.panels).find(panel => panel.id === ENDPOINT_PANEL_ID)?.targets?.[0];
+  if (typeof target?.rawSql !== "string") throw new Error(`board ${BOARD_UID} has no panel ${ENDPOINT_PANEL_ID} with a SQL query`);
+  return { ...target, rawSql: String(substitute(target.rawSql, constants(dashboard))).replace(/\s+LIMIT \d+\s*$/, "") };
+}
+
+const ENDPOINT_COLUMNS = ["endpoint", "calls", "failed_pct", "p90_s", "top_error"];
+
+/** The endpoint rows of the panel's answer; a frame without one of its columns throws, so a changed panel reads unmeasured, never 0. */
+export function endpointRows(frames: readonly Frame[]): EndpointRow[] {
+  for (const frame of frames) {
+    const missing = ENDPOINT_COLUMNS.filter(name => !frame.schema.fields.some(field => field.name === name));
+    if (missing.length) throw new Error(`panel ${ENDPOINT_PANEL_ID} answered no ${missing.join(", ")} column`);
   }
+  return frameRows(frames).map(row => ({ endpoint: String(row.endpoint), calls: Number(row.calls), failedPct: Number(row.failed_pct),
+    p90S: row.p90_s === null || row.p90_s === undefined ? null : Number(row.p90_s), topError: String(row.top_error ?? "") }));
+}
+
+/** Each panel of the board, its repeat copies run once per value, with the first error or "no data" when nothing came back. */
+export async function checkPanels(dashboard: Dashboard, query: Query, now: number): Promise<PanelCheck[]> {
+  const vars = constants(dashboard);
+  const repeats: Record<string, string[]> = {};
   for (const variable of dashboard.templating?.list ?? []) {
     if (variable.type !== "query") continue;
     const name = String(variable.name);
     const answer = await query({ datasource: variable.datasource, rawSql: substitute(variable.query, vars), format: 1 }, now - DAY, now);
     repeats[name] = "error" in answer ? [] : frameRows(answer.frames).map(row => String(Object.values(row)[0]));
   }
-  const flat = (panels: Panel[]): Panel[] => panels.flatMap(panel => [panel, ...flat(panel.panels ?? [])]);
   const checks: PanelCheck[] = [];
   for (const panel of flat(dashboard.panels).filter(panel => panel.type !== "row" && panel.targets?.length)) {
     const copies = panel.repeat ? (repeats[panel.repeat] ?? []).map(value => ({ ...vars, [panel.repeat!]: value })) : [vars];
@@ -249,12 +254,6 @@ export async function measure(now: number): Promise<StatusBoardOutput> {
     const result = body?.results?.A;
     return !response.ok || !result || result.error ? { error: `Grafana HTTP ${response.status}: ${String(result?.error ?? body?.message ?? "no result").slice(0, 200)}` } : { frames: result.frames ?? [] };
   };
-  try {
-    const answer = await query({ datasource: CLICKHOUSE, rawSql: endpointSql(), format: 1 }, now - DAY, now);
-    if ("error" in answer) throw new Error(answer.error);
-    rows = frameRows(answer.frames).map(row => ({ endpoint: String(row.endpoint), calls: Number(row.calls), oursFailed: Number(row.ours_failed),
-      p90S: Number(row.p90_s), topError: String(row.top_error ?? ""), lastMs: Number(row.last_ms) }));
-  } catch (error) { errors.push(`endpoints: ${error instanceof Error ? error.message : String(error)}`); }
   let fn: FunctionTime | null = null;
   let jump: FunctionJump | null = null;
   try {
@@ -270,11 +269,20 @@ export async function measure(now: number): Promise<StatusBoardOutput> {
     jump = functionJump(days.slice(1));
     if (!jump) errors.push(`jump: Vercel billing charges hold ${days.length} ended days for ${VERCEL_PROJECT}, under the ${JUMP_DAYS + 1} the jump flag of vercel_hours_flags reads, so it counts only the 8 h line`);
   } catch (error) { errors.push(`function: ${error instanceof Error ? error.message : String(error)}`); }
+  let dashboard: Dashboard | null = null;
   try {
     const response = await fetch(`${VIEWER}/api/dashboards/uid/${BOARD_UID}`, { headers: { authorization: auth }, signal: AbortSignal.timeout(30_000) });
     if (!response.ok) throw new Error(`GET dashboard ${BOARD_UID} answered ${response.status}`);
-    panels = await checkPanels(((await response.json()) as { dashboard: Parameters<typeof checkPanels>[0] }).dashboard, query, now);
-  } catch (error) { errors.push(`board: ${error instanceof Error ? error.message : String(error)}`); }
+    dashboard = ((await response.json()) as { dashboard: Dashboard }).dashboard;
+  } catch (error) { errors.push(`board: ${error instanceof Error ? error.message : String(error)}`, `endpoints: no board ${BOARD_UID} to read panel ${ENDPOINT_PANEL_ID} from`); }
+  if (dashboard) {
+    try {
+      const answer = await query({ format: 1, ...endpointTarget(dashboard) }, now - DAY, now);
+      if ("error" in answer) throw new Error(answer.error);
+      rows = endpointRows(answer.frames);
+    } catch (error) { errors.push(`endpoints: ${error instanceof Error ? error.message : String(error)}`); }
+    try { panels = await checkPanels(dashboard, query, now); } catch (error) { errors.push(`board: ${error instanceof Error ? error.message : String(error)}`); }
+  }
   return report(rows, panels, errors, fn, jump);
 }
 
