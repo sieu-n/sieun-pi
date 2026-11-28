@@ -29,10 +29,13 @@
  * Since the owner's #1124-cost-management p60 (msg mx0bgshc, 11-28) d7 also reads whether each agent's checks and fixes work (duty-health.ts):
  * past problems a check would still miss (PAST_FILE, default ~/work/agent-duties/past-problems.json, `--past <file>`), metrics that went red
  * again after a closed fix (RETURNS_FILE, default ~/work/agent-duties/returns.json, `--returns <file>`) and duties the duty system did not keep.
+ * Since 11-29 it reads who waits for a model account live (`jobsNow`): each newest run's job from its pi-host thread file (`--threads-dir
+ * <folder>`, default ~/.prime/agent/pi-host/durable/threads) and pi-pool, by the fable sweep's rule, and never from the words a run stored.
  * Without OUTPUT_FILE the result prints to stdout.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { blindChecks, dutySystemFaults, fixCloses, kst, LEFT_OUT_KIND, readPastProblems, readReturns, readsOf, replay, returningProblems, runFile, zeroSampled, type BoardTodo, type FixStep, type MetricHistory, type MetricRead } from "./duty-health.ts";
+import { blindChecks, dutySystemFaults, fixCloses, kst, LEFT_OUT_KIND, readPastProblems, readReturns, readsOf, replay, returningProblems, runFile, zeroSampled, type BoardTodo, type FixStep, type JobNow, type MetricHistory, type MetricRead } from "./duty-health.ts";
+import { accountWaits, lastEntries, lastMoved, reservedTrees, turnKey, withSubagents, type Job } from "./fable-sweep.ts";
 import { isMain } from "./main-module.ts";
 import { realAgents } from "./real-agents.ts";
 import { homedir } from "node:os";
@@ -702,6 +705,23 @@ export function metricHistories(agent: Agent, duties: readonly DutyRow[], steps:
   })));
 }
 
+/**
+ * What the job of each duty's newest run does now, per job id in `ids`: whether it or a job under it (`all`, GET /api/jobs) waits for a
+ * model account, by the rule and the code the fable sweep reads its jobs with (fable-sweep.ts `accountWaits`), its status and when its
+ * tree last wrote. A duty job is the root of its own thread, conversation 1, and a job the list no longer holds, such as an archived one,
+ * is still read from its thread file. A job whose thread file is not on this box gets no entry. `trees` reads pi-pool and throws when it
+ * cannot, so a failed pool read fails the precheck and never reads as nobody waiting.
+ */
+export async function jobsNow(ids: readonly string[], all: readonly Job[], fileOf: (thread: string) => string, now: number, trees: typeof reservedTrees = reservedTrees): Promise<Map<string, JobNow>> {
+  const roots = [...new Set(ids)].filter(id => existsSync(fileOf(id))).map(id => all.find(job => job.id === id) ?? { id, name: id, status: "", thread: id, conversation: 1, createdAt: 0 });
+  const families = new Map(roots.map(root => [root.id, [root, ...withSubagents([root], all).filter(job => job.id !== root.id)]] as const));
+  const waiting = await accountWaits([...families.values()].flat(), fileOf, now, trees);
+  return new Map(roots.map(root => {
+    const movedAt = lastMoved(root, all, job => lastEntries(fileOf(job.thread), [job.conversation]).get(job.conversation));
+    return [root.id, { waits: families.get(root.id)!.some(job => waiting.has(turnKey(job.thread, job.conversation))), ...(root.status ? { status: root.status } : {}), ...(movedAt === undefined ? {} : { movedAt }) }];
+  }));
+}
+
 async function get<T>(server: string, path: string): Promise<T> {
   const res = await fetch(`${server}${path}`);
   if (!res.ok) throw new Error(`GET ${path} answered ${res.status}`);
@@ -711,7 +731,7 @@ async function get<T>(server: string, path: string): Promise<T> {
 if (isMain(import.meta.url)) {
   // `--part boards` (the default, d5 "Agent boards") reads steps and check-ins; `--part duties` (agent factory's "Agents keep their duties")
   // reads each agent's duties, brief and areas.
-  const { values } = parseArgs({ options: { server: { type: "string" }, areas: { type: "string" }, asks: { type: "string" }, past: { type: "string" }, returns: { type: "string" }, part: { type: "string" }, wiki: { type: "string" }, "data-dir": { type: "string" } } });
+  const { values } = parseArgs({ options: { server: { type: "string" }, areas: { type: "string" }, asks: { type: "string" }, past: { type: "string" }, returns: { type: "string" }, part: { type: "string" }, wiki: { type: "string" }, "data-dir": { type: "string" }, "threads-dir": { type: "string" } } });
   const part = values.part ?? "boards";
   if (part !== "boards" && part !== "duties") throw new Error(`--part ${part} is neither boards nor duties`);
   const server = values.server ?? process.env.APPS_CHAT_URL ?? "http://127.0.0.1:5184";
@@ -783,6 +803,7 @@ if (isMain(import.meta.url)) {
             ...folder ? { brief: folder.brief?.text ?? "", asks: asksTo(store, agent, folder.brief?.text?.trim() ? folder.brief.modifiedAt ?? 0 : 0, sorted.standing.filter(entry => entry.agent === agent.id || entry.agent === agent.name)) } : { brief: "(its folder did not answer)", asks: [] },
           } satisfies AgentRead,
           jobsAt, health: { agent, duties, steps: planSteps(board), todos: board?.todos ?? [], leftOut },
+          newestJobs: duties.flatMap(row => pausedDuty(row) ? [] : row.runs.find(run => run.verdict !== "skipped")?.job?.id ?? []),
           histories: metricHistories(agent, duties, planSteps(board), join(dataDir, "agents", agent.id, "duties"), now),
         };
       }));
@@ -804,7 +825,10 @@ if (isMain(import.meta.url)) {
       if (strayPast.length) throw new Error(`${pastFile} names ${strayPast.map(problem => `"${problem.agent}" (${problem.id})`).join(", ")}, which is no agent: use an id or name from GET /api/agents`);
       const blind = blindChecks(await Promise.all(past.map(async problem => ({ ...problem, replayed: await replay(problem.replay, dirname(pastFile)) }))), agents);
       const returned = returningProblems(reads.flatMap(entry => entry.histories), readReturns(returnsFile), now);
-      const system = dutySystemFaults(reads.map(entry => entry.health), now);
+      // Who waits for a model account is read now, from each newest run's job, and never from the words a past run stored (`jobsNow`).
+      const threadsDir = values["threads-dir"] ?? join(homedir(), ".prime/agent/pi-host/durable/threads");
+      const jobs = await jobsNow(reads.flatMap(entry => entry.newestJobs), await get<Job[]>(server, "/api/jobs"), thread => join(threadsDir, `${thread}.sqlite`), now);
+      const system = dutySystemFaults(reads.map(entry => ({ ...entry.health, jobs })), now);
       const flagged = [...pattern.flagged, ...blind.flagged, ...returned.flagged, ...system.flagged, ...clutter.flagged, ...unfixed.map(flag => ({ ...flag, kind: "miss_unfixed_24h", sig: `unfixed/${flag.sig}`, excerpt: `${flag.excerpt} (flagged over a day ago, and no job of the agent worked since)` }))];
       return {
         metrics: { ...pattern.metrics, ...blind.metrics, ...returned.metrics, ...system.metrics, ...clutter.metrics, misses_unfixed_24h: unfixed.length },

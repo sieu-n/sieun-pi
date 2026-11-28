@@ -244,7 +244,8 @@ export function runFile(name: string): { duty: string; at: number } | null {
 
 /**
  * The words boards.ts `besideBusyJob` adds to a run's summary when the duty's job waits for a model account. test/server/agent-boards.test.ts
- * reads them in boards.ts, so a change there fails that test instead of turning this count to 0.
+ * reads them in boards.ts, so a change there fails that test. They say what the run found and stay until the duty runs again, so they count
+ * a past run's wait (`heldJobs`) and never who waits now, which `JobNow` reads live.
  */
 export const JOB_WAITS_ACCOUNT = /\b(?:still waits|still waited|is waiting) for a model account\b/;
 /** The summary of a run whose precheck exited nonzero, hit its hard stop or wrote no valid output (server/duty-run.ts `measure`). */
@@ -302,8 +303,31 @@ export function heldJobs(runs: readonly Run[], now: number): { job: string; name
   return [...held.values()].filter(entry => entry.runs >= HELD_RUNS).map(entry => ({ ...entry, since, now: streak[0]!.job?.id === entry.job }));
 }
 
+/**
+ * What the job of a duty's newest run does at the precheck's run time, read live (agent-boards.ts `jobsNow`): `waits` when it, or a job
+ * under it, waits for a model account by the sweep's rule (fable-sweep.ts `accountWaits`), its `status` in GET /api/jobs, which no longer
+ * lists a job that was archived, and `movedAt`, the newest entry it or a job under it wrote on this box.
+ */
+export interface JobNow { waits: boolean; status?: string; movedAt?: number }
+
+/**
+ * What a job does that the newest run's words say waited for a model account and that waits for none now: the runner stopped it in that
+ * run, or its status in GET /api/jobs (sleeping is a wake of its own), whether its report reached the work thread and how long ago it or a
+ * job under it last wrote, beside the duty's verdict. A duty that is not met behind a job that neither waits nor writes shows here.
+ */
+function staleWait(newest: Run, verdict: string, measured: readonly Run[], job: JobNow | undefined, now: number): string {
+  if (!job) return "its thread file is not on this box, so nothing here says whether it still waits";
+  if (/\bstopped its job\b/.test(newest.summary ?? "")) return `the duty runner stopped it in that run, since nothing was due, and the duty reads ${verdict}`;
+  const answered = measured.some(run => run.job?.id === newest.job?.id && run.job?.reported);
+  const wrote = job.movedAt === undefined ? "wrote no entry" : `last wrote ${Math.round((now - job.movedAt) / 360_000) / 10} h ago`;
+  const state = `the job ${answered ? "answered, " : ""}reads ${job.status ?? "archived"} and ${wrote}`;
+  return verdict === "met" ? `${state}, and the duty reads met` : `the duty reads ${verdict === "missed" ? "not met" : "not measured"}, and ${state}`;
+}
+
 export interface DutyHealthRead {
   agent: Named; duties: readonly DutyRow[]; steps: readonly FixStep[];
+  /** Per job id, what the job of a duty's newest run does now. A job with no entry was not read: its thread file is on another box. */
+  jobs: ReadonlyMap<string, JobNow>;
   /** The For you todos of the agent's board, which say whether a fix step waits on the owner (`ownerHeldFix`). */
   todos?: readonly BoardTodo[];
   /** Per duty id, the flagged item of its newest run whose kind names something the run left out (`LEFT_OUT_KIND`), read from the run's detail file. */
@@ -323,8 +347,11 @@ export interface DutyHealthRead {
  *   (server/duty-items.ts), so one that shows here slipped through that rule.
  * They go to d7's own duty job to fix in the shared duty code or text, never to the agent, and put no agent off the pattern.
  *
- * Six more counts are readings with no target, because the duty job cannot move them by a fix of its own: the failed and unmeasured runs
- * of the last 24 h, the duties whose job waits for a model account (pi-pool's line, held on the owner's account todos), the duties whose
+ * Seven more counts are readings with no target, because the duty job cannot move them by a fix of its own: the failed and unmeasured runs
+ * of the last 24 h, the duties whose job waits for a model account now (`duty_jobs_waiting_account`: pi-pool's line, held on the owner's
+ * account todos, read live from `jobs` and never from a run's words), the duties whose newest run still says its job waits while that job
+ * waits no more (`duty_account_waits_stale`, with what the job does instead: at 07:02 KST on 11-29 the run's words alone counted 6 waits, and
+ * 5 of those jobs waited for nothing, since the words stay until the duty runs again), the duties whose
  * newest run is unmeasured, or missed with no job, while a fix step waits on the owner (`duties_waiting_on_owner`: at 06:15 KST on 11-29
  * Crawler guy's d6 read not_measured on meta_walk_cycle_days, which has no value while no Meta walk finishes, and its fix step p17 waited on
  * his open todo t4; since 11-29 a run whose every miss he holds starts no job, `ownerWait` in server/duty-run.ts), the fix steps
@@ -341,13 +368,14 @@ export function dutySystemFaults(reads: readonly DutyHealthRead[], now = Date.no
   let failedRuns = 0;
   let unmeasuredRuns = 0;
   let accountWaits = 0;
+  let staleWaits = 0;
   let ownerWaits = 0;
   let leavesOut = 0;
   let checkWrong = 0;
   const failed = (run: Run): boolean => run.summary === PRECHECK_FAILED || run.overrun !== undefined;
   const held = (run: Run): boolean => run.hostAway !== undefined || run.waitsOn !== undefined;
   const unmeasured = (run: Run): boolean => !failed(run) && !held(run) && NOT_MEASURED.test(effective(run).summary);
-  for (const { agent, duties: rows, steps, todos = [], leftOut = {} } of reads) {
+  for (const { agent, duties: rows, steps, jobs, todos = [], leftOut = {} } of reads) {
     for (const step of steps) {
       const at = step.updatedAt ? Date.parse(step.updatedAt) : NaN;
       if (step.status !== "done" || !/^d\d+\//.test(step.duty ?? "") || !(now - at < DAY_MS) || !CHECK_WAS_WRONG.test(`${step.text ?? ""}. ${step.note ?? ""}`)) continue;
@@ -394,11 +422,16 @@ export function dutySystemFaults(reads: readonly DutyHealthRead[], now = Date.no
         flag("held_by_one_job", `it is not met since ${kst(holder.since)} KST, and ${holder.runs} of its runs started no job and gave its job ${holder.name} nothing` +
           `${holder.waits ? `, ${holder.waits} of them while that job waited for a model account` : ""}: ${squash(summary).slice(0, 160)}`);
       }
-      if (JOB_WAITS_ACCOUNT.test(newest.summary ?? "")) {
+      const job = newest.job ? jobs.get(newest.job.id) : undefined;
+      const named = `${agent.name} ${row.duty.id} "${row.duty.name}": its job ${newest.job?.name ?? ""}`;
+      if (job?.waits) {
         accountWaits += 1;
         const first = [...measured].reverse().find(run => run.job?.id === newest.job?.id);
-        flagged.push({ kind: "job_waits_account", sig: `${agent.id}/${row.duty.id}/account-wait`,
-          excerpt: `${agent.name} ${row.duty.id} "${row.duty.name}": its job ${newest.job?.name ?? ""} waits for a model account${first?.at ? `, started ${kst(first.at)} KST` : ""}` });
+        flagged.push({ kind: "job_waits_account", sig: `${agent.id}/${row.duty.id}/account-wait`, excerpt: `${named} waits for a model account${first?.at ? `, started ${kst(first.at)} KST` : ""}` });
+      } else if (JOB_WAITS_ACCOUNT.test(newest.summary ?? "")) {
+        staleWaits += 1;
+        flagged.push({ kind: "job_wait_stale", sig: `${agent.id}/${row.duty.id}/account-wait-stale`,
+          excerpt: `${named} waits for no model account now, though the run of ${kst(newest.at ?? 0)} KST says it waited: ${staleWait(newest, verdict, measured, job, now)}` });
       }
       const sentence = (row.duty.goal ?? "").split(/(?<=[.!?;])\s+/).find(part => LEAVES_OUT.test(part));
       const left = leftOut[row.duty.id] ?? sentence;
@@ -413,7 +446,7 @@ export function dutySystemFaults(reads: readonly DutyHealthRead[], now = Date.no
     metrics: {
       duty_system_faults: faults, prechecks_failed: counts.precheck_failed, duties_not_measured: counts.not_measured, red_duties_no_job: counts.red_no_job, duty_jobs_unreported: counts.job_unreported,
       duties_held_by_one_job: counts.held_by_one_job,
-      precheck_failed_runs_24h: failedRuns, unmeasured_runs_24h: unmeasuredRuns, duty_jobs_waiting_account: accountWaits, duties_waiting_on_owner: ownerWaits, fixes_blaming_check_24h: checkWrong, duties_met_leaving_out: leavesOut,
+      precheck_failed_runs_24h: failedRuns, unmeasured_runs_24h: unmeasuredRuns, duty_jobs_waiting_account: accountWaits, duty_account_waits_stale: staleWaits, duties_waiting_on_owner: ownerWaits, fixes_blaming_check_24h: checkWrong, duties_met_leaving_out: leavesOut,
       duties_held_in_streak: heldInStreak,
     },
     flagged, n: duties,

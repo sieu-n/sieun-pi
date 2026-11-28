@@ -199,7 +199,7 @@ export interface AgentWait { job: (job: Job) => boolean; thread: boolean }
  * A step's jobs and the jobs under them, their subagents at any depth, by the `parent` each job names. A job that hands its work to
  * subagents ends its own turn and reads idle while they work or wait, so a step is read by all of them.
  */
-function withSubagents(named: readonly Job[], all: readonly Job[]): Job[] {
+export function withSubagents(named: readonly Job[], all: readonly Job[]): Job[] {
   const ids = new Set(named.map(job => job.id));
   for (let grew = ids.size > 0; grew;) {
     grew = false;
@@ -325,23 +325,35 @@ export function noModelTurn(file: string): boolean {
 }
 
 /**
+ * How many trees one pool read asks for. A `pi-pool snapshot` prints about 134 KB a tree (one tree, 133,871 bytes at 07:20 KST on 11-29) and
+ * the reader takes 4 MB of it (chat-pool.ts `poolPart`): a read of 54 trees failed with "stdout maxBuffer length exceeded", and one of 20
+ * answered in 1.1 s.
+ */
+const TREES_PER_READ = 20;
+
+/**
  * The `threads` whose pool tree `pi-durable:<thread>` pi-pool holds in an account wait past `now`, read as the duty card reads it (boards.ts
  * `poolWaitSince`, with the same `readPoolStatus` and `reservedSlot`). A work thread, its jobs and their subagents all ask pi-pool under that
- * one tree, so this says the tree waits and not which conversation of it does (`turnOf`). Empty when the pool cannot be read. A slot `who`
- * only dry-runs (reserved false) is no wait: on 11-28 every tree read a slot on openai-codex on 12-02, a provider it never asked.
+ * one tree, so this says the tree waits and not which conversation of it does (`turnOf`). A slot `who` only dry-runs (reserved false) is no
+ * wait: on 11-28 every tree read a slot on openai-codex on 12-02, a provider it never asked. It throws when the pool cannot be read.
  */
-export async function parkedTrees(threads: readonly string[], now: number, read: typeof readPoolStatus = readPoolStatus): Promise<Set<string>> {
+export async function reservedTrees(threads: readonly string[], now: number, read: typeof readPoolStatus = readPoolStatus): Promise<Set<string>> {
   const trees = [...new Set(threads)].map(thread => ({ session: `pi-durable:${thread}`, model: null }));
-  if (!trees.length) return new Set();
-  try {
-    const status = await read(trees, { maxAgeMs: 0 });
-    return new Set(trees.filter(tree => {
+  const held = new Set<string>();
+  for (let from = 0; from < trees.length; from += TREES_PER_READ) {
+    const asked = trees.slice(from, from + TREES_PER_READ);
+    const status = await read(asked, { maxAgeMs: 0 });
+    for (const tree of asked) {
       const parts = status.threads.get(threadKey(tree));
-      return !!parts && pooledProviders.some(provider => (reservedSlot(parts, provider) ?? 0) > now);
-    }).map(tree => tree.session.slice("pi-durable:".length)));
-  } catch {
-    return new Set();
+      if (parts && pooledProviders.some(provider => (reservedSlot(parts, provider) ?? 0) > now)) held.add(tree.session.slice("pi-durable:".length));
+    }
   }
+  return held;
+}
+
+/** `reservedTrees` for the sweep: empty when the pool cannot be read, so a failed read lists a waiting job as stuck and hides none. */
+export async function parkedTrees(threads: readonly string[], now: number, read: typeof readPoolStatus = readPoolStatus): Promise<Set<string>> {
+  return reservedTrees(threads, now, read).catch(() => new Set<string>());
 }
 
 /** The deferred handle id of a task that sleeps until pi-pool has an account slot (`SLOT_HANDLE_ID`, packages/pi-pool/src/durable/pool-provider.ts). */
@@ -375,6 +387,21 @@ export function turnOf(file: string, conversation: number): "slot" | "live" | un
  * agent's tree is parked.
  */
 export const waitsForAccount = (turn: ReturnType<typeof turnOf>, parked: boolean): boolean => turn === "slot" || (turn === "live" && parked);
+
+/** A conversation of a thread, as `accountWaits` names it. */
+export const turnKey = (thread: string, conversation: number): string => `${thread}:${conversation}`;
+
+/**
+ * The conversations of `turns` that wait for a model account now, by the one rule (`waitsForAccount`), as `turnKey`s. Each turn is read from
+ * its thread file (`fileOf`), and pi-pool is asked, through `trees`, only about the trees of turns in flight that do not sleep on the slot
+ * themselves. The sweep reads its quiet jobs and each agent's work thread with it, and d7 the job of each duty's newest run
+ * (agent-boards.ts `jobsNow`), so both call the same job waiting or not.
+ */
+export async function accountWaits(turns: readonly { thread: string; conversation: number }[], fileOf: (thread: string) => string, now: number, trees: typeof parkedTrees = parkedTrees): Promise<Set<string>> {
+  const judged = new Map(turns.map(({ thread, conversation }) => [turnKey(thread, conversation), { thread, turn: turnOf(fileOf(thread), conversation) }] as const));
+  const parked = await trees([...judged.values()].filter(each => each.turn === "live").map(each => each.thread), now);
+  return new Set([...judged].filter(([, each]) => waitsForAccount(each.turn, parked.has(each.thread))).map(([key]) => key));
+}
 
 /**
  * The agents other than `self`, the advisor, whose work thread runs on Fable. An agent whose model the owner set himself is his choice and
@@ -644,15 +671,10 @@ if (isMain(import.meta.url)) {
   const fileOf = (thread: string): string => join(threadsDir, `${thread}.sqlite`);
   const taskOf = (job: Job): string | undefined => taskState(fileOf(job.thread), job.conversation);
   const quiet = liveJobs.filter(job => job.status === "working" && !job.retrying && now - (lastMoved(job, liveJobs, lastOf) ?? now) >= STUCK_MS);
-  // Who waits for a model account, by the one rule (`waitsForAccount`): each agent's work thread in its own turn, and each quiet working job
-  // when it or a working job under it does, since a duty job whose own turn ended reads working while a subagent waits (11-27). pi-pool is
-  // asked only about the trees of turns in flight that do not sleep on the slot themselves.
+  // Who waits for a model account, by the one rule (`accountWaits`): each agent's work thread in its own turn, and each quiet working job
+  // when it or a working job under it does, since a duty job whose own turn ended reads working while a subagent waits (11-27).
   const families = new Map(quiet.map(job => [job.id, withSubagents([job], liveJobs).filter(each => each.status === "working")] as const));
-  const turnKey = (thread: string, conversation: number): string => `${thread}:${conversation}`;
-  const judged = new Map([...[...families.values()].flat().map(job => [job.thread, job.conversation] as const), ...agents.map(agent => [agent.thread, 1] as const)]
-    .map(([thread, conversation]) => [turnKey(thread, conversation), { thread, turn: turnOf(fileOf(thread), conversation) }] as const));
-  const parked = await parkedTrees([...judged.values()].filter(each => each.turn === "live").map(each => each.thread), now);
-  const waitingTurns = new Set([...judged].filter(([, each]) => waitsForAccount(each.turn, parked.has(each.thread))).map(([key]) => key));
+  const waitingTurns = await accountWaits([...[...families.values()].flat(), ...agents.map(agent => ({ thread: agent.thread, conversation: 1 }))], fileOf, now);
   const waitingJobs = new Set(quiet.filter(job => families.get(job.id)!.some(each => waitingTurns.has(turnKey(each.thread, each.conversation)))).map(job => job.id));
   const agentWait = (agent: Agent): AgentWait => ({ job: job => waitingJobs.has(job.id), thread: waitingTurns.has(turnKey(agent.thread, 1)) });
   items.push(...jobFindings(liveJobs.filter(job => job.status === "working" || job.status === "failed"), lastOf, now, taskOf, waitingJobs, liveJobs));

@@ -709,6 +709,8 @@ test("a failed precheck, an unmeasured run, a red duty with no job, a lost job r
   const beside = (when: number, summary: string, given?: string[]): DutyRow["runs"][number] => ({ verdict: "missed", at: when, summary, job: HELD, ...(given ? { given } : {}) });
   const out = dutySystemFaults([{
     agent: { id: "ag_devops-guy", name: "devops guy" },
+    // Read live: d10's job waits for an account now, and the job of d17 to d21 works, whatever the newest run of d19 still says.
+    jobs: new Map([["j10", { waits: true, status: "sleeping" }], [HELD.id, { waits: false, status: "working", movedAt: NOW - 2 * HOUR }]]),
     steps: [
       { id: "p91", status: "done", duty: "d2/unmanaged_dev", updatedAt: new Date(NOW - 2 * HOUR).toISOString(), text: "Stop d2 counting its own precheck unit as unmanaged" },
       { id: "p92", status: "done", duty: "d2/unmanaged_dev", updatedAt: new Date(NOW - 30 * HOUR).toISOString(), text: "Stop d2 counting a removed container" },
@@ -751,7 +753,7 @@ test("a failed precheck, an unmeasured run, a red duty with no job, a lost job r
   assert.ok(out.flagged.every(flag => flag.item === undefined), "the duty job owns them, and no agent goes off the pattern");
   assert.deepEqual(out.metrics, {
     duty_system_faults: 6, prechecks_failed: 2, duties_not_measured: 1, red_duties_no_job: 1, duty_jobs_unreported: 1, duties_held_by_one_job: 1,
-    precheck_failed_runs_24h: 3, unmeasured_runs_24h: 1, duty_jobs_waiting_account: 2, duties_waiting_on_owner: 0, fixes_blaming_check_24h: 1, duties_met_leaving_out: 2,
+    precheck_failed_runs_24h: 3, unmeasured_runs_24h: 1, duty_jobs_waiting_account: 1, duty_account_waits_stale: 1, duties_waiting_on_owner: 0, fixes_blaming_check_24h: 1, duties_met_leaving_out: 2,
     duties_held_in_streak: 3,
   });
   assert.equal(out.n, 17, "n is the duties that are not paused and have a measured run");
@@ -763,6 +765,8 @@ test("a failed precheck, an unmeasured run, a red duty with no job, a lost job r
   assert.match(excerpt("system_precheck_failed")[0]!, /devops guy d1 "Duty d1": its newest run's precheck failed: exit 1: TypeError: fetch failed/);
   assert.match(excerpt("system_precheck_failed")[1]!, /precheck ran 400 s against a target of 120 s/);
   assert.match(excerpt("job_waits_account")[0]!, /d10 "Duty d10": its job Duty d10 duty waits for a model account, started 11-22 06:00 KST/);
+  assert.deepEqual(excerpt("job_wait_stale"), ['devops guy d19 "Duty d19": its job Duty duty 261126-061043 waits for no model account now, though the run of 11-24 08:00 KST says it waited: ' +
+    "the duty reads not met, and the job answered, reads working and last wrote 2 h ago"]);
   assert.deepEqual(excerpt("fix_blames_check").map(text => text.slice(0, 20)), ["devops guy p91 (d2/u"]);
   assert.deepEqual(out.flagged.filter(flag => flag.kind === "met_leaving_out").map(flag => flag.sig), ["ag_devops-guy/d9/leaves-out", "ag_devops-guy/d14/leaves-out"]);
 });
@@ -778,7 +782,7 @@ test("an unmeasured run whose fix step waits on the owner's open For you todo is
   const p17 = { id: "p17", text: "Meta Ads walks back within 30 minutes of age once a paid proxy carries them", status: "blocked", waitFor: "t4", duty: "d6/meta_walk_age_min" };
   const t4 = { id: "t4", text: "House crawling no longer fits the 250 GB proxy plan. Keep house crawling off, or move to the 500 GB plan and restart it?", done: false, from: "agent" as const };
   const faults = (steps: typeof p17[], todos: (typeof t4 | { id: string; text: string; done: boolean; from: "agent"; step: string })[]) =>
-    dutySystemFaults([{ agent: { id: "ag_crawler-guy", name: "Crawler guy" }, duties: [d6], steps, todos }], NOW);
+    dutySystemFaults([{ agent: { id: "ag_crawler-guy", name: "Crawler guy" }, duties: [d6], steps, todos, jobs: new Map() }], NOW);
   assert.deepEqual(ownerHeldFix("d6", [p17], [t4]), { step: "p17", hold: "t4" });
   const held = faults([p17], [t4]);
   assert.equal(held.metrics.duty_system_faults, 0);
@@ -788,7 +792,7 @@ test("an unmeasured run whose fix step waits on the owner's open For you todo is
   assert.match(held.flagged[0]!.excerpt, /Crawler guy d6 "Meta Ads crawl": its newest run left a metric with no value, and its fix step p17 is held for the owner by t4: .*placeholder 999999 for meta_walk_cycle_days/);
   // Since 11-29 a run whose every miss the owner holds starts no job (`ownerWait` in server/duty-run.ts): it is no red_no_job fault either, and counts once.
   const quiet: DutyRow = { ...d6, runs: [{ verdict: "missed", at: NOW - HOUR, summary: `${summary}; fix step p17 waits on the owner's open For you todo t4, so this run started no job`, fixes: { meta_walk_age_min: { step: "p17", live: false, hold: "t4" } } }] };
-  const noJob = (todos: (typeof t4)[]) => dutySystemFaults([{ agent: { id: "ag_crawler-guy", name: "Crawler guy" }, duties: [quiet], steps: [p17], todos }], NOW);
+  const noJob = (todos: (typeof t4)[]) => dutySystemFaults([{ agent: { id: "ag_crawler-guy", name: "Crawler guy" }, duties: [quiet], steps: [p17], todos, jobs: new Map() }], NOW);
   assert.deepEqual([noJob([t4]).metrics.duty_system_faults, noJob([t4]).metrics.duties_waiting_on_owner], [0, 1]);
   assert.match(noJob([t4]).flagged[0]!.excerpt, /its newest run left a metric with no value and started no job, and its fix step p17 is held for the owner by t4/);
   assert.deepEqual(noJob([{ ...t4, done: true }]).flagged.map(flag => flag.kind), ["system_not_measured", "system_red_no_job"]);
@@ -804,7 +808,7 @@ test("an unmeasured run whose fix step waits on the owner's open For you todo is
 
 test("d7's definition counts the three readings of p60 and quotes the owner's posts with their message ids", () => {
   assert.deepEqual(D7.metrics.map(metric => [metric.key, metric.headline ?? false]), [["agents_off_pattern", true], ["checks_blind", false], ["problems_returned", false], ["duty_system_faults", false]]);
-  for (const key of ["wiki_clutter", "misses_unfixed_24h", "runs_without_n", "past_problems_not_measured", "duty_jobs_waiting_account", "duties_met_leaving_out", "agents_new_duties", "duties_waiting_on_owner"]) assert.ok(D7.readings.some(reading => reading.key === key), key);
+  for (const key of ["wiki_clutter", "misses_unfixed_24h", "runs_without_n", "past_problems_not_measured", "duty_jobs_waiting_account", "duty_account_waits_stale", "duties_met_leaving_out", "agents_new_duties", "duties_waiting_on_owner"]) assert.ok(D7.readings.some(reading => reading.key === key), key);
   assert.match(D7.ownerWords, /daily monitor yourself of whether children agents are doing fine and fixing recurring issues, duties not being kept due to poor Duty system implementation\?\n\(#1124-cost-management p60, msg mx0bgshc/);
   assert.match(D7.ownerWords, /@agent factory fix devops guy, its partly YOUR responsibility if something like this happens\n\(#1124-cost-management p56, msg mx0b5pkg/);
 });
