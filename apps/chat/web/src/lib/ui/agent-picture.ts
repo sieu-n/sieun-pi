@@ -85,15 +85,18 @@ export interface PictureAgent {
   id: string;
   name: string;
   createdAt: number;
+  archived?: boolean;
 }
 
 /**
  * Each agent's color and symbol, different from every other agent's while the list has no more agents than SWATCHES has colors. Agents
  * take them oldest first, each the first free color from where its id's hash points and the first free symbol of `symbolChoices`, so a
- * new agent never changes an older agent's picture.
+ * new agent never changes an older agent's picture. An archived agent takes none: a page's first list holds only live agents, and a later
+ * event adds an archived one to it. On 11-29 such an event gave 11 of the 18 live agents another color or symbol on the open page, and
+ * three pairs shared a color, until a reload.
  */
 export function assignPictures(list: readonly PictureAgent[]): Map<string, Assignment> {
-  const ordered = [...list].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const ordered = list.filter((agent) => !agent.archived).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const colors = new Set<number>();
   const symbols = new Set<SymbolName>();
   const assigned = new Map<string, Assignment>();

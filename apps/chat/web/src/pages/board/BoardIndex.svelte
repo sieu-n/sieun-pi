@@ -3,6 +3,7 @@
   import { Avatar, Badge, Button, EmptyState, Icon, IconButton, IdChip, LoadingText, Menu, Meter, PanelHeader, timeLabel, type MenuEntry } from "$lib/ui";
   import { boardMenu, boards } from "./boards.svelte";
   import { boardHref, forYouHref } from "./chips";
+  import { donePercent } from "./model";
   import { WHEN_LABEL, whenGroup, type When } from "./schedule";
 
   boards.start();
@@ -80,7 +81,7 @@
                       </span>
                     {/if}
                   </span>
-                  <span class="meter"><Meter percent={row.progress.total ? (100 * row.progress.done) / row.progress.total : 0} compact warn={101} danger={101} label="{row.progress.done} of {row.progress.total} done" /></span>
+                  <span class="meter"><Meter percent={row.progress.total ? (100 * row.progress.done) / row.progress.total : 0} compact warn={101} danger={101} label="{row.progress.done} of {row.progress.total} done" value="{donePercent(row.progress)}%" /></span>
                 </a>
                 <span class="more">
                   <IconButton icon="more" label="{row.chatName} options" size="xs" aria-haspopup="menu" aria-expanded={menu?.id === row.chatId}

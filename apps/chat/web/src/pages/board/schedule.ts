@@ -23,9 +23,12 @@ const sameYear = (left: number, right: number): boolean => new Date(left).getFul
 /** A schedule as the duty dialog picks it; `auto` leaves a new duty's daily time to the server's morning band. */
 export type ScheduleDraft = { kind: "daily"; at: string } | { kind: "every"; minutes: number } | { kind: "auto" };
 
-/** "Daily at 06:53" or "Every 30 min". */
-export const scheduleLabel = (schedule: { kind: "daily"; at: string } | { kind: "every"; minutes: number }): string =>
-  schedule.kind === "daily" ? `Daily at ${schedule.at}` : `Every ${schedule.minutes} min`;
+/** "Daily at 06:53", "Every 30 min", "Every 3 hours" or "Every 7 days": an interval reads in its largest whole unit, as the check-in line does. */
+export function scheduleLabel(schedule: { kind: "daily"; at: string } | { kind: "every"; minutes: number }): string {
+  if (schedule.kind === "daily") return `Daily at ${schedule.at}`;
+  const words = everyWords(schedule.minutes * MINUTE);
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
 
 /** The schedule in the words of the owner's ask to his agent: "daily at 07:00", "every 30 minutes" or "every morning, at a time you pick". */
 export function scheduleWords(draft: ScheduleDraft): string {

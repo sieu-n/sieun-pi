@@ -53,6 +53,9 @@ export function progressOf(steps: readonly Step[]): Progress {
   return progress;
 }
 
+/** The whole percent of a plan that is done, rounded down, so it reads 100 only when every step is done: 202 of 203 is 99. */
+export const donePercent = (progress: Progress): number => (progress.total ? Math.floor((100 * progress.done) / progress.total) : 0);
+
 export const stepProgress = (step: Step): Progress | null => (step.children.length ? progressOf(step.children) : null);
 
 /** "waits for review until Oct 9, 2:30 PM", or null when the step waits on nothing. */

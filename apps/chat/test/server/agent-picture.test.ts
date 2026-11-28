@@ -100,6 +100,22 @@ test("a new agent leaves every older agent's color and symbol as they were", () 
   assert.ok(![...before.values()].some((a) => a.swatch.bg === added.swatch.bg || a.symbol === added.symbol));
 });
 
+test("an archived agent a live event adds to the page's list changes no live agent's picture", () => {
+  // 11-29 on :5184: the page's first list held the live agents, then an event brought in archived walk agents older than most of them.
+  const archived = [
+    { id: "ag_phase3-walk", name: "phase3 walk", createdAt: 1793203000000, archived: true },
+    { id: "ag_phase4-walk", name: "phase4 walk", createdAt: 1793204000000, archived: true },
+    { id: "ag_p5-walk-weather", name: "p5 walk weather", createdAt: 1793205000000, archived: true },
+    { id: "ag_p5-walk-orchard", name: "p5 walk orchard", createdAt: 1793206000000, archived: true },
+    { id: "ag_p99-upload-walk", name: "p99 upload walk", createdAt: 1793207000000, archived: true },
+  ];
+  const before = assignPictures(LIVE);
+  const after = assignPictures([...archived, ...LIVE]);
+  assert.equal(after.size, LIVE.length);
+  for (const agent of LIVE) assert.deepEqual(after.get(agent.id), before.get(agent.id), agent.name);
+  for (const agent of archived) assert.equal(after.get(agent.id), undefined, agent.name);
+});
+
 test("the symbol style draws the assigned symbol and color", () => {
   const assigned = assignPictures(LIVE).get("ag_vp-of-gtm")!;
   const svg = pictureSvg("symbol", "ag_vp-of-gtm", "VP of GTM", assigned);
