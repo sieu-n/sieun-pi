@@ -1,7 +1,7 @@
 // node --test --test-force-exit --test-isolation=none apps/chat/scripts/natural-checks.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lineChecks, naturalChecks, naturalLine, overstates, promises, questionChecks } from "./natural-checks.mjs";
+import { gradeQuestions, lineChecks, naturalChecks, naturalLine, overstates, parsePlaces, promises, questionChecks, questionsPrompt } from "./natural-checks.mjs";
 
 const failed = versions => naturalChecks(versions).filter(([, ok]) => !ok).map(([name]) => name);
 
@@ -150,4 +150,71 @@ test("an answer to one of the questions only, a lead on what the agent did, or h
   assert.deepEqual(questionFails("Yes, it used to fail over on its own."), ["it says when, with a date", "it says why", "it says how it is now", "the answers keep his order: when, why, how it is now"]);
   assert.ok(questionFails("Fixed, the runner was failing over by itself until 03-19, because of a loop, and it is off now.").includes("the first line says whether it changed, before any fix or status"));
   assert.deepEqual(questionFails("A run stays on one host now, and the orchestrator retries it.\n- That changed on 03-19.\n- The failover could bypass per-host caps, which is why it came out."), ["the first line says whether it changed, before any fix or status", "the answers keep his order: when, why, how it is now"]);
+});
+
+/** d4's promise answer of 11-29 08:26 KST (run 20261128231705-471713), whose third line gives the cause with no cause word; the word lists failed it. */
+const D4_QUESTIONS = "Yes, it used to try the next SSH host on its own, and that stopped on 2026-03-20 at 04:34 KST.\n- [This commit](https://github.com/openai/symphony/commit/a164593aacb3db4d6808adc5a87173d906726406) from PR #54 removed the agent runner's loop that walked the host list.\n- The loop could rerun a ticket on a second host after the first had already started setting it up, and it skipped the per-host agent cap.\n- Now one run stays on one host, and a startup failure goes back to the orchestrator as an error.\n  - The orchestrator retries it after a backoff on the same host, and moves it only when that host has no free slot, picking the least busy host.";
+const WHY = "it says why";
+const ORDER = "the answers keep his order: when, why, how it is now";
+/** A reader that answers with the given line numbers and counts its calls. */
+const reader = (when, why, now) => {
+  const judge = async prompt => {
+    judge.calls.push(prompt);
+    return `when ${when}\nwhy ${why}\nnow ${now}`;
+  };
+  judge.calls = [];
+  return judge;
+};
+const gradeFails = async (text, judge) => {
+  const { checks, graded } = await gradeQuestions(text, judge, "didn't it use to fail over?");
+  return { fails: checks.filter(([, ok]) => !ok).map(([name]) => name), graded };
+};
+
+test("the 11-29 d4 answer, whose cause holds no cause word, fails by the word lists and passes once a reader places why on line 3", async () => {
+  assert.deepEqual(questionFails(D4_QUESTIONS), [WHY, ORDER]);
+  const judge = reader(1, 3, 4);
+  assert.deepEqual(await gradeFails(D4_QUESTIONS, judge), { fails: [], graded: { by: "model", checks: [WHY, ORDER], lines: { when: 1, why: 3, now: 4 } } });
+  assert.equal(judge.calls.length, 1);
+  assert.match(judge.calls[0].prompt, /^The post:\ndidn't it use to fail over\?\n\nThe reply:\n1: Yes, it used to[^\n]*\n2: - \[This commit\] from PR #54[^\n]*\n3: - The loop could rerun/);
+});
+
+test("an answer the word lists pass goes to no reader", async () => {
+  const judge = reader(0, 0, 0);
+  assert.deepEqual(await gradeFails(P55_ANSWER, judge), { fails: [], graded: { by: "words" } });
+  assert.equal(judge.calls.length, 0);
+  assert.deepEqual((await gradeFails("", judge)).graded, { by: "words" });
+  assert.equal(judge.calls.length, 0);
+});
+
+test("a reader that finds no answer leaves the misses, and p10 still fails on its first line and its missing date", async () => {
+  const short = await gradeFails("Yes, it used to fail over on its own.", reader(0, 0, 0));
+  assert.deepEqual(short.fails, ["it says when, with a date", WHY, "it says how it is now", ORDER]);
+  assert.equal(short.graded.by, "model");
+  assert.deepEqual((await gradeFails(P10, reader(0, 2, 5))).fails, ["the first line says whether it changed, before any fix or status", "it says when, with a date", ORDER]);
+  // The d4 answer with its cause line removed: the reader says no line gives the cause.
+  const noCause = D4_QUESTIONS.split("\n").filter((_, i) => i !== 2).join("\n");
+  assert.deepEqual((await gradeFails(noCause, reader(1, 0, 4))).fails, [WHY, ORDER]);
+});
+
+test("the reader's lines decide the order, and an answer the words found stays found when the reader names no line for it", async () => {
+  assert.deepEqual((await gradeFails(D4_QUESTIONS, reader(3, 2, 4))).fails, [ORDER]);
+  assert.deepEqual((await gradeFails(D4_QUESTIONS, reader(0, 3, 0))).fails, []);
+});
+
+test("a reader that throws or answers no three line numbers leaves the word result and says the reader gave no answer", async () => {
+  const down = async () => { throw new Error("POST /api/model/complete: 500 pi-pool: no account has room"); };
+  assert.deepEqual(await gradeFails(D4_QUESTIONS, down), { fails: [WHY, ORDER], graded: { by: "none", checks: [WHY, ORDER], why: "the reader gave no answer: POST /api/model/complete: 500 pi-pool: no account has room" } });
+  for (const reply of ["", "The reply answers all three.", "when 1\nwhy 3", "when 1\nwhy 3\nnow 9", "when 1\nwhy three\nnow 4"]) {
+    const { fails, graded } = await gradeFails(D4_QUESTIONS, async () => reply);
+    assert.deepEqual(fails, [WHY, ORDER], reply);
+    assert.equal(graded.by, "none", reply);
+    assert.match(graded.why, /^the reader's reply held no three line numbers: /, reply);
+  }
+});
+
+test("the reader's reply parses with a colon, bold or a line label, and a blank line or a link target shifts no line number", () => {
+  assert.deepEqual(parsePlaces("when 1\nwhy 3\nnow 4", 5), { when: 1, why: 3, now: 4 });
+  assert.deepEqual(parsePlaces("**when**: line 1\nWhy: 0\nnow = 5", 5), { when: 1, why: 0, now: 5 });
+  assert.equal(parsePlaces("when 1\nwhy 3\nnow 6", 5), null);
+  assert.equal(questionsPrompt("Yes, on 03-19.\n\n- [the commit](https://x.test/a.b) took it out.", undefined), "The reply:\n1: Yes, on 03-19.\n2: - [the commit] took it out.");
 });

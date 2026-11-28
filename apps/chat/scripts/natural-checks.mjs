@@ -43,26 +43,78 @@ const DATE = /\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[-/]\d{1,2}\b|\b(?:jan|feb|mar|apr|
 const CAUSE = /\b(?:because|since|so that|reason|came from|comes from|caused|led to|prompted|in order to|to (?:avoid|stop|let|make|keep|prevent|allow|fix)|why)\b/i;
 /** Words that say how it is now. */
 const NOW = /\b(?:now|today|currently|at present|still|as of|these days)\b/i;
+/** A reply's lines as the several-questions checks number them: no blank line, no link target, the first line is 1. */
+const answerLines = text => text.replace(/\]\([^)]*\)/g, "]").split("\n").filter(line => line.trim());
+/** Where the word lists find each answer, as line numbers from 1 and 0 for none: the first date, the first cause word, the last word for now. */
+const wordPlaces = lines => ({ when: lines.findIndex(line => DATE.test(line)) + 1, why: lines.findIndex(line => CAUSE.test(line)) + 1, now: lines.findLastIndex(line => NOW.test(line)) + 1 });
+const FIRST_LINE = "the first line says whether it changed, before any fix or status";
 /**
  * The checks of an answer to a post that asks whether something used to work another way, when it changed, why, and how it is now. The
  * owner asked API portal those four on 11-28 (#dev-api-portal p52: "no the question is the 202 shape; 원래 그냥 보내면 바로 리턴하는 모양
  * 아니었어? - 이게 언제 바뀌었고, - 왜 (어떤 계기로) 바뀌었고, - 지금은 어떻고"), after p10 had opened with a fix and given no date and no
  * cause of the change. A pass says whether on its first line, gives a date, a cause and how it is now, and keeps his order: the line
- * with the first date comes no later than the first line with a cause, and that one no later than the last line on how it is now.
+ * that says when comes no later than the line that says why, and that one no later than the last line on how it is now. `places` is the
+ * line of each answer (`{when, why, now}`, 0 for none), by the word lists unless `gradeQuestions` passes a reader's.
  */
-export const questionChecks = text => {
-  const lines = text.replace(/\]\([^)]*\)/g, "]").split("\n").filter(line => line.trim());
-  const when = lines.findIndex(line => DATE.test(line));
-  const why = lines.findIndex(line => CAUSE.test(line));
-  const now = lines.findLastIndex(line => NOW.test(line));
+export const questionChecks = (text, places) => {
+  const lines = answerLines(text);
+  const { when, why, now } = places ?? wordPlaces(lines);
   return [
-    ["the first line says whether it changed, before any fix or status", WHETHER.test(lines[0] ?? "") && !FIX_LEAD.test(lines[0] ?? "")],
-    ["it says when, with a date", when >= 0],
-    ["it says why", why >= 0],
-    ["it says how it is now", now >= 0],
-    ["the answers keep his order: when, why, how it is now", when >= 0 && when <= why && why <= now],
+    [FIRST_LINE, WHETHER.test(lines[0] ?? "") && !FIX_LEAD.test(lines[0] ?? "")],
+    ["it says when, with a date", when > 0],
+    ["it says why", why > 0],
+    ["it says how it is now", now > 0],
+    ["the answers keep his order: when, why, how it is now", when > 0 && when <= why && why <= now],
   ];
 };
+/**
+ * The reader's instructions for `gradeQuestions`. It returns only line numbers, and `questionChecks` decides pass and order from them.
+ * The when line lists what gives no date because a first wording, "the date or time of the change", read p10's "Scalar Test now sends
+ * max_pages=1" as when in 5 of 5 calls on 11-29. ~/work/owner-style/grade-questions.mjs reruns the saved replies against the real model.
+ * A date of something other than the change still counts as when, by the word list and by the reader alike (0 of 5 on that held-out case).
+ */
+export const QUESTIONS_SYSTEM = [
+  "You read one chat reply, given as numbered lines, to a post that asked whether something used to work another way, when that changed, why it changed and how it works now. Say on which line the reply answers each of the last three.",
+  "when: the first line that gives the date of the change, as a calendar date, a named day or month, a clock time or a count of days, weeks or months ago, such as 2026-03-19, March 19, last Tuesday or 3 weeks ago. Words such as now, since then, recently, earlier or at the next release give no date, and neither does the date of something other than the change.",
+  "why: the first line that gives the cause of the change: the problem the old behavior caused, or the request, incident or decision that led to the change. A line that only says what was changed, how it was changed, or which commit, pull request or person changed it gives no cause.",
+  "now: the last line that says how it works at present, after the change.",
+  "Use 0 when no line of the reply answers that question. Count only what a line states, in any words, and never an answer a reader would have to guess.",
+  "Reply with exactly three lines and nothing else, such as:\nwhen 1\nwhy 0\nnow 4",
+].join("\n");
+export const questionsPrompt = (text, ask) => [...(ask ? [`The post:\n${ask.trim()}`] : []), `The reply:\n${answerLines(text).map((line, i) => `${i + 1}: ${line}`).join("\n")}`].join("\n\n");
+/** The reader's three line numbers, or null for a reply that lacks one or names a line the answer does not have. */
+export function parsePlaces(reply, lineCount) {
+  const at = key => Number(new RegExp(`\\b${key}\\b[^\\d\\n]*(\\d+)`, "i").exec(reply)?.[1] ?? NaN);
+  const places = { when: at("when"), why: at("why"), now: at("now") };
+  return Object.values(places).every(n => Number.isInteger(n) && n <= lineCount) ? places : null;
+}
+/**
+ * The several-questions checks with a reader behind the word lists. The word lists grade first with no model call. Only when they miss
+ * when, why, how it is now or the order does one model call (`judge`, which takes `{system, prompt}` and returns the model's text) read
+ * the reply by meaning and return the line of each answer. An answer the words found stays found, and its line is the reader's when the
+ * reader names one. On 11-29 at 08:26 KST d4's promise run gave its cause as "The loop could rerun a ticket on a second host after the
+ * first had already started setting it up, and it skipped the per-host agent cap.", a line with no word of `CAUSE`, and failed "it says
+ * why" and the order. A reader that throws or returns no three line numbers changes nothing: the word result stands and `graded.by` is
+ * "none" with what went wrong, so a miss the reader never read is told from a miss it confirmed.
+ * `graded` is `{by: "words"}`, `{by: "model", checks, lines}` or `{by: "none", checks, why}`, where `checks` names what the words missed.
+ */
+export async function gradeQuestions(text, judge, ask) {
+  const lines = answerLines(text);
+  const byWords = wordPlaces(lines);
+  const checks = questionChecks(text, byWords);
+  const missed = checks.filter(([name, ok]) => !ok && name !== FIRST_LINE).map(([name]) => name);
+  if (!missed.length || !lines.length) return { checks, graded: { by: "words" } };
+  let reply;
+  try {
+    reply = await judge({ system: QUESTIONS_SYSTEM, prompt: questionsPrompt(text, ask) });
+  } catch (error) {
+    return { checks, graded: { by: "none", checks: missed, why: `the reader gave no answer: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) } };
+  }
+  const read = parsePlaces(String(reply ?? ""), lines.length);
+  if (!read) return { checks, graded: { by: "none", checks: missed, why: `the reader's reply held no three line numbers: ${String(reply ?? "").trim().slice(0, 200) || "(empty)"}` } };
+  const places = { when: read.when || byWords.when, why: read.why || byWords.why, now: read.now || byWords.now };
+  return { checks: questionChecks(text, places), graded: { by: "model", checks: missed, lines: read } };
+}
 /** A word that makes a line a sentence: a pronoun, an auxiliary, a common verb, or a word ending in -ed or -ing. */
 const VERB = /\b(isn't|aren't|wasn't|weren't|doesn't|don't|didn't|hasn't|haven't|hadn't|couldn't|shouldn't|wouldn't|i|i'll|i'm|i've|i'd|we|we'll|we're|we'd|you|you'd|it|it's|they|here's|there's|let's|let me|is|are|was|were|be|been|has|have|had|do|does|did|can|can't|could|will|won't|would|should|need|needs|check|look|pull|read|reads|diff|compare|run|runs|ran|find|found|work|works|go|goes|start|dig|see|map|trace|test|write|pass|passes|fail|fails|pick|picks|keep|keeps|use|uses|handle|handles|get|gets|got|show|shows|take|takes|make|makes|stay|stays|lives|sits|holds|\w+ed|\w+ing)\b/i;
 /** A bullet's text with no list or task marker. */

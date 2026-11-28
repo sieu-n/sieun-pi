@@ -13,7 +13,9 @@
  * post that opens with a natural sentence, then bullets with no bare topic labels, ticks any open task by an edit, states a pick before any
  * question, p54, and puts its answer on its own first line with no 3-sentence wall, p57; natural-checks.mjs), "lookup" (a slow look-up whose
  * first post says what the agent understood and any fact it holds, c104 and c224), "questions" (several questions in one post, each
- * answered in his order before any fix or status, #dev-api-portal p52; natural-checks.mjs `questionChecks`), "line" (one short line with
+ * answered in his order before any fix or status, #dev-api-portal p52; natural-checks.mjs `gradeQuestions`, whose word lists grade first
+ * and whose one model call through POST /api/model/complete reads an answer they miss; the ask's line then holds `graded`, with the checks
+ * the words missed and the line numbers the model returned, or `by: "none"` when the model gave no answer), "line" (one short line with
  * no bullets) or "reaction" (no post). An ask with `room: "dm"` goes to the agent's DM as a root post instead of the channel. `wait: false` sends the next ask at
  * once, so the agent answers both together, as when the owner sent p14 and p15 7 s apart on 11-20. The agent and the room are `test: true`, so no
  * owner list shows them. Each line of --out is one ask with its replies, its checks and pass or fail; the last line is the run's summary.
@@ -32,7 +34,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { hasOpenItem, lineChecks, naturalChecks, naturalLine, narrates, overstates, promises, questionChecks, sentences, words } from "./natural-checks.mjs";
+import { gradeQuestions, hasOpenItem, lineChecks, naturalChecks, naturalLine, narrates, overstates, promises, sentences, words } from "./natural-checks.mjs";
 
 const { values } = parseArgs({ options: { asks: { type: "string" }, set: { type: "string" }, cwd: { type: "string" }, host: { type: "string" }, out: { type: "string" }, server: { type: "string" }, "no-reaction": { type: "boolean" },
   "first-ms": { type: "string" }, "poll-ms": { type: "string" } } });
@@ -153,6 +155,16 @@ async function call(method, path, body) {
   return text ? JSON.parse(text) : undefined;
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+/**
+ * The reader of `gradeQuestions`: one model call on the chat server's account pool, sent once with the route's own defaults (Haiku, 120 s).
+ * It throws on any failure, and `gradeQuestions` then keeps the word result, so a retry through `call` would only hold the run.
+ */
+async function judge({ system, prompt }) {
+  const response = await fetch(`${server}/api/model/complete`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ system, prompt }) });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`POST /api/model/complete: ${response.status} ${text}`);
+  return JSON.parse(text).text;
+}
 
 const TABLE = /^[ \t]*\|?.*\|.*\n[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/m;
 
@@ -170,7 +182,7 @@ const FITS = /\b(for us|we could|we can|we'd|our|your (app|team|todo|users)|you'
 const blocks = text => text.split(/\n(?=\S)|\n\s*\n/).map(block => block.trim()).filter(Boolean);
 
 /** The ideal replies page's rules that a script can read; the reader judges the tone from the printed text. */
-function checks(ask, posts, asked, versions = new Map(), timing = {}) {
+function checks(ask, posts, asked, versions = new Map(), timing = {}, questions = []) {
   const text = posts.map(p => p.text).join("\n\n");
   const prompt = [`a first post within ${FIRST_POST_S} s of the agent's first reaction or post (c224)`, timing.post !== undefined && timing.post - (timing.sign ?? timing.post) <= FIRST_POST_S];
   if (ask.expect === "reaction") return [["no post, a reaction says it", posts.length === 0]];
@@ -248,8 +260,7 @@ function checks(ask, posts, asked, versions = new Map(), timing = {}) {
       ...lineChecks(lines),
     ];
   }
-  // The answer is the last post, since a first reply that says what he wants may stand above it (c224).
-  if (ask.expect === "questions") return [...plain, prompt, ...questionChecks(posts.at(-1)?.text ?? ""), ...lineChecks(lines)];
+  if (ask.expect === "questions") return [...plain, prompt, ...questions, ...lineChecks(lines)];
   if (ask.expect === "list") {
     return [
       ...plain,
@@ -337,12 +348,14 @@ for (const [index, ask] of asks.entries()) {
     if (Date.now() - started > (ask.expect === "natural" || HANDED.has(ask.expect) ? 3 * FIRST_MS : edited ? 2 * FIRST_MS : FIRST_MS)) break;
   }
   const text = group.map(g => g.text).join(" / ");
-  const result = checks(ask, posts, group.length, versions, { sign: first, post: firstPost });
+  // The answer is the last post, since a first reply that says what he wants may stand above it (c224).
+  const questions = ask.expect === "questions" ? await gradeQuestions(posts.at(-1)?.text ?? "", judge, ask.text) : undefined;
+  const result = checks(ask, posts, group.length, versions, { sign: first, post: firstPost }, questions?.checks);
   // An ask that wants a reply and got no post and no reaction is not measured; a thanks that got neither is a pass, as before.
   const unanswered = first === undefined && ask.expect !== "reaction";
   if (unanswered) starved = true;
-  const line = { ask: text, askIds: [...ids], room: dm ? agent.room : room.id, expect: ask.expect, seconds: Math.round((Date.now() - started) / 1000), ...(first === undefined ? {} : { first }), ...(firstPost === undefined ? {} : { firstPost }), replies: posts.map(p => p.text), versions: posts.map(p => versions.get(p.id) ?? [p.text]), checks: Object.fromEntries(result), pass: !unanswered && result.every(([, ok]) => ok), ...(unanswered ? { unanswered: true } : {}) };
-  console.log(`\n${unanswered ? "NOT MEASURED" : line.pass ? "PASS" : "FAIL"} ${text}\n${posts.map(p => `  > ${p.text.replace(/\n/g, "\n    ")}`).join("\n") || "  (no post)"}\n  ${unanswered ? `no post and no reaction within ${line.seconds} s` : result.filter(([, ok]) => !ok).map(([name]) => `failed: ${name}`).join(", ")}`);
+  const line = { ask: text, askIds: [...ids], room: dm ? agent.room : room.id, expect: ask.expect, seconds: Math.round((Date.now() - started) / 1000), ...(first === undefined ? {} : { first }), ...(firstPost === undefined ? {} : { firstPost }), replies: posts.map(p => p.text), versions: posts.map(p => versions.get(p.id) ?? [p.text]), checks: Object.fromEntries(result), ...(questions ? { graded: questions.graded } : {}), pass: !unanswered && result.every(([, ok]) => ok), ...(unanswered ? { unanswered: true } : {}) };
+  console.log(`\n${unanswered ? "NOT MEASURED" : line.pass ? "PASS" : "FAIL"} ${text}\n${posts.map(p => `  > ${p.text.replace(/\n/g, "\n    ")}`).join("\n") || "  (no post)"}\n  ${unanswered ? `no post and no reaction within ${line.seconds} s` : result.filter(([, ok]) => !ok).map(([name]) => `failed: ${name}`).join(", ")}${questions && questions.graded.by !== "words" ? `\n  graded: ${JSON.stringify(questions.graded)}` : ""}`);
   write(line);
   group = [];
 }
