@@ -31,9 +31,31 @@ const closes = (line) => {
 };
 
 /**
+ * Whether the method head at `lines[start]`, whose `name(` the method pattern matched, opens a body: its own line ends in
+ * `{`, or its parameter list closes on a later line followed by at most a return type and `{`, as in
+ * `private async besideBusyJob(chat: string, ..., record: DutyRunRecord,` with `run: { ... }): Promise<{ ... }> {` on the
+ * next line in apps/chat/server/boards.ts. Until 2026-11-28 only a one-line head counted, so that ref read as missing and
+ * two dream writers swapped it for other refs. Quoted text counts no bracket.
+ * @param {readonly string[]} lines
+ * @param {number} start
+ */
+function opensBody(lines, start) {
+	if (/\{\s*$/.test(lines[start])) return true;
+	let depth = 0;
+	for (let at = start; at < lines.length; at += 1) {
+		const code = lines[at].replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '');
+		for (let i = at === start ? code.indexOf('(') : 0; i < code.length; i += 1) {
+			if (code[i] === '(') depth += 1;
+			else if (code[i] === ')' && --depth === 0) return at > start && /^\s*(?::.*)?\{\s*$/.test(code.slice(i + 1));
+		}
+	}
+	return false;
+}
+
+/**
  * The lines of each definition of `name` in `text`, joined, or null when the file defines no `name`. A definition is a
  * declaration (`def`, `class`, `function`, `const`, `type` and the like), else a key or assignment at the start of a line
- * (`name:`, `"name":`, `NAME =`), else a method head ending in `{`, else a call whose first argument is the string `name`,
+ * (`name:`, `"name":`, `NAME =`), else a method head whose signature, on one line or several (`opensBody`), ends in `{`, else a call whose first argument is the string `name`,
  * such as `_bool("pause.crawl", ...)` in apps/crawler-v3/src/control/controls.py, where 24 of the last 40 tip commits
  * edited the one `_build_registry` function that holds every control, or a tuple or array row such as
  * `("engage.session_openings_per_10min", 90),` in `_PROD_CONTROL_DEFAULTS` of apps/crawler-v3/src/settings.py or
@@ -82,7 +104,7 @@ export function definitionText(text, name) {
 			`^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:async\\s+)?(?:def|class|function\\*?|const|let|var|type|interface|enum)\\s+${id}(?![\\w$-])`,
 		),
 		new RegExp(`^\\s*(?:readonly\\s+)?(?:["']${id}["']|${id})\\s*(?:\\??:|=)(?!=)`),
-		new RegExp(`^\\s*(?:(?:public|private|protected|static|async|get|set)\\s+)*${id}\\s*(?:<[^>]*>)?\\(.*\\{\\s*$`),
+		new RegExp(`^\\s*(?:(?:public|private|protected|static|async|get|set)\\s+)*${id}\\s*(?:<[^>]*>)?\\(`),
 		new RegExp(`^\\s*(?:[\\w$.]*\\(\\s*|\\[\\s*)?["']${id}["']\\s*[,)\\]]`),
 		new RegExp(`^\\s*${id}\\s*\\(\\s*\\)\\s*\\{`),
 		new RegExp(`^\\s*-\\s+[\\w-]+:\\s*["']?${id}["']?\\s*$`),
@@ -93,6 +115,7 @@ export function definitionText(text, name) {
 		const blocks = [];
 		for (let start = 0; start < lines.length; start += 1) {
 			if (!lines[start].includes(name) || !pattern.test(lines[start])) continue;
+			if (pattern === patterns[2] && !opensBody(lines, start)) continue;
 			let head = start;
 			if (pattern === patterns[3] && /^\s*["']/.test(lines[start])) {
 				while (head > 0 && (!lines[head].trim() || indent(lines[head]) >= indent(lines[start]))) head -= 1;

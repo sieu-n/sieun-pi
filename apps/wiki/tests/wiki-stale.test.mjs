@@ -284,6 +284,42 @@ test('a path::name key that heads a block wins over one-line keys of the same na
 	assert.equal(definitionText(plans, 'seats'), '\tseats: number;\n\t\tseats: 1,', 'one-line keys alone all count');
 });
 
+// 2026-11-28: besideBusyJob in apps/chat/server/boards.ts heads a two-line signature with an inline object type, and two
+// dream writers swapped the ref sieun-pi:apps/chat/server/boards.ts::besideBusyJob for others because it read as missing.
+test('a path::name method ref resolves when its signature spans lines with object types in it', () => {
+	const cls = [
+		'class Boards {',
+		'  private async besideBusyJob(chat: string, job: { id: string; name: string },',
+		'    run: { brief: string | null; holds: boolean }): Promise<{ words: string; given: string[] }> {',
+		'    if (!run.brief) return { words: "(", given: [] };',
+		'    return { words: chat, given: [job.id] };',
+		'  }',
+		'',
+		'  async pick(',
+		'    ids: readonly string[],',
+		'  ): Promise<string> {',
+		'    return ids[0];',
+		'  }',
+		'',
+		'  start() {',
+		'    pick(',
+		'      ids,',
+		'    ).then((id) => {',
+		'      besideBusyJob(id,',
+		'        { x: 1 }).then(() => {',
+		'      });',
+		'    });',
+		'  }',
+		'}',
+		'',
+	];
+	const text = cls.join('\n');
+	assert.equal(definitionText(text, 'besideBusyJob'), cls.slice(1, 6).join('\n'));
+	assert.equal(definitionText(text, 'pick'), cls.slice(7, 12).join('\n'), 'a parameter list on its own lines counts too');
+	assert.equal(definitionText(text, 'start'), cls.slice(13, 22).join('\n'), 'a one-line head still counts');
+	assert.equal(definitionText('  besideBusyJob(a,\n    b).then(() => {\n  });\n', 'besideBusyJob'), null, 'a call whose chain opens a callback is no method');
+});
+
 // 2026-11-22: auto-sns-agent 7e8408aa08 added the search, api-portal and admin services to apps/infra/metal/compose.yml,
 // each with its own networks: block, and box-and-networks.html read as behind code on compose.yml::networks.
 test('a path::name key with a top-level block follows that block, not the nested blocks of the same key', (t) => {
