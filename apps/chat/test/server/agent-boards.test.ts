@@ -11,7 +11,7 @@ import {
   type Ask, type DutyRow,
 } from "../../scripts/duties/agent-boards.ts";
 import {
-  JOB_WAITS_ACCOUNT, NOT_MEASURED, PRECHECK_FAILED, blindChecks, dutySystemFaults, fixCloses, heldJobs, readPastProblems, readReturns, readsOf, replay, returningProblems, returnsOf, runFile,
+  JOB_WAITS_ACCOUNT, NOT_MEASURED, PRECHECK_FAILED, blindChecks, dutySystemFaults, fixCloses, heldJobs, readPastProblems, readReturns, readsOf, replay, returningProblems, returnsOf, runFile, zeroSampled,
   type PastProblem,
 } from "../../scripts/duties/duty-health.ts";
 import { judge, type DutyMetric } from "../../web/src/lib/api/shared/chat-duties.ts";
@@ -280,6 +280,32 @@ test("fable auditor's misses: an ongoing ask after the brief no duty names, a st
   }], [], NOW);
   assert.equal(gtm.metrics.met_on_zero, 0);
   assert.deepEqual(gtm.flagged.filter(flag => flag.kind === "met_on_zero"), []);
+  // A counted metric whose own n is 0 counts whatever the other metrics measured and whatever the run's verdict, since the file's largest n
+  // hid it: on 11-28 d7 read met_on_zero 0 while mcp's d1 read failed_sign_ins_24h on no sign-in beside 16 tool calls, API portal's d3
+  // failed_sends_24h on no send beside 251 accounts, and CRM developer VP's d2 stuck_sends on no send (fable auditor 11-29). A named
+  // outside wait is still nothing for the agent to fix.
+  const failedSignIns = { key: "failed_sign_ins_24h", op: "<=", target: 0 } as const;
+  const mcpOutput = { metrics: { mcp_call_success_pct: 100, failed_sign_ins_24h: 0 }, n: { mcp_call_success_pct: 16, failed_sign_ins_24h: 0, quiet_day_checks_failing: 9 } };
+  assert.equal(sampleSize(mcpOutput), 16, "the run as a whole read something");
+  assert.equal(zeroSampled(mcpOutput, failedSignIns), true);
+  assert.equal(zeroSampled(mcpOutput, { key: "mcp_call_success_pct", op: ">=", target: 99 }), false, "16 calls measured it");
+  assert.equal(zeroSampled({ ...mcpOutput, metrics: { failed_sign_ins_24h: 2 } }, failedSignIns), false, "a value off target is a miss, not a gap");
+  assert.equal(zeroSampled({ ...mcpOutput, metrics: { failed_sign_ins_24h: 999_999 } }, { ...failedSignIns, op: ">=" }), false, "a placeholder is unmeasured already");
+  assert.equal(zeroSampled({ metrics: { failed_sign_ins_24h: 0 }, n: 0 }, failedSignIns), false, "one number for n names no metric");
+  assert.equal(zeroSampled({ metrics: { failed_sign_ins_24h: 0 }, n: { posts: 0 } }, failedSignIns), false, "a count under another key is not this metric's n");
+  const one = (id: string, name: string, verdict: string) => ({ duty: { id, name, status: "active" }, paused: false, runs: [{ verdict, at: NOW - HOUR }] }) satisfies DutyRow;
+  const perMetric = agentPattern([
+    { agent: { id: "ag_mcp", name: "mcp", thread: "t-mcp" }, brief: "MCP", duties: [one("d1", "Prod MCP", "met")], samples: { d1: 16 }, zeroMetrics: { d1: ["failed_sign_ins_24h"] } },
+    { agent: { id: "ag_api-portal", name: "API portal", thread: "t-api" }, brief: "Portal", duties: [one("d3", "DM outreach works", "error"), one("d1", "Portal stays up", "met")],
+      samples: { d3: 251, d1: 4 }, zeroMetrics: { d3: ["failed_sends_24h"], d1: [] } },
+    { agent: { id: "ag_crm-developer-vp", name: "CRM developer VP", thread: "t-crm" }, brief: "CRM", duties: [one("d2", "Outbound engine", "met")],
+      samples: { d2: 18 }, zeroMetrics: { d2: ["stuck_sends", "faulty_mailboxes"] }, waitsOutside: ["d2"] },
+  ], [], NOW);
+  assert.equal(perMetric.metrics.met_on_zero, 2);
+  const zeroFlags = perMetric.flagged.filter(flag => flag.kind === "met_on_zero");
+  assert.deepEqual(zeroFlags.map(flag => flag.sig), ["ag_mcp/d1/n0", "ag_api-portal/d3/n0"]);
+  assert.match(zeroFlags[0]!.excerpt, /^mcp: d1 "Prod MCP" read failed_sign_ins_24h on target from n = 0, so no sample measured it; make the precheck measure/);
+  assert.match(perMetric.messages.find(message => message.agent === "ag_api-portal")!.text, /d3 "DM outreach works" read failed_sends_24h on target from n = 0/);
   // 4. A miss first flagged over a day ago and still flagged, with no job of the agent at work since, is unfixed; one a job took up is not.
   const old = [{ at: NOW - 30 * HOUR, flagged: [
     { kind: "common_missing", sig: "ag_mcp/review", item: "ag_mcp", excerpt: "" },
@@ -613,6 +639,9 @@ test("a metric that went red again twice after a closed fix is a returning probl
   assert.equal(runFile("d8.after.json"), null);
   assert.deepEqual(readsOf({ metrics: { a: 3, b: 999_999, c: 90 } }, 5, [{ key: "a", op: "<=", target: 0 }, { key: "b", op: "<=", target: 0 }, { key: "c", op: ">=", target: 80 }, { key: "d", op: ">=", target: 1 }]),
     { a: { at: 5, met: false }, c: { at: 5, met: true } });
+  // A metric read on target from n = 0 is no met reading, so it starts and ends no return; off target on n = 0 it is still a miss.
+  assert.deepEqual(readsOf({ metrics: { a: 0, c: 90 }, n: { a: 0, c: 12 } }, 5, [{ key: "a", op: "<=", target: 0 }, { key: "c", op: ">=", target: 80 }]), { c: { at: 5, met: true } });
+  assert.deepEqual(readsOf({ metrics: { a: 1 }, n: { a: 0 } }, 5, [{ key: "a", op: "<=", target: 0 }]), { a: { at: 5, met: false } });
 });
 
 test("a failed precheck, an unmeasured run, a red duty with no job, a lost job report and a duty one job holds are the duty system's faults; waits and readings are not", () => {
@@ -622,6 +651,10 @@ test("a failed precheck, an unmeasured run, a red duty with no job, a lost job r
   assert.match(unmeasured.summary, NOT_MEASURED);
   assert.match(judge(metrics, { metrics: { lines_over_pace: 0, reads_failing: 999_999 } }).summary, NOT_MEASURED);
   assert.doesNotMatch(judge(metrics, { metrics: { lines_over_pace: 0, reads_failing: 0 } }).summary, NOT_MEASURED);
+  // A metric read on n = 0 is the owning agent's precheck to fix, which d7 counts as met_on_zero, so it is no fault of the duty system.
+  const noSample = judge(metrics, { metrics: { lines_over_pace: 0, reads_failing: 0 }, n: { lines_over_pace: 12, reads_failing: 0 } });
+  assert.equal(noSample.verdict, "error");
+  assert.doesNotMatch(noSample.summary, NOT_MEASURED);
   const server = (file: string) => appFile(`server/${file}`);
   assert.ok(server("duty-run.ts").includes(`summary: "${PRECHECK_FAILED}"`));
   // Four endings for a job with no model answer yet, and the state of one that answered, which each of its three endings carries.

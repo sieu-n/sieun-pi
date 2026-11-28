@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ChatBoard, PlanItem } from "../web/src/lib/api/types.ts";
 import {
-  errorStreak, headlineMetric, hostAwayOf, judge, outputReadings, outsideWaitOf, overrunWords, verdictMetrics, ERROR_RUNS_TARGET,
+  errorStreak, headlineMetric, hostAwayOf, judge, outputReadings, outsideWaitOf, overrunWords, unsampled, verdictMetrics, ERROR_RUNS_TARGET,
   type AfterMeasure, type Duty, type DutyRunRecord, type DutyTrigger, type FixLink, type FlaggedSlice, type ItemOwner, type PrecheckOutput,
 } from "../web/src/lib/api/shared/chat-duties.ts";
 import { metricStreaks, type MetricStreak } from "../web/src/lib/api/shared/duty-streak.ts";
@@ -312,6 +312,13 @@ const namesN = (output: PrecheckOutput): boolean => {
   return typeof n === "number" ? Number.isFinite(n) : !!n && typeof n === "object" && Object.values(n).some(value => typeof value === "number" && Number.isFinite(value));
 };
 export const NO_N_LINE = "This duty's precheck output has no top-level n. In this run, add n, the count of things the run measured, to its output.";
+/**
+ * What a run tells its job about the counted metrics it read on target from n = 0 (`unsampled` in chat-duties.ts), which `judge` reads as
+ * not measured. A run that names an outside wait leaves it out, since its job has nothing to fix.
+ */
+export const zeroNLine = (keys: readonly string[]): string =>
+  `Not measured, never met: ${keys.join(", ")} read on target from n = 0, so no sample measured ${keys.length === 1 ? "it" : "them"}, and 0 failed of 0 tried is no pass. ` +
+  "In this run, make the precheck measure each one on a day with no traffic too, such as with a probe of our own that it counts in n, or have it flag an outside_wait item that names what the samples wait on outside the code.";
 /** A precheck output with no n hands its fix to one job a day, as a hand-off sig does. */
 const noNSlice = (dutyId: string): FlaggedSlice => ({ kind: "no_sample_size", excerpt: NO_N_LINE, handOff: true, sig: `${dutyId}/n` });
 
@@ -342,6 +349,7 @@ export async function measure(input: {
   let record: DutyRunRecord;
   let flagged: FlaggedSlice[] = [];
   let noN = false;
+  let noSample: string[] = [];
   try {
     const output = await precheckOf(duty, dir, detail, previous.slice(0, 10), "run", `${input.chat.id.slice(0, 8)}-${duty.id}-${runStamp(started)}-run`, input, trigger);
     const judged = judge(duty.metrics, output, { now: started, runs: previous });
@@ -350,6 +358,7 @@ export async function measure(input: {
     const waitsOn = judged.verdict === "error" ? outsideWaitOf(output) : undefined;
     flagged = output.flagged ?? [];
     noN = !namesN(output);
+    noSample = unsampled(duty.metrics, output);
     record = {
       duty: duty.id, at: started, slot: started, trigger, ms: Date.now() - wall, verdict: judged.verdict, metrics: judged.metrics, summary: judged.summary, detail,
       ...(judged.parts ? { parts: judged.parts } : {}), ...(judged.items ? { items: judged.items } : {}), ...(readings ? { readings } : {}),
@@ -372,7 +381,7 @@ export async function measure(input: {
   }
   const misses: MetricStreak[] = record.verdict === "missed" ? metricStreaks([record, ...previous]).filter(streak => counted.has(streak.key)) : [];
   const runNotes = [record.overrun ? `This run went over: ${overrunWords(record.overrun)}. Make the precheck faster or set its timeoutMs to what it needs.` : "",
-    noN ? NO_N_LINE : ""].filter(Boolean).join("\n\n");
+    noN ? NO_N_LINE : "", noSample.length && !record.waitsOn ? zeroNLine(noSample) : ""].filter(Boolean).join("\n\n");
   let findings: string;
   let findingsFile: string | undefined;
   if (record.verdict === "error" && record.waitsOn) {

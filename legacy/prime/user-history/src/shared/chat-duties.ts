@@ -73,8 +73,8 @@ export const overrunWords = (overrun: PrecheckOverrun): string =>
  */
 export interface PrecheckOutput { metrics: Record<string, number>; flagged?: FlaggedSlice[]; lastEventAt?: Record<string, number>;
   /**
-   * The count of things the run measured, or one count per metric key. A met run on n = 0 measured nothing, and agent factory's d7 flags a run
-   * whose output names no n (`sampleSize` in apps/chat/scripts/duties/agent-boards.ts, #sw-factory-build p234).
+   * The count of things the run measured, or one count per metric key. A counted metric whose own count is 0 is not measured (`unsampled`),
+   * and agent factory's d7 flags a run whose output names no n (`sampleSize` in apps/chat/scripts/duties/agent-boards.ts, #sw-factory-build p234).
    */
   n?: number | Record<string, number>;
   /**
@@ -408,9 +408,26 @@ function sourceReasons(output: PrecheckOutput): string {
 }
 
 /**
+ * The counted metrics the precheck read on target from no sample: its `n` gives one count per metric key and this key's is 0. 0 failed of
+ * 0 tried is no pass, so `judge` reads such a metric as not measured; a value off target stays a miss. On 11-28 mcp's d1 read
+ * failed_sign_ins_24h 0 and met on n = 0 in 6 of 6 runs, and its headline 100% from 0 customer calls on 11-26, API portal's d3 read
+ * failed_sends_24h met in 3 runs whose own `no_sends` item said it measured nothing, and CRM developer VP's d2 read stuck_sends met in 6
+ * (fable auditor, ~/work/fable-waste-look-261129/alerts.md row 6). A single number for `n` names no metric, so it changes no verdict here.
+ * The same rule as apps/chat's copy of this file (apps/chat/web/src/lib/api/shared/chat-duties.ts).
+ */
+export function unsampled(metrics: readonly DutyMetric[], output: PrecheckOutput): string[] {
+  const n = output.n;
+  if (typeof n !== "object" || n === null) return [];
+  return verdictMetrics(metrics).filter(metric => {
+    const value = output.metrics[metric.key];
+    return n[metric.key] === 0 && typeof value === "number" && Number.isFinite(value) && !isPlaceholder(value) && met(metric, value);
+  }).map(metric => metric.key);
+}
+
+/**
  * The verdict of one precheck output against the duty's targets: met when every counted metric (`verdictMetrics`) is measured and on target,
- * missed when one is off, error when it gives none, or when it measured no miss and left one out. A counted metric it leaves out or writes as
- * the `PLACEHOLDER` is not measured: it gets no result, and the summary names it with the precheck's source errors as the reason. Other numbers in the
+ * missed when one is off, error when it gives none, or when it measured no miss and left one out. A counted metric it leaves out, writes as
+ * the `PLACEHOLDER` or reads on target from no sample (`unsampled`) is not measured: it gets no result, and the summary names it with the precheck's source errors as the reason. Other numbers in the
  * output never change it. The summary leads with the headline, names each miss with its target or says the measured ones are on target, and
  * ends with the `shapeNote` of a duty over the shape rule. On 10-18 a GitHub 403 left Apps reach staging without demo_ci_ok, and the run must
  * still judge apps_picked and open_review_max_h; a run with no counted metric measured is an error, which counts toward ERROR_RUNS_TARGET.
@@ -505,11 +522,14 @@ function judgeCounted(metrics: readonly DutyMetric[], output: PrecheckOutput): {
   const valueOf = (metric: DutyMetric): unknown => output.metrics[metric.key];
   const missing = counted.filter(metric => typeof valueOf(metric) !== "number" || !Number.isFinite(valueOf(metric)));
   const placeholders = counted.filter(metric => !missing.includes(metric) && isPlaceholder(valueOf(metric) as number));
-  const absent = [...missing, ...placeholders];
+  const noSample = unsampled(metrics, output);
+  const empty = counted.filter(metric => noSample.includes(metric.key));
+  const absent = [...missing, ...placeholders, ...empty];
   const reasons = absent.length ? sourceReasons(output) : "";
   const unmeasured = [
     ...missing.length ? [`the precheck gave no value for ${missing.map(metric => metric.key).join(", ")}`] : [],
     ...placeholders.length ? [`the precheck wrote the placeholder ${PLACEHOLDER} for ${placeholders.map(metric => metric.key).join(", ")}`] : [],
+    ...empty.length ? [`the precheck read ${empty.map(metric => metric.key).join(", ")} on n = 0, so no sample measured ${empty.length === 1 ? "it" : "them"}`] : [],
   ].join(" and ") + (reasons ? ` (${reasons})` : "");
   const withNote = (parts: string[]): string => [...parts, ...note ? [note] : []].join("; ");
   if (absent.length && absent.length === counted.length) return { verdict: "error", metrics: results, summary: withNote([unmeasured]) };

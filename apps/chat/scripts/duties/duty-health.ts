@@ -190,13 +190,25 @@ export function fixCloses(steps: readonly FixStep[], duty: string, metric: strin
 /** The value a precheck writes for a metric whose source failed (chat-duties.ts PLACEHOLDER); it is no measure. */
 const PLACEHOLDER = 999_999;
 
-/** One reading per metric of a stored precheck output (a duty run file), judged against the duty's targets of today. */
+type Target = NonNullable<DutyRow["duty"]["metrics"]>[number];
+/**
+ * Whether a stored precheck output read `metric` on target from no sample: its `n` gives one count per metric key and this key's is 0. The
+ * duty runner's `judge` reads such a metric as not measured, never met (`unsampled` in chat-duties.ts); a value off target stays a miss.
+ */
+export function zeroSampled(output: unknown, metric: Target): boolean {
+  const { metrics, n } = (output ?? {}) as { metrics?: Record<string, unknown>; n?: unknown };
+  const value = metrics?.[metric.key];
+  if (!n || typeof n !== "object" || (n as Record<string, unknown>)[metric.key] !== 0) return false;
+  return typeof value === "number" && Number.isFinite(value) && Math.abs(value) !== PLACEHOLDER && (metric.op === "<=" ? value <= metric.target : value >= metric.target);
+}
+
+/** One reading per metric of a stored precheck output (a duty run file), judged against the duty's targets of today; a metric read on no sample has none. */
 export function readsOf(output: unknown, at: number, metrics: NonNullable<DutyRow["duty"]["metrics"]>): Record<string, MetricRead> {
   const values = (output as { metrics?: Record<string, unknown> } | null)?.metrics ?? {};
   const reads: Record<string, MetricRead> = {};
   for (const metric of metrics) {
     const value = values[metric.key];
-    if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) === PLACEHOLDER) continue;
+    if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) === PLACEHOLDER || zeroSampled(output, metric)) continue;
     reads[metric.key] = { at, met: metric.op === "<=" ? value <= metric.target : value >= metric.target };
   }
   return reads;

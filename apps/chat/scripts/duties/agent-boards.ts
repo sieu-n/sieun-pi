@@ -31,7 +31,7 @@
  * Without OUTPUT_FILE the result prints to stdout.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { blindChecks, dutySystemFaults, fixCloses, LEFT_OUT_KIND, readPastProblems, readReturns, readsOf, replay, returningProblems, runFile, type FixStep, type MetricHistory, type MetricRead } from "./duty-health.ts";
+import { blindChecks, dutySystemFaults, fixCloses, LEFT_OUT_KIND, readPastProblems, readReturns, readsOf, replay, returningProblems, runFile, zeroSampled, type FixStep, type MetricHistory, type MetricRead } from "./duty-health.ts";
 import { isMain } from "./main-module.ts";
 import { realAgents } from "./real-agents.ts";
 import { homedir } from "node:os";
@@ -154,6 +154,13 @@ export interface AgentRead {
   /** Per duty id, the sample size its newest measured run's detail file names (`sampleSize`), or null when the file names none. */
   samples?: Readonly<Record<string, number | null>>;
   /**
+   * Per duty id, the counted metrics its newest measured run's detail file read on target while their own n is 0 (`zeroSampled`). The
+   * largest n of the file hid them: on 11-28 d7 read met_on_zero 0 while mcp's d1 read failed_sign_ins_24h on n = 0 in 6 of 6 runs beside
+   * 16 tool calls, API portal's d3 read failed_sends_24h on 0 sends beside 251 accounts, and CRM developer VP's d2 read stuck_sends on 0
+   * sends beside 18 crons (fable auditor, ~/work/fable-waste-look-261129/alerts.md row 6).
+   */
+  zeroMetrics?: Readonly<Record<string, readonly string[]>>;
+  /**
    * The duty ids whose newest measured run's detail file flags an `outside_wait` item: the agent named a wait on the owner, so its n = 0 is
    * nothing for it to fix. On 11-26 VP of GTM's d1 waited on his For you todos t2, t3 and t4, and d7 flagged it met_on_zero.
    */
@@ -264,10 +271,10 @@ export function stalePause(pause: { since: number; reason?: string }, now: numbe
 }
 
 /**
- * The sample size a run's detail file names: its `n`, or the largest value of an `n` object per metric. A met run on 0 samples measured
- * nothing, as mcp's d1 read 100% success on 6 of 7 days with no customer call (fable auditor 11-26). Each metric of an object counts on its
- * own, so a metric with no input is covered when another one measured something: mcp's quiet_day_checks_failing on a day with no customer
- * call, or fable auditor's sweep in a quiet 3 h with no owner post that still read 18 agents. Null when the detail names no `n`.
+ * The sample size of a whole run, from its detail file: its `n`, or the largest value of an `n` object. A met run on 0 samples measured
+ * nothing, as mcp's d1 read 100% success on 6 of 7 days with no customer call (fable auditor 11-26). An object's keys need not be metric
+ * keys, as fable auditor's sweep counts agents, posts and steps, so the largest one says whether the run read anything at all. It says
+ * nothing about one metric: a counted metric whose own n is 0 is `zeroSampled`, whatever the other counts read. Null when the detail names no `n`.
  */
 export function sampleSize(detail: unknown): number | null {
   const n = (detail as { n?: unknown } | null)?.n;
@@ -331,7 +338,7 @@ export function agentPattern(agents: readonly AgentRead[], areas: readonly Agent
   let noN = 0;
   let duplicates = 0;
   const everyDuty = agents.flatMap(({ agent, duties }) => duties.map(row => ({ ...row, agent })));
-  for (const { agent, duties, checkIn, stuck = 0, boardAt, planOpenAt, asks = [], pauses = {}, samples = {}, waitsOutside = [], outputs = {}, handOffJobs = {} } of agents) {
+  for (const { agent, duties, checkIn, stuck = 0, boardAt, planOpenAt, asks = [], pauses = {}, samples = {}, zeroMetrics = {}, waitsOutside = [], outputs = {}, handOffJobs = {} } of agents) {
     for (const row of duties) {
       const repeats = duplicateJobs(handOffJobs[row.duty.id] ?? [], now);
       if (!repeats.length) continue;
@@ -371,15 +378,20 @@ export function agentPattern(agents: readonly AgentRead[], areas: readonly Agent
       }
       if (pausedDuty(row) || !(row.duty.id in samples)) continue;
       const n = samples[row.duty.id];
+      const keys = zeroMetrics[row.duty.id] ?? [];
       const newest = row.runs.find(run => run.verdict !== "skipped");
       // The shared Area review precheck writes n since release-11e4c28, live at 2026-11-25 20:54Z; an older review run cannot hold it.
       if (n === null && row.duty.name === AREA_REVIEW && (newest?.at ?? 0) < AREA_REVIEW_N_SINCE) continue;
       if (n === null) {
         noN += 1;
         flag("no_sample_size", `${row.duty.id}/n`, `${row.duty.id} "${row.duty.name}" writes no sample size n in its precheck output, so a met run on no input looks green`);
-      } else if (n === 0 && !waitsOutside.includes(row.duty.id) && row.runs.find(run => run.verdict !== "skipped")?.verdict === "met") {
+      } else if (!waitsOutside.includes(row.duty.id) && (keys.length || (n === 0 && newest?.verdict === "met"))) {
+        // One metric with no sample counts whatever the run's verdict and its other counts: 0 failed of 0 tried is no pass.
         zero += 1;
-        flag("met_on_zero", `${row.duty.id}/n0`, `${row.duty.id} "${row.duty.name}" read met on n = 0, so it measured nothing`);
+        flag("met_on_zero", `${row.duty.id}/n0`, keys.length
+          ? `${row.duty.id} "${row.duty.name}" read ${keys.join(", ")} on target from n = 0, so no sample measured ${keys.length === 1 ? "it" : "them"}; make the precheck measure ` +
+            "each one on a day with no traffic too, such as with a probe of your own counted in n, or flag an outside_wait item that names what it waits on"
+          : `${row.duty.id} "${row.duty.name}" read met on n = 0, so it measured nothing`);
       }
     }
     if (!checkIn) continue;
@@ -724,6 +736,7 @@ if (isMain(import.meta.url)) {
         })]));
         const leftOut: Record<string, string> = {};
         const samples: Record<string, number | null> = {};
+        const zeroMetrics: Record<string, string[]> = {};
         const outputs: Record<string, boolean> = {};
         const waitsOutside: string[] = [];
         for (const row of duties) {
@@ -736,13 +749,16 @@ if (isMain(import.meta.url)) {
           // A run whose box was away measured nothing on purpose; it is neither empty nor met on no input.
           if (newest.hostAway || output?.flagged?.some(item => item?.kind === "host_away")) continue;
           outputs[row.duty.id] = !!output && typeof output.metrics === "object";
-          if (outputs[row.duty.id]) samples[row.duty.id] = sampleSize(output);
+          if (outputs[row.duty.id]) {
+            samples[row.duty.id] = sampleSize(output);
+            zeroMetrics[row.duty.id] = (row.duty.metrics ?? []).filter(metric => zeroSampled(output, metric)).map(metric => metric.key);
+          }
           if (newest.waitsOn || output?.flagged?.some(item => item?.kind === "outside_wait")) waitsOutside.push(row.duty.id);
         }
         const jobsAt = [...jobs.flatMap(job => job.lastActivityAt ? [Date.parse(job.lastActivityAt)] : []), ...duties.flatMap(row => row.runs.flatMap(run => run.job && run.at ? [run.at] : []))];
         return {
           read: {
-            agent, duties, checkIn, stuck: steps.stuck.length, boardAt: board?.updatedAt ? Date.parse(board.updatedAt) : null, planOpenAt: planOpenSince(board), pauses, samples, waitsOutside, outputs, handOffJobs,
+            agent, duties, checkIn, stuck: steps.stuck.length, boardAt: board?.updatedAt ? Date.parse(board.updatedAt) : null, planOpenAt: planOpenSince(board), pauses, samples, zeroMetrics, waitsOutside, outputs, handOffJobs,
             // An unread folder leaves its brief unknown: the agent keeps its area and its asks wait for a run that reads the brief.
             ...folder ? { brief: folder.brief?.text ?? "", asks: asksTo(store, agent, folder.brief?.text?.trim() ? folder.brief.modifiedAt ?? 0 : 0, sorted.standing.filter(entry => entry.agent === agent.id || entry.agent === agent.name)) } : { brief: "(its folder did not answer)", asks: [] },
           } satisfies AgentRead,
