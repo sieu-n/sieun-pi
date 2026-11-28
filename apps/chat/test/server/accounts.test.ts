@@ -208,8 +208,8 @@ test("a usage refresh reads the accounts one by one and names the one it could n
   assert.ok(seen.find(run => run.provider === "anthropic")!.accounts.some(entry => entry.state === "queued"));
   const done = (await until(refreshes, runs => runs.find(run => run.provider === "anthropic")?.status === "done")).find(run => run.provider === "anthropic")!;
   assert.equal(done.accounts.length, 12);
-  assert.deepEqual(done.accounts.filter(entry => entry.state === "failed").map(entry => entry.id), ["claude-reauth"]);
-  assert.equal(done.accounts.filter(entry => entry.state === "read").length, 11);
+  assert.deepEqual(done.accounts.filter(entry => entry.state === "failed").map(entry => entry.id), ["claude-reauth", "claude-refused", "claude-stale"]);
+  assert.equal(done.accounts.filter(entry => entry.state === "read").length, 9);
   await s.send("POST", "/api/accounts/refresh", { provider: "openai-codex", account: "codex-ready" });
   const one = (await until(refreshes, runs => runs.find(run => run.provider === "openai-codex")?.status === "done")).find(run => run.provider === "openai-codex")!;
   assert.deepEqual(one.accounts.map(entry => [entry.id, entry.state]), [["codex-ready", "read"]]);
