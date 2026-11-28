@@ -12,6 +12,9 @@ const section = (page: Page, id: string) => agentsSidebar(page).locator(`[data-s
 /**
  * Proxies /api/live and gives the named agents the statuses the test needs, as the server's hello, agent and status events would. The fixture's
  * agents really run (a duty check-in wakes them about 30 s after boot), so a status event for an agent's id, work thread or DM is rewritten too.
+ * An agent the test names anything but working has no working job either, as the server's own rule says (server/agents.ts `agentStatus`): the
+ * page gives an agent whose own turn ended the status working while one of its jobs works (agent-status.ts), and the fixture's seed leaves one
+ * agent with a running job.
  */
 async function withStatuses(page: Page, statuses: Record<string, Agent["status"]>): Promise<void> {
   const apply = (agent: Json): Json => (statuses[agent.id as string] ? { ...agent, status: statuses[agent.id as string] } : agent);
@@ -21,13 +24,23 @@ async function withStatuses(page: Page, statuses: Record<string, Agent["status"]
     const status = statuses[agent.id as string];
     if (status) for (const key of [agent.id, agent.thread, agent.room]) if (typeof key === "string") byConversation.set(key, status);
   };
+  const calm = (job: Json): Json => {
+    const named = statuses[(job.agent as Json | undefined)?.id as string];
+    if (!named || named === "working" || job.status !== "working") return job;
+    byConversation.set(job.id as string, "idle");
+    return { ...job, status: "idle" };
+  };
   await page.routeWebSocket(/\/api\/live/, (ws) => {
     const server = ws.connectToServer();
     server.onMessage((message) => {
       const event = JSON.parse(String(message)) as Json;
       if (event.type === "hello") {
         (event.agents as Json[]).forEach(remember);
-        ws.send(JSON.stringify({ ...event, agents: (event.agents as Json[]).map(apply) }));
+        ws.send(JSON.stringify({ ...event, agents: (event.agents as Json[]).map(apply), jobs: (event.jobs as Json[]).map(calm) }));
+      } else if (event.type === "list_part") {
+        ws.send(JSON.stringify({ ...event, jobs: (event.jobs as Json[]).map(calm) }));
+      } else if (event.type === "job") {
+        ws.send(JSON.stringify({ ...event, job: calm(event.job as Json) }));
       } else if (event.type === "agent") {
         remember(event.agent as Json);
         ws.send(JSON.stringify({ ...event, agent: apply(event.agent as Json) }));
