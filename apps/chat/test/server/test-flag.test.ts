@@ -1,6 +1,6 @@
 /**
  * A walk's throwaway agent and room (`POST /api/agents {test: true}`, `POST /api/rooms {test: true}`): no owner list, live event or badge
- * shows them, `?test=1` lists them for the walk, and the room still delivers to its members as any room does.
+ * shows them, `?test=1` lists them for the walk, and the room delivers to its test agents and wakes no real agent.
  * The fixture host reads the thread list while each create is in flight, as pi-host's 2 s poll did on 11-03, when a walk's test DM and
  * channel comm threads showed in the owner's Solo group before the chat had claimed them.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none --test-timeout=120000 test/server/test-flag.test.ts
@@ -9,6 +9,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { AgentSummary, ConversationHeader, ConversationSummary, ForYouItem, LiveEvent, Room, SearchResult, Sidebar } from "../../web/src/lib/api/types.ts";
 import { FIXTURE_AGENTS as agents } from "../../server/fixture/seed.ts";
+import type { FixtureHost } from "../../server/host/fixture.ts";
+import type { ContentBlock } from "../../server/host/types.ts";
 import { start, until, type LiveClient, type Running } from "./helpers.ts";
 
 /** Every id a live event names, so a spec can check that none of them is a test id. */
@@ -120,7 +122,27 @@ describe("a walk's test agent, test channel and test DM", () => {
   test("they open by id, and the rooms still deliver to the test agent's comm threads", async () => {
     const header = await s.get<ConversationHeader>(`/api/c/${solo.id}`);
     assert.equal(header.agenda, `quiet: a walk ${word}`);
+    assert.equal(header.test, true, "a test room's header says so");
     assert.equal((await s.get<ConversationHeader>(`/api/c/${testAgent.thread}`)).agent?.id, testAgent.id);
     for (const room of [testAgent.room!, channel.id, solo.id]) assert.ok(s.app.agentStore.isTest(s.app.agents.record(testAgent.id)!.comm![room]!));
+  });
+
+  test("a post in a test room wakes no real agent, member or @mentioned", async () => {
+    // On 11-29 at 04:29 KST a blind test agent's "@agent factory" in its test channel woke the real agent factory, which answered there.
+    const toMembers = await s.send("POST", `/api/c/${solo.id}/send`, { text: `quiet, again ${word}`, requestId: "walk-solo-2" });
+    assert.deepEqual(toMembers.body.deliveries.map((d: { target: string }) => d.target), [testAgent.id], "Vent is a member and a real agent");
+    const named = await s.send("POST", `/api/c/${channel.id}/send`, { text: "@plain new agent quiet, are you there?", mentions: [plainAgent.id], requestId: "walk-ch-2" });
+    assert.deepEqual(named.body.deliveries.map((d: { target: string }) => d.target), [testAgent.id]);
+
+    const host = s.host as FixtureHost;
+    const comm = s.app.agents.record(testAgent.id)!.comm![channel.id]!;
+    const call: ContentBlock[] = [{ type: "toolCall", id: "walk-tell-1", name: "tell_owner", arguments: { text: "@Vent quiet, which box runs the relay now?", why: "answer" } }];
+    host.append(host.threadsById.get(comm)!, 1, { kind: "pi.assistant", model: [{ role: "assistant", content: call, provider: "anthropic", model: "claude-opus-5-5", stopReason: "toolUse", timestamp: Date.now() }] });
+    host.append(host.threadsById.get(comm)!, 1, { kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: "walk-tell-1", toolName: "tell_owner", content: [{ type: "text", text: "told the owner" }], isError: false, timestamp: Date.now() }] });
+    await s.app.groups.feed(comm);
+    const post = s.app.agentStore.postsOf(channel.id).find(p => p.requestId === `m:${comm}:walk-tell-1`)!;
+    assert.deepEqual(post.mentions, [agents.vent]);
+    assert.deepEqual(post.deliveries, []);
+    for (const real of [agents.vent, plainAgent.id]) assert.equal(s.app.agents.record(real)!.comm?.[channel.id], undefined, `${real} got no comm thread for the test channel`);
   });
 });

@@ -22,6 +22,8 @@
  *    (`memberLog`), and a removed member keeps its comm thread for the room, which a later add reuses.
  * 7. An archived agent stays a member, as Slack keeps a deactivated one, but no post, mention or thread reply wakes it, and a delivery
  *    still on its way stops. Its unarchive brings it back with the same memberships.
+ * 8. A test room (`test: true`) wakes only test agents, so a walk's post or a test agent's @mention there starts no turn of a real agent,
+ *    member or not. Until 11-29 a blind test agent's "@agent factory" in its test channel woke the real agent factory, which answered there.
  */
 import { randomUUID } from "node:crypto";
 import type {
@@ -537,13 +539,13 @@ export class GroupRooms {
   /**
    * Who a post wakes, minus its author, as Slack notifies: a root post wakes every `all` member and every member it mentions; a thread reply
    * wakes only the agents involved in the thread (`involved`) and those it mentions. A registered agent it mentions that is not a member
-   * wakes too. An archived agent is never woken; it keeps its membership for an unarchive.
+   * wakes too. An archived agent is never woken; it keeps its membership for an unarchive. In a test room only a test agent wakes (rule 8).
    */
   private wakes(row: GroupRoom, draft: Draft): AgentId[] {
     const named = draft.mentions ?? [];
     const thread = draft.threadRoot === undefined ? undefined : this.involved(row, draft.threadRoot);
     const hears = (m: RoomMember) => named.includes(m.agent) || (thread ? thread.has(m.agent) : m.wakeOn === "all");
-    const active = (agent: string) => { const record = this.deps.agents.record(agent); return record !== undefined && !record.archived; };
+    const active = (agent: string) => { const record = this.deps.agents.record(agent); return record !== undefined && !record.archived && (!row.test || record.test === true); };
     const woken = row.members.filter(m => hears(m)).map(m => m.agent);
     const outside = [...named, ...(thread ?? [])].filter((agent): agent is AgentId => !row.members.some(m => m.agent === agent));
     return [...new Set([...woken, ...outside])].filter(agent => agent !== "owner" && agent !== draft.author && active(agent));

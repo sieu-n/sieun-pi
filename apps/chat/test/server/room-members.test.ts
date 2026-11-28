@@ -8,7 +8,7 @@
  */
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import type { ConversationHeader, Item, Room, TimelinePage } from "../../web/src/lib/api/types.ts";
+import type { Item, Room, TimelinePage } from "../../web/src/lib/api/types.ts";
 import { FIXTURE_AGENTS as agents, FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
 import type { FixtureHost } from "../../server/host/fixture.ts";
 import type { ContentBlock } from "../../server/host/types.ts";
@@ -23,7 +23,7 @@ describe("channel members", () => {
   let room: Room;
   before(async () => {
     s = await start({ wordMs: 0 });
-    const made = await s.send("POST", "/api/rooms", { kind: "channel", name: "members-walk", members: [agents.vent], test: true });
+    const made = await s.send("POST", "/api/rooms", { kind: "channel", name: "members-walk", members: [agents.vent] });
     assert.equal(made.status, 200, JSON.stringify(made.body));
     room = made.body;
   });
@@ -43,7 +43,6 @@ describe("channel members", () => {
     assert.equal(again.status, 200);
     assert.deepEqual(memberIds(again.body), [agents.vent, agents.crawler]);
     assert.deepEqual(await lines(s, room.id), ["You added Crawler VP"], "no second line");
-    assert.equal((await s.get<ConversationHeader>(`/api/c/${room.id}`)).test, true, "a test room's header says so");
   });
 
   test("a removed member gets no later post and keeps its comm thread, which a re-add reuses; the owner stays", async () => {
@@ -89,7 +88,7 @@ describe("a remove mid-turn", () => {
   before(async () => {
     s = await start({ wordMs: 20 });
     host = s.host as FixtureHost;
-    const made = await s.send("POST", "/api/rooms", { kind: "channel", name: "members-stop", members: [agents.crawler], test: true });
+    const made = await s.send("POST", "/api/rooms", { kind: "channel", name: "members-stop", members: [agents.crawler] });
     room = made.body;
   });
   after(async () => {
@@ -126,7 +125,7 @@ describe("a mentions-only member", () => {
   before(async () => {
     s = await start({ wordMs: 0 });
     host = s.host as FixtureHost;
-    const made = await s.send("POST", "/api/rooms", { kind: "channel", name: "members-mentions", members: [agents.vent, agents.crawler], test: true });
+    const made = await s.send("POST", "/api/rooms", { kind: "channel", name: "members-mentions", members: [agents.vent, agents.crawler] });
     room = made.body;
   });
   after(async () => {
