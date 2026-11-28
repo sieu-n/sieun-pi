@@ -13,7 +13,7 @@ const pages: Record<string, string> = {
   "apps/blog/content/do-hashtags-still-work/ja.md": "いいねの合計は2億910万件でした。無料の[計算ツール](/ja/tools)。",
 };
 
-test("banned_copy counts each blog page that carries a creator count other than 180M+, \"no credit card\" or free search, and names the phrases", async () => {
+test("blog_hygiene counts each blog page that carries a creator count other than 180M+, \"no credit card\" or free search, and names the phrases", async () => {
   const found = bannedCopy(Object.entries(pages).map(([path, text]) => ({ path, text })));
   assert.deepEqual(found, [
     { path: "apps/blog/content/fitness-influencers/en.md", phrases: ["200M+ creators", "no credit card", "free search"] },
@@ -22,8 +22,8 @@ test("banned_copy counts each blog page that carries a creator count other than 
   ]);
   const read = await readCopy(async args => args[0] === "ls-tree" ? [...Object.keys(pages), "apps/blog/content/x/cover.svg"].join("\n") + "\n" : pages[args[1]!.split(":")[1]!]!);
   assert.equal(read.pages, 5);
-  const output = visitsOutput({ copy: read }, 0);
-  assert.equal(output.metrics.banned_copy, 3);
+  const output = visitsOutput({ copy: read, ship: { tipRef: "dev/sieun", commits: [], checked: 0 } }, 0);
+  assert.equal(output.metrics.blog_hygiene, 3);
   assert.match(output.flagged!.find(slice => slice.kind === "banned_copy")!.excerpt, /^3 of 5 apps\/blog\/content pages .*fitness-influencers\/en\.md \(200M\+ creators, no credit card, free search\)/);
-  assert.equal(visitsOutput({ copy: { error: "git ls-tree: bad ref" } }, 0).metrics.banned_copy, 999_999);
+  assert.equal(visitsOutput({ copy: { error: "git ls-tree: bad ref" }, ship: { tipRef: "dev/sieun", commits: [], checked: 0 } }, 0).metrics.blog_hygiene, 999_999);
 });

@@ -5,15 +5,17 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import { type DsQuery, SOURCE_DEADLINE_MS, grafanaClient, readGrafanaAuth, sqlRows } from "./estate-reads.ts";
 
 /**
- * The SEO guy's Search traffic precheck (`node --import tsx scripts/duties/seo-search-visits.ts`), an upkeep duty: the pages Google sends
- * people to keep their impressions, every blog change on the dev/sieun tip reaches GitHub within a day, no article carries copy brief.md bans,
- * and every source reads. The owner's growth goals (10,000 blog and tool visits a day, 300 sign-ups a day) live on the plan as goals p56 and p71 (owner 10-18: "plan -> achieved ->
+ * The SEO guy's Search traffic precheck (`node --import tsx scripts/duties/seo-search-visits.ts`), an upkeep duty: yesterday's search-referred
+ * page loads on virev.ai stay near their usual day, the pages Google sends people to keep their impressions, every blog change on the dev/sieun
+ * tip reaches GitHub within a day and no article carries copy brief.md bans (blog_hygiene), and every source reads. The owner's growth goals (10,000 blog and tool visits a day, 300 sign-ups a day) live on the plan as goals p56 and p71 (owner 10-18: "plan -> achieved ->
  * cleared & written on duty for maintanence only"), so goal_visits_d7, google_clicks_d7 and signups_goal_d28 stay in the output and its
  * flagged lines for the run to write into those goals' targets, and the duty file counts none of them.
  * No model call and no write to the program's metrics file: it runs seo-sources.py in auto-sns-agent's SEO CLI project (scripts/seo), which
- * calls virev_seo.traffic, virev_seo.gsc and virev_seo.signups, and reads git in the same checkout.
+ * calls virev_seo.traffic, virev_seo.gsc and virev_seo.signups, reads git in the same checkout, and reads prod ClickHouse through Grafana
+ * (estate_ch_prod, estate-reads.ts) for search_loads_share.
  * A source that fails or is stale counts in source_errors and gives its metrics the miss value, never a made-up good number.
  */
 
@@ -67,11 +69,11 @@ export const DROP_MIN_BASE_DAYS = 3;
  */
 export const MOVED_SIBLING_SHARE = 0.8;
 /**
- * unshipped_blog_changes: a commit under apps/blog on the dev/sieun tip that is not on GitHub's dev/sieun UNSHIPPED_AFTER_MS after its commit
+ * blog_hygiene counts the unshipped blog commits plus the banned_copy pages below. An unshipped blog commit is a commit under apps/blog on the dev/sieun tip that is not on GitHub's dev/sieun UNSHIPPED_AFTER_MS after its commit
  * time. On 10-16 and 10-17 35 creator pages waited about 25 h unpushed, and on 10-18 five blog changes waited 7 h.
  */
 export const UNSHIPPED_AFTER_MS = 24 * 3_600_000;
-/** The days of apps/blog commits on the tip that n.unshipped_blog_changes counts as checked: the window the 10-16..10-18 waits fell in. */
+/** The days of apps/blog commits on the tip that n.blog_hygiene counts as checked: the window the 10-16..10-18 waits fell in. */
 export const SHIP_SAMPLE_DAYS = 7;
 export const BLOG_PATH = "apps/blog";
 /**
@@ -111,6 +113,53 @@ export function bannedCopy(pages: readonly { path: string; text: string }[]): Ba
   }).sort((a, b) => a.path.localeCompare(b.path));
 }
 
+/**
+ * search_loads_share: yesterday's (Seoul day) search-referred page loads on virev.ai over the median of the SEARCH_BASE_DAYS Seoul days before it.
+ * A load is a browser-UA page request the firewall let through with a Google or other search engine referer, counted once per request id in
+ * otel.vercel_requests_hourly (auto-sns-agent ops/schema/vercel-requests.sql), the same filters as devops guy's crawling-direct-google-rise rule.
+ * On 11-25 Google stopped showing virev.ai from about 21:00 KST: these loads went 304 (11-25) to 92, 47 and 56 against a median near 270, while
+ * d1's Search Console reads trail 2 to 3 days and its runs of 11-26 and 11-27 read nothing wrong. A 14-day median keeps a one-day spike out of
+ * the base: on 11-20 and 11-21 other engines sent about 800 more loads a day than usual.
+ */
+export const SEARCH_BASE_DAYS = 14;
+export const SEARCH_REFS = ["Google", "other search"] as const;
+export interface SearchDay { day: string; search: number; google: number }
+/** `day` is the Seoul day read; `days` holds every Seoul day from SEARCH_BASE_DAYS before it through it that had a load. */
+export interface SearchLoadsRead { day: string; days: SearchDay[] }
+
+/** The Seoul calendar day before the one `now` falls in. */
+export const seoulYesterday = (now: number): string => addDays(new Date(now + 9 * 3_600_000).toISOString().slice(0, 10), -1);
+
+export const searchLoadsSql = (day: string): string => `SELECT toString(toDate(hour, 'Asia/Seoul')) AS day,
+ uniqExactMergeIf(requests, ref_class IN (${SEARCH_REFS.map(ref => `'${ref}'`).join(", ")})) AS search, uniqExactMergeIf(requests, ref_class = 'Google') AS google
+FROM otel.vercel_requests_hourly
+WHERE env = 'production' AND page = 1 AND ua_class = 'browser UA' AND waf NOT IN ('deny', 'challenge') AND status NOT IN (403, 429)
+ AND hour >= toDateTime('${addDays(day, -SEARCH_BASE_DAYS)} 00:00:00', 'Asia/Seoul') AND hour < toDateTime('${addDays(day, 1)} 00:00:00', 'Asia/Seoul')
+GROUP BY day ORDER BY day SETTINGS max_threads = 2, log_comment = 'duty:seo-d1:search-loads'`;
+
+/** Reads yesterday's and the base days' search-referred page loads from prod ClickHouse. */
+export async function readSearchLoads(query: DsQuery, now: number): Promise<SearchLoadsRead> {
+  const day = seoulYesterday(now);
+  const rows = await sqlRows(query, "estate_ch_prod", searchLoadsSql(day));
+  return { day, days: rows.map(row => ({ day: String(row.day), search: Number(row.search), google: Number(row.google) })) };
+}
+
+const median = (values: readonly number[]): number => {
+  const sorted = [...values].sort((a, b) => a - b), mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+};
+
+/** Yesterday's loads, the base days' median (a day with no row counts 0) and their ratio. */
+export function searchLoads(read: SearchLoadsRead): { loads: number; google: number; base: number; share: number | null; from: string; to: string; total: number } {
+  const byDay = new Map(read.days.map(row => [row.day, row]));
+  const from = addDays(read.day, -SEARCH_BASE_DAYS), to = addDays(read.day, -1);
+  const base = median(Array.from({ length: SEARCH_BASE_DAYS }, (_, i) => byDay.get(addDays(from, i))?.search ?? 0));
+  const today = byDay.get(read.day);
+  const loads = today?.search ?? 0;
+  return { loads, google: today?.google ?? 0, base, share: base > 0 ? round(loads / base) : null, from, to,
+    total: read.days.reduce((sum, row) => sum + row.search, 0) };
+}
+
 /** Sections whose first-page sign-ups count toward the owner's 300 a day (goal p71), the same sections as goal_visits_d7. */
 export const GOAL_SECTIONS = ["blog", "tools"] as const;
 
@@ -133,7 +182,8 @@ export interface ShipRead { tipRef: string; commits: TipCommit[]; checked: numbe
 export interface CopyRead { pages: number; banned: BannedPage[] }
 /** The daily Request indexing window: `down_since` is the epoch second from which a due window has found no signed-in browser, else null. */
 export interface WindowRead { down_since: number | null; last_accepted: string; pinned_left: number }
-export interface VisitsRead { traffic?: TrafficRead | Err; gsc?: GscRead | Err; signups?: SignupsRead | Err; window?: WindowRead | Err; ship?: ShipRead | Err; copy?: CopyRead | Err; noindex?: string[] }
+export interface VisitsRead { traffic?: TrafficRead | Err; gsc?: GscRead | Err; signups?: SignupsRead | Err; window?: WindowRead | Err; ship?: ShipRead | Err; copy?: CopyRead | Err;
+  searchLoads?: SearchLoadsRead | Err; noindex?: string[] }
 /** A window due this long with no signed-in browser counts in source_errors. From 2026-11-18 00:20Z the box Chrome had no Google user and the
  * Aside app on the Mac was closed, the timer ran every minute with exit 0, and the 10 dropped pages of the 11-18 run got no recrawl request
  * for 40 h before anyone looked. A window starts 24 h after the last one, so 24 h down is one day of requests lost. */
@@ -256,14 +306,27 @@ const hoursAgo = (at: number, now: number): number => Math.round((now - at) / 3_
 /** The metrics and flagged slices of one read. `at` is the run time for the slices and the age of unshipped commits. */
 export function visitsOutput(read: VisitsRead, at: number): VisitsOutput {
   const flagged: FlaggedSlice[] = [];
-  const sources = [read.traffic, read.gsc, read.signups, read.window, read.ship, read.copy].filter(source => source !== undefined).length;
-  const n: Record<string, number> = { dropped_pages: 0, unshipped_blog_changes: 0, banned_copy: 0, source_errors: sources };
-  const metrics: Record<string, number> = { dropped_pages: UNMEASURED, unshipped_blog_changes: UNMEASURED, banned_copy: UNMEASURED, source_errors: 0,
+  const sources = [read.traffic, read.gsc, read.signups, read.window, read.ship, read.copy, read.searchLoads].filter(source => source !== undefined).length;
+  const n: Record<string, number> = { search_loads_share: 0, dropped_pages: 0, blog_hygiene: 0, source_errors: sources };
+  const metrics: Record<string, number> = { search_loads_share: -UNMEASURED, dropped_pages: UNMEASURED, blog_hygiene: UNMEASURED, source_errors: 0,
     goal_visits_d7: -UNMEASURED, google_clicks_d7: -UNMEASURED, signups_goal_d28: -UNMEASURED };
+  const rollsAt: Record<string, number> = {};
   const fail = (source: string, why: string, keys: string[]): void => {
     metrics.source_errors! += 1;
     flagged.push({ at, kind: "source_error", excerpt: `${source}: ${why}. Not measured this run, so ${keys.join(", ")} read the placeholder ${UNMEASURED}.` });
   };
+  const loads = read.searchLoads;
+  if (!loads || isErr(loads)) fail("Search-referred page loads (prod ClickHouse otel.vercel_requests_hourly via Grafana)", loads?.error ?? "no answer", ["search_loads_share"]);
+  else {
+    const day = searchLoads(loads);
+    if (day.share === null) fail("Search-referred page loads (prod ClickHouse otel.vercel_requests_hourly)", `no search-referred page load at all over ${day.from}..${day.to}, so the Vercel drain or its rollup stopped`, ["search_loads_share"]);
+    else {
+      metrics.search_loads_share = day.share;
+      n.search_loads_share = day.total;
+      rollsAt.search_loads_share = Date.parse(`${addDays(loads.day, 2)}T00:00:00+09:00`);
+      flagged.push({ at, kind: "search_loads", excerpt: `Search-referred page loads on virev.ai on ${loads.day} (Seoul): ${day.loads} (Google ${day.google}, other engines ${day.loads - day.google}), ${day.share} of the median ${day.base} over ${day.from}..${day.to}.` });
+    }
+  }
   const traffic = read.traffic;
   if (!traffic || isErr(traffic)) fail("PostHog visits (virev_seo.traffic)", traffic?.error ?? "no answer", ["goal_visits_d7"]);
   else {
@@ -325,25 +388,25 @@ export function visitsOutput(read: VisitsRead, at: number): VisitsOutput {
       : `Request indexing window: Google last took a request at ${win.last_accepted}, and ${win.pinned_left} pinned recrawl URLs wait.` });
   }
   const ship = read.ship;
-  if (!ship || isErr(ship)) fail(`Git (auto-sns-agent tip against origin/${BRANCH})`, ship?.error ?? "no answer", ["unshipped_blog_changes"]);
+  let late: TipCommit[] | undefined;
+  if (!ship || isErr(ship)) fail(`Git (auto-sns-agent tip against origin/${BRANCH})`, ship?.error ?? "no answer", ["blog_hygiene"]);
   else {
-    const late = unshippedBlogChanges(ship.commits, at);
-    metrics.unshipped_blog_changes = late.length;
-    n.unshipped_blog_changes = ship.checked;
+    late = unshippedBlogChanges(ship.commits, at);
+    n.blog_hygiene! += ship.checked;
     flagged.push({ at, kind: "unshipped_blog_changes", excerpt: late.length
       ? `${late.length} of ${ship.commits.length} ${BLOG_PATH} commits on ${ship.tipRef} are not on origin/${BRANCH} after 24 h: ${late.slice(0, 10).map(commit => `${commit.sha.slice(0, 10)} ${hoursAgo(commit.committedAt, at)} h "${commit.subject.slice(0, 80)}"`).join(", ")}${late.length > 10 ? ", and more" : ""}.`
       : `${ship.commits.length} ${BLOG_PATH} commits on ${ship.tipRef} are not on origin/${BRANCH} yet, none older than 24 h.` });
   }
   const copy = read.copy;
-  if (!copy || isErr(copy)) fail(`Git (${BLOG_CONTENT} on ${BRANCH})`, copy?.error ?? "no answer", ["banned_copy"]);
+  if (!copy || isErr(copy)) fail(`Git (${BLOG_CONTENT} on ${BRANCH})`, copy?.error ?? "no answer", ["blog_hygiene"]);
   else {
-    metrics.banned_copy = copy.banned.length;
-    n.banned_copy = copy.pages;
+    if (late) metrics.blog_hygiene = late.length + copy.banned.length;
+    n.blog_hygiene! += copy.pages;
     flagged.push({ at, kind: "banned_copy", excerpt: copy.banned.length
       ? `${copy.banned.length} of ${copy.pages} ${BLOG_CONTENT} pages on ${BRANCH} carry copy brief.md rules 4 and 5 ban: ${copy.banned.slice(0, 20).map(page => `${page.path.slice(BLOG_CONTENT.length + 1)} (${page.phrases.join(", ")})`).join(", ")}${copy.banned.length > 20 ? ", and more" : ""}.`
       : `None of ${copy.pages} ${BLOG_CONTENT} pages on ${BRANCH} carries copy brief.md rules 4 and 5 ban.` });
   }
-  return { metrics, flagged, n };
+  return { metrics, flagged, n, rollsAt };
 }
 
 type Git = (args: string[]) => Promise<string>;
@@ -401,17 +464,20 @@ async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("seo-search-visits: OUTPUT_FILE is not set\n"); process.exit(2); }
   const why = (error: unknown): string => error instanceof Error ? error.message : String(error);
-  const [read, ship, copy] = await Promise.all([
+  const now = Date.now();
+  const [read, ship, copy, searchLoads] = await Promise.all([
     readSources(REPO).catch((error: unknown): VisitsRead => {
       const failed = { error: `seo-sources.py visits failed: ${why(error)}` };
       return { traffic: failed, gsc: failed, signups: failed };
     }),
     readShip(runGit(REPO)).catch((error: unknown): Err => ({ error: why(error) })),
     readCopy(runGit(REPO)).catch((error: unknown): Err => ({ error: why(error) })),
+    readGrafanaAuth().then(auth => readSearchLoads(grafanaClient(fetch, auth, now, AbortSignal.timeout(SOURCE_DEADLINE_MS)), now))
+      .catch((error: unknown): Err => ({ error: why(error) })),
   ]);
   const gscPages = !isErr(read.gsc) ? read.gsc?.pages : undefined;
   const noindex = gscPages ? await readNoindex(droppedPages(gscPages).map(page => page.page)) : [];
-  await writeFile(output, JSON.stringify(visitsOutput({ ...read, ship, copy, noindex }, Date.now()), null, 2) + "\n");
+  await writeFile(output, JSON.stringify(visitsOutput({ ...read, ship, copy, searchLoads, noindex }, Date.now()), null, 2) + "\n");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();
