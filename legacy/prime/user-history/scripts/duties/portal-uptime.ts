@@ -7,7 +7,10 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { adminQuery, convexBackend } from "./convex-admin.ts";
-import { GRAFANA as GRAFANA_VENT, readGrafanaAuth } from "./estate-reads.ts";
+import { GRAFANA as GRAFANA_VENT, SOURCE_DEADLINE_MS, grafanaClient, readGrafanaAuth } from "./estate-reads.ts";
+import { BoxBrowser } from "./box-browser.ts";
+import { type DocsSendRead, docsSend, docsSendVerdict } from "./portal-docs-send.ts";
+import { type Refusal, type SearchProbe, readRefusals, refusalVerdict, searchVerdict, websearchKey, websearchProbe } from "./portal-house-tools.ts";
 
 /**
  * The api portal vp chat's "Portal stays up" precheck (`node --import tsx scripts/duties/portal-uptime.ts`). No model call.
@@ -34,6 +37,10 @@ import { GRAFANA as GRAFANA_VENT, readGrafanaAuth } from "./estate-reads.ts";
  * Staging's side is the .env.staging at that same commit, because a key both tiers dropped together is not a gap: on 10-19 the prod
  * blob was pushed from 2bb4d95732, which drops CLERK_SECRET_KEY, STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET from every tier
  * (Clerk and Stripe go through Vent), and main's older .env.staging still listed them, so the count read 3 for keys no tier wants.
+ * Three more checks count into probes_down_now since 11-29 (fable auditor, ~/work/fable-waste-look-261129/alerts.md rows 2 and 4): a docs Send
+ * in the signed-in box Chrome that must show a JSON Body (portal-docs-send.ts), one web search through the agents' websearch key, and the
+ * refusals of our house tools' calls in 24 h (portal-house-tools.ts). They fold into probes_down_now, each with its own item, because a duty
+ * keeps one headline and 3 more (c75).
  * The note's dm_senders_prod metric is left out: the owner chose reader accounts that send (board p12) over buying aiograpi senders (p6 dropped).
  * A source it cannot read gives 999999 for its counts and -1 for its share, a source_errors count and a flagged slice, never a good-looking value.
  */
@@ -245,7 +252,10 @@ export const blobFingerprint = (text: string): string =>
 export type UptimeOutput = PrecheckOutput & { n: Record<string, number> };
 
 /** The duty's metrics from the query answers, the direct GET and the env files, with a flagged slice for each down target, gap and unread source. */
-export function uptimeMetrics(answers: Answers, direct: { status: number; ms: number; error?: string }, at: number, env: EnvFiles = {}, live?: LiveProd, docs?: DocsCheck, auth?: AuthCheck, stopped: readonly string[] = []): UptimeOutput {
+/** The three first-day checks of 11-29, each the read or why it could not run; a check left out was not run. */
+export interface MoreChecks { docsSend?: DocsSendRead | { error: string }; search?: SearchProbe | { error: string }; refusals?: Refusal[] | { error: string } }
+
+export function uptimeMetrics(answers: Answers, direct: { status: number; ms: number; error?: string }, at: number, env: EnvFiles = {}, live?: LiveProd, docs?: DocsCheck, auth?: AuthCheck, stopped: readonly string[] = [], more: MoreChecks = {}): UptimeOutput {
   const flagged: FlaggedSlice[] = [];
   let sourceErrors = 0;
   /** The series of one measure, or undefined after flagging why there are none. */
@@ -277,10 +287,20 @@ export function uptimeMetrics(answers: Answers, direct: { status: number; ms: nu
   if (docsRead.sourceError) sourceErrors++;
   const authRead = !offline && auth !== undefined ? authVerdict(auth, at) : { down: 0 };
   if (authRead.flag) flagged.push(authRead.flag);
-  const known = authRead.down + (docsRead.down === UNMEASURED ? 0 : docsRead.down);
+  const sendRead = offline || !more.docsSend ? { down: 0 } : docsSendVerdict(more.docsSend, at);
+  const searchRead = offline || !more.search ? { down: 0 } : "error" in more.search && !("ok" in more.search)
+    ? { down: "unmeasured" as const, flag: { at, kind: "source_error", excerpt: `websearch probe: ${more.search.error}`.slice(0, 300) } } : searchVerdict(more.search as SearchProbe, at);
+  const refusalRead = offline || !more.refusals ? { down: 0, flags: [] } : "error" in more.refusals
+    ? { down: "unmeasured" as const, flags: [{ at, kind: "source_error", excerpt: `no answer from prod ClickHouse product.usage_events for house tool refusals: ${more.refusals.error}`.slice(0, 300) }] }
+    : refusalVerdict(more.refusals, at);
+  for (const flag of [sendRead.flag, searchRead.flag, ...refusalRead.flags]) if (flag) flagged.push(flag);
+  const firstDay = [sendRead.down, searchRead.down, refusalRead.down];
+  sourceErrors += firstDay.filter(value => value === "unmeasured").length;
+  const known = authRead.down + (docsRead.down === UNMEASURED ? 0 : docsRead.down) + firstDay.reduce<number>((sum, value) => sum + (value === "unmeasured" ? 0 : value), 0);
+  const unread = docsRead.down === UNMEASURED || firstDay.includes("unmeasured");
   // A known failure is a floor on probes_down_now even when the probe targets were not read, so a dead Convex never reads as unmeasured only.
   const down = (up ?? []).filter(series => series.value < 1 && !stopped.includes(series.labels.target ?? ""));
-  metrics.probes_down_now = up && docsRead.down !== UNMEASURED ? down.length + known : known > 0 ? known : UNMEASURED;
+  metrics.probes_down_now = up && !unread ? down.length + known : known > 0 ? known : UNMEASURED;
   for (const series of down) flagged.push({ at, kind: "down", excerpt: `prod api probe ${series.labels.target} fails now (api_probe_up 0)` });
   for (const series of up ?? []) if (series.value < 1 && stopped.includes(series.labels.target ?? "")) flagged.push({ at, kind: "proxy_stopped", excerpt: `prod api probe ${series.labels.target} fails with ${PROXY_STOPPED}: the owner stopped every crawl while the paid proxy is lapsed (c230), so it is not counted and needs no job` });
 
@@ -336,7 +356,8 @@ export function uptimeMetrics(answers: Answers, direct: { status: number; ms: nu
   }
   metrics.env_keys_staging_only = envRead ? stagingOnly.size : UNMEASURED;
   metrics.source_errors = sourceErrors;
-  const checksRead = (up?.length ?? 0) + (!offline && docs !== undefined ? 1 : 0) + (!offline && auth !== undefined ? 1 : 0);
+  const checksRead = (up?.length ?? 0) + (!offline && docs !== undefined ? 1 : 0) + (!offline && auth !== undefined ? 1 : 0) +
+    (offline ? 0 : [more.docsSend, more.search, more.refusals].filter(check => check !== undefined).length);
   const n = {
     probe_uptime_24h_pct: (uptime ?? []).reduce((sum, series) => sum + (series.rounds ?? 0), 0),
     probes_down_now: metrics.probes_down_now === UNMEASURED ? 0 : checksRead,
@@ -423,6 +444,7 @@ async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("portal-uptime: OUTPUT_FILE is not set\n"); process.exit(2); }
   const now = Date.now();
+  const firstDay = moreChecks(now);
   const names = Object.keys(QUERIES) as QueryName[];
   let answers: Answers;
   let stopped: string[] = [];
@@ -464,7 +486,21 @@ async function main(): Promise<void> {
       return [ref, { prod: prod!, staging: staging! }] as const;
     } catch (error) { return [ref, { error: errorText(error) }] as const; }
   })));
-  await writeFile(output, JSON.stringify(uptimeMetrics(answers, direct, now, env, await liveProdSource(env), docs, auth, stopped), null, 2) + "\n");
+  await writeFile(output, JSON.stringify(uptimeMetrics(answers, direct, now, env, await liveProdSource(env), docs, auth, stopped, await firstDay), null, 2) + "\n");
+}
+
+/** The docs Send in the box Chrome, the web search probe and the 24 h house tool refusals, run side by side. */
+async function moreChecks(now: number): Promise<MoreChecks> {
+  const fail = (error: unknown) => ({ error: errorText(error).slice(0, 200) });
+  const [docsSendRead, search, refusals] = await Promise.all([
+    (async () => {
+      const browser = BoxBrowser.start();
+      try { return await docsSend(REPO, browser); } finally { await browser.close(); }
+    })().catch(fail),
+    websearchKey().then(key => websearchProbe(key), fail),
+    readGrafanaAuth().then(auth => readRefusals(grafanaClient(fetch, auth, now, AbortSignal.timeout(SOURCE_DEADLINE_MS)), now)).catch(fail),
+  ]);
+  return { docsSend: docsSendRead, search, refusals };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();
