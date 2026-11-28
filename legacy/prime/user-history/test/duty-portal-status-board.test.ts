@@ -76,12 +76,12 @@ test("vercel_hours_flags reads Vercel's billed Fluid GB-hours of auto-sns-api ov
   assert.deepEqual(day, { start: "2026-11-27T08:00:00.000Z", gbHours: 15.4, cpuHours: 0.733, invocations: 106_829 });
   const under = report([], [], [], day);
   assert.equal(under.metrics.vercel_hours_flags, 0);
-  assert.equal(under.metrics.vercel_hours_flags_day_h, 7.7);
+  assert.equal(under.metrics.billed_vercel_hours_day, 7.7);
   assert.equal(under.n.vercel_hours_flags, 106_829);
   assert.equal(under.flagged!.some(slice => slice.kind === "function_time"), false);
   const over = report([], [], [], billedDay(charges, Date.parse("2026-11-27T09:00:00Z")));
   assert.equal(over.metrics.vercel_hours_flags, 1);
-  assert.equal(over.metrics.vercel_hours_flags_day_h, 18.577);
+  assert.equal(over.metrics.billed_vercel_hours_day, 18.577);
   assert.match(over.flagged!.find(slice => slice.kind === "function_time")!.excerpt, /Vercel billed auto-sns-api 18.577 instance hours \(37.15 GB-h/);
   assert.equal(report([], [], ["function: Vercel billing charges answered 403"], null).metrics.vercel_hours_flags, UNMEASURED);
 });
@@ -102,7 +102,7 @@ test("the jump flag of vercel_hours_flags counts a billing day over 2 times the 
   const jump = until("2026-11-25")!;
   assert.equal(jump.day.start, "2026-11-24T08:00:00.000Z");
   const out = report([], [], [], billedDays(charges, Date.parse("2026-11-25T09:00:00Z")).at(-1)!, jump);
-  assert.equal(out.metrics.vercel_hours_flags_day_h, 5.69);
+  assert.equal(out.metrics.billed_vercel_hours_day, 5.69);
   assert.equal(out.metrics.vercel_hours_flags, 1, "the jump alone, since 5.69 h is under the 8 h line");
   assert.equal(out.flagged!.some(slice => slice.kind === "function_time"), false);
   assert.match(out.flagged!.find(slice => slice.kind === "function_time_jump")!.excerpt,

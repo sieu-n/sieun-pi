@@ -18,7 +18,9 @@ import { vercelToken } from "./vercel-login.ts";
  *   ended billing day (provisioned memory GB-hours from Vercel's charges API over the 2 GB function size): the day is over 8 h (auto-sns-agent
  *   p243), and the day is over FUNCTION_JUMP_TIMES times the median of the 7 billing days before it, also under 8 h, because a fixed line let a
  *   PostHog sync cost up to $80 a day for 11 days unseen (owner, #1124-cost-management p52 and p54, 11-28). Each flag has its own item, and the
- *   day's hours stay in the output as vercel_hours_flags_day_h. One metric holds both, because a duty keeps one headline and 3 more (c75).
+ *   day's hours stay in the output as billed_vercel_hours_day. One metric holds both, because a duty keeps one headline and 3 more (c75).
+ *   The hours key must not start with vercel_hours_flags_, because the :5184 duty runner reads a <metricKey>_<suffix> number as a part of
+ *   that metric, and the hours are an info number.
  * Customer calls are keyed `crawl_read` rows of product.customer_usage_events, the view that leaves out every org of auto-sns-agent
  * convex/org/houseOrgs.json, less the org_test_ orgs a prod proof makes as paying customers: the filter of the alert
  * api-portal-customer-calls-failing and board 52 (auto-sns-agent b046150074). On 11-25 one proof org ran 20 of the day's 21 Bing calls. The board and
@@ -141,7 +143,7 @@ export function report(rows: EndpointRow[], panels: PanelCheck[], errors: string
     failing_endpoints_24h: sourceDown("endpoints") ? UNMEASURED : failing.length,
     broken_panels_24h: sourceDown("board") ? UNMEASURED : broken.length,
     vercel_hours_flags: sourceDown("function") || !fn ? UNMEASURED : Number(instanceHours(fn) > FUNCTION_HOURS_TARGET) + Number(jump !== null && isJump(jump)),
-    ...fn && !sourceDown("function") ? { vercel_hours_flags_day_h: instanceHours(fn) } : {},
+    ...fn && !sourceDown("function") ? { billed_vercel_hours_day: instanceHours(fn) } : {},
   };
   const flagged: FlaggedSlice[] = [
     ...slow.map(row => ({ kind: "slow_endpoint", excerpt: line(row) })),
