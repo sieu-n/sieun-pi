@@ -94,8 +94,8 @@
         <span class="fail-dot" aria-hidden="true"></span>
       {/if}
       <span class="status-text">{status}</span>
-      {#if jobs}<span class="sep">·</span><span class="jobs" data-jobs>{jobs}</span>{/if}
     </span>
+    {#if jobs}<span class="jobs t-caption" data-jobs>{jobs}</span>{/if}
     <span class="model" data-card-control>
       {#if agent.model}
         <ModelPicker
@@ -208,10 +208,13 @@
   .status[data-status="failed"] .status-text {
     color: var(--text-danger);
   }
+  /* Its own line under the status, so "1081 jobs, 13 working" fits a 192 px card. */
   .jobs {
     overflow: hidden;
     text-overflow: ellipsis;
-    min-width: 0;
+    max-width: 100%;
+    color: var(--text-subtle);
+    white-space: nowrap;
   }
   .fail-dot {
     width: 6px;

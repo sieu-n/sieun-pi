@@ -20,6 +20,11 @@ type Engine = Pick<WikiEngine, "call">;
 const PAGE = /\.(html?|md)$/i;
 /** A session or job log, the folder's own index.html; the Wiki view's recent list shows the pages in the folder instead. */
 const SESSION_LOG = /^(?:sessions|agents\/[^/]+\/jobs)\/\d{4}\/\d{2}\/\d{2}\/[^/]+\/index\.html$/;
+/**
+ * An agent's brief and working memory (agent-folder.ts), which the agent's own page shows. Its work thread rewrites the working memory after
+ * each of its turns, so on 11-29 these files were 9 of the 50 recent rows.
+ */
+const AGENT_STATE = /^agents\/[^/]+\/(?:brief|working-memory)\.md$/;
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
 /** The engine ranks by how many words match and returns its top rows; a wider pool lets an exact title from lower down move up. */
@@ -82,7 +87,7 @@ async function listed(engine: Engine): Promise<Omit<WikiPages, "query" | "refres
     favorites(engine),
     rows(engine, `/api/agent/recent?${new URLSearchParams({ limit: String(POOL * 2), includeSessions: "true" })}`),
   ]);
-  return { favorites: liked, pages: recent.filter(row => !SESSION_LOG.test(row.path)) };
+  return { favorites: liked, pages: recent.filter(row => !SESSION_LOG.test(row.path) && !AGENT_STATE.test(row.path)) };
 }
 
 /**

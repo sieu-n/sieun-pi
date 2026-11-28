@@ -59,6 +59,19 @@ test("with no words it lists the favorites by title and the recent pages without
   assert.deepEqual(got.pages.map(p => p.path), ["domains/devops/sw-factory-threads/index.html"]);
 });
 
+test("the recent pages leave out each agent's brief and working memory, and a search still finds them", async () => {
+  const results = [
+    { path: "agents/fable-auditor/working-memory.md", title: "Fable auditor working memory", updated: "2026-11-28" },
+    { path: "agents/seo/brief.md", title: "seo", updated: "2026-11-28" },
+    { path: "agents/seo/work/working-memory.md", title: "Notes on working memory", updated: "2026-11-27" },
+    { path: IDEAL, title: "Ideal Slack replies in sw factory rooms", updated: "2026-11-20" },
+  ];
+  const stub = engine({ "/api/agent/favorites": { favorites: [] }, "/api/agent/recent": { results }, "/api/agent/search": { results } });
+  const list = new WikiPageList(stub);
+  assert.deepEqual((await list.get("")).pages.map(p => p.path), ["agents/seo/work/working-memory.md", IDEAL]);
+  assert.equal((await list.get("working memory")).pages.length, 4);
+});
+
 test("a page under a test agent's folder is in no list and no search, and the pages after it fill its place", async () => {
   const BLIND = "agents/blind-replies-112822205617/jobs/2026/11/29/0720-count/test-count.html";
   const results = [

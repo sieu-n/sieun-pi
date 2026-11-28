@@ -4,6 +4,7 @@
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/agent-config.test.ts
  */
 import assert from "node:assert/strict";
+import { rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -85,6 +86,19 @@ test("a chat's config names its purpose, host, cwd, board, memory, instructions 
   assert.equal(c.swarm.dutiesFile?.path, join(s.app.config.dataDir, "agents", agents.harness, "duties.json"));
   assert.equal(c.swarm.dutiesOf, null);
   assert.ok(c.usage && c.usage.days === 7);
+});
+
+test("the Duties tab's files leave out a precheck state that holds nothing", async () => {
+  const dir = join(s.app.config.dataDir, "agents", agents.harness, "duties");
+  // Each launch starts the state as `{}`, and a precheck that keeps no state leaves it so (`launchPrecheck`).
+  writeFileSync(join(dir, "d2.state.json"), "{}");
+  writeFileSync(join(dir, "d3.state.json"), "{ }\n");
+  writeFileSync(join(dir, "d4.state.json"), '{"n":1}');
+  try {
+    assert.deepEqual((await config(agents.harness)).swarm.dutyStates.map(f => f.label), ["duty d1 precheck state", "duty d4 precheck state"]);
+  } finally {
+    for (const id of ["d2", "d3", "d4"]) rmSync(join(dir, `${id}.state.json`), { force: true });
+  }
 });
 
 test("a duty thread names its duty and the brief it was given, and shares its chat's board", async () => {

@@ -35,6 +35,23 @@ test("a job has no card of its own and counts on the card of the agent it works 
   }
 });
 
+test("a card's jobs line sits under its status and fits a 192 px card at four-digit counts", async ({ page, request }) => {
+  const [agents, jobs] = await Promise.all([listAgents(request), listJobs(request)]);
+  const agent = agents.find((one) => jobs.some((job) => job.agent?.id === one.id));
+  test.skip(!agent, "no agent with a job on this server");
+  await openAgents(page);
+  const cell = card(page, agent!);
+  const line = cell.locator("[data-jobs]");
+  await expect(line).toBeVisible();
+  // Agent factory's line on 11-29, in the narrowest card the grid draws.
+  await cell.evaluate((el) => ((el as HTMLElement).style.width = "192px"));
+  await line.evaluate((el) => (el.textContent = "1081 jobs, 13 working"));
+  const status = (await cell.locator("span[data-status]").boundingBox())!;
+  const box = (await line.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(status.y + status.height - 1);
+  expect(await line.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
 test("the grid has Buzz's measures: a 768 px column, 192 px tracks, 244 px cards with a 24 px radius", async ({ page, request }) => {
   const chats = await listAgents(request);
   test.skip(!chats.length, "no agents on this server");

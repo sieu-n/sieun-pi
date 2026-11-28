@@ -288,6 +288,18 @@ export async function agentJobList(app: App, id: AgentId): Promise<AgentJobList>
   return agentSwarm(app, agent, dutyJobsOf(app, homeChat(app, agent.id))).list;
 }
 
+/**
+ * Whether a duty's precheck state file holds anything. Each launch starts the state as `{}` (`launchPrecheck`), and a precheck that keeps
+ * no state leaves it so: on 11-29 agent factory's Duties tab listed nine such files as "Not loaded, 2 B" cards.
+ */
+function holdsState(path: string): boolean {
+  try {
+    return statSync(path).size > 16 || !["", "{}", "[]", "null"].includes(readFileSync(path, "utf8").replace(/\s/g, ""));
+  } catch {
+    return false;
+  }
+}
+
 /** `wait` holds the answer until the usage sums are read; without it a new server answers at once, marked `pending`. */
 export async function agentConfig(app: App, id: AgentId, wait = false): Promise<AgentConfig> {
   const agent = await agentOf(app, id);
@@ -343,7 +355,7 @@ export async function agentConfig(app: App, id: AgentId, wait = false): Promise<
     related.push(harnessStore("its own harness store", join(durableDir, "session-artifacts", session, "harness", "harness_state.json"),
       "No agent holds this thread, so its local store is its own, by Prime's rule for a session; its kernel's rlm.harness writes here."));
   }
-  // Each duty's precheck state, which the Duties tab lists beside the duties file.
+  // Each duty's precheck state that holds something, which the Duties tab lists beside the duties file.
   const dutyStates: ConfigFile[] = [];
   if (chat && isChatRoot) {
     const stateDir = join(app.boards.dir(chat), "duties");
@@ -353,7 +365,7 @@ export async function agentConfig(app: App, id: AgentId, wait = false): Promise<
     } catch {
       names = [];
     }
-    for (const name of names) {
+    for (const name of names.filter(name => holdsState(join(stateDir, name)))) {
       dutyStates.push(fileInfo(`duty ${name.replace(".state.json", "")} precheck state`, join(stateDir, name), {
         preview: true, loaded: false, note: "What the duty's last precheck saw; the precheck reads it, the agent does not.",
       }));
