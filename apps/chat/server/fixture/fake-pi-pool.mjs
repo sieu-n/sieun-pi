@@ -67,7 +67,8 @@ function seed(now = Date.now() / 1000) {
   ];
   const trees = {};
   for (const [tree, record] of Object.entries(JSON.parse(process.env.FAKE_PI_POOL_TREES || "{}"))) {
-    const wait = record.wait ? { [record.wait.provider]: { account: record.wait.account, slot_at: now + record.wait.inSec } } : {};
+    // A wait on file holds the tree's own cell, which pi-pool's `who` marks `reserved`; a dry run for a tree that asks nothing is not one.
+    const wait = record.wait ? { [record.wait.provider]: { account: record.wait.account, slot_at: now + record.wait.inSec, reserved: true } } : {};
     trees[tree] = { priority: record.priority ?? "normal", pins: record.pins ?? {}, current: {}, wait };
   }
   return { providers: { anthropic: { pin: "claude-pinned" }, "openai-codex": { pin: null } }, accounts, trees, added: 0 };

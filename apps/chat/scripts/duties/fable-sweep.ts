@@ -79,7 +79,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { appsOwnerReads, wokenStep, type AppsChat } from "../../../../legacy/prime/user-history/src/apps-step-owners.ts";
-import { accountSlot, pooledProviders, readPoolStatus, threadKey } from "../../../../legacy/prime/user-history/src/chat-pool.ts";
+import { pooledProviders, readPoolStatus, reservedSlot, threadKey } from "../../../../legacy/prime/user-history/src/chat-pool.ts";
 import type { Wake } from "../../../../legacy/prime/user-history/src/wakes.ts";
 import { boardHold } from "../../../../legacy/prime/user-history/src/unmoved-steps.ts";
 import type { HoldingTodo } from "../../../../legacy/prime/user-history/src/shared/todo-hold.ts";
@@ -312,8 +312,9 @@ export function noModelTurn(file: string): boolean {
 
 /**
  * The `threads` whose pool tree `pi-durable:<thread>` pi-pool holds in an account wait past `now`, read as the duty card reads it (boards.ts
- * `poolWaitSince`, with the same `readPoolStatus` and `accountSlot`). A work thread, its jobs and their subagents all ask pi-pool under that
- * one tree, so this says the tree waits and not which conversation of it does (`turnOf`). Empty when the pool cannot be read.
+ * `poolWaitSince`, with the same `readPoolStatus` and `reservedSlot`). A work thread, its jobs and their subagents all ask pi-pool under that
+ * one tree, so this says the tree waits and not which conversation of it does (`turnOf`). Empty when the pool cannot be read. A slot `who`
+ * only dry-runs (reserved false) is no wait: on 11-28 every tree read a slot on openai-codex on 12-02, a provider it never asked.
  */
 export async function parkedTrees(threads: readonly string[], now: number, read: typeof readPoolStatus = readPoolStatus): Promise<Set<string>> {
   const trees = [...new Set(threads)].map(thread => ({ session: `pi-durable:${thread}`, model: null }));
@@ -322,7 +323,7 @@ export async function parkedTrees(threads: readonly string[], now: number, read:
     const status = await read(trees, { maxAgeMs: 0 });
     return new Set(trees.filter(tree => {
       const parts = status.threads.get(threadKey(tree));
-      return !!parts && pooledProviders.some(provider => (accountSlot(parts, provider) ?? 0) > now);
+      return !!parts && pooledProviders.some(provider => (reservedSlot(parts, provider) ?? 0) > now);
     }).map(tree => tree.session.slice("pi-durable:".length)));
   } catch {
     return new Set();

@@ -259,7 +259,9 @@ test("one rule says who waits for a model account: a turn asleep on pi-pool's sl
   assert.deepEqual([waitsForAccount("slot", false), waitsForAccount("live", true), waitsForAccount("live", false), waitsForAccount(undefined, true)], [true, true, false, false],
     "a conversation with no turn in flight never waits, however long its tree is parked");
 
-  const who = (slotAt: number | null) => ({ code: 0, err: "", out: JSON.stringify({ providers: { anthropic: { wait: slotAt === null ? null : { account: "7bec9951", slot_at: slotAt / 1000, reserved: true } } } }) });
+  // Every tree also reads a dry-run slot on openai-codex, a provider it never asked, as each did on 11-28; only a reserved wait parks a tree.
+  const who = (slotAt: number | null) => ({ code: 0, err: "", out: JSON.stringify({ providers: { anthropic: { wait: slotAt === null ? null : { account: "7bec9951", slot_at: slotAt / 1000, reserved: true } },
+    "openai-codex": { wait: { account: "e5365eda", slot_at: (now + 3 * 86_400_000) / 1000, reserved: false } } } }) });
   const slots: Record<string, number | null> = { geonode: now + 20 * MIN, leftovers: now + 10 * MIN, polls: null, quiet: now - MIN };
   const asked: string[][] = [];
   const read = (async (threads: readonly { session: string | null; model: string | null }[]) => {

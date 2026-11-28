@@ -533,6 +533,21 @@ export function accountSlot(parts: Pick<ThreadParts, "who">, provider: string): 
 }
 
 /**
+ * The slot of a wait that holds the tree's own cell for `provider` (`reserved`), in epoch ms; null for a wait `who` only dry-runs, for none
+ * and when `who` fails. A dry run is no wait of the tree (`wait_view` in pi-pool's session_cmds.py): on 11-28 a duty job that ran on an
+ * Anthropic account and slept on its own wake read a wait to 12-02 on openai-codex, a provider it never asked, so every run beside it said
+ * it waited for a model account.
+ */
+export function reservedSlot(parts: Pick<ThreadParts, "who">, provider: string): number | null {
+  if (!isPooled(provider)) return null;
+  try {
+    const who: unknown = JSON.parse(partOut(parts.who));
+    const said = isRecord(who) && isRecord(who.providers) ? who.providers[provider] : null;
+    return isRecord(said) && isRecord(said.wait) && said.wait.reserved === true ? parsePoolWait(said.wait)?.slotAt ?? null : null;
+  } catch { return null; }
+}
+
+/**
  * The sessions of `asks` whose tree pi-pool holds in an account wait past `now`, with the wait's slot (epoch ms). It answers at once from the
  * shared reader's last reading of each tree, and asks for the trees in the reader's next tick, so a later call has them; it starts no read
  * of its own beside that tick.

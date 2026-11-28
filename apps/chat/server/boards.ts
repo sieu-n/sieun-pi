@@ -21,7 +21,7 @@ import { beside, givenTo, heldPastLimit, itemKey, runKeys, unseen, type RunItems
 import { sentMessages } from "./timeline.ts";
 import { closedFixes } from "../web/src/lib/api/shared/duty-fixes.ts";
 import { closedUntil, pushMisses } from "../../../legacy/prime/user-history/src/duty-push.ts";
-import { accountSlot, poolDir, pooledProviders, readPoolStatus, threadKey } from "../../../legacy/prime/user-history/src/chat-pool.ts";
+import { poolDir, pooledProviders, readPoolStatus, reservedSlot, threadKey } from "../../../legacy/prime/user-history/src/chat-pool.ts";
 import { dutyCard, judgedRun, missStreak } from "../web/src/lib/api/shared/duty-card.ts";
 import type { ChatAgent } from "../web/src/lib/api/shared/types.ts";
 import { threadModel, type Agents } from "./agents.ts";
@@ -1717,13 +1717,15 @@ export class Boards {
    * Since when pi-pool holds a duty job's tree `pi-durable:<job>` in an account wait, in epoch ms, or null when it holds none. The job's
    * subagents ask pi-pool under the same tree, so this reads a parked subagent too: on 11-26 five duty jobs whose root turns had ended read
    * "still works" for up to 6 h while a subagent sat parked for a Claude account (~/work/stale-duty-jobs/findings.md). `pi-pool who` says
-   * whether the tree waits; pi-pool's state.json says since when, which `who` does not print, so it is read once per wait.
+   * whether the tree waits (a wait it marks `reserved`); pi-pool's state.json says since when, which `who` does not print, so it is read once per wait.
    */
   private async poolWaitSince(job: string): Promise<number | null> {
     const thread = { session: `pi-durable:${job}`, model: null };
     const parts = (await readPoolStatus([thread])).threads.get(threadKey(thread));
     const now = Date.now();
-    const provider = parts && pooledProviders.find(name => (accountSlot(parts, name) ?? 0) > now);
+    // Only a wait that holds the tree's own cell counts. `who` also dry-runs the slot a tree would get on a provider it never asked, and
+    // that read as a wait until 11-28, when a job on an Anthropic account read "waiting for a model account" for a slot on openai-codex.
+    const provider = parts && pooledProviders.find(name => (reservedSlot(parts, name) ?? 0) > now);
     if (!provider) {
       this.poolWaits.delete(job);
       return null;

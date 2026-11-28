@@ -122,9 +122,12 @@ before(async () => {
   const fake = JSON.parse(readFileSync(join(pool, "fake-pi-pool.json"), "utf8"));
   const state = JSON.parse(readFileSync(join(pool, "state.json"), "utf8"));
   for (const job of ["job-parked", "job-old-parked"]) {
-    fake.trees[`pi-durable:${job}`] = { priority: "low", pins: {}, current: {}, wait: { anthropic: { account: "claude-limited", slot_at: now / 1000 + 600 } } };
+    fake.trees[`pi-durable:${job}`] = { priority: "low", pins: {}, current: {}, wait: { anthropic: { account: "claude-limited", slot_at: now / 1000 + 600, reserved: true } } };
     state.sessions[`pi-durable:${job}`] = { vends: {}, wait: { anthropic: { account: "claude-limited", slot_at: now / 1000 + 600, since: (now - 2 * HOUR) / 1000 } } };
   }
+  // d9's job asks pi-pool nothing, and `who` dry-runs the slot it would get on openai-codex, a provider it never used, as it did for d17's
+  // job on 11-28 (slot on 12-02, reserved false). That is no wait of the job, so it does not keep the job from being replaced.
+  fake.trees["pi-durable:job-stuck"] = { priority: "low", pins: {}, current: {}, wait: { "openai-codex": { account: "codex-off", slot_at: now / 1000 + 86_400, reserved: false } } };
   writeFileSync(join(pool, "fake-pi-pool.json"), JSON.stringify(fake));
   writeFileSync(join(pool, "state.json"), JSON.stringify(state));
   await s.app.threads.refresh();
