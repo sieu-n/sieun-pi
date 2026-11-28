@@ -1020,9 +1020,11 @@ export function readSmoothness(lines: readonly string[], heads: ReadonlySet<stri
 const offlineWords = (overtaken: Smoothness["overtaken"]): string => {
   const slept = overtaken.filter(park => park.offline);
   const late = overtaken.filter(park => park.asleep && (park.minutes + park.asleep) * MINUTE > HOLD_MS);
-  return (slept.length ? ` Left out as their box read offline: ${slept.slice(0, 5).map(park => `${park.session.slice(0, 8)} ${park.offline} min`).join(", ")}.` : "") +
-    (late.length ? ` Left out as their tree asked pi-pool nothing after its own cell came due: ${late.slice(0, 5).map(park => `${park.session.slice(0, 8)} ${park.asleep} min`).join(", ")}.` : "");
+  return (slept.length ? ` Left out as their box read offline: ${slept.slice(0, 5).map(park => `${treeName(park.session)} ${park.offline} min`).join(", ")}.` : "") +
+    (late.length ? ` Left out as their tree asked pi-pool nothing after its own cell came due: ${late.slice(0, 5).map(park => `${treeName(park.session)} ${park.asleep} min`).join(", ")}.` : "");
 };
+/** A tree's short name for a line a person reads: its first 8 characters, after the "pi-durable:" prefix, which d7's 18:35Z run on 11-28 printed as "pi-durab". */
+const treeName = (session: string): string => session.replace(/^pi-durable:/, "").slice(0, 8);
 
 /**
  * A chat head run that waits longer than this in pi-pool's turn queue counts in queue_holds_30. With heads first, a replay of the 10-20 and 10-21

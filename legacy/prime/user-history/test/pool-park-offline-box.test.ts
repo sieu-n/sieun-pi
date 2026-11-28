@@ -112,8 +112,9 @@ test("a pi-durable tree takes its box from pi-pool's state, so the Mac's offline
   const park = smooth.overtaken.find(entry => entry.session === TREE);
   assert.ok(park && park.minutes < 10, JSON.stringify(park));
   assert.equal(park?.offline, 85);
-  const { metrics } = measure({ now: RUN_1128, watch: [], log: { holds: [] }, chats: [], smooth });
+  const { metrics, flagged } = measure({ now: RUN_1128, watch: [], log: { holds: [] }, chats: [], smooth });
   assert.equal(metrics.parked_overtaken_over_10min, 0);
+  assert.match(flagged?.find(slice => slice.kind === "smoothness")?.excerpt ?? "", /Left out as their box read offline: 4f9dad47 85 min\./);
 });
 
 test("pi-pool's state with no address, or an address no box has, maps no tree", () => {
