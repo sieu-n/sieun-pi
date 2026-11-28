@@ -272,6 +272,7 @@ export const KEPT_GUARDS: readonly { path: string; reason: string }[] = [
   { path: "ops/health/requests.yaml", reason: "the log of past health requests" },
   { path: "apps/crawler-v3/src/companies/stack_data/technologies.json", reason: "webappanalyzer's pinned fingerprint set, which names ElevenLabs among 7,000 vendors it detects on a company's site" },
   { path: "packages/ui/tests/fixtures/adblock-rules.txt", reason: "a copy of uBO and Brave filter rules the PostHog adblock test parses, one of which names heygen.com" },
+  { path: ".gitleaksignore-history", reason: "the weekly full-history secret scan's triage list (scripts/ci/secrets-history.mjs), each line pinned to an old commit's path and rule, so it names old research-app, Pexels, AIMLAPI, ElevenLabs and HeyGen env files and calls nothing" },
 ];
 /**
  * Tip folders of article copy that names a removed provider to readers and calls nothing: api-portal's SEO blog and its endpoint docs link

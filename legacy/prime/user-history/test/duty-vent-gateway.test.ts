@@ -479,6 +479,15 @@ test("removed_provider_refs skips the crawler's pinned tech fingerprints and the
   assert.deepEqual(result.flagged.map(flag => flag.item), ["apps/crawler-v3/src/companies/voice.py"]);
 });
 
+test("removed_provider_refs skips the full-history secret scan's triage list and still counts the same line in another file (d1, 11-29)", () => {
+  const line = (path: string, text: string) => `origin/dev/sieun:${path}\0${1}\0${text}`;
+  const pinned = "6067cfb83ba8365018dc1526e1453b2db5ca60dd:apps/research-app/.env:stripe-access-token:20";
+  const grep = [line(".gitleaksignore-history", pinned), line("scripts/ci/secrets-notes.txt", pinned)].join("\n");
+  const result = removedProviderRefs({ grep, tables: TABLES }, 0);
+  assert.ok(!("error" in result));
+  assert.deepEqual(result.flagged.map(flag => flag.item), ["scripts/ci/secrets-notes.txt"]);
+});
+
 test("removed_provider_refs counts a Smartlead host, key or Vent row and skips the webhook source literal, drop migrations and a guides link (17657f95dc, 11-26)", () => {
   const line = (path: string, text: string) => `origin/dev/sieun:${path}\0${1}\0${text}`;
   const grep = [
