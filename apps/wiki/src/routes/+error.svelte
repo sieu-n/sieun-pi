@@ -2,9 +2,8 @@
 	import { base } from '$app/paths';
 	import { page } from '$app/state';
 
-	const slug = $derived(
-		page.url.pathname.startsWith(`${base}/page/`) ? decodeURIComponent(page.url.pathname.slice(`${base}/page/`.length)) : '',
-	);
+	// The path the server matched (`openPath`, +layout.server.ts), since the browser's address may differ (lib/open-page.mjs).
+	const slug = $derived((page.data as { openPath?: string }).openPath ?? '');
 </script>
 
 <div class="error-pane">

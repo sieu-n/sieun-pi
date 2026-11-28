@@ -45,11 +45,8 @@
 	let viewRestored = false;
 
 	// The canonical page path (…/index.html) from readPage, so the tree highlight and favorites toggle match index pages.
-	const activePage = $derived(
-		page.url.pathname.startsWith(`${base}/page/`)
-			? (page.data as { page?: { path?: string; title?: string } }).page
-			: undefined,
-	);
+	// Whether a page is open comes from the server (`openPath`), since the browser's address may differ (lib/open-page.mjs).
+	const activePage = $derived(data.openPath ? (page.data as { page?: { path?: string; title?: string } }).page : undefined);
 	const activePath = $derived(activePage?.path ?? '');
 	const activeTitle = $derived(activePage?.title ?? '');
 
@@ -74,6 +71,12 @@
 		view.railCollapsed = flags.railCollapsed !== undefined;
 		view.tocOpen = flags.tocClosed === undefined;
 		viewRestored = true;
+	});
+
+	// Says the app owns its tree from here on. A page that frames this one (apps/chat's wiki pane) waits for it before it adds a node,
+	// since a node added before hydration ends the hydration and the app draws the page again without it.
+	$effect(() => {
+		document.documentElement.dataset.hydrated = '';
 	});
 
 	// Keep `<html>` (what the CSS reads) and the record (what app.html reads next load) in step.
