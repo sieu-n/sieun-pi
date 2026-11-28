@@ -1,6 +1,6 @@
 /**
  * A page can be deleted and restored as it was, and moved to a new path that the old path redirects to, with a move back that undoes it
- * (wiki-write.ts deletePage, restorePage, movePage). A move rebases the page's own relative links and repoints the links of other pages. The calls run in a child node over a content root the test builds, like
+ * (wiki-write.ts deletePage, restorePage, movePage). A closed session folder can be deleted whole (deleteSession). A move rebases the page's own relative links and repoints the links of other pages. The calls run in a child node over a content root the test builds, like
  * identical-write.test.mjs.
  */
 import assert from 'node:assert/strict';
@@ -66,6 +66,45 @@ test('a deleted page leaves its path, a restore brings back the same bytes, and 
 	assert.equal(answers[2].restored, true);
 	assert.equal(answers[2].revisions, 2, 'the delete and the restore each log a revision');
 	assert.equal(answers[3].status, 404);
+	assert.equal(file('notes/a.html'), NOTES);
+});
+
+const sessionLog = (status) => `<!--wiki ${JSON.stringify({ title: 'Wiki test', kind: 'session', status })}-->\n<h1>Wiki test</h1>\n`;
+
+test('a closed session folder is deleted whole into the trash, and an open one, a page folder and a missing one are refused', (t) => {
+	// apps/chat's wiki.test.ts left 102 closed session folders in the box's wiki by 11-29, and the page delete refuses a closed session's files.
+	const CLOSED = 'sessions/2026/11/24/0639-apps-chat-wiki-test-a1';
+	const OPEN = 'sessions/2026/11/29/0747-apps-chat-wiki-test';
+	const JOB = 'agents/vent/jobs/2026/11/24/0640-probe';
+	const { answers, file } = run(
+		t,
+		{
+			'index.html': page('Home', ''),
+			'notes/a.html': NOTES,
+			[`${CLOSED}/index.html`]: sessionLog('closed'),
+			[`${CLOSED}/notes.html`]: NOTES,
+			[`${CLOSED}/data/run.txt`]: 'a run log',
+			[`${OPEN}/index.html`]: sessionLog('open'),
+		},
+		[
+			['deletePage', { rawPath: `${CLOSED}/notes.html`, author: 'test' }],
+			['deleteSession', { rawPath: OPEN, author: 'test' }],
+			['deleteSession', { rawPath: 'notes', author: 'test' }],
+			['deleteSession', { rawPath: JOB, author: 'test' }],
+			['deleteSession', { rawPath: `${CLOSED}/index.html`, author: 'test' }],
+			['deleteSession', { rawPath: CLOSED, author: 'test' }],
+		],
+	);
+	assert.equal(answers[0].status, 403, 'the page delete refuses a file of a closed session');
+	assert.equal(answers[1].status, 409);
+	assert.equal(answers[2].status, 400);
+	assert.equal(answers[3].status, 404);
+	assert.deepEqual([answers[4].ok, answers[4].path, answers[4].deleted, answers[4].files], [true, CLOSED, true, 3], answers[4].message);
+	assert.equal(answers[5].status, 404, 'a second delete finds no session');
+	for (const rel of ['index.html', 'notes.html', 'data/run.txt']) assert.equal(file(`${CLOSED}/${rel}`), null);
+	assert.equal(file(`.wiki/trash/${CLOSED}/notes.html`), NOTES);
+	assert.equal(file(`.wiki/trash/${CLOSED}/data/run.txt`), 'a run log');
+	assert.equal(file(`${OPEN}/index.html`), sessionLog('open'));
 	assert.equal(file('notes/a.html'), NOTES);
 });
 

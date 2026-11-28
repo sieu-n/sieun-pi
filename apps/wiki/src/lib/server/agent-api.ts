@@ -46,6 +46,7 @@ import {
 	readForEdit,
 	supersedePage,
 	deletePage,
+	deleteSession,
 	movePage,
 	restorePage,
 	withPageLock,
@@ -923,6 +924,18 @@ const API = {
 				const b = await readJson(c);
 				if (!b) return fail('JSON body required: {slug, goal, apps?, tags?, …}', 400);
 				return json(await openSession(b), { status: 201 });
+			}),
+		},
+		DELETE: {
+			doc: doc(
+				'Delete a closed session folder (query id, author): the log and every file beside it move to the trash as one folder, and a revision on the log records it. 400 not a session folder, 404 missing, 409 not closed',
+				{ parameters: [q('id', 'session folder, sessions/YYYY/MM/DD/hhmm-slug or agents/<agent>/jobs/YYYY/MM/DD/hhmm-slug', true), q('author', 'who deletes')] },
+			),
+			run: write('session delete failed', async (c) => {
+				const id = param(c, 'id');
+				if (!id) return fail('need ?id=<session folder>', 400);
+				const result = await deleteSession({ rawPath: id, author: optional(c, 'author') });
+				return json({ ...result, revisionLogged: store.storeStatus().ok });
 			}),
 		},
 	},

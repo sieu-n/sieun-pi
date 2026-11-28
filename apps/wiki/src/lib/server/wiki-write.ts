@@ -4,7 +4,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { mkdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -19,7 +19,7 @@ import { renumberLists } from '../../../scripts/ol-numbering.mjs';
 import { DREAM_GROWTH_P90, NEAR_READ_CAP, isSettledStatus } from '../../../scripts/read-cap.mjs';
 import { codeRepoDir, contentGitRoot } from '../wiki-config.mjs';
 import { diskPath, rootOf } from './wiki-mounts';
-import { isSessionPath, sessionFolderOf as folderOfSession } from './session-artifact-index';
+import { isSessionLog, isSessionPath, sessionFolderOf as folderOfSession } from './session-artifact-index';
 import { shouldSkip } from './wiki-paths';
 import { inWriteWorker } from './write-worker';
 import { resolveLink } from './wiki-index';
@@ -755,6 +755,49 @@ export function deletePage(input: { rawPath: string; author?: string; summary?: 
 			},
 		});
 		return { path: rel, version, deleted: true };
+	});
+}
+
+/**
+ * Delete a closed session folder, such as one a test run left: the log and every file beside it move to the trash as one folder, each
+ * file at the trash path a page delete would give it, and a revision on the log records the delete. `rawPath` is the folder or its log.
+ * 400 for a path that is no session folder, 404 for a missing one, 409 for a session that is not closed, since its job still writes there.
+ */
+export async function deleteSession(input: { rawPath: string; author?: string }): Promise<{ path: string; version: number; deleted: true; files: number }> {
+	let folder: string;
+	try {
+		folder = normalizeRequestedPath(input.rawPath).replace(/\/index\.html$/, '');
+	} catch {
+		throw new WriteError(400, 'invalid path');
+	}
+	const rel = `${folder}/index.html`;
+	if (!isSessionLog(rel)) throw new WriteError(400, `not a session folder: ${folder}`);
+	return withPageLock(rel, async () => {
+		const before = await readForEdit(rel);
+		if (before === null) throw new WriteError(404, `no session at ${folder}`);
+		const status = parseHtmlMeta(before).status;
+		if (status !== 'closed') throw new WriteError(409, `session ${folder} is ${String(status)}; close it before deleting its folder`);
+		const dir = diskPath(folder);
+		const trash = trashPath(folder);
+		const files = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile()).length;
+		mkdirSync(path.dirname(trash), { recursive: true });
+		const version = await removeOrRestoreLogged({
+			rel,
+			before,
+			after: '',
+			author: input.author,
+			summary: 'session folder deleted',
+			baseVersion: null,
+			change: {
+				write: () => {
+					rmSync(trash, { recursive: true, force: true });
+					renameSync(dir, trash);
+				},
+				restore: () => renameSync(trash, dir),
+			},
+		});
+		await indexWrittenPage(folder);
+		return { path: folder, version, deleted: true, files };
 	});
 }
 

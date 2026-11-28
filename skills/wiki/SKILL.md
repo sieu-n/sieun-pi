@@ -55,6 +55,7 @@ A name that starts with `sessions/`, `agents/`, `apps/`, `domains/`, `projects/`
    `/wiki/api/agent/find?glob=apps/**` lists the pages under a path glob, and `/wiki/api/agent/grep?pattern=<regex>&glob=apps/**&context=0` returns one row per matching line with its page `path`.
    A count over the curated pages asks each of `apps/**`, `domains/**`, `projects/**` and `experiments/**`, because the content root's `sessions/` held 95 GB on 11-04 and the global-rules guard refuses a walk of the whole root.
 6. Old links and calls on the engine's old tailnet port (`/page/<path>`, `/raw/<path>`, `/api/agent/*`) still answer, because the engine puts `/wiki` in front of a path that lacks it, but every new link and call uses `:5184/wiki/`.
+7. `DELETE /wiki/api/agent/page?path=<page>` moves a page to the trash and `POST /wiki/api/agent/restore` with `{path}` brings it back. A closed session or job folder takes no page delete, so `DELETE /wiki/api/agent/sessions?id=<folder>&author=<who>` moves the whole folder to the trash, for a folder a test run left behind.
 
 ## The page format
 
