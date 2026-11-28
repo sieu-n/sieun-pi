@@ -213,10 +213,15 @@ export class Kept<T> {
 }
 
 /**
- * How many answers the page keeps. On 11-20 ag_vent's board, duties, jobs and config were 142, 54, 55 and 48 KB of JSON (GET
- * /api/agents/ag_vent/...), so 100 answers hold under 15 MB; the box had 8 agents then, each with those four and a check-in.
+ * How many answers the page keeps, which must stay above what one page load reads ahead: the read-ahead lists read each answer once
+ * (read-ahead.ts) and count on it being kept, so one dropped here is read next by the click that opens its panel. At 100, with 18 agents
+ * on 11-29, a load read 72 board panels ahead and the Agents tab 36 configs and For lists, and the page dropped the board panels it had
+ * read first, those of the agents that worked last: 11 of 72 after one open of the Agents tab, and in a walk of live :5184 at a 200 ms
+ * round trip 18 of 20 board opens waited, 621 ms at p50 (~/work/d2-panels/summary.md). An agent has 10 kept reads, the six read ahead and
+ * its jobs, folder, prompt and prompt outline once its page is open, so 400 holds 36 agents' and 40 others. The 108 answers read ahead were
+ * 4.9 MB of JSON that day, agent factory's board the largest at 409 KB.
  */
-const KEEP = 100;
+const KEEP = 400;
 const entries = new Map<string, Kept<unknown>>();
 /** The answers an earlier page load kept, by path, each taken by the first `kept` of its read. */
 const restored = new Map<string, unknown>();

@@ -873,7 +873,7 @@ export function panelsAhead(screen: string, list: PanelAhead[]): void {
  * the check-in and the jobs. On 11-20 the four were 47 KB, and 142, 54, 0.1 and 55 KB before brotli, for ag_vent, the largest of 8 agents.
  */
 export const boardReads = (chat: string): Read<unknown>[] => [reads.board(chat), reads.duties(chat), reads.checkIn(chat), reads.chatAgents(chat)];
-/** As many chats as kept.svelte.ts holds the four reads of beside the Agents page's own. */
+/** As many chats as kept.svelte.ts holds the four reads of beside the Agents page's own (its `KEEP` says how they add up). */
 const BOARDS_AHEAD = 20;
 /** The home chats of the channels whose headers the page read, which no agent's summary names. */
 const homeChats = new Set<string>();

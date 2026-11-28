@@ -156,3 +156,50 @@ test("a board the socket kept current opens again with no read of it or its duti
   await page.waitForTimeout(500);
   expect(asked.filter((path) => live.includes(path))).toEqual([]);
 });
+
+test("with 18 agents, as on 11-29, every agent's board opens from the page's kept answers, also after a reload", async ({ page, request, chatServer }) => {
+  // The page kept 100 answers and read 108 ahead, so it dropped the board panels it had read first, and in a walk of live :5184 on 11-29
+  // 18 of 20 board opens waited on the network, 621 ms at p50 (~/work/d2-panels/summary.md).
+  test.setTimeout(120_000);
+  const made: { id: string; room: string }[] = [];
+  for (let i = 0; i < 15; i++) {
+    const response = await request.post(`${chatServer}/api/agents`, { data: { kind: "chat", name: `kept panels ${i} ${Date.now().toString(36)}` } });
+    expect(response.ok()).toBe(true);
+    made.push((await response.json()) as { id: string; room: string });
+  }
+  try {
+    const panel = /\/api\/agents\/([^/]+)\/(board|duties|check-in|agents|config|for-me)$/;
+    const answered = new Set<string>();
+    page.on("response", (r) => {
+      if (r.request().method() === "GET" && panel.test(new URL(r.url()).pathname)) answered.add(new URL(r.url()).pathname);
+    });
+    // Each board and its duties go ahead over the socket beside the panel's check-in and jobs, which go over HTTP.
+    const ahead = made.flatMap(({ id }) => ["check-in", "agents", "config", "for-me"].map((name) => `/api/agents/${id}/${name}`));
+    await page.goto("/#/agents");
+    await expect.poll(() => ahead.filter((path) => !answered.has(path)), { timeout: 60_000 }).toEqual([]);
+    // The answers are in; one more turn of the page's loop keeps them and writes them to IndexedDB.
+    await page.waitForTimeout(1_000);
+
+    const asked: string[] = [];
+    await page.route(held, (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      asked.push(new URL(route.request().url()).pathname);
+    });
+    const opens = async () => {
+      for (const { id } of made) {
+        await page.evaluate((hash) => { location.hash = hash; }, `#/board/${id}`);
+        // A new agent's board is empty, and its check-in is daily until its plan has a step; with no answer the line reads every 2 hours.
+        await expect(page.locator(`.board[data-chat="${id}"]`)).toContainText("No plan yet");
+        await expect(page.getByRole("region", { name: "Check-in" })).toContainText("Check-in daily");
+      }
+    };
+    await opens();
+    // The socket kept each board and its duties current since their reads ahead, so no open asked for one.
+    expect(asked.filter((path) => /\/(board|duties)$/.test(path))).toEqual([]);
+
+    await page.reload();
+    await opens();
+  } finally {
+    for (const { room } of made) await request.patch(`${chatServer}/api/c/${room}`, { data: { archived: true } });
+  }
+});
