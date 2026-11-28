@@ -10,8 +10,9 @@
  *
  * It also counts the agents that keep no live duty over their areas, by the owner's ask (#dev-api-portal p27, msg mwwk9n6k, 11-26: "make sure
  * all other agents are well behaved in terms of keeping their responsibilities"; p25: "think of duty as copy pasting this prompt every day").
- * A duty is live when it is not paused and has at least one run that measured something; a paused or never-run duty counts as none. An agent
- * with no live duty is uncovered. An areas file (AREAS_FILE, default ~/work/agent-duties/areas.json, `[{agent, areas: [{area, source, duty?}]}]`,
+ * A duty is live when it is not paused and has at least one run that measured something; a paused duty counts as none, and so does one that
+ * never ran once its first run is overdue. Until then a duty that never ran is new (`newDuty`): it is listed apart and uncovers nobody. An
+ * agent with no live duty is uncovered. An areas file (AREAS_FILE, default ~/work/agent-duties/areas.json, `[{agent, areas: [{area, source, duty?}]}]`,
  * agent by id or name, duty by id or name) lists the areas the owner gave each agent, and an area is uncovered while it names no duty or its
  * duty is not live. A duty also stops being live when its runs stop for over 2 of its intervals, and each paused or overdue duty is a
  * flagged item of its own (duties_paused, duties_overdue), as fable auditor's d2 counted them on 11-26. An agent with no brief and no area in the file has no area, so it is left out and listed apart: on 11-26 feature probe
@@ -31,7 +32,7 @@
  * Without OUTPUT_FILE the result prints to stdout.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { blindChecks, dutySystemFaults, fixCloses, LEFT_OUT_KIND, readPastProblems, readReturns, readsOf, replay, returningProblems, runFile, zeroSampled, type FixStep, type MetricHistory, type MetricRead } from "./duty-health.ts";
+import { blindChecks, dutySystemFaults, fixCloses, kst, LEFT_OUT_KIND, readPastProblems, readReturns, readsOf, replay, returningProblems, runFile, zeroSampled, type BoardTodo, type FixStep, type MetricHistory, type MetricRead } from "./duty-health.ts";
 import { isMain } from "./main-module.ts";
 import { realAgents } from "./real-agents.ts";
 import { homedir } from "node:os";
@@ -86,8 +87,19 @@ export function liveDuty(row: DutyRow, now = Date.now()): boolean {
 }
 
 /**
+ * A duty too new to have run: not paused, with no measured run, and not overdue, so its first run is still ahead or under one interval late.
+ * It is new, not dead, and turns overdue like any other duty. At 06:15 KST on 11-29 d7 read enrichment researcher, made at 22:07 KST on
+ * 11-28, as uncovered for "no live duty (d1 never ran)", 56 min before the first run of its seeded Area review at 07:11 KST.
+ */
+export function newDuty(row: DutyRow, now: number): boolean {
+  return !pausedDuty(row) && !row.runs.some(run => run.verdict !== "skipped") && !overdueDuty(row, now);
+}
+
+/**
  * The agents that keep no live duty over their responsibilities: an agent with no live duty, and each area of the areas file whose duty is
  * missing or not live. Each uncovered agent gets one `uncovered_agent` flag that names it and its uncovered areas, so the duty job can tell it.
+ * A new duty (`newDuty`) uncovers nobody: an agent whose duties are all live or new is not short of a live duty, and an area that names a
+ * new duty is watched. Each agent with a new duty gets one `duty_new` item and counts in agents_new_duties, so the output says what it left out.
  */
 export function dutyCoverage(agents: readonly { agent: Agent; duties: readonly DutyRow[]; brief?: string; asks?: readonly Ask[] }[], areas: readonly AgentAreas[] = [], now = Date.now()): { metrics: Record<string, number>; flagged: Flag[] } {
   const flagged: Flag[] = [];
@@ -96,6 +108,7 @@ export function dutyCoverage(agents: readonly { agent: Agent; duties: readonly D
   let noArea = 0;
   let paused = 0;
   let overdue = 0;
+  let newAgents = 0;
   for (const { agent, duties, brief, asks = [] } of agents) {
     for (const row of duties) {
       if (pausedDuty(row)) {
@@ -118,18 +131,26 @@ export function dutyCoverage(agents: readonly { agent: Agent; duties: readonly D
       flagged.push({ kind: "no_area", sig: `${agent.id}/no-area`, item: agent.id, excerpt: `${agent.name} (${agent.id}) has no brief and no area from the owner, so it owns nothing to watch` });
       continue;
     }
-    const missed = given.filter(area => !area.duty || !live.some(row => row.duty.id === area.duty || row.duty.name === area.duty));
+    const fresh = duties.filter(row => newDuty(row, now));
+    if (fresh.length) {
+      newAgents += 1;
+      const first = fresh.map(row => `${row.duty.id} "${row.duty.name}"${typeof row.nextAt === "number" ? ` (first run due ${kst(row.nextAt)} KST)` : ""}`);
+      flagged.push({ kind: "duty_new", sig: `${agent.id}/duties/new`, excerpt: `${agent.name} (${agent.id}): ${first.join(", ")} never ran and ${fresh.length === 1 ? "is" : "are"} not overdue, so ${fresh.length === 1 ? "it is" : "they are"} new and left out of the uncovered count` });
+    }
+    const watched = [...live, ...fresh];
+    const missed = given.filter(area => !area.duty || !watched.some(row => row.duty.id === area.duty || row.duty.name === area.duty));
     uncoveredAreas += missed.length;
-    if (live.length > 0 && missed.length === 0) continue;
+    const noLive = live.length === 0 && (duties.length === 0 || fresh.length < duties.length);
+    if (!noLive && missed.length === 0) continue;
     uncoveredAgents += 1;
-    const notLive = duties.filter(row => !liveDuty(row, now)).map(row => `${row.duty.id} ${pausedDuty(row) ? "paused" : overdueDuty(row, now) ? "overdue" : "never ran"}`);
+    const notLive = duties.filter(row => !liveDuty(row, now)).map(row => `${row.duty.id} ${pausedDuty(row) ? "paused" : overdueDuty(row, now) ? "overdue" : "new"}`);
     const why = [
-      ...live.length === 0 ? [duties.length === 0 ? "no duty" : `no live duty (${notLive.join(", ")})`] : [],
+      ...noLive ? [duties.length === 0 ? "no duty" : `no live duty (${notLive.join(", ")})`] : [],
       ...missed.map(area => `area "${area.area.slice(0, 100)}"${area.source ? ` (${area.source})` : ""} ${area.duty ? `has duty ${area.duty}, not live` : "has no duty"}`),
     ];
     flagged.push({ kind: "uncovered_agent", sig: `${agent.id}/duties`, item: agent.id, excerpt: `${agent.name} (${agent.id}): ${why.join("; ")}` });
   }
-  return { metrics: { agents_uncovered: uncoveredAgents, areas_uncovered: uncoveredAreas, agents_without_area: noArea, duties_paused: paused, duties_overdue: overdue }, flagged };
+  return { metrics: { agents_uncovered: uncoveredAgents, areas_uncovered: uncoveredAreas, agents_without_area: noArea, duties_paused: paused, duties_overdue: overdue, agents_new_duties: newAgents }, flagged };
 }
 
 /** The daily area review every agent keeps by the owner's c249 (#sw-factory-build p234, msg mwwklmfk); duty-rule seeds it by this name. */
@@ -416,9 +437,8 @@ export function agentPattern(agents: readonly AgentRead[], areas: readonly Agent
       flag("common_missing", "review", `it has no daily "${AREA_REVIEW}" duty`);
       continue;
     }
-    if (pausedDuty(review) || overdueDuty(review, now)) continue; // flagged as duty_paused or duty_overdue
-    const run = review.runs.find(item => item.verdict !== "skipped");
-    if (!run) continue; // a review that never ran is new, and turns overdue after 2 days
+    if (pausedDuty(review) || overdueDuty(review, now) || newDuty(review, now)) continue; // flagged as duty_paused, duty_overdue or duty_new
+    const run = review.runs.find(item => item.verdict !== "skipped")!;
     if (run.hostAway) continue; // the agent's box was away, so the run measured nothing and reruns once the box is back
     // A run that wrote no output measured nothing, even when the run started a job to fix it: on 11-26 every agent's first Area review
     // failed with "no valid JSON in OUTPUT_FILE" (the precheck's main guard missed the current symlink) and still showed a job.
@@ -575,7 +595,7 @@ export function agentBoards(agents: readonly { agent: Agent; steps: Steps; check
 }
 
 /** An agent's board as GET /board returns it, the fields `pauseReason` reads. */
-interface BoardRead { updatedAt?: string; plan?: (Partial<FixStep> & { children?: unknown[] })[]; todos?: { text?: string; note?: string }[] }
+interface BoardRead { updatedAt?: string; plan?: (Partial<FixStep> & { children?: unknown[] })[]; todos?: (BoardTodo & { note?: string })[] }
 
 /** Every step of a plan, parents and children, in one list. */
 export function planSteps(board: BoardRead | undefined): FixStep[] {
@@ -762,7 +782,7 @@ if (isMain(import.meta.url)) {
             // An unread folder leaves its brief unknown: the agent keeps its area and its asks wait for a run that reads the brief.
             ...folder ? { brief: folder.brief?.text ?? "", asks: asksTo(store, agent, folder.brief?.text?.trim() ? folder.brief.modifiedAt ?? 0 : 0, sorted.standing.filter(entry => entry.agent === agent.id || entry.agent === agent.name)) } : { brief: "(its folder did not answer)", asks: [] },
           } satisfies AgentRead,
-          jobsAt, health: { agent, duties, steps: planSteps(board), leftOut },
+          jobsAt, health: { agent, duties, steps: planSteps(board), todos: board?.todos ?? [], leftOut },
           histories: metricHistories(agent, duties, planSteps(board), join(dataDir, "agents", agent.id, "duties"), now),
         };
       }));

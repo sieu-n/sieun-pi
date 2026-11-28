@@ -6,12 +6,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  AREA_REVIEW_N_SINCE, agentBoards, agentPattern, askHeld, asksTo, duplicateJobs, ongoingAsk, dutyCoverage, liveDuty, overdueDuty, pauseReason, planOpenSince, readAreas, readAsks, readWiki, sampleSize, stalePause,
+  AREA_REVIEW_N_SINCE, agentBoards, agentPattern, askHeld, asksTo, duplicateJobs, ongoingAsk, dutyCoverage, liveDuty, newDuty, overdueDuty, pauseReason, planOpenSince, readAreas, readAsks, readWiki, sampleSize, stalePause,
   unfixedMisses, wikiClutter,
   type Ask, type DutyRow,
 } from "../../scripts/duties/agent-boards.ts";
 import {
-  JOB_WAITS_ACCOUNT, NOT_MEASURED, PRECHECK_FAILED, blindChecks, dutySystemFaults, fixCloses, heldJobs, readPastProblems, readReturns, readsOf, replay, returningProblems, returnsOf, runFile, zeroSampled,
+  JOB_WAITS_ACCOUNT, NOT_MEASURED, PRECHECK_FAILED, blindChecks, dutySystemFaults, fixCloses, heldJobs, ownerHeldFix, readPastProblems, readReturns, readsOf, replay, returningProblems, returnsOf, runFile, zeroSampled,
   type PastProblem,
 } from "../../scripts/duties/duty-health.ts";
 import { judge, type DutyMetric } from "../../web/src/lib/api/shared/chat-duties.ts";
@@ -60,19 +60,20 @@ test("agents with no live duty, or with an area no live duty watches, are uncove
     { agent: { id: "ag_mcp", name: "mcp" }, duties: [duty("d1", "Prod MCP", ["met"])], brief: "Prod MCP" },
     { agent: { id: "ag_api-portal", name: "API portal" }, duties: [], brief: "Keep api.virev.ai up." },
     { agent: { id: "ag_crawler-guy", name: "Crawler guy" }, duties: [duty("d1", "Crawler read cost", ["met"]), duty("d6", "Meta Ads crawl", ["missed"], true)] },
-    { agent: { id: "ag_gpt-guy", name: "gpt guy" }, duties: [duty("d1", "New duty", [])], brief: "Keep the repo clean." },
+    // A duty that never ran and whose first run is over one interval late is overdue, not new.
+    { agent: { id: "ag_gpt-guy", name: "gpt guy" }, duties: [{ ...duty("d1", "Dead duty", []), nextAt: Date.now() - 25 * HOUR }], brief: "Keep the repo clean." },
     { agent: { id: "ag_seo", name: "seo" }, duties: [duty("d1", "Search traffic", ["met"])] },
   ], [
     { agent: "ag_crawler-guy", areas: [{ area: "Read cost", duty: "d1" }, { area: "Meta Ads", source: "msg mw1", duty: "d6" }, { area: "TikTok parity", source: "msg mw2" }] },
     { agent: "seo", areas: [{ area: "Search traffic", duty: "Search traffic" }] },
   ]);
-  assert.deepEqual(out.metrics, { agents_uncovered: 3, areas_uncovered: 2, agents_without_area: 0, duties_paused: 1, duties_overdue: 0 });
+  assert.deepEqual(out.metrics, { agents_uncovered: 3, areas_uncovered: 2, agents_without_area: 0, duties_paused: 1, duties_overdue: 1, agents_new_duties: 0 });
   assert.deepEqual(out.flagged.filter(flag => flag.kind === "uncovered_agent").map(flag => flag.item), ["ag_api-portal", "ag_crawler-guy", "ag_gpt-guy"]);
   assert.deepEqual(out.flagged.filter(flag => flag.kind === "duty_paused").map(flag => flag.sig), ["ag_crawler-guy/d6/paused"]);
   const uncovered = out.flagged.filter(flag => flag.kind === "uncovered_agent");
   assert.match(uncovered[0]!.excerpt, /API portal \(ag_api-portal\): no duty/);
   assert.match(uncovered[1]!.excerpt, /area "Meta Ads" \(msg mw1\) has duty d6, not live; area "TikTok parity" \(msg mw2\) has no duty/);
-  assert.match(uncovered[2]!.excerpt, /no live duty \(d1 never ran\)/);
+  assert.match(uncovered[2]!.excerpt, /no live duty \(d1 overdue\)/);
 });
 
 test("a duty with no run for over 2 of its intervals is overdue and not live, and each paused or overdue duty is listed per agent", () => {
@@ -90,11 +91,48 @@ test("a duty with no run for over 2 of its intervals is overdue and not live, an
     { agent: { id: "ag_vent", name: "vent" }, duties: [daily("d1", NOW - 3 * HOUR), daily("d2", NOW - 72 * HOUR)], brief: "Vent gateway" },
     { agent: { id: "ag_mcp", name: "mcp" }, duties: [daily("d1", NOW - 50 * HOUR), every("d2", 60, null, true), every("d3", 60, null)], brief: "Prod MCP" },
   ], [], NOW);
-  assert.deepEqual(out.metrics, { agents_uncovered: 1, areas_uncovered: 0, agents_without_area: 0, duties_paused: 1, duties_overdue: 3 });
+  assert.deepEqual(out.metrics, { agents_uncovered: 1, areas_uncovered: 0, agents_without_area: 0, duties_paused: 1, duties_overdue: 3, agents_new_duties: 0 });
   assert.deepEqual(out.flagged.map(flag => flag.sig), ["ag_vent/d2/overdue", "ag_mcp/d1/overdue", "ag_mcp/d2/paused", "ag_mcp/d3/overdue", "ag_mcp/duties"]);
   assert.match(out.flagged[0]!.excerpt, /vent d2 "d2" has no run for 72 h, due 48 h ago/);
   assert.match(out.flagged[3]!.excerpt, /mcp d3 "d3" has no run since it was made/);
   assert.match(out.flagged[4]!.excerpt, /no live duty \(d1 overdue, d2 paused, d3 overdue\)/);
+});
+
+test("a duty that never ran and is not overdue is new: its agent and its area are not uncovered and it is listed apart; once overdue it counts as before", () => {
+  // enrichment researcher at d7's run of 06:15 KST on 11-29: made at 22:07 KST on 11-28, with its seeded Area review first due at 07:11 KST.
+  const ran = Date.parse("2026-11-28T21:15:24Z");
+  const due = Date.parse("2026-11-28T22:11:00Z");
+  const fresh = (id: string, name: string): DutyRow => ({ duty: { id, name, status: "active" }, paused: false, runs: [], schedule: { kind: "daily", at: "07:11" }, nextAt: due });
+  assert.equal(newDuty(fresh("d1", "Area review"), ran), true);
+  assert.equal(newDuty(fresh("d1", "Area review"), due + 25 * HOUR), false);
+  assert.equal(newDuty({ ...fresh("d1", "Area review"), runs: [{ verdict: "met", at: due }] }, due + HOUR), false);
+  assert.equal(newDuty({ ...fresh("d1", "Area review"), paused: true }, ran), false);
+  const read = (now: number, duties: DutyRow[]) => ({
+    agent: { id: "ag_enrichment-researcher", name: "enrichment researcher", thread: "t-er" }, brief: "Find enrichment sources.", duties,
+    checkIn: { everyMs: 180 * 60_000, planEveryMs: 180 * 60_000, paused: false, lastAt: now - HOUR, runs: [{ at: now - HOUR }] },
+  });
+  const areas = [{ agent: "ag_enrichment-researcher", areas: [{ area: "Enrichment sources", source: "#research-enrichment p1", duty: "d1" }] }];
+  const out = agentPattern([read(ran, [fresh("d1", "Area review")])], areas, ran);
+  assert.equal(out.metrics.agents_off_pattern, 0);
+  assert.equal(out.metrics.agents_uncovered, 0);
+  assert.equal(out.metrics.areas_uncovered, 0);
+  assert.equal(out.metrics.agents_new_duties, 1);
+  assert.deepEqual(out.flagged.map(flag => [flag.kind, flag.item, flag.handOff]), [["duty_new", undefined, undefined]], "a reading, so it starts no job and nudges nobody");
+  assert.match(out.flagged[0]!.excerpt, /enrichment researcher \(ag_enrichment-researcher\): d1 "Area review" \(first run due 11-29 07:11 KST\) never ran and is not overdue, so it is new/);
+  assert.deepEqual(out.messages, []);
+  // One interval after its first run was due it is overdue: stopped, not live, and its agent and area are uncovered.
+  const late = due + 25 * HOUR;
+  const dead = agentPattern([read(late, [fresh("d1", "Area review")])], areas, late);
+  assert.deepEqual([dead.metrics.agents_off_pattern, dead.metrics.agents_uncovered, dead.metrics.areas_uncovered, dead.metrics.duties_overdue, dead.metrics.agents_new_duties], [1, 1, 1, 1, 0]);
+  assert.deepEqual(dead.flagged.map(flag => flag.kind), ["duty_overdue", "uncovered_agent"]);
+  assert.match(dead.flagged[1]!.excerpt, /no live duty \(d1 overdue\); area "Enrichment sources" \(#research-enrichment p1\) has duty d1, not live/);
+  assert.equal(dead.messages.length, 1);
+  // A new duty beside a paused one leaves the agent with no live duty; beside a live one it changes nothing.
+  const mixed = dutyCoverage([read(ran, [duty("d1", "Old watch", ["met"], true), fresh("d2", "Area review")])], [], ran);
+  assert.deepEqual(mixed.flagged.map(flag => flag.kind), ["duty_paused", "duty_new", "uncovered_agent"]);
+  assert.match(mixed.flagged[2]!.excerpt, /no live duty \(d1 paused, d2 new\)/);
+  const beside = dutyCoverage([read(ran, [duty("d1", "Watch", ["met"]), fresh("d2", "Area review")])], [], ran);
+  assert.deepEqual(beside.metrics, { agents_uncovered: 0, areas_uncovered: 0, agents_without_area: 0, duties_paused: 0, duties_overdue: 0, agents_new_duties: 1 });
 });
 
 test("an agent with no brief and no area from the owner has no area, so it is left out of the gap count and listed apart", () => {
@@ -106,7 +144,7 @@ test("an agent with no brief and no area from the owner has no area, so it is le
     { agent: "ag_gpt-guy", areas: [{ area: "repo free of slop", source: "dm_gpt-guy p1" }] },
     { agent: "ag_feature-probe", areas: [{ area: "whatever area you were made for", source: "none found" }] },
   ]);
-  assert.deepEqual(out.metrics, { agents_uncovered: 2, areas_uncovered: 1, agents_without_area: 1, duties_paused: 0, duties_overdue: 0 });
+  assert.deepEqual(out.metrics, { agents_uncovered: 2, areas_uncovered: 1, agents_without_area: 1, duties_paused: 0, duties_overdue: 0, agents_new_duties: 0 });
   assert.deepEqual(out.flagged.map(flag => [flag.kind, flag.item]), [["no_area", "ag_feature-probe"], ["uncovered_agent", "ag_api-portal"], ["uncovered_agent", "ag_gpt-guy"]]);
 });
 
@@ -144,7 +182,7 @@ test("c249: each agent with an area keeps a 3-hourly board push and a daily Area
   ], [], NOW);
   assert.deepEqual(out.metrics, {
     agents_off_pattern: 2, common_duties_missing: 2, common_duties_late: 1, empty_runs: 2,
-    agents_uncovered: 0, areas_uncovered: 0, agents_without_area: 1, duties_paused: 0, duties_overdue: 0, asks_unheld: 0, asks_unsorted: 0, pauses_stale: 0, met_on_zero: 0,
+    agents_uncovered: 0, areas_uncovered: 0, agents_without_area: 1, duties_paused: 0, duties_overdue: 0, agents_new_duties: 0, asks_unheld: 0, asks_unsorted: 0, pauses_stale: 0, met_on_zero: 0,
     runs_without_n: 0, duplicate_jobs: 0, duties_stopped: 0,
   });
   assert.deepEqual(out.flagged.filter(flag => flag.kind !== "no_area").map(flag => [flag.kind, flag.sig]), [
@@ -713,7 +751,7 @@ test("a failed precheck, an unmeasured run, a red duty with no job, a lost job r
   assert.ok(out.flagged.every(flag => flag.item === undefined), "the duty job owns them, and no agent goes off the pattern");
   assert.deepEqual(out.metrics, {
     duty_system_faults: 6, prechecks_failed: 2, duties_not_measured: 1, red_duties_no_job: 1, duty_jobs_unreported: 1, duties_held_by_one_job: 1,
-    precheck_failed_runs_24h: 3, unmeasured_runs_24h: 1, duty_jobs_waiting_account: 2, fixes_blaming_check_24h: 1, duties_met_leaving_out: 2,
+    precheck_failed_runs_24h: 3, unmeasured_runs_24h: 1, duty_jobs_waiting_account: 2, duties_waiting_on_owner: 0, fixes_blaming_check_24h: 1, duties_met_leaving_out: 2,
     duties_held_in_streak: 3,
   });
   assert.equal(out.n, 17, "n is the duties that are not paused and have a measured run");
@@ -729,9 +767,38 @@ test("a failed precheck, an unmeasured run, a red duty with no job, a lost job r
   assert.deepEqual(out.flagged.filter(flag => flag.kind === "met_leaving_out").map(flag => flag.sig), ["ag_devops-guy/d9/leaves-out", "ag_devops-guy/d14/leaves-out"]);
 });
 
+test("an unmeasured run whose fix step waits on the owner's open For you todo is no fault of the duty system, and is counted apart; with no such hold it is one", () => {
+  // Crawler guy's d6 at d7's run of 06:15 KST on 11-29: no Meta walk finishes until the owner answers t4, so the cycle number has no value.
+  const summary = "meta_walk_age_min 10080 min (target at most 30 min); not measured: the precheck wrote the placeholder 999999 for meta_walk_cycle_days";
+  assert.match(summary, NOT_MEASURED);
+  const d6: DutyRow = {
+    duty: { id: "d6", name: "Meta Ads crawl", status: "active", metrics: [{ key: "meta_walk_age_min", op: "<=", target: 30 }, { key: "meta_walk_cycle_days", op: "<=", target: 7 }] }, paused: false,
+    runs: [{ verdict: "missed", at: NOW - 3 * HOUR, summary, fixes: { meta_walk_age_min: { step: "p17", live: false } }, job: { id: "j", name: "Meta Ads crawl duty 261129-031448", submission: 11, reported: true }, after: { at: NOW - 2 * HOUR, verdict: "missed", summary } }],
+  };
+  const p17 = { id: "p17", text: "Meta Ads walks back within 30 minutes of age once a paid proxy carries them", status: "blocked", waitFor: "t4", duty: "d6/meta_walk_age_min" };
+  const t4 = { id: "t4", text: "House crawling no longer fits the 250 GB proxy plan. Keep house crawling off, or move to the 500 GB plan and restart it?", done: false, from: "agent" as const };
+  const faults = (steps: typeof p17[], todos: (typeof t4 | { id: string; text: string; done: boolean; from: "agent"; step: string })[]) =>
+    dutySystemFaults([{ agent: { id: "ag_crawler-guy", name: "Crawler guy" }, duties: [d6], steps, todos }], NOW);
+  assert.deepEqual(ownerHeldFix("d6", [p17], [t4]), { step: "p17", hold: "t4" });
+  const held = faults([p17], [t4]);
+  assert.equal(held.metrics.duty_system_faults, 0);
+  assert.equal(held.metrics.duties_not_measured, 0);
+  assert.equal(held.metrics.duties_waiting_on_owner, 1);
+  assert.deepEqual(held.flagged.map(flag => [flag.kind, flag.sig, flag.handOff, flag.item]), [["duty_waits_owner", "ag_crawler-guy/d6/owner-wait", undefined, undefined]]);
+  assert.match(held.flagged[0]!.excerpt, /Crawler guy d6 "Meta Ads crawl": its newest run left a metric with no value, and its fix step p17 is held for the owner by t4: .*placeholder 999999 for meta_walk_cycle_days/);
+  // A todo that links the step by its step field holds it too, as the board reads a hold.
+  assert.equal(faults([{ ...p17, waitFor: "the proxy plan" }], [{ id: "t9", text: "Which plan?", done: false, from: "agent", step: "p17" }]).metrics.duties_waiting_on_owner, 1);
+  // No hold: the todo is answered, the step is closed, the step fixes another duty, or the board holds no step for the duty.
+  for (const [steps, todos] of [[[p17], [{ ...t4, done: true }]], [[{ ...p17, status: "done" }], [t4]], [[{ ...p17, duty: "d5/meta_walk_age_min" }], [t4]], [[], [t4]], [[p17], []]] as const) {
+    const out = faults([...steps], [...todos]);
+    assert.deepEqual([out.metrics.duty_system_faults, out.metrics.duties_not_measured, out.metrics.duties_waiting_on_owner], [1, 1, 0]);
+    assert.deepEqual(out.flagged.map(flag => [flag.kind, flag.handOff]), [["system_not_measured", true]]);
+  }
+});
+
 test("d7's definition counts the three readings of p60 and quotes the owner's posts with their message ids", () => {
   assert.deepEqual(D7.metrics.map(metric => [metric.key, metric.headline ?? false]), [["agents_off_pattern", true], ["checks_blind", false], ["problems_returned", false], ["duty_system_faults", false]]);
-  for (const key of ["wiki_clutter", "misses_unfixed_24h", "runs_without_n", "past_problems_not_measured", "duty_jobs_waiting_account", "duties_met_leaving_out"]) assert.ok(D7.readings.some(reading => reading.key === key), key);
+  for (const key of ["wiki_clutter", "misses_unfixed_24h", "runs_without_n", "past_problems_not_measured", "duty_jobs_waiting_account", "duties_met_leaving_out", "agents_new_duties", "duties_waiting_on_owner"]) assert.ok(D7.readings.some(reading => reading.key === key), key);
   assert.match(D7.ownerWords, /daily monitor yourself of whether children agents are doing fine and fixing recurring issues, duties not being kept due to poor Duty system implementation\?\n\(#1124-cost-management p60, msg mx0bgshc/);
   assert.match(D7.ownerWords, /@agent factory fix devops guy, its partly YOUR responsibility if something like this happens\n\(#1124-cost-management p56, msg mx0b5pkg/);
 });

@@ -15,11 +15,14 @@
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import type { DutyRow, Flag } from "./agent-boards.ts";
+import type { HoldingTodo } from "../../../../legacy/prime/user-history/src/shared/todo-hold.ts";
+import type { PlanItem } from "../../../../legacy/prime/user-history/src/shared/types.ts";
+import { boardHold } from "../../../../legacy/prime/user-history/src/unmoved-steps.ts";
 
 const DAY_MS = 86_400_000;
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 /** A time as "MM-DD HH:MM" in KST, the zone run stamps and board notes use. */
-const kst = (at: number): string => new Date(at + 9 * 3_600_000).toISOString().slice(5, 16).replace("T", " ");
+export const kst = (at: number): string => new Date(at + 9 * 3_600_000).toISOString().slice(5, 16).replace("T", " ");
 
 interface Named { id: string; name: string }
 const named = (entry: { agent: string }, agent: Named): boolean => entry.agent === agent.id || entry.agent === agent.name;
@@ -177,7 +180,24 @@ export function returningProblems(histories: readonly MetricHistory[], sorted: S
 }
 
 /** A plan step as the board holds it, the fields these readings use. */
-export interface FixStep { id: string; text?: string; note?: string; status?: string; duty?: string; updatedAt?: string }
+export interface FixStep { id: string; text?: string; note?: string; status?: string; duty?: string; updatedAt?: string; waitFor?: string }
+/** A For you todo as the board holds it, the fields a hold reads. */
+export type BoardTodo = HoldingTodo;
+
+/**
+ * The open fix step of a duty, a plan step with `duty` set to "<duty id>/<any metric>", that waits on the owner, with what holds it. The
+ * hold is the board's own (`boardHold`, which d9's stuck steps and fable auditor's sweep read): an open For you todo that links the step or
+ * that its wait names, his own sign-in prompt, or a correction of his that parks it.
+ */
+export function ownerHeldFix(duty: string, steps: readonly FixStep[], todos: readonly BoardTodo[]): { step: string; hold: string } | undefined {
+  for (const step of steps) {
+    if (!step.duty?.startsWith(`${duty}/`) || !["todo", "doing", "blocked"].includes(step.status ?? "")) continue;
+    const hold = boardHold({ id: step.id, text: step.text ?? "", status: step.status as PlanItem["status"],
+      ...(step.note !== undefined ? { note: step.note } : {}), ...(typeof step.waitFor === "string" ? { waitFor: step.waitFor } : {}) }, todos);
+    if (hold) return { step: step.id, hold };
+  }
+  return undefined;
+}
 
 /** The closed fix steps of one metric of one duty, each with the time it last changed; a step with no time is left out. */
 export function fixCloses(steps: readonly FixStep[], duty: string, metric: string): FixClose[] {
@@ -284,6 +304,8 @@ export function heldJobs(runs: readonly Run[], now: number): { job: string; name
 
 export interface DutyHealthRead {
   agent: Named; duties: readonly DutyRow[]; steps: readonly FixStep[];
+  /** The For you todos of the agent's board, which say whether a fix step waits on the owner (`ownerHeldFix`). */
+  todos?: readonly BoardTodo[];
   /** Per duty id, the flagged item of its newest run whose kind names something the run left out (`LEFT_OUT_KIND`), read from the run's detail file. */
   leftOut?: Readonly<Record<string, string>>;
 }
@@ -292,7 +314,8 @@ export interface DutyHealthRead {
  * Reading 3, duties not kept because of the duty system itself. `duty_system_faults` counts, per duty that is not paused, each fault its
  * newest measured run shows, so a fix and a rerun clear it:
  * - precheck_failed: the precheck exited nonzero, hit its hard stop or wrote no valid output, or ran past its timeoutMs.
- * - not_measured: the run left a metric with no value while no box was away and no outside wait was named, so the card shows no number.
+ * - not_measured: the run left a metric with no value while no box was away, no outside wait was named and no open fix step of the duty
+ *   waits on the owner (`ownerHeldFix`), so the card shows no number and nobody holds it.
  * - red_no_job: the duty reads missed, the run names no job and no fix step has a job at work, so nobody moves it.
  * - job_unreported: the duty's newest job ended (its after-job measure ran) and its report never reached the agent's work thread.
  * - held_by_one_job: the job its newest run names holds the duty (`heldJobs`), with HELD_RUNS runs that gave it nothing while it waited for
@@ -300,8 +323,10 @@ export interface DutyHealthRead {
  *   (server/duty-items.ts), so one that shows here slipped through that rule.
  * They go to d7's own duty job to fix in the shared duty code or text, never to the agent, and put no agent off the pattern.
  *
- * Five more counts are readings with no target, because the duty job cannot move them by a fix of its own: the failed and unmeasured runs
- * of the last 24 h, the duties whose job waits for a model account (pi-pool's line, held on the owner's account todos), the fix steps
+ * Six more counts are readings with no target, because the duty job cannot move them by a fix of its own: the failed and unmeasured runs
+ * of the last 24 h, the duties whose job waits for a model account (pi-pool's line, held on the owner's account todos), the duties whose
+ * unmeasured newest run waits on the owner (`duties_waiting_on_owner`: at 06:15 KST on 11-29 Crawler guy's d6 read not_measured on
+ * meta_walk_cycle_days, which has no value while no Meta walk finishes, and its fix step p17 waited on his open todo t4), the fix steps
  * closed in 24 h whose words say the check was wrong (`CHECK_WAS_WRONG`), the duties that read met while their goal or newest run
  * names something they leave out (`LEAVES_OUT`), as devops guy's d17 left out PostHog's unpriced rows and read nothing for them, and the
  * duties whose not-met streak holds HELD_RUNS runs behind any one job, also a job that ended or only waited for an account
@@ -315,12 +340,13 @@ export function dutySystemFaults(reads: readonly DutyHealthRead[], now = Date.no
   let failedRuns = 0;
   let unmeasuredRuns = 0;
   let accountWaits = 0;
+  let ownerWaits = 0;
   let leavesOut = 0;
   let checkWrong = 0;
   const failed = (run: Run): boolean => run.summary === PRECHECK_FAILED || run.overrun !== undefined;
   const held = (run: Run): boolean => run.hostAway !== undefined || run.waitsOn !== undefined;
   const unmeasured = (run: Run): boolean => !failed(run) && !held(run) && NOT_MEASURED.test(effective(run).summary);
-  for (const { agent, duties: rows, steps, leftOut = {} } of reads) {
+  for (const { agent, duties: rows, steps, todos = [], leftOut = {} } of reads) {
     for (const step of steps) {
       const at = step.updatedAt ? Date.parse(step.updatedAt) : NaN;
       if (step.status !== "done" || !/^d\d+\//.test(step.duty ?? "") || !(now - at < DAY_MS) || !CHECK_WAS_WRONG.test(`${step.text ?? ""}. ${step.note ?? ""}`)) continue;
@@ -345,7 +371,12 @@ export function dutySystemFaults(reads: readonly DutyHealthRead[], now = Date.no
         flag("precheck_failed", newest.overrun && newest.summary !== PRECHECK_FAILED ? `its newest run's precheck ran ${Math.round(newest.overrun.ms / 1000)} s against a target of ${Math.round(newest.overrun.targetMs / 1000)} s`
           : `its newest run's precheck failed: ${squash(newest.error ?? "no error on record").slice(0, 200)}`);
       } else if (unmeasured(newest)) {
-        flag("not_measured", `its newest run left a metric with no value, with no box away and no outside wait named: ${squash(summary).slice(-220)}`);
+        const wait = ownerHeldFix(row.duty.id, steps, todos);
+        if (wait) {
+          ownerWaits += 1;
+          flagged.push({ kind: "duty_waits_owner", sig: `${agent.id}/${row.duty.id}/owner-wait`,
+            excerpt: `${agent.name} ${row.duty.id} "${row.duty.name}": its newest run left a metric with no value, and its fix step ${wait.step} is held for the owner by ${wait.hold}: ${squash(summary).slice(-220)}` });
+        } else flag("not_measured", `its newest run left a metric with no value, with no box away and no outside wait named: ${squash(summary).slice(-220)}`);
       }
       if (verdict === "missed" && !held(newest) && !newest.job && !Object.values(newest.fixes ?? {}).some(fix => fix.live)) {
         flag("red_no_job", `it reads missed, its newest run started no job and no fix step has a job at work: ${squash(summary).slice(0, 200)}`);
@@ -378,7 +409,7 @@ export function dutySystemFaults(reads: readonly DutyHealthRead[], now = Date.no
     metrics: {
       duty_system_faults: faults, prechecks_failed: counts.precheck_failed, duties_not_measured: counts.not_measured, red_duties_no_job: counts.red_no_job, duty_jobs_unreported: counts.job_unreported,
       duties_held_by_one_job: counts.held_by_one_job,
-      precheck_failed_runs_24h: failedRuns, unmeasured_runs_24h: unmeasuredRuns, duty_jobs_waiting_account: accountWaits, fixes_blaming_check_24h: checkWrong, duties_met_leaving_out: leavesOut,
+      precheck_failed_runs_24h: failedRuns, unmeasured_runs_24h: unmeasuredRuns, duty_jobs_waiting_account: accountWaits, duties_waiting_on_owner: ownerWaits, fixes_blaming_check_24h: checkWrong, duties_met_leaving_out: leavesOut,
       duties_held_in_streak: heldInStreak,
     },
     flagged, n: duties,
