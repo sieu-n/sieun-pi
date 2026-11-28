@@ -1,32 +1,34 @@
 /**
- * The /wiki surface and the job workspace routes (server/wiki) against the wiki engine this box runs on 127.0.0.1:5176, one case per user
- * path: read a page as HTML, markdown or stored HTML, reach an engine route through /wiki, and write pages into a session folder the job
- * opens and closes itself. Step p1374, owner 11-03: "Accessed & write via api of 5184/wiki/X?".
+ * The /wiki surface and the job workspace routes (server/wiki) against a wiki engine of the test's own over a temp content root
+ * (wiki-engine.ts), one case per user path: read a page as HTML, markdown or stored HTML, reach an engine route through /wiki, and write
+ * pages into a session folder the job opens and closes itself. Step p1374, owner 11-03: "Accessed & write via api of 5184/wiki/X?".
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/wiki.test.ts
  */
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { readConfig } from "../../server/config.ts";
 import { FIXTURE_IDS } from "../../server/fixture/seed.ts";
 import { start, type Running } from "./helpers.ts";
+import { noWikiEngine as skip, startWikiEngine, type ScratchWiki } from "./wiki-engine.ts";
 
-const engine = readConfig([]).wikiEngine;
-const engineUp = await fetch(`${engine.origin}${engine.base}/api/agent/health`).then(r => r.ok, () => false);
-const skip = engineUp ? false : `no wiki engine answers at ${engine.origin}`;
 const HUB = "apps/search/index.html";
 
+let wiki: ScratchWiki;
 let server: Running;
 let job: string;
 
 before(async () => {
-  if (!engineUp) return;
-  server = await start();
+  if (skip) return;
+  wiki = await startWikiEngine({ [HUB]: "search · virev.ai" });
+  server = await start({ wikiEngine: wiki.config });
   const node = server.app.threads.tree(FIXTURE_IDS.vent).find(n => n.parent === 1)!;
   job = `${FIXTURE_IDS.vent}:${node.id}`;
 });
 
 after(async () => {
   await server?.close();
+  await wiki?.close();
 });
 
 test("GET /wiki/<path> renders the engine's page, with its links routed back under /wiki", { skip }, async () => {
@@ -62,16 +64,13 @@ test("an engine route under /wiki passes through to the engine", { skip }, async
 });
 
 test("a conversation opens its workspace, writes, edits and closes it, and every write names its caller", { skip }, async () => {
-  // The fixture's solo chat holds no agent, so its folder lands in sessions/ and no real agent's space (agents/<slug>/) gets a test folder.
+  // The fixture's solo chat holds no agent, so its folder lands in sessions/.
   const solo = FIXTURE_IDS.solo;
-  // The engine is the box's real wiki and the fixture's ids never change, so a run that stopped before its close left this conversation's
-  // folder open (sessions/2026/11/03/1841-apps-chat-wiki-test stayed open until 11-20). Each run closes such a folder first and names its own folder,
-  // since two runs in one minute would name the same one.
-  await server.send("POST", `/api/c/${solo}/workspace/close`, { outcome: "Closed by apps/chat wiki.test.ts: an earlier run stopped before its close.", no_durable_knowledge: true });
-  const opened = await server.send("POST", `/api/c/${solo}/workspace`, { slug: `apps-chat-wiki-test-${Date.now().toString(36)}`, goal: "Check the /wiki routes of apps/chat end to end.", tags: ["test"] });
+  const opened = await server.send("POST", `/api/c/${solo}/workspace`, { slug: "apps-chat-wiki-test", goal: "Check the /wiki routes of apps/chat end to end.", tags: ["test"] });
   assert.equal(opened.status, 201, JSON.stringify(opened.body));
   assert.deepEqual([opened.body.conversation, opened.body.agent, opened.body.opened], [solo, null, true]);
   const folder: string = opened.body.id;
+  assert.ok(existsSync(join(wiki.contentRoot, folder, "index.html")), "the folder is in the test's own content root");
   const again = await server.send("POST", `/api/c/${solo}/workspace`, {});
   assert.deepEqual([again.status, again.body.id, again.body.opened], [200, folder, false]);
   const log = await (await fetch(`${server.base}/wiki/${folder}/index.html?format=html`)).text();
