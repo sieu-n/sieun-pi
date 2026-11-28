@@ -10,11 +10,12 @@ the store between 11-10 and 11-20.
 Entries whose title or path names one sw factory agent are listed under agent_scoped and left out
 of both checks, because the per-agent mem-<slug> jobs move those into the agents' own stores.
 
-usage: harness_check.py <out.json> [--store <harness_state.json>] [--repo <dir>]... [--agents <ideal.json>]
+usage: harness_check.py <out.json> [--store <harness_state.json>] [--repo <dir>]... [--agents <agents dir>]
 """
 import argparse
 import collections
 import datetime
+import glob
 import json
 import math
 import os
@@ -33,14 +34,14 @@ def git(repo, *args):
     return out.stdout.strip() if out.returncode == 0 else ""
 
 
-def agent_terms(ideal):
-    try:
-        agents = json.load(open(ideal))["agents"]
-    except (OSError, ValueError, KeyError):
-        return {}
+def agent_terms(agents_dir):
+    """One name pattern per agent that keeps a memory row, <agents dir>/<slug>/memory-ideal.json."""
     terms = {}
-    for a in agents:
-        slug = a["slug"]
+    for row in sorted(glob.glob(os.path.join(agents_dir, "*", "memory-ideal.json"))):
+        try:
+            slug = json.load(open(row))["slug"]
+        except (OSError, ValueError, KeyError):
+            continue
         words = {slug, slug.replace("-", " "), slug.replace("-", "_")}
         terms[slug] = re.compile(r"(?<![a-z0-9])(%s)(?![a-z0-9])" % "|".join(re.escape(w) for w in sorted(words)))
     return terms
@@ -153,7 +154,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--store", default=f"{HOME}/.prime/agent/harness/harness_state.json")
     ap.add_argument("--repo", action="append", default=None)
-    ap.add_argument("--agents", default=f"{HOME}/work/agent-memory/ideal.json")
+    ap.add_argument("--agents", default=f"{HOME}/.pi/agent/agents")
     args = ap.parse_args()
     repos = Repos(args.repo or [f"{HOME}/src/sieun-pi", f"{HOME}/Documents/Github/auto-sns-agent"])
     terms = agent_terms(args.agents)

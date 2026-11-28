@@ -49,10 +49,11 @@ git("-c", "user.email=t@t", "-c", "user.name=t", "add", ".")
 git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "add")
 git("mv", "components/pi-pool", "packages-pi-pool")
 git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "move")
-json.dump({"agents": [{"slug": "seo", "agent": "ag_seo"}]}, open(f"{work}/ideal.json", "w"))
+os.makedirs(f"{work}/agents/seo")
+json.dump({"slug": "seo", "agent": "ag_seo"}, open(f"{work}/agents/seo/memory-ideal.json", "w"))
 
 out = subprocess.run([sys.executable, f"{HERE}/harness_check.py", he.CHECK, "--store", f"{work}/global/harness_state.json",
-                      "--repo", repo, "--agents", f"{work}/ideal.json"], capture_output=True, text=True)
+                      "--repo", repo, "--agents", f"{work}/agents"], capture_output=True, text=True)
 res = json.load(open(he.CHECK))
 dup_ids = [sorted(e["id"] for e in g["entries"]) for g in res["duplicates"]]
 check("check: the two Aside notes form one duplicate group", ["aside_a", "aside_b"] in dup_ids)
