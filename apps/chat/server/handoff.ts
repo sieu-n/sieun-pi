@@ -242,24 +242,52 @@ export async function tellSystemd(successor: boolean, log: (line: string) => voi
 }
 
 /**
- * Pings systemd's watchdog (WatchdogSec in the unit) every fifth of its interval while this process's event loop runs, so systemd kills
- * and restarts a server that hangs, as it restarts one that ends. The pings go out from a shell this process starts, which stays in the
+ * The time between two watchdog pings. A stall of the event loop of up to WatchdogSec less this passes, 57 s under the unit's 60 s. It
+ * was 3 s under the 15 s limit too, a fifth of it.
+ */
+export const PING_MS = 3000;
+/**
+ * A ping the loop ran this late gets a log line. The longest stall on a request line of 11-26 to 11-28 was 3.3 s, so 5 s logs only a
+ * loop the box froze or a hang that ended, and each line is one sample for the unit's WatchdogSec.
+ */
+export const LATE_MS = 5000;
+
+/** How often this process pings under a watchdog limit of `usec`: every PING_MS, and for a shorter limit five times in it, at least once a second. */
+export const pingEveryMs = (usec: number): number => Math.min(PING_MS, Math.max(1000, Math.round(usec / 1000 / 5)));
+
+/**
+ * Pings systemd's watchdog (WatchdogSec in the unit) every PING_MS while this process's event loop runs, so systemd kills and restarts
+ * a server that hangs, as it restarts one that ends. The pings go out from a shell this process starts, which stays in the
  * unit's cgroup: cpu-protect.py moves the main process into <unit>-core.scope and every other process back to the unit, and systemd
  * --user drops a notify from outside the unit. A ping from a systemd-notify the main process ran would start in the scope. The shell
  * pings only on a line from this process, so a hung event loop sends none. Returns the stop.
+ *
+ * A ping that ran `lateMs` late logs how late and how much of that time the loop thread was on CPU: little CPU means the box stopped the
+ * loop, as it stopped pi-host's for 23.7 s with 21 ms on CPU at 18:12:45Z on 11-28 (host.log), while systemd killed this server.
  */
-export function startWatchdog(log: (line: string) => void, env: NodeJS.ProcessEnv = systemdEnv()): () => void {
+export function startWatchdog(log: (line: string) => void, env: NodeJS.ProcessEnv = systemdEnv(), lateMs = LATE_MS): () => void {
   const usec = Number(env.WATCHDOG_USEC);
   if (!env.NOTIFY_SOCKET || !Number.isFinite(usec) || usec <= 0) return () => {};
+  const everyMs = pingEveryMs(usec);
   const pinger = spawn("sh", ["-c", "while read -r _; do systemd-notify WATCHDOG=1; done"], { env, stdio: ["pipe", "ignore", "inherit"] });
   pinger.on("error", error => log(`watchdog: the pinger: ${error.message}`));
   pinger.stdin.on("error", () => {});
-  const ping = () => { if (pinger.stdin.writable) pinger.stdin.write("\n"); };
+  let last = performance.now();
+  let cpu = process.threadCpuUsage();
+  const ping = () => {
+    const now = performance.now();
+    const used = process.threadCpuUsage(cpu);
+    const late = now - last - everyMs;
+    if (late >= lateMs) log(`watchdog: the loop ran this ping ${Math.round(late)} ms late, ${Math.round((used.user + used.system) / 1000)} ms of the ${Math.round(now - last)} ms since the last one on CPU; systemd's limit is ${Math.round(usec / 1000)} ms`);
+    last = now;
+    cpu = process.threadCpuUsage();
+    if (pinger.stdin.writable) pinger.stdin.write("\n");
+  };
   ping();
-  const timer = setInterval(ping, Math.max(1000, Math.round(usec / 1000 / 5)));
+  const timer = setInterval(ping, everyMs);
   timer.unref();
   pinger.unref();
-  log(`watchdog: pings every ${Math.round(usec / 1000 / 5)} ms through pinger ${pinger.pid}`);
+  log(`watchdog: pings every ${everyMs} ms through pinger ${pinger.pid}; systemd's limit is ${Math.round(usec / 1000)} ms`);
   return () => {
     clearInterval(timer);
     pinger.stdin.end();

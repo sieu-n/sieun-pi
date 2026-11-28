@@ -293,10 +293,12 @@ const handOver = async () => {
   }
   throw new Error("no hand-over in 60 s");
 };
+// How long `replaced` waits for a new server: the unit's WatchdogSec=60 (copy.service.template), RestartSec=2 and a start, with 30 s to spare.
+const REPLACE_MS = 100_000;
 const replaced = async (victim, signal) => {
   process.kill(victim, signal);
   const at = Date.now();
-  for (const end = at + 60_000; Date.now() < end; await sleep(100)) {
+  for (const end = at + REPLACE_MS; Date.now() < end; await sleep(100)) {
     try {
       const answer = await call("GET", "/api/ready");
       const pid = JSON.parse(answer.text).pid;
@@ -306,8 +308,7 @@ const replaced = async (victim, signal) => {
   return { signal, victim, by: null, backMs: null };
 };
 
-// A write in flight across a hand-over: an agent create that waits 10 s on its pi-host create (copy.service.template), past the 15 s watchdog's
-// third and near TimeoutStopSec. It must end fully applied, its agent listed by the successor, or as an error with no agent made; the old
+// A write in flight across a hand-over: an agent create that waits 10 s on its pi-host create (copy.service.template), half of TimeoutStopSec. It must end fully applied, its agent listed by the successor, or as an error with no agent made; the old
 // server's stop waits for it, and neither the watchdog nor systemd may restart the unit meanwhile.
 {
   const since = Math.floor(Date.now() / 1000);
@@ -333,9 +334,9 @@ for (const signal of ["SIGKILL", "SIGSTOP"]) {
   await sleep(3000);
   result.servers = servers().filter(pid => pid !== victim);
   crashes.push(result);
-  // A crash ends a process systemd watches, and RestartSec=2 plus a start of about 3 s brings a new one; a hang waits for WatchdogSec=15 first.
-  const limit = signal === "SIGKILL" ? 10_000 : 25_000;
-  if (result.backMs === null || result.backMs > limit) failures.push(`after ${signal} on the main process ${victim} no new server answered in ${result.backMs === null ? "60 s" : `${result.backMs} ms`}`);
+  // A crash ends a process systemd watches, and RestartSec=2 plus a start of about 3 s brings a new one; a hang waits for WatchdogSec=60 first.
+  const limit = signal === "SIGKILL" ? 10_000 : 70_000;
+  if (result.backMs === null || result.backMs > limit) failures.push(`after ${signal} on the main process ${victim} no new server answered in ${result.backMs === null ? `${REPLACE_MS / 1000} s` : `${result.backMs} ms`}`);
   if (result.servers.length !== 1) failures.push(`after ${signal}: ${result.servers.length} server processes`);
 }
 // A successor that hangs during the hand-over, after the old server stopped and before the successor took over: the old process must not
@@ -356,7 +357,9 @@ for (const signal of ["SIGKILL", "SIGSTOP"]) {
   await sleep(3000);
   result.servers = servers().filter(pid => pid !== victim && pid !== before);
   crashes.push(result);
-  if (result.backMs === null || result.backMs > 30_000) failures.push(`after SIGSTOP of the successor ${victim} during the hand-over no new server answered in ${result.backMs === null ? "60 s" : `${result.backMs} ms`}`);
+  // The old server ends a successor that did not take the port 20 s after its stop (server/handoff.ts TAKE_MS + 5 s), which comes before
+  // WatchdogSec=60; RestartSec=2 and a start follow, and a start took at most 8.7 s on 11-22.
+  if (result.backMs === null || result.backMs > 35_000) failures.push(`after SIGSTOP of the successor ${victim} during the hand-over no new server answered in ${result.backMs === null ? `${REPLACE_MS / 1000} s` : `${result.backMs} ms`}`);
   if (result.servers.length !== 1) failures.push(`after SIGSTOP during the hand-over: ${result.servers.length} server processes`);
 }
 // A successor that dies after the old server stopped, while it reads its state: systemd already took it as the main process then
