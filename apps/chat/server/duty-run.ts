@@ -288,6 +288,32 @@ export function fixesOn(board: ChatBoard | null, dutyId: string, keys: readonly 
   return { fixes, owners };
 }
 
+/**
+ * The misses of a red duty that nobody holds, which owe a push run (`Boards.pushDuty`). A miss is held while its fix (`fixesOn`) waits on an
+ * open For you todo, or while somebody moves its fix by the rule d9 reads a red duty's fix with (`moved`, `movedFix` in
+ * legacy/prime/user-history/src/apps-step-owners.ts): an open step linked to the metric, or the step that owns each flagged item of a metric
+ * that counts items. The duty's next scheduled run reads a held miss. Until 11-29 only a job at work or a todo held one: API portal's d6
+ * got push runs at 18:57Z, 19:25Z, 19:41Z and 19:56Z on 11-28, each with a job that reread vercel_hours_flags 1 from the Vercel billing day
+ * that closes at 08:00Z on 11-29, while the chat's own wake for 22:00Z on 11-29 named its fix step p121. Of the 111 push runs with a job in
+ * all agents' stored runs of the 3 days to 20:00Z on 11-28, 82 missed only metrics that already had an open fix step, and for at least 17 of
+ * them the board and the wakes still showed on 11-28 that a wake, a wait date or a todo held that step before the run.
+ */
+export function unheldMisses(board: ChatBoard | null, dutyId: string, misses: readonly string[], found: ReturnType<typeof fixesOn>,
+  moved: (item: PlanItem) => boolean): string[] {
+  const movedSteps = new Map<string, Set<string>>();
+  walk(board?.plan ?? [], item => {
+    if (item.duty && moved(item)) movedSteps.set(item.duty, new Set([...movedSteps.get(item.duty) ?? [], item.id]));
+  });
+  return misses.filter(miss => {
+    const fix = found.fixes[miss];
+    if (!fix) return true;
+    if (fix.hold !== undefined) return false;
+    const steps = movedSteps.get(`${dutyId}/${miss}`);
+    const items = found.owners[miss] ?? [];
+    return items.length ? !items.every(owner => owner.step !== undefined && steps?.has(owner.step)) : !steps?.size;
+  });
+}
+
 const flaggedSection = (flagged: readonly FlaggedSlice[]): string =>
   flagged.length ? ["## Flagged", ...flagged.map(slice => `- ${slice.kind}${slice.item ? ` (${slice.item})` : ""}: ${slice.excerpt}`)].join("\n") : "";
 

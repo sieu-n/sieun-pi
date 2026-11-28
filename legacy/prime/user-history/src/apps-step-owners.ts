@@ -42,19 +42,16 @@ const measured = (run: DutyRunRecord): boolean => { const verdict = effectiveRun
 
 /**
  * A chat's active duties as d9's fleet reads a Prime chat's (`dutyFleet`): green by the newest reading (`verdictNow`), pending before the first
- * measured run, and for a red one its lead metric, its miss streak and its fix. A fix is an open step linked `<dutyId>/<metricKey>` whose job
- * works now or sleeps on a wake the app owes (`appsOwnerReads`), or that waits on a time still ahead (`waitUntil`) with a job named, as a Prime
- * fix job asleep on its board.wake counts as live, or that the chat itself watches (`heldByChat`).
+ * measured run, and for a red one its lead metric, its miss streak and its fix. A fix is an open step linked `<dutyId>/<metricKey>` that
+ * somebody moves (`movedFix`).
  * `stuck` marks a red duty with no fix and no duty job at work, unless it is red only on counts that age out.
  */
 export function appsChatDuties(chat: AppsChat, now: number, reads: AppsOwnerReads = appsOwnerReads(chat, [], [], now)): AppsDuty[] {
   const working = new Set(chat.jobs.filter(job => job.state === "working").map(job => job.name));
   const steps: PlanItem[] = [];
   walk(chat.board?.plan ?? [], item => { steps.push(item); });
-  const awake = (item: PlanItem): boolean => stepSessions(item, reads.named).some(session => reads.live.has(session) || (reads.activity.get(session) ?? -Infinity) >= now) ||
-    heldByChat(item, chat, reads.threadWakes, now);
-  const live = (item: PlanItem, link: string): boolean => OPEN.has(item.status) && item.duty === link && (awake(item) ||
-    (item.job !== undefined && (working.has(item.job) || Date.parse(item.waitUntil ?? "") > now)));
+  const moved = movedFix(chat, now, reads);
+  const live = (item: PlanItem, link: string): boolean => item.duty === link && moved(item);
   return chat.duties.filter(row => !row.paused && row.duty.status === "active").map(row => {
     const runs = [...row.runs].sort((a, b) => b.at - a.at);
     // Streaks start at the newest reading, as `verdictNow` reads it, so a red duty names its metric. On 11-23 agent factory's d4 read red from
@@ -83,6 +80,21 @@ export function appsChatDuties(chat: AppsChat, now: number, reads: AppsOwnerRead
     entry.stuck = !entry.fix && !entry.working && entry.agingUntil === undefined;
     return entry;
   });
+}
+
+/**
+ * Whether somebody moves an open fix step of a red duty: its job works now or sleeps on a wake the app owes (`appsOwnerReads`), it waits on a
+ * time still ahead (`waitUntil`) with a job named, as a Prime fix job asleep on its board.wake counts as live, or the chat itself watches it
+ * (`heldByChat`). d9 reads a red duty's fix with it (`appsChatDuties`), and the app's push run holds on it (apps/chat server/boards.ts
+ * `pushDuty`), so a duty that d9 reads as owned gets no push run. From 18:57Z to 19:56Z on 11-28 API portal's d6 got 4 push runs, each
+ * 15 min after the run before it and each with a job, on vercel_hours_flags, while its fix step p121 named no job and the chat's own wake
+ * for 22:00Z on 11-29 named p121: d9 read p121 as the fix, and the push read only a job at work or an open For you todo.
+ */
+export function movedFix(chat: AppsChat, now: number, reads: AppsOwnerReads): (item: PlanItem) => boolean {
+  const working = new Set(chat.jobs.filter(job => job.state === "working").map(job => job.name));
+  const awake = (item: PlanItem): boolean => stepSessions(item, reads.named).some(session => reads.live.has(session) || (reads.activity.get(session) ?? -Infinity) >= now) ||
+    heldByChat(item, chat, reads.threadWakes, now);
+  return item => OPEN.has(item.status) && (awake(item) || (item.job !== undefined && (working.has(item.job) || Date.parse(item.waitUntil ?? "") > now)));
 }
 
 /**

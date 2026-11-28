@@ -16,7 +16,7 @@ import { snoozed, waitingAsks } from "../web/src/lib/api/shared/snooze.ts";
 import { newestAskFirst } from "../web/src/lib/api/shared/board-lists.ts";
 import { boardDelta, boardKey, boardStep } from "../web/src/lib/api/shared/board-delta.ts";
 import { CHECK_IN_DUTY_ID, morningTime, upsertDuty, verdictMetrics, type AfterMeasure, type Duty, type DutyRunRecord, type DutySchedule, type DutyTrigger } from "../web/src/lib/api/shared/chat-duties.ts";
-import { asAfter, clearPrecheck, detailItems, fixesOn, measure, measureAfter, newItemsText, replacedSection, runStamp, type PrecheckLaunch } from "./duty-run.ts";
+import { asAfter, clearPrecheck, detailItems, fixesOn, measure, measureAfter, newItemsText, replacedSection, runStamp, unheldMisses, type PrecheckLaunch } from "./duty-run.ts";
 import { beside, givenTo, heldPastLimit, itemKey, runKeys, unseen, type RunItems } from "./duty-items.ts";
 import { sentMessages } from "./timeline.ts";
 import { closedFixes } from "../web/src/lib/api/shared/duty-fixes.ts";
@@ -1014,7 +1014,8 @@ export class Boards {
   /**
    * Prime's push run (chat-duty-run.ts `push`): a red duty that is not due gets a run with trigger `push` once its newest run is one check-in
    * interval old, or at once when a window it misses on rolled over (`pushMisses`), when no job works on it: its last duty job ended and has its
-   * after-job measure, no duty job waits to start, and no fix step of a missed metric has a live job or waits on an open For you todo. Until
+   * after-job measure, no duty job waits to start, no fix step of a missed metric has a live job, and some missed metric has no fix step that
+   * waits on an open For you todo or that somebody moves (`unheldMisses`); the duty's next scheduled run reads the others. Until
    * 11-24 a red sw factory duty waited for its next daily slot: in the week to 11-23 22:30Z sw factory ran 0 push runs and Prime 2,549
    * (~/work/duty-and-nudge/part2-practice.md). A duty job that still works but held the duty past its stuck limit holds no push
    * (`heldPastLimit`): d17's job passed 12 h at 09:10Z on 11-26 and the next run of any kind came 14.5 h later.
@@ -1043,8 +1044,12 @@ export class Boards {
       // A metric that counts flagged items has a fix only while an open step names each item its newest run counted (`fixesOn`), so a live
       // step for one vendor line no longer holds the push for the lines nobody owns.
       const counted = runs.find(run => run.verdict === "missed")?.owners ?? {};
-      const { fixes } = fixesOn(await this.board(chat), duty.id, misses, job => working.has(job), Object.fromEntries(Object.entries(counted).map(([key, owners]) => [key, owners.map(owner => owner.item)])));
-      if (Object.values(fixes).some(fix => fix.live) || misses.every(miss => fixes[miss]?.hold !== undefined)) return;
+      const board = await this.board(chat);
+      const found = fixesOn(board, duty.id, misses, job => working.has(job), Object.fromEntries(Object.entries(counted).map(([key, owners]) => [key, owners.map(owner => owner.item)])));
+      if (Object.values(found.fixes).some(fix => fix.live)) return;
+      // A miss owes no push run while its fix step waits on an open For you todo or somebody moves it as d9 reads it (`StepOwners.movedFix`),
+      // such as a wake of the chat's own thread that names the step. A miss with no such step still gets its push.
+      if (misses.every(miss => found.fixes[miss]) && !unheldMisses(board, duty.id, misses, found, await this.owners.movedFix(chat, now)).length) return;
       this.log(`duty ${chat.slice(0, 8)}/${duty.id}: red on ${misses.join(", ")} with no job at work on it; a push run starts`);
       void this.runDuty(chat, duty, "push");
     } finally {

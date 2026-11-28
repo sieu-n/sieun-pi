@@ -6,8 +6,9 @@
  * check-in only said "move each open step", and d9 found vent's p126 and chrome extension's p20 each waiting with no wake and no job, which
  * no part of the app had named to its chat.
  */
-import { appsGapsKey, appsOwnerGaps, appsOwnerNotice, appsOwnerReads, appsStuckSteps, type AppsChat } from "../../../legacy/prime/user-history/src/apps-step-owners.ts";
+import { appsGapsKey, appsOwnerGaps, appsOwnerNotice, appsOwnerReads, appsStuckSteps, movedFix, type AppsChat } from "../../../legacy/prime/user-history/src/apps-step-owners.ts";
 import type { PlanItem } from "../web/src/lib/api/shared/types.ts";
+import type { AgentSummary } from "../web/src/lib/api/types.ts";
 import { liveWindowMs } from "../../../legacy/prime/user-history/src/checkin-steps.ts";
 import type { Boards } from "./boards.ts";
 import { isBusy } from "./host/types.ts";
@@ -31,13 +32,20 @@ export class StepOwners {
 
   /** Each chat of the app (not archived, its box up) as d9 reads it through `GET /api/agents/:id/...`. */
   async chats(): Promise<AppsChat[]> {
-    const agents = this.boards.threads.agents().filter(agent => agent.kind === "chat" && !agent.archived && agent.hostState !== "away");
-    return Promise.all(agents.map(async (agent): Promise<AppsChat> => ({
+    return Promise.all(this.listed().map(agent => this.listedChat(agent)));
+  }
+
+  private listed(): AgentSummary[] {
+    return this.boards.threads.agents().filter(agent => agent.kind === "chat" && !agent.archived && agent.hostState !== "away");
+  }
+
+  private async listedChat(agent: AgentSummary): Promise<AppsChat> {
+    return {
       id: agent.id, name: agent.name, board: await this.boards.board(agent.id), thread: agent.thread, working: agent.status === "working", updatedAt: agent.updatedAt,
       duties: this.boards.duties(agent.id).map(row => ({ duty: row.duty, paused: row.paused, running: row.running, runs: row.runs, schedule: row.schedule,
         ...row.nextAt !== null ? { nextAt: row.nextAt } : {} })),
       jobs: this.boards.chatAgents(agent.id), everyMs: this.boards.checkIn(agent.id).everyMs,
-    })));
+    };
   }
 
   /**
@@ -53,6 +61,17 @@ export class StepOwners {
     const [sessions, wakes] = [this.boards.threads.conversations(), await this.boards.owedWakes(now)];
     const links = { self: chat.id, others: new Map(chats.map(each => [each.id, each.board] as const)), chats: chats.map(each => ({ id: each.id, name: each.name })) };
     return appsStuckSteps(chat, appsOwnerReads(chat, sessions, wakes, now), now, links);
+  }
+
+  /**
+   * Whether somebody moves an open fix step of the chat's board, by the rule d9 reads a red duty's fix with (`movedFix`): its job works or
+   * sleeps on a wake, a wake of the chat's own thread names it, or it waits on a time still ahead. The push run of a red duty holds on it
+   * (`Boards.pushDuty`).
+   */
+  async movedFix(id: string, now = Date.now()): Promise<(item: PlanItem) => boolean> {
+    const agent = this.listed().find(each => each.id === id);
+    const chat = agent ? await this.listedChat(agent) : await this.rootChat(id);
+    return movedFix(chat, now, appsOwnerReads(chat, this.boards.threads.conversations(), await this.boards.owedWakes(now), now));
   }
 
   /** A board that no agent of the app owns, such as a root chat's, read as `chats` reads an agent's. */
