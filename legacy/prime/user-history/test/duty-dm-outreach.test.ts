@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DutyMetric } from "../src/shared/chat-duties.ts";
 import { judge } from "../src/shared/chat-duties.ts";
-import { codeOf, failedOf, report, runSendingState, sendableOf } from "../scripts/duties/dm-outreach.ts";
+import { codeOf, failedOf, failedSql, report, runSendingState, sendableOf, sentSql } from "../scripts/duties/dm-outreach.ts";
 
 /** sendingState as prod runs it on 11-20, counting census.new plus census.active, and as auto-sns-agent dev/sieun has it after it read sendable_now. */
 const CENSUS_SUM = `export async function sendingState(who: Record<string, string>): Promise<Sending> {
@@ -77,7 +77,32 @@ test("n is the census accounts health judged and the 24 h sends read, and a day 
   assert.deepEqual(unread.n, { sending_available: 0, sendable_accounts: 0, failed_sends_24h: 0 });
 });
 
-test("a day with no prod send leaves failed_sends_24h out, so the run reads not measured, not met (fable auditor 11-29: 4 runs met on 0 sends)", () => {
+test("a day with no prod send judges the sends of the last 7 days and counts them in n (fable auditor 11-29)", () => {
+  const failed = failedOf("7\tfailed\tWebSendError: ui_no_compose: no New message control\t1795500000000\n");
+  const out = report({ now: NOW, sendable: 3, accounts: 161, failed, sent: 4, window: "7 days", newestAt: Date.parse("2026-11-18T09:12:00Z"), errors: [] }, METRICS);
+  assert.equal(out.metrics.failed_sends_24h, 1);
+  assert.equal(out.n.failed_sends_24h, 4);
+  assert.match(out.flagged!.find(slice => slice.kind === "window")!.excerpt, /4 prod DM sends of the last 7 days, because 24 h held none; the newest went out 11-18 09:12Z/);
+  assert.match(out.flagged!.find(slice => slice.kind === "failed_sends")!.excerpt, /did not go out in 7 days/);
+  assert.ok(!out.flagged!.some(slice => slice.kind === "gap"));
+  assert.equal(judge(METRICS, out).verdict, "missed");
+  const clean = report({ now: NOW, sendable: 3, accounts: 161, failed: [], sent: 2, window: "7 days", newestAt: Date.parse("2026-11-18T09:12:00Z"), errors: [] }, METRICS);
+  assert.equal(clean.metrics.failed_sends_24h, 0);
+  assert.equal(judge(METRICS, clean).verdict, "met");
+});
+
+test("the send SQL reads the window it is given, and the count also returns the newest send's time", () => {
+  assert.match(failedSql("7 days"), /interval '7 days'/);
+  assert.match(sentSql("7 days"), /interval '7 days'/);
+  assert.match(sentSql("24 hours"), /max\(m\.created_at\)/);
+});
+
+test("7 days with no prod send leave failed_sends_24h out, so the run reads not measured, not met (fable auditor 11-29: 4 runs met on 0 sends)", () => {
+  const empty = report({ now: NOW, sendable: 3, accounts: 161, failed: [], sent: 0, window: "7 days", errors: [] }, METRICS);
+  assert.equal("failed_sends_24h" in empty.metrics, false);
+  assert.match(empty.flagged!.find(slice => slice.kind === "gap")!.excerpt, /no outbound DM in 7 days/);
+  assert.equal(empty.n.failed_sends_24h, 0);
+  assert.notEqual(judge(METRICS, empty).verdict, "met");
   const out = report({ now: NOW, sendable: 3, accounts: 161, failed: [], sent: 0, errors: [] }, METRICS);
   assert.equal("failed_sends_24h" in out.metrics, false);
   assert.ok(!out.flagged!.some(slice => slice.kind === "unmeasured"), "no 999999 placeholder for a metric left out on purpose");

@@ -18,15 +18,16 @@ import { REPO, SOURCE_DEADLINE_MS, grafanaClient, prodReader, readGrafanaAuth, s
  *    same answer, so a flag names a page that offers Start conversation while nothing can send, or shows Paused while sends can go.
  * 3. It reads prod ig_engage_messages through Grafana's estate_pg_prod (estate-reads.ts prodReader): outbound rows of the last 24 h whose
  *    status is failed or delivery_unknown. A daily_send_limit_reached refusal writes no row (fleet/budget charges before the row), and the query
- *    leaves one out if it ever does.
+ *    leaves one out if it ever does. When 24 h hold no send, it judges every send of the last 7 days instead.
  *
  * Targets in dm-outreach.duty.json (the JSON cannot hold comments):
  * - sending_available >= 1: 1 when sendable_now is at least 1, the owner's p17 done line of a customer who can start a conversation.
  * - sendable_accounts >= 1: sendable_now itself.
  * - failed_sends_24h <= 0: a failed send is a customer's message that did not go out. 3 of 4 prod sends went out on 10-15 and the 4th failed
  *   ui_no_compose, so no failure is normal.
- * A source that failed makes the metrics it feeds read missValue() and adds a source_error flag. A day with no prod send leaves
- * failed_sends_24h out with a gap item, so the run reads not measured instead of met.
+ * A source that failed makes the metrics it feeds read missValue() and adds a source_error flag. A day with no prod send judges the sends
+ * of the last 7 days with a window item that names the newest send. Only 7 days with no send leave failed_sends_24h out with a gap item,
+ * so the run reads not measured instead of met.
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -36,6 +37,7 @@ const ENGAGE_DM = "apps/api-portal/src/lib/server/engage-dm.ts";
 export const DAILY_LIMIT_CODE = "daily_send_limit_reached";
 
 export type Sending = "available" | "paused" | "unknown";
+export type SendWindow = "24 hours" | "7 days";
 export interface FailedSend { id: number; status: string; code: string; at: number }
 export type Source = "prod deployment" | "prod sendingState" | "crawler engage health" | "prod sends";
 export const FEEDS: Readonly<Record<Source, readonly string[]>> = {
@@ -50,8 +52,12 @@ export interface DmData {
   sending?: Sending;
   sendable?: number;
   failed?: FailedSend[];
-  /** The prod outbound sends of the last 24 h that failed_sends_24h judged (SENT_SQL), its sample size. */
+  /** The prod outbound sends that failed_sends_24h judged (sentSql), its sample size. */
   sent?: number;
+  /** The window the sends were read over: 24 h, or 7 days when 24 h held no send. */
+  window?: SendWindow;
+  /** The newest judged send's created_at in ms, read when the window widened to 7 days. */
+  newestAt?: number;
   /** The prod accounts /ops/engage/health judged for sendable_now: the sum of its census, the sample size of the two sending metrics. */
   accounts?: number;
   errors: { source: Source; message: string }[];
@@ -105,16 +111,16 @@ export function accountsOf(body: unknown): number {
   return Object.values(census).reduce<number>((sum, count) => sum + (typeof count === "number" && Number.isFinite(count) ? count : 0), 0);
 }
 
-/** The outbound sends of the last 24 h that did not go out, as one TSV row each: id, status, code, created_at in ms. */
-export const FAILED_SQL = `select m.id, m.status, coalesce(nullif(m.last_error_code, ''), nullif(m.error, ''), 'none') as error, round(extract(epoch from m.created_at) * 1000) as at
+/** The outbound sends of the window that did not go out, as one TSV row each: id, status, code, created_at in ms. */
+export const failedSql = (window: SendWindow) => `select m.id, m.status, coalesce(nullif(m.last_error_code, ''), nullif(m.error, ''), 'none') as error, round(extract(epoch from m.created_at) * 1000) as at
 from ig_engage_messages m join ig_engage_accounts a on a.id = m.account_id
-where a.world = 'prod' and m.direction = 'out' and m.status in ('failed', 'delivery_unknown') and m.created_at > now() - interval '24 hours'
+where a.world = 'prod' and m.direction = 'out' and m.status in ('failed', 'delivery_unknown') and m.created_at > now() - interval '${window}'
   and coalesce(m.last_error_code, m.error, '') not like '${DAILY_LIMIT_CODE}%'
 order by m.id`;
 
-/** The outbound sends of the last 24 h that FAILED_SQL judges, failed or not: one row with the count. */
-export const SENT_SQL = `select count(*) from ig_engage_messages m join ig_engage_accounts a on a.id = m.account_id
-where a.world = 'prod' and m.direction = 'out' and m.created_at > now() - interval '24 hours'
+/** The outbound sends of the window that failedSql judges, failed or not: one row with the count and the newest created_at in ms (empty when none). */
+export const sentSql = (window: SendWindow) => `select count(*), coalesce(round(extract(epoch from max(m.created_at)) * 1000)::text, '') from ig_engage_messages m join ig_engage_accounts a on a.id = m.account_id
+where a.world = 'prod' and m.direction = 'out' and m.created_at > now() - interval '${window}'
   and coalesce(m.last_error_code, m.error, '') not like '${DAILY_LIMIT_CODE}%'`;
 
 /** The short code of a stored error: "WebSendError: ui_no_compose: no New message control" becomes "WebSendError: ui_no_compose". */
@@ -149,15 +155,18 @@ export function report(data: DmData, dutyMetrics: readonly DutyMetric[]): Preche
     if (data.sending !== "paused" && data.sendable < 1) flagged.push({ at, kind: "page_offers_start", excerpt: `the prod DM playground keeps Start conversation enabled while nothing can send: ${page}` });
     if (data.sending === "paused" && data.sendable >= 1) flagged.push({ at, kind: "paused", excerpt: `the prod DM playground shows Paused while sends can go: ${page}` });
   }
-  // A day with no send leaves failed_sends_24h out, so the run reads not measured: from 11-25 to 11-28 it read 0 failed of 0 sent and met in
-  // 4 runs (fable auditor, ~/work/fable-waste-look-261129/alerts.md row 6). A failed row is still a send, so it never reads 0 samples.
+  // A day with no send judges the sends of the last 7 days, and only 7 days with none leave failed_sends_24h out, so the run reads not
+  // measured: from 11-25 to 11-28 it read 0 failed of 0 sent and met in 4 runs (fable auditor, ~/work/fable-waste-look-261129/alerts.md
+  // row 6). A failed row is still a send, so it never reads 0 samples.
   const noSends = data.failed !== undefined && !data.sent && !data.failed.length;
+  const span = data.window === "7 days" ? "7 days" : "24 h";
   if (data.failed && !noSends) metrics.failed_sends_24h = data.failed.length;
   if (data.failed) {
     const codes = new Map<string, number>();
     for (const send of data.failed) codes.set(send.code, (codes.get(send.code) ?? 0) + 1);
-    if (noSends) flagged.push({ at, kind: "gap", excerpt: "failed_sends_24h is not measured: prod sent no outbound DM in 24 h, so there is no send to judge" });
-    if (data.failed.length) flagged.push({ at, kind: "failed_sends", excerpt: `${data.failed.length} prod DM sends did not go out in 24 h: ${[...codes].map(([code, count]) => `${code} x${count}`).join(", ")}; messages ${data.failed.map(send => `${send.id} ${send.status} ${utc(send.at)}`).join(", ")}`.slice(0, 300) });
+    if (noSends) flagged.push({ at, kind: "gap", excerpt: `failed_sends_24h is not measured: prod sent no outbound DM in ${span}, so there is no send to judge` });
+    else if (span === "7 days") flagged.push({ at, kind: "window", excerpt: `failed_sends_24h judged the ${data.sent ?? 0} prod DM sends of the last 7 days, because 24 h held none; the newest went out ${data.newestAt === undefined ? "at an unread time" : utc(data.newestAt)}` });
+    if (data.failed.length) flagged.push({ at, kind: "failed_sends", excerpt: `${data.failed.length} prod DM sends did not go out in ${span}: ${[...codes].map(([code, count]) => `${code} x${count}`).join(", ")}; messages ${data.failed.map(send => `${send.id} ${send.status} ${utc(send.at)}`).join(", ")}`.slice(0, 300) });
   }
   const replaced = settle(dutyMetrics.filter(metric => !(noSends && metric.key === "failed_sends_24h")), metrics, unmeasured);
   if (replaced.length) flagged.push(unmeasuredFlag(replaced, at));
@@ -199,14 +208,19 @@ async function measure(now: number, signal: AbortSignal): Promise<DmData> {
     }),
     step("prod sends", async () => {
       const read = prodReader(grafanaClient(fetch, await readGrafanaAuth(), now, signal));
-      const [rows, count] = await Promise.all([read(FAILED_SQL), read(SENT_SQL)]);
-      const sent = Number(count.trim());
-      if (!count.trim() || !Number.isFinite(sent)) throw new Error(`prod sends: the count of 24 h sends read ${count.slice(0, 80)}`);
-      return { failed: failedOf(rows), sent };
+      const sends = async (window: SendWindow) => {
+        const [rows, count] = await Promise.all([read(failedSql(window)), read(sentSql(window))]);
+        const [total = "", newest = ""] = count.trim().split("\t");
+        const sent = Number(total);
+        if (!total || !Number.isFinite(sent)) throw new Error(`prod sends: the count of ${window} sends read ${count.slice(0, 80)}`);
+        return { failed: failedOf(rows), sent, window, ...(newest && Number.isFinite(Number(newest)) ? { newestAt: Number(newest) } : {}) };
+      };
+      const day = await sends("24 hours");
+      return day.sent || day.failed.length ? day : sends("7 days");
     }),
   ]);
   if (sha) data.sha = sha;
-  if (failed) { data.failed = failed.failed; data.sent = failed.sent; }
+  if (failed) Object.assign(data, failed);
   if (health) {
     const sendable = await step("crawler engage health", async () => sendableOf(health.body));
     if (sendable !== undefined) { data.sendable = sendable; data.accounts = accountsOf(health.body); }
