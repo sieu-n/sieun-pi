@@ -83,6 +83,11 @@ export interface PrecheckOutput { metrics: Record<string, number>; flagged?: Fla
    */
   windowMs?: Record<string, number>;
   /**
+   * The keys of `metrics` that are parts of a counted metric, each named `<metricKey>_<part>` (`metricParts`). A number the output does not
+   * list here is a detail of the run, whatever its name.
+   */
+  parts?: string[];
+  /**
    * The number of each board item a counted metric counts, by plan item id, read against that item's own target (`judge` keeps the valid
    * ones as `DutyRunRecord.items`). A fix of one item is judged on it (`fixStepStreak`): on 10-24 Crawler VP's d9 throughput_goals_missed went
    * 3 to 4 under p942 because p826 began to miss, while p850, the goal p942 works, went from 135 to 159 walks a minute against 252.
@@ -404,17 +409,21 @@ export function unsampled(metrics: readonly DutyMetric[], output: PrecheckOutput
  * still judge apps_picked and open_review_max_h; a run with no counted metric measured is an error, which counts toward ERROR_RUNS_TARGET.
  */
 /**
- * The parts of a duty's counted metrics in a precheck's output: each number under `<metricKey>_<part>` that is no metric of its own, read against
- * that metric's target. The verdict leaves them out, and a goal can name one as its number (`goalReadingOps`, `metricFacts`). d7's quiet_agent_gb
- * reads the worst host, so on 10-20 at 02:05Z it read 5.61 GB from the Mac's frontend bro worker while us-metal02 read 0.55 GB, and p717, a
- * us-metal02 goal, took the Mac's number; it now names quiet_agent_gb_us_metal02. A part is no fifth metric, so the duty keeps its shape (c75).
+ * The parts of a duty's counted metrics in a precheck's output: each number the output lists in `parts`, named `<metricKey>_<part>` and no
+ * metric of its own, read against that metric's target. The verdict leaves them out. A part is work the verdict counts soon, so a duty with
+ * one is read again every 15 min while it is red or the part is off target (`PART_READ_MS` in legacy/prime/user-history/src/duty-push.ts).
+ * Until 11-29 the name alone made a number a part, as it still does in the Prime chat's copy of this file: API portal's d6 wrote the detail
+ * number vercel_hours_flags_day_h 7.944, which read as a part of vercel_hours_flags off its target 0, and d6 got a push run with a job
+ * every 15 min from 18:57Z to 19:56Z on 11-28. Agent factory's d2 (thread_open_p90_ms_messages) and devops guy's d13 (orphan_processes_due)
+ * had such a number by its name too. A part is no fifth metric, so the duty keeps its shape (c75).
  */
 export function metricParts(metrics: readonly DutyMetric[], output: PrecheckOutput): Record<string, MetricResult> | undefined {
   const own = new Set(metrics.map(metric => metric.key));
+  const declared = new Set(Array.isArray(output.parts) ? output.parts : []);
   const parts: Record<string, MetricResult> = {};
   for (const [key, value] of Object.entries(output.metrics)) {
     const metric = metrics.find(entry => key.startsWith(`${entry.key}_`));
-    if (!metric || own.has(key) || typeof value !== "number" || !Number.isFinite(value) || isPlaceholder(value)) continue;
+    if (!metric || !declared.has(key) || own.has(key) || typeof value !== "number" || !Number.isFinite(value) || isPlaceholder(value)) continue;
     parts[key] = { value, target: metric.target, op: metric.op, met: met(metric, value) };
   }
   return Object.keys(parts).length ? parts : undefined;
