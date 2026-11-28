@@ -134,7 +134,7 @@ const durable = values["no-durable"] ? undefined : new DurableCommands(new Durab
 }), {
   // One prompt outside any thread (durable/complete.ts) runs on the pool under its own tree, with no place in the turn queue: it is no run.
   complete: request => complete(completeModels ??= durableModels("complete", { agentDir, exec: hostExecFile }), request),
-}));
+});
 
 const host = new PiHost({
   durable,

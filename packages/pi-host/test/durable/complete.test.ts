@@ -3,7 +3,9 @@
  * apps/chat's POST /api/model/complete. The old socket answered "Unknown durable command" and a check had no model to ask.
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { transformSync } from "esbuild";
 import { complete, COMPLETE_MODEL, completeRequestOf } from "../../src/durable/complete.ts";
 import { DurableCommands } from "../../src/durable/commands.ts";
 import type { DurableThreads } from "../../src/durable/threads.ts";
@@ -55,4 +57,10 @@ test("the socket command answers durable_complete through the host's complete", 
   const none = await new DurableCommands({ index: {} } as unknown as DurableThreads).handle({ id: "2", type: "durable_complete", prompt: "q" }, sink) as { success: boolean; error: string };
   assert.equal(none.success, false);
   assert.match(none.error, /no model/);
+});
+
+test("main.ts, which wires durable_complete, parses", () => {
+  // d924e402d left one closing parenthesis too many in main.ts, which no test loaded, and the metal install's boot check failed on it.
+  const source = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8");
+  assert.doesNotThrow(() => transformSync(source, { loader: "ts", format: "esm" }));
 });
