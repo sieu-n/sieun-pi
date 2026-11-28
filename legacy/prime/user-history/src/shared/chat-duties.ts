@@ -134,6 +134,11 @@ export interface FlaggedSlice { chat?: string; at?: number; kind: string; excerp
    * (`Duties.handToMakers`): the Wiki dream's page behind its code names the commit and its Session-Id (scripts/duties/wiki-dream.ts `pageMakers`).
    */
   maker?: { commit: string; session: string; tree: string };
+  /**
+   * A `handOff` item with time left before it counts: a run hands it to the duty's job at work, and starts no job and asks no maker or chat
+   * for it. The Wiki dream sets it on each followed page with more than FOLLOW_LEAD_MS left (scripts/duties/wiki-dream.ts `waits`).
+   */
+  waits?: true;
   /** What makes this finding a new situation (`unsentFindings`): a finding with one goes out once, and again only when its sig changes. */
   sig?: string }
 

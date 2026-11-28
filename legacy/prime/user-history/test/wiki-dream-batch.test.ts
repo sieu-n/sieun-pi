@@ -1,7 +1,7 @@
 // On 10-30 and 10-31 (KST) the Wiki dream started 25 and 26 jobs, 84 of the week's 105 for followed pages alone, because a push run started a
 // job for any page in its 70 min follow window, so each burst of code commits made its own job. A followed page now waits until it is within
-// 40 min (FOLLOW_LEAD_MS) of its window end, flagged with no handOff, and the job a due page starts takes the waiting pages too
-// (~/work/wiki-checks-batch/measure.md).
+// 40 min (FOLLOW_LEAD_MS) of its window end, flagged `waits`, and the job a due page starts takes the waiting pages too
+// (~/work/wiki-checks-batch/measure.md). Since 11-29 a waiting page carries handOff as well, so a run hands it to a dream job at work.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { measureDream, type DreamDeps } from "../scripts/duties/wiki-dream.ts";
@@ -25,14 +25,14 @@ function deps(stale: object[]): DreamDeps {
   };
 }
 
-test("followed pages with more than the lead left wait with no handOff, so a push run starts no job for them", async () => {
+test("followed pages with more than the lead left wait, so a push run starts no job for them and hands them to a job at work", async () => {
   const result = await measureDream(deps([page("a", 5), page("b", 20), page("c", 30)]), []);
   assert.equal(result.metrics.wiki_problems, 0);
   assert.equal(result.metrics.wiki_problems_following, 0, "the oldest page is 30 min behind, 40 min before its window end");
   assert.equal(result.info.pages_waiting, 3);
   const stale = (result.flagged ?? []).filter(slice => slice.kind === "stale_vs_code");
   assert.deepEqual(stale.map(slice => slice.item), ["c", "b", "a"], "the waiting pages stay in the job's list");
-  assert.ok(stale.every(slice => slice.handOff === undefined), "no waiting page is work a push run acts on");
+  assert.ok(stale.every(slice => slice.handOff && slice.waits), "every waiting page goes to a job at work and starts none");
 });
 
 test("one page near its window end is the part a push run acts on, and the job it starts lists the waiting pages too", async () => {
@@ -41,7 +41,7 @@ test("one page near its window end is the part a push run acts on, and the job i
   assert.equal(result.metrics.wiki_problems_following, 1);
   assert.equal(result.info.pages_waiting, 2);
   const stale = (result.flagged ?? []).filter(slice => slice.kind === "stale_vs_code");
-  assert.deepEqual(stale.map(slice => [slice.item, slice.handOff]), [["c", true], ["b", undefined], ["a", undefined]]);
+  assert.deepEqual(stale.map(slice => [slice.item, slice.handOff, slice.waits]), [["c", true, undefined], ["b", true, true], ["a", true, true]]);
 });
 
 test("a page past its window counts in wiki_problems and keeps its handOff", async () => {
@@ -49,5 +49,5 @@ test("a page past its window counts in wiki_problems and keeps its handOff", asy
   assert.equal(result.metrics.wiki_problems, 1);
   assert.equal(result.metrics.wiki_problems_following, 0);
   const stale = (result.flagged ?? []).filter(slice => slice.kind === "stale_vs_code");
-  assert.deepEqual(stale.map(slice => [slice.item, slice.handOff]), [["old", true], ["a", undefined]]);
+  assert.deepEqual(stale.map(slice => [slice.item, slice.handOff, slice.waits]), [["old", true, undefined], ["a", true, true]]);
 });

@@ -1350,17 +1350,20 @@ export class Duties {
     if ("skipped" in previous) {
       if (handOff && dutyId !== CHECK_IN_DUTY_ID) await this.dropFinishedTaken(chatId, dutyId, handOff.items);
       const plural = (count: number) => `${count} new flagged item${count === 1 ? "" : "s"}`;
-      const waitsUntil = previous.held && handOff && handOff.items.length && dutyId !== CHECK_IN_DUTY_ID ? await this.writersWait(chatId, dutyId) : null;
-      const asked = previous.held && handOff && dutyId !== CHECK_IN_DUTY_ID && waitsUntil === null ? await this.handToMakers(chatId, dutyId, previous.held, handOff, brief.duty.name, at) : 0;
+      // A waiting item has time left before it counts, so only a job at work takes it, in turns it already runs; no maker or chat is asked.
+      const dueItems = handOff?.items.filter(slice => !slice.waits) ?? [];
+      const due = handOff && dueItems.length ? { ...handOff, items: dueItems } : undefined;
+      const waitsUntil = previous.held && due && dutyId !== CHECK_IN_DUTY_ID ? await this.writersWait(chatId, dutyId) : null;
+      const asked = previous.held && due && dutyId !== CHECK_IN_DUTY_ID && waitsUntil === null ? await this.handToMakers(chatId, dutyId, previous.held, due, brief.duty.name, at) : 0;
       const skipped = (asked ? `${previous.skipped}; asked the sessions that made them to fix ${asked} item${asked === 1 ? "" : "s"}` : previous.skipped) +
-        (waitsUntil === null || !handOff ? "" : `; ${noWriterWords(handOff.items.length, waitsUntil)}`);
+        (waitsUntil === null || !due ? "" : `; ${noWriterWords(due.items.length, waitsUntil)}`);
       if (previous.working && handOff) {
         const handed = await this.handOff(chatId, dutyId, previous.working, handOff, brief.duty.name, at);
         if (handed) return { skipped: `${skipped}; handed it ${plural(handed)}` };
       }
       // A held job that takes no hand-off (POOL_PARKED, a quota park) leaves the chat the items no maker works: never asked, or parked by pi-pool.
-      if (previous.held && handOff && (dutyId === CHECK_IN_DUTY_ID || !previous.working) && waitsUntil === null) {
-        const left = dutyId === CHECK_IN_DUTY_ID ? handOff : await this.unmoved(chatId, dutyId, handOff, previous.held);
+      if (previous.held && due && (dutyId === CHECK_IN_DUTY_ID || !previous.working) && waitsUntil === null) {
+        const left = dutyId === CHECK_IN_DUTY_ID ? due : await this.unmoved(chatId, dutyId, due, previous.held);
         const told = await this.handToChat(chatId, dutyId, previous.held, left, brief.duty.name, at);
         if (told) return { skipped: `${skipped}; handed the chat ${plural(told)}` };
       }
@@ -1370,9 +1373,10 @@ export class Duties {
     if (!chat) return { skipped: "skipped: the catalog does not list the chat" };
     // A last job cut on a failed model call that pi-pool keeps in no line is replaced, and its replacement asks for an account too: on 11-08
     // d4's jobs of 03:42Z and 03:58Z were each cut within 6 min on credential_unavailable, so the makers are asked here as beside a held job.
-    if (last && lastRun?.cut && handOff && dutyId !== CHECK_IN_DUTY_ID) {
+    const askable = handOff?.items.filter(slice => !slice.waits) ?? [];
+    if (last && lastRun?.cut && handOff && askable.length && dutyId !== CHECK_IN_DUTY_ID) {
       await this.handToMakers(chatId, dutyId, { job: last, why: `was cut on a failed model call at ${new Date(lastRun.cut.at).toISOString().slice(11, 16)}Z` },
-        handOff, brief.duty.name, at);
+        { ...handOff, items: askable }, brief.duty.name, at);
     }
     if (last) await this.host.jobs.retire(last).catch(error => this.log(`duty ${chatId.slice(0, 8)}/${dutyId}: retire ${last.name}: ${message(error)}`));
     if (lastRun && !lastRun.after && measured) {
@@ -1706,8 +1710,9 @@ export class Duties {
     // turn line behind the red duties' fix jobs (median wait 40 min at 09:05Z to 09:35Z on 10-24). The run still ends the last job (`launch`).
     // A push run chases misses and parts off target (`pushMisses`), so once it reads met with every part on target it has nothing due either,
     // even when its findings name items: the Wiki dream flags every page retouched in 7 days (76 at 08:27Z on 10-25) on every run.
-    const acts = trigger === "push" ? Object.values(record.parts ?? {}).some(part => !part.met) || flagged.some(slice => slice.handOff)
-      : flagged.some(slice => slice.item !== undefined || slice.handOff);
+    // A waiting item (`FlaggedSlice.waits`) goes to a job at work, and starts none: the job a due item starts takes it too.
+    const acts = trigger === "push" ? Object.values(record.parts ?? {}).some(part => !part.met) || flagged.some(slice => slice.handOff && !slice.waits)
+      : flagged.some(slice => slice.item !== undefined || (slice.handOff && !slice.waits));
     // A run that reads error only because its headline waits on an offline box, with every number it read on target, has nothing a job can do:
     // its host-back rerun measures the box and starts the job then (`rerunHostBack`).
     const waits = record.verdict === "error" && (record.hostAway !== undefined || record.waitsOn !== undefined) && Object.values(record.metrics).every(result => result.met);

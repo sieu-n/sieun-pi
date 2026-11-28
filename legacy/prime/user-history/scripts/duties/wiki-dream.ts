@@ -309,12 +309,15 @@ export function parseStale(value: unknown): StalePage[] {
 export const FOLLOW_WINDOW_MS = 70 * 60_000;
 
 /**
- * How long before its window end a followed page makes a push run start a job. A page with more time left waits, flagged with no `handOff`, so
- * the pages one burst of code commits puts behind go to one job, which takes every flagged page. Until 11-01 any followed page started a job,
- * and d4 started 25 and 26 jobs on 10-30 and 10-31 (KST), 84 of the week's 105 for followed pages alone. measured: after the 15-min reads
- * began (10-29 22:57Z), a page handed to a job landed 12.1 min later at p90 (n=187), so a lead must cover that plus one 15-min read gap. A
+ * How long before its window end a followed page makes a push run start a job. A page with more time left waits, flagged `waits`, so the
+ * pages one burst of code commits puts behind go to one job, which takes every flagged page, and a run beside a dream job at work hands it the
+ * waiting pages too (src/chat-duty-run.ts `acts`). Until 11-29 a waiting page reached no job at work, so it started its own job once due.
+ * Until 11-01 any followed page started a job, and d4 started 25 and 26 jobs on 10-30 and 10-31 (KST), 84 of the week's 105 for followed
+ * pages alone. measured: after the 15-min reads began (10-29 22:57Z), a page handed to a job landed 12.1 min later at p90 (n=187), so a lead must cover that plus one 15-min read gap. A
  * replay of 10-25 to 10-31 gave 23.0 jobs a day today against 14.6 at 40 min, with no extra page past its window at a p90 of 12.1 or 20 min;
- * 30 min gave 13.1 jobs a day but 48 extra crossings at a p90 of 20 min (~/work/wiki-checks-batch/measure.md).
+ * 30 min gave 13.1 jobs a day but 48 extra crossings at a p90 of 20 min (~/work/wiki-checks-batch/measure.md). A replay of 11-21 to 11-28
+ * (~/work/d4-job-starts-261129/replay.py) gave 102 jobs at 40 min and 94 at 30 min, with minutes past a window end up from 3,422 to 4,163, and
+ * handing the waiting pages to a job at work gave 95 jobs at 40 min with those minutes down to 2,877.
  */
 export const FOLLOW_LEAD_MS = 40 * 60_000;
 
@@ -697,7 +700,7 @@ export const FLAG_ORDER: readonly [string, number][] = [
 
 /**
  * The kinds wiki_problems counts, the uncapped ones in FLAG_ORDER. Their items carry `handOff`, so a run that finds the last dream job still
- * working hands it the new ones (sieun-pi src/chat-duty-run.ts `handOff`).
+ * working hands it the new ones (sieun-pi src/chat-duty-run.ts `handOff`), the waiting pages among them (`waits`).
  */
 export const PROBLEM_KINDS: ReadonlySet<string> = new Set(FLAG_ORDER.filter(([, cap]) => cap === Infinity).map(([kind]) => kind));
 
@@ -886,10 +889,11 @@ export async function measureDream(deps: DreamDeps, lastRuns: readonly DutyRunRe
   }
   for (const pair of unjudged ?? []) slices.push({ kind: "dup_pair", item: pairKey(pair.a, pair.b), excerpt: `${pair.a} and ${pair.b} look alike (score ${pair.score})` });
 
-  const handOff = (slice: FlaggedSlice): boolean => PROBLEM_KINDS.has(slice.kind) && !(slice.kind === "stale_vs_code" && waiting.has(slice.item ?? ""));
+  const waitsNow = (slice: FlaggedSlice): boolean => slice.kind === "stale_vs_code" && waiting.has(slice.item ?? "");
   const marked = (slice: FlaggedSlice): FlaggedSlice => {
     const maker = slice.kind === "stale_vs_code" ? makers.get(slice.item ?? "") : undefined;
-    return { ...slice, ...handOff(slice) ? { handOff: true as const } : {}, ...maker ? { maker } : {} };
+    return { ...slice, ...PROBLEM_KINDS.has(slice.kind) ? { handOff: true as const } : {}, ...PROBLEM_KINDS.has(slice.kind) && waitsNow(slice) ? { waits: true as const } : {},
+      ...maker ? { maker } : {} };
   };
   const unclaimed = slices.filter(slice => !claimed.has(`${slice.kind}|${slice.item ?? ""}`));
   info.claimed_items = slices.length - unclaimed.length;
