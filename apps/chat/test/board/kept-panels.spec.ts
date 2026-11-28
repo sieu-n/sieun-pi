@@ -104,7 +104,7 @@ test("a panel read ahead and its unchanged refresh are logged as background", as
   // A turn an earlier spec on this server started, such as duties.spec's Add duty DM, may add a job between the two reads; such a refresh
   // is one he waited for. A job's time and activity line, which move while it runs (threads.ts jobTime), are no part of what the page keeps.
   const shown = (path: string, text: string) => path.endsWith("/agents")
-    ? JSON.stringify((JSON.parse(text) as { agents: { sessionId?: string; name: string; job: string; steps: string[] }[] }).agents.map(({ sessionId, name, job, steps }) => ({ sessionId, name, job, steps })))
+    ? JSON.stringify((JSON.parse(text) as { agents: { sessionId?: string; name: string; job: string; steps: string[] }[] }).agents.map(({ sessionId, name, job, steps }) => JSON.stringify({ sessionId, name, job, steps })).sort())
     : text;
   reads.forEach((path, i) => {
     expect(samples.filter((s) => s.p === path).map((s) => s.bg ?? "waited"), path).toEqual(["ahead", shown(path, before[i]!) === shown(path, after[i]!) ? "shown" : "waited"]);
@@ -207,7 +207,7 @@ test("with 18 agents, as on 11-29, every agent's board opens from the page's kep
   }
 });
 
-test("a jobs refresh that moved only a job's time or activity line is logged as background", async ({ page }) => {
+test("a jobs refresh that moved only a job's time, activity line or place in the list is logged as background", async ({ page }) => {
   // A job thread's time moves while it waits, and the board shows no job's time: in a walk of live :5184 on 11-29 such a refresh counted
   // as his wait on 7 of 10 opens of a kept board, 224 to 743 ms (~/work/d2-panels/summary.md).
   await page.addInitScript(() => {
@@ -224,7 +224,9 @@ test("a jobs refresh that moved only a job's time or activity line is logged as 
     const answer = (await response.json()) as { agents: Record<string, unknown>[] };
     reads += 1;
     const job = { key: "thread:waiting-job", sessionId: "waiting-job", name: "waiting job", job: "waiting job", sender: "waiting job", link: "root", state: "idle", steps: [] };
-    await route.fulfill({ response, json: { agents: [...answer.agents, { ...job, activity: `turn ${reads}`, lastActivityAt: new Date(Date.now() + reads * 30_000).toISOString() }] } });
+    // The server lists the jobs that worked last first, so the second read also brings them in another order.
+    const agents = [...answer.agents, { ...job, activity: `turn ${reads}`, lastActivityAt: new Date(Date.now() + reads * 30_000).toISOString() }];
+    await route.fulfill({ response, json: { agents: reads === 1 ? agents : agents.reverse() } });
   });
   await page.goto("/#/agents");
   await expect.poll(() => reads, { timeout: 20_000 }).toBe(1);

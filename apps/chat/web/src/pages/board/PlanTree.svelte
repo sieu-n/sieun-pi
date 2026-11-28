@@ -124,7 +124,8 @@
   });
 
   function agentOf(step: Step): BoardJob | undefined {
-    return agents.find(agent => agent.steps.includes(step.id) || (step.sessionId && agent.sessionId === step.sessionId) || (step.job && agent.job === step.job));
+    // The step's own thread first, then a job of its name: the kept jobs come in the order of their names (client.ts `reads.chatAgents`).
+    return agents.find(agent => step.sessionId && agent.sessionId === step.sessionId) ?? agents.find(agent => agent.steps.includes(step.id) || (step.job && agent.job === step.job));
   }
 
   const agentName = $derived(agentList.byId(chatId)?.name ?? "the agent");

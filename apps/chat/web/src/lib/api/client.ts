@@ -770,11 +770,16 @@ export const reads = {
   /**
    * A chat's jobs as its board shows them, on a step's owner chip. The page keeps only that part: a job thread's time moves while it
    * waits, so in a walk of live :5184 on 11-29 7 of 10 opens of a kept board got a jobs answer that differed only in `lastActivityAt`
-   * or `activity`, which no board shows, and each counted as a wait of his, 224 to 743 ms (~/work/d2-panels/summary.md).
+   * or `activity`, which no board shows, and each counted as a wait of his, 224 to 743 ms (~/work/d2-panels/summary.md). The server
+   * lists the jobs that worked last first, and that order moved within a minute for 3 of 4 agents that day, so the kept list is in the
+   * order of the job names, with jobs of one name still newest first.
    */
   chatAgents: (chat: string): Read<{ agents: BoardJob[] }> => ({
     path: `${boardBase(chat)}/agents`,
-    pick: (answer: { agents: ChatAgent[] }) => ({ agents: answer.agents.map(({ sessionId, name, job, steps }) => ({ ...(sessionId ? { sessionId } : {}), name, job, steps })) }),
+    pick: (answer: { agents: ChatAgent[] }) => ({
+      agents: answer.agents.map(({ sessionId, name, job, steps }): BoardJob => ({ ...(sessionId ? { sessionId } : {}), name, job, steps }))
+        .sort((left, right) => (left.job < right.job ? -1 : left.job > right.job ? 1 : 0)),
+    }),
   }),
   /**
    * The Hosts page: every box's figures and thread counts, and the threads of `box` (this box when unset) that `threads` picks, working
