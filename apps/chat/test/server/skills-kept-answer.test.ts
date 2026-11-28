@@ -16,7 +16,7 @@ import { brotliDecompressSync } from "node:zlib";
 import { KeptJson, listedEntries, sendKeptJson, warmKeptJson } from "../../server/compress.ts";
 import { listedView, SkillsDb } from "../../server/skills-db.ts";
 import { applyListed, type ListedAnswer } from "../../web/src/lib/api/shared/listed.ts";
-import { fromWire, toWire, withText, type SkillsView, type SkillText, type WireView } from "../../web/src/lib/api/shared/skills.ts";
+import { fromWire, toWire, usefulOf, withText, type SkillEntry, type SkillsView, type SkillText, type WireView } from "../../web/src/lib/api/shared/skills.ts";
 import { start, until, type Running } from "./helpers.ts";
 
 let s: Running;
@@ -49,6 +49,15 @@ const decode = (answer: Raw): Buffer => (answer.headers["content-encoding"] === 
 
 /** The view as the page has it: no layout reads a copy's hash or mtime, so the `?since=` form leaves them out (shared/skills.ts `toWire`). */
 const onPage = (view: SkillsView): SkillsView => ({ ...view, skills: view.skills.map(s => ({ ...s, copies: s.copies.map(c => ({ ...c, hash: null, mtime: null })) })) });
+
+/**
+ * A skill row with the fields every row of the real view carries and `fromWire` reads for `useful`: its installs, verdicts and use. The wire
+ * leaves `useful` out and `fromWire` works it out again from those.
+ */
+function skillRow(id: string, description: string, copies: unknown[]): SkillEntry {
+  const skill = { id, description, copies, installs: [], verdicts: [], use: { nameUses: 0 } } as unknown as SkillEntry;
+  return { ...skill, useful: usefulOf(skill) };
+}
 
 /** The descriptions GET /api/skills/text sends, by skill id. */
 async function texts(): Promise<Map<string, string>> {
@@ -106,7 +115,7 @@ test("a copy's checkout goes apart by box and root, and one that differs from it
   const checkout = { root: "/r", branch: "main", headAt: "2026-11-23T00:00:00Z", stale: false };
   const copy = (name: string, over: object = {}) =>
     ({ id: `m:/r/${name}`, box: "m", path: `/r/${name}`, realPath: `/r/${name}`, hash: null, mtime: null, checkout, ...over }) as unknown as SkillsView["unowned"][number];
-  const view = { generatedAt: null, skills: [{ id: "s", description: "", copies: [copy("a"), copy("b", { checkout: { ...checkout, stale: true } }), copy("c", { checkout: null })] }] } as unknown as Omit<SkillsView, "scan">;
+  const view = { generatedAt: null, skills: [skillRow("s", "", [copy("a"), copy("b", { checkout: { ...checkout, stale: true } }), copy("c", { checkout: null })])] } as unknown as Omit<SkillsView, "scan">;
   const wire = toWire(view);
   assert.deepEqual(wire.checkouts, { "m:/r": checkout });
   assert.deepEqual(wire.skills[0]!.copies.map(c => c.checkout), ["m:/r", { ...checkout, stale: true }, null]);
@@ -115,9 +124,10 @@ test("a copy's checkout goes apart by box and root, and one that differs from it
 
 test("the wire leaves out what the page rebuilds or never shows, and the texts put the descriptions back", () => {
   const copy = { id: "m:/a/s", box: "m", path: "/a/s", realPath: "/b/s", hash: "h", mtime: "2026-11-23T00:00:00Z", link: "/b/s", checkout: null };
-  const view = { generatedAt: null, skills: [{ id: "s", description: "Does s.", copies: [copy, { ...copy, id: "m:/b/s", path: "/b/s", link: null }] }] } as unknown as Omit<SkillsView, "scan">;
+  const view = { generatedAt: null, skills: [skillRow("s", "Does s.", [copy, { ...copy, id: "m:/b/s", path: "/b/s", link: null }])] } as unknown as Omit<SkillsView, "scan">;
   const sent = toWire(view).skills[0]!;
   assert.equal("description" in sent, false);
+  assert.equal("useful" in sent, false);
   assert.deepEqual(sent.copies.map(c => Object.keys(c).filter(k => ["id", "hash", "mtime", "realPath"].includes(k))), [["realPath"], []]);
   const back = withText(fromWire(toWire(view) as unknown as WireView), new Map([["s", "Does s."]]));
   assert.deepEqual(back, onPage(view as SkillsView));
