@@ -5,7 +5,7 @@
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/wiki.test.ts
  */
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { FIXTURE_IDS } from "../../server/fixture/seed.ts";
@@ -128,6 +128,15 @@ test("a test agent writes only under its own agents/<slug>/ folder, so no curate
   assert.match((await curated.json() as { error: string }).error, /test agent/);
   const engineWrite = await fetch(`${server.base}/wiki/api/agent/supersede`, { method: "POST", headers: as, body: JSON.stringify({ path: HUB, by: HUB }) });
   assert.equal(engineWrite.status, 403);
+  // Seven blind test agents opened a folder in sessions/ this way from 11-25 to 11-27, when their own job folder answered 403, and a
+  // search for "symphony test coverage" listed their pages until 11-29.
+  const session = await fetch(`${server.base}/wiki/api/agent/sessions`, { method: "POST", headers: as, body: JSON.stringify({ slug: "symphony-test-coverage", goal: "Measure test coverage", agent: slug }) });
+  assert.equal(session.status, 403, await session.clone().text());
+  const sessions = join(wiki.contentRoot, "sessions");
+  const folders = existsSync(sessions) ? readdirSync(sessions, { recursive: true }).map(String) : [];
+  assert.deepEqual(folders.filter(name => name.endsWith("symphony-test-coverage")), [], "no session folder of its is in the content root");
+  const notebook = await server.send<{ path: string }>("POST", `/api/c/${made.body.thread}/workspace`, {});
+  assert.equal(notebook.body.path, `agents/${slug}/work/`, "its own workspace is under its folder");
   const own = await fetch(`${server.base}/wiki/agents/${slug}/no-page.html`, { method: "PATCH", headers: as, body: miss });
   assert.notEqual(own.status, 403, "a write in its own folder reaches the engine, which finds no page there");
 });
