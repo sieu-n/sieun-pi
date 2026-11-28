@@ -1,6 +1,7 @@
 /**
  * The docs-current duty precheck (scripts/duties/docs-current.ts): a page is current when its last_verified is at or after the newest commit
  * to the code its meta lists, a page with no list is counted apart with the files it cites, and a page that is not current is skipped.
+ * A stale page's flag lists every commit since its last_verified: on 11-29 it named only the newest, and 12 of 22 stale pages had 2 to 5.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/docs-current.test.ts
  */
 import assert from "node:assert/strict";
@@ -25,10 +26,10 @@ test("a page with a code list is stale once a commit to that code is newer than 
   const ref = (name: string, verified: string) => ({ path: `${SPACE}/reference/${name}.html`, lastVerified: at(verified), code: ["x.ts"], declared: true });
   const change = (iso: string) => ({ at: at(iso), sha: "590b9abc45f9", subject: "feat: a change" });
   const out = docsCurrent([
-    { page: ref("fresh", "2026-11-25T12:00Z"), change: change("2026-11-25T11:00Z") },
-    { page: ref("stale", "2026-11-24T12:00Z"), change: change("2026-11-25T11:00Z") },
-    { page: ref("untouched", "2026-11-20T12:00Z"), change: undefined },
-    { page: { path: `${SPACE}/how-to/loose.html`, lastVerified: at("2026-11-25T12:00Z"), code: ["apps/chat/server/app.ts"], declared: false }, change: undefined },
+    { page: ref("fresh", "2026-11-25T12:00Z"), changes: [change("2026-11-25T12:00Z"), change("2026-11-25T11:00Z")] },
+    { page: ref("stale", "2026-11-24T12:00Z"), changes: [change("2026-11-25T11:00Z")] },
+    { page: ref("untouched", "2026-11-20T12:00Z"), changes: [] },
+    { page: { path: `${SPACE}/how-to/loose.html`, lastVerified: at("2026-11-25T12:00Z"), code: ["apps/chat/server/app.ts"], declared: false }, changes: [] },
   ]);
   assert.deepEqual(out.metrics, { reference_current_pct: 66.7, stale_pages: 1, pages_without_code: 1, args_mismatch: 0, args_tools_checked: 0, reference_pages_checked: 3, pages_checked: 4 });
   assert.equal(out.n, 4, "n is the pages read");
@@ -36,6 +37,22 @@ test("a page with a code list is stale once a commit to that code is newer than 
   assert.deepEqual(out.flagged.map(f => f.kind), ["stale_page", "no_code"]);
   assert.match(out.flagged[0]!.excerpt, /reference\/stale\.html \(last_verified 2026-11-24T12:00Z\) is older than 590b9abc "feat: a change"/);
   assert.match(out.flagged[1]!.excerpt, /its text cites apps\/chat\/server\/app\.ts$/);
+});
+
+test("a stale page's flag lists every commit newer than its last_verified, newest first, and a page with no last_verified names the newest", () => {
+  const stale = (name: string, verified?: string) => ({ path: `${SPACE}/explanation/${name}.html`, lastVerified: verified ? at(verified) : undefined, code: ["x.ts"], declared: true });
+  const changes = [
+    { at: at("2026-11-28T09:00Z"), sha: "cccccccc3333", subject: "fix: third" },
+    { at: at("2026-11-27T09:00Z"), sha: "bbbbbbbb2222", subject: `fix: second ${"x".repeat(80)}` },
+    { at: at("2026-11-26T09:00Z"), sha: "aaaaaaaa1111", subject: "fix: first" },
+    { at: at("2026-11-25T09:00Z"), sha: "99999999aaaa", subject: "fix: at the stamp" },
+    { at: at("2026-11-24T09:00Z"), sha: "88888888bbbb", subject: "fix: before the stamp" },
+  ];
+  const out = docsCurrent([{ page: stale("storage", "2026-11-25T09:00Z"), changes }, { page: stale("unstamped"), changes: changes.slice(0, 1) }]);
+  assert.equal(out.metrics.stale_pages, 2);
+  assert.deepEqual(out.flagged.map(f => f.sig), [`${SPACE}/explanation/storage.html@cccccccc3333`, `${SPACE}/explanation/unstamped.html@cccccccc3333`]);
+  assert.equal(out.flagged[0]!.excerpt, `${SPACE}/explanation/storage.html (last_verified 2026-11-25T09:00Z) is older than 3 commits to its declared code, newest first: cccccccc "fix: third" of 2026-11-28T09:00Z, bbbbbbbb "fix: second ${"x".repeat(48)}", aaaaaaaa "fix: first"`);
+  assert.equal(out.flagged[1]!.excerpt, `${SPACE}/explanation/unstamped.html (no last_verified) is older than cccccccc "fix: third" of 2026-11-28T09:00Z, which changed its declared code`);
 });
 
 const argsTable = (rows: string) => `<table>\n<thead><tr><th>Tool</th><th>Args</th><th>Code</th></tr></thead>\n<tbody>\n${rows}\n</tbody>\n</table>`;
@@ -53,7 +70,7 @@ test("an Args table's rows give each tool's args, with ? for an optional one, an
 test("an Args row that leaves out an arg, names one the code lacks or marks one wrongly optional is an args_mismatch, and an unknown tool is not checked", () => {
   const listed = readPage(`${SPACE}/reference/t.html`, page({ status: "current", code: ["x.ts"] }, argsTable(`<tr><td><code>remind_me</code></td><td><code>message_id?</code>, <code>at?</code>, <code>when?</code></td><td></td></tr>
 <tr><td><code>ipython</code></td><td><code>code</code></td><td></td></tr>`)), exists)!;
-  const out = docsCurrent([{ page: listed, change: undefined }], { remind_me: { message_id: true, in_minutes: false, at: false } });
+  const out = docsCurrent([{ page: listed, changes: [] }], { remind_me: { message_id: true, in_minutes: false, at: false } });
   assert.equal(out.metrics.args_mismatch, 3);
   assert.equal(out.metrics.args_tools_checked, 1);
   assert.deepEqual(out.flagged.map(f => f.excerpt), [
@@ -69,5 +86,5 @@ test("the comm tools page's search_messages row of 11-25 matches the args the co
   const tools = codeToolArgs(repo, { ...process.env, NODE_OPTIONS: "" });
   assert.ok(tools.search_messages, "the code defines search_messages");
   const listed = readPage(`${SPACE}/reference/comm-tools.html`, page({ status: "current", code: ["x.ts"] }, argsTable(SEARCH_ROW)), exists)!;
-  assert.deepEqual(docsCurrent([{ page: listed, change: undefined }], tools).flagged.map(f => f.excerpt), []);
+  assert.deepEqual(docsCurrent([{ page: listed, changes: [] }], tools).flagged.map(f => f.excerpt), []);
 });

@@ -6,7 +6,9 @@
  * because a cited hub file such as apps/chat/server/app.ts changes many times a day: on 11-25 every page judged by its cited files read stale.
  *
  * It reads each page under domains/devops/sw-factory/ in the wiki's content folder (`contentRoot` of GET /wiki/api/agent/manifest), skips
- * archive/, evidence/ and assets/ and any page whose status is not current, and asks git in the sieun-pi checkout for each page's newest commit.
+ * archive/, evidence/ and assets/ and any page whose status is not current, and asks git in the sieun-pi checkout for the commits to each
+ * page's code since its last_verified. A stale page's flag lists them all, because on 11-29 12 of 22 stale pages had 2 to 5 such commits and
+ * the flag named only the newest.
  * A page's Args table, a table whose head reads Tool and Args, must name each comm tool's args as the code defines them (`comm-tool-args.ts`,
  * run in the checkout), with `?` on the optional ones: on 11-25 the comm tools page left out search_messages' `where` and still read current.
  *
@@ -93,11 +95,13 @@ function argsFlags(page: Page, tools: ToolArgs): { flags: Flag[]; checked: numbe
   return { flags, checked };
 }
 
+const named = (change: Change, chars: number): string => `${change.sha.slice(0, 8)} "${change.subject.slice(0, chars)}"`;
+
 /**
- * The precheck output for `pages`, each with the newest commit that touched its code. `tools` holds the comm tools' args from the code, which
- * each page's Args rows must match. `n` is the count of pages it read.
+ * The precheck output for `pages`, each with the commits that touched its code, newest first. `tools` holds the comm tools' args from the
+ * code, which each page's Args rows must match. `n` is the count of pages it read.
  */
-export function docsCurrent(pages: readonly { page: Page; change: Change | undefined }[], tools: ToolArgs = {}): { n: number; metrics: Record<string, number>; flagged: Flag[] } {
+export function docsCurrent(pages: readonly { page: Page; changes: readonly Change[] }[], tools: ToolArgs = {}): { n: number; metrics: Record<string, number>; flagged: Flag[] } {
   const flagged: Flag[] = [];
   let mismatched = 0;
   let toolsChecked = 0;
@@ -111,7 +115,7 @@ export function docsCurrent(pages: readonly { page: Page; change: Change | undef
   let reference = 0;
   let referenceCurrent = 0;
   let noCode = 0;
-  for (const { page, change } of pages) {
+  for (const { page, changes } of pages) {
     const isReference = page.path.startsWith(`${SPACE}/reference/`);
     if (isReference) reference += 1;
     if (!page.declared) {
@@ -121,16 +125,20 @@ export function docsCurrent(pages: readonly { page: Page; change: Change | undef
       flagged.push({ kind: "no_code", sig: page.path, excerpt: `${page.path} has no "code" list in its meta, so the duty cannot tell whether it is current${cited}` });
       continue;
     }
-    const current = change === undefined || (page.lastVerified !== undefined && page.lastVerified >= change.at);
-    if (current) {
+    const { lastVerified } = page;
+    const [newest, ...earlier] = lastVerified === undefined ? changes : changes.filter(change => change.at > lastVerified);
+    if (!newest) {
       if (isReference) referenceCurrent += 1;
       continue;
     }
     stale += 1;
-    const verified = page.lastVerified === undefined ? "no last_verified" : `last_verified ${new Date(page.lastVerified).toISOString().slice(0, 16)}Z`;
+    const verified = lastVerified === undefined ? "no last_verified" : `last_verified ${new Date(lastVerified).toISOString().slice(0, 16)}Z`;
+    const head = `${named(newest, 100)} of ${new Date(newest.at).toISOString().slice(0, 16)}Z`;
     flagged.push({
-      kind: "stale_page", sig: `${page.path}@${change!.sha}`,
-      excerpt: `${page.path} (${verified}) is older than ${change!.sha.slice(0, 8)} "${change!.subject.slice(0, 100)}" of ${new Date(change!.at).toISOString().slice(0, 16)}Z, which changed its ${page.declared ? "declared" : "cited"} code`,
+      kind: "stale_page", sig: `${page.path}@${newest.sha}`,
+      excerpt: earlier.length
+        ? `${page.path} (${verified}) is older than ${earlier.length + 1} commits to its declared code, newest first: ${head}, ${earlier.map(change => named(change, 60)).join(", ")}`
+        : `${page.path} (${verified}) is older than ${head}, which changed its declared code`,
     });
   }
   return {
@@ -156,13 +164,15 @@ function pageFiles(root: string, dir = join(root, SPACE)): string[] {
   });
 }
 
-/** The newest origin/main commit that touched any of `code`, or undefined when none did. */
-function newestChange(repo: string, code: readonly string[]): Change | undefined {
-  if (!code.length) return undefined;
-  const line = execFileSync("git", ["-C", repo, "log", "-1", "--format=%ct%x09%H%x09%s", "origin/main", "--", ...code], { encoding: "utf8" }).trim();
-  if (!line) return undefined;
-  const [at, sha, ...subject] = line.split("\t");
-  return { at: Number(at) * 1000, sha: sha!, subject: subject.join("\t") };
+/** The origin/main commits that touched any of `code`, newest first: each one committed at or after `since`, or only the newest with no `since`. */
+function codeChanges(repo: string, code: readonly string[], since: number | undefined): Change[] {
+  if (!code.length) return [];
+  const range = since === undefined ? "-1" : `--since=${Math.floor(since / 1000)}`;
+  const lines = execFileSync("git", ["-C", repo, "log", range, "--format=%ct%x09%H%x09%s", "origin/main", "--", ...code], { encoding: "utf8" }).trim();
+  return lines ? lines.split("\n").map(line => {
+    const [at, sha, ...subject] = line.split("\t");
+    return { at: Number(at) * 1000, sha: sha!, subject: subject.join("\t") };
+  }) : [];
 }
 
 /** The comm tools' args as the checkout's code defines them, from `comm-tool-args.ts` run there with the checkout's node_modules. */
@@ -178,7 +188,7 @@ if (isMain(import.meta.url)) {
   const manifest = await (await fetch(`${server}/wiki/api/agent/manifest`)).json() as { contentRoot: string };
   const exists = (file: string) => existsSync(join(repo, file));
   const pages = pageFiles(manifest.contentRoot).flatMap(path => readPage(path, readFileSync(join(manifest.contentRoot, path), "utf8"), exists) ?? []);
-  const json = JSON.stringify(docsCurrent(pages.map(page => ({ page, change: page.declared ? newestChange(repo, page.code) : undefined })), codeToolArgs(repo)), null, 1);
+  const json = JSON.stringify(docsCurrent(pages.map(page => ({ page, changes: page.declared ? codeChanges(repo, page.code, page.lastVerified) : [] })), codeToolArgs(repo)), null, 1);
   if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
   else console.log(json);
 }
