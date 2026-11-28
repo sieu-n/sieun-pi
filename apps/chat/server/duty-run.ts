@@ -15,9 +15,11 @@ import {
   errorStreak, headlineMetric, hostAwayOf, judge, outputReadings, outsideWaitOf, overrunWords, unsampled, verdictMetrics, ERROR_RUNS_TARGET,
   type AfterMeasure, type Duty, type DutyRunRecord, type DutyTrigger, type FixLink, type FlaggedSlice, type ItemOwner, type PrecheckOutput,
 } from "../web/src/lib/api/shared/chat-duties.ts";
-import { metricStreaks, type MetricStreak } from "../web/src/lib/api/shared/duty-streak.ts";
+import { effectiveRun, metricStreaks, newestReading, type MetricStreak } from "../web/src/lib/api/shared/duty-streak.ts";
 import { BRIEF_ITEMS, briefFindings, cappedLines, plainItem } from "./brief-cap.ts";
 import { countedItems, itemOwners, type RunItems, type Unseen } from "./duty-items.ts";
+import { isParkedHold, OWNER_PROMPT_HOLD } from "../../../legacy/prime/user-history/src/shared/todo-hold.ts";
+import { boardHold } from "../../../legacy/prime/user-history/src/unmoved-steps.ts";
 
 /** A precheck that runs past its own `timeoutMs` keeps running (c98) up to this hard stop: its schedule's gap, a destructive-runaway guard. */
 export const intervalMs = (duty: Pick<Duty, "schedule">): number => duty.schedule.kind === "every" ? duty.schedule.minutes * 60_000 : 24 * 60 * 60_000;
@@ -251,8 +253,12 @@ function walk(plan: readonly PlanItem[], visit: (item: PlanItem) => void): void 
 }
 
 /**
- * The fix step for each missed metric: an open plan step whose `duty` is `<dutyId>/<metricKey>`, with `hold` naming the open For you todo that
- * links it, since only the owner's answer moves such a step and its miss owes no fix job (`Boards.pushDuty`). A metric that counts flagged
+ * The fix step for each missed metric: an open plan step whose `duty` is `<dutyId>/<metricKey>`, with `hold` naming what holds it for the
+ * owner as the board reads a hold (`boardHold`, which d9's stuck steps, the fable sweep and d7 read): an open For you todo that links the
+ * step or that its wait names, his own sign-in prompt, or a correction of his that parks it. Only he moves such a step, so its miss owes no
+ * job (`ownerWait`, `Boards.pushDuty`). Until 11-29 only a todo's `step` field made a hold: Crawler guy's p17 (d6/meta_walk_age_min, blocked)
+ * waited for "t4", his open todo with no step field, and the 14 d6 runs from 03:00 KST on 11-27 to 03:14 KST on 11-29 each started a job
+ * that could move nothing (~/work/agent-duties/returns-261129/check-fixes.md). A metric that counts flagged
  * items (`items`, per key the names `countedItems` reads from the run) is owned item by item: `owners` says which open step linked to the
  * metric names each one in its text or note, and the metric has a fix only when a step names every item. Until 11-28 the first linked step
  * owned the whole metric: every d17 run from 11-25 read lines_over_pace as fixed by p46 "vercel spend cut", and its PostHog, GeoNode and
@@ -263,7 +269,6 @@ export function fixesOn(board: ChatBoard | null, dutyId: string, keys: readonly 
   const fixes: Record<string, FixLink> = {};
   const owners: Record<string, ItemOwner[]> = {};
   if (!board) return { fixes, owners };
-  const held = new Map(board.todos.flatMap(todo => !todo.done && todo.step ? [[todo.step, todo.id] as const] : []));
   const linked = new Map<string, PlanItem[]>();
   walk(board.plan, item => {
     if (item.status === "done" || item.status === "dropped" || !item.duty) return;
@@ -271,7 +276,7 @@ export function fixesOn(board: ChatBoard | null, dutyId: string, keys: readonly 
     if (id === dutyId && key && keys.includes(key)) linked.set(key, [...linked.get(key) ?? [], item]);
   });
   const link = (item: PlanItem): FixLink => {
-    const hold = held.get(item.id);
+    const hold = boardHold(item, board.todos);
     return { step: item.id, ...(item.job ? { job: item.job } : {}), live: item.job ? liveJob(item.job) : false, ...(hold ? { hold } : {}) };
   };
   for (const key of keys) {
@@ -312,6 +317,36 @@ export function unheldMisses(board: ChatBoard | null, dutyId: string, misses: re
     const items = found.owners[miss] ?? [];
     return items.length ? !items.every(owner => owner.step !== undefined && steps?.has(owner.step)) : !steps?.size;
   });
+}
+
+/** What a held fix step waits on, in words: the owner's open For you todo, or the sign-in prompt or correction `boardHold` names in full. */
+const holdWords = (hold: string): string => hold === OWNER_PROMPT_HOLD || isParkedHold(hold) ? hold : `the owner's open For you todo ${hold}`;
+
+/**
+ * What a missed run waits on when the owner holds every metric it missed, like "fix step p17 waits on the owner's open For you todo t4";
+ * undefined when a missed metric has no fix step, a fix step nothing holds, or one with a job at work. Such a run starts no job, on a
+ * schedule or as a push, and says so in its summary: no job can move the number until he answers, and the next run after the hold ends
+ * starts one. A metric the same run left unmeasured does not change that, as Crawler guy's meta_walk_cycle_days had no value while no walk
+ * finished; d7 counts such a duty in duties_waiting_on_owner.
+ */
+export function ownerWait(fixes: Readonly<Record<string, FixLink>> | undefined, missed: readonly string[]): string | undefined {
+  const held = missed.map(key => fixes?.[key]).filter((fix): fix is FixLink => fix?.hold !== undefined && !fix.live);
+  if (!missed.length || held.length < missed.length) return undefined;
+  return [...new Set(held.map(fix => `fix step ${fix.step} waits on ${holdWords(fix.hold!)}`))].join(" and ");
+}
+
+/**
+ * What a duty's newest reading waits on when the owner holds every metric it missed, on the board as it is now (`ownerWait` over `fixesOn`);
+ * undefined for a duty that is not red or has a miss he does not hold. The chat is told nothing for such a duty (`StepOwners.tick`), since a
+ * job or a wake on its fix step would move nothing.
+ */
+export function heldForOwner(board: ChatBoard | null, duty: Pick<Duty, "id" | "metrics">, runs: readonly DutyRunRecord[]): string | undefined {
+  const newest = newestReading(runs);
+  if (!newest) return undefined;
+  const counted = new Set(verdictMetrics(duty.metrics).map(metric => metric.key));
+  const missed = Object.entries(effectiveRun(newest).metrics).filter(([key, result]) => !result.met && counted.has(key)).map(([key]) => key);
+  const items = Object.fromEntries(Object.entries(newest.owners ?? {}).map(([key, owners]) => [key, owners.map(owner => owner.item)]));
+  return ownerWait(fixesOn(board, duty.id, missed, () => false, items).fixes, missed);
 }
 
 const flaggedSection = (flagged: readonly FlaggedSlice[]): string =>
@@ -444,7 +479,9 @@ export async function measure(input: {
   // A run that reads error only because a metric waits outside the precheck or on a box that is away, with every number it read on target,
   // has nothing a job can do.
   const waits = record.verdict === "error" && (record.waitsOn !== undefined || record.hostAway !== undefined) && Object.values(record.metrics).every(result => result.met);
-  const idle = (record.verdict === "met" || waits) && !misses.length && !record.overrun && !acts;
+  const ownerHeld = ownerWait(record.fixes, missed);
+  const idle = (ownerHeld !== undefined || ((record.verdict === "met" || waits) && !misses.length)) && !record.overrun && !acts;
+  if (idle && ownerHeld) record.summary += `; ${ownerHeld}, so this run started no job`;
   return { record, heldBy, items: { flagged: [...flagged, ...nSlice], missed }, ...(findingsFile ? { findingsFile } : {}), brief: idle ? null : dutyJobBrief({ duty, chat: input.chat, at: started, measure: record.verdict === "error" ? `no measure (${record.summary})` : record.summary, findings, misses, record, boardApi: input.boardApi }) };
 }
 
@@ -455,6 +492,14 @@ export async function measure(input: {
  */
 const TRACE_LINE = "Trace each missed or flagged number to the workload that makes it, such as a job, cron, sync or caller, and fix that cause today; " +
   "a report of the number is no fix. An item the precheck leaves out or cannot read is not measured, never fine: make the precheck read it and count it.";
+
+/**
+ * The brief's line on when a fix step may close. On 11-27 and 11-28 API portal closed its d2 fix steps p90 and p101 when a rerun read on
+ * target with nothing shipped for the cause: `GET /v1/search/bing` answers 502 in bursts, 44 of 406 answered calls since 11-24, so a rerun
+ * reads green about 9 times in 10 whatever anyone did, and the number came back red 4 times (~/work/agent-duties/returns-261129/api-portal.md).
+ */
+const CLOSE_LINE = "Close a fix step only on a change that removes the cause, and name that change in the step's note. A rerun that reads on target " +
+  "with nothing changed is no fix: keep the step open, and measure how often the number swings and why.";
 
 /**
  * What a run beside the duty's job that still works steers into it: the flagged items and missed metrics no run gave it yet (`unseen` in
@@ -508,7 +553,8 @@ export function dutyJobBrief(input: { duty: Duty; chat: { id: string; name: stri
     ...(misses.length ? [`## Missed metrics: each one needs a fix step with a live job\n` + misses.map(streak => {
       const fix = record.fixes?.[streak.key];
       const unowned = (record.owners?.[streak.key] ?? []).filter(owner => !owner.step).map(owner => owner.item);
-      return `- ${streak.key}: missed ${streak.misses} run${streak.misses === 1 ? "" : "s"} in a row${fix ? `, fix step ${fix.step}${fix.job ? ` (job ${fix.job}${fix.live ? ", working" : ", not working"})` : ""}`
+      const held = fix?.hold !== undefined && !fix.live ? `, which waits on ${holdWords(fix.hold)}: start no job for it and leave ${fix.step} as it is until he answers` : "";
+      return `- ${streak.key}: missed ${streak.misses} run${streak.misses === 1 ? "" : "s"} in a row${fix ? `, fix step ${fix.step}${fix.job ? ` (job ${fix.job}${fix.live ? ", working" : ", not working"})` : ""}${held}`
         : unowned.length ? `, and no open fix step names ${unowned.length} of the ${record.owners![streak.key]!.length} flagged items it counts: ${unowned.slice(0, BRIEF_ITEMS).join("; ")}${unowned.length > BRIEF_ITEMS ? `; and ${unowned.length - BRIEF_ITEMS} more` : ""}` : ", no fix step yet"}.`;
     }).join("\n") + "\n\nA miss is never accepted as it stands. A fix step is a plan step with `duty` set to `" + duty.id + "/<metricKey>`. " +
       (Object.keys(record.owners ?? {}).length ? "A metric that counts flagged items is owned item by item: a step owns only the items its text or note names, as the " +
@@ -521,6 +567,7 @@ export function dutyJobBrief(input: { duty: Duty; chat: { id: string; name: stri
       "where the ops are the board's plan_add, plan_update, todo_add and the rest; read it first, then check the real state behind it.",
     "Fix what you find, script what can be scripted, and skip nitpicks. Use the subagent tool for each separate part of the work.",
     TRACE_LINE,
+    CLOSE_LINE,
     "## Report",
     "End with one plain report of at most 3 lines: the headline number and its gap, what you changed, and what is left. Send it with send_message " +
       "(with no such tool, make it your final answer), and the chat server posts it to the chat; when nothing needs the chat, send nothing.",

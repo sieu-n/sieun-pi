@@ -51,8 +51,8 @@ export interface DutyRow {
     /** `submission` is on the run that started the job, and `reported` once its report reached the work thread (server/boards.ts deliverReport). */
     job?: { id: string; name?: string; submission?: number; reported?: boolean };
     summary?: string; error?: string; overrun?: { ms: number; targetMs: number };
-    /** Per missed metric, its fix step and whether that step's job is at work (server/duty-run.ts fixesOn). */
-    fixes?: Record<string, { step: string; job?: string; live?: boolean }>;
+    /** Per missed metric, its fix step, whether that step's job is at work and what holds the step for the owner (server/duty-run.ts fixesOn). */
+    fixes?: Record<string, { step: string; job?: string; live?: boolean; hold?: string }>;
     /** The measure taken again once the run's job ended. */
     after?: { at?: number; verdict?: string; summary?: string; metrics?: Record<string, { value?: number }> };
     flagged?: { handOff?: true; sig?: string }[];

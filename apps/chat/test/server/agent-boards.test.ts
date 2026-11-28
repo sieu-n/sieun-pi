@@ -786,6 +786,12 @@ test("an unmeasured run whose fix step waits on the owner's open For you todo is
   assert.equal(held.metrics.duties_waiting_on_owner, 1);
   assert.deepEqual(held.flagged.map(flag => [flag.kind, flag.sig, flag.handOff, flag.item]), [["duty_waits_owner", "ag_crawler-guy/d6/owner-wait", undefined, undefined]]);
   assert.match(held.flagged[0]!.excerpt, /Crawler guy d6 "Meta Ads crawl": its newest run left a metric with no value, and its fix step p17 is held for the owner by t4: .*placeholder 999999 for meta_walk_cycle_days/);
+  // Since 11-29 a run whose every miss the owner holds starts no job (`ownerWait` in server/duty-run.ts): it is no red_no_job fault either, and counts once.
+  const quiet: DutyRow = { ...d6, runs: [{ verdict: "missed", at: NOW - HOUR, summary: `${summary}; fix step p17 waits on the owner's open For you todo t4, so this run started no job`, fixes: { meta_walk_age_min: { step: "p17", live: false, hold: "t4" } } }] };
+  const noJob = (todos: (typeof t4)[]) => dutySystemFaults([{ agent: { id: "ag_crawler-guy", name: "Crawler guy" }, duties: [quiet], steps: [p17], todos }], NOW);
+  assert.deepEqual([noJob([t4]).metrics.duty_system_faults, noJob([t4]).metrics.duties_waiting_on_owner], [0, 1]);
+  assert.match(noJob([t4]).flagged[0]!.excerpt, /its newest run left a metric with no value and started no job, and its fix step p17 is held for the owner by t4/);
+  assert.deepEqual(noJob([{ ...t4, done: true }]).flagged.map(flag => flag.kind), ["system_not_measured", "system_red_no_job"]);
   // A todo that links the step by its step field holds it too, as the board reads a hold.
   assert.equal(faults([{ ...p17, waitFor: "the proxy plan" }], [{ id: "t9", text: "Which plan?", done: false, from: "agent", step: "p17" }]).metrics.duties_waiting_on_owner, 1);
   // No hold: the todo is answered, the step is closed, the step fixes another duty, or the board holds no step for the duty.

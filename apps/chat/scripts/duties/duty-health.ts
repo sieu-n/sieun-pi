@@ -316,7 +316,7 @@ export interface DutyHealthRead {
  * - precheck_failed: the precheck exited nonzero, hit its hard stop or wrote no valid output, or ran past its timeoutMs.
  * - not_measured: the run left a metric with no value while no box was away, no outside wait was named and no open fix step of the duty
  *   waits on the owner (`ownerHeldFix`), so the card shows no number and nobody holds it.
- * - red_no_job: the duty reads missed, the run names no job and no fix step has a job at work, so nobody moves it.
+ * - red_no_job: the duty reads missed, the run names no job, no fix step has a job at work and none waits on the owner, so nobody moves it.
  * - job_unreported: the duty's newest job ended (its after-job measure ran) and its report never reached the agent's work thread.
  * - held_by_one_job: the job its newest run names holds the duty (`heldJobs`), with HELD_RUNS runs that gave it nothing while it waited for
  *   no model account. Since 11-28 the duty runner steers such a job with each new item and replaces it past its stuck limit
@@ -325,8 +325,9 @@ export interface DutyHealthRead {
  *
  * Six more counts are readings with no target, because the duty job cannot move them by a fix of its own: the failed and unmeasured runs
  * of the last 24 h, the duties whose job waits for a model account (pi-pool's line, held on the owner's account todos), the duties whose
- * unmeasured newest run waits on the owner (`duties_waiting_on_owner`: at 06:15 KST on 11-29 Crawler guy's d6 read not_measured on
- * meta_walk_cycle_days, which has no value while no Meta walk finishes, and its fix step p17 waited on his open todo t4), the fix steps
+ * newest run is unmeasured, or missed with no job, while a fix step waits on the owner (`duties_waiting_on_owner`: at 06:15 KST on 11-29
+ * Crawler guy's d6 read not_measured on meta_walk_cycle_days, which has no value while no Meta walk finishes, and its fix step p17 waited on
+ * his open todo t4; since 11-29 a run whose every miss he holds starts no job, `ownerWait` in server/duty-run.ts), the fix steps
  * closed in 24 h whose words say the check was wrong (`CHECK_WAS_WRONG`), the duties that read met while their goal or newest run
  * names something they leave out (`LEAVES_OUT`), as devops guy's d17 left out PostHog's unpriced rows and read nothing for them, and the
  * duties whose not-met streak holds HELD_RUNS runs behind any one job, also a job that ended or only waited for an account
@@ -370,16 +371,19 @@ export function dutySystemFaults(reads: readonly DutyHealthRead[], now = Date.no
       if (failed(newest)) {
         flag("precheck_failed", newest.overrun && newest.summary !== PRECHECK_FAILED ? `its newest run's precheck ran ${Math.round(newest.overrun.ms / 1000)} s against a target of ${Math.round(newest.overrun.targetMs / 1000)} s`
           : `its newest run's precheck failed: ${squash(newest.error ?? "no error on record").slice(0, 200)}`);
-      } else if (unmeasured(newest)) {
-        const wait = ownerHeldFix(row.duty.id, steps, todos);
-        if (wait) {
-          ownerWaits += 1;
-          flagged.push({ kind: "duty_waits_owner", sig: `${agent.id}/${row.duty.id}/owner-wait`,
-            excerpt: `${agent.name} ${row.duty.id} "${row.duty.name}": its newest run left a metric with no value, and its fix step ${wait.step} is held for the owner by ${wait.hold}: ${squash(summary).slice(-220)}` });
-        } else flag("not_measured", `its newest run left a metric with no value, with no box away and no outside wait named: ${squash(summary).slice(-220)}`);
       }
-      if (verdict === "missed" && !held(newest) && !newest.job && !Object.values(newest.fixes ?? {}).some(fix => fix.live)) {
-        flag("red_no_job", `it reads missed, its newest run started no job and no fix step has a job at work: ${squash(summary).slice(0, 200)}`);
+      // A fix step that waits on the owner holds both of these: no job can give the metric a value or move the number until he answers.
+      const noValue = unmeasured(newest);
+      const noJob = verdict === "missed" && !held(newest) && !newest.job && !Object.values(newest.fixes ?? {}).some(fix => fix.live);
+      const wait = noValue || noJob ? ownerHeldFix(row.duty.id, steps, todos) : undefined;
+      if (wait) {
+        ownerWaits += 1;
+        const what = [...noValue ? ["left a metric with no value"] : [], ...noJob ? ["started no job"] : []].join(" and ");
+        flagged.push({ kind: "duty_waits_owner", sig: `${agent.id}/${row.duty.id}/owner-wait`,
+          excerpt: `${agent.name} ${row.duty.id} "${row.duty.name}": its newest run ${what}, and its fix step ${wait.step} is held for the owner by ${wait.hold}: ${squash(summary).slice(-220)}` });
+      } else {
+        if (noValue) flag("not_measured", `its newest run left a metric with no value, with no box away and no outside wait named: ${squash(summary).slice(-220)}`);
+        if (noJob) flag("red_no_job", `it reads missed, its newest run started no job and no fix step has a job at work: ${squash(summary).slice(0, 200)}`);
       }
       const started = measured.find(run => run.job?.submission !== undefined);
       if (started?.after && !started.job!.reported) flag("job_unreported", `its job ${started.job!.name ?? started.job!.id} ended and its report never reached the work thread`);

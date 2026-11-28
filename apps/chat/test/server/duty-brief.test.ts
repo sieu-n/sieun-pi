@@ -25,3 +25,17 @@ test("a duty brief tells the job to fix a number at its cause and to count what 
   assert.match(text, /Trace each missed or flagged number to the workload that makes it[^\n]*fix that cause today; a report of the number is no fix\./);
   assert.match(text, /An item the precheck leaves out or cannot read is not measured, never fine: make the precheck read it and count it\./);
 });
+
+test("a duty brief tells the job to close a fix step only on a change that removes the cause, never on a green rerun", () => {
+  // 11-27 and 11-28: API portal closed its d2 fix steps p90 and p101 on a green rerun while Bing answered 502 in bursts, and the number came back 4 times.
+  const text = brief("ag_api-portal");
+  assert.match(text, /Close a fix step only on a change that removes the cause, and name that change in the step's note\./);
+  assert.match(text, /A rerun that reads on target with nothing changed is no fix: keep the step open, and measure how often the number swings and why\./);
+});
+
+test("a missed metric whose fix step waits on the owner gets a line that starts no job for it", () => {
+  const held = { ...record, metrics: { up: { value: 0, target: 1, op: ">=", met: false } }, fixes: { up: { step: "p17", live: false, hold: "t4" } } } as DutyRunRecord;
+  const text = dutyJobBrief({ duty, chat: { id: "ag_x", name: "X" }, at: 0, measure: "up 0", findings: "f", misses: [{ key: "up", misses: 2 }] as never, record: held, boardApi: "http://x/board" });
+  assert.match(text, /- up: missed 2 runs in a row, fix step p17, which waits on the owner's open For you todo t4: start no job for it and leave p17 as it is until he answers\./);
+});
+

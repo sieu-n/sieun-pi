@@ -1,6 +1,6 @@
 /**
- * Tells each chat what nobody owns on its board: its open steps nobody moves and its red duties with no live fix, by the rules the Chat system
- * duty (d9) counts them with (legacy/prime/user-history/src/apps-step-owners.ts), as today's chat service tells a Prime chat its unmoved steps
+ * Tells each chat what nobody owns on its board: its open steps nobody moves and its red duties with no live fix that do not wait on the
+ * owner, by the rules the Chat system duty (d9) counts them with (legacy/prime/user-history/src/apps-step-owners.ts), as today's chat service tells a Prime chat its unmoved steps
  * (`Chats.unmoved`). A chat is told when a gap appears and again each live window while the same gaps stay. A notice is built at the tick
  * that starts its turn and never waits in the chat's queue, so it names only what nobody owns when the chat reads it. Until 11-03 the :5184
  * check-in only said "move each open step", and d9 found vent's p126 and chrome extension's p20 each waiting with no wake and no job, which
@@ -11,6 +11,7 @@ import type { PlanItem } from "../web/src/lib/api/shared/types.ts";
 import type { AgentSummary } from "../web/src/lib/api/types.ts";
 import { liveWindowMs } from "../../../legacy/prime/user-history/src/checkin-steps.ts";
 import type { Boards } from "./boards.ts";
+import { heldForOwner } from "./duty-run.ts";
 import { isBusy } from "./host/types.ts";
 
 const TOLD_CACHE = "step-owners";
@@ -108,7 +109,13 @@ export class StepOwners {
         if (!listed.thread) continue;
         // The board as it is now: telling the chats before this one can take seconds each while pi-host is slow.
         const chat = { ...listed, thread: listed.thread, board: await this.boards.board(listed.id) };
-        const gaps = appsOwnerGaps(chat, sessions, wakes, now, { self: chat.id, ...links });
+        const found = appsOwnerGaps(chat, sessions, wakes, now, { self: chat.id, ...links });
+        // A red duty whose every miss waits on the owner is his to move (`heldForOwner`, the rule its own runs start no job by), so the
+        // chat is told nothing for it, as it is told nothing for a step an open For you todo holds.
+        const gaps = { ...found, duties: found.duties.filter(duty => {
+          const row = chat.duties.find(each => each.duty.id === duty.duty);
+          return !row || heldForOwner(chat.board, row.duty, row.runs) === undefined;
+        }) };
         const key = appsGapsKey(gaps);
         if (!key) { this.remember(chat.id, null); continue; }
         const window = liveWindowMs(chat.everyMs ?? Infinity);

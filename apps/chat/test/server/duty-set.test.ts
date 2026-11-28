@@ -74,6 +74,9 @@ test("the tick runs the set duty when its schedule comes due, and not before", a
   await s.app.boards.tick(lastAt + 59 * 60_000);
   assert.equal((await duties())[0]!.running, false);
   assert.equal((await duties())[0]!.runs.length, 1);
+  // The first run's job ends and gets its after-job measure at a tick, and a tick that finds that measure going starts no run, so it
+  // lands first. The fixture job's turn grows with its brief: one more sentence in the brief put the next tick inside the measure in 4 of 6 runs.
+  await until(async () => { await s.app.boards.tick(lastAt + 59 * 60_000); return duties(); }, rows => rows[0]!.runs[0]!.after !== undefined);
   await s.app.boards.tick(lastAt + 61 * 60_000);
   const [ran] = await until(() => duties(), rows => !rows[0]!.running && rows[0]!.runs.length === 2);
   assert.equal(ran!.runs[0]!.trigger, "schedule");
