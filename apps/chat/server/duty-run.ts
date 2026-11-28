@@ -13,7 +13,7 @@ import { promisify } from "node:util";
 import type { ChatBoard, PlanItem } from "../web/src/lib/api/types.ts";
 import {
   errorStreak, headlineMetric, hostAwayOf, judge, outputReadings, outsideWaitOf, overrunWords, unsampled, verdictMetrics, ERROR_RUNS_TARGET,
-  type AfterMeasure, type Duty, type DutyRunRecord, type DutyTrigger, type FixLink, type FlaggedSlice, type ItemOwner, type PrecheckOutput,
+  type AfterMeasure, type Duty, type DutyRunRecord, type DutyTrigger, type FixLink, type FlaggedSlice, type ItemOwner, type PastStreaks, type PrecheckOutput,
 } from "../web/src/lib/api/shared/chat-duties.ts";
 import { effectiveRun, metricStreaks, newestReading, type MetricStreak } from "../web/src/lib/api/shared/duty-streak.ts";
 import { BRIEF_ITEMS, briefFindings, cappedLines, plainItem } from "./brief-cap.ts";
@@ -30,6 +30,12 @@ export const runStamp = (at: number): string => {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${String(d.getUTCFullYear()).slice(2)}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}`;
 };
+
+/** The name of the job a duty's run at `at` starts, and whether a job's name is one of the duty's. */
+const DUTY_JOB = " duty ";
+export const dutyJobName = (duty: Pick<Duty, "name">, at: number): string => `${duty.name}${DUTY_JOB}${runStamp(at)}`;
+export const isDutyJobName = (duty: Pick<Duty, "name">, name: string): boolean =>
+  name.startsWith(duty.name + DUTY_JOB) && /^\d{6}-\d{6}$/.test(name.slice(duty.name.length + DUTY_JOB.length));
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -394,7 +400,7 @@ export async function detailItems(detail: string, dutyId: string): Promise<Flagg
 
 /** Measures one run and writes its detail and findings files into `dir`. */
 export async function measure(input: {
-  duty: Duty; chat: { id: string; name: string }; dir: string; trigger: DutyTrigger; previous: readonly DutyRunRecord[]; board: ChatBoard | null;
+  duty: Duty; chat: { id: string; name: string }; dir: string; trigger: DutyTrigger; previous: readonly DutyRunRecord[]; past?: PastStreaks; board: ChatBoard | null;
   liveJob: (job: string) => boolean; boardApi: string; now?: number;
 } & PrecheckHooks): Promise<DutyRunResult> {
   const { duty, dir, trigger } = input;
@@ -440,7 +446,7 @@ export async function measure(input: {
     if (Object.keys(fixes).length) record.fixes = fixes;
     if (Object.keys(owners).length) record.owners = owners;
   }
-  const misses: MetricStreak[] = record.verdict === "missed" ? metricStreaks([record, ...previous]).filter(streak => counted.has(streak.key)) : [];
+  const misses: MetricStreak[] = record.verdict === "missed" ? metricStreaks([record, ...previous], input.past).filter(streak => counted.has(streak.key)) : [];
   const runNotes = [record.overrun ? `This run went over: ${overrunWords(record.overrun)}. Make the precheck faster or set its timeoutMs to what it needs.` : "",
     noN ? NO_N_LINE : "", noSample.length && !record.waitsOn ? zeroNLine(noSample) : ""].filter(Boolean).join("\n\n");
   let findings: string;

@@ -15,20 +15,20 @@ import { applyBoardOp, BOARD_PREFIX, emptyBoard, idsTop, needsGo, nextIds, parse
 import { snoozed, waitingAsks } from "../web/src/lib/api/shared/snooze.ts";
 import { newestAskFirst } from "../web/src/lib/api/shared/board-lists.ts";
 import { boardDelta, boardKey, boardStep } from "../web/src/lib/api/shared/board-delta.ts";
-import { CHECK_IN_DUTY_ID, morningTime, upsertDuty, verdictMetrics, type AfterMeasure, type Duty, type DutyRunRecord, type DutySchedule, type DutyTrigger } from "../web/src/lib/api/shared/chat-duties.ts";
-import { asAfter, clearPrecheck, detailItems, fixesOn, measure, measureAfter, newItemsText, replacedSection, runStamp, unheldMisses, type PrecheckLaunch } from "./duty-run.ts";
+import { CHECK_IN_DUTY, CHECK_IN_DUTY_ID, morningTime, upsertDuty, verdictMetrics, type AfterMeasure, type Duty, type DutyMetric, type DutyRunRecord, type DutySchedule, type DutyTrigger, type PastStreaks } from "../web/src/lib/api/shared/chat-duties.ts";
+import { asAfter, clearPrecheck, detailItems, dutyJobName, fixesOn, isDutyJobName, measure, measureAfter, newItemsText, replacedSection, runStamp, unheldMisses, type PrecheckLaunch } from "./duty-run.ts";
 import { beside, failedSection, givenTo, heldPastLimit, itemKey, runKeys, unseen, type RunItems } from "./duty-items.ts";
 import { sentMessages } from "./timeline.ts";
 import { closedFixes } from "../web/src/lib/api/shared/duty-fixes.ts";
 import { closedUntil, pushMisses } from "../../../legacy/prime/user-history/src/duty-push.ts";
 import { POOL_TICK_MS, poolDir, reservedWaits } from "../../../legacy/prime/user-history/src/chat-pool.ts";
-import { dutyCard, judgedRun, missStreak } from "../web/src/lib/api/shared/duty-card.ts";
+import { dutyCard, judgedRun, keepRuns, missStreak } from "../web/src/lib/api/shared/duty-card.ts";
 import type { ChatAgent } from "../web/src/lib/api/shared/types.ts";
 import { threadModel, type Agents } from "./agents.ts";
 import { agentFolderDir } from "./agent-folder.ts";
 import { BOARD_PUSH_EVERY_MS } from "./common-duties.ts";
 import { checkInDetail, checkInIdle, checkInJobBrief, checkInMeasure, checkInJobName, checkInPrecheck, checkInPrompt, datedName, planEveryMs, planHasOpenStep } from "./check-in-job.ts";
-import { isHostAway, type Host } from "./host/types.ts";
+import { isHostAway, type DurableThread, type Host } from "./host/types.ts";
 import { readJson, type Store } from "./store.ts";
 import type { BoardWriteStore } from "./board-writes-db.ts";
 import type { DutyStore } from "./duties-db.ts";
@@ -108,6 +108,8 @@ export type PendingPrecheck = { at: number; launch: PrecheckLaunch }
 export interface DutyFile {
   duties: Duty[]; runs: Record<string, DutyRunRecord[]>; pending?: Record<string, PendingPrecheck>; starts?: Record<string, DutyStart>; checkIn?: CheckInState;
   hidden?: number; lastId?: number;
+  /** Per duty id, its streaks through the runs that left `runs` (`Boards.keepRuns`). */
+  past?: Record<string, PastStreaks>;
 }
 /**
  * A duty job that did not start yet, per duty id, until a try lands (`startDutyJob`): pi-host refused its thread create or its brief's submit,
@@ -629,7 +631,6 @@ export class Boards {
     const prime = readJson<{ duties?: Duty[]; checkIn?: { lastRunAt?: number } }>(join(primeDir, "duties", `${primeId}.json`), {});
     const runs: Record<string, DutyRunRecord[]> = {};
     const runsFile = join(primeDir, "duties", `${primeId}.runs.jsonl`);
-    let runCount = 0;
     if (existsSync(runsFile)) {
       for (const line of readFileSync(runsFile, "utf8").split("\n")) {
         if (!line.trim()) continue;
@@ -640,19 +641,17 @@ export class Boards {
           continue;
         }
       }
-      for (const id of Object.keys(runs)) {
-        runs[id] = runs[id]!.sort((a, b) => b.at - a.at).slice(0, 20);
-        runCount += runs[id]!.length;
-      }
     }
     const everyMs = readJson<Record<string, { everyMs?: number }>>(join(primeDir, "check-in-settings.json"), {})[primeId]?.everyMs ?? null;
     const file = this.file(chat);
     file.duties = prime.duties ?? [];
     const kept = file.runs ?? {};
-    file.runs = Object.fromEntries([...file.duties.map(duty => duty.id), CHECK_IN_DUTY_ID].flatMap(id => {
+    file.runs = {};
+    delete file.past;
+    for (const { id, metrics } of [...file.duties, CHECK_IN_DUTY]) {
       const merged = new Map([...(runs[id] ?? []), ...(kept[id] ?? [])].map(run => [run.at, run] as const));
-      return merged.size ? [[id, [...merged.values()].sort((a, b) => b.at - a.at).slice(0, 20)]] : [];
-    }));
+      if (merged.size) Boards.keepRuns(file, id, [...merged.values()], metrics);
+    }
     file.checkIn = { everyMs: everyMs ?? file.checkIn?.everyMs ?? DEFAULT_CHECK_IN_MS, pausedUntil: null, lastAt: prime.checkIn?.lastRunAt ?? null };
     this.save(chat, file);
     // Each duty's precheck state (`<duty>.state.json`) carries what the last run saw, so the next run reads changes since then.
@@ -783,12 +782,13 @@ export class Boards {
     const chat = this.chatId(id);
     const file = this.peek(chat) ?? { duties: [], runs: {} };
     return file.duties.map(duty => {
-      const runs = [...(file.runs[duty.id] ?? [])].sort((a, b) => b.at - a.at).slice(0, 20);
+      const runs = [...(file.runs[duty.id] ?? [])].sort((a, b) => b.at - a.at);
+      const past = file.past?.[duty.id];
       const view: DutyView = {
         duty: { id: duty.id, name: duty.name, ownerWords: duty.ownerWords, goal: duty.goal, metrics: duty.metrics, status: duty.status, ...(duty.boardGoal ? { boardGoal: duty.boardGoal } : {}),
           ...(duty.firingCall ? { faultCall: { command: duty.firingCall, cwd: duty.precheck.cwd } } : {}) },
         schedule: duty.schedule, paused: duty.status === "paused", nextAt: duty.status === "paused" ? null : nextRun(duty.schedule, duty.lastRunAt ?? duty.createdAt),
-        running: this.dutyRuns.has(`${chat}/${duty.id}`), runs, priority: "normal",
+        running: this.dutyRuns.has(`${chat}/${duty.id}`), runs, ...(past ? { past } : {}), priority: "normal",
       };
       // A run skipped behind a job that still works measured nothing, so the card's last verdict is the newest run that did (`dutyState`).
       const newest = runs.find(run => run.verdict !== "skipped") ?? runs[0];
@@ -796,7 +796,7 @@ export class Boards {
       const waitingSince = this.accountWaits.get(`${chat}/${duty.id}`);
       return {
         ...view, card: dutyCard(view, agents),
-        last: newest && judged ? { verdict: judged.verdict, at: newest.at, streak: missStreak(runs, duty.metrics), afterJob: newest.after !== undefined } : null,
+        last: newest && judged ? { verdict: judged.verdict, at: newest.at, streak: missStreak(runs, duty.metrics, past), afterJob: newest.after !== undefined } : null,
         ...(waitingSince !== undefined ? { waitingForAccountSince: waitingSince } : {}),
       };
     });
@@ -853,6 +853,7 @@ export class Boards {
     file.lastId = dutyIdFloor(file);
     file.duties.splice(at, 1);
     delete file.runs[dutyId];
+    delete file.past?.[dutyId];
     delete file.pending?.[dutyId];
     delete file.starts?.[dutyId];
     this.save(chat, file);
@@ -910,6 +911,14 @@ export class Boards {
     return run;
   }
 
+  /** Writes a duty's runs into `file`, which the caller saves: the newest it keeps, and its streaks through the ones that leave (`keepRuns`). */
+  private static keepRuns(file: DutyFile, dutyId: string, runs: readonly DutyRunRecord[], metrics: readonly DutyMetric[]): DutyFile {
+    const kept = keepRuns(runs, metrics, file.past?.[dutyId]);
+    file.runs = { ...file.runs, [dutyId]: kept.runs };
+    if (kept.past) file.past = { ...file.past, [dutyId]: kept.past };
+    return file;
+  }
+
   /** Writes a duty's precheck at work, or with null clears it, into `file`, which the caller saves. */
   private static pend(file: DutyFile, dutyId: string, entry: PendingPrecheck | null): DutyFile {
     const pending = { ...file.pending };
@@ -944,7 +953,7 @@ export class Boards {
     const dir = join(this.dir(chat), "duties");
     const thread = this.threadOf(chat);
     const measured = await measure({
-      duty, chat: { id: chat, name: this.nameOf(chat) }, dir, trigger, previous: before.runs[dutyId] ?? [], board: await this.board(chat),
+      duty, chat: { id: chat, name: this.nameOf(chat) }, dir, trigger, previous: before.runs[dutyId] ?? [], ...(before.past?.[dutyId] ? { past: before.past[dutyId] } : {}), board: await this.board(chat),
       liveJob: job => working.has(job), boardApi: `${this.selfUrl}/api/threads/${thread}/board`, now: at, log: this.log, signal: this.stopping.signal,
       ...(resume ? { resume: resume.launch } : {}),
       launched: launch => this.save(chat, Boards.pend(this.file(chat), dutyId, { mode: "run", at, trigger, launch })),
@@ -981,7 +990,7 @@ export class Boards {
       const kept = this.file(chat).starts?.[dutyId];
       const made = resume?.job ?? (kept?.run === record.at ? kept.job : undefined);
       const job = await this.startDutyJob(chat, duty, {
-        run: record.at, name: `${duty.name} duty ${runStamp(record.at)}`, brief, ...(cwd ? { cwd } : {}), ...(made ? { job: made } : {}), failures: 0, retryAt: 0,
+        run: record.at, name: dutyJobName(duty, record.at), brief, ...(cwd ? { cwd } : {}), ...(made ? { job: made } : {}), failures: 0, retryAt: 0,
       });
       if (job) {
         record.job = job;
@@ -999,7 +1008,7 @@ export class Boards {
     if (newestJob && reading && !busy && (record.job || !working.has(newestJob.name))) {
       landAfter(after.runs[dutyId] ?? [], newestJob.id, reading);
     }
-    after.runs[dutyId] = [record, ...(after.runs[dutyId] ?? [])].sort((a, b) => b.at - a.at).slice(0, 20);
+    Boards.keepRuns(after, dutyId, [record, ...(after.runs[dutyId] ?? [])], duty.metrics);
     // Only this run's own precheck entry is cleared, with its files, so an entry another measure wrote keeps its files.
     const pending = after.pending?.[dutyId];
     const launch = pending?.mode === "run" && pending.at === at ? pending.launch : undefined;
@@ -1504,13 +1513,12 @@ export class Boards {
   }
 
   /**
-   * Adds a check-in run to the board's runs under `checkin`, newest first, keeping 20 as each duty does (`runDutyOnce`), the way Prime's chat
+   * Adds a check-in run to the board's runs under `checkin`, newest first, kept as each duty's are (`keepRuns`), the way Prime's chat
    * records a check-in run in the chat's runs file (chat-duty-run.ts `checkInRun`): every run, skipped, idle, started or failed to start, so a
    * late or missing check-in reads apart from a quiet one.
    */
   private static checkInRun(file: DutyFile, run: DutyRunRecord): DutyFile {
-    file.runs = { ...file.runs, [CHECK_IN_DUTY_ID]: [run, ...(file.runs?.[CHECK_IN_DUTY_ID] ?? [])].sort((a, b) => b.at - a.at).slice(0, 20) };
-    return file;
+    return Boards.keepRuns(file, CHECK_IN_DUTY_ID, [run, ...(file.runs?.[CHECK_IN_DUTY_ID] ?? [])], CHECK_IN_DUTY.metrics);
   }
 
   /** The check-in run going per board (`runCheckIn`), so a tick while one starts its job starts no second. */
@@ -1643,8 +1651,45 @@ export class Boards {
     }
   }
 
-  /** The check-in jobs whose archive is being checked now (`archiveCheckIn`), so a tick checks each once. */
+  /** The jobs whose archive is going now (`archiveCheckIn`, `archiveFailedJobs`), so a tick starts each once. */
   private readonly archiving = new Set<string>();
+
+  /** Each chat's root jobs whose thread failed and is still listed. A job from before its chat had an agent record names the work thread as its parent. */
+  private failedJobs(): Map<string, DurableThread[]> {
+    const failed = new Map<string, DurableThread[]>();
+    for (const row of this.threads.threadsList()) {
+      if (row.status !== "failed" || row.archived) continue;
+      const meta = this.threads.meta(row.id);
+      if (meta.kind !== "job" || !meta.parent) continue;
+      const chat = this.chatId(meta.parent);
+      failed.set(chat, [...(failed.get(chat) ?? []), row]);
+    }
+    return failed;
+  }
+
+  /**
+   * Archives a duty's failed jobs once a later job of the duty has ended, so the Jobs list and Settings > Hosts > Failed keep a failed duty
+   * job only while no later job of its duty has ended. A job has ended when a run that names it holds its after-job measure (`afterJob`),
+   * and a job is the duty's by a run that names it or by its name (`isDutyJobName`), since its run leaves the kept runs. On 11-29 Failed
+   * still listed 30 duty jobs of seo, vent, chrome extension and mcp that failed on pi-pool token errors from 11-10 to 11-16.
+   */
+  private async archiveFailedJobs(chat: string, duty: Duty, runs: readonly DutyRunRecord[], failed: readonly DurableThread[]): Promise<void> {
+    const ended = [...runs].sort((a, b) => b.at - a.at).find(run => run.job && run.after);
+    if (!ended) return;
+    const named = new Set(runs.flatMap(run => run.job ? [run.job.id] : []));
+    for (const row of failed) {
+      if (row.id === ended.job!.id || row.createdAt >= ended.at || this.archiving.has(row.id) || !(named.has(row.id) || isDutyJobName(duty, row.name))) continue;
+      this.archiving.add(row.id);
+      try {
+        this.threads.put(await this.host.set(row.id, { archived: true }));
+        this.log(`duty ${chat.slice(0, 8)}/${duty.id}: archived its failed job ${row.name}, since its later job ${ended.job!.name} has ended`);
+      } catch (error) {
+        this.log(`duty ${chat.slice(0, 8)}/${duty.id}: archiving its failed job ${row.name} failed: ${String(error)}`);
+      } finally {
+        this.archiving.delete(row.id);
+      }
+    }
+  }
 
   /**
    * Archives a check-in job that reported and has ended (`jobEnded`), as Prime's chat archives a duty job at its end ("duty_job_end"), so the
@@ -1726,8 +1771,10 @@ export class Boards {
   async tick(now = Date.now()): Promise<void> {
     let working: ReadonlySet<string> | undefined;
     const workingNow = () => (working ??= this.workingNow());
+    const failedJobs = this.failedJobs();
     for (const chat of this.chats()) {
       const file = this.kept(chat);
+      const failed = failedJobs.get(chat);
       const state = this.checkInState(chat, file);
       const last = state?.job;
       // A check-in job's report that a restart of this server cut off goes now, under the same request id, so it lands once.
@@ -1748,6 +1795,7 @@ export class Boards {
         const start = file.starts?.[duty.id];
         if (start && start.retryAt <= now) void this.retryDutyStart(chat, duty.id);
         void this.afterJob(chat, duty.id);
+        if (failed) void this.archiveFailedJobs(chat, duty, file.runs[duty.id] ?? [], failed);
         void this.readAccountWait(chat, duty.id, file.runs[duty.id] ?? [], workingNow);
         if (duty.status !== "active" || this.afters.has(`${chat}/${duty.id}`)) continue;
         if (nextRun(duty.schedule, duty.lastRunAt ?? duty.createdAt) > now) void this.pushDuty(chat, duty, now, workingNow);

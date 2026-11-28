@@ -17,7 +17,7 @@ import { test } from "node:test";
 import type { Duty, DutyRunRecord } from "../../web/src/lib/api/shared/chat-duties.ts";
 import type { DutyFile } from "../../server/boards.ts";
 import { failedSection } from "../../server/duty-items.ts";
-import { FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
+import { FIXTURE_AGENTS as agents, FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
 import type { FixtureHost } from "../../server/host/fixture.ts";
 import { start, until, type Running } from "./helpers.ts";
 
@@ -36,6 +36,8 @@ async function seed(s: Running, work: string, job: string): Promise<void> {
     duty: "d1", at: now - 13 * HOUR, slot: now - 13 * HOUR, trigger: "schedule", ms: 900, verdict: "missed", metrics: { up: { value: 90, target: 99, op: ">=", met: false } }, summary: "up 90",
     job: { id: job, name: "Duty d1 job" },
   };
+  // The duty runner files each job it makes under its agent (`startDutyJob`).
+  s.app.store.state.threads[job] = { kind: "job", parent: agents.vent };
   await s.app.threads.refresh();
   await s.app.boards.saveDuties(ids.vent, { duties: [duty], runs: { d1: [missed] } } as DutyFile);
 }
@@ -69,7 +71,32 @@ test("a red duty whose job failed gets its after-job measure and then its push r
   const brief = host.threadsById.get(pushed!.job!.id)!.entries.flatMap(entry => entry.model ?? []).map(message => typeof message.content === "string" ? message.content
     : message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("")).find(text => text.includes("# The Duty d1 duty"));
   assert.match(brief!, /## The job before you\n\nThe duty's last job, "Duty d1 job", failed: The model call failed: overloaded \(fixture\)\. It may have stopped in the middle of a fix/);
-  assert.equal(host.threadsById.get("job-failed")!.row.archived, false, "the failed job stays listed");
+  assert.equal(host.threadsById.get("job-failed")!.row.archived, false, "the failed job stays listed while no later job has ended");
+}));
+
+test("a failed duty job leaves the lists once a later job of its duty has ended", () => withServer(async (s, work) => {
+  const host = s.host as FixtureHost;
+  const day = 24 * HOUR;
+  const failed = (id: string, name: string, createdAt: number, parent: string = agents.vent) => {
+    host.addThread({ id, name, status: "failed", createdAt });
+    s.app.store.state.threads[id] = { kind: "job", parent };
+  };
+  failed("job-failed", "Duty d1 job", now - 13 * HOUR);
+  // A job whose run left the kept runs is the duty's by its name, and one from before the agent's record names the work thread as its parent.
+  failed("job-failed-before", "Duty d1 duty 261110-090000", now - 19 * day, ids.vent);
+  failed("job-failed-other", "Duty d10 duty 261110-090000", now - 19 * day);
+  failed("job-failed-since", "Duty d1 duty 261129-090000", now - HOUR / 2);
+  host.addThread({ id: "job-ended", name: "Duty d1 duty 261129-080000", createdAt: now - HOUR });
+  await seed(s, work, "job-failed");
+  const file = s.app.boards.dutyFile(ids.vent) as DutyFile;
+  const met = { up: { value: 100, target: 99, op: ">=" as const, met: true } };
+  file.runs.d1 = [{ ...file.runs.d1![0]!, at: now - HOUR, slot: now - HOUR, job: { id: "job-ended", name: "Duty d1 duty 261129-080000" }, after: { at: now - HOUR / 2, verdict: "met", metrics: met, summary: "up 100" } }, ...file.runs.d1!];
+  await s.app.boards.saveDuties(ids.vent, file);
+  const listed = () => ["job-failed", "job-failed-before", "job-failed-other", "job-failed-since", "job-ended"].filter(id => !host.threadsById.get(id)!.row.archived);
+
+  await s.app.boards.tick();
+  await until(() => Promise.resolve(listed()), ids => ids.length === 3);
+  assert.deepEqual(listed(), ["job-failed-other", "job-failed-since", "job-ended"], "a failed job of another duty, one made after the job that ended, and the ended job stay");
 }));
 
 test("a due run whose pool read fails leaves a job past its limit in place", () => withServer(async (s, work) => {

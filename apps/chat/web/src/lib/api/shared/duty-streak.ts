@@ -1,4 +1,4 @@
-import { headlineMetric, type DutyMetric, type DutyRunRecord, type FixLink, type MetricResult } from "./chat-duties.ts";
+import { headlineMetric, type DutyMetric, type DutyRunRecord, type FixLink, type MetricResult, type PastStreaks } from "./chat-duties.ts";
 
 /**
  * Miss streaks per metric, read from a duty's runs. A run's verdict is its measure after its own job ended when it has one (`effectiveRun`),
@@ -60,7 +60,7 @@ export function newestReading(runs: readonly DutyRunRecord[]): DutyRunRecord | u
   }
   return best;
 }
-const gap = (result: MetricResult): number => Math.abs(result.value - result.target);
+const gap = (result: Pick<MetricResult, "value" | "target">): number => Math.abs(result.value - result.target);
 
 /**
  * The measured runs a streak counts, newest first: each met or missed run except an older one whose job was cut (`DutyRunRecord.cut`). A cut
@@ -179,8 +179,8 @@ export function fixStepStreak(runs: readonly DutyRunRecord[], key: string, step:
   return { misses, moved: misses > 0 && gap(named[0]!) < gap(named[misses - 1]!), ...from };
 }
 
-/** The current miss streak of every metric the newest measured run missed, from runs newest first. */
-export function metricStreaks(runs: readonly DutyRunRecord[]): MetricStreak[] {
+/** The current miss streak of every metric the newest measured run missed, from runs newest first and the streaks before them (`PastStreaks`). */
+export function metricStreaks(runs: readonly DutyRunRecord[], past?: PastStreaks): MetricStreak[] {
   const ordered = streakRuns(runs);
   const newest = ordered[0];
   if (!newest) return [];
@@ -197,13 +197,14 @@ export function metricStreaks(runs: readonly DutyRunRecord[]): MetricStreak[] {
       oldest = found;
       since = run.at;
     }
-    const misses = streak.length;
-    const moved = gap(result) < gap(oldest);
+    const before = streak.length === ordered.length ? past?.metrics[key] : undefined;
+    const misses = streak.length + (before?.misses ?? 0);
+    const moved = gap(result) < gap(before ?? oldest);
     const fix = newest.fixes?.[key];
     const judged = fix ? fixMisses(streak, key, fix) : misses;
     const previous = runs.filter(measured).find(run => run.at < newest.at);
     const quiet = result.lastEventAt !== undefined && previous !== undefined && result.lastEventAt < previous.at;
-    streaks.push({ key, misses, moved, since, value: result.value, target: result.target, op: result.op, ...(fix ? { fix } : {}),
+    streaks.push({ key, misses, moved, since: before?.since ?? since, value: result.value, target: result.target, op: result.op, ...(fix ? { fix } : {}),
       ...(quiet ? { quietSince: result.lastEventAt } : {}), ...(result.windowMs !== undefined ? { windowMs: result.windowMs } : {}),
       ...(result.lastEventAt !== undefined ? { lastEventAt: result.lastEventAt } : {}), stuck: judged >= CHANGE_APPROACH_MISSES && !moved && !quiet });
   }

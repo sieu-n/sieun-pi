@@ -221,6 +221,16 @@ export interface DutyRunRecord {
   keptAt?: number;
 }
 /**
+ * A duty's streaks through the runs it no longer keeps (`keepRuns` in duty-card.ts), so a streak that reaches the oldest kept run goes on
+ * through them: `missed` is the counted runs in a row that missed, ending at the newest run that left, and `metrics` holds, per metric that
+ * missed in a row there, how many runs, with the time, value and target of the first. Until 11-29 a streak read only the 20 kept runs: agent
+ * factory's d2 read "off target 20 runs in a row" from its 20th miss on, and each brief said "missed 20 runs in a row".
+ */
+export interface PastStreaks {
+  missed: number;
+  metrics: Record<string, { misses: number; since: number; value: number; target: number }>;
+}
+/**
  * How a duty job was cut: its last turn failed on the model call, on a pi-pool wait or a provider error, and nothing came after it
  * (`readJobCut` in src/chat-duty-job.ts). `at` is when that turn failed, `provider` the provider whose pool the rerun waits for, and `slotAt`
  * the slot pi-pool gave the job when the error names one. On 10-19 check-in 01a1521d of "Twitch gaps" got "this session waits for its slot at
@@ -252,6 +262,8 @@ export type DutyCard = Pick<Duty, "id" | "name" | "ownerWords" | "goal" | "metri
  */
 export interface DutyView {
   duty: DutyCard; builtin?: "checkin"; schedule: DutySchedule; paused: boolean; nextAt: number | null; running: boolean; runs: DutyRunRecord[];
+  /** The duty's streaks through the runs before `runs`, when a run left them (`keepRuns`). */
+  past?: PastStreaks;
   /** The chat's pool class from its sidebar label (`chatPoolPriority`): it picks the duty's morning band. Its duty job runs low, and a check-in or Wiki dream job normal. */
   priority: PoolPriority;
 }

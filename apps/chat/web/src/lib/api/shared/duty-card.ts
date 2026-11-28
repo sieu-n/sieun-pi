@@ -1,4 +1,4 @@
-import { type DutyMetric, type DutyRunRecord, type DutyView, type FixLink, MAX_DUTY_METRICS, shapeNote, verdictMetrics } from "./chat-duties.ts";
+import { type DutyMetric, type DutyRunRecord, type DutyView, type FixLink, MAX_DUTY_METRICS, type PastStreaks, shapeNote, verdictMetrics } from "./chat-duties.ts";
 import { effectiveRun, metricStreaks, streakRuns } from "./duty-streak.ts";
 import type { ChatAgent } from "./types.ts";
 import { headlineLabel, metricText } from "./duty-cadence.ts";
@@ -78,12 +78,38 @@ export function dutyState(view: DutyView): DutyState {
 
 const measured = (run: DutyRunRecord): boolean => { const verdict = effectiveRun(run).verdict; return verdict === "met" || verdict === "missed"; };
 
-/** Counted runs in a row (`streakRuns`) whose counted metrics, after their job, came up short. */
-export const missStreak = (runs: readonly DutyRunRecord[], metrics: readonly DutyMetric[]): number => {
+/** Counted runs in a row (`streakRuns`) whose counted metrics, after their job, came up short, through the runs before them (`PastStreaks`). */
+export const missStreak = (runs: readonly DutyRunRecord[], metrics: readonly DutyMetric[], past?: PastStreaks): number => {
   let count = 0;
-  for (const run of streakRuns(runs)) { if (judgedRun(run, metrics).verdict !== "missed") break; count += 1; }
-  return count;
+  for (const run of streakRuns(runs)) { if (judgedRun(run, metrics).verdict !== "missed") return count; count += 1; }
+  return count + (past?.missed ?? 0);
 };
+
+/** How many runs a duty keeps, the newest. The detail of an older run stays in its files in the duty's folder. */
+export const KEPT_RUNS = 20;
+
+/**
+ * The runs a duty keeps, the newest `KEPT_RUNS` newest first, and its streaks through the runs that leave (`PastStreaks`). Each run that
+ * leaves, oldest first, adds to the streaks it missed and ends the ones it met, judged after its job (`judgedRun`, `effectiveRun`). A
+ * skipped, failed or cut run that leaves changes no streak, as none counts in `streakRuns`.
+ */
+export function keepRuns(runs: readonly DutyRunRecord[], metrics: readonly DutyMetric[], past?: PastStreaks): { runs: DutyRunRecord[]; past?: PastStreaks } {
+  const ordered = [...runs].sort((a, b) => b.at - a.at);
+  let streaks = past;
+  for (const run of ordered.slice(KEPT_RUNS).reverse()) {
+    if (!measured(run) || run.cut) continue;
+    const before = streaks;
+    streaks = {
+      missed: judgedRun(run, metrics).verdict === "missed" ? (before?.missed ?? 0) + 1 : 0,
+      metrics: Object.fromEntries(Object.entries(effectiveRun(run).metrics).flatMap(([key, result]) => {
+        if (result.met) return [];
+        const first = before?.metrics[key] ?? { misses: 0, since: run.at, value: result.value, target: result.target };
+        return [[key, { ...first, misses: first.misses + 1 }]];
+      })),
+    };
+  }
+  return { runs: ordered.slice(0, KEPT_RUNS), ...(streaks ? { past: streaks } : {}) };
+}
 
 /** "This duty has 38 metrics, over the target of one headline and 3 more. Its chat should rework it." */
 function shapeLine(metrics: readonly DutyMetric[]): string | null {
@@ -100,7 +126,7 @@ const missText = (metric: DutyMetric, value: number): string =>
 export function dutyCard(view: DutyView, agents: readonly ChatAgent[]): DutyCardModel {
   const metrics = verdictMetrics(view.duty.metrics);
   const headlineMetric = metrics[0]?.headline ? metrics[0] : undefined;
-  const streaks = new Map(metricStreaks(view.runs).map(streak => [streak.key, streak]));
+  const streaks = new Map(metricStreaks(view.runs, view.past).map(streak => [streak.key, streak]));
   const last = view.runs.find(measured);
   const results = last ? effectiveRun(last).metrics : {};
   const lines = new Map<string, MissLine>();
@@ -115,7 +141,7 @@ export function dutyCard(view: DutyView, agents: readonly ChatAgent[]): DutyCard
     headlineMiss: headlineMetric ? lines.get(headlineMetric.key) ?? null : null,
     misses: others.flatMap(metric => lines.get(metric.key) ?? []),
     onTarget: others.filter(metric => results[metric.key]?.met === true).map(metric => metric.label),
-    streak: missStreak(view.runs, view.duty.metrics),
+    streak: missStreak(view.runs, view.duty.metrics, view.past),
     job: newestJob ? { id: newestJob.id, name: newestJob.name, live: jobLive(newestJob.name, agents) } : null,
     shape: shapeLine(view.duty.metrics),
   };
