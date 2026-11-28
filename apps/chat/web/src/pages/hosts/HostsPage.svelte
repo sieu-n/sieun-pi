@@ -125,7 +125,7 @@
               <span class="count right">
                 {#if host.piHost.state === "absent"}<span class="of">No pi-host</span>
                 {:else if machine && state.text}<span class="problem" use:tooltip={state.tip}>{state.text}</span>
-                {:else}<span class="num" use:tooltip={tests ? `Plus ${tests} test ${tests === 1 ? "thread" : "threads"}` : null}>{real}</span>{#if working}<span class="of working">· {working} working</span>{/if}{#if paused}<span class="of" data-testid="host-paused-{host.name}">· {paused} paused</span>{/if}{/if}
+                {:else}<span class="num" use:tooltip={tests ? `Plus ${tests} test ${tests === 1 ? "thread" : "threads"}` : null}>{real}</span>{#if working}<span class="of runs">· {working} working</span>{/if}{#if paused}<span class="of runs" data-testid="host-paused-{host.name}">· {paused} paused</span>{/if}{/if}
               </span>
             </button>
           {/each}
@@ -162,7 +162,7 @@
   .cpu .num { min-width: 3ch; }
   .spark { flex: 1; min-width: 0; max-width: 96px; height: 18px; }
   .spark .base { stroke: var(--border-standard); stroke-width: 1; }
-  .working { margin-left: 4px; }
+  .runs { margin-left: 4px; }
   .spark polyline { fill: none; stroke: var(--text-subtle); stroke-width: 1.25; stroke-linejoin: round; }
   .mem { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
   .bar { flex: 1; min-width: 32px; max-width: 120px; height: 4px; border-radius: var(--radius-pill); background: var(--affordance-subtle); overflow: hidden; }
