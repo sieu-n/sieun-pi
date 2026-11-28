@@ -23,7 +23,7 @@
   import { search } from "./search.svelte";
   import { sidePanel } from "./side-panel.svelte";
   import { styleWikiFrame } from "./wiki-embed";
-  import { createPage, deletePage, editable, loadStored, restorePage, type StoredPage, runsScript, sharesOf, shortError, showShares, startEditing, titleFromPath, wikiHref, writePage, type Editing } from "./wiki-page";
+  import { createPage, deletePage, editable, hydrated, loadStored, restorePage, type StoredPage, runsScript, sharesOf, shortError, showShares, startEditing, titleFromPath, wikiHref, writePage, type Editing } from "./wiki-page";
   import EmptyState from "$lib/ui/EmptyState.svelte";
   import Menu from "$lib/ui/Menu.svelte";
   import type { MenuEntry } from "$lib/ui/menu";
@@ -125,7 +125,8 @@
     const path = framePath ?? wikiPath;
     if (!path || !frameDoc || editing) return;
     const doc = frameDoc;
-    const page = await loadStored(path);
+    // The edit changes the wiki's own tree, so it waits for the wiki app to hydrate (`hydrated`).
+    const [page] = await Promise.all([loadStored(path), hydrated(doc)]);
     if (!page) return void toast.error("Could not read this page to edit it");
     if (runsScript(page.body)) {
       toast.show("This page runs scripts, so it edits in the wiki's own editor", { action: { label: "Open editor", run: () => window.open(wikiHref(`edit/${page.path}`), "_blank", "noopener") } });
@@ -234,8 +235,9 @@
 
   /** The "Shared in" card in the page's side rail: each post that links the page, with its place, author and time. */
   let shares = $state<{ doc: Document; list: WikiShare[] } | null>(null);
+  /** The card goes into the wiki's own rail, so it too waits for the wiki app to hydrate. */
   async function loadShares(doc: Document, path: string) {
-    const list = await sharesOf(path);
+    const [list] = await Promise.all([sharesOf(path), hydrated(doc)]);
     if (doc === frameDoc) shares = { doc, list };
   }
   // Drawn again when the room and agent names load, which can come after the shares.

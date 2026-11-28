@@ -163,6 +163,25 @@ export function startEditing(doc: Document, page: StoredPage, on: { save: () => 
   };
 }
 
+/**
+ * Settles once the wiki app in a frame's document has hydrated, which its layout marks on the root element (apps/wiki
+ * `src/routes/+layout.svelte`). The frame's load event comes before that, and a node added in between ends the hydration: the app
+ * draws the page again without the node, so the "Shared in" card was gone whenever its answer came first.
+ */
+export function hydrated(doc: Document): Promise<void> {
+  const root = doc.documentElement;
+  const done = (): boolean => root.dataset.hydrated !== undefined;
+  if (done()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (!done()) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(root, { attributes: true, attributeFilter: ["data-hydrated"] });
+  });
+}
+
 /** The posts that link the page, newest first; none when the server cannot say. */
 export async function sharesOf(path: string): Promise<WikiShare[]> {
   const res = await fetch(`/api/pages/shared?path=${encodeURIComponent(path)}`).catch(() => null);

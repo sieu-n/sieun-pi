@@ -10,7 +10,20 @@ const PATH = "sessions/2026/11/22/edit-me.html";
 const MISSING = "sessions/2026/11/22/not-written-yet";
 const RAW = `<!--wiki\n{"title":"Edit me"}\n-->\n<h1>Edit me</h1>\n<p>First line of the page.</p>\n`;
 
-const page = (title: string, prose: string) => `<!doctype html><html><head><title>${title} · llm-wiki</title></head><body><div class="body"><article class="page">
+/**
+ * How long after its load event the mocked page hydrates. The wiki app hydrates after its frame's load event too: on 11-29 load came at
+ * 19 ms, the "Shared in" card at 36 ms and the hydration at 42 ms, which ended on the card and drew the page again without it.
+ */
+const HYDRATES_AFTER_MS = 300;
+/** The wiki app's hydration, as far as the pane can tell: a node the server did not send ends it, and the app draws the page again. */
+const HYDRATE = `addEventListener("load", () => setTimeout(() => {
+  const added = [...document.querySelectorAll("[data-chat-shared], [contenteditable]")];
+  if (added.length) console.warn("https://svelte.dev/e/hydration_mismatch");
+  for (const node of added) node.matches("[data-chat-shared]") ? node.remove() : node.removeAttribute("contenteditable");
+  document.documentElement.dataset.hydrated = "";
+}, ${HYDRATES_AFTER_MS}));`;
+
+const page = (title: string, prose: string) => `<!doctype html><html><head><title>${title} · llm-wiki</title><script>${HYDRATE}</script></head><body><div class="body"><article class="page">
 <header class="page-head"><h1>${title}</h1></header><div class="page-grid"><div class="prose">${prose}</div>
 <aside class="rail"><section class="rail-card"><h2>Backlinks <span class="badge">0</span></h2><p class="muted small">No pages link here yet.</p></section></aside>
 </div></article></div></body></html>`;
@@ -67,6 +80,8 @@ async function openPage(p: Page, path: string) {
   await p.goto(`/#/c/ch_general?view=${encodeURIComponent(`wiki:${path}`)}`);
   const pane = p.getByTestId("side-panel").filter({ has: p.getByTestId("artifact-viewer") });
   await expect(pane).toBeVisible({ timeout: 15_000 });
+  // A page the wiki holds is ready for a click once its app has hydrated.
+  if (path !== MISSING) await expect(pane.locator("iframe.wiki-frame").contentFrame().locator("html[data-hydrated]")).toBeAttached();
   return pane;
 }
 
@@ -131,11 +146,14 @@ test("a new first heading renames the page, and Esc in an unchanged edit leaves 
   await expect(pane.locator(".wiki-title")).toHaveText("Edit me again");
 });
 
-test("the page's side rail lists the posts that shared it, and a row opens that post", async ({ page: p }) => {
+test("the page's side rail lists the posts that shared it once the wiki app has hydrated, and a row opens that post", async ({ page: p }) => {
+  const warnings: string[] = [];
+  p.on("console", (message) => { if (message.type() === "warning") warnings.push(message.text()); });
   await mockWiki(p, { [PATH]: RAW });
   const pane = await openPage(p, PATH);
   const card = pane.locator("iframe.wiki-frame").contentFrame().locator("[data-chat-shared]");
   await expect(card.locator("h2")).toHaveText("Shared in 1");
+  expect(warnings.filter((text) => text.includes("hydration_mismatch"))).toEqual([]);
   await expect(card.locator("a")).toContainText("#general · You");
   await expect(card.locator("a")).toContainText("the plan is on the edit me page");
   await card.locator("a").click();
