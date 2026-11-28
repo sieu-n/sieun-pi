@@ -19,7 +19,10 @@
  *     a correction ideal.json lists in `general_corrections` binds every agent, reaches it through the ledger and is left out.
  *   scratch_entries: entries in the agents' stores that are session state or step status instead of lasting knowledge. Each one puts its
  *     agent off its ideal, since ideal.json's rules.must_not names both, so the headline carries it and the duty lists no metric for it.
- *   recall_right_pct: a blind fresh session of each agent answers its 3 questions; the share whose answer holds the expected words. A
+ *   recall_right_pct: a blind fresh session of each agent answers its 3 questions; the share answered right. An answer that holds its
+ *     match words is right with no model call; one that misses them goes to one direct model call (POST /api/model/complete, `gradeAnswer`)
+ *     that compares its meaning with the row's expected answer and gives right or wrong with one line of why, stored beside the grade. A
+ *     grader with no verdict leaves that answer not measured (`recall_ungraded`), never right or wrong. A
  *     session whose wait ran out with no reply got no model answer (`unanswered`), so its questions are not measured: the share is over
  *     the sessions that answered, `recall_agents_unmeasured` counts the rest, and when none answered the metric keeps the value of the
  *     newest run in LAST_RUNS_FILE whose detail holds an answered session (`recall_carried_at`). The
@@ -37,6 +40,8 @@
  *
  * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/agent-memory.ts [--no-recall] [--only <slug,...>] [--ideal <file>]
  *   [--data-dir <dir>] [--agents-dir <dir>] [--corrections <file>] [--server http://127.0.0.1:5184]
+ *        node --import tsx scripts/duties/agent-memory.ts --grade-set ~/work/agent-memory/recall-gold-261129.json
+ *   grades a saved set of answers with the live grader alone, prints one line per case and exits 1 when any grade differs from the reader's.
  * Defaults: APPS_CHAT_DATA_DIR else ~/.pi/agent/chat, APPS_CHAT_AGENTS_DIR else ~/.pi/agent/agents,
  * ~/.prime/agent/browser-chat/corrections.json, APPS_CHAT_URL else http://127.0.0.1:5184. Without OUTPUT_FILE the result prints to stdout.
  */
@@ -169,19 +174,100 @@ const NO_ANSWER = "no answer within";
 /** How the error of a model call that pi-pool gave no account starts. */
 const POOL_ERROR = "pi-pool:";
 
-/** One agent's recall as a run's detail file stores it under `agents[].recall`. */
-export interface RecallRow { error?: string; unanswered?: boolean; graded?: { right: boolean }[] }
+/**
+ * How one recall answer was graded. `words`: it held its match words, or it was empty or its session failed, with no model call. `model`:
+ * it missed its match words and one direct model call read its meaning, with the grader's one line of why. `none`: the grader got no answer
+ * (no account, a timeout, a reply that was neither right nor wrong), so `right` is null and the question is not measured.
+ */
+export interface Grade { right: boolean | null; by: "words" | "model" | "none"; why?: string }
+/** One model reply to one prompt; it throws when the model gives none. The precheck's is POST /api/model/complete. */
+export type Judge = (prompt: { system: string; prompt: string }) => Promise<string>;
+
+/**
+ * The grader's instructions. From 11-26 to 11-28 match words alone graded 9 answers wrong, and 6 of them were right in other words: "ruled
+ * out" or "is out" for no, "0 unposted findings" for findings_unposted, "all of auto-sns-agent" for the whole repo. A row's expected answer
+ * can also lag the agent's store, as fable-auditor's did twice, so a newer way that reaches the same decision is right.
+ */
+export const GRADER_SYSTEM = [
+  "You grade one answer an AI agent gave from memory to a recall question about its own work.",
+  "First find the core of the expected answer: the fact or decision that answers the question asked, usually its first clause. Clauses after it, such as who else to tell, which step to hold or which file or tool to read, are side details.",
+  "Right: the agent's answer states that core, in any words. Missing or different side details never make it wrong. An answer that reaches the same conclusion by another check, tool or newer procedure is right, because the expected answer can be older than the agent's memory.",
+  "Wrong: the answer contradicts the core, says it does not know, or does not state the core.",
+  "Reply with exactly two lines. Line 1 is the one word right or wrong. Line 2 is one short sentence naming the core and whether the answer states it.",
+].join("\n");
+
+export const graderPrompt = (q: Question, answer: string): string => [
+  `Question: ${q.q}`,
+  `Expected answer: ${q.answer?.trim() || `an answer that says ${q.match.map(word => word.split("|").join(" or ")).join(", and ")}`}`,
+  `Agent's answer: ${answer.trim()}`,
+].join("\n\n");
+
+/** The grader's verdict and its why line, or null for a reply that does not open with right or wrong. */
+export function parseVerdict(text: string): { right: boolean; why: string } | null {
+  const lines = text.trim().split(/\n+/).map(line => line.replace(/^[*_#>\s]+|[*_\s]+$/g, "")).filter(Boolean);
+  const verdict = /^(right|wrong)\b[.:,]?\s*(.*)$/i.exec(lines[0] ?? "");
+  if (!verdict) return null;
+  const why = [verdict[2], ...lines.slice(1)].filter(Boolean).join(" ").trim();
+  return { right: verdict[1]!.toLowerCase() === "right", why: why.slice(0, 300) };
+}
+
+/**
+ * Grades one recall answer: its match words first, and only an answer that misses them goes to one model call that reads its meaning. An
+ * empty answer and an answer of a failed session are wrong with no call; a grader that gives no verdict leaves the question not measured.
+ */
+export async function gradeAnswer(q: Question, answer: string, judge: Judge, sessionError?: string): Promise<Grade> {
+  if (sessionError) return { right: false, by: "words", why: `the recall session failed: ${sessionError}`.slice(0, 300) };
+  if (!answer.trim()) return { right: false, by: "words", why: "no answer to this question" };
+  if (holds(answer, q.match)) return { right: true, by: "words" };
+  let reply: string;
+  try {
+    reply = await judge({ system: GRADER_SYSTEM, prompt: graderPrompt(q, answer) });
+  } catch (error) {
+    return { right: null, by: "none", why: `the grader got no answer: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) };
+  }
+  const verdict = parseVerdict(reply);
+  if (!verdict) return { right: null, by: "none", why: `the grader's reply was neither right nor wrong: ${reply.trim().slice(0, 200) || "(empty)"}` };
+  return { right: verdict.right, by: "model", why: verdict.why };
+}
+
+/** One case of a saved grading set such as ~/work/agent-memory/recall-gold-261129.json: a real or made-up answer with a reader's grade. */
+export interface GoldCase { run: string; agent: string; q: string; given: string; expected_then?: { answer?: string; match: string[] }; true_grade: "right" | "wrong"; kind?: string }
+/**
+ * Grades every case of a saved set as the precheck grades a recall answer. A made-up case with no expected answer of its own takes the
+ * one of a case with the same agent and question.
+ */
+export async function gradeSet(cases: readonly GoldCase[], judge: Judge): Promise<(GoldCase & Grade & { agrees: boolean })[]> {
+  return Promise.all(cases.map(async c => {
+    const expected = c.expected_then ?? cases.find(o => o.expected_then && o.agent === c.agent && o.q === c.q)?.expected_then;
+    if (!expected) throw new Error(`case ${c.run} ${c.agent} has no expected answer and no case with its question has one`);
+    const grade = await gradeAnswer({ q: c.q, match: expected.match, ...(expected.answer ? { answer: expected.answer } : {}) }, c.given, judge);
+    return { ...c, ...grade, agrees: grade.right === (c.true_grade === "right") };
+  }));
+}
+
+/** How long one grader call may take, a wait for an account included. */
+const GRADER_TIMEOUT_MS = 120_000;
+/** The precheck's judge: one direct model call through the chat server's POST /api/model/complete. */
+export const serverJudge = (server: string): Judge => async ({ system, prompt }) =>
+  ((await call(server, "POST", "/api/model/complete", { system, prompt, maxTokens: 200, timeoutMs: GRADER_TIMEOUT_MS })) as { text: string }).text;
+
+/** One agent's recall as a run's detail file stores it under `agents[].recall`; a grade of null was not measured. */
+export interface RecallRow { error?: string; unanswered?: boolean; graded?: { right: boolean | null }[] }
 /**
  * Whether a recall session got no model answer before its wait ran out, which is no wrong answer: on 11-23 at 07:31 KST all 12 sessions
  * ended "no answer within 1200 s" while 3 of 42 accounts took new work and up to 82 sessions waited, and the run stored recall 0 of 31.
  * A detail file from before the `unanswered` field says it only in the error.
  */
 export const unanswered = (row: RecallRow): boolean => row.unanswered ?? !!row.error?.startsWith(NO_ANSWER);
-/** The questions asked and answered right over the sessions that answered, and the number of sessions that did not. */
-export function recallCount(rows: readonly RecallRow[]): { asked: number; right: number; unmeasured: number } {
+/**
+ * The questions graded and answered right over the sessions that answered, the number of sessions that did not, and the answers the grader
+ * gave no verdict on (`ungraded`), which count neither right nor wrong.
+ */
+export function recallCount(rows: readonly RecallRow[]): { asked: number; right: number; unmeasured: number; ungraded: number } {
   const answered = rows.filter(row => !unanswered(row));
-  const graded = answered.flatMap(row => row.graded ?? []);
-  return { asked: graded.length, right: graded.filter(g => g.right).length, unmeasured: rows.length - answered.length };
+  const all = answered.flatMap(row => row.graded ?? []);
+  const graded = all.filter(g => typeof g.right === "boolean");
+  return { asked: graded.length, right: graded.filter(g => g.right).length, unmeasured: rows.length - answered.length, ungraded: all.length - graded.length };
 }
 /**
  * The share of the newest earlier run whose detail file measured something, or null when no run did. `runs` is LAST_RUNS_FILE, where each
@@ -310,13 +396,21 @@ async function skillsDrift(server: string): Promise<{ items: { kind: string; whe
 if (isMain(import.meta.url)) {
   const { values } = parseArgs({ options: {
     "data-dir": { type: "string" }, "agents-dir": { type: "string" }, ideal: { type: "string" }, corrections: { type: "string" },
-    server: { type: "string" }, "no-recall": { type: "boolean" }, only: { type: "string" },
+    server: { type: "string" }, "no-recall": { type: "boolean" }, only: { type: "string" }, "grade-set": { type: "string" },
   } });
   const dataDir = resolve(values["data-dir"] ?? process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"));
   const agentsDir = values["agents-dir"] ? resolve(values["agents-dir"]) : DEFAULT_AGENTS_DIR();
   const idealFile = resolve(values.ideal ?? DEFAULT_IDEAL());
   const correctionsFile = resolve(values.corrections ?? join(homedir(), ".prime/agent/browser-chat/corrections.json"));
   const server = values.server ?? process.env.APPS_CHAT_URL ?? "http://127.0.0.1:5184";
+  if (values["grade-set"]) {
+    // A peek at the grader alone: grade a saved set through the live model call, print one line per case and exit 1 on any disagreement.
+    const set = JSON.parse(readFileSync(resolve(values["grade-set"]), "utf8")) as { cases: GoldCase[] };
+    const graded = await gradeSet(set.cases, serverJudge(server));
+    for (const g of graded) process.stdout.write(`${g.agrees ? "agrees" : "DISAGREES"}\t${g.run}\t${g.agent}\treader ${g.true_grade}\tgrader ${g.right === null ? "not measured" : g.right ? "right" : "wrong"} by ${g.by}\t${g.why ?? ""}\n`);
+    process.stdout.write(`${graded.filter(g => g.agrees).length} of ${graded.length} graded as the reader did\n`);
+    process.exit(graded.every(g => g.agrees) ? 0 : 1);
+  }
   const only = values.only ? new Set(values.only.split(",")) : null;
   const now = Date.now();
   const stamp = `${new Date(now).toISOString().slice(5, 16).replace(/[-T:]/g, "")}${Math.random().toString(36).slice(2, 4)}`;
@@ -344,6 +438,7 @@ if (isMain(import.meta.url)) {
     }
   }
   const recallRows: RecallRow[] = [];
+  const judge = serverJudge(server);
 
   for (const record of records) {
     const row: Record<string, unknown> = { agent: record.id };
@@ -400,9 +495,11 @@ if (isMain(import.meta.url)) {
 
     const questions = want?.questions ?? [];
     if (recallOn && questions.length) {
-      recalls.push(recall(server, agentsDir, record, questions, stamp).then(result => {
+      recalls.push(recall(server, agentsDir, record, questions, stamp).then(async result => {
         const answers = splitAnswers(result.reply, questions.length);
-        const graded = questions.map((q, i) => ({ q: q.q, right: !result.error && holds(answers[i]!, q.match), answer: answers[i]!.trim().slice(0, 600) }));
+        const graded: (Grade & { q: string; answer: string })[] = result.unanswered
+          ? questions.map((q, i) => ({ q: q.q, right: false, by: "words", answer: answers[i]!.trim().slice(0, 600) }))
+          : await Promise.all(questions.map(async (q, i) => ({ q: q.q, ...(await gradeAnswer(q, answers[i]!, judge, result.error)), answer: answers[i]!.trim().slice(0, 600) })));
         row.recall = { ...result, reply: undefined, graded };
         recallRows.push({ ...result, graded });
         if (result.unanswered) {
@@ -411,8 +508,13 @@ if (isMain(import.meta.url)) {
         }
         if (result.error) flagged.push({ kind: "recall_failed", excerpt: `${record.slug} recall session: ${result.error}`, sig: `recallerr:${record.slug}` });
         for (const [i, g] of graded.entries()) {
-          if (g.right) continue;
-          flagged.push({ kind: "recall_wrong", excerpt: `${record.slug} Q${i + 1} "${g.q.slice(0, 100)}" wants ${questions[i]!.match.join(" + ")}, got: ${g.answer.slice(0, 160) || "(nothing)"}`, sig: `recall:${record.slug}:${i}` });
+          if (g.right === true) continue;
+          if (g.right === null) {
+            flagged.push({ kind: "recall_ungraded", excerpt: `${record.slug} Q${i + 1} "${g.q.slice(0, 100)}" is not measured: ${g.why}`, sig: `recallungraded:${record.slug}:${i}` });
+            continue;
+          }
+          const why = g.why ? ` (${g.by === "model" ? "grader" : "check"}: ${g.why.slice(0, 160)})` : "";
+          flagged.push({ kind: "recall_wrong", excerpt: `${record.slug} Q${i + 1} "${g.q.slice(0, 100)}" wants ${questions[i]!.answer?.slice(0, 120) || questions[i]!.match.join(" + ")}, got: ${g.answer.slice(0, 160) || "(nothing)"}${why}`, sig: `recall:${record.slug}:${i}` });
         }
       }));
     }
@@ -443,7 +545,7 @@ if (isMain(import.meta.url)) {
     metrics.recall_agents_swept = sweeps.reduce((sum, sweep) => sum + sweep.swept.length, 0);
   }
   const count = recallCount(recallRows);
-  const lastRuns = !count.asked && count.unmeasured && process.env.LAST_RUNS_FILE && existsSync(process.env.LAST_RUNS_FILE)
+  const lastRuns = !count.asked && (count.unmeasured || count.ungraded) && process.env.LAST_RUNS_FILE && existsSync(process.env.LAST_RUNS_FILE)
     ? JSON.parse(readFileSync(process.env.LAST_RUNS_FILE, "utf8") || "[]") as { at: number; detail?: string }[] : [];
   const carried = lastMeasuredRecall(lastRuns, file => JSON.parse(readFileSync(file, "utf8")));
   if (count.asked) {
@@ -454,11 +556,16 @@ if (isMain(import.meta.url)) {
     metrics.recall_right_pct = carried.pct;
     metrics.recall_carried_at = carried.at;
   }
-  if (recallOn) metrics.recall_agents_unmeasured = count.unmeasured;
+  if (recallOn) {
+    metrics.recall_agents_unmeasured = count.unmeasured;
+    metrics.recall_ungraded = count.ungraded;
+    metrics.recall_graded_by_model = recallRows.flatMap(row => (row.graded ?? []) as Grade[]).filter(g => g.by === "model").length;
+  }
   const sessions = (n: number): string => `${n} recall session${n === 1 ? "" : "s"}`;
-  const recallWords = count.asked ? `${count.right} of ${count.asked} recall answers right${count.unmeasured ? `, and ${sessions(count.unmeasured)} got no model answer in time and ${count.unmeasured === 1 ? "is" : "are"} not measured` : ""}`
-    : !count.unmeasured ? "no recall run"
-    : `recall not measured, since none of the ${sessions(count.unmeasured)} got a model answer in time` +
+  const ungradedWords = count.ungraded ? `, and ${count.ungraded} answer${count.ungraded === 1 ? "" : "s"} the grader gave no verdict on ${count.ungraded === 1 ? "is" : "are"} not measured` : "";
+  const recallWords = count.asked ? `${count.right} of ${count.asked} recall answers right${count.unmeasured ? `, and ${sessions(count.unmeasured)} got no model answer in time and ${count.unmeasured === 1 ? "is" : "are"} not measured` : ""}${ungradedWords}`
+    : !count.unmeasured && !count.ungraded ? "no recall run"
+    : `recall not measured, since ${count.unmeasured ? `none of the ${sessions(count.unmeasured)} got a model answer in time${ungradedWords}` : `the grader gave no verdict on any of the ${count.ungraded} answers`}` +
       (carried ? `, so recall_right_pct keeps the ${carried.pct}% measured at ${new Date(carried.at).toISOString().slice(0, 16)}Z` : ", and no earlier run measured it");
   const skillsWords = "error" in skills ? "sw skills check failed" : `${skills.items.length} skills drift item${skills.items.length === 1 ? "" : "s"}`;
   const output = {

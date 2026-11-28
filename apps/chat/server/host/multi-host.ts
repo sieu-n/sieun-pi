@@ -17,7 +17,7 @@ import { readJson } from "../store.ts";
 import { join } from "node:path";
 import { RelayHost, type LinkState } from "./relay-host.ts";
 import type {
-  CreateOptions, DurableEvent, DurableThread, EntriesQuery, EntryRecord, Host, Ping, SubmissionRecord, Submitted, SubmitInput, Ticket, TreeNode,
+  CompleteAnswer, CompleteRequest, CreateOptions, DurableEvent, DurableThread, EntriesQuery, EntryRecord, Host, Ping, SubmissionRecord, Submitted, SubmitInput, Ticket, TreeNode,
 } from "./types.ts";
 
 /** The routes' file, which also names their rows in chat.sqlite (kept-json.ts HOST_ROUTES_KIND). */
@@ -218,6 +218,12 @@ export class MultiHost implements Host {
   }
   ticket(thread: string, conversation?: number): Promise<Ticket | null> {
     return this.hostOf(thread).ticket(thread, conversation);
+  }
+  /** Runs on the chat's own box, whose account pool the box's checks use. */
+  async complete(request: CompleteRequest): Promise<CompleteAnswer> {
+    const host = this.boxes.get(this.self)!.host;
+    if (!host.complete) throw new Error(`${this.self} has no model pool`);
+    return host.complete(request);
   }
   abort(thread: string, conversation?: number): Promise<void> {
     return this.hostOf(thread).abort(thread, conversation);

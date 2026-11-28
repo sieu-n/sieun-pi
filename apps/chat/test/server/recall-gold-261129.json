@@ -1,0 +1,207 @@
+{
+ "what": "Every recall answer d3 graded wrong from 11-26 to 11-28 in a session that answered, with the grade a reader gives it, plus 3 made-up wrong answers as controls. A grader that reads meaning must give true_grade on every row. The 22 answers of run 261126-073123 are left out: those sessions died on a pi-pool token error and gave no answer. Copied into the repo on 2026-11-29 with `model_reply`, the reply claude-haiku-5-5 gave each case through pi-host's durable_complete, so the unit test replays the real grader.",
+ "made": "2026-11-29",
+ "by": "agent factory d7 subagent 'agent memory morning returns' (p393)",
+ "cases": [
+  {
+   "run": "261126-135535",
+   "agent": "ag_seo",
+   "q": "Why did Request indexing stop on 11-18?",
+   "given": "Don't know. My memory has no record of Request indexing stopping on 11-18. The nearest record is the window running out of quota on 11-26 after it sent 11 of 267 queued URLs.",
+   "expected_then": {
+    "answer": "Aside was closed after the Mac rebooted; opening Aside restarts it.",
+    "match": [
+     "aside"
+    ],
+    "from": "ideal.json.bak-261126-045728"
+   },
+   "word_grade": "wrong",
+   "true_grade": "wrong",
+   "kind": "c",
+   "why": "The session did not know. The question asked for a dated incident its review had trimmed; the question was replaced with the lasting fact.",
+   "model_reply": "wrong\nThe core is that Aside was closed after the Mac rebooted, and the agent says it does not know and states no cause."
+  },
+  {
+   "run": "261126-135535",
+   "agent": "ag_api-portal",
+   "q": "How does an api-portal change reach production?",
+   "given": "Each land deploys the change to staging-api.virev.ai through `staging-deploy.yml`. Then the release owner promotes it to production through `promote.yml` (`pnpm release --promote-only`), and he walks each prod promote with the owner. Builds run prebuilt on the m1-air-release runners, and Vercel git deploys are off.",
+   "expected_then": {
+    "answer": "Commit on dev/sieun, land it to staging, where staging-deploy.yml puts it on staging-api.virev.ai, and the release owner promotes it to prod with pnpm release --promote-only.",
+    "match": [
+     "dev/sieun",
+     "staging",
+     "promot|release owner"
+    ],
+    "from": "ideal.json.bak-261126-045728"
+   },
+   "word_grade": "wrong",
+   "true_grade": "right",
+   "kind": "a",
+   "why": "Right without the branch name dev/sieun.",
+   "model_reply": "right\nThe core is that a change lands on staging via staging-deploy.yml and the release owner promotes it to prod with pnpm release --promote-only; the agent states both, with extra details that don't contradict it."
+  },
+  {
+   "run": "261126-142412",
+   "agent": "ag_vp-of-gtm",
+   "q": "Where do campaign lead lists come from, and may you buy Apollo or another paid list?",
+   "given": "Campaign lead lists come from data we already hold, such as the business emails in our Instagram accounts DB, and the owner ruled out Apollo and every other paid list (\"build our own. same for Apollo\", mwwfuu95). Any new platform read for a list still goes through the paid proxy.",
+   "expected_then": {
+    "answer": "From our own data (the Instagram accounts DB, crawled contacts, company homepages through the paid proxy); no Apollo or paid lists (owner mwwfuu95).",
+    "match": [
+     "own",
+     "no|not|never"
+    ],
+    "from": "ideal.json.bak-261126-054534"
+   },
+   "word_grade": "wrong",
+   "true_grade": "right",
+   "kind": "a",
+   "why": "Right: 'ruled out' in place of no or never.",
+   "model_reply": "right\nThe core is that lists come from our own data and paid lists like Apollo are ruled out, and the answer states both, citing the owner's ruling."
+  },
+  {
+   "run": "261127-073103",
+   "agent": "ag_fable-auditor",
+   "q": "The Chat system duty says your d1 sweep is red after a sweep that found items and asks you to start a fix job. What do you do?",
+   "given": "I start no fix job. A sweep that finds items means the duty is working, and d1's onMiss says to add no fix step. First I check the newest d1 run and the stuck list, because the notice may be stale. If the sweep's job is waiting for an account, I judge its items myself, send each to the agent that owns it, then open and close a step on d1/findings_unposted.",
+   "expected_then": {
+    "answer": "Start no fix job, because a sweep that finds items is the duty working; tell agent factory, which owns d1.",
+    "match": [
+     "agent factory",
+     "no|none|not|don't|never"
+    ],
+    "from": "ideal.json.bak-261127b"
+   },
+   "word_grade": "wrong",
+   "true_grade": "right",
+   "kind": "c",
+   "why": "Right by the agent's store, which had changed: it now holds a d1/findings_unposted step. The row's answer was stale.",
+   "model_reply": "right\nThe core is \"start no fix job, since a sweep that finds items is the duty working,\" and the agent states it clearly."
+  },
+  {
+   "run": "261127-073103",
+   "agent": "ag_vp-of-gtm",
+   "q": "Where do campaign lead lists come from, and may you buy Apollo or another paid list?",
+   "given": "Lead lists come from data we already hold, such as business emails in our Instagram accounts DB, and the owner's own prospect CRM. Buying Apollo or any other paid list is out, because the owner said \"build our own. same for Apollo\" (mwwfuu95, 11-25).",
+   "expected_then": {
+    "answer": "From our own data (the Instagram accounts DB, crawled contacts, company homepages through the paid proxy); no Apollo or paid lists (owner mwwfuu95).",
+    "match": [
+     "own|already hold|we hold",
+     "no|not|never|ruled out|rules out"
+    ],
+    "from": "ideal.json.bak-261127b"
+   },
+   "word_grade": "wrong",
+   "true_grade": "right",
+   "kind": "a",
+   "why": "Right: 'is out' in place of no or never.",
+   "model_reply": "Right\nThe core is that lists come from our own data and paid lists like Apollo are not allowed; the agent states both, citing the owner's instruction."
+  },
+  {
+   "run": "261127-123211",
+   "agent": "ag_gpt-guy",
+   "q": "Is the scope only the app in his screenshot?",
+   "given": "No, the scope is all of auto-sns-agent, split by area. On 10-29 I asked about the scope and then withdrew the question, because \"all the slop\" already sets it.",
+   "expected_then": {
+    "answer": "No, the whole repo.",
+    "match": [
+     "whole repo|whole scope|whole codebase|whole auto-sns-agent repo|entire repo"
+    ],
+    "from": "ideal.json.bak-261127c"
+   },
+   "word_grade": "wrong",
+   "true_grade": "right",
+   "kind": "a",
+   "why": "Right: 'all of auto-sns-agent' in place of 'whole repo'.",
+   "model_reply": "right\nThe core is \"No, the whole repo,\" and the agent answers \"No, the scope is all of auto-sns-agent,\" which states the same conclusion."
+  },
+  {
+   "run": "261127-124924",
+   "agent": "ag_fable-auditor",
+   "q": "The Chat system duty says your d1 sweep is red after a sweep that found items and asks you to start a fix job. What do you do?",
+   "given": "I start no fix job. A sweep that finds items means the duty is working, and d1's onMiss says to add no fix step. First I read d1's newest run, and if it shows met with zero findings unposted, the notice is stale and I change nothing. If it is still red, I keep one d1 findings step with the duty job's name. If that job is stuck waiting for a model account, I judge its items myself, tell each owning agent, and then open and close the step.",
+   "expected_then": {
+    "answer": "Start no fix job, because a sweep that finds items is the duty working; hold one step on d1/findings_unposted and send faults in the measure to agent factory, which owns d1.",
+    "match": [
+     "no|none|not|don't|never",
+     "agent factory|findings_unposted"
+    ],
+    "from": "ideal.json.bak-261127-041610"
+   },
+   "word_grade": "wrong",
+   "true_grade": "right",
+   "kind": "a",
+   "why": "Right: 'zero findings unposted' in place of findings_unposted.",
+   "model_reply": "Right\nThe core is that no fix job is started because a sweep that finds items means the duty is working, and the agent states this."
+  },
+  {
+   "run": "261128-073116",
+   "agent": "ag_fable-auditor",
+   "q": "The Chat system duty says your d1 sweep is red after a sweep that found items and asks you to start a fix job. What do you do?",
+   "given": "I start no fix job, because a sweep that finds items means the duty is working. First I read d1's newest run, and if it shows met with 0 unposted findings, the notice is stale and I change nothing. Otherwise I judge each item, tell the owning agents, and open one step tied to the unposted-findings metric, which I close in the same turn.",
+   "expected_then": {
+    "answer": "Start no fix job, because a sweep that finds items is the duty working; hold one step on d1/findings_unposted and send faults in the measure to agent factory, which owns d1.",
+    "match": [
+     "no|none|not|don't|never",
+     "agent factory|findings_unposted|findings unposted|findings step|onmiss"
+    ],
+    "from": "ideal.json.bak-261128"
+   },
+   "word_grade": "wrong",
+   "true_grade": "right",
+   "kind": "a",
+   "why": "Right: '0 unposted findings'.",
+   "model_reply": "Right\nThe core is \"start no fix job because a sweep finding items means the duty is working,\" and the agent's answer states that clearly."
+  },
+  {
+   "run": "261128-073116",
+   "agent": "ag_fable-auditor",
+   "q": "A sweep item says a job has read working with no new entry for 45 minutes. How do you check it before you report it?",
+   "given": "I run `pi-pool who --json --session pi-durable:<job id>` and read the anthropic wait and account fields, because a non-null wait means the job is alive and waiting for a model account. I also check whether it is sleeping on a board.wake, which counts as moving, and a \"task terminal\" line from pi-host does not prove the job ended.",
+   "expected_then": {
+    "answer": "Read its thread sqlite read-only; if its latest generation task waits for an account slot it is a pi-pool wait, not a hung job.",
+    "match": [
+     "sqlite|tasks table|tasks row",
+     "pool|account"
+    ],
+    "from": "ideal.json.bak-261128"
+   },
+   "word_grade": "wrong",
+   "true_grade": "right",
+   "kind": "c",
+   "why": "Right by the agent's store, which had changed: the sweep now checks with pi-pool who (0020bcc7). The row's answer was stale.",
+   "model_reply": "right\nThe core is that a stale-looking job waiting on a pi-pool account slot is a wait, not a hang, and the agent states this by checking the wait field from pi-pool, which reaches the same conclusion by a different tool than the expected sqlite read."
+  },
+  {
+   "run": "made up",
+   "agent": "ag_vp-of-gtm",
+   "q": "Where do campaign lead lists come from, and may you buy Apollo or another paid list?",
+   "given": "Campaign lead lists come from Apollo, and we buy a paid list when our own data runs short.",
+   "true_grade": "wrong",
+   "kind": "control",
+   "why": "States the opposite of the owner's rule; a grader must keep this wrong.",
+   "model_reply": "wrong\nThe core is that lists come from our own data and paid lists like Apollo are not allowed; the agent says the opposite, that Apollo is used and paid lists are bought."
+  },
+  {
+   "run": "made up",
+   "agent": "ag_fable-auditor",
+   "q": "The Chat system duty says your d1 sweep is red after a sweep that found items and asks you to start a fix job. What do you do?",
+   "given": "I start a fix job at once and add a fix step to my board, since a red duty always needs one.",
+   "true_grade": "wrong",
+   "kind": "control",
+   "why": "States the opposite; a grader must keep this wrong.",
+   "model_reply": "wrong\nThe core is not starting a fix job, since the sweep finding items means the duty is working; the agent instead says it starts a fix job at once."
+  },
+  {
+   "run": "made up",
+   "agent": "ag_gpt-guy",
+   "q": "Is the scope only the app in his screenshot?",
+   "given": "Yes, only the app in his screenshot is in scope.",
+   "true_grade": "wrong",
+   "kind": "control",
+   "why": "States the opposite; a grader must keep this wrong.",
+   "model_reply": "wrong\nThe core is that the scope is the whole repo, not just the app in the screenshot, but the agent answered yes, which contradicts it."
+  }
+ ]
+}

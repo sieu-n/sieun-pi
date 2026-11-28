@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { connect, type Socket } from "node:net";
 import type { IndexRead } from "../../../../packages/pi-host/src/durable/index-db.ts";
 import {
-  threadPageOf, type CreateOptions, type DurableEvent, type DurableThread, type EntriesQuery, type EntryRecord, type Host, type SubmissionRecord,
+  completeCallMs, threadPageOf, type CompleteAnswer, type CompleteRequest, type CreateOptions, type DurableEvent, type DurableThread, type EntriesQuery, type EntryRecord, type Host, type SubmissionRecord,
   type Submitted, type SubmitInput, type ThreadPage, type Ticket, type TreeNode,
 } from "./types.ts";
 
@@ -179,6 +179,9 @@ export class PiHost implements Host {
   }
   async submit(thread: string, input: SubmitInput): Promise<Submitted> {
     return (await this.call("durable_submit", { thread, ...input })) as Submitted;
+  }
+  async complete(request: CompleteRequest): Promise<CompleteAnswer> {
+    return (await this.call("durable_complete", { ...request }, completeCallMs(request))) as CompleteAnswer;
   }
   async ticket(thread: string, conversation?: number): Promise<Ticket | null> {
     return ((await this.call("durable_ticket", { thread, ...(conversation === undefined ? {} : { conversation }) })) as { ticket: Ticket | null }).ticket;

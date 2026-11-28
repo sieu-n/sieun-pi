@@ -156,9 +156,9 @@ test("a recall whose wait ran out is not measured, and a turn that ended wrong, 
   assert.equal(unanswered(old), true);
   assert.equal(unanswered(empty), false);
   assert.equal(unanswered(failed), false);
-  assert.deepEqual(recallCount([right, waited, old, empty, failed]), { asked: 6, right: 2, unmeasured: 2 });
-  assert.deepEqual(recallCount([waited, old]), { asked: 0, right: 0, unmeasured: 2 });
-  assert.deepEqual(recallCount([]), { asked: 0, right: 0, unmeasured: 0 });
+  assert.deepEqual(recallCount([right, waited, old, empty, failed]), { asked: 6, right: 2, unmeasured: 2, ungraded: 0 });
+  assert.deepEqual(recallCount([waited, old]), { asked: 0, right: 0, unmeasured: 2, ungraded: 0 });
+  assert.deepEqual(recallCount([]), { asked: 0, right: 0, unmeasured: 0, ungraded: 0 });
 });
 
 test("a run where no session answered keeps the recall share of the newest run that measured one", () => {

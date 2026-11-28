@@ -298,6 +298,15 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     route("GET", "/api/conversations", async (_r, _p, q) => app.threads.conversations().filter(c => q.get("archived") === "1" || !c.archived)),
     route("GET", "/api/directory", async () => ({ agents: app.threads.agents(), jobs: app.threads.jobList(), rooms: app.groups.list() })),
     route("GET", "/api/models", async () => MODELS),
+    // One prompt, one reply, on this box's account pool with no thread, tools or agent prompt (pi-host durable/complete.ts): a check's model call.
+    route("POST", "/api/model/complete", async (_r, _p, _q, body) => {
+      const b = (await body() ?? {}) as Record<string, unknown>;
+      if (typeof b.prompt !== "string" || !b.prompt.trim()) throw new BadRequest("POST /api/model/complete needs {prompt, system?, model?, maxTokens?, thinking?, timeoutMs?}.");
+      if (!app.host.complete) throw new BadRequest(`${app.host.name} has no model pool.`);
+      const text = (key: string) => (typeof b[key] === "string" && b[key] ? { [key]: b[key] as string } : {});
+      const num = (key: string) => (typeof b[key] === "number" ? { [key]: b[key] as number } : {});
+      return app.host.complete({ prompt: b.prompt, ...text("system"), ...text("model"), ...text("thinking"), ...num("maxTokens"), ...num("timeoutMs") });
+    }),
     route("GET", "/api/agents", async (_r, _p, q) => app.threads.agents({ archived: q.get("archived") === "1", test: q.get("test") === "1" })),
     route("GET", "/api/jobs", async (_r, _p, q) => {
       const agent = q.get("agent") as AgentId | null;

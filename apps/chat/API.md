@@ -139,6 +139,7 @@ Pages call the server through `web/src/lib/api` (`import { api, timeline, agents
 | `api.stopAgent(id)` | `POST /api/c/:id/abort` | Stop. |
 | `api.archiveAgent(id, archived)` | `PATCH /api/c/:id` | Archive or restore a root thread. |
 | `api.models()` | `GET /api/models` | `ModelCatalog`: models with labels and thinking levels, and the default (Opus 5.5, high, c31). |
+| none (a duty precheck calls it, such as the memory check's recall grader) | `POST /api/model/complete` with `{prompt, system?, model?, maxTokens?, thinking?, timeoutMs?}` | `{text, model, ms, usage}`: one model reply to one prompt on the chat box's account pool, with no thread, tools or agent prompt (pi-host `durable_complete`, `packages/pi-host/src/durable/complete.ts`). `model` is `provider/id`, default `anthropic/claude-haiku-5-5`; `thinking` defaults to off and `maxTokens` to 1024; pi-host ends the call after `timeoutMs`, default 120 s, which covers a wait for an account. A model error, a cut-off reply or the timeout is 500 with `{error}`, and a missing prompt is 400. |
 
 1. An agent's `status` is working, idle, sleeping or failed.
 2. An agent's `thread` is its work thread, `room` its DM, and `home` the work thread's cwd when the agent was made. A job's `parent` is the agent or job that started it, and an agent's `rooms` lists the channels and Solo rooms it is a member of. Members and mentions of a room store agent ids. Adding a member takes a registered agent's id, DM room, work thread or name, and answers 400 for a job, a comm thread or a thread no agent holds.

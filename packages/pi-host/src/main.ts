@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { durableSettings, TurnQueue } from "@sieun-pi/pi-pool/durable";
 import { hostExecFile } from "../../../legacy/prime/user-history/src/spawn-host.ts";
 import { DurableCommands, DurableThreads } from "./durable/index.ts";
+import { complete } from "./durable/complete.ts";
 import { durableCompactionLine, durableModels, primeDefaults } from "./durable/models.ts";
 import { PoolLabels } from "./durable/pool-labels.ts";
 import { ChatApp } from "./durable/chat-app.ts";
@@ -105,6 +106,7 @@ if (!values["no-durable"] && process.env.PI_HOST_RULES !== "0") {
   rules = await DurableRules.load({ log: line => process.stderr.write(`${line}\n`) })
     .catch(error => { process.stderr.write(`durable sieun-rules failed to load: ${error instanceof Error ? error.stack : String(error)}\n`); return undefined; });
 }
+let completeModels: ReturnType<typeof durableModels> | undefined;
 const durable = values["no-durable"] ? undefined : new DurableCommands(new DurableThreads({
   dir: values["durable-dir"] ? resolve(values["durable-dir"]) : join(dataDir, "durable"),
   models: threadId => durableModels(threadId, { agentDir, turns, tree: () => pool.tree(threadId), exec: hostExecFile }),
@@ -129,6 +131,9 @@ const durable = values["no-durable"] ? undefined : new DurableCommands(new Durab
   ...(rlm ? { rlm } : {}),
   ...(rules ? { rules } : {}),
   log: line => host.log(line),
+}), {
+  // One prompt outside any thread (durable/complete.ts) runs on the pool under its own tree, with no place in the turn queue: it is no run.
+  complete: request => complete(completeModels ??= durableModels("complete", { agentDir, exec: hostExecFile }), request),
 }));
 
 const host = new PiHost({

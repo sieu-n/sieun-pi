@@ -122,8 +122,16 @@ export function threadPageOf(data: unknown): ThreadPage {
   return { threads: answer.threads, removed: answer.removed ?? [], cursor, full: cursor === null || answer.full !== false };
 }
 
+/** One prompt on the box's account pool outside any thread: pi-host's `durable_complete` (packages/pi-host src/durable/complete.ts). */
+export interface CompleteRequest { prompt: string; system?: string; model?: string; maxTokens?: number; thinking?: string; timeoutMs?: number }
+export interface CompleteAnswer { text: string; model: string; ms: number; usage?: { input: number; output: number; cost: number } }
+/** How long a `durable_complete` call waits past the request's own timeout, which pi-host ends the model call at. */
+export const completeCallMs = (request: CompleteRequest): number => (request.timeoutMs ?? 120_000) + 15_000;
+
 export interface Host {
   readonly name: string;
+  /** One model reply to one prompt; a host without a model pool leaves it out. */
+  complete?(request: CompleteRequest): Promise<CompleteAnswer>;
   threads(opts?: { archived?: boolean }): Promise<DurableThread[]>;
   /** Every thread, archived ones too, as the rows changed since `cursor` (null for a first read); a host without it answers `threads()`. */
   threadPage?(cursor: string | null): Promise<ThreadPage>;

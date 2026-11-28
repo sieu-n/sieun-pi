@@ -23,7 +23,7 @@ import {
 import { readLatest, writeJsonLater } from "../disk.ts";
 import type { Kept } from "../kept-json.ts";
 import {
-  HostAway, threadPageOf, type CreateOptions, type DurableEvent, type DurableThread, type EntriesQuery, type EntryRecord, type Host, type Ping,
+  completeCallMs, HostAway, threadPageOf, type CompleteAnswer, type CompleteRequest, type CreateOptions, type DurableEvent, type DurableThread, type EntriesQuery, type EntryRecord, type Host, type Ping,
   type SubmissionRecord, type Submitted, type SubmitInput, type ThreadPage, type Ticket, type TreeNode,
 } from "./types.ts";
 
@@ -501,6 +501,9 @@ export class RelayHost implements Host {
   }
   async submit(thread: string, input: SubmitInput): Promise<Submitted> {
     return (await this.call("durable_submit", { thread, ...input })) as Submitted;
+  }
+  async complete(request: CompleteRequest): Promise<CompleteAnswer> {
+    return (await this.call("durable_complete", { ...request }, completeCallMs(request))) as CompleteAnswer;
   }
   async ticket(thread: string, conversation?: number): Promise<Ticket | null> {
     return ((await this.call("durable_ticket", { thread, ...(conversation === undefined ? {} : { conversation }) })) as { ticket: Ticket | null }).ticket;

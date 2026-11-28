@@ -7,6 +7,7 @@ import type { ModelRef, SubmissionId } from "@earendil-works/pi-durable";
 import { randomUUID } from "node:crypto";
 import { fail, ok, type Response } from "../protocol.ts";
 import type { Sink } from "../session.ts";
+import { completeRequestOf, type CompleteAnswer, type CompleteRequest } from "./complete.ts";
 import { FeedStreams } from "./feed.ts";
 import { InputDropped } from "./children.ts";
 import type { DurableThreads, SubmitInput } from "./threads.ts";
@@ -14,7 +15,7 @@ import type { DurableThreads, SubmitInput } from "./threads.ts";
 export const DURABLE_COMMANDS = new Set([
   "durable_threads", "durable_create", "durable_submit", "durable_wait", "durable_watch", "durable_unwatch", "durable_abort", "durable_tree",
   "durable_entries", "durable_search", "durable_doc_get", "durable_doc_put", "durable_set", "durable_import", "durable_ticket",
-  "durable_feed", "durable_feed_stop", "durable_feed_read", "durable_index_read",
+  "durable_feed", "durable_feed_stop", "durable_feed_read", "durable_index_read", "durable_complete",
 ]);
 
 type Command = { id?: string; type: string; [key: string]: unknown };
@@ -58,7 +59,8 @@ export class DurableCommands {
   /** The `durable_feed` streams over the host's outbox, by connection. */
   private readonly feeds: FeedStreams;
 
-  constructor(readonly threads: DurableThreads) {
+  /** `complete` answers `durable_complete`, one prompt on the account pool outside any thread (complete.ts). */
+  constructor(readonly threads: DurableThreads, private readonly options: { complete?: (request: CompleteRequest) => Promise<CompleteAnswer> } = {}) {
     this.feeds = new FeedStreams(threads.index);
   }
 
@@ -150,6 +152,10 @@ export class DurableCommands {
           return done();
         case "durable_ticket":
           return done({ ticket: (await this.threads.ticket(str(command, "thread"), optNum(command, "conversation"))) ?? null });
+        case "durable_complete": {
+          if (!this.options.complete) throw new Error("this pi-host has no model for durable_complete");
+          return done(await this.options.complete(completeRequestOf(command)));
+        }
         case "durable_tree":
           return done({ conversations: await this.threads.tree(str(command, "thread")) });
         case "durable_entries":
