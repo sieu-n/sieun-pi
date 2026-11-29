@@ -2,11 +2,12 @@ import { realpathSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { DutyMetric, FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { PG, REPO, SOURCE_DEADLINE_MS, grafanaClient, prodReader, readGrafanaAuth, settle, sqlRows, unmeasuredFlag, utc } from "./estate-reads.ts";
 import { PROD_KEY_CMD } from "./portal-parity.ts";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 
 /**
  * The api portal vp chat's "DM outreach works" precheck (`node --import tsx scripts/duties/dm-outreach.ts`). No model call. Its one write is
@@ -29,7 +30,7 @@ import { PROD_KEY_CMD } from "./portal-parity.ts";
  *    silent. Instagram allows one message request until the person accepts (crawler errors.py RecipientRequestPendingError), so each day
  *    takes the staging account the probe reached longest ago, and a recipient-side refusal moves on to the next one.
  *
- * Targets in dm-outreach.duty.json (the JSON cannot hold comments):
+ * The targets (METRICS):
  * - sending_available >= 1: 1 when sendable_now is at least 1, the owner's p17 done line of a customer who can start a conversation.
  * - sendable_accounts >= 1: sendable_now itself.
  * - failed_sends_24h <= 0: a failed send is a customer's message that did not go out. 3 of 4 prod sends went out on 10-15 and the 4th failed
@@ -37,10 +38,20 @@ import { PROD_KEY_CMD } from "./portal-parity.ts";
  * A source that failed makes the metrics it feeds read missValue() and adds a source_error flag. A day with no prod send judges the sends
  * of the last 7 days with a window item that names the newest send. Only 7 days with no send leave failed_sends_24h out with a gap item,
  * so the run reads not measured instead of met.
+ *
+ * The card's lights (`dmLights`): the day's probe DM first, green only when prod sent it and Check conversation read it back as sent, red
+ * when prod refused it or it did not arrive, and amber "not measured" when no probe went out. Then sendable_now at 1 or more, and the
+ * sends that failed in the window the run judged, 24 h or 7 days, at 0. A number whose source failed or that had no send to judge reads
+ * amber "not measured". sending_available stays in `metrics` off the card, since it is 1 exactly when sendable_now is 1 or more. The
+ * duty's definition is dm-outreach.duty.json beside this file.
  */
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const DUTY_FILE = join(HERE, "dm-outreach.duty.json");
+/** The numbers the run judges, each with its target. */
+export const METRICS: readonly DutyMetric[] = [
+  { key: "sending_available", label: "A customer can start a conversation now", op: ">=", target: 1 },
+  { key: "sendable_accounts", label: "Prod accounts that can send now", op: ">=", target: 1 },
+  { key: "failed_sends_24h", label: "Prod DM sends that failed", op: "<=", target: 0 },
+];
 const ENGAGE_DM = "apps/api-portal/src/lib/server/engage-dm.ts";
 /** The refusal the duty leaves out of the failed sends: the owner's cap of 2 sends a day per account ("2/day/account", 10-12). */
 export const DAILY_LIMIT_CODE = "daily_send_limit_reached";
@@ -258,6 +269,23 @@ export function report(data: DmData, dutyMetrics: readonly DutyMetric[]): Preche
   return { metrics, flagged, n };
 }
 
+type Light = ReturnType<typeof light>;
+
+/** The probe DM's light: green when prod sent it and Check conversation read it back as sent, amber when no probe went out. */
+export function probeLight(probe: Probe | undefined): Light {
+  const base = { label: "today's probe DM", target: "sent and arrived" };
+  if (!probe || probe.kind === "skipped") return { ...base, value: "not measured", color: "amber" };
+  if (probe.kind === "refused") return { ...base, value: `refused, ${probe.status} ${probe.code}`, color: "red" };
+  return probe.arrived ? { ...base, value: "sent and arrived", color: "green" } : { ...base, value: `status ${probe.status}, not arrived`, color: "red" };
+}
+
+/** The duty card's lights, headline first. A number whose source failed has n 0, and one with no send to judge has no value: both read amber. */
+export const dmLights = (data: DmData, { metrics, n }: { metrics: Record<string, number>; n: Record<string, number> }): Light[] => [
+  probeLight(data.probe),
+  light("prod accounts that can send now", metrics.sendable_accounts, ">=", 1, "", n.sendable_accounts),
+  light(`sends that failed, last ${data.window === "7 days" ? "7 days" : "24 h"}`, metrics.failed_sends_24h, "<=", 0, "", n.failed_sends_24h),
+];
+
 // ---- I/O ----
 
 const sh = (command: string, cwd: string, signal: AbortSignal) => new Promise<string>((resolve, reject) => {
@@ -376,10 +404,10 @@ async function measure(now: number, signal: AbortSignal): Promise<DmData> {
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("dm-outreach: OUTPUT_FILE is not set\n"); process.exit(2); }
-  const dutyMetrics = (JSON.parse(await readFile(DUTY_FILE, "utf8")) as { metrics: DutyMetric[] }).metrics;
   const now = Date.now();
-  const result = report(await measure(now, AbortSignal.timeout(SOURCE_DEADLINE_MS)), dutyMetrics);
-  await writeFile(output, JSON.stringify(result, null, 2) + "\n");
+  const data = await measure(now, AbortSignal.timeout(SOURCE_DEADLINE_MS));
+  const result = report(data, METRICS);
+  await writeFile(output, JSON.stringify({ lights: dmLights(data, result), ...result }, null, 2) + "\n");
   process.stdout.write(`dm-outreach: ${Object.entries(result.metrics).map(([key, value]) => `${key}=${value}`).join(" ")}\n`);
 }
 

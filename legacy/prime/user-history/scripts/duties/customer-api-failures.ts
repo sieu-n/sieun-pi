@@ -5,7 +5,9 @@ import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.
 import { type DsQuery, SOURCE_DEADLINE_MS, grafanaClient, readGrafanaAuth, sqlRows } from "./estate-reads.ts";
 
 /**
- * The api portal vp chat's "Customer API failures" precheck (`node --import tsx scripts/duties/customer-api-failures.ts`). No model call,
+ * The customer day read of the api-portal agent's "API status board" duty: portal-status-board.ts runs `measure` and writes its output as
+ * `customer_day`, with the 5xx share as one of the card's lights. Until 11-30 it was the precheck of the agent's own duty "Customer API
+ * failures", and `node --import tsx scripts/duties/customer-api-failures.ts` still prints this read alone. No model call,
  * reads only. It keeps board goal p80 met: from 10-13 to 10-26 about 31% of real customers' calls on api.virev.ai failed, and p80 drove the
  * customer prod 5xx share of the day to 0.67% on 10-31 and 0.32% on 11-01. The headline, customer_5xx_share_pct, is the 5xx answers out of
  * every customer call of the last full UTC day.

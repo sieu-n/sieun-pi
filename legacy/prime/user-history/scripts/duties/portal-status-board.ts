@@ -2,7 +2,8 @@ import { writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
-import { ROUTE_P90_TARGET_S } from "./customer-api-failures.ts";
+import { type FailuresOutput, ROUTE_P90_TARGET_S, measure as measureDay } from "./customer-api-failures.ts";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 import { DAY, GRAFANA, UNMEASURED, readGrafanaAuth } from "./estate-reads.ts";
 import { vercelToken } from "./vercel-login.ts";
 
@@ -28,6 +29,14 @@ import { vercelToken } from "./vercel-login.ts";
  * that the panel counts the calls and failed calls the alert counts. Until 11-29 this file kept its own SQL over crawl_read rows only, with
  * 7 of the alert's 9 codes, so a portal refusal such as 429 rate_limit_exceeded or a failed job target never made an endpoint fail here.
  * The board and this file read Grafana through prod Vent with the grafana-read key: grafana-viewer (Main Org, where the board lives).
+ * Since 11-30 this is also the helper of what was the duty "Customer API failures": main() runs customer-api-failures.ts measure() beside
+ * its own and writes that output whole as `customer_day` (the last full UTC day's customer 5xx share, the three slow routes against
+ * ROUTE_P90_TARGET_S and the org and operation jumps), because both duties kept one thing, real customers' calls on prod.
+ * The card's lights (`statusLights`), in the owner's order of p19: the endpoints failing for customers in 24 h at 0, the endpoints slower
+ * than their own target in 24 h at 0, the customer calls answered 5xx on the last full UTC day at 1% or less (the level board goal p80
+ * reached on 10-31), and the board's broken panels at 0. A count read over 0 calls or 0 panels, or whose source failed, reads amber "not
+ * measured". vercel_hours_flags, billed_vercel_hours_day and everything in `customer_day` stay in the output for the duty's job, off the
+ * card. The duty's definition is portal-status-board.duty.json beside this file.
  */
 
 export const BOARD_UID = "virev-api-portal";
@@ -286,10 +295,20 @@ export async function measure(now: number): Promise<StatusBoardOutput> {
   return report(rows, panels, errors, fn, jump);
 }
 
+/** The duty card's lights, headline first. A count read over 0 calls or panels, or whose source failed, has n 0 and reads amber "not measured". */
+export const statusLights = (board: StatusBoardOutput, day: FailuresOutput) => [
+  light("endpoints failing for customers, last 24 h", board.metrics.failing_endpoints_24h, "<=", 0, "", board.n.failing_endpoints_24h),
+  light("endpoints slower than their target, last 24 h", board.metrics.slow_endpoints_24h, "<=", 0, "", board.n.slow_endpoints_24h),
+  light("customer calls answered 5xx, last full UTC day", day.metrics.customer_5xx_share_pct, "<=", 1, "%", day.n.customer_5xx_share_pct),
+  light("status board panels broken", board.metrics.broken_panels_24h, "<=", 0, "", board.n.broken_panels_24h),
+];
+
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("portal-status-board: OUTPUT_FILE is not set\n"); process.exit(2); }
-  await writeFile(output, JSON.stringify(await measure(Date.now()), null, 2) + "\n");
+  const now = Date.now();
+  const [board, day] = await Promise.all([measure(now), measureDay(now)]);
+  await writeFile(output, JSON.stringify({ lights: statusLights(board, day), ...board, customer_day: day }, null, 2) + "\n");
 }
 
 if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) await main();

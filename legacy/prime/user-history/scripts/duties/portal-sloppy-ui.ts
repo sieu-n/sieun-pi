@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { BoxBrowser } from "./box-browser.ts";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 
 /**
  * The api-portal agent's "Portal UI stays clean" precheck (`node --import tsx scripts/duties/portal-sloppy-ui.ts`). No model call, no spend.
@@ -31,6 +32,10 @@ import { BoxBrowser } from "./box-browser.ts";
  * signed in or read no page writes no metric and a source_error item, so it reads not measured. SLOPPY_UI_BASE points it at another portal,
  * such as the local dev portal https://us-metal02-dev.tail0c093d.ts.net:15175, which uses the same Clerk instance. Each spot also goes to
  * SPOTS_FILE (default ~/work/api-portal/sloppy-ui/duty/latest.json) with its page screenshot under ~/work/api-portal/sloppy-ui/duty/<run>/.
+ * The card's one light (`sloppyLights`) is that count at 0, and its label names the portal the run walked. A run that read no page reads amber
+ * "not measured", and so does a count of 0 from a run that missed a page or a state, with how many in the value. The duty's
+ * definition is portal-sloppy-ui.duty.json beside this file; its helper line sets SLOPPY_UI_BASE to the dev portal, where the owner
+ * reviews the v2 pages in this cycle (#1128-api-portal-v2-dev p11, 11-29: "primiarily deploy to local unless specified").
  */
 
 export const STAGING_BASE = "https://staging-api.virev.ai";
@@ -219,6 +224,17 @@ export function sloppyOutput(visits: readonly Visit[], sourceErrors: readonly st
       excerpt: clip(`${spot.page} (${spot.state}) ${spot.kind}: "${spot.text}"${spot.shot ? ` shot ${spot.shot}` : ""}`, 600) });
   }
   return { metrics: { sloppy_ui_spots: spots.length }, n: read.length, flagged };
+}
+
+/** The portal a base URL names, as the light's label says it. */
+export const portalName = (base: string): string => (base === STAGING_BASE ? "staging" : base === "https://api.virev.ai" ? "prod" : "the dev portal");
+
+/** The duty card's light. A run that read no page has no count, and a 0 from a run that missed a page says only what it read: both are amber. */
+export function sloppyLights(visits: readonly Visit[], sourceErrors: readonly string[], base: string) {
+  const { metrics } = sloppyOutput(visits, sourceErrors, 0);
+  const missed = visits.filter(visit => visit.error).length + sourceErrors.length;
+  const one = light(`sloppy UI spots on ${portalName(base)}`, metrics.sloppy_ui_spots, "<=", 0);
+  return [metrics.sloppy_ui_spots === 0 && missed ? { ...one, value: `0, with ${missed} pages or states not read`, color: "amber" as const } : one];
 }
 
 // ── The browser ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -490,7 +506,7 @@ async function main(): Promise<void> {
   try { result = await walk(base, now); } catch (error) { result = { visits: [], sourceErrors: [`the walk of ${base} stopped: ${errorText(error)}`] }; }
   const spotsFile = process.env.SPOTS_FILE || join(OUT_DIR, "latest.json");
   await writeFile(spotsFile, JSON.stringify({ at: new Date(now).toISOString(), base, sourceErrors: result.sourceErrors, visits: result.visits }, null, 2) + "\n");
-  await writeFile(output, JSON.stringify(sloppyOutput(result.visits, result.sourceErrors, now), null, 2) + "\n");
+  await writeFile(output, JSON.stringify({ lights: sloppyLights(result.visits, result.sourceErrors, base), ...sloppyOutput(result.visits, result.sourceErrors, now) }, null, 2) + "\n");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();

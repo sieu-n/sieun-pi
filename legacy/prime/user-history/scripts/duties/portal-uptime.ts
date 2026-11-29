@@ -10,6 +10,7 @@ import { adminQuery, convexBackend } from "./convex-admin.ts";
 import { GRAFANA as GRAFANA_VENT, SOURCE_DEADLINE_MS, grafanaClient, readGrafanaAuth } from "./estate-reads.ts";
 import { BoxBrowser } from "./box-browser.ts";
 import { type DocsSendRead, docsSend, docsSendVerdict } from "./portal-docs-send.ts";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 import { type Refusal, type SearchProbe, readRefusals, refusalVerdict, searchVerdict, websearchKey, websearchProbe } from "./portal-house-tools.ts";
 
 /**
@@ -43,6 +44,10 @@ import { type Refusal, type SearchProbe, readRefusals, refusalVerdict, searchVer
  * keeps one headline and 3 more (c75).
  * The note's dm_senders_prod metric is left out: the owner chose reader accounts that send (board p12) over buying aiograpi senders (p6 dropped).
  * A source it cannot read gives 999999 for its counts and -1 for its share, a source_errors count and a flagged slice, never a good-looking value.
+ * The card's lights (`uptimeLights`) are the three numbers the owner's question "지금 prod api.virev.ai 되고 있는거야?" needs: the 24 h uptime of
+ * the three probe targets at 100%, the prod checks failing now at 0, and the newest prod check at most 15 min old. A number the run could
+ * not read has n 0 and reads amber "not measured". env_keys_staging_only, portal_openapi_p90_ms and source_errors stay in `metrics` for the
+ * duty's job, off the card. The duty's definition is portal-uptime.duty.json beside this file.
  */
 
 const REPO = process.env.LLM_WIKI_REPO || join(homedir(), "Documents/Github/auto-sns-agent");
@@ -482,6 +487,13 @@ export async function probeRows(query: <T>(path: string, args: unknown) => Promi
   }
 }
 
+/** The duty card's lights, headline first. A number the run could not read has n 0 and reads amber "not measured". */
+export const uptimeLights = ({ metrics, n }: UptimeOutput) => [
+  light("prod uptime, last 24 h", metrics.probe_uptime_24h_pct, ">=", 100, "%", n.probe_uptime_24h_pct),
+  light("prod checks failing now", metrics.probes_down_now, "<=", 0, "", n.probes_down_now),
+  light("age of the newest prod check", metrics.probe_age_min, "<=", 15, " min", n.probe_age_min),
+];
+
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("portal-uptime: OUTPUT_FILE is not set\n"); process.exit(2); }
@@ -528,7 +540,8 @@ async function main(): Promise<void> {
       return [ref, { prod: prod!, staging: staging! }] as const;
     } catch (error) { return [ref, { error: errorText(error) }] as const; }
   })));
-  await writeFile(output, JSON.stringify(uptimeMetrics(answers, direct, now, env, await liveProdSource(env), docs, auth, stopped, await firstDay), null, 2) + "\n");
+  const result = uptimeMetrics(answers, direct, now, env, await liveProdSource(env), docs, auth, stopped, await firstDay);
+  await writeFile(output, JSON.stringify({ lights: uptimeLights(result), ...result }, null, 2) + "\n");
 }
 
 /** The docs Send in the box Chrome, the web search probe and the 24 h house tool refusals, run side by side. */

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { BASE } from "./apps-chat.ts";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 
 /**
  * The api-portal agent's "Portal architecture" precheck (`node --import tsx scripts/duties/portal-architecture.ts`). No model call, reads only.
@@ -13,6 +14,11 @@ import { BASE } from "./apps-chat.ts";
  * agents/api-portal/architecture.html and writes STATUS_FILE, one row per open standards problem with its severity. This script reads both:
  * high_problems_open counts the high rows (hurts customers, loses money or hides failures) that are not fixed on prod, review_age_h is the
  * hours since the older of the file's checkedAt and the page's last_verified, and problems_open counts every row not fixed.
+ * The card's lights (`architectureLights`) are those three numbers. High problems open is the headline, at most 0. Problems open is at most
+ * 18, the count of the first review on 2026-11-25, so the list never grows past it. The last review is at most 26 h old, one daily run plus
+ * 2 h. The counts are the review's own rows in STATUS_FILE, so they say what the last review found, and a missing file or page reads not
+ * measured. The duty's definition is portal-architecture.duty.json beside this file, set with
+ *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat portal-architecture.duty.json)}" http://127.0.0.1:5184/api/agents/ag_api-portal/duties
  */
 
 export const STATUS_FILE = process.env.PORTAL_ARCH_STATUS_FILE || join(homedir(), "work/api-portal/arch-review/status.json");
@@ -82,6 +88,13 @@ export function report(status: Status, verifiedAt: number, now: number): Archite
     n: { high_problems_open: rows, review_age_h: ageH === UNMEASURED ? 0 : 2, problems_open: rows } };
 }
 
+/** The duty card's lights, headline first. A number the run could not read has n 0 and reads amber "not measured". */
+export const architectureLights = ({ metrics, n }: ArchitectureOutput) => [
+  light("high problems open", metrics.high_problems_open, "<=", 0, "", n.high_problems_open),
+  light("problems open", metrics.problems_open, "<=", 18, "", n.problems_open),
+  light("age of the last review", metrics.review_age_h, "<=", 26, " h", n.review_age_h),
+];
+
 export async function measure(now: number, send: typeof fetch = fetch): Promise<ArchitectureOutput> {
   try {
     const status = parseStatus(await readFile(STATUS_FILE, "utf8"));
@@ -98,7 +111,8 @@ export async function measure(now: number, send: typeof fetch = fetch): Promise<
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("portal-architecture: OUTPUT_FILE is not set\n"); process.exit(2); }
-  await writeFile(output, JSON.stringify(await measure(Date.now()), null, 2) + "\n");
+  const result = await measure(Date.now());
+  await writeFile(output, JSON.stringify({ lights: architectureLights(result), ...result }, null, 2) + "\n");
 }
 
 if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) await main();

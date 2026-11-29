@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { checkCleanup } from "./test-org-cleanup.ts";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 
 /**
  * The api portal vp chat's "Portal matches crawler" precheck (`node --import tsx scripts/duties/portal-parity.ts`). No model call.
@@ -43,6 +44,13 @@ import { checkCleanup } from "./test-org-cleanup.ts";
  * It calls only the named operations, their page 2 and the calls that feed them, prints each answer and the /v1 call count to stdout, and
  * writes no OUTPUT_FILE or STATE_FILE, so it never stands in for a d2 reading. `--env staging` with no --only is a whole run of staging alone,
  * which writes OUTPUT_FILE with prod at -1.
+ *
+ * The card's lights (`parityLights`) are the four numbers above: the share of crawler routes that work through the portal on prod and on
+ * staging, each at 100%, and the routes that fail for a portal cause and for a crawler cause, each at 0. Each share comes from one call per
+ * operation in this run (two when the first answer says to retry), so a route that fails in bursts, as /v1/search/bing did from 11-26 to
+ * 11-28, can read working in one run and failing in the next with nothing changed; the `retried_<env>` rows name each route that passed
+ * only on its second try. An env the run could not score has n 0 and reads amber "not measured". The duty's definition is
+ * portal-parity.duty.json beside this file.
  */
 
 const REPO = process.env.LLM_WIKI_REPO || join(homedir(), "Documents/Github/auto-sns-agent");
@@ -1223,6 +1231,14 @@ async function prodSkips(): Promise<{ skip: Map<string, string>; paid: Set<strin
   return { skip, paid };
 }
 
+/** The duty card's lights, headline first. An env the run could not score has n 0 and reads amber "not measured". */
+export const parityLights = ({ metrics, n }: ParityOutput) => [
+  light("prod routes working", metrics.prod_working_pct, ">=", 100, "%", n.prod_working_pct),
+  light("staging routes working", metrics.staging_working_pct, ">=", 100, "%", n.staging_working_pct),
+  light("routes failing in the portal", metrics.routes_failing_portal, "<=", 0, "", n.routes_failing_portal),
+  light("routes failing in the crawler", metrics.routes_failing_crawler, "<=", 0, "", n.routes_failing_crawler),
+];
+
 async function main(): Promise<void> {
   const scope = parseScope(process.argv.slice(2));
   const only = scope?.only;
@@ -1297,7 +1313,7 @@ async function main(): Promise<void> {
     return;
   }
   const result = parityMetrics({ routes, cleanupErrors, v2Unread: v2 === null, crawler: { prod: crawlerProd, staging: crawlerStaging }, docs: { prod, staging }, probes, sourceErrors, previous, at: start, ...(skips ? { paid: skips.paid } : {}), ...(probes.prod.length ? { prodCostUsd: spend.usd } : {}) });
-  await writeFile(output!, JSON.stringify(result.output, null, 2) + "\n");
+  await writeFile(output!, JSON.stringify({ lights: parityLights(result.output), ...result.output }, null, 2) + "\n");
   if (stateFile && (probes.prod.length || probes.staging.length)) await writeFile(stateFile, JSON.stringify(result.state) + "\n");
 }
 

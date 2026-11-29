@@ -3,13 +3,14 @@ import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { DutyMetric, FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { checkCleanup } from "./test-org-cleanup.ts";
 import { adminQuery, convexBackend, type EnvRead, readEnvRow } from "./convex-admin.ts";
 import { setTimeout as sleep } from "node:timers/promises";
-import { DAY, type DsQuery, MINUTE, REPO, SOURCE_DEADLINE_MS, frameRows, grafanaClient, readGrafanaAuth, settle, sqlRows, unmeasuredFlag, utc } from "./estate-reads.ts";
+import { DAY, type DsQuery, MINUTE, REPO, SOURCE_DEADLINE_MS, UNMEASURED, frameRows, grafanaClient, readGrafanaAuth, settle, sqlRows, unmeasuredFlag, utc } from "./estate-reads.ts";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 
 /**
  * The api portal vp chat's "Portal billing" precheck (`node --import tsx scripts/duties/portal-billing.ts`). No model call. It reads prod and
@@ -39,16 +40,23 @@ import { DAY, type DsQuery, MINUTE, REPO, SOURCE_DEADLINE_MS, frameRows, grafana
  * usage database into product on 2026-11-25.
  * Convex writes a Data API charge there through its ledgerOutbox (convex/ledger/outbox.ts) and stopped writing apiPortalUsage on 11-07.
  *
- * Targets in portal-billing.duty.json (the JSON cannot hold comments): all three are <= 0, because a mismatch is money the customer should
- * not pay or a call the portal gave away, and the gateway's own rule since 10-18 is that both never happen.
+ * The targets (METRICS) are all <= 0, because a mismatch is money the customer should not pay or a call the portal gave away, and the
+ * gateway's own rule since 10-18 is that both never happen.
  * A source that failed makes the metrics it feeds read missValue() and adds a source_error flag.
+ * The card's lights (`billingLights`) are the four counts in the order above, each at 0. A count whose source failed (missValue) or that
+ * read 0 calls, probes or orgs reads amber "not measured", and a probe count of 0 with a probe the run could not judge is amber too. The duty's definition is portal-billing.duty.json beside this file.
  * Both 24 h counts give `lastEventAt`, the epoch ms of the newest call they count (a served-free call's start, a charge-on-error row's
  * creation, an uncounted call's newest failure line), and none when the count is 0. On 10-20 uncounted_calls_24h still read prod's
  * fail-open rate check calls after the fix, so a count no new call raised now reads quiet and a fresh one reads live.
  */
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const DUTY_FILE = join(HERE, "portal-billing.duty.json");
+/** The numbers the run judges, each with its target. */
+export const METRICS: readonly DutyMetric[] = [
+  { key: "billing_mismatches_24h", label: "Prod calls served free or charged on an error in 24 h", op: "<=", target: 0 },
+  { key: "uncounted_calls_24h", label: "Prod calls answered 2xx after the rate count or the charge failed in 24 h", op: "<=", target: 0 },
+  { key: "empty_charged_probe", label: "Probe calls charged another amount than their answer is worth", op: "<=", target: 0 },
+  { key: "balance_mismatch_orgs", label: "Prod orgs whose balance is not their credits minus their ledger charges", op: "<=", target: 0 },
+];
 const OPERATIONS = "apps/api-portal/src/lib/server/operations.ts";
 const CLICKHOUSE = { uid: "grafana_clickhouse", type: "grafana-clickhouse-datasource" };
 /** The Grafana ClickHouse datasource of each tier, which holds that tier's usage events. */
@@ -290,6 +298,21 @@ export function report(data: BillingData, dutyMetrics: readonly DutyMetric[]): P
   if ("empty_charged_probe" in metrics) n.empty_charged_probe = judged.length;
   if ("balance_mismatch_orgs" in metrics) n.balance_mismatch_orgs = data.balances?.orgs ?? 0;
   return { metrics, flagged, n, ...Object.keys(lastEventAt).length ? { lastEventAt } : {} };
+}
+
+/** The duty card's lights, headline first. A count whose source failed holds missValue() and reads amber "not measured", as one over 0 things does. */
+export function billingLights({ metrics, n = {}, flagged = [] }: PrecheckOutput) {
+  const counts = typeof n === "number" ? {} : n;
+  const one = (label: string, key: string) => light(label, metrics[key] === UNMEASURED ? undefined : metrics[key], "<=", 0, "", counts[key]);
+  const probes = one("probe calls charged wrong", "empty_charged_probe");
+  // A probe the run could not judge is no probe that passed: on 11-29 the 4 staging probes had no price to judge against and the count read 0 of 4.
+  const unjudged = flagged.filter(flag => flag.kind === "probe_unjudged").length;
+  return [
+    one("prod calls charged wrong, last 24 h", "billing_mismatches_24h"),
+    one("prod calls served uncounted, last 24 h", "uncounted_calls_24h"),
+    probes.color === "green" && unjudged ? { ...probes, value: `0 of ${counts.empty_charged_probe} judged, ${unjudged} not judged`, color: "amber" as const } : probes,
+    one("prod orgs with a wrong balance", "balance_mismatch_orgs"),
+  ];
 }
 
 // ---- I/O ----
@@ -537,10 +560,9 @@ async function measure(now: number, signal: AbortSignal): Promise<BillingData> {
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("portal-billing: OUTPUT_FILE is not set\n"); process.exit(2); }
-  const dutyMetrics = (JSON.parse(await readFile(DUTY_FILE, "utf8")) as { metrics: DutyMetric[] }).metrics;
   const now = Date.now();
-  const result = report(await measure(now, AbortSignal.timeout(SOURCE_DEADLINE_MS)), dutyMetrics);
-  await writeFile(output, JSON.stringify(result, null, 2) + "\n");
+  const result = report(await measure(now, AbortSignal.timeout(SOURCE_DEADLINE_MS)), METRICS);
+  await writeFile(output, JSON.stringify({ lights: billingLights(result), ...result }, null, 2) + "\n");
   process.stdout.write(`portal-billing: ${Object.entries(result.metrics).map(([key, value]) => `${key}=${value}`).join(" ")}\n`);
 }
 

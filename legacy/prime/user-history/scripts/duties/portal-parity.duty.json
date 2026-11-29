@@ -1,50 +1,9 @@
 {
-  "name": "Portal matches crawler",
-  "ownerWords": "is all apis working that work in crawler api work for api portal?\n\nall working in prod? can you make a spec that calls the api for local-staging-prod?",
-  "goal": "Every customer crawler route works through the api portal on prod (api.virev.ai) and on staging, each called with its own docs example, page 2 included, and the paid intelligence reads count too (p40). On staging every v2 endpoint of the api-portal v2 catalog counts in staging_working_pct too, called with its docs example; prod answers /v2 with 404 until the owner approves v2 for prod, so prod scores none (p87). A route stays out only when portal-parity.routes.json marks it byDesign with the board decision behind it. DM routes are left out here because d3 DM outreach works checks them. Changed 10-19 in the plan audit: the old text named scratchpad rows s5 and s7, which the board no longer has, and a DM wait on p12, which closed on 10-15. It holds two repeats: crawler errors behind the portal (timeouts, dead proxy exits and archive reads, fixed in p8, p15, p22, p23 and open in p32) in routes_failing_crawler, and portal gaps (missing /v1 routes, wrong answers and page 2 cursors, fixed in p7, p10 and p11 and open in p31) in routes_failing_portal.",
-  "metrics": [
-    {
-      "key": "prod_working_pct",
-      "label": "Crawler routes working on prod",
-      "op": ">=",
-      "target": 100,
-      "unit": "%",
-      "headline": true
-    },
-    {
-      "key": "staging_working_pct",
-      "label": "Crawler routes and v2 endpoints that work through staging-api.virev.ai",
-      "op": ">=",
-      "target": 100,
-      "unit": "%"
-    },
-    {
-      "key": "routes_failing_portal",
-      "label": "Routes failing on prod or staging because of the portal",
-      "op": "<=",
-      "target": 0
-    },
-    {
-      "key": "routes_failing_crawler",
-      "label": "Routes failing on prod or staging because the crawler errors",
-      "op": "<=",
-      "target": 0
-    }
-  ],
-  "schedule": {
-    "kind": "daily",
-    "at": "09:00"
-  },
-  "precheck": {
-    "command": [
-      "node",
-      "--import",
-      "tsx",
-      "scripts/duties/portal-parity.ts"
-    ],
-    "cwd": "../..",
-    "timeoutMs": 420000
-  },
-  "onMiss": "Read the flagged rows. Each missed metric gets one live fix job this run unless one is live; name it on the board. missing_prod rows with a staging route wait only for the next promote, which the release owner walks with the owner (c154): name that promote, and start no fix job for it. missing_staging and broken_portal rows are portal fixes in apps/api-portal, shipped to staging (c50). broken_crawler rows are crawler fixes in apps/crawler-v3: check Crawler guy's board first and name its job if one owns the cause, else start one. A broken_crawler row with scrape_blocked on GET /v1/search/bing is a Bing block burst, so name the standing step p129 on the API portal board (children p130 prod_working_pct, p131 staging_working_pct, p132 routes_failing_crawler) and start no new fix step or job, and a metric that misses only by such rows gets no fix job either, because Crawler guy owns that fix and a rerun reads green about 9 times in 10 whatever was done. Add no more tries to d2 for it. A scrape_blocked row on any other search route, such as GET /v1/search/google, follows the broken_crawler path above to Crawler guy's board. A d2 fix step closes only on a shipped fix for its cause, never on one green rerun. unprobed and skipped rows are gaps in the measure itself: fix the precheck or its docs example. held_prod and held_staging rows are calls the crawler's proxy supply hold stops, either not sent because they read from the crawler box or answered held: they count as not working in the shares and in routes_failing_crawler, and only the end of the hold fixes them, so start no fix job for them, and a metric that misses only by its held routes gets none either (c230). A regression row goes to the chat with the route, status and error. A new /v1 route for a crawler route goes into portal-parity.routes.json in the same job. To check one or two routes after a fix, a job runs only those operations from legacy/prime/user-history with `node --import tsx scripts/duties/portal-parity.ts --only 'GET /v1/search/google' --env prod` (repeat --only, leave out --env for both tiers, and leave OUTPUT_FILE and STATE_FILE unset), which makes 1 to 3 /v1 calls per tier, and never reruns the whole precheck: from 11-24 to 11-25 eleven whole reruns made about 1,300 /v1 calls per tier each and took keys:authorize and rateLimits:windowCount to 101 and 107 MB a day of prod Convex reads. No outside sends (c37). Jobs land to staging on their own and leave prod promotes to the release owner, who walks each one with the owner (c154); only crawler, observability dashboard and demo.virev.ai deploys ship to prod without him. All on target: end the turn with no message.",
-  "boardGoal": "p18"
+ "name": "Portal matches crawler",
+ "text": "\"is all apis working that work in crawler api work for api portal?\" and \"all working in prod? can you make a spec that calls the api for local-staging-prod?\" (owner, Prime chat \"api portal vp\", this duty's words since 10-12, no message id stored)\nEvery crawler route a customer can use works through api.virev.ai and staging-api.virev.ai the same as in the crawler.\nHe would check by calling each documented /v1 route once with its docs example, on prod and on staging.",
+ "schedule": {
+  "kind": "daily",
+  "at": "09:00"
+ },
+ "helper": "cd /home/sieun/src/sieun-pi/legacy/prime/user-history && node --import tsx scripts/duties/portal-parity.ts"
 }
