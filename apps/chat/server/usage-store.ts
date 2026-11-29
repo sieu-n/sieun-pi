@@ -90,7 +90,22 @@ type Frame = { schema?: { fields?: { name: string }[] }; data?: { values?: unkno
 type DsAnswer = { results?: Record<string, { error?: string; frames?: Frame[] }> };
 
 /** Gives the loop a turn; this file loads under node's type stripping in pi-host-relay, so it imports no server helper for it. */
-const turn = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+export const turn = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+
+/**
+ * Counts rows and gives the loop a turn after each ROWS_A_TURN of them, for a loop over the store's sums in a call (`StoreUsage.usage`,
+ * usage.ts `usageReport`). A report merged and folded its 20,000 to 60,000 rows in one hold of the loop: in a sweep of 01:11Z to 02:03Z
+ * on 11-29, 108 of the 165 seconds in which a handler began over 100 ms late named `usageReport`, `usage`, `fold` or `foldChats`, up to
+ * 430 ms (~/work/p155-sweep/rig-split.md).
+ */
+export function rowTurns(): (rows: number) => Promise<void> | undefined {
+  let since = 0;
+  return rows => {
+    if ((since += rows) < ROWS_A_TURN) return undefined;
+    since = 0;
+    return turn();
+  };
+}
 
 /** An answer shorter than this is parsed in one call: a tail read's is a few KB to a few hundred KB, and 1 MB parsed in about 7 ms on 11-29. */
 const WHOLE_PARSE_BYTES = 1 << 20;
@@ -273,7 +288,7 @@ WHERE toUnixTimestamp64Milli(call_at) >= g.3
 GROUP BY grain, bucket, host, client, agent, thread_or_session, model`;
 }
 
-/** Rows built or summed per turn of the loop in a full read (`rowsInTurns`, `daySums`): 2,000 rows took 3 to 5 ms on us-metal02 on 11-29. */
+/** Rows built or summed per turn of the loop in a full read or a report (`rowsInTurns`, `takeFull`, `rowTurns`): 2,000 rows took 3 to 5 ms on us-metal02 on 11-29. */
 const ROWS_A_TURN = 2_000;
 
 /** `rowsOf` for a full read's answer, a chunk per turn of the loop, since its 102,943 rows of 11-29 are one hold of the loop when built at once. */
@@ -663,38 +678,51 @@ export class StoreUsage implements UsageSums {
     const firstDay = Math.max(dayOf(since + DAY_MS - 1), this.days.covered);
     const lastDay = dayOf(until);
     if (name === "hour" && bucketMs === until - since && firstDay < lastDay) {
-      const open = new Map<string, UsageTotal>();
-      const add = (sums: Map<number, UsageTotal[]>, from: number, to: number, by: number) => {
-        for (let start = from; start < to; start += by) {
-          for (const sum of sums.get(start) ?? []) {
-            if (only && !only.has(sum.thread)) continue;
-            const row = open.get(sum.series);
-            if (!row) open.set(sum.series, { ...sum, bucket: since });
-            else addSums(row, sum);
-          }
-        }
+      // The buckets are picked now, before the first turn of the loop, so the answer is the sums of one moment whatever a read of the
+      // store replaces while it is merged.
+      const picked: UsageTotal[][] = [];
+      const pick = (sums: Map<number, UsageTotal[]>, from: number, to: number, by: number) => {
+        for (let start = from; start < to; start += by) picked.push(sums.get(start) ?? []);
       };
-      add(grain.sums, since, firstDay, step);
-      add(this.days.sums, firstDay, lastDay, DAY_MS);
-      add(grain.sums, lastDay, until, step);
+      pick(grain.sums, since, firstDay, step);
+      pick(this.days.sums, firstDay, lastDay, DAY_MS);
+      pick(grain.sums, lastDay, until, step);
+      const open = new Map<string, UsageTotal>();
+      const turns = rowTurns();
+      for (const sums of picked) {
+        for (const sum of sums) {
+          if (only && !only.has(sum.thread)) continue;
+          const row = open.get(sum.series);
+          if (!row) open.set(sum.series, { ...sum, bucket: since });
+          else addSums(row, sum);
+        }
+        const waited = turns(sums.length);
+        if (waited) await waited;
+      }
       return [...open.values()];
     }
     let bucket = since;
     let open = new Map<string, UsageTotal>();
     const close = () => { for (const row of open.values()) out.push(row); };
-    for (let start = since; start < until; start += step) {
-      const at = since + Math.floor((start - since) / bucketMs) * bucketMs;
+    // Picked before the first turn of the loop, as above.
+    const picked: (readonly UsageTotal[])[] = [];
+    for (let start = since; start < until; start += step) picked.push(grain.sums.get(start) ?? []);
+    const turns = rowTurns();
+    for (let place = 0; place < picked.length; place++) {
+      const at = since + Math.floor((place * step) / bucketMs) * bucketMs;
       if (at !== bucket) {
         close();
         open = new Map();
         bucket = at;
       }
-      for (const sum of grain.sums.get(start) ?? []) {
+      for (const sum of picked[place]!) {
         if (only && !only.has(sum.thread)) continue;
         const row = open.get(sum.series);
         if (!row) open.set(sum.series, { ...sum, bucket });
         else addSums(row, sum);
       }
+      const waited = turns(picked[place]!.length);
+      if (waited) await waited;
     }
     close();
     return out;

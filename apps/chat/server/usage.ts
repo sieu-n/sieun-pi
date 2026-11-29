@@ -11,7 +11,7 @@ import { MultiHost } from "./host/multi-host.ts";
 import type { RelayHost } from "./host/relay-host.ts";
 import type { Host, Ping } from "./host/types.ts";
 import { OWNER_ZONE_OFFSET_MS } from "./search.ts";
-import { addSums, LIVE_SPAN_MS, LIVE_TICK_MS, type UsageSums, type UsageTotal } from "./usage-store.ts";
+import { addSums, LIVE_SPAN_MS, LIVE_TICK_MS, rowTurns, turn, type UsageSums, type UsageTotal } from "./usage-store.ts";
 import type { Store } from "./store.ts";
 import type { Threads } from "./threads.ts";
 
@@ -27,14 +27,17 @@ type UsageFold = { buckets: UsageBucketSum[]; series: UsageSeries[] };
 /** Rounds a dollar sum to the page's grid of a billionth (web/src/pages/usage/format.ts), which also cuts float noise from the answer. */
 const grid = (usd: number): number => Math.round(usd * 1e9) / 1e9;
 
-/** The range's totals per host, client, agent, thread and model, and each bucket's sums. */
-function fold(rows: readonly UsageTotal[], since: number, step: number, count: number, split: UsageSplit): UsageFold {
+/** The range's totals per host, client, agent, thread and model, and each bucket's sums, with a turn of the loop per chunk of rows (`rowTurns`). */
+async function fold(rows: readonly UsageTotal[], since: number, step: number, count: number, split: UsageSplit): Promise<UsageFold> {
+  const turns = rowTurns();
   const buckets: UsageBucketSum[] = Array.from({ length: count }, (_, i) => ({
     start: since + i * step, turns: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, unpriced: 0,
   }));
   const lines = new Map<string, UsageSeries>();
   for (const row of rows) {
+    const waited = turns(1);
+    if (waited) await waited;
     const at = Math.round((row.bucket - since) / step);
     const sum = buckets[at];
     if (!sum) continue;
@@ -130,13 +133,18 @@ export async function usageReport(sums: UsageSums, threads: Threads, opts: Usage
   const since = until - count * step;
   const scope = opts.thread ? { threads: [opts.thread] } : {};
   const keep = (row: UsageTotal): boolean => (!opts.host || row.host === opts.host) && (!opts.client || row.client === opts.client);
-  const answer = (await sums.usage({ since, until, bucketMs: step, ...scope })).filter(keep);
-  const { buckets, series } = fold(answer, since, step, count, split);
+  // Both reads pick their buckets now, before either gives the loop a turn (`StoreUsage.usage`), so the chart and the table are of one moment.
+  const [byBucket, overRange] = await Promise.all([sums.usage({ since, until, bucketMs: step, ...scope }), sums.usage({ since, until, bucketMs: until - since, ...scope })]);
+  const answer = byBucket.filter(keep);
+  const { buckets, series } = await fold(answer, since, step, count, split);
   // The chat table's sums come from one bucket over the whole range, which the store sums from its day sums (usage-store.ts): summing the
   // hourly rows here took most of a 30-day report by hour, 140 to 200 ms at box load 150 on 11-24. The same chat on two hosts or from two
   // clients is two rows.
   const totals = new Map<string, UsageTotal>();
-  for (const row of (await sums.usage({ since, until, bucketMs: until - since, ...scope })).filter(keep)) {
+  const turns = rowTurns();
+  for (const row of overRange.filter(keep)) {
+    const waited = turns(1);
+    if (waited) await waited;
     const key = row.series;
     const total = totals.get(key);
     // The store answers each chat and model once, in rows of its own; a second row for one key is summed into a copy, never into the first.
@@ -152,7 +160,11 @@ export async function usageReport(sums: UsageSums, threads: Threads, opts: Usage
     tokens: { input: t.input, output: t.output, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite }, cost: costOf(t),
   });
   const staleSince = sums.staleSince?.();
-  return { at: now, since, until, range, bucket, ...foldChats([...totals.values()], toRow), buckets, split, series, ...(staleSince === undefined ? {} : { staleSince }) };
+  // The fold of the chats and the rows of the answer are a turn of their own.
+  await turn();
+  const chats = foldChats([...totals.values()], toRow);
+  await turn();
+  return { at: now, since, until, range, bucket, ...chats, buckets, split, series, ...(staleSince === undefined ? {} : { staleSince }) };
 }
 
 /**
