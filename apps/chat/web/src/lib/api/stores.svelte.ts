@@ -1211,6 +1211,7 @@ export class Timeline {
       else if (event.type === "queue" && event.conversation === id) this.queue = event.place;
       else if (event.type === "room" && event.room.id === id) void this.refreshHeader();
       else if (event.type === "agent" || event.type === "job" || event.type === "hello" || event.type === "list_part") this.followBox();
+      if (event.type === "hello") this.settle();
     });
     this.stopOpen = live.onOpen(() => this.missed());
     timelinePages.open(id, () => this.showing());
@@ -1286,6 +1287,7 @@ export class Timeline {
       const readSeq = header.readSeq;
       if (readSeq !== undefined) this.openedUnread = page.items.find(i => i.kind === "message" && !i.threadRoot && (i.seq ?? 0) > readSeq)?.id;
       this.header = header;
+      this.headerMark = wait.events;
       syncMark(header.summary);
       sawHeader(header);
       this.status = header.summary.status;
@@ -1352,30 +1354,56 @@ export class Timeline {
    */
   private missed(): void {
     if (this.loading || this.headerAt >= live.openedAt) return;
+    // The page's first socket says in its hello whether the header's answer missed an event (`settle`).
+    if (live.opens === 1) this.unsettled = true;
+    else this.readHeaderAgain();
+    if (this.around || this.awayBox || this.items.some(item => !isPending(item))) return;
+    const items = () => api.items(this.id, {}, { background: "shown" });
+    live.read(`/api/c/${encodeURIComponent(this.id)}/items`).then(page => page as Awaited<ReturnType<typeof api.items>>, items).then(page => this.upsert(page.items), () => undefined);
+  }
+
+  /** The server's count of sent events as it began the header this view read over HTTP (`Wait.events`); unset for one the socket brought. */
+  private headerMark: string | undefined;
+  /** From the first socket's open until its hello settles whether the header is read again. */
+  private unsettled = false;
+
+  /**
+   * The first socket's hello came: once the view's own read landed, the header stays as it is when the server sent no `room` event since
+   * it began the header's answer (live.svelte.ts `holds`), and is read again when it did. A `room` event is the one this view reads its
+   * header again for, and a watch brings the status and the queue place at its start. Until 11-29 each load read the open room's header
+   * over HTTP and again over the socket with its tag, about 240 ms later (~/work/p431-lists-twice/summary.md).
+   */
+  private settle(): void {
+    if (!this.unsettled) return;
+    this.unsettled = false;
+    void this.loaded.then(() => {
+      if (this.headerAt < live.openedAt && !live.holds(this.headerMark, ["room"])) this.readHeaderAgain();
+    });
+  }
+
+  /** Reads the header over the socket, whose connection is new, and over HTTP when that fails. */
+  private readHeaderAgain(): void {
     this.headerAt = performance.now();
-    const path = `/api/c/${encodeURIComponent(this.id)}`;
     // With the kept header's tag an unchanged header comes back with no body: each load at a 200 ms round trip on 11-28 read the open room's
     // header again when the socket opened (work/p324-dup-reads/live/r4).
     const kept = this.header;
-    live.read(path, kept ? answerTag(kept) : undefined).then(
+    live.read(`/api/c/${encodeURIComponent(this.id)}`, kept ? answerTag(kept) : undefined).then(
       header => (header === UNCHANGED ? undefined : this.showHeader(header as ConversationHeader)),
       () => this.refreshHeader({ background: "shown" }),
     );
-    if (this.around || this.awayBox || this.items.some(item => !isPending(item))) return;
-    const items = () => api.items(this.id, {}, { background: "shown" });
-    live.read(`${path}/items`).then(page => page as Awaited<ReturnType<typeof api.items>>, items).then(page => this.upsert(page.items), () => undefined);
   }
 
-  private showHeader(header: ConversationHeader): void {
+  private showHeader(header: ConversationHeader, mark?: string): void {
     this.header = header;
+    this.headerMark = mark;
     syncMark(header.summary);
   }
 
   /** Reads the header again, after a room's name, agenda, members or closed state changed. */
-  async refreshHeader(wait?: Wait): Promise<void> {
+  async refreshHeader(wait: Wait = {}): Promise<void> {
     this.headerAt = performance.now();
     try {
-      this.showHeader(await readHeader(this.id, wait));
+      this.showHeader(await readHeader(this.id, wait), wait.events);
     } catch (error) {
       this.error = message(error);
     }

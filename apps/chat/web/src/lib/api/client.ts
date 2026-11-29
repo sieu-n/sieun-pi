@@ -13,7 +13,7 @@ import type {
 } from "./shared/skills.ts";
 import { NOTES_OPEN, type NoteCut } from "./shared/board-notes.ts";
 import type { ConsolesReport } from "./shared/consoles.ts";
-import { EVENTS_HEADER } from "./shared/event-marks.ts";
+import { EVENTS_HEADER, olderMark } from "./shared/event-marks.ts";
 import type { OwnerSettings, SavedSettings } from "./shared/owner-settings.ts";
 import type { ReviewDecideBody, ReviewItem, ReviewReport, ReviewResult, ReviewUndoBody } from "./shared/skills-review.ts";
 import { fromColumns, type UsageReportWire } from "./shared/usage-columns.ts";
@@ -118,7 +118,10 @@ export type Wait = {
    * missed no event of it, so the socket's hello reads it no more (kept.svelte.ts `missed`).
    */
   sent?: number;
-  /** The server's count of sent events as it began the answer, which `send` sets from its header (shared/event-marks.ts). */
+  /**
+   * The server's count of sent events as it began the answer, which `send` sets from its header (shared/event-marks.ts). For the calls
+   * that share one `Wait`, a room's items and its header, it is the oldest of their answers' counts (`olderMark`).
+   */
   events?: string;
 };
 
@@ -644,7 +647,8 @@ async function send<T>(method: string, path: string, body: unknown, signal: Abor
     const failure = response.ok ? error : said ?? error ?? `${method} ${path} failed with ${response.status}`;
     recordTiming(method, path, response.status, started, failure, wait, asked, first);
     if (failure !== undefined) throw response.ok ? new Error(failure) : new ApiError(response.status, failure);
-    if (wait) wait.events = response.headers.get(EVENTS_HEADER) ?? undefined;
+    const mark = response.headers.get(EVENTS_HEADER) ?? undefined;
+    if (wait) wait.events = wait.events === undefined ? mark : olderMark(wait.events, mark);
     if (method === "GET") answered(path, value);
     return value as T;
   }

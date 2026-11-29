@@ -4,7 +4,7 @@
  */
 import { strict as assert } from "node:assert";
 import { after, test } from "node:test";
-import { EVENTS_HEADER, holdsEvents } from "../../web/src/lib/api/shared/event-marks.ts";
+import { EVENTS_HEADER, holdsEvents, olderMark } from "../../web/src/lib/api/shared/event-marks.ts";
 import type { LiveEvent } from "../../web/src/lib/api/types.ts";
 import { start, type Running } from "./helpers.ts";
 
@@ -47,4 +47,12 @@ test("an answer no event changes always holds, and one of another boot or with n
   assert.equal(holdsEvents("bbbbbbbb:9", sent, ["room"]), false);
   assert.equal(holdsEvents(undefined, sent, ["room"]), false);
   assert.equal(holdsEvents("aaaaaaaa:9", undefined, ["room"]), false);
+});
+
+// A room's items and its header are read with one wait, and the header's answer may be the one begun first.
+test("of two answers' marks the older one holds for both, and marks of two boots or a missing one hold for neither", () => {
+  assert.equal(olderMark("aaaaaaaa:7", "aaaaaaaa:9"), "aaaaaaaa:7");
+  assert.equal(olderMark("aaaaaaaa:9", "aaaaaaaa:7"), "aaaaaaaa:7");
+  assert.equal(olderMark("aaaaaaaa:7", "bbbbbbbb:9"), undefined);
+  assert.equal(olderMark("aaaaaaaa:7", undefined), undefined);
 });

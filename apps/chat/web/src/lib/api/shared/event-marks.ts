@@ -18,6 +18,18 @@ export type EventsSent = { boot: string; last: Record<string, number> };
 export const eventMark = (boot: string, count: number): string => `${boot}:${count}`;
 
 /**
+ * The mark that holds for each of two answers, the older one, or undefined when either has none or they are of two boots. The reads of
+ * one view share a `Wait` (a room's items and its header), and what was begun at the older mark missed whatever the other mark holds.
+ */
+export function olderMark(a: string | undefined, b: string | undefined): string | undefined {
+  if (a === undefined || b === undefined) return undefined;
+  const parts = (mark: string) => ({ boot: mark.slice(0, mark.lastIndexOf(":")), count: Number(mark.slice(mark.lastIndexOf(":") + 1)) });
+  const [first, second] = [parts(a), parts(b)];
+  if (first.boot !== second.boot || !Number.isFinite(first.count) || !Number.isFinite(second.count)) return undefined;
+  return first.count <= second.count ? a : b;
+}
+
+/**
  * Whether an answer the server began at `mark` holds every event of `types` it had sent by `sent`. An answer no event changes, with no
  * types, always does; one with no mark, or a hello with no counts, never does.
  */
