@@ -12,11 +12,11 @@ const fresh: TipCommit[] = Array.from({ length: 5 }, (_, index) => ({
 
 test("blog_hygiene counts the apps/blog commits on the tip that GitHub lacks after 24 h, and reads the local dev/sieun tip, never the retired sieun/dev or the stale Mac ref", async () => {
   assert.equal(unshippedBlogChanges([...fresh, ...pages], NOW).length, 35);
-  const output = visitsOutput({ ship: { tipRef: "dev/sieun", commits: [...fresh, ...pages], checked: 52 }, copy: { pages: 0, banned: [] } }, NOW);
+  const output = visitsOutput({ ship: { tipRef: "dev/sieun", commits: [...fresh, ...pages], checked: 52 } }, NOW);
   assert.equal(output.metrics.blog_hygiene, 35);
   assert.equal(output.n.blog_hygiene, 52);
   assert.match(output.flagged!.find(slice => slice.kind === "unshipped_blog_changes")!.excerpt, /^35 of 40 apps\/blog commits on dev\/sieun .* not on origin\/dev\/sieun .* c0{9} 25 h/);
-  assert.equal(visitsOutput({ ship: { error: "git fetch: timeout" }, copy: { pages: 0, banned: [] } }, NOW).metrics.blog_hygiene, 999_999);
+  assert.equal(visitsOutput({ ship: { error: "git fetch: timeout" } }, NOW).metrics.blog_hygiene, 999_999);
 
   const calls: string[][] = [];
   const read = await readShip(async args => {
