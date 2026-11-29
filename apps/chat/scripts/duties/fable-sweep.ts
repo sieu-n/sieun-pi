@@ -52,8 +52,9 @@
  *     fresh count stands while the agent's DM holds no post of the agent's after it, unless the job that got its lights ended and sent no
  *     report, which is its answer that nothing was worth a post. The light is amber while that job still works. The fresh items of a
  *     sweep that was not passed on are fresh again in this one, so they are in the items file the job reads now.
- *   "items worth a look now": this sweep's fresh count, amber with one or more.
  *   "minutes since the sweep before", target at most 195, the 180 min schedule plus 15 min.
+ * This sweep's fresh count is no light: it is what the sweep found, which the agent does not control, and it has no target (c67). It is
+ * the first number of the output's `summary` and `counts.items_fresh`, which the job reads.
  *
  * Job entry times come from the job's pi-host thread file, read only (`<threads dir>/<thread>.sqlite`), because every conversation of a
  * thread shares one `updatedAt` in the :5184 lists. A step's age is the start of the job on it, else the first run that saw it open.
@@ -619,7 +620,6 @@ if (isMain(import.meta.url)) {
     report === "waiting"
       ? { label: unpostedLabel, value: `${some(last!.fresh, "finding")}, its job still works`, target: "at most 0 findings", color: "amber" }
       : { ...light(unpostedLabel, unposted, "<=", 0, " findings"), value: some(unposted, "finding") },
-    { label: "items worth a look now", value: some(fresh.length, "item"), color: fresh.length ? "amber" : "green" },
     ...newest ? [light("minutes since the sweep before", Math.round((now - newest.at) / MIN), "<=", 195, " min")] : [],
   ];
   const output = {

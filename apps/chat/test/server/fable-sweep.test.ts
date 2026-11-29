@@ -506,7 +506,7 @@ test("a sweep reads whether the sweep before it reached the DM, lists red duties
     const posted = await sweep();
     assert.deepEqual(Object.keys(posted).slice(0, 2), ["lights", "itemsFile"], "the lights come first, then the file the job reads");
     assert.deepEqual(parseLights(posted).map(each => [each.label, each.value, each.color]), [
-      ["last sweep's findings not passed on", "0 findings", "green"], ["items worth a look now", "1 item", "amber"], ["minutes since the sweep before", "180 min", "green"],
+      ["last sweep's findings not passed on", "0 findings", "green"], ["minutes since the sweep before", "180 min", "green"],
     ]);
     assert.equal(posted.lastSweep?.report, "posted");
     assert.deepEqual(posted.items.map(i => [i.sig, i.fresh, i.passedOn]).sort(), [
@@ -529,7 +529,7 @@ test("a sweep reads whether the sweep before it reached the DM, lists red duties
     writeFileSync(stateFile, JSON.stringify(lastSweep));
     routes["/api/c/dm_fable-auditor/items"] = { items: [] };
     const unposted = await sweep();
-    assert.deepEqual(unposted.lights.slice(0, 2).map(each => [each.value, each.color]), [["2 findings", "red"], ["3 items", "amber"]]);
+    assert.deepEqual([unposted.lights[0]!.value, unposted.lights[0]!.color, unposted.counts.items_fresh], ["2 findings", "red", 3]);
     assert.equal(unposted.lastSweep?.report, "unposted");
     assert.deepEqual(unposted.items.filter(i => i.fresh).map(i => i.sig).sort(), ["duty:ag_crawler-guy/d2", "duty:ag_seo/d1", "duty:ag_seo/d2"]);
 
