@@ -5,7 +5,6 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { dutyShapeProblem, type DutyMetric } from "../src/shared/chat-duties.ts";
 import { boxLocations, convexEnvNames, inScope, providerKey, removedProviderRefs, STORE_NAMES, TEST_SENDS_SQL, TIP, UNMEASURED, VENT_SHARE, ventMetrics, webhookVerdicts, type ShareResult, type VentReads } from "../scripts/duties/vent-gateway.ts";
 
 const site = (row: number, status: string, extra: object = {}) => ({ row, app: "convex", provider: "Stripe", runs_in: "Convex staging, prod", status, ...extra });
@@ -218,17 +217,15 @@ test("the repo key scan's provider class counts, and a Slack alarm webhook count
 
 // On 10-24 at 04:28Z the share script exited non-zero on a ClickHouse TIMEOUT_EXCEEDED, the precheck wrote through_vent_pct -1 and the
 // runner judged that a measured miss of the 100 target. A failed read leaves the metric out, so the runner reads it as not measured.
-// The other reads carry their samples, because since 5e65ce40e judge() also names a metric on target from its own n = 0 as not measured.
-test("a failed share script leaves through_vent_pct unmeasured with a source error, never -1", async () => {
-  const { judge } = await import("../src/shared/chat-duties.ts");
-  const duty = JSON.parse(await readFile(new URL("../scripts/duties/vent-gateway.duty.json", import.meta.url), "utf8"));
+// The other reads carry their samples, so only the headline light is amber and the three it did measure keep their colour.
+test("a failed share script leaves through_vent_pct unmeasured with a source error, never -1", () => {
   const output = ventMetrics(reads({ share: { error: "exit 1" }, removed: { grep: "", tables: TABLES, files: 9120 }, testSends: [], testSendsRead: 41 }), 0);
   assert.equal("through_vent_pct" in output.metrics, false);
   assert.ok(Object.values(output.metrics).every(value => value !== -1));
   assert.equal(output.metrics.source_errors, 1);
-  const verdict = judge(duty.metrics, output);
-  assert.equal(verdict.metrics.through_vent_pct, undefined);
-  assert.match(verdict.summary, /not measured: the precheck gave no value for through_vent_pct \(vent share script gave no result: exit 1\)/);
+  assert.deepEqual(output.lights[0], { label: "call sites through Vent", value: "not measured", target: "at least 100%", color: "amber" });
+  assert.deepEqual(output.lights.slice(1).map(light => light.color), ["green", "green", "green"]);
+  assert.match(output.flagged!.find(flag => flag.kind === "source_error")!.excerpt, /vent share script gave no result: exit 1/);
 });
 
 test("a failed traffic read keeps the code-path share and leaves only no_prod_traffic_sites unmeasured", () => {
@@ -554,14 +551,24 @@ test("the test send query leaves out production, faked calls and sends whose eve
 
 // On 10-28 the chat system duty's quiet-spot audit found goal p85 linked to d1/test_calls_real_24h while d1 kept it as a reading with no target,
 // so a test send that reached a real provider never read as a miss (owner rule c174, "these shouldn't be actually being sent").
-test("the duty keeps one headline and at most 3 metrics, and test_calls_real_24h is one of them with a target of 0", () => {
-  return readFile(new URL("../scripts/duties/vent-gateway.duty.json", import.meta.url), "utf8").then(text => {
-    const duty = JSON.parse(text) as { metrics: DutyMetric[]; readings?: unknown };
-    assert.equal(dutyShapeProblem(duty.metrics), null);
-    assert.deepEqual(duty.metrics.map(metric => metric.key), ["through_vent_pct", "provider_keys_outside_vent", "removed_provider_refs", "test_calls_real_24h"]);
-    assert.deepEqual(duty.metrics.find(metric => metric.key === "test_calls_real_24h")!.target, 0);
-    assert.equal(duty.readings, undefined);
-  });
+test("the helper prints four lights, the headline first, and test sends that reached a real provider are one of them with a target of 0", async () => {
+  const keys = { locations: { "convex production befitting-sparrow-356": ["VENT_KEY", "STRIPE_SECRET_KEY"] }, unreadable: {} };
+  const testSends = [{ integration: "resend", caller: "convex", method: "POST /emails", calls: 3, last: 0 }];
+  const { lights } = ventMetrics(reads({ keys, removed: { grep: "", tables: TABLES, files: 9120 }, testSends, testSendsRead: 41 }), 0);
+  assert.deepEqual(lights, [
+    { label: "call sites through Vent", value: "100%", target: "at least 100%", color: "green" },
+    { label: "provider keys outside Vent", value: "1 keys", target: "at most 0 keys", color: "red" },
+    { label: "removed providers back in the code", value: "0 places", target: "at most 0 places", color: "green" },
+    { label: "test sends that reached a real provider, 24 h", value: "3 sends", target: "at most 0 sends", color: "red" },
+  ]);
+  const duty = JSON.parse(await readFile(new URL("../scripts/duties/vent-gateway.duty.json", import.meta.url), "utf8")) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(duty), ["name", "text", "schedule", "helper"]);
+});
+
+test("a light whose store could not be listed, or whose read judged nothing, is amber and not measured, never green", () => {
+  const keys = { locations: { "convex production befitting-sparrow-356": ["VENT_KEY"] }, unreadable: { "us-metal01 box reader": "ssh: connect timed out" } };
+  const { lights } = ventMetrics(reads({ keys, removed: { error: "git grep: bad ref" }, testSends: [], testSendsRead: 0 }), 0);
+  assert.deepEqual(lights.map(light => [light.value, light.color]), [["100%", "green"], ["not measured", "amber"], ["not measured", "amber"], ["not measured", "amber"]]);
 });
 
 test("the prod Convex env names come from the backend the prod VITE_CONVEX_URL row names, with that instance's admin key (prod cutover 11-04)", async () => {

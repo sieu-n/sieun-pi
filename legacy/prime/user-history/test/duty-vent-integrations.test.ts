@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { dutyShapeProblem, type DutyMetric } from "../src/shared/chat-duties.ts";
 import { allowedModels, behindHours, integrationMetrics, UNMEASURED, type PairVolume, type ConsoleRead, type IntegrationLight, type IntegrationReads, type KeyRefusal, type ModelReads } from "../scripts/duties/vent-integrations.ts";
 
 const HOUR = 3_600_000;
@@ -179,26 +178,37 @@ test("the allowed set is ALLOWED_MODELS as tables.py writes it, and a tables.py 
   assert.throws(() => allowedModels("OPERATIONS = {}\n"), /no ALLOWED_MODELS/);
 });
 
-// c75: a duty keeps one headline metric and at most 3 more. On 10-25 d2 had 5, and its prod_vent_behind_staging_h reading is one no Vent job
-// can move under c154, so the duty keeps the 24 h success headline, refused keys and slow console reads, and the rest stay in the run detail.
-// On 10-28 refused models (c185) took the third supporting slot, and later that day old_model_calls_24h replaced it, because it counts every
-// call on an older model, the refused ones too. On 11-28 vent_call_jumps took the slot of vent_console_slow_reads_24h, which stays in the run
-// detail.
-test("the duty keeps one headline and at most 3 metrics, and the precheck writes each of them", () => {
-  const duty = JSON.parse(readFileSync(new URL("../scripts/duties/vent-integrations.duty.json", import.meta.url), "utf8")) as { metrics: DutyMetric[]; readings?: unknown };
-  assert.equal(dutyShapeProblem(duty.metrics), null);
-  assert.deepEqual(duty.metrics.map(metric => metric.key), ["vent_success_24h_pct", "vent_key_refused_sources", "old_model_calls_24h", "vent_call_jumps"]);
-  assert.equal(duty.readings, undefined);
-  const { metrics } = integrationMetrics({ lights: [light("b2", "green", 10, 0)], hosts: hosts(), spans: null, refusals: [], models: NO_MODELS, consoleReads: CHEAP, volumes: [] }, 0);
-  for (const metric of duty.metrics) assert.equal(typeof metrics[metric.key], "number", metric.key);
+// c133: a card shows one headline and at most 3 more numbers. The helper prints them as lights with the targets in its own code: the 24 h
+// success headline, the red lights of the prod console (the owner, dm_vent p37: "have a green light thing"), calls on an older model (c185)
+// and call jumps (11-28). Refused key sources, slow console reads, hosts down and prod behind staging stay in `metrics` for the duty's job.
+test("the helper prints four lights, the headline first, each with its value and its target in words", () => {
+  const models: ModelReads = { allowed: ALLOWED, rows: [{ env: "production", caller: "convex", operation: "chat", model: "claude-opus-5", calls: 12, refused: 0, last: 0 }] };
+  const volumes: PairVolume[] = [{ caller: "api-portal", integration: "otlp", last24h: 17438, before: [0, 0, 0, 0, 0, 0, 0] }];
+  const { lights } = integrationMetrics({ lights: [light("resend", "red", 0, 1), light("b2", "green", 9985, 14)], hosts: hosts(), spans: null, refusals: [], refusalsRead: 100, models, consoleReads: CHEAP, volumes }, 0);
+  assert.deepEqual(lights, [
+    { label: "prod call success, 24 h", value: "99.85%", target: "at least 99%", color: "green" },
+    { label: "integration lights on the prod console", value: "1 red", target: "at most 0 red", color: "red" },
+    { label: "calls on an older model, 24 h", value: "12 calls", target: "at most 0 calls", color: "red" },
+    { label: "caller pairs at 5x their usual calls, 24 h", value: "1 pairs", target: "at most 0 pairs", color: "red" },
+  ]);
+  const duty = JSON.parse(readFileSync(new URL("../scripts/duties/vent-integrations.duty.json", import.meta.url), "utf8")) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(duty), ["name", "text", "schedule", "helper"]);
+});
+
+test("a light whose read failed or read over nothing is amber and not measured, never green", () => {
+  const failed = { error: "HTTP 502" };
+  const unread = integrationMetrics({ lights: failed, hosts: hosts(), spans: null, refusals: failed, models: failed, consoleReads: failed, volumes: failed }, 0).lights;
+  assert.deepEqual(unread.map(one => [one.value, one.color]), Array.from({ length: 4 }, () => ["not measured", "amber"]));
+  const quiet = integrationMetrics({ lights: [], hosts: hosts(), spans: null, refusals: [], models: NO_MODELS, consoleReads: CHEAP, volumes: [] }, 0).lights;
+  assert.deepEqual(quiet.map(one => [one.value, one.color]), Array.from({ length: 4 }, () => ["not measured", "amber"]));
 });
 
 test("n names each metric's sample size, and a failed read counts 0, so a met run on no input reads as unmeasured (owner c249, 11-26)", () => {
   const models: ModelReads = { allowed: ALLOWED, rows: [{ env: "production", caller: "convex", operation: "chat", model: "claude-opus-5-5", calls: 310, refused: 0, last: 0 }] };
   const { n } = integrationMetrics({ lights: [light("b2", "green", 4257, 3)], hosts: hosts(), spans: null, refusals: [], refusalsRead: 52000, models, consoleReads: CHEAP, volumes: [] }, 0);
-  assert.deepEqual(n, { vent_success_24h_pct: 4260, vent_key_refused_sources: 52000, vent_console_slow_reads_24h: 2, old_model_calls_24h: 310, vent_call_jumps: 0 });
+  assert.deepEqual(n, { vent_success_24h_pct: 4260, red_integrations_prod: 1, vent_key_refused_sources: 52000, vent_console_slow_reads_24h: 2, old_model_calls_24h: 310, vent_call_jumps: 0 });
   const unread = integrationMetrics({ lights: { error: "HTTP 401" }, hosts: hosts(), spans: null, refusals: { error: "HTTP 502" }, models: { error: "HTTP 502" }, consoleReads: { error: "HTTP 502" }, volumes: { error: "HTTP 502" } }, 0).n;
-  assert.deepEqual(unread, { vent_success_24h_pct: 0, vent_key_refused_sources: 0, vent_console_slow_reads_24h: 0, old_model_calls_24h: 0, vent_call_jumps: 0 });
+  assert.deepEqual(unread, { vent_success_24h_pct: 0, red_integrations_prod: 0, vent_key_refused_sources: 0, vent_console_slow_reads_24h: 0, old_model_calls_24h: 0, vent_call_jumps: 0 });
 });
 
 // 11-28: a PostHog warehouse sync re-copied the whole API call log every hour for 11 days and nothing flagged it (#1124-cost-management p52, p54).

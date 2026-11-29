@@ -7,9 +7,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { adminQuery, convexBackend, CONVEX_ROWS, type ConvexTier, type EnvRead, readEnvRow } from "./convex-admin.ts";
 import { clickhouse, ventTablesAt } from "./vent-integrations.ts";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
+import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
 
 /**
- * The Vent chat's "Vent gateway" precheck (`node --import tsx scripts/duties/vent-gateway.ts`). No model call, no browser, names only for keys.
+ * The helper of vent's duty "All calls go through Vent" (`node --import tsx scripts/duties/vent-gateway.ts`). No model call, no browser, names only for keys.
+ * It prints four lights, the headline first, and keeps every number it reads in `metrics` with their rows in `flagged` for the duty's job:
+ * call sites through Vent (through_vent_pct), provider keys outside Vent (provider_keys_outside_vent), removed providers back in the code
+ * (removed_provider_refs) and test sends that reached a real provider (test_calls_real_24h). The targets are in `gatewayLights`.
  * - through_vent_pct, the headline: the share of in-scope outside call sites and inbound webhooks that go through Vent in prod. The list of
  *   call sites comes from the code at the dev/sieun tip through vent-share.py beside this file: the inventory rows whose call is still there
  *   (a row whose files are deleted or no longer name the provider leaves, as a site_removed row) plus each direct provider call its call
@@ -31,12 +36,12 @@ import { clickhouse, ventTablesAt } from "./vent-integrations.ts";
  * - test_calls_real_24h: test sends off production that reached a real provider in 24 h (TEST_SENDS_SQL, goal p85), one test_send_real row
  *   per integration, caller and method.
  * A source it cannot read gives a source_error flagged slice with its reason, counted in source_errors, and leaves each metric it feeds out of
- * the output (the 999999 placeholder for a count to drive down), so the duty runner reads that metric as not measured, never as a value. Until
+ * the output (the 999999 placeholder for a count to drive down), so its light is amber "not measured", never a value. Until
  * 10-24 a failed read wrote -1, which the runner judged as a measured miss: at 04:28Z prod ClickHouse waited 86 s on disk for the share
  * script's traffic query, the script exited non-zero and the verify run read through_vent_pct -1 while the code path stood at 100.
- * Targets in vent-gateway.duty.json and their sources: through_vent_pct 100 is the owner's "all external API/webhook should pass here", and
- * provider_keys_outside_vent 0 is his "completely remove all legacy sdk, API keys from old deployments". Call success and host health moved
- * to the Vent integrations duty's own precheck (vent-integrations.ts) on 2026-10-19.
+ * Call success and host health moved to the Vent integrations duty's own helper (vent-integrations.ts) on 2026-10-19.
+ * The duty's definition is vent-gateway.duty.json beside this file: its name, text, schedule and helper line. This sets the live duty to it:
+ *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat scripts/duties/vent-gateway.duty.json)}" http://127.0.0.1:5184/api/agents/ag_vent/duties
  */
 
 const REPO = process.env.LLM_WIKI_REPO || join(homedir(), "Documents/Github/auto-sns-agent");
@@ -362,7 +367,24 @@ export const envNames = (text: string): string[] =>
  * `n`, the sample size of each metric (board skill plan-and-duties.md, duties rule 9): in-scope call sites and webhooks, key names listed in
  * in-scope places, tip files grepped, and off-production sends judged. A read that failed counts 0.
  */
-export type VentGatewayOutput = PrecheckOutput & { n: Record<string, number> };
+export type VentGatewayOutput = PrecheckOutput & { n: Record<string, number>; lights: Light[] };
+
+/**
+ * The duty's lights, the headline first, each with the owner's words as its target: "all external API/webhook should pass here" (dm_vent
+ * p1, 10-18) is 100% of call sites, "completely remove all legacy sdk, API keys from old deployments" (dm_vent p2) and "audit every single
+ * `.env` whether they are free of secrets and all use vent as intended" (#vent-dev p35, 11-03) are 0 keys, "뿌리째 쭉쭉 지워. 원천 코드, 관련된
+ * 서비스, 테스트 전부 다" (dm_vent p61, 10-19) is 0 places that name a removed provider, and "these shouldn't be actually being sent" (dm_vent
+ * p121, 10-27) is 0 test sends. A number its read could not give, or one read over 0 things, is amber "not measured".
+ */
+export function gatewayLights(metrics: Record<string, number>, n: Record<string, number>): Light[] {
+  const read = (key: string) => metrics[key] === UNMEASURED ? undefined : metrics[key];
+  return [
+    light("call sites through Vent", read("through_vent_pct"), ">=", 100, "%", n.through_vent_pct),
+    light("provider keys outside Vent", read("provider_keys_outside_vent"), "<=", 0, " keys", n.provider_keys_outside_vent),
+    light("removed providers back in the code", read("removed_provider_refs"), "<=", 0, " places", n.removed_provider_refs),
+    light("test sends that reached a real provider, 24 h", read("test_calls_real_24h"), "<=", 0, " sends", n.test_calls_real_24h),
+  ];
+}
 
 export function ventMetrics(reads: VentReads, at: number): VentGatewayOutput {
   const flagged: FlaggedSlice[] = [];
@@ -470,7 +492,7 @@ export function ventMetrics(reads: VentReads, at: number): VentGatewayOutput {
   }
 
   metrics.source_errors = sourceErrors;
-  return { metrics, flagged, n };
+  return { lights: gatewayLights(metrics, n), metrics, flagged, n };
 }
 
 const run = (file: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string } = {}) => new Promise<string>((resolve, reject) => {

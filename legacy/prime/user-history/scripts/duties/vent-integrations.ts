@@ -5,9 +5,14 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
+import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
 
 /**
- * The Vent chat's "Vent integrations" precheck (`node --import tsx scripts/duties/vent-integrations.ts`). No model call, no browser, no key value.
+ * The helper of vent's duty "Vent integrations work" (`node --import tsx scripts/duties/vent-integrations.ts`). No model call, no browser, no key value.
+ * It prints four lights, the headline first, and keeps every number it reads in `metrics` with their rows in `flagged` for the duty's job:
+ * prod call success over 24 h (vent_success_24h_pct), red integration lights on the prod console (red_integrations_prod), calls on an older model
+ * (old_model_calls_24h) and caller and integration pairs at 5x their usual calls (vent_call_jumps). The targets are in `integrationLights`.
  * - vent_success_24h_pct, the headline, and red_integrations_prod come from the prod lights as the Vent console builds them: vent-health.py
  *   beside this file runs vent.console.health.read_health, the function behind GET /_vent/admin/health, from apps/vent/src at origin/staging against
  *   prod ClickHouse through Grafana. So a call counts the way the console and the vent-integration-health alert rules count it: success and
@@ -47,8 +52,10 @@ import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.
  *   precisely why we define these monitoring & alerts: 이런 문제를 surface하고 고치기." Each flagged row names the caller, the integration, its
  *   24 h calls and the median, so the reader finds the caller and fixes or hands off the waste.
  * A source it cannot read gives a source_error flagged slice with its reason, counted in source_errors, and leaves each metric it feeds out of
- * the output (the 999999 placeholder for a count to drive down), so the duty runner reads it as not measured. A day with no counted call has no
+ * the output (the 999999 placeholder for a count to drive down), so its light is amber "not measured". A day with no counted call has no
  * success rate either, so vent_success_24h_pct is left out with a gap slice. Until 10-24 both wrote -1, which the runner judged as a miss.
+ * The duty's definition is vent-integrations.duty.json beside this file: its name, text, schedule and helper line. This sets the live duty to it:
+ *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat scripts/duties/vent-integrations.duty.json)}" http://127.0.0.1:5184/api/agents/ag_vent/duties
  */
 
 const REPO = process.env.LLM_WIKI_REPO || join(homedir(), "Documents/Github/auto-sns-agent");
@@ -74,6 +81,12 @@ const REVOKE_PROOF_AGENTS = "%breach-check/%";
  */
 export const JUMP_RATIO = 5;
 export const JUMP_FLOOR = 1000;
+/**
+ * The target of the headline. The owner asked to "track stats success percent" (dm_vent p37, 10-19) and named no number, so 99 is the
+ * duty's own target since 10-19. In the 33 days of runs to 11-29 prod read under it on 6 days, 11-10 to 11-15 (84.88% at the lowest),
+ * and 99.86% or more on each of the last 5 runs.
+ */
+export const SUCCESS_TARGET_PCT = 99;
 const HOUR_MS = 3_600_000;
 
 type LightName = "red" | "yellow" | "green" | "grey";
@@ -183,15 +196,31 @@ export async function ventTablesAt(ref: string): Promise<string> {
 }
 
 /**
- * `n`, the sample size of each metric (board skill plan-and-duties.md, duties rule 9): counted prod calls, prod call rows searched for refused
- * keys, LLM calls read by model, console reads timed and prod calls read per caller and integration over 8 days. A read that failed counts 0.
+ * `n`, the sample size of each metric (board skill plan-and-duties.md, duties rule 9): counted prod calls, integrations with a prod light, prod
+ * call rows searched for refused keys, LLM calls read by model, console reads timed and prod calls read per caller and integration over 8 days. A read that failed counts 0.
  */
-export type VentIntegrationsOutput = PrecheckOutput & { n: Record<string, number> };
+export type VentIntegrationsOutput = PrecheckOutput & { n: Record<string, number>; lights: Light[] };
+
+/**
+ * The duty's lights, the headline first. Each asks for what the owner's words ask: "check, notify whether each integration is active
+ * (especially the flaky ones). have a green light thing, track stats success percent" (dm_vent p37, 10-19), "ONLY THE LATEST MODEL of each
+ * tier ... nothing else should be allowed. period." (dm_vent p140, 10-28) and "이런 문제를 surface하고 고치기" (#1124-cost-management p54,
+ * 11-28). A number its read could not give, or one read over 0 things, is amber "not measured".
+ */
+export function integrationLights(metrics: Record<string, number>, n: Record<string, number>): Light[] {
+  const read = (key: string) => metrics[key] === UNMEASURED ? undefined : metrics[key];
+  return [
+    light("prod call success, 24 h", read("vent_success_24h_pct"), ">=", SUCCESS_TARGET_PCT, "%", n.vent_success_24h_pct),
+    light("integration lights on the prod console", read("red_integrations_prod"), "<=", 0, " red", n.red_integrations_prod),
+    light("calls on an older model, 24 h", read("old_model_calls_24h"), "<=", 0, " calls", n.old_model_calls_24h),
+    light("caller pairs at 5x their usual calls, 24 h", read("vent_call_jumps"), "<=", 0, " pairs", n.vent_call_jumps),
+  ];
+}
 
 export function integrationMetrics(reads: IntegrationReads, at: number): VentIntegrationsOutput {
   const flagged: FlaggedSlice[] = [];
   const metrics: Record<string, number> = {};
-  const n: Record<string, number> = { vent_success_24h_pct: 0, vent_key_refused_sources: 0, vent_console_slow_reads_24h: 0, old_model_calls_24h: 0, vent_call_jumps: 0 };
+  const n: Record<string, number> = { vent_success_24h_pct: 0, red_integrations_prod: 0, vent_key_refused_sources: 0, vent_console_slow_reads_24h: 0, old_model_calls_24h: 0, vent_call_jumps: 0 };
   const lastEventAt: Record<string, number> = {};
   let sourceErrors = 0;
   const sourceError = (excerpt: string) => { sourceErrors++; flagged.push({ at, kind: "source_error", excerpt: excerpt.slice(0, 300) }); };
@@ -217,6 +246,7 @@ export function integrationMetrics(reads: IntegrationReads, at: number): VentInt
     }
     const red = lights.filter(light => light.light === "red");
     metrics.red_integrations_prod = red.length;
+    n.red_integrations_prod = lights.length;
     metrics.yellow_integrations_prod = lights.filter(light => light.light === "yellow").length;
     for (const light of red.slice(0, ITEMS)) flagged.push({ at, kind: "red_light", item: light.name, excerpt: `${light.name} is red on the prod Vent console: ${light.reason}`.slice(0, 300) });
   }
@@ -296,7 +326,7 @@ export function integrationMetrics(reads: IntegrationReads, at: number): VentInt
     }
   }
   metrics.source_errors = sourceErrors;
-  return { metrics, flagged, n, ...Object.keys(lastEventAt).length ? { lastEventAt } : {} };
+  return { lights: integrationLights(metrics, n), metrics, flagged, n, ...Object.keys(lastEventAt).length ? { lastEventAt } : {} };
 }
 
 const run = (file: string, args: string[], options: { env?: NodeJS.ProcessEnv } = {}) => new Promise<string>((resolve, reject) => {
