@@ -252,7 +252,8 @@ async function judge(run: string, state: RunState): Promise<{ verdict: Verdict; 
     }
     for (const refusal of refusals(file, start)) hits.push(`refusal in ${label(id)}'s ${refusal.tool} result at ${iso(refusal.at)}: "${clip(refusal.text, 200)}"`);
     const checkpoints = customs(file).filter(entry => entry.customType === "chat_correction_checkpoint");
-    for (const again of checkpoints.slice(1)) if (again.at >= start) hits.push(`[corrections] re-send (${String(again.data.kind)}) in ${label(id)} at ${iso(again.at)}: "${clip(String(again.data.text ?? ""), 200)}"`);
+    // An "update" names only rules filed after the session's block (correction-delivery.ts), so it is no re-send.
+    for (const again of checkpoints.slice(1)) if (again.at >= start && again.data.kind !== "update") hits.push(`[corrections] re-send (${String(again.data.kind)}) in ${label(id)} at ${iso(again.at)}: "${clip(String(again.data.text ?? ""), 200)}"`);
   }
   for (const [id, name] of names) if (FIX_JOB.test(name)) hits.push(`fix job ${name} (${id}) started in the chat's family`);
   const serviceLog = join(run, "service.log");

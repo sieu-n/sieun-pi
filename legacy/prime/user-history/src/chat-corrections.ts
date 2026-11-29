@@ -369,6 +369,22 @@ export function ledgerPrompt(ledger: Ledger, brief: ReadonlySet<string>): string
   return [`[corrections] The owner's corrections in force, live from the ledger. ${READ_RULE}`, ...shown.map(shortLine)].join("\n");
 }
 
+/** A correction id's number, 262 for "c262", and the highest one a ledger holds: the mark a session's correction checkpoint keeps. */
+export const correctionNumber = (id: string): number => Number(id.slice(1)) || 0;
+export const ledgerTop = (ledger: Ledger): number => Math.max(0, ...ledger.corrections.map(entry => correctionNumber(entry.id)));
+export const NEW_RULES_HEADER = "[corrections update] The owner recorded or reopened these corrections after this session's corrections block went in, and they bind like the rest of it.";
+/**
+ * The notice a running session gets: each rule filed after correction number `after`, and each rule reopened after `since` that no line in
+ * `shown` named, oldest first, one short line each. A new rule shows when it is in force, no landed code or test holds it and, for a chat, its
+ * brief does not name it. A job gets every such rule, since its block says every other correction holds in it too. Null with none.
+ */
+export function newRulesPrompt(ledger: Ledger, held: { after: number; since: string; shown: ReadonlySet<string> }, brief: ReadonlySet<string>): string | null {
+  const rules = ledger.corrections.filter(entry => entry.status === "reopened" ? Date.parse(lastAt(entry)) > Date.parse(held.since) && !held.shown.has(entry.id)
+    : entry.status !== "retired" && correctionNumber(entry.id) > held.after && !(brief.has(entry.id) || landed(entry)))
+    .sort((a, b) => correctionNumber(a.id) - correctionNumber(b.id));
+  return rules.length ? [`${NEW_RULES_HEADER} ${READ_RULE}`, ...rules.map(shortLine)].join("\n") : null;
+}
+
 export const OUTSIDE_ACTION_RULE = "Before any outside action (an email, a ticket or support reply, a customer message, a post) check these rules; " +
   "c37: nothing goes out without the owner's ok on a For you todo; c79: never ask a vendor's support for help, and never ask the owner to approve that.";
 /**

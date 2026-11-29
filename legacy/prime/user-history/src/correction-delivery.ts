@@ -1,10 +1,11 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { SessionEntry } from "prime-agent";
-import { jobLedgerPrompt, ledgerPrompt, type Ledger } from "./chat-corrections.ts";
+import { correctionNumber, jobLedgerPrompt, ledgerPrompt, ledgerTop, newRulesPrompt, type Ledger } from "./chat-corrections.ts";
 
 export const CORRECTION_CHECKPOINT = "chat_correction_checkpoint";
 
-type Checkpoint = { kind: "snapshot" | "update"; lines: string[]; text: string; after: string | null };
+/** `upTo`: the highest correction number in the ledger when the checkpoint went in, so a later call sends only rules filed after it. */
+type Checkpoint = { kind: "snapshot" | "update"; lines: string[]; text: string; after: string | null; upTo?: number };
 
 const message = (text: string): AgentMessage => ({ role: "user", content: [{ type: "text", text }], timestamp: 0 });
 /** False for a failed or aborted reply: pi-ai drops it from every provider request. */
@@ -14,8 +15,27 @@ const checkpoint = (entry: SessionEntry): Checkpoint | null => {
   if (entry.type !== "custom" || entry.customType !== CORRECTION_CHECKPOINT || typeof entry.data !== "object" || entry.data === null) return null;
   const data = entry.data as Partial<Checkpoint>;
   return (data.kind === "snapshot" || data.kind === "update") && Array.isArray(data.lines) && data.lines.every(line => typeof line === "string") &&
-    typeof data.text === "string" && (typeof data.after === "string" || data.after === null) ? data as Checkpoint : null;
+    typeof data.text === "string" && (typeof data.after === "string" || data.after === null) && (data.upTo === undefined || typeof data.upTo === "number")
+    ? data as Checkpoint : null;
 };
+/**
+ * What the session's checkpoints carried: the highest correction number, the time of the first one and the ids of the rule lines they showed.
+ * A checkpoint written before `upTo` existed carried every correction filed before its entry's time.
+ */
+function carried(branch: readonly SessionEntry[], ledger: Ledger): { after: number; since: string; shown: Set<string> } {
+  let after = 0;
+  let since = "";
+  const shown = new Set<string>();
+  for (const entry of branch) {
+    const data = checkpoint(entry);
+    if (!data) continue;
+    since ||= entry.timestamp;
+    const at = Date.parse(entry.timestamp);
+    after = Math.max(after, data.upTo ?? Math.max(0, ...ledger.corrections.filter(rule => Date.parse(rule.at) <= at).map(rule => correctionNumber(rule.id))));
+    for (const line of data.lines) { const id = /^- (c\d+) /.exec(line)?.[1]; if (id) shown.add(id); }
+  }
+  return { after, since, shown };
+}
 
 /**
  * A session's first prompt, a job's brief, read from the whole branch so the block a compaction brings back reads it too; "" with none. A job
@@ -57,12 +77,17 @@ export function deliverCorrections(input: {
   const active = branch.slice(compact + 1);
   const checkpoints = active.flatMap(entry => { const data = checkpoint(entry); return data ? [data] : []; });
   const previous = checkpoints.at(-1);
-  // The block goes in once per context: at the first call, and again after a compaction. A later ledger change is not sent; the session reads
-  // the new rule with board.corrections(). Old sessions keep their "update" checkpoints where they were, so their cached prefix holds.
+  // The block goes in once per context: at the first call, and again after a compaction. A rule filed later goes in once as a short "update"
+  // after the newest message of the call that first sees it, and it stays there, so the block and the cached prefix never change. On 10-15
+  // the update resent every changed line, 195 times in a day; it now names only rules filed after the session's last checkpoint and reopened
+  // rules reopened since the first one that no checkpoint showed. On 11-29 a thread went over an hour without c257 to c260, because no later rule reached a running session.
+  const after = active.findLast(visible)?.id ?? (compact >= 0 ? branch[compact]!.id : null);
   const current = previous ? null : job ? jobLedgerPrompt(ledger, firstPrompt(branch)) : ledger && ledgerPrompt(ledger, input.brief);
-  if (current !== null && (ledger !== null || job)) {
-    const after = active.findLast(visible)?.id ?? (compact >= 0 ? branch[compact]!.id : null);
-    const data: Checkpoint = { kind: "snapshot", lines: current.split("\n"), text: current, after };
+  const held = previous && ledger ? carried(branch, ledger) : null;
+  const update = held && ledger ? newRulesPrompt(ledger, held, job ? new Set() : input.brief) : null;
+  const text = current !== null && (ledger !== null || job) ? current : update;
+  if (text !== null) {
+    const data: Checkpoint = { kind: previous ? "update" : "snapshot", lines: text.split("\n"), text, after, ...(ledger ? { upTo: ledgerTop(ledger) } : {}) };
     append(data);
     checkpoints.push(data);
   }
