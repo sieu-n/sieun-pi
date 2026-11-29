@@ -1,7 +1,7 @@
 /**
  * What a save of the rooms costs the thread list (server/threads.ts `summariesFresh`, `forgetRooms`; server/agent-store.ts `saveFeed`):
- * a member change builds again the summaries of that agent alone, a post that moves a feed cursor builds none, and a thread list read
- * with no summary dropped or built compares nothing. Until 11-29 each save of rooms.json dropped every thread's summaries: the 20 member
+ * a member change builds again the summaries of that agent alone, a post that moves a feed cursor or a room's read mark (server/store.ts
+ * `saveMarks`) builds none, and a thread list read with no summary dropped or built compares nothing. Until 11-29 each save of rooms.json dropped every thread's summaries: the 20 member
  * changes of a walk step built 5,300 threads' summaries again each (7.5 MB a second), and so did each agent turn that moved a feed cursor.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none --test-timeout=120000 test/server/summaries-kept.test.ts
  */
@@ -66,6 +66,19 @@ describe("the thread summaries after a save of the rooms", () => {
     await threads.refresh();
     assert.ok(!threads.agent(agents.vent)!.rooms.includes(room.id), "an archived room is in no member's summary");
     assert.deepEqual([...new Set(built)], [ids.vent]);
+  });
+
+  test("a room's read mark and a sidebar pref save state.json and build no summary", async () => {
+    const dm = s.app.agents.record(agents.vent)!.room;
+    await s.app.threads.refresh();
+    built.length = 0;
+    const saves = s.app.store.version;
+    for (const id of [ids.generalChannel, dm]) assert.equal((await s.send("POST", `/api/c/${id}/read`, {})).status, 200, id);
+    assert.equal((await s.send("PUT", `/api/c/${ids.generalChannel}/prefs`, { muted: true })).status, 200);
+    assert.equal((await s.send("PUT", `/api/c/${ids.generalChannel}/prefs`, { muted: false })).status, 200);
+    await s.app.threads.refresh();
+    assert.deepEqual(built, [], "no summary is built after them");
+    assert.equal(s.app.store.version, saves, "none counts as a change of what the thread summaries read");
   });
 
   test("an agent's turn that moves its feed cursor saves rooms.json and counts as no change of the records or the rooms", async () => {

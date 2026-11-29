@@ -478,7 +478,7 @@ export class GroupRooms {
       ...(input.threadRoot ? { threadRoot: input.threadRoot } : {}), ...(input.alsoInChannel ? { alsoInChannel: true as const } : {}),
     });
     this.deps.state.state.reads[row.id] = { at: post.at, seq: post.seq };
-    this.deps.state.saveState();
+    this.deps.state.saveMarks();
     // His reply in a done thread reopens it, as a reply to a resolved Slack thread does (thread-done.ts); `emit` sends the root with the reply.
     const root = input.threadRoot ? this.store.postsOf(row.id).find(p => p.id === input.threadRoot) : undefined;
     if (root && reopens(root, post)) this.store.set(root, { done: { done: false, at: post.at } });
@@ -1038,7 +1038,7 @@ export class GroupRooms {
   markRead(id: string, seq?: number, unreadFrom?: string): void {
     const row = this.require(id);
     this.deps.state.state.reads[row.id] = readMark(this.store.postsOf(row.id), seq, unreadFrom, roomLabel(row), this.deps.state.state.reads[row.id]);
-    this.deps.state.saveState();
+    this.deps.state.saveMarks();
     this.deps.events.conversations([this.summary(row)]);
   }
 

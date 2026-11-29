@@ -635,7 +635,7 @@ export class App {
   setSidebarLayout(body: unknown): SavedLayout {
     const saved: SavedLayout = { ...parseLayout(body), rev: (this.store.state.sidebarLayout?.rev ?? 0) + 1 };
     this.store.state.sidebarLayout = saved;
-    this.store.saveState();
+    this.store.saveMarks();
     this.sidebarSoon();
     return saved;
   }
@@ -740,7 +740,7 @@ export class App {
     const next = applyPrefs(all[id], patch, Date.now());
     if (next) all[id] = next;
     else delete all[id];
-    this.store.saveState();
+    this.store.saveMarks();
     this.sidebarSoon();
     return next ?? {};
   }

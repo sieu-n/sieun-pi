@@ -110,6 +110,15 @@ export class Store {
     this.stateDoc.save();
   }
 
+  /**
+   * Saves state.json after a change no thread summary reads: a room's read mark, the sidebar's layout and prefs, the owner's settings.
+   * The save count stays. Until 11-29 each such save counted, so each room the owner opened (its read mark) dropped every thread's
+   * summaries, 5,300 threads built and compared again at the next thread list read (~/work/p155-sweep/rig-split.md).
+   */
+  saveMarks(): void {
+    this.stateDoc.save();
+  }
+
   imagePath(name: string): string {
     return join(this.dir, "images", name);
   }

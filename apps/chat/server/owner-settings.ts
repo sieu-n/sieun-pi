@@ -38,7 +38,7 @@ export class OwnerSettingsStore {
 
   private save(next: SavedSettings): SavedSettings {
     this.store.state.ownerSettings = next;
-    this.store.saveState();
+    this.store.saveMarks();
     this.sent(next);
     return next;
   }

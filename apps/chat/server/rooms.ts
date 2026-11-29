@@ -491,7 +491,7 @@ export class Rooms {
     this.store.set(post, { delivery: this.newDelivery(post, record) });
     if (root && reopens(root, post)) this.store.set(root, { done: { done: false, at: post.at } });
     this.deps.state.state.reads[record.room] = { at: post.at, seq: post.seq };
-    this.deps.state.saveState();
+    this.deps.state.saveMarks();
     this.changed(record, [post]);
     this.schedule(post, 0);
     return this.result(post);
@@ -1012,7 +1012,7 @@ export class Rooms {
   /** Moves the read point to `seq`, the newest post when absent, or with `unreadFrom` to just before that post, as Slack's Mark unread does. */
   markRead(record: AgentRecord, seq?: number, unreadFrom?: string): void {
     this.deps.state.state.reads[record.room] = readMark(this.store.postsOf(record.room), seq, unreadFrom, record.name, this.deps.state.state.reads[record.room]);
-    this.deps.state.saveState();
+    this.deps.state.saveMarks();
     this.deps.events.changed();
   }
 
