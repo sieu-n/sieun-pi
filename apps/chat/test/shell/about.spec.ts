@@ -15,8 +15,9 @@ const report = {
     {
       box: "us-metal02", state: "up", readAt: Date.now(), error: null,
       parts: [
-        part("pi-host", "Agents runtime", { id: "pi-host", version: { label: "05d8665", sha: PI_HOST_SHA, behind: 3, newer: null } }),
-        part("Pi", "Agents runtime", { state: null, since: null, version: { label: "1.4.0", sha: null, behind: null, newer: "1.6.1" } }),
+        part("pi-host", "Agents runtime", { id: "pi-host", version: { label: "05d8665", sha: PI_HOST_SHA, behind: 3, installedAt: UP_AT, newer: null } }),
+        part("Pi", "Agents runtime", { state: null, since: null, version: { label: "1.4.0", sha: null, behind: null, installedAt: null, newer: "1.6.1" } }),
+        part("sw factory", "Chat and wiki", { version: { label: "8ceff51", sha: PI_HOST_SHA, behind: 8, installedAt: Date.now() - 60_000, newer: null } }),
         part("Watchdog", "Sync and upkeep", { state: "waiting", since: null, lastRun: { at: UP_AT, ok: true } }),
         part("prime-sync", "Sync and upkeep", { state: "waiting", since: null, lastRun: null }),
       ],
@@ -89,15 +90,18 @@ test("About opens from the Settings sidebar and shows each part with its version
   const metal = page.getByTestId("about-host-us-metal02");
   await expect(metal).toHaveAttribute("data-state", "up");
   await expect(metal.getByRole("heading", { name: "us-metal02", level: 2 })).toBeVisible();
-  await expect(metal.getByTestId("part-count")).toHaveText("4 parts");
+  await expect(metal.getByTestId("part-count")).toHaveText("5 parts");
   await expect(metal.getByTestId("part-faults")).toHaveCount(0);
   const host = metal.locator('[data-part="pi-host"]');
   await expect(host.getByRole("link", { name: "05d8665" })).toHaveAttribute("href", `https://github.com/sieu-n/sieun-pi/commit/${PI_HOST_SHA}`);
-  await expect(host).toContainText("3 behind");
-  await expect(host).toContainText("Up since Nov 28, 10:48 AM");
+  await expect(host.locator(".badge")).toHaveText("3 behind");
+  await expect(host).toContainText("Up since Nov 28");
+  const fresh = metal.locator('[data-part="sw factory"]');
+  await expect(fresh).toContainText("8 behind");
+  await expect(fresh.locator(".badge")).toHaveCount(0);
   await expect(metal.locator('[data-part="Pi"]')).toContainText("1.6.1 out");
   await expect(metal.locator('[data-part="Pi"]')).toContainText("1.4.0");
-  await expect(metal.locator('[data-part="Watchdog"]')).toContainText("Ran Nov 28, 10:48 AM, passed");
+  await expect(metal.locator('[data-part="Watchdog"]')).toContainText("Ran Nov 28, passed");
   await expect(metal.locator('[data-part="prime-sync"]')).toContainText("No run recorded");
   await expect(page.getByTestId("about-folders")).toHaveCount(0);
 });
@@ -150,8 +154,8 @@ test("an away box says when it was last read and keeps its last parts", async ({
   const mac = page.getByTestId("about-host-sieun-mac");
   await expect(mac).toHaveAttribute("data-state", "away");
   await expect(mac.getByText("Away, last read 11-20 04:07")).toBeVisible();
-  await expect(mac.getByTestId("part-count")).toHaveText("1 parts");
-  await expect(mac.locator('[data-part="com.sieun.pi-host"]')).toContainText("Up since Nov 28, 10:48 AM");
+  await expect(mac.getByTestId("part-count")).toHaveText("1 part");
+  await expect(mac.locator('[data-part="com.sieun.pi-host"]')).toContainText("Up since Nov 28");
 });
 
 test("an away box read today shows only the time", async ({ page }) => {

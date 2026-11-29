@@ -55,7 +55,7 @@
             <span class="state" use:tooltip={host.error ?? ""}>
               <StatusDot status={host.state === "up" ? "online" : "away"} />
               <span>{host.state === "away" ? (host.readAt ? `Away, last read ${readAtLabel(host.readAt)}` : "Away, never read") : host.error ? "Up, read failed" : "Up"}</span>
-              {#if host.parts}<span data-testid="part-count">{host.parts.length} parts</span>{/if}
+              {#if host.parts}<span data-testid="part-count">{host.parts.length} {host.parts.length === 1 ? "part" : "parts"}</span>{/if}
               {#if faults}<span class="faults" data-testid="part-faults">{faults} {faults === 1 ? "needs" : "need"} a look</span>{/if}
             </span>
           </header>
@@ -67,7 +67,7 @@
                 <ShowAllList items={parts} key={(part) => part.id} noun="parts" label="{group} on {host.box}" dense popup>
                   {#snippet row(part)}
                     {@const shown = partState(part)}
-                    <PartRow id={part.id} name={part.name} purpose={part.purpose} dot={shown.dot} state={shown.text} wrong={shown.wrong} version={part.version} />
+                    <PartRow id={part.id} name={part.name} purpose={part.purpose} dot={shown.dot} state={shown.text} wrong={shown.wrong} stateTitle={shown.title} version={part.version} />
                   {/snippet}
                 </ShowAllList>
               </CardGroup>
@@ -113,7 +113,8 @@
   }
   h2 {
     margin: 0;
-    font: var(--text-heading);
+    font: var(--text-body-lg);
+    font-weight: 500;
   }
   .state {
     display: inline-flex;

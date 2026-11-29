@@ -7,7 +7,7 @@ import { About, ABOUT_FILE, aboutReport, commitsBehind, type AboutBox, type Abou
 import { partsOf, unusedFolders } from "../../server/about-catalog.ts";
 import { LISTING_SCRIPT, listingCheck, parseListing, readAll, type BoxCheck } from "../../server/about-listing.ts";
 import type { LinkState } from "../../server/host/relay-host.ts";
-import { grouped, partState, readAtLabel } from "../../web/src/pages/about/about.ts";
+import { grouped, overdue, partState, readAtLabel, stampLabel } from "../../web/src/pages/about/about.ts";
 import { FIXTURE_ABOUT, FixtureHost } from "../../server/host/fixture.ts";
 import { seedFixture } from "../../server/fixture/seed.ts";
 import { runCheck } from "../../../../legacy/prime/user-history/src/wakes.ts";
@@ -62,7 +62,7 @@ test("a listing folds a unit's timer and socket into one runner and reads each s
   assert.deepEqual([runner("box-sieun-pi/usage-feed")?.state, runner("box-sieun-pi/usage-feed")?.since, runner("box-sieun-pi/usage-feed")?.wrong], ["down", Date.parse("2026-11-29T10:00:00Z"), "Container exited"]);
   assert.deepEqual(runner("job/prime-sync")?.lastRun, { at: 1_795_971_270_000, ok: true });
   assert.equal(runner("job/session-archive")?.lastRun, null);
-  assert.deepEqual(listing.releases["prime-relay"], { name: "b98b64a980f6", sha: "b98b64a980f6b5a84ca2f1c5c89b2f56beba8177" });
+  assert.deepEqual(listing.releases["prime-relay"], { name: "b98b64a980f6", sha: "b98b64a980f6b5a84ca2f1c5c89b2f56beba8177", at: Date.parse("2026-10-28T18:13:30.124Z") });
   assert.deepEqual([listing.pi, listing.tools.node, listing.folders.length], ["1.4.0", "v26.12.1", 6]);
   assert.throws(() => parseListing("sh: not found"), /no now line: sh: not found/);
 });
@@ -106,20 +106,30 @@ test("each runner becomes one row under its heading, with what is wrong and what
     ["Not named yet", ["nightly-scan"]],
     ["Switched off", ["Virtual screen"]],
   ]);
-  assert.deepEqual(named(parts, "pi-host").version, { label: "8ceff51", sha: "8ceff51020b9667bdf0361adeb19a80083ed0f33", behind: 0, newer: null });
-  assert.deepEqual(named(parts, "Pi").version, { label: "1.4.0", sha: null, behind: null, newer: "1.6.1" });
+  assert.deepEqual(named(parts, "pi-host").version, { label: "8ceff51", sha: "8ceff51020b9667bdf0361adeb19a80083ed0f33", behind: 0, installedAt: Date.parse("2026-11-25T20:31:22.299Z"), newer: null });
+  assert.deepEqual(named(parts, "Pi").version, { label: "1.4.0", sha: null, behind: null, installedAt: null, newer: "1.6.1" });
   assert.equal(named(parts, "Prime relay").version?.behind, 25);
   assert.deepEqual([named(parts, "Alloy").version?.label, named(parts, "Node").version?.label, named(parts, "Node").state], ["1.20.1", "26.12.1", null]);
   assert.deepEqual([named(parts, "nightly-scan").purpose, named(parts, "Virtual screen").version], ["Scans the box each night", null]);
   assert.equal(named(partsOf(parseListing(METAL), "1.4.0", noBehind), "Pi").version?.newer, null);
 
   const now = new Date(2026, 10, 30, 12, 0).getTime();
-  assert.deepEqual(partState(named(parts, "pi-host"), 1_795_970_434_000 + 60_000), { dot: "online", text: `Up since ${new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(1_795_970_434_000)}`, wrong: false });
-  assert.deepEqual(partState({ state: "down", since: null, lastRun: null, wrong: "Stopped, exit 78" }, now), { dot: "busy", text: "Stopped, exit 78", wrong: true });
-  assert.deepEqual(partState({ state: "waiting", since: null, lastRun: { at: null, ok: false }, wrong: "Last run failed, exit 1" }, now), { dot: "busy", text: "Last run failed", wrong: true });
-  assert.deepEqual(partState({ state: "waiting", since: null, lastRun: null, wrong: null }, now), { dot: "offline", text: "No run recorded", wrong: false });
-  assert.deepEqual(partState({ state: "waiting", since: null, lastRun: { at: new Date(2026, 10, 28, 10, 48).getTime(), ok: true }, wrong: null }, now), { dot: "online", text: "Ran Nov 28, 10:48 AM, passed", wrong: false });
-  assert.deepEqual(partState({ state: "off", since: null, lastRun: null, wrong: null }, now), { dot: "offline", text: "Switched off", wrong: false });
+  assert.deepEqual(partState(named(parts, "pi-host"), 1_795_970_434_000 + 60_000), { dot: "online", text: `Up since ${new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(1_795_970_434_000)}`, wrong: false, title: stampLabel(1_795_970_434_000) });
+  assert.deepEqual(partState({ state: "down", since: null, lastRun: null, wrong: "Stopped, exit 78" }, now), { dot: "busy", text: "Stopped, exit 78", wrong: true, title: "" });
+  assert.deepEqual(partState({ state: "waiting", since: null, lastRun: { at: null, ok: false }, wrong: "Last run failed, exit 1" }, now), { dot: "busy", text: "Last run failed", wrong: true, title: "Last run failed, exit 1" });
+  assert.deepEqual(partState({ state: "waiting", since: null, lastRun: null, wrong: null }, now), { dot: "offline", text: "No run recorded", wrong: false, title: "" });
+  assert.deepEqual(partState({ state: "waiting", since: null, lastRun: { at: new Date(2026, 10, 28, 10, 48).getTime(), ok: true }, wrong: null }, now), { dot: "online", text: "Ran Nov 28, passed", wrong: false, title: "Nov 28, 10:48 AM" });
+  assert.deepEqual(partState({ state: "off", since: null, lastRun: null, wrong: null }, now), { dot: "offline", text: "Switched off", wrong: false, title: "" });
+  assert.deepEqual(partState({ state: "down", since: new Date(2026, 10, 28, 10, 48).getTime(), lastRun: null, wrong: "Container exited" }, now), { dot: "busy", text: "Down since Nov 28", wrong: true, title: "Container exited, Nov 28, 10:48 AM" });
+});
+
+test("a version behind main takes the badge only when it was installed over a day ago or names no install time", () => {
+  const now = 10 * 86_400_000;
+  assert.equal(overdue({ behind: 4, installedAt: now - 20 * 60_000 }, now), false);
+  assert.equal(overdue({ behind: 4, installedAt: now - 86_400_001 }, now), true);
+  assert.equal(overdue({ behind: 2, installedAt: null }, now), true);
+  assert.equal(overdue({ behind: 0, installedAt: null }, now), false);
+  assert.equal(overdue({ behind: null, installedAt: now - 30 * 86_400_000 }, now), false);
 });
 
 test("a repo folder no runner uses is listed with what loads it, a dead one first, and a folder nobody named shows by its path", () => {

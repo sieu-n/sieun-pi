@@ -42,7 +42,7 @@ export function listingCheck(output: string): BoxCheck {
 }
 
 /** A release folder or stamp under ~/.local/share: its name, and the commit and time its release.json gives. */
-export interface Release { name: string; sha: string | null }
+export interface Release { name: string; sha: string | null; at: number | null }
 
 /** One thing a box runs or would run: a systemd unit set, a launchd agent, a container, a Komodo job or an app. */
 export interface Runner {
@@ -83,11 +83,13 @@ const isoStamp = (value: string | undefined): number | null => {
 
 function release(link: string, json: string): Release {
   const name = link.split("/").pop() ?? "";
-  let stamped: { sha?: unknown; commit?: unknown } = {};
+  let stamped: Record<string, unknown> = {};
   try { stamped = JSON.parse(json) as typeof stamped; } catch { /* a folder without release.json keeps the sha in its name */ }
   const named = /^(?:release-)?([0-9a-f]{7,40})$/.exec(name)?.[1] ?? null;
   const sha = typeof stamped.sha === "string" ? stamped.sha : typeof stamped.commit === "string" ? stamped.commit : named;
-  return { name: name || (sha ?? "").slice(0, 12), sha };
+  // Each installer names its stamp's time its own way.
+  const at = [stamped.builtAt, stamped.installedAt, stamped.installed_at].find((value): value is string => typeof value === "string");
+  return { name: name || (sha ?? "").slice(0, 12), sha, at: isoStamp(at) };
 }
 
 type Unit = Record<string, string>;

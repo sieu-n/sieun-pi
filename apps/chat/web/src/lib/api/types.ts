@@ -815,6 +815,8 @@ export interface PartVersion {
   sha: string | null;
   /** The commits on main that changed the part's folder since `sha`; null when the part has no folder or the checkout lacks the sha. */
   behind: number | null;
+  /** When the box built or installed this version, when its release says so. */
+  installedAt: Ms | null;
   /** A newer published version, such as the newest Pi on npm, when there is one. */
   newer: string | null;
 }

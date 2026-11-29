@@ -115,7 +115,7 @@ const CATALOG: readonly Named[] = [
 
 /** The repo folders no runner names: what each is, and what loads it. A folder absent here and unused by every runner reads as dead. */
 const LIBRARIES: Readonly<Record<string, Omit<AboutFolder, "path">>> = {
-  "legacy/prime/deploy": { name: "Prime daemon unit", purpose: "The unit and wrapper that start Prime's daemon", loadedBy: "Installed with the Prime daemon" },
+  "legacy/prime/deploy": { name: "Prime daemon unit", purpose: "The unit and wrapper that start Prime's daemon", loadedBy: "Used by the Prime daemon" },
   "legacy/prime/pi-pool-extension": { name: "Prime pool extension", purpose: "Gives each Prime session a pooled model account", loadedBy: "Loaded by the Prime daemon" },
   "legacy/prime/rules": { name: "Prime shutdown guard", purpose: "Refuses a command that would stop Prime's daemon", loadedBy: "Loaded by the owner's guards" },
   "legacy/prime/scripts": { name: "Prime helper scripts", purpose: "Match the SDK to the Prime version", loadedBy: "Run by hand" },
@@ -126,7 +126,7 @@ const LIBRARIES: Readonly<Record<string, Omit<AboutFolder, "path">>> = {
   "packages/pi-claude-rules": { name: "Claude rules loader", purpose: "Loads a repo's .claude rules into each session", loadedBy: "Loaded by pi-host and Prime" },
   "packages/pi-family": { name: "Shared agent tables", purpose: "Tables the Pi packages share", loadedBy: "Loaded by pi-host" },
   "packages/pi-harness": { name: "Agent memory", purpose: "Gives each agent its saved memory and notes", loadedBy: "Loaded by pi-host" },
-  "packages/pi-rlm": { name: "Agent kernel and messaging", purpose: "Gives agents Python, subagents and messages", loadedBy: "Loaded by pi-host" },
+  "packages/pi-rlm": { name: "Agent kernel", purpose: "Gives agents Python, subagents and messages", loadedBy: "Loaded by pi-host" },
   "packages/pi-testkit": { name: "Test helpers", purpose: "A fake model for tests of the Pi packages", loadedBy: "Loaded by tests" },
   "packages/sieun-rules": { name: "Owner's guards", purpose: "Block actions the owner's rules forbid", loadedBy: "Loaded by pi-host and Prime" },
 };
@@ -140,14 +140,14 @@ const number = (text: string): string => /\d+(?:\.\d+)+[\w.-]*/.exec(text)?.[0] 
 function versionOf(named: Named | undefined, runner: Runner | undefined, listing: BoxListing, behind: Behind): PartVersion | null {
   const release = named?.release ? listing.releases[named.release] : undefined;
   if (release) {
-    return { label: release.sha ? release.sha.slice(0, 7) : release.name, sha: release.sha, behind: release.sha && named?.folder ? behind(release.sha, named.folder) : null, newer: null };
+    return { label: release.sha ? release.sha.slice(0, 7) : release.name, sha: release.sha, behind: release.sha && named?.folder ? behind(release.sha, named.folder) : null, installedAt: release.at ?? null, newer: null };
   }
   const tool = named?.tool ? listing.tools[named.tool] : undefined;
-  if (tool) return { label: number(tool), sha: null, behind: null, newer: null };
-  if (named?.name === "Prime daemon" && listing.primeDaemon) return { label: listing.primeDaemon, sha: null, behind: null, newer: null };
+  if (tool) return { label: number(tool), sha: null, behind: null, installedAt: null, newer: null };
+  if (named?.name === "Prime daemon" && listing.primeDaemon) return { label: listing.primeDaemon, sha: null, behind: null, installedAt: null, newer: null };
   // A container of a published image carries its version in the tag; our own containers run the one box image.
   const tag = runner && !runner.about.startsWith("virev-box") ? /^[\w./-]+:([\w.-]+)$/.exec(runner.about)?.[1] : undefined;
-  return tag ? { label: number(tag), sha: null, behind: null, newer: null } : null;
+  return tag ? { label: number(tag), sha: null, behind: null, installedAt: null, newer: null } : null;
 }
 
 /** Whether `latest` is a higher x.y.z than `used`, so "1.6.1" is newer than "1.4.0"; a pre-release tag after the numbers is ignored. */
@@ -183,10 +183,10 @@ export function partsOf(listing: BoxListing, piLatest: string | null, behind: Be
   const host = parts.findIndex(part => part.name === "pi-host");
   if (listing.pi) {
     const out = piLatest && newer(piLatest, listing.pi) ? piLatest : null;
-    parts.push({ id: "Pi", name: "Pi", purpose: "The agent library pi-host loads", group: "Agents runtime", state: null, since: null, lastRun: null, version: { label: listing.pi, sha: null, behind: null, newer: out }, wrong: null, order: (parts[host]?.order ?? 0) + 0.1 });
+    parts.push({ id: "Pi", name: "Pi", purpose: "The agent library pi-host loads", group: "Agents runtime", state: null, since: null, lastRun: null, version: { label: listing.pi, sha: null, behind: null, installedAt: null, newer: out }, wrong: null, order: (parts[host]?.order ?? 0) + 0.1 });
   }
   if (listing.primeVendored) {
-    parts.push({ id: "Prime prompt copy", name: "Prime prompt copy", purpose: `pi-host's prompt code, copied from Prime ${listing.primeVendored.version}`, group: "Agents runtime", state: null, since: null, lastRun: null, version: { label: listing.primeVendored.sha.slice(0, 7), sha: null, behind: null, newer: null }, wrong: null, order: (parts[host]?.order ?? 0) + 0.2 });
+    parts.push({ id: "Prime prompt copy", name: "Prime prompt copy", purpose: "pi-host's prompt code, copied from Prime", group: "Agents runtime", state: null, since: null, lastRun: null, version: { label: listing.primeVendored.sha.slice(0, 7), sha: null, behind: null, installedAt: null, newer: null }, wrong: null, order: (parts[host]?.order ?? 0) + 0.2 });
   }
   const groupAt = (part: AboutPart): number => GROUPS.indexOf(part.group as Group);
   return parts
