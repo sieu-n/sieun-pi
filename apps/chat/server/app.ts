@@ -303,7 +303,7 @@ export class App {
       uploaded: ref => this.uploaded(ref), readUpload: ref => this.readUpload(ref), fileNotes, log, ...(linkOf ? { linkOf } : {}),
       laterMark: post => this.later.mark("owner", post.room, post.id),
     });
-    this.threads.roomSummaries = () => this.rooms.summaries().filter(c => !this.agentStore.isTest(c.id));
+    this.threads.roomSummaries = () => this.rooms.summaries(record => !this.agentStore.isTest(record.room));
     this.threads.testSendsOf = thread => this.rooms.testSendsOf(thread);
     this.threads.onRefresh = () => {
       this.rooms.poll();
@@ -328,7 +328,7 @@ export class App {
       laterMark: post => this.later.mark("owner", post.room, post.id),
       agentLaterMark: (agent, post) => this.later.mark(agent, post.room, post.id),
     });
-    this.threads.groupSummaries = () => this.groups.summaries().filter(c => !this.agentStore.isTest(c.id));
+    this.threads.groupSummaries = () => this.groups.summaries(row => !this.agentStore.isTest(row.id));
     this.threads.roomsOf = agent => this.groups.memberRooms(agent).map(row => row.id);
     this.threads.pendingWakes = () => wakes.list().map(({ wake }) => wake.session);
     const inDb = (kind: JsonKind) => config.dbKinds?.includes(kind.kind) === true;
@@ -615,13 +615,14 @@ export class App {
   async sidebar(): Promise<Sidebar> {
     const byNew = (a: ConversationSummary, b: ConversationSummary) => b.lastActivityAt - a.lastActivityAt;
     const mark = (c: ConversationSummary) => this.marked(c);
-    const groups = this.groups.summaries().filter(c => !c.archived && !this.agentStore.isTest(c.id)).map(mark);
+    // A test room's row and an archived room's are not built: nearly every room on the box is a walk's (`Rooms.summaries`).
+    const groups = this.groups.summaries(row => !row.archived && !this.agentStore.isTest(row.id)).map(mark);
     const solo = groups.filter(c => c.kind === "solo");
     return {
       // Solo rooms only, open ones first. A root thread is a job on its agent's page (agents.ts `fileSpawned`), never a sidebar row.
       solo: [...solo.filter(c => c.closedAt === undefined).sort(byNew), ...solo.filter(c => c.closedAt !== undefined).sort(byNew)],
       channels: groups.filter(c => c.kind === "channel").sort((a, b) => a.name.localeCompare(b.name)),
-      dms: this.rooms.summaries().filter(c => !c.archived && !this.agentStore.isTest(c.id)).map(mark).sort(byNew),
+      dms: this.rooms.summaries(record => !this.agentStore.isTest(record.room)).filter(c => !c.archived).map(mark).sort(byNew),
       forYou: await this.boards.forYouCount().catch(() => 0),
       ...(this.store.state.sidebarLayout ? { layout: this.store.state.sidebarLayout } : {}),
     };
@@ -646,8 +647,15 @@ export class App {
    * the summaries of every DM took about 40 ms of a create on 11-23 over the live data dir's agents.
    */
   private roomsChanged(only?: AgentRecord): void {
-    const changed = (only ? [this.rooms.summary(only)] : this.rooms.summaries()).filter(c => this.roomCache.get(c.id) !== JSON.stringify(c));
-    for (const summary of changed) this.roomCache.set(summary.id, JSON.stringify(summary));
+    // No page gets a test room's row (`broadcast`), so none is built here.
+    const rows = only ? [this.rooms.summary(only)] : this.rooms.summaries(record => !this.agentStore.isTest(record.room));
+    const changed: ConversationSummary[] = [];
+    for (const summary of rows) {
+      const json = JSON.stringify(summary);
+      if (this.roomCache.get(summary.id) === json) continue;
+      this.roomCache.set(summary.id, json);
+      changed.push(summary);
+    }
     this.conversationsChanged(changed);
   }
 

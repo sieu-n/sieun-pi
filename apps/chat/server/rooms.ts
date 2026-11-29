@@ -1000,8 +1000,13 @@ export class Rooms {
     };
   }
 
-  summaries(): ConversationSummary[] {
-    return this.deps.agents.list().map(record => this.summary(record));
+  /**
+   * Every DM's row, or the rows of the records `keep` picks, which builds no other: on 11-29, 1,900 of the box's 1,919 DM rooms were
+   * archived test agents', and each sidebar and each list of the conversations built them all to drop them (9 to 10 ms of each).
+   */
+  summaries(keep?: (record: AgentRecord) => boolean): ConversationSummary[] {
+    const records = this.deps.agents.list();
+    return (keep ? records.filter(keep) : records).map(record => this.summary(record));
   }
 
   /** Moves the read point to `seq`, the newest post when absent, or with `unreadFrom` to just before that post, as Slack's Mark unread does. */

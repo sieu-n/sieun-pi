@@ -72,7 +72,8 @@ test("a push check and the owners pass read the conversations the board clock's 
   const owners = s.app.boards.owners;
   const id = Object.values(agents)[0]!;
   const board = await s.app.boards.board(id);
-  const open = (board.plan ?? []).flatMap(function all(item): typeof board.plan { return [item, ...(item.children ?? []).flatMap(all)]; });
+  assert.ok(board);
+  const open = board.plan.flatMap(function all(item): typeof board.plan { return [item, ...(item.children ?? []).flatMap(all)]; });
   const read = await owners.shared(now);
   // A push check that is handed the pass's read lists nothing again and judges each step as one that reads for itself.
   let handed: ((item: (typeof open)[number]) => boolean) | undefined;

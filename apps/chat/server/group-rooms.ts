@@ -272,8 +272,10 @@ export class GroupRooms {
     };
   }
 
-  summaries(): ConversationSummary[] {
-    return this.rows().map(row => this.summary(row));
+  /** Every room's row, or the rows of the rooms `keep` picks, which builds no other: on 11-29, 944 of the box's 967 were walks' test rooms. */
+  summaries(keep?: (row: GroupRoom) => boolean): ConversationSummary[] {
+    const rows = this.rows();
+    return (keep ? rows.filter(keep) : rows).map(row => this.summary(row));
   }
 
   /**
