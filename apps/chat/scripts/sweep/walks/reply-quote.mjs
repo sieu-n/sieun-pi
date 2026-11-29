@@ -80,7 +80,11 @@ async function one(browser, ctx, shot) {
       const line = row.querySelector("[data-reply-to]");
       const text = line?.querySelector(".reply-text");
       const edge = feed.getBoundingClientRect().right;
+      // The post's diagram scrolls inside its block, and its cut edge fades while more lies to the right (lib/ui/prose.css, p458).
+      const view = row.querySelector(".diagram-slot .mermaid-view");
+      const viewStyle = view ? getComputedStyle(view) : null;
       return {
+        diagram: view ? { sideways: view.scrollWidth - view.clientWidth, fade: viewStyle.getPropertyValue("--scroll-end-fade").trim(), mask: (viewStyle.maskImage || viewStyle.webkitMaskImage || "").slice(0, 120), box: box(view) } : null,
         feed: { scrollWidth: feed.scrollWidth, clientWidth: feed.clientWidth, scrollLeft: feed.scrollLeft },
         quote: box(line),
         quoteText: text?.textContent ?? null,
