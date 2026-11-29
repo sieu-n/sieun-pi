@@ -21,6 +21,9 @@
  *     spec files under test/shell fail, both on the live release (web-checks.ts). Nothing ran either check, and on 11-29 main had carried
  *     11 svelte-check errors and one failing spec file since 11-24. A count above 0 is one flagged item with the first lines, and a check
  *     that could not run leaves its key out, so it reads not measured, with one item that names the reason.
+ *   kernel_starts_failed_24h and kernel_starts_slow_24h, for agent factory only: the Python kernel starts pi-host's log says failed, and the
+ *     sessions whose start passed 30 s, in the last 24 h on this box (kernel-starts.ts). On 11-29 at least 6 sessions got no kernel and
+ *     only two jobs' reports named it. A count above 0 is one flagged item with the first lines.
  *
  * Usage: OUTPUT_FILE=<file> node <apps/chat>/scripts/duties/area-review.ts --agent <agent id> [--db <chat.sqlite>] [--agents-dir <dir>]
  *   [--ledger <corrections.json>] [--ideal <ideal.json>] [--server http://127.0.0.1:5184] [--box <this box>]
@@ -37,6 +40,7 @@ import { parseArgs } from "node:util";
 import { listMemory } from "../../../../packages/pi-harness/src/core/memory-store.ts";
 import { liveAppDir, MEMORY_KEEP } from "../../server/common-duties.ts";
 import type { Light } from "../../web/src/lib/api/shared/duty.ts";
+import { kernelStartReview, readKernelStarts } from "./kernel-starts.ts";
 import { light } from "./light.ts";
 import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
 import { runWebChecks, webCheckReview } from "./web-checks.ts";
@@ -218,8 +222,13 @@ export type OwnChecks = Readonly<Record<string, (agentId: string) => Promise<Are
  * its output is what it was before this table.
  */
 export const OWN_CHECKS: OwnChecks = {
-  // Agent factory owns apps/chat, whose web client's type check and shell specs no release runs.
-  "ag_agent-factory": async agentId => webCheckReview(agentId, await runWebChecks()),
+  // Agent factory owns apps/chat, whose web client's type check and shell specs no release runs, and pi-host, whose failed kernel starts
+  // no number counted.
+  "ag_agent-factory": async agentId => {
+    const web = webCheckReview(agentId, await runWebChecks());
+    const kernels = kernelStartReview(agentId, readKernelStarts());
+    return { metrics: { ...web.metrics, ...kernels.metrics }, flagged: [...web.flagged, ...kernels.flagged] };
+  },
 };
 
 /**
