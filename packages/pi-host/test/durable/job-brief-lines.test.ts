@@ -5,7 +5,8 @@
  * On 11-30 the owner wrote of API portal's MCP page "it's absolute slop" and asked "why does he suck so bad at design?"
  * (#1128-api-portal-v2-dev p48, mx210zk0). `prime-prompt.ts` called `jobLedgerPrompt(ledger)` with no brief, so 0 of that agent's 51 UI job
  * prompts held the c48 line that names the frontend skill, and auto-sns-agent's `.prime/agent/settings.json` hides its 19 repo skills, so
- * none of the 51 listed one (~/work/designer-question/B.md).
+ * none of the 51 listed one (~/work/designer-question/B.md). A portal brief still gets no c48 line: the frontend skill is listed in every
+ * session through config/settings.shared.json, and blind jobs opened it from that list alone (~/work/p453-frontend-skills-auto/).
  */
 import { strict as assert } from "node:assert";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -18,7 +19,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
 import { Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { APP_UI_RULE_LINE, HEAVY_COMPUTE_RULE_LINE, TOKEN_COST_RULE_LINE } from "../../../../legacy/prime/user-history/src/chat-corrections.ts";
+import { HEAVY_COMPUTE_RULE_LINE, TOKEN_COST_RULE_LINE, UI_RULE_LINE } from "../../../../legacy/prime/user-history/src/chat-corrections.ts";
 import { primePromptParts, primeSystemPrompt } from "../../src/durable/prime-prompt.ts";
 import { threadRegistry } from "../../src/durable/registry.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
@@ -41,7 +42,11 @@ function fixture(name: string) {
   return { agentDir, cwd, bundled, ledgerDir: join(agentDir, "browser-chat") };
 }
 
-// Cut from API portal's 'section mcp' brief, 11-29.
+// From frontend bro's 'dashboard first run' brief, 10-19, as in legacy/prime/user-history/test/ui-rule-c48.test.ts.
+const DASHBOARD_FIRST_RUN = "My read: work on Staging's Dashboards Home (home/dashboard-final) for two cases. Rules: one long-lived builder per part (the to-do card, " +
+  "the bare-bones layout and empty states, the live stream). Shared components (c78), the shared motion kit ($lib/ui/motion), and blue only for main " +
+  "actions (c95). Where things run: localhost:5180 is pm2 virev-demo. Take shots in an Aside tab with the aside-browser skill.";
+// Cut from API portal's 'section mcp' brief, 11-29. A portal brief gets no line of its own: the frontend skill is in every session's skill list.
 const MCP_SECTION = "Owner's words (verbatim): #1128-api-portal-v2-dev p19, with a screenshot of the dev portal /dashboard/keys page: \"and redesign EACH " +
   "section one-by-one each with subagent to follow Virev style guidelines\". My read: you own ONE dashboard section of api.virev.ai (apps/api-portal). " +
   "Before you write a card, table, empty state, page header or button, look for it in packages/ui and reuse it. Your section: MCP.";
@@ -58,13 +63,15 @@ test("a job's corrections block takes the c48, c157 and d1 lines its task calls 
   const base = { agentDir: f.agentDir, cwd: f.cwd, depth: 1, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir, skip: new Set(["harness"] as const) };
   const corrections = async (task?: string, depth = 1) =>
     (await primePromptParts({ ...base, depth, ...(task ? { task } : {}) })).find(part => part.key === "corrections")!.text;
-  assert.ok((await corrections(`[task from parent]\n\n${MCP_SECTION}`)).split("\n").includes(APP_UI_RULE_LINE));
+  assert.ok((await corrections(`[task from parent]\n\n${DASHBOARD_FIRST_RUN}`)).split("\n").includes(UI_RULE_LINE));
   assert.ok((await corrections(`[task from parent]\n\n${CLASSIFY_COST}`)).split("\n").includes(TOKEN_COST_RULE_LINE));
   assert.ok((await corrections(`[task from parent]\n\n${T5_BRIEF}`)).split("\n").includes(HEAVY_COMPUTE_RULE_LINE));
-  for (const text of [await corrections(BACKEND), await corrections(), await corrections(MCP_SECTION, 0)]) assert.doesNotMatch(text, /^- (?:c48|c157|d1) /m);
+  for (const text of [await corrections(BACKEND), await corrections(), await corrections(`[task from parent]\n\n${MCP_SECTION}`), await corrections(DASHBOARD_FIRST_RUN, 0)]) {
+    assert.doesNotMatch(text, /^- (?:c48|c157|d1) /m);
+  }
 });
 
-test("a subagent started with a portal UI task reads the c48 line in its first prompt, and the thread's root does not", async () => {
+test("a subagent started with a 5180 UI task reads the c48 line in its first prompt, and the thread's root does not", async () => {
   const f = fixture("thread");
   const file = join(dir, "thread.sqlite");
   const rootPrompts: string[] = [];
@@ -73,7 +80,7 @@ test("a subagent started with a portal UI task reads the c48 line in its first p
   const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
   faux.setResponses(Array.from({ length: 6 }, () => ({ messages }: { messages: Message[] }) => {
     const user = textOf(messages.find(m => m.role === "user")?.content ?? "");
-    if (user.includes("you own ONE dashboard section")) {
+    if (user.includes("Staging's Dashboards Home")) {
       childPrompts.push(getCurrentSystemPrompt(messages));
       return fauxAssistantMessage("child answer");
     }
@@ -81,7 +88,7 @@ test("a subagent started with a portal UI task reads the c48 line in its first p
     // The child's answer comes back to the root as an input, so only the owner's ask starts a subagent.
     const last = messages.at(-1);
     const asked = last?.role === "user" && textOf(last.content) === "delegate";
-    return asked ? fauxAssistantMessage([fauxToolCall("subagent", { task: MCP_SECTION })], { stopReason: "toolUse" }) : fauxAssistantMessage("ok");
+    return asked ? fauxAssistantMessage([fauxToolCall("subagent", { task: DASHBOARD_FIRST_RUN })], { stopReason: "toolUse" }) : fauxAssistantMessage("ok");
   }));
   models.setProvider(faux.provider);
   // The registry reads a job's task through the thread's harness, as threads.ts wires it.
@@ -94,7 +101,7 @@ test("a subagent started with a portal UI task reads the c48 line in its first p
   for (let i = 0; i < 200 && !childPrompts.length; i++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(childPrompts.length, 1);
   assert.match(childPrompts[0]!, /Recursive agent depth: 1\n/);
-  assert.ok(childPrompts[0]!.split("\n").includes(APP_UI_RULE_LINE), "the job's corrections block holds the app UI line");
+  assert.ok(childPrompts[0]!.split("\n").includes(UI_RULE_LINE), "the job's corrections block holds the UI line");
   assert.doesNotMatch(rootPrompts[0]!, /^- c48 This job reads as UI work/m);
   await harness.close(context);
 });

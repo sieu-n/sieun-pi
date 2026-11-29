@@ -354,8 +354,8 @@ Its brief is the chat brief with the shape rules of the tell_owner line left out
 
 `packages/pi-host/test/durable/job-brief-lines.test.ts` covers the job's task and the repo's skills:
 
-1. A job's corrections block takes the c48, c157 and d1 lines its task calls for, and a backend task and a root get none.
-2. A subagent started with a portal UI task reads the c48 line in its first prompt.
+1. A job's corrections block takes the c48, c157 and d1 lines its task calls for, and a backend task, a portal UI task and a root get none. A portal UI task has no line of its own, because the frontend skill is in every session's skill list through `config/settings.shared.json`.
+2. A subagent started with a 5180 UI task reads the c48 line in its first prompt.
 3. A repo that hides its skills from Prime's list gets them in `repo-skills` for a work root and a job, a comm root gets none, and Prime's own part stays as it was.
 
 The real comparison against Prime's captured requests is `scripts/prompt-parity.mjs`, because the captures hold private session text and cannot be a fixture.
