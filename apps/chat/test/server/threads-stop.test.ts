@@ -47,3 +47,30 @@ test("a stop with 20 watched conversations sends 20 unwatches and waits for none
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a burst of first-send scan saves writes the cache once, and a stop writes a save still pending", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "threads-scans-"));
+  const events = new Proxy({}, { get: () => () => {} }) as ThreadEvents;
+  try {
+    const store = new Store(dir);
+    let saves = 0;
+    const save = store.saveCache.bind(store);
+    store.saveCache = (name, value) => {
+      if (name === "first-sends") saves += 1;
+      save(name, value);
+    };
+    const threads = new Threads(new FixtureHost(), store, events, "test-box");
+    const saveScans = () => (threads as unknown as { saveScans(): void }).saveScans();
+    // One save per watched conversation after a release: 90 of them in a hand-over on 11-29, about 50 ms of the loop each.
+    for (let i = 0; i < 90; i += 1) saveScans();
+    assert.equal(saves, 0, "the burst waits for one save");
+    await new Promise(resolve => setTimeout(resolve, 2300));
+    assert.equal(saves, 1);
+    saveScans();
+    threads.stop();
+    assert.equal(saves, 2, "the stop writes the pending save");
+    await drained();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

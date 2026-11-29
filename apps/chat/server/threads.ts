@@ -50,6 +50,8 @@ const TURN_READ_CAP = 2000;
 const WIDEN = 100;
 
 const FIRST_SENDS_CACHE = "first-sends";
+/** How often the first-send scans are saved at most (`Threads.saveScans`). */
+const SCANS_SAVE_MS = 2000;
 /**
  * Version 2 counts only a speaking call that went out (timeline.ts `firstSendIn`). A version 1 scan that found a call may have found one that
  * failed, so it is read again; one that found none still holds.
@@ -244,6 +246,7 @@ export class Threads {
     const watched = [...this.live.values()];
     this.live.clear();
     for (const live of watched) void live.stop?.().catch(() => undefined);
+    if (this.scansTimer) this.writeScans();
     this.saveListCache(true);
     this.tails.stop();
     return watched.length;
@@ -960,7 +963,20 @@ export class Threads {
     }).catch(error => this.log(`first send scan of ${id} failed: ${String(error)}`)).finally(() => this.scanning.delete(id));
   }
 
+  /**
+   * Saves the scans at most once a SCANS_SAVE_MS. Each save writes all of them, 4,434 on 11-29 at about 50 ms of the loop, and each page's
+   * watch of a conversation after a release made one, so the first minute of a new server spent seconds in them (~/work/release-wait).
+   */
   private saveScans(): void {
+    this.scansTimer ??= setTimeout(() => this.writeScans(), SCANS_SAVE_MS);
+    this.scansTimer.unref?.();
+  }
+
+  private scansTimer: NodeJS.Timeout | undefined;
+
+  private writeScans(): void {
+    clearTimeout(this.scansTimer);
+    this.scansTimer = undefined;
     this.store.saveCache(FIRST_SENDS_CACHE, { v: FIRST_SENDS_VERSION, scans: Object.fromEntries(this.scans) } satisfies FirstSendsCache);
   }
 
