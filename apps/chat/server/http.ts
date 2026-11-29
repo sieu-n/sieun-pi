@@ -636,7 +636,11 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     // What holds this process's memory, for a caller on this box only (heap-report.ts): its numbers now and its live heap by allocating frame.
     route("GET", "/api/debug/heap", async (req, _p, q) => {
       if (viaOf(req) === "tailnet" || !app.heapSampler) throw new NotFound("No endpoint GET /api/debug/heap.");
-      return { box: app.config.box, upMin: Math.round(process.uptime() / 60), memory: memoryNow(), ...(await app.heapSampler.top(Math.min(Math.max(Number(q.get("top")) || 30, 1), 200))) };
+      const top = Math.min(Math.max(Number(q.get("top")) || 30, 1), 200);
+      // ?allocated=<seconds> answers what was allocated in that window, alive or not, and starts the live view's samples again.
+      const seconds = Math.min(Math.max(Number(q.get("allocated")) || 0, 0), 120);
+      const holders = seconds ? await app.heapSampler.allocated(seconds, top) : await app.heapSampler.top(top);
+      return { box: app.config.box, upMin: Math.round(process.uptime() / 60), memory: memoryNow(), ...holders };
     }),
     route("GET", "/api/consoles", async () => consolesReport(app.config.consoles)),
     route("GET", "/api/skills", async (_r, _p, q) => viewAnswer(db, q.get("since"))),

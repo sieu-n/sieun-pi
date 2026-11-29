@@ -97,7 +97,7 @@ export class LoopStalls {
   private last = performance.now();
   private cpu = process.threadCpuUsage();
   private readonly gcObserver = new PerformanceObserver(list => {
-    for (const entry of list.getEntries()) this.gc.push({ start: entry.startTime, ms: entry.duration, kind: gcKind((entry as unknown as { detail?: { kind?: number } }).detail?.kind) });
+    for (const entry of list.getEntries()) this.gc.push({ start: entry.startTime, ms: entry.duration, kind: gcKind((entry as unknown as { detail?: { kind?: number; flags?: number } }).detail?.kind, (entry as unknown as { detail?: { flags?: number } }).detail?.flags) });
   });
   private readonly timer = setInterval(() => this.tick(), 20);
 

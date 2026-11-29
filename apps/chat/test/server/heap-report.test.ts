@@ -68,6 +68,17 @@ test("the heap sampler names the code that allocated what the heap still holds, 
     assert.ok(top.byFile.some(row => row.file === "apps/chat/test/server/heap-report.test.ts"));
     assert.ok(top.sampledMb >= mine.mb);
     assert.ok(held.length === 40);
+
+    // What is allocated in a window, alive or not: a function that keeps nothing shows there and not in the live view.
+    const churn = setInterval(function churns() { let gone: string[] = []; for (let n = 0; n < 60_000; n++) gone.push(`gone ${n} ${"y".repeat(40)}`); gone = []; }, 20);
+    const window = await sampler.allocated(0.5, 30);
+    clearInterval(churn);
+    assert.equal(window.seconds, 0.5);
+    const churned = window.byOurs.find(row => row.frame.startsWith("churns "));
+    assert.ok(churned && churned.mb > 20, `churns in the window: ${JSON.stringify(window.byOurs.slice(0, 4))}`);
+    (globalThis as { gc?: () => void }).gc?.();
+    const after = await sampler.top(30);
+    assert.ok(!after.byOurs.some(row => row.frame.startsWith("churns ") && row.mb > 5), "the live view after the window holds none of it");
   } finally {
     sampler.stop();
   }
@@ -88,6 +99,8 @@ test("GET /api/debug/heap answers a caller on this box and is no endpoint for a 
 
 test("a line whose stall held 100 ms of GC or more names the GC's kind and the memory the stall ended with", async () => {
   assert.equal(gcKind(undefined), "gc");
+  assert.equal(gcKind(4, 4), "major(forced)");
+  assert.equal(gcKind(4, 0), "major");
   assert.equal(GC_NOTE_MS, 100);
   const stalls = new LoopStalls();
   try {

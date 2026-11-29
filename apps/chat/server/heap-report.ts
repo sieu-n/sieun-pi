@@ -30,10 +30,19 @@ export function memoryNow(): MemoryNow {
   };
 }
 
-/** A GC pause's kind as perf_hooks names it. */
-export function gcKind(kind: number | undefined): string {
-  return kind === constants.NODE_PERFORMANCE_GC_MAJOR ? "major" : kind === constants.NODE_PERFORMANCE_GC_MINOR ? "minor"
+/**
+ * A GC pause's kind as perf_hooks names it, with its flags when it has any: `forced` is a GC the embedder or a limit asked for at
+ * once, and `all` one that collects all available garbage, neither of which marks in steps beside the program.
+ */
+export function gcKind(kind: number | undefined, flags = 0): string {
+  const name = kind === constants.NODE_PERFORMANCE_GC_MAJOR ? "major" : kind === constants.NODE_PERFORMANCE_GC_MINOR ? "minor"
     : kind === constants.NODE_PERFORMANCE_GC_INCREMENTAL ? "incremental" : kind === constants.NODE_PERFORMANCE_GC_WEAKCB ? "weakcb" : "gc";
+  const said = [
+    [constants.NODE_PERFORMANCE_GC_FLAGS_FORCED, "forced"], [constants.NODE_PERFORMANCE_GC_FLAGS_ALL_AVAILABLE_GARBAGE, "all"],
+    [constants.NODE_PERFORMANCE_GC_FLAGS_ALL_EXTERNAL_MEMORY, "external"], [constants.NODE_PERFORMANCE_GC_FLAGS_CONSTRUCT_RETAINED, "retained"],
+    [constants.NODE_PERFORMANCE_GC_FLAGS_SYNCHRONOUS_PHANTOM_PROCESSING, "phantom"], [constants.NODE_PERFORMANCE_GC_FLAGS_SCHEDULE_IDLE, "idle"],
+  ].flatMap(([bit, word]) => (flags & (bit as number) ? [word as string] : []));
+  return said.length ? `${name}(${said.join("+")})` : name;
 }
 
 /** A memory line stays this many days, as a request line does (request-log.ts `KEEP_DAYS`). */
@@ -116,7 +125,7 @@ function place(url: string): string {
  */
 export class HeapSampler {
   private readonly session = new Session();
-  private readonly started = Date.now();
+  private started = Date.now();
   private stopped = false;
 
   /** The session's calls go out as they are posted, so the sampler runs when the constructor returns. */
@@ -126,10 +135,49 @@ export class HeapSampler {
     this.session.post("HeapProfiler.startSampling", { samplingInterval: sampleBytes });
   }
 
-  async top(count = 30): Promise<HeapHolders> {
-    const { profile } = await new Promise<{ profile: { head: HeapNode } }>((resolve, reject) => {
-      this.session.post("HeapProfiler.getSamplingProfile", (error, result) => (error ? reject(error) : resolve(result as unknown as { profile: { head: HeapNode } })));
+  private post<T>(method: string, params?: object): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const done = (error: Error | null, result?: object) => (error ? reject(error) : resolve(result as T));
+      if (params) this.session.post(method, params, done);
+      else this.session.post(method, done);
     });
+  }
+
+  /** The live bytes of the heap by frame: what holds it now. */
+  async top(count = 30): Promise<HeapHolders> {
+    if (this.window) await this.window.catch(() => undefined);
+    const { profile } = await this.post<{ profile: { head: HeapNode } }>("HeapProfiler.getSamplingProfile");
+    return this.holders(profile.head, count, Math.round((Date.now() - this.started) / 60_000));
+  }
+
+  private window: Promise<unknown> | undefined;
+
+  /**
+   * The bytes allocated in the next `seconds`, by frame, whether they are still alive or not: what fills the heap between two GCs. V8
+   * runs one sampler, so this ends the live view's samples and starts them again after the window; `top` then counts only what was
+   * allocated since. On 11-29 the live server held 230 to 250 MB of old space after each major GC and filled it to 500 to 700 MB within
+   * a minute or two, and the two pauses over 100 ms (495 and 192 ms) came at such peaks (requests/memory-2026-11-29.jsonl).
+   */
+  async allocated(seconds: number, count = 30): Promise<HeapHolders & { seconds: number }> {
+    if (this.window) throw new Error("An allocation window already runs.");
+    const run = (async () => {
+      await this.post("HeapProfiler.stopSampling");
+      await this.post("HeapProfiler.startSampling", { samplingInterval: this.sampleBytes, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+      try {
+        await new Promise(resolve => setTimeout(resolve, seconds * 1000));
+        const { profile } = await this.post<{ profile: { head: HeapNode } }>("HeapProfiler.getSamplingProfile");
+        return { ...this.holders(profile.head, count, 0), seconds };
+      } finally {
+        await this.post("HeapProfiler.stopSampling").catch(() => undefined);
+        await this.post("HeapProfiler.startSampling", { samplingInterval: this.sampleBytes }).catch(() => undefined);
+        this.started = Date.now();
+      }
+    })();
+    this.window = run.finally(() => { this.window = undefined; });
+    return run;
+  }
+
+  private holders(head: HeapNode, count: number, minutes: number): HeapHolders {
     // tsx compiles each .ts file to one long line, so a frame's line comes from the file's source map (as stall-profile.ts `frameOf`).
     const names = new Map<HeapNode, string>();
     const nameOf = (node: HeapNode): string => {
@@ -156,10 +204,10 @@ export class HeapSampler {
       }
       for (const child of node.children ?? []) walk(child, mine);
     };
-    walk(profile.head, undefined);
+    walk(head, undefined);
     const top = (map: Map<string, number>) => [...map].sort((a, b) => b[1] - a[1]).slice(0, count).map(([key, bytes]) => [key, Math.round(bytes / MB * 10) / 10] as const);
     return {
-      sampleBytes: this.sampleBytes, minutes: Math.round((Date.now() - this.started) / 60_000), sampledMb: Math.round(total / MB),
+      sampleBytes: this.sampleBytes, minutes, sampledMb: Math.round(total / MB),
       byFrame: top(byFrame).map(([frame, size]) => ({ frame, mb: size })), byOurs: top(byOurs).map(([frame, size]) => ({ frame, mb: size })),
       byFile: top(byFile).map(([file, size]) => ({ file, mb: size })),
     };
