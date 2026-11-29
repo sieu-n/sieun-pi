@@ -12,6 +12,8 @@ Each agent has one comm thread per room that talks there, and a work thread that
 Two rules for the live app on :5184 come before everything else.
 
 - An apps/chat release goes only through `node scripts/release-apps-chat.mjs <sha>`, once the sha is on origin `main`, in a detached unit (`systemd-run --user --unit=<name> --collect --same-dir -E PATH -E HOME sh -c 'node scripts/release-apps-chat.mjs <sha> > <log> 2>&1'`), because a release run inside ipython closes the Python kernel's relay.
+- A chat app release waits at most 15 minutes for a running walk, blind or sweep unit, then goes out. A run that needs an undisturbed server longer than that runs on a scratch server or the rig, and a run on live records the release at its start and end and reruns only what a hand-over spoiled.
+- A release goes live on the type checks, `fixture.test.ts` and the boot check. The tests of the files it changed run after the hand-over and stop no release: the log ends with each red file, its failing test and its commit, the same list is in `<release>/test-reds.json`, and agent factory's Area review counts the files that release broke. `node scripts/release-apps-chat.mjs --checks-only <sha>` runs the same checks on any commit before a push and changes nothing live.
 - A walk of the owner's real rooms on live :5184 runs in a throwaway browser profile and lets only GET through, with `page.route('**/api/**', ...)` set before the first load and every other call answered `{"ok":true}`, because opening a room posts `/api/c/<id>/read`, which moves his read mark, and every page posts `/api/timings` into his speed data.
 
 Read this whole file before you change sw factory or how agents write, because on 11-29 fresh agents read a 45,000 character skill only through its first 6,000 characters (p432 blind runs), and these rules sit far below that.
@@ -20,7 +22,7 @@ Read this whole file before you change sw factory or how agents write, because o
 - A walk on live :5184 that needs an owner send makes its own `test: true` agent and room, never types into a real agent's DM and archives them after, as the last paragraph of that section says.
 - A change to how agents write is done only when a blind fresh session follows it (c84), and that section has the scripts.
 - The rules for a post are in "How agents should write in a room" and "Reactions and threads", and "Where reply behavior lives" maps each one to its code.
-- A doc or duty change follows "Keeping llm-wiki docs current" and "Agents own their area through duties", an owner correction of a post follows "When the owner corrects how agents write", and "Adding no rules nobody asked for" holds for every change.
+- A doc or duty change follows "Keeping llm-wiki docs current" and "Agents own their area through duties", an owner correction of a post follows "When the owner corrects how agents write", and "Removing a feature" and "Adding no rules nobody asked for" hold for every change.
 
 ## Where the chat server keeps its data
 
