@@ -385,6 +385,57 @@ describe("a channel on rooms", () => {
     host.beforeSubmit = undefined;
   });
 
+  test("a first reply with no reply_to goes in the thread of the post its round puts 👀 on, not of a newer post that entered the same run", async () => {
+    // #dev-sirocco on 11-30: his p2 entered Crawler guy's comm run 14 s after p1 started it. The first reply to p1 went out with no reply_to
+    // in the round that put 👀 on p1, the answer to p2 followed, and both landed in p2's thread (comm ac2816fb, entries 10 to 46).
+    const submits: { thread: string; input: SubmitInput }[] = [];
+    host.beforeSubmit = (thread, input) => void submits.push({ thread, input });
+    const comm = commOf(s, agents.crawler, ids.cutoverChannel)!;
+    const t = host.threadsById.get(comm)!;
+    let sent = 0;
+    const ask = async (text: string) => {
+      const made = await s.send("POST", `/api/c/${ids.cutoverChannel}/send`, { text: `quiet, ${text}`, requestId: `run-${text}` });
+      await until(async () => submits.filter(x => x.thread === comm).length, n => n === ++sent);
+      return made.body.item.id as string;
+    };
+    // The fixture's quiet run ended on each delivery, so the same posts enter again here as the inputs of one run that is still going.
+    const enters = (post: string) => host.append(t, 1, { kind: "pi.user", model: [{ role: "user", content: [{ type: "text", text: `[#cutover · post ${post.slice(1)} from You (owner) · hops 0]\n\nquiet` }], timestamp: Date.now() }] });
+    const round = (calls: [id: string, name: string, args: Record<string, unknown>][]) => {
+      host.append(t, 1, { kind: "pi.assistant", model: [{ role: "assistant", content: calls.map(([id, name, args]) => ({ type: "toolCall", id, name, arguments: args })), provider: "anthropic", model: "claude-opus-5-5", stopReason: "toolUse", timestamp: Date.now() }] });
+      for (const [id, name] of calls) host.append(t, 1, { kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: id, toolName: name, content: [{ type: "text", text: "ok" }], isError: false, timestamp: Date.now() }] });
+    };
+    const landed = async (id: string) => {
+      await s.app.groups.feed(comm);
+      const post = stored(s, ids.cutoverChannel).find(p => p.requestId === `m:${comm}:${id}`)!;
+      return [post.threadRoot, post.answers];
+    };
+
+    const [health, tutorials] = [await ask("hows sirocco?"), await ask("any sirocco tutorials?")];
+    await s.app.groups.feed(comm);
+    enters(health);
+    enters(tutorials);
+    round([["q-eyes", "set_emoji", { message_id: `${ids.cutoverChannel}/${health}`, emoji: "eyes", on: true }], ["q-a", "tell_owner", { text: "sirocco is in good shape, a job checks its use, quiet." }]]);
+    round([["q-b", "tell_owner", { text: "no tutorial yet, the README is closest, quiet." }]]);
+    assert.deepEqual(await landed("q-a"), [health, health], "the round's 👀 names the post its first reply is for");
+    assert.deepEqual(await landed("q-b"), [tutorials, tutorials], "a post beside no 👀 or closing call goes where the newest input's post is");
+
+    // With no 👀 and no closing call a run that holds two of his posts says nothing of which one a post answers, so it goes where the
+    // newest input's post is, as before: over the 69 real comm threads of 11-30 that default put 1 post in another thread than this rule.
+    const [older, newer] = [await ask("when does the cutover start?"), await ask("which box runs the relay?")];
+    await s.app.groups.feed(comm);
+    enters(older);
+    enters(newer);
+    round([["o-a", "tell_owner", { text: "the relay runs on us-metal02, quiet." }]]);
+    assert.deepEqual(await landed("o-a"), [newer, newer]);
+    // A round that puts 👀 on one post and closes another names no single post.
+    round([
+      ["o-b", "tell_owner", { text: "the cutover starts Monday, quiet." }], ["o-e", "set_emoji", { message_id: older, emoji: "eyes", on: true }],
+      ["o-m", "mark_message", { message_id: `${ids.cutoverChannel}/${newer}`, completed: true }],
+    ]);
+    assert.deepEqual(await landed("o-b"), [newer, newer]);
+    host.beforeSubmit = undefined;
+  });
+
   test("an agent's mention of an agent outside the channel reaches that agent's comm thread for the channel, and it stays out of the members", async () => {
     const submits: { thread: string; input: SubmitInput }[] = [];
     host.beforeSubmit = (thread, input) => void submits.push({ thread, input });

@@ -22,6 +22,9 @@
  * calls the model only for the posts that crossed the age line and the open threads that changed. Each `ask_unanswered` item names the room,
  * the post and the agents it went to. `asks_unsorted` is the posts that got no verdict before `ASK_JUDGE_MS` ran out, which count as neither.
  *
+ * `answers_elsewhere_48h` is his asks of the last 48 h whose answer, as that model call named it, sits in another thread of the room than the
+ * ask (`answeredElsewhere`), and the target is 0: a post with no reply target lands where the feed's default puts it (server/rooms.ts `readFeedEntry`).
+ *
  * Its output's `n` gives the counts it read: the agent posts, the owner posts that needed a reply, and the asks that have a verdict, so
  * `asks_unanswered_30d` at 0 with no verdict reads not measured. `lights` gives the three numbers with a colour each.
  *
@@ -44,7 +47,7 @@ import { asks } from "../../../../packages/pi-host/src/durable/comm-guard.ts";
 import { relayWords } from "../../../../packages/pi-host/src/durable/relay-line.ts";
 import { AgentStore, type RoomPost } from "../../server/agent-store.ts";
 import { light } from "./light.ts";
-import { askLight, asksOf, judgeAsks, type AskJudge } from "./open-asks.ts";
+import { answeredElsewhere, askLight, asksOf, ELSEWHERE_WINDOW_MS, judgeAsks, type AskJudge } from "./open-asks.ts";
 
 export interface RelayFinding { room: string; post: string; author: string; at: number; kind: string; words: string; text: string }
 
@@ -191,23 +194,30 @@ if (isMain(import.meta.url)) {
     { deadline: started + Number(values["judge-ms"] ?? ASK_JUDGE_MS), parallel: Number(values.parallel ?? ASK_PARALLEL), nameOf });
   const open = asks.filter(ask => judged.rows[ask.key]?.verdict === "open");
   const days = (ms: number): string => `${(ms / 86_400_000).toFixed(1)} days`;
+  const elsewhere = answeredElsewhere(asks, judged.rows, now);
   const output = {
-    n: { agent_posts_24h: agentPosts, owner_posts_24h: quiet.ownerPosts, asks_unanswered_30d: asks.length - judged.unsorted.length },
+    n: { agent_posts_24h: agentPosts, owner_posts_24h: quiet.ownerPosts, asks_unanswered_30d: asks.length - judged.unsorted.length, answers_elsewhere_48h: elsewhere.read },
     metrics: {
       relay_posts_24h: findings.length, agent_posts_24h: agentPosts,
       no_first_reply_3min_24h: silent.length, waited_for_model_24h: quiet.findings.length - silent.length, owner_posts_24h: quiet.ownerPosts,
       asks_unanswered_30d: open.length, asks_unsorted: judged.unsorted.length, asks_read_30d: asks.length, ask_model_calls: judged.called,
+      answers_elsewhere_48h: elsewhere.found.length,
     },
-    // The same three numbers as lights (`light.ts`), the headline first.
+    // The numbers as lights (`light.ts`), the headline first.
     lights: [
       light("relay posts in his rooms, 24 h", findings.length, "<=", 0, "", agentPosts),
       light("his posts with no first reply in 3 min", silent.length, "<=", 0, "", quiet.ownerPosts),
       askLight(open.length, asks.length - judged.unsorted.length, judged.unsorted.length),
+      light(`his asks answered in another thread, ${ELSEWHERE_WINDOW_MS / 3600_000} h`, elsewhere.found.length, "<=", 0, "", elsewhere.read),
     ],
     flagged: [
       ...open.map(ask => ({
         kind: "ask_unanswered", at: ask.post.at, sig: `${ask.key}:ask`, room: ask.room, post: ask.post.id, agents: ask.to,
         excerpt: `${ask.roomName} ${ask.post.id} to ${ask.to.map(nameOf).join(", ")}, ${days(now - ask.post.at)} old${ask.eyes ? ", still 👀" : ""}: ${ask.post.text.slice(0, 200)} (${judged.rows[ask.key]!.why})`,
+      })),
+      ...elsewhere.found.map(({ ask, by }) => ({
+        kind: "answer_elsewhere", at: ask.post.at, sig: `${ask.key}:elsewhere`, room: ask.room, post: ask.post.id, agents: [by.author],
+        excerpt: `${ask.roomName} ${ask.post.id}: ${nameOf(by.author)}'s ${by.id} answers it from the thread of ${by.threadRoot ?? by.id}, and its own thread is ${ask.post.threadRoot ?? ask.post.id}: ${ask.post.text.slice(0, 160)}`,
       })),
       ...(judged.unsorted.length ? [{
         kind: "ask_unsorted", at: now, sig: "asks:unsorted",

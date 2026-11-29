@@ -190,6 +190,24 @@ describe("owner posts and the feed", () => {
     assert.equal(page.find(p => p.text === "queued c_q2")?.answers, newer.body.item.id);
   });
 
+  test("a first reply with no reply_to answers the post its round puts 👀 on, not a newer post that entered the same run", async () => {
+    // #dev-sirocco on 11-30, as a DM: his second post entered the run 14 s after the first started it, and both answers named the second.
+    const older = await s.send("POST", `/api/c/${ROOM}/send`, { text: `quiet, hows sirocco? ${Date.now()}`, requestId: "run-1" });
+    const newer = await s.send("POST", `/api/c/${ROOM}/send`, { text: `quiet, any tutorials? ${Date.now()}`, requestId: "run-2" });
+    await until(() => posts(s), page => page.find(p => p.id === newer.body.item.id)?.deliveries[0]?.state === "delivered");
+    await s.app.rooms.feed(vent());
+    assistant([
+      { type: "toolCall", id: "c_run0", name: "set_emoji", arguments: { message_id: older.body.item.id, emoji: "eyes", on: true } },
+      { type: "toolCall", id: "c_run1", name: "tell_owner", arguments: { text: "sirocco is in good shape", why: "answer" } },
+    ]);
+    result("c_run1", "tell_owner", "told the owner");
+    told("c_run2", "no tutorial yet");
+    await s.app.rooms.feed(vent());
+    const page = await posts(s);
+    assert.equal(page.find(p => p.text === "sirocco is in good shape")?.answers, older.body.item.id);
+    assert.equal(page.find(p => p.text === "no tutorial yet")?.answers, newer.body.item.id);
+  });
+
   test("a turn a channel post started speaks to the channel, not the DM", async () => {
     const before = (await posts(s)).length;
     host.append(thread(), 1, { kind: "agent.message", model: [{ role: "user", content: [{ type: "text", text: "[#pi-cutover · post 9 from You (owner)] status?" }], timestamp: Date.now() }], data: { from: "owner", via: "#pi-cutover" } });

@@ -835,7 +835,7 @@ export class GroupRooms {
   /**
    * The group room's side of the feed. An owner input names its post in its header; an agent message from this room names its post and
    * hops in its headers, because pi-host keeps only `from` and `via` of its data; any other input, such as a work-done notice, keeps the turn's. Every speaking call posts here with the turn's hops plus one.
-   * A speaking call with no reply_to goes in the thread of the one post its turn's closing calls name (rooms.ts `closedPost`) before the
+   * A speaking call with no reply_to goes in the thread of the one post its round's 👀 and closing calls name (rooms.ts `markedPost`) before the
    * turn's post, since a work thread's report keeps the post of the owner's newest input, which may be a newer ask than the one it answers.
    */
   private side(row: GroupRoom, record: AgentRecord, thread: string): FeedSide {

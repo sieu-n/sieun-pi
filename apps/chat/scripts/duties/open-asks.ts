@@ -178,6 +178,27 @@ export async function judgeAsks(asks: readonly Ask[], file: string, judge: AskJu
   return { rows, unsorted: asks.filter(ask => !rows[ask.key]), called, errors };
 }
 
+/** How far back an answer outside its ask's thread counts: a daily run reads each ask once or twice between `ASK_AGE_MS` and this age. */
+export const ELSEWHERE_WINDOW_MS = 48 * 3600_000;
+
+/**
+ * The asks of the window that the model read as answered by a post of their agents in another thread of the room, and how many answered
+ * asks of the window name their answering post. On 11-30 in #dev-sirocco the answer to his p1 went out with no reply target and landed in
+ * the thread of his p2 (apps/chat/server/rooms.ts `markedPost`), and 9 of his asks of the 30 days before had their answer under another post.
+ */
+export function answeredElsewhere(asks: readonly Ask[], rows: Readonly<Record<string, AskRow>>, now: number, windowMs = ELSEWHERE_WINDOW_MS): { found: { ask: Ask; by: RoomPost }[]; read: number } {
+  const found: { ask: Ask; by: RoomPost }[] = [];
+  let read = 0;
+  for (const ask of asks) {
+    const row = rows[ask.key];
+    if (ask.post.at < now - windowMs || row?.verdict !== "answered" || !row.by) continue;
+    read++;
+    const by = ask.elsewhere.find(p => p.id === row.by);
+    if (by) found.push({ ask, by });
+  }
+  return { found, read };
+}
+
 /**
  * The asks count as a light (`light.ts`): red with an open ask, green at 0, amber "not measured" when no ask has a verdict, and amber at 0
  * while some asks have no verdict yet, because 0 open of 0 read is no pass.

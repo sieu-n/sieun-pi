@@ -138,12 +138,15 @@ const held = (message: Message): boolean => message.toolName === TELL_OWNER_TOOL
 const EYES = ["eyes", ":eyes:", "👀"];
 
 /**
- * The post a closing call names: 👀 taken off it, its For item marked completed, or an edit of the agent's reply to
- * it (`reply:<room>/<post>`), as pi-host's turn-end.ts `closes` reads a closing call. On 11-21 in #dev-app-search-prospect a comm thread
- * answered the owner's p9 in a turn its work thread's report woke after his newer p11, with no reply_to, though the same round took 👀 off
- * p9 and marked p9 completed; tell_owner refused that post for a dead link, its resend went out, and the answer landed in p11's thread.
+ * The post a call beside a speaking call names: 👀 put on it or taken off it, its For item marked completed, or an edit of the agent's
+ * reply to it (`reply:<room>/<post>`); pi-host's turn-end.ts `closes` reads the last three as closing calls. On 11-21 in
+ * #dev-app-search-prospect a comm thread answered the owner's p9 in a turn its work thread's report woke after his newer p11, with no
+ * reply_to, though the same round took 👀 off p9 and marked p9 completed; tell_owner refused that post for a dead link, its resend went out,
+ * and the answer landed in p11's thread. On 11-30 in #dev-sirocco his p2 entered Crawler guy's comm run 14 s after p1 started it, the first
+ * reply to p1 went out with no reply_to in the round that put 👀 on p1, and it landed in p2's thread beside the answer to p2. The role text
+ * has an agent put 👀 on the post whose work runs past the turn, so a round that puts 👀 on one post speaks about that post.
  */
-function closedPost(block: ContentBlock): string | undefined {
+function markedPost(block: ContentBlock): string | undefined {
   if (block.type !== "toolCall") return undefined;
   const args = block.arguments ?? {};
   // set_emoji and mark_message also take message_ids, a list; a list of one names its post as message_id does.
@@ -152,7 +155,7 @@ function closedPost(block: ContentBlock): string | undefined {
   const id = typeof named === "string" ? named.trim() : "";
   if (!id) return undefined;
   if (block.name === "mark_message" && args.completed === true) return id;
-  if (block.name === "set_emoji" && args.on === false && EYES.includes(String(args.emoji).trim())) return id;
+  if (block.name === "set_emoji" && EYES.includes(String(args.emoji).trim())) return id;
   return block.name === "edit_message" && id.startsWith("reply:") ? id.slice("reply:".length) : undefined;
 }
 
@@ -170,7 +173,7 @@ export interface Spoken {
   why?: string;
   /** The call's `reply_to`: the post it answers, as a `[message id]`, a post id or `<room>/<post>`, which the side reads and never stores. */
   replyTo?: string;
-  /** With no `reply_to`, the posts the turn's closing calls name (`closedPost`), which the side reads as `namedPost` when they name one post. */
+  /** With no `reply_to`, the posts the round's 👀 and closing calls name (`markedPost`), which the side reads as `namedPost` when they name one post. */
   named?: string[];
   source: { thread: string; conversation: number; entry: number };
   jobs?: string[];
@@ -229,12 +232,12 @@ function readFeedEntry(store: AgentStore, side: FeedSide, thread: string, cursor
   cursor.read = readAnswer(cursor.read, message);
   if (!side.speaks(cursor.turn)) return;
   if (message?.role === "assistant") {
-    // A speaking call with no reply_to answers the post its own round closes, else the post a refused post of the turn was for. A round
+    // A speaking call with no reply_to answers the post its own round puts 👀 on or closes, else the post a refused post of the turn was for. A round
     // whose other speaking call sets reply_to aims its posts itself, so its closing calls name nothing: on 11-25 a blind run's comm thread
     // answered p1 with reply_to and the newer p3 with none in one round that marked p2 completed, and the answer to p3 landed in p1's thread.
     const speaking = blocks(message).filter(block => block.type === "toolCall" && sentMessage(block) !== undefined);
     const aimed = speaking.some(block => replyToOf(block) !== undefined);
-    const closed = aimed ? [] : blocks(message).flatMap(block => closedPost(block) ?? []);
+    const closed = aimed ? [] : blocks(message).flatMap(block => markedPost(block) ?? []);
     const named = closed.length ? closed : cursor.turn?.named;
     for (const block of speaking) {
       const sent = sentMessage(block)!;
@@ -835,7 +838,7 @@ export class Rooms {
 
   /**
    * The DM's side of the feed: a turn a channel post started in the work thread before phase 5 speaks to that channel, so it posts nothing here.
-   * A post with no `reply_to` answers the one post its turn's closing calls name (`closedPost`), else its turn's owner post, and in a turn no
+   * A post with no `reply_to` answers the one post its round's 👀 and closing calls name (`markedPost`), else its turn's owner post, and in a turn no
    * owner post started, such as one a work thread's report woke, the newest owner post sent here that no post of the agent answers yet.
    * On 11-21 a blind run's comm thread answered the owner's quick question in the turn the work thread's report woke, with no reply_to, and
    * the answer named no post.

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { promisify } from "node:util";
 import { AgentStore } from "../../server/agent-store.ts";
-import { ASK_AGE_MS, askLight, askPrompt, asksOf, judgeAsks, parseAsk, readAskFile, type AskJudge } from "../../scripts/duties/open-asks.ts";
+import { answeredElsewhere, ASK_AGE_MS, askLight, askPrompt, asksOf, ELSEWHERE_WINDOW_MS, judgeAsks, parseAsk, readAskFile, type AskJudge, type AskRow } from "../../scripts/duties/open-asks.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "apps-chat-open-asks-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -116,6 +116,17 @@ test("an open verdict that a second read does not repeat is not open", async () 
   assert.deepEqual([run.called, run.rows["ch_vent-dev:p3"]!.verdict], [2, "answered"]);
 });
 
+test("an ask whose answering post sits in another thread of the room counts as answered elsewhere, inside the window", () => {
+  const asks = asksOf(new AgentStore(dir), NOW);
+  const row = (by: string): AskRow => ({ verdict: "answered", by, why: "", seen: "", at: NOW });
+  const inThread = answeredElsewhere(asks, { "ch_vent-dev:p1": row("p2"), "dm_vent:p1": row("p2") }, NOW);
+  assert.deepEqual([inThread.found.length, inThread.read], [0, 2], "an answer in the ask's own thread, and any answer in a DM, is in place");
+  const other = answeredElsewhere(asks, { "ch_vent-dev:p1": row("p4"), "ch_vent-dev:p3": { ...row("p4"), verdict: "open" } }, NOW);
+  assert.deepEqual(other.found.map(f => [f.ask.key, f.by.id, f.by.threadRoot]), [["ch_vent-dev:p1", "p4", "p3"]]);
+  assert.equal(other.read, 1);
+  assert.deepEqual(answeredElsewhere(asks, { "ch_vent-dev:p1": row("p4") }, NOW + ELSEWHERE_WINDOW_MS), { found: [], read: 0 }, "an ask older than the window is not read again");
+});
+
 test("a hand row is never overwritten, a failed call and a passed deadline leave an ask unsorted, and a wrong file shape fails", async () => {
   const file = join(dir, "hand.json");
   const store = new AgentStore(dir);
@@ -163,8 +174,11 @@ test("the helper counts the open asks as asks_unanswered_30d, names room, post a
 
   const output = await run("judged", ["--verdicts", join(dir, "run-verdicts.json"), "--server", `http://127.0.0.1:${(server.address() as AddressInfo).port}`]);
   assert.equal(output.metrics.asks_unanswered_30d, 1);
-  assert.deepEqual(output.lights.map(l => [l.value, l.target, l.color]), [[0, "at most 0", "green"], [4, "at most 0", "red"], [1, "at most 0", "red"]]);
-  assert.deepEqual(blind.lights.at(-1), { label: "His asks of 30 days, over 12 h old, with no answer in their room", value: "not measured", target: "at most 0", color: "amber" });
+  assert.deepEqual(output.lights.map(l => [l.value, l.target, l.color]), [[0, "at most 0", "green"], [4, "at most 0", "red"], [1, "at most 0", "red"], [0, "at most 0", "green"]]);
+  assert.equal(output.lights[3]!.label, "his asks answered in another thread, 48 h");
+  assert.equal(output.n.answers_elsewhere_48h, 3, "the asks of the window that name their answering post");
+  assert.deepEqual(blind.lights.at(-1)!.value, "not measured");
+  assert.deepEqual(blind.lights[2], { label: "His asks of 30 days, over 12 h old, with no answer in their room", value: "not measured", target: "at most 0", color: "amber" });
   assert.equal(output.n.asks_unanswered_30d, 5);
   assert.equal(output.metrics.asks_unsorted, 0);
   const mine = output.flagged.filter(f => f.kind === "ask_unanswered");
