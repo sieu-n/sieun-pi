@@ -285,6 +285,40 @@ export function readVerdict(reply) {
   return /^[`*\s]*(follows|breaks)\b/i.exec(last)?.[1].toLowerCase() ?? null;
 }
 /**
+ * How long one reader call may take on the server: the default of `POST /api/model/complete` (pi-host durable/complete.ts
+ * `DEFAULT_TIMEOUT_MS`), sent with each call so the two stay one number.
+ */
+export const READER_WAIT_MS = 120_000;
+/**
+ * How much longer the caller waits than the server, so the route's own "no reply within 120 s" comes back first. One call's trip to
+ * :5184 and back took 75 ms on 11-29 (1,448 ms for a reply the route timed at 1,373 ms).
+ */
+const READER_GRACE_MS = 10_000;
+/**
+ * The reader of `gradeQuestions` and `confirmFails` as one call to the chat server's account pool: it takes `{system, prompt, model}`,
+ * returns the model's text and throws on any failure, a call with no answer in time included, so the caller keeps the word result and
+ * its row says the reader gave no answer. The call is sent once. Without a limit of its own a call that never answers holds its run until
+ * Node's fetch gives up: on 11-29 a blind-regrade.mjs --gold run sat 8 min with no output while a single call beside it answered in 1.4 s.
+ * A shorter `waitMs`, which only a test passes, also shortens the grace.
+ */
+export function modelReader(server, waitMs = READER_WAIT_MS) {
+  const limit = waitMs + Math.min(READER_GRACE_MS, waitMs);
+  return async ({ system, prompt, model }) => {
+    try {
+      const response = await fetch(`${server}/api/model/complete`, {
+        method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(limit),
+        body: JSON.stringify({ system, prompt, timeoutMs: waitMs, ...(model ? { model } : {}) }),
+      });
+      const text = await response.text();
+      if (!response.ok) throw new Error(`POST /api/model/complete: ${response.status} ${text}`);
+      return JSON.parse(text).text;
+    } catch (error) {
+      if (error?.name === "TimeoutError") throw new Error(`POST /api/model/complete: no answer within ${limit / 1000} s`);
+      throw error;
+    }
+  };
+}
+/**
  * The checks of one answered ask with a reader behind each word list. Since 11-20 a word list failed a right reply in 9 of the 49 stored
  * failed asks of `~/work/owner-style/runs`, and d4 read red for it on 11-26 ("Yes to three of them, but the tree isn't clean." had no word
  * of `VERB`) and on 11-29 (a cause given with no word of `CAUSE`). Each fix added one wording to one list. Here a failed check of

@@ -22,17 +22,12 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { checks } from "./blind-checks.mjs";
-import { confirmFails, gradeQuestions, READER_MODEL, READER_SYSTEM, readerPrompt, readVerdict } from "./natural-checks.mjs";
+import { confirmFails, gradeQuestions, modelReader, READER_MODEL, READER_SYSTEM, readerPrompt, readVerdict } from "./natural-checks.mjs";
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { read: { type: "boolean" }, gold: { type: "string" }, times: { type: "string" }, model: { type: "string" }, server: { type: "string" } } });
 const server = values.server ?? "http://127.0.0.1:5184";
 
-async function judge({ system, prompt, model }) {
-  const response = await fetch(`${server}/api/model/complete`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ system, prompt, ...(model ? { model } : {}) }) });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`POST /api/model/complete: ${response.status} ${text}`);
-  return JSON.parse(text).text;
-}
+const judge = modelReader(server);
 const silent = async () => { throw new Error("no --read, so no model was asked"); };
 
 /** One stored ask line graded again; null for a summary line or an ask that got no reply. */

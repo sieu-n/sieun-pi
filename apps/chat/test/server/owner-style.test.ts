@@ -222,6 +222,39 @@ test("blind-replies.mjs sends a word list's fail to the reader, passes the ask t
   assert.match(reads[1]!.prompt, /^The rule:\nThe reply has no heading[\s\S]*\n\nThe owner's ask:\nwhich node version does this box run\?\n\nThe reply:\nStatus: v26\.8\.1 runs here\.$/);
 });
 
+test("blind-replies.mjs ends a reader call that never answers at its own limit, and the word list's fail stands", async () => {
+  const sends: string[] = [];
+  let reads = 0;
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", chunk => { body += String(chunk); });
+    request.on("end", () => {
+      const path = `${request.method} ${request.url}`;
+      // The reader's call is taken and never answered.
+      if (path === "POST /api/model/complete") return void reads++;
+      const answer = path === "POST /api/agents" ? { id: "ag_blind", room: "dm_blind" }
+        : path === "POST /api/rooms" ? { id: "ch_blind" }
+        : path === "POST /api/c/ch_blind/send" ? (sends.push(String(JSON.parse(body).text)), { item: { id: `p${sends.length}`, seq: sends.length } })
+        : path === "GET /api/c/ch_blind/replies/p1" ? { root: { id: "p1", reactions: [] }, items: sends.map((_, index) => ({ id: `a${index + 1}`, author: { id: "ag_blind" }, answers: `p${index + 1}`, text: "Status: v26.8.1 runs here.", reactions: [] })) }
+        : undefined;
+      response.writeHead(answer ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(answer ?? { error: path }));
+    });
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  after(() => { server.closeAllConnections(); server.close(); });
+  const out = join(dir, "hung.jsonl");
+  writeFileSync(join(dir, "hung-asks.json"), JSON.stringify([{ text: "which node version does this box run?", expect: "line" }]));
+  const script = resolve(fileURLToPath(import.meta.url), "../../../scripts/blind-replies.mjs");
+  const child = spawn(process.execPath, [script, "--asks", join(dir, "hung-asks.json"), "--out", out, "--server", `http://127.0.0.1:${(server.address() as AddressInfo).port}`, "--first-ms", "2000", "--quiet-ms", "200", "--poll-ms", "50", "--read-ms", "150"], { stdio: "ignore" });
+  const code = await new Promise<number | null>(done => child.on("close", done));
+  assert.equal(code, 1);
+  assert.equal(reads, 1);
+  const label = "no heading, bold or label opener";
+  const lines = askLines(readFileSync(out, "utf8")) as (AskLine & { checks: Record<string, boolean> })[];
+  assert.deepEqual(lines.map(line => [line.pass, line.checks[label], line.read]), [[false, false, [{ check: label, by: "none", why: "the reader gave no answer: POST /api/model/complete: no answer within 0.3 s" }]]]);
+  assert.deepEqual(clearedChecks(lines), []);
+});
+
 test("his p75 notes run blind-reactions.mjs every day, and each of its rooms is one ask line", () => {
   assert.deepEqual(blindCommand("/s", REACTIONS_SET, "/o.jsonl", "http://x"), ["/s/blind-reactions.mjs", "--out", "/o.jsonl", "--server", "http://x"]);
   assert.deepEqual(blindCommand("/s", "lists", "/o.jsonl", "http://x"), ["/s/blind-replies.mjs", "--set", "lists", "--no-reaction", "--out", "/o.jsonl", "--server", "http://x"]);

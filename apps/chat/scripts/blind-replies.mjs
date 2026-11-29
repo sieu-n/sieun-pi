@@ -39,10 +39,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { checks, HANDED } from "./blind-checks.mjs";
-import { confirmFails, gradeQuestions } from "./natural-checks.mjs";
+import { confirmFails, gradeQuestions, modelReader } from "./natural-checks.mjs";
 
 const { values } = parseArgs({ options: { asks: { type: "string" }, set: { type: "string" }, cwd: { type: "string" }, host: { type: "string" }, out: { type: "string" }, server: { type: "string" }, "no-reaction": { type: "boolean" },
-  "first-ms": { type: "string" }, "quiet-ms": { type: "string" }, "poll-ms": { type: "string" } } });
+  "first-ms": { type: "string" }, "quiet-ms": { type: "string" }, "poll-ms": { type: "string" }, "read-ms": { type: "string" } } });
 const server = values.server ?? "http://127.0.0.1:5184";
 /** `--first-ms`, `--quiet-ms` and `--poll-ms` shorten the first wait, the quiet wait and the poll for test/server/owner-style.test.ts, which runs this file against a server that never answers and one that answers at once. */
 const FIRST_MS = Number(values["first-ms"] ?? 20 * 60_000);
@@ -151,16 +151,11 @@ async function call(method, path, body) {
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 /**
- * The reader of `gradeQuestions` and `confirmFails`: one model call on the chat server's account pool, sent once with the route's own
- * defaults (Haiku, 120 s) unless the caller names a model. It throws on any failure, and the caller then keeps the word result, so a
- * retry through `call` would only hold the run.
+ * The reader of `gradeQuestions` and `confirmFails`: one model call on the chat server's account pool, sent once, on Haiku unless the
+ * caller names a model. It throws on any failure, a call with no answer in time included, and the caller then keeps the word result, so
+ * a retry through `call` would only hold the run. `--read-ms` shortens its wait for test/server/owner-style.test.ts.
  */
-async function judge({ system, prompt, model }) {
-  const response = await fetch(`${server}/api/model/complete`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ system, prompt, ...(model ? { model } : {}) }) });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`POST /api/model/complete: ${response.status} ${text}`);
-  return JSON.parse(text).text;
-}
+const judge = modelReader(server, values["read-ms"] ? Number(values["read-ms"]) : undefined);
 
 /** Month, day, time to the second and 2 random letters, since two runs started in one minute on 11-20 got one channel name. */
 const stamp = `${new Date().toISOString().slice(5, 19).replace(/[-T:]/g, "")}${Math.random().toString(36).slice(2, 4)}`;

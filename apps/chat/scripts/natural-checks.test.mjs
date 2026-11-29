@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { confirmFails, gradeQuestions, lineChecks, naturalChecks, naturalLine, overstates, parsePlaces, promises, questionChecks, questionsPrompt, READ_RULES, READER_MODEL, READER_SYSTEM, readerPrompt, readVerdict } from "./natural-checks.mjs";
+import { createServer } from "node:http";
+import { confirmFails, gradeQuestions, lineChecks, naturalChecks, naturalLine, overstates, parsePlaces, promises, questionChecks, questionsPrompt, modelReader, READ_RULES, READER_MODEL, READER_SYSTEM, readerPrompt, readVerdict } from "./natural-checks.mjs";
 
 const failed = versions => naturalChecks(versions).filter(([, ok]) => !ok).map(([name]) => name);
 
@@ -291,4 +292,34 @@ test("the reader's verdict is its last line, and its prompt reads the part of th
 test("every check the reader takes is a check the code names, word for word", () => {
   const source = ["blind-checks.mjs", "natural-checks.mjs"].map(file => readFileSync(new URL(file, import.meta.url), "utf8").split("export const READ_RULES")[0]).join("\n");
   for (const name of Object.keys(READ_RULES)) assert.ok(source.includes(`[${JSON.stringify(name)}, `), name);
+});
+
+test("a reader call that never answers ends at its own limit, and the word result stands with a row that says the reader gave none", async () => {
+  // The 11-29 blind-regrade.mjs --gold run sat 8 min on calls that never came back. This server takes each call and never answers it.
+  const bodies = [];
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", chunk => { body += String(chunk); });
+    request.on("end", () => {
+      bodies.push(JSON.parse(body));
+      if (bodies.at(-1).prompt === "answer") response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ text: "follows" }));
+    });
+  });
+  await new Promise(done => server.listen(0, "127.0.0.1", done));
+  try {
+    const read = modelReader(`http://127.0.0.1:${server.address().port}`, 150);
+    assert.equal(await read({ system: "s", prompt: "answer", model: READER_MODEL }), "follows");
+    assert.deepEqual(bodies[0], { system: "s", prompt: "answer", timeoutMs: 150, model: READER_MODEL });
+    const started = Date.now();
+    await assert.rejects(read({ system: "s", prompt: "hang" }), /^Error: POST \/api\/model\/complete: no answer within 0\.3 s$/);
+    assert.ok(Date.now() - started < 5_000, "the call ends at its own limit");
+    const why = "the reader gave no answer: POST /api/model/complete: no answer within 0.3 s";
+    assert.deepEqual(await gradeFails(D4_QUESTIONS, read), { fails: [WHY, ORDER], graded: { by: "none", checks: [WHY, ORDER], why } });
+    const confirmed = await confirmFails(naturalChecks([[EARLY_PICK]]), { ask: "a", posts: [[EARLY_PICK]] }, read);
+    assert.deepEqual(fails(confirmed.checks), [PICK_CHECK, FIRST_LINE_CAP]);
+    assert.deepEqual(confirmed.read, [{ check: PICK_CHECK, by: "none", why }]);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });
