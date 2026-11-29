@@ -9,6 +9,11 @@ sw factory is the Slack-like app on :5184, `apps/chat` in sieun-pi, over pi-host
 The Prime agent chat on :5182 is its older sibling, `legacy/prime/user-history`.
 Each agent has one comm thread per room that talks there, and a work thread that does the work (`apps/chat/docs/agent-model.md`).
 
+Two rules for the live app on :5184 come before everything else.
+
+- An apps/chat release goes only through `node scripts/release-apps-chat.mjs <sha>`, once the sha is on origin `main`, in a detached unit (`systemd-run --user --unit=<name> --collect --same-dir -E PATH -E HOME sh -c 'node scripts/release-apps-chat.mjs <sha> > <log> 2>&1'`), because a release run inside ipython closes the Python kernel's relay.
+- A walk of the owner's real rooms on live :5184 runs in a throwaway browser profile and lets only GET through, with `page.route('**/api/**', ...)` set before the first load and every other call answered `{"ok":true}`, because opening a room posts `/api/c/<id>/read`, which moves his read mark, and every page posts `/api/timings` into his speed data.
+
 Read this whole file before you change sw factory or how agents write, because on 11-29 fresh agents read a 45,000 character skill only through its first 6,000 characters (p432 blind runs), and these rules sit far below that.
 
 - Only agent factory's work thread runs `scripts/install-pi-host-box.mjs`, and any other thread sends it the pushed sha, as step 2 of "A behavior change is done when a blind fresh session behaves" says.
