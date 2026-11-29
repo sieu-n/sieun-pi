@@ -93,17 +93,41 @@ type DsAnswer = { results?: Record<string, { error?: string; frames?: Frame[] }>
 export const turn = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 
 /**
- * Counts rows and gives the loop a turn after each ROWS_A_TURN of them, for a loop over the store's sums in a call (`StoreUsage.usage`,
+ * Counts rows and, each ROWS_A_TURN of them, gives the loop a turn if this pass's usage reads have had their slice (`sliceTurn`), for a
+ * loop over the store's sums in a call (`StoreUsage.usage`,
  * usage.ts `usageReport`). A report merged and folded its 20,000 to 60,000 rows in one hold of the loop: in a sweep of 01:11Z to 02:03Z
  * on 11-29, 108 of the 165 seconds in which a handler began over 100 ms late named `usageReport`, `usage`, `fold` or `foldChats`, up to
  * 430 ms (~/work/p155-sweep/rig-split.md).
  */
+/**
+ * How long the usage reads of one pass of the loop work before they give it a turn. With a turn after every 2,000 rows, a read waited
+ * for a pass of everybody else's work each time: in the sweep of 02:10Z on 11-29, GET /api/agents/:id/config, which sums 7 days for the
+ * agent's threads, went from p90 27 ms and 98 ms at most to p90 120 ms and 1,986 ms. `LoopStalls` counts a stall from 50 ms on. A test
+ * sets it to 0 for a turn at each check.
+ */
+export const usageSlice = { ms: 20 };
+let sliceStart = 0;
+let sliceOpen = false;
+
+/** A turn of the loop when the usage reads of this pass of it have worked `usageSlice.ms` or more, else nothing. */
+export function sliceTurn(): Promise<void> | undefined {
+  const now = performance.now();
+  if (!sliceOpen) {
+    // The first check of a pass starts its clock; the pass's own end closes it, before any read that waits for a turn goes on.
+    sliceOpen = true;
+    sliceStart = now;
+    setImmediate(() => { sliceOpen = false; });
+    if (usageSlice.ms > 0) return undefined;
+  }
+  return now - sliceStart < usageSlice.ms ? undefined : turn();
+}
+
 export function rowTurns(): (rows: number) => Promise<void> | undefined {
   let since = 0;
   return rows => {
     if ((since += rows) < ROWS_A_TURN) return undefined;
     since = 0;
-    return turn();
+    return sliceTurn();
   };
 }
 

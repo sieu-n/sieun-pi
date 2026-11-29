@@ -1108,7 +1108,8 @@ export class Boards {
    * (~/work/duty-and-nudge/part2-practice.md). A duty job that still works but held the duty past its stuck limit holds no push
    * (`heldPastLimit`): d17's job passed 12 h at 09:10Z on 11-26 and the next run of any kind came 14.5 h later.
    */
-  private async pushDuty(chat: string, duty: Duty, now: number, workingNow: () => ReadonlySet<string> = () => this.workingNow()): Promise<void> {
+  private async pushDuty(chat: string, duty: Duty, now: number, workingNow: () => ReadonlySet<string> = () => this.workingNow(),
+    sharedRead?: () => Promise<StuckShared>): Promise<void> {
     const key = `${chat}/${duty.id}`;
     if (this.pushing.has(key) || this.dutyRuns.has(key)) return;
     this.pushing.add(key);
@@ -1137,7 +1138,7 @@ export class Boards {
       if (Object.values(found.fixes).some(fix => fix.live)) return;
       // A miss owes no push run while its fix step waits on an open For you todo or somebody moves it as d9 reads it (`StepOwners.movedFix`),
       // such as a wake of the chat's own thread that names the step. A miss with no such step still gets its push.
-      if (misses.every(miss => found.fixes[miss]) && !unheldMisses(board, duty.id, misses, found, await this.owners.movedFix(chat, now)).length) return;
+      if (misses.every(miss => found.fixes[miss]) && !unheldMisses(board, duty.id, misses, found, await this.owners.movedFix(chat, now, await sharedRead?.())).length) return;
       this.log(`duty ${chat.slice(0, 8)}/${duty.id}: red on ${misses.join(", ")} with no job at work on it; a push run starts`);
       void this.runDuty(chat, duty, "push");
     } finally {
@@ -1835,6 +1836,10 @@ export class Boards {
   async tick(now = Date.now()): Promise<void> {
     let working: ReadonlySet<string> | undefined;
     const workingNow = () => (working ??= this.workingNow());
+    // One read of every conversation and its index for the pass: each red duty's push check (`movedFix`) and the owners pass after it
+    // listed and walked them again, each a hold of 100 to 234 ms under a sweep's calls on 11-29 (12 seconds of the 02:10Z sweep).
+    let ownersRead: Promise<StuckShared> | undefined;
+    const sharedRead = () => (ownersRead ??= this.owners.shared(now));
     const failedJobs = this.failedJobs();
     for (const chat of this.chats()) {
       const file = this.kept(chat);
@@ -1862,13 +1867,13 @@ export class Boards {
         if (failed) void this.archiveFailedJobs(chat, duty, file.runs[duty.id] ?? [], failed);
         void this.readAccountWait(chat, duty.id, file.runs[duty.id] ?? [], workingNow);
         if (duty.status !== "active" || this.afters.has(`${chat}/${duty.id}`)) continue;
-        if (nextRun(duty.schedule, duty.lastRunAt ?? duty.createdAt) > now) void this.pushDuty(chat, duty, now, workingNow);
+        if (nextRun(duty.schedule, duty.lastRunAt ?? duty.createdAt) > now) void this.pushDuty(chat, duty, now, workingNow, sharedRead);
         else void this.runDuty(chat, duty, "schedule");
       }
       await yieldLoop();
       if (this.stopped) return;
     }
-    void this.owners.tick(now).catch(error => this.log(`owners tick failed: ${String(error)}`));
+    void this.owners.tick(now, sharedRead).catch(error => this.log(`owners tick failed: ${String(error)}`));
     await this.dropArchivedTests();
   }
 

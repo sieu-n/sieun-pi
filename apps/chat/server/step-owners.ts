@@ -101,9 +101,11 @@ export class StepOwners {
    * sleeps on a wake, a wake of the chat's own thread names it, or it waits on a time still ahead. The push run of a red duty holds on it
    * (`Boards.pushDuty`).
    */
-  async movedFix(id: string, now = Date.now()): Promise<(item: PlanItem) => boolean> {
+  async movedFix(id: string, now = Date.now(), shared?: StuckShared): Promise<(item: PlanItem) => boolean> {
     const agent = this.listed().find(each => each.id === id);
     const chat = agent ? await this.listedChat(agent) : await this.rootChat(id);
+    // A pass of the board clock hands in its one read of the conversations (`Boards.tick`).
+    if (shared?.now === now) return movedFix(chat, now, appsOwnerReads(chat, shared.sessions, shared.wakes, now, shared.index));
     const wakes = await this.boards.owedWakes(now);
     // The chat's rows, the list of every conversation and the walk of them are a turn of the loop each: in one piece they held it 114 to
     // 130 ms at 00:13:41Z, 00:14:11Z and 00:14:41Z on 11-29, behind a duty's push run.
@@ -136,17 +138,15 @@ export class StepOwners {
     return row?.status === "sleeping" && row.children === 0;
   }
 
-  async tick(now = Date.now()): Promise<void> {
+  async tick(now = Date.now(), sharedRead: () => Promise<StuckShared> = () => this.shared(now)): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
       const chats = await this.chats();
-      const sessions = this.boards.threads.conversations();
-      const wakes = await this.boards.owedWakes(now);
+      // The pass's one list of every conversation and one walk of them, each a turn of its own (`shared`), which all the chats read.
+      const { sessions, wakes, index } = await sharedRead();
+      if (index.now !== now) throw new Error("StepOwners.tick: the shared read is of another time");
       const links = { others: new Map(chats.map(chat => [chat.id, chat.board] as const)), chats: chats.map(chat => ({ id: chat.id, name: chat.name })) };
-      // Listing every conversation is a turn of its own, and so is the one walk of them that all the chats share (`appsSessionIndex`).
-      await yieldLoop();
-      const index = appsSessionIndex(sessions, now);
       for (const listed of chats) {
         // The loop gets a turn before each chat's read, as in the board clock's own pass (`Boards.tick`).
         await yieldLoop();

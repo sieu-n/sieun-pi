@@ -11,7 +11,7 @@ import { MultiHost } from "./host/multi-host.ts";
 import type { RelayHost } from "./host/relay-host.ts";
 import type { Host, Ping } from "./host/types.ts";
 import { OWNER_ZONE_OFFSET_MS } from "./search.ts";
-import { addSums, LIVE_SPAN_MS, LIVE_TICK_MS, rowTurns, turn, type UsageSums, type UsageTotal } from "./usage-store.ts";
+import { addSums, LIVE_SPAN_MS, LIVE_TICK_MS, rowTurns, sliceTurn, type UsageSums, type UsageTotal } from "./usage-store.ts";
 import type { Store } from "./store.ts";
 import type { Threads } from "./threads.ts";
 
@@ -160,10 +160,12 @@ export async function usageReport(sums: UsageSums, threads: Threads, opts: Usage
     tokens: { input: t.input, output: t.output, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite }, cost: costOf(t),
   });
   const staleSince = sums.staleSince?.();
-  // The fold of the chats and the rows of the answer are a turn of their own.
-  await turn();
+  // The fold of the chats and the rows of the answer go after a turn when the pass has had its slice.
+  const before = sliceTurn();
+  if (before) await before;
   const chats = foldChats([...totals.values()], toRow);
-  await turn();
+  const after = sliceTurn();
+  if (after) await after;
   return { at: now, since, until, range, bucket, ...chats, buckets, split, series, ...(staleSince === undefined ? {} : { staleSince }) };
 }
 

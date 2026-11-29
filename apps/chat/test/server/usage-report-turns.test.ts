@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Threads } from "../../server/threads.ts";
-import { StoreUsage, type Columns } from "../../server/usage-store.ts";
+import { StoreUsage, usageSlice, type Columns } from "../../server/usage-store.ts";
 import { usageReport } from "../../server/usage.ts";
 
 const HOUR = 3_600_000, DAY = 86_400_000;
@@ -35,6 +35,8 @@ test("a 30-day report takes the loop a chunk of rows at a time, and a full read 
   const store = new StoreUsage({ query: async () => answer(40, 40, cost) }, "t", () => {}, () => now, 600_000);
   await store.pull();
 
+  // With no slice a report takes a turn at each check of its rows, so the count below does not hang on the box's speed.
+  usageSlice.ms = 0;
   // A report by itself: 30 days by hour are 720 buckets of 40 threads, 28,800 rows folded 2,000 a turn, and the day sums merged for the table.
   let turns = 0, going = true;
   const count = () => { turns += 1; if (going) setImmediate(count); };
@@ -51,6 +53,18 @@ test("a 30-day report takes the loop a chunk of rows at a time, and a full read 
   await store.pull();
   const report = await asked;
   assert.deepEqual(report, alone);
+
+  // With the slice the server runs with, a read as short as an agent page's 7 days waits for no turn of the loop.
+  usageSlice.ms = 20;
+  let passes = 0;
+  going = true;
+  const pass = () => { passes += 1; if (going) setImmediate(pass); };
+  setImmediate(pass);
+  const today = now - (now % DAY) - 9 * HOUR;
+  const week = await store.usage({ since: today - 2 * DAY, until: today, bucketMs: 2 * DAY, threads: ["t1"] });
+  going = false;
+  assert.equal(week.length, 1);
+  assert.ok(passes <= 1, `a 2-day read of one thread waited ${passes} turns`);
 
   assert.equal(report.buckets.length, 720);
   const chart = report.buckets.reduce((sum, bucket) => sum + bucket.cost.total, 0);
