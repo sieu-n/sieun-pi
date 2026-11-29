@@ -32,3 +32,19 @@ test("deleting a job's wakes drops only that conversation's, and a root conversa
   assert.deepEqual(readdirSync(join(dataDir, "wakes")).filter(name => name.endsWith(".json")), [`${thread}-5-c.json`]);
   assert.equal((await chat.send("DELETE", `/api/threads/${thread}/wakes?conversation=1`)).status, 400);
 });
+
+test("deleting one wake by its id drops it, a work thread's too, and another thread's id answers 404", async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), "apps-chat-drop-wake-"));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const chat = await start({ dataDir });
+  t.after(() => chat.close());
+  const thread = FIXTURE_IDS.vent;
+  const at = Date.now() + 60 * MIN;
+  for (const note of ["a", "b"]) assert.equal((await chat.send("POST", `/api/threads/${thread}/wakes`, { conversation: 1, on: { kind: "time", at }, note, id: `${thread}-1-${note}` })).status, 200);
+  const listed = (await chat.send("GET", `/api/threads/${thread}/wakes`)).body as { wakes: { id: string; note: string }[] };
+  assert.deepEqual(listed.wakes.map(wake => [wake.id, wake.note]), [[`${thread}-1-a`, "a"], [`${thread}-1-b`, "b"]]);
+  assert.equal((await chat.send("DELETE", `/api/threads/${FIXTURE_IDS.harness}/wakes/${thread}-1-a`)).status, 404);
+  assert.deepEqual((await chat.send("DELETE", `/api/threads/${thread}/wakes/${thread}-1-a`)).body, { dropped: 1 });
+  assert.equal((await chat.send("DELETE", `/api/threads/${thread}/wakes/${thread}-1-a`)).status, 404);
+  assert.deepEqual(chat.app.boards.db.wakes.list().map(({ id }) => id), [`${thread}-1-b`]);
+});

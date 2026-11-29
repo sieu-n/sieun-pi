@@ -1946,10 +1946,25 @@ export class Boards {
     return armWake(this.db.wakes, thread, body);
   }
 
-  /** The wakes set on a thread's conversation that have not gone out yet, which pi-host reads to keep a child running until they do. */
-  wakes(id: string, conversation: number): Wake[] {
+  /**
+   * The wakes set on a thread's conversation that have not gone out yet, each with its id, which pi-host reads to keep a child running until
+   * they do and a thread reads to name the one it cancels (`dropWake`).
+   */
+  wakes(id: string, conversation: number): (Wake & { id: string })[] {
     const session = wakeSession(this.wakeThread(id), conversation);
-    return this.pendingWakes().filter(wake => wake.session === session);
+    return this.db.wakes.list().filter(({ wake }) => wake.session === session).map(entry => ({ id: entry.id, ...entry.wake }));
+  }
+
+  /**
+   * Deletes one wake of this thread that has not gone out, by its id, on any conversation, the work thread's too. A wake is a chat.sqlite
+   * row, so deleting its file in the wakes folder, which agents did before the move, cancels nothing. Answers whether one went.
+   */
+  dropWake(id: string, wakeId: string): boolean {
+    const thread = this.wakeThread(id);
+    if (!this.db.wakes.list().some(entry => entry.id === wakeId && wakeTarget(entry.wake.session).thread === thread)) return false;
+    void this.db.wakes.remove(wakeId);
+    this.log(`wakes: dropped ${wakeId}, cancelled by request`);
+    return true;
   }
 
   /**

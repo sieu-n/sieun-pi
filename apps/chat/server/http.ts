@@ -595,6 +595,10 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       if (!Number.isInteger(conversation) || conversation < 2) throw new BadRequest("conversation is a job's, a whole number from 2.");
       return { dropped: app.boards.dropWakes(p.id!, conversation) };
     }),
+    route("DELETE", "/api/threads/:id/wakes/:wake", async (_r, p) => {
+      if (!app.boards.dropWake(p.id!, p.wake!)) throw new NotFound(`No pending wake ${p.wake} on ${p.id}; GET /api/threads/${p.id}/wakes?conversation=<n> lists each with its id.`);
+      return { dropped: 1 };
+    }),
     route("POST", "/api/threads/:id/wakes", async (_r, p, _q, body) => {
       try {
         return await app.boards.addWake(p.id!, (await body()) as Record<string, unknown>);
