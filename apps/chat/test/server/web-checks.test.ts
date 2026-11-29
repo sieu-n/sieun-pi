@@ -6,13 +6,13 @@
  * Run: cd apps/chat && node --test --test-force-exit --test-isolation=none test/server/web-checks.test.ts
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { OWN_CHECKS, runAreaReview } from "../../scripts/duties/area-review.ts";
-import { findOnPath, parseSpecReport, parseSvelteCheck, runWebChecks, webCheckReview, type WebChecks } from "../../scripts/duties/web-checks.ts";
+import { findOnPath, parseSpecReport, parseSvelteCheck, parseTestReds, readTestReds, runWebChecks, testRedsReview, webCheckReview, type WebChecks } from "../../scripts/duties/web-checks.ts";
 
 const CLEAN = `1795960922446 START "/release/apps/chat/web"\n1795960922454 COMPLETED 991 FILES 0 ERRORS 0 WARNINGS 0 FILES_WITH_PROBLEMS\n`;
 const PLANTED = `1795961048459 START "/copy/apps/chat/web"
@@ -114,6 +114,56 @@ test("a missing release folder is not measured for both checks, and nothing runs
   assert.deepEqual(Object.keys(webCheckReview("ag_agent-factory", checks).metrics), []);
 });
 
+const reds = (failedAlone: unknown[], extra: Record<string, unknown> = {}): string => JSON.stringify({
+  sha: "abc1234", base: "edb042f", range: "edb042f..abc1234", at: "2026-11-29T19:10:00Z", ran: 14, failedAlone, passedAlone: ["apps/chat/test/server/z.test.ts"], done: true, ...extra,
+});
+const RED_LABEL = "test files red on the live release";
+
+test("two test files this release broke read red as 2, and each item names the file, its failing test and the commit", () => {
+  const review = testRedsReview("ag_agent-factory", parseTestReds(reds([
+    { file: "apps/chat/test/server/x.test.ts", test: "a send lands once", commit: "1a2b3c4", subject: "feat(apps/chat): sends", since: "range" },
+    { file: "apps/chat/test/server/y.test.ts", test: "a room opens", commit: null, subject: null },
+    { file: "apps/chat/test/server/x.test.ts", test: "a retry lands once", commit: "1a2b3c4", subject: "feat(apps/chat): sends", since: "before" },
+    { file: "apps/chat/test/server/old.test.ts", test: "an old case", commit: null, subject: null, since: "before" },
+  ]), "/r/test-reds.json"));
+  assert.deepEqual(review.lights, [{ label: RED_LABEL, value: 2, target: "at most 0", color: "red" }]);
+  assert.deepEqual(review.metrics, { test_files_red: 2, test_files_red_before: 1, test_files_run: 14 });
+  assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [
+    ["test_file_red", "ag_agent-factory:test_file_red:abc1234:apps/chat/test/server/x.test.ts"],
+    ["test_file_red", "ag_agent-factory:test_file_red:abc1234:apps/chat/test/server/y.test.ts"],
+    ["test_file_red_before", "ag_agent-factory:test_file_red:abc1234:apps/chat/test/server/old.test.ts"],
+  ]);
+  assert.equal(review.flagged[0]!.excerpt, 'apps/chat/test/server/x.test.ts fails when it runs alone on the live release abc1234, and it passes on edb042f, the release before. ' +
+    'Its failing tests: "a send lands once", "a retry lands once". The last commit of edb042f..abc1234 that changed the file is 1a2b3c4 "feat(apps/chat): sends".');
+  assert.equal(review.flagged[1]!.excerpt, 'apps/chat/test/server/y.test.ts fails when it runs alone on the live release abc1234. Its failing test: "a room opens". No commit of edb042f..abc1234 changed the file itself.');
+  assert.match(review.flagged[2]!.excerpt, /^apps\/chat\/test\/server\/old\.test\.ts fails when it runs alone on the live release abc1234, and it was red before this release, on edb042f\. /);
+});
+
+test("no red test file reads green as 0, and a file red before this release moves no count", () => {
+  assert.deepEqual(testRedsReview("ag_agent-factory", parseTestReds(reds([]), "/r/test-reds.json")),
+    { metrics: { test_files_red: 0, test_files_red_before: 0, test_files_run: 14 }, lights: [{ label: RED_LABEL, value: 0, target: "at most 0", color: "green" }], flagged: [] });
+  const old = testRedsReview("ag_agent-factory", parseTestReds(reds([{ file: "apps/chat/test/server/old.test.ts", test: "an old case", commit: null, subject: null, since: "before" }]), "/r/test-reds.json"));
+  assert.equal(old.lights[0]!.color, "green");
+  assert.deepEqual(old.flagged.map(flag => flag.kind), ["test_file_red_before"]);
+});
+
+test("tests that have not ended, a missing file and a file of another shape read not measured, amber, and never green", () => {
+  const amber = { label: RED_LABEL, value: "not measured", target: "at most 0", color: "amber" };
+  const unread = (reason: string) => ({ metrics: {}, lights: [amber], flagged: [{ kind: "source_error", sig: "ag_agent-factory:test_files_red:not_measured", excerpt: `test_files_red was not measured: ${reason}` }] });
+  const review = (text: string) => testRedsReview("ag_agent-factory", parseTestReds(text, "/r/test-reds.json"));
+  assert.deepEqual(review(reds([], { done: false, ran: 0, passedAlone: [] })), unread("the tests of this release have not ended: /r/test-reds.json says done is false"));
+  assert.deepEqual(review("{"), unread("/r/test-reds.json is no JSON"));
+  assert.deepEqual(review(JSON.stringify({ sha: "abc1234", failedAlone: [] })), unread("/r/test-reds.json has no done flag or no failedAlone list"));
+  assert.deepEqual(review(reds([], { ran: undefined })), unread("/r/test-reds.json lacks sha, base, range or ran"));
+  assert.deepEqual(review(reds([{ file: "apps/chat/test/server/x.test.ts" }])), unread("/r/test-reds.json: failedAlone[0] has no file or no test"));
+
+  const release = mkdtempSync(join(tmpdir(), "test-reds-"));
+  assert.deepEqual(testRedsReview("ag_agent-factory", readTestReds(release)), unread(`${join(realpathSync(release), "test-reds.json")} is missing`));
+  assert.deepEqual(testRedsReview("ag_agent-factory", readTestReds(join(release, "none"))), unread(`no apps/chat release at ${join(release, "none")}`));
+  writeFileSync(join(release, "test-reds.json"), reds([{ file: "apps/chat/test/server/x.test.ts", test: "a send lands once", commit: "1a2b3c4", subject: "feat(apps/chat): sends", since: "range" }]));
+  assert.deepEqual(testRedsReview("ag_agent-factory", readTestReds(release)).lights, [{ label: RED_LABEL, value: 1, target: "at most 0", color: "red" }]);
+});
+
 test("heavy is found in a PATH folder, then at its fallback, else not at all", () => {
   const dir = mkdtempSync(join(tmpdir(), "find-on-path-"));
   writeFileSync(join(dir, "heavy"), "#!/bin/sh\n");
@@ -133,7 +183,8 @@ test("only an agent in the table gets the web numbers, and another agent's revie
   const ran: string[] = [];
   const table: typeof OWN_CHECKS = { ag_owner: async agentId => {
     ran.push(agentId);
-    return webCheckReview(agentId, { ...clean, types: { errors: 1, warnings: 0, lines: ["src/App.svelte:3 Type 'string' is not assignable to type 'number'."] }, specs: { notMeasured: "the spec run wrote no report (exit 1)" } });
+    return { ...webCheckReview(agentId, { ...clean, types: { errors: 1, warnings: 0, lines: ["src/App.svelte:3 Type 'string' is not assignable to type 'number'."] }, specs: { notMeasured: "the spec run wrote no report (exit 1)" } }),
+      lights: testRedsReview(agentId, { notMeasured: "/r/test-reds.json is missing" }).lights };
   } };
 
   // The live table names agent factory alone, so this read of another agent starts no check.
@@ -150,5 +201,7 @@ test("only an agent in the table gets the web numbers, and another agent's revie
   assert.deepEqual(ran, ["ag_owner"]);
   assert.deepEqual(owner.metrics, { ...plain.metrics, web_type_errors: 1 });
   assert.equal(owner.n, plain.n);
+  assert.deepEqual(owner.lights, [...plain.lights, { label: RED_LABEL, value: "not measured", target: "at most 0", color: "amber" }]);
+  assert.equal(plain.lights.length, 1);
   assert.deepEqual(owner.flagged.map(flag => flag.kind), [...plain.flagged.map(flag => flag.kind), "web_type_errors", "source_error"]);
 });

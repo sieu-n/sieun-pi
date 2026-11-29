@@ -21,6 +21,8 @@
  *     spec files under test/shell fail, both on the live release (web-checks.ts). Nothing ran either check, and on 11-29 main had carried
  *     11 svelte-check errors and one failing spec file since 11-24. A count above 0 is one flagged item with the first lines, and a check
  *     that could not run leaves its key out, so it reads not measured, with one item that names the reason.
+ *   test_files_red, for agent factory only, with a light of its own after the headline: the test files that fail alone on the live
+ *     release, from the test-reds.json the release writes (web-checks.ts `testRedsReview`). Amber while that file is missing or not done.
  *   kernel_starts_failed_24h and kernel_starts_slow_24h, for agent factory only: the Python kernel starts pi-host's log says failed, and the
  *     sessions whose start passed 30 s, in the last 24 h on this box (kernel-starts.ts). On 11-29 at least 6 sessions got no kernel and
  *     only two jobs' reports named it. A count above 0 is one flagged item with the first lines.
@@ -43,7 +45,7 @@ import type { Light } from "../../web/src/lib/api/shared/duty.ts";
 import { kernelStartReview, readKernelStarts } from "./kernel-starts.ts";
 import { light } from "./light.ts";
 import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
-import { runWebChecks, webCheckReview } from "./web-checks.ts";
+import { readTestReds, runWebChecks, testRedsReview, webCheckReview } from "./web-checks.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -215,7 +217,7 @@ export function reviewOf(input: Omit<Parameters<typeof areaReview>[0], "memory" 
 }
 
 /** What one agent's own check adds to its review. */
-export type OwnChecks = Readonly<Record<string, (agentId: string) => Promise<AreaReview>>>;
+export type OwnChecks = Readonly<Record<string, (agentId: string) => Promise<AreaReview & { lights?: Light[] }>>>;
 /**
  * The checks only one agent's review reads, by agent id. An agent's home cannot pick it: on 11-29 four live agents (agent factory, API
  * portal, fable auditor and a probe) had the home /home/sieun/src/sieun-pi. An agent with no entry gets no key and no item from here, so
@@ -227,7 +229,8 @@ export const OWN_CHECKS: OwnChecks = {
   "ag_agent-factory": async agentId => {
     const web = webCheckReview(agentId, await runWebChecks());
     const kernels = kernelStartReview(agentId, readKernelStarts());
-    return { metrics: { ...web.metrics, ...kernels.metrics }, flagged: [...web.flagged, ...kernels.flagged] };
+    const tests = testRedsReview(agentId, readTestReds());
+    return { metrics: { ...web.metrics, ...kernels.metrics, ...tests.metrics }, flagged: [...web.flagged, ...kernels.flagged, ...tests.flagged], lights: tests.lights };
   },
 };
 
@@ -269,7 +272,7 @@ export async function runAreaReview(options: { agent: string; db?: string; agent
   const corrections = existsSync(ledgerPath) ? ((JSON.parse(readFileSync(ledgerPath, "utf8")) as { corrections?: Correction[] }).corrections ?? []) : [];
   const review = reviewOf({ agent, corrections, posts, folder, now, ...(memoryRow ? { memoryRow } : {}) });
   const own = await (options.ownChecks ?? OWN_CHECKS)[agent.id]?.(agent.id);
-  return own ? { ...review, metrics: { ...review.metrics, ...own.metrics }, flagged: [...review.flagged, ...own.flagged] } : review;
+  return own ? { ...review, lights: [...review.lights, ...own.lights ?? []], metrics: { ...review.metrics, ...own.metrics }, flagged: [...review.flagged, ...own.flagged] } : review;
 }
 
 // The chat server runs this through the current symlink, and node resolves the main module to the release folder, so `isMain` compares real

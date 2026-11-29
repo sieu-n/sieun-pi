@@ -11,8 +11,11 @@
  * uncommitted edits in the checkout never count. They write nothing into that folder and nothing into the checkout; their scratch is one
  * folder under os.tmpdir(), removed when the run ends. A check that could not run gives its reason and no number (`Measured`).
  *
- * Usage: node <apps/chat>/scripts/duties/web-checks.ts [--release <release folder>]
- * It prints both readings in full, every svelte-check line and every failed test, which the review's items cut to the first few. It runs with
+ * A third reading starts nothing: `readTestReds` reads test-reds.json of the live release, which the release writes once the tests of its
+ * changed files have ended, and `testRedsReview` makes the light "test files red on the live release" from it.
+ *
+ * Usage: node <apps/chat>/scripts/duties/web-checks.ts [--release <release folder>] [--tests]
+ * `--tests` prints only the test files light with its items, and starts no check. Without it the script prints both readings in full, every svelte-check line and every failed test, which the review's items cut to the first few. It runs with
  * plain node (type stripping) and imports only node: modules and files beside it, as area-review.ts does.
  */
 import { spawn, type ChildProcess } from "node:child_process";
@@ -21,6 +24,8 @@ import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
+import type { Light } from "../../web/src/lib/api/shared/duty.ts";
+import { light } from "./light.ts";
 import { isMain } from "./main-module.ts";
 
 /** What svelte-check counted, and one `file:line message` line per error or warning it printed. */
@@ -132,6 +137,84 @@ export function webCheckReview(agentId: string, checks: WebChecks, command = `no
     }
   }
   return { metrics, flagged };
+}
+
+/**
+ * One test file that fails when it runs alone on a release, with its failing tests. `since` is "range" when the file passes on the release
+ * before, "before" when it was red there too, and "unknown" when the file does not say. `commit` is the last commit of the release's
+ * range that changed the test file, null when none did.
+ */
+export interface RedFile { file: string; tests: string[]; since: "range" | "before" | "unknown"; commit: string | null; subject: string | null }
+/** A release's test-reds.json once its tests have ended: the released sha, the release before it, the test files run and the red ones. */
+export interface TestReds { sha: string; base: string; range: string; ran: number; red: RedFile[] }
+
+const SINCE_ORDER = ["before", "unknown", "range"] as const;
+
+/**
+ * Reads the text of a release's test-reds.json, `{ sha, base, range, ran, failedAlone: [{ file, test, commit, subject, since? }], done }`.
+ * The release writes it with `done: false` and empty lists when its tests start, so that state and any other shape is not measured. A
+ * file with several failing tests is one red file: "range" when one of its entries says so, else "unknown" when one names no `since`.
+ */
+export function parseTestReds(text: string, file: string): Measured<TestReds> {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { notMeasured: `${file} is no JSON` };
+  }
+  const { sha, base, range, ran, done, failedAlone } = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
+  if (typeof done !== "boolean" || !Array.isArray(failedAlone)) return { notMeasured: `${file} has no done flag or no failedAlone list` };
+  if (!done) return { notMeasured: `the tests of this release have not ended: ${file} says done is false` };
+  if (typeof sha !== "string" || typeof base !== "string" || typeof range !== "string" || typeof ran !== "number") return { notMeasured: `${file} lacks sha, base, range or ran` };
+  const red = new Map<string, RedFile>();
+  for (const [index, entry] of (failedAlone as (Record<string, unknown> | null)[]).entries()) {
+    if (typeof entry?.file !== "string" || typeof entry.test !== "string") return { notMeasured: `${file}: failedAlone[${index}] has no file or no test` };
+    const since = entry.since === "range" || entry.since === "before" ? entry.since : "unknown";
+    const seen = red.get(entry.file);
+    red.set(entry.file, {
+      file: entry.file, tests: [...seen?.tests ?? [], entry.test],
+      since: seen && SINCE_ORDER.indexOf(seen.since) > SINCE_ORDER.indexOf(since) ? seen.since : since,
+      commit: seen?.commit ?? (typeof entry.commit === "string" ? entry.commit : null),
+      subject: seen?.subject ?? (typeof entry.subject === "string" ? entry.subject : null),
+    });
+  }
+  return { sha, base, range, ran, red: [...red.values()] };
+}
+
+/** test-reds.json of the release `folder` points at, the live one by default. A missing release or file is not measured. */
+export function readTestReds(folder = LIVE_RELEASE()): Measured<TestReds> {
+  if (!existsSync(folder)) return { notMeasured: `no apps/chat release at ${folder}` };
+  const file = join(realpathSync(folder), "test-reds.json");
+  return existsSync(file) ? parseTestReds(readFileSync(file, "utf8"), file) : { notMeasured: `${file} is missing` };
+}
+
+/**
+ * The light "test files red on the live release" with its numbers and items. It counts the files this release broke and the files that
+ * do not say since when they are red. A file red before this release is listed after them and moves no count. A reading that is not
+ * measured gives an amber light, no number and one `source_error` item with the reason.
+ */
+export function testRedsReview(agentId: string, reds: Measured<TestReds>): { metrics: Record<string, number>; flagged: Flag[]; lights: Light[] } {
+  const label = "test files red on the live release";
+  if ("notMeasured" in reds) {
+    return {
+      metrics: {}, lights: [light(label, undefined, "<=", 0)],
+      flagged: [{ kind: "source_error", sig: `${agentId}:test_files_red:not_measured`, excerpt: cut(`test_files_red was not measured: ${reds.notMeasured}`, 600) }],
+    };
+  }
+  const counted = reds.red.filter(red => red.since !== "before");
+  const before = reds.red.filter(red => red.since === "before");
+  const item = (red: RedFile): Flag => ({
+    kind: red.since === "before" ? "test_file_red_before" : "test_file_red", sig: `${agentId}:test_file_red:${reds.sha}:${red.file}`,
+    excerpt: cut(`${red.file} fails when it runs alone on the live release ${reds.sha}` +
+      `${red.since === "before" ? `, and it was red before this release, on ${reds.base}` : red.since === "range" ? `, and it passes on ${reds.base}, the release before` : ""}. ` +
+      `Its failing ${red.tests.length === 1 ? "test" : "tests"}: ${red.tests.map(test => `"${cut(test, 200)}"`).join(", ")}. ` +
+      (red.commit ? `The last commit of ${reds.range} that changed the file is ${red.commit}${red.subject ? ` "${cut(red.subject, 160)}"` : ""}.` : `No commit of ${reds.range} changed the file itself.`), 900),
+  });
+  return {
+    metrics: { test_files_red: counted.length, test_files_red_before: before.length, test_files_run: reds.ran },
+    lights: [light(label, counted.length, "<=", 0)],
+    flagged: [...counted, ...before].map(item),
+  };
 }
 
 /** The first file named `name` in the folders of `path`, else `fallback` when it exists. */
@@ -253,6 +336,7 @@ export async function runWebChecks(folder = LIVE_RELEASE()): Promise<WebChecks> 
 }
 
 if (isMain(import.meta.url)) {
-  const { values } = parseArgs({ options: { release: { type: "string" } } });
-  process.stdout.write(`${JSON.stringify(await runWebChecks(values.release), null, 1)}\n`);
+  const { values } = parseArgs({ options: { release: { type: "string" }, tests: { type: "boolean" } } });
+  const tests = readTestReds(values.release);
+  process.stdout.write(`${JSON.stringify(values.tests ? testRedsReview("ag_agent-factory", tests) : { ...await runWebChecks(values.release), tests }, null, 1)}\n`);
 }
