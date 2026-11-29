@@ -102,6 +102,26 @@ test("a boot imports each JSON file once, a second boot imports nothing, and the
   await chat.close();
 });
 
+test("a hand-over's stop leaves its exports out, and the next boot imports nothing from the file it left as it was", async () => {
+  const data = dir();
+  const notes = [{ id: "a", text: "one" }];
+  writeFileSync(join(data, "notes.json"), notesFile(notes));
+  let chat = new ChatDb(join(data, "chat.sqlite"));
+  const move = new JsonMove(chat, data, NOTES);
+  move.open();
+  await chat.write([addNote({ id: "b", text: "two" }, 1)]);
+  move.touch("notes.json");
+  assert.equal(move.dropExports(), 1);
+  await move.flushExports();
+  await drained();
+  assert.equal(readFileSync(join(data, "notes.json"), "utf8"), notesFile(notes), "no export was written");
+  await chat.close();
+  chat = new ChatDb(join(data, "chat.sqlite"));
+  assert.deepEqual(new JsonMove(chat, data, NOTES).open().imported, [], "the file's content is one the DB knows, so it never overwrites the newer rows");
+  assert.deepEqual(ids(chat.db), ["a", "b"]);
+  await chat.close();
+});
+
 test("a file an older release wrote after a rollback imports again, and a missing file never clears the DB", async () => {
   const data = dir();
   writeFileSync(join(data, "notes.json"), notesFile([{ id: "a", text: "" }]));

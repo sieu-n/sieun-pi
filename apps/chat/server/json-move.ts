@@ -195,6 +195,19 @@ export class JsonMove {
     this.timer.unref();
   }
 
+  /**
+   * Ends the export timer and leaves out the touched files' exports, for a hand-over's stop: the successor reads chat.sqlite, and the exports
+   * only serve a rollback to a release from before the move. On 11-29 the cache kind's export took up to 2,135 ms of a hand-over's stop at
+   * box load 250 to 370, while calls waited in the socket's queue. Returns how many files it left out.
+   */
+  dropExports(): number {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    const left = this.touched.size;
+    this.touched.clear();
+    return left;
+  }
+
   /** Writes the exports of every touched file now, once the writes before them are committed; a stop awaits it before the disk queue. */
   flushExports(): Promise<void> {
     if (this.timer) clearTimeout(this.timer);

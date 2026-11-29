@@ -43,7 +43,7 @@ import { MultiHost } from "./host/multi-host.ts";
 import { isHostAway, type Host } from "./host/types.ts";
 import { Outbox, type OutboxRow } from "./outbox.ts";
 import { DbOutboxLog, JsonOutboxLog, OUTBOX } from "./outbox-db.ts";
-import { boxCwd, projectCwd, projectList } from "./projects.ts";
+import { boxCwd, projectCwd, projectList, usualProject } from "./projects.ts";
 import { agentPost, react, ReactionError, reactionInput, reactionList, reactionsOf, reactionText } from "./reactions.ts";
 import { doneInput, markDone, threadRootOf } from "./thread-done.ts";
 import { markPin, pinInput, pinnedPosts } from "./pins.ts";
@@ -520,13 +520,19 @@ export class App {
     this.usageAnswers.stop();
     this.records.flush();
     times.mark("records");
+    // A hand-over's successor reads chat.sqlite, so only a stop of the unit writes the JSON exports (json-move.ts `dropExports`).
     const exports: string[] = [];
-    await Promise.all([...this.moves.values()].map(async move => {
-      const began = performance.now();
-      await move.flushExports();
-      const ms = Math.round(performance.now() - began);
-      if (ms >= 1) exports.push(`${move.kind.kind} ${ms} ms`);
-    }));
+    if (options.keepHost) {
+      const left = [...this.moves.values()].reduce((sum, move) => sum + move.dropExports(), 0);
+      exports.push(`${left} left out`);
+    } else {
+      await Promise.all([...this.moves.values()].map(async move => {
+        const began = performance.now();
+        await move.flushExports();
+        const ms = Math.round(performance.now() - began);
+        if (ms >= 1) exports.push(`${move.kind.kind} ${ms} ms`);
+      }));
+    }
     times.mark("exports", exports.join(", "));
     await this.chatDb.written();
     times.mark("chat.sqlite");
@@ -1545,14 +1551,24 @@ export class App {
       hosts: routing.list().map(b => {
         const link = routing.link(b.box);
         const info = routing.info(b.box);
-        return { box: b.box, label: b.label, self: b.box === this.config.box, state: link.state, since: link.since, ...(info ? { home: info.home, projects: info.projects } : {}) };
+        const usual = info && usualProject(info.projects, this.homesOn(b.box));
+        return { box: b.box, label: b.label, self: b.box === this.config.box, state: link.state, since: link.since, ...(info ? { home: info.home, projects: info.projects } : {}), ...(usual ? { usualProject: usual } : {}) };
       }),
     };
   }
 
-  /** The project folders a new agent can run in on this box (`server/projects.ts`). */
+  /**
+   * The project folders a new agent can run in on this box (`server/projects.ts`). `default`, the folder the Create agent dialog starts
+   * on, is the one most real agents of this box run in, else the server's own default.
+   */
   projects(): ProjectList {
-    return projectList(this.config);
+    const list = projectList(this.config);
+    return { ...list, default: usualProject(list.projects.map(p => p.path), this.homesOn(this.config.box)) ?? list.default };
+  }
+
+  /** The homes of the real agents on `box`: no archived agent and no walk's test agent. */
+  private homesOn(box: string): string[] {
+    return this.agents.list().filter(record => record.host === box && !record.archived && !record.test).map(record => record.home);
   }
 
   /**
