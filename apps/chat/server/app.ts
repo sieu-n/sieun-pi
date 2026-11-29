@@ -629,7 +629,7 @@ export class App {
     if (config.meili && config.durableIndex) {
       try {
         watcher = watch(dirname(config.durableIndex), (_event, name) => {
-          if (String(name).startsWith("index.sqlite")) engine.scheduleRefresh();
+          if (String(name).startsWith("index.sqlite")) engine.rowsLanded();
         });
       } catch (error) {
         this.log(`search: cannot watch ${config.durableIndex} (${String(error)}); entries are read at each search`);

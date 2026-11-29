@@ -42,6 +42,13 @@ export const SEARCH_SETTINGS = {
 const SEND_SPACING_MS = 60_000;
 /** Another box's index is read this often; its rows wait in memory for the next send. */
 const PULL_SPACING_MS = 5_000;
+/**
+ * This box's new rows are read into memory at most this often while pi-host writes. On 11-29 at load 165 to 258 its index changed on disk
+ * 49 times a second at the median and 107 at the 90th percentile, a read that found nothing took 66 us, and a read a second after the last
+ * found 7 rows (11 at the 90th percentile) in 0.53 ms (~/work/p279-search/first-call/watch-rate-1.log). So a read a second costs about
+ * 0.5 ms of each second against 3 to 7 ms for a read at each change, and leaves a search about 10 rows to read.
+ */
+const READ_SPACING_MS = 1_000;
 
 /** Meilisearch's default http-payload-size-limit is 100 MB, so one request of documents stays under it. */
 const PAYLOAD_BYTES = 100_000_000;
@@ -187,36 +194,139 @@ export class SqliteEntries implements EntrySource {
   }
 }
 
-/** The words a document must hold as word prefixes in memory, the way search reads a bare word. */
-export function queryWords(q: string): string[] {
-  return [...new Set((q.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []))];
+/**
+ * A text as search matches it in memory: marks dropped and letters lowered. A text of ASCII alone, 520 of the 600 newest pi-host rows on
+ * 11-29, has no mark to drop.
+ */
+function fold(text: string): string {
+  return (/^[\x00-\x7f]*$/.test(text) ? text : text.normalize("NFD").replace(/\p{M}/gu, "")).toLowerCase();
 }
 
-/** Each pending document's folded words, read once, since search tests every pending document at each keystroke. */
-const wordsOf = new WeakMap<SearchDoc, string[]>();
+/** The words a document must hold as word prefixes in memory, the way search reads a bare word. */
+export function queryWords(q: string): string[] {
+  return [...new Set(fold(q).match(/[\p{L}\p{N}]+/gu) ?? [])];
+}
 
-function docMatches(doc: SearchDoc, words: readonly string[]): number {
-  let own = wordsOf.get(doc);
-  if (!own) {
-    own = queryWords(`${doc.text}\n${doc.source === "post" ? doc.reactions : ""}`);
-    wordsOf.set(doc, own);
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+const ASCII_WORD = new Uint8Array(128);
+for (let code = 0; code < 128; code++) ASCII_WORD[code] = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) ? 1 : 0;
+const wordChars = new Map<number, boolean>();
+
+/** Whether a code point is part of a word, as `queryWords` cuts them. */
+function isWordChar(code: number): boolean {
+  if (code < 128) return ASCII_WORD[code] === 1;
+  let word = wordChars.get(code);
+  if (word === undefined) wordChars.set(code, (word = WORD_CHAR.test(String.fromCodePoint(code))));
+  return word;
+}
+
+/** Whether a word may start at `at`: the code point that ends there is no word character. */
+function wordStart(text: string, at: number): boolean {
+  if (at === 0) return true;
+  const last = text.charCodeAt(at - 1);
+  if (last < 128) return ASCII_WORD[last] === 0;
+  if (last >= 0xdc00 && last <= 0xdfff && at >= 2) {
+    const high = text.charCodeAt(at - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return !isWordChar((high - 0xd800) * 0x400 + (last - 0xdc00) + 0x10000);
   }
+  return !isWordChar(last);
+}
+
+/** How many distinct words of a folded text start with `word`. */
+function wordsFrom(folded: string, word: string): number {
+  let first: string | undefined;
+  let seen: Set<string> | undefined;
+  for (let at = folded.indexOf(word); at >= 0; at = folded.indexOf(word, at + 1)) {
+    if (!wordStart(folded, at)) continue;
+    let end = at + word.length;
+    while (end < folded.length) {
+      const unit = folded.charCodeAt(end);
+      if (unit < 128) {
+        if (ASCII_WORD[unit] === 0) break;
+        end += 1;
+        continue;
+      }
+      const code = folded.codePointAt(end)!;
+      if (!isWordChar(code)) break;
+      end += code > 0xffff ? 2 : 1;
+    }
+    const found = folded.slice(at, end);
+    if (first === undefined) first = found;
+    else if (seen) seen.add(found);
+    else if (found !== first) seen = new Set([first, found]);
+    at = end - 1;
+  }
+  return seen ? seen.size : first === undefined ? 0 : 1;
+}
+
+/**
+ * Each pending document's folded text, kept from when a row is read into memory (`SearchEngine.readBox`). Until p279 a search
+ * cut each pending document into its list of words the first time it met it, and the first search after a quiet spell met every row
+ * pi-host had written since the last one: 137 ms for 627 documents in the owner's search of 11-29 16:16:44Z, and 73 to 93 ms for the 600
+ * newest rows in a process of its own, where folding them takes 7 to 11 ms (~/work/p279-search/first-call.md).
+ */
+const foldedOf = new WeakMap<SearchDoc, string>();
+
+function foldedText(doc: SearchDoc): string {
+  let folded = foldedOf.get(doc);
+  if (folded === undefined) {
+    folded = fold(`${doc.text}\n${doc.source === "post" ? doc.reactions : ""}`);
+    foldedOf.set(doc, folded);
+  }
+  return folded;
+}
+
+/** Whether a word of a folded text starts with `word`. */
+function hasWordFrom(folded: string, word: string): boolean {
+  for (let at = folded.indexOf(word); at >= 0; at = folded.indexOf(word, at + 1)) if (wordStart(folded, at)) return true;
+  return false;
+}
+
+/** Whether every query word starts a word of the document: all a count needs, and it stops at each word's first find. */
+function docHolds(doc: SearchDoc, words: readonly string[]): boolean {
+  const folded = foldedText(doc);
+  for (const word of words) if (!hasWordFrom(folded, word)) return false;
+  return true;
+}
+
+/** How many distinct words of the document start with a query word, summed over the query's words, or 0 when one of them starts none. */
+export function docMatches(doc: SearchDoc, words: readonly string[]): number {
+  const folded = foldedText(doc);
   let score = 0;
-  for (const w of words) {
-    let count = 0;
-    for (const word of own) if (word.startsWith(w)) count++;
+  for (const word of words) {
+    const count = wordsFrom(folded, word);
     if (!count) return 0;
     score += count;
   }
   return score;
 }
 
-type Pending = { doc: SearchDoc | null; task?: number };
+/**
+ * A document search reads from memory until Meilisearch finished the `task` that sends it, or `null` for a post that left search. `held`
+ * says whether Meilisearch held a document of this id before that send: `true` once a fetch found one, `false` once a fetch found none,
+ * and unset until one asked. A relevance search ranks a held document by Meilisearch's copy and every other one by the engine's rule.
+ */
+type Pending = { doc: SearchDoc | null; task?: number; held?: boolean };
 
 /** The engine's rule for the hits Meilisearch does not rank: tier, then how often the words occur, then newest first. */
 type Ranked = { doc: SearchDoc; score: number };
 const byRule = (a: Ranked, b: Ranked): number =>
   a.doc.tier - b.doc.tier || b.score - a.score || b.doc.at - a.doc.at || (a.doc.id < b.doc.id ? -1 : a.doc.id > b.doc.id ? 1 : 0);
+
+/**
+ * The first `limit` of `docs` by the engine's rule. A tier's documents are scored only when the tiers before it leave room: a first
+ * keystroke is one letter, most pending documents match it, and scoring one reads its whole text, while tool output (tier 1) is half of
+ * pi-host's rows and ranks after every message.
+ */
+function firstByRule(docs: readonly SearchDoc[], words: readonly string[], limit: number): SearchDoc[] {
+  const out: SearchDoc[] = [];
+  for (const tier of [...new Set(docs.map(doc => doc.tier))].sort((a, b) => a - b)) {
+    if (out.length >= limit) break;
+    const ranked = docs.filter(doc => doc.tier === tier).map(doc => ({ doc, score: words.length ? docMatches(doc, words) : 1 })).sort(byRule);
+    for (const one of ranked) out.push(one.doc);
+  }
+  return out.slice(0, limit);
+}
 
 /** `SearchEngine.hiddenThreads` as a set, with the `hiddenFilter` answer for the `flagged` changes it was built at. */
 type HiddenKept = { threads: readonly string[]; set: ReadonlySet<string>; filter?: { flags: number; conds: Cond[]; unflagged: boolean } };
@@ -259,12 +369,11 @@ export type SearchSplit = Record<string, number>;
 
 export class SearchEngine {
   private readonly pending = new Map<string, Pending>();
-  /** The pending documents Meilisearch was seen to hold a copy of, which a relevance search's first page takes as its guess of the cut. */
-  private readonly inIndex = new Set<string>();
   private ready?: Promise<void>;
   private sync?: Promise<void>;
   private resync = false;
   private sendTimer?: ReturnType<typeof setTimeout>;
+  private readTimer?: ReturnType<typeof setTimeout>;
   private pullTimer?: ReturnType<typeof setInterval>;
   private sweepTimer?: ReturnType<typeof setInterval>;
   private lastSend = 0;
@@ -313,6 +422,8 @@ export class SearchEngine {
 
   /** `MEILI_WAIT_MS`, which a test shortens. */
   meiliWaitMs = MEILI_WAIT_MS;
+  /** `READ_SPACING_MS`, which a test shortens. */
+  readSpacingMs = READ_SPACING_MS;
   /**
    * The ids behind each `since` key a next page passes back. The cursor carried the ids themselves until p281, about 27 bytes each, so a
    * backlog past about 600 of them passed node's 16 KB header limit. A key is the hash of its ids, so a search typed again keeps one entry,
@@ -362,7 +473,8 @@ export class SearchEngine {
       if (held) this.staleTask = held.uid;
       if (!first) {
         if (stats.numberOfDocuments > 0) {
-          await this.putDocs(await this.changedPosts(posts));
+          const changed = await this.changedPosts(posts);
+          await this.putDocs(changed.docs, { hold: true, held: changed.held });
           void this.markSystemInputs().catch(error => this.deps.log(`search: ${String(error)}`));
         } else {
           // Meilisearch lost its documents: fill it again, and read every other box again from its first row.
@@ -401,6 +513,7 @@ export class SearchEngine {
     clearInterval(this.pullTimer);
     clearInterval(this.sweepTimer);
     clearTimeout(this.sendTimer);
+    clearTimeout(this.readTimer);
   }
 
   /**
@@ -440,8 +553,11 @@ export class SearchEngine {
     }
   }
 
-  /** The posts whose `postSum` Meilisearch does not hold: new posts, changed ones, and those it got before posts carried a sum. */
-  private async changedPosts(posts: SearchDoc[]): Promise<SearchDoc[]> {
+  /**
+   * The posts whose `postSum` Meilisearch does not hold: new posts, changed ones, and those it got before posts carried a sum. `held` says
+   * of each whether Meilisearch holds an older copy, which the first search after a start would otherwise ask it.
+   */
+  private async changedPosts(posts: SearchDoc[]): Promise<{ docs: SearchDoc[]; held: Map<string, boolean> }> {
     const held = new Map<string, string | undefined>();
     const PAGE = 5_000;
     for (let offset = 0; ; offset += PAGE) {
@@ -449,7 +565,8 @@ export class SearchEngine {
       for (const doc of page.results) held.set(doc.id, doc.sum);
       if (page.results.length < PAGE) break;
     }
-    return posts.filter(post => post.source !== "post" || held.get(post.id) !== postSum(post));
+    const docs = posts.filter(post => post.source !== "post" || held.get(post.id) !== postSum(post));
+    return { docs, held: new Map(docs.map(doc => [doc.id, held.has(doc.id)])) };
   }
 
   /**
@@ -505,9 +622,11 @@ export class SearchEngine {
           this.deps.cursors.set(source.box, page.cursor);
         } else {
           for (const doc of docs) {
-            const held = this.pending.get(doc.id)?.doc;
-            const merged = held?.source === "entry" ? mergeCopies(held, doc) : doc;
-            this.pending.set(doc.id, { doc: merged });
+            const was = this.pending.get(doc.id);
+            const merged = was?.doc?.source === "entry" ? mergeCopies(was.doc, doc) : doc;
+            foldedText(merged);
+            // A copy Meilisearch held of the entry is still there; one it did not hold may have landed since, with the send in flight.
+            this.pending.set(doc.id, { doc: merged, ...(was?.held ? { held: true } : {}) });
             this.unsent.set(doc.id, merged);
           }
         }
@@ -532,6 +651,27 @@ export class SearchEngine {
       },
     )));
     if (this.unsent.size || this.unsentGone.size) this.scheduleRefresh();
+  }
+
+  /**
+   * pi-host wrote rows to this box's index. They are read into memory within `readSpacingMs` and go to Meilisearch with the next spaced
+   * send. Until p279 only a search or that send read them, so the first search after a quiet spell read and folded up to a minute of rows:
+   * 37 to 137 ms of the owner's three searches of 11-29 16:16Z to 16:39Z, with 336 to 627 documents waiting.
+   */
+  rowsLanded(): void {
+    this.scheduleRefresh();
+    if (this.readTimer) return;
+    this.readTimer = setTimeout(() => {
+      this.readTimer = undefined;
+      void this.readOwn();
+    }, this.readSpacingMs);
+    this.readTimer.unref?.();
+  }
+
+  /** Reads this box's rows written since its last read into memory; a box never read waits for `refresh`, whose first read may be a bulk one. */
+  private async readOwn(): Promise<void> {
+    await Promise.all(this.own.filter(source => this.readCursors.has(source.box)).map(source => this.readBox(source)))
+      .catch(error => this.deps.log(`search: ${String(error)}`));
   }
 
   /** A `refresh` at most once per `SEND_SPACING_MS`, for a write that landed or a search; `settled` and the first start send at once. */
@@ -594,7 +734,6 @@ export class SearchEngine {
       this.unsentGone.delete(id);
       this.unsent.set(id, doc);
     } else {
-      this.inIndex.delete(id);
       this.unsent.delete(id);
       this.unsentGone.add(id);
     }
@@ -641,9 +780,9 @@ export class SearchEngine {
 
   /**
    * Puts documents in `pending` and sends them; an entry merges the threads of the copy Meilisearch or `pending` already holds. With
-   * `hold: false` they skip `pending` and show once Meilisearch has them.
+   * `hold: false` they skip `pending` and show once Meilisearch has them. `held` names the documents whose `Pending.held` the caller knows.
    */
-  private async putDocs(docs: SearchDoc[], opts: { hold: boolean } = { hold: true }): Promise<number[]> {
+  private async putDocs(docs: SearchDoc[], opts: { hold: boolean; held?: ReadonlyMap<string, boolean> } = { hold: true }): Promise<number[]> {
     const entries = docs.filter((doc): doc is EntryDoc => doc.source === "entry");
     const known = new Map<string, EntryDoc>();
     for (const doc of entries) {
@@ -651,11 +790,13 @@ export class SearchEngine {
       if (held?.source === "entry" && held !== doc) known.set(doc.id, held);
     }
     const lookup = entries.filter(doc => !known.has(doc.id)).map(doc => doc.id);
-    const copies: string[] = [];
+    // What this fetch says of each entry is kept as its `held`, so no search asks Meilisearch about it again.
+    const looked = new Map<string, boolean>();
     if (lookup.length && !this.filling) {
+      for (const id of lookup) looked.set(id, false);
       for (const doc of await this.meili.fetch<EntryDoc>(SEARCH_INDEX, lookup, ["id", "threads", "convs", "keys"])) {
         known.set(doc.id, doc);
-        copies.push(doc.id);
+        looked.set(doc.id, true);
       }
     }
     const kept = this.hiddenKept();
@@ -668,8 +809,10 @@ export class SearchEngine {
       return one;
     });
     // A document `pending` holds already stays there in its merged form, so memory never shows an older copy than Meilisearch.
-    for (const doc of merged) if (opts.hold || this.pending.has(doc.id)) this.pending.set(doc.id, { doc });
-    for (const id of copies) if (this.pending.has(id)) this.inIndex.add(id);
+    for (const doc of merged) {
+      const was = this.pending.get(doc.id);
+      if (opts.hold || was) this.pending.set(doc.id, { doc, held: looked.get(doc.id) ?? opts.held?.get(doc.id) ?? was?.held });
+    }
     const tasks: number[] = [];
     for (let at = 0; at < merged.length;) {
       // The array's brackets and one comma per document count toward the limit too.
@@ -685,7 +828,10 @@ export class SearchEngine {
         batch.push(merged[at++]!);
       }
       const { taskUid } = await this.sent(this.meili.put(SEARCH_INDEX, `[${parts.join(",")}]`), kept);
-      for (const doc of batch) if (this.pending.get(doc.id)?.doc === doc) this.pending.set(doc.id, { doc, task: taskUid });
+      for (const doc of batch) {
+        const was = this.pending.get(doc.id);
+        if (was?.doc === doc) this.pending.set(doc.id, { ...was, task: taskUid });
+      }
       tasks.push(taskUid);
     }
     this.drain();
@@ -829,10 +975,7 @@ export class SearchEngine {
       for (const [id, p] of this.pending) {
         const task = p.task === undefined ? undefined : done.get(p.task);
         if (!task) continue;
-        if (task.status === "succeeded") {
-          this.pending.delete(id);
-          this.inIndex.delete(id);
-        }
+        if (task.status === "succeeded") this.pending.delete(id);
         else this.deps.log(`search: Meilisearch task ${task.uid} ${task.status} (${task.error?.message ?? "no message"}); ${id} stays in memory`);
       }
     }
@@ -873,8 +1016,7 @@ export class SearchEngine {
     const words = queryWords(q);
     const work = (async () => {
       // This box's rows written since the last read are found at once; other boxes' rows come with their read every `PULL_SPACING_MS`.
-      await Promise.all(this.own.filter(source => this.readCursors.has(source.box)).map(source => this.readBox(source)))
-        .catch(error => this.deps.log(`search: ${String(error)}`));
+      await this.readOwn();
       took("read");
       if (this.unsent.size || this.unsentGone.size) this.scheduleRefresh();
       // A first fill is waited for, so every answer comes from Meilisearch's matching, typo tolerance included; memory answers only while
@@ -933,10 +1075,13 @@ export class SearchEngine {
 
   private async meiliSearch(q: string, words: readonly string[], where: Cond, opts: { sort: "relevance" | "recent"; limit: number; since?: string },
     took: (part: string) => void, split?: SearchSplit): Promise<EngineAnswer> {
-    const local = [...this.pending.values()].flatMap(p => (p.doc && holds(where, p.doc) ? [{ doc: p.doc, score: words.length ? docMatches(p.doc, words) : 1 }] : [])).filter(m => m.score > 0);
-    local.sort((a, b) => (opts.sort === "recent" ? b.doc.at - a.doc.at : a.doc.tier - b.doc.tier || b.score - a.score || b.doc.at - a.doc.at));
-    const fresh = local.map(m => m.doc);
-    if (this.filling) return { docs: fresh.slice(0, opts.limit), total: fresh.length };
+    const fresh: SearchDoc[] = [];
+    for (const p of this.pending.values()) if (p.doc && holds(where, p.doc) && (!words.length || docHolds(p.doc, words))) fresh.push(p.doc);
+    if (this.filling) {
+      const ranked = fresh.map(doc => ({ doc, score: words.length ? docMatches(doc, words) : 1 }));
+      ranked.sort((a, b) => (opts.sort === "recent" ? b.doc.at - a.doc.at : a.doc.tier - b.doc.tier || b.score - a.score || b.doc.at - a.doc.at));
+      return { docs: ranked.slice(0, opts.limit).map(m => m.doc), total: fresh.length };
+    }
     const pendingIds = [...this.pending.keys()];
     const noteFilter = (filter: string) => {
       if (split) {
@@ -962,46 +1107,59 @@ export class SearchEngine {
     const ids = fresh.map(doc => doc.id);
     const freshIds = new Set(ids);
     const kept = opts.since === undefined ? undefined : this.sinces.get(opts.since) ?? [];
-    const unheld = (inIndex: (id: string) => boolean): readonly string[] => kept ?? ids.filter(id => !inIndex(id));
+    const records = new Map(ids.map(id => [id, this.pending.get(id)!]));
+    /** The fresh documents Meilisearch holds no copy of, as far as their records say; one not asked about yet counts as one of them. */
+    const loose = (): string[] => ids.filter(id => records.get(id)!.held !== true);
     // A pending document that no longer matches leaves Meilisearch's answer now, as it will once indexed. A matching pending document whose
-    // copy in Meilisearch no longer matches is out of that answer already, so only the pending documents that match nowhere are named.
+    // copy in Meilisearch no longer matches is out of that answer already, so the pending documents that match nowhere are named. So is
+    // every fresh document with no copy there: the send in flight may land it in Meilisearch while this search counts it from memory (c191).
     const elsewhere = pendingIds.filter(id => !freshIds.has(id));
-    const filterOut = (since: readonly string[]) => {
-      const out = [...new Set([...elsewhere, ...since])];
+    const filterOut = (unheld: readonly string[]) => {
+      const out = [...new Set([...elsewhere, ...(kept ?? []), ...unheld])];
       return filterText(out.length ? and(where, not(isIn("id", out))) : where);
     };
-    const answerOut = (since: readonly string[]) =>
-      ask(filterOut(since), opts.limit).then(found => ({ ...found, hits: found.hits.map(doc => this.pending.get(doc.id)?.doc ?? doc) }));
-    // Which fresh documents Meilisearch holds is asked beside the answer, which goes with the `since` the documents it was seen to hold give.
-    // Asked before it, that round trip took p50 10.7 ms and up to 189 ms of the 54 searches that had one in 11-23 21:50Z to 11-24 07:00Z.
-    // A guess the held answer proves wrong, such as a post edited since the server started, asks again.
-    const guess = unheld(id => this.inIndex.has(id));
+    const answerOut = (unheld: readonly string[]) =>
+      ask(filterOut(unheld), opts.limit).then(found => ({ ...found, hits: found.hits.map(doc => this.pending.get(doc.id)?.doc ?? doc) }));
+    /** The documents among `among` whose copy in Meilisearch matches. */
+    const matching = async (among: readonly string[]): Promise<string[]> =>
+      among.length ? (await ask(filterText(and(where, isIn("id", among))), among.length, undefined, ["id"])).hits.map(doc => doc.id) : [];
+    // The answer's ask leaves at once, with the cut the records give. Asked before it, the round trip that says which fresh documents
+    // Meilisearch holds took p50 10.7 ms and up to 189 ms of the 54 searches that had one in 11-23 21:50Z to 11-24 07:00Z. Until p279 every
+    // search asked that of every fresh document and asked which of their copies match, beside the answer: for the 354 pending documents of
+    // 11-29 17:20Z the fetch took 3 ms and the match 17.5 ms against 6 ms among 5, and after a start, with a changed post no record knew to be
+    // held, the answer was asked twice (~/work/p279-search/first-call.md). Now a document is asked about once, at the first search that
+    // matches it, unless its send or the start already said (`putDocs`), and only the held ones are matched.
+    const known = ids.filter(id => records.get(id)!.held === true);
+    const unknown = ids.filter(id => records.get(id)!.held === undefined);
+    const guess = loose();
     noteFilter(filterOut(guess));
     const first = answerOut(guess);
     first.catch(() => undefined);
     // A document of `since` that Meilisearch indexed after the first page left memory, so it is read back by id.
     const gone = (kept ?? []).filter(id => !freshIds.has(id) && !this.pending.has(id));
-    const [held, matched, back] = await Promise.all([
-      ids.length ? this.meili.fetch<{ id: string }>(SEARCH_INDEX, ids, ["id"]).then(docs => new Set(docs.map(doc => doc.id))) : new Set<string>(),
-      ids.length ? ask(filterText(and(where, isIn("id", ids))), ids.length, undefined, ["id"]).then(answer => new Set(answer.hits.map(doc => doc.id))) : new Set<string>(),
+    const [found, matchedKnown, back] = await Promise.all([
+      this.meili.fetch<{ id: string }>(SEARCH_INDEX, unknown, ["id"]).then(docs => new Set(docs.map(doc => doc.id))),
+      matching(known),
       gone.length ? this.meili.fetch<SearchDoc>(SEARCH_INDEX, gone) : [],
     ]);
+    for (const id of unknown) records.get(id)!.held = found.has(id);
+    // A document just learned to be held, such as a post edited a moment ago, is matched now and the answer asked again without it left out.
+    const learned = unknown.filter(id => found.has(id));
+    const matched = new Set([...matchedKnown, ...(await matching(learned))]);
     took("held");
-    for (const id of held) if (this.pending.has(id)) this.inIndex.add(id);
-    const since = unheld(id => held.has(id));
+    const unheld = loose();
+    const since = kept ?? unheld;
     const sinceSet = new Set(since);
     // A pending document whose copy in Meilisearch matches keeps that copy's rank and shows its own text, and one that matches only now,
     // such as a post just reacted to under has:reaction, ranks by the engine's rule.
     const own = [
       ...fresh.filter(doc => !matched.has(doc.id) || sinceSet.has(doc.id)),
-      ...back.filter(doc => holds(where, doc) && (!words.length || docMatches(doc, words) > 0)),
+      ...back.filter(doc => holds(where, doc) && (!words.length || docHolds(doc, words))),
     ];
-    const answer = await (since === guess || (since.length === guess.length && since.every(id => guess.includes(id))) ? first : answerOut(since));
+    const answer = await (learned.length ? answerOut(unheld) : first);
     took("meili");
-    const recent = own
-      .map(doc => ({ doc, score: words.length ? docMatches(doc, words) : 1 }))
-      .sort(byRule)
-      .map(m => m.doc);
+    // At most `limit` of them reach the page, in the rule's order, so the rest are counted and never scored.
+    const recent = firstByRule(own, words, opts.limit);
     const docs: SearchDoc[] = [];
     // Meilisearch's hit leads each rank, so a document that is only waiting to be indexed never moves the top hit between two searches.
     for (let rank = 0; rank < Math.max(answer.hits.length, recent.length); rank++) {
