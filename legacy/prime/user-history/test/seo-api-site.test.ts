@@ -34,5 +34,10 @@ test("an indexed verdict older than 7 days is asked again, a newer one is kept, 
   assert.equal(output.metrics.days_since_new_api_article, 6);
   assert.equal(output.metrics.api_visits_day, 2.4);
   assert.equal(output.metrics.source_errors, 0);
+  assert.deepEqual(output.lights, [
+    { label: "api.virev.ai pages Google has not indexed after 7 days", value: 1, target: "at most 0", color: "red" },
+    { label: "days since a new api.virev.ai article", value: "6 days", target: "at most 3 days", color: "red" },
+    { label: "days since the competitor check", value: "not measured", target: "at most 7 days", color: "amber" },
+  ]);
   assert.equal(state.inspected[HOME]!.coverage_state, "Crawled - currently not indexed");
 });

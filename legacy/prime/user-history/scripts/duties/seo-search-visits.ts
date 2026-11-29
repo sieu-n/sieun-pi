@@ -5,18 +5,31 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 import { type DsQuery, SOURCE_DEADLINE_MS, grafanaClient, readGrafanaAuth, sqlRows } from "./estate-reads.ts";
 
 /**
- * The SEO guy's Search traffic precheck (`node --import tsx scripts/duties/seo-search-visits.ts`), an upkeep duty: yesterday's search-referred
- * page loads on virev.ai stay near their usual day, the pages Google sends people to keep their impressions, every blog change on the dev/sieun
- * tip reaches GitHub within a day and no article carries copy brief.md bans (blog_hygiene), and every source reads. The owner's growth goals (10,000 blog and tool visits a day, 300 sign-ups a day) live on the plan as goals p56 and p71 (owner 10-18: "plan -> achieved ->
- * cleared & written on duty for maintanence only"), so goal_visits_d7, google_clicks_d7 and signups_goal_d28 stay in the output and its
- * flagged lines for the run to write into those goals' targets, and the duty file counts none of them.
+ * The helper of seo's Search traffic duty (`node --import tsx scripts/duties/seo-search-visits.ts`), an upkeep duty: yesterday's search-referred
+ * page loads on virev.ai stay near their usual day, and the pages Google sends people to keep their impressions. The owner's growth goals
+ * (10,000 blog and tool visits a day, 300 sign-ups a day) live on the plan as goals p56 and p71 (owner 10-18: "plan -> achieved -> cleared &
+ * written on duty for maintanence only"), so goal_visits_d7, google_clicks_d7 and signups_goal_d28 stay in `metrics` and the flagged lines
+ * for the job to write into those goals, and no light counts them.
  * No model call and no write to the program's metrics file: it runs seo-sources.py in auto-sns-agent's SEO CLI project (scripts/seo), which
  * calls virev_seo.traffic, virev_seo.gsc and virev_seo.signups, reads git in the same checkout, and reads prod ClickHouse through Grafana
- * (estate_ch_prod, estate-reads.ts) for search_loads_share.
- * A source that fails or is stale counts in source_errors and gives its metrics the miss value, never a made-up good number.
+ * (estate_ch_prod, estate-reads.ts) for the search loads.
+ *
+ * The lights, in card order:
+ * 1. "page loads from search yesterday", the headline: yesterday's (Seoul day) browser page loads on virev.ai with a Google or other search
+ *    engine referer, from prod ClickHouse otel.vercel_requests_hourly. Its target is half the usual day, the highest 14-day median of the
+ *    last SEARCH_LEVEL_DAYS days (see SEARCH_LEVEL_DAYS).
+ * 2. "pages that lost their Google impressions", at most 0: pages whose Search Console impressions a day in the last 3 final days fell under
+ *    20% of their level, the lower of their averages over the 14 days before and the 14 days before those, at 5 or more a day, counting a
+ *    new page from its first day (see the DROP_ constants).
+ * A light whose source failed, was stale or had nothing to measure is amber "not measured", and its `metrics` key keeps the UNMEASURED
+ * placeholder. Outside the lights, for the job: blog_hygiene (apps/blog commits on the dev/sieun tip not on GitHub 24 h after their commit,
+ * plus apps/blog/content pages with a BANNED_COPY phrase), source_errors (the sources that failed or were stale, plus a Request indexing
+ * window due 24 h with no signed-in browser), and the visits, clicks and sign-up lines.
  */
 
 const REPO = process.env.LLM_WIKI_REPO || join(homedir(), "Documents/Github/auto-sns-agent");
@@ -114,7 +127,7 @@ export function bannedCopy(pages: readonly { path: string; text: string }[]): Ba
 }
 
 /**
- * search_loads_share: yesterday's (Seoul day) search-referred page loads on virev.ai over the median of the SEARCH_BASE_DAYS Seoul days before it.
+ * search_loads_share: yesterday's (Seoul day) search-referred page loads on virev.ai over the usual day (see SEARCH_LEVEL_DAYS).
  * A load is a browser-UA page request the firewall let through with a Google or other search engine referer, counted once per request id in
  * otel.vercel_requests_hourly (auto-sns-agent ops/schema/vercel-requests.sql), the same filters as devops guy's crawling-direct-google-rise rule.
  * On 11-25 Google stopped showing virev.ai from about 21:00 KST: these loads went 304 (11-25) to 92, 47 and 56 against a median near 270, while
@@ -122,9 +135,16 @@ export function bannedCopy(pages: readonly { path: string; text: string }[]): Ba
  * the base: on 11-20 and 11-21 other engines sent about 800 more loads a day than usual.
  */
 export const SEARCH_BASE_DAYS = 14;
+/**
+ * The usual day is the highest median of SEARCH_BASE_DAYS days in a row over the SEARCH_LEVEL_DAYS days before yesterday, so a fall that
+ * lasts does not become the new usual. Against the median of only the 14 days before, the 11-25 fall would have read on target from about
+ * 12-05 with Google still not showing virev.ai: the loads of 11-26..11-29 were 92, 47, 56 and 88, and once 8 of the 14 base days are such
+ * days the median is one of them. On 11-30 the usual day read 279 (11-13..11-26) over the 40 days the table holds.
+ */
+export const SEARCH_LEVEL_DAYS = 90;
 export const SEARCH_REFS = ["Google", "other search"] as const;
 export interface SearchDay { day: string; search: number; google: number }
-/** `day` is the Seoul day read; `days` holds every Seoul day from SEARCH_BASE_DAYS before it through it that had a load. */
+/** `day` is the Seoul day read; `days` holds every Seoul day from SEARCH_LEVEL_DAYS before it through it that had a load. */
 export interface SearchLoadsRead { day: string; days: SearchDay[] }
 
 /** The Seoul calendar day before the one `now` falls in. */
@@ -134,10 +154,10 @@ export const searchLoadsSql = (day: string): string => `SELECT toString(toDate(h
  uniqExactMergeIf(requests, ref_class IN (${SEARCH_REFS.map(ref => `'${ref}'`).join(", ")})) AS search, uniqExactMergeIf(requests, ref_class = 'Google') AS google
 FROM otel.vercel_requests_hourly
 WHERE env = 'production' AND page = 1 AND ua_class = 'browser UA' AND waf NOT IN ('deny', 'challenge') AND status NOT IN (403, 429)
- AND hour >= toDateTime('${addDays(day, -SEARCH_BASE_DAYS)} 00:00:00', 'Asia/Seoul') AND hour < toDateTime('${addDays(day, 1)} 00:00:00', 'Asia/Seoul')
+ AND hour >= toDateTime('${addDays(day, -SEARCH_LEVEL_DAYS)} 00:00:00', 'Asia/Seoul') AND hour < toDateTime('${addDays(day, 1)} 00:00:00', 'Asia/Seoul')
 GROUP BY day ORDER BY day SETTINGS max_threads = 2, log_comment = 'duty:seo-d1:search-loads'`;
 
-/** Reads yesterday's and the base days' search-referred page loads from prod ClickHouse. */
+/** Reads yesterday's and the SEARCH_LEVEL_DAYS days before's search-referred page loads from prod ClickHouse. */
 export async function readSearchLoads(query: DsQuery, now: number): Promise<SearchLoadsRead> {
   const day = seoulYesterday(now);
   const rows = await sqlRows(query, "estate_ch_prod", searchLoadsSql(day));
@@ -149,14 +169,21 @@ const median = (values: readonly number[]): number => {
   return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 };
 
-/** Yesterday's loads, the base days' median (a day with no row counts 0) and their ratio. */
-export function searchLoads(read: SearchLoadsRead): { loads: number; google: number; base: number; share: number | null; from: string; to: string; total: number } {
+/**
+ * Yesterday's loads, the usual day with the SEARCH_BASE_DAYS days it is the median of (a day with no row counts 0; of two equal medians
+ * the later days), and their ratio.
+ */
+export function searchLoads(read: SearchLoadsRead): { loads: number; google: number; usual: number; share: number | null; from: string; to: string; total: number } {
   const byDay = new Map(read.days.map(row => [row.day, row]));
-  const from = addDays(read.day, -SEARCH_BASE_DAYS), to = addDays(read.day, -1);
-  const base = median(Array.from({ length: SEARCH_BASE_DAYS }, (_, i) => byDay.get(addDays(from, i))?.search ?? 0));
+  let usual = 0, to = addDays(read.day, -1);
+  for (let back = 1; back + SEARCH_BASE_DAYS - 1 <= SEARCH_LEVEL_DAYS; back++) {
+    const end = addDays(read.day, -back);
+    const level = median(Array.from({ length: SEARCH_BASE_DAYS }, (_, i) => byDay.get(addDays(end, -i))?.search ?? 0));
+    if (level > usual) { usual = level; to = end; }
+  }
   const today = byDay.get(read.day);
   const loads = today?.search ?? 0;
-  return { loads, google: today?.google ?? 0, base, share: base > 0 ? round(loads / base) : null, from, to,
+  return { loads, google: today?.google ?? 0, usual, share: usual > 0 ? round(loads / usual) : null, from: addDays(to, 1 - SEARCH_BASE_DAYS), to,
     total: read.days.reduce((sum, row) => sum + row.search, 0) };
 }
 
@@ -190,10 +217,10 @@ export interface VisitsRead { traffic?: TrafficRead | Err; gsc?: GscRead | Err; 
 export const WINDOW_DOWN_MS = 24 * 3_600_000;
 export interface DroppedPage { page: string; baseDaily: number; recentDaily: number }
 /**
- * The precheck output with `n`, the sample size of each duty metric (agent-boards.ts `sampleSize`), so a met run on no input reads as such:
- * the pages compared, the apps/blog commits checked, the content pages scanned and the sources read.
+ * The helper's output: the `lights` the card shows, and for the job `metrics`, the flagged lines and `n`, the sample size of each metric
+ * (the pages compared, the apps/blog commits checked plus the content pages scanned, and the sources read).
  */
-export type VisitsOutput = PrecheckOutput & { n: Record<string, number> };
+export type VisitsOutput = PrecheckOutput & { n: Record<string, number>; lights: Light[] };
 
 const isErr = (value: unknown): value is Err => typeof value === "object" && value !== null && "error" in value;
 const daysBetween = (from: string, to: string): number => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
@@ -316,15 +343,17 @@ export function visitsOutput(read: VisitsRead, at: number): VisitsOutput {
     flagged.push({ at, kind: "source_error", excerpt: `${source}: ${why}. Not measured this run, so ${keys.join(", ")} read the placeholder ${UNMEASURED}.` });
   };
   const loads = read.searchLoads;
+  let searchLight: Light = { label: "page loads from search yesterday", value: "not measured", target: "at least half the usual day", color: "amber" };
   if (!loads || isErr(loads)) fail("Search-referred page loads (prod ClickHouse otel.vercel_requests_hourly via Grafana)", loads?.error ?? "no answer", ["search_loads_share"]);
   else {
     const day = searchLoads(loads);
-    if (day.share === null) fail("Search-referred page loads (prod ClickHouse otel.vercel_requests_hourly)", `no search-referred page load at all over ${day.from}..${day.to}, so the Vercel drain or its rollup stopped`, ["search_loads_share"]);
+    if (day.share === null) fail("Search-referred page loads (prod ClickHouse otel.vercel_requests_hourly)", `no ${SEARCH_BASE_DAYS} days in the ${SEARCH_LEVEL_DAYS} before ${loads.day} have a median above 0 search-referred page loads, so the Vercel drain or its rollup stopped`, ["search_loads_share"]);
     else {
       metrics.search_loads_share = day.share;
       n.search_loads_share = day.total;
       rollsAt.search_loads_share = Date.parse(`${addDays(loads.day, 2)}T00:00:00+09:00`);
-      flagged.push({ at, kind: "search_loads", excerpt: `Search-referred page loads on virev.ai on ${loads.day} (Seoul): ${day.loads} (Google ${day.google}, other engines ${day.loads - day.google}), ${day.share} of the median ${day.base} over ${day.from}..${day.to}.` });
+      searchLight = light(searchLight.label, day.loads, ">=", Math.ceil(day.usual / 2), " loads");
+      flagged.push({ at, kind: "search_loads", excerpt: `Search-referred page loads on virev.ai on ${loads.day} (Seoul): ${day.loads} (Google ${day.google}, other engines ${day.loads - day.google}), ${day.share} of the usual day ${day.usual}, the highest ${SEARCH_BASE_DAYS}-day median of the ${SEARCH_LEVEL_DAYS} days before (${day.from}..${day.to}).` });
     }
   }
   const traffic = read.traffic;
@@ -406,7 +435,12 @@ export function visitsOutput(read: VisitsRead, at: number): VisitsOutput {
       ? `${copy.banned.length} of ${copy.pages} ${BLOG_CONTENT} pages on ${BRANCH} carry copy brief.md rules 4 and 5 ban: ${copy.banned.slice(0, 20).map(page => `${page.path.slice(BLOG_CONTENT.length + 1)} (${page.phrases.join(", ")})`).join(", ")}${copy.banned.length > 20 ? ", and more" : ""}.`
       : `None of ${copy.pages} ${BLOG_CONTENT} pages on ${BRANCH} carries copy brief.md rules 4 and 5 ban.` });
   }
-  return { metrics, flagged, n, rollsAt };
+  const measured = (key: string): number | undefined => (metrics[key] === UNMEASURED ? undefined : metrics[key]);
+  const lights = [
+    searchLight,
+    light("pages that lost their Google impressions", measured("dropped_pages"), "<=", 0, "", n.dropped_pages),
+  ];
+  return { lights, metrics, flagged, n, rollsAt };
 }
 
 type Git = (args: string[]) => Promise<string>;

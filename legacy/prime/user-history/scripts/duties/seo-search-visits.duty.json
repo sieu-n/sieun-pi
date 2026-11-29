@@ -1,48 +1,9 @@
 {
   "name": "Search traffic",
-  "ownerWords": "not bad, but our DR is probably shit, we aint getting any visitors. can you have a meta-level goal and subgoals?\n\nour goal is 10,000 blog/tool visits/day, and 300 sign ups from that. \n\nso you manage Search keyword research, competitor SEO analysis, like posting things on reddit, marketing forums ... to boost our DR, managing analytics and conversion realted to the initial land somewhere -> landing page/product page -> sign up or book a call flow\n\n(10-18) things are meant to be first written in plan -> achieved ->  cleared & written on duty for maintanence only -> and valiantly persued whenever not met. JUST DO IT",
-  "goal": "Yesterday's search-referred page loads on virev.ai stay near their usual day, pages that already get Google impressions keep them, the blog stays clean (every apps/blog change on the local dev/sieun tip reaches GitHub dev/sieun within a day, and no article carries copy brief.md bans), and the PostHog, Search Console, Clerk, git and prod ClickHouse reads keep working. The visits, clicks and sign-up numbers are detail lines that feed plan goals p56 and p71, and they never make this duty miss. These four metrics hold the faults that came back in this chat: a site-wide fall in search visits that d1 missed for two runs because Search Console trails 2 to 3 days (Google loads fell from about 250 a day to 51 from 21:00 KST 11-25, and devops guy's alert found it 26 h later), pages that lost their Google impressions after an edit (3 pages on 10-13, missed 3 runs), blog work left waiting for a push (seen on 9 days from 10-08 to 10-18) or copy with the wrong creator count or a no-card claim (the owner corrected it on 10-12), and data reads that broke (source_errors missed 4 of 12 runs: uv not found, the Search Console key path, a Google 500 and a PostHog 503).",
-  "metrics": [
-    {
-      "key": "search_loads_share",
-      "label": "Yesterday's (Seoul day) browser page loads on virev.ai with a Google or other search engine referer, as a share of the median of the 14 days before (prod ClickHouse otel.vercel_requests_hourly)",
-      "op": ">=",
-      "target": 0.5,
-      "headline": true
-    },
-    {
-      "key": "dropped_pages",
-      "label": "Pages whose Google impressions a day in the last 3 final days fell under 20% of their level, the lower of their averages over the 14 days before and the 14 days before those, at 5+ a day, counting a new page from its first day (Search Console)",
-      "op": "<=",
-      "target": 0,
-      "unit": " pages"
-    },
-    {
-      "key": "blog_hygiene",
-      "label": "apps/blog commits on the local dev/sieun tip not on GitHub dev/sieun 24 h after their commit, plus apps/blog/content pages with copy brief.md bans (a creator count other than 180M+, \"no credit card\" or free search)",
-      "op": "<=",
-      "target": 0
-    },
-    {
-      "key": "source_errors",
-      "label": "Data sources that failed or were stale (PostHog, Search Console, Clerk, git, prod ClickHouse), plus the Request indexing window when it is due 24 h with no signed-in browser",
-      "op": "<=",
-      "target": 0
-    }
-  ],
+  "text": "\"... our DR is probably shit, we aint getting any visitors. ... our goal is 10,000 blog/tool visits/day, and 300 sign ups from that. ...\" (owner, 10-12 16:35 KST, Prime chat SEO guy)\n\"things are meant to be first written in plan -> achieved ->  cleared & written on duty for maintanence only -> and valiantly persued whenever not met. JUST DO IT\" (owner, 10-18 19:42 KST, harness chat)\nThe 10,000 visits and 300 sign-ups a day stay plan goals p56 and p71 until reached, and this duty keeps the search traffic virev.ai already has.\nGoogle and the other search engines keep sending visitors, and each page Google shows keeps its impressions.\nHe would check yesterday's visitors from search against a usual day, and Search Console for pages whose impressions fell.",
   "schedule": {
     "kind": "daily",
     "at": "09:00"
   },
-  "precheck": {
-    "command": [
-      "node",
-      "--import",
-      "tsx",
-      "scripts/duties/seo-search-visits.ts"
-    ],
-    "cwd": "../.."
-  },
-  "onMiss": "Every run works in the SEO program (~/.pi/wiki/content/sessions/2026/10/02/0040-virev-seo-agent/program), under its brief.md rules. Run `uv run --project scripts/seo seo-goal` and `seo gsc pull` to save the day. First write the detail numbers into the plan with plan_update: goal_visits_d7 into the current value of goal p56's target, signups_goal_d28 into p71's, and google_clicks_d7 into the target of the p56 step that tracks Google clicks when one does. Then each missed metric gets one fix step under p56 with duty \"d1/<metric key>\" and a live job. search_loads_share starts a drop-triage job, run the way seo's memory on site-level drops says: time the fall with `seo gsc hourly` and the hourly loads by referer in otel.vercel_requests_hourly; check a control property (sc-domain:slack.green), Google's status incidents.json and the ranking sensors; then read Search Console in the owner's Aside in this order: Removals, Manual actions, Security issues; run the no-login checks (Safe Browsing, a brand search for virev.ai); and list what we changed in the 48 h before (promotes, firewall versions, robots.txt, sitemaps, noindex). It names the cause with evidence and ships the fix, or the rollback when the cause is ours. dropped_pages finds why each listed page lost its impressions (index status, a redirect, a canonical, a ranking loss) and ships the fix. blog_hygiene gets each listed commit onto GitHub dev/sieun and fixes what held it back, and removes the banned copy from each listed page and lands it. source_errors fixes the read this run, or goes to a \"seo sources fix\" step. A step whose job is live (agent_observe.list_agents) gets the new numbers and flagged lines by message; a step with no live job gets one with await rlm.create_session(brief, name=...), and the step's job is set to it. Never start a second copy. Its brief names the metric, value and target and the pages, articles or commits in the detail, and asks for shipped changes. Never end a run with a missed metric and no live fix job. SEO crawl, indexing and performance fixes to live apps/search pages and the owner-approved tool pages land under c74 (owner yes 10-19); new apps/search features and design changes stay parked until the owner says the 5180 demo is good enough (c40). Nothing goes outside (c37), and jobs land to staging on their own and leave prod promotes to the release owner, who walks each one with the owner (c154). Tell the owner the four duty numbers, the three plan numbers and what shipped.",
-  "boardGoal": "p56"
+  "helper": "cd /home/sieun/.local/share/sieun-pi-chat/current/legacy/prime/user-history && node --import tsx scripts/duties/seo-search-visits.ts"
 }

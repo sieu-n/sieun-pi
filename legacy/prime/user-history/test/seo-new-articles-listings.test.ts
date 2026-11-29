@@ -32,6 +32,10 @@ test("new_unindexed_3d and days_since_new_article count articles only, and a sta
   assert.equal(output.metrics.new_unindexed_3d, 1);
   assert.equal(output.metrics.days_since_new_article, 5);
   assert.equal(output.metrics.source_errors, 0);
+  assert.deepEqual(output.lights, [
+    { label: "days since a new article went live", value: "5 days", target: "at most 1 day", color: "red" },
+    { label: "new articles Google has not indexed after 3 days", value: 1, target: "at most 0", color: "red" },
+  ]);
   assert.equal(state.articles[ARTICLE]!.kind, "article");
   for (const url of LISTINGS) assert.equal(state.articles[url]!.kind, "listing");
   assert.match((output.flagged ?? []).find(row => row.kind === "listings")!.excerpt, /^Detail: 3 sitemap URLs are listing pages/);

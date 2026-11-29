@@ -5,9 +5,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 
 /**
- * The SEO guy's New articles get indexed precheck (`node --import tsx scripts/duties/seo-new-articles.ts`). No model call. It reads:
+ * The helper of seo's Daily blog articles duty (`node --import tsx scripts/duties/seo-new-articles.ts`). No model call. It reads:
  * 1. the live blog sitemap (https://virev.ai/blog/sitemap.xml lists every locale; an article is a <url> with a <lastmod>), and each
  *    article page it has not seen answer 200 yet, for its status and article:published_time;
  * 2. URL Inspection (seo-sources.py inspect, counted in metrics/inspect-quota.json) for articles that went live in the last 14 days, are live
@@ -18,6 +20,14 @@ import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.
  * The state keeps each article's first-seen day, so the day an article went live is the day the sitemap first listed it, and an article
  * whose old URL left the sitemap and redirects to a new one keeps the old URL's day. On the first run
  * (no state) that day is the page's published date. A source that fails counts in source_errors and gives its metrics the miss value.
+ *
+ * The lights, in card order, each read from the owner's words "keep publishing blog articles daily":
+ * 1. "days since a new article went live", the headline, at most 1 day: Seoul days since the sitemap first listed the newest article or
+ *    language edition that answers 200.
+ * 2. "new articles Google has not indexed after 3 days", at most 0: articles that went live in the last NEW_WINDOW_DAYS days, are live
+ *    INDEX_AFTER_DAYS or more days, and that no URL Inspection has seen indexed.
+ * A light whose source failed or that had no article to measure is amber "not measured". source_errors, the older backlog, IndexNow and the
+ * ledger stay in `metrics` and the flagged lines for the job.
  */
 
 const REPO = process.env.LLM_WIKI_REPO || join(homedir(), "Documents/Github/auto-sns-agent");
@@ -27,8 +37,7 @@ export const SITEMAP = "https://virev.ai/blog/sitemap.xml";
 /** The miss value of a metric whose source failed, the convention of auto-sns-agent scripts/duties/ci/duty-sources.mjs (UNMEASURED). */
 export const UNMEASURED = 999_999;
 /**
- * Where each number comes from. The duty (seo-new-articles.duty.json) is one headline plus 2 supporting metrics (c75), each read from the
- * owner's words "keep publishing blog articles daily":
+ * Where each number comes from:
  * days_since_new_article <= 1, the headline: an article or edition went live today or yesterday.
  * new_unindexed_3d <= 0: articles that went live in the last NEW_WINDOW_DAYS days, live INDEX_AFTER_DAYS or more days, that Google has not
  * indexed. A published article that nobody can find is not published, and the older backlog (285 on 10-15) is a detail line, so a fixed
@@ -207,6 +216,12 @@ export function listSlice(kind: string, head: string, items: readonly string[], 
 
 const path = (url: string): string => url.replace(/^https:\/\/virev\.ai/, "");
 
+/** A light for a count of days with an at-most target, with "1 day" where `light` writes "1 days". */
+export function daysLight(label: string, value: number | undefined, target: number, n?: number): Light {
+  const one = light(label, value, "<=", target, " days", n);
+  return { ...one, value: one.value === "1 days" ? "1 day" : one.value, ...(target === 1 ? { target: "at most 1 day" } : {}) };
+}
+
 export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let next = 0;
@@ -217,10 +232,10 @@ export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (it
 }
 
 /**
- * The precheck output with `n`, the sample size of each duty metric (agent-boards.ts `sampleSize`), so a met run on no input reads as such:
- * the live articles read, the articles live INDEX_AFTER_DAYS to NEW_WINDOW_DAYS days whose index state was judged, and the sources read.
+ * The helper's output: the `lights` the card shows, and for the job `metrics`, the flagged lines and `n`, the sample size of each metric
+ * (the live articles read, the articles live INDEX_AFTER_DAYS to NEW_WINDOW_DAYS days whose index state was judged, and the sources read).
  */
-export type ArticlesOutput = PrecheckOutput & { n: Record<string, number> };
+export type ArticlesOutput = PrecheckOutput & { n: Record<string, number>; lights: Light[] };
 
 export async function measureArticles(deps: ArticlesDeps, previous: ArticlesState | undefined): Promise<{ output: ArticlesOutput; state: ArticlesState }> {
   const at = deps.now();
@@ -369,7 +384,12 @@ export async function measureArticles(deps: ArticlesDeps, previous: ArticlesStat
     for (const entry of stats.overdue) flagged.push({ at, kind: "ledger_overdue", excerpt: `${entry.worker ?? "?"}: ${entry.url ?? "?"} was due ${entry.check_date} and has no result` });
   } catch (error) { flagged.push({ at, kind: "detail_error", excerpt: `ledger.jsonl could not be read (${message(error)}), so the ledger detail line is missing` }); }
 
-  return { output: { metrics, flagged, n, ...(metrics.new_unindexed_3d! > 0 ? { lastEventAt: { new_unindexed_3d: at } } : {}) }, state };
+  const measured = (key: string): number | undefined => (metrics[key] === UNMEASURED ? undefined : metrics[key]);
+  const lights = [
+    daysLight("days since a new article went live", measured("days_since_new_article"), 1, n.days_since_new_article),
+    light(`new articles Google has not indexed after ${INDEX_AFTER_DAYS} days`, measured("new_unindexed_3d"), "<=", 0, "", n.new_unindexed_3d),
+  ];
+  return { output: { lights, metrics, flagged, n, ...(metrics.new_unindexed_3d! > 0 ? { lastEventAt: { new_unindexed_3d: at } } : {}) }, state };
 }
 
 /** URL Inspection through auto-sns-agent's SEO CLI project: the URLs go on stdin, one JSON object comes back. */
