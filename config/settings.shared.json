@@ -19,6 +19,7 @@
   "idleEvictionMinutes": 15,
   "skills": [
     "-../../.agents/skills/find-skills",
-    "-prime-intellect/SKILL.md"
+    "-prime-intellect/SKILL.md",
+    "../../Documents/Github/auto-sns-agent/.agents/skills/workflows/frontend-implementation"
   ]
 }
