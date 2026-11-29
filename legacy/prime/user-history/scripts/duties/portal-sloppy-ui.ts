@@ -183,7 +183,8 @@ export const RUN_PAGES: readonly RunSpec[] = [
 ];
 export const FAILED_CALL: RunSpec = { page: "/dashboard/api/instagram", label: /handle or profile link/i, fill: "zz_no_such_account_4417", button: /^Run\b/ };
 const SEED_MICROS = 10_000;
-const HISTORY_PAGES = ["/dashboard", "/usage", "/playground/email-finder"];
+/** The pages that list past calls. The rail names Usage /dashboard/usage since the v2 rail, so both paths are listed. */
+const HISTORY_PAGES = ["/dashboard", "/usage", "/dashboard/usage", "/playground/email-finder"];
 const KEYS_PAGE = "/keys";
 
 // ── The output ───────────────────────────────────────────────────────────────────────────────────────────────────────
