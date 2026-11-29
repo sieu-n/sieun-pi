@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { tag } from "../channel/helpers.ts";
 
-// A channel's and a section's emoji icon, picked as Notion picks a page icon: click the icon spot or the menu's Add emoji, pick, or Remove.
+// A channel's emoji icon, picked as Notion picks a page icon: click the icon spot or the menu's Add emoji, pick, or Remove.
+// A section's emoji is in sidebar-sections.spec.ts, whose tests take turns on the one sidebar layout.
 const sidebar = (page: Page) => page.getByRole("navigation", { name: "Conversations" });
 const row = (page: Page, room: string) => sidebar(page).locator(`a[href="#/c/${room}"]`).first();
 const picker = (page: Page, label: string) => page.getByRole("dialog", { name: label });
@@ -68,46 +69,5 @@ test("a walk's open test room shows its picked emoji at once in the row and the 
     await expect(page.getByTestId("channel-title-button")).toContainText("🚀");
   } finally {
     await page.request.patch(`/api/rooms/${room}`, { data: { archived: true } });
-  }
-});
-
-test("a section's emoji shows before its name, stays after a reload, and Remove takes it off", async ({ page }) => {
-  const name = `Emoji ${tag()}`;
-  await page.goto("/#/c/ch_general");
-  await expect(row(page, "ch_general")).toBeVisible({ timeout: 15_000 });
-  await sidebar(page).locator('[data-section-id="channels"]').getByRole("heading", { name: "Channels" }).hover();
-  await sidebar(page).getByRole("button", { name: "Channels options" }).click();
-  await page.getByRole("menuitem", { name: "New section" }).click();
-  const dialog = page.getByRole("dialog", { name: "New section" });
-  await dialog.getByLabel("Name", { exact: true }).fill(name);
-  await dialog.getByRole("button", { name: "Create section" }).click();
-  const section = sidebar(page).locator("[data-section-id^=sec_]").filter({ has: page.getByRole("heading", { name, exact: true }) });
-  await expect(section).toBeVisible();
-
-  const heading = section.getByRole("heading", { name, exact: true });
-  const menu = async (item: string) => {
-    await heading.hover();
-    await sidebar(page).getByRole("button", { name: `${name} options` }).click();
-    await page.getByRole("menuitem", { name: item }).click();
-  };
-  try {
-    await expect(section.locator("[data-section-icon]")).toHaveCount(0);
-    await menu("Add emoji");
-    await pick(page, `Emoji for ${name}`, "books", "📚");
-    await expect(section.locator("[data-section-icon]")).toHaveText("📚");
-    await expect(section.locator("button[data-fold]")).toHaveAccessibleName(name);
-
-    await page.reload();
-    await expect(section.locator("[data-section-icon]")).toHaveText("📚", { timeout: 15_000 });
-    const folded = await section.locator("button[data-fold]").getAttribute("aria-expanded");
-
-    // A click on the emoji opens the picker again and does not fold the section.
-    await section.locator("[data-section-icon]").click();
-    await expect(section.locator("button[data-fold]")).toHaveAttribute("aria-expanded", folded!);
-    await picker(page, `Emoji for ${name}`).getByRole("button", { name: "Remove" }).click();
-    await expect(section.locator("[data-section-icon]")).toHaveCount(0);
-  } finally {
-    await menu("Delete section");
-    await expect(section).toHaveCount(0);
   }
 });

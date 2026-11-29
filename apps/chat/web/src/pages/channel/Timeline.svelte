@@ -158,6 +158,7 @@
       if (!row) return;
       stick = false;
       row.scrollIntoView({ block: "center" });
+      landed = true;
       held = { row, top: row.getBoundingClientRect().top };
       if (!flashFocus) return;
       flashId = id;
@@ -237,12 +238,20 @@
     });
   });
 
+  /**
+   * Whether the open has put the feed where it opens, at its bottom or at the post a link named. A room that opens from its kept page draws
+   * its rows at once and gets its New line when the header's answer lands. An answer that lands before the feed's first frame brings the
+   * open's own line, and only a Mark unread on a post on screen is held in place. Holding the open's line left the feed at the top of the
+   * drawn rows with the unread post below the view and sent no read: on 11-29 the seeded unread Vent DM opened that way, at scrollTop 0 of 1201, in 9 of 12 opens by
+   * sidebar-sections.spec.ts run alone, and in two opens that read it the line came 4 and 5 ms after the first scroll to the bottom.
+   */
+  let landed = false;
   let lineShown: string | null = null;
   $effect.pre(() => {
     const id = newLine ?? null;
     if (id === lineShown) return;
     lineShown = id;
-    const row = id && scroller && !loading ? scroller.querySelector(`[data-message-id="${CSS.escape(id)}"]`) : null;
+    const row = id && scroller && !loading && landed ? scroller.querySelector(`[data-message-id="${CSS.escape(id)}"]`) : null;
     if (!row) return;
     stick = false;
     held = { row, top: row.getBoundingClientRect().top };
@@ -271,6 +280,7 @@
   function toBottom() {
     if (!scroller) return;
     scroller.scrollTop = scroller.scrollHeight;
+    landed = true;
     onbottom?.(false);
   }
 

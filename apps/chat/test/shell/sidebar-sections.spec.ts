@@ -2,6 +2,11 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { tag } from "../channel/helpers.ts";
 
 // The layout lives on the one fixture server, so these tests take turns and leave it empty.
+// Every test that makes, changes or deletes a section through the page belongs in this file, since a page saves the whole layout it holds
+// (PUT /api/sidebar/layout) and another file's test runs on another worker at the same time. On 11-29 the section emoji test of
+// sidebar-emoji.spec.ts did that beside the first test here in 3 of 3 runs of this folder, and that test failed its first try in 2 of them:
+// the delete of the emoji section moved the sidebar up 70 px under a row the test held, which dropped on Channels, and a save from the
+// emoji test's older copy of the layout put #general back in Channels (~/work/web-checks-daily/sections-flake/timelines.txt).
 test.describe.configure({ mode: "serial" });
 const resetLayout = (page: Page) => page.request.put("/api/sidebar/layout", { data: {} });
 
@@ -44,6 +49,13 @@ async function sectionMenu(page: Page, name: string, item: string) {
   await section(page, name).getByRole("heading", { name }).hover();
   await sidebar(page).getByRole("button", { name: `${name} options` }).click();
   await page.getByRole("menuitem", { name: item }).click();
+}
+async function pickEmoji(page: Page, label: string, query: string, emoji: string) {
+  const dialog = page.getByRole("dialog", { name: label });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("combobox", { name: "Search emoji" }).fill(query);
+  await dialog.locator(`[data-emoji="${emoji}"]`).first().click();
+  await expect(dialog).toHaveCount(0);
 }
 const link = (name: string) => `a[href="#/c/${IDS[name]}"]`;
 const channel = (page: Page, name: string) => sidebar(page).locator(link(name));
@@ -328,6 +340,29 @@ test("a section's Add channel checks existing channels in and out of it and make
   await page.reload();
   await expect(section(page, "Work").locator(`a[href="#/c/${room}"]`)).toBeVisible({ timeout: 15_000 });
   await archive(page, room);
+});
+
+test("a section's emoji shows before its name, stays after a reload, and Remove takes it off", async ({ page }) => {
+  await block(page, "channels").getByRole("heading", { name: "Channels" }).hover();
+  await sidebar(page).getByRole("button", { name: "Channels options" }).click();
+  await page.getByRole("menuitem", { name: "New section" }).click();
+  await nameSection(page, "New section", "Reading");
+  const reading = section(page, "Reading");
+  await expect(reading).toBeVisible();
+  await expect(reading.locator("[data-section-icon]")).toHaveCount(0);
+
+  await sectionMenu(page, "Reading", "Add emoji");
+  await pickEmoji(page, "Emoji for Reading", "books", "📚");
+  await expect(reading.locator("[data-section-icon]")).toHaveText("📚");
+  await expect(reading.locator("button[data-fold]")).toHaveAccessibleName("Reading");
+
+  await page.reload();
+  await expect(reading.locator("[data-section-icon]")).toHaveText("📚", { timeout: 15_000 });
+  // A click on the emoji opens the picker again and does not fold the section.
+  await reading.locator("[data-section-icon]").click();
+  await expect(reading.locator("button[data-fold]")).toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("dialog", { name: "Emoji for Reading" }).getByRole("button", { name: "Remove" }).click();
+  await expect(reading.locator("[data-section-icon]")).toHaveCount(0);
 });
 
 test("rows and sections drag where the page never gets an HTML5 drop, as in the Mac app, without opening the row, Escape cancels and the moves stay after a reload", async ({ page }) => {
