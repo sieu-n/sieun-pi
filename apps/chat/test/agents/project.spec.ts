@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { card, listAgents, newAgentButton, openAgents, uniqueName } from "./helpers.ts";
+import { archiveAgent, card, listAgents, newAgentButton, openAgents, uniqueName } from "./helpers.ts";
 
 // Chrome drops in-flight dev-server loads with ERR_NETWORK_CHANGED when the box's interfaces change, so one rerun covers that.
 test.describe.configure({ retries: 1 });
@@ -49,7 +49,7 @@ test("a new agent runs in the project picked in the dialog, and its panel moves 
     await expect(project(page).getByRole("alert")).toContainText("home folder");
     await expect(project(page).locator("code")).toHaveAttribute("title", first.path);
   } finally {
-    await request.patch(`/api/c/${encodeURIComponent(id)}`, { data: { archived: true } });
+    await archiveAgent(request, id);
   }
 });
 
@@ -79,7 +79,7 @@ test("where no agent runs in a listed folder yet, the dialog asks for a pick and
     const config = (await (await request.get(`/api/agents/${encodeURIComponent(id)}/config`)).json()) as { runs: { cwd: string } };
     expect(config.runs.cwd).toBe(second.path);
   } finally {
-    await request.patch(`/api/c/${encodeURIComponent(id)}`, { data: { archived: true } });
+    await archiveAgent(request, id);
   }
 });
 

@@ -41,6 +41,16 @@ export async function jobsOf(request: APIRequestContext, agent: string): Promise
 /** An agent's DM room: `ag_<slug>` talks in `dm_<slug>`; a job opens as itself. */
 export const roomOf = (id: string): string => (id.startsWith("ag_") ? `dm_${id.slice(3)}` : id);
 
+/**
+ * Archives an agent a spec made. The route takes the agent's room: a PATCH of the bare `ag_` id answers 400 "No thread", which nine cleanups
+ * did until 11-30 without reading the answer, so their agents stayed in every later list of the run. The check is soft, so a cleanup
+ * that fails after the test's own error leaves that error first.
+ */
+export async function archiveAgent(request: APIRequestContext, id: string): Promise<void> {
+  const response = await request.patch(`/api/c/${encodeURIComponent(roomOf(id))}`, { data: { archived: true } });
+  expect.soft(response.ok(), `archive ${id}: ${response.status()}`).toBe(true);
+}
+
 export const grid = (page: Page) => page.getByRole("grid");
 export const card = (page: Page, agent: Pick<Agent, "id">) => page.locator(`[role="gridcell"][data-agent-id="${agent.id}"]`);
 

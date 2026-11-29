@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { agentPage, uniqueName } from "./helpers.ts";
+import { agentPage, archiveAgent, uniqueName } from "./helpers.ts";
 
 /**
  * An agent's Threads tab: its main thread, what its threads cost over 7 days split by kind, the board.wakes set on its threads, and where it
@@ -41,6 +41,6 @@ test("a wake set on an agent's main thread shows on its Threads tab with its not
     await expect(row).toContainText("wakes at ");
     await expect(row).toContainText(note);
   } finally {
-    await request.patch(`/api/c/${encodeURIComponent(made.id)}`, { data: { archived: true } });
+    await archiveAgent(request, made.id);
   }
 });

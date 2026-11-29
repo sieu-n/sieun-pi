@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { agentPage, jobsOf, uniqueName, type JobRow } from "./helpers.ts";
+import { agentPage, archiveAgent, jobsOf, uniqueName, type JobRow } from "./helpers.ts";
 
 /**
  * An agent's Jobs tab: Active, Finished and Archived filters, a name search kept in the URL, and Archive on a finished job's row with an
@@ -125,6 +125,6 @@ test("a long Jobs list opens on the config's first screen, then counts, searches
     await expect.poll(() => reads).toBe(2);
     await expect(row(page, job)).toHaveCount(0);
   } finally {
-    await request.patch(`/api/c/${encodeURIComponent(made.id)}`, { data: { archived: true } });
+    await archiveAgent(request, made.id);
   }
 });

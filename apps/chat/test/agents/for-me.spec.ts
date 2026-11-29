@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { uniqueName } from "./helpers.ts";
+import { archiveAgent, uniqueName } from "./helpers.ts";
 
 /**
  * The For <agent> tab on Vent's page: a new DM post shows on its Pending list over the live socket, the owner marks it completed and back,
@@ -73,7 +73,7 @@ test("Mark all completed clears a test agent's Pending list with an Undo, and j,
   await expect(forTab(page).getByTestId("for-me-empty")).toBeVisible();
   const left = (await (await request.get(`/api/agents/${agent.id}/for-me?status=pending`)).json()) as { items: unknown[] };
   expect(left.items).toHaveLength(0);
-  await request.patch(`/api/c/${agent.id}`, { data: { archived: true } });
+  await archiveAgent(request, agent.id);
 });
 
 test("a job's page has no For tab", async ({ page, request }) => {

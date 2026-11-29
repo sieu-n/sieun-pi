@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { card, newAgentButton, openAgents, uniqueName } from "./helpers.ts";
+import { archiveAgent, card, newAgentButton, openAgents, uniqueName } from "./helpers.ts";
 
 // Chrome drops in-flight dev-server loads with ERR_NETWORK_CHANGED when the box's interfaces change, so one rerun covers that.
 test.describe.configure({ retries: 1 });
@@ -64,7 +64,7 @@ test("Create agent shows What it does at its full three rows and adds the new ag
     }).toContain(agentId);
   } finally {
     await request.patch(`/api/rooms/${channel.id}`, { data: { archived: true } });
-    if (agentId) await request.patch(`/api/c/${encodeURIComponent(agentId)}`, { data: { archived: true } });
+    if (agentId) await archiveAgent(request, agentId);
   }
 });
 
@@ -84,7 +84,7 @@ test("Change model in the card menu opens the picker and saves the new model", a
     const after = ((await (await request.get("/api/agents")).json()) as { id: string; model: { id: string } }[]).find((agent) => agent.id === created.id);
     expect(after?.model.id).toBe(other.id);
   } finally {
-    await request.patch(`/api/c/${encodeURIComponent(created.id)}`, { data: { archived: true } });
+    await archiveAgent(request, created.id);
   }
 });
 
