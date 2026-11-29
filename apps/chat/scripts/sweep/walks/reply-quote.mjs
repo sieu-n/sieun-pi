@@ -20,6 +20,7 @@ const { chromium, webkit } = require("@playwright/test");
 const ROOM = "ch_181e61a3";
 const ROOT = "p40";
 const REPLY = "p42";
+const LOADS = 3;
 
 export default async function run(ctx) {
   const outFile = process.argv[4];
@@ -36,6 +37,9 @@ export default async function run(ctx) {
       browser = await engine.launch(engine === chromium ? { headless: true, args: ["--ignore-certificate-errors"] } : { headless: true });
       result.engine = `${engine.name()} ${browser.version()}`;
       Object.assign(result, await one(browser, ctx, join(out, `reply-quote-${pass}-${engine.name()}`)));
+      // The diagram draws after the post does, so its fade shows a moment later. Each further load says how long after the drawing.
+      result.fadeTries = [];
+      for (let n = 2; n <= LOADS; n++) result.fadeTries.push((await one(browser, ctx, null)).fade);
     } catch (error) {
       result.error = String(error?.stack ?? error).split("\n").slice(0, 4).join(" | ");
     } finally {
@@ -71,7 +75,7 @@ async function one(browser, ctx, shot) {
     const pane = page.getByTestId("thread-pane");
     const reply = pane.locator(`[data-message-id="${REPLY}"]`);
     await reply.waitFor();
-    await reply.locator(".diagram-block svg").first().waitFor().catch(() => {});
+    const drawn = await reply.locator(".diagram-block svg").first().waitFor().then(() => Date.now(), () => null);
     await reply.locator("[data-reply-to]").evaluate(el => el.scrollIntoView({ block: "center", inline: "nearest" }));
     await page.waitForTimeout(1500);
     const read = () => reply.evaluate((row) => {
@@ -95,12 +99,28 @@ async function one(browser, ctx, shot) {
       };
     });
     const opened = await read();
+    // The fade's size at each read from the drawing on, until it shows or 6 s pass, and whether a 1 px scroll of the block changes it.
+    const fade = { reads: [], shownMs: null, afterNudge: null };
+    const fadeNow = () => reply.locator(".diagram-slot .mermaid-view").evaluate(el => getComputedStyle(el).getPropertyValue("--scroll-end-fade").trim()).catch(() => null);
+    for (const from = Date.now(); Date.now() - from < 6000;) {
+      const value = await fadeNow();
+      fade.reads.push([drawn ? Date.now() - drawn : null, value]);
+      if (parseFloat(value) > 0) { fade.shownMs = drawn ? Date.now() - drawn : null; break; }
+      await page.waitForTimeout(250);
+    }
+    if (fade.shownMs === null) {
+      await reply.locator(".diagram-slot .mermaid-view").evaluate(el => { el.scrollLeft = 1; });
+      await page.waitForTimeout(300);
+      fade.afterNudge = await fadeNow();
+    }
+    fade.reads = fade.reads.slice(0, 3).concat(fade.reads.length > 3 ? [fade.reads.at(-1)] : []);
+    if (!shot) return { fade };
     await page.screenshot({ path: `${shot}.png` });
     await reply.evaluate((row) => { row.closest(".feed").scrollLeft = 300; });
     await page.waitForTimeout(500);
     const scrolled = await read();
     await page.screenshot({ path: `${shot}-scrolled.png` });
-    return { opened, scrolledLeft: scrolled.feed.scrollLeft, refused: [...new Set(refused)], errors };
+    return { opened, fade, scrolledLeft: scrolled.feed.scrollLeft, refused: [...new Set(refused)], errors };
   } finally {
     await context.close();
   }
