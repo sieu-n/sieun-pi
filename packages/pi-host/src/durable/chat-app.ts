@@ -8,6 +8,7 @@ import type { CheckInSetting, CheckInSettings } from "../../../../legacy/prime/u
 import type { ChatAgent, ChatBoard, OwnerTodo } from "../../../../legacy/prime/user-history/src/shared/types.ts";
 import type { ForMeItem, ForMeList, ForMeStatus, SearchResult } from "../../../../apps/chat/web/src/lib/api/types.ts";
 import type { LaterChange } from "./later.ts";
+import type { PostImages } from "./post-images.ts";
 
 export const CHAT_URL_ENV = "PI_HOST_CHAT_URL";
 export const DEFAULT_CHAT_URL = "http://127.0.0.1:5184";
@@ -138,6 +139,15 @@ export class ChatApp {
   async readPost(thread: string, message: string, signal?: AbortSignal): Promise<{ text: string }> {
     const body = await this.call<{ text?: unknown }>("GET", this.thread(thread, `post?message=${encodeURIComponent(message)}`), undefined, signal);
     return { text: typeof body?.text === "string" ? body.text : `No text came back for ${message}.` };
+  }
+
+  /**
+   * The owner posts with images that `text` names or that entered this thread under one of the message ids in `ids`, each with its files'
+   * paths (`POST /api/threads/:id/post-images`, apps/chat `post-images.ts`), for the line `post-images.ts` adds to a hand-over or a job brief.
+   */
+  async postImages(thread: string, input: { text: string; ids: string[] }, signal?: AbortSignal): Promise<PostImages[]> {
+    const body = await this.call<{ posts?: unknown }>("POST", this.thread(thread, "post-images"), input, signal);
+    return Array.isArray(body?.posts) ? body.posts as PostImages[] : [];
   }
 
   /** This thread's agent's Later list with `state`, written as the agent reads it (`GET /api/threads/:id/later`). */

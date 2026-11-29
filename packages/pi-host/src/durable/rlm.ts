@@ -57,6 +57,7 @@ import { childTitle } from "./job-title.ts";
 import { durableTool, loadPiExtension, type PiTool, type PiToolResult } from "./pi-extensions.ts";
 import { stopThreadUnits } from "./thread-units.ts";
 import { attachedPaths, noteOpened } from "./shots-opened.ts";
+import { turnInputs, withImageLines } from "./post-images.ts";
 import { piThreadHeader } from "./prime-roots.ts";
 import { bundledSkillsDir, primeResources } from "./prime-prompt.ts";
 import { CHILD_DROPS } from "./subagent.ts";
@@ -931,9 +932,10 @@ export class DurableRlm {
     const thinking = typeof kwargs.thinking === "string" ? kwargs.thinking : parentAgent?.thinkingLevel ?? primeDefaults(this.options.agentDir).thinkingLevel;
     const id = `sub-${randomBytes(4).toString("hex")}`;
     const parentName = slot.conversation === ROOT_CONVERSATION_ID ? slot.thread.name() : (await harness.snapshot(RlmChildDoc, slot.conversation as ConversationId, context))?.name ?? slot.session;
+    const brief = await this.withPostImages(slot, prompt, "brief");
     const child = await harness.commit(async tx => {
       const task = await tx.createTask(DeliverTask, {
-        parent: slot.conversation, thread: slot.thread.id, name, content: `[task from parent]\n\n${prompt}`, from: agentIdOf(slot.thread.id, slot.conversation),
+        parent: slot.conversation, thread: slot.thread.id, name, content: `[task from parent]\n\n${brief}`, from: agentIdOf(slot.thread.id, slot.conversation),
         via: "rlm.spawn", requestId: `rlm-task:${id}`, whenBusy: "steer",
       }, { ownership: { kind: "conversation" }, conversationId: slot.conversation as ConversationId, background: true });
       const created = await tx.createConversation({ ownership: { kind: "task", taskId: task } });
@@ -1194,8 +1196,28 @@ export class DurableRlm {
     return { ...receipt({ id, from: { id: self.id, name: self.name, role: self.role }, text, mode, sentAt: Date.now() }, from, to, "started", []), host: sent.box, crossHost: true };
   }
 
-  private async deliver(slot: Slot, self: Member, rel: Relationship, target: Known, text: string, mode: ReturnType<typeof parseMode>) {
+  /**
+   * `text` on its way down with the paths of the owner's images (`post-images.ts`): a job's brief or a message to a job (`brief`) gets a
+   * line for each owner post with images that it names, and a comm thread's message to another thread (`hand`) also gets one for each owner
+   * post that started its run. Any other sender's `hand` and a text apps/chat gives no post for go out as they are, as does one whose read failed.
+   */
+  private async withPostImages(slot: Slot, text: string, way: "brief" | "hand"): Promise<string> {
+    try {
+      const harness = this.harnessOf(slot.thread);
+      const comm = way === "hand" && slot.conversation === ROOT_CONVERSATION_ID && (await threadAgent(harness, context))?.role === "comm";
+      if (way === "hand" && !comm) return text;
+      const ids = comm ? await turnInputs(harness, ROOT_CONVERSATION_ID as ConversationId, context) : [];
+      const chat = new ChatApp(this.options.chatUrl ?? process.env[CHAT_URL_ENV] ?? DEFAULT_CHAT_URL);
+      return withImageLines(text, await chat.postImages(slot.thread.id, { text, ids }));
+    } catch (error) {
+      this.log(`${slot.session} sent a text without its posts' image paths: ${error instanceof Error ? error.message : String(error)}`);
+      return text;
+    }
+  }
+
+  private async deliver(slot: Slot, self: Member, rel: Relationship, target: Known, said: string, mode: ReturnType<typeof parseMode>) {
     const id = newMessageId();
+    const text = rel === "child" ? await this.withPostImages(slot, said, "brief") : target.root?.kind === "pi" ? await this.withPostImages(slot, said, "hand") : said;
     // What the sender is to the target, which names the header as Prime's host builds it; a Prime root also gets the full id to answer to.
     const back = relationship(target.member, self);
     const content = `${target.root?.kind === "prime" ? piThreadHeader(self.name, self.id) : header(self.name, back)}\n\n${text}`;

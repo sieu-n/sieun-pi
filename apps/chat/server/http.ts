@@ -450,6 +450,8 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     route("POST", "/api/threads/:id/agent-message", async (_r, p, _q, body) => {
       return app.agentMessageAsAgent(p.id!, ((await body()) ?? {}) as { to?: unknown; text?: unknown; requestId?: unknown; whenBusy?: unknown });
     }),
+    // The owner posts with images that a hand-over or a job brief names, with their files' paths, for pi-host's line (post-images.ts).
+    route("POST", "/api/threads/:id/post-images", async (_r, p, _q, body) => app.postImagesAsAgent(p.id!, ((await body()) ?? {}) as { text?: unknown; ids?: unknown })),
     // An agent's read_post (later-agents.ts `read`), as its thread; the message id goes in the query, since a room-qualified one holds a slash.
     route("GET", "/api/threads/:id/post", async (_r, p, q) => app.readAsAgent(p.id!, q.get("message") ?? undefined)),
     // An agent's save_message, remind_me and list_saved_messages (later-agents.ts), as its thread.

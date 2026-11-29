@@ -82,6 +82,7 @@ import { modelRef, OWNER, parseConversationId, Threads, type ItemsSplit } from "
 import { QueueWatch, waitingPlace } from "./queue.ts";
 import { webEntry } from "./web-entry.ts";
 import { isImage, isModelImage, uploadExtension, withFileNotes } from "./files.ts";
+import { namedImages, type PostImages } from "./post-images.ts";
 import { fileImageSize, imageSize, withSize } from "./image-size.ts";
 import { askNoticeOf, noticeOf, noticeReason } from "./notices.ts";
 
@@ -1140,6 +1141,29 @@ export class App {
       this.agentStore.saveFeed();
     }
     return { room, post: post.id, text };
+  }
+
+  /**
+   * The owner posts with images, in the rooms of the thread's agent, that `text` names or that entered the thread under a message id in
+   * `ids`, each with its files' paths (post-images.ts), which pi-host adds to a comm thread's hand-over and to a job's brief. With `ids`
+   * the comm thread's feed is read first, so the input a post made a moment ago is on the post. A thread of no agent gets none.
+   */
+  async postImagesAsAgent(thread: string, input: { text?: unknown; ids?: unknown }): Promise<{ posts: PostImages[] }> {
+    const comm = this.agents.ofComm(thread);
+    const record = comm?.record ?? this.agents.ofWorkThread(thread) ?? this.agents.record(thread);
+    if (!record) return { posts: [] };
+    const ids = Array.isArray(input.ids) ? input.ids.filter((id): id is string => typeof id === "string") : [];
+    if (comm && ids.length) await (this.groups.row(comm.room) ? this.groups.feed(thread) : this.rooms.feed(record));
+    const rooms = [...new Set([record.room, ...Object.keys(record.comm ?? {}) as RoomId[]])].map(id => {
+      const row = this.groups.row(id);
+      return { id, ...(row?.kind === "channel" ? { channel: row.name } : {}), posts: this.agentStore.postsOf(id) };
+    });
+    const pathOf = (ref: ImageRef) => {
+      const path = ref.url.startsWith("/api/uploads/") ? this.uploadPath(ref) : undefined;
+      return path && existsSync(path) ? path : undefined;
+    };
+    const box = this.routing && record.host !== this.config.box ? { box: this.config.box } : {};
+    return { posts: namedImages({ text: typeof input.text === "string" ? input.text : "", ids, thread }, rooms, pathOf).map(post => ({ ...post, ...box })) };
   }
 
   /** An agent's list_saved_messages (later-agents.ts `listText`). */
