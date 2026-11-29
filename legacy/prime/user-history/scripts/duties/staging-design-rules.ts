@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createReadStream, realpathSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,7 +12,7 @@ import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.
  * Mac over `ssh mac`, where the chat's log and the 5180 demo live. No model call, no browser. The owner, 10-12: "make sure i'll not give the
  * same feedback". Judged metrics:
  * - repeated_design_notes_24h, the headline: the owner's messages in this chat in the last 24 h that repeat a design rule he already gave. A
- *   rule counts as given from the earliest of its ledger corrections in force, the date its frontend-implementation skill text was written,
+ *   rule counts as given from the earliest of its ledger corrections in force, the date its skill text was written (designSkillFiles),
  *   and the first owner message that asked for it. The rules and the patterns of his words for each are in staging-design-rules.rules.json.
  * - design_rule_test_failures: failed tests in the virev-demo unit tests that catch a design rule by script (each rule's `tests`).
  *   A repeat stops counting once it is handled: the rules file's `handled` names the note's time and the commits that wrote its skill line and
@@ -114,7 +114,20 @@ export async function devBranch(repo: string): Promise<string> {
   throw new Error(`${repo} has no agent.branch and no current branch`);
 }
 
-export async function measure(opts: { now: number; sessionFile: string; ledgerFile: string; skillFile: string; rulesFile: string; demoDir: string; vitest: string; search?: (tests: readonly string[]) => Promise<string>; landed?: (commit: string) => Promise<boolean>; landedRef?: string }): Promise<PrecheckOutput> {
+/**
+ * The files that hold the owner's design rules: the frontend-implementation skill, and the virev-design skill with its references once a
+ * checkout has them (the rules moved there on 2026-11-30, and the Mac's branch takes that later than us-metal02's).
+ */
+export async function designSkillFiles(repo: string): Promise<string[]> {
+  const workflows = join(repo, ".agents/skills/workflows");
+  const virev = join(workflows, "virev-design");
+  const names = async (dir: string): Promise<string[]> => (await readdir(dir).catch(() => [] as string[])).filter(name => name.endsWith(".md")).sort();
+  const top = (await names(virev)).filter(name => name === "SKILL.md").map(name => join(virev, name));
+  const references = (await names(join(virev, "references"))).map(name => join(virev, "references", name));
+  return [join(workflows, "frontend-implementation/SKILL.md"), ...top, ...references];
+}
+
+export async function measure(opts: { now: number; sessionFile: string; ledgerFile: string; skillFiles: string[]; rulesFile: string; demoDir: string; vitest: string; search?: (tests: readonly string[]) => Promise<string>; landed?: (commit: string) => Promise<boolean>; landedRef?: string }): Promise<PrecheckOutput> {
   const { now } = opts;
   const flagged: FlaggedSlice[] = [];
   const metrics: Record<string, number> = { repeated_design_notes_24h: 0, design_rule_test_failures: 0, design_notes_24h: 0, handled_repeats_24h: 0, rules_not_written: 0, search_design_rule_findings: 0, source_errors: 0 };
@@ -126,10 +139,10 @@ export async function measure(opts: { now: number; sessionFile: string; ledgerFi
     sourceError("repeated_design_notes_24h", `corrections ledger ${opts.ledgerFile}: ${error instanceof Error ? error.message : String(error)}`);
     return [] as Correction[];
   });
-  const skill = await readFile(opts.skillFile, "utf8").catch((error: unknown) => {
-    sourceError("repeated_design_notes_24h", `frontend-implementation skill ${opts.skillFile}: ${error instanceof Error ? error.message : String(error)}`);
+  const skill = (await Promise.all(opts.skillFiles.map(file => readFile(file, "utf8").catch((error: unknown) => {
+    sourceError("repeated_design_notes_24h", `design skill file ${file}: ${error instanceof Error ? error.message : String(error)}`);
     return "";
-  });
+  })))).join("\n");
   const inForce = new Map(ledger.filter(entry => entry.status !== "retired").map(entry => [entry.id, Date.parse(entry.at ?? "")]));
   const givenAt = new Map<string, number>();
   const written = new Set<string>();
@@ -163,7 +176,7 @@ export async function measure(opts: { now: number; sessionFile: string; ledgerFi
     for (const rule of rules) {
       if (!repeatedKeys.has(rule.key) || written.has(rule.key)) continue;
       metrics.rules_not_written!++;
-      flagged.push({ at: now, kind: "rule_not_written", item: rule.key, excerpt: `"${rule.rule}" is in no correction in force and not in the frontend-implementation skill, and the owner gave it ${result.counts.get(rule.key) ?? 0} times` });
+      flagged.push({ at: now, kind: "rule_not_written", item: rule.key, excerpt: `"${rule.rule}" is in no correction in force and not in the frontend-implementation or virev-design skill, and the owner gave it ${result.counts.get(rule.key) ?? 0} times` });
     }
     flagged.push({ at: now, kind: "rule_counts", excerpt: `owner notes per rule, whole thread: ${rules.map(rule => `${rule.key} ${result.counts.get(rule.key) ?? 0}`).join(", ")}` });
   } catch (error) {
@@ -219,7 +232,7 @@ async function main(): Promise<void> {
     now: Date.now(),
     sessionFile: process.env.SESSION_FILE || join(homedir(), `.prime/agent/sessions/${CHAT}.jsonl`),
     ledgerFile: join(homedir(), ".prime/agent/browser-chat/corrections.json"),
-    skillFile: join(repo, ".agents/skills/workflows/frontend-implementation/SKILL.md"),
+    skillFiles: await designSkillFiles(repo),
     rulesFile: join(HERE, "staging-design-rules.rules.json"),
     demoDir: join(repo, "apps/virev-demo"),
     vitest: join(repo, "node_modules/.bin/vitest"),
