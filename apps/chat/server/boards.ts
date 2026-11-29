@@ -36,7 +36,7 @@ import { retryWait, type Outbox } from "./outbox.ts";
 import type { SearchSplit } from "./search-engine.ts";
 import { OWNER_ZONE_OFFSET_MS } from "./search.ts";
 import { yieldLoop, type Threads } from "./threads.ts";
-import { StepOwners } from "./step-owners.ts";
+import { StepOwners, type StuckShared } from "./step-owners.ts";
 import { armWake, startThreadWakes, wakeSession, wakeTarget, type BoxCheckRun, type ThreadWakeOptions, type Wake } from "./wakes.ts";
 import type { WakeStore } from "./wakes-db.ts";
 
@@ -163,6 +163,9 @@ export function awaitingGo(board: ChatBoard | null): string[] {
   });
   return out;
 }
+
+/** GET /steps' answer: the board's open steps, those nobody moves or holds, and the goals whose open steps are all such (`Boards.steps`). */
+export type StepsView = { open: number; stuck: Pick<PlanItem, "id" | "text" | "status" | "job" | "waitFor" | "waitUntil">[]; gaps: Pick<PlanItem, "id" | "text">[] };
 
 /** The next run of a schedule after `from`, with daily times read in the owner's zone. */
 export function nextRun(schedule: DutySchedule, from: number): number {
@@ -1035,12 +1038,56 @@ export class Boards {
    * or actively being worked on"), counted as the check-in counts them (`checkInPrecheck` over d9's rule in `StepOwners.stuck`). `stuck` lists
    * every open step nobody moves or holds, and `gaps` the open goals short of their target whose open steps are all stuck.
    */
-  async steps(id: string): Promise<{ open: number; stuck: Pick<PlanItem, "id" | "text" | "status" | "job" | "waitFor" | "waitUntil">[]; gaps: Pick<PlanItem, "id" | "text">[] }> {
+  steps(id: string): Promise<StepsView> {
     const chat = this.chatId(id);
-    const summaries = this.threads.allSummaries();
-    const working = workingJobs(summaries, new Set(this.pendingWakes().map(wake => wake.session)));
-    const unmoved = new Set((await this.owners.stuck(chat, Date.now(), summaries)).map(item => item.id));
-    const precheck = checkInPrecheck(await this.board(chat), this.chatAgents(chat, summaries), working, unmoved);
+    return new Promise((resolve, reject) => {
+      this.stepsAsked.push({ chat, resolve, reject });
+      void this.answerSteps();
+    });
+  }
+
+  /** The GET /steps calls that wait for their answer, and whether a pass over them runs (`answerSteps`). */
+  private readonly stepsAsked: { chat: string; resolve: (view: StepsView) => void; reject: (error: unknown) => void }[] = [];
+  private stepsAnswering = false;
+
+  /**
+   * Answers the waiting GET /steps calls, all that wait at the start of a pass from one read of what they share, taken after the last of
+   * them came, and each in its own turn of the loop. Until 11-29 each call read every summary, every conversation and every chat's rows by
+   * itself, and the agent boards precheck asks all 17 boards at once: those calls ran back to back in one hold of the loop, since turns
+   * handed out with setImmediate to calls that run side by side all fall in the same pass of the loop (~/work/p155-sweep/rig-split.md).
+   */
+  private async answerSteps(): Promise<void> {
+    if (this.stepsAnswering) return;
+    this.stepsAnswering = true;
+    try {
+      while (this.stepsAsked.length) {
+        await yieldLoop();
+        const asked = this.stepsAsked.splice(0);
+        let shared: { summaries: AgentSummary[]; working: Set<string>; read: StuckShared } | undefined;
+        try {
+          const summaries = this.threads.allSummaries();
+          const working = workingJobs(summaries, new Set(this.pendingWakes().map(wake => wake.session)));
+          shared = { summaries, working, read: await this.owners.shared(Date.now()) };
+        } catch (error) {
+          for (const call of asked) call.reject(error);
+        }
+        for (const call of shared ? asked : []) {
+          await yieldLoop();
+          try {
+            call.resolve(await this.stepsOf(call.chat, shared!));
+          } catch (error) {
+            call.reject(error);
+          }
+        }
+      }
+    } finally {
+      this.stepsAnswering = false;
+    }
+  }
+
+  private async stepsOf(chat: string, shared: { summaries: AgentSummary[]; working: Set<string>; read: StuckShared }): Promise<StepsView> {
+    const unmoved = new Set((await this.owners.stuck(chat, shared.read.now, shared.summaries, shared.read)).map(item => item.id));
+    const precheck = checkInPrecheck(await this.board(chat), this.chatAgents(chat, shared.summaries), shared.working, unmoved);
     return {
       open: precheck.open,
       stuck: precheck.stuck.map(item => ({ id: item.id, text: item.text, status: item.status, ...(item.job ? { job: item.job } : {}),

@@ -6,7 +6,7 @@
  * check-in only said "move each open step", and d9 found vent's p126 and chrome extension's p20 each waiting with no wake and no job, which
  * no part of the app had named to its chat.
  */
-import { appsGapsKey, appsOwnerGaps, appsOwnerNotice, appsOwnerReads, appsSessionIndex, appsStuckSteps, movedFix, type AppsChat } from "../../../legacy/prime/user-history/src/apps-step-owners.ts";
+import { appsGapsKey, appsOwnerGaps, appsOwnerNotice, appsOwnerReads, appsSessionIndex, appsStuckSteps, movedFix, type AppsChat, type AppsSessionIndex } from "../../../legacy/prime/user-history/src/apps-step-owners.ts";
 import type { PlanItem } from "../web/src/lib/api/shared/types.ts";
 import type { AgentSummary } from "../web/src/lib/api/types.ts";
 import { liveWindowMs } from "../../../legacy/prime/user-history/src/checkin-steps.ts";
@@ -16,6 +16,12 @@ import { isBusy } from "./host/types.ts";
 import { yieldLoop } from "./threads.ts";
 
 const TOLD_CACHE = "step-owners";
+
+/** One read of what the stuck rule shares between boards (`StepOwners.shared`). */
+export interface StuckShared {
+  now: number; listed: readonly AgentSummary[]; others: ReadonlyMap<string, Awaited<ReturnType<Boards["board"]>>>; chats: readonly { id: string; name: string }[];
+  sessions: ReturnType<Boards["threads"]["conversations"]>; wakes: Awaited<ReturnType<Boards["owedWakes"]>>; index: AppsSessionIndex;
+}
 
 export class StepOwners {
   /** What each chat was last told and when, kept across restarts, so a release does not tell the same gaps again inside their window. */
@@ -65,12 +71,29 @@ export class StepOwners {
    * the check-in precheck read this one rule: until 11-24 the check-in credited only a working job named in the step's job field, and d5's first
    * run counted 15 stuck steps where this rule finds fewer, such as Crawler guy's six steps that wait on its work thread's prod-lanes wake.
    */
-  async stuck(id: string, now = Date.now(), summaries: readonly AgentSummary[] = this.boards.threads.allSummaries()): Promise<PlanItem[]> {
-    const chats = await this.chats(summaries);
-    const chat = chats.find(each => each.id === id) ?? await this.rootChat(id, summaries);
-    const [sessions, wakes] = [this.boards.threads.conversations(), await this.boards.owedWakes(now)];
-    const links = { self: chat.id, others: new Map(chats.map(each => [each.id, each.board] as const)), chats: chats.map(each => ({ id: each.id, name: each.name })) };
-    return appsStuckSteps(chat, appsOwnerReads(chat, sessions, wakes, now), now, links);
+  async stuck(id: string, now = Date.now(), summaries: readonly AgentSummary[] = this.boards.threads.allSummaries(), shared?: StuckShared): Promise<PlanItem[]> {
+    const read = shared ?? await this.shared(now);
+    if (read.now !== now) throw new Error("StepOwners.stuck: the shared read is of another time");
+    const agent = read.listed.find(each => each.id === id);
+    const chat = agent ? await this.listedChat(agent, summaries) : await this.rootChat(id, summaries);
+    return appsStuckSteps(chat, appsOwnerReads(chat, read.sessions, read.wakes, now, read.index), now, { self: chat.id, others: read.others, chats: read.chats });
+  }
+
+  /**
+   * What the stuck rule reads the same for every board at `now`: each chat's board and name, every session of the app with its index, and
+   * the wakes still owed. Until 11-29 `stuck` built all of it for each call, with the jobs and duty rows of every chat (`chats`) to read
+   * one: GET /steps took 73 ms a call at the median, and 17 calls at once from the agent boards precheck, or a page's panels, queued behind
+   * each other (47 lines 100 to 311 ms late at 00:40:53Z on 11-29). The parts take a turn of the loop each.
+   */
+  async shared(now = Date.now()): Promise<StuckShared> {
+    const listed = this.listed();
+    const boards = await Promise.all(listed.map(async agent => [agent.id, await this.boards.board(agent.id)] as const));
+    const wakes = await this.boards.owedWakes(now);
+    await yieldLoop();
+    const sessions = this.boards.threads.conversations();
+    await yieldLoop();
+    const index = appsSessionIndex(sessions, now);
+    return { now, listed, others: new Map(boards), chats: listed.map(agent => ({ id: agent.id, name: agent.name })), sessions, wakes, index };
   }
 
   /**
@@ -81,7 +104,13 @@ export class StepOwners {
   async movedFix(id: string, now = Date.now()): Promise<(item: PlanItem) => boolean> {
     const agent = this.listed().find(each => each.id === id);
     const chat = agent ? await this.listedChat(agent) : await this.rootChat(id);
-    return movedFix(chat, now, appsOwnerReads(chat, this.boards.threads.conversations(), await this.boards.owedWakes(now), now));
+    const wakes = await this.boards.owedWakes(now);
+    // The chat's rows, the list of every conversation and the walk of them are a turn of the loop each: in one piece they held it 114 to
+    // 130 ms at 00:13:41Z, 00:14:11Z and 00:14:41Z on 11-29, behind a duty's push run.
+    await yieldLoop();
+    const sessions = this.boards.threads.conversations();
+    await yieldLoop();
+    return movedFix(chat, now, appsOwnerReads(chat, sessions, wakes, now, appsSessionIndex(sessions, now)));
   }
 
   /** A board that no agent of the app owns, such as a root chat's, read as `chats` reads an agent's. */
