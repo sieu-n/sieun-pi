@@ -26,8 +26,8 @@ test("examples spread over chats and stop at 3, while the count line names every
   const items = ["a", "a", "a", "b", "c"].map((chat, index) => ({ chat, id: `p${index}`, text: `step ${index}`, why: "has no Done when line" }));
   assert.deepEqual(spread(items, 3).map(item => item.chat), ["a", "b", "c"]);
   const out = chatSystemOutput({ names: new Map([["a", "chat A"]]), stuck: [{ chat: "a", id: "p9", text: "Fix X" }], upkeep: items,
-    fleet: { pct: 50, red: [] }, stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d9.md" });
-  assert.deepEqual(out.metrics, { stuck_steps_all: 1, plan_upkeep_all: 5, duties_green_pct: 50, stuck_duties: 0, fix_not_moving: 0 });
+    fleet: { pct: 50, primePct: 50, red: [] }, stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d9.md" });
+  assert.deepEqual(out.metrics, { stuck_steps_all: 1, plan_upkeep_all: 5, duties_green_pct: 50, stuck_duties: 0, fix_not_moving: 0, prime_duties_green_pct: 50 });
   const upkeep = out.flagged!.filter(slice => slice.kind === "plan_upkeep");
   assert.equal(upkeep.length, 4);
   assert.match(upkeep[0]!.excerpt, /^5 open plan items .* in 3 chats; every one is in \/tmp\/d9\.md\.$/);
@@ -124,7 +124,7 @@ test("a chat whose only miss is plan items with no done line is on the push list
   const upkeep = planUpkeep("d", board);
   const pushes = pushList({ idleGoals: [], stuckDuties: [{ chat: "c", line: "c: d2 red" }], upkeep });
   assert.deepEqual(pushes.map(entry => [entry.chat, entry.duties.length, entry.upkeep.map(item => item.id)]), [["c", 1, []], ["d", 0, ["p453", "p454"]]]);
-  const output = chatSystemOutput({ names: new Map(), stuck: [], upkeep, fleet: { pct: 100, red: [] }, stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d.md" });
+  const output = chatSystemOutput({ names: new Map(), stuck: [], upkeep, fleet: { pct: 100, primePct: 100, red: [] }, stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d.md" });
   assert.ok(output.flagged?.some(slice => slice.kind === "push" && slice.excerpt.includes("plan item")));
 });
 
@@ -205,7 +205,7 @@ test("a red duty that misses only windowed counts with no new event since the ru
   assert.equal(agingSince([run(at), run(at - 3_600_000)]), undefined);
   const duty = (id: string, agingAt?: number) => ({ chat: "a", duty: id, name: id, green: false, misses: 12, stuck: false,
     ...agingAt === undefined ? {} : { agingSince: agingAt } });
-  const out = chatSystemOutput({ names: new Map([["a", "AI harness"]]), stuck: [], upkeep: [], fleet: { pct: 50, red: [duty("d10", lastEventAt), duty("d7")] },
+  const out = chatSystemOutput({ names: new Map([["a", "AI harness"]]), stuck: [], upkeep: [], fleet: { pct: 50, primePct: 50, red: [duty("d10", lastEventAt), duty("d7")] },
     stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d9.md" });
   assert.deepEqual(out.flagged!.filter(slice => slice.kind === "red_duty" && slice.item).map(slice => slice.item), ["d7"]);
   assert.match(out.flagged!.find(slice => slice.kind === "aging_duty")!.excerpt, /^AI harness d10 is red only on .* owe no fix job, so push nothing for them\.$/);
@@ -231,7 +231,7 @@ test("a red duty whose live fix has not moved its number over 3 or more misses i
   const found = fixNotMoving(red, () => "api portal vp");
   assert.deepEqual(found.map(entry => entry.duty), ["d1"]);
   assert.match(found[0]!.line, /^api portal vp: d1 \(d1\) missed probe_uptime_24h_pct 42 runs in a row, 8 of them under its fix step p52, 97\.2 against >= 100 and no closer than when p52 began, while p52 has a live job\. Replace that fix: start a root-cause job .* duty "d1\/probe_uptime_24h_pct", and close or drop p52/);
-  const out = chatSystemOutput({ names: new Map([["a", "api portal vp"]]), stuck: [], upkeep: [], fleet: { pct: 50, red }, stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d9.md" });
+  const out = chatSystemOutput({ names: new Map([["a", "api portal vp"]]), stuck: [], upkeep: [], fleet: { pct: 50, primePct: 50, red }, stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d9.md" });
   assert.equal(out.metrics.fix_not_moving, 1);
   assert.ok(out.flagged!.some(slice => slice.kind === "fix_not_moving" && slice.item === "d1"));
   assert.ok(out.flagged!.some(slice => slice.kind === "push" && slice.excerpt.startsWith("1 chat has")));
@@ -257,7 +257,7 @@ test("a fix whose job worked after the duty's newest reading gets a verify run, 
     unreadWork: at("03:26") };
   assert.deepEqual(fixNotMoving([duty], () => "Prospect feature bro"), []);
   assert.deepEqual(unreadFixes([duty]).map(entry => entry.duty), ["d2"]);
-  const out = chatSystemOutput({ names: new Map([["pfb", "Prospect feature bro"]]), stuck: [], upkeep: [], fleet: { pct: 50, red: [duty] }, stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d9.md" });
+  const out = chatSystemOutput({ names: new Map([["pfb", "Prospect feature bro"]]), stuck: [], upkeep: [], fleet: { pct: 50, primePct: 50, red: [duty] }, stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d9.md" });
   assert.equal(out.metrics.fix_not_moving, 0);
   assert.match(out.flagged!.find(slice => slice.kind === "fix_unread")!.excerpt, /^Prospect feature bro: Watchlist green \(d2\) misses owner_green_pct under p291, whose job worked at 2026-11-04T03:26Z, .* starts a verify run of d2/);
   // The 03:33Z d9 run asked for the verify run; one that still reads 99.5 at 03:35Z judges p291 even though its job works on.
@@ -287,7 +287,7 @@ test("a red duty whose lead metric's fix step waits on an open For you todo is n
   const red = [{ ...duty, leadHeld: leadHold(duty, ops)! }];
   assert.deepEqual(fixNotMoving(red, () => "ops guy"), []);
   assert.deepEqual(unreadFixes([{ ...red[0]!, unreadWork: 1 }]), []);
-  const out = chatSystemOutput({ names: new Map([["ops", "ops guy"]]), stuck: [], upkeep: [], fleet: { pct: 50, red }, stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d9.md" });
+  const out = chatSystemOutput({ names: new Map([["ops", "ops guy"]]), stuck: [], upkeep: [], fleet: { pct: 50, primePct: 50, red }, stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d9.md" });
   assert.equal(out.metrics.fix_not_moving, 0);
   const free = { ...ops, todos: [] } as ChatBoard;
   assert.equal(leadHold(duty, free), undefined);
@@ -325,13 +325,13 @@ test("a chat whose only gap is a stuck step is pushed with its step ids, and a b
   assert.deepEqual(pushRecords(pushes, tag, 0).map(line => line.items), [["p361"], []]);
   const goal = { id: "p361", text: "x", status: "doing", children: [] } as unknown as ChatBoard["plan"][number];
   assert.deepEqual(pushList({ idleGoals: [{ chat: "ci", goals: [goal] }], stuck, stuckDuties: [], upkeep: [] })[0]!.steps, []);
-  const out = chatSystemOutput({ names: new Map(), stuck, upkeep: [], fleet: { pct: 100, red: [] }, stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d.md" });
+  const out = chatSystemOutput({ names: new Map(), stuck, upkeep: [], fleet: { pct: 100, primePct: 100, red: [] }, stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d.md" });
   assert.match(out.flagged!.find(slice => slice.kind === "push")!.excerpt, /^2 chats have .*an open step nobody moves/);
 });
 
 test("a push to a chat whose box is offline reads as queued and asks for no second send, while a push that reached a live chat still gets a followup", () => {
   const push = (chat: string) => ({ at: 1, chat, tag: "[d9 push 2026-10-24T11:25Z]", items: ["p333"] });
-  const out = chatSystemOutput({ names: new Map([["fe", "frontend bro"], ["api", "api portal vp"]]), stuck: [], upkeep: [], fleet: { pct: 100, red: [] }, stuckDuties: [],
+  const out = chatSystemOutput({ names: new Map([["fe", "frontend bro"], ["api", "api portal vp"]]), stuck: [], upkeep: [], fleet: { pct: 100, primePct: 100, red: [] }, stuckDuties: [],
     idleGoals: [], detail: "/tmp/d9.md", followUps: [
       { push: push("fe"), delivered: false, read: false, jobStarted: false, away: "mac" },
       { push: push("api"), delivered: true, read: false, jobStarted: false }] });
@@ -347,7 +347,7 @@ test("a push whose named steps all closed since owes no followup, while one with
   assert.equal(pushSettled(board, []), false);
   assert.equal(pushSettled(board, ["p999"]), false);
   const push = { at: 1, chat: "ops", tag: "[d9 push 2026-10-24T13:27Z]", items: ["p475"] };
-  const out = chatSystemOutput({ names: new Map([["ops", "ops guy"]]), stuck: [], upkeep: [], fleet: { pct: 100, red: [] }, stuckDuties: [], idleGoals: [], detail: "/tmp/d9.md",
+  const out = chatSystemOutput({ names: new Map([["ops", "ops guy"]]), stuck: [], upkeep: [], fleet: { pct: 100, primePct: 100, red: [] }, stuckDuties: [], idleGoals: [], detail: "/tmp/d9.md",
     followUps: [{ push, delivered: true, read: true, jobStarted: false, settled: true }] });
   assert.equal(out.flagged!.filter(slice => slice.kind === "push_followup").length, 0);
 });
@@ -393,7 +393,7 @@ test("a push answered only by a failed turn is not read", () => {
 test("a down chat opens the flagged slices with its chat_down line, and gets no push and no follow-up", () => {
   const push = { at: 1, chat: "fb", tag: "[d9 push 2026-10-26T03:27Z]", items: ["p330"] };
   const out = chatSystemOutput({ names: new Map([["fb", "frontend bro"]]), stuck: [{ chat: "fb", id: "p330", text: "Ship the inbox" }], upkeep: [],
-    fleet: { pct: 100, red: [] }, stuckDuties: [], idleGoals: [], detail: "/tmp/d9.md",
+    fleet: { pct: 100, primePct: 100, red: [] }, stuckDuties: [], idleGoals: [], detail: "/tmp/d9.md",
     followUps: [{ push, delivered: true, read: false, jobStarted: false }],
     down: [{ chat: "fb", since: Date.parse("2026-10-23T09:12:00Z"), turns: 41, cause: "rate limit 429, Manual claude8@slack.green, whose pi-pool slot comes at 2026-10-29T02:00Z" }] });
   assert.equal(out.flagged![0]!.kind, "chat_down");
@@ -454,7 +454,7 @@ test("a down chat's stuck step whose job is a root session is pushed to that job
   assert.match(tell!.text, /^\[d9 push 2026-10-26T12:24Z\] .*of your chat frontend bro, which names you as its job, and nobody moves it: p330 "p330"/);
   assert.deepEqual(jobPushRecords(direct, tag, 7), [{ at: 7, chat: FB, session: JOB, tag, items: ["p330"] }]);
 
-  const out = chatSystemOutput({ names: new Map([[FB, "frontend bro"]]), stuck, upkeep: [], fleet: { pct: 100, red: [] }, stuckDuties: [], idleGoals: [], followUps: [],
+  const out = chatSystemOutput({ names: new Map([[FB, "frontend bro"]]), stuck, upkeep: [], fleet: { pct: 100, primePct: 100, red: [] }, stuckDuties: [], idleGoals: [], followUps: [],
     detail: "/tmp/d9.md", down: [{ chat: FB, since: Date.parse("2026-10-22T18:57:00Z"), turns: 24, cause: "rate limit 429" }], jobPushes: direct });
   assert.match(out.flagged!.find(slice => slice.kind === "job_push")!.excerpt, /^frontend bro's chat cannot take a turn, so d9 sent its job "5180 creators cold load" \(01a1562a-f0d0-7124-a027-cb69219e5b5f\) the push about p330 straight/);
   assert.deepEqual(out.flagged!.filter(slice => slice.kind === "push"), []);
@@ -495,7 +495,7 @@ test("a down chat's stuck step owned by a subagent or by no job is named as a mo
   assert.match(brief, /^Owner's words \(10-19\)/);
   assert.match(brief, /Step p334: "A prod brand dashboard opens on the first try"\.\nIts note: Done when it is on prod\./);
   assert.match(brief, /board-apply\.ts 01a11ba8-9d2c-727c-8ded-38f819ca9f29 '<ops>' --data-dir \/data` with the ops \[\{"op":"plan_update","id":"p334","job":"frontend bro p334 job","sessionId":"<your own session id>"\}\]/);
-  const out = chatSystemOutput({ names: new Map([[FB, "frontend bro"]]), stuck, upkeep: [], fleet: { pct: 100, red: [] }, stuckDuties: [], idleGoals: [], followUps: [],
+  const out = chatSystemOutput({ names: new Map([[FB, "frontend bro"]]), stuck, upkeep: [], fleet: { pct: 100, primePct: 100, red: [] }, stuckDuties: [], idleGoals: [], followUps: [],
     detail: "/tmp/d9.md", down: [{ chat: FB, since: 0, turns: 2, cause: "no account token from pi-pool" }], stepMoves: back.moves });
   const slices = out.flagged!.filter(slice => slice.kind === "move_step");
   assert.deepEqual(slices.map(slice => slice.item), ["p334", "p341"]);

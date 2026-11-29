@@ -31,7 +31,7 @@ test("the host-held line names the held duty beside the held steps, and stuck_du
   const hostHeld = [{ chat: SLACK, id: "d1", host: "mac", duty: "Visitors become paying users" },
     { chat: "01a11ba8", id: "p330", host: "mac" }, { chat: "01a11ba8", id: "p332", host: "mac" }];
   assert.equal(hostGroups(hostHeld)[0]!.title, "2 steps and 1 red duty wait on mac");
-  const out = chatSystemOutput({ names: new Map([[SLACK, "slack green guy"]]), stuck: [], upkeep: [], fleet: { pct: 90, red: [] }, stuckDuties: [],
+  const out = chatSystemOutput({ names: new Map([[SLACK, "slack green guy"]]), stuck: [], upkeep: [], fleet: { pct: 90, primePct: 90, red: [] }, stuckDuties: [],
     idleGoals: [], followUps: [], detail: "/tmp/d9.md", hostHeld });
   assert.equal(out.metrics.stuck_duties, 0);
   const line = out.flagged!.find(slice => slice.kind === "host_held")!.excerpt;

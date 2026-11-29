@@ -33,7 +33,7 @@ test("a Mac chat's step whose job no catalog copy lists yet has an unknown owner
 test("the precheck flags each step with an unknown owner, so the run's job starts no job in its place", () => {
   const unknown = unknownOwners(stuck, reads);
   assert.deepEqual(unknown.map(entry => entry.id), ["p106", "p107"]);
-  const out = chatSystemOutput({ names: new Map([[SEP, "sep launch!!"]]), stuck, upkeep: [], fleet: { pct: 100, red: [] }, stuckDuties: [], idleGoals: [],
+  const out = chatSystemOutput({ names: new Map([[SEP, "sep launch!!"]]), stuck, upkeep: [], fleet: { pct: 100, primePct: 100, red: [] }, stuckDuties: [], idleGoals: [],
     followUps: [], detail: "/tmp/d9.md", unknownOwners: unknown });
   const slices = out.flagged!.filter(slice => slice.kind === "owner_unknown");
   assert.deepEqual(slices.map(slice => slice.item), ["p106", "p107"]);

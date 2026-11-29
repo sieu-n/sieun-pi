@@ -28,7 +28,7 @@ test("d9 leaves a red duty whose own run measures now to that run (api portal vp
     const measuring = await measuringRuns(dataDir, red, NOW);
     const stuck = withoutWorkingRuns(red, new Map([[API, [missed]]]), [], NOW, new Set(), new Set(), measuring);
     assert.equal(stuck.length, 0, "stuck_duties reads 0 while d2's verify run measures");
-    const fleet = { pct: 98.8, red: [{ chat: API, duty: "d2", name: "Portal matches crawler", green: false, misses: 1, stuck: false } satisfies RedDuty] };
+    const fleet = { pct: 98.8, primePct: 98.8, red: [{ chat: API, duty: "d2", name: "Portal matches crawler", green: false, misses: 1, stuck: false } satisfies RedDuty] };
     const owners = redOwners({ fleet, stuckDuties: stuck });
     assert.equal(owners.none, 0);
     assert.equal(owners.ownRuns, 1, "the duty's own run owns the red");

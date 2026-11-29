@@ -26,7 +26,7 @@ import { pendingWakes, type Wake } from "../../src/wakes.ts";
 import { hasDoneLine, upkeepWords } from "../../src/shared/upkeep-title.ts";
 import { stalledSince } from "../../src/shared/stalled-calls.ts";
 import { transientTurnError, turnErrorCause } from "../../src/turn-error.ts";
-import { daemonSessions, dutyFleet, type FleetDuty } from "./duty-fleet.ts";
+import { daemonSessions, dutyFleet, type FleetDuty, PRIME_GREEN } from "./duty-fleet.ts";
 export { agingSince, agingUntil };
 import { catalogCopyFiles, copyHosts, type HostHeldStep, mirroredSessions, planCounts, planInputs, POOL_TAIL_BYTES } from "./whole-system.ts";
 import { stepSessions, withDescendantActivity } from "../../src/unmoved-steps.ts";
@@ -51,6 +51,7 @@ import { dueWaits, dueWords, landCarry, waitOnCommits } from "./due-waits.ts";
  * fix job, and the red duties whose live fix job does not move the number. Each metric flags at most 3 examples, spread over chats, and the detail file next to OUTPUT_FILE lists them all. Each run also
  * picks one chat not yet audited this cycle (`spotPick`) for the duty job's quiet spot audit and writes that chat's files and the owner's last messages in it there.
  * The duties of the :5184 chat app's chats count in duties_green_pct (chat-system-apps.ts) and on no list that asks the run to act, and the paused Prime copy of a chat that moved there counts no more.
+ * The verdict judges `PRIME_GREEN`, the share over the Prime chats d9 pushes, and duties_green_pct stays a reading of the duty.
  */
 
 /** Examples per metric in the flagged slices; the detail file lists every item. The owner's c75 shape for a duty run's summary. */
@@ -690,7 +691,11 @@ export interface ChatSystemFacts {
   now?: number;
   stuck: readonly StuckStep[];
   upkeep: readonly PlanFlag[];
-  fleet: { pct: number; red: readonly RedDuty[] };
+  /**
+   * `pct` is the green share of every judged duty, the :5184 chats' too, which d9 reports; `primePct` is the share over the Prime chats alone
+   * (`noPush` left out), the one d9's pushes can move and its verdict judges.
+   */
+  fleet: { pct: number; primePct: number; red: readonly RedDuty[] };
   stuckDuties: readonly { chat: string; duty?: string; line: string }[];
   /** The open steps and red duties held on a box Tailscale reads offline (`HostHeldStep`), by chat id; absent: none. */
   hostHeld?: readonly { chat: string; id: string; host: string; duty?: string }[];
@@ -711,6 +716,10 @@ export interface ChatSystemFacts {
   detail: string;
 }
 
+/** The green share over every judged duty (`pct`) and over the Prime chats alone, the `noPush` chats left out (`primePct`). */
+export const fleetShares = (duties: readonly Pick<FleetDuty, "chat" | "green" | "pending">[], noPush: ReadonlySet<string>): { pct: number; primePct: number } =>
+  ({ pct: greenPct(duties), primePct: greenPct(duties.filter(duty => !noPush.has(duty.chat))) });
+
 /** How many runs in a row a red duty missed, in words; a duty red on skipped runs' measures alone says so (`FleetDuty.skipped`). */
 export const missRuns = (duty: Pick<RedDuty, "misses" | "skipped">): string =>
   `${duty.misses} ${duty.skipped ? "skipped " : ""}${duty.misses === 1 ? "run" : "runs in a row"}`;
@@ -721,7 +730,7 @@ export const missRuns = (duty: Pick<RedDuty, "misses" | "skipped">): string =>
 export function actingFacts(facts: ChatSystemFacts): ChatSystemFacts {
   const keep = (chat: string): boolean => !facts.noPush?.has(chat);
   const acts = <T extends { chat: string }>(items: readonly T[]): T[] => items.filter(item => keep(item.chat));
-  return { ...facts, stuck: acts(facts.stuck), upkeep: acts(facts.upkeep), fleet: { pct: facts.fleet.pct, red: acts(facts.fleet.red) },
+  return { ...facts, stuck: acts(facts.stuck), upkeep: acts(facts.upkeep), fleet: { ...facts.fleet, red: acts(facts.fleet.red) },
     stuckDuties: acts(facts.stuckDuties), idleGoals: acts(facts.idleGoals), followUps: facts.followUps.filter(check => keep(check.push.chat)),
     ...facts.hostHeld ? { hostHeld: acts(facts.hostHeld) } : {}, ...facts.down ? { down: acts(facts.down) } : {},
     ...facts.jobPushes ? { jobPushes: acts(facts.jobPushes) } : {}, ...facts.stepMoves ? { stepMoves: acts(facts.stepMoves) } : {},
@@ -820,9 +829,9 @@ export function chatSystemOutput(all: ChatSystemFacts): PrecheckOutput {
     `${swFactory.length === 1 ? "is" : "are"} red in :5184 chats sw factory runs and count in duties_green_pct alone; message, steer or change the board of none of them.` });
   return {
     metrics: { stuck_steps_all: stuckCount, plan_upkeep_all: facts.upkeep.length, duties_green_pct: facts.fleet.pct, stuck_duties: facts.stuckDuties.length,
-      fix_not_moving: notMoving.length },
+      fix_not_moving: notMoving.length, [PRIME_GREEN]: facts.fleet.primePct },
     flagged,
-    redOwners: { duties_green_pct: redOwners(all) },
+    redOwners: { duties_green_pct: redOwners(all), [PRIME_GREEN]: redOwners(facts) },
   };
 }
 
@@ -1164,7 +1173,7 @@ async function main(): Promise<void> {
   const routes = downRoutes(stuck, new Set(down.map(entry => entry.chat)), routeReads, name);
   const unknown = unknownOwners(stuck, routeReads);
   const direct = routes.pushes;
-  const result = chatSystemOutput({ names, serialAsked: serialDone, now, stuck, upkeep, fleet: { pct: greenPct(fleetDuties), red }, stuckDuties, idleGoals, followUps, down,
+  const result = chatSystemOutput({ names, serialAsked: serialDone, now, stuck, upkeep, fleet: { ...fleetShares(fleetDuties, appsIds), red }, stuckDuties, idleGoals, followUps, down,
     jobPushes: direct, stepMoves: routes.moves, unknownOwners: unknown, detail, hostHeld: hostHeld.filter(counted), noPush: appsIds });
   if (apps.error) result.flagged!.push({ kind: "apps_chat_unread", excerpt: `The :5184 chat app did not answer (${apps.error.slice(0, 300)}), so its chats' duties are not in these numbers.` });
   const fleetMissing = fleet.flagged.filter(slice => slice.kind === "fleet_data_missing");
@@ -1194,7 +1203,7 @@ async function main(): Promise<void> {
   const md = [
     `# Chat system run of ${new Date(now).toISOString()}`, "",
     `stuck_steps_all ${result.metrics.stuck_steps_all}, plan_upkeep_all ${result.metrics.plan_upkeep_all}, duties_green_pct ${result.metrics.duties_green_pct}, ` +
-      `stuck_duties ${result.metrics.stuck_duties}, fix_not_moving ${result.metrics.fix_not_moving}, over ${ids.length - moved.size} Prime chats and ${apps.chats.length} :5184 chats.`, "",
+      `${PRIME_GREEN} ${result.metrics[PRIME_GREEN]}, stuck_duties ${result.metrics.stuck_duties}, fix_not_moving ${result.metrics.fix_not_moving}, over ${ids.length - moved.size} Prime chats and ${apps.chats.length} :5184 chats.`, "",
     ...fleetMissing.map(slice => `${slice.excerpt}\n`),
     ...spotAuditLines({ spot, title: name(spot), host: session?.host, dataDir, jobs: jobs.get(spot) ?? [], log, asks }),
     `## Push list (${pushes.length} chats)`, "",
@@ -1216,7 +1225,7 @@ async function main(): Promise<void> {
     section(`Chats on :5184, which sw factory runs, counted in duties_green_pct alone with nothing to act on, and the moved Prime copies left out (${apps.chats.length + moved.size})`, [
       ...apps.chats.map(chat => `${chat.name} (${chat.id}): ${appsDuties.filter(duty => duty.chat === chat.id && !duty.pending).map(duty => `${duty.duty} ${duty.green ? "green" : "red"}`).join(", ") || "no judged duty"}.`),
       ...[...moved].map(id => `${names.get(id)} (${id}) moved to :5184, so its paused Prime copy is not counted.`)]),
-    section(`Red duties (${red.length}, ${result.metrics.duties_green_pct}% green)`, red.map(duty => `${name(duty.chat)}: ${duty.name} (${duty.duty}), ` +
+    section(`Red duties (${red.length}, ${result.metrics.duties_green_pct}% green in all chats, ${result.metrics[PRIME_GREEN]}% in the Prime chats)`, red.map(duty => `${name(duty.chat)}: ${duty.name} (${duty.duty}), ` +
       `${duty.metric ? `${duty.metric.key} ${shownValue(duty.metric.value, duty.metric.target)} against ${duty.metric.op} ${show(duty.metric.target)}, ` : ""}${missRuns(duty)}` +
       `${duty.fix ? `, fix step ${duty.fix}` : duty.working ? `, its job ${duty.working} works on it` : ""}` +
       `${duty.agingSince !== undefined ? `, red only on counts that age out (newest event ${new Date(duty.agingSince).toISOString().slice(0, 16)}Z` +

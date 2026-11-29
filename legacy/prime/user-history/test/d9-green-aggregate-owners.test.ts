@@ -19,7 +19,7 @@ const today: RedDuty[] = [
   ...Array.from({ length: 4 }, (_, index) => red("seo", `d${index + 1}`, { fix: "p130" })),
   red("slack", "d3"), red("crawler", "d5", { misses: 21 }),
 ];
-const facts = (stuckDuties: ChatSystemFacts["stuckDuties"] = []): ChatSystemFacts => ({ names: new Map(), stuck: [], upkeep: [], fleet: { pct: 66.6, red: today },
+const facts = (stuckDuties: ChatSystemFacts["stuckDuties"] = []): ChatSystemFacts => ({ names: new Map(), stuck: [], upkeep: [], fleet: { pct: 66.6, primePct: 66.6, red: today },
   stuckDuties, idleGoals: [], followUps: [], detail: "/tmp/d9.md", noPush: new Set(["seo"]) });
 
 test("d9 names the owner of every red duties_green_pct counts", () => {
@@ -27,8 +27,9 @@ test("d9 names the owner of every red duties_green_pct counts", () => {
   assert.deepEqual(redOwners(facts([{ chat: "slack", duty: "d3", line: "slack green guy: d3 red, no live fix job" }])),
     { live: 5, owner: 8, aging: 4, swFactory: 4, ownRuns: 1, none: 1 }, "a stuck duty has no owner");
   const out = chatSystemOutput(facts());
-  assert.equal(out.metrics.duties_green_pct, 66.6, "the green share stays in the verdict as read (c75)");
+  assert.equal(out.metrics.duties_green_pct, 66.6, "the all-chats green share stays in the output as read (c75)");
   assert.deepEqual(out.redOwners?.duties_green_pct, { live: 5, owner: 8, aging: 4, swFactory: 4, ownRuns: 2, none: 0 });
+  assert.deepEqual(out.redOwners?.prime_duties_green_pct, { live: 5, owner: 8, aging: 4, swFactory: 0, ownRuns: 2, none: 0 }, "the Prime share counts no sw factory red");
 });
 
 const STUCK: DutyMetric = { key: "stuck_duties", label: "Red duties with no live fix job", op: "<=", target: 0 };

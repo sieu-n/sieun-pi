@@ -67,7 +67,7 @@ test("d9 lists held steps apart while the Mac is offline, and counts them stuck 
 
 test("d9 names the held steps in their own flag, pushes no goal on them, and leaves stuck_steps_all at 0", () => {
   const hostHeld = [{ chat: SEP, id: "p35", host: "mac" }, { chat: SEP, id: "p69", host: "mac" }];
-  const out = chatSystemOutput({ names: new Map([[SEP, "sep launch!!"]]), stuck: [], upkeep: [], fleet: { pct: 100, red: [] }, stuckDuties: [], idleGoals: [],
+  const out = chatSystemOutput({ names: new Map([[SEP, "sep launch!!"]]), stuck: [], upkeep: [], fleet: { pct: 100, primePct: 100, red: [] }, stuckDuties: [], idleGoals: [],
     followUps: [], detail: "/tmp/d9.md", hostHeld });
   assert.equal(out.metrics.stuck_steps_all, 0);
   assert.match(out.flagged!.find(entry => entry.kind === "host_held")?.excerpt ?? "", /^2 steps wait on mac: their jobs run on mac/);

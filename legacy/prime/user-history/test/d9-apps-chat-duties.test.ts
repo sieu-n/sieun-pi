@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { appsWakes, greenPct, movedPrimeChats, readAppsChats } from "../scripts/duties/chat-system-apps.ts";
 import { appsChatDuties, appsOwnerReads, appsStuckSteps, onAwayBox, type AppsChat, type AppsSession } from "../src/apps-step-owners.ts";
 import type { Wake } from "../src/wakes.ts";
-import { chatSystemOutput, type RedDuty } from "../scripts/duties/chat-system.ts";
+import { chatSystemOutput, fleetShares, type RedDuty } from "../scripts/duties/chat-system.ts";
 
 const now = Date.parse("2026-11-03T07:20:00Z");
 const PRIME_VENT = "01a14dd5-e9d3-705d-bd63-245c21b2eee2";
@@ -91,9 +91,10 @@ test("a :5184 red duty counts in duties_green_pct alone: no stuck_duties, no red
   const duties = chats.flatMap(chat => appsChatDuties(chat, now));
   const red = duties.filter(entry => !entry.green) as RedDuty[];
   const out = chatSystemOutput({ names: new Map([["ag_vent", "vent (:5184)"], ["ag_seo", "seo (:5184)"]]), stuck: [], upkeep: [],
-    fleet: { pct: greenPct(duties), red }, idleGoals: [], followUps: [], detail: "/tmp/d9.md", noPush: new Set(["ag_vent", "ag_seo"]),
+    fleet: { ...fleetShares(duties, new Set(["ag_vent", "ag_seo", "ag_mcp"])), red }, idleGoals: [], followUps: [], detail: "/tmp/d9.md", noPush: new Set(["ag_vent", "ag_seo"]),
     stuckDuties: red.filter(entry => entry.stuck).map(entry => ({ chat: entry.chat, line: `${entry.chat} ${entry.duty}` })) });
   assert.equal(out.metrics.duties_green_pct, 40);
+  assert.equal(out.metrics.prime_duties_green_pct, 100, "with every judged duty in a :5184 chat, the Prime share has no red");
   assert.equal(out.metrics.stuck_duties, 0);
   assert.deepEqual(out.flagged!.map(slice => slice.kind), ["sw_factory_red"]);
   assert.match(out.flagged![0]!.excerpt, /^vent \(:5184\) d2, seo \(:5184\) d1, seo \(:5184\) d2 are red .* message, steer or change the board of none of them\.$/);
@@ -124,11 +125,11 @@ test("an seo duty whose fix has not moved its number over 10 runs is on no list 
   const step = { chat: "ag_seo", id: "p117", text: "dropped_pages back to 0" };
   const check = { push: { at: now - 7_200_000, chat: "ag_seo", tag: "d9-0", items: ["p117"] }, delivered: true, read: false, jobStarted: false };
   const facts = (red: RedDuty[]) => chatSystemOutput({ names: new Map([["ag_seo", "seo (:5184)"], ["c1", "CI and RepoOps"]]), stuck: [step], upkeep: [],
-    fleet: { pct: 50, red }, idleGoals: [{ chat: "ag_seo", goals: [{ id: "p56", text: "Reach 10,000 visits a day", status: "doing", children: [] }] as never }],
+    fleet: { pct: 50, primePct: 50, red }, idleGoals: [{ chat: "ag_seo", goals: [{ id: "p56", text: "Reach 10,000 visits a day", status: "doing", children: [] }] as never }],
     followUps: [check], detail: "/tmp/d9.md", noPush: new Set(["ag_seo"]), stuckDuties: [{ chat: "ag_seo", line: "seo d1" }],
     hostHeld: [{ chat: "ag_seo", id: "p90", host: "mac" }], unknownOwners: [{ chat: "ag_seo", id: "p117", text: "x", why: "y" }] as never });
   const out = facts([seo, prime]);
-  assert.deepEqual(out.metrics, { stuck_steps_all: 0, plan_upkeep_all: 0, duties_green_pct: 50, stuck_duties: 0, fix_not_moving: 1 });
+  assert.deepEqual(out.metrics, { stuck_steps_all: 0, plan_upkeep_all: 0, duties_green_pct: 50, stuck_duties: 0, fix_not_moving: 1, prime_duties_green_pct: 50 });
   assert.deepEqual(out.flagged!.filter(slice => slice.chat === "ag_seo" || slice.excerpt.includes("seo")).map(slice => slice.kind), ["sw_factory_red"]);
   assert.ok(out.flagged!.some(slice => slice.kind === "fix_not_moving" && slice.chat === "c1"));
   assert.equal(facts([seo]).metrics.fix_not_moving, 0);
@@ -146,7 +147,7 @@ test("d9 leaves a :5184 chat's open steps nobody moves off its lists, and a wake
   const seo = chats.find(entry => entry.id === "ag_seo")!;
   const fixed = appsChatDuties(seo, now, appsOwnerReads(seo, sessions, wakes, now)).find(entry => entry.duty === "d1")!;
   assert.deepEqual([fixed.fix, fixed.stuck], ["p117", false]);
-  const out = chatSystemOutput({ names: new Map([["ag_seo", "seo (:5184)"]]), upkeep: [], fleet: { pct: 100, red: [] }, idleGoals: [], followUps: [],
+  const out = chatSystemOutput({ names: new Map([["ag_seo", "seo (:5184)"]]), upkeep: [], fleet: { pct: 100, primePct: 100, red: [] }, idleGoals: [], followUps: [],
     detail: "/tmp/d9.md", noPush: new Set(["ag_seo"]), stuckDuties: [], stuck: [{ chat: "ag_seo", id: "p67", text: "Lift visits with new reach" }] });
   assert.equal(out.metrics.stuck_steps_all, 0);
   assert.equal(out.flagged!.some(slice => slice.kind === "push"), false);

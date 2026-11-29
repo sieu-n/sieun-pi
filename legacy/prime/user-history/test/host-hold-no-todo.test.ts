@@ -44,7 +44,7 @@ test("d9 lists the steps apart while the Mac is offline with no wake todo, tells
   assert.deepEqual(away.stuck, []);
   assert.deepEqual(away.hostHeld.map(item => [item.id, item.host]), [["p405", "mac"], ["p413", "mac"], ["p414", "mac"]]);
   assert.deepEqual(planCounts(inputs([])).stuck.flatMap(entry => entry.items), ["p405", "p413", "p414"]);
-  const out = chatSystemOutput({ names: new Map([[DESIGNER, "designer bro"]]), stuck: [], upkeep: [], fleet: { pct: 100, red: [] }, stuckDuties: [], idleGoals: [],
+  const out = chatSystemOutput({ names: new Map([[DESIGNER, "designer bro"]]), stuck: [], upkeep: [], fleet: { pct: 100, primePct: 100, red: [] }, stuckDuties: [], idleGoals: [],
     followUps: [], detail: "/tmp/d9.md", hostHeld: away.hostHeld.map(item => ({ chat: item.chat.id, id: item.id, host: item.host })) });
   const line = out.flagged!.find(slice => slice.kind === "host_held")!.excerpt;
   assert.match(line, /^3 steps wait on mac: their jobs run on mac, which Tailscale reads offline, so they wait for the box; push nothing and add no For you todo/);

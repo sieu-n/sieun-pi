@@ -133,11 +133,19 @@ export interface DutyFleet {
 }
 
 /**
- * A duty that measures `duties_green_pct` reads this share, so it stays out of it. Counted in, its own red verdict held the share under 100,
+ * The green share over the Prime chats alone, which d9's verdict judges in place of `duties_green_pct`. d9 may never message, steer or plan for a
+ * :5184 chat, and in its 08:29Z run on 11-29 25 of the 30 reds duties_green_pct counted sat in those chats, so d9 missed 702 runs in a row from
+ * 10-19 18:29Z on a number its pushes could not move. duties_green_pct stays a reading of the duty.
+ */
+export const PRIME_GREEN = "prime_duties_green_pct";
+const SHARE_KEYS: ReadonlySet<string> = new Set(["duties_green_pct", PRIME_GREEN]);
+
+/**
+ * A duty that measures `duties_green_pct` or `PRIME_GREEN` reads this share, so it stays out of it. Counted in, its own red verdict held the share under 100,
  * which made it miss again: the AI harness chat's d9 read 98.3% at best with every other duty green, and each run listed d9 as a red duty with
  * no fix job and pushed its own chat about it (d9 run of 06:16Z on 10-20).
  */
-export const readsTheShare = (duty: { metrics: readonly { key: string }[] }): boolean => duty.metrics.some(metric => metric.key === "duties_green_pct");
+export const readsTheShare = (duty: { metrics: readonly { key: string }[] }): boolean => duty.metrics.some(metric => SHARE_KEYS.has(metric.key));
 
 const measured = (run: DutyRunRecord): boolean => { const verdict = effectiveRun(run).verdict; return verdict === "met" || verdict === "missed"; };
 
