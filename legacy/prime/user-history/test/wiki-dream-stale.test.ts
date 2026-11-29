@@ -95,8 +95,8 @@ test("a missing ref whose file a commit in the follow window deleted is followed
     return base.exec(file, args, options);
   } };
   const result = await measureDream(dated, []);
-  assert.equal(calls.length, 1, "one git log reads every deletion of the follow window");
-  assert.ok(calls[0]!.includes("--first-parent") && calls[0]!.includes(`--since-as-filter=${new Date(NOW - FOLLOW_WINDOW_MS).toISOString()}`));
+  assert.deepEqual(calls.map(args => args[1]), ["/wiki", "/pi"], "one git log per repo reads every deletion of the follow window");
+  assert.ok(calls.every(args => args.includes("--first-parent") && args.includes(`--since-as-filter=${new Date(NOW - FOLLOW_WINDOW_MS).toISOString()}`)));
   assert.equal(result.metrics.pages_behind_code, 1, "only outside-calls, behind since 02:14:30Z, counts");
   assert.equal(result.metrics.wiki_problems_following! + result.info.pages_waiting!, 2, "telemetry-map fell behind at 03:10Z, when its README changed and gone.py was deleted");
   const telemetry = (result.flagged ?? []).find(slice => slice.item === "domains/architecture/telemetry-map.html");
@@ -155,6 +155,57 @@ test("a missing definition is followed from the commit that removed it in either
   const excerpt = (path: string) => (result.flagged ?? []).find(slice => slice.item === path)!.excerpt;
   assert.match(excerpt("domains/devops/sw-factory-threads/index.html"), /behind since 14:47Z, counted from 15:57Z; code changed since: sieun-pi:apps\/chat\/server\/search\.ts::run \(missing\)/);
   assert.match(excerpt("domains/architecture/ci-deploy/runners.html"), /behind since 14:50Z, counted from 16:00Z/);
+});
+
+// On 2026-11-29 sieun-pi 0b4977b2 (17:28:13Z) deleted apps/chat/server/duty-items.ts and apps/chat/web/src/lib/api/shared/chat-duties.ts.
+// Three pages cited them as bare refs, which wiki-health resolves in sieun-pi, and the 17:31Z run counted all 3 at once, since only
+// auto-sns-agent's deletions dated a missing file.
+test("a missing ref whose file a sieun-pi commit deleted is followed from that commit, as a bare or sieun-pi ref", async () => {
+  const now = Date.parse("2026-11-29T17:31:00Z");
+  const missing = "missing — ref no longer exists";
+  const checked = (at: string) => ({ last_verified: at, verified_at: at });
+  const stale = { stale: [
+    { path: "domains/devops/plans-and-duties/index.html", ...checked("2026-11-26T14:32:11Z"),
+      staleRefs: [{ ref: "apps/chat/web/src/lib/api/shared/chat-duties.ts", modified: missing }] },
+    { path: "domains/devops/sw-factory/explanation/board-duties-wakes.html", ...checked("2026-11-29T17:20:01Z"),
+      staleRefs: [{ ref: "apps/chat/web/src/lib/api/shared/chat-duties.ts", modified: missing }, { ref: "sieun-pi:apps/chat/server/duty-items.ts::TREE_QUIET_MS", modified: missing }] },
+    { path: "domains/devops/sw-factory/how-to/give-an-agent-a-duty.html", ...checked("2026-11-29T16:41:27Z"),
+      staleRefs: [{ ref: "apps/chat/server/duty-items.ts", modified: missing }, { ref: "sieun-pi:apps/chat/server/", modified: missing }] },
+    { path: "domains/devops/never.html", ...checked("2026-11-29T16:41:27Z"), staleRefs: [{ ref: "apps/chat/server/never.ts", modified: missing }] },
+  ] };
+  const base = deps();
+  const deletionLogs: string[][] = [];
+  const result = await measureDream({ ...base, now, exec: async (file, args, options) => {
+    if (file === "node") return JSON.stringify({ facts: { hub_orphans: 0, dead_links: 0, session_links: 0, superseded_linked: 0, missing_meta: 0, stale_vs_code: 4, lint_failing_pages: 0, over_core_length: 0 },
+      items: [], errors: [], dupPairs: [], signals: [], stale });
+    if (file === "git" && args.includes("--diff-filter=D")) {
+      deletionLogs.push([...args]);
+      return args[1] === "/pi" ? `\x1e${Date.parse("2026-11-29T17:28:13Z") / 1000}\napps/chat/server/duty-items.ts\napps/chat/web/src/lib/api/shared/chat-duties.ts\n` : "";
+    }
+    if (file === "git" && args.includes("-n1")) return "";
+    return base.exec(file, args, options);
+  } }, []);
+  assert.equal(result.metrics.pages_behind_code, 1, "only the page citing a path no commit deleted counts");
+  assert.deepEqual(deletionLogs.map(args => args[1]).sort(), ["/pi", "/wiki"], "both repos' deletions of the follow window are read");
+  assert.equal(result.metrics.source_errors, 0);
+  const excerpt = (path: string) => (result.flagged ?? []).find(slice => slice.item === path)!.excerpt;
+  for (const path of stale.stale.slice(0, 3).map(page => page.path)) assert.match(excerpt(path), /behind since 17:28Z, counted from 18:38Z;/, path);
+  assert.doesNotMatch(excerpt("domains/devops/never.html"), /behind since/);
+});
+
+test("dateMissingRefs matches a sieun-pi: ref only to a sieun-pi deletion, and a bare ref to a deletion in either repo", () => {
+  const deleted = new Map([...parseDeletions("\x1e1800000000\nconvex/gone.ts\n"), ...parseDeletions("\x1e1800000600\ncomponents/prime-sync/sync.py\napps/chat/x.ts\n", "sieun-pi")]);
+  assert.deepEqual([...deleted.keys()], ["convex/gone.ts", "sieun-pi:components/prime-sync/sync.py", "sieun-pi:apps/chat/x.ts"]);
+  const [page] = dateMissingRefs([{ path: "a.html", last_verified: "2026-11-29", staleRefs: [
+    { ref: "sieun-pi:convex/gone.ts", modified: "missing — ref no longer exists" },
+    { ref: "sieun-pi:apps/chat/x.ts:12", modified: "missing — ref no longer exists" },
+    { ref: "sieun-pi:apps/chat", modified: "missing — ref no longer exists" },
+    { ref: "sieun-pi:sync.py", modified: "missing — ref no longer exists" },
+    { ref: "prime-sync/sync.py", modified: "missing — ref no longer exists" },
+    { ref: "convex/gone.ts", modified: "missing — ref no longer exists" },
+  ] }], deleted);
+  const at = (s: number) => new Date(s * 1000).toISOString();
+  assert.deepEqual(page!.staleRefs.map(ref => ref.since), [undefined, at(1800000600), at(1800000600), undefined, at(1800000600), at(1800000000)]);
 });
 
 test("piRef reads a sieun-pi file or definition ref and drops a line suffix", () => {

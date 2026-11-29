@@ -324,35 +324,49 @@ export const FOLLOW_LEAD_MS = 40 * 60_000;
 /** Whether a page that fell behind at `fell` is followed now and still has more than FOLLOW_LEAD_MS of its window left. */
 export const waits = (fell: number, now: number): boolean => fell > 0 && now - fell <= FOLLOW_WINDOW_MS - FOLLOW_LEAD_MS;
 
+/** The `git log` arguments that list every file a first-parent commit of `repo`'s HEAD deleted in the follow window, for parseDeletions. */
+export function deletionArgs(repo: string, now: number): string[] {
+  return ["-C", repo, "log", "HEAD", "--first-parent", "--diff-filter=D", "--no-renames", `--since-as-filter=${new Date(now - FOLLOW_WINDOW_MS).toISOString()}`,
+    "--format=%x1e%ct", "--name-only"];
+}
+
 /**
- * The newest time each path left HEAD's first-parent history, from `git log --first-parent --diff-filter=D --format=%x1e%ct --name-only`.
- * git lists the newest commit first, so the first time a path shows is the one kept.
+ * The newest time each path left HEAD's first-parent history, from `deletionArgs`. git lists the newest commit first, so the first time a
+ * path shows is the one kept. A `repo` name keys each path as `<repo>:<path>`, the form a sibling ref takes, as sieun-pi's deletions are read.
  */
-export function parseDeletions(text: string): Map<string, number> {
+export function parseDeletions(text: string, repo?: string): Map<string, number> {
   const out = new Map<string, number>();
   for (const record of text.split("\x1e").slice(1)) {
     const [head = "", ...files] = record.split("\n");
     const at = Number(head.trim()) * 1000;
     if (!Number.isFinite(at) || at <= 0) continue;
-    for (const file of files.map(line => line.trim()).filter(Boolean)) if (!out.has(file)) out.set(file, at);
+    for (const file of files.map(line => line.trim()).filter(Boolean).map(line => repo ? `${repo}:${line}` : line)) if (!out.has(file)) out.set(file, at);
   }
   return out;
 }
 
 /**
  * Dates each undated ref (wiki-health's missing ones, with no `since` and no time in `modified`) by the commit that took its path off HEAD, so
- * a page whose cited file was deleted gets the same follow window as one whose cited file changed. wiki-health resolves a bare ref under the
- * repo root, the wiki content folder or an app folder, and a folder ref names every file under it, so a deleted path matches when it is the
- * ref, ends with `/<ref>`, or sits under the folder. A ref no deletion matches, such as a path that never existed, stays undated and counts
- * at once. On 10-27 0f56a96354 (07:33:49Z) and 263f8054be (08:36:10Z) deleted files 9 pages cite, and the 07:34Z and 08:35Z runs read
- * wiki_problems 3 and 6 off target from them within 2 min of each commit.
+ * a page whose cited file was deleted gets the same follow window as one whose cited file changed. `deleted` holds auto-sns-agent's paths
+ * bare and sieun-pi's as `sieun-pi:<path>` (parseDeletions). A `sieun-pi:` ref resolves only at that repo's root, so it matches a sieun-pi
+ * path that is the ref or sits under its folder. wiki-health resolves a bare ref under the repo root, the wiki content folder, an app folder
+ * or, for a `<code>` path, any sibling repo and its `components/<name>/`, and a folder ref names every file under it, so a deleted path of
+ * either repo matches when it is the ref, ends with `/<ref>`, or sits under the folder. A ref no deletion matches, such as a path that never
+ * existed, stays undated and counts at once. On 10-27 0f56a96354 (07:33:49Z) and 263f8054be (08:36:10Z) deleted files 9 pages cite, and the
+ * 07:34Z and 08:35Z runs read wiki_problems 3 and 6 off target from them within 2 min of each commit. Until 11-29 only auto-sns-agent's
+ * deletions were read, so when sieun-pi 0b4977b2 (17:28:13Z) deleted apps/chat/server/duty-items.ts and
+ * apps/chat/web/src/lib/api/shared/chat-duties.ts, the 17:31Z run counted 3 pages citing them as bare refs at once.
  */
 export function dateMissingRefs(pages: readonly StalePage[], deleted: ReadonlyMap<string, number>): StalePage[] {
   const leftAt = (ref: string): number | undefined => {
-    const bare = ref.replace(/(?::\d+(?:-\d+)?|::[\w$.-]+)$/, "").replace(/\/+$/, "");
+    const pi = piRef(ref);
+    const bare = pi ? `sieun-pi:${pi.path}` : ref.replace(/(?::\d+(?:-\d+)?|::[\w$.-]+)$/, "").replace(/\/+$/, "");
     let newest: number | undefined;
-    for (const [file, at] of deleted)
-      if (file === bare || file.endsWith(`/${bare}`) || file.startsWith(`${bare}/`) || file.includes(`/${bare}/`)) newest = Math.max(newest ?? 0, at);
+    for (const [key, at] of deleted) {
+      const file = pi ? key : key.replace(/^sieun-pi:/, "");
+      const hit = file === bare || file.startsWith(`${bare}/`) || (!pi && (file.endsWith(`/${bare}`) || file.includes(`/${bare}/`)));
+      if (hit) newest = Math.max(newest ?? 0, at);
+    }
     return newest;
   };
   return pages.map(page => ({ ...page, staleRefs: page.staleRefs.map(ref => {
@@ -780,10 +794,12 @@ export async function measureDream(deps: DreamDeps, lastRuns: readonly DutyRunRe
 
   const listed = health && (() => { try { return parseStale(health.stale); } catch (error) { return fail("wiki-health.mjs stale", error); } })();
   const undated = listed?.some(page => page.staleRefs.some(ref => ref.since === undefined && !Number.isFinite(Date.parse(ref.modified))));
+  const deletions = (name: "auto-sns-agent" | "sieun-pi", repo: string): Promise<Map<string, number>> =>
+    deps.exec("git", deletionArgs(repo, now), { cwd: repo, timeoutMs: GIT_TIMEOUT_MS })
+      .then(text => parseDeletions(text, name === "sieun-pi" ? name : undefined))
+      .catch(error => { fail(`git log ${name} deletions`, error); return new Map<string, number>(); });
   const datedWiki = listed && undated
-    ? await deps.exec("git", ["-C", deps.repos.wiki, "log", "HEAD", "--first-parent", "--diff-filter=D", "--no-renames", `--since-as-filter=${new Date(now - FOLLOW_WINDOW_MS).toISOString()}`,
-      "--format=%x1e%ct", "--name-only"], { cwd: deps.repos.wiki, timeoutMs: GIT_TIMEOUT_MS })
-      .then(text => dateMissingRefs(listed, parseDeletions(text))).catch(error => { fail("git log deletions", error); return listed; })
+    ? dateMissingRefs(listed, new Map((await Promise.all([deletions("auto-sns-agent", deps.repos.wiki), deletions("sieun-pi", deps.repos.pi)])).flatMap(map => [...map])))
     : listed;
   const stalePages = datedWiki && await dateRemovedRefs(datedWiki, now, (ref, after) =>
     deps.exec("git", removalArgs(deps.repos[ref.repo], ref, after), { cwd: deps.repos[ref.repo], timeoutMs: GIT_TIMEOUT_MS })
