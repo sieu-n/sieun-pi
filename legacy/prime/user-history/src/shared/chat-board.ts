@@ -1050,8 +1050,15 @@ export const approvesTarget = (reply: string, todoText: string, target: string):
  */
 export const approvedTodo = (todo: Pick<OwnerTodo, "answeredBy" | "reply" | "done" | "choices"> & Partial<Pick<OwnerTodo, "text">>, target = ""): boolean => {
   if (todo.answeredBy !== "owner" || !todo.reply?.trim() || !todo.done) return false;
-  return approvesTarget(todo.reply, todo.text ?? "", target) ?? (tapsFirstChoice(todo.reply, todo.choices ?? []) || approves(todo.reply, todo.choices ?? []));
+  return approvesTarget(todo.reply, todo.text ?? "", target) ?? (tapsFirstChoice(todo.reply, todo.choices ?? []) || approves(todo.reply, todo.choices ?? []) || ordersSend(todo.reply, todo.choices ?? []));
 };
+/**
+ * A typed answer that opens by ordering the send to someone ("send Chris what to do", devops guy's t24 on 11-30), with nothing that holds it
+ * back. "send me the draft first" asks for a draft, so a send to me or us is no go.
+ */
+const SEND_ORDER = /^\s*(?:pls\s+|please\s+)?send\s+(?!(?:me|us|it\s+to\s+me)\b)\S/i;
+const ordersSend = (reply: string, choices: readonly string[]): boolean =>
+  !choices.includes(reply.trim()) && SEND_ORDER.test(reply) && !HOLD.test(reply);
 /*
  * Staging needs no go (owner 10-12, after a chat asked to land 32b to staging: "bro never fucking ask me for any confirmation to deploy to staging
  * ever again"). A step whose target is staging only, by its text, is exempt even when the chat marked it: it names staging, dev/sieun, dev/sieun-mac, the old sieun/dev or a dev

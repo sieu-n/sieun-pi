@@ -30,7 +30,34 @@ const SERVICE_WAIT_MS = 10_000;
 
 type Todos = { todos: OwnerTodo[]; source: string } | { reason: string; source?: string };
 
-async function liveTodos(chat: string, dataDir: string, remote: () => Promise<ChatService | null>): Promise<Todos> {
+/**
+ * The apps/chat server a pi-host durable thread's board lives on (PI_HOST_CHAT_URL, else 127.0.0.1:5184), read at
+ * `api/threads/<thread>/board` when neither the chat host nor the local file has the board. On 11-30 devops guy's t24 was answered there, and
+ * OWNER_OK=76b58e4d-.../t24 was refused with "has no readable board in .../browser-chat-pi/boards".
+ */
+export const piHostChatUrl = (): string => (process.env.PI_HOST_CHAT_URL || "http://127.0.0.1:5184").replace(/\/+$/, "");
+
+/** Within the send guard's 15 s limit after SERVICE_WAIT_MS; a box with no apps/chat refuses the connection at once. */
+const PI_HOST_WAIT_MS = 3_000;
+
+async function piHostTodos(chat: string, piChat: string | null): Promise<{ todos: OwnerTodo[]; source: string } | null> {
+  if (!piChat) return null;
+  try {
+    const response = await fetch(`${piChat}/api/threads/${encodeURIComponent(chat)}/board`, { signal: AbortSignal.timeout(PI_HOST_WAIT_MS) });
+    if (!response.ok) return null;
+    const board = ((await response.json()) as { board?: { todos?: OwnerTodo[] } | null }).board;
+    return board ? { todos: board.todos ?? [], source: `the pi-host thread board on ${piChat}` } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function liveTodos(chat: string, dataDir: string, remote: () => Promise<ChatService | null>, piChat: string | null): Promise<Todos> {
+  const read = await chatTodos(chat, dataDir, remote);
+  return "reason" in read ? (await piHostTodos(chat, piChat)) ?? read : read;
+}
+
+async function chatTodos(chat: string, dataDir: string, remote: () => Promise<ChatService | null>): Promise<Todos> {
   let fallback = "";
   try {
     const service = await remote();
@@ -51,11 +78,11 @@ async function liveTodos(chat: string, dataDir: string, remote: () => Promise<Ch
   }
 }
 
-export async function ownerOk(token: string, target = "", dataDir: string = chatDataDir(), remote: () => Promise<ChatService | null> = () => remoteChatService()): Promise<OwnerOk> {
+export async function ownerOk(token: string, target = "", dataDir: string = chatDataDir(), remote: () => Promise<ChatService | null> = () => remoteChatService(), piChat: string | null = piHostChatUrl()): Promise<OwnerOk> {
   const parts = token.trim().match(/^([\w-]+)\/([\w-]+)$/);
   if (!parts) return { ok: false, reason: `"${token}" is not <chat id>/<todo id>.` };
   const [, chat, id] = parts;
-  const read = await liveTodos(chat!, dataDir, remote);
+  const read = await liveTodos(chat!, dataDir, remote, piChat);
   if ("reason" in read) return { ok: false, ...read };
   const { todos, source } = read;
   const refuse = (reason: string): OwnerOk => ({ ok: false, reason: `${reason} (read from ${source})`, source });
