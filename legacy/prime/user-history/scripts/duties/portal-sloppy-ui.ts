@@ -27,7 +27,7 @@ import { BoxBrowser } from "./box-browser.ts";
  * call costs at most $0.0005 of the $0.01 test credit, which goes with the org.
  * The org is deleted at the end, and Clerk's organization.deleted makes staging Convex drop its rows (convex/org/mirror.ts). A run also deletes
  * orgs an earlier run left behind (ORG_NAME, older than LEFTOVER_MS).
- * It counts sloppy_ui_spots, the spots that break the owner's p22, p26 and p50 rules (`classify`), with n the page visits it read. A run that never
+ * It counts sloppy_ui_spots, the spots that break the owner's p22, p26, p50 and p77 rules (`classify`), with n the page visits it read. A run that never
  * signed in or read no page writes no metric and a source_error item, so it reads not measured. SLOPPY_UI_BASE points it at another portal,
  * such as the local dev portal https://us-metal02-dev.tail0c093d.ts.net:15175, which uses the same Clerk instance. Each spot also goes to
  * SPOTS_FILE (default ~/work/api-portal/sloppy-ui/duty/latest.json) with its page screenshot under ~/work/api-portal/sloppy-ui/duty/<run>/.
@@ -44,7 +44,8 @@ const SHOT_KEEP_MS = 7 * 86_400_000;
 const CLERK = "https://api.clerk.com/v1";
 
 export type State = "empty" | "low_balance" | "failed_call" | "after_failed_call" | "no_key";
-export type SpotKind = "raw_error" | "url_text" | "money_decimals" | "explainer_caption" | "red_box" | "off_style_button" | "off_style_card" | "policy_note";
+export type SpotKind = "raw_error" | "url_text" | "money_decimals" | "explainer_caption" | "red_box" | "off_style_button" | "off_style_card" | "policy_note"
+  | "describe_fill_box";
 
 /** A color the page computed, as 0-255 channels and alpha 0-1 (the browser converts oklch and color-mix through a canvas). */
 export type Rgba = [number, number, number, number];
@@ -106,6 +107,14 @@ export const POLICY_NOTE: readonly RegExp[] = [
   /\b(?:ask for (?:more|a higher|an increase)|request (?:more|a higher|an increase)|contact (?:us|support|sales)|talk to (?:us|sales)|get in touch|reach out)\b/i,
   /^(?:need more|questions)\?$/i,
 ];
+/** A box that turns a typed sentence into a form's values. The owner, #1128-api-portal-v2-dev p77 (mx22zc0k, 11-30), on the platform page
+ *  picker's sparkle "Describe what you need" box with its "Fill the form" button: "이 개 병신같은거 싹 지워". A page starts at its fields. */
+export const DESCRIBE_FILL: readonly RegExp[] = [
+  /\bdescribe (?:what|who) (?:you|they)\b/i,
+  /\bdescribe (?:the |your )?(?:creators|people|accounts|segment|list|audience|call|endpoint)\b/i,
+  /\bfill (?:in |out )?the form\b/i,
+  /\b(?:in|with) (?:a|one) sentence\b/i,
+];
 const NOTE_WORDS = 40;
 /** An HTTP method badge in the endpoint lists, whose red DELETE is no error state. */
 const METHOD_BADGE = /^(?:GET|POST|PUT|PATCH|DELETE)$/;
@@ -153,11 +162,15 @@ export function classify(read: PageRead, page: string, state: State, shot?: stri
     if (!t.control && !METHOD_BADGE.test(t.own) && isRedPink(t.color) && hsl(t.color)[2] < 0.7) add("red_box", `red text: ${t.full || t.own}`);
     const note = words(t.full) <= NOTE_WORDS ? t.full || t.own : t.own;
     if (!t.data && POLICY_NOTE.some(re => re.test(note))) add("policy_note", note);
+    if (!t.data && DESCRIBE_FILL.some(re => re.test(note))) add("describe_fill_box", note);
   }
   for (const box of read.boxes) {
     if (box.text && !METHOD_BADGE.test(box.text) && (isRedPink(box.bg) || (box.borderWidth >= 1 && isRedPink(box.border)))) add("red_box", box.text);
   }
-  for (const button of read.buttons) if (button.look && !button.shared && button.text) add("off_style_button", button.text);
+  for (const button of read.buttons) {
+    if (button.look && !button.shared && button.text) add("off_style_button", button.text);
+    if (DESCRIBE_FILL.some(re => re.test(button.text))) add("describe_fill_box", button.text);
+  }
   for (const card of read.cards) add("off_style_card", card.text);
   return [...found.values()];
 }

@@ -121,3 +121,14 @@ test("a run that read no page writes no metric and a source_error, so it reads n
   assert.equal(met.n, 2);
   assert.equal(met.flagged?.[0]?.kind, "sloppy_ui");
 });
+
+test("the describe-and-fill box on the old platform page picker is a spot, and the picker's own fields are none (owner p77 mx22zc0k)", () => {
+  const page = (more: Partial<PageRead>) => classify(read(more), "/dashboard/api/instagram", "empty").map(spot => `${spot.kind}: ${spot.text}`);
+  assert.deepEqual(page({
+    texts: [text("Describe what you need", { tag: "label", size: 12 }), text("Platform", { size: 12 }), text("What to get", { tag: "legend", size: 12 })],
+    buttons: [{ text: "Fill the form", cls: "btn btn-secondary", look: true, shared: true }],
+  }).sort(), ["describe_fill_box: Describe what you need", "describe_fill_box: Fill the form"]);
+  assert.deepEqual(page({ texts: [text("Describe the creators you want in a sentence.", { color: ROSE })] }).filter(s => s.startsWith("describe")),
+    ["describe_fill_box: Describe the creators you want in a sentence."]);
+  assert.deepEqual(page({ texts: [text("Fill in handle."), text("Profile and details")], buttons: [{ text: "Run · $0.0005", cls: "btn", look: true, shared: true }] }), []);
+});
