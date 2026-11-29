@@ -1,11 +1,11 @@
 // scripts/release-checks.mjs on a temp git repo: a failed check names each failing file and the commit of the range that last changed it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { baseOf, changedTests, check, CheckFailed, parsers, rangeOf } from "../scripts/release-checks.mjs";
+import { baseOf, changedTests, check, CheckFailed, checkTests, parsers, rangeOf } from "../scripts/release-checks.mjs";
 
 const dirs = [];
 after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
@@ -64,4 +64,26 @@ test("the changed tests are the ones that reach a file changed in the range, in 
   assert.equal(baseOf(repo, first, second), first);
   assert.equal(baseOf(repo, second, first), null);
   assert.equal(baseOf(repo, undefined, second), null);
+});
+
+test("a failed test run lists every file that failed alone with its commit, and every file that passed alone", async () => {
+  const { repo, first, second } = repoWithTwoCommits();
+  symlinkSync(join(import.meta.dirname, "../node_modules"), join(repo, "node_modules"));
+  const app = join(repo, "app");
+  writeFileSync(join(app, "test/always.test.mjs"), 'import { test } from "node:test";\ntest("always fails", () => { throw new Error("no"); });\n');
+  writeFileSync(join(app, "test/once.test.mjs"), 'import { existsSync, writeFileSync } from "node:fs";\nimport { test } from "node:test";\n' +
+    'test("fails on its first run", () => { if (!existsSync("ran-once")) { writeFileSync("ran-once", ""); throw new Error("first run"); } });\n');
+  writeFileSync(join(app, "test/ok.test.mjs"), 'import { test } from "node:test";\ntest("passes", () => {});\n');
+  const suite = { name: "suite", cwd: app, env: process.env, tree: repo, repo, range: rangeOf(first, second), scope: ["app"] };
+  await assert.rejects(checkTests({ ...suite, tests: ["test/always.test.mjs", "test/once.test.mjs", "test/ok.test.mjs"] }), error => {
+    assert.ok(error instanceof CheckFailed);
+    assert.deepEqual(error.failing, ["test/always.test.mjs"]);
+    assert.match(error.message, new RegExp(`^suite failed for ${suite.range}\\. 1 test file\\(s\\) failed alone:\n` +
+      `  app/test/always\\.test\\.mjs always fails\n    not changed in ${suite.range}, so a file it reads changed\n` +
+      `1 test file\\(s\\) failed beside the other files and passed alone:\n  app/test/once\\.test\\.mjs passed alone\n` +
+      `Commits of ${suite.range} under app:\n  ${second.slice(0, 7)}\\S* a becomes a string$`));
+    return true;
+  });
+  rmSync(join(app, "ran-once"));
+  await checkTests({ ...suite, tests: ["test/once.test.mjs", "test/ok.test.mjs"] });
 });

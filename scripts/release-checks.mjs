@@ -8,9 +8,12 @@ import { spawn, spawnSync } from "node:child_process";
 import { relative, resolve } from "node:path";
 import { testsFor } from "./release-chat-scope.mjs";
 
-/** A check that failed: `message` names each failing file and its commit, `failing` lists the files as the check's own working directory sees them. */
+/**
+ * A check that failed. `message` names each failing file and its commit, `failing` lists the files as the check's own working directory
+ * sees them, `files` holds the message's lines per file and `commits` its closing list of the range's commits, empty when each file changed.
+ */
 export class CheckFailed extends Error {
-  constructor(message, failing) { super(message); this.failing = failing; }
+  constructor(message, failing, files = [], commits = []) { super(message); Object.assign(this, { failing, files, commits }); }
 }
 
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -72,15 +75,16 @@ function failure({ name, status, output, parse, cwd, tree, repo, range, scope })
     const seen = files.get(path);
     if (seen) seen.more++; else files.set(path, { line, what, more: 0 });
   }
-  const lines = [`${name} failed (${status}) for ${range}${files.size ? `, in ${files.size} file(s):` : "; its output above names no file."}`];
+  const head = `${name} failed (${status}) for ${range}${files.size ? `, in ${files.size} file(s):` : "; its output above names no file."}`;
+  const lines = [];
   let unchanged = !files.size;
   for (const [path, { line, what, more }] of files) {
     const last = git(repo, ["log", "-1", "--format=%h %s", range, "--", path]);
     if (!last) unchanged = true;
     lines.push(`  ${path}${line ? `:${line}` : ""} ${what}${more ? ` (and ${more} more)` : ""}`, `    ${last ? `last changed by ${last}` : `not changed in ${range}, so a file it reads changed`}`);
   }
-  if (unchanged) lines.push(`Commits of ${range} under ${scope.join(", ")}:`, ...git(repo, ["log", "--format=%h %s", range, "--", ...scope]).split("\n").map(line => `  ${line}`));
-  return new CheckFailed(lines.join("\n"), [...files.keys()].map(path => relative(cwd, resolve(tree, path))));
+  const commits = unchanged ? [`Commits of ${range} under ${scope.join(", ")}:`, ...git(repo, ["log", "--format=%h %s", range, "--", ...scope]).split("\n").map(line => `  ${line}`)] : [];
+  return new CheckFailed([head, ...lines, ...commits].join("\n"), [...files.keys()].map(path => relative(cwd, resolve(tree, path))), lines, commits);
 }
 
 /**
@@ -111,21 +115,25 @@ export function check({ name, command, args, cwd, env, parse, tree, repo, range,
  * core, 79 on us-metal02, pi-host's suite passed 8 GiB in 11 s on 11-25, and at 16 its 325 tests took 168 to 360 s.
  * A file that fails beside the others runs once more alone, and only a file that fails alone too fails the check: on 11-29 at a load of 300
  * apps/chat's drain, for-you and request-late tests failed among 223 files and passed alone a minute later
- * (~/work/p457-loud-checks/a/apps-chat-alone.tsv). The log names each file that passed only alone.
+ * (~/work/p457-loud-checks/a/apps-chat-alone.tsv). The failure's last lines list every file that failed alone, with its commit, and every
+ * file that passed alone, so a reader needs no log; a run in which every such file passed alone prints that list and passes.
  */
 export async function checkTests({ tests, name, ...rest }) {
   const run = (files, title) => check({ ...rest, name: title, command: "node", parse: parsers.nodeTest,
     args: ["--import", "tsx", "--test", "--test-force-exit", "--test-concurrency=16", ...(files.length === 1 ? ["--test-isolation=none"] : []), ...files] });
   try { await run(tests, name); } catch (error) {
     if (!(error instanceof CheckFailed) || tests.length === 1 || !error.failing.length) throw error;
-    const failed = [];
+    const inRepo = file => relative(rest.tree, resolve(rest.cwd, file));
+    const failed = [], passed = [];
     for (const file of error.failing) {
-      try { await run([file], `${name}, ${file} alone`); } catch (again) {
+      try { await run([file], `${name}, ${file} alone`); passed.push(`  ${inRepo(file)} passed alone`); } catch (again) {
         if (!(again instanceof CheckFailed)) throw again;
-        failed.push(again);
+        failed.push(again.files.length ? again : new CheckFailed("", [file], [`  ${inRepo(file)} failed alone, and its output above names no test`], again.commits));
       }
     }
-    if (failed.length) throw new CheckFailed(failed.map(each => each.message).join("\n"), failed.flatMap(each => each.failing));
-    process.stderr.write(`${name}: ${error.failing.join(", ")} failed beside the other files and passed alone\n`);
+    const passedAlone = passed.length ? [`${passed.length} test file(s) failed beside the other files and passed alone:`, ...passed] : [];
+    if (!failed.length) { process.stderr.write(`${name} passes. ${passedAlone.join("\n")}\n`); return; }
+    throw new CheckFailed([`${name} failed for ${rest.range}. ${failed.length} test file(s) failed alone:`, ...failed.flatMap(each => each.files), ...passedAlone,
+      ...(failed.find(each => each.commits.length)?.commits ?? [])].join("\n"), failed.flatMap(each => each.failing));
   }
 }
