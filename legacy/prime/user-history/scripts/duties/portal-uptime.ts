@@ -25,10 +25,10 @@ import { type Refusal, type SearchProbe, readRefusals, refusalVerdict, searchVer
  * It also makes one free signed-out GET of https://api.virev.ai/openapi.json as a second view that does not depend on Convex.
  * It makes one more signed-out GET of https://api.virev.ai/docs, because board goal p110 put the public docs on the same Scalar reference as
  * /dashboard/docs and this duty keeps it there (owner rule c110). A failed GET counts into probes_down_now. A page that is not Scalar counts only
- * once main's docs route renders ApiDocsExplorer (DOCS_ROUTE, read from GitHub), because before the portal promote that carries p110 prod serves
+ * once main's docs route renders ApiDocsExplorer (DOCS_ROUTE, read with repoFile), because before the portal promote that carries p110 prod serves
  * the hand-built page by design: from 10-29 to 10-30 main stayed at 416fae9ac8 while staging had the Scalar docs, and probes_down_now read 1
  * for four runs with no outage. Until then the run gives a public_docs_pending row that is not counted.
- * It reads the api-portal env files apps/api-portal/.env and .env.staging from GitHub at main (what prod runs) and dev/sieun (what the next
+ * It reads the api-portal env files apps/api-portal/.env and .env.staging with repoFile at main (what prod runs) and dev/sieun (what the next
  * promote ships) and counts the key names staging has and prod lacks. Each deploy decrypts its tier's blob (scripts/repo/env/vercel-blobs.mjs),
  * so a staging-only key is a value prod code runs without, as BATCH_WORKER_SECRET is on main on 10-18 (board p9). Key names only, never values.
  * For main, prod's side is the .env the live prod Vercel blob was pushed from, found by the blob's `dotenvx-blob sha256:` comment
@@ -75,7 +75,7 @@ export function authVerdict(auth: AuthCheck, at: number): { down: number; flag?:
 }
 /** The public docs route in auto-sns-agent; main ships the Scalar docs when this file renders ApiDocsExplorer. */
 export const DOCS_ROUTE = "apps/api-portal/src/routes/(marketing)/docs/+page.svelte";
-/** Whether main's DOCS_ROUTE renders ApiDocsExplorer, or the error text when GitHub gave no file. */
+/** Whether main's DOCS_ROUTE renders ApiDocsExplorer, or the error text when repoFile read no file. */
 export type MainDocs = boolean | { error: string };
 /** The signed-out GET of PUBLIC_DOCS (its status, time, whether the page is Scalar, the fetch error when it got no answer) and what main ships. */
 export interface DocsCheck { status: number; ms: number; scalar: boolean; error?: string; main: MainDocs }
@@ -88,7 +88,7 @@ export function docsVerdict(docs: DocsCheck, at: number): { down: number; flag?:
   if (docs.status !== 200) return { down: 1, flag: { at, kind: "public_docs_scalar", excerpt: `public_docs_scalar: ${get} gave ${docs.error ?? `HTTP ${docs.status}`} after ${docs.ms} ms, so the public docs page is down.` } };
   if (docs.scalar) return { down: 0 };
   const saw = `HTTP 200 with no Scalar reference (neither ${SCALAR_MARKERS.map(marker => `"${marker}"`).join(" nor ")} in the HTML) after ${docs.ms} ms`;
-  if (typeof docs.main === "object") return { down: UNMEASURED, sourceError: true, flag: { at, kind: "source_error", excerpt: `GitHub gave no ${DOCS_ROUTE} at main (${docs.main.error}), so a prod /docs that is not Scalar (${saw}) cannot be called pending or down`.slice(0, 300) } };
+  if (typeof docs.main === "object") return { down: UNMEASURED, sourceError: true, flag: { at, kind: "source_error", excerpt: `repoFile read no ${DOCS_ROUTE} at main (${docs.main.error}), so a prod /docs that is not Scalar (${saw}) cannot be called pending or down`.slice(0, 300) } };
   if (!docs.main) return { down: 0, flag: { at, kind: "public_docs_pending", excerpt: `public_docs_pending: ${get} gave ${saw}. Main's ${DOCS_ROUTE} does not render ApiDocsExplorer yet, so prod /docs waits on the portal promote that carries p110 and is not counted.` } };
   return { down: 1, flag: { at, kind: "public_docs_scalar", excerpt: `public_docs_scalar: ${get} gave ${saw}, while main's ${DOCS_ROUTE} renders ApiDocsExplorer. Prod should serve the Scalar reference, so this is a regression or a promote that did not deploy; fix it on staging.` } };
 }
@@ -235,7 +235,7 @@ export const envKeys = (text: string): Set<string> =>
 export const parkedKeys = (text: string): Set<string> =>
   new Set([...text.matchAll(/^\s*#\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/gm)].map(match => match[1]!));
 
-/** The api-portal env files at one ref, or the error text when GitHub gave none. */
+/** The api-portal env files at one ref, or the error text when repoFile read none. */
 export type EnvFiles = Record<string, { prod: string; staging: string } | { error: string }>;
 /** The api-portal .env the live prod Vercel blob was pushed from, the .env.staging at the same commit, and that commit, or why none was found. */
 export type LiveProd = { ref: string; text: string; staging: string } | { error: string };
@@ -338,7 +338,7 @@ export function uptimeMetrics(answers: Answers, direct: { status: number; ms: nu
     if (!files || "error" in files) {
       envRead = false;
       sourceErrors++;
-      flagged.push({ at, kind: "source_error", excerpt: `GitHub gave no apps/api-portal/.env or .env.staging at ${ref}: ${files && "error" in files ? files.error : "not read"}`.slice(0, 300) });
+      flagged.push({ at, kind: "source_error", excerpt: `repoFile read no apps/api-portal/.env or .env.staging at ${ref}: ${files && "error" in files ? files.error : "not read"}`.slice(0, 300) });
       continue;
     }
     const liveText = ref === "main" && live && "text" in live ? live : undefined;
@@ -405,8 +405,41 @@ const ghOnce = (path: string, accept: string) => new Promise<string>((resolve, r
 });
 /** One gh api GET on sieu-n/auto-sns-agent, through the gh login, tried a second time when the first fails. */
 const ghApi = (path: string, accept: string) => ghOnce(path, accept).catch(() => ghOnce(path, accept));
-/** One file of sieu-n/auto-sns-agent at a ref. */
+/** One file of sieu-n/auto-sns-agent at a ref, from GitHub. */
 const githubRaw = (path: string, ref: string) => ghApi(`contents/${path}?ref=${encodeURIComponent(ref)}`, "application/vnd.github.raw");
+
+/** The local git name of a ref: a commit sha as it is, a branch name as its origin remote ref. */
+export const gitRev = (ref: string): string => /^[0-9a-f]{7,40}$/.test(ref) ? ref : `origin/${ref}`;
+/** One git command in `repo`, its stdout, or a rejection with git's stderr. */
+const git = (repo: string, args: string[]) => new Promise<string>((resolve, reject) => {
+  execFile("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: 1024 * 1024 }, (error, stdout, stderr) =>
+    error ? reject(new Error(String(stderr).trim().slice(-160) || error.message)) : resolve(stdout));
+});
+/** Whether a git error means the rev is not in the local repo, which a ref the box never fetched gives. */
+const revMissing = (error: unknown) => /invalid object name|unknown revision|bad revision|not a valid object name/.test(errorText(error));
+
+/**
+ * One file of auto-sns-agent at a ref, read from the box checkout's origin refs with `git show`, which needs no GitHub call or quota.
+ * Komodo's release-origin-push and the take-in fetch keep origin/dev/sieun and origin/main fresh. GitHub is read only when the rev is
+ * not in the checkout. On 11-30 01:27 KST a gh api read of .env.staging failed while other prechecks ran, and env_keys_staging_only read not measured.
+ */
+export async function repoFile(path: string, ref: string, repo = REPO, fallback = githubRaw): Promise<string> {
+  try { return await git(repo, ["show", `${gitRev(ref)}:${path}`]); }
+  catch (error) {
+    if (!revMissing(error)) throw new Error(`${path} at ${ref}: ${errorText(error)}`);
+    return fallback(path, ref);
+  }
+}
+
+/** The newest commits on a branch that changed `path`, newest first, from the checkout's origin refs, or from GitHub when the ref is missing. */
+export async function pathCommits(path: string, ref: string, count: number, repo = REPO): Promise<string[]> {
+  try { return (await git(repo, ["log", "--format=%H", `-n${count}`, gitRev(ref), "--", path])).split("\n").filter(Boolean); }
+  catch (error) {
+    if (!revMissing(error)) throw error;
+    const commits = JSON.parse(await ghApi(`commits?path=${path}&sha=${encodeURIComponent(ref)}&per_page=${count}`, "application/vnd.github+json")) as { sha: string }[];
+    return commits.map(commit => commit.sha);
+  }
+}
 
 /** How many past versions of dev/sieun's apps/api-portal/.env are tried against the live blob's fingerprint. */
 const LIVE_HISTORY = 20;
@@ -422,10 +455,9 @@ async function liveProdSource(env: EnvFiles): Promise<LiveProd> {
       const files = env[ref];
       if (files && "prod" in files && blobFingerprint(files.prod) === want) return { ref, text: files.prod, staging: files.staging };
     }
-    const commits = JSON.parse(await ghApi(`commits?path=apps/api-portal/.env&sha=${encodeURIComponent(DEV_REF)}&per_page=${LIVE_HISTORY}`, "application/vnd.github+json")) as { sha: string }[];
-    for (const { sha } of commits) {
-      const text = await githubRaw("apps/api-portal/.env", sha);
-      if (blobFingerprint(text) === want) return { ref: sha.slice(0, 10), text, staging: await githubRaw("apps/api-portal/.env.staging", sha) };
+    for (const sha of await pathCommits("apps/api-portal/.env", DEV_REF, LIVE_HISTORY)) {
+      const text = await repoFile("apps/api-portal/.env", sha);
+      if (blobFingerprint(text) === want) return { ref: sha.slice(0, 10), text, staging: await repoFile("apps/api-portal/.env.staging", sha) };
     }
     return { error: `no apps/api-portal/.env at main, ${DEV_REF} or its last ${LIVE_HISTORY} versions has sha256:${want}` };
   } catch (error) { return { error: errorText(error) }; }
@@ -488,11 +520,11 @@ async function main(): Promise<void> {
       const body = await response.json().catch(() => null) as { error?: { code?: string } } | null;
       return { status: response.status, ms: Date.now() - authStart, ...body?.error?.code ? { code: body.error.code } : {} };
     }, (error: unknown) => ({ status: 0, ms: Date.now() - authStart, error: errorText(error) }));
-  const main: MainDocs = await githubRaw(DOCS_ROUTE, "main").then(text => text.includes("ApiDocsExplorer"), (error: unknown) => ({ error: errorText(error) }));
+  const main: MainDocs = await repoFile(DOCS_ROUTE, "main").then(text => text.includes("ApiDocsExplorer"), (error: unknown) => ({ error: errorText(error) }));
   const docs: DocsCheck = { ...page, main };
   const env: EnvFiles = Object.fromEntries(await Promise.all(ENV_REFS.map(async ref => {
     try {
-      const [prod, staging] = await Promise.all([".env", ".env.staging"].map(file => githubRaw(`apps/api-portal/${file}`, ref)));
+      const [prod, staging] = await Promise.all([".env", ".env.staging"].map(file => repoFile(`apps/api-portal/${file}`, ref)));
       return [ref, { prod: prod!, staging: staging! }] as const;
     } catch (error) { return [ref, { error: errorText(error) }] as const; }
   })));

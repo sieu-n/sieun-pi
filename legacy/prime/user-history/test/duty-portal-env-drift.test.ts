@@ -1,8 +1,12 @@
 // Guards d1's env_keys_staging_only. On 2026-10-18 auto-sns-agent main's apps/api-portal/.env.staging had BATCH_WORKER_SECRET and its .env did
 // not, so prod's batch routes ran without the secret staging used (board p9), and no duty metric counted it.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { blobFingerprint, ENV_REFS, rowUptime, uptimeMetrics } from "../scripts/duties/portal-uptime.ts";
+import { blobFingerprint, ENV_REFS, pathCommits, repoFile, rowUptime, uptimeMetrics } from "../scripts/duties/portal-uptime.ts";
 
 const UP = [{ labels: { target: "crawler_health" }, value: 1 }, { labels: { target: "crawler_schema" }, value: 1 }, { labels: { target: "portal_openapi" }, value: 1 }];
 const ANSWERS = { up: UP, uptime: UP, age: UP.map(series => ({ ...series, value: 60 })), p90: [{ labels: { target: "portal_openapi" }, value: 400 }], lastDown: [] };
@@ -111,4 +115,28 @@ test("a target with no probe row in 24 h has no uptime series, so the duty flags
   const output = uptimeMetrics({ ...ANSWERS, uptime }, DIRECT, 0);
   assert.equal(output.metrics.probe_uptime_24h_pct, -1);
   assert.ok(output.flagged!.some(flag => flag.kind === "series_missing" && flag.excerpt.includes("crawler_health")));
+});
+
+// On 11-30 01:27 KST a gh api read of .env.staging failed and env_keys_staging_only read not measured, so the files come from the checkout's origin refs.
+test("repoFile reads a file at origin/<branch> and at a sha with git, and asks GitHub only when the ref is missing", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "portal-uptime-git-"));
+  try {
+    const run = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).trim();
+    run("init", "-q");
+    writeFileSync(join(repo, ".env.staging"), STAGING);
+    run("add", ".env.staging");
+    run("commit", "-qm", "one");
+    const sha = run("rev-parse", "HEAD");
+    run("update-ref", "refs/remotes/origin/dev/sieun", sha);
+    const asked: string[] = [];
+    const fallback = async (path: string, ref: string) => { asked.push(`${path}@${ref}`); return "from github"; };
+    assert.equal(await repoFile(".env.staging", "dev/sieun", repo, fallback), STAGING);
+    assert.equal(await repoFile(".env.staging", sha, repo, fallback), STAGING);
+    assert.deepEqual(await pathCommits(".env.staging", "dev/sieun", 20, repo), [sha]);
+    assert.deepEqual(asked, []);
+    assert.equal(await repoFile(".env.staging", "main", repo, fallback), "from github");
+    assert.deepEqual(asked, [".env.staging@main"]);
+    await assert.rejects(repoFile(".env", "dev/sieun", repo, fallback), /\.env at dev\/sieun/);
+    assert.equal(asked.length, 1);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
 });
