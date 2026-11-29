@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Architect
 
-Sketch types, function signatures, class shapes, and module boundaries with `not implemented` bodies and pseudocode. Pick a sketch from several candidates, then write code against it. If the code proves the sketch wrong, throw it out and redesign.
+Sketch types, function signatures, class shapes, and module boundaries with `not implemented` bodies and pseudocode. Pick a sketch from several candidates, then write code against it. If the code proves the sketch wrong, throw it out and redesign. The Outputs section at the end says which files a sketch is made of.
 
 ## Start
 

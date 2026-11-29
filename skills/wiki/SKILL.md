@@ -7,6 +7,7 @@ description: Use at session start, for every artifact you write, and to record o
 
 The wiki is our work written down as notes that must be true today.
 Query it before you re-derive a fact from code, and write what you learn back to it.
+Further down, this file has the sections HTTP for scripts and other tools, The page format, Reference map and Validation.
 
 One wiki serves every box at `https://us-metal02-dev.tail0c093d.ts.net:5184/wiki/<path>`.
 The engine is sieun-pi `apps/wiki`, the container `box-sieun-pi-wiki-1` of the Komodo Stack `box-sieun-pi` on us-metal02, which listens on loopback port 5176, and the apps/chat server on :5184 fronts it.

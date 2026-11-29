@@ -13,6 +13,7 @@ Both browsers take the same Playwright-style REPL globals, so the same code runs
 Aside has no Linux build, because aside.com/download offers only macOS and Windows and docs.aside.com/help/get-started names macOS 15.0 or later (checked 2026-10-27), and the Linux `aside` CLI only reaches a running Aside elsewhere.
 So the owner picked this split on 2026-10-27 (msg mvqbc3ep): his Aside on the Mac for pages that need his login, and the box's headful Chrome for pages with no login, such as local frontend checks.
 Never install Aside on a box or add a headless browser in place of the box Chrome (c177).
+Further down, this file has the sections Errors, Tab ownership, Site skills built into Aside, Outside sends, Which browser opens a page, Browser rules and Tests.
 
 ## Setup
 

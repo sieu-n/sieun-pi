@@ -9,6 +9,8 @@ An interrupted run sits `idle` and looks finished. Only a heartbeat or a message
 
 Resume the head session only. The head gets `continue` plus the list of its stopped runs, and it re-drives its children. Do not message the children too, because they would then work in parallel with a head that does not know they restarted.
 
+Further down, this file has the sections How a message goes, Hung runs and dead workers, Stopped subagents, Verify and Manual fallback.
+
 ## Run the script
 
 ```
