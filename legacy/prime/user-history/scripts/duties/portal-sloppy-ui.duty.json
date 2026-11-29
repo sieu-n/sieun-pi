@@ -1,0 +1,26 @@
+{
+  "name": "Portal UI stays clean",
+  "ownerWords": "these type of sloppy shitty UI. totally overhaul, remove. 철저하게 지워. make it your Duty.",
+  "goal": "Every signed-in page of api.virev.ai looks finished in the states a new customer hits first: an org with $0, an org with no API key, a run that was refused and a list with nothing in it. No page shows raw server text (JSON, an error code, \"Error:\" or a stack), a URL in its copy, or money with more than 2 decimals other than a listed per-call price. A low balance is caught before the run: the run button, or the line beside it, says what is short and tops up in place, and no failed row is written. Ordinary states such as no key, a low balance or nothing found get one quiet line or a button state, never a red or pink box. No muted explainer caption sits under an input or a title. Buttons and cards come from @virev/ui, each page has one clear highlight, and each flow finishes in place (owner p22 mx1tod0q and p26 mx1xxorj, #1128-api-portal-v2-dev, 11-29). The precheck makes a fresh $0 org on the staging Clerk instance, walks every rail page on staging-api.virev.ai in those states in the box Chrome, presses the run pages at $0 so nothing is charged, deletes the org and counts each spot that breaks these rules.",
+  "metrics": [
+    {
+      "key": "sloppy_ui_spots",
+      "label": "Sloppy UI spots on the signed-in portal pages (raw errors, URLs in copy, money past 2 decimals, explainer captions, red boxes for ordinary states, buttons or cards not from @virev/ui)",
+      "op": "<=",
+      "target": 0,
+      "unit": " spots",
+      "headline": true
+    }
+  ],
+  "precheck": {
+    "command": [
+      "node",
+      "--import",
+      "tsx",
+      "scripts/duties/portal-sloppy-ui.ts"
+    ],
+    "cwd": "../..",
+    "timeoutMs": 900000
+  },
+  "onMiss": "Start one job unless one is live on this metric: it removes every spot the run lists at its cause in auto-sns-agent apps/api-portal or packages/ui on dev/sieun, never by hiding the text from the check. The full list with page, state, kind, text and a full-page screenshot is in ~/work/api-portal/sloppy-ui/duty/latest.json, and the screenshots sit in the run's folder beside it. raw_error and url_text mean the page prints the server's message: map the error code to one plain line through the shared error map and drop the URL. A low balance gets caught before the run with checkoutShortfall from $lib/client/checkout.ts, so the run button or the line beside it tops up in place and no failed row is written. red_box on an ordinary state (no key, low balance, nothing found) becomes one quiet line or the button's state. money_decimals rounds to 2 decimals unless it is a per-call price. explainer_caption is deleted. off_style_button and off_style_card move to @virev/ui Button and Card (memory 'Shared parts in @virev/ui'). The job proves each fix on the local dev portal https://us-metal02-dev.tail0c093d.ts.net:15175 first (owner p11 mx1qr5vg) by running this precheck with SLOPPY_UI_BASE set to it and OUTPUT_FILE set, then lets the land carry it to staging (c50). If a spot is a false hit of the check itself, fix the rule in sieun-pi legacy/prime/user-history/scripts/duties/portal-sloppy-ui.ts with a case in test/duty-portal-sloppy-ui.test.ts and release it with node scripts/release-chat.mjs <sha> --no-kickstart. A source_error item means the walk did not sign in or read a page: run the precheck by hand with OUTPUT_FILE from the chat release's legacy/prime/user-history, and fix the sign-in or the page read. Prod waits on the owner's approval of v2 (p47 mwwloz23), so the job ends at staging. All on target: end the turn with no message."
+}

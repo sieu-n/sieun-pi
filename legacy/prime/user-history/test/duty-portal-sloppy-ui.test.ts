@@ -1,0 +1,104 @@
+// Guards the "Portal UI stays clean" rules from the owner's #1128-api-portal-v2-dev p26 (mx1xxorj, 11-29): the local Email finder showed a red
+// "Failed" row, a pink box with "Balance $0.0000, but this costs $0.0500. Top up at http://localhost:5175/settings/billing" and the caption
+// "Checks linked sites, sibling accounts and a web search. Up to 30 s." under its input. The fixtures are that page's reads of 11-29.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { classify, railPages, sloppyOutput, type PageRead, type Rgba, type TextRead } from "../scripts/duties/portal-sloppy-ui.ts";
+
+const INK: Rgba = [17, 17, 20, 1];
+const MUTED: Rgba = [107, 107, 117, 1];
+const ROSE: Rgba = [190, 18, 60, 1];
+const PINK_BG: Rgba = [255, 228, 230, 1];
+const NONE: Rgba = [0, 0, 0, 0];
+const text = (own: string, more: Partial<TextRead> = {}): TextRead =>
+  ({ own, full: own, tag: "p", cls: "", color: INK, size: 13, control: false, row: false, under: false, heading: false, ...more });
+const read = (more: Partial<PageRead>): PageRead => ({ url: "https://x/playground/email-finder", texts: [], boxes: [], buttons: [], cards: [], ...more });
+const kinds = (page: PageRead) => classify(page, "/playground/email-finder", "low_balance").map(spot => `${spot.kind}: ${spot.text}`);
+
+test("the owner's Email finder read gives each spot he named, and the run button's price gives none", () => {
+  const raw = "Balance $0.0000, but this costs $0.0500. Top up at http://localhost:5175/settings/billing";
+  const spots = kinds(read({
+    texts: [
+      text("Find emails · $0.05", { tag: "button", control: true }),
+      text("Checks linked sites, sibling accounts and a web search. Up to 30 s.", { color: MUTED, size: 12, under: true }),
+      text("Failed", { tag: "span", color: ROSE, size: 11, row: true }),
+      text(raw, { color: ROSE }),
+    ],
+    boxes: [{ text: `${raw} Add $10`, tag: "div", cls: "rounded-lg border bg-rose-soft", bg: PINK_BG, border: NONE, borderWidth: 0 }],
+  }));
+  assert.deepEqual(spots.sort(), [
+    "explainer_caption: Checks linked sites, sibling accounts and a web search. Up to 30 s.",
+    `money_decimals: ${raw}`,
+    `red_box: ${raw} Add $10`,
+    "red_box: red text: Failed",
+    `red_box: red text: ${raw}`,
+    `url_text: ${raw}`,
+  ].sort());
+});
+
+test("raw server text is caught as JSON, an Error: line, an HTTP status and an API error code", () => {
+  for (const own of ['{"error":{"code":"payment_required"}}', "Error: fetch failed", "HTTP 402", "insufficient_balance", "[object Object]", "undefined", "Not billed (409)."]) {
+    assert.deepEqual(kinds(read({ texts: [text(own)] })).map(spot => spot.split(":")[0]), ["raw_error"], own);
+  }
+  assert.deepEqual(kinds(read({ texts: [text("Account details"), text("web_profile_info")] })), [], "a plain label and an endpoint id are no error");
+});
+
+test("a listed per-call price and a button price keep their decimals; a balance and zeros past the cents do not", () => {
+  const prices = ["$0.0005 per call", "$0.0005 per 12 results", "$0.0004 a creator over 1M", "+$0.0005", "Adds $0.0005.", "$0.40 / 1k results"];
+  assert.deepEqual(kinds(read({ texts: [...prices.map(own => text(own)), text("Search · $0.001", { control: true })] })), []);
+  assert.deepEqual(kinds(read({ texts: [text("Spent $0.0010 today")] })), ["money_decimals: Spent $0.0010 today"]);
+  assert.deepEqual(kinds(read({ texts: [text("Search · $0.0010", { control: true }), text("Adds $0.0500.")] })),
+    ["money_decimals: Search · $0.0010", "money_decimals: Adds $0.0500."]);
+});
+
+test("a red DELETE method badge and a URL in a creator's own bio in the result view are no spots", () => {
+  assert.deepEqual(kinds(read({ texts: [text("DELETE", { color: ROSE }), text("Sign up: https://h.163.com/h5", { data: true })],
+    boxes: [{ text: "DELETE", tag: "span", cls: "", bg: PINK_BG, border: NONE, borderWidth: 0 }] })), []);
+});
+
+test("a caption counts only when it is muted, under an input or title and over 8 words", () => {
+  const long = "Checks linked sites, sibling accounts and a web search. Up to 30 s.";
+  assert.deepEqual(kinds(read({ texts: [text(long, { color: MUTED, under: false })] })), [], "not under an input or title");
+  assert.deepEqual(kinds(read({ texts: [text(long, { color: INK, under: true })] })), [], "body ink, not muted");
+  assert.deepEqual(kinds(read({ texts: [text("Up to 30 s.", { color: MUTED, under: true })] })), [], "short");
+  assert.deepEqual(kinds(read({ texts: [text(long, { color: MUTED, under: true, row: true })] })), [], "a row of data");
+});
+
+test("a shared button, a toggle and a ghost link pass; a filled button no shared part drew counts, and so does a bordered card without data-card", () => {
+  const spots = kinds(read({
+    buttons: [
+      { text: "Run", cls: "btn btn-primary", look: true, shared: true },
+      { text: "Instagram", cls: "inline-flex h-8", look: true, shared: true },
+      { text: "Docs", cls: "underline", look: false, shared: false },
+      { text: "Account details", cls: "flex cursor-pointer items-start gap-3 rounded-lg border", look: true, shared: false },
+    ],
+    cards: [{ text: "Instagram TikTok YouTube Thorough $0.05", cls: "rounded-xl border p-5" }],
+  }));
+  assert.deepEqual(spots, ["off_style_button: Account details", "off_style_card: Instagram TikTok YouTube Thorough $0.05"]);
+});
+
+test("a red or pink box counts, a blue or grey one does not", () => {
+  const box = (bg: Rgba, border: Rgba = NONE, borderWidth = 0) => ({ text: "No API key yet", tag: "div", cls: "", bg, border, borderWidth });
+  assert.equal(kinds(read({ boxes: [box(PINK_BG)] })).length, 1);
+  assert.equal(kinds(read({ boxes: [box(NONE, ROSE, 1)] })).length, 1);
+  assert.equal(kinds(read({ boxes: [box([224, 242, 254, 1]), box([244, 244, 245, 1], [228, 228, 231, 1], 1)] })).length, 0);
+});
+
+test("railPages reads v1 and v2 rows, the explorer's queries and one page per v2 network", () => {
+  const rows = "const EXPLORER = '/dashboard/explorer';\nsearch: { href: `${EXPLORER}?find=1` },\nhref: `${EXPLORER}?ask=1`,\n" +
+    "page('/keys', 'API keys', icon('keys'), ['/keys', '/dashboard/keys']),\n{ href: '/dashboard', label: 'Home' },\npage('/playground/email-finder', 'Email finder', icon('email')),";
+  const catalog = "export const V2_PLATFORMS = [\n\t{\n\t\tid: 'instagram',\n\t\tendpoints: [{\n\t\t\tid: 'profile',\n\t\t}],\n\t},\n\t{\n\t\tid: 'meta_ads',\n\t},\n];";
+  assert.deepEqual(railPages(rows, catalog), ["/dashboard", "/keys", "/playground/email-finder", "/dashboard/explorer",
+    "/dashboard/explorer?find=1", "/dashboard/explorer?ask=1", "/dashboard/api/instagram", "/dashboard/api/meta_ads"]);
+});
+
+test("a run that read no page writes no metric and a source_error, so it reads not measured", () => {
+  const out = sloppyOutput([{ page: "/dashboard", state: "empty", error: "timeout", spots: [] }], ["the box Chrome did not sign in"], 0);
+  assert.deepEqual(out.metrics, {});
+  assert.equal(out.n, 0);
+  assert.deepEqual(out.flagged?.map(item => item.kind), ["source_error", "source_error"]);
+  const met = sloppyOutput([{ page: "/dashboard", state: "empty", spots: [] }, { page: "/keys", state: "no_key", spots: [{ page: "/keys", state: "no_key", kind: "red_box", text: "No key" }] }], [], 0);
+  assert.deepEqual(met.metrics, { sloppy_ui_spots: 1 });
+  assert.equal(met.n, 2);
+  assert.equal(met.flagged?.[0]?.kind, "sloppy_ui");
+});
