@@ -429,6 +429,10 @@ class Global {
    * reads the live jobs ahead and tells what follows the lists, as each event did on its own until 11-29.
    */
   settle(): void {
+    // Before the first whole hello the page holds no list for an event's row to go into, and that hello is newer than the row: the
+    // server sends a socket its events from the moment it joins and builds the hello after, and the hello came 101 to 358 ms after the
+    // open in 5 opens of live on 11-29. A list built from one such `job` event made a card with two jobs read "1 job, 1 working".
+    if (!this.ready) return;
     if (!this.jobBurst.size && !this.conversationBurst.size) return;
     if (this.jobBurst.size) {
       this.jobs = this.jobBurst.apply(this.jobs);
