@@ -1,6 +1,6 @@
 {
  "name": "Everything at a glance",
- "text": "\"3-hourly로 모든 문제들을 전반적으로 훑어보고 문제가 될만한 부분/보고사항 제안사항 특이사항을 나한테 넘기는 식으로\" (owner, dm_agent-factory p72, 11-22, mwqwsgx9)\n\"then only tell me important shit (이런거 같이 감도를 tune해도 좋음)\" (owner, dm_fable-auditor p16, 11-24, mwtu8ihv)\nEvery 3 hours look over all of sw factory. Post in his DM only what meets the bar in your brief, tell each owning agent the rest, and post nothing when nothing meets it.\nHe would check that what the last sweep found reached his DM or its owning agent. Every item is in the items file the helper's output names, with its link.",
+ "text": "\"3-hourly로 모든 문제들을 전반적으로 훑어보고 문제가 될만한 부분/보고사항 제안사항 특이사항을 나한테 넘기는 식으로\" (owner, dm_agent-factory p72, 11-22, mwqwsgx9)\n\"then only tell me important shit (이런거 같이 감도를 tune해도 좋음)\" (owner, dm_fable-auditor p16, 11-24, mwtu8ihv)\nEvery 3 hours look over all of sw factory and tell each owning agent what is theirs. Your report is the post for his DM, only what meets the bar in your brief, so send none when nothing meets it.\nHe would check that what the last sweep found reached his DM or its owning agent. Every item is in the items file the helper's output names, with its link.",
  "schedule": {
   "kind": "every",
   "minutes": 180
