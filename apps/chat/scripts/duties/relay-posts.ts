@@ -6,8 +6,6 @@
  * progress post unless the owner's newest post before it in the same reply thread (else the room) asks a question. The target is 0. A walk's
  * test rooms and test agents, and archived rooms, are left out.
  *
- * Its output's `n` is the count of agent posts it read in the window.
- *
  * It also counts the owner posts of the window that got no first reply (owner's words, ch_30b50688/p4, 11-19, c224: "이런 메시지 보면 일단
  * 일차적으로 보고 ~1분 안에 알겠다고 답장해"): `no_first_reply_3min_24h` is the posts whose agent had its first model answer and then posted
  * nothing in his post's thread for 3 min, and the target is 0. From 11-25 to 11-28 the role text told a comm thread to post nothing when its
@@ -18,8 +16,21 @@
  * for an account, a median of 64 min. Those posts are `waited_for_model_24h`, which has no target (c250). A post an agent reaction other
  * than 👀 answers, such as 👍 on "ok thanks", needs no reply, and neither does a post no agent got.
  *
+ * It also counts his asks that never got their answer (owner's words, #vent-dev p35, 11-03, and p43, 11-30: "hello?"): `asks_unanswered_30d`
+ * is his posts of the last 30 days, older than `ASK_AGE_MS`, that asked an agent for work or an answer and have none in their thread or in a
+ * later post of those agents in the room, and the target is 0. `open-asks.ts` has one model call read each post with its thread and keeps the verdicts in `ASK_VERDICTS_FILE`, so a run
+ * calls the model only for the posts that crossed the age line and the open threads that changed. Each `ask_unanswered` item names the room,
+ * the post and the agents it went to. `asks_unsorted` is the posts that got no verdict before `ASK_JUDGE_MS` ran out, which count as neither.
+ *
+ * Its output's `n` gives the counts it read: the agent posts, the owner posts that needed a reply, and the asks that have a verdict, so
+ * `asks_unanswered_30d` at 0 with no verdict reads not measured. `lights` gives the three numbers with a colour each.
+ *
  * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/relay-posts.ts [--data-dir <dir>] [--threads-dir <dir>] [--hours 24]
+ *   [--now <ISO time>] [--rooms <room id,...>] [--verdicts <file>] [--server <url>] [--judge-ms <ms>] [--ask-age-hours <h>] [--parallel <n>]
  * The data dir defaults to APPS_CHAT_DATA_DIR, else ~/.pi/agent/chat. Without OUTPUT_FILE the result prints to stdout.
+ * A replay of a past day reads the rooms as they stood then into a verdict file of its own, such as #vent-dev at the run time after p35,
+ * which flags p35:
+ *   node --import tsx scripts/duties/relay-posts.ts --now 2026-11-03T21:53:00Z --rooms ch_181e61a3 --verdicts /tmp/replay.json
  */
 import { existsSync, writeFileSync } from "node:fs";
 import { isMain } from "./main-module.ts";
@@ -30,6 +41,7 @@ import { parseArgs } from "node:util";
 import { asks } from "../../../../packages/pi-host/src/durable/comm-guard.ts";
 import { relayWords } from "../../../../packages/pi-host/src/durable/relay-line.ts";
 import { AgentStore, type RoomPost } from "../../server/agent-store.ts";
+import { ASK_WINDOW_MS, askLight, asksOf, countLight, judgeAsks, type AskJudge } from "./open-asks.ts";
 
 export interface RelayFinding { room: string; post: string; author: string; at: number; kind: string; words: string; text: string }
 
@@ -57,6 +69,14 @@ export function relayPosts(dir: string, now: number, windowMs: number): { findin
   }
   return { findings: findings.sort((a, b) => a.at - b.at), agentPosts };
 }
+
+const LIVE_DATA_DIR = join(homedir(), ".pi/agent/chat");
+/** Where the ask verdicts are kept between runs (`open-asks.ts`); a duty job corrects one there with `hand: true`. */
+export const ASK_VERDICTS_FILE = join(homedir(), "work/owner-asks/verdicts.json");
+/** How long a run spends on model calls for asks, of the precheck's 30 s limit; the rest of the precheck took 0.6 s on 11-29. */
+export const ASK_JUDGE_MS = 20_000;
+/** Model calls at a time: on 11-30 12 at a time read 298 asks in 98 s, about 3 a second, and his busiest day of the 30 held 59 posts. */
+export const ASK_PARALLEL = 12;
 
 /** How long after the agent's first model answer a first reply may come; see the file comment for the measurement behind it. */
 export const FIRST_REPLY_MS = 180_000;
@@ -127,24 +147,70 @@ export function silentPosts(dir: string, now: number, windowMs: number, modelAt:
   return { findings: findings.sort((a, b) => a.at - b.at), ownerPosts };
 }
 
+/**
+ * The precheck's model call: one prompt through the chat server's POST /api/model/complete (Haiku), given up at its time limit. Thinking
+ * stays on: with it off the model named another answering post in 147 of 336 asks, and two runs flagged 11 and 12 of 298 asks where the
+ * run with it on flagged 3.
+ */
+export const serverAskJudge = (server: string): AskJudge => async ({ system, prompt }, timeoutMs) => {
+  const response = await fetch(`${server}/api/model/complete`, {
+    method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(timeoutMs),
+    body: JSON.stringify({ system, prompt, maxTokens: 1500, thinking: "low", timeoutMs }),
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`POST /api/model/complete: ${response.status} ${text.slice(0, 200)}`);
+  return (JSON.parse(text) as { text: string }).text;
+};
+
 if (isMain(import.meta.url)) {
-  const { values } = parseArgs({ options: { "data-dir": { type: "string" }, "threads-dir": { type: "string" }, hours: { type: "string" } } });
-  const dir = resolve(values["data-dir"] ?? process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"));
+  const { values } = parseArgs({ options: {
+    "data-dir": { type: "string" }, "threads-dir": { type: "string" }, hours: { type: "string" }, now: { type: "string" }, rooms: { type: "string" },
+    verdicts: { type: "string" }, server: { type: "string" }, "judge-ms": { type: "string" }, "ask-age-hours": { type: "string" }, parallel: { type: "string" },
+  } });
+  const dir = resolve(values["data-dir"] ?? process.env.APPS_CHAT_DATA_DIR ?? LIVE_DATA_DIR);
   const windowMs = Number(values.hours ?? 24) * 3600_000;
   const threadsDir = resolve(values["threads-dir"] ?? join(homedir(), ".prime/agent/pi-host/durable/threads"));
-  const now = Date.now();
+  const now = values.now ? Date.parse(values.now) : Date.now();
+  if (!Number.isFinite(now)) throw new Error(`--now ${values.now} is no time; give one such as 2026-11-03T21:53:00Z.`);
+  const started = Date.now();
   const { findings, agentPosts } = relayPosts(dir, now, windowMs);
   const quiet = silentPosts(dir, now, windowMs, (thread, submission) => firstModelAnswer(join(threadsDir, `${thread}.sqlite`), submission));
   const silent = quiet.findings.filter(f => f.kind === "silent");
   const minutes = (ms: number): string => `${(ms / 60_000).toFixed(1)} min`;
+  const store = new AgentStore(dir);
+  const nameOf = (author: string): string => (author === "owner" ? "owner" : store.agentOf(author)?.name ?? author);
+  const asks = asksOf(store, now, { ...(values["ask-age-hours"] ? { ageMs: Number(values["ask-age-hours"]) * 3600_000 } : {}), ...(values.rooms ? { rooms: values.rooms.split(",") } : {}) });
+  // A data dir of its own, such as a test's, has no model server and keeps its verdicts beside its data unless the flags name them.
+  const live = dir === LIVE_DATA_DIR;
+  const server = values.server ?? (live ? "http://127.0.0.1:5184" : undefined);
+  const judge: AskJudge = server ? serverAskJudge(server) : async () => { throw new Error("no model server for this data dir; name one with --server"); };
+  const judged = await judgeAsks(asks, resolve(values.verdicts ?? (live ? ASK_VERDICTS_FILE : join(dir, "ask-verdicts.json"))), judge,
+    { deadline: started + Number(values["judge-ms"] ?? ASK_JUDGE_MS), parallel: Number(values.parallel ?? ASK_PARALLEL), nameOf });
+  const open = asks.filter(ask => judged.rows[ask.key]?.verdict === "open");
+  const days = (ms: number): string => `${(ms / 86_400_000).toFixed(1)} days`;
   const output = {
-    n: agentPosts,
+    n: { agent_posts_24h: agentPosts, owner_posts_24h: quiet.ownerPosts, asks_unanswered_30d: asks.length - judged.unsorted.length },
     metrics: {
       relay_posts_24h: findings.length, agent_posts_24h: agentPosts,
       no_first_reply_3min_24h: silent.length, waited_for_model_24h: quiet.findings.length - silent.length, owner_posts_24h: quiet.ownerPosts,
+      asks_unanswered_30d: open.length, asks_unsorted: judged.unsorted.length, asks_read_30d: asks.length, ask_model_calls: judged.called,
     },
-    windowMs: { relay_posts_24h: windowMs, no_first_reply_3min_24h: windowMs },
+    windowMs: { relay_posts_24h: windowMs, no_first_reply_3min_24h: windowMs, asks_unanswered_30d: ASK_WINDOW_MS },
+    // The same three numbers as lights (web/src/lib/api/shared/duty.ts `parseLights`), the headline first.
+    lights: [
+      countLight("Agent posts in real rooms over 24 h that relay the agent's own work instead of giving a result", findings.length, agentPosts),
+      countLight("His posts over 24 h with no agent post in their thread within 3 min of the agent's first model answer", silent.length, quiet.ownerPosts),
+      askLight(open.length, asks.length - judged.unsorted.length, judged.unsorted.length),
+    ],
     flagged: [
+      ...open.map(ask => ({
+        kind: "ask_unanswered", at: ask.post.at, sig: `${ask.key}:ask`, room: ask.room, post: ask.post.id, agents: ask.to,
+        excerpt: `${ask.roomName} ${ask.post.id} to ${ask.to.map(nameOf).join(", ")}, ${days(now - ask.post.at)} old${ask.eyes ? ", still 👀" : ""}: ${ask.post.text.slice(0, 200)} (${judged.rows[ask.key]!.why})`,
+      })),
+      ...(judged.unsorted.length ? [{
+        kind: "ask_unsorted", at: now, sig: "asks:unsorted",
+        excerpt: `${judged.unsorted.length} of his ${asks.length} posts got no verdict in this run and count as neither open nor answered; the next run reads them. ${judged.errors.slice(0, 2).join("; ")}`.trim(),
+      }] : []),
       ...findings.map(f => ({
         kind: `relay_${f.kind}`, at: f.at, sig: `${f.room}:${f.post}`,
         excerpt: `${f.room} ${f.post} by ${f.author}, "${f.words}": ${f.text.slice(0, 200)}`,
