@@ -57,6 +57,25 @@ export type PromptKey = (typeof PRIME_SECTIONS)[number] | (typeof EXTRA_SECTIONS
  * harness digest go in once per context. The others follow their files at each request.
  */
 export const PINNED_SECTIONS: ReadonlySet<PromptKey> = new Set(["guidance", "harness", "corrections"]);
+/**
+ * The section right after `corrections`: the ledger lines the conversation's pinned block lacks, under one lead sentence, and empty while
+ * there are none. The block is pinned for the cached prefix, as Prime pins it, so a correction reached a running thread only with its next
+ * context: on 11-30 the owner's c259 of 16:47Z was missing from fable auditor's work thread at 17:05Z, whose block was from its 16:28Z
+ * compaction, and a quiet thread goes hours between compactions (#1128-api-portal-v2-dev p66; board step p462). pi-durable sends a changed
+ * section alone as a system entry at the conversation's tail, so the block and everything cached before the tail stay as they were.
+ */
+export const NEW_CORRECTIONS_SECTION = "corrections-new";
+export const NEW_CORRECTIONS_LEAD = "[corrections update] The owner recorded or reopened these corrections after the block above was sent, and they bind like the rest of it.";
+/** The rule lines of `current`, a corrections block built now, that `held`, the block a conversation shows, lacks. */
+export function newCorrectionLines(held: string, current: string): string[] {
+  const have = new Set(held.split("\n"));
+  return current.split("\n").filter(line => line.startsWith("- ") && !have.has(line));
+}
+/** The `corrections-new` text for a conversation that shows `held`: the lead and each new line, or an empty string with none. */
+export function newCorrectionsText(held: string, current: string): string {
+  const lines = newCorrectionLines(held, current);
+  return lines.length ? [NEW_CORRECTIONS_LEAD, ...lines].join("\n") : "";
+}
 
 export interface PromptPart { key: PromptKey; text: string; source: string }
 
@@ -424,6 +443,26 @@ function readLedger(dir: string): Ledger | null {
   }
 }
 
+/**
+ * The ledger for the `corrections-new` section, which every request of every conversation reads: parsed again only when the file's size
+ * or change time moved. corrections.json was 233 KB on 11-30.
+ */
+const ledgers = new Map<string, { stamp: string; ledger: Ledger | null }>();
+function ledgerNow(dir: string): Ledger | null {
+  let stamp: string;
+  try {
+    const stat = statSync(join(dir, "corrections.json"));
+    stamp = `${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    return null;
+  }
+  const kept = ledgers.get(dir);
+  if (kept?.stamp === stamp) return kept.ledger;
+  const ledger = readLedger(dir);
+  ledgers.set(dir, { stamp, ledger });
+  return ledger;
+}
+
 /** The string Prime's builder returns for the input: the Prime parts joined as pi-ai joins sections. */
 export async function primeSystemPrompt(input: Omit<PrimePromptInput, "primeOnly">): Promise<string> {
   return (await primePromptParts({ ...input, primeOnly: true })).map(part => part.text).join("\n\n");
@@ -533,9 +572,32 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     if (PINNED_SECTIONS.has(key) && input.shown[key] !== undefined && !(COMM_REBUILT.has(key) && await commRoot(input, context))) return input.shown[key];
     return (await build(input, context)).get(key);
   };
+  /**
+   * The `corrections-new` section of a conversation whose corrections block is pinned. Three cases keep it out or empty.
+   * 1. A comm thread's root rebuilds its short block at each request, so it needs none.
+   * 2. A request that sends the block itself, the first of a context, sends the section empty: pi-ai leaves an empty section out of the
+   *    prompt text, and the key then holds its place after `corrections`, so a later change is a patch of one section.
+   * 3. A context whose baseline predates this section gets none until its next compaction: pi-durable re-sends every section when one
+   *    appears in the middle of the order (`planSections`), which is the whole prompt again, 150 KB for a job on 11-30.
+   * A job's lines are compared without its task: the brief-dependent lines sit in its block already and no ledger change adds one.
+   */
+  const newCorrections = async (input: PromptInput, context: Context): Promise<string | undefined> => {
+    if (await commRoot(input, context)) return undefined;
+    const held = input.shown.corrections;
+    if (held === undefined) return (await build(input, context)).has("corrections") ? "" : undefined;
+    const shown = input.shown[NEW_CORRECTIONS_SECTION];
+    if (shown === undefined) return undefined;
+    const ledger = ledgerNow(options.ledgerDir ?? chatDataDir(options.agentDir));
+    if (!ledger) return shown;
+    const current = input.conversationId === ROOT_CONVERSATION_ID ? ledgerPrompt(ledger, BRIEF_CORRECTIONS) : jobLedgerPrompt(ledger);
+    return newCorrectionsText(held, current ?? "");
+  };
   return defineExtension({
     name: "prime-prompt",
-    sections: [...PRIME_SECTIONS, ...EXTRA_SECTIONS].map(key => section(key, render(key), { tag: false })),
+    sections: [...PRIME_SECTIONS, ...EXTRA_SECTIONS].flatMap(key => [
+      section(key, render(key), { tag: false }),
+      ...(key === "corrections" ? [section(NEW_CORRECTIONS_SECTION, newCorrections, { tag: false })] : []),
+    ]),
     hooks: [hook(GenerationTask, {
       beforeRequest: async ({ messages }, api, context) => {
         const harness = options.thread?.harness?.();
