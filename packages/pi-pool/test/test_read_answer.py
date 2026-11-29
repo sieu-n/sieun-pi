@@ -88,9 +88,24 @@ class UsageReadAnswer(unittest.TestCase):
         self.answers = [(403, OAUTH_OFF, None), (200, profile(subscription_status="past_due"), None), (200, GOOD, None)]
         self.read()
         self.assertTrue(self.read()["ok"])
-        self.assertIsNone(self.row()["plan_block"])
-        self.answers = [(429, {}, {"Retry-After": "3600"}), (200, profile(subscription_status="past_due"), None)]
+        row = self.row()
+        self.assertEqual((row["plan_block"], row["plan_block_at"], row["pay_url"]), (None, None, None))
+        pay = "https://claude.ai/settings/billing/11111111-2222-3333-4444-555555555555?action=pay_overdue_invoice"
+        self.answers = [(403, OAUTH_OFF, None), (200, profile(subscription_status="past_due", payment_auth_hosted_invoice_url="https://other.example/pay"), None)]
         self.read()
+        self.assertEqual((self.answers, self.row()["pay_url"]), ([], None))
+        unpaid = profile(subscription_status="past_due", payment_auth_hosted_invoice_url=pay)
+        self.answers = [(403, OAUTH_OFF, None), (200, unpaid, None)]
+        before = time.time()
+        self.read()
+        row = self.row()
+        self.assertEqual((row["plan_block"], row["pay_url"]), (base.PLAN_UNPAID, pay))
+        self.assertGreaterEqual(row["plan_block_at"], round(before) - 1)
+        first = base.read_index("anthropic")["accounts"][0]["subscription"]["at"]
+        time.sleep(0.01)
+        self.answers = [(429, {}, {"Retry-After": "3600"}), (200, unpaid, None)]
+        self.read()
+        self.assertEqual((self.answers, base.read_index("anthropic")["accounts"][0]["subscription"]["at"]), ([], first), "the time is when the state was first read")
         self.assertEqual(self.row()["plan_block"], base.PLAN_UNPAID)
 
     def test_a_profile_that_does_not_answer_or_has_another_shape_names_no_reason(self):

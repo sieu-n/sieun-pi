@@ -442,13 +442,26 @@ PLAN_UNPAID, PLAN_CANCELED, PLAN_NO_SEAT = "unpaid", "canceled", "no_seat"
 
 
 def plan_from(profile):
-    """The plan fields of a profile body, or None for a body without them: {"organizationType", "status", "seatTier"}."""
+    """The plan fields of a profile body, or None for a body without them: {"organizationType", "status", "seatTier",
+    "payUrl"}. payUrl is Anthropic's own link to the overdue invoice, which a past_due profile carries
+    (11-29: https://claude.ai/settings/billing/<organization uuid>?action=pay_overdue_invoice on all 4)."""
     org = profile.get("organization") if isinstance(profile, dict) else None
     if not isinstance(org, dict) or not isinstance(org.get("organization_type"), str):
         return None
     text = lambda v: v if isinstance(v, str) else None
+    pay = text(org.get("payment_auth_hosted_invoice_url"))
     return {"organizationType": org["organization_type"], "status": text(org.get("subscription_status")),
-            "seatTier": text(org.get("seat_tier"))}
+            "seatTier": text(org.get("seat_tier")), "payUrl": pay if pay and pay.startswith("https://claude.ai/") else None}
+
+
+def keep_plan(rec, subscription, at_ms):
+    """Put a profile's plan fields on an index record. `at` is when the pool first read the plan in this state, so
+    it stays while the fields stay. Returns whether the record changed."""
+    old = rec.get("subscription") or {}
+    if {k: v for k, v in old.items() if k != "at"} == subscription:
+        return False
+    rec["subscription"] = {**subscription, "at": at_ms}
+    return True
 
 
 def plan_block(plan):

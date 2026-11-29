@@ -505,14 +505,9 @@ def plan_check(a, token):
         base.log("probe_fallback", account=a.label,
                  why="the profile names no reason" if subscription else "the profile read failed or has another shape")
     if subscription:
-        def change(rec):
-            if {k: v for k, v in (rec.get("subscription") or {}).items() if k != "at"} == subscription:
-                return False
-            rec["subscription"] = {**subscription, "at": int(time.time() * 1000)}
-            return True
         try:
             with base.index_lock("anthropic"):
-                base.update_account("anthropic", a.id, change)
+                base.update_account("anthropic", a.id, lambda rec: base.keep_plan(rec, subscription, int(time.time() * 1000)))
         except TimeoutError:
             pass
     return block

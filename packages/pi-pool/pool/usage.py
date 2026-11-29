@@ -216,7 +216,7 @@ def read_account(provider, account, cfg, manual=False):
             if until:
                 rec["usageRetryAt"] = int(until * 1000)
             if subscription:
-                rec["subscription"] = {**subscription, "at": started}
+                base.keep_plan(rec, subscription, started)
             return True
         return change
 
