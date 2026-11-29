@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { liveHello, open, VENT } from "./helpers";
+import { liveHello, open, tag, VENT } from "./helpers";
 
 /**
  * The lane in client.ts that every read ahead goes through. On 11-21 the owner's POST /read, a 4 ms handler, waited 1.1 to 4.7 s behind
@@ -271,12 +271,23 @@ test("a work thread's open reads its header once", async ({ page }) => {
 // In a live walk on 11-28 the page read each room it opened again, items and header, though the socket had brought every post since its
 // last read (work/p324-dup-reads/live/r3).
 test("a room the socket kept current opens with no read of its posts or header over HTTP", async ({ page }) => {
-  const room = "ch_general";
+  // The socket keeps current only a room the page follows, the 40 sidebar rooms with the newest activity (stores.svelte.ts `ROOMS_AHEAD`).
+  // A folder run's sidebar holds about 60 rooms and the seeded #general is not among those 40: 5 of 5 channel folder runs on 11-30 read it
+  // over HTTP. So the room is this test's own, and its post makes it the newest.
+  const name = `kept-current-${tag()}`;
+  const room = ((await (await page.request.post("/api/rooms", { data: { kind: "channel", name, members: [] } })).json()) as { id: string }).id;
+  await page.request.post(`/api/c/${room}/send`, { data: { text: `quiet first post of ${name}`, requestId: crypto.randomUUID() } });
+  const watched: string[] = [];
+  page.on("websocket", (ws) => ws.on("framesent", (frame) => {
+    const sent = String(frame.payload);
+    if (sent.includes('"type":"watch"')) watched.push((JSON.parse(sent) as { conversation: string }).conversation);
+  }));
   // A room opens over the socket only once the socket's hello came (live.svelte.ts `greeted`).
   const hello = liveHello(page);
   await open(page, `#/c/${room}`);
   await hello;
   await page.waitForLoadState("networkidle");
+  expect(watched, "the page follows the test's room").toContain(room);
   const away = async () => {
     await page.evaluate(() => { location.hash = "#/c/ch_cutover"; });
     await expect(page.getByTestId("conversation-title")).toContainText("pi-cutover");
@@ -284,7 +295,7 @@ test("a room the socket kept current opens with no read of its posts or header o
   };
   const back = async () => {
     await page.evaluate((id) => { location.hash = `#/c/${id}`; }, room);
-    await expect(page.getByTestId("conversation-title")).toContainText("general");
+    await expect(page.getByTestId("conversation-title")).toContainText(name);
     await page.waitForLoadState("networkidle");
     await page.waitForTimeout(300);
   };
@@ -303,6 +314,7 @@ test("a room the socket kept current opens with no read of its posts or header o
   });
   await back();
   expect(reads).toEqual([]);
+  await page.request.patch(`/api/rooms/${room}`, { data: { archived: true } });
 });
 
 // On 11-28 a pick into agent factory's work thread read the short pages of its 20 newest job pills and 3 more jobs ahead, 23 pages in

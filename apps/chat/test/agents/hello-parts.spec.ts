@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { card, grid, listAgents, listJobs, openAgents } from "./helpers.ts";
+import { card, listAgents, listJobs, openAgents } from "./helpers.ts";
 
 /**
  * A big hello goes over the socket as the hello and `list_part` messages (server/app.ts `helloMessages`), because a browser builds each
@@ -32,7 +32,9 @@ test("a hello sent in parts shows each card's whole job count, and no short coun
     });
   });
   await openAgents(page);
-  await expect(grid(page).getByRole("gridcell")).toHaveCount(agents.length);
+  // Other specs add and archive agents of their own while this one runs, so the grid's count is no steady number: 7 cards against the 6
+  // listed in 4 of 5 folder runs on 11-30. The cards this test reads are the listed agents with jobs.
+  for (const agent of agents) if (total(agent.id)) await expect(card(page, agent)).toBeVisible();
   await expect.poll(() => split).toBeGreaterThan(0);
   await page.waitForTimeout(1_000);
   for (const agent of agents) {
