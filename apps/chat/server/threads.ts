@@ -132,7 +132,7 @@ export class Threads {
   /** The rows `put` holds until a list read as new as each comes back. */
   private readonly fresh = new Map<string, DurableThread>();
   /** How many thread list reads have begun. */
-  private reads = 0;
+  private listReadsBegun = 0;
   /**
    * A watched thread's newest status event, with the count of list reads begun when it came. A read that began before it brings an
    * older row: on 11-29 three agent cards in 952 s on live said working 172 to 1,088 ms after their run's idle status event, each with
@@ -378,7 +378,7 @@ export class Threads {
     const changed = new Set([...waking].filter(w => !this.waking.has(w)).concat([...this.waking].filter(w => !waking.has(w))).map(w => wakeTarget(w).thread));
     this.waking = waking;
     const known = new Set(this.list.keys());
-    const reading = ++this.reads;
+    const reading = ++this.listReadsBegun;
     const read = await this.host.threads();
     // A thread new to this read may be one a create in flight has not claimed yet; the next read lists it.
     const listed = (this.creating ? read.filter(t => this.list.has(t.id)) : read).filter(t => {
@@ -1268,7 +1268,7 @@ export class Threads {
     }
     if (event.type === "status") {
       if (live.conversation === 1) {
-        this.heard.set(live.thread, { status: event.status, read: this.reads });
+        this.heard.set(live.thread, { status: event.status, read: this.listReadsBegun });
         // The event came from the thread's box, so the box is linked.
         const status = statusOf(event.status, false);
         live.hostStatus = status;
