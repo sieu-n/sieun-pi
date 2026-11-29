@@ -128,6 +128,11 @@ export class Threads {
   private keyRecords = -1;
   private keyState = -1;
   private keyHosts = "\u0000";
+  /** The agent records' store's save count at the last look for a room change (`forgetRooms`), and each agent's rooms as its summary read them. */
+  private keyRooms = -1;
+  private readonly roomSigs = new Map<string, string>();
+  /** Whether a summary was dropped or built since the last thread list read compared the summaries; a read with none compares nothing. */
+  private summariesMoved = true;
   /** Each thread's conversation rows (`rowConversations`), kept while its summaries and the store versions they read stay the same. */
   private readonly convRows = new Map<string, { out: AgentSummary[]; key: string; rows: ConversationSummary[] }>();
   /** The link of each box that holds a thread or an agent, read at each thread list read; a change builds every summary again (`hostStates`). */
@@ -359,21 +364,29 @@ export class Threads {
     // Each part below builds or compares every thread's summaries, and run back to back they held the event loop 130 to 200 ms on 11-23 with
     // 2,091 threads, so a ⌘K search that came then waited for all of it; a yield between parts lets waiting calls run.
     await yieldLoop();
-    const agents = diff(this.agentCache, this.agents({ archived: true }));
-    this.agentCache = agents.cache;
-    if (agents.changed.length || agents.removed.length) this.events.agents(agents.changed, agents.removed);
-    await yieldLoop();
-    // Only the threads whose summaries were built again since the last read can send a changed job or conversation row, and every thread
-    // when all were built again (`agentsOf`).
-    const compared = this.rebuiltAll ? new Set([...this.list.keys(), ...this.jobCache.keys(), ...this.convCache.keys()]) : new Set([...this.rebuilt, ...changed]);
-    this.rebuiltAll = false;
-    this.rebuilt.clear();
-    const jobs = diffThreads(this.jobCache, compared, thread => this.threadJobs(thread));
-    if (jobs.changed.length || jobs.removed.length) this.events.jobList(jobs.changed.sort(newestFirst), jobs.removed);
-    await yieldLoop();
-    const conversations = diffThreads(this.convCache, compared, thread => this.rowsOfThread(thread));
-    // A row that leaves the list (a thread an agent claimed) sends the sidebar again too.
-    if (conversations.changed.length || conversations.removed.length) this.events.conversations(conversations.changed);
+    // A read that dropped and built no summary since the last one has nothing to compare: each agent, job and conversation row is the
+    // object the last read compared. Most reads are such; until 11-29 each still listed the 1,919 agents and made a map of their
+    // rows, part of the 3 MB a second the list read allocated with nobody on a page (~/work/p155-sweep/rig-split.md).
+    this.summariesFresh();
+    const moved = this.summariesMoved || this.rebuiltAll;
+    this.summariesMoved = false;
+    if (moved) {
+      const agents = diff(this.agentCache, this.agents({ archived: true }));
+      this.agentCache = agents.cache;
+      if (agents.changed.length || agents.removed.length) this.events.agents(agents.changed, agents.removed);
+      await yieldLoop();
+      // Only the threads whose summaries were built again since the last read can send a changed job or conversation row, and every thread
+      // when all were built again (`agentsOf`).
+      const compared = this.rebuiltAll ? new Set([...this.list.keys(), ...this.jobCache.keys(), ...this.convCache.keys()]) : new Set([...this.rebuilt, ...changed]);
+      this.rebuiltAll = false;
+      this.rebuilt.clear();
+      const jobs = diffThreads(this.jobCache, compared, thread => this.threadJobs(thread));
+      if (jobs.changed.length || jobs.removed.length) this.events.jobList(jobs.changed.sort(newestFirst), jobs.removed);
+      await yieldLoop();
+      const conversations = diffThreads(this.convCache, compared, thread => this.rowsOfThread(thread));
+      // A row that leaves the list (a thread an agent claimed) sends the sidebar again too.
+      if (conversations.changed.length || conversations.removed.length) this.events.conversations(conversations.changed);
+    }
     for (const live of this.live.values()) {
       const status = this.statusOfConversation(live.thread, live.conversation);
       // A watched run on a box that went away gets no run event, so the list ends it here and starts it again when the box is back.
@@ -559,22 +572,68 @@ export class Threads {
    * p276 each thread list read built every summary again, about 140 ms of CPU every 2 s on 11-24 with 2,300 threads.
    */
   private agentsOf(row: DurableThread): AgentSummary[] {
-    const records = this.agentRecords?.store.version ?? 0;
+    this.summariesFresh();
+    const hit = this.summaries.get(row.id);
+    if (hit?.row === row) return hit.out;
+    this.rebuilt.add(row.id);
+    this.summariesMoved = true;
+    const out = this.buildAgentsOf(row);
+    this.summaries.set(row.id, { row, out });
+    const record = this.agentRecords?.ofWorkThread(row.id);
+    if (record) this.roomSigs.set(row.id, this.roomSig(record));
+    return out;
+  }
+
+  /**
+   * Drops the summaries a save since the last look made old: all of them after a save of the agent records or the thread kinds or a
+   * change of a box's link, and after a save of the rooms alone those of the agents whose rooms changed (`forgetRooms`).
+   */
+  private summariesFresh(): void {
+    const store = this.agentRecords?.store;
+    const records = store?.agentsVersion ?? 0;
     if (records !== this.keyRecords || this.store.version !== this.keyState || this.hostKey !== this.keyHosts) {
       this.keyRecords = records;
       this.keyState = this.store.version;
       this.keyHosts = this.hostKey;
+      this.keyRooms = store?.version ?? 0;
       const key = `${records}:${this.store.version}:${this.hostKey}`;
       this.summaries.clear();
+      this.roomSigs.clear();
       this.summariesKey = key;
       this.rebuiltAll = true;
+      this.summariesMoved = true;
+    } else if (store && store.version !== this.keyRooms) {
+      this.keyRooms = store.version;
+      // An agent whose work thread is not listed has a summary built at each ask, which reads its rooms too.
+      this.summariesMoved = true;
+      this.forgetRooms();
     }
-    const hit = this.summaries.get(row.id);
-    if (hit?.row === row) return hit.out;
-    this.rebuilt.add(row.id);
-    const out = this.buildAgentsOf(row);
-    this.summaries.set(row.id, { row, out });
-    return out;
+  }
+
+  /** What an agent's summary reads of the rooms: the open group rooms it is a member of, and which rooms of its comm threads are a walk's test rooms. */
+  private roomSig(record: AgentRecord): string {
+    const store = this.agentRecords!.store;
+    let sig = this.roomsOf(record.id).join(",");
+    for (const room in record.comm) if (store.isTest(room)) sig += `|${room}`;
+    return sig;
+  }
+
+  /**
+   * After a save of the rooms alone, drops the summaries of each agent whose rooms read another way than when its summary was built: a
+   * member added to or removed from a room, a room archived, or a room turned into a test room. A thread's summaries read nothing else of
+   * the rooms. Until 11-29 such a save dropped every thread's summaries: the 20 member changes of a walk step built 5,300 threads'
+   * summaries again each, 7.5 MB a second in `buildAgentsOf` and 4.4 in the compare after it (~/work/p155-sweep/rig-split.md).
+   */
+  private forgetRooms(): void {
+    const records = this.agentRecords;
+    if (!records) return;
+    for (const [thread, sig] of this.roomSigs) {
+      const record = records.ofWorkThread(thread);
+      if (record && this.roomSig(record) === sig) continue;
+      this.roomSigs.delete(thread);
+      this.summaries.delete(thread);
+      this.summariesMoved = true;
+    }
   }
 
   /**
@@ -586,6 +645,7 @@ export class Threads {
     this.names = undefined;
     this.roots = undefined;
     if (this.listChanged === "no") this.listChanged = "rows";
+    this.summariesMoved = true;
     if (renamed) {
       this.summaries.clear();
       this.rebuiltAll = true;
@@ -759,7 +819,8 @@ export class Threads {
    * thread list, the agent records or the thread kinds change: each search asked it, 1,000 to 2,000 threads, 0.4 to 1 ms on 11-23.
    */
   rootChats(): readonly string[] {
-    const key = `${this.agentRecords?.store.version ?? -1}:${this.store.version}`;
+    // The save count of the agent records alone: a root chat reads no room.
+    const key = `${this.agentRecords?.store.agentsVersion ?? -1}:${this.store.version}`;
     if (this.roots?.key !== key) {
       this.roots = { key, threads: [...this.list.keys()].filter(id => this.meta(id).kind !== "job" && !this.agentRecords?.ofWorkThread(id) && !this.isComm(id)) };
     }

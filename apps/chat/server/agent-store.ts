@@ -244,6 +244,9 @@ export class AgentStore {
   private readonly roomsDoc: Doc<RoomsFile>;
   /** Counts the saves of agents.json and rooms.json; what reads the records keys its caches on it. */
   version = 0;
+  /** Counts the saves of agents.json alone, for what reads the records and the aliases and no room. */
+  agentsVersion = 0;
+  private agentsKey?: { version: number; agents: AgentRecord[]; count: number; aliases: Record<string, AgentId> };
   private index?: StoreLookup;
   /** Each room's posts: rows of chat.sqlite once the server keeps the `posts` kind there, else the room logs (post-log.ts). */
   private readonly posts: Posts;
@@ -276,10 +279,19 @@ export class AgentStore {
   /** Off the main thread, as rooms are: a sync write of agents.json took up to 11 ms of each POST /api/agents on 11-23. */
   saveAgents(): void {
     this.version += 1;
+    this.agentsVersion += 1;
     this.agentsDoc.save();
   }
   saveRooms(): void {
     this.version += 1;
+    this.roomsDoc.save();
+  }
+  /**
+   * Saves rooms.json after a change of a feed cursor or a read mark alone (`feed`, `commFeed`), which no map over the records and rooms
+   * reads, so the save count stays. Until 11-29 each such save counted: every agent turn that wrote an entry built the maps, each
+   * thread's summaries and the wanted agent refs again at the next thread list read.
+   */
+  saveFeed(): void {
     this.roomsDoc.save();
   }
   /** `test-sends.json`: the work-thread inputs that were a job's test send, which pi-history's search reads as the job's too. */
@@ -340,6 +352,14 @@ export class AgentStore {
   /** An object that stays the same while the records, the rooms and the aliases do, as `lookup` reads them; a cache over them keys on it. */
   get shape(): object {
     return this.lookup();
+  }
+
+  /** An object that stays the same while the records and the aliases do, whatever the rooms do. */
+  get agentsShape(): object {
+    const { agents, aliases } = this.agents;
+    const key = this.agentsKey;
+    if (key && key.version === this.agentsVersion && key.agents === agents && key.count === agents.length && key.aliases === aliases) return key;
+    return this.agentsKey = { version: this.agentsVersion, agents, count: agents.length, aliases };
   }
 
   /**

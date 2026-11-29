@@ -709,7 +709,7 @@ export class GroupRooms {
     const feed = (this.store.rooms.commFeed ??= {});
     if (!feed[thread]) {
       feed[thread] = { thread, entry: 0, open: {} };
-      this.store.saveRooms();
+      this.store.saveFeed();
     }
     await this.deps.events.thread(row.id, thread);
     return thread;

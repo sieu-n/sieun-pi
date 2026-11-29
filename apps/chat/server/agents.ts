@@ -392,10 +392,10 @@ export class Agents {
    * comm thread as "comm".
    */
   wantedRefs(): ReadonlyMap<string, AgentRef> {
-    // Built once per change of the records, the rooms or the aliases (`AgentStore.shape`). Until 11-29 each sweep built it again, 2 s
+    // Built once per change of the records or the aliases (`AgentStore.agentsShape`); a ref reads no room. Until 11-29 each sweep built it again, 2 s
     // apart: with 1,919 agents and 5,325 refs on the box that and the sweep's turn per thread were 7 MB of the 19.5 MB a second the
     // live server allocated with nobody on a page (GET /api/debug/heap?allocated=60, ~/work/p155-sweep/rig-split.md).
-    const shape = this.store.shape;
+    const shape = this.store.agentsShape;
     if (this.wanted?.shape === shape && this.wanted.agentsDir === this.config.agentsDir) return this.wanted.refs;
     const out = new Map<string, AgentRef>();
     for (const record of this.list()) {

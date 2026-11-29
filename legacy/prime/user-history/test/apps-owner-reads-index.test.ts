@@ -83,3 +83,34 @@ test("an index of other sessions or another time is refused", () => {
   assert.throws(() => appsOwnerReads(chat, sessions, [], 2, appsSessionIndex(sessions, 1)), /index/);
   assert.throws(() => appsOwnerReads(chat, sessions, [], 1, appsSessionIndex([{ id: "s1" }], 1)), /index/);
 });
+
+test("a chat's reads take the index's times as they are: no copy of them per chat, and each read by `get` and `forEach` gives the same as a list of all", () => {
+  const now = 1_800_000_000_000;
+  const sessions: AppsSession[] = Array.from({ length: 300 }, (_, i) => ({ id: `s${i}`, name: `job ${i}`, status: i % 7 ? "idle" : "working", lastActivityAt: now - i * 1000, ...(i ? { parent: `s${Math.floor(i / 2)}` } : { parent: "t_a" }) }));
+  const index = appsSessionIndex(sessions, now);
+  // Counts each pass over the index's times, by any way a copy takes them.
+  let passes = 0;
+  const times = index.activity as Map<string, number>;
+  for (const way of ["entries", "keys", "values", "forEach", Symbol.iterator] as const) {
+    const real = (times[way] as (...args: unknown[]) => unknown).bind(times);
+    Object.defineProperty(times, way, { value: (...args: unknown[]) => { passes += 1; return real(...args); } });
+  }
+  const chat: AppsChat = {
+    id: "ag_a", name: "a", board: null, duties: [], thread: "t_a", working: true, updatedAt: now - 5000,
+    jobs: [{ sessionId: "s9", name: "job 9", sender: "a", state: "working" }, { sessionId: "new", name: "made since", sender: "a", state: "idle", lastActivityAt: new Date(now - 50).toISOString() }] as AppsChat["jobs"],
+  };
+  const reads = appsOwnerReads(chat, sessions, [], now, index);
+  assert.equal(passes, 0, "building a chat's reads passes over the index's times no time");
+  assert.equal(reads.activity.get("s9"), now, "a working job wrote now");
+  assert.equal(reads.activity.get("s4"), now, "and so did each session above it");
+  assert.equal(reads.activity.get("new"), now - 50, "a job the index has no session of has its own time");
+  assert.equal(reads.activity.get("s5"), index.activity.get("s5"));
+  assert.equal(index.activity.get("new"), undefined, "the index is left as it was, for the next chat");
+  const listed = new Map(reads.activity);
+  const each = new Map<string, number>();
+  reads.activity.forEach((at, session) => each.set(session, at));
+  assert.deepEqual(sorted(each), sorted(listed));
+  assert.equal(reads.activity.size, listed.size);
+  for (const [session, at] of listed) assert.equal(reads.activity.get(session), at);
+  assert.ok(reads.activity.has("new") && reads.activity.has("s5") && !reads.activity.has("none"));
+});

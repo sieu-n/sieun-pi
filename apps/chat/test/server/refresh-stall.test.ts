@@ -39,14 +39,23 @@ test("a feed read with no new entry saves no rooms file, and one with new entrie
   const changed: RoomPost[][] = [];
   const atEnd = { entry: newest, open: {} };
   const version = store.version;
-  await readFeedThread(s.host, store, side(record.room), record.workThread, atEnd, posts => changed.push(posts));
-  assert.equal(store.version, version, "an empty page leaves rooms.json and the store version alone");
-  assert.equal(atEnd.entry, newest);
+  let saves = 0;
+  const saveFeed = store.saveFeed.bind(store);
+  store.saveFeed = () => { saves += 1; saveFeed(); };
+  try {
+    await readFeedThread(s.host, store, side(record.room), record.workThread, atEnd, posts => changed.push(posts));
+    assert.equal(saves, 0, "an empty page leaves rooms.json alone");
+    assert.equal(atEnd.entry, newest);
 
-  const behind = { entry: entries.at(-2)!.id, open: {} };
-  await readFeedThread(s.host, store, side(record.room), record.workThread, behind, posts => changed.push(posts));
-  assert.equal(behind.entry, newest, "a page with a new entry moves the cursor");
-  assert.equal(store.version, version + 1, "and saves rooms.json once");
+    const behind = { entry: entries.at(-2)!.id, open: {} };
+    await readFeedThread(s.host, store, side(record.room), record.workThread, behind, posts => changed.push(posts));
+    assert.equal(behind.entry, newest, "a page with a new entry moves the cursor");
+    assert.equal(saves, 1, "and saves rooms.json once");
+    // A cursor is no record and no room: the save count that every thread's summaries key on stays (test/server/summaries-kept.test.ts).
+    assert.equal(store.version, version);
+  } finally {
+    store.saveFeed = saveFeed;
+  }
 });
 
 test("each agent's job threads read from the lookup equal a scan of the aliases, and follow a new alias at once", () => {

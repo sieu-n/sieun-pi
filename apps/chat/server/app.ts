@@ -1023,7 +1023,7 @@ export class App {
     if (!moved.length) return undefined;
     const now = Date.now();
     cursor.read = readMoved(cursor.read, moved, now);
-    this.agentStore.saveRooms();
+    this.agentStore.saveFeed();
     return movedNote(moved, id => this.threads.principal(id).name, "edit");
   }
 
@@ -1085,7 +1085,7 @@ export class App {
     const cursor = group ? this.agentStore.rooms.commFeed?.[comm ?? ""] : this.agentStore.rooms.feed[record.id];
     if (comm === thread && cursor?.read && !cursor.read.ended) {
       cursor.read = readMoved(cursor.read, shown.map(p => ({ post: p, edited: false })), Date.now());
-      this.agentStore.saveRooms();
+      this.agentStore.saveFeed();
     }
     return { room, post: post.id, text };
   }

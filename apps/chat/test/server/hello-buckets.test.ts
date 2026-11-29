@@ -99,7 +99,8 @@ test("a hello reuses the last hello's timed lists and digests while the lists ho
     page.close();
     return { calls, hello: page.hello };
   };
-  assert.equal((await chat.send("POST", "/api/rooms", { kind: "channel", name: "hello-reuse", members: [] })).status, 200);
+  // A new agent saves the records, which builds every thread's summaries again; a new room no longer does (summaries-kept.test.ts).
+  assert.equal((await chat.send("POST", "/api/agents", { name: "hello reuse probe", test: true })).status, 200);
   const built = await counted();
   const reused = await counted();
   t.mock.restoreAll();

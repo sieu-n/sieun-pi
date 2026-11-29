@@ -213,7 +213,7 @@ export async function readFeedThread(host: Host, store: AgentStore, side: FeedSi
     }
     // Only a page that moved the cursor saves rooms.json: each 2 s thread list read reads every feed, and a save of the unchanged 176 KB
     // file after each empty page took 60 to 70 ms of that read on 11-21, and bumped the store's version, which builds every summary again (p156).
-    if (cursor.entry !== from) store.saveRooms();
+    if (cursor.entry !== from) store.saveFeed();
     if (touched.size) changed([...touched.values()]);
     if (!page.more || !page.entries.length) return;
   }
@@ -311,7 +311,7 @@ export function speakNow(store: AgentStore, side: FeedSide, thread: string, curs
   const moved = movedPosts(store.postsOf(side.room), agent, thread, cursor.read, side.target(spoken, cursor.turn));
   if (moved.length) {
     cursor.read = readMoved(cursor.read!, moved, now);
-    store.saveRooms();
+    store.saveFeed();
     return { kind: "held", text: movedNote(moved, name, "post") };
   }
   const post = side.post(spoken, cursor.turn);
@@ -819,12 +819,12 @@ export class Rooms {
       // The migrate CLI sets the cursor of each agent it makes; a record without one starts at the thread's newest entry.
       const newest = (await this.deps.host.entries(target, { conversation: 1, limit: 1 })).entries[0]?.id ?? 0;
       cursor = this.store.rooms.feed[record.id] ??= { entry: newest, open: {}, ...(target === record.workThread ? {} : { thread: target }) };
-      this.store.saveRooms();
+      this.store.saveFeed();
     }
     if ((cursor.thread ?? record.workThread) !== target) {
       await this.readThread(record, cursor);
       cursor = this.store.rooms.feed[record.id] = { thread: target, entry: 0, open: {} };
-      this.store.saveRooms();
+      this.store.saveFeed();
     }
     await this.readThread(record, cursor);
   }

@@ -177,7 +177,7 @@ export function appsOwnerReads(chat: AppsChat, sessions: readonly AppsSession[],
   index: AppsSessionIndex = appsSessionIndex(sessions, now)): AppsOwnerReads {
   if (index.sessions !== sessions || index.now !== now) throw new Error("appsOwnerReads: the index is of other sessions or another time");
   // Every thread and job of the app is in the index, so a step owned by a root job (a solo thread no chat row lists) reads its job's last write.
-  const activity = new Map(index.activity);
+  const activity = new RaisedActivity(index.activity);
   const named = new Map<string, string[]>();
   // A write of the chat or of one of its jobs also raises every session above it: a job waiting on its own subagents moves its step while
   // they work (`withDescendantActivity`).
@@ -205,6 +205,45 @@ export function appsOwnerReads(chat: AppsChat, sessions: readonly AppsSession[],
   const threadWakes = chat.thread ? wakes.filter(wake => wake.session.startsWith(`${chat.thread}--`)) : [];
   const awayJobs = withAncestors(chat.jobs.flatMap(job => job.sessionId !== undefined && onAwayBox(job.state) ? [job.sessionId] : []), index.parents);
   return { activity, live: new Set([...wakes.map(wake => wakeRowSession(wake.session)), ...index.away, ...awayJobs]), named, threadWakes };
+}
+
+/**
+ * The index's last writes with one chat's own over them. Each chat's reads copied the whole map until 11-29: with 7,300 sessions and a
+ * copy per chat at each board clock pass, that and `appsStuckSteps`'s list of every entry were 2 MB of the 11.6 MB a second the live
+ * :5184 server allocated with nobody on a page (GET /api/debug/heap?allocated=60, ~/work/p155-sweep/rig-split.md).
+ */
+class RaisedActivity implements ReadonlyMap<string, number> {
+  private readonly own = new Map<string, number>();
+  constructor(private readonly base: ReadonlyMap<string, number>) {}
+  set(session: string, at: number): void {
+    this.own.set(session, at);
+  }
+  get(session: string): number | undefined {
+    const mine = this.own.get(session);
+    return mine === undefined ? this.base.get(session) : mine;
+  }
+  has(session: string): boolean {
+    return this.own.has(session) || this.base.has(session);
+  }
+  get size(): number {
+    let size = this.base.size;
+    for (const session of this.own.keys()) if (!this.base.has(session)) size += 1;
+    return size;
+  }
+  forEach(each: (at: number, session: string, map: ReadonlyMap<string, number>) => void): void {
+    this.base.forEach((at, session) => each(this.own.get(session) ?? at, session, this));
+    this.own.forEach((at, session) => { if (!this.base.has(session)) each(at, session, this); });
+  }
+  /** Every entry as one map, in the order a copy with the chat's writes set over it has; only a test lists them. */
+  private all(): Map<string, number> {
+    const all = new Map(this.base);
+    for (const [session, at] of this.own) all.set(session, at);
+    return all;
+  }
+  entries() { return this.all().entries(); }
+  keys() { return this.all().keys(); }
+  values() { return this.all().values(); }
+  [Symbol.iterator]() { return this.all()[Symbol.iterator](); }
 }
 
 /** A :5184 chat's owner reads with the wakes its own thread still owes, which hold a step their note names (`heldByChat`). */
@@ -256,7 +295,9 @@ export function wokenStep(item: Pick<PlanItem, "id" | "job" | "sessionId" | "wai
  */
 export function appsStuckSteps(chat: AppsChat, reads: AppsOwnerReads, now: number, links?: WaitLinks): PlanItem[] {
   const unmoved = new Set(unmovedSteps(chat.board, now, chat.everyMs, reads, links).map(item => item.id));
-  const working: AppsOwnerReads = { ...reads, activity: new Map([...reads.activity].filter(([, at]) => at >= now)) };
+  const writing = new Map<string, number>();
+  reads.activity.forEach((at, session) => { if (at >= now) writing.set(session, at); });
+  const working: AppsOwnerReads = { ...reads, activity: writing };
   return unmovedSteps(chat.board, now, chat.everyMs, working, links)
     .filter(item => (item.status === "blocked" || unmoved.has(item.id)) && !heldByChat(item, chat, reads.threadWakes, now));
 }
