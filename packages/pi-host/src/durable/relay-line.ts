@@ -9,7 +9,7 @@
  * hand-over and progress lines listed in `test/durable/relay-line.test.ts`, and no result or answer there.
  *
  * `comm-guard.ts` refuses a comm thread's post with hand-over words on any turn and one with progress words on a turn the owner did not start
- * (a status question he asks gets its answer), and apps/chat's duty precheck `scripts/duties/relay-posts.ts` counts both in real rooms.
+ * (a status question he asks gets its answer), and apps/chat's duty helper `scripts/duties/relay-posts.ts` counts both in real rooms.
  */
 
 /**

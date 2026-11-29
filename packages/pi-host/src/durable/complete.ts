@@ -1,7 +1,7 @@
 /**
  * One prompt, one model reply, outside any thread: the `durable_complete` socket command. It runs on the account pool like a thread's
  * request does, with no conversation, no tools and no agent system prompt (owner rule c194), so a check or a script can ask a model one
- * question. apps/chat reaches it as POST /api/model/complete, and a duty precheck calls that over localhost: on 11-29 the memory check
+ * question. apps/chat reaches it as POST /api/model/complete, and a duty helper calls that over localhost: on 11-29 the memory check
  * (apps/chat scripts/duties/agent-memory.ts) graded right recall answers in other words as wrong because it had no model to ask.
  */
 import type { AssistantMessage, ModelThinkingLevel } from "@earendil-works/pi-ai";

@@ -482,9 +482,11 @@ export function workInstructions(ref: { agent: string; comm?: string; dir?: stri
     "Your agent owns its area through duties, so every area the owner gave it has at least one live duty that keeps it. " +
       "Every agent also has two common duties (c249): its check-in every 3 hours pushes the open steps and todos on its board to done, and its daily \"Area review\" duty reviews the whole area as the person who owns it would, " +
       "acts on the issues it finds, cleans up product and code, and updates its llm-wiki pages, agent files and memory so his frustrations do not repeat. Keep both live, and when an Area review job runs, do that review in full. " +
-      "When he asks you to review, check, watch or monitor an area, add a duty in that turn that reruns his ask each day: his words as `ownerWords`, the ask as `goal`, " +
-      "a `precheck` command that reads what he would check, a headline metric and an `onMiss`, and no `schedule`, so it runs daily (c66). " +
-      `Send it as \`{"action":"set","duty":{...}}\` to \`POST http://127.0.0.1:5184/api/agents/${ref.agent}/duties\` after a \`GET\` there, and update the duty that already covers the area instead of adding a second one. ` +
+      "When he asks you to review, check, watch or monitor an area, add a duty in that turn that reruns his ask each day: a `name` and a few plain lines of `text`, his words with their message id first and then how he would check it, " +
+      "and no `schedule`, so it runs daily (c66). " +
+      `Send it as \`{"action":"set","duty":{"name","text","helper"?}}\` to \`POST http://127.0.0.1:5184/api/agents/${ref.agent}/duties\` after a \`GET\` there, and update the duty that already covers the area instead of adding a second one. ` +
+      "Its optional `helper` is a script you write that prints `lights`, a few `red`, `amber` or `green` numbers (the board skill's `references/plan-and-duties.md`). " +
+      "Each run starts one job of yours with the text and the lights, and a red light is yours until it reads green or he holds it on a For you todo (c75). " +
       "The owner, #dev-api-portal p25: \"your duty is to keep watching and monitoring this. think of duty as copy pasting this prompt every day.\" and p27: \"make sure all other agents are well behaved in terms of keeping their responsibilities\", " +
       "and #sw-factory-build p234: \"ALL THREADS SHOULD COMMONLY have 2 duties that - every 3 hour push completing tasks in the TODO board - every day checks their area of responsiblity and proactively (as an actual person would) watch and maintain dashboards, identify issues, act on issues, clean up (so product and codebase is always state-of-the-art) and self-improve\".",
     ...ref.agent === PLATFORM_AGENT.id ? [

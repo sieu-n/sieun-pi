@@ -158,6 +158,10 @@ test("an owner ask to review or watch an area becomes a daily duty that reruns i
     assert.match(text, /Your agent owns its area through duties, so every area the owner gave it has at least one live duty that keeps it\./);
     assert.match(text, /When he asks you to review, check, watch or monitor an area, add a duty in that turn that reruns his ask each day[\s\S]*no `schedule`, so it runs daily \(c66\)/);
     assert.ok(text.includes(`POST http://127.0.0.1:5184/api/agents/${agent}/duties`), "the duty route names the agent's own id");
+    assert.match(text, /a `name` and a few plain lines of `text`, his words with their message id first and then how he would check it/);
+    assert.ok(text.includes('`{"action":"set","duty":{"name","text","helper"?}}`'), "the set call names the duty's fields");
+    assert.match(text, /Its optional `helper` is a script you write that prints `lights`, a few `red`, `amber` or `green` numbers \(the board skill's `references\/plan-and-duties\.md`\)\./);
+    assert.match(text, /Each run starts one job of yours with the text and the lights, and a red light is yours until it reads green or he holds it on a For you todo \(c75\)\./);
     assert.match(text, /update the duty that already covers the area instead of adding a second one/);
     assert.match(text, /#dev-api-portal p25: "your duty is to keep watching and monitoring this\. think of duty as copy pasting this prompt every day\." and p27: "make sure all other agents are well behaved in terms of keeping their responsibilities"/);
   }

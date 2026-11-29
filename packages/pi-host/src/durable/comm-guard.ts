@@ -52,7 +52,7 @@ export interface CommPostTurn {
  */
 const QUESTION_LINE = /(?:[?？][\s)"”.~!ㅋㅎ]*(?:@.*)?|(?:어때|나요|까요?|니)[\s.~!ㅋㅎ]*)$/mu;
 
-/** Whether the owner's post asks something, so progress may answer it. apps/chat's relay-posts precheck counts with it too. */
+/** Whether the owner's post asks something, so progress may answer it. apps/chat's relay-posts helper counts with it too. */
 export const asks = (text: string): boolean => QUESTION_LINE.test(text);
 
 /** A markdown table: a row of cells over its `|---|` divider line. */

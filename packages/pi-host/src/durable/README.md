@@ -120,7 +120,7 @@ A comm thread posts a result, an answer or a question, never a relay of its own 
 
 A room shows only what a speaking call posts, while a Prime chat shows the text of the owner's turn as his reply when no tell_owner went out. So when a DM comm thread's root yields a final answer with text on the owner's turn, with no post since his post and no hand-over in the turn, a `GenerationTask` `onYield` hook in `prime-chat.ts` queues Prime's note for his unanswered message as the thread's next input, a follow-up with one request id per owner post (`comm-reply.ts`: `[check-in] ... The owner's message is still unanswered: "..."`). A run continuation would be dropped when his next post waits at the run's end. The note's turn is his, so the model posts through tell_owner and its guards, or ends with no text when its reaction answered. A group room gets no note, since a post there often needs nothing from the agent.
 
-apps/chat's duty precheck `scripts/duties/relay-posts.ts` counts the same words in the agent posts of real rooms over 24 h, with a target of 0.
+apps/chat's duty helper `scripts/duties/relay-posts.ts` counts the same words in the agent posts of real rooms over 24 h, with a target of 0.
 
 `agent_observe` reads another thread's root through `RlmThread.observeRoot` (`DurableThreads.observe`) without submitting anything to it: its status, `messageCount`, `firstMessage`, `latestMessage`, `recent_messages`, its live rlm children with their progress notes as `children`, and its place in pi-pool's turn queue as `turnQueue`.
 `get_agent` and `recent_messages` open a closed file to read it, and `list_agents` reads only the files already open and gives the index row for the rest.
