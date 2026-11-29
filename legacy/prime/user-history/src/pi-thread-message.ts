@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import { decodeLineDeltas } from "../../../../components/prime-relay/line-delta.ts";
 import { header } from "../../../../packages/pi-rlm/src/core/bus/message.ts";
 import { type Host, loadHosts, openDaemonTunnel, selfHost } from "./hosts.ts";
@@ -85,7 +86,6 @@ export async function hostCall(route: Route, command: Record<string, unknown>): 
   const { write, read } = stream;
   const id = `pi-thread-message-${process.pid}`;
   return await new Promise((resolve, reject) => {
-    let buffer = "";
     let settled = false;
     const finish = (error?: Error, value?: unknown) => {
       if (settled) return;
@@ -96,22 +96,39 @@ export async function hostCall(route: Route, command: Record<string, unknown>): 
     };
     write.on("error", error => finish(down(error)));
     write.on("close", () => finish(down("closed the connection before answering")));
-    read.on("data", chunk => {
-      buffer += chunk.toString();
-      let newline: number;
-      while ((newline = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, newline).trim();
-        buffer = buffer.slice(newline + 1);
-        if (!line) continue;
-        const message = JSON.parse(line) as { type?: string; id?: string; success?: boolean; data?: unknown; error?: string };
-        if (message.type === "daemon_hello") write.write(`${JSON.stringify({ ...command, id })}\n`);
-        else if (message.type === "response" && message.id === id) {
-          if (message.success) finish(undefined, message.data);
-          else finish(new Error(`pi-host refused ${String(command.type)}: ${message.error ?? "no reason given"}`));
-        }
+    read.on("data", splitLines(line => {
+      const message = JSON.parse(line) as { type?: string; id?: string; success?: boolean; data?: unknown; error?: string };
+      if (message.type === "daemon_hello") write.write(`${JSON.stringify({ ...command, id })}\n`);
+      else if (message.type === "response" && message.id === id) {
+        if (message.success) finish(undefined, message.data);
+        else finish(new Error(`pi-host refused ${String(command.type)}: ${message.error ?? "no reason given"}`));
       }
-    });
+    }));
   });
+}
+
+/**
+ * Calls `onLine` with each non-empty line of a stream fed chunk by chunk, looking for the newline in the new chunk only. The alert bridge
+ * lists pi-host's threads every 30 s, 1.36 MB for 3,106 threads on us-metal02 on 11-30, and the old reader searched the whole buffer again
+ * at each chunk: 18 ms for that answer in 64 KB chunks, 105 ms in 8 KB and 606 ms in 1 KB. At 16:44:35Z on 11-29, with CI at 50 of 80 cores,
+ * the new chat's CPU profile spent 1.2 s of wall time in one such read and its tick, and d7 counted 16:44Z dirty. A UTF-8 character split across two
+ * chunks also came out as two replacement characters, and thread names hold "·".
+ */
+export function splitLines(onLine: (line: string) => void): (chunk: Buffer | string) => void {
+  const decoder = new StringDecoder("utf8");
+  let parts: string[] = [];
+  return chunk => {
+    let text = typeof chunk === "string" ? chunk : decoder.write(chunk);
+    let newline: number;
+    while ((newline = text.indexOf("\n")) >= 0) {
+      parts.push(text.slice(0, newline));
+      const line = parts.join("").trim();
+      parts = [];
+      text = text.slice(newline + 1);
+      if (line) onLine(line);
+    }
+    if (text) parts.push(text);
+  };
 }
 
 /** Every route's live threads; the archived ones take no message. */
