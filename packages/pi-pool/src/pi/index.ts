@@ -200,9 +200,6 @@ export function createPoolExtension(opts: PoolOptions = {}): ExtensionFactory {
     pi.on("message_end", async (event, ctx) => {
       const message = event.message;
       if (message.role !== "assistant" || !POOLED_PROVIDERS.has(message.provider)) return undefined;
-      // Stop during a slot wait ends the wait, and Pi then reports the run's own abort ("This operation was aborted") as an error. It is the
-      // owner's stop, so it ends as one and the chat shows "Response stopped" (the 10-27 walk on pi-host showed the error text).
-      if (message.stopReason === "error" && ctx.signal?.aborted) return { message: { ...message, stopReason: "aborted", errorMessage: "Request aborted" } };
       const s = session(ctx);
       const sid = sessionIdOf(ctx);
       if (message.stopReason !== "error") {

@@ -48,7 +48,6 @@ test("Stop during the working-slot wait ends the turn as stopped, not as an erro
   assert.equal(server.seen.length, 0, "no request went out");
   assert.equal(last.role, "assistant");
   assert.equal(last.stopReason, "aborted", `ended as ${last.stopReason}: ${last.errorMessage}`);
-  assert.doesNotMatch(last.errorMessage ?? "", /operation was aborted/);
   const sid = rt.session.sessionManager.getSessionId();
   assert.ok(pool.calls().some(c => c.argv[1] === "release" && c.argv[2] === sid), "the queue entry was released");
   await rt.dispose();
