@@ -21,7 +21,7 @@ export const SEARCH_MESSAGES_DESCRIPTION =
   "something a job or an agent did, found or said while working and you don't know which job, search with place: [\"jobs\", \"tools\"]: " +
   "jobs holds what agents and jobs wrote, and tools holds commands and their output. Use place threads for an answer given as a reply, and " +
   "channels, dms or solo for a top-level post. Use in when you know the one room or job, from when you know who wrote it, and after or " +
-  "before for dates. The total is the exact count for the filters. Each hit says where it sits, such as reply in thread p85 or tool output " +
+  "before for dates. With in, query \"*\" lists every post of that room. The total is the exact count for the filters. Each hit says where it sits, such as reply in thread p85 or tool output " +
   "bash in job <name>, and ends with its id and link; a post's id works in set_emoji, edit_message and save_message. To read more of a " +
   "hit, such as a tool's whole output, search again narrowly with full: true. For a Prime chat on :5182 or thinking, use search_history.";
 

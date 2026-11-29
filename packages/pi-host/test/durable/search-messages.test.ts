@@ -17,7 +17,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import type { SearchHit, SearchResult } from "../../../../apps/chat/web/src/lib/api/types.ts";
 import { ChatApp } from "../../src/durable/chat-app.ts";
 import { roomTools } from "../../src/durable/room-tools.ts";
-import { SEARCH_MESSAGES_TOOL, missingLine, searchHitLine, searchQuery, searchResultText, searchTools } from "../../src/durable/search-messages.ts";
+import { SEARCH_MESSAGES_DESCRIPTION, SEARCH_MESSAGES_TOOL, missingLine, searchHitLine, searchQuery, searchResultText, searchTools } from "../../src/durable/search-messages.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -88,6 +88,12 @@ test("the filters go to /api/search as comma lists, with brief on and nothing fo
 test("place goes to /api/search as one comma list, from an array or a comma string, beside in", () => {
   assert.equal(searchQuery({ query: "x", place: ["jobs", "tools"] }).toString(), "q=x&brief=1&place=jobs%2Ctools");
   assert.equal(searchQuery({ query: "x", place: " jobs, tools ", in: "#sw-factory-build" }).toString(), "q=x&brief=1&place=jobs%2Ctools&in=%23sw-factory-build");
+});
+
+test("the tool text says how to list every post of a room, and that query goes to /api/search as it is", () => {
+  // On 11-30 three blind jobs that wanted every post of a channel made 5, 9 and 5 searches with words such as "the", "a" and "it".
+  assert.match(SEARCH_MESSAGES_DESCRIPTION, /Use in when you know the one room or job, .* With in, query "\*" lists every post of that room\./);
+  assert.equal(searchQuery({ query: "*", in: "ch_1a2b" }).toString(), "q=*&brief=1&in=ch_1a2b");
 });
 
 test("the tool's args are the owner's Cmd K filters and the paging and output args", () => {
