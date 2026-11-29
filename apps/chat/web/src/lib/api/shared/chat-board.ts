@@ -658,12 +658,15 @@ export function applyBoardOp(board: ChatBoard, op: BoardOp, actor: BoardActor, n
       if (op.status !== undefined) delete next.reopened;
       if (op.status !== undefined && op.status !== item.status) { next.status = op.status; parts.push(`marked it ${op.status}`); }
       const job = op.job === null ? null : op.job === undefined ? undefined : planJob(op.job) ?? null;
-      // A new job drops the old job's session id; the same job keeps it. sessionId null clears it, a given one replaces it.
-      const session = job === null || op.sessionId === null ? undefined
-        : op.sessionId ?? jobSession(op.job ?? undefined) ?? (job === undefined || job === item.job ? item.sessionId : undefined);
-      if (job === null) { delete next.job; delete next.sessionId; if (item.job || item.sessionId) parts.push("unlinked its job"); }
-      else if ((job !== undefined && job !== item.job) || session !== item.sessionId) {
-        if (job !== undefined) next.job = job;
+      // A new job drops the old job's session id; the same job keeps it. sessionId null clears it, a given one replaces it. job null clears
+      // the job and its session id, and a sessionId given beside it stays as the step's thread: until 11-30 that one was dropped, and agent
+      // factory's p439 and p440 kept no owner after {job: null, sessionId} named their threads at 01:09:41 KST.
+      const session = op.sessionId === null ? undefined
+        : op.sessionId ?? (job === null ? undefined : jobSession(op.job ?? undefined) ?? (job === undefined || job === item.job ? item.sessionId : undefined));
+      if (job === null && !session) { delete next.job; delete next.sessionId; if (item.job || item.sessionId) parts.push("unlinked its job"); }
+      else if ((job !== undefined && (job ?? undefined) !== item.job) || session !== item.sessionId) {
+        if (job === null) delete next.job;
+        else if (job !== undefined) next.job = job;
         if (session) next.sessionId = session; else delete next.sessionId;
         parts.push(session ? `linked ${next.job ? `job ${next.job}` : "thread"}${session !== next.job ? ` (thread:${session})` : ""}` : job !== undefined ? `linked job ${job}` : "unlinked its thread");
       }

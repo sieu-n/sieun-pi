@@ -238,16 +238,21 @@ export function checkInDetail(precheck: CheckInPrecheck, at: number): string {
   ].join("\n\n") + "\n";
 }
 
-/** Where the check-in job reaches this server: the board, the job steer, and the detail file. */
+/**
+ * Where the check-in job reaches this server: the board, the job steer, and the detail file. With `jobsBoardApi` set, `boardApi` is the
+ * board at the job's own thread, where a step it adds with no owner is filed under it (`Boards.apply`), and `jobsBoardApi` is the address
+ * it gives a job it starts.
+ */
 export interface CheckInJobInput {
   agent: string; workThread: string; job: string; at: number; prompt: string; detail: string; boardApi: string; steerApi: string; itemsApi: string;
+  jobsBoardApi?: string;
 }
 
 /**
  * Prime's `checkInJobBrief` (chat-duty-job.ts, c80, c90): the owner's sentence, where the agent's board and conversation are, the goals and
  * the actions due (`prompt`), and the calls the job acts with. No stock rule lines and no list of step ids: the detail file holds the findings.
  */
-export function checkInJobBrief({ agent, workThread, job, at, prompt, detail, boardApi, steerApi, itemsApi }: CheckInJobInput): string {
+export function checkInJobBrief({ agent, workThread, job, at, prompt, detail, boardApi, steerApi, itemsApi, jobsBoardApi }: CheckInJobInput): string {
   return [
     `# ${job}: the check-in of the agent "${agent}"`,
     `You are the check-in job "${job}" of the agent "${agent}", started ${localTime(at)} KST. The owner's words for the check-in (verbatim):\n\n> ${CHECK_IN_WORDS}`,
@@ -262,8 +267,13 @@ export function checkInJobBrief({ agent, workThread, job, at, prompt, detail, bo
       "its first turn, so when your turn starts later than that, read the board and the jobs live before you act on the precheck.",
     "## How to act",
     [
-      `Apply board changes with \`import httpx\` and \`httpx.post(${JSON.stringify(boardApi)}, json={"actor": "agent", "ops": ops}, timeout=60).json()\`, where ops are chat_board ops.`,
-      "Start a job with `await rlm.create_session(brief, name=..., cwd=...)` and set it as its step's job in the same board change. Message a " +
+      `Apply board changes with \`import httpx\` and \`httpx.post(${JSON.stringify(boardApi)}, json={"actor": "agent", "ops": ops}, timeout=60).json()\`, where ops are chat_board ops.` +
+        // On 11-30 agent factory's 01:05 KST check-in added p439 and p440, wrote two briefs for 39 s and named the jobs 43 s after the add;
+        // the work thread was told "Nobody owns these" 8 s after the add and started a second job on each.
+        (jobsBoardApi ? ` That address is this job's own: a step you add through it with no job is filed under you until you name its job, so the agent is not told that nobody owns it ` +
+          `while you write the job's brief. A job you start gets ${jobsBoardApi} in its brief instead.` : ""),
+      "Start a job with `job = await rlm.create_session(brief, name=..., cwd=...)`, then name it on its step with a plan_update that sets job to " +
+        "its name and sessionId to `job.session_id`. Message a " +
         `job of the agent with \`httpx.post(${JSON.stringify(steerApi)}, json={"job": job_name, "text": text, "from": ${JSON.stringify(job)}}, timeout=60).json()\`: the server delivers it, ` +
         "and a job whose turn ended takes it as a new turn. Write that message " +
         "in a few plain sentences that name at most 2 step ids in a paragraph, and the other steps by a few words of their title: on 10-18 the " +

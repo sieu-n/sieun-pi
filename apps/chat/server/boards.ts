@@ -415,6 +415,22 @@ export class Boards {
     return { id, name: this.threads.thread(id)?.name || id };
   }
 
+  private boardApi(thread: string): string {
+    return `${this.selfUrl}/api/threads/${thread}/board`;
+  }
+
+  /**
+   * The board's address at a job's own thread, which the brief of a check-in job or a duty job names: a step the job adds through it with
+   * no owner is the job's from that write (`apply`), so the step has an owner while the job writes a brief, starts a session for it and
+   * names that session on it. Until 11-30 both briefs named the work thread's address, which files a new step under nobody. At 01:08:05
+   * KST that day agent factory's check-in job added p439 and p440, started a session for each and named it on its step at 01:08:48; the
+   * work thread was told "Nobody owns these" at 01:08:13 and started a second job on each. On 11-29 its d7 duty job's p391 to p396 were
+   * flagged 4 min after it added them. Undefined for a job no agent holds, whose own thread would name another board.
+   */
+  private ownBoardApi(chat: string, job: string): string | undefined {
+    return this.jobThread(job, chat) ? this.boardApi(job) : undefined;
+  }
+
   /**
    * Keeps a board in `db.writes` until pi-host has it, and starts its put: `kept` settles once the board is stored, and `put` once no board
    * of the chat waits for a put.
@@ -1203,7 +1219,10 @@ export class Boards {
         job = { id: made.id, name: start.name };
         await this.threads.refresh().catch(() => undefined);
       }
-      const submitted = await this.host.submit(job.id, { text: start.brief, requestId: `duty:${chat}:${duty.id}:${start.run}`, entry: { kind: "agent.message", data: { from: chat, via: `duty ${duty.id}` } } });
+      // The brief was written before its job's thread was made, with the work thread's board in it (`runDutyOnce`); the job gets its own.
+      const own = this.ownBoardApi(chat, job.id);
+      const text = own ? start.brief.replaceAll(this.boardApi(this.threadOf(chat)), own) : start.brief;
+      const submitted = await this.host.submit(job.id, { text, requestId: `duty:${chat}:${duty.id}:${start.run}`, entry: { kind: "agent.message", data: { from: chat, via: `duty ${duty.id}` } } });
       const file = this.file(chat);
       if (file.starts?.[duty.id]?.run === start.run) this.save(chat, Boards.keepStart(file, duty.id, null));
       return { id: job.id, name: start.name, submission: submitted.submission };
@@ -1625,10 +1644,6 @@ export class Boards {
     const detail = join(dir, `checkin-${runStamp(at)}.md`);
     writeFileSync(detail, checkInDetail(precheck, at), { mode: 0o600 });
     const thread = this.threadOf(chat);
-    const text = checkInJobBrief({
-      agent: this.nameOf(chat), workThread: thread, job: name, at, prompt: checkInPrompt(precheck, { brief }), detail,
-      boardApi: `${this.selfUrl}/api/threads/${thread}/board`, steerApi: `${this.selfUrl}/api/threads/${thread}/job-steer`, itemsApi: `${this.selfUrl}/api/c/${thread}/items`,
-    });
     const work = this.threads.thread(thread);
     let job = kept?.job;
     let submitted: { submission: number };
@@ -1641,6 +1656,13 @@ export class Boards {
         });
         await this.threads.refresh().catch(() => undefined);
       }
+      // The brief names the board at the job's own thread, so a step the job adds is its own from that write (`apply`, `ownBoardApi`).
+      const own = this.ownBoardApi(chat, job.id);
+      const text = checkInJobBrief({
+        agent: this.nameOf(chat), workThread: thread, job: name, at, prompt: checkInPrompt(precheck, { brief }), detail,
+        boardApi: own ?? this.boardApi(thread), steerApi: `${this.selfUrl}/api/threads/${thread}/job-steer`, itemsApi: `${this.selfUrl}/api/c/${thread}/items`,
+        ...(own ? { jobsBoardApi: this.boardApi(thread) } : {}),
+      });
       submitted = await this.host.submit(job.id, { text, requestId: `checkin:${chat}:${run}`, entry: { kind: "agent.message", data: { from: chat, via: "check-in" } } });
     } catch (error) {
       // As Prime's chat does, a job that did not start is tried again in CHECK_IN_RETRY_MS (slack green guy 10-12: "daemon client closed").
