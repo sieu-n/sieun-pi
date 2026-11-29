@@ -1,5 +1,5 @@
 /**
- * The duty precheck `scripts/duties/relay-posts.ts` on a data dir of its own: it counts the agent posts of the window that relay the agent's
+ * The duty helper `scripts/duties/relay-posts.ts` on a data dir of its own: it counts the agent posts of the window that relay the agent's
  * own work, in real rooms only, and prints them as flagged rows; a test room, a test agent's post, an archived room, an owner post, a result
  * and a post outside the window count as nothing. A progress post that answers the owner's question in its reply thread counts as nothing too,
  * and a hand-over post always counts.
@@ -66,13 +66,14 @@ test("relay posts count only an agent's relay lines of the window in real rooms"
   assert.equal(agentPosts, 7, "the result and the answer count as agent posts, the walk's and the old ones do not");
 });
 
-test("the precheck writes n, the count, the window and one flagged row per relay post to OUTPUT_FILE", () => {
+test("the helper writes n, the count, its lights and one flagged row per relay post to OUTPUT_FILE", () => {
   const out = join(dir, "out.json");
   execFileSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../../scripts/duties/relay-posts.ts"), "--data-dir", dir, "--hours", "1000000"], {
     env: { ...process.env, OUTPUT_FILE: out },
   });
-  const output = JSON.parse(readFileSync(out, "utf8")) as { n: Record<string, number>; metrics: Record<string, number>; flagged: { kind: string; sig: string; excerpt: string }[] };
+  const output = JSON.parse(readFileSync(out, "utf8")) as { n: Record<string, number>; metrics: Record<string, number>; lights: { label: string; value: unknown; color: string }[]; flagged: { kind: string; sig: string; excerpt: string }[] };
   assert.equal(output.metrics.relay_posts_24h, 6);
+  assert.deepEqual(output.lights.slice(0, 2).map(one => [one.label, one.value, one.color]), [["relay posts in his rooms, 24 h", 6, "red"], ["his posts with no first reply in 3 min", "not measured", "amber"]]);
   assert.equal(output.n.agent_posts_24h, 8, "its n is the agent posts read: the 7 of the last day and the one 30 h old");
   assert.deepEqual(output.flagged.filter(f => f.kind.startsWith("relay_")).map(f => [f.kind, f.sig]), [
     ["relay_handoff", "ch_real:p4"], ["relay_progress", "ch_ask:p5"], ["relay_progress", "ch_ask:p6"], ["relay_handoff", "ch_ask:p7"],
@@ -166,7 +167,7 @@ test("the first model answer after a delivery's input is read from the thread fi
   assert.equal(firstModelAnswer(join(quiet, "c-away.sqlite"), 1), undefined);
 });
 
-test("the precheck counts the silent posts as no_first_reply_3min_24h, flags each, and counts the waits with no flag", () => {
+test("the helper counts the silent posts as no_first_reply_3min_24h, flags each, and counts the waits with no flag", () => {
   const threads = join(quiet, "threads");
   mkdirSync(threads);
   const db = new DatabaseSync(join(threads, "c-vent.sqlite"));

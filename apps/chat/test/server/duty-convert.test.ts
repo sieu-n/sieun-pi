@@ -45,6 +45,8 @@ test("a script of scripts/duties that writes its own lights runs as it is, by a 
   assert.equal(absolute.helper, `node ${APP}/scripts/duties/area-review.ts --agent ag_seo`);
   const joined = fromOldDuty({ ...uptime, precheck: { command: ["sh", "-c", `node ${APP}/scripts/duties/area-review.ts --agent ag_seo && node scripts/more.mjs`], cwd: OPTS.home } }, OPTS);
   assert.equal(joined.helper, `node ${OPTS.lightsPath} 'uptime_pct>=99.5' 'pages_down<=0' 'slowest_page_ms<=1000' -- sh -c 'node ${APP}/scripts/duties/area-review.ts --agent ag_seo && node scripts/more.mjs'`);
+  const relay = fromOldDuty({ ...uptime, precheck: { command: ["node", "--import", "tsx", "scripts/duties/relay-posts.ts"], cwd: APP } }, OPTS);
+  assert.equal(relay.helper, `cd ${APP} && node --import tsx scripts/duties/relay-posts.ts`);
   const sameName = fromOldDuty({ ...uptime, precheck: { command: ["node", "scripts/duties/api-speed.ts"], cwd: "/home/o/other-repo" } }, OPTS);
   assert.match(sameName.helper!, /lights\.mjs/);
 });

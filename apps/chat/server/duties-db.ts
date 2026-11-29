@@ -4,9 +4,9 @@
  * APPS_CHAT_DB_KINDS (`DutyFiles`), moved from those files by json-move.ts. `DutyFiles` keeps every file in memory, where the board reads it.
  *
  * A row is one duties file, keyed by its path in the data dir, with the file as boards.ts builds it in `body`: the duties, their runs, the
- * prechecks at work, the duty jobs not started yet and the check-in. A save rewrites that one row, as it rewrote that one file, and the
- * file's key order stays the code's. The precheck files in the `duties/` folder beside it (state, outputs, findings) stay files, since
- * the precheck scripts write them by path and duty jobs read them by path.
+ * helpers at work, the run texts no job took yet and the check-in. A save rewrites that one row, as it rewrote that one file, and the
+ * file's key order stays the code's. The helpers' files in the `duties/` folder beside it (state and outputs) stay files, since the
+ * helpers write them by path and duty jobs read them by path.
  */
 import { readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -70,6 +70,8 @@ export const DUTIES: JsonKind = {
 
 /** The duties files the board reads and saves, keyed by their path in the data dir. */
 export interface DutyStore {
+  /** The path of every duties file kept. */
+  paths(): string[];
   /** The file at `path` as kept, for a read that changes nothing, or undefined when there is none. */
   peek(path: string): DutyFile | undefined;
   /** A copy of the file at `path` for the caller to change and save, or an empty one. */
@@ -85,6 +87,10 @@ export interface DutyStore {
 /** The duties files as JSON files, read on each use and written whole on each save. */
 export class DutyJsonFiles implements DutyStore {
   constructor(private readonly dataDir: string) {}
+
+  paths(): string[] {
+    return DUTIES.files(this.dataDir);
+  }
 
   peek(path: string): DutyFile | undefined {
     return readJson<DutyFile | undefined>(join(this.dataDir, path), undefined);
@@ -113,6 +119,10 @@ export class DutyFiles implements DutyStore {
     for (const row of chat.db.prepare("SELECT path, body FROM duties_files").all() as { path: string; body: string }[]) {
       this.files.set(row.path, JSON.parse(row.body) as DutyFile);
     }
+  }
+
+  paths(): string[] {
+    return [...this.files.keys()];
   }
 
   /** The file at `path`, kept as saved; the caller reads it and never changes it. */

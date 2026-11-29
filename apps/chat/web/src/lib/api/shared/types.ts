@@ -1,5 +1,5 @@
 import type { BoardDelta } from "./board-delta.ts";
-import type { DutyRunRecord } from "./chat-duties.ts";
+import type { DutyRun } from "./duty.ts";
 import type { OutboxEntry } from "./outbox.ts";
 export type StopReason = "stop" | "length" | "toolUse" | "error" | "aborted";
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -129,8 +129,8 @@ export interface PlanItem {
    */
   target?: GoalTarget;
   /**
-   * The duty metric this step fixes, `<dutyId>/<metricKey>` like "d6/usable_pct_24h" or "checkin/stuck_steps" (`dutyFixes` in
-   * src/shared/duty-fixes.ts). Each duty run reads it as the fix for that metric's miss.
+   * The duty this step works for, `<dutyId>/<key>` like "d6/usable_pct_24h". The check-in marks a goal's push step with
+   * `checkin/goal_gaps` (`GOAL_PUSH_LINK`). Prime's chat board and pi-host's chat_board tool carry the same field; no duty run reads it.
    */
   duty?: string;
   /**
@@ -341,9 +341,9 @@ export interface SessionRow {
 export interface CheckInState { everyMs: number; planEveryMs?: number; paused: boolean; pausedUntil: number | "forever" | null; nextAt: number | null }
 /**
  * `GET api/threads/<id>/check-in`: the state, the last check-in this service ran (null before its first), the job that run started, and the
- * kept check-in runs, newest first, each skipped, idle, started or failed to start with its goal_gaps and stuck_steps (`Boards.checkInRun`).
+ * kept check-in runs, newest first, each behind a working job, idle, started or failed to start, with its two lights (`Boards.checkInRun`).
  */
-export interface CheckInView extends CheckInState { lastAt: number | null; job?: { id: string; name: string }; runs?: DutyRunRecord[] }
+export interface CheckInView extends CheckInState { lastAt: number | null; job?: { id: string; name: string }; runs?: DutyRun[] }
 /**
  * A chat's brief in the sessions stream: the version it last loaded (null when it loaded before versions were recorded), the version the service
  * runs now, and whether a reload onto it is queued or waits for the chat's turn to end.

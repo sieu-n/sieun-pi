@@ -4,10 +4,9 @@
  * days with repeated words (canary, relay, migration) so search can rank, filter by date and by author.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ChatBoard, PlanItem } from "../../web/src/lib/api/types.ts";
-import type { Duty, DutyRunRecord } from "../../web/src/lib/api/shared/chat-duties.ts";
+import type { Duty, DutyRun } from "../../web/src/lib/api/shared/duty.ts";
 import { FIXTURE_ABOUT, richReply, type FixtureHost } from "../host/fixture.ts";
 import { ABOUT_FILE } from "../about.ts";
 import { parseListing } from "../about-listing.ts";
@@ -150,7 +149,7 @@ export function seedFixture(host: FixtureHost, dataDir: string, now = Date.now()
   // A duty run's thread, filed under the AI harness VP: a job, not a DM.
   const dutyAt = at(1);
   const uptimeDuty = host.addThread({ id: ids.uptimeDuty, name: `Relay uptime duty ${runStamp(dutyAt)}`, createdAt: dutyAt });
-  agentMsg(uptimeDuty, 1, ids.harness, "duty d1", "You are the duty job of the chat \"AI harness developer environment VP\". Uptime measured 97.2% against a target of at least 99%. Find the cause and fix it, then report in at most 3 lines.", dutyAt);
+  agentMsg(uptimeDuty, 1, ids.harness, "duty d1", "# The Relay uptime duty of AI harness developer environment VP\n\nkeep relay uptime healthy\nThe canary relay answers every minute.\n\n## This run's lights\n- red   relay up pct: 97.2 (target at least 99)\n\nYou decide what this needs. End with a report of at most 3 lines.", dutyAt);
   assistant(uptimeDuty, 1, [{ type: "text", text: "Uptime dipped while the Mac slept for 41 minutes. Nothing to fix on this box; the next run should meet the target." }], dutyAt + 0.2 * HOUR);
 
   // A root chat the owner opened and never named, with a job of its own: neither is an agent, and the chat stays in the sidebar's solo group.
@@ -325,27 +324,25 @@ export function seedFixture(host: FixtureHost, dataDir: string, now = Date.now()
     { author: a.crawler, text: "Done: 41 session pages moved to the archive, and the index links to them.", when: at(1, 1), hops: 1, to: [a.vent], why: "done" },
   ]);
 
-  const duty = (id: string, name: string, goal: string, metricKey: string, target: number): Duty => ({
-    id, name, ownerWords: `keep ${name.toLowerCase()} healthy`, goal, metrics: [{ key: metricKey, label: name, op: ">=", target, unit: "%", headline: true }],
-    schedule: { kind: "daily", at: "07:40" },
-    precheck: { command: ["node", "-e", `require("fs").writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ metrics: { ${metricKey}: ${target + 0.5} } }))`], cwd: tmpdir(), timeoutMs: 60_000 }, onMiss: "Find the cause and fix it.", status: "active",
-    createdAt: at(5), updatedAt: at(1), runCount: 3, lastRunAt: now,
+  const duty = (id: string, name: string, goal: string, label: string, target: number): Duty => ({
+    id, name, text: `keep ${name.toLowerCase()} healthy\n${goal}`, schedule: { kind: "daily", at: "07:40" },
+    helper: `node -e 'require("fs").writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ lights: [{ label: "${label}", value: ${target + 0.5}, target: "at least ${target}", color: "green" }] }))'`,
+    status: "active", createdAt: at(5), updatedAt: at(1), runCount: 3, lastRunAt: now,
   });
-  const run = (dutyId: string, key: string, when: number, value: number, target: number): DutyRunRecord => ({
-    duty: dutyId, at: when, trigger: "schedule", ms: 3100, verdict: value >= target ? "met" : "missed", metrics: { [key]: { value, target, op: ">=", met: value >= target } },
-    summary: value >= target ? `${key} ${value}% met ${target}%` : `${key} ${value}% missed ${target}%`,
+  const run = (label: string, when: number, value: number, target: number): DutyRun => ({
+    at: when, trigger: "schedule", ms: 3100, lights: [{ label, value, target: `at least ${target}`, color: value >= target ? "green" : "red" }],
   });
   writeJson(join(dataDir, "agents", vp, "duties.json"), {
-    duties: [duty("d1", "Relay uptime", "The canary relay answers every minute.", "relay_up_pct", 99), { ...duty("d2", "Search freshness", "Search covers every entry within a minute.", "fresh_pct", 95), status: "paused" }],
+    duties: [duty("d1", "Relay uptime", "The canary relay answers every minute.", "relay up pct", 99), { ...duty("d2", "Search freshness", "Search covers every entry within a minute.", "fresh pct", 95), status: "paused" }],
     runs: {
-      d1: [run("d1", "relay_up_pct", at(2), 99.5, 99), { ...run("d1", "relay_up_pct", dutyAt, 97.2, 99), job: { id: ids.uptimeDuty, name: uptimeDuty.row.name } }, run("d1", "relay_up_pct", at(0, -8), 98.1, 99)],
-      d2: [run("d2", "fresh_pct", at(1), 100, 95)],
+      d1: [run("relay up pct", at(0, -8), 98.1, 99), { ...run("relay up pct", dutyAt, 97.2, 99), job: { id: ids.uptimeDuty, name: uptimeDuty.row.name } }, run("relay up pct", at(2), 99.5, 99)],
+      d2: [run("fresh pct", at(1), 100, 95)],
     },
     checkIn: { everyMs: 120 * 60_000, pausedUntil: null, lastAt: at(0, -1.5) },
   });
 
   // Where the agents run and what they could read: a cwd per chat with its AGENTS.md, Prime's agent dir with its global AGENTS.md and
-  // harness store, and a duty's precheck state. The config page reads these as it reads the real ones.
+  // harness store, and a duty's helper state. The config page reads these as it reads the real ones.
   for (const [thread, slug] of [[vent, "vent"], [harness, "harness"], [crawler, "crawler"], [cutover, "harness"], [uptimeDuty, "harness"], [archived, "vent"]] as const) {
     thread.row.cwd = join(dataDir, "work", slug);
     mkdirSync(thread.row.cwd, { recursive: true });

@@ -125,7 +125,7 @@ async function scene(request: APIRequestContext, t: string): Promise<{ agent: st
   const agent = (await (await request.post("/api/agents", { data: { name: `wake ${t}`, test: true, thinkingLevel: "low", brief: "A spec's test agent." } })).json()) as { id: string };
   expect(agent.id).toBeTruthy();
   await request.post(`/api/agents/${agent.id}/board`, { data: { ops: [{ op: "plan_add", text: `first step ${t}` }] } });
-  const duty = { name: `wake duty ${t}`, ownerWords: "spec", goal: "spec", onMiss: "nothing", metrics: [{ key: "x", label: "x", op: "<=", target: 0 }], precheck: { command: ["true"], cwd: "/tmp" } };
+  const duty = { name: `wake duty ${t}`, text: "spec" };
   const set = (await (await request.post(`/api/agents/${agent.id}/duties`, { data: { action: "set", duty } })).json()) as { duties: { duty: { id: string; name: string } }[] };
   const id = set.duties.find(row => row.duty.name === duty.name)!.duty.id;
   await request.post(`/api/agents/${agent.id}/duties`, { data: { action: "pause", duty: id } });

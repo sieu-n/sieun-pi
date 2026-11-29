@@ -1,5 +1,5 @@
 /**
- * The count of the owner's asks with no answer in their thread (`scripts/duties/open-asks.ts`, read by the duty precheck `relay-posts.ts`),
+ * The count of the owner's asks with no answer in their thread (`scripts/duties/open-asks.ts`, read by the duty helper `relay-posts.ts`),
  * on a data dir of its own that holds #vent-dev as it stood on the morning of 11-04: his p35 asked for an audit of every `.env` on 11-03, and the only
  * agent post in its thread, p36, was about the crawler's Scalar page. He asked "hello?" 26 days later.
  */
@@ -137,7 +137,7 @@ test("a hand row is never overwritten, a failed call and a passed deadline leave
   assert.throws(() => readAskFile(join(dir, "bad.json")), /is no ask verdict file/);
 });
 
-test("the precheck counts the open asks as asks_unanswered_30d, names room, post and agent, and reads the count not measured with no verdict", async () => {
+test("the helper counts the open asks as asks_unanswered_30d, names room, post and agent, and reads the count not measured with no verdict", async () => {
   const seen: string[] = [];
   const server = createServer((request, response) => {
     let body = "";

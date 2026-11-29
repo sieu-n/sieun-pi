@@ -1,5 +1,5 @@
 /**
- * The pi-current duty precheck (scripts/duties/pi-current.ts): each pinned @earendil-works/* package counts the stable releases after its pin
+ * The pi-current duty helper (scripts/duties/pi-current.ts): each pinned @earendil-works/* package counts the stable releases after its pin
  * up to npm latest, the headline is the package furthest behind, and vendored Prime is flagged when its check fails.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/pi-current.test.ts
  */
@@ -31,8 +31,8 @@ test("the headline is the package furthest behind, with a flag per package behin
   assert.deepEqual(out.flagged.map(f => f.sig), ["@earendil-works/pi-ai@1.6.1", "@earendil-works/chord@1.6.1", "prime@d5d28f65cf82b5d71a41eea1e583a5dc495871be"]);
   assert.equal(out.flagged[1]!.excerpt, "@earendil-works/chord is pinned at 1.6.0 in packages/pi-host/package.json, 1 release behind npm latest 1.6.1 (1.6.1)");
   assert.deepEqual(out.lights, [
-    { label: "Pi releases behind", value: "5 releases", target: "at most 0 releases", color: "red" },
-    { label: "Pi packages behind", value: "2 packages", target: "at most 0 packages", color: "red" },
+    { label: "Pi releases behind", value: 5, target: "at most 0", color: "red" },
+    { label: "Pi packages behind", value: 2, target: "at most 0", color: "red" },
     { label: "vendored Prime behind", value: 1, target: "at most 0", color: "red" },
   ]);
 });
@@ -44,5 +44,5 @@ test("everything at latest with vendored Prime matching reads 0 behind and no fl
   const { lights, ...out } = piCurrent([pkg("@earendil-works/pi-ai", "1.6.1")], { behind: false, line: "match" });
   assert.deepEqual(out, { n: 1, metrics: { pi_releases_behind: 0, packages_behind: 0, prime_vendor_behind: 0, packages_checked: 1 }, flagged: [] });
   assert.deepEqual(parseLights({ lights }).map(one => one.color), ["green", "green", "green"]);
-  assert.equal(lights[0]!.value, "0 releases");
+  assert.equal(lights[0]!.value, 0);
 });

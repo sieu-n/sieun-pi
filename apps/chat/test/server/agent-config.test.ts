@@ -66,8 +66,8 @@ test("a chat's config names its purpose, host, cwd, board, memory, instructions 
   assert.equal(harness?.count, 2);
   assert.equal(harness?.loaded, true, "pi-host's digest merges Prime's global store");
   assert.match(harness?.preview ?? "", /pi-pool slots free up/);
-  assert.ok(c.swarm.dutyStates.some(f => f.label === "duty d1 precheck state" && f.exists && /downMinutes/.test(f.preview ?? "")));
-  assert.ok(!c.memory.related.some(f => f.label.endsWith("precheck state")), "the Duties tab lists them, not Knowledge");
+  assert.ok(c.swarm.dutyStates.some(f => f.label === "duty d1 helper state" && f.exists && /downMinutes/.test(f.preview ?? "")));
+  assert.ok(!c.memory.related.some(f => f.label.endsWith("helper state")), "the Duties tab lists them, not Knowledge");
 
   const paths = c.instructions.files.map(f => f.path);
   assert.equal(paths[0], join(s.app.config.dataDir, "work", "harness", "AGENTS.md"), "the cwd's AGENTS.md comes first");
@@ -88,14 +88,14 @@ test("a chat's config names its purpose, host, cwd, board, memory, instructions 
   assert.ok(c.usage && c.usage.days === 7);
 });
 
-test("the Duties tab's files leave out a precheck state that holds nothing", async () => {
+test("the Duties tab's files leave out a helper state that holds nothing", async () => {
   const dir = join(s.app.config.dataDir, "agents", agents.harness, "duties");
-  // Each launch starts the state as `{}`, and a precheck that keeps no state leaves it so (`launchPrecheck`).
+  // Each launch starts the state as `{}`, and a helper that keeps no state leaves it so (`launchHelper`).
   writeFileSync(join(dir, "d2.state.json"), "{}");
   writeFileSync(join(dir, "d3.state.json"), "{ }\n");
   writeFileSync(join(dir, "d4.state.json"), '{"n":1}');
   try {
-    assert.deepEqual((await config(agents.harness)).swarm.dutyStates.map(f => f.label), ["duty d1 precheck state", "duty d4 precheck state"]);
+    assert.deepEqual((await config(agents.harness)).swarm.dutyStates.map(f => f.label), ["duty d1 helper state", "duty d4 helper state"]);
   } finally {
     for (const id of ["d2", "d3", "d4"]) rmSync(join(dir, `${id}.state.json`), { force: true });
   }
@@ -107,7 +107,7 @@ test("a duty thread names its duty and the brief it was given, and shares its ch
   assert.deepEqual(c.identity.duty, { chat: agents.harness, id: "d1", name: "Relay uptime" });
   assert.equal(c.identity.purpose?.from.id, agents.harness);
   assert.equal(c.identity.purpose?.via, "duty d1");
-  assert.match(c.identity.purpose?.text ?? "", /^You are the duty job/);
+  assert.match(c.identity.purpose?.text ?? "", /^# The Relay uptime duty of AI harness developer environment VP\n/);
   assert.equal(c.board?.chat, agents.harness);
   assert.equal(c.board?.own, false);
   assert.deepEqual(c.swarm.dutiesOf, { id: agents.harness, name: "AI harness developer environment VP" }, "the Duties tab links the agent that holds them");

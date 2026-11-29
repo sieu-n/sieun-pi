@@ -1,47 +1,5 @@
 {
  "name": "Agent memory",
- "ownerWords": "is memory working as intended? what is the memory system built based on and what features does it have? can you compare it with SOTA agent-memory frameworks, …. ??\n(#sw-factory-build p72, 11-20, msg mwojbdrv)\n\nideal하게 어떤 데이터가 각각 있을거 같냐니까? 그리고 그렇게 자동적으로 알아서 시스템이 굴러갈때까지 계속 감시하고 고치라니까? you fucking suck compared to prime-agent-chat's agent. grind until it actually works. MAKE SURE I NEVER PASTE THIS EVER AGAIN\n(#sw-factory-build p74, 11-20, msg mwojhtg4, c228)\n\n지금 skills sdk가 제대로 적용된거야?\n(#sw-factory-build p193, 11-24, msg mwttyqa9)",
- "goal": "Every real sw factory agent keeps its own memory with no steering: its folder's Prime harness store (<agents dir>/<slug>/harness/harness_state.json, which pi-host loads into each of its threads) holds the lasting facts, owner rules and procedures only that agent needs, each with its source, and no session scratch, step status or secret value. What each store should hold is the agent's own row, <agents dir>/<slug>/memory-ideal.json, first written by the memory review job on 11-20 (wiki domains/devops/agent-memory) and kept in ~/work/agent-memory/ideal.json until 11-29: expected entries with the words a right entry holds, 3 recall questions per agent and must-not rules. The agent keeps its row with its memory: its Area review precheck reads its store against the row with the same check (apps/chat/scripts/duties/memory-ideal.ts) and its review settles each miss, because from 11-26 to 11-28 the reviews reworded, moved or replaced 16 expected facts and this duty turned red on each of the three mornings. ~/work/agent-memory/ideal.json keeps what binds every store: general_corrections, public_values and the rules. The precheck (apps/chat/scripts/duties/agent-memory.ts) reads every store against its row, counts the owner's corrections from each agent's own threads that its store names by id after a day, finds scratch entries, and asks a blind fresh session of each agent its 3 questions: a throwaway test agent with a copy of the agent's brief and store, archived and deleted after, so the check never writes into the real store. The first run on 11-20, before any fix, read 1 of 8 agents on their ideal, 0 of 19 corrections kept, 1 scratch entry and 11 of 21 recall answers right, and took 17 s with the 7 recall sessions in parallel. On 11-22 every Opus account was at its limit until 22:44Z and 22:46Z, so pi-pool parked the seo and vent sessions for 754 s and 874 s and vent answered 898 s after its send; the precheck gives each session 20 min and has a 21 min target. Skills are what every agent keeps, so the same precheck reads `sw skills check` (GET /api/skills/check) as skills_drift: each skill folder no row owns, each row whose git folder left main and each install the disk lacks, target 0 (p193, 11-24).",
- "metrics": [
-  {
-   "key": "agents_on_ideal_pct",
-   "label": "Real agents whose own memory store holds every entry its ideal expects and nothing it must not, such as a secret value or session scratch (count in agents_on_ideal of agents_real)",
-   "op": ">=",
-   "target": 100,
-   "unit": "%",
-   "headline": true
-  },
-  {
-   "key": "corrections_captured_pct",
-   "label": "Owner corrections from an agent's own threads, a day old or more, that its store names by correction or message id (ideal.json general_corrections are left out)",
-   "op": ">=",
-   "target": 100,
-   "unit": "%"
-  },
-  {
-   "key": "recall_right_pct",
-   "label": "Recall questions a blind fresh session of each agent answers right from memory",
-   "op": ">=",
-   "target": 100,
-   "unit": "%"
-  },
-  {
-   "key": "skills_drift",
-   "label": "Places sw skills check lists where the skill folders on the boxes differ from the skills DB, such as a folder no row owns or a row whose git folder left main",
-   "op": "<=",
-   "target": 0,
-   "unit": " items"
-  }
- ],
- "precheck": {
-  "command": [
-   "node",
-   "--import",
-   "tsx",
-   "scripts/duties/agent-memory.ts"
-  ],
-  "cwd": "../..",
-  "timeoutMs": 1260000
- },
- "onMiss": "Read the run's detail file: each agent's row lists missing ideal entries, must-not hits, its corrections and each graded recall answer. The target is a store that fills itself, so never hand-write entries into a store to turn a number green. For off_ideal, first sort the miss. An expected entry the agent reworded, moved, dropped or replaced with a newer fact is the agent's own to settle, and its Area review precheck flags it to its review as memory_off_row: send the agent's work thread the off_ideal line and the command `node ~/.local/share/sieun-pi-apps-chat/current/apps/chat/scripts/duties/memory-ideal.ts --agent <slug>`, which prints how to settle each miss, and never edit its row or its store yourself. When the same agent is off its row on two mornings in a row, its review did not run the command: read its Area review job's thread and fix the shared text (memoryCheckLine in scripts/duties/area-review.ts, settleLines in memory-ideal.ts). An ideal_row_changed item is a change an agent made to its own row in the last day and is no miss: read it, and when it dropped a fact the agent still needs, tell the agent to put it back. For an expected entry the agent never saved and for correction_not_kept, find why the agent did not save: read its work and comm threads in ~/.prime/agent/pi-host/durable/threads/<thread>.sqlite for rlm.harness calls (a write with global_=True lands in the global store, a missing write means the prompt never asked), then fix the cause in pi-host (packages/pi-host/src/durable/agent-profile.ts role text, the harness tools or the refine step), add a test, push and send the sha to the agent factory thread for a pi-host release; once it is live, have the agent's own work thread save what it missed and check the next run. A correction that binds every agent belongs in the ledger, not a store: add its id to ideal.json general_corrections with the reason. For scratch_entry, move any lasting fact into a proper entry, delete the scratch one with DELETE /api/agents/<id>/memory/<entry>, and fix the text that led the agent to save it. For recall_wrong, read the answer: a right answer the match words missed means widening that question's match in the agent's row, an answer that follows the agent's store where the row's answer is stale means the agent restates the question in its row, and a wrong or don't-know answer means the memory lacks it, which is the same fix as off_ideal. A new agent's row is yours to write on its first day, in its folder, with an example that holds its own match words."
+ "text": "is memory working as intended? what is the memory system built based on and what features does it have? can you compare it with SOTA agent-memory frameworks, …. ??\n(#sw-factory-build p72, 11-20, msg mwojbdrv)\n\nideal하게 어떤 데이터가 각각 있을거 같냐니까? 그리고 그렇게 자동적으로 알아서 시스템이 굴러갈때까지 계속 감시하고 고치라니까? you fucking suck compared to prime-agent-chat's agent. grind until it actually works. MAKE SURE I NEVER PASTE THIS EVER AGAIN\n(#sw-factory-build p74, 11-20, msg mwojhtg4, c228)\n\n지금 skills sdk가 제대로 적용된거야?\n(#sw-factory-build p193, 11-24, msg mwttyqa9)\n\nEvery real agent keeps its own memory with no steering: the facts, owner rules and procedures only it needs, each with its source, and no scratch or secret. The skill folders on the boxes match the skills DB.\nHe would check that each agent's store holds what its memory row expects, that a fresh session of each agent answers its recall questions right, and that `sw skills check` lists nothing.",
+ "helper": "cd ~/.local/share/sieun-pi-apps-chat/current/apps/chat && node --import tsx scripts/duties/agent-memory.ts"
 }

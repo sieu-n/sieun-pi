@@ -289,38 +289,26 @@ describe("boards", () => {
     const view = await s.get(`/api/threads/${ids.frontend}/board`);
     assert.equal(view.board.plan[0].text, "Moved step");
     const duties = await s.get(`/api/threads/${ids.frontend}/duties`);
-    assert.equal(duties.duties[0].last.verdict, "missed");
+    assert.deepEqual(duties.duties[0].runs.map((run: any) => [run.at, run.lights[0].color]), [[20, "red"], [10, "green"]]);
     const checkIn = await s.get(`/api/threads/${ids.frontend}/check-in`);
     assert.equal(checkIn.everyMs, 21_600_000);
     assert.equal(checkIn.runs.at(-1).at, 30);
     assert.ok((await s.get("/api/for-you")).items.some((i: any) => i.chatId === agents.frontend && i.todo.text === "Moved ask"));
   });
 
-  test("a duty run runs its precheck, records the judged run, and a miss starts a duty job whose answer reaches the chat", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "duty-"));
-    const script = `const fs = require("fs"); const seen = JSON.parse(fs.readFileSync(process.env.STATE_FILE, "utf8")); ` +
-      `fs.writeFileSync(process.env.STATE_FILE, JSON.stringify({ runs: (seen.runs ?? 0) + 1 })); ` +
-      `fs.writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ metrics: { up: (seen.runs ?? 0) === 0 ? 90 : 100 }, flagged: [] }))`;
-    const duty = { id: "d9", name: "Spec uptime", ownerWords: "keep it up", goal: "it stays up", metrics: [{ key: "up", label: "Up", op: ">=", target: 99, headline: true }],
-      schedule: { kind: "daily", at: "07:00" }, precheck: { command: ["node", "-e", script], cwd: dir, timeoutMs: 30_000 }, onMiss: "fix it", status: "active", createdAt: Date.now(), updatedAt: Date.now(), lastRunAt: Date.now(), runCount: 0 };
-    await s.app.boards.saveDuties(agents.frontend, { duties: [duty], runs: {} } as DutyFile);
+  test("a duty run runs its helper, records the run with its lights, and starts a duty job whose answer reaches the chat", async () => {
+    const helper = `node -e 'require("fs").writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ lights: [{ label: "up pct", value: 90, target: "at least 99", color: "red" }] }))'`;
+    const duty = { id: "d9", name: "Spec uptime", text: "Keep it up.", schedule: { kind: "daily" as const, at: "07:00" }, helper, status: "active" as const, createdAt: Date.now(), updatedAt: Date.now(), lastRunAt: Date.now(), runCount: 0 };
+    await s.app.boards.saveDuties(agents.frontend, { duties: [duty], runs: {} } satisfies DutyFile);
     const ran = await s.send("POST", `/api/threads/${ids.frontend}/duties`, { duty: "d9", action: "run" });
     assert.equal(ran.status, 200);
-    const missed = await until(() => s.get(`/api/threads/${ids.frontend}/duties`), v => v.duties[0].runs.length === 1);
-    const run = missed.duties[0].runs[0];
-    assert.equal(run.verdict, "missed");
-    assert.equal(run.metrics.up.value, 90);
+    const red = await until(() => s.get(`/api/threads/${ids.frontend}/duties`), v => v.duties[0].runs.length === 1);
+    const run = red.duties[0].runs[0];
+    assert.deepEqual(run.lights, [{ label: "up pct", value: 90, target: "at least 99", color: "red" }]);
     assert.match(run.job.name, /^Spec uptime duty /);
     const list = await s.get<any[]>("/api/jobs");
     assert.equal(list.find(a => a.id === run.job.id).parent.id, agents.frontend);
     await until(() => s.get<TimelinePage>(`/api/c/${ids.frontend}/items?limit=200`), p => p.items.some(i => i.kind === "message" && i.text.startsWith("[duty d9]") && i.author.id === run.job.id));
-    // The job's end measures its run again; the next run waits for that measure, so the test reads one order of runs at any box load.
-    const measuredAfter = await until(() => s.get(`/api/threads/${ids.frontend}/duties`), v => v.duties[0].runs[0].after !== undefined && !v.duties[0].running);
-    assert.equal(measuredAfter.duties[0].runs[0].after.verdict, "met", JSON.stringify(measuredAfter.duties[0].runs[0].after));
-    await s.send("POST", `/api/threads/${ids.frontend}/duties`, { duty: "d9", action: "run" });
-    const met = await until(() => s.get(`/api/threads/${ids.frontend}/duties`), v => v.duties[0].runs.length === 2);
-    assert.equal(met.duties[0].runs[0].verdict, "met", JSON.stringify(met.duties[0].runs[0]));
-    assert.equal(met.duties[0].runs[0].job, undefined, "a met run with nothing flagged starts no job");
   });
 
   test("an agent's board op through the API applies as the agent", async () => {
@@ -331,16 +319,10 @@ describe("boards", () => {
     assert.match(refused.body.error, /Only the owner answers a todo/);
   });
 
-  test("duties carry the card and the judged last run, and check-ins pause", async () => {
-    // The seeded d1 job has ended, so the board clock's first tick (30 s) measures its run again and reads 99.5 met. Wait for that measure, so the
-    // card reads one state whether this test runs before or after that tick: the job's miss now reads met, and only the newest run misses.
-    const jobRun = (view: any) => view.duties.find((d: any) => d.duty.id === "d1").runs.find((r: any) => r.job);
-    const duties = await until(async () => (await s.app.boards.afterJob(agents.harness, "d1"), s.get(`/api/threads/${ids.harness}/duties`)), view => jobRun(view).after !== undefined);
+  test("duties carry their runs newest first, and check-ins pause", async () => {
+    const duties = await s.get(`/api/threads/${ids.harness}/duties`);
     const d1 = duties.duties.find((d: any) => d.duty.id === "d1");
-    assert.equal(jobRun(duties).after.verdict, "met");
-    assert.equal(d1.last.verdict, "missed");
-    assert.equal(d1.last.afterJob, false);
-    assert.equal(d1.card.streak, 1);
+    assert.deepEqual(d1.runs.map((run: any) => [run.lights[0].value, run.lights[0].color, Boolean(run.job)]), [[98.1, "red", false], [97.2, "red", true], [99.5, "green", false]]);
     const paused = await s.send("POST", `/api/threads/${ids.harness}/check-in`, { pause: "1h" });
     assert.equal(paused.body.paused, true);
     const rows = await s.get("/api/boards");

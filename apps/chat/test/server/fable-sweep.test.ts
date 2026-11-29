@@ -4,16 +4,15 @@
  *    other than 👀 says it all; a post that reached no agent in a channel is a delivery error.
  * 2. A step is stalled only when no live job, running wait, board.wake the app owes, open todo or recent job entry moves it.
  * 3. A working job with no entry for 45 min is stuck, and a job that failed in the last 24 h is listed.
- * 4. An item is worth a look when it is new or was last raised 24 h ago, so a quiet run starts no job.
- * 5. A sweep's findings count as passed on once the agent posts in its DM after the run or its job answered "nothing to report"; a sweep
- *    that finds things is the duty working, so after mode reads 0 then (c67).
- * 6. Each item carries what a reviewer needs to judge it, so the Fable turn reads one file: a duty's last three runs and fix step, and three or
- *    more jobs that wait for a model account as one item.
- * 7. A duty miss its owner has already, a fix step with a working or sleeping job or a board.wake, or the duty's first run, is passed on and
- *    never fresh, and a verify run (a closed fix step) confirms the last sweep's items and starts no new sweep (11-24, 15:32 KST).
+ * 4. An item is worth a look when it is new or was last raised 24 h ago.
+ * 5. A sweep's findings count as passed on once the agent posts in its DM after it, or the job that got its lights ended and sent no
+ *    report; the next sweep reads that, and lists the items of a sweep that was not passed on as fresh again (c67).
+ * 6. Each item carries what a reviewer needs to judge it, so the Fable job reads one file: a duty's last three runs and what its job reported.
+ * 7. A duty is an item when its newest run shows a red light or its helper failed; it is passed on while the job that run started or
+ *    messaged still works, and fresh once that job has ended.
  * 8. A Fable work thread is an item unless it is the advisor's own or the owner set that model himself from his page (11-28, 19:19 KST).
- * 9. One rule says who waits for a model account, and a step or duty fix step that waits is no finding: its job's subagents wait while the
- *    job reads idle, or none of its jobs moves it and the agent's work thread waits in its own turn (11-28, 22:31 KST).
+ * 9. One rule says who waits for a model account, and a step that waits is no finding: its job's subagents wait while the job reads idle,
+ *    or none of its jobs moves it and the agent's work thread waits in its own turn (11-28, 22:31 KST).
  */
 import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
@@ -26,12 +25,11 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { after, test } from "node:test";
-import { measure } from "../../server/duty-run.ts";
 import {
-  answerOf, dutyContext, jobFindings, lastEntries, lastMoved, noModelTurn, notMeasured, parkedTrees, passedOn, unmovedMetrics, postFindings, reportState, stalledSteps, sweepMode, turnOf,
-  waitsForAccount, worthALook, type AgentWait, type DutyRunView, type Item, type Job, type PlanItem, type Post,
+  dutyContext, dutyFinding, jobFindings, lastEntries, lastMoved, parkedTrees, postFindings, reportState, sentBy, stalledSteps, turnOf, unraised,
+  waitsForAccount, worthALook, type AgentWait, type Item, type Job, type PlanItem, type Post,
 } from "../../scripts/duties/fable-sweep.ts";
-import { judge, type Duty, type DutyMetric, type DutyRunRecord } from "../../web/src/lib/api/shared/chat-duties.ts";
+import { parseLights, type DutyRow, type DutyRun, type Light } from "../../web/src/lib/api/shared/duty.ts";
 
 const MIN = 60_000;
 const now = Date.parse("2026-11-22T12:00:00Z");
@@ -190,66 +188,81 @@ test("a job's newest entry time comes from its thread file", () => {
   assert.equal(lastEntries(join(dir, "missing.sqlite"), [2]).size, 0);
 });
 
-test("a sweep while the last sweep's job has had no model turn reads not measured, starts nothing and carries its items (11-24, 10:23 to 13:40 KST)", () => {
-  const file = join(dir, "waiting.sqlite");
-  const db = new DatabaseSync(file);
-  db.exec("CREATE TABLE entries (id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL, head INTEGER, commit_seq INTEGER NOT NULL, record TEXT NOT NULL)");
-  db.exec("CREATE TABLE tasks (id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, record TEXT NOT NULL)");
-  db.prepare("INSERT INTO entries (conversation_id, commit_seq, record) VALUES (1, 0, ?)").run(JSON.stringify({ kind: "agent.message", model: [{ role: "user" }] }));
-  db.prepare("INSERT INTO tasks (conversation_id, kind, status, record) VALUES (1, 'pi.generation', 'sleeping', ?)").run(JSON.stringify({ state: { checkpoint: { handle: { data: { message: "waiting for an account slot" } } } } }));
-  assert.equal(noModelTurn(file), true);
-  db.prepare("INSERT INTO entries (conversation_id, commit_seq, record) VALUES (1, 0, ?)").run(JSON.stringify({ kind: "pi.assistant", model: [{ role: "assistant" }] }));
-  assert.equal(noModelTurn(file), false, "a job that had its turn is measured as before");
-  db.close();
-  assert.equal(noModelTurn(join(dir, "missing.sqlite")), false);
-
-  const items: Item[] = [{ kind: "duty_off", sig: "duty:a/d1", agent: "a", text: "t", link: "l" }];
-  assert.deepEqual(worthALook(items, {}, now, false).next.raised, {}, "unraised, so the next run sees the item fresh");
-  assert.equal(worthALook(items, worthALook(items, {}, now, false).next, now + 180 * MIN).fresh.length, 1);
-
-  const metrics: DutyMetric[] = [
-    { key: "findings_unposted", label: "unposted", op: "<=", target: 0, headline: true },
-    { key: "sweep_age_min", label: "age", op: "<=", target: 195 },
-  ];
-  const judged = judge(metrics, { metrics: { sweep_age_min: 180 }, flagged: [{ kind: "outside_wait", excerpt: "the sweep job of 01:23Z has had no model turn" }] });
-  assert.equal(judged.verdict, "error", "unmeasured, never met; the outside_wait gives the run waitsOn, so it starts no job and adds to no error streak");
-  assert.equal(judged.metrics.findings_unposted, undefined);
-  assert.match(judged.summary, /not measured: the precheck gave no value for findings_unposted \(the sweep job of 01:23Z has had no model turn\)/);
+test("a sweep after one that was not passed on lists that sweep's items as fresh again", () => {
+  const item = (sig: string): Item => ({ kind: "duty_off", sig, agent: "a", text: sig, link: "l" });
+  const first = worthALook([item("duty:a/d1"), item("step:a/p1")], {}, now);
+  const state = { ...first.next, lastRun: { at: now, fresh: 2, sigs: first.fresh.map(each => each.sig) } };
+  assert.deepEqual(worthALook([item("duty:a/d1"), item("step:a/p1")], state, now + 180 * MIN).fresh, [], "raised 3 h ago, so not fresh");
+  assert.deepEqual(unraised(state).raised, {});
+  assert.deepEqual(worthALook([item("duty:a/d1"), item("step:a/p1")], unraised(state), now + 180 * MIN).fresh.map(each => each.sig), ["duty:a/d1", "step:a/p1"]);
+  // An item an older sweep raised stays raised.
+  const older = { raised: { "job:x": now - 300 * MIN, "duty:a/d1": now }, lastRun: { at: now, fresh: 1, sigs: ["duty:a/d1"] } };
+  assert.deepEqual(unraised(older).raised, { "job:x": now - 300 * MIN });
+  assert.deepEqual(unraised({ raised: { a: 1 } }).raised, { a: 1 }, "a state with no last sweep changes nothing");
 });
 
-test("findings count as passed on once the DM has the agent's post or the job found nothing", () => {
-  const since = now - 30 * MIN;
+test("the last sweep's findings are passed on once the DM has the agent's post, or its job ended and sent no report", () => {
+  const since = now - 180 * MIN;
   const auditor = { id: "ag_fable-auditor", kind: "chat" };
-  assert.equal(reportState({ dm: [reply("p1", 10, { author: auditor })], agent: auditor.id, since, answer: ["4 things"] }), "posted");
-  assert.equal(reportState({ dm: [reply("p1", 40, { author: auditor })], agent: auditor.id, since, answer: ["4 things"] }), "pending", "a post before the run is an older sweep's");
-  assert.equal(reportState({ dm: [post("p2", 10)], agent: auditor.id, since, answer: ["", "Nothing to report."] }), "nothing");
-  assert.equal(reportState({ dm: [], agent: auditor.id, since, answer: ["", " "] }), "none");
+  const state = (dm: Post[], job?: { status?: string; reported?: boolean }) => reportState({ dm, agent: auditor.id, since, ...(job ? { job } : {}) });
+  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "idle", reported: true }), "posted");
+  assert.equal(state([reply("p1", 200, { author: auditor })], { status: "idle", reported: true }), "unposted", "a post before the sweep is an older sweep's, and the report reached no DM post");
+  assert.equal(state([post("p2", 10)], { status: "idle" }), "nothing", "the job ended and sent nothing: nothing was worth a post");
+  assert.equal(state([], {}), "nothing", "a job the list no longer holds has ended");
+  assert.equal(state([], { status: "working" }), "waiting");
+  assert.equal(state([], { status: "sleeping" }), "waiting");
+  assert.equal(state([], { status: "away" }), "waiting");
+  assert.equal(state([], { status: "failed" }), "unposted");
+  assert.equal(state([]), "unposted", "a sweep that started no job passed nothing on");
 });
 
-test("a later empty turn does not hide the job's report", () => {
-  const items = [{ kind: "turn", text: "4 things", sent: ["4 things"] }, { kind: "message", text: "[skill-route]" }, { kind: "turn", text: "" }];
-  assert.deepEqual(answerOf(items), ["4 things", "4 things"]);
-  assert.deepEqual(answerOf([{ kind: "turn", text: "nothing to report", live: true }]), []);
+test("what a job sent is the send_message texts of its finished turns, and the answer of a turn before its first send_message", () => {
+  const items = [{ kind: "turn", text: "The helper read 71 KB." }, { kind: "turn", text: "joined", sent: ["red because the proxy is down", "p4 holds it"] }, { kind: "message", text: "[skill-route]" },
+    { kind: "turn", text: "", sent: [] }, { kind: "turn", live: true, sent: ["still typing"] }, { kind: "turn" }];
+  assert.deepEqual(sentBy(items), ["The helper read 71 KB.", "red because the proxy is down", "p4 holds it"]);
 });
 
-test("a duty whose newest run read error on an away box or an outside wait is not measured, so the sweep lists no item for it (5180 designer, 11-28)", () => {
-  const at = now - 60 * MIN;
-  assert.equal(notMeasured([{ at, verdict: "error", summary: "no value", hostAway: "mac" }, { at: at - 1, verdict: "missed" }]), "its box mac is away");
-  assert.equal(notMeasured([{ at: at + 1, verdict: "skipped" }, { at, verdict: "error", waitsOn: "a paid proxy" }]), "it waits on a paid proxy");
-  assert.equal(notMeasured([{ at, verdict: "error", summary: "the precheck failed" }]), undefined, "a broken precheck is still a finding");
-  assert.equal(notMeasured([{ at, verdict: "missed", hostAway: "mac" }]), undefined, "a miss it measured is still a finding");
+const lit = (label: string, color: Light["color"], value: number | string = 0, target = "at most 0"): Light => ({ label, value, target, color });
+const dutyRun = (minutesAgo: number, extra: Partial<DutyRun> = {}): DutyRun => ({ at: now - minutesAgo * MIN, trigger: "schedule", ms: 1, lights: [], ...extra });
+const dutyRow = (runs: DutyRun[], status: "active" | "paused" = "active"): DutyRow => ({
+  duty: { id: "d2", name: "Portal matches crawler", text: "", schedule: { kind: "daily", at: "07:00" }, status, createdAt: 0, updatedAt: 0, runCount: runs.length }, nextAt: null, running: false, runs,
 });
 
-test("a duty's context is its last three measured runs, after-job measures first, and its fix steps", () => {
-  const at = Date.parse("2026-11-22T00:00:00Z");
-  const lines = dutyContext([
-    { at, verdict: "missed", summary: "x 1", after: { verdict: "met", summary: "x 0" }, fixes: { x: { step: "p9", job: "fix x", live: true } } },
-    { at: at - 1, verdict: "skipped", summary: "skipped: previous run still working" },
-    { at: at - 2, verdict: "error", error: "Command failed" },
-    { at: at - 3, verdict: "missed", summary: "x 2" },
-    { at: at - 4, verdict: "missed", summary: "x 3" },
+test("a duty whose newest run shows red or whose helper failed is an item: passed on while its job works, fresh once that job ended", () => {
+  const portal = { id: "ag_api-portal", name: "API portal", status: "idle", thread: "tp" };
+  const JOB = { id: "j1", name: "Portal matches crawler duty 261122-070000" };
+  const red = dutyRun(300, { lights: [lit("staging working pct", "red", 91, "at least 99"), lit("prod working pct", "green", 100, "at least 99")], job: JOB });
+  const row = dutyRow([red, dutyRun(300 + 1440, { lights: [lit("staging working pct", "red", 88, "at least 99")] }), dutyRun(300 + 2880, { lights: [lit("staging working pct", "green", 100, "at least 99")] })]);
+  // Its job still works: listed, and never fresh.
+  const working = dutyFinding({ agent: portal, row, jobStatus: "working" })!;
+  assert.equal(working.text, 'API portal d2 "Portal matches crawler" red: staging working pct 91 (target at least 99), 2 runs in a row');
+  assert.equal(working.passedOn, "its job Portal matches crawler duty 261122-070000 is working");
+  assert.equal(working.context!.at(-1), "passed on: its job Portal matches crawler duty 261122-070000 is working");
+  assert.equal(worthALook([working], {}, now).fresh.length, 0);
+  assert.equal(dutyFinding({ agent: portal, row, jobStatus: "sleeping" })!.passedOn, "its job Portal matches crawler duty 261122-070000 is sleeping");
+  assert.equal(dutyFinding({ agent: portal, row, jobStatus: "away" })!.passedOn, "its job Portal matches crawler duty 261122-070000 sits on a box that is away");
+  // The job ended and the card still reads red: worth a look, with what the job reported under it.
+  const ended = dutyFinding({ agent: portal, row, jobStatus: "idle", sent: ["Bing answers 502 on 14 routes; fix step p129 waits until 12-06."] })!;
+  assert.equal(ended.passedOn, undefined);
+  assert.deepEqual([ended.kind, ended.sig, ended.link, ended.at], ["duty_off", "duty:ag_api-portal/d2", "#/agents/ag_api-portal", red.at]);
+  assert.deepEqual(ended.context, [
+    "11-22 16:00 KST red staging working pct 91 (target at least 99), green prod working pct 100 (target at least 99)",
+    "11-21 16:00 KST red staging working pct 88 (target at least 99)",
+    "11-20 16:00 KST green staging working pct 100 (target at least 99)",
+    "its job Portal matches crawler duty 261122-070000 ended and reported: Bing answers 502 on 14 routes; fix step p129 waits until 12-06.",
   ]);
-  assert.deepEqual(lines, ["11-22 09:00 KST met: x 0", "11-22 08:59 KST error: Command failed", "11-22 08:59 KST missed: x 2", "x fix step p9 at that run, job fix x live"]);
+  assert.equal(worthALook([ended], {}, now).fresh.length, 1);
+  assert.equal(dutyFinding({ agent: portal, row })!.context!.at(-1), "its job Portal matches crawler duty 261122-070000 ended and sent no report", "a job the list no longer holds has ended");
+  assert.equal(dutyFinding({ agent: portal, row: dutyRow([{ ...red, job: undefined }]) })!.context!.at(-1), "the run started no job");
+  // A failed helper is an item too, and counts in the streak beside red runs.
+  const failed = dutyFinding({ agent: portal, row: dutyRow([dutyRun(10, { error: "exit 1: TypeError: fetch failed", job: JOB }), red]), jobStatus: "idle" })!;
+  assert.equal(failed.text, 'API portal d2 "Portal matches crawler" helper failed: exit 1: TypeError: fetch failed, 2 runs in a row');
+  assert.equal(failed.context![0], "11-22 20:50 KST helper failed: exit 1: TypeError: fetch failed");
+  // Green, amber, paused and a duty that never ran are no item.
+  assert.equal(dutyFinding({ agent: portal, row: dutyRow([dutyRun(10, { lights: [lit("a", "green"), lit("b", "amber", "not measured")] })]) }), undefined);
+  assert.equal(dutyFinding({ agent: portal, row: dutyRow([red], "paused") }), undefined);
+  assert.equal(dutyFinding({ agent: portal, row: dutyRow([]) }), undefined);
+  assert.deepEqual(dutyContext([dutyRun(0)]), ["11-22 21:00 KST no lights"]);
 });
 
 /**
@@ -348,39 +361,6 @@ test("a step whose job sits on a box that is away waits on the box and is no ite
   assert.deepEqual([back.stalled.map(i => i.text), back.away],
     [["5180 designer p20 doing, its job 5180 home after brand added is idle, open 14 h+: Fix Staging-line Home after a competitor brand is added"], 0],
     "once the box answers, a job that reads idle stalls its step as before");
-  const fix: PlanItem[] = [{ ...plan[0]!, duty: "d1/parity_gaps" }];
-  const miss = (jobs: Job[]) => ({ agent: designer, dutyId: "d1", runs: [missedRun(30, "5180 parity duty a", ["parity_gaps"]), missedRun(900, "5180 parity duty b", ["parity_gaps"])], plan: fix, jobs, now });
-  assert.equal(passedOn(miss([home])), "parity_gaps fix step p20, job 5180 home after brand added is on a box that is away");
-  assert.equal(passedOn(miss([{ ...home, status: "idle" }])), undefined);
-});
-
-test("a duty miss whose fix step's job read idle while its subagents waited for a model account is passed on (agent factory d2 p279, 11-28 22:31 KST)", () => {
-  const factory = { id: "ag_agent-factory", name: "agent factory", status: "working", thread: "tf" };
-  const of = (name: string, conversation: number, status: string, parent?: number): Job => ({ id: `tf:${conversation}`, name, status, thread: "tf", conversation, createdAt: now - 180 * MIN,
-    agent: { id: factory.id, name: factory.name }, ...(parent ? { parent: { id: `tf:${parent}` } } : {}) });
-  const burst = of("his calls behind a read burst", 310641, "idle");
-  const subs = [of("burst-reads", 310777, "working", 310641), of("own-waits", 310793, "working", 310641)];
-  const plan: PlanItem[] = [
-    { id: "p155", text: "Stop page-load read-ahead from delaying the owner's own calls", status: "doing", duty: "d2/slowest_api_p90_ms", job: burst.name },
-    { id: "p279", text: "Cut the slow Meilisearch answers behind search", status: "doing", duty: "d2/search_p90_ms", job: burst.name },
-  ];
-  // The 22:04:23 KST run stored p279 with no job, 84 s before the board put the job on it.
-  const runs: DutyRunView[] = [
-    { ...missedRun(27, "sw factory stays snappy duty 261128-220423", ["slowest_api_p90_ms", "search_p90_ms"]), fixes: { slowest_api_p90_ms: { step: "p155", job: burst.name, live: true }, search_p90_ms: { step: "p279", live: false } } },
-    missedRun(960, "sw factory stays snappy duty 261128-063023", ["search_p90_ms"]),
-  ];
-  assert.deepEqual(dutyContext(runs).slice(2), ["slowest_api_p90_ms fix step p155 at that run, job his calls behind a read burst live", "search_p90_ms fix step p279 at that run, no job"],
-    "a stored fix line says it is that run's reading, not the board's");
-  const waiting = new Set(subs.map(sub => sub.id));
-  const miss = (jobs: Job[], wait?: AgentWait) => ({ agent: factory, dutyId: "d2", runs, plan, jobs, now, ...(wait ? { wait } : {}) });
-  const waits = "subagent burst-reads of job his calls behind a read burst waits for a model account";
-  assert.equal(passedOn(miss([burst, ...subs], { job: each => waiting.has(each.id), thread: false })), `slowest_api_p90_ms fix step p155, ${waits}; search_p90_ms fix step p279, ${waits}`);
-  assert.equal(unmovedMetrics(miss([burst, ...subs], { job: each => waiting.has(each.id), thread: false })), undefined);
-  assert.equal(passedOn(miss([burst, ...subs])), "slowest_api_p90_ms fix step p155, subagent burst-reads of job his calls behind a read burst working; " +
-    "search_p90_ms fix step p279, subagent burst-reads of job his calls behind a read burst working", "a subagent that works moves its job's fix step");
-  const ended = subs.map(sub => ({ ...sub, status: "idle" }));
-  assert.equal(passedOn(miss([burst, ...ended])), undefined, "a job whose subagents all ended moves nothing");
-  assert.equal(unmovedMetrics(miss([burst, ...ended])), "not passed on: no fix step a job, board.wake or subagent moves for slowest_api_p90_ms, search_p90_ms");
 });
 
 test("a step is no item while the agent's work thread waits for a model account in its own turn (enrichment researcher p1, 11-28 22:31 KST; vent p220, 11-29 00:50 KST)", () => {
@@ -405,34 +385,14 @@ test("a step is no item while the agent's work thread waits for a model account 
   assert.deepEqual(steps(vent, [p220], [drop], { job: noJob, thread: true }), [[], 1]);
   assert.deepEqual(steps(vent, [p220], [drop], { job: noJob, thread: false }), [["step:ag_vent/p220"], 0]);
   assert.deepEqual(steps(vent, [p220], [{ ...drop, status: "working" }], { job: noJob, thread: true }), [[], 0], "a step its job moves is not counted as waiting");
-
-  const fix: PlanItem = { ...first, duty: "d1/cost_per_1000" };
-  const miss = { agent: researcher, dutyId: "d1", runs: [missedRun(5, "cost", ["cost_per_1000"]), missedRun(200, "cost", ["cost_per_1000"])], plan: [fix], jobs: [], now };
-  assert.equal(passedOn({ ...miss, wait }), "cost_per_1000 fix step p1, the work thread waits for a model account");
-  assert.equal(passedOn({ ...miss, wait: { job: noJob, thread: false } }), undefined);
-});
-
-test("a duty miss whose own duty job still waits for a model account is passed on, as the duty card reads it (Search product, misc. d4, 11-29 00:51 KST)", () => {
-  const misc = { id: "ag_search-product-misc", name: "Search product, misc.", status: "working", thread: "tm" };
-  const name = "GeoNode month stays under 250 GB duty 261129-002119";
-  const runs: DutyRunView[] = [missedRun(29, name, ["jumped_parts"]), missedRun(30, name, ["jumped_parts"]), { at: now - 1080 * MIN, verdict: "met", summary: "all 2 on target" }];
-  const miss = { agent: misc, dutyId: "d4", runs, plan: [], jobs: [], now };
-  assert.equal(passedOn(miss), undefined);
-  assert.equal(unmovedMetrics(miss), "not passed on: no fix step a job, board.wake or subagent moves for jumped_parts");
-  const since = Date.parse("2026-11-28T15:21:19Z");
-  assert.equal(passedOn({ ...miss, jobWaitsSince: since }), `its job ${name} waits for a model account since 11-29 00:21 KST`);
-  assert.equal(unmovedMetrics({ ...miss, jobWaitsSince: since }), undefined);
-  const moving: Job = { id: "tm:7", name: "geonode jump", status: "working", thread: "tm", conversation: 7, createdAt: now - 20 * MIN, agent: { id: misc.id, name: misc.name } };
-  const fixed = { ...miss, plan: [{ id: "p9", text: "Find the part that jumped", status: "doing", duty: "d4/jumped_parts", job: moving.name }], jobs: [moving], jobWaitsSince: since };
-  assert.equal(passedOn(fixed), "jumped_parts fix step p9, job geonode jump working", "a fix step that moves says more than the waiting duty job, so it is the line");
 });
 
 /**
- * The 22:31 KST sweep of 11-28 through the real precheck in peek mode, while 1 of 42 Claude accounts took new work. It listed fable auditor's
- * p70 as "its job is idle" and enrichment researcher's p1 as "no job", and read agent factory's d2 as not passed on for p279. In each, the
- * turn that would move the step slept on pi-pool's account slot. A duty job whose own turn ended reads working while its subagent waits (11-27).
+ * The 22:31 KST sweep of 11-28 through the real helper with --peek, while 1 of 42 Claude accounts took new work. It listed fable auditor's
+ * p70 as "its job is idle" and enrichment researcher's p1 as "no job". In each, the turn that would move the step slept on pi-pool's
+ * account slot. A duty job whose own turn ended reads working while its subagent waits (11-27), so its red duty is passed on.
  */
-test("a sweep lists no step, duty or job that waits for a model account and counts each in n (11-28 22:31 KST)", async () => {
+test("a sweep lists no step or job that waits for a model account and counts each in read (11-28 22:31 KST)", async () => {
   const live = Date.now();
   const made = live - 24 * MIN;
   const agentOf = (slug: string, name: string, thread: string) => ({ id: `ag_${slug}`, name, status: "working", thread, room: `dm_${slug}` });
@@ -450,14 +410,11 @@ test("a sweep lists no step, duty or job that waits for a model account and coun
     "/api/search/recent": { hits: [] },
     "/api/agents/ag_fable-auditor/board": { board: { todos: [], plan: [{ id: "p70", text: "Say whether our outreach can run on the product's own CRM", status: "doing", job: "can outreach run on virev crm" }] } },
     "/api/agents/ag_fable-auditor/duties": { duties: [] },
-    "/api/agents/ag_agent-factory/board": { board: { todos: [], plan: [{ id: "p279", text: "Cut the slow Meilisearch answers", status: "doing", duty: "d2/search_p90_ms", job: "his calls behind a read burst" }] } },
-    "/api/agents/ag_agent-factory/duties": { duties: [{ duty: { id: "d2", name: "sw factory stays snappy" }, paused: false, last: { verdict: "missed", at: live - 27 * MIN, streak: 20 }, runs: [
-      { at: live - 27 * MIN, verdict: "missed", summary: "search_p90_ms 1305 ms", metrics: { search_p90_ms: { met: false } }, fixes: { search_p90_ms: { step: "p279", live: false } }, job: { id: "j1", name: "snappy duty 1" } },
-      { at: live - 960 * MIN, verdict: "missed", summary: "search_p90_ms 338 ms", metrics: { search_p90_ms: { met: false } }, job: { id: "j0", name: "snappy duty 0" } },
-    ] }, { duty: { id: "d4", name: "GeoNode month" }, paused: false, last: { verdict: "missed", at: live - 29 * MIN, streak: 2 }, waitingForAccountSince: Date.parse("2026-11-28T15:21:19Z"), runs: [
-      { at: live - 29 * MIN, verdict: "missed", summary: "jumped_parts 1", metrics: { jumped_parts: { met: false } }, job: { id: "j4", name: "GeoNode duty 1" } },
-      { at: live - 1080 * MIN, verdict: "met", summary: "all on target", metrics: { jumped_parts: { met: true } } },
-    ] }] },
+    "/api/agents/ag_agent-factory/board": { board: { todos: [], plan: [{ id: "p279", text: "Cut the slow Meilisearch answers", status: "doing", job: "his calls behind a read burst" }] } },
+    "/api/agents/ag_agent-factory/duties": { duties: [dutyRow([
+      dutyRun(0, { at: live - 27 * MIN, lights: [lit("search p90", "red", "1,305 ms", "at most 260 ms")], job: { id: "td", name: "Vendor bills stay inside plan duty 261126-061043" }, sent: true }),
+      dutyRun(0, { at: live - 960 * MIN, lights: [lit("search p90", "red", "338 ms", "at most 260 ms")], job: { id: "td", name: "Vendor bills stay inside plan duty 261126-061043" } }),
+    ])] },
     "/api/agents/ag_enrichment-researcher/board": { board: { todos: [], plan: [{ id: "p1", text: "Recommend what to do with the AI enrichment pipeline", status: "todo" }] } },
     "/api/agents/ag_enrichment-researcher/duties": { duties: [] },
   };
@@ -476,183 +433,116 @@ test("a sweep lists no step, duty or job that waits for a model account and coun
     threadFile(threads, "te", [[1, "sleeping", "pi-pool-slot"]], [[1, "agent.message", made]]);
     const out = join(work, "peek.json");
     await promisify(execFile)("node", ["--import", "tsx", "scripts/duties/fable-sweep.ts", "--agent", "ag_fable-auditor", "--server", `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-      "--threads-dir", threads, "--data-dir", join(work, "data")], { cwd: join(dirname(fileURLToPath(import.meta.url)), "../.."), env: { ...process.env, PRECHECK_MODE: "peek", OUTPUT_FILE: out } });
-    const { n, items } = JSON.parse(readFileSync(out, "utf8")) as { n: Record<string, number>; items: (Item & { fresh: boolean })[] };
+      "--threads-dir", threads, "--data-dir", join(work, "data"), "--peek"], { cwd: join(dirname(fileURLToPath(import.meta.url)), "../.."), env: { ...process.env, OUTPUT_FILE: out } });
+    const { read, items } = JSON.parse(readFileSync(out, "utf8")) as { read: Record<string, number>; items: (Item & { fresh: boolean })[] };
     assert.deepEqual(items.map(i => [i.sig, i.fresh, i.passedOn]).sort(), [
-      ["duty:ag_agent-factory/d2", false, "search_p90_ms fix step p279, subagent burst-reads of job his calls behind a read burst waits for a model account"],
-      ["duty:ag_agent-factory/d4", false, "its job GeoNode duty 1 waits for a model account since 11-29 00:21 KST"],
+      ["duty:ag_agent-factory/d2", false, "its job Vendor bills stay inside plan duty 261126-061043 is working"],
       ["stuck:tf:400", true, undefined],
     ], "the three steps and the waiting jobs are no items; a quiet working job with no turn in flight still is");
-    assert.deepEqual([n.poolWaits, n.stepPoolWaits], [4, 3], "two waiting subagents, the duty job above its waiting subagent and that subagent; p70, p279 and p1");
+    assert.deepEqual([read.poolWaits, read.stepPoolWaits], [4, 3], "two waiting subagents, the duty job above its waiting subagent and that subagent; p70, p279 and p1");
   } finally {
     server.close();
     rmSync(work, { recursive: true, force: true });
   }
 });
 
-const crawler = { id: "ag_crawler-guy", name: "Crawler guy", status: "idle", thread: "tc" };
-const missedRun = (minutesAgo: number, job?: string, missed: string[] = ["proxy_kb_per_read"]): DutyRunView => ({ at: now - minutesAgo * MIN, verdict: "missed", summary: missed.join(", "),
-  metrics: { sweep_age_min: { met: true }, ...Object.fromEntries(missed.map(key => [key, { met: false }])) }, ...(job ? { job: { id: `j:${job}`, name: job } } : {}) });
-const crawlerJob = (name: string, status: string): Job => ({ id: `tc:${name}`, name, status, thread: "tc", conversation: 4, createdAt: now - 60 * MIN, agent: { id: crawler.id, name: crawler.name } });
-
-test("a duty miss is passed on when each missed metric has its own fix step that moves, or on the duty's first run (Crawler guy d1 and d2, 11-24 15:00 KST)", () => {
-  const plan: PlanItem[] = [{ id: "p5", text: "Whole pipeline", status: "blocked", children: [
-    { id: "p48", text: "Bring a paid Instagram profile read back to 50 KB", status: "doing", duty: "d1/proxy_kb_per_read", job: "crawler ops train" },
-    { id: "p50", text: "Crawler duties measure what they claim", status: "doing", duty: "d1/cpu_ms_per_read", job: "crawler duty prechecks" },
-  ] }];
-  const older = [missedRun(30, "Crawler read cost duty"), missedRun(200, "Crawler read cost duty")];
-  const of = (runs: DutyRunView[], jobs: Job[], wakes = [] as Parameters<typeof passedOn>[0]["wakes"]) =>
-    passedOn({ agent: crawler, dutyId: "d1", runs, plan, jobs, now, wakes });
-  assert.equal(of(older, [crawlerJob("crawler ops train", "working")]), "proxy_kb_per_read fix step p48, job crawler ops train working");
-  assert.equal(of(older, [crawlerJob("crawler duty prechecks", "sleeping")]), undefined, "p50 is for cpu_ms_per_read, which this run did not miss");
-  assert.equal(of(older, [crawlerJob("crawler ops train", "idle")]), undefined, "an idle job with no wake moves nothing");
-  const both = [missedRun(30, "c", ["proxy_kb_per_read", "cpu_ms_per_read"]), missedRun(200, "c")];
-  assert.equal(of(both, [crawlerJob("crawler ops train", "working"), crawlerJob("crawler duty prechecks", "sleeping")]),
-    "proxy_kb_per_read fix step p48, job crawler ops train working; cpu_ms_per_read fix step p50, job crawler duty prechecks sleeping");
-  assert.equal(of(both, [crawlerJob("crawler ops train", "working")]), undefined, "every missed metric needs its own moving step");
-  assert.equal(of([{ ...missedRun(30, "c"), after: { verdict: "missed", metrics: { cpu_ms_per_read: { met: false } } } }, missedRun(200, "c")], [crawlerJob("crawler ops train", "working")]),
-    undefined, "the after-job measure's misses count");
-  assert.equal(of([missedRun(30, "Crawler read cost duty 261124-150043")], []), "first run of the duty, its job Crawler read cost duty 261124-150043 has it");
-  assert.equal(of([missedRun(30, "a"), { at: now - 60 * MIN, verdict: "skipped" }], []), "first run of the duty, its job a has it", "a skipped run measured nothing");
-  assert.equal(passedOn({ agent: crawler, dutyId: "d2", runs: older, plan, jobs: [crawlerJob("crawler ops train", "working")], now }), undefined, "a step of another duty");
-  const check = { kind: "check" as const, command: "true", every: 10 * MIN, at: now + 60 * MIN };
-  assert.equal(of(older, [{ ...crawlerJob("crawler ops train", "idle"), id: "tc:4" }], [{ session: "tc--4", note: "crawler ops train: cut lands", since: now - 90 * MIN, on: check }]),
-    "proxy_kb_per_read fix step p48, a board.wake or subagent moves it");
-
-  // agent factory d2 on 11-24: its p235 for another metric had a working job, and its slowest_api_p90_ms step p155 had no job.
-  const factory = { id: "ag_agent-factory", name: "agent factory", status: "idle", thread: "tf" };
-  const factoryPlan: PlanItem[] = [
-    { id: "p155", text: "slowest call under 1 s", status: "doing", duty: "d2/slowest_api_p90_ms" },
-    { id: "p235", text: "pi-host loop stalls", status: "doing", duty: "d2/thread_open_p90_ms", job: "pi-host loop stalls" },
-  ];
-  const factoryRuns = [missedRun(30, "s", ["slowest_api_p90_ms"]), missedRun(200, "s", ["slowest_api_p90_ms"])];
-  const stalls: Job = { ...crawlerJob("pi-host loop stalls", "sleeping"), agent: { id: factory.id, name: factory.name } };
-  assert.equal(passedOn({ agent: factory, dutyId: "d2", runs: factoryRuns, plan: factoryPlan, jobs: [stalls], now }), undefined, "a step for another metric covers nothing");
-
-  // agent factory d2 at 10:24 KST 11-25: p155 slept on the work thread's wake, and p278 and p279 were closed while its wake still named them.
-  const threeRuns = [missedRun(30, "s", ["slowest_api_p90_ms", "search_p90_ms", "thread_open_p90_ms"]), missedRun(200, "s", ["slowest_api_p90_ms"])];
-  const d2Plan = (status: PlanItem["status"]): PlanItem[] => [
-    { id: "p155", text: "slowest call under 1 s", status: "doing", duty: "d2/slowest_api_p90_ms", job: "sw factory stays snappy duty 261124-200357" },
-    { id: "p278", text: "room opens at once", status, duty: "d2/thread_open_p90_ms" },
-    { id: "p279", text: "fast search", status, duty: "d2/search_p90_ms", job: "search speed" },
-  ];
-  const workWake = (note: string) => ({ session: "tf--1", note, since: now - 90 * MIN, on: check });
-  const wakes155 = [workWake("p155: a stored speed check reads the slowest call at or under 1,000 ms"), workWake("p278 and p279: their fixes are live")];
-  const d2 = (status: PlanItem["status"], wakes: Parameters<typeof passedOn>[0]["wakes"] = wakes155) =>
-    ({ agent: factory, dutyId: "d2", runs: threeRuns, plan: d2Plan(status), jobs: [], now, wakes });
-  assert.equal(passedOn(d2("done")), undefined, "a closed step covers nothing, even while a wake names it");
-  assert.equal(unmovedMetrics(d2("done")), "not passed on: no fix step a job, board.wake or subagent moves for search_p90_ms, thread_open_p90_ms",
-    "the item names the metrics no step moves, not only p155");
-  assert.equal(passedOn(d2("doing")), "slowest_api_p90_ms fix step p155, a board.wake or subagent moves it; " +
-    "search_p90_ms fix step p279, a board.wake or subagent moves it; thread_open_p90_ms fix step p278, a board.wake or subagent moves it");
-  assert.equal(unmovedMetrics(d2("doing")), undefined);
-  assert.equal(unmovedMetrics(d2("doing", wakes155.slice(0, 1))), "not passed on: no fix step a job, board.wake or subagent moves for search_p90_ms, thread_open_p90_ms");
-  assert.equal(passedOn(d2("doing", [workWake("p155: x"), { ...workWake("p278 and p279: x"), session: "tc--1" }])), undefined, "another thread's wake names nothing of this agent");
-
-  const items: Item[] = [
-    { kind: "duty_off", sig: "duty:ag_crawler-guy/d1", agent: "Crawler guy", text: "d1", link: "#", passedOn: "fix step p48" },
-    { kind: "duty_off", sig: "duty:ag_seo/d1", agent: "seo", text: "seo d1", link: "#" },
-  ];
-  const looked = worthALook(items, {}, now);
-  assert.deepEqual(looked.fresh.map(i => i.sig), ["duty:ag_seo/d1"], "a passed-on item is never fresh");
-  assert.deepEqual(Object.keys(looked.next.raised ?? {}), ["duty:ag_seo/d1"], "nor raised, so it shows once its step closes with the miss still there");
-});
-
-test("a duty miss whose fix steps wait on an open For you todo is passed on, as d9 reads it, and a step it holds is not stalled (CRM developer VP d4, 11-28 07:30 KST)", () => {
+test("a step an open For you todo links, by its step field or by naming its id, is the owner's and not stalled (CRM developer VP p17, 11-28 07:30 KST)", () => {
   const crm = { id: "ag_crm-developer-vp", name: "CRM developer VP", status: "idle", thread: "tcrm" };
-  const plan: PlanItem[] = [
-    { id: "p17", text: "Answer the 17 customer live chats that got no reply", status: "blocked", job: "support inbox", duty: "d4/unanswered_chats_24h" },
-    { id: "p25", text: "Bring the oldest unanswered customer chat under a day", status: "blocked", duty: "d4/oldest_unanswered_chat_hours", waitFor: "t8" },
-  ];
-  const runs = [missedRun(30, "inbox", ["unanswered_chats_24h", "oldest_unanswered_chat_hours"]), missedRun(200, "inbox")];
+  const p17: PlanItem = { id: "p17", text: "Answer the 17 customer live chats that got no reply", status: "blocked", job: "support inbox" };
   const t8 = { id: "t8", text: "Send these 17 replies to customers?", done: false, from: "agent" as const, step: "p17" };
   const idle: Job = { id: "tcrm:5", name: "support inbox", status: "idle", thread: "tcrm", conversation: 5, createdAt: now - 2000 * MIN, agent: { id: crm.id, name: crm.name } };
-  type Todos = NonNullable<Parameters<typeof passedOn>[0]["todos"]>;
-  const miss = (todos: Todos) => ({ agent: crm, dutyId: "d4", runs, plan, todos, jobs: [idle], now });
-  assert.equal(passedOn(miss([t8])), "unanswered_chats_24h fix step p17, held for the owner by t8; oldest_unanswered_chat_hours fix step p25, held for the owner by t8");
-  assert.equal(unmovedMetrics(miss([t8])), undefined);
-  assert.equal(passedOn(miss([{ ...t8, done: true }])), undefined, "an answered todo holds nothing");
-  assert.equal(unmovedMetrics(miss([{ ...t8, done: true }])), "not passed on: no fix step a job, board.wake or subagent moves for unanswered_chats_24h, oldest_unanswered_chat_hours");
-  const steps = (todos: Todos) => stalledSteps({ agent: crm, plan: [plan[0]!], todos, jobs: [idle], now, seen: {}, last: () => now - 2000 * MIN }).stalled;
+  const steps = (todos: Parameters<typeof stalledSteps>[0]["todos"]) => stalledSteps({ agent: crm, plan: [p17], todos, jobs: [idle], now, seen: {}, last: () => now - 2000 * MIN }).stalled;
   assert.deepEqual(steps([t8]), [], "a step an open todo links is the owner's");
   assert.deepEqual(steps([{ id: "t8", text: "Send the p17 replies?", done: false, from: "agent" }]), [], "a todo that names the step's id links it too, as d9 reads it");
   assert.deepEqual(steps([{ ...t8, done: true }]).map(i => i.sig), ["step:ag_crm-developer-vp/p17"]);
 });
 
-test("a verify run confirms the last sweep and raises nothing; scheduled runs mark, after and peek runs do not", () => {
-  assert.deepEqual(sweepMode("run", "verify"), { mode: "run", confirm: true, mark: false });
-  assert.deepEqual(sweepMode("run", "schedule"), { mode: "run", confirm: false, mark: true });
-  assert.deepEqual(sweepMode(undefined, undefined), { mode: "run", confirm: false, mark: true });
-  assert.deepEqual(sweepMode("after", undefined), { mode: "after", confirm: true, mark: false });
-  assert.deepEqual(sweepMode("peek", "verify"), { mode: "peek", confirm: false, mark: false });
-});
-
 /**
- * The 11-24 15:32 KST case through the duty runner and the real precheck: the auditor closed its fix step after its 13:24 sweep's report
- * reached the DM, and the board's verify run found Crawler guy's two first-run misses, both with working fix jobs, and one older miss nobody
- * has. The verify run reads 0 and starts no job; the next scheduled run counts the one item nobody has.
+ * Two sweeps through the real helper, each given the sweep before it in STATE_FILE and LAST_RUNS_FILE. Crawler guy's d1 is red and its job
+ * still works; its d2 is red and its job ended with a report; seo's d1 is red since over a day and its d2's helper failed.
  */
-test("a verify run after a posted sweep reads met with no job, and passed-on misses never count (11-24 15:32 KST)", async () => {
-  delete process.env.INVOCATION_ID;
+test("a sweep reads whether the sweep before it reached the DM, lists red duties by their job, and prints its lights first", async () => {
   const live = Date.now();
-  const sweepAt = live - 130 * MIN;
+  const sweepAt = live - 180 * MIN;
   const auditor = { id: "ag_fable-auditor", name: "fable auditor", status: "idle", thread: "ta", room: "dm_fable-auditor" };
-  const run = (id: string, minutesAgo: number, job?: string) => ({ at: live - minutesAgo * MIN, verdict: "missed", summary: `${id} missed`, metrics: { proxy_kb_per_read: { met: false } },
-    ...(job ? { job: { id: `j-${job}`, name: job } } : {}) });
+  const crawler = { id: "ag_crawler-guy", name: "Crawler guy", status: "idle", thread: "tc" };
+  const red = (minutesAgo: number, job: string, extra: Partial<DutyRun> = {}) => dutyRun(0, { at: live - minutesAgo * MIN, lights: [lit("proxy kb per read", "red", 71, "at most 50")], job: { id: `j-${job}`, name: job }, ...extra });
+  const row = (id: string, name: string, runs: DutyRun[]): DutyRow => ({ ...dutyRow(runs), duty: { ...dutyRow(runs).duty, id, name } });
   const routes: Record<string, unknown> = {
     "/api/agents": [auditor, crawler, { id: "ag_seo", name: "seo", status: "idle", thread: "ts" }],
-    "/api/jobs": [{ ...crawlerJob("crawler ops train", "working"), createdAt: live - 20 * MIN }],
+    "/api/jobs": [{ id: "j-cost 1", name: "cost 1", status: "working", thread: "j-cost 1", conversation: 1, createdAt: live - 20 * MIN, agent: { id: crawler.id, name: crawler.name } }],
     "/api/search/recent": { hits: [] },
-    "/api/agents/ag_crawler-guy/board": { board: { todos: [], plan: [{ id: "p48", text: "read KB", status: "doing", duty: "d1/proxy_kb_per_read", job: "crawler ops train" }] } },
-    "/api/agents/ag_crawler-guy/duties": { duties: [
-      { duty: { id: "d1", name: "Crawler read cost" }, paused: false, last: { verdict: "missed", at: live - 32 * MIN, streak: 2 }, runs: [run("d1", 32, "cost 1"), run("d1", 200, "cost 0")] },
-      { duty: { id: "d2", name: "GeoNode proxy use" }, paused: false, last: { verdict: "missed", at: live - 32 * MIN, streak: 1 }, runs: [run("d2", 32, "GeoNode proxy use duty")] },
-    ] },
+    "/api/agents/ag_crawler-guy/board": { board: { todos: [], plan: [] } },
+    "/api/agents/ag_crawler-guy/duties": { duties: [row("d1", "Crawler read cost", [red(32, "cost 1"), red(200, "cost 0")]), row("d2", "GeoNode proxy use", [red(32, "proxy 1")])] },
+    "/api/c/j-proxy 1/items": { items: [{ kind: "turn", sent: ["The month is at 212 GB; p50 cuts the census reads."] }] },
     "/api/agents/ag_seo/board": { board: { todos: [], plan: [] } },
     "/api/agents/ag_seo/duties": { duties: [
-      { duty: { id: "d1", name: "Search traffic" }, paused: false, last: { verdict: "missed", at: live - 60 * MIN, streak: 2 }, runs: [run("seo", 60, "t1"), run("seo", 1500, "t0")] },
-      { duty: { id: "d2", name: "Area review" }, paused: false, last: { verdict: "error", at: live - 60 * MIN, streak: 0 },
-        runs: [{ at: live - 60 * MIN, verdict: "error", summary: "the precheck gave no value for corrections_unsaved", metrics: {}, hostAway: "mac" }, run("seo", 1500, "t0")] },
+      row("d1", "Search traffic", [red(60, "t1"), red(1500, "t0")]), row("d2", "Area review", [dutyRun(0, { at: live - 60 * MIN, error: "exit 1: no valid JSON in OUTPUT_FILE", job: { id: "j-r", name: "review 1" } })]),
+      row("d3", "Green", [dutyRun(0, { at: live - 60 * MIN, lights: [lit("x", "green")] })]),
     ] },
     "/api/agents/ag_fable-auditor/board": { board: null },
-    "/api/agents/ag_fable-auditor/duties": { duties: [] },
+    "/api/agents/ag_fable-auditor/duties": { duties: [row("d1", "Everything at a glance", [red(10, "own")])] },
     "/api/c/dm_fable-auditor/items": { items: [{ id: "p1", at: sweepAt + 60 * MIN, author: { id: auditor.id, kind: "chat" }, text: "2 things" }] },
-    "/api/c/j-sweep/items": { items: [{ kind: "turn", text: "2 things", sent: ["2 things"] }] },
   };
   const server = createServer((req, res) => {
-    const body = routes[new URL(req.url ?? "/", "http://x").pathname];
+    const body = routes[decodeURIComponent(new URL(req.url ?? "/", "http://x").pathname)];
     res.writeHead(body === undefined ? 404 : 200, { "content-type": "application/json" }).end(JSON.stringify(body ?? {}));
   });
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const work = mkdtempSync(join(tmpdir(), "fable-sweep-verify-"));
+  const work = mkdtempSync(join(tmpdir(), "fable-sweep-run-"));
   try {
     const appDir = join(dirname(fileURLToPath(import.meta.url)), "../..");
-    const spec = JSON.parse(readFileSync(join(appDir, "scripts/duties/fable-sweep.duty.json"), "utf8")) as Omit<Duty, "id">;
-    const duty = { ...spec, id: "d1", precheck: { ...spec.precheck, cwd: appDir, command: [...spec.precheck.command, "--server", `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-      "--threads-dir", join(work, "threads"), "--data-dir", join(work, "data")] } } as Duty;
-    const state = JSON.stringify({ raised: { "duty:ag_seo/d1": sweepAt - 1500 * MIN }, seen: {}, lastRun: { at: sweepAt, fresh: 2 } });
-    writeFileSync(join(work, "d1.state.json"), state);
-    const sweep = { duty: "d1", at: sweepAt, slot: sweepAt, trigger: "schedule", ms: 1, verdict: "missed", summary: "findings_unposted 2", job: { id: "j-sweep", name: "Everything at a glance duty" },
-      metrics: { findings_unposted: { value: 2, target: 0, op: "<=", met: false }, sweep_age_min: { value: 180, target: 195, op: "<=", met: true } } } as DutyRunRecord;
-    const measureAs = (trigger: "verify" | "schedule") => measure({ duty, chat: { id: "ag_fable-auditor", name: "fable auditor" }, dir: work, trigger, previous: [sweep],
-      board: null, liveJob: () => false, boardApi: "http://x", now: Date.now() });
+    const [stateFile, lastRuns, out] = [join(work, "d1.state.json"), join(work, "last-runs.json"), join(work, "d1-run.json")];
+    const lastSweep = { raised: { "duty:ag_seo/d1": sweepAt - 1500 * MIN, "duty:ag_seo/d2": sweepAt, "duty:ag_crawler-guy/d2": sweepAt }, seen: {}, lastRun: { at: sweepAt, fresh: 2, sigs: ["duty:ag_seo/d2", "duty:ag_crawler-guy/d2"] } };
+    writeFileSync(lastRuns, JSON.stringify([dutyRun(0, { at: sweepAt - 400, job: { id: "j-sweep", name: "Everything at a glance duty", reported: true } })]));
+    const sweep = async (extra: string[] = []) => {
+      await promisify(execFile)("node", ["--import", "tsx", "scripts/duties/fable-sweep.ts", "--agent", "ag_fable-auditor", "--server", `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+        "--threads-dir", join(work, "threads"), "--data-dir", join(work, "data"), ...extra], { cwd: appDir, env: { ...process.env, OUTPUT_FILE: out, STATE_FILE: stateFile, LAST_RUNS_FILE: lastRuns } });
+      return JSON.parse(readFileSync(out, "utf8")) as { lights: Light[]; itemsFile: string; summary: string; lastSweep?: { fresh: number; report: string }; counts: Record<string, number>; read: Record<string, number>; items: (Item & { fresh: boolean })[] };
+    };
 
-    const verify = await measureAs("verify");
-    assert.equal(verify.record.verdict, "met", verify.record.summary);
-    assert.equal(verify.record.metrics.findings_unposted?.value, 0, "the 13:24 sweep's report is in the DM");
-    assert.equal(verify.brief, null, "no new sweep job");
-    assert.equal(readFileSync(join(work, "d1.state.json"), "utf8"), state, "a verify run raises nothing");
-
-    const scheduled = await measureAs("schedule");
-    assert.equal(scheduled.record.metrics.findings_unposted?.value, 1, "only seo d1, which nobody has; Crawler guy's d1 and d2 are passed on");
-    const detail = JSON.parse(readFileSync(scheduled.record.detail!, "utf8")) as { n: Record<string, number>; items: (Item & { fresh: boolean })[] };
-    assert.deepEqual(detail.n, { agents: 3, posts: 0, jobs: 1, duties: 4, dutiesNotMeasured: 1, steps: 1, poolWaits: 0, stepPoolWaits: 0, stepBoxWaits: 0 }, "n counts each kind the sweep read");
-    const items = detail.items;
-    assert.deepEqual(items.map(i => [i.sig, i.fresh, i.passedOn]).sort(), [
-      ["duty:ag_crawler-guy/d1", false, "proxy_kb_per_read fix step p48, job crawler ops train working"],
-      ["duty:ag_crawler-guy/d2", false, "first run of the duty, its job GeoNode proxy use duty has it"],
-      ["duty:ag_seo/d1", true, undefined],
+    // The last sweep's report is in the DM: the headline is green, and only what is new or a day old is fresh.
+    writeFileSync(stateFile, JSON.stringify(lastSweep));
+    const posted = await sweep();
+    assert.deepEqual(Object.keys(posted).slice(0, 2), ["lights", "itemsFile"], "the lights come first, then the file the job reads");
+    assert.deepEqual(parseLights(posted).map(each => [each.label, each.value, each.color]), [
+      ["last sweep's findings not passed on", 0, "green"], ["items worth a look now", 1, "amber"], ["minutes since the sweep before", "180 min", "green"],
     ]);
+    assert.equal(posted.lastSweep?.report, "posted");
+    assert.deepEqual(posted.items.map(i => [i.sig, i.fresh, i.passedOn]).sort(), [
+      ["duty:ag_crawler-guy/d1", false, "its job cost 1 is working"],
+      ["duty:ag_crawler-guy/d2", false, undefined],
+      ["duty:ag_seo/d1", true, undefined],
+      ["duty:ag_seo/d2", false, undefined],
+    ], "the auditor's own duty is no item, and seo d1 was last raised over a day ago");
+    assert.deepEqual(posted.read, { agents: 3, posts: 0, jobs: 1, duties: 6, steps: 0, poolWaits: 0, stepPoolWaits: 0, stepBoxWaits: 0 }, "read counts each kind the sweep read");
+    assert.deepEqual(posted.counts, { items_fresh: 1, items_open: 4, duty_off: 4 });
+    const file = readFileSync(posted.itemsFile, "utf8");
+    assert.match(file, /- \(passed on\) Crawler guy d1 "Crawler read cost" red: proxy kb per read 71 \(target at most 50\), 2 runs in a row/);
+    assert.match(file, /- \(raised before\) Crawler guy d2 "GeoNode proxy use" red: .*\n(?:  - .*\n)*  - its job proxy 1 ended and reported: The month is at 212 GB; p50 cuts the census reads\./);
+    assert.match(file, /- seo d1 "Search traffic" red: .*, 2 runs in a row/);
+    assert.match(file, /- \(raised before\) seo d2 "Area review" helper failed: exit 1: no valid JSON in OUTPUT_FILE/);
+    const kept = JSON.parse(readFileSync(stateFile, "utf8")) as typeof lastSweep;
+    assert.deepEqual([kept.lastRun.fresh, kept.lastRun.sigs], [1, ["duty:ag_seo/d1"]]);
+
+    // The same sweep with no DM post after the last one: its report reached the work thread only, so its 2 items stand and are fresh again.
+    writeFileSync(stateFile, JSON.stringify(lastSweep));
+    routes["/api/c/dm_fable-auditor/items"] = { items: [] };
+    const unposted = await sweep();
+    assert.deepEqual(unposted.lights.slice(0, 2).map(each => [each.value, each.color]), [[2, "red"], [3, "amber"]]);
+    assert.equal(unposted.lastSweep?.report, "unposted");
+    assert.deepEqual(unposted.items.filter(i => i.fresh).map(i => i.sig).sort(), ["duty:ag_crawler-guy/d2", "duty:ag_seo/d1", "duty:ag_seo/d2"]);
+
+    // While the job of the last sweep still works the headline is amber, and a peek writes no state.
+    writeFileSync(stateFile, JSON.stringify(lastSweep));
+    (routes["/api/jobs"] as unknown[]).push({ id: "j-sweep", name: "Everything at a glance duty", status: "working", thread: "j-sweep", conversation: 1, createdAt: sweepAt });
+    writeFileSync(lastRuns, JSON.stringify([dutyRun(0, { at: sweepAt - 400, job: { id: "j-sweep", name: "Everything at a glance duty" } })]));
+    const waiting = await sweep();
+    assert.deepEqual(waiting.lights[0], { label: "last sweep's findings not passed on", value: "2, its job still works", target: "at most 0", color: "amber" });
+    writeFileSync(stateFile, JSON.stringify(lastSweep));
+    const peek = await sweep(["--peek"]);
+    assert.deepEqual(peek.items.filter(i => i.fresh).map(i => i.sig).sort(), ["duty:ag_crawler-guy/d2", "duty:ag_seo/d1", "duty:ag_seo/d2"], "a peek judges the last sweep's own items");
+    assert.deepEqual(JSON.parse(readFileSync(stateFile, "utf8")), lastSweep);
   } finally {
     server.close();
     rmSync(work, { recursive: true, force: true });
@@ -660,7 +550,7 @@ test("a verify run after a posted sweep reads met with no job, and passed-on mis
 });
 
 /**
- * The 11-28 case through the real precheck in peek mode: the sweep flagged agent factory for the Fable 5.2 the owner had set from his page at
+ * The 11-28 case through the real helper with --peek: the sweep flagged agent factory for the Fable 5.2 the owner had set from his page at
  * 19:19 KST. The server says who set an agent's current model (`AgentSummary.modelSet`), and only a Fable agent with no owner record is an item.
  */
 test("a Fable work thread the owner set himself is no item, and one an agent or a job set still is (agent factory, 11-28 19:19 KST)", async () => {
@@ -682,7 +572,7 @@ test("a Fable work thread the owner set himself is no item, and one an agent or 
   try {
     const out = join(work, "peek.json");
     await promisify(execFile)("node", ["--import", "tsx", "scripts/duties/fable-sweep.ts", "--agent", "ag_fable-auditor", "--server", `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-      "--threads-dir", join(work, "threads"), "--data-dir", join(work, "data")], { cwd: join(dirname(fileURLToPath(import.meta.url)), "../.."), env: { ...process.env, PRECHECK_MODE: "peek", OUTPUT_FILE: out } });
+      "--threads-dir", join(work, "threads"), "--data-dir", join(work, "data"), "--peek"], { cwd: join(dirname(fileURLToPath(import.meta.url)), "../.."), env: { ...process.env, OUTPUT_FILE: out } });
     const { items } = JSON.parse(readFileSync(out, "utf8")) as { items: Item[] };
     assert.deepEqual(items.filter(item => item.kind === "model_off").map(item => [item.sig, item.agent]), [["model:ag_vent/claude-fable-5-2", "vent"]]);
   } finally {

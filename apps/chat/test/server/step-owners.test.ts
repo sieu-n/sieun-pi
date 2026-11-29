@@ -5,7 +5,6 @@
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/step-owners.test.ts
  */
 import assert from "node:assert/strict";
-import { tmpdir } from "node:os";
 import { after, before, test } from "node:test";
 import type { AgentSummary, ChatBoard } from "../../web/src/lib/api/types.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
@@ -152,12 +151,11 @@ test("a step whose wake went off while its chat's turn ran keeps its owner until
 });
 
 test("a chat is told while a duty run of it works", async () => {
-  // Devops guy on 11-25: d10's precheck ran 53 min from 21:06Z and again from 21:59Z, and the skip for a running duty kept its notices back.
-  const script = `setTimeout(() => require("fs").writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ metrics: { up: 100 }, flagged: [] })), 3000)`;
+  // Devops guy on 11-25: d10's helper ran 53 min from 21:06Z and again from 21:59Z, and a skip for a running duty kept its notices back.
+  const helper = `node -e 'setTimeout(() => require("fs").writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ lights: [{ label: "up pct", value: 100, color: "green" }] })), 3000)'`;
   const at = Date.now();
-  await s.app.boards.saveDuties(vent.id, { duties: [{ id: "d1", name: "Vent gateway", ownerWords: "keep it up", goal: "it stays up",
-    metrics: [{ key: "up", label: "Up", op: ">=", target: 99, headline: true }], schedule: { kind: "daily", at: "07:04" },
-    precheck: { command: ["node", "-e", script], cwd: tmpdir(), timeoutMs: 30_000 }, onMiss: "fix it", status: "active", createdAt: at, updatedAt: at, lastRunAt: at, runCount: 0 }], runs: {} } as unknown as DutyFile);
+  await s.app.boards.saveDuties(vent.id, { duties: [{ id: "d1", name: "Vent gateway", text: "Keep it up.", schedule: { kind: "daily", at: "07:04" }, helper,
+    status: "active", createdAt: at, updatedAt: at, lastRunAt: at, runCount: 0 }], runs: {} } satisfies DutyFile);
   const open = (await s.get<{ board: ChatBoard }>(`/api/agents/${vent.id}/board`)).board.plan.filter(item => item.status !== "done");
   const added = await s.send<{ board: ChatBoard }>("POST", `/api/agents/${vent.id}/board`, { actor: "agent", ops: [
     ...open.map(item => ({ op: "plan_update", id: item.id, status: "done" })),

@@ -1,5 +1,5 @@
 /**
- * The docs-current duty precheck (scripts/duties/docs-current.ts): a page is current when its last_verified is at or after the newest commit
+ * The docs-current duty helper (scripts/duties/docs-current.ts): a page is current when its last_verified is at or after the newest commit
  * to the code its meta lists, a page with no list is counted apart with the files it cites, and a page that is not current is skipped.
  * A stale page's flag lists every commit since its last_verified: on 11-29 it named only the newest, and 12 of 22 stale pages had 2 to 5.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/docs-current.test.ts
@@ -35,9 +35,9 @@ test("a page with a code list is stale once a commit to that code is newer than 
   assert.equal(out.n, 4, "n is the pages read");
   assert.deepEqual(out.lights, [
     { label: "reference pages current", value: "66.7%", target: "at least 100%", color: "red" },
-    { label: "stale pages", value: "1 pages", target: "at most 0 pages", color: "red" },
-    { label: "pages with no code list", value: "1 pages", target: "at most 0 pages", color: "red" },
-    { label: "comm tool args wrong", value: "not measured", target: "at most 0 args", color: "amber" },
+    { label: "stale pages", value: 1, target: "at most 0", color: "red" },
+    { label: "pages with no code list", value: 1, target: "at most 0", color: "red" },
+    { label: "comm tool args wrong", value: "not measured", target: "at most 0", color: "amber" },
   ]);
   assert.equal(docsCurrent([]).n, 0);
   assert.deepEqual(docsCurrent([]).lights.map(one => one.color), ["amber", "amber", "amber", "amber"]);
@@ -80,7 +80,7 @@ test("an Args row that leaves out an arg, names one the code lacks or marks one 
   const out = docsCurrent([{ page: listed, changes: [] }], { remind_me: { message_id: true, in_minutes: false, at: false } });
   assert.equal(out.metrics.args_mismatch, 3);
   assert.equal(out.metrics.args_tools_checked, 1);
-  assert.deepEqual(out.lights[3], { label: "comm tool args wrong", value: "3 args", target: "at most 0 args", color: "red" });
+  assert.deepEqual(out.lights[3], { label: "comm tool args wrong", value: 3, target: "at most 0", color: "red" });
   assert.deepEqual(out.flagged.map(f => f.excerpt), [
     `The Args row for remind_me on ${SPACE}/reference/t.html marks \`message_id\` optional, and the code makes it required.`,
     `The Args row for remind_me on ${SPACE}/reference/t.html leaves out \`in_minutes\`, which the code defines.`,

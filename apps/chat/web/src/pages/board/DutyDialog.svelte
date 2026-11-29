@@ -1,71 +1,57 @@
 <script lang="ts">
-  import { agents, api, requestId, roomOf, type DutyRow } from "$lib/api";
-  import { Button, Dialog, Field, Input, Select, TextArea, toast } from "$lib/ui";
-  import { conversationHref, router } from "$lib/router.svelte";
-  import { scheduleWords, type ScheduleDraft } from "./schedule";
+  import { api } from "$lib/api";
+  import type { DutyInput, DutyRow } from "$lib/api/shared/duty";
+  import { Button, Dialog, Field, Input, TextArea, toast } from "$lib/ui";
+  import { fieldsSchedule, fieldsValid, sameSchedule, scheduleFields } from "./duty-view";
+  import ScheduleEditor from "./ScheduleEditor.svelte";
 
-  /**
-   * Edit a duty's goal and schedule, or ask the agent for a new duty. A new duty needs a precheck and targets only the agent can write, so
-   * the dialog sends his words and the schedule to the agent's DM, and the duty joins this list once the agent adds it.
-   */
+  /** Add a duty or edit one: its name, its text, its schedule and its helper command. */
   type Props = { open: boolean; chatId: string; duty: DutyRow | null; onchange: (duties: DutyRow[]) => void };
   let { open = $bindable(), chatId, duty, onchange }: Props = $props();
 
-  type Repeat = ScheduleDraft["kind"];
-  let goal = $state("");
-  let repeat = $state<Repeat>("auto");
-  let at = $state("07:00");
-  let minutes = $state("60");
+  let name = $state("");
+  let text = $state("");
+  let helper = $state("");
+  let fields = $state(scheduleFields(null));
   let saving = $state(false);
 
   $effect(() => {
     if (!open) return;
-    goal = duty?.duty.goal ?? "";
-    const schedule = duty?.schedule;
-    repeat = schedule?.kind ?? "auto";
-    at = schedule?.kind === "daily" ? schedule.at : "07:00";
-    minutes = schedule?.kind === "every" ? String(schedule.minutes) : "60";
+    name = duty?.duty.name ?? "";
+    text = duty?.duty.text ?? "";
+    helper = duty?.duty.helper ?? "";
+    fields = scheduleFields(duty?.duty.schedule ?? null);
   });
 
-  const repeats = $derived([
-    ...(duty ? [] : [{ value: "auto" as const, label: "Every morning, time picked for me" }]),
-    { value: "daily" as const, label: "Every day at" },
-    { value: "every" as const, label: "Every few minutes" },
-  ]);
-  const draft = $derived<ScheduleDraft>(repeat === "daily" ? { kind: "daily", at } : repeat === "every" ? { kind: "every", minutes: Number(minutes) } : { kind: "auto" });
-  const minutesBad = $derived(repeat === "every" && !(Number.isInteger(Number(minutes)) && Number(minutes) >= 1));
-  const timeBad = $derived(repeat === "daily" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(at));
-  const dirty = $derived(duty ? goal.trim() !== duty.duty.goal || JSON.stringify(draft) !== JSON.stringify(duty.schedule) : goal.trim() !== "");
-  const ready = $derived(goal.trim() !== "" && !minutesBad && !timeBad && dirty);
+  const schedule = $derived(fieldsValid(fields) ? fieldsSchedule(fields) : null);
+  /**
+   * The duty the fields spell, or null while the name or the text is empty or the schedule is not valid. An edit names the duty by its
+   * id, so its name can change, and hands its firingCall back, which a `set` without one removes.
+   */
+  const input = $derived.by((): DutyInput | null => {
+    if (!name.trim() || !text.trim() || !fieldsValid(fields)) return null;
+    return {
+      ...(duty ? { id: duty.duty.id } : {}), name: name.trim(), text: text.trim(), ...(schedule ? { schedule } : {}),
+      ...(helper.trim() ? { helper: helper.trim() } : {}), ...(duty?.duty.firingCall ? { firingCall: duty.duty.firingCall } : {}),
+    };
+  });
+  const dirty = $derived(duty
+    ? name.trim() !== duty.duty.name || text.trim() !== duty.duty.text || helper.trim() !== (duty.duty.helper ?? "") || !sameSchedule(schedule, duty.duty.schedule)
+    : name.trim() !== "" || text.trim() !== "" || helper.trim() !== "");
+  const ready = $derived(input !== null && dirty);
 
   async function save() {
-    if (!ready || saving) return;
+    if (!input || !ready || saving) return;
     saving = true;
     try {
-      if (duty) await saveEdit(duty);
-      else await ask();
+      onchange((await api.dutyAction(chatId, { action: "set", duty: input })).duties);
+      toast.success(duty ? `Saved ${input.name}` : `Added ${input.name}`);
       open = false;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "The duty did not change.");
     } finally {
       saving = false;
     }
-  }
-
-  async function saveEdit(row: DutyRow) {
-    const id = row.duty.id;
-    if (draft.kind !== "auto" && JSON.stringify(draft) !== JSON.stringify(row.schedule)) onchange((await api.dutyAction(chatId, { action: "schedule", duty: id, schedule: draft })).duties);
-    if (goal.trim() !== row.duty.goal) onchange((await api.dutyAction(chatId, { action: "goal", duty: id, goal: goal.trim() })).duties);
-    toast.success(`Saved ${row.duty.name}`);
-  }
-
-  /** The agent whose board this is, by its id or by its work thread's root, so the ask lands in its DM; a root thread no agent holds gets it itself. */
-  const agent = $derived(agents.list.find(entry => entry.id === chatId || (entry.thread === chatId && entry.conversation === 1)));
-
-  async function ask() {
-    const room = agent ? agents.room(agent.id) : roomOf(chatId);
-    await api.send(room, { text: `Please add a duty for this: ${goal.trim()}\n\nRun it ${scheduleWords(draft)}.`, requestId: requestId() });
-    toast.success(`Sent to ${agent?.name ?? "the agent"}. The duty shows here once it adds it.`, { action: { label: "Open DM", run: () => router.navigate(conversationHref(room)) }, duration: 8000 });
   }
 
   function keydown(event: KeyboardEvent) {
@@ -76,32 +62,26 @@
   }
 </script>
 
-<Dialog bind:open {dirty} width={520} title={duty ? `Edit ${duty.duty.name}` : "New duty"}
-  description={duty ? "The agent's next run reads the new goal and runs on the new schedule." : "Say what the agent should check. It writes the check and its targets, then adds the duty here."}>
+<Dialog bind:open {dirty} width={520} title={duty ? `Edit ${duty.duty.name}` : "New duty"}>
   <div class="fields" data-duty-dialog>
-    <Field label={duty ? "Goal" : "What should it check?"} id="duty-goal" hint={duty ? "What good means, in plain words." : "For example: every channel answers within 5 minutes."}>
-      <TextArea id="duty-goal" bind:value={goal} rows={3} maxRows={8} onkeydown={keydown} data-autofocus />
+    <Field label="Name" id="duty-name">
+      <Input id="duty-name" bind:value={name} onkeydown={keydown} data-autofocus />
     </Field>
-    <div class="schedule">
-      <Select label="Repeat" showLabel bind:value={repeat} options={repeats} />
-      {#if repeat === "daily"}
-        <Input type="time" aria-label="Time of day" bind:value={at} invalid={timeBad} />
-      {:else if repeat === "every"}
-        <Input type="number" min="1" step="1" aria-label="Minutes between runs" bind:value={minutes} invalid={minutesBad}>
-          {#snippet suffix()}<span class="unit t-caption">min</span>{/snippet}
-        </Input>
-      {/if}
-    </div>
+    <Field label="Text" id="duty-text">
+      <TextArea id="duty-text" bind:value={text} rows={4} maxRows={12} onkeydown={keydown} />
+    </Field>
+    <ScheduleEditor bind:fields auto={!duty} />
+    <Field label="Helper" id="duty-helper" optional>
+      <Input id="duty-helper" class="helper" bind:value={helper} onkeydown={keydown} spellcheck={false} autocapitalize="off" autocomplete="off" />
+    </Field>
   </div>
   {#snippet actions()}
     <Button variant="outline" onclick={() => (open = false)}>Cancel</Button>
-    <Button variant="primary" loading={saving} disabled={!ready} onclick={() => void save()}>{duty ? "Save" : "Send to agent"}</Button>
+    <Button variant="primary" loading={saving} disabled={!ready} onclick={() => void save()}>{duty ? "Save" : "Add duty"}</Button>
   {/snippet}
 </Dialog>
 
 <style>
   .fields { display: grid; gap: var(--space-4); }
-  .schedule { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-  .schedule :global(.input) { width: 8.5rem; }
-  .unit { color: var(--text-subtle); }
+  .fields :global(.helper input) { font: var(--text-mono); letter-spacing: var(--tracking-mono); }
 </style>

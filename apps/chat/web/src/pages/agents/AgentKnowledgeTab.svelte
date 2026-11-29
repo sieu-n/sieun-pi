@@ -62,7 +62,7 @@
       {#snippet row(script)}<PathRow name={fileName(script.path)} detail={scriptSource(script.from)} path={script.path} changedAt={script.modifiedAt} />{/snippet}
     </ShowAllList>
   {:else}
-    <p class="t-caption meta">None yet. A script kept in its folder, a script path in its brief, or the script a duty runs as its precheck shows here.</p>
+    <p class="t-caption meta">None yet. A script kept in its folder, a script path in its brief, or the script a duty runs as its helper shows here.</p>
   {/if}
 </section>
 

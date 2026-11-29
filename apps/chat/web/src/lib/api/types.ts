@@ -3,8 +3,7 @@
  * apps/chat/API.md describes each endpoint and event in words.
  */
 import type { BoardOp, ChatBoard, CheckInPause, CheckInView, ChatAgent, OwnerTodo, PlanStatus, AccountsView, MachineView } from "./shared/types.ts";
-import type { DutySchedule, DutyView } from "./shared/chat-duties.ts";
-import type { DutyCardModel } from "./shared/duty-card.ts";
+import type { DutyInput, DutyRow, DutySchedule, LightColor } from "./shared/duty.ts";
 import type { BoardDelta } from "./shared/board-delta.ts";
 import type { SkillScan } from "./shared/skills.ts";
 import type { ReviewEvent } from "./shared/skills-review.ts";
@@ -14,14 +13,7 @@ import type { EventsSent } from "./shared/event-marks.ts";
 import type { JobFilter } from "./shared/agent-jobs.ts";
 
 export type { BoardOp, ChatBoard, CheckInPause, CheckInView, ChatAgent, OwnerTodo, PlanItem, PlanStatus, AccountsView, MachineView } from "./shared/types.ts";
-export type { DutyView } from "./shared/chat-duties.ts";
-
-/**
- * A duty row as the server sends it: the DutyView with its runs newest first, the card model and the judged last run, which is the newest run
- * that measured. `waitingForAccountSince` is set while the duty's newest job waits for a model account in pi-pool, from the start of its run
- * (`readAccountWait` in server/boards.ts).
- */
-export type DutyRow = DutyView & { card: DutyCardModel; last: { verdict: string; at: number; streak: number; afterJob: boolean } | null; waitingForAccountSince?: Ms };
+export type { DutyRow } from "./shared/duty.ts";
 
 /** Epoch milliseconds. */
 export type Ms = number;
@@ -706,19 +698,18 @@ export type BoardWrite = BoardView | { delta: BoardDelta; awaitingGo: string[] }
 export interface ForYouItem { chatId: string; chatName: string; todo: OwnerTodo; step?: { id: string; text: string; status: PlanStatus } }
 export interface BoardRow {
   chatId: string; chatName: string; rev: number; progress: { done: number; total: number }; openAsks: number; needsGo: number;
-  checkIn?: { nextAt: Ms | null; paused: boolean }; duties: { id: string; name: string; nextAt: Ms | null; lastVerdict: string | null }[];
+  checkIn?: { nextAt: Ms | null; paused: boolean }; duties: { id: string; name: string; nextAt: Ms | null; color: LightColor | null }[];
   /** The owner hid it from All boards and the Board sidebar. */
   hidden?: true;
 }
 /**
- * A change to a board's duties. `set` takes a whole duty definition, Prime's duty JSON, and adds it or updates the duty with the same name;
- * `remove` deletes a duty with its runs and precheck state; `goal` rewrites what good means; the rest name a duty by id.
+ * A change to a board's duties. `set` takes a duty as a person writes it and adds it, or updates the duty its `id` names, else the duty
+ * with the same name; `remove` deletes a duty with its runs and its helper's state; `run` starts a run now; the rest name a duty by id.
  */
 export type DutyAction =
   | { action: "run" | "pause" | "resume" | "remove"; duty: string }
   | { action: "schedule"; duty: string; schedule: DutySchedule }
-  | { action: "goal"; duty: string; goal: string }
-  | { action: "set"; duty: unknown };
+  | { action: "set"; duty: DutyInput };
 /** `pause` is a preset, or `{ until }` for the owner's own date and time, which must be ahead of now. */
 export interface CheckInPatch { everyMs?: number; pause?: CheckInPause | { until: Ms } | null }
 
@@ -1047,7 +1038,7 @@ export interface AgentConfig {
     dutiesOf: { id: AgentId; name: string } | null;
     /** The file that holds the duties, their runs and the check-in. */
     dutiesFile: ConfigFile | null;
-    /** Each duty's `<duty>.state.json`: what its last precheck saw, which the next precheck reads and no thread loads. */
+    /** Each duty's `<duty>.state.json`: what its helper kept at its last run, which the next run's helper reads and no thread loads. */
     dutyStates: ConfigFile[];
     /** The board.wakes set on any of its threads that have not gone out yet, the soonest first and run wakes before them. */
     wakes: AgentWake[];
@@ -1064,7 +1055,7 @@ export interface AgentConfig {
   pending?: true;
 }
 
-/** A script file the agent keeps in its folder, that its brief names, or that one of its duties runs as its precheck. */
+/** A script file the agent keeps in its folder, that its brief names, or that the helper of one of its duties runs. */
 export interface AgentScript {
   path: string;
   from: { kind: "folder" } | { kind: "brief" } | { kind: "duty"; duty: string; name: string };
@@ -1132,7 +1123,7 @@ export type LiveEvent =
    * other tab the whole board: on 11-23 agent factory's whole board was 219 KB of JSON, 80 KB on the wire, on every change to every open tab.
    */
   | ({ type: "board"; chatId: string; awaitingGo: string[]; row: BoardRow | null; forYou: ForYouItem[] } & ({ board: ChatBoard } | { delta: BoardDelta }))
-  /** A chat's row in All boards changed with no board change, such as a check-in's next time or a duty's last verdict. */
+  /** A chat's row in All boards changed with no board change, such as a check-in's next time or a duty's colour. */
   | { type: "board_row"; chatId: string; row: BoardRow }
   | { type: "for_you"; count: number }
   /** A chat's duty rows, sent when a run starts or ends and when a duty is paused, resumed or rescheduled. */

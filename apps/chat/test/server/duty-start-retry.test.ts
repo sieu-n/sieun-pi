@@ -1,6 +1,7 @@
 /**
- * A duty job that did not start, because pi-host refused its thread create or its brief's submit while it restarted for an install, starts on
- * a later tick: on the thread a failed try made, with one brief, on the run that measured it, and after a restart of the chat server too.
+ * A run's text that did not reach its job, because pi-host refused the job's thread create or the submit while it restarted for an install,
+ * goes out on a later tick: on the thread a failed try made, with one brief, on the run it belongs to, and after a restart of the chat
+ * server too. The lights a run sends to a job that still works are tried again the same way.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/duty-start-retry.test.ts
  */
 import assert from "node:assert/strict";
@@ -8,7 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { DutyRunRecord } from "../../web/src/lib/api/shared/chat-duties.ts";
+import type { Duty, DutyRun } from "../../web/src/lib/api/shared/duty.ts";
 import type { DutyFile, DutyStart } from "../../server/boards.ts";
 import { FIXTURE_AGENTS as agents } from "../../server/fixture/seed.ts";
 import type { FixtureHost } from "../../server/host/fixture.ts";
@@ -16,18 +17,16 @@ import { start, until, type Running } from "./helpers.ts";
 
 const HOUR = 3_600_000;
 const NAME = "Retry duty";
-type File = { runs: Record<string, DutyRunRecord[]>; starts?: Record<string, DutyStart> };
+type File = { runs: Record<string, DutyRun[]>; starts?: Record<string, DutyStart> };
 const fileOf = (s: Running): File => s.app.boards.dutyFile(agents.vent);
 
-/** Writes a duty whose precheck misses, so its run has a brief and starts a job. */
-async function seedDuty(s: Running, work: string): Promise<void> {
-  const now = Date.now();
-  const duty = {
-    id: "d1", name: NAME, ownerWords: "keep it up", goal: "it stays up", metrics: [{ key: "up", label: "Up", op: ">=", target: 99, headline: true }],
-    schedule: { kind: "daily", at: "07:04" }, onMiss: "fix it", status: "active", createdAt: now - 10 * 24 * HOUR, updatedAt: now, lastRunAt: now - HOUR, runCount: 1,
-    precheck: { command: ["node", "-e", `require("fs").writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ metrics: { up: 90 } }))`], cwd: work, timeoutMs: 30_000 },
-  };
-  await s.app.boards.saveDuties(agents.vent, { duties: [duty], runs: {} } as DutyFile);
+const duty = (now: number): Duty => ({
+  id: "d1", name: NAME, text: "Keep it up.", schedule: { kind: "daily", at: "07:04" }, status: "active", createdAt: now - 10 * 24 * HOUR, updatedAt: now, lastRunAt: now - HOUR, runCount: 1,
+  helper: `node -e 'require("fs").writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ lights: [{ label: "up pct", value: 90, target: "at least 99", color: "red" }] }))'`,
+});
+/** Writes a duty whose run starts a job. */
+async function seedDuty(s: Running): Promise<void> {
+  await s.app.boards.saveDuties(agents.vent, { duties: [duty(Date.now())], runs: {} } satisfies DutyFile);
 }
 
 /** pi-host refuses the next `n` calls of `method`, as it does while it shuts down. */
@@ -44,13 +43,13 @@ function refuse(host: FixtureHost, method: "create" | "submit", n: number): void
   };
 }
 
-/** Runs d1 and waits for its record, which names no job since its start failed. */
+/** Runs d1 and waits for its record, which names no job since its text reached none. */
 async function failedRun(s: Running): Promise<DutyStart> {
   await s.send("POST", `/api/threads/${agents.vent}/duties`, { duty: "d1", action: "run" });
   const file = await until(() => Promise.resolve(fileOf(s)), f => (f.runs.d1?.length ?? 0) === 1);
   assert.equal(file.runs.d1![0]!.job, undefined);
   const kept = file.starts?.d1;
-  assert.ok(kept, "the run keeps its job that did not start");
+  assert.ok(kept, "the run keeps its text that no job took");
   assert.equal(kept.run, file.runs.d1![0]!.at);
   return kept;
 }
@@ -75,15 +74,13 @@ async function startsOnRetry(s: Running): Promise<void> {
   assert.equal(fileOf(s).runs.d1!.length, 1);
 }
 
-async function withServer(body: (s: Running, work: string) => Promise<void>): Promise<void> {
+async function withServer(body: (s: Running) => Promise<void>): Promise<void> {
   const s = await start();
-  const work = mkdtempSync(join(tmpdir(), "duty-start-retry-"));
   try {
-    await seedDuty(s, work);
-    await body(s, work);
+    await seedDuty(s);
+    await body(s);
   } finally {
     await s.close();
-    rmSync(work, { recursive: true, force: true });
   }
 }
 
@@ -103,10 +100,9 @@ test("a duty job whose thread pi-host did not make starts on retry with one thre
 
 test("a duty job that did not start while pi-host restarted starts after the chat server restarts too", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "duty-start-retry-data-"));
-  const work = mkdtempSync(join(tmpdir(), "duty-start-retry-"));
   let s = await start({ dataDir });
   try {
-    await seedDuty(s, work);
+    await seedDuty(s);
     const host = s.host as FixtureHost;
     // pi-host is down for a whole install: the create and the next tries fail, then one made thread's submit fails once more.
     refuse(host, "create", 3);
@@ -121,6 +117,28 @@ test("a duty job that did not start while pi-host restarted starts after the cha
   } finally {
     await s.close();
     rmSync(dataDir, { recursive: true, force: true });
-    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("the lights a run sends its working job go out on retry, as one message to that job and no new job", async () => {
+  const s = await start();
+  try {
+    const now = Date.now();
+    const host = s.host as FixtureHost;
+    const busy = host.addThread({ id: "job-busy", name: "Retry duty job", status: "running", createdAt: now - HOUR });
+    busy.running.set(1, { stop: () => {} });
+    await s.app.boards.saveDuties(agents.vent, { duties: [duty(now)], runs: { d1: [{ at: now - HOUR, trigger: "schedule", ms: 5, lights: [], job: { id: "job-busy", name: "Retry duty job", submission: 1, reported: true } }] } } satisfies DutyFile);
+    refuse(host, "submit", 1);
+    await s.send("POST", `/api/threads/${agents.vent}/duties`, { duty: "d1", action: "run" });
+    const file = await until(() => Promise.resolve(fileOf(s)), f => f.runs.d1!.length === 2);
+    assert.equal(file.runs.d1![0]!.job, undefined);
+    assert.deepEqual([file.starts!.d1!.steer, file.starts!.d1!.job], [true, { id: "job-busy", name: "Retry duty job" }]);
+    await s.app.boards.tick(file.starts!.d1!.retryAt);
+    const sent = await until(() => Promise.resolve(fileOf(s)), f => !!f.runs.d1![0]!.job);
+    assert.deepEqual([sent.runs.d1![0]!.job, sent.runs.d1![0]!.sent, sent.starts], [{ id: "job-busy", name: "Retry duty job" }, true, undefined]);
+    assert.equal((await host.entries("job-busy", { conversation: 1, limit: 50 })).entries.filter(entry => entry.kind === "agent.message").length, 1);
+    assert.equal([...host.threadsById.values()].filter(thread => thread.row.name?.startsWith(`${NAME} duty `)).length, 0);
+  } finally {
+    await s.close();
   }
 });

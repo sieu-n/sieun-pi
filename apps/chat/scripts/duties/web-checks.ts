@@ -95,8 +95,7 @@ export function parseSpecReport(text: string): Measured<SpecFailures> | null {
 
 /**
  * The review's numbers and items from the two results. A check that ran gives its metric, and an item when the count is above 0. One that
- * could not run gives no metric and one `source_error` item with the reason, the kind a run's summary quotes beside "not measured"
- * (chat-duties.ts `sourceReasons`).
+ * could not run gives no metric and one `source_error` item with the reason.
  */
 export function webCheckReview(agentId: string, checks: WebChecks, command = `node ${join(LIVE_RELEASE(), "apps/chat/scripts/duties/web-checks.ts")}`): { metrics: Record<string, number>; flagged: Flag[] } {
   const metrics: Record<string, number> = {};
@@ -141,7 +140,7 @@ export function findOnPath(name: string, path = process.env.PATH ?? "", fallback
 }
 
 /**
- * What a check's child process starts with. The precheck inherits the chat server's environment (server/duty-run.ts `launchPrecheck`), which
+ * What a check's child process starts with. The helper inherits the chat server's environment, which
  * on 11-29 held APPS_CHAT_DB_KINDS, NOTIFY_SOCKET and WATCHDOG_USEC among 37 names, and a spec run's fixture server reads all three
  * (server/config.ts, server/handoff.ts). The specs must run as a job's spec run does, so the child gets only these.
  */

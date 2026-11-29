@@ -1,11 +1,11 @@
 /**
- * Duty precheck of the common duty "Area review", which every sw factory agent gets at create (server/common-duties.ts). The owner, c249,
+ * Duty helper of the common duty "Area review", which every sw factory agent gets at create (server/common-duties.ts). The owner, c249,
  * #sw-factory-build p234 (11-26): "every day checks their area of responsiblity and proactively (as an actual person would) watch and
  * maintain dashboards, identify issues, act on issues, clean up (so product and codebase is always state-of-the-art) and self-improve:
  * llm-wiki, agent file update & stale 쳐내고, common user frustration point들 반복하지 않도록".
  *
- * The review itself is the duty job's work, so every run hands off one `area_review` item, which starts the job each day. The precheck gives
- * that job what a person would read first:
+ * The review itself is the duty job's work, and the output's `area_review` item says what it covers. The helper gives that job what a
+ * person would read first:
  *   corrections_unsaved, the headline: the owner's corrections in force (corrections ledger) made in this agent's rooms, whose id the agent's
  *     own memory store names nowhere, so the same frustration can come back (target 0). Each one is flagged with its rule.
  *   owner_posts_24h: the owner's posts of the last 24 h in the agent's DM, or naming the agent in its rooms, that the agent has not answered
@@ -43,7 +43,7 @@ import { runWebChecks, webCheckReview } from "./web-checks.ts";
 
 const DAY_MS = 86_400_000;
 
-interface Flag { kind: string; at?: number; sig?: string; excerpt: string; handOff?: true; host?: string; answeredBy?: string | null }
+interface Flag { kind: string; at?: number; sig?: string; excerpt: string; host?: string; answeredBy?: string | null }
 interface Correction { id: string; status?: string; rule: string; at?: string; chat?: { name?: string } }
 interface AgentRow { id: string; slug: string; name: string; room?: string; comm?: Record<string, string>; host?: string }
 interface MemoryEntry { title?: string; content?: string; updated_at?: string }
@@ -95,7 +95,7 @@ export function areaReview(input: {
   const offRow = row?.state === "checked" ? row.lines : row?.state === "row_error" ? [`Your memory row does not read, so the memory check counts your store as off it: ${row.error}. Fix the file so it reads.`] : [];
   const flagged: Flag[] = [
     {
-      kind: "area_review", sig: `${agent.id}:${day}`, handOff: true,
+      kind: "area_review", sig: `${agent.id}:${day}`,
       excerpt: `The daily review of ${agent.name}'s area: watch its dashboards and live product, find issues and act on them, clean up product and code, ` +
         `and self-improve: update its llm-wiki pages, agent files and memory, prune stale entries, and keep the owner's corrections and frustrations below from repeating. ${MEMORY_KEEP}` +
         (row?.state === "checked" ? ` ${memoryCheckLine(row.rowFile, agent.slug)}` : ""),
@@ -165,7 +165,7 @@ export async function remoteFolder(server: string, agent: { id: string; host?: s
   const away = { away: agent.host ?? "its box" };
   let answer: FolderAnswer;
   try {
-    // Half the Area review precheck's 60 s timeout (server/common-duties.ts), so a box that hangs still leaves time to write the output.
+    // A box that hangs must not hold the review: each read of it stops after 30 s, and the output then says the box is away.
     const res = await get(`${server}/api/agents/${encodeURIComponent(agent.id)}/folder`, { signal: AbortSignal.timeout(30_000) });
     if (!res.ok) return away;
     answer = await res.json() as FolderAnswer;
@@ -185,13 +185,12 @@ export async function remoteFolder(server: string, agent: { id: string; host?: s
 }
 
 /** The review's one light, its headline: the owner's corrections the agent's memory names nowhere; amber when its folder was not read. */
-const unsavedLight = (metrics: Readonly<Record<string, number>>): Light => light("corrections not in memory", metrics.corrections_unsaved, "<=", 0, " corrections");
+const unsavedLight = (metrics: Readonly<Record<string, number>>): Light => light("corrections not in memory", metrics.corrections_unsaved, "<=", 0);
 
 /**
- * The review with its folder read: the measure, with its light and `n`, the memory entries and folder files it read. When the agent's box is away, the
- * output leaves the folder counts out, so they read not measured, n is 0 and a `host_away` item names the box. The duty system reruns the
- * duty once the box is back, and agent factory's d7 and fable auditor's sweep skip the run. From 11-26 to 11-28 5180 designer's runs wrote
- * 999999 for corrections_unsaved while the Mac slept, and each one read as an error with that number.
+ * The review with its folder read: the measure, with its light and `n`, the memory entries and folder files it read. When the agent's box
+ * is away, the output leaves the folder counts out, so the light is amber, n is 0 and a `host_away` item names the box. From 11-26 to 11-28
+ * 5180 designer's runs wrote 999999 for corrections_unsaved while the Mac slept, and each one read as that many corrections unsaved.
  */
 export function reviewOf(input: Omit<Parameters<typeof areaReview>[0], "memory" | "folderTimes"> & { folder: FolderRead }): AreaReview & { n: number; lights: Light[] } {
   const { folder, ...rest } = input;
@@ -225,7 +224,7 @@ export const OWN_CHECKS: OwnChecks = {
 
 /**
  * The whole review of one agent, as the script runs it: reads the agent and its rooms' posts from chat.sqlite, its folder on its own box
- * and the corrections ledger, then runs the agent's own checks (`OWN_CHECKS`). Another precheck, such as API portal's
+ * and the corrections ledger, then runs the agent's own checks (`OWN_CHECKS`). Another helper, such as API portal's
  * legacy/prime/user-history/scripts/duties/portal-area-review.ts, can import and call this; importing the file runs nothing (`isMain`).
  */
 export async function runAreaReview(options: { agent: string; db?: string; agentsDir?: string; ledger?: string; ideal?: string; server?: string; box?: string; now?: number; ownChecks?: OwnChecks }): Promise<AreaReview & { n: number; lights: Light[] }> {

@@ -29,7 +29,7 @@ export interface ConvertOptions {
 }
 
 /** The scripts of apps/chat/scripts/duties that write `lights` themselves, so their helper line runs them as they are. */
-const OWN_LIGHTS = new Set(["agent-boards.ts", "agent-memory.ts", "api-speed.ts", "area-review.ts", "docs-current.ts", "fable-sweep.ts", "owner-style.ts", "pi-current.ts"]);
+const OWN_LIGHTS = new Set(["agent-boards.ts", "agent-memory.ts", "api-speed.ts", "area-review.ts", "docs-current.ts", "fable-sweep.ts", "owner-style.ts", "pi-current.ts", "relay-posts.ts"]);
 const OWN_FOLDER = "/apps/chat/scripts/duties";
 
 const printsLights = (command: readonly string[], cwd: string): boolean => command.some(arg => {

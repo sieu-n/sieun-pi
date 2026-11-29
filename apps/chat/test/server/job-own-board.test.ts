@@ -7,7 +7,6 @@
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/job-own-board.test.ts
  */
 import assert from "node:assert/strict";
-import { tmpdir } from "node:os";
 import { after, before, test } from "node:test";
 import type { AgentSummary, BoardView, CheckInView } from "../../web/src/lib/api/types.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
@@ -88,20 +87,18 @@ test("a step a check-in job adds through the board address in its brief is the j
 });
 
 test("a duty job's brief names the board at its own thread", async () => {
-  const script = `require("fs").writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ metrics: { up: 50 }, flagged: [] }))`;
   const at = Date.now();
   const kept = s.app.boards.dutyFile(agent.id);
-  await s.app.boards.saveDuties(agent.id, { ...kept, duties: [...kept.duties, { id: "d77", name: "Relay stays up", ownerWords: "keep it up", goal: "it stays up",
-    metrics: [{ key: "up", label: "Up", op: ">=", target: 99, headline: true }], schedule: { kind: "daily", at: "07:04" },
-    precheck: { command: ["node", "-e", script], cwd: tmpdir(), timeoutMs: 30_000 }, onMiss: "fix it", status: "active", createdAt: at, updatedAt: at, lastRunAt: at, runCount: 0 }] } as unknown as DutyFile);
+  await s.app.boards.saveDuties(agent.id, { ...kept, duties: [...kept.duties, { id: "d77", name: "Relay stays up", text: "Keep it up.", schedule: { kind: "daily", at: "07:04" },
+    status: "active", createdAt: at, updatedAt: at, lastRunAt: at, runCount: 0 }] } satisfies DutyFile);
   assert.equal((await s.send("POST", `/api/agents/${agent.id}/duties`, { duty: "d77", action: "run" })).status, 200);
   const job = (await until(async () => s.app.boards.duties(agent.id).find(row => row.duty.id === "d77")?.runs.find(run => run.job)?.job, value => value !== undefined))!;
   const brief = (await until(async () => briefs.get(job.id), text => text !== undefined))!;
-  const [, read, write] = /The chat's board is GET (\S+) \(JSON with the plan and the owner's todos\)\. Change it with POST (\S+) and the body/.exec(brief) ?? [];
-  assert.ok(read && write, brief);
-  assert.deepEqual([new URL(read).pathname, new URL(write).pathname], [`/api/threads/${job.id}/board`, `/api/threads/${job.id}/board`]);
+  const [, board] = /Your board is GET (\S+)\.\n/.exec(brief) ?? [];
+  assert.ok(board, brief);
+  assert.equal(new URL(board).pathname, `/api/threads/${job.id}/board`);
   await working(job.id);
-  const step = (await post(new URL(write).pathname, [{ op: "plan_add", text: "Bring the relay back up", status: "doing", duty: "d77/up" }])).body.board!.plan.at(-1)!;
+  const step = (await post(new URL(board).pathname, [{ op: "plan_add", text: "Bring the relay back up", status: "doing", duty: "d77/up" }])).body.board!.plan.at(-1)!;
   assert.deepEqual([step.job, step.sessionId], [job.name, job.id]);
   assert.deepEqual(await stuck(), []);
 });

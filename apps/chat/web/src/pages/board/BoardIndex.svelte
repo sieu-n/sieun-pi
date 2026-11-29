@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import { Avatar, Badge, Button, EmptyState, Icon, IconButton, IdChip, LoadingText, Menu, Meter, PanelHeader, timeLabel, type MenuEntry } from "$lib/ui";
+  import type { LightColor } from "$lib/api/shared/duty";
+  import { Avatar, Badge, Button, EmptyState, Icon, IconButton, IdChip, LoadingText, Menu, Meter, PanelHeader, StatusDot, timeLabel, type MenuEntry } from "$lib/ui";
   import { boardMenu, boards } from "./boards.svelte";
   import { boardHref, forYouHref } from "./chips";
   import { donePercent } from "./model";
+  import { TONE_DOT, TONE_WORDS } from "./duty-view";
   import { WHEN_LABEL, whenGroup, type When } from "./schedule";
 
   boards.start();
@@ -20,12 +22,12 @@
   const clock = setInterval(() => { now = Date.now(); }, 30_000);
   onDestroy(() => clearInterval(clock));
 
-  interface Due { key: string; chatId: string; chatName: string; at: number; kind: "checkin" | "duty"; id?: string; name: string; verdict?: string | null }
+  interface Due { key: string; chatId: string; chatName: string; at: number; kind: "checkin" | "duty"; id?: string; name: string; color?: LightColor | null }
   const dues = $derived.by(() => {
     const list: Due[] = [];
     for (const row of rows ?? []) {
       if (row.checkIn && !row.checkIn.paused && row.checkIn.nextAt !== null) list.push({ key: `${row.chatId}/checkin`, chatId: row.chatId, chatName: row.chatName, at: row.checkIn.nextAt, kind: "checkin", name: "Check-in" });
-      for (const duty of row.duties) if (duty.nextAt !== null) list.push({ key: `${row.chatId}/${duty.id}`, chatId: row.chatId, chatName: row.chatName, at: duty.nextAt, kind: "duty", id: duty.id, name: duty.name, verdict: duty.lastVerdict });
+      for (const duty of row.duties) if (duty.nextAt !== null) list.push({ key: `${row.chatId}/${duty.id}`, chatId: row.chatId, chatName: row.chatName, at: duty.nextAt, kind: "duty", id: duty.id, name: duty.name, color: duty.color });
     }
     return list.sort((left, right) => left.at - right.at);
   });
@@ -101,7 +103,7 @@
                   <div class="due-row">
                     <span class="lead" aria-hidden="true"><Icon name={due.kind === "checkin" ? "clock" : "refresh"} size={16} /></span>
                     <a class="due-main" href={boardHref(due.chatId, due.id)}>
-                      <span class="t-body-sm due-name">{due.name}{#if due.verdict}<span class="verdict">· last run {due.verdict === "missed" ? "off target" : due.verdict}</span>{/if}</span>
+                      <span class="t-body-sm due-name">{#if due.color}<span class="light"><StatusDot status={TONE_DOT[due.color]} label={TONE_WORDS[due.color]} /></span>{/if}{due.name}</span>
                       <span class="t-caption chat">{due.chatName}</span>
                     </a>
                     {#if due.id}<IdChip id={due.id} chatId={due.chatId} href={boardHref(due.chatId, due.id)} />{/if}
@@ -149,7 +151,7 @@
   .lead { display: grid; place-items: center; width: 28px; color: var(--text-subtle); }
   .due-main { display: grid; min-width: 0; color: inherit; text-decoration: none; }
   .due-name { color: var(--text-standard); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .verdict { color: var(--text-subtle); margin-inline-start: 0.3em; }
+  .light { display: inline-flex; margin-inline-end: var(--space-2); vertical-align: middle; }
   .due { color: var(--text-subtle); white-space: nowrap; padding: 2px 10px; }
   .due.overdue { color: var(--text-danger); font-weight: 500; }
   @container (max-width: 30rem) {

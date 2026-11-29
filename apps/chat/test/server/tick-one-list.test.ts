@@ -2,33 +2,32 @@
  * One pass of the board clock (`Boards.tick`) and one GET /api/agents/:id/steps do work that does not grow with the number of duties:
  * 1. A tick lists the box's summaries the same number of times for 2 duties an agent as for 6, and copies no duties file while nothing is due.
  * 2. GET /steps lists the summaries once, for the agent it reads and every agent it compares it with.
- * On 11-29 a tick copied a chat's whole duties file two or more times per duty and listed all 7,328 summaries twice per duty, which held the
- * server's loop 2.6 to 3.3 s about once a minute, and GET /steps listed them 34 times a call (~/work/p155-sweep/rig-split.md).
+ * On 11-29 a tick that copied a chat's whole duties file per duty and listed all 7,328 summaries per duty held the server's loop 2.6 to
+ * 3.3 s about once a minute, and GET /steps listed them 34 times a call (~/work/p155-sweep/rig-split.md).
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/tick-one-list.test.ts
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Duty, DutyRunRecord } from "../../web/src/lib/api/shared/chat-duties.ts";
+import type { Duty, DutyRun } from "../../web/src/lib/api/shared/duty.ts";
 import type { DutyFile } from "../../server/boards.ts";
 import { FIXTURE_AGENTS as agents } from "../../server/fixture/seed.ts";
 import { start, type Running } from "./helpers.ts";
 
 const HOUR = 3_600_000;
 
-/** `count` weekly duties that are met and not due, each with a newest run that names a job, as a duty that once started one has, and a check-in that is not due. */
+/** `count` weekly duties that are not due, each with a newest run that names a job whose report went out, and a check-in that is not due. */
 function dutyFile(count: number, now: number): DutyFile {
   const ids = Array.from({ length: count }, (_, i) => `d${i + 1}`);
-  const duty = (id: string) => ({
-    id, name: `Duty ${id}`, ownerWords: "keep it up", goal: "it stays up", metrics: [{ key: "up", label: "Up", op: ">=", target: 99, headline: true }],
-    schedule: { kind: "every", minutes: 7 * 24 * 60 }, onMiss: "fix it", status: "active", createdAt: now - 10 * 24 * HOUR, updatedAt: now, lastRunAt: now - HOUR, runCount: 1,
-    precheck: { command: ["true"], cwd: "/tmp", timeoutMs: 30_000 },
-  }) as Duty;
-  const run = (id: string): DutyRunRecord => ({
-    duty: id, at: now - HOUR, trigger: "schedule", ms: 1, verdict: "met", metrics: { up: { value: 100, target: 99, op: ">=", met: true } }, summary: "up 100",
-    job: { id: `job-of-${id}`, name: `duty ${id} job` }, after: { at: now - HOUR, verdict: "met", metrics: {}, summary: "up 100" },
-  } as DutyRunRecord);
+  const duty = (id: string): Duty => ({
+    id, name: `Duty ${id}`, text: "Keep it up.", schedule: { kind: "every", minutes: 7 * 24 * 60 }, helper: "true", status: "active",
+    createdAt: now - 10 * 24 * HOUR, updatedAt: now, lastRunAt: now - HOUR, runCount: 1,
+  });
+  const run = (id: string): DutyRun => ({
+    at: now - HOUR, trigger: "schedule", ms: 1, lights: [{ label: "up pct", value: 100, target: "at least 99", color: "green" }],
+    job: { id: `job-of-${id}`, name: `duty ${id} job`, submission: 1, reported: true },
+  });
   // The check-in ran just now, so the tick finds nothing due.
-  return { duties: ids.map(duty), runs: Object.fromEntries(ids.map(id => [id, [run(id)]])), checkIn: { everyMs: 2 * HOUR, pausedUntil: null, lastAt: now } } as DutyFile;
+  return { duties: ids.map(duty), runs: Object.fromEntries(ids.map(id => [id, [run(id)]])), checkIn: { everyMs: 2 * HOUR, pausedUntil: null, lastAt: now } };
 }
 
 /** Counts the summary lists and the duties file copies made while `body` runs. */
@@ -61,7 +60,7 @@ async function tickWith(duties: number): Promise<{ lists: number; copies: number
 
 test("a tick lists the summaries as often for six duties an agent as for two, and copies no duties file while nothing is due", async () => {
   const [few, many] = [await tickWith(2), await tickWith(6)];
-  assert.ok(few.lists >= 1, "the tick reads the working jobs");
+  assert.ok(few.lists >= 1, "the owners pass reads each chat's jobs");
   assert.equal(many.lists, few.lists, `2 duties an agent took ${few.lists} lists and 6 took ${many.lists}`);
   assert.equal(many.copies, 0);
 });

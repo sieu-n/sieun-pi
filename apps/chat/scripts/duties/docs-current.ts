@@ -1,5 +1,5 @@
 /**
- * Duty precheck: the sw factory wiki pages match the code they describe (owner, #sw-factory-build p223, 11-25, msg mww1x0do, c245: "keep
+ * Duty helper: the sw factory wiki pages match the code they describe (owner, #sw-factory-build p223, 11-25, msg mww1x0do, c245: "keep
  * this (and all related docs, and all agents should be responsible for their llm-wiki docs btw)"). A page is current when its last_verified
  * is at or after the newest origin/main commit that touched its code, the `code` list in its <!--wiki--> meta: the repo files it describes,
  * such as "packages/pi-host/src/durable/room-tools.ts". A page with no list is counted apart and flagged with the files its text cites,
@@ -12,6 +12,8 @@
  * A page's Args table, a table whose head reads Tool and Args, must name each comm tool's args as the code defines them (`comm-tool-args.ts`,
  * run in the checkout), with `?` on the optional ones: on 11-25 the comm tools page left out search_messages' `where` and still read current.
  *
+ * The duty's definition is docs-current.duty.json beside this file: its name, text and helper line. From apps/chat, this sets the live duty to it:
+ *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat scripts/duties/docs-current.duty.json)}" http://127.0.0.1:5184/api/agents/ag_agent-factory/duties
  * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/docs-current.ts [--server http://127.0.0.1:5184] [--repo /home/sieun/src/sieun-pi]
  * Without OUTPUT_FILE the result prints to stdout.
  */
@@ -148,9 +150,9 @@ export function docsCurrent(pages: readonly { page: Page; changes: readonly Chan
   return {
     lights: [
       light("reference pages current", referenceCurrentPct, ">=", 100, "%", reference),
-      light("stale pages", stale, "<=", 0, " pages", pages.length),
-      light("pages with no code list", noCode, "<=", 0, " pages", pages.length),
-      light("comm tool args wrong", mismatched, "<=", 0, " args", toolsChecked),
+      light("stale pages", stale, "<=", 0, "", pages.length),
+      light("pages with no code list", noCode, "<=", 0, "", pages.length),
+      light("comm tool args wrong", mismatched, "<=", 0, "", toolsChecked),
     ],
     n: pages.length,
     metrics: {

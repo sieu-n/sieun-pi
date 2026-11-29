@@ -50,7 +50,7 @@ export function scriptSource(from: AgentScript["from"]): string {
     case "brief":
       return "Named in its brief";
     case "duty":
-      return `Duty ${from.duty}, ${from.name}, runs it as its precheck`;
+      return `Duty ${from.duty}, ${from.name}, runs it as its helper`;
     default: {
       const _exhaustive: never = from;
       return _exhaustive;

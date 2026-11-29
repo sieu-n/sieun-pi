@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import type { AgentId, AgentJob, AgentJobList, AgentJobsFirst, AgentSummary } from "../web/src/lib/api/types.ts";
 import { jobsFirst } from "../web/src/lib/api/shared/agent-jobs.ts";
-import { CHECK_IN_DUTY, type DutyRunRecord } from "../web/src/lib/api/shared/chat-duties.ts";
+import { CHECK_IN_DUTY_ID } from "../web/src/lib/api/shared/duty.ts";
 import type { App } from "./app.ts";
 import type { TreeNode } from "./host/types.ts";
 import { conversationIdOf, parseConversationId } from "./threads.ts";
@@ -22,9 +22,9 @@ export function dutyJobsOf(app: App, chat: string | null): DutyJobs {
   const file = chat ? app.boards.dutiesKept(chat) : undefined;
   if (!chat || !file) return jobs;
   for (const [dutyId, runs] of Object.entries(file.runs ?? {})) {
-    // The check-in's runs sit beside the duties' as the built-in duty `checkin` (`Boards.checkInRun`), so its jobs read as duty jobs too.
-    const duty = dutyId === CHECK_IN_DUTY.id ? CHECK_IN_DUTY : file.duties.find(d => d.id === dutyId);
-    for (const run of runs as DutyRunRecord[]) if (run.job) jobs.set(run.job.id, { chat, id: dutyId, name: duty?.name ?? dutyId });
+    // The check-in's runs sit beside the duties' under `checkin` (`Boards.checkInRun`), so its jobs read as duty jobs too.
+    const name = dutyId === CHECK_IN_DUTY_ID ? "Check-in" : file.duties.find(d => d.id === dutyId)?.name ?? dutyId;
+    for (const run of runs) if (run.job) jobs.set(run.job.id, { chat, id: dutyId, name });
   }
   return jobs;
 }

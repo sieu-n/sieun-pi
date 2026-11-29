@@ -1,5 +1,5 @@
 /**
- * Duty prechecks run through the `current` symlink of an apps/chat release, and node resolves the main module to the release's real path,
+ * Duty helpers run through the `current` symlink of an apps/chat release, and node resolves the main module to the release's real path,
  * so a main guard of `import.meta.url === \`file://${process.argv[1]}\`` never matched and the script exited 0 with no output (every agent's
  * Area review on 11-26). Each script now uses `isMain` (scripts/duties/main-module.ts); these tests run scripts through a symlink.
  * Run: cd apps/chat && node --test --test-force-exit --test-isolation=none test/server/duty-main-module.test.ts
@@ -77,13 +77,13 @@ test("an agent on another box has its folder read through the chat server's fold
   const review = reviewOf({ agent, corrections: ledger, posts: [], folder: mac, now });
   assert.deepEqual(review.metrics, { corrections_unsaved: 1, owner_posts_24h: 0, owner_posts_answered_24h: 0, wiki_pages_touched_24h: 1, memory_changed_24h: 1 });
   assert.equal(review.n, 3);
-  assert.deepEqual(review.lights, [{ label: "corrections not in memory", value: "1 corrections", target: "at most 0 corrections", color: "red" }]);
+  assert.deepEqual(review.lights, [{ label: "corrections not in memory", value: 1, target: "at most 0", color: "red" }]);
   const away = await remoteFolder("http://chat", { id: "ag_5180-designer", host: "mac" }, (async () => { throw new Error("connect ECONNREFUSED"); }) as typeof fetch);
   assert.deepEqual(away, { away: "mac" });
   const skipped = reviewOf({ agent, corrections: ledger, posts: [], folder: away, now });
   assert.equal(skipped.n, 0);
   assert.equal(skipped.metrics.corrections_unsaved, undefined, "an away box leaves the count out");
-  assert.deepEqual(skipped.lights, [{ label: "corrections not in memory", value: "not measured", target: "at most 0 corrections", color: "amber" }]);
+  assert.deepEqual(skipped.lights, [{ label: "corrections not in memory", value: "not measured", target: "at most 0", color: "amber" }]);
   assert.deepEqual(skipped.flagged.map(flag => [flag.kind, flag.host]), [["host_away", "mac"]]);
 });
 

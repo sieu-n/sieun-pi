@@ -9,7 +9,7 @@ test("a chat's board shows its asks, the plan by status, its duties and its chec
   await expect(page.getByRole("region", { name: "In progress" })).toContainText("Move :5182 onto pi-host");
   await expect(page.getByRole("region", { name: "In progress" })).toContainText("1 of 4 done");
   await expect(page.getByRole("region", { name: "To do" })).toContainText("waits until");
-  await expect(page.getByRole("region", { name: "Duties" })).toContainText("2 duties, 1 off target");
+  await expect(page.getByRole("region", { name: "Duties" })).toContainText("2 duties, 1 red");
   await expect(page.getByRole("region", { name: "Check-in" })).toContainText("Check-in every 2 hours");
   await expect(page.locator('[data-board-id="p1"]')).toHaveAttribute("href", `#/board/${HARNESS}?focus=p1`);
 });
@@ -42,13 +42,13 @@ test("an ask answered on the board leaves the open list and the server keeps the
   await expect(asks).toContainText("You: Friday 09:00");
 });
 
-test("a duty pauses from its switch and shows its runs when opened", async ({ page }) => {
+test("a duty pauses from its switch and shows its lights when opened", async ({ page }) => {
   await page.goto(`/#/board/${HARNESS}`);
   const duties = page.getByRole("region", { name: "Duties" });
   await duties.getByRole("switch", { name: "Relay uptime on" }).click();
   await expect(duties.getByRole("switch", { name: "Relay uptime on" })).not.toBeChecked();
   await duties.getByRole("button", { name: /Relay uptime/ }).first().click();
-  await expect(duties).toContainText("Runs");
+  await expect(duties.getByRole("table").getByRole("columnheader")).toHaveText(["Light", "Target", "Last", "Runs"]);
   await expect(duties).toContainText("Paused.");
 });
 

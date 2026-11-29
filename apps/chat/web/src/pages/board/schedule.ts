@@ -20,9 +20,6 @@ export function whenLabel(at: number, now: number): string {
 
 const sameYear = (left: number, right: number): boolean => new Date(left).getFullYear() === new Date(right).getFullYear();
 
-/** A schedule as the duty dialog picks it; `auto` leaves a new duty's daily time to the server's morning band. */
-export type ScheduleDraft = { kind: "daily"; at: string } | { kind: "every"; minutes: number } | { kind: "auto" };
-
 /** "Daily at 06:53", "Every 30 min", "Every 3 hours" or "Every 7 days": an interval reads in its largest whole unit, as the check-in line does. */
 export function scheduleLabel(schedule: { kind: "daily"; at: string } | { kind: "every"; minutes: number }): string {
   if (schedule.kind === "daily") return `Daily at ${schedule.at}`;
@@ -30,49 +27,11 @@ export function scheduleLabel(schedule: { kind: "daily"; at: string } | { kind: 
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** The schedule in the words of the owner's ask to his agent: "daily at 07:00", "every 30 minutes" or "every morning, at a time you pick". */
-export function scheduleWords(draft: ScheduleDraft): string {
-  if (draft.kind === "daily") return `daily at ${draft.at}`;
-  if (draft.kind === "every") return `every ${draft.minutes} ${draft.minutes === 1 ? "minute" : "minutes"}`;
-  return "every morning, at a time you pick";
-}
-
-export type Verdict = "met" | "missed" | "error" | "skipped";
-
-/** The owner's words for a verdict (p256): a run short of its numbers is "off target", and "missed" is only a slot that did not run. */
-export const VERDICT_WORDS: Record<Verdict, string> = { met: "met", missed: "off target", error: "precheck failed", skipped: "missed" };
-
-export interface DutyLast { verdict: Verdict; at: number; streak: number; afterJob: boolean }
-
-export interface DutyRow {
-  id: string;
-  name: string;
-  paused: boolean;
-  running: boolean;
-  nextAt: number | null;
-  last: DutyLast | null;
-  builtin?: "checkin";
-}
-
 /** "Running now.", "Paused.", "Due now." or "Next run at 23:07." */
-export function nextLabel(duty: Pick<DutyRow, "running" | "nextAt">, now: number): string {
+export function nextLabel(duty: { running: boolean; nextAt: number | null }, now: number): string {
   if (duty.running) return "Running now.";
   if (duty.nextAt === null) return "Paused.";
   return duty.nextAt <= now ? "Due now." : `Next run at ${whenLabel(duty.nextAt, now)}.`;
-}
-
-/** "off target 5 runs in a row · 23:07 yesterday", "met after its job · 23:40" or "no run yet". */
-export function lastLabel(last: DutyLast | null, now: number): string {
-  if (!last) return "no run yet";
-  const streak = last.verdict === "missed" && last.streak > 1 ? ` ${last.streak} runs in a row` : "";
-  return `${VERDICT_WORDS[last.verdict]}${last.afterJob ? " after its job" : ""}${streak} · ${whenLabel(last.at, now)}`;
-}
-
-/** "1 duty" or "2 duties, 1 off target". */
-export function dutiesCount(duties: readonly { last: { verdict: string } | null }[]): string {
-  if (!duties.length) return "";
-  const short = duties.filter(duty => duty.last?.verdict === "missed" || duty.last?.verdict === "error").length;
-  return `${duties.length} ${duties.length === 1 ? "duty" : "duties"}${short ? `, ${short} off target` : ""}`;
 }
 
 export type CheckInPause = "1h" | "tomorrow" | "forever";

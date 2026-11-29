@@ -8,8 +8,8 @@
  * entries: 16 of the 18 store misses d3 "Agent memory" flagged in those three days were an entry the agent had reworded or moved (9), a
  * fact that had changed (6) or a reason a rewrite dropped (1), and agent factory's d3 job fixed the row by hand each morning.
  *
- * Three callers grade a store with `gradeStore`, so they agree: d3's precheck (agent-memory.ts) for every agent, each agent's Area review
- * precheck (area-review.ts), which flags its own agent's misses to the review job, and this file as a command, which an agent runs after
+ * Three callers grade a store with `gradeStore`, so they agree: d3's helper (agent-memory.ts) for every agent, each agent's Area review
+ * helper (area-review.ts), which flags its own agent's misses to the review job, and this file as a command, which an agent runs after
  * it changes memory:
  *
  *   node <apps/chat>/scripts/duties/memory-ideal.ts --agent <slug or agent id> [--agents-dir <dir>] [--ideal <file>]
@@ -210,7 +210,7 @@ export function settleLines(grade: StoreGrade, rowFile: string): string[] {
   ];
 }
 
-/** One agent's store checked against its own row, as the command and the Area review precheck read it. */
+/** One agent's store checked against its own row, as the command and the Area review helper read it. */
 export type SelfCheck = { state: "no_row" } | { state: "row_error"; error: string } | { state: "checked"; grade: StoreGrade; lines: string[]; rowFile: string };
 export function selfCheck(agentsDir: string, slug: string, publicValues: ReadonlySet<string> = new Set()): SelfCheck {
   const read = readRow(agentsDir, slug);

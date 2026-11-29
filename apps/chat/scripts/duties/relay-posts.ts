@@ -1,5 +1,5 @@
 /**
- * Duty precheck: relay and progress posts in the owner's real rooms (owner's words, #sw-factory-build, 11-03, msg mw02d0du: "이딴건 말하면
+ * Duty helper: relay and progress posts in the owner's real rooms (owner's words, #sw-factory-build, 11-03, msg mw02d0du: "이딴건 말하면
  * 안되겠지? 계속 usage pattern 감시하고, 실제 slack처럼 동작하도록 해"). It reads apps/chat's room logs and counts the agent posts of the last
  * 24 h that relay the agent's own work instead of giving a result (`packages/pi-host/src/durable/relay-line.ts`), such as vent's "The vent
  * thread is now listing every panel, ...". It counts as pi-host's comm guard refuses (`comm-guard.ts`): a hand-over post always, and a
@@ -25,6 +25,8 @@
  * Its output's `n` gives the counts it read: the agent posts, the owner posts that needed a reply, and the asks that have a verdict, so
  * `asks_unanswered_30d` at 0 with no verdict reads not measured. `lights` gives the three numbers with a colour each.
  *
+ * The duty's definition is relay-posts.duty.json beside this file: its name, text and helper line. From apps/chat, this sets the live duty to it:
+ *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat scripts/duties/relay-posts.duty.json)}" http://127.0.0.1:5184/api/agents/ag_agent-factory/duties
  * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/relay-posts.ts [--data-dir <dir>] [--threads-dir <dir>] [--hours 24]
  *   [--now <ISO time>] [--rooms <room id,...>] [--verdicts <file>] [--server <url>] [--judge-ms <ms>] [--ask-age-hours <h>] [--parallel <n>]
  * The data dir defaults to APPS_CHAT_DATA_DIR, else ~/.pi/agent/chat. Without OUTPUT_FILE the result prints to stdout.
@@ -42,7 +44,7 @@ import { asks } from "../../../../packages/pi-host/src/durable/comm-guard.ts";
 import { relayWords } from "../../../../packages/pi-host/src/durable/relay-line.ts";
 import { AgentStore, type RoomPost } from "../../server/agent-store.ts";
 import { light } from "./light.ts";
-import { ASK_WINDOW_MS, askLight, asksOf, judgeAsks, type AskJudge } from "./open-asks.ts";
+import { askLight, asksOf, judgeAsks, type AskJudge } from "./open-asks.ts";
 
 export interface RelayFinding { room: string; post: string; author: string; at: number; kind: string; words: string; text: string }
 
@@ -74,7 +76,7 @@ export function relayPosts(dir: string, now: number, windowMs: number): { findin
 const LIVE_DATA_DIR = join(homedir(), ".pi/agent/chat");
 /** Where the ask verdicts are kept between runs (`open-asks.ts`); a duty job corrects one there with `hand: true`. */
 export const ASK_VERDICTS_FILE = join(homedir(), "work/owner-asks/verdicts.json");
-/** How long a run spends on model calls for asks, of the precheck's 30 s limit; the rest of the precheck took 0.6 s on 11-29. */
+/** How long a run spends on model calls for asks; the rest of the helper took 0.6 s on 11-29. */
 export const ASK_JUDGE_MS = 20_000;
 /** Model calls at a time: on 11-30 12 at a time read 298 asks in 98 s, about 3 a second, and his busiest day of the 30 held 59 posts. */
 export const ASK_PARALLEL = 12;
@@ -149,7 +151,7 @@ export function silentPosts(dir: string, now: number, windowMs: number, modelAt:
 }
 
 /**
- * The precheck's model call: one prompt through the chat server's POST /api/model/complete (Haiku), given up at its time limit. Thinking
+ * The helper's model call: one prompt through the chat server's POST /api/model/complete (Haiku), given up at its time limit. Thinking
  * stays on: with it off the model named another answering post in 147 of 336 asks, and two runs flagged 11 and 12 of 298 asks where the
  * run with it on flagged 3.
  */
@@ -196,11 +198,10 @@ if (isMain(import.meta.url)) {
       no_first_reply_3min_24h: silent.length, waited_for_model_24h: quiet.findings.length - silent.length, owner_posts_24h: quiet.ownerPosts,
       asks_unanswered_30d: open.length, asks_unsorted: judged.unsorted.length, asks_read_30d: asks.length, ask_model_calls: judged.called,
     },
-    windowMs: { relay_posts_24h: windowMs, no_first_reply_3min_24h: windowMs, asks_unanswered_30d: ASK_WINDOW_MS },
     // The same three numbers as lights (`light.ts`), the headline first.
     lights: [
-      light("Agent posts in real rooms over 24 h that relay the agent's own work instead of giving a result", findings.length, "<=", 0, "", agentPosts),
-      light("His posts over 24 h with no agent post in their thread within 3 min of the agent's first model answer", silent.length, "<=", 0, "", quiet.ownerPosts),
+      light("relay posts in his rooms, 24 h", findings.length, "<=", 0, "", agentPosts),
+      light("his posts with no first reply in 3 min", silent.length, "<=", 0, "", quiet.ownerPosts),
       askLight(open.length, asks.length - judged.unsorted.length, judged.unsorted.length),
     ],
     flagged: [

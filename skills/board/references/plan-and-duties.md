@@ -7,17 +7,17 @@ Read this before you add a goal, a step or a duty, and when the owner says "fix 
 1. A plan step is a task that finishes, and every plan is short-lived.
 2. Each step comes from an owner request and has a done line, a note that starts with "Done when" and names the check the owner would make by hand.
 3. Each open step has a live owner and a next action, and it ends done or dropped.
-4. A duty is standing upkeep of something that breaks easily, and it runs on a heartbeat. An owner ask to review, check, watch or monitor an area becomes a duty in that turn, with his words as `ownerWords` and his ask as its `goal`, so each daily run (c66) reruns the ask the way he would. Every agent with an area keeps at least one live duty on it, and a second ask on the same area updates that duty. Every sw factory agent also has two common duties that need no ask: its check-in every 3 hours pushes its open steps and todos to done, and its daily "Area review" duty reviews the whole area, acts on what it finds, cleans up and updates the agent's llm-wiki pages, agent files and memory (c249, #sw-factory-build p234). The owner, #dev-api-portal p25: "your duty is to keep watching and monitoring this. think of duty as copy pasting this prompt every day." and p27: "make sure all other agents are well behaved in terms of keeping their responsibilities".
-5. Each duty run acts like the engineer who owns that system, as "How a duty run works" below says.
-6. A title that says keep, stays, always, every ... is green, every ... reads clean or keeps working describes upkeep, so it becomes a duty metric and never a plan step.
-7. A request with both parts, like "fix the broken wiki search and make sure it keeps working", becomes one plan step for the fix and one duty metric for the keeping.
-8. A goal that reaches its done line closes, and any upkeep it leaves becomes a duty metric that puts a fix step back on the plan when it misses.
+4. A duty is standing upkeep of something that breaks easily, in the shape "A duty" below gives. An owner ask to review, check, watch or monitor an area becomes a duty in that turn, with his words first in its text, so each daily run (c66) reruns the ask the way he would. Every agent with an area keeps at least one live duty on it, and a second ask on the same area updates that duty. Every sw factory agent also has two common duties that need no ask: its check-in every 3 hours pushes its open steps and todos to done, and its daily "Area review" duty reviews the whole area, acts on what it finds, cleans up and updates the agent's llm-wiki pages, agent files and memory (c249, #sw-factory-build p234). The owner, #dev-api-portal p25: "your duty is to keep watching and monitoring this. think of duty as copy pasting this prompt every day." and p27: "make sure all other agents are well behaved in terms of keeping their responsibilities".
+5. Each duty job acts like the engineer who owns that system, as "A run" below says.
+6. A title that says keep, stays, always, every ... is green, every ... reads clean or keeps working describes upkeep, so it goes into a duty and never stays a plan step.
+7. A request with both parts, like "fix the broken wiki search and make sure it keeps working", becomes one plan step for the fix and a duty for the keeping.
+8. A goal that reaches its done line closes, and any upkeep it leaves goes into a duty, whose job works it when it slips.
 9. The chat and its check-in push every open step toward done in each run, by resuming its job, starting a fix job, or closing it with evidence.
 10. Only a blocker the chat cannot clear goes to For you, and everything around it is ready so the owner's part takes seconds.
 11. Goals are a few outcomes in the owner's terms, 3 to 6 open at a time, each measured with a current value, a target and when it was read, and each one finishes.
 12. The work steps sit under the goal they serve, and a step that no owner intent backs is dropped with a note.
-13. A problem that kept coming back in the thread, fixed or hit more than once, becomes a duty metric, not a plan step.
-14. A goal or step whose target reads met closes in the same turn, with a note that names the reading, when a duty keeps its metric. The duty puts a fix step back when it slips, so nothing waits for one more reading (owner 10-22: "that's already being handled by the duty system. so then close it!!"). A hold the owner named in the goal, like "held 6 h", is part of its target. When no duty keeps the metric yet, add it to a duty first, then close the item. chat_board's reply and the check-in's met_open list name each such item.
+13. A problem that kept coming back in the thread, fixed or hit more than once, goes into a duty, not a plan step.
+14. A goal or step whose target reads met closes in the same turn, with a note that names the reading, when a duty keeps it. The duty's job works it when it slips, so nothing waits for one more reading (owner 10-22: "that's already being handled by the duty system. so then close it!!"). A hold the owner named in the goal, like "held 6 h", is part of its target. When no duty keeps it yet, add it to a duty first, then close the item. chat_board's reply and the check-in's met_open list name each such item.
 
 ## The owner's words
 
@@ -58,10 +58,10 @@ The owner set this plan for the Crawler VP's Instagram crawling on 10-19. It has
 
 The duties hold the upkeep in his words.
 
-1. "Keep crawler running actively" is a duty whose metric reads the live crawl rate.
-2. "Check the Observability and Metrics" is a duty that reads the dashboards he would open.
-3. "Geonode mbps >=100mbps always" is a duty metric with a target of 100 Mbps.
-4. When p1, p2 and p4 are met and held for 6 h, each goal closes and its number becomes a metric in the crawler duty, which puts a fix step back on the plan when it slips.
+1. "Keep crawler running actively" is a duty whose helper reads the live crawl rate.
+2. "Check the Observability and Metrics" is a duty whose job reads the dashboards he would open.
+3. "Geonode mbps >=100mbps always" is a light with the target "at least 100 Mbps".
+4. When p1, p2 and p4 are met and held for 6 h, each goal closes and its number becomes a light of the crawler duty, whose job works it when it slips.
 5. When p6 is met, a duty keeps the LGTM and Grafana dashboards current with each change and tunes the alerts. A false alert gets its condition changed, and a missed problem gets a new alert.
 
 ## What goes where
@@ -69,30 +69,29 @@ The duties hold the upkeep in his words.
 | Item | Where it lives | Example |
 |---|---|---|
 | Work that finishes, from an owner request | A plan step with a "Done when" line and a live owner | Fix the broken wiki search |
-| Upkeep of something that breaks easily | A duty metric, read the way the owner would check by hand | Wiki search keeps working |
-| A standing risk that may happen some day | One line on the chat's wiki risk page, counted by a duty metric | us-metal01 filesystem fills within 30 days |
+| Upkeep of something that breaks easily | A duty, with a light read the way the owner would check by hand | Wiki search keeps working |
+| A standing risk that may happen some day | One line on the chat's wiki risk page, counted by a duty's light | us-metal01 filesystem fills within 30 days |
 | Finished or stale work | Closed on the board with its evidence | A fix that shipped, or a step nobody needs now |
 
 ## Upkeep words
 
 1. `chat_board` flags a new or retitled open plan item whose title reads like upkeep, and the op still saves (c98).
 2. A Prime check-in counts such open items in `plan_risks` and names them in its prompt, and an sw factory check-in brief tells its job to move them to a duty.
-3. Retitle a flagged item as the one fix it is, with a "Done when" line, or move the keeping to a duty metric and close the item.
+3. Retitle a flagged item as the one fix it is, with a "Done when" line, or move the keeping to a duty and close the item.
 4. A title that opens with a task verb, such as "Fix the alert service so it stays up", is a task, and only its "and keep it current" tail is upkeep.
 
 ## Fix the plan
 
 1. Read the thread's owner messages and write down what he wants as a few measured outcomes in his terms, like the Crawler VP example above.
-2. List the problems that kept coming back in the thread, fixed or hit more than once, and group them into duty metrics.
+2. List the problems that kept coming back in the thread, fixed or hit more than once, and group them into duties.
 3. Read `board.open()` and `board.get(id)` for each open goal, and tag each open goal and step as task, upkeep, risk, or done or stale. Drop a step that no owner intent backs, with a note.
 4. Close each done or stale step in the same batch, done with the evidence you checked or dropped with the reason.
-5. Move each upkeep item into a duty metric, as in "Fix the duties" below, then close or remove it and name the duty in its goal's note.
-6. When that duty's check script does not exist yet, replace the upkeep item with one task step, "Build the duty <name>", with a job and the note "Done when the duty is in the duty file and its precheck runs once". Close it in the same turn the duty is written and its precheck has run.
-7. Move each risk to one line on the chat's wiki risk page with how it is checked and what to do when it fires, make sure a duty metric counts the risks that fire, then remove the step and name the page and the duty in its goal's note.
-8. A goal whose open steps were all upkeep or risk closes, with a note naming the duty and the page that now hold it.
-9. Give each kept goal a done line, and give a goal with a number a `target` too.
-10. Give each open step a live owner, which is a job at work or asleep on a `board.wake`, or block it only on an open For you todo that links it. Start a job for each step that has neither, in the same turn.
-11. A step that waits on another thread stays only while more of this chat's work comes after it (Upkeep 6 and 7 in SKILL.md). Send that thread the ask once with the step's words, and check the real state at the next wake.
+5. Move each upkeep item into a duty, as in "Fix the duties" below, then close or remove it and name the duty in its goal's note. A duty needs no script to start, because its job works from the text alone until a helper reads the number.
+6. Move each risk to one line on the chat's wiki risk page with how it is checked and what to do when it fires, make sure a duty's light counts the risks that fire, then remove the step and name the page and the duty in its goal's note.
+7. A goal whose open steps were all upkeep or risk closes, with a note naming the duty and the page that now hold it.
+8. Give each kept goal a done line, and give a goal with a number a `target` too.
+9. Give each open step a live owner, which is a job at work or asleep on a `board.wake`, or block it only on an open For you todo that links it. Start a job for each step that has neither, in the same turn.
+10. A step that waits on another thread stays only while more of this chat's work comes after it (Upkeep 6 and 7 in SKILL.md). Send that thread the ask once with the step's words, and check the real state at the next wake.
 
 ## Owner blockers
 
@@ -104,22 +103,34 @@ The duties hold the upkeep in his words.
 
 1. List the chat's duties, which a Prime chat keeps in `~/.prime/agent/browser-chat/duties/<chat session id>.json` and a pi agent reads with `GET http://127.0.0.1:5184/api/agents/<agent id>/duties`.
 2. Each duty keeps one thing that breaks easily in good shape, named after that system in the owner's terms, such as "Crawler working" or "CI working" ([check-ins](check-ins.md) 7 and 8).
-3. Each metric reads what the owner would check by hand, such as the dashboard he opens or the page he loads, never a count of runs or files.
-4. Every upkeep item and every risk page from the plan has a metric that checks it. Add the missing ones with `legacy/prime/user-history/scripts/duties/add.ts <chat> <duty.json>`, where `<chat>` is a Prime chat's session id or a pi agent's id or thread id ([check-ins](check-ins.md) 6). It writes a Prime chat's duty to Prime's store and sends a pi agent's duty to the new chat on :5184, which runs it.
-5. When a goal reaches its done line, check the real state, close the goal, and add a duty metric that keeps it met. When that metric misses later, its fix step goes back on the plan with a job ([check-ins](check-ins.md) 12).
+3. Every upkeep item and every risk page from the plan is in a duty's text, with a light where a script can read it.
+4. When a goal reaches its done line, check the real state, close the goal, and add it to a duty.
 
-## How a duty run works
+## A duty
 
-1. The run acts like the engineer who owns the system, with the owner's intent as its goal.
-2. It scripts every check a script can do, in the duty's precheck under `legacy/prime/user-history/scripts/duties/`, or under `apps/chat/scripts/duties/` for a duty whose precheck runs from the apps/chat release, such as agent factory's four duties.
-3. It reads the monitoring the owner would read, such as his dashboard, the live page or the real logs, and decides from what it sees.
-4. It changes or drops a duty rule or metric that does not make sense, by editing the duty JSON or check script and running `add.ts` again, or `remove.ts` for a whole duty, and says why in its report.
-5. It skips nitpicks and spends effort only where a miss has real impact on a system that breaks easily.
-6. A miss it cannot fix inside the run becomes a fix step on the plan with a job. The step closes on a change that removes the cause, named in its note, and the metric reading met after it. A rerun that reads on target with nothing changed is no fix, so the step stays open and its job measures how often the number swings and why. API portal closed two fix steps on such a rerun while Bing search answered 502 in bursts, and its crawler match numbers came back red 4 times on 11-27 and 11-28 (owner #1124-cost-management p60, msg mx0bgshc).
-7. A precheck that cannot read a box because Tailscale lists it offline, such as the owner's sleeping MacBook Pro, flags a `host_away` item with the box's hosts.json name. In a Prime chat the runner reruns the duty at the first tick Tailscale reads that box online, so nobody wakes it, and in sw factory the duty's next scheduled run reads the box again.
-8. A headline metric with no value for over 24 h makes every run read error, red on the card, whatever the other metrics read.
-9. A precheck writes `n` at the top of its JSON output, the count of things the run measured (calls, pages, rows or posts read), or an object of one count per metric. A met run on n = 0 measured nothing, as mcp's d1 read 100% success on 6 of 7 days with no customer call, and agent factory's d7 flags each run with no `n`.
-10. A precheck never reads an item it leaves out or cannot read as fine. An item it cannot read, such as a vendor whose source writes no price, a box it skips or a route with no calls, counts in a metric as not measured, and the fix makes the check read it. An item left out on purpose names the owner's words or the measurement that allows it, and "the source cannot see it" is never such a reason. Devops guy's bill check listed PostHog as left out for 26 days because its source wrote no price, so a warehouse copy billed $555 from 11-15 to 11-24 with no line to read. Its `bills_unread` metric now counts such a vendor (auto-sns-agent 716831f90, owner #1124-cost-management p52 and p54).
+1. A duty is a name, a few lines of plain text, a schedule and an optional helper command. The text opens with the owner's words and their message id, then says what to keep working and how he would check it.
+2. Leave out `schedule`, so the duty runs once a day at a free morning minute (c66). Set `{"kind":"daily","at":"HH:MM"}` or `{"kind":"every","minutes":N}` only when he asks for that cadence.
+3. Add it in the turn he asks with `POST http://127.0.0.1:5184/api/agents/<agent id>/duties` and `{"action":"set","duty":{"name","text","schedule"?,"helper"?}}`, after a `GET` there. `set` updates the duty of that name, or of the `id` you pass, which also renames it. The other actions are `run`, `pause`, `resume`, `schedule` and `remove`, each with the duty's id as `duty`.
+4. A Prime browser chat's duties run on Prime's own runner. Add one with `node --import tsx scripts/duties/add.ts <chat session id> <duty.json>` in sieun-pi `legacy/prime/user-history`, whose header gives the duty file, and its duty job's brief carries that runner's rules.
+
+## The helper
+
+1. The helper is a script you write, whose header comment says how each number is measured. The duty stores the one command line that runs it, with `/bin/sh` in the agent's home folder.
+2. It writes JSON to `$OUTPUT_FILE` with `lights`, a handful of numbers that each read `{"label","value","target","color"}`. `target` is words such as "at most 1,000 ms", and `color` is `red`, `amber` or `green`.
+3. The first light is the headline, and the card shows the first 4 (c133). The duty's job gets the file's path, so anything else in it is for that job.
+4. Amber is for a number close to its target and for one the run could not measure, such as 0 samples or a box that is away. mcp's d1 read 100% success on 6 of 7 days with no customer call.
+5. An item the helper leaves out or cannot read is never green. Devops guy's bill check left PostHog out for 26 days because its source wrote no price, and a warehouse copy billed $555 unseen (owner #1124-cost-management p52 and p54).
+6. `$STATE_FILE` is the helper's own JSON state between runs, and `$LAST_RUNS_FILE` holds the duty's last 10 runs, newest first.
+7. A helper that exits non-zero or writes no valid JSON gives a run with no lights, and its job gets the error text.
+
+## A run
+
+1. At each scheduled time, and on a hand `run`, the server runs the helper, saves its lights as the run and starts one job of the agent with the duty text, the lights and the path of the helper's full output. When the duty's last job still works, that job gets the new lights as one message and no second job starts.
+2. The job acts like the engineer who owns the system. It reads the monitoring the owner would read, such as his dashboard, the live page or the real logs, then finds the cause of anything wrong and fixes it, or ends at once when nothing needs work.
+3. Nothing else happens on its own. The duty runs again only at its next scheduled time, whether a light is red or a step closes, and the server asks for no step on the board. A job that fixed something calls `run` to refresh its card.
+4. A red light is never ok to leave (c75). The agent's duty job owns it until it reads green or the owner holds it on a For you todo.
+5. A fix is a change that removes the cause, with the light green after it. A rerun that reads green with nothing changed is no fix. API portal called two reds fixed on such a rerun while Bing search answered 502 in bursts, and its crawler match numbers came back red 4 times on 11-27 and 11-28 (owner #1124-cost-management p60).
+6. The job changes a line of the text or a light that makes no sense or drifts from his words, says why in its report, and skips nitpicks.
 
 ## Pursue completion
 
@@ -131,5 +142,5 @@ The duties hold the upkeep in his words.
 
 1. The plan holds no upkeep item and no standing risk, and every open step clears in time.
 2. Every open goal has a "Done when" line, and every open step has a live owner or an open For you todo that links it.
-3. Every upkeep item and risk is checked by a duty metric that runs on a heartbeat.
+3. Every upkeep item and risk is in a duty that runs on a schedule.
 4. The plan's open steps go down each day as jobs finish them.

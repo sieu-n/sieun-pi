@@ -1,5 +1,5 @@
 /**
- * Duty precheck: sw factory stays snappy (owner's words, #sw-factory-build, 11-03, msg mw0et67o: "Thread > load messages 이것도 진짜 너무
+ * Duty helper: sw factory stays snappy (owner's words, #sw-factory-build, 11-03, msg mw0et67o: "Thread > load messages 이것도 진짜 너무
  * 느리거든? 이거 계속 느린 api 뭔지 꾸준히 (daily) monitoring 하는걸 add to duty and keep it snappy"). It reads the request log
  * (server/request-log.ts) of the last 24 h and gives each route's p90 as the owner waits for it: his own devices' lines (via tailnet) of
  * the window. The headline reads only routes he called in the window. A search, thread open or send metric he made no call of in the
@@ -13,12 +13,19 @@
  * wait on says so in `bg` (request-log.ts): a read ahead of any view counts nowhere, and a refresh behind a page already on the screen
  * counts as a 0 ms wait. A client line's `net` is the
  * browser's network time for the call, so a flagged route whose network p90 is far below its wait was held by the page's main thread. *
- * When no tailnet or server line of the window reached search, messages or replies, the precheck times a few GETs of that route against the
+ * When no tailnet or server line of the window reached search, messages or replies, the helper times a few GETs of that route against the
  * live server itself and says so in `metricSources`; a probe that fails gives no value and a probe_failed row.
  * failed_sends_24h also counts the owner's calls that failed within 20 s of an apps/chat restart or hand-over (the service's Started and
  * Reloading lines in the user journal, scripts/restart-walk-hits.ts), each a restart_hit row apart from the failed_send rows.
+ * The server writes one line per /api request with its handler time, and the web client posts the time it waited for each call (POST
+ * /api/timings), which also holds the wait behind another request on the server's one event loop and on the page's main thread: on 11-03
+ * a 3.9 s search made a concurrent replies call take 2.17 s while its handler took 0.01 s. `metricSources` in the output names each
+ * number's lines, their count and their first and last time. Sends have no light of their own, since the headline holds them; send_p90_ms
+ * stays in the output, and on 11-05 the server's send p90 was 14.9 ms over 525 sends in 24 h.
+ * The duty's definition is api-speed.duty.json beside this file: its name, text and helper line. From apps/chat, this sets the live duty to it:
+ *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat scripts/duties/api-speed.duty.json)}" http://127.0.0.1:5184/api/agents/ag_agent-factory/duties
  * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/api-speed.ts [--data-dir <dir>] [--hours 24] [--server http://127.0.0.1:5184] [--now <ISO time>]
- * With --now the window ends then, as for a replay of a stored run, and the precheck sends no probe, since a probe times the server now.
+ * With --now the window ends then, as for a replay of a stored run, and the helper sends no probe, since a probe times the server now.
  * The data dir defaults to APPS_CHAT_DATA_DIR, else ~/.pi/agent/chat, and the server to APPS_CHAT_URL, else http://127.0.0.1:5184.
  * Without OUTPUT_FILE the result prints to stdout.
  */
@@ -178,26 +185,19 @@ const iso = (at: number): string => new Date(at).toISOString().slice(0, 16).repl
  * send metric read 288 ms from 255 job walks in the box Chrome, which waits for the box's CPU, while the server answered sends at 15 ms p90
  * and the owner made no send over the tailnet. `before` holds his counted tailnet lines of the lookback that came before the window.
  */
-export interface OwnerSpeed {
-  route: string; p90: number; source: string; speed: RouteSpeed;
-  /** The newest of the owner's lines that set `p90`; an estimate or a probe has none. */
-  lastAt?: number;
-  /** Set when his lines from before the window set `p90`, since he made no call of the route in it. */
-  filled?: true;
-}
+export interface OwnerSpeed { route: string; p90: number; source: string; speed: RouteSpeed }
 
-export function ownerSpeed(speeds: readonly RouteSpeed[], route: string, net: OwnerNetwork | undefined, window: readonly RequestTiming[] = [], before: readonly RequestTiming[] = []): OwnerSpeed | undefined {
+export function ownerSpeed(speeds: readonly RouteSpeed[], route: string, net: OwnerNetwork | undefined, before: readonly RequestTiming[] = []): OwnerSpeed | undefined {
   const own = speeds.find(s => s.src === "tailnet" && s.route === route);
   const shownNote = (s: RouteSpeed): string => (s.shown ? `, ${s.shown} of them behind a page the screen already showed (0 ms)` : "");
   const count = own?.count ?? 0;
-  const mine = window.filter(t => sourceOf(t) === "tailnet" && counted(t) && `${t.m} ${t.r}` === route);
   const older = count ? [] : before.filter(t => `${t.m} ${t.r}` === route).sort((a, b) => a.at - b.at).slice(-FILL_CALLS);
   if (older.length) {
     const speed = summarize(older);
     const lastAt = older.at(-1)!.at;
-    return { route, p90: speed.p90, source: `the owner's devices, his newest ${speed.count} requests, from ${iso(older[0]!.at)} to ${iso(lastAt)}, since he made none in the window${shownNote(speed)}`, speed, lastAt, filled: true };
+    return { route, p90: speed.p90, source: `the owner's devices, his newest ${speed.count} requests, from ${iso(older[0]!.at)} to ${iso(lastAt)}, since he made none in the window${shownNote(speed)}`, speed };
   }
-  if (own) return { route, p90: own.p90, source: `the owner's devices, ${own.count} requests${shownNote(own)}`, speed: own, ...(mine.length ? { lastAt: Math.max(...mine.map(t => t.at)) } : {}) };
+  if (own) return { route, p90: own.p90, source: `the owner's devices, ${own.count} requests${shownNote(own)}`, speed: own };
   const server = speeds.find(s => s.src === "server" && s.route === route);
   if (!server) return undefined;
   const handler = `an estimate, since the owner made no request of this route in the request log's last ${LOOKBACK_MS / 3_600_000} h: the server's handler p90 ${server.p90} ms over ${server.count} requests`;
@@ -208,7 +208,7 @@ const WHO: Record<SpeedSource, string> = {
   tailnet: "the owner's devices",
   client: "browsers on the box, such as job walks, or pages from before the server named where a page ran",
   server: "the server's own handler time",
-  probe: "the precheck's own calls from the box",
+  probe: "the helper's own calls from the box",
 };
 
 /**
@@ -237,7 +237,7 @@ const POSTED_WITHIN_MS = 25_000;
  * `LoopStalls.before`): the same method and path, ended in the POSTED_WITHIN_MS and the wait before the page posted its line. Such a call
  * waited in its socket while the server's loop stood still, and its server line's own ms starts only when the handler runs: on 11-28, 34
  * walk calls that waited 1.0 to 3.5 s behind the board clock had server lines of 1 to 219 ms (~/work/p155-sweep/rig-split.md), and this
- * precheck read each such wait as "the network or the server held the wait".
+ * helper read each such wait as "the network or the server held the wait".
  */
 export function frozenBehind(t: RequestTiming, late: readonly RequestTiming[]): RequestTiming | undefined {
   const wait = waitOf(t);
@@ -318,13 +318,13 @@ const slowExcerpt = (o: OwnerSpeed, frozen?: RequestTiming): string =>
   o.speed.src === "tailnet" ? finding(o.speed, frozen) : `${o.route} p90 about ${o.p90} ms for the owner: ${o.source}; the slowest was ${o.speed.slowestPath}`;
 
 /**
- * The precheck's own GETs of one metric route against the live server, for a route no request of the window reached: the wall time of each
+ * The helper's own GETs of one metric route against the live server, for a route no request of the window reached: the wall time of each
  * call, or why the probe failed. On 11-06 the owner had made no call since 11-05 00Z, so search, messages and replies had no value and the
  * duty read as unmeasured each day he was away.
  */
 export type Probe = { route: string; at: number; path: string; ms: number[] } | { route: string; at: number; path?: string; error: string };
 
-/** The metric routes the precheck probes when the window holds no tailnet or server line of theirs. */
+/** The metric routes the helper probes when the window holds no tailnet or server line of theirs. */
 export const PROBED = [ROUTES.search, ROUTES.messages, ROUTES.replies] as const;
 
 /** The metric routes no server or owner line of the window reached and no owner line of the lookback (`before`) reached either. */
@@ -452,12 +452,6 @@ export function slowCalls(timings: readonly RequestTiming[], p90Of: (route: stri
  * `restarts` are the service's restart and hand-over times (readRestarts). The owner's tailnet calls that failed within 20 s of one count in
  * failed_sends_24h beside his Not delivered sends, each as a restart_hit row: on 11-22 his page logged 152 failed calls within 20 s of a
  * restart, across 32 of 94 restarts, mostly GET /api/later ('TypeError: Load failed'), and no metric counted them.
- *
- * `lastEventAt` names, per metric the owner's own lines set, the newest of those lines (`PrecheckOutput.lastEventAt`), so a red reading with
- * no call of his since the run before reads as quiet and the duty's push skips it (`pushMisses`). Its `windowMs` is the window for a
- * reading of the window's lines, and LOOKBACK_MS for one his older lines filled (OwnerSpeed `filled`), since those set the route's p90 until
- * they leave the lookback. An estimate or a probe has no `lastEventAt` and pushes as before. On 11-24 he made no call after 19:30 KST, and the push runs of 19:32 and 20:03 KST each started a duty job on
- * slowest_api_p90_ms 3,631 ms from his GET /api/usage waits of 23:27 KST on 11-23. failed_sends_24h dates its newest counted failure.
  */
 /**
  * The helper's output; `n` is the count of request log lines it read in the window. The lights are his slowest route's p90 (the headline),
@@ -473,7 +467,7 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
     const probe = probes.find(p => p.route === route);
     return probe && probeSpeed(probe, net);
   };
-  const speedOf = (route: string): OwnerSpeed | undefined => ownerSpeed(speeds, route, net, timings, before) ?? probed(route);
+  const speedOf = (route: string): OwnerSpeed | undefined => ownerSpeed(speeds, route, net, before) ?? probed(route);
   const failed = failedSends(timings);
   const owners = failed.filter(t => !fromBox(t));
   const walks = failed.filter(fromBox);
@@ -491,19 +485,6 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
   if (messages || replies) metrics.thread_open_p90_ms = Math.max(messages?.p90 ?? 0, replies?.p90 ?? 0);
   if (send) metrics.send_p90_ms = send.p90;
   metrics.failed_sends_24h = owners.length + hits.length;
-  const lastEventAt: Record<string, number> = {};
-  const eventWindowMs: Record<string, number> = {};
-  const dated = (key: string, at: number | undefined, window: number): void => {
-    if (at === undefined || !(key in metrics)) return;
-    lastEventAt[key] = at;
-    eventWindowMs[key] = window;
-  };
-  const ownerLookback = Math.max(windowMs, LOOKBACK_MS);
-  const threadOpen = [messages, replies].filter(o => o !== undefined).sort((a, b) => b.p90 - a.p90)[0];
-  for (const [key, o] of [["slowest_api_p90_ms", slowest[0]], ["search_p90_ms", search], ["thread_open_p90_ms_messages", messages],
-    ["thread_open_p90_ms_replies", replies], ["thread_open_p90_ms", threadOpen], ["send_p90_ms", send]] as const) dated(key, o?.lastAt, o?.filled ? ownerLookback : windowMs);
-  const failures = [...owners, ...hits.map(hit => hit.line)];
-  if (failures.length) dated("failed_sends_24h", Math.max(...failures.map(t => t.at)), windowMs);
   const late = timings.filter(t => t.src === "server" && (t.late ?? 0) > 0);
   /** The server line the route's slowest wait of the owner's began behind, when a loop stall explains at least half of it. */
   const frozenOn = (route: string): RequestTiming | undefined => {
@@ -520,8 +501,6 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
     ],
     n: timings.length,
     metrics,
-    lastEventAt,
-    windowMs: eventWindowMs,
     slowest,
     metricSources: Object.fromEntries(Object.entries({ slowest: slowest[0], search, messages, replies, send }).flatMap(([key, speed]) => (speed ? [[key, `${speed.route}: ${speed.source}`]] : []))),
     network: net,

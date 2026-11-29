@@ -5,12 +5,12 @@
   import { hrefFor } from "$lib/router.svelte";
   import CheckInControl from "$pages/board/CheckInControl.svelte";
   import DutyList from "$pages/board/DutyList.svelte";
-  import { dutiesCount } from "$pages/board/schedule";
+  import { dutiesCount } from "$pages/board/duty-view";
   import type { AgentTabProps } from "./agent-tab";
   import ConfigFileRow from "./ConfigFileRow.svelte";
 
   /**
-   * The Duties tab: a chat agent's duties with their runs, through the board's DutyList, and its check-in, through the board's CheckInControl.
+   * The Duties tab: a chat agent's duties with their lights, through the board's DutyList, and its check-in, through the board's CheckInControl.
    * A job has none of its own, so it links the agent or chat they belong to.
    */
   let { config }: AgentTabProps = $props();

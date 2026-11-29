@@ -20,7 +20,7 @@ test("a script row names its file and where it came from", () => {
   assert.equal(fileName("/a/b/sweep.mjs"), "sweep.mjs");
   assert.equal(scriptSource({ kind: "folder" }), "Kept in its folder");
   assert.equal(scriptSource({ kind: "brief" }), "Named in its brief");
-  assert.equal(scriptSource({ kind: "duty", duty: "d2", name: "Vent integrations" }), "Duty d2, Vent integrations, runs it as its precheck");
+  assert.equal(scriptSource({ kind: "duty", duty: "d2", name: "Vent integrations" }), "Duty d2, Vent integrations, runs it as its helper");
   const now = Date.UTC(2026, 10, 24, 12);
   assert.equal(changedLabel(now - 10_000, now), "changed now");
   assert.equal(changedLabel(now - 3 * 86_400_000, now), "changed 3d ago");

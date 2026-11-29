@@ -20,8 +20,8 @@ import type { FeedRow } from "../../../components/prime-relay/agents/protocol.ts
 import { AgentFolders, type BoxFiles } from "./agent-folder.ts";
 import { AgentStore, type AgentRecord, type MemberChange, type RoomDelivery, type RoomId, type RoomPost, type WakeOn } from "./agent-store.ts";
 import { Agents, isGroupRoomId, isRoomId } from "./agents.ts";
-import { Boards } from "./boards.ts";
-import { AREA_REVIEW_NAME, areaReviewUpdate } from "./common-duties.ts";
+import { Boards, CONVERT_BEFORE } from "./boards.ts";
+import { AREA_REVIEW_NAME, areaReviewDuty } from "./common-duties.ts";
 import { MIN_BYTES } from "./compress.ts";
 import { CHANNEL_COPY_LIKE, GroupRooms, roomLabel } from "./group-rooms.ts";
 import { assertEditable, deleteNotice, deliveriesOf, editNotice } from "./post-edits.ts";
@@ -270,7 +270,6 @@ export class App {
       jobList: (changed, removed) => {
         for (const job of changed) this.broadcast({ type: "job", job });
         for (const id of removed) this.broadcast({ type: "job_removed", id });
-        this.boards.jobsChanged(changed, removed);
       },
       conversations: changed => this.conversationsChanged(changed),
       items: (conversation, items) => {
@@ -361,6 +360,7 @@ export class App {
       duties: (chatId, duties) => this.broadcast({ type: "duties", chatId, duties }),
     }, log);
     this.boards.selfUrl = `http://127.0.0.1:${config.port}`;
+    this.boards.convertBefore = join(config.home, CONVERT_BEFORE);
     this.agentLater = new AgentLater({
       later: this.later, wakes, postsOf: room => this.agentStore.postsOf(room), principal: id => this.threads.principal(id),
       label: (record, room) => {
@@ -1617,7 +1617,7 @@ export class App {
     // The model of an agent the owner made in his Create agent dialog is his choice, as a later change from his page is (`patch`).
     if (owner) this.agents.modelSet(record, { owner, model: this.modelOf(created.id), newModel: true, at: Date.now() });
     if (input.brief?.trim()) await this.folders.writeBrief(record, input.brief.trim());
-    await this.commonDuties(record.id, cwd, input.test === true);
+    await this.commonDuties(record.id, input.test === true);
     this.roomsChanged(record);
     return this.threads.agent(record.id)!;
   }
@@ -1626,14 +1626,12 @@ export class App {
    * Sets the common daily duty "Area review" on a new agent (common-duties.ts, c249); the 3-hourly board push is its check-in. A walk's test
    * agent gets it paused, so a throwaway agent shows the duty and starts no daily job. A failure is logged and leaves the agent made.
    */
-  private async commonDuties(agent: string, cwd: string, test: boolean): Promise<void> {
+  private async commonDuties(agent: string, test: boolean): Promise<void> {
     try {
-      const existing = this.boards.dutyFile(agent).duties.find(duty => duty.name === AREA_REVIEW_NAME);
-      const duty = areaReviewUpdate(existing, agent, cwd);
-      if (!duty) return;
-      const { duties } = await this.boards.dutyAction(agent, { action: "set", duty });
+      if (this.boards.dutiesKept(agent)?.duties.some(duty => duty.name === AREA_REVIEW_NAME)) return;
+      const { duties } = await this.boards.dutyAction(agent, { action: "set", duty: areaReviewDuty(agent) });
       const review = duties.find(row => row.duty.name === AREA_REVIEW_NAME);
-      if (test && review && !existing) await this.boards.dutyAction(agent, { action: "pause", duty: review.duty.id });
+      if (test && review) await this.boards.dutyAction(agent, { action: "pause", duty: review.duty.id });
     } catch (error) {
       this.log(`agent ${agent}: setting its common duties failed: ${String(error)}`);
     }

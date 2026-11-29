@@ -7,9 +7,9 @@
  * 2. The agent's own command prints each miss with the two ways to settle it and exits 1, then exits 0 once the agent restated its row.
  *    The case is CRM developer VP's on 11-28 at 08:09 KST: its review moved the seed command out of the walk entry into another entry, the
  *    row still wanted both in one, and d3 turned red an hour after its last fix.
- * 3. The Area review precheck flags its own agent's misses to the review job and names the command in the hand-off, so the agent that
+ * 3. The Area review helper flags its own agent's misses to the review job and names the command in the hand-off, so the agent that
  *    rewrites memory hears of the miss in that review.
- * 4. d3's precheck reads each agent's row from its folder, lists a change the agent made to its row as no miss, and reads a broken row as
+ * 4. d3's helper reads each agent's row from its folder, lists a change the agent made to its row as no miss, and reads a broken row as
  *    off its ideal.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/memory-ideal.test.ts
  */

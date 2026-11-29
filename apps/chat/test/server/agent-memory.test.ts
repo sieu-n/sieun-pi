@@ -1,7 +1,7 @@
 /**
  * `scripts/duties/agent-memory.ts`:
  * 1. A recall session's turn counts as answered only once it is not live and holds an answer, a stop or an error. On 11-20 a fresh test
- *    thread read as an empty, not-live turn while its run worked, and the precheck graded 4 of 7 sessions as "(nothing)" though each
+ *    thread read as an empty, not-live turn while its run worked, and the helper graded 4 of 7 sessions as "(nothing)" though each
  *    answered moments later.
  * 2. A short match word is a whole word: seo's "no" matched inside "now".
  * 3. A title that opens with "wip" is session state only as a label, not in a lasting entry about the wip reaction.
@@ -360,7 +360,7 @@ test("a correction is kept by its id, its ref, a past ref or an owner msg id in 
   assert.equal(captured({ ...c, pastRefs: [{ ref: "ch_14ad7a70/p187" }] }, "#sw-factory-build ch_14ad7a70/p187"), true);
 });
 
-test("the precheck writes n, the real agents it measured, beside its metrics", () => {
+test("the helper writes n, the real agents it measured, beside its metrics", () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-memory-n-"));
   try {
     const agent = (id: string, extra: Record<string, unknown> = {}) => ({ id, slug: id.slice(3), name: id.slice(3), room: `dm_${id}`, workThread: `w-${id}`, host: "us-metal02", home: "/tmp", createdAt: 0, archived: false, ...extra });
@@ -393,7 +393,7 @@ test("the lights are the four numbers on the card, amber for one that was not me
     { label: "agents on their ideal memory", value: "94.1%", target: "at least 100%", color: "red" },
     { label: "corrections saved", value: "100%", target: "at least 100%", color: "green" },
     { label: "recall answers right", value: "98%", target: "at least 100%", color: "red" },
-    { label: "skills drift", value: "2 items", target: "at most 0 items", color: "red" },
+    { label: "skills drift items", value: 2, target: "at most 0", color: "red" },
   ]);
   const carried = memoryLights({ corrections_captured_pct: 100, recall_right_pct: 100, recall_carried_at: Date.UTC(2026, 10, 28, 22, 31) }, 17);
   assert.deepEqual(carried.map(one => [one.color, one.value]), [["amber", "not measured"], ["green", "100%"], ["amber", "100%, read 2026-11-28"], ["amber", "not measured"]]);

@@ -1,5 +1,5 @@
 /**
- * Duty precheck: pi-host runs the newest upstream Pi, and its vendored Prime harness matches the Prime release the daemon runs (owner,
+ * Duty helper: pi-host runs the newest upstream Pi, and its vendored Prime harness matches the Prime release the daemon runs (owner,
  * #sw-factory-build p245, 11-26, msg mwwkxdqq, answering "I'd add a weekly duty that tries the newest Pi on a test host and bumps the pin when
  * our tests pass. Sound right?": "yeah weekly duty sound good.").
  *
@@ -12,6 +12,8 @@
  * packages/pi-host test/durable/prime-harness.test.ts also runs, compares vendor/prime-harness.ts and its fixture with what the commit of the
  * daemon's Prime release gives.
  *
+ * The duty's definition is pi-current.duty.json beside this file: its name, text and helper line. From apps/chat, this sets the live duty to it:
+ *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat scripts/duties/pi-current.duty.json)}" http://127.0.0.1:5184/api/agents/ag_agent-factory/duties
  * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/pi-current.ts [--repo /home/sieun/src/sieun-pi]
  * Without OUTPUT_FILE the result prints to stdout.
  */
@@ -73,8 +75,8 @@ export function piCurrent(packages: readonly PiPackage[], prime: PrimeCheck): { 
   }
   return {
     lights: [
-      light("Pi releases behind", most, "<=", 0, " releases", packages.length),
-      light("Pi packages behind", behind, "<=", 0, " packages", packages.length),
+      light("Pi releases behind", most, "<=", 0, "", packages.length),
+      light("Pi packages behind", behind, "<=", 0, "", packages.length),
       light("vendored Prime behind", prime.behind ? 1 : 0, "<=", 0),
     ],
     n: packages.length,

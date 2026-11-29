@@ -16,7 +16,7 @@ import type { AgentSummary, ChatBoard, CheckInView, PlanItem } from "../../web/s
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { AREA_REVIEW_NAME } from "../../server/common-duties.ts";
 import {
-  CHECK_IN_REPORT, CHECK_IN_WORDS, checkInIdle, checkInJobBrief, checkInJobName, checkInMeasure, checkInPrecheck, checkInPrompt, datedName, IDLE_CHECK_IN_MS,
+  CHECK_IN_REPORT, CHECK_IN_WORDS, checkInIdle, checkInJobBrief, checkInJobName, checkInLights, checkInPrecheck, checkInPrompt, datedName, IDLE_CHECK_IN_MS,
 } from "../../server/check-in-job.ts";
 import { start, until, type Running } from "./helpers.ts";
 
@@ -70,9 +70,10 @@ test("the precheck asks for a target, a push step and each stuck step, and an ow
   assert.ok(prompt.includes("2 open steps have no live owner."));
   assert.ok(prompt.includes("A step that waits on a time or on another agent's work still needs a job of its own that sleeps on a board.wake"));
   assert.equal(checkInIdle(precheck), false);
-  const measured = checkInMeasure(precheck);
-  assert.equal(measured.verdict, "missed");
-  assert.deepEqual([measured.metrics.goal_gaps?.value, measured.metrics.stuck_steps?.value], [1, 2], "p1 is short with no owner; p3's owner works, and p5 has no target");
+  assert.deepEqual(checkInLights(precheck), [
+    { label: "open goals no live job works on", value: 1, target: "at most 0", color: "red" },
+    { label: "open steps nobody is moving", value: 2, target: "at most 0", color: "red" },
+  ], "p1 is short with no owner; p3's owner works, and p5 has no target");
 });
 
 test("an empty board is idle for a root chat and due for an agent with a brief, which the prompt names", () => {
@@ -133,12 +134,12 @@ test("a due check-in files one job under the agent, sends nothing into the work 
   const details = readdirSync(join(s.app.boards.dir(busy.id), "check-ins"));
   assert.equal(details.length, 1);
   const [run] = (await s.get<CheckInView>(`/api/agents/${busy.id}/check-in`)).runs!;
-  assert.deepEqual([run!.duty, run!.at, run!.verdict, run!.job?.id, run!.metrics.goal_gaps?.value, run!.metrics.stuck_steps?.value], ["checkin", at, "missed", job.id, 0, 1]);
+  assert.deepEqual([run!.at, run!.trigger, run!.job?.id, run!.lights.map(light => [light.value, light.color])], [at, "schedule", job.id, [[0, "green"], [1, "red"]]]);
   assert.equal(run!.detail, join(s.app.boards.dir(busy.id), "check-ins", details[0]!));
   assert.ok(readFileSync(join(s.app.boards.dir(busy.id), "check-ins", details[0]!), "utf8").includes("Ship the relay"));
 });
 
-test("the check-in skips while its last check-in job still works, and the ended job is archived", async () => {
+test("the check-in starts no job while its last check-in job still works, and the ended job is archived", async () => {
   const job = dutyFile(busy).checkIn!.job!;
   const thread = host.threadsById.get(job.id)!;
   // pi-pool holds the job for an account slot: pi-host reads it as sleeping, not running.
@@ -150,8 +151,8 @@ test("the check-in skips while its last check-in job still works, and the ended 
   await until(async () => dutyFile(busy).checkIn!.lastAt, lastAt => lastAt === at);
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(dutyFile(busy).checkIn!.job!.id, job.id);
-  const [skipped] = (await s.get<CheckInView>(`/api/agents/${busy.id}/check-in`)).runs!;
-  assert.deepEqual([skipped!.at, skipped!.verdict, skipped!.summary], [at, "skipped", `skipped: the last check-in job ${job.name} still works`]);
+  const [behind] = (await s.get<CheckInView>(`/api/agents/${busy.id}/check-in`)).runs!;
+  assert.deepEqual(behind, { at, trigger: "schedule", ms: 0, lights: [], job: { id: job.id, name: job.name } });
   thread.nodes[0]!.status = "idle";
   thread.row.status = "idle";
   thread.row.updatedAt = Date.now() + 2;
@@ -178,8 +179,7 @@ test("a board with no open step checks in daily, and with no brief starts no job
     assert.equal(dutyFile(idle).checkIn?.lastAt, view.nextAt);
     assert.equal(dutyFile(idle).checkIn?.job, undefined);
     const [quiet] = (await s.get<CheckInView>(`/api/agents/${idle.id}/check-in`)).runs!;
-    assert.deepEqual([quiet!.at, quiet!.verdict, quiet!.job], [view.nextAt, "met", undefined]);
-    assert.ok(quiet!.summary.endsWith("; nothing due, so no job"));
+    assert.deepEqual([quiet!.at, quiet!.job, quiet!.lights.map(light => light.color)], [view.nextAt, undefined, ["green", "green"]]);
     assert.deepEqual(jobsOf(idle), []);
     assert.deepEqual(workInputs.filter(input => input.thread === idle.thread), []);
   } finally {

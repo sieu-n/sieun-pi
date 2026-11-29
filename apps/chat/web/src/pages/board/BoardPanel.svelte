@@ -9,7 +9,7 @@
   import { boardTitles, rememberTitles } from "./chips";
   import { groupAsks } from "./model";
   import { waitingAsks } from "$lib/api/shared/snooze";
-  import { dutiesCount } from "./schedule";
+  import { dutiesCount } from "./duty-view";
 
   /**
    * One chat's board: its asks for the owner, the plan by status, its duties and its check-in.

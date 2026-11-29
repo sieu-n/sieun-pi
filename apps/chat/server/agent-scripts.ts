@@ -1,11 +1,11 @@
 /**
- * An agent's scripts for its Knowledge tab: the script files kept in its folder, the ones its brief names, and the ones its duties run as their
- * precheck. Only files that exist on this box are listed, each once, by the first place that names it.
+ * An agent's scripts for its Knowledge tab: the script files kept in its folder, the ones its brief names, and the ones its duties' helpers
+ * run. Only files that exist on this box are listed, each once, by the first place that names it.
  */
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, resolve } from "node:path";
 import type { AgentScript } from "../web/src/lib/api/types.ts";
-import type { Duty } from "../web/src/lib/api/shared/chat-duties.ts";
+import type { Duty } from "../web/src/lib/api/shared/duty.ts";
 
 const SCRIPT_EXT = new Set([".py", ".mjs", ".cjs", ".js", ".ts", ".sh", ".bash", ".rb", ".go"]);
 /** Folder parts that hold data, not tools: the harness stores, the jobs' workspaces, installed packages and dot folders. */
@@ -47,20 +47,26 @@ function briefScripts(brief: string, cwd: string, home: string): string[] {
   return [...brief.matchAll(PATH_IN_TEXT)].map(([text]) => (text.startsWith("~/") ? join(home, text.slice(2)) : isAbsolute(text) ? text : resolve(cwd, text)));
 }
 
-/** The script a precheck runs: the first argument of its command that names a script file, from the precheck's cwd. */
-export function precheckScript(command: readonly string[], cwd: string): string | null {
-  const arg = command.find(part => !part.startsWith("-") && isScript(part));
-  return arg ? resolve(cwd, arg) : null;
+/**
+ * The script files a helper's command line names, each resolved from the folder the line is in by then: the agent's home, or the folder of
+ * a `cd <folder> &&` before it.
+ */
+export function helperScripts(helper: string, home: string): string[] {
+  let cwd = home;
+  const found: string[] = [];
+  const words = helper.split(/\s+/).map(word => word.replace(/^['"]|['"]$/g, ""));
+  words.forEach((word, at) => {
+    if (words[at - 1] === "cd") cwd = resolve(cwd, word);
+    else if (!word.startsWith("-") && isScript(word)) found.push(resolve(cwd, word));
+  });
+  return found;
 }
 
 export function agentScripts(input: ScriptInput): AgentScript[] {
   const found: [string, AgentScript["from"]][] = [
     ...(input.folderDir && existsSync(input.folderDir) ? folderScripts(input.folderDir) : []).map((path): [string, AgentScript["from"]] => [path, { kind: "folder" }]),
     ...briefScripts(input.brief, input.cwd, input.home).map((path): [string, AgentScript["from"]] => [path, { kind: "brief" }]),
-    ...input.duties.flatMap((duty): [string, AgentScript["from"]][] => {
-      const path = precheckScript(duty.precheck.command, duty.precheck.cwd);
-      return path ? [[path, { kind: "duty", duty: duty.id, name: duty.name }]] : [];
-    }),
+    ...input.duties.flatMap(duty => helperScripts(duty.helper ?? "", input.cwd).map((path): [string, AgentScript["from"]] => [path, { kind: "duty", duty: duty.id, name: duty.name }])),
   ];
   const seen = new Set<string>();
   const out: AgentScript[] = [];

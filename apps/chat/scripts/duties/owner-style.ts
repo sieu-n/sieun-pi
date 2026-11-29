@@ -1,5 +1,5 @@
 /**
- * Duty precheck: owner style reaches every agent (owner's words, #sw-factory-build, 11-20: p97 "이런거 말할떄는 가장 흥미로운거 하나는 제대로
+ * Duty helper: owner style reaches every agent (owner's words, #sw-factory-build, 11-20: p97 "이런거 말할떄는 가장 흥미로운거 하나는 제대로
  * 설명해야지^^", then p107 under it "at a meta level will these messages be conveyed to you and be fixed ?").
  * A correction of how agents write or behave holds for every agent, so it must reach the shared text every agent loads: the sw-factory skill
  * (skills/sw-factory/SKILL.md) and the comm role text pi-host renders (packages/pi-host/src/durable/agent-profile.ts). One agent's memory
@@ -34,6 +34,10 @@
  * A candidate is an owner post in a room that is not a test or archived room, whose text matches STYLE_WORDS. A note's `match` words use
  * agent-memory.ts `holds`: all of them, each form "a|b" taking either.
  *
+ * The blind sets run one at a time, each ask waiting up to 20 min for a reply: on 11-23 four answered sets took 16 min in all and the
+ * natural set 28 min, and on 11-26 the promise set's one research ask took 60 min of a 120 min run.
+ * The duty's definition is owner-style.duty.json beside this file: its name, text and helper line. From apps/chat, this sets the live duty to it:
+ *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat scripts/duties/owner-style.duty.json)}" http://127.0.0.1:5184/api/agents/ag_agent-factory/duties
  * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/owner-style.ts [--no-blind] [--notes <file>] [--skill <file>] [--profile <file>]
  *   [--data-dir <dir>] [--server http://127.0.0.1:5184] [--runs <dir>]
  * Defaults: ~/work/owner-style/notes.json, ~/.prime/agent/skills/sw-factory/SKILL.md (what agents load), the live pi-host release's
@@ -130,7 +134,7 @@ export function styleLights(metrics: Readonly<Record<string, number>>, notes: nu
     light("style notes shared", metrics.style_notes_shared_pct, ">=", 100, "%"),
     metrics.blind_carried_at === undefined ? blind : carriedLight(blind, metrics.blind_carried_at),
     light("all notes still shared", metrics.shared_all_pct, ">=", 100, "%", notes),
-    light("unsorted style posts", metrics.unsorted_candidates, "<=", 0, " posts"),
+    light("unsorted style posts", metrics.unsorted_candidates, "<=", 0),
   ];
 }
 

@@ -89,7 +89,7 @@ The chat brief keeps one line per rule and points here for the detail of one kin
 4. `references/owner.md` covers owner todos, review asks, logins, and links, images and diagrams in a reply.
 5. `references/corrections.md` covers what to do when the owner corrects how a chat works.
 6. `references/clean-room.md` covers the clean-room run that closes a harness, skill or tool change.
-7. `references/plan-and-duties.md` covers what goes in the plan, in duties and on a risk page, how a duty run works, and the fix when the owner asks to fix plan and duties.
+7. `references/plan-and-duties.md` covers what goes in the plan, in duties and on a risk page, what a duty, its helper and a run are, and the fix when the owner asks to fix plan and duties.
 
 ## Plan shape
 
@@ -104,16 +104,16 @@ The chat brief keeps one line per rule and points here for the detail of one kin
 ## Plan and duties
 
 1. A plan step is a task that finishes. It comes from an owner request, has a "Done when" line, a live owner and a next action, and ends done or dropped.
-2. A duty is standing upkeep of something that breaks easily, runs on a heartbeat, and acts like the engineer who owns that system. An owner ask to review, check, watch or monitor an area becomes a duty that reruns his ask daily (c66), and every agent with an area keeps at least one live duty on it (#dev-api-portal p25, p27). Every sw factory agent also has two common duties, its check-in every 3 hours as the board push and the daily "Area review" (c249, the sw-factory skill).
-3. A title that says keep, stays, always, every ... is green, every ... reads clean or keeps working is upkeep, so it becomes a duty metric and never a plan step.
-4. A request with both parts gets one plan step for the fix and one duty metric for the keeping.
-5. A goal that reaches its done line closes, and its upkeep becomes a duty metric that puts a fix step back on the plan when it misses.
+2. A duty is standing upkeep of something that breaks easily: a name, a few lines of plain text, a schedule and an optional helper script that prints red, amber and green numbers. Each run starts one job, which acts like the engineer who owns that system. An owner ask to review, check, watch or monitor an area becomes a duty that reruns his ask daily (c66), and every agent with an area keeps at least one live duty on it (#dev-api-portal p25, p27). Every sw factory agent also has two common duties, its check-in every 3 hours as the board push and the daily "Area review" (c249, the sw-factory skill).
+3. A title that says keep, stays, always, every ... is green, every ... reads clean or keeps working is upkeep, so it goes into a duty and never stays a plan step.
+4. A request with both parts gets one plan step for the fix and a duty for the keeping.
+5. A goal that reaches its done line closes, and its upkeep goes into a duty, whose job works it when it slips.
 6. Goals are 3 to 6 measured outcomes in the owner's terms, like "Instagram profiles crawl at 10k a minute, held 6 h", with the work steps under the goal they serve.
-7. A problem that kept coming back in the thread becomes a duty metric, and a goal or step whose target reads met closes at once when a duty keeps its metric, with no wait for one more reading (c110).
+7. A problem that kept coming back in the thread goes into a duty, and a goal or step whose target reads met closes at once when a duty keeps it, with no wait for one more reading (c110).
 8. A standing risk lives on a wiki risk page that a duty checks, never as a plan step.
 9. The chat and its check-in push every open step toward done in each run, by resuming its job, starting a fix job, or closing it with evidence.
 
-[plan-and-duties](references/plan-and-duties.md) has the owner's words, the Crawler VP example, the fix when he asks to fix plan and duties, and how a duty run works.
+[plan-and-duties](references/plan-and-duties.md) has the owner's words, the Crawler VP example, the fix when he asks to fix plan and duties, and what a duty, its helper and a run are.
 
 ## Upkeep
 
@@ -167,10 +167,6 @@ The owner picking a design on a demo is not a go. Offer the go choice first, wor
 `target: {metric,target,unit,current?,measuredAt?,source?,cadence?,direction?}` on a goal at any depth is its measurable target. Give a goal one when it has a measurable outcome. Set `direction` to `"down"` when lower is better, such as a wait or a run time, and to `"up"` when higher is better. Without one, the board stores the direction its numbers show when the target is set, so a target under its current reading is lower is better, and a target of 0 is always lower is better. The stored direction stays on later writes that leave it out, and only an op that names a new direction changes it. Each time you measure, send the whole target with current, measuredAt (ISO) and source together. Use `cadence: "daily"` when a daily duty measures it.
 
 The check-in lists every goal short of its target or not measured. Push the step that closes the largest gap, because waiting steps are not progress (c23).
-
-### Duty fix steps
-
-`duty: "<dutyId>/<metricKey>"`, like `"d6/usable_pct_24h"` or `"checkin/stuck_steps"`, marks a step as the fix for one duty metric. Give it a job that works on a code change. Each duty run reads these steps for its missed metrics. Closing one starts a verify run of the duty, in a Prime browser chat and in sw factory. The rules are in [check-ins](references/check-ins.md).
 
 ### Waits
 

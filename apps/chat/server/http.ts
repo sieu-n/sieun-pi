@@ -10,7 +10,7 @@ import { Server as NetServer, type AddressInfo, type Socket } from "node:net";
 import { networkInterfaces } from "node:os";
 import { extname, join, normalize } from "node:path";
 import type { AgentId, ConversationPatch, DutyAction, LaterPatch, MemoryInput, ReadPoint, RoomAfterRemove, RoomInput, RoomPatch, SendRequest } from "../web/src/lib/api/types.ts";
-import { parseSchedule } from "../web/src/lib/api/shared/chat-duties.ts";
+import { parseDutyInput, parseSchedule } from "../web/src/lib/api/shared/duty.ts";
 import { NOTES_OPEN, finishedNote, finishedNotes, openNotesAnswer } from "../web/src/lib/api/shared/board-notes.ts";
 import { agentConfig, agentJobList, agentRecordOf } from "./agent-config.ts";
 import { agentPromptAnswer, agentPromptOutlineAnswer } from "./agent-prompt.ts";
@@ -139,21 +139,16 @@ function readPoint(value: unknown): ReadPoint {
 
 /** A duties POST body: `set` with a duty definition, which upsertDuty checks, or another action with the duty's id. */
 function dutyAction(body: unknown): DutyAction {
-  const { action, duty, schedule, goal } = (body ?? {}) as Record<string, unknown>;
+  const { action, duty, schedule } = (body ?? {}) as Record<string, unknown>;
   if (action === "set") {
-    if (typeof duty !== "object" || duty === null) throw new BadRequest("A set takes the duty definition as duty.");
-    return { action, duty };
+    try { return { action, duty: parseDutyInput(duty) }; } catch (error) { throw new BadRequest(error instanceof Error ? error.message : String(error)); }
   }
   if (typeof duty !== "string" || !duty) throw new BadRequest("A duty action names the duty's id as duty.");
   if (action === "run" || action === "pause" || action === "resume" || action === "remove") return { action, duty };
   if (action === "schedule") {
     try { return { action, duty, schedule: parseSchedule(schedule) }; } catch (error) { throw new BadRequest(error instanceof Error ? error.message : String(error)); }
   }
-  if (action === "goal") {
-    if (typeof goal !== "string" || !goal.trim()) throw new BadRequest("A goal action takes the new goal, a string that is not blank.");
-    return { action, duty, goal: goal.trim() };
-  }
-  throw new BadRequest("A duty action is set, run, pause, resume, schedule, goal or remove.");
+  throw new BadRequest("A duty action is set, run, pause, resume, schedule or remove.");
 }
 
 /** `?kind=` of a harness entry, memory when absent. */
@@ -798,7 +793,7 @@ const draining = new WeakSet<Server>();
 const winding = new WeakSet<Server>();
 /**
  * A call from any fetch on this box (undici's default `user-agent: node`) gets its connection closed after the answer: pi-host's ChatApp
- * (packages/pi-host/src/durable/chat-app.ts), the walk and blind scripts, and duty prechecks that use fetch. A hand-over's old process keeps
+ * (packages/pi-host/src/durable/chat-app.ts), the walk and blind scripts, and duty helpers that use fetch. A hand-over's old process keeps
  * every idle connection open and passes its next call on, and a fetch pool keeps idle connections for its whole life, so closing them per
  * call leaves the old process none. Clients that are not a fetch keep theirs: browsers through tailscale serve (tailscale-user-login), the
  * Python board helpers (urllib, a new connection per call anyway) and unixbridge.mjs, which passes its browser's own headers. In 4 live hand-overs at 11:29 to 11:30Z on 11-22, every connection the old process kept (3 to 39)
@@ -959,7 +954,7 @@ async function forwardDrain(server: Server, address: AddressInfo, maxMs: number)
 const passThrough = (req: IncomingMessage): boolean =>
   req.method === "GET" || req.method === "HEAD" || (req.url ?? "").startsWith("/wiki") || (req.url ?? "").split("?")[0] === MODEL_COMPLETE;
 /**
- * Duty prechecks' model calls, 1.2 to 3.2 s each: in a walk on 11-30 at box load 265 to 300, 4 to 16 of them in flight held each
+ * Duty helpers' model calls, 1.2 to 3.2 s each: in a walk on 11-30 at box load 265 to 300, 4 to 16 of them in flight held each
  * hand-over's drain 1.3 to 2.8 s while every new call waited in the socket's queue.
  */
 const MODEL_COMPLETE = "/api/model/complete";

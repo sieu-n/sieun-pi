@@ -6,7 +6,7 @@
  */
 import type { ChatAgent, ChatBoard, GoalTarget, PlanItem } from "../web/src/lib/api/shared/types.ts";
 import { GOAL_PUSH_LINK, needsGo, numberedGoal, openGoals, planJob, stepGo } from "../web/src/lib/api/shared/chat-board.ts";
-import { CHECK_IN_DUTY, judge, type MetricResult } from "../web/src/lib/api/shared/chat-duties.ts";
+import type { Light } from "../web/src/lib/api/shared/duty.ts";
 import { OWNER_ZONE_OFFSET_MS } from "./search.ts";
 
 /** Prime's IDLE_CHECK_IN_MS (checkin-settings.ts): the interval while the plan has no open step. */
@@ -208,17 +208,13 @@ export function checkInPrompt(precheck: CheckInPrecheck, extras: CheckInExtras =
   ].join("\n\n");
 }
 
-/** The two counts of Prime's check-in duty (`CHECK_IN_DUTY`) this precheck reads: goal_gaps, the headline, and stuck_steps. */
-const CHECK_IN_METRICS = CHECK_IN_DUTY.metrics.filter(metric => metric.key === "goal_gaps" || metric.key === "stuck_steps");
-
 /**
- * The check-in run's verdict, as Prime's check-in duty judges its run (chat-duty-run.ts `checkInRun`): goal_gaps counts the open goals short of
- * their target that no live job owns, and stuck_steps the open steps nobody moves (`CheckInPrecheck.stuck`).
+ * The check-in run's two lights, each green at 0: the open goals short of their target that no live job owns, and the open steps nobody
+ * moves (`CheckInPrecheck.stuck`).
  */
-export function checkInMeasure(precheck: CheckInPrecheck): { verdict: "met" | "missed" | "error"; metrics: Record<string, MetricResult>; summary: string } {
-  const goalGaps = precheck.goals.filter(view => view.gap).length;
-  const { verdict, metrics, summary } = judge(CHECK_IN_METRICS, { metrics: { goal_gaps: goalGaps, stuck_steps: precheck.stuck.length } });
-  return { verdict, metrics, summary };
+export function checkInLights(precheck: CheckInPrecheck): Light[] {
+  const count = (label: string, value: number): Light => ({ label, value, target: "at most 0", color: value === 0 ? "green" : "red" });
+  return [count("open goals no live job works on", precheck.goals.filter(view => view.gap).length), count("open steps nobody is moving", precheck.stuck.length)];
 }
 
 /** Prime's `checkInIdle` (chat-checkin.ts): nothing is due, so the check-in starts no job. */

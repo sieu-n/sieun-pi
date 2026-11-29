@@ -9,7 +9,7 @@
  * | thread file | `<durable dir>/threads/<thread>.sqlite`, beside pi-host's `index.sqlite` |
  * | board | the counts and open asks of the `chat.board` document of its chat's root conversation, the last read of it through `Boards.latest`; the Board tab draws the goals from the board itself |
  * | jobs | the first screen of its Jobs list (`agent-jobs.ts`); `GET /api/agents/:id/jobs` answers every row |
- * | duty files | `<data dir>/agents/<agent>/duties.json`, or chat.sqlite's `duties_files` when APPS_CHAT_DB_KINDS names duties (`duties-db.ts`), and each duty's precheck state in `<data dir>/agents/<agent>/duties/`; the Duties tab reads the duties and the check-in themselves from their own routes |
+ * | duty files | `<data dir>/agents/<agent>/duties.json`, or chat.sqlite's `duties_files` when APPS_CHAT_DB_KINDS names duties (`duties-db.ts`), and each duty's helper state in `<data dir>/agents/<agent>/duties/`; the Duties tab reads the duties and the check-in themselves from their own routes |
  * | folder | its agent's folder, `<agents dir>/<slug>/` with `brief.md` and the harness store's file and entry count (`agent-folder.ts`); `GET /api/agents/:id/folder` gives the entries |
  * | memory | Prime's harness digest in pi-host: Prime's global store merged with the agent's store, or with the thread's own store when no agent holds it |
  * | instructions | AGENTS.md and CLAUDE.md in its cwd and each folder above it, and `<agent dir>/AGENTS.md`, which pi-host loads through Prime's resource loader plus the CLAUDE.md beside each AGENTS.md (`context-files.ts`), read on the box that runs the thread |
@@ -289,7 +289,7 @@ export async function agentJobList(app: App, id: AgentId): Promise<AgentJobList>
 }
 
 /**
- * Whether a duty's precheck state file holds anything. Each launch starts the state as `{}` (`launchPrecheck`), and a precheck that keeps
+ * Whether a duty's helper state file holds anything. Each launch starts the state as `{}` (`launchHelper`), and a helper that keeps
  * no state leaves it so: on 11-29 agent factory's Duties tab listed nine such files as "Not loaded, 2 B" cards.
  */
 function holdsState(path: string): boolean {
@@ -355,7 +355,7 @@ export async function agentConfig(app: App, id: AgentId, wait = false): Promise<
     related.push(harnessStore("its own harness store", join(durableDir, "session-artifacts", session, "harness", "harness_state.json"),
       "No agent holds this thread, so its local store is its own, by Prime's rule for a session; its kernel's rlm.harness writes here."));
   }
-  // Each duty's precheck state that holds something, which the Duties tab lists beside the duties file.
+  // Each duty's helper state that holds something, which the Duties tab lists beside the duties file.
   const dutyStates: ConfigFile[] = [];
   if (chat && isChatRoot) {
     const stateDir = join(app.boards.dir(chat), "duties");
@@ -366,8 +366,8 @@ export async function agentConfig(app: App, id: AgentId, wait = false): Promise<
       names = [];
     }
     for (const name of names.filter(name => holdsState(join(stateDir, name)))) {
-      dutyStates.push(fileInfo(`duty ${name.replace(".state.json", "")} precheck state`, join(stateDir, name), {
-        preview: true, loaded: false, note: "What the duty's last precheck saw; the precheck reads it, the agent does not.",
+      dutyStates.push(fileInfo(`duty ${name.replace(".state.json", "")} helper state`, join(stateDir, name), {
+        preview: true, loaded: false, note: "What the duty's helper kept at its last run; the helper reads it, the agent does not.",
       }));
     }
   }

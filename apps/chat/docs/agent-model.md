@@ -357,7 +357,7 @@ The chat server dials `ws://<box>:7791/v2/agents` with the box's bearer token fr
 | A chat listed under Solo today | The same as a DM when it has a name: an agent with a DM room. An untitled chat ("New thread", "Untitled" or no name) becomes no agent and has no sidebar row. |
 | A job (`<thread>:<n>`) or a root job with a parent | A job of that agent. Duty threads are the agent's jobs, with kind `duty`. |
 | `chat.board` doc per chat | The `chat.board` doc of the agent's work thread, so the board did not move. Ids stay, so p12 and t4 keep working. |
-| `boards/<chat>/duties.json`, check-in, wakes | In chat.sqlite, tables `duties_files` and `wakes`; the precheck run files stay under the chat server's `agents/<id>/duties/`. Wakes fire from the chat server's `server/wakes.ts`, and a wake's shell check runs on the agent's box through the relay's `check` op. |
+| `boards/<chat>/duties.json`, check-in, wakes | In chat.sqlite, tables `duties_files` and `wakes`; each duty helper's state and run files stay under the chat server's `agents/<id>/duties/`. Wakes fire from the chat server's `server/wakes.ts`, and a wake's shell check runs on the agent's box through the relay's `check` op. |
 | Channel members (thread ids) | Agent ids. The thread-id-to-agent map is kept, so old links `#/c/<thread id>` open the agent's DM. |
 | A channel mention | A delivery to that agent's comm thread for the channel. Until phase 4, it goes to the work thread as today. A mention of an agent that is not a member reaches its comm thread for the channel too, made on demand, and its answer lands in the channel without adding it as a member. |
 
@@ -374,7 +374,7 @@ The migration is one script, `apps/chat/scripts/migrate-agents.ts`, and the serv
 | Bare ids as chips: p12, d9, t4, c31 | `client/IdChip.svelte` | Same, resolved against the room's agent |
 | Job pills under the message that started a job, opening its transcript | `client/JobDrawer.svelte`, `SubagentList.svelte` | Pills under the post whose turn delegated or started a job |
 | Check-ins every N, pause for 1h, until tomorrow or forever | `client/CheckInControl.svelte`, `chat-checkin.ts` | Per agent, daily while the board has no open step. Each due check-in with something due starts a check-in job with Prime's brief, its report goes to the work thread as `[check-in]`, and the comm thread speaks only if needed. |
-| Duty cards with the last verdict and miss streak, and run, pause and resume | `client/DutyList.svelte`, `chat-duty-*.ts` | Per agent |
+| Duty cards with the last run's lights, and run, pause and resume | `client/DutyList.svelte`, `chat-duty-*.ts` | Per agent |
 | Wakes on a CI run, a time or a check | `skills/board/SKILL.md` | The `wake` tool |
 | The owner's message starts at once (owner turn), with the queue place shown | `chat-turn-queue.ts` | `ownerTurn` on the delivery, carried into `delegate` |
 | Steer or follow-up while busy | `client/Composer.svelte`, `QueueChips.svelte` | Steer goes to the comm thread, which may `steer_work` |
@@ -482,7 +482,7 @@ Built and live on 2026-10-29: pi-host 67e75a84 as release-67e75a8, and apps/chat
 
 ### Phase 6: Relay tier and the Mac
 
-1. The agent relay in `components/prime-relay/agents/`: `/v2/agents`, the moved `server/relay/` routing, `durable_feed` draining, local wakes, check-ins and duty prechecks.
+1. The agent relay in `components/prime-relay/agents/`: `/v2/agents`, the moved `server/relay/` routing, `durable_feed` draining, local wakes, check-ins and duty helpers.
 2. The chat server's `RelayHost`, one per box in `hosts.json`, implements `Host` and the frames. Metal uses it too, so there is one path.
 3. Install pi-host and the agent relay on the Mac (launchd), and `hosts.json` gets `agentRelayPort`.
 

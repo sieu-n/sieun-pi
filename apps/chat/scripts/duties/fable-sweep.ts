@@ -1,8 +1,8 @@
 /**
- * Duty precheck: everything at a glance, the fable auditor's 3-hourly sweep (owner's words, dm_agent-factory, 11-22: msg mwqwpszf "Fable
+ * Duty helper: everything at a glance, the fable auditor's 3-hourly sweep (owner's words, dm_agent-factory, 11-22: msg mwqwpszf "Fable
  * auditor agent를 하나 만들고 싶어", then msg mwqwsgx9 "3-hourly로 모든 문제들을 전반적으로 훑어보고 문제가 될만한 부분/보고사항 제안사항
  * 특이사항을 나한테 넘기는 식으로"). It reads :5184 across every agent that is not a test or archived and lists what a reviewer should look at.
- * The Fable turn that judges it reads only this summary and, as needed, the detail file, so a quiet run costs no model turn at all.
+ * The Fable job that judges it reads the lights and the items file, so its turn opens no board, duty or thread file itself.
  *
  * Kinds of items:
  *   owner_unanswered: an owner post of the last 3 h in a channel, Solo room or DM, 10 min old or more, that no agent answered: no agent post
@@ -15,67 +15,62 @@
  *     AGENTS.md rule 6 reads that as stalled), listed once per quiet branch at its deepest working job (`jobFindings`), unless
  *     it waits for a model account (`waitsForAccount`, the one rule every kind reads): its turn, or the turn of a working job under it,
  *     sleeps on pi-pool's account slot, or is in flight while pi-pool holds its thread's tree `pi-durable:<thread>` in an account wait
- *     (`parkedTrees`). Such a job is alive, and `n.poolWaits` counts it. On 11-27 the 07:27, 10:28 and 12:07 KST sweeps listed two such
+ *     (`parkedTrees`). Such a job is alive, and `read.poolWaits` counts it. On 11-27 the 07:27, 10:28 and 12:07 KST sweeps listed two such
  *     jobs as stuck while `pi-pool who` showed each waiting for account 7bec9951 with a reserved slot.
  *   job_retrying: a job whose run pi-host flags "retrying since HH:MM: <error kind>", a transient error it has retried past 5 minutes and
  *     keeps retrying, which is no stall (packages/pi-host/src/durable/retrying.ts).
  *   job_failed: a job whose last turn failed, with an entry in the last 24 h, and an agent's work or comm thread that failed.
- *   duty_off: a duty, not paused, whose last run missed its target or errored, except a run that read not measured because its box was
- *     away or it waited outside its precheck (`notMeasured`).
+ *   duty_off: a duty, not paused, whose newest run shows a red light or whose helper failed (`dutyFinding`). That run gave the lights to a
+ *     job of the duty's agent, so the item is passed on while that job works, sleeps or sits on a box that is away, and worth a look once
+ *     the job has ended and the card still reads red.
  *   step_stalled: an open board step with no live job on it, no wait still running, no board.wake the app owes its job or that names it, and
  *     no open owner todo that holds it. A step whose job wrote in the last 45 min still moves, since its parent often closes the step right
  *     after the job reports (the 45 min of rule 6). A step's jobs are the job it names and every subagent under it, since a job that hands
- *     its work to subagents ends its own turn and reads idle. A step that waits for a model account is no item and `n.stepPoolWaits` counts
+ *     its work to subagents ends its own turn and reads idle. A step that waits for a model account is no item and `read.stepPoolWaits` counts
  *     it: one of its jobs waits, or none of them moves it and the agent's work thread waits in its own turn, since that thread is the one
  *     that would give the step a job or close it. The 22:31 KST sweep on 11-28 listed five such steps while 1 of 42 Claude accounts took
  *     new work: four whose jobs read idle with every subagent parked since 20:53 to 22:22 KST, and the first step of an agent made at
  *     22:07 KST whose first turn pi-pool had parked since 22:07:51 KST. At 00:50 KST on 11-29 vent's p220 read stalled 5 min after its wake
  *     went out, while the turn that wake started slept on the account slot. A step nobody owned before the wait is left out too and shows
- *     at the first sweep after the work thread gets an account. A step that waits on a box is no item either and `n.stepBoxWaits` counts
+ *     at the first sweep after the work thread gets an account. A step that waits on a box is no item either and `read.stepBoxWaits` counts
  *     it: one of its jobs sits on a box that is away (`onAwayBox`, the one rule GET /steps and d9 read too) and resumes when the box
  *     answers. The 10:33 KST sweep on 11-29 listed 5180 designer's p20 and started a Fable turn for it while its job "5180 home after
  *     brand added" sat on the owner's Mac, asleep since 06:13 KST.
  *   model_off: an agent other than this one whose work thread runs on Fable, which the owner keeps for this advisor (msg mwqwsgx9: "main
  *     worker들은 opus가 되면 좋겠거든? 워낙 비용이 비싸니까"), except an agent whose model he set himself from his page (`modelFindings`).
  *
- * Each item carries the context a reviewer would look up to judge it, in the detail file under its line: a duty's last three runs and its fix
- * step, a step's note, a stuck job's pi-host task state. The first Fable sweep on 11-22 spent 40 turns
- * and $3.07 reading boards, duty runs, jobs and thread files for exactly this, so the judging turn now reads one file and posts.
+ * Each item carries the context a reviewer would look up to judge it, in the items file under its line: a duty's last three runs and what
+ * its job reported, a step's note, a stuck job's pi-host task state. The first Fable sweep on 11-22 spent 40 turns and $3.07 reading
+ * boards, duty runs, jobs and thread files for exactly this, so the judging job reads one file and posts.
  *
- * An item is fresh when it is new since the last run or was last raised 24 h ago or more, so a problem that stays shows once a day (the
+ * An item is fresh when it is new since the last sweep or was last raised 24 h ago or more, so a problem that stays shows once a day (the
  * daily cadence c66 gives a duty) and not on every 3-hourly run. A sweep that finds things is the duty working, so the headline counts
  * findings nobody has passed on yet, never the findings themselves (c67).
  *
- * Metrics:
- *   findings_unposted, the headline, target 0. In run mode (PRECHECK_MODE=run) it is the fresh count, so a sweep with findings starts the
- *     Fable job. In after mode (PRECHECK_MODE=after, once that job ended and its report reached the agent's work thread) it is 0 when the
- *     agent's DM holds a post of the agent's after the run's start or the job's last answer was "nothing to report", and else the run's
- *     fresh count again. The work thread posts the report after the job ends, so after mode waits up to 10 min for that post, ten times the
- *     about one minute a comm thread takes to post (c224). The run and its job come from LAST_RUNS_FILE, and the run's fresh count from its
- *     record, else from the state file. While the last sweep's job has had no model turn, since it waits for a model account (`noModelTurn`),
- *     a run leaves the headline out, so it reads not measured with an `outside_wait` item and starts no job, and its fresh items stay
- *     unraised so they carry to the next run.
- *     A verify run (PRECHECK_TRIGGER=verify, which the board starts when the sweep's fix step closes) measures as after mode does, so it
- *     confirms the last sweep's items reached the owner, raises nothing and starts no new sweep; its fresh items wait for the next scheduled
- *     run (`sweepMode`). A duty miss whose owner has it already, a fix step for each missed metric with a working or sleeping job or a
- *     board.wake, or the duty's first run, is listed as passed on and is never fresh (`passedOn`).
- *   sweep_age_min: minutes since the sweep before this one ran, target 195, the 180 min schedule plus 15 min.
- *   items_fresh, items_open and a count per kind are detail with no target.
+ * Lights:
+ *   "last sweep's findings not passed on", the headline, target at most 0. Each sweep checks the sweep before it (`reportState`): its
+ *     fresh count stands while the agent's DM holds no post of the agent's after it, unless the job that got its lights ended and sent no
+ *     report, which is its answer that nothing was worth a post. The light is amber while that job still works. The fresh items of a
+ *     sweep that was not passed on are fresh again in this one, so they are in the items file the job reads now.
+ *   "items worth a look now": this sweep's fresh count, amber with one or more.
+ *   "minutes since the sweep before", target at most 195, the 180 min schedule plus 15 min.
  *
  * Job entry times come from the job's pi-host thread file, read only (`<threads dir>/<thread>.sqlite`), because every conversation of a
  * thread shares one `updatedAt` in the :5184 lists. A step's age is the start of the job on it, else the first run that saw it open.
  *
- * Its output's `n` counts what it read, one count per kind: agents, owner posts of the window, live jobs, duties and board steps, and the
- * quiet working jobs and the open steps that wait for a model account (`poolWaits`, `stepPoolWaits`), the open steps that wait on a box
- * that is away (`stepBoxWaits`), and the duties left out as not measured (`dutiesNotMeasured`).
+ * Its output's `read` counts what it read, one count per kind: agents, owner posts of the window, live jobs, duties and board steps, and
+ * the quiet working jobs and the open steps that wait for a model account (`poolWaits`, `stepPoolWaits`) and the open steps that wait on
+ * a box that is away (`stepBoxWaits`). `counts` holds the fresh and open items and a count per kind.
  *
- * Usage: OUTPUT_FILE=<file> [STATE_FILE=<file>] [LAST_RUNS_FILE=<file>] [PRECHECK_MODE=run|after|peek] [PRECHECK_TRIGGER=<trigger>] node --import tsx scripts/duties/fable-sweep.ts
- *   --agent <agent id> [--server http://127.0.0.1:5184] [--threads-dir <dir>] [--data-dir <dir>]
+ * Usage: OUTPUT_FILE=<file> [STATE_FILE=<file>] [LAST_RUNS_FILE=<file>] node --import tsx scripts/duties/fable-sweep.ts
+ *   --agent <agent id> [--peek] [--server http://127.0.0.1:5184] [--threads-dir <dir>] [--data-dir <dir>]
+ * `--peek` reads like a run and writes no state: the judging job runs it when it starts late, so it judges fresh data.
  * Defaults: APPS_CHAT_URL else http://127.0.0.1:5184, ~/.prime/agent/pi-host/durable/threads, APPS_CHAT_DATA_DIR else ~/.pi/agent/chat, whose
- * wakes, in its folder or its chat.sqlite as the server's APPS_CHAT_DB_KINDS says, are read only. The detail file is OUTPUT_FILE with
- * `.items.md` in place of `.json`, else ~/work/fable-sweep/<stamp>.items.md, and the summary goes to OUTPUT_FILE, else stdout.
+ * wakes, in its folder or its chat.sqlite as the server's APPS_CHAT_DB_KINDS says, are read only. The items file is OUTPUT_FILE with
+ * `.items.md` in place of `.json`, else ~/work/fable-sweep/<stamp>.items.md, and the output goes to OUTPUT_FILE, else stdout.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { light } from "./light.ts";
 import { isMain } from "./main-module.ts";
 import { realAgents } from "./real-agents.ts";
 import { homedir } from "node:os";
@@ -89,6 +84,7 @@ import { boardHold } from "../../../../legacy/prime/user-history/src/unmoved-ste
 import type { HoldingTodo } from "../../../../legacy/prime/user-history/src/shared/todo-hold.ts";
 import type { PlanItem as BoardItem } from "../../../../legacy/prime/user-history/src/shared/types.ts";
 import { owedWakesOf } from "../../server/wakes-db.ts";
+import { worst, type DutyRow, type DutyRun, type Light } from "../../web/src/lib/api/shared/duty.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -110,12 +106,11 @@ const counted = (kind: Kind, n: number): string => `${n} ${KIND_WORDS[kind][n ==
 
 export interface Item {
   kind: Kind; sig: string; agent: string; text: string; link: string; at?: number; context?: string[];
-  /** Why its owner already has it (`passedOn`): such an item is listed but is never fresh, so it counts toward no findings_unposted. */
+  /** Why its owner already has it (`dutyFinding`): such an item is listed but is never fresh. */
   passedOn?: string;
 }
-export interface SweepState { raised?: Record<string, number>; seen?: Record<string, number>; lastRun?: { at: number; fresh: number } }
-/** The part of a duty run record (LAST_RUNS_FILE) this precheck reads. */
-export interface RunRecord { at: number; job?: { id: string; name: string }; metrics?: Record<string, { value: number }> }
+/** What a sweep keeps for the next one: when each item was last raised, since when each stalled step is seen, and the last sweep's fresh items. */
+export interface SweepState { raised?: Record<string, number>; seen?: Record<string, number>; lastRun?: { at: number; fresh: number; sigs?: string[] } }
 
 interface Author { id: string; kind: string; name?: string }
 interface Delivery { target: string; name: string; state: string; at: number }
@@ -130,12 +125,7 @@ export interface Agent {
   modelSet?: { by: string; at: number };
   comm?: { room: string; thread: string; status: string }[];
 }
-export interface PlanItem { id: string; text: string; status: string; note?: string; job?: string; duty?: string; waitUntil?: string | number; waitFor?: unknown; children?: PlanItem[] }
-export interface DutyRunView {
-  at: number; verdict: string; summary?: string; error?: string; metrics?: Record<string, { met: boolean }>; hostAway?: string; waitsOn?: string;
-  after?: { verdict?: string; summary?: string; metrics?: Record<string, { met: boolean }> }; fixes?: Record<string, { step: string; job?: string; live: boolean }> | null;
-  job?: { id: string; name: string };
-}
+export interface PlanItem { id: string; text: string; status: string; note?: string; job?: string; waitUntil?: string | number; waitFor?: unknown; children?: PlanItem[] }
 type Todo = HoldingTodo;
 
 /** What holds a step for the owner, read by the board's own rule (`boardHold`, which d9's stuck steps read): an open For you todo that links it. */
@@ -312,38 +302,14 @@ export function taskState(file: string, conversation: number): string | undefine
 }
 
 /**
- * Whether a duty job's thread has had no model turn yet while its newest task still runs, read only from its thread file: it waits for a
- * model account. On 11-24 the 10:23 KST sweep's job waited from 10:24 KST past 13:40 KST, and the 13:24 run read findings_unposted 2 as a
- * miss, which a sweep nobody could judge does not earn.
+ * The `threads` whose pool tree `pi-durable:<thread>` pi-pool holds in an account wait past `now` (chat-pool.ts `reservedWaits`). A work
+ * thread, its jobs and their subagents all ask pi-pool under that one tree, so this says the tree waits and not which conversation of it
+ * does (`turnOf`). A slot `who` only dry-runs (reserved false) is no wait: on 11-28 every tree read a slot on openai-codex on 12-02, a
+ * provider it never asked. It is empty when the pool cannot be read, so a failed read lists a waiting job as stuck and hides none.
  */
-export function noModelTurn(file: string): boolean {
-  if (!existsSync(file)) return false;
-  const db = new DatabaseSync(file, { readOnly: true });
-  try {
-    const answered = db.prepare("SELECT 1 FROM entries WHERE json_extract(record, '$.kind') = 'pi.assistant' LIMIT 1").get();
-    const task = db.prepare("SELECT status FROM tasks WHERE conversation_id = 1 ORDER BY id DESC LIMIT 1").get() as { status: string } | undefined;
-    return !answered && !!task && task.status !== "terminal";
-  } catch {
-    return false;
-  } finally {
-    db.close();
-  }
-}
-
-/**
- * The `threads` whose pool tree `pi-durable:<thread>` pi-pool holds in an account wait past `now`, read by the function the duty card reads
- * it with (chat-pool.ts `reservedWaits`, as boards.ts `poolWaitSince` does). A work thread, its jobs and their subagents all ask pi-pool
- * under that one tree, so this says the tree waits and not which conversation of it does (`turnOf`). A slot `who` only dry-runs (reserved
- * false) is no wait: on 11-28 every tree read a slot on openai-codex on 12-02, a provider it never asked. It throws when the pool cannot be read.
- */
-export async function reservedTrees(threads: readonly string[], now: number, read: typeof readPoolStatus = readPoolStatus): Promise<Set<string>> {
-  const waits = await reservedWaits(threads.map(thread => `pi-durable:${thread}`), now, { read });
-  return new Set([...waits.keys()].map(session => session.slice("pi-durable:".length)));
-}
-
-/** `reservedTrees` for the sweep: empty when the pool cannot be read, so a failed read lists a waiting job as stuck and hides none. */
 export async function parkedTrees(threads: readonly string[], now: number, read: typeof readPoolStatus = readPoolStatus): Promise<Set<string>> {
-  return reservedTrees(threads, now, read).catch(() => new Set<string>());
+  const waits = await reservedWaits(threads.map(thread => `pi-durable:${thread}`), now, { read }).catch(() => new Map<string, unknown>());
+  return new Set([...waits.keys()].map(session => session.slice("pi-durable:".length)));
 }
 
 /** The deferred handle id of a task that sleeps until pi-pool has an account slot (`SLOT_HANDLE_ID`, packages/pi-pool/src/durable/pool-provider.ts). */
@@ -371,7 +337,7 @@ export function turnOf(file: string, conversation: number): "slot" | "live" | un
 }
 
 /**
- * The one rule for "waits for a model account", which stuck jobs, stalled steps, duty fix steps and an agent's own work thread all read: a
+ * The one rule for "waits for a model account", which stuck jobs, stalled steps and an agent's own work thread all read: a
  * conversation waits when its turn sleeps on pi-pool's account slot, or is in flight while pi-pool holds its thread's tree in an account
  * wait (`parked`, from `parkedTrees`). A conversation with no turn in flight, such as a job that finished, never waits, however long its
  * agent's tree is parked.
@@ -384,8 +350,7 @@ export const turnKey = (thread: string, conversation: number): string => `${thre
 /**
  * The conversations of `turns` that wait for a model account now, by the one rule (`waitsForAccount`), as `turnKey`s. Each turn is read from
  * its thread file (`fileOf`), and pi-pool is asked, through `trees`, only about the trees of turns in flight that do not sleep on the slot
- * themselves. The sweep reads its quiet jobs and each agent's work thread with it, and d7 the job of each duty's newest run
- * (agent-boards.ts `jobsNow`), so both call the same job waiting or not.
+ * themselves. The sweep reads its quiet jobs and each agent's work thread with it.
  */
 export async function accountWaits(turns: readonly { thread: string; conversation: number }[], fileOf: (thread: string) => string, now: number, trees: typeof parkedTrees = parkedTrees): Promise<Set<string>> {
   const judged = new Map(turns.map(({ thread, conversation }) => [turnKey(thread, conversation), { thread, turn: turnOf(fileOf(thread), conversation) }] as const));
@@ -412,7 +377,7 @@ export function modelFindings(agents: readonly Agent[], self: string | undefined
  *
  * A working job is quiet by `lastMoved`, the newest entry of it and of the jobs under it, which are read from `all`. A quiet job with a
  * working job under it that is listed itself, as stuck or as retrying, is no item: its turn ended or waits on that job, so the one cause
- * gets one line, at the deepest job, which names the job it works for. Two lines would count the cause twice in findings_unposted. A
+ * gets one line, at the deepest job, which names the job it works for. Two lines would count the cause twice among the fresh items. A
  * parent that hangs in its own turn as well shows at the first sweep after the job under it ends or moves.
  */
 export function jobFindings(jobs: readonly Job[], last: (job: Job) => number | undefined, now: number, task?: (job: Job) => string | undefined,
@@ -447,161 +412,75 @@ export function jobFindings(jobs: readonly Job[], last: (job: Job) => number | u
   return items;
 }
 
-/**
- * Why a duty's newest run measured nothing it could miss, or undefined: it read error because its box was away (`hostAway`) or it waited on
- * something outside its precheck (`waitsOn`). Such a run reads not measured, so it is no finding. From 11-26 to 11-28 the sweep listed 5180
- * designer's d1 and d2 as errors while the owner's Mac slept.
- */
-export function notMeasured(runs: readonly DutyRunView[]): string | undefined {
-  const newest = runs.find(run => run.verdict !== "skipped");
-  if (newest?.verdict !== "error") return undefined;
-  return newest.hostAway ? `its box ${newest.hostAway} is away` : newest.waitsOn ? `it waits on ${newest.waitsOn}` : undefined;
+const kstTime = (at: number): string => new Date(at + 9 * HOUR).toISOString().slice(5, 16).replace("T", " ");
+const lightWords = (each: Light): string => `${each.label} ${each.value}${each.target ? ` (target ${each.target})` : ""}`;
+
+/** A duty's last three runs, one line each, for the reviewer to judge it without opening it: the helper's error, or each light with its colour. */
+export function dutyContext(runs: readonly DutyRun[]): string[] {
+  return runs.slice(0, 3).map(run => `${kstTime(run.at)} KST ${run.error !== undefined ? `helper failed: ${oneLine(run.error, 120)}` : run.lights.map(each => `${each.color} ${lightWords(each)}`).join(", ") || "no lights"}`);
 }
 
 /**
- * A duty's last three measured runs and the fix step of its newest, one line each, for the reviewer to judge a miss without opening it. A
- * fix line is what that run stored, so it says "at that run": on 11-28 agent factory's d2 item read "p279, no job" from its 22:04:23 KST
- * run at 22:31 KST, 26 min after the board put a job on p279 at 22:05:47 KST. The board as it is now is in the item's passed on line.
+ * The item of a duty that reads off, or undefined: the duty is not paused, and its newest run shows a red light or its helper failed. That
+ * run gave the lights to a job of the agent, which decides what they need, so the item is passed on while that job works, sleeps or sits on
+ * a box that is away (`jobStatus`, its status in GET /api/jobs, absent once the list no longer holds it). Once the job has ended and the
+ * card still reads red the item is worth a look, and its context names what the job sent as its report (`sent`).
  */
-export function dutyContext(runs: readonly DutyRunView[]): string[] {
-  const kst = (at: number): string => new Date(at + 9 * HOUR).toISOString().slice(5, 16).replace("T", " ");
-  const lines = runs.filter(run => run.verdict !== "skipped").slice(0, 3).map(run =>
-    `${kst(run.at)} KST ${run.after?.verdict ?? run.verdict}: ${oneLine(run.after?.summary ?? run.error ?? run.summary ?? "", 120)}`);
-  const fixes = Object.entries(runs[0]?.fixes ?? {}).map(([key, fix]) => `${key} fix step ${fix.step} at that run${fix.job ? `, job ${fix.job} ${fix.live ? "live" : "not live"}` : ", no job"}`);
-  return [...lines, ...fixes];
-}
-
-type DutyMissInput = {
-  agent: Agent; dutyId: string; runs: readonly DutyRunView[]; plan: readonly PlanItem[]; todos?: readonly Todo[]; jobs: readonly Job[]; now: number; wakes?: readonly Wake[];
-  wait?: AgentWait;
-  /** Since when the duty's newest job waits for a model account, as the duty card reads it (the server's `waitingForAccountSince`, boards.ts `readAccountWait`). */
-  jobWaitsSince?: number;
-};
-
-/**
- * Why a duty's miss is with its owner already, or undefined: the duty's first measured run, whose own duty job got its brief, or, for the
- * metrics no fix step moves, a duty job that still waits for a model account with the run's brief (`dutyJobWaits`; at 00:51 KST on 11-29
- * Search product, misc.'s d4 read not passed on 30 min after its miss, while its duty job had waited for an account since 00:21 KST), or for each
- * metric the newest run missed an open fix step that names that duty and metric (`duty` is `<dutyId>/<metric>`) whose job works or sleeps
- * or sits on a box that is away (`onAwayBox`), or that a board.wake or a working subagent moves (`wokenStep`), or that an open For you
- * todo holds (`boardHold`, as d9 reads it), or that
- * waits for a model account as a stalled step does (`stalledSteps`): at 22:31 KST on 11-28 agent factory d2 read not passed on for
- * search_p90_ms while the job on its step p279 read idle with both subagents asleep on the account slot since 22:20 KST. A closed
- * step covers nothing, and neither does a step for another metric of the duty: agent factory d2 read passed on through p235 while its
- * slowest_api_p90_ms step p155 had no job. On 11-24 Crawler guy's d1 and d2
- * missed on their first runs at 15:00 KST, each with fix steps (p48, p50, p42) whose jobs worked, and the auditor's 15:32 KST verify run still
- * counted both as findings nobody had passed on. At 10:24 KST on 11-25 agent factory d2 read not passed on because its search_p90_ms and
- * thread_open_p90_ms steps p279 and p278 were closed, and the item named only p155, which its wake moved (`unmovedMetrics` now names them).
- */
-export function passedOn(input: DutyMissInput): string | undefined {
-  const fixes = dutyFixes(input);
-  if (typeof fixes === "string") return fixes;
-  const { missed, moved } = fixes;
-  if (missed.length && missed.every(key => moved.has(key))) return missed.map(key => moved.get(key)!).join("; ");
-  const waits = dutyJobWaits(input);
-  return waits ? [...missed.flatMap(key => moved.get(key) ?? []), waits].join("; ") : undefined;
-}
-
-/** The line for a duty whose newest job still waits for a model account (`jobWaitsSince`), which covers the metrics no fix step moves; else undefined. */
-function dutyJobWaits(input: DutyMissInput): string | undefined {
-  const job = input.runs.find(run => run.job)?.job;
-  if (input.jobWaitsSince === undefined || !job) return undefined;
-  return `its job ${job.name} waits for a model account since ${new Date(input.jobWaitsSince + 9 * HOUR).toISOString().slice(5, 16).replace("T", " ")} KST`;
-}
-
-/** The missed metrics of a duty's newest run that no fix step moves (`passedOn`), as the line its item shows; undefined when none. */
-export function unmovedMetrics(input: DutyMissInput): string | undefined {
-  const fixes = dutyFixes(input);
-  if (typeof fixes === "string" || dutyJobWaits(input)) return undefined;
-  const left = fixes.missed.filter(key => !fixes.moved.has(key));
-  return left.length ? `not passed on: no fix step a job, board.wake or subagent moves for ${left.join(", ")}` : undefined;
-}
-
-function dutyFixes(input: DutyMissInput): string | { missed: string[]; moved: Map<string, string> } {
-  const { agent, dutyId, now } = input;
-  const measured = input.runs.filter(run => run.verdict !== "skipped");
-  if (measured.length === 1 && measured[0]!.job) return `first run of the duty, its job ${measured[0]!.job.name} has it`;
-  const newest = measured[0];
-  const metrics = newest?.after?.metrics ?? newest?.metrics ?? {};
-  const missed = Object.entries(metrics).filter(([, result]) => !result.met).map(([key]) => key);
-  if (!missed.length) return { missed, moved: new Map() };
-  const mine = input.jobs.filter(job => job.agent?.id === agent.id);
-  const chat: AppsChat = { id: agent.id, name: agent.name, board: null, duties: [], thread: agent.thread, jobs: mine.map(job => ({ name: job.name, state: job.status, sessionId: job.id })) };
-  const reads = appsOwnerReads(chat, [], input.wakes ?? [], now);
-  const moved = new Map<string, string>();
-  const visit = (list: readonly PlanItem[]): void => {
-    for (const step of list) {
-      visit(step.children ?? []);
-      if (step.status === "done" || step.status === "dropped" || !step.duty) continue;
-      const [id, key] = step.duty.split("/");
-      if (id !== dutyId || !key || !missed.includes(key) || moved.has(key)) continue;
-      const named = step.job ? mine.filter(job => job.name === step.job) : [];
-      const family = withSubagents(named, mine);
-      const works = (job: Job): boolean => job.status === "working" || job.status === "sleeping";
-      const waits = family.find(job => input.wait?.job(job));
-      const live = named.find(works) ?? family.find(works);
-      const away = family.find(job => onAwayBox(job.status));
-      const who = (job: Job): string => named.includes(job) ? `job ${job.name}` : `subagent ${job.name} of job ${step.job}`;
-      if (waits) moved.set(key, `${key} fix step ${step.id}, ${who(waits)} waits for a model account`);
-      else if (live) moved.set(key, `${key} fix step ${step.id}, ${who(live)} ${live.status}`);
-      else if (away) moved.set(key, `${key} fix step ${step.id}, ${who(away)} is on a box that is away`);
-      else if (wokenStep({ id: step.id, job: step.job, waitUntil: typeof step.waitUntil === "string" ? step.waitUntil : undefined }, reads)) moved.set(key, `${key} fix step ${step.id}, a board.wake or subagent moves it`);
-      else {
-        const hold = ownerHeld(step, input.todos ?? []);
-        if (hold) moved.set(key, `${key} fix step ${step.id}, held for the owner by ${hold}`);
-        else if (input.wait?.thread) moved.set(key, `${key} fix step ${step.id}, the work thread waits for a model account`);
-      }
-    }
+export function dutyFinding(input: { agent: Agent; row: DutyRow; jobStatus?: string; sent?: readonly string[] }): Item | undefined {
+  const { agent, row, jobStatus } = input;
+  const newest = row.runs[0];
+  if (row.duty.status === "paused" || !newest) return undefined;
+  const red = newest.lights.filter(each => each.color === "red");
+  if (newest.error === undefined && !red.length) return undefined;
+  const off = (run: DutyRun): boolean => run.error !== undefined || worst(run.lights) === "red";
+  const other = row.runs.findIndex(run => !off(run));
+  const streak = other < 0 ? row.runs.length : other;
+  const job = newest.job;
+  const passedOn = job && (jobStatus === "working" || jobStatus === "sleeping" || onAwayBox(jobStatus)) ? `its job ${job.name} ${onAwayBox(jobStatus) ? "sits on a box that is away" : `is ${jobStatus}`}` : undefined;
+  const said = (input.sent ?? []).map(text => text.trim()).filter(Boolean);
+  const jobLine = passedOn ? `passed on: ${passedOn}` : job ? `its job ${job.name} ended and ${said.length ? `reported: ${oneLine(said.join(" "), 240)}` : "sent no report"}` : "the run started no job";
+  return {
+    kind: "duty_off", sig: `duty:${agent.id}/${row.duty.id}`, agent: agent.name,
+    text: `${agent.name} ${row.duty.id} "${row.duty.name}" ${newest.error !== undefined ? `helper failed: ${oneLine(newest.error, 110)}` : `red: ${oneLine(red.map(lightWords).join(", "), 110)}`}${streak > 1 ? `, ${streak} runs in a row` : ""}`,
+    link: `#/agents/${agent.id}`, at: newest.at, context: [...dutyContext(row.runs), jobLine], ...(passedOn ? { passedOn } : {}),
   };
-  visit(input.plan);
-  return { missed, moved };
 }
 
-/**
- * Splits items into the ones worth a look now (new, or last raised 24 h ago or more) and the state the next run reads. With `mark` false the
- * fresh items stay unraised, so they carry to the next run, as while an earlier sweep's job has had no model turn (`noModelTurn`).
- */
-export function worthALook(items: readonly Item[], state: SweepState, now: number, mark = true): { fresh: Item[]; next: SweepState } {
+/** Splits items into the ones worth a look now (new, or last raised 24 h ago or more) and the state the next run reads, with the fresh items raised. */
+export function worthALook(items: readonly Item[], state: SweepState, now: number): { fresh: Item[]; next: SweepState } {
   const raised = state.raised ?? {};
   const fresh = items.filter(item => !item.passedOn && (raised[item.sig] === undefined || now - raised[item.sig]! >= RERAISE_MS));
   const keep = new Set(items.map(item => item.sig));
   const nextRaised = Object.fromEntries(Object.entries(raised).filter(([sig]) => keep.has(sig)));
-  if (mark) for (const item of fresh) nextRaised[item.sig] = now;
+  for (const item of fresh) nextRaised[item.sig] = now;
   return { fresh, next: { raised: nextRaised } };
 }
 
+/** The state with the last sweep's fresh items no longer raised, so a sweep after one that was not passed on lists them as fresh again. */
+export function unraised(state: SweepState): SweepState {
+  const sigs = new Set(state.lastRun?.sigs ?? []);
+  return { ...state, raised: Object.fromEntries(Object.entries(state.raised ?? {}).filter(([sig]) => !sigs.has(sig))) };
+}
+
 /**
- * Whether a sweep's findings reached the owner: "posted" when the agent's DM holds a post of the agent's after `since`, "nothing" when the
- * job's last answer was "nothing to report", "pending" while the job sent a report the work thread has not posted yet, and "none" when the
- * job sent nothing at all.
+ * Whether the sweep before this one passed its findings on. "posted": the agent's DM holds a post of the agent's after `since`. "nothing":
+ * the job that got its lights ended and sent no report, which is its answer that nothing was worth a post. "waiting": that job still
+ * works, sleeps or sits on a box that is away. "unposted": the job's report reached the work thread and no DM post followed, the job
+ * failed, or the sweep has no job.
  */
-export function reportState(input: { dm: readonly Post[]; agent: string; since: number; answer: readonly string[] }): "posted" | "nothing" | "pending" | "none" {
+export function reportState(input: { dm: readonly Post[]; agent: string; since: number; job?: { status?: string; reported?: boolean } }): "posted" | "nothing" | "waiting" | "unposted" {
   if (input.dm.some(post => post.author.id === input.agent && post.at > input.since)) return "posted";
-  const said = input.answer.map(text => text.trim()).filter(Boolean);
-  if (said.some(text => /^nothing to report\.?$/i.test(text))) return "nothing";
-  return said.length ? "pending" : "none";
+  const { job } = input;
+  if (!job || job.reported || job.status === "failed") return "unposted";
+  return job.status === "working" || job.status === "sleeping" || onAwayBox(job.status) ? "waiting" : "nothing";
 }
 
 /**
- * The texts of a job's newest finished turn that said something: what it sent with send_message, and its final answer. A later empty
- * turn, such as one on a [skill-route] notice the job got after its report (11-22), does not hide the report.
+ * What a job said in its finished turns, oldest first: each send_message text, and the answer text of a turn from before the job's first
+ * send_message call, which is what its reader got (`sent` is absent on such a turn, and empty on a quiet one).
  */
-export function answerOf(items: readonly { kind: string; live?: boolean; text?: string; sent?: string[] }[]): string[] {
-  const turn = [...items].reverse().find(item => item.kind === "turn" && !item.live && [...(item.sent ?? []), item.text ?? ""].some(text => text.trim()));
-  return turn ? [...(turn.sent ?? []), turn.text ?? ""] : [];
-}
-
-/**
- * How a run of the sweep counts, from PRECHECK_MODE and PRECHECK_TRIGGER. `confirm`: the headline asks whether the last sweep's findings
- * were passed on (after mode, and a verify run, which the board starts when the sweep's fix step closes). `mark`: this run's fresh items are
- * raised and the state moves on, which only a scheduled, owner or push run does. A verify run that marked its items started a new sweep job:
- * on 11-24 the auditor closed p18 at 15:32 KST with d1 at 0, and the verify run found 2 fresh items and read red until that job got a turn.
- */
-export function sweepMode(mode: string | undefined, trigger: string | undefined): { mode: "run" | "after" | "peek"; confirm: boolean; mark: boolean } {
-  if (mode === "after") return { mode: "after", confirm: true, mark: false };
-  if (mode === "peek") return { mode: "peek", confirm: false, mark: false };
-  return trigger === "verify" ? { mode: "run", confirm: true, mark: false } : { mode: "run", confirm: false, mark: true };
-}
+export const sentBy = (items: readonly { kind: string; live?: boolean; text?: string; sent?: string[] }[]): string[] =>
+  items.flatMap(item => item.kind === "turn" && !item.live ? item.sent ?? (item.text?.trim() ? [item.text] : []) : []);
 
 async function get<T>(server: string, path: string): Promise<T> {
   const res = await fetch(`${server}${path}`);
@@ -612,16 +491,13 @@ async function get<T>(server: string, path: string): Promise<T> {
 interface Hit { conversation: { id: string; kind: string; name: string }; messageId: string; threadRoot?: string; kind: string; role: string; at: number; link: string }
 
 if (isMain(import.meta.url)) {
-  const { values } = parseArgs({ options: { agent: { type: "string" }, server: { type: "string" }, "threads-dir": { type: "string" }, "data-dir": { type: "string" } } });
-  // peek reads like run and writes no state: the judging turn runs it when it starts late, so it judges fresh data (PRECHECK_MODE=peek).
-  const { mode, confirm, mark } = sweepMode(process.env.PRECHECK_MODE, process.env.PRECHECK_TRIGGER);
-  const lastRuns: RunRecord[] = process.env.LAST_RUNS_FILE && existsSync(process.env.LAST_RUNS_FILE) ? JSON.parse(readFileSync(process.env.LAST_RUNS_FILE, "utf8") || "[]") : [];
+  const { values } = parseArgs({ options: { agent: { type: "string" }, peek: { type: "boolean" }, server: { type: "string" }, "threads-dir": { type: "string" }, "data-dir": { type: "string" } } });
+  const lastRuns: DutyRun[] = process.env.LAST_RUNS_FILE && existsSync(process.env.LAST_RUNS_FILE) ? JSON.parse(readFileSync(process.env.LAST_RUNS_FILE, "utf8") || "[]") : [];
   const server = values.server ?? process.env.APPS_CHAT_URL ?? "http://127.0.0.1:5184";
   const threadsDir = values["threads-dir"] ?? join(homedir(), ".prime/agent/pi-host/durable/threads");
   const started = Date.now();
   const now = started;
-  const state: SweepState & { seen?: Record<string, number> } = process.env.STATE_FILE && existsSync(process.env.STATE_FILE)
-    ? JSON.parse(readFileSync(process.env.STATE_FILE, "utf8") || "{}") : {};
+  const state: SweepState = process.env.STATE_FILE && existsSync(process.env.STATE_FILE) ? JSON.parse(readFileSync(process.env.STATE_FILE, "utf8") || "{}") : {};
 
   const [agents, jobs, recent, wakes] = await Promise.all([
     get<Agent[]>(server, "/api/agents").then(realAgents), get<Job[]>(server, "/api/jobs"), get<{ hits: Hit[] }>(server, `/api/search/recent?after=${now - POST_WINDOW_MS}`),
@@ -681,101 +557,78 @@ if (isMain(import.meta.url)) {
 
   // Boards and duties, per agent.
   const seen: Record<string, number> = {};
-  const read = { agents: agents.length, posts: ownerHits.length, jobs: liveJobs.length, duties: 0, dutiesNotMeasured: 0, steps: 0, poolWaits: waitingJobs.size, stepPoolWaits: 0, stepBoxWaits: 0 };
+  const read = { agents: agents.length, posts: ownerHits.length, jobs: liveJobs.length, duties: 0, steps: 0, poolWaits: waitingJobs.size, stepPoolWaits: 0, stepBoxWaits: 0 };
   await Promise.all(agents.map(async agent => {
     const [board, duties] = await Promise.all([
       get<{ board: { plan: PlanItem[]; todos: Todo[] } | null }>(server, `/api/agents/${agent.id}/board`).catch(() => ({ board: null })),
-      get<{ duties: { duty: { id: string; name: string }; paused: boolean; last: { verdict: string; at: number; streak: number } | null; runs: DutyRunView[]; waitingForAccountSince?: number }[] }>(server, `/api/agents/${agent.id}/duties`).catch(() => ({ duties: [] })),
+      get<{ duties: DutyRow[] }>(server, `/api/agents/${agent.id}/duties`).catch(() => ({ duties: [] })),
     ]);
     read.duties += duties.duties.length;
     read.steps += board.board?.plan.length ?? 0;
-    const wait = agentWait(agent);
     if (board.board) {
-      const steps = stalledSteps({ agent, plan: board.board.plan, todos: board.board.todos ?? [], jobs: liveJobs, now, seen: state.seen ?? {}, last: lastOf, wakes, wait });
+      const steps = stalledSteps({ agent, plan: board.board.plan, todos: board.board.todos ?? [], jobs: liveJobs, now, seen: state.seen ?? {}, last: lastOf, wakes, wait: agentWait(agent) });
       for (const step of steps.stalled) seen[step.sig.slice("step:".length)] = Math.min(state.seen?.[step.sig.slice("step:".length)] ?? now, step.at ?? now);
       items.push(...steps.stalled);
       read.stepPoolWaits += steps.waiting;
       read.stepBoxWaits += steps.away;
     }
-    for (const row of duties.duties) {
-      // This agent's own sweep duty is the one judging, so its misses are never a finding of it.
-      if (agent.id === values.agent || row.paused || !row.last || (row.last.verdict !== "missed" && row.last.verdict !== "error")) continue;
-      if (notMeasured(row.runs)) { read.dutiesNotMeasured += 1; continue; }
-      const run = row.runs[0];
-      const why = oneLine(run?.after?.summary ?? run?.error ?? run?.summary ?? "", 110);
-      const miss = { agent, dutyId: row.duty.id, runs: row.runs, plan: board.board?.plan ?? [], todos: board.board?.todos ?? [], jobs: liveJobs, now, wakes, wait, ...(row.waitingForAccountSince !== undefined ? { jobWaitsSince: row.waitingForAccountSince } : {}) };
-      const has = passedOn(miss);
-      const left = has ? undefined : unmovedMetrics(miss);
-      items.push({ kind: "duty_off", sig: `duty:${agent.id}/${row.duty.id}`, agent: agent.name, text: `${agent.name} ${row.duty.id} "${row.duty.name}" ${row.last.verdict}${row.last.streak > 1 ? `, ${row.last.streak} runs in a row` : ""}: ${why}`, link: `#/agents/${agent.id}`, at: row.last.at,
-        context: [...dutyContext(row.runs), ...(has ? [`passed on: ${has}`] : []), ...(left ? [left] : [])], ...(has ? { passedOn: has } : {}) });
+    // This agent's own duties are the ones judging, so they are never a finding of its sweep.
+    for (const row of agent.id === values.agent ? [] : duties.duties) {
+      const job = row.runs[0]?.job;
+      const jobStatus = job && jobs.find(each => each.id === job.id)?.status;
+      const item = dutyFinding({ agent, row, ...(jobStatus ? { jobStatus } : {}) });
+      // A red duty whose job ended gets what that job sent as its report under it.
+      if (item && job && !item.passedOn) {
+        const sent = sentBy((await get<{ items: { kind: string; live?: boolean; text?: string; sent?: string[] }[] }>(server, `/api/c/${job.id}/items?limit=50`).catch(() => ({ items: [] }))).items);
+        items.push(dutyFinding({ agent, row, ...(jobStatus ? { jobStatus } : {}), sent })!);
+      } else if (item) items.push(item);
     }
   }));
 
-  // A run while the last sweep's job has had no model turn measures nothing it could pass on: the headline is left out (not measured), the
-  // fresh items stay unraised so they carry to the next run, and the job reads them when its turn comes (its brief's peek).
-  const waiting = mode === "run" ? lastRuns.find(run => run.job) : undefined;
-  const waits = waiting?.job && noModelTurn(join(threadsDir, `${waiting.job.id}.sqlite`)) ? waiting : undefined;
-  const { fresh, next } = worthALook(items, state, now, mark && !waits);
+  // The sweep before this one: whether its fresh items reached the owner's DM, read from the job that got its lights.
+  const last = state.lastRun;
+  const previous = last && lastRuns.find(run => run.at <= last.at);
+  const self = agents.find(agent => agent.id === values.agent);
+  let report: ReturnType<typeof reportState> | undefined;
+  if (!values.peek && last?.fresh && self?.room) {
+    const dm = await get<{ items: Post[] }>(server, `/api/c/${self.room}/items?limit=20`);
+    const job = previous?.job;
+    const status = job && jobs.find(each => each.id === job.id)?.status;
+    report = reportState({ dm: dm.items, agent: self.id, since: last.at, ...(job ? { job: { ...(status ? { status } : {}), ...(job.reported ? { reported: true } : {}) } } : {}) });
+  }
+  // A peek judges the last sweep's own items, and a sweep after one that was not passed on lists that sweep's items again.
+  const { fresh, next } = worthALook(items, values.peek || report === "unposted" || report === "waiting" ? unraised(state) : state, now);
   const freshSigs = new Set(fresh.map(item => item.sig));
   const stamp = new Date(now).toISOString().slice(0, 19).replace(/[-T:]/g, "");
-  const detailFile = process.env.OUTPUT_FILE ? process.env.OUTPUT_FILE.replace(/\.json$/, "") + ".items.md" : join(homedir(), "work/fable-sweep", `${stamp}.items.md`);
-  mkdirSync(dirname(detailFile), { recursive: true });
+  const itemsFile = process.env.OUTPUT_FILE ? process.env.OUTPUT_FILE.replace(/\.json$/, "") + ".items.md" : join(homedir(), "work/fable-sweep", `${stamp}.items.md`);
+  mkdirSync(dirname(itemsFile), { recursive: true });
   const sections = KINDS.map(kind => {
     const list = items.filter(item => item.kind === kind).sort((a, b) => (a.at ?? now) - (b.at ?? now));
     return list.length ? [`## ${KIND_WORDS[kind][1]} (${list.length})`, ...list.map(item => [`- ${freshSigs.has(item.sig) ? "" : item.passedOn ? "(passed on) " : "(raised before) "}${item.text} [open](${item.link})`, ...(item.context ?? []).map(line => `  - ${line}`)].join("\n"))].join("\n") : "";
   }).filter(Boolean);
-  writeFileSync(detailFile, [`# Everything at a glance, ${new Date(now).toISOString().slice(0, 16)}Z`,
+  writeFileSync(itemsFile, [`# Everything at a glance, ${new Date(now).toISOString().slice(0, 16)}Z`,
     `${fresh.length} items worth a look of ${items.length} open. Items marked "raised before" were in a sweep less than 24 h ago, and items marked "passed on" ` +
-    "have a fix step its owner works on or are a duty's first run. Links open on :5184.", ...sections].join("\n\n") + "\n");
-
-  // The headline: in run mode this sweep's fresh findings; in after mode and a verify run the measured run's findings until the owner's DM
-  // has them, so a verify run's fresh items wait for the next scheduled sweep.
-  let unposted = fresh.length;
-  let report = "";
-  const measured = lastRuns.find(run => run.job);
-  if (confirm) {
-    const runFresh = measured ? measured.metrics?.findings_unposted?.value ?? state.lastRun?.fresh ?? 0 : 0;
-    unposted = runFresh;
-    const agent = agents.find(a => a.id === values.agent);
-    if (runFresh && measured?.job && agent?.room) {
-      const deadline = Date.now() + ANSWER_GRACE_MS;
-      for (;;) {
-        const [dm, job] = await Promise.all([
-          get<{ items: Post[] }>(server, `/api/c/${agent.room}/items?limit=20`),
-          get<{ items: { kind: string; live?: boolean; text?: string; sent?: string[] }[] }>(server, `/api/c/${measured.job.id}/items?limit=50`),
-        ]);
-        report = reportState({ dm: dm.items, agent: agent.id, since: measured.at, answer: answerOf(job.items) });
-        if (report === "posted" || report === "nothing") unposted = 0;
-        if (report !== "pending" || Date.now() >= deadline) break;
-        await new Promise(done => setTimeout(done, 15_000));
-      }
-    }
-  }
-  const previous = lastRuns[0];
+    "are red duties whose job still works on them. Links open on :5184.", ...sections].join("\n\n") + "\n");
 
   const counts = (list: readonly Item[]) => KINDS.map(kind => [kind, list.filter(item => item.kind === kind).length] as const).filter(([, n]) => n);
-  const flagged = confirm
-    ? [{ kind: "findings_unposted", sig: "unposted", excerpt: `The sweep of ${measured ? new Date(measured.at).toISOString().slice(0, 16) : "?"}Z found ${unposted} items, and its report ${report === "none" ? "was empty" : "is not in the owner's DM yet"}. Every item is in ${detailFile}.` }]
-    : [
-      { kind: "findings_unposted", sig: "summary", excerpt: `${fresh.length} worth a look of ${items.length} open: ${counts(fresh).map(([kind, n]) => counted(kind, n)).join(", ") || "nothing new"}. Every item with its link is in ${detailFile}.` },
-      ...KINDS.flatMap(kind => {
-        const list = fresh.filter(item => item.kind === kind);
-        return list.length ? [{ kind, sig: kind, excerpt: `${oneLine(list[0]!.text, 150)} (${list[0]!.link})${list.length > 1 ? `, and ${list.length - 1} more` : ""}` }] : [];
-      }),
-    ];
-  const held = waits ? [{ kind: "outside_wait", sig: "account", excerpt: `the sweep job ${waits.job!.name} has had no model turn since ${new Date(waits.at).toISOString().slice(0, 16)}Z ` +
-    `(${taskState(join(threadsDir, `${waits.job!.id}.sqlite`), 1) ?? "no task state"}), so its ${fresh.length} fresh items carry to the next run` }] : [];
+  const unpostedLabel = "last sweep's findings not passed on";
+  const newest = lastRuns[0];
+  const lights: Light[] = [
+    report === "waiting"
+      ? { label: unpostedLabel, value: `${last!.fresh}, its job still works`, target: "at most 0", color: "amber" }
+      : light(unpostedLabel, report === "unposted" ? last!.fresh : 0, "<=", 0),
+    { label: "items worth a look now", value: fresh.length, color: fresh.length ? "amber" : "green" },
+    ...newest ? [light("minutes since the sweep before", Math.round((now - newest.at) / MIN), "<=", 195, " min")] : [],
+  ];
   const output = {
-    n: read,
-    metrics: {
-      ...waits ? {} : { findings_unposted: unposted }, sweep_age_min: previous ? Math.round((now - previous.at) / MIN) : 0,
-      items_fresh: fresh.length, items_open: items.length, ...Object.fromEntries(counts(items)),
-    },
-    flagged: waits ? held : unposted ? flagged : [],
-    mode, ...(report ? { report } : {}), detailFile, ms: Date.now() - started,
+    lights, itemsFile,
+    summary: `${fresh.length} worth a look of ${items.length} open: ${counts(fresh).map(([kind, n]) => counted(kind, n)).join(", ") || "nothing new"}. Every item with its link is in ${itemsFile}.`,
+    ...(report && last ? { lastSweep: { at: new Date(last.at).toISOString(), fresh: last.fresh, report } } : {}),
+    counts: { items_fresh: fresh.length, items_open: items.length, ...Object.fromEntries(counts(items)) },
+    read, ms: Date.now() - started,
     items: items.map(item => ({ ...item, fresh: freshSigs.has(item.sig) })),
   };
-  if (process.env.STATE_FILE && mark) writeFileSync(process.env.STATE_FILE, JSON.stringify({ ...next, seen, lastRun: { at: now, fresh: fresh.length } }));
+  if (process.env.STATE_FILE && !values.peek) writeFileSync(process.env.STATE_FILE, JSON.stringify({ ...next, seen, lastRun: { at: now, fresh: fresh.length, sigs: fresh.map(item => item.sig) } }));
   const json = JSON.stringify(output, null, 1);
   if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
   else process.stdout.write(`${json}\n`);

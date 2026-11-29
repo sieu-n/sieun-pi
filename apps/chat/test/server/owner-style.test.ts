@@ -269,7 +269,7 @@ test("his p75 notes run blind-reactions.mjs every day, and each of its rooms is 
   assert.deepEqual(askCount(askLines(text)), { of: 1, passed: 1, unmeasured: 1 });
 });
 
-test("the precheck writes n, the listed notes plus the unsorted candidates it checked", async () => {
+test("the helper writes n, the listed notes plus the unsorted candidates it checked", async () => {
   const work = mkdtempSync(join(tmpdir(), "owner-style-n-"));
   try {
     const data = join(work, "chat");
@@ -301,10 +301,10 @@ test("the lights are the four numbers on the card, and the blind light is amber 
     { label: "style notes shared", value: "50%", target: "at least 100%", color: "red" },
     { label: "blind replies follow", value: "75%", target: "at least 100%", color: "red" },
     { label: "all notes still shared", value: "100%", target: "at least 100%", color: "green" },
-    { label: "unsorted style posts", value: "1 posts", target: "at most 0 posts", color: "red" },
+    { label: "unsorted style posts", value: 1, target: "at most 0", color: "red" },
   ]);
   const carried = styleLights({ ...metrics, blind_follow_pct: 100, blind_carried_at: Date.UTC(2026, 10, 27, 21, 45) }, 20);
   assert.deepEqual(carried[1], { label: "blind replies follow", value: "100%, read 2026-11-27", target: "at least 100%", color: "amber" });
   const { blind_follow_pct: _blind, ...noBlind } = metrics;
-  assert.deepEqual(styleLights(noBlind, 0).map(one => [one.color, one.value]), [["red", "50%"], ["amber", "not measured"], ["amber", "not measured"], ["red", "1 posts"]]);
+  assert.deepEqual(styleLights(noBlind, 0).map(one => [one.color, one.value]), [["red", "50%"], ["amber", "not measured"], ["amber", "not measured"], ["red", 1]]);
 });

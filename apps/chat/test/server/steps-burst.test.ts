@@ -67,21 +67,7 @@ test("calls at once share one list of conversations and one of summaries, build 
   assert.deepEqual([(mixed[0] as PromiseFulfilledResult<unknown>).value, (mixed[2] as PromiseFulfilledResult<unknown>).value], [alone[0], alone[1]]);
 });
 
-test("a push check and the owners pass read the conversations the board clock's pass hands them, and list none again", async () => {
-  const now = Date.now();
-  const owners = s.app.boards.owners;
-  const id = Object.values(agents)[0]!;
-  const board = await s.app.boards.board(id);
-  assert.ok(board);
-  const open = board.plan.flatMap(function all(item): typeof board.plan { return [item, ...(item.children ?? []).flatMap(all)]; });
-  const read = await owners.shared(now);
-  // A push check that is handed the pass's read lists nothing again and judges each step as one that reads for itself.
-  let handed: ((item: (typeof open)[number]) => boolean) | undefined;
-  const withRead = await counted(async () => { handed = await owners.movedFix(id, now, read); });
-  const own = await owners.movedFix(id, now);
-  assert.equal(withRead.conversations, 0, `a push check with the pass's read listed the conversations ${withRead.conversations} times`);
-  assert.deepEqual(open.map(item => handed!(item)), open.map(item => own(item)));
-  // The owners pass reads what the board clock's pass hands it.
-  const ownersPass = await counted(() => owners.tick(now, async () => read));
-  assert.equal(ownersPass.conversations, 0);
+test("the owners pass lists the conversations once for all the boards", async () => {
+  const pass = await counted(() => s.app.boards.owners.tick(Date.now()));
+  assert.equal(pass.conversations, 1);
 });

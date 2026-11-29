@@ -1,11 +1,11 @@
 /**
- * Duty precheck: agent memory works (owner's words, #sw-factory-build, 11-20, msg mwojbdrv: "is memory working as intended?", then msg
+ * Duty helper: agent memory works (owner's words, #sw-factory-build, 11-20, msg mwojbdrv: "is memory working as intended?", then msg
  * mwojhtg4: "ideal하게 어떤 데이터가 각각 있을거 같냐니까? 그리고 그렇게 자동적으로 알아서 시스템이 굴러갈때까지 계속 감시하고 고치라니까?", c228).
  * Each real agent of :5184 (agents.json, not archived and not a walk's test agent) keeps its own memory in its folder's Prime harness store,
  * `<agents dir>/<slug>/harness/harness_state.json`, which pi-host loads into every thread of the agent. What each store should hold is the
  * agent's row, `<agents dir>/<slug>/memory-ideal.json` (memory-ideal.ts): expected entries with the words a right entry holds, 3 recall
  * questions with the words a right answer holds, the old chats whose corrections belong to the agent, and what a store must not hold. The
- * agent keeps its row with its memory, and its own Area review precheck reads its store against the row with the same `gradeStore`, so the
+ * agent keeps its row with its memory, and its own Area review helper reads its store against the row with the same `gradeStore`, so the
  * agent that rewrites an entry settles the miss in the same review. `~/work/agent-memory/ideal.json` keeps what binds every store:
  * `general_corrections`, `public_values` and the rules.
  *
@@ -38,6 +38,10 @@
  *
  * How match words read is in memory-ideal.ts (`holds`).
  *
+ * The first run on 11-20, before any fix, read 1 of 8 agents on their ideal, 0 of 19 corrections kept, 1 scratch entry and 11 of 21
+ * recall answers right, and took 17 s with the 7 recall sessions in parallel.
+ * The duty's definition is agent-memory.duty.json beside this file: its name, text and helper line. From apps/chat, this sets the live duty to it:
+ *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat scripts/duties/agent-memory.duty.json)}" http://127.0.0.1:5184/api/agents/ag_agent-factory/duties
  * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/agent-memory.ts [--no-recall] [--only <slug,...>] [--ideal <file>]
  *   [--data-dir <dir>] [--agents-dir <dir>] [--corrections <file>] [--server http://127.0.0.1:5184]
  *        node --import tsx scripts/duties/agent-memory.ts --grade-set ~/work/agent-memory/recall-gold-261129.json
@@ -114,7 +118,7 @@ export function memoryLights(metrics: Readonly<Record<string, number>>, agents: 
     light("agents on their ideal memory", metrics.agents_on_ideal_pct, ">=", 100, "%", agents),
     light("corrections saved", metrics.corrections_captured_pct, ">=", 100, "%", agents),
     metrics.recall_carried_at === undefined ? recall : carriedLight(recall, metrics.recall_carried_at),
-    light("skills drift", metrics.skills_drift, "<=", 0, " items"),
+    light("skills drift items", metrics.skills_drift, "<=", 0),
   ];
 }
 
@@ -198,7 +202,7 @@ const POOL_ERROR = "pi-pool:";
  * (no account, a timeout, a reply that was neither right nor wrong), so `right` is null and the question is not measured.
  */
 export interface Grade { right: boolean | null; by: "words" | "model" | "none"; why?: string }
-/** One model reply to one prompt; it throws when the model gives none. The precheck's is POST /api/model/complete. */
+/** One model reply to one prompt; it throws when the model gives none. The helper's is POST /api/model/complete. */
 export type Judge = (prompt: { system: string; prompt: string }) => Promise<string>;
 
 /**
@@ -251,7 +255,7 @@ export async function gradeAnswer(q: Question, answer: string, judge: Judge, ses
 /** One case of a saved grading set such as ~/work/agent-memory/recall-gold-261129.json: a real or made-up answer with a reader's grade. */
 export interface GoldCase { run: string; agent: string; q: string; given: string; expected_then?: { answer?: string; match: string[] }; true_grade: "right" | "wrong"; kind?: string }
 /**
- * Grades every case of a saved set as the precheck grades a recall answer. A made-up case with no expected answer of its own takes the
+ * Grades every case of a saved set as the helper grades a recall answer. A made-up case with no expected answer of its own takes the
  * one of a case with the same agent and question.
  */
 export async function gradeSet(cases: readonly GoldCase[], judge: Judge): Promise<(GoldCase & Grade & { agrees: boolean })[]> {
@@ -265,7 +269,7 @@ export async function gradeSet(cases: readonly GoldCase[], judge: Judge): Promis
 
 /** How long one grader call may take, a wait for an account included. */
 const GRADER_TIMEOUT_MS = 120_000;
-/** The precheck's judge: one direct model call through the chat server's POST /api/model/complete. */
+/** The helper's judge: one direct model call through the chat server's POST /api/model/complete. */
 export const serverJudge = (server: string): Judge => async ({ system, prompt }) =>
   ((await call(server, "POST", "/api/model/complete", { system, prompt, maxTokens: 200, timeoutMs: GRADER_TIMEOUT_MS })) as { text: string }).text;
 

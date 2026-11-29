@@ -1,5 +1,5 @@
 /**
- * The owner's asks that have no answer in their thread or in a later post of their agents in the room, for the duty precheck `relay-posts.ts` (owner's words, #vent-dev p35, 11-03: "audit
+ * The owner's asks that have no answer in their thread or in a later post of their agents in the room, for the duty helper `relay-posts.ts` (owner's words, #vent-dev p35, 11-03: "audit
  * every single `.env` whether they are free of secrets and all use vent as intended.", and p43, 11-30: "hello?"). vent's job did that audit
  * the same evening and its result never reached his thread: the only agent post there for 26 days, p36, was about the crawler's Scalar page.
  * `no_first_reply_3min_24h` reads a post once, in its first 24 h, so an ask that got a first reply or 👀 and then no answer was seen by nobody.
@@ -41,7 +41,7 @@ export interface AskRow { verdict: AskVerdict; by?: string; why: string; seen: s
 export interface AskFile { v: 1; asks: Record<string, AskRow> }
 /** One of his posts with what the model reads of its thread. */
 export interface Ask { key: string; room: string; roomName: string; post: RoomPost; to: string[]; eyes: boolean; after: RoomPost[]; elsewhere: RoomPost[]; seen: string }
-/** One model reply to one prompt; it throws when the model gives none. The precheck's is POST /api/model/complete. */
+/** One model reply to one prompt; it throws when the model gives none. The helper's is POST /api/model/complete. */
 export type AskJudge = (prompt: { system: string; prompt: string }, timeoutMs: number) => Promise<string>;
 
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)} […]` : text);
