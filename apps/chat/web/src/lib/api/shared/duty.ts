@@ -46,6 +46,9 @@ export interface DutyRow { duty: Duty & { faultCall?: { command: string; cwd: st
 /** What a duties file keeps per board: the duties and each duty's runs, newest first. The server's file adds its own run state. */
 export interface DutyRecords { duties: Duty[]; runs: Record<string, DutyRun[]> }
 
+/** The key of the check-in's runs in a board's duties file, beside its duties' ids, and the duty id in a check-in step's link. */
+export const CHECK_IN_DUTY_ID = "checkin";
+
 /** The runs a duty keeps, newest first: the card's last runs, and the helper's LAST_RUNS_FILE reads the newest 10 of them. */
 export const KEPT_RUNS = 20;
 /** The lights a card shows of a run, its headline first (c133); a helper may print more, and they stay in the run's detail file. */
