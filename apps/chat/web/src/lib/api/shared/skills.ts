@@ -478,15 +478,29 @@ export function withText(view: SkillsView, texts: ReadonlyMap<string, string>): 
  * One way the disk differs from the DB, which GET /api/skills/check lists. `unowned` is a folder with no row, `gone` a git skill's row whose
  * folder left its repo's main branch, `missing` an install not on
  * disk, `changed` a copy edited in place, `behind` a copy whose source moved on, and `wrong-link` a link that points elsewhere. Each item
- * names the commands that settle it.
+ * names the commands that settle it. A `deep-section` item is the one finding about a skill's text, which the same check carries so the
+ * daily duty and whoever edits a skill see it.
  */
 export type DriftItem =
+  | DeepSectionItem
   | { kind: "unowned"; copyId: string; box: BoxName; path: string; name: string; fix: ("adopt" | "remove")[] }
   | { kind: "gone"; skillId: string; name: string; fix: "remove"[] }
   | { kind: "missing" | "wrong-link" | "behind"; installId: string; skillId: string; box: BoxName; path: string; fix: ("apply" | "remove")[] }
   | { kind: "changed"; installId: string; skillId: string; box: BoxName; path: string; changedLines: number; fix: ("adopt" | "remove")[] };
 
-export type SkillsCheck = { at: string; items: DriftItem[]; offline: BoxName[] };
+/**
+ * One of our skills whose SKILL.md is longer than a fresh agent reads (`readChars`, the scanner's READ_CHARS) and has `##` sections past
+ * that point that its first part never names, so an agent that stops there cannot know they exist. `file` is the SKILL.md, each section
+ * has its heading text and the character it starts at, and `commit` is the last commit that changed the file. No command fixes it: an
+ * edit names each heading in the file's first paragraph, and `sw skills check` prints them, so `fix` is `check`.
+ */
+export type DeepSectionItem = {
+  kind: "deep-section"; copyId: string; skillId: string; box: BoxName; path: string; name: string; owner: SkillOwner; file: string;
+  readChars: number; sections: { heading: string; offset: number }[]; commit: string | null; fix: "check"[];
+};
+
+/** `asShipped` lists the deep-section findings in skills kept as their upstream ships them (c226), which are not ours to edit and are no drift. */
+export type SkillsCheck = { at: string; items: DriftItem[]; offline: BoxName[]; asShipped: (DeepSectionItem & { upstream: string })[] };
 
 /** One disk step a change took or `sw skills apply` would take, and how it went; `installId` is empty for a step no install names. */
 export type ApplyStep = {

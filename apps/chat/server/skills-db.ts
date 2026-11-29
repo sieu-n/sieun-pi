@@ -21,7 +21,7 @@ import {
   type SkillScan, type SkillSource, type SkillsChange, type SkillsCheck, type SkillsView, type SkillThresholds, type ThreadKind, type SkillVerdictRow, type UndoBody, skillTexts, toWire,
 } from "../web/src/lib/api/shared/skills.ts";
 import {
-  canonical, changedLines, copyId, drift, extraCopies, goneSkills, identifyFolder, installState, lineSet, skillBody, ownerText, parseFacts, parseOwner, plan, roleOf, sameLink, seedOwner, sees, staleCheckouts, sumUse,
+  canonical, changedLines, copyId, deepSections, drift, extraCopies, goneSkills, identifyFolder, installState, lineSet, skillBody, ownerText, parseFacts, parseOwner, plan, roleOf, sameLink, seedOwner, sees, staleCheckouts, sumUse,
   thresholds, tree, verdicts, type BoxScan, type CopyFact, type FactCopy, type Facts, type FactUse, type InstallRecord, type PathUse, type SkillRecord,
 } from "./skills-model.ts";
 
@@ -941,7 +941,10 @@ export class SkillsDb {
 
   check(): SkillsCheck {
     const st = this.state();
-    return { at: now(), items: drift(st.copies, st.roles, st.installs, st.states, st.skills), offline: st.scans.filter(x => !x.ok).map(x => x.box) };
+    return {
+      at: now(), items: drift(st.copies, st.roles, st.installs, st.states, st.skills), offline: st.scans.filter(x => !x.ok).map(x => x.box),
+      asShipped: deepSections(st.copies, st.roles, st.skills).asShipped,
+    };
   }
 
   moves(): SkillMove[] {

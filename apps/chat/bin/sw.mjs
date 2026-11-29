@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 const HELP = `sw skills <command>
 
   list                       every skill with its owner, source, installs, verdicts and 30-day use
-  check                      where the disk differs from the DB
+  check                      where the disk differs from the DB, and each long skill whose first part never names a deep section; exits 1 on any item
   apply [--dry-run]          make the disk match the DB; a second run changes nothing
   scan [--wait]              scan both boxes now, and with --wait print the view when it ends
   install <name> --box <box> --runtime <prime|pi-host|claude|codex|pi> [--agent <id>] [--mode link|copy] [--path <dir>] [--source <skill id>]
@@ -89,10 +89,26 @@ function printList(view) {
 function printCheck(check) {
   console.log(check.items.length ? `${plural(check.items.length, "drift item")}:` : "No drift: the disk matches the DB.");
   for (const item of check.items) {
+    if (item.kind === "deep-section") {
+      printDeepSection(item);
+      continue;
+    }
     const where = "copyId" in item ? item.copyId : item.kind === "gone" ? `${item.skillId}  (its folder left its repo's main branch)` : `${item.installId} ${item.box}:${item.path}`;
     console.log(`  ${item.kind.padEnd(10)} ${where}  fix: ${item.fix.join(" or ")}`);
   }
+  const asShipped = check.asShipped ?? [];
+  if (asShipped.length) console.log(`Kept as upstream ships them (c226), so no drift, ${plural(asShipped.length, "skill")} with a deep section the first part never names:`);
+  for (const item of asShipped) printDeepSection(item);
   if (check.offline.length) console.log(`Offline, showing their last good scan: ${check.offline.join(", ")}`);
+}
+
+function printDeepSection(item) {
+  const count = n => n.toLocaleString("en-US");
+  const owner = item.owner.kind === "owner" ? "owner" : item.owner.id;
+  const from = item.upstream ? `upstream ${item.upstream}` : `owner ${owner}`;
+  console.log(`  deep-section ${item.box}:${item.file}  (${from}, last commit ${item.commit?.slice(0, 9) ?? "none"})`);
+  for (const section of item.sections) console.log(`      "${section.heading}" starts at character ${count(section.offset)}, and the first ${count(item.readChars)} characters never name it`);
+  if (!item.upstream) console.log("      fix: name each heading in the file's first paragraph, then run sw skills scan --wait");
 }
 
 function printMoveCheck(check) {
@@ -149,8 +165,11 @@ async function main(argv) {
   switch (command) {
     case "list":
       return out(await call("GET", "/api/skills"), printList);
-    case "check":
-      return out(await call("GET", "/api/skills/check"), printCheck);
+    case "check": {
+      const check = await call("GET", "/api/skills/check");
+      out(check, printCheck);
+      return check.items.length ? 1 : 0;
+    }
     case "apply":
       return out(await call("POST", "/api/skills/apply", { dryRun: values["dry-run"] === true }), printApply);
     case "scan": {

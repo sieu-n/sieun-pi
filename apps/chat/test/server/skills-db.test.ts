@@ -399,6 +399,57 @@ test("a skill deleted from its repo's main branch shows as gone while an old clo
   assert.deepEqual(db.check().items, [], "the old clone's folder, now with no row, is no drift either");
 });
 
+test("a long skill with a section its first part never names is a deep-section item with its file, heading, offset and commit, until the first part names it", t => {
+  const { fixture, db, scan } = rig(t);
+  const source = join(fixture.home, "src/tools");
+  const file = join(source, ".agents/skills/long-guide/SKILL.md");
+  const steps = Array.from({ length: 160 }, (_, i) => `${i + 1}. Check item ${i + 1} of the release list before you go on.`).join("\n");
+  const long = (intro: string) => `---\nname: long-guide\ndescription: Use when you test the read length.\n---\n\n# long-guide\n\n${intro}\n\n## Steps\n\n${steps}\n\n## Rollback\n\nNever roll back by hand.\n`;
+  const commit = (text: string): string => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    execFileSync("git", ["-C", source, "add", "-A"]);
+    execFileSync("git", ["-C", source, "-c", "user.name=fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "-m", "long-guide"]);
+    return execFileSync("git", ["-C", source, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  };
+  const unnamed = long("Follow the steps.");
+  const sha = commit(unnamed);
+  scan();
+  const items = db.check().items;
+  assert.deepEqual(items.map(i => i.kind), ["deep-section"], JSON.stringify(items));
+  const item = items[0]!;
+  if (item.kind !== "deep-section") return;
+  assert.deepEqual(
+    { file: item.file, copyId: item.copyId, skillId: item.skillId, owner: item.owner, sections: item.sections, commit: item.commit },
+    { file, copyId: `${BOX}:${dirname(file)}`, skillId: "git:tools/.agents/skills/long-guide", owner: { kind: "owner" }, sections: [{ heading: "Rollback", offset: unnamed.indexOf("## Rollback") }], commit: sha },
+  );
+  assert.ok(item.sections[0]!.offset > item.readChars);
+  assert.equal(db.view(IDLE).counts.drift, 1);
+  assert.deepEqual(db.check().asShipped, []);
+  commit(long("Follow the steps. The Rollback section at the end says how to undo a release."));
+  scan();
+  assert.deepEqual(db.check().items, []);
+});
+
+test("a deep section in a file kept as its upstream ships it is listed apart and is no drift", t => {
+  const dir = mkdtempSync(join(tmpdir(), "skills-db-shipped-"));
+  const db = new SkillsDb({ file: join(dir, "chat.sqlite"), box: BOX, home: "/home/x", piHostPrompt: null }, { run: async () => [], undo: async () => [] });
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const path = "/Users/o/src/tools/skills/deploy-notes";
+  const at = "2026-11-29T00:00:00Z";
+  const checkout = { root: "/Users/o/src/tools", remote: "https://example.com/o/tools.git", branch: "main", headAt: at, upstreamAt: at, behind: 0, fetchedAt: at, tracked: true, dirty: 0, unpushed: 0 };
+  const deep = { ...macCopy(path), source: "repo", checkout, skillMd: `${path}/SKILL.md`, deepSections: { readChars: 6000, sections: [{ heading: "Rollback", offset: 9000 }] }, lastSha: "abc1234" };
+  db.ingest(macScan("2026-11-30T00:00:00Z", [{ ...deep, asShipped: "https://example.com/deploy-notes" }]));
+  assert.deepEqual(db.check().items, []);
+  assert.deepEqual(db.check().asShipped.map(i => [i.file, i.upstream, i.sections[0]!.heading]), [[`${path}/SKILL.md`, "https://example.com/deploy-notes", "Rollback"]]);
+  db.ingest(macScan("2026-11-30T01:00:00Z", [deep]));
+  assert.deepEqual(db.check().items.map(i => i.kind === "deep-section" && [i.file, i.commit]), [[`${path}/SKILL.md`, "abc1234"]]);
+  assert.deepEqual(db.check().asShipped, []);
+});
+
 test("adopting a new skill's source also adopts the links that point at it, so one adopt leaves no drift", async t => {
   const { fixture, db, scan } = rig(t);
   scan();

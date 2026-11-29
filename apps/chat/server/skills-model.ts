@@ -8,7 +8,7 @@
  */
 import { basename, relative } from "node:path";
 import {
-  SKILL_RUNTIMES, THREAD_KINDS, type ApplyStep, type CopyRole, type DriftItem, type InstallState, type SkillOwner, type SkillRuntime, type SkillSight,
+  SKILL_RUNTIMES, THREAD_KINDS, type ApplyStep, type CopyRole, type DeepSectionItem, type DriftItem, type InstallState, type SkillOwner, type SkillRuntime, type SkillSight,
   type SkillSource, type SkillThresholds, type SkillTreeNode, type SkillUse30d, type SkillVerdictRow, type ThreadKind,
 } from "../web/src/lib/api/shared/skills.ts";
 
@@ -43,6 +43,14 @@ export type FactCopy = {
   pythonImport: string | null;
   deadRefs: string[];
   text: string | null;
+  /**
+   * The `##` sections past the scanner's read length that the file's first part never names (scripts/skills-inventory.py `deep_sections`),
+   * the last commit that changed the SKILL.md, and the upstream URL of a file that is byte for byte what its upstream ships. A row an
+   * older scanner or server stored has none of the three.
+   */
+  deepSections?: { readChars: number; sections: { heading: string; offset: number }[] } | null;
+  lastSha?: string | null;
+  asShipped?: string | null;
 };
 
 export type BoxSettings = {
@@ -90,6 +98,16 @@ const flags = (value: unknown): Record<string, boolean> =>
 const isRuntime = (value: string): value is SkillRuntime => (SKILL_RUNTIMES as readonly string[]).includes(value);
 const isKind = (value: string): value is ThreadKind => (THREAD_KINDS as readonly string[]).includes(value);
 
+function parseDeepSections(raw: unknown): FactCopy["deepSections"] {
+  if (!isObject(raw) || !Array.isArray(raw.sections)) return null;
+  const readChars = num(raw.readChars);
+  const sections = raw.sections.filter(isObject).flatMap(s => {
+    const [heading, offset] = [str(s.heading), num(s.offset)];
+    return heading && offset !== null ? [{ heading, offset }] : [];
+  });
+  return readChars !== null && sections.length ? { readChars, sections } : null;
+}
+
 function parseCopy(raw: Json): FactCopy | null {
   const box = str(raw.box);
   const path = str(raw.path);
@@ -110,6 +128,7 @@ function parseCopy(raw: Json): FactCopy | null {
     bytes: num(raw.skillMdBytes) ?? (num(raw.files) === 1 ? num(raw.sizeBytes) : typeof raw.text === "string" ? Buffer.byteLength(raw.text) : null), folderBytes: num(raw.sizeBytes), files: num(raw.files),
     mtime: str(raw.mtime), skillMd: str(raw.skillMd), checkout, dmi: raw.disableModelInvocation === true, pythonImport: str(raw.pythonImport),
     deadRefs: strings(raw.deadRefs), text: typeof raw.text === "string" ? raw.text : null,
+    deepSections: parseDeepSections(raw.deepSections), lastSha: str(raw.lastSha), asShipped: str(raw.asShipped),
   };
 }
 
@@ -440,7 +459,34 @@ export function goneSkills(skills: readonly SkillRecord[], copies: readonly Copy
   });
 }
 
-/** What `sw skills check` lists: folders with no row, rows whose git source is gone, and installs the disk does not match. */
+/**
+ * The deep-section findings: each skill a git repo of ours holds whose source SKILL.md has `##` sections past the read length that its
+ * first part never names. A fresh agent reads a long SKILL.md only through its first 6,000 to 9,000 characters (the measurements stand
+ * beside READ_CHARS in scripts/skills-inventory.py), so a rule in such a section reaches nobody. A copy in a stale checkout is an old clone
+ * no runtime loads. A file kept as its upstream ships it is listed apart, since c226 forbids editing it. A package's skill and a local
+ * folder no repo holds are left out: nobody of us commits their text, and on 11-30 the one local hit was ~/.codex/skills/gitbutler on the
+ * Mac, which a tool installed.
+ */
+export function deepSections(copies: readonly CopyFact[], roles: ReadonlyMap<string, CopyRole>, skills: readonly SkillRecord[]): { ours: DeepSectionItem[]; asShipped: (DeepSectionItem & { upstream: string })[] } {
+  const byId = new Map(skills.map(skill => [skill.id, skill]));
+  const out: ReturnType<typeof deepSections> = { ours: [], asShipped: [] };
+  for (const c of copies) {
+    const skill = byId.get(c.key);
+    if (!c.deepSections || !c.skillMd || c.stale || roles.get(copyId(c)) !== "source" || skill?.source.kind !== "git") continue;
+    const item: DeepSectionItem = {
+      kind: "deep-section", copyId: copyId(c), skillId: skill.id, box: c.box, path: c.path, name: skill.name, owner: skill.owner, file: c.skillMd,
+      readChars: c.deepSections.readChars, sections: c.deepSections.sections, commit: c.lastSha ?? null, fix: ["check"],
+    };
+    if (c.asShipped) out.asShipped.push({ ...item, upstream: c.asShipped });
+    else out.ours.push(item);
+  }
+  return out;
+}
+
+/**
+ * What `sw skills check` lists: folders with no row, rows whose git source is gone, installs the disk does not match, and our skills with a
+ * deep section their first part never names.
+ */
 export function drift(copies: readonly CopyFact[], roles: ReadonlyMap<string, CopyRole>, installs: readonly InstallRecord[], states: ReadonlyMap<string, InstallState>, skills: readonly SkillRecord[]): DriftItem[] {
   const items: DriftItem[] = [];
   for (const c of copies) {
@@ -457,6 +503,7 @@ export function drift(copies: readonly CopyFact[], roles: ReadonlyMap<string, Co
     if (state.kind === "missing" || state.kind === "wrong-link" || state.kind === "behind") items.push({ kind: state.kind, ...base, fix: ["apply", "remove"] });
     else if (state.kind === "changed") items.push({ kind: "changed", ...base, changedLines: state.changedLines, fix: ["adopt", "remove"] });
   }
+  items.push(...deepSections(copies, roles, skills).ours);
   return items;
 }
 
