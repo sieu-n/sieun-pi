@@ -11,7 +11,7 @@ from unittest.mock import patch
 from fixture_isolation import isolate_test_module
 from test_core import A, B, CFG, KEY, NOW, TERMS_BODY, state_v2
 from test_scheduler import P, acct
-from vend.pool import base, registry, vending
+from vend.pool import base, registry, usage, vending
 
 
 def setUpModule():
@@ -238,7 +238,7 @@ class ProbeEvidence(unittest.TestCase):
 
     def test_automatic_probe_keeps_rejected_token_refusal(self):
         prov, sent, lines = self.probe(base.OAUTH_OFF, 401)
-        self.assertEqual(sent, [base.PROBE_URL])
+        self.assertEqual(sent, [base.PROFILE_URL, base.PROBE_URL])
         self.assertEqual(lines, ["b@x: token rejected (401)"])
         self.assertEqual(prov["cooldown_reasons"]["b"], base.TOKEN_REJECTED)
 
@@ -303,6 +303,86 @@ class ProbeEvidence(unittest.TestCase):
             lines = vending.probe_accounts([B, A], {"b": base.OAUTH_OFF, "a": base.OAUTH_OFF}, CFG, NOW)
         self.assertEqual(lines, ["a@x: token rejected (401)"])
         self.assertIn(("probe_lock_busy", {"account": "b@x"}), logged)
+
+
+class OrganizationRefusalCheck(unittest.TestCase):
+    """An account refused for its organization is asked for its profile, and for count_tokens only once the profile
+    names no reason. 11-28 to 11-29: one count_tokens probe a minute per refused account, each a 403, armed the lock
+    Anthropic's edge puts on a token's usage reads after three 403s (claude-virev7: 104 probes, then a 429 on its
+    first usage read)."""
+
+    def check(self, subscription, probe):
+        state = state_v2(cooldowns={"b": NOW + 600})
+        prov = state["providers"][P]
+        prov["cooldown_reasons"] = {"b": base.OAUTH_OFF}
+        probes, logged, saved = [], [], []
+
+        def answer(token, infer=False, timeout=None):
+            probes.append(token)
+            return probe
+
+        def update(provider, account_id, change):
+            rec = {}
+            saved.append(rec)
+            return change(rec)
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(registry, "load_state", return_value=state))
+            stack.enter_context(patch.object(base.KeychainAdapter, "read", return_value={
+                "accessToken": "fixture", "expiresAt": (NOW + 3600) * 1000}))
+            stack.enter_context(patch.object(usage, "read_subscription", return_value=subscription))
+            stack.enter_context(patch.object(base, "anthropic_probe", side_effect=answer))
+            stack.enter_context(patch.object(base, "Flock", lambda *a, **k: contextlib.nullcontext()))
+            stack.enter_context(patch.object(base, "update_account", side_effect=update))
+            stack.enter_context(patch.object(base, "save_json"))
+            stack.enter_context(patch.object(base, "log", side_effect=lambda e, **kw: logged.append((e, kw))))
+            lines = vending.probe_accounts([B], {"b": base.OAUTH_OFF}, CFG, NOW)
+        return prov, probes, lines, logged, saved
+
+    def test_while_the_profile_names_the_reason_the_account_stays_refused_and_gets_no_count_tokens_probe(self):
+        for subscription, block in (
+                ({"organizationType": "claude_max", "status": "past_due", "seatTier": None}, "unpaid"),
+                ({"organizationType": "claude_free", "status": "canceled", "seatTier": None}, "canceled"),
+                ({"organizationType": "claude_team", "status": "active", "seatTier": "unassigned"}, "no_seat")):
+            with self.subTest(block=block):
+                prov, probes, lines, logged, saved = self.check(subscription, base.ProbeAccepted())
+                self.assertEqual(probes, [])
+                self.assertEqual(lines, [f"b@x: {base.OAUTH_OFF} (profile: {block})"])
+                self.assertEqual((prov["cooldown_reasons"]["b"], prov["cooldowns"]["b"]), (base.OAUTH_OFF, NOW + CFG["refused_cooldown_sec"]))
+                self.assertEqual([{k: v for k, v in rec["subscription"].items() if k != "at"} for rec in saved], [subscription])
+                self.assertNotIn("probe_fallback", [e for e, _ in logged])
+
+    def test_a_paid_account_returns_in_the_same_run_that_reads_its_profile_as_paid(self):
+        paid = {"organizationType": "claude_max", "status": "active", "seatTier": None}
+        prov, probes, lines, logged, _ = self.check(paid, base.ProbeAccepted())
+        self.assertEqual(probes, ["fixture"])
+        self.assertEqual(lines, ["b@x: accepted again"])
+        self.assertNotIn("b", prov["cooldowns"])
+        self.assertNotIn("b", prov["cooldown_reasons"])
+        self.assertIn(("probe_return", {"account": "b@x", "was": base.OAUTH_OFF}), logged)
+        self.assertIn(("probe_fallback", {"account": "b@x", "why": "the profile names no reason"}), logged)
+
+    def test_a_profile_that_cannot_be_read_falls_back_to_the_count_tokens_probe_and_says_so(self):
+        for probe, line in ((base.ProbeAccepted(), "b@x: accepted again"), (base.ProbeRefused(base.OAUTH_OFF), f"b@x: {base.OAUTH_OFF}")):
+            with self.subTest(probe=probe):
+                prov, probes, lines, logged, saved = self.check(None, probe)
+                self.assertEqual((probes, lines, saved), (["fixture"], [line], []))
+                self.assertIn(("probe_fallback", {"account": "b@x", "why": "the profile read failed or has another shape"}), logged)
+
+    def test_an_account_refused_for_another_reason_is_probed_as_before(self):
+        state = state_v2(cooldowns={"b": NOW + 600})
+        state["providers"][P]["cooldown_reasons"] = {"b": base.TOKEN_REJECTED}
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(registry, "load_state", return_value=state))
+            stack.enter_context(patch.object(base.KeychainAdapter, "read", return_value={
+                "accessToken": "fixture", "expiresAt": (NOW + 3600) * 1000}))
+            profile = stack.enter_context(patch.object(usage, "read_subscription"))
+            stack.enter_context(patch.object(base, "anthropic_probe", return_value=base.ProbeAccepted()))
+            stack.enter_context(patch.object(base, "Flock", lambda *a, **k: contextlib.nullcontext()))
+            stack.enter_context(patch.object(base, "save_json"))
+            stack.enter_context(patch.object(base, "log"))
+            self.assertEqual(vending.probe_accounts([B], {"b": base.TOKEN_REJECTED}, CFG, NOW), ["b@x: accepted again"])
+        profile.assert_not_called()
 
 
 if __name__ == "__main__":

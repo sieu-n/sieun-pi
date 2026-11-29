@@ -488,9 +488,40 @@ def probe_failed_reads(ids):
     probe_accounts(accounts, prov.get("cooldown_reasons") or {}, cfg, now)
 
 
+def plan_check(a, token):
+    """What Anthropic's profile says about an account refused for its organization: the reason it still names
+    (base.plan_block), or None when it names none or cannot be read, which sends the count_tokens probe as before.
+    The profile answers 200 for a refused account, where each count_tokens probe answers 403, and three 403s on
+    one token from one address make Anthropic's edge answer that token's usage reads 429 for an hour. From 11-28
+    (3856bfd34) the sampler sent each refused account one count_tokens probe a minute, 12,928 in 48 h, so the
+    first usage read of a refused account from this box got the edge's 429 in place of Anthropic's own 403
+    (11-29: claude-virev7 after 104 probes; ~/work/p449-429-cause/C.md). Keeps the profile's answer on the
+    index record, which the Accounts row reads."""
+    from . import usage
+    subscription = usage.read_subscription(token)
+    block = base.plan_block(subscription)
+    if block is None:
+        base.log("probe_fallback", account=a.label,
+                 why="the profile names no reason" if subscription else "the profile read failed or has another shape")
+    if subscription:
+        def change(rec):
+            if {k: v for k, v in (rec.get("subscription") or {}).items() if k != "at"} == subscription:
+                return False
+            rec["subscription"] = {**subscription, "at": int(time.time() * 1000)}
+            return True
+        try:
+            with base.index_lock("anthropic"):
+                base.update_account("anthropic", a.id, change)
+        except TimeoutError:
+            pass
+    return block
+
+
 def probe_accounts(accounts, reasons, cfg, now):
     """Probe each account, cool a refused one down and free one accepted again.
-    Logs one probe event and returns its lines."""
+    Logs one probe event and returns its lines. An account refused for its organization is asked for its
+    profile first (plan_check): while the profile names the reason it stays refused and gets no count_tokens
+    probe, and once the profile names none, or cannot be read, the count_tokens probe decides in the same run."""
     lines = []
     for a in accounts:
         if a.needs_reauth:
@@ -503,7 +534,9 @@ def probe_accounts(accounts, reasons, cfg, now):
             continue
         prov = registry.load_state()["providers"]["anthropic"]
         expected = (reasons.get(a.id), prov["cooldowns"].get(a.id))
-        result = base.anthropic_probe(creds["accessToken"], infer=expected[0] == base.NEEDS_TERMS)
+        block = plan_check(a, creds["accessToken"]) if expected[0] == base.OAUTH_OFF else None
+        result = (base.ProbeRefused(base.OAUTH_OFF) if block
+                  else base.anthropic_probe(creds["accessToken"], infer=expected[0] == base.NEEDS_TERMS))
         if isinstance(result, base.ProbeUnavailable):
             continue
         try:
@@ -517,9 +550,11 @@ def probe_accounts(accounts, reasons, cfg, now):
             # m02-pi-pool-sample job from 11-25 04Z to 11-26 and dropped every probe after the busy account.
             base.log("probe_lock_busy", account=a.label)
             continue
-        if changed:
-            message = result.reason if isinstance(result, base.ProbeRefused) else "accepted again"
-            lines.append(f"{a.label}: {message}")
+        if changed and isinstance(result, base.ProbeRefused):
+            lines.append(f"{a.label}: {result.reason}" + (f" (profile: {block})" if block else ""))
+        elif changed:
+            lines.append(f"{a.label}: accepted again")
+            base.log("probe_return", account=a.label, was=expected[0])
     base.log("probe", results=lines)
     return lines
 
