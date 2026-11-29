@@ -149,7 +149,7 @@ export function seedFixture(host: FixtureHost, dataDir: string, now = Date.now()
   // A duty run's thread, filed under the AI harness VP: a job, not a DM.
   const dutyAt = at(1);
   const uptimeDuty = host.addThread({ id: ids.uptimeDuty, name: `Relay uptime duty ${runStamp(dutyAt)}`, createdAt: dutyAt });
-  agentMsg(uptimeDuty, 1, ids.harness, "duty d1", "# The Relay uptime duty of AI harness developer environment VP\n\nkeep relay uptime healthy\nThe canary relay answers every minute.\n\n## This run's lights\n- red   relay up pct: 97.2 (target at least 99)\n\nYou decide what this needs. End with a report of at most 3 lines.", dutyAt);
+  agentMsg(uptimeDuty, 1, ids.harness, "duty d1", "You are the duty job of the chat \"AI harness developer environment VP\". Uptime measured 97.2% against a target of at least 99%. Find the cause and fix it, then report in at most 3 lines.", dutyAt);
   assistant(uptimeDuty, 1, [{ type: "text", text: "Uptime dipped while the Mac slept for 41 minutes. Nothing to fix on this box; the next run should meet the target." }], dutyAt + 0.2 * HOUR);
 
   // A root chat the owner opened and never named, with a job of its own: neither is an agent, and the chat stays in the sidebar's solo group.

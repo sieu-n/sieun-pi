@@ -107,7 +107,7 @@ test("a duty thread names its duty and the brief it was given, and shares its ch
   assert.deepEqual(c.identity.duty, { chat: agents.harness, id: "d1", name: "Relay uptime" });
   assert.equal(c.identity.purpose?.from.id, agents.harness);
   assert.equal(c.identity.purpose?.via, "duty d1");
-  assert.match(c.identity.purpose?.text ?? "", /^# The Relay uptime duty of AI harness developer environment VP\n/);
+  assert.match(c.identity.purpose?.text ?? "", /^You are the duty job/);
   assert.equal(c.board?.chat, agents.harness);
   assert.equal(c.board?.own, false);
   assert.deepEqual(c.swarm.dutiesOf, { id: agents.harness, name: "AI harness developer environment VP" }, "the Duties tab links the agent that holds them");
