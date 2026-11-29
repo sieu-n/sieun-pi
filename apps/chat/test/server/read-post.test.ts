@@ -54,6 +54,19 @@ describe("an agent's read_post on the fixture server", () => {
     assert.match(react.body.error!, /is no agent's comm thread or work thread; call set_emoji from the agent's own thread\./);
   });
 
+  test("a post in a channel the agent is not in answers the cause and the search that reaches it, and that search lists every post there", async () => {
+    // On 11-30 three blind jobs made 7 read_post calls on a channel their agent was not in, each answered "is not in room".
+    const posts = s.app.agentStore.postsOf("ch_general").filter(p => p.deletedAt === undefined);
+    const answer = await read(`ch_general/${posts[0]!.id}`);
+    assert.equal(answer.status, 404, JSON.stringify(answer.body));
+    assert.equal(answer.body.error, `Crawler VP is not a member of #general, so read_post cannot open ch_general/${posts[0]!.id}: it reads only the agent's DM ` +
+      `${s.app.agents.record(agents.crawler)!.room} and the rooms the agent is in. search_messages with in: "ch_general" reaches that room's posts, query "*" lists them all, and full: true prints the text a snippet cuts off.`);
+    const listed = await s.get<{ total: number; hits: { messageId: string }[] }>("/api/search?q=*&in=ch_general&limit=100");
+    assert.deepEqual(listed.hits.map(hit => hit.messageId).sort(), posts.map(p => p.id).sort(), "the search the sentence names lists every post of the channel");
+    const react = await s.send<{ error?: string }>("POST", `/api/threads/${encodeURIComponent(comm)}/reactions`, { message: `ch_general/${posts[0]!.id}`, emoji: "👀", on: true });
+    assert.match(react.body.error!, /is not in room ch_general; name a post in its DM/, "a tool that writes keeps the old sentence");
+  });
+
   test("an unknown post, a missing id and a thread that is no agent's answer one sentence each", async () => {
     for (const [answer, status] of [[await read("p9999"), 404], [await read(undefined), 400], [await read("p1", "no-such-thread"), 404]] as const) {
       assert.equal(answer.status, status, JSON.stringify(answer.body));

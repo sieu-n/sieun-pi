@@ -1031,7 +1031,17 @@ export class App {
     const slash = message.indexOf("/");
     const room = (slash < 0 ? comm?.room ?? record.room : message.slice(0, slash).trim()) as RoomId;
     const roomThread = room === record.room ? this.agents.roomThread(record) : this.groups.row(room) ? record.comm?.[room] : undefined;
-    if (!roomThread) throw new ReactionError(404, `${record.name} is not in room ${room}; name a post in its DM ${record.room} or in a channel it is in, such as ${record.room}/p12.`);
+    if (!roomThread) {
+      // A read names the cause and the read that works. read_post opens a post through the agent's own comm thread for the room, which only
+      // a member has, while search_messages reads the index of every room's posts, as the owner's Cmd K does. On 11-30 three blind jobs made
+      // 7 read_post calls on a channel their agent was not in, each answered "is not in room" (~/work/p454-ask-definition/p454-job-history-tools/after).
+      const row = this.groups.row(room);
+      if (read && row && !row.members.some(m => m.agent === record.id)) {
+        throw new ReactionError(404, `${record.name} is not a member of #${row.name}, so ${tool} cannot open ${message}: it reads only the agent's DM ${record.room} and the rooms the agent is in. ` +
+          `search_messages with in: "${room}" reaches that room's posts, query "*" lists them all, and full: true prints the text a snippet cuts off.`);
+      }
+      throw new ReactionError(404, `${record.name} is not in room ${room}; name a post in its DM ${record.room} or in a channel it is in, such as ${record.room}/p12.`);
+    }
     return { record, room, via: slash < 0 && own ? thread : roomThread, id: message.slice(slash + 1) };
   }
 
