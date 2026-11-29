@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { card, grid, jobsOf, listAgents, openAgents, type Agent, type JobRow } from "./helpers.ts";
+import { card, grid, jobsOf, listAgents, openAgents, roomOf, uniqueName, type Agent, type JobRow } from "./helpers.ts";
 
 // Chrome drops in-flight dev-server loads with ERR_NETWORK_CHANGED when the box's interfaces change, so one rerun covers that.
 test.describe.configure({ retries: 1 });
@@ -90,21 +90,28 @@ test("the agent's page shows its host, home directory, board and memory, and eac
 });
 
 test("the page header names the agent once with its state, model, Message and a menu", async ({ page, request }) => {
-  const chat = (await listAgents(request)).find((agent) => agent.kind === "chat" && agent.model);
-  test.skip(!chat, "no chat with a model on this server");
-  await openAgents(page);
-  await page.goto(`/#/agents/${chat!.id}`);
-  await expect(panel(page)).toBeVisible();
-  await expect(panel(page).getByRole("heading", { name: chat!.name, exact: true, level: 1 })).toHaveCount(1);
-  await expect(panel(page).locator(".identity .line")).toHaveText({ working: "Working", sleeping: "Waiting", failed: "Failed", idle: "Idle" }[chat!.status]);
-  const toolbar = panel(page).getByRole("toolbar", { name: "Agent actions" });
-  await expect(toolbar.locator(".model")).toContainText(chat!.model!.label);
-  await expect(toolbar.getByRole("button", { name: "Message" })).toBeVisible();
-  await toolbar.getByRole("button", { name: `Actions for ${chat!.name}` }).click();
-  const expected = [...(chat!.status === "working" || chat!.status === "sleeping" ? ["Stop"] : []), "Archive"];
-  for (const label of expected) await expect(page.getByRole("menu").getByRole("menuitem", { name: label })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("menu")).toHaveCount(0);
+  // The spec owns its agent: the newest listed one is often another spec's, which that spec archives while this one runs, and an
+  // archived agent's header has Unarchive in place of Message.
+  const created = await request.post("/api/agents", { data: { name: uniqueName("spec header"), test: true } });
+  expect(created.ok()).toBeTruthy();
+  const chat = (await created.json()) as Agent;
+  try {
+    await openAgents(page);
+    await page.goto(`/#/agents/${chat.id}`);
+    await expect(panel(page)).toBeVisible();
+    await expect(panel(page).getByRole("heading", { name: chat.name, exact: true, level: 1 })).toHaveCount(1);
+    await expect(panel(page).locator(".identity .line")).toHaveText({ working: "Working", sleeping: "Waiting", failed: "Failed", idle: "Idle" }[chat.status]);
+    const toolbar = panel(page).getByRole("toolbar", { name: "Agent actions" });
+    await expect(toolbar.locator(".model")).toContainText(chat.model!.label);
+    await expect(toolbar.getByRole("button", { name: "Message" })).toBeVisible();
+    await toolbar.getByRole("button", { name: `Actions for ${chat.name}` }).click();
+    const expected = [...(chat.status === "working" || chat.status === "sleeping" ? ["Stop"] : []), "Archive"];
+    for (const label of expected) await expect(page.getByRole("menu").getByRole("menuitem", { name: label })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  } finally {
+    await request.patch(`/api/c/${roomOf(chat.id)}`, { data: { archived: true } });
+  }
 });
 
 test("a page link opens on its own tab, back returns to the grid and forward opens it again", async ({ page, request }) => {
@@ -184,5 +191,5 @@ test("a new agent's Brief tab shows an empty brief and working memory, a model c
   const comm = panel(page).locator(`li[data-room="${room.id}"]`);
   await expect(comm).toContainText(`Comm thread in #${name}`);
   await expect(comm).toContainText("Archived");
-  await request.patch(`/api/c/${agent.id}`, { data: { archived: true } });
+  expect((await request.patch(`/api/c/${roomOf(agent.id)}`, { data: { archived: true } })).ok()).toBeTruthy();
 });
