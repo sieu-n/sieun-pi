@@ -17,6 +17,7 @@ import { live, UNCHANGED } from "./live.svelte.ts";
 import { answerTag } from "./shared/answer-tag.ts";
 import { ReadAhead, type Ahead } from "./read-ahead.ts";
 import { HELLO_BUCKET_CACHE, HeldList, keepBuckets, keptLists, OLD_RECORD } from "./hello-keep.ts";
+import { Burst } from "./list-burst.ts";
 import { mergeBuckets, untimed, type Timed } from "./shared/hello-buckets.ts";
 import { boardAfterDelta, boardKey, boardsParam } from "./shared/board-delta.ts";
 import { SvelteMap } from "svelte/reactivity";
@@ -355,6 +356,14 @@ const upsert = (list: AgentSummary[], next: AgentSummary): AgentSummary[] =>
 const withStatus = <T extends { status: RunStatus }>(list: T[], item: T | undefined, status: RunStatus): T[] =>
   item && item.status !== status ? list.map(x => (x === item ? { ...x, status } : x)) : list;
 
+/**
+ * The longest a row from a `job` or `conversation` event waits for the lists' next build while such events keep coming
+ * (`Global.settleSoon`). One build of both lists at 5,000 rows each, with the redraw it starts, took 12 to 33 ms in list-burst.spec.ts on
+ * 11-29 (us-metal02, load 220 to 300), which is a frame or more: with a build at each frame a post inside a burst of 2,005 events showed
+ * 180, 209 and 947 ms after the burst began, and with this wait 58 to 78 ms in 5 of 6 runs (355 ms in one, 1 to 8 builds).
+ */
+const LIST_BUILD_GAP_MS = 100;
+
 const indexBy = <T extends { id: string }>(list: readonly T[]): Map<string, T> => new Map(list.map(item => [item.id, item]));
 /** The server's order of the job list (threads.ts `newestFirst`), which a hello's merged buckets keep. */
 const newestFirst = (a: AgentSummary, b: AgentSummary): number => b.updatedAt - a.updatedAt;
@@ -407,6 +416,69 @@ class Global {
    */
   private parts: { hello: Extract<LiveEvent, { type: "hello" }>; left: number; jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[] } | undefined;
 
+  /** The job and conversation rows that events changed since the lists were last built (list-burst.ts). */
+  private readonly jobBurst = new Burst<AgentSummary>("first");
+  private readonly conversationBurst = new Burst<ConversationSummary>("last");
+  /** Whether a build of the lists is on its way (`settleSoon`). */
+  private settling = false;
+  /** What runs after each build of the lists from a burst (`onSettled`). */
+  private readonly settled = new Set<() => void>();
+
+  /**
+   * Builds the lists with the rows that `job`, `job_removed` and `conversation` events brought since the last build, each list once, then
+   * reads the live jobs ahead and tells what follows the lists, as each event did on its own until 11-29.
+   */
+  settle(): void {
+    if (!this.jobBurst.size && !this.conversationBurst.size) return;
+    if (this.jobBurst.size) {
+      this.jobs = this.jobBurst.apply(this.jobs);
+      liveJobsAhead(this.jobs);
+    }
+    if (this.conversationBurst.size) this.conversations = this.conversationBurst.apply(this.conversations);
+    for (const listener of this.settled) listener();
+  }
+
+  /** The list events taken so far, which tells a frame whether one came since the frame before it. */
+  private arrived = 0;
+
+  /**
+   * Builds the lists at the first frame with no list event since the frame before it, so a single event shows at the next frame and a
+   * burst is built once it is through. When the events keep coming, it builds `LIST_BUILD_GAP_MS` after the burst's first event. A page
+   * that draws no frames, hidden or behind another window, builds on that timer alone.
+   */
+  private settleSoon(): void {
+    this.arrived += 1;
+    if (this.settling) return;
+    this.settling = true;
+    let frame = 0;
+    const build = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      this.settling = false;
+      this.settle();
+    };
+    const atQuietFrame = (seen: number) => {
+      frame = requestAnimationFrame(() => (this.arrived === seen ? build() : atQuietFrame(this.arrived)));
+    };
+    atQuietFrame(this.arrived);
+    const timer = setTimeout(build, LIST_BUILD_GAP_MS);
+  }
+
+  /** Runs `listener` after each build of the lists from a burst, until the returned function runs. */
+  onSettled(listener: () => void): () => void {
+    this.settled.add(listener);
+    return () => this.settled.delete(listener);
+  }
+
+  /**
+   * This store for a read outside a draw, such as a socket listener's: the rows of the burst go into the lists first, so the read gets
+   * what the last event left. A draw reads the lists as last built and draws again after the next build.
+   */
+  get now(): this {
+    if (!$effect.tracking()) this.settle();
+    return this;
+  }
+
   /** Takes the hello's whole lists, from one message or joined from its parts. */
   private takeHello(event: Extract<LiveEvent, { type: "hello" }>): void {
     this.takeLists(event);
@@ -419,6 +491,9 @@ class Global {
    * in idle time (hello-keep.ts), so this task digests and copies nothing.
    */
   private takeLists(event: Extract<LiveEvent, { type: "hello" }>): void {
+    // The hello's lists are newer than any row an event before it brought.
+    this.jobBurst.clear();
+    this.conversationBurst.clear();
     const last = this.lastHello;
     const jobsChanged = last ? event.partial?.jobs : undefined;
     const conversationsChanged = last ? event.partial?.conversations : undefined;
@@ -492,22 +567,24 @@ class Global {
           roomsAhead();
           break;
         case "job":
-          this.jobs = upsert(this.jobs, event.job);
-          liveJobsAhead(this.jobs);
+          this.jobBurst.put(event.job, this.jobsById);
+          this.settleSoon();
           break;
         case "job_removed":
-          this.jobs = this.jobs.filter(j => j.id !== event.id);
-          liveJobsAhead(this.jobs);
+          this.jobBurst.remove(event.id);
+          this.settleSoon();
           break;
-        case "conversation": {
-          const next = event.conversation;
-          this.conversations = this.conversationsById.has(next.id) ? this.conversations.map(c => (c.id === next.id ? next : c)) : [...this.conversations, next];
+        case "conversation":
+          this.conversationBurst.put(event.conversation, this.conversationsById);
+          this.settleSoon();
           break;
-        }
         case "status": {
           const { conversation: id, status } = event;
           // A split agent's DM status counts its comm thread too, so only its work thread's own status moves the agent's.
           const agent = this.agents.find(a => a.id === id || a.thread === id || (a.room === id && !a.comm?.length));
+          // A status that changes a row, or an agent's, which reads its jobs, goes onto the lists as the events before it left them.
+          const moves = (row: { status: RunStatus } | undefined) => row !== undefined && row.status !== status;
+          if (agent || moves(this.jobBurst.row(id, this.jobsById)) || moves(this.conversationBurst.row(id, this.conversationsById))) this.settle();
           this.agents = withStatus(this.agents, agent, agent ? agentStatusAfter(status, agent.id, this.jobs) : status);
           this.jobs = withStatus(this.jobs, this.jobsById.get(id), status);
           this.conversations = withStatus(this.conversations, this.conversationsById.get(id), status);
@@ -576,16 +653,16 @@ export const agents = {
 export const jobs = {
   get list() {
     global.start();
-    return global.jobs;
+    return global.now.jobs;
   },
   byId(id: AgentId): AgentSummary | undefined {
     global.start();
-    return global.jobsById.get(id);
+    return global.now.jobsById.get(id);
   },
   /** The jobs of one registered agent, nested ones included. */
   of(agent: AgentId): readonly AgentSummary[] {
     global.start();
-    return global.jobsByAgent.get(agent) ?? [];
+    return global.now.jobsByAgent.get(agent) ?? [];
   },
 };
 
@@ -593,11 +670,11 @@ export const jobs = {
 export const conversations = {
   get list() {
     global.start();
-    return global.conversations;
+    return global.now.conversations;
   },
   byId(id: ConversationId): ConversationSummary | undefined {
     global.start();
-    return global.conversationsById.get(id);
+    return global.now.conversationsById.get(id);
   },
 };
 
@@ -1088,7 +1165,7 @@ function jobsAhead(id: ConversationId, items: readonly Item[]): void {
     if (shownJobs.has(job.conversation)) shownJobs.set(job.conversation, { id: job.conversation, at: job.lastAt, status: job.status });
   }
   // A work thread's jobs at every depth, or a job's own subagents, which the page's jobs list names before any pill does.
-  threadJobs = global.jobs.filter(job => !job.archived && (id.includes(":") ? job.parent?.id === id : job.thread === id))
+  threadJobs = global.now.jobs.filter(job => !job.archived && (id.includes(":") ? job.parent?.id === id : job.thread === id))
     .sort((a, b) => b.createdAt - a.createdAt).slice(0, THREAD_JOBS_AHEAD)
     .map(job => ({ id: job.id, at: job.updatedAt, status: job.status }));
   jobsWanted();
@@ -1198,6 +1275,7 @@ export class Timeline {
   private stopWatch: (() => void) | undefined;
   private stopListen: (() => void) | undefined;
   private stopOpen: (() => void) | undefined;
+  private stopSettled: (() => void) | undefined;
   readonly isChannel: boolean;
   readonly isRoom: boolean;
   private readonly sends: Sends;
@@ -1224,10 +1302,12 @@ export class Timeline {
       else if (event.type === "status" && event.conversation === id) this.status = event.status;
       else if (event.type === "queue" && event.conversation === id) this.queue = event.place;
       else if (event.type === "room" && event.room.id === id) void this.refreshHeader();
-      else if (event.type === "agent" || event.type === "job" || event.type === "hello" || event.type === "list_part") this.followBox();
+      else if (event.type === "agent" || event.type === "hello" || event.type === "list_part") this.followBox();
       if (event.type === "hello") this.settle();
     });
     this.stopOpen = live.onOpen(() => this.missed());
+    // A job row that says the box is back may wait in a burst when its event comes, so the lists' next build asks again.
+    this.stopSettled = global.onSettled(() => this.followBox());
     timelinePages.open(id, () => this.showing());
     this.openedFrom = markedUnread.get(id);
     this.opened = opts;
@@ -1566,6 +1646,7 @@ export class Timeline {
     this.stopWatch?.();
     this.stopListen?.();
     this.stopOpen?.();
+    this.stopSettled?.();
     this.sends.close();
     const keep = this.page();
     timelinePages.close(this.id, keep);
