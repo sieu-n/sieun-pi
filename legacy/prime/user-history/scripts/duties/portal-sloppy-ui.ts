@@ -212,7 +212,6 @@ export function railPages(rowsTs: string, catalogTs: string): string[] {
 export interface RunSpec { page: string; fill?: string; label?: RegExp; button: RegExp }
 export const RUN_PAGES: readonly RunSpec[] = [
   { page: "/playground/email-finder", fill: "mrbeast", button: /^Find emails/ },
-  { page: "/dashboard/find-creators", fill: "vegan skincare", button: /^Search\b/ },
   { page: "/dashboard/api/instagram", button: /^Run\b/ },
   { page: "/dashboard/explorer", button: /^Run\b/ },
 ];
