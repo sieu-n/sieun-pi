@@ -136,6 +136,7 @@ export async function testReds({ tests, name, baseline, ...rest }) {
     return error;
   };
   const reds = { ran: tests.length, failedAlone: [], passedAlone: [] };
+  process.stderr.write(`${name}: ${tests.length} test file(s) reach a file changed in ${rest.range}\n`);
   if (!tests.length) return reds;
   const failure = await run(tests, name);
   if (!failure) return reds;
