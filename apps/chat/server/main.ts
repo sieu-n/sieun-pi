@@ -17,12 +17,15 @@ import { projectList } from "./projects.ts";
 import { drain, lingerForwarding, serve, skillsParts, windDown, WRITE_WAIT_MS } from "./http.ts";
 import { seedFixture } from "./fixture/seed.ts";
 import { warmPrompts } from "./agent-prompt.ts";
+import { HeapSampler } from "./heap-report.ts";
 import { WikiEngine } from "./wiki/engine.ts";
 import { WikiPageList } from "./wiki/pages.ts";
 import { boostBeforeStop, DataLock, handOverOnHangup, keepUnitEnv, listening, reclaimMain, startWatchdog, systemdEnv, takeFromStray, tellSystemd } from "./handoff.ts";
 
 const loadedMs = Math.round(performance.now());
 const config = readConfig();
+// The heap sampler starts before the app reads its state, so what the state holds is in its samples (heap-report.ts).
+const heapSampler = config.fixture ? undefined : new HeapSampler();
 const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`);
 onWriteError(log);
 process.on("exit", () => {
@@ -110,6 +113,7 @@ const host = config.fixture ? new FixtureHost() : boxes(config);
 if (config.fixture) seedFixture(host as FixtureHost, config.dataDir, Date.now(), config.box);
 const startAt = performance.now();
 app = new App(config, host, log, { storeUsage });
+app.heapSampler = heapSampler;
 const builtMs = Math.round(performance.now() - startAt);
 const started = await app.start({ loops: false });
 // A fixture server fills its own search index at once, so its first search does not wait for it.

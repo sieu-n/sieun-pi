@@ -54,6 +54,7 @@ import { applyPrefs, withPrefs } from "./sidebar-prefs.ts";
 import { parseLayout } from "../web/src/lib/api/shared/sidebar-layout.ts";
 import { answerTag } from "../web/src/lib/api/shared/answer-tag.ts";
 import { PARTIAL_LISTS, type PartialList } from "../web/src/lib/api/shared/hello-buckets.ts";
+import type { HeapSampler } from "./heap-report.ts";
 import { helloLists, type HelloBase, type HelloLists } from "./hello-lists.ts";
 import { boardDelta, boardKey, boardStep, parseBoardsParam } from "../web/src/lib/api/shared/board-delta.ts";
 import { openNotes, openNotesDelta } from "../web/src/lib/api/shared/board-notes.ts";
@@ -144,6 +145,8 @@ export class App {
   readonly queues: QueueWatch;
   readonly searchEngine: SearchEngine;
   private searchStop: () => void = () => {};
+  /** The process's heap sampler, which main.ts starts before anything else allocates (heap-report.ts); GET /api/debug/heap reads it. */
+  heapSampler?: HeapSampler;
   /** api/usage's sums: the usage store's, kept in memory, or the fixture's own. */
   readonly usage: UsageSums;
   private readonly storeUsage?: StoreUsage;

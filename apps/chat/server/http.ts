@@ -38,6 +38,7 @@ import { SkillsDb, SkillsRefused, SkillsStepFailed } from "./skills-db.ts";
 import { fixtureScanner, writeSkillsDbFixture } from "./skills-db-fixture.ts";
 import type { InstallBody } from "../web/src/lib/api/shared/skills.ts";
 import { type ClientVia, clientTimings, LoopStalls, queryOf, RequestLog } from "./request-log.ts";
+import { MemoryLog, memoryNow } from "./heap-report.ts";
 import { StallProfiler } from "../../../packages/pi-host/src/stall-profile.ts";
 import { accountRoutes, PoolError } from "./accounts.ts";
 import { chatDbRoutes } from "./chat-db-routes.ts";
@@ -632,6 +633,11 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     ...chatDbRoutes(() => app.moves, route),
     route("GET", "/api/hosts", async (_r, _p, q) => hostsReport(app.host, app.threads, app.config.box, app.config.socket, app.config.hostsFile, hostsQuery(q))),
     route("GET", "/api/about", async () => aboutReport(app.host, app.config.box, app.config.dataDir)),
+    // What holds this process's memory, for a caller on this box only (heap-report.ts): its numbers now and its live heap by allocating frame.
+    route("GET", "/api/debug/heap", async (req, _p, q) => {
+      if (viaOf(req) === "tailnet" || !app.heapSampler) throw new NotFound("No endpoint GET /api/debug/heap.");
+      return { box: app.config.box, upMin: Math.round(process.uptime() / 60), memory: memoryNow(), ...(await app.heapSampler.top(Math.min(Math.max(Number(q.get("top")) || 30, 1), 200))) };
+    }),
     route("GET", "/api/consoles", async () => consolesReport(app.config.consoles)),
     route("GET", "/api/skills", async (_r, _p, q) => viewAnswer(db, q.get("since"))),
     route("GET", "/api/skills/text", async (_r, _p, q) => textAnswer(db, q.get("since"))),
@@ -706,6 +712,9 @@ export function serve(app: App, parts: SkillsParts = skillsParts(app.config, app
   // A profiler samples the loop every 20 ms, so each stall line names the code that held it; pi-host measured 0.3 s of CPU a minute for it
   // (stall-profile.ts). The fixture and the tests run without it.
   const stalls = new LoopStalls(app.config.fixture ? undefined : new StallProfiler());
+  // A line a minute of what the process holds, beside the request log (heap-report.ts); the fixture and the tests write none.
+  const memory = app.config.fixture ? undefined : new MemoryLog(join(app.config.dataDir, "requests"), app.log);
+  if (memory) void memory.write();
   const server = createServer((req, res) => {
     const target = forwarding.get(server);
     if (target) {

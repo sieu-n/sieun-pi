@@ -9,6 +9,7 @@
 import { appendFile, mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
+import { gcKind, memoryNow } from "./heap-report.ts";
 import type { StallProfiler } from "../../../packages/pi-host/src/stall-profile.ts";
 
 export type TimingSource = "server" | "client";
@@ -40,6 +41,11 @@ export interface RequestTiming {
   late?: number;
   /** On a server line whose `late` is LATE_BY_MS or more, the parts of that stall as `stallCpu`, `stallGc` and `stallBy` give them (`LoopStalls.behind`). */
   lateCpu?: number; lateGc?: number; lateBy?: string;
+  /**
+   * On a server line whose `lateGc` or `stallGc` is GC_NOTE_MS or more: the GC pauses in that stall by kind with their ms, such as
+   * "major 402, minor 9", and the process's heap used, old space and external memory in MB when the stall ended (heap-report.ts).
+   */
+  gcKind?: string; heap?: number; old?: number; ext?: number;
   /** On a server line of GET /api/search, where its handler time went by part, with its pending count and filter size (search-engine.ts `SearchSplit`). */
   split?: Record<string, number>;
   /**
@@ -87,11 +93,11 @@ export interface RequestTiming {
  */
 export class LoopStalls {
   private readonly stalls: Stall[] = [];
-  private readonly gc: { start: number; ms: number }[] = [];
+  private readonly gc: { start: number; ms: number; kind: string }[] = [];
   private last = performance.now();
   private cpu = process.threadCpuUsage();
   private readonly gcObserver = new PerformanceObserver(list => {
-    for (const entry of list.getEntries()) this.gc.push({ start: entry.startTime, ms: entry.duration });
+    for (const entry of list.getEntries()) this.gc.push({ start: entry.startTime, ms: entry.duration, kind: gcKind((entry as unknown as { detail?: { kind?: number } }).detail?.kind) });
   });
   private readonly timer = setInterval(() => this.tick(), 20);
 
@@ -107,7 +113,9 @@ export class LoopStalls {
     const ms = now - from - 20;
     if (ms > 50) {
       const slice = this.profiler?.take(from, now, "");
-      this.stalls.push({ end: now, ms, cpu: (cpu.user + cpu.system - this.cpu.user - this.cpu.system) / 1000, ...(slice ? { by: slice.text.slice(0, STALL_TEXT) } : {}) });
+      // The memory as the stall ends: a GC pause in it reaches the observer a turn later, so every stall keeps it (about 0.1 ms).
+      const { heap, old, ext } = memoryNow();
+      this.stalls.push({ end: now, ms, cpu: (cpu.user + cpu.system - this.cpu.user - this.cpu.system) / 1000, mem: { heap, old, ext }, ...(slice ? { by: slice.text.slice(0, STALL_TEXT) } : {}) });
     }
     this.last = now;
     this.cpu = cpu;
@@ -134,17 +142,29 @@ export class LoopStalls {
    * 99a06e4e7 and a86e5a70a, handlers began 453 and 614 ms late at 23:56:12Z and 23:57:27Z on lines of 0.5 to 14 ms with no stall.
    * A line asks when its response closed; a handler that began and closed in the turn the stall ended asks before the timer ran, and gets none.
    */
-  behind(at: number): { lateCpu: number; lateGc?: number; lateBy?: string } | undefined {
+  behind(at: number): ({ lateCpu: number; lateGc?: number; lateBy?: string } & GcNote) | undefined {
     const stall = this.stalls.findLast(each => each.end - each.ms - 20 <= at && each.end > at - LATE_MS);
     if (!stall || stall.ms < LATE_BY_MS) return undefined;
     const gc = this.gcIn(stall);
-    return { lateCpu: Math.round(stall.cpu), ...(gc ? { lateGc: Math.round(gc) } : {}), ...(stall.by ? { lateBy: stall.by } : {}) };
+    return { lateCpu: Math.round(stall.cpu), ...(gc ? { lateGc: Math.round(gc) } : {}), ...(stall.by ? { lateBy: stall.by } : {}), ...this.gcNote(stall, gc) };
+  }
+
+  private pausesIn(stall: Stall): { ms: number; kind: string }[] {
+    const start = stall.end - stall.ms - 20;
+    return this.gc.filter(pause => pause.start < stall.end && pause.start + pause.ms > start);
   }
 
   /** The GC ms inside a stall. */
   private gcIn(stall: Stall): number {
-    const start = stall.end - stall.ms - 20;
-    return this.gc.filter(pause => pause.start < stall.end && pause.start + pause.ms > start).reduce((sum, pause) => sum + pause.ms, 0);
+    return this.pausesIn(stall).reduce((sum, pause) => sum + pause.ms, 0);
+  }
+
+  /** For a stall with GC_NOTE_MS or more of GC: its pauses by kind, longest first, and the memory the stall ended with. */
+  private gcNote(stall: Stall, gc: number): GcNote {
+    if (gc < GC_NOTE_MS) return {};
+    const kinds = new Map<string, number>();
+    for (const pause of this.pausesIn(stall)) kinds.set(pause.kind, (kinds.get(pause.kind) ?? 0) + pause.ms);
+    return { gcKind: [...kinds].sort((a, b) => b[1] - a[1]).map(([kind, ms]) => `${kind} ${Math.round(ms)}`).join(", "), ...stall.mem };
   }
 
   /** The longest stall that ended after `since` (performance.now()), counting one still running now. */
@@ -165,7 +185,7 @@ export class LoopStalls {
     if (open > 50 && open >= ms) return { stall: open };
     if (!worst) return { stall: 0 };
     const gc = this.gcIn(worst);
-    return { stall: ms, stallCpu: Math.round(worst.cpu), ...(gc ? { stallGc: Math.round(gc) } : {}), ...(worst.by ? { stallBy: worst.by } : {}) };
+    return { stall: ms, stallCpu: Math.round(worst.cpu), ...(gc ? { stallGc: Math.round(gc) } : {}), ...(worst.by ? { stallBy: worst.by } : {}), ...this.gcNote(worst, gc) };
   }
 
   stop(): void {
@@ -179,9 +199,13 @@ export class LoopStalls {
 const LATE_MS = 50;
 /** A line names what ran in the stall its handler began behind from this length on, the `late` the speed duty's target leaves no room for (api-speed.ts). */
 export const LATE_BY_MS = 100;
+/** A line says which kind of GC paused and what the process held from this much GC in its stall on, the pause length the speed duty's target leaves no room for. */
+export const GC_NOTE_MS = 100;
+/** What a line carries beside a long GC pause (`RequestTiming.gcKind`). */
+type GcNote = { gcKind?: string; heap?: number; old?: number; ext?: number };
 
 /** One stall: when it ended, its length and the loop thread's CPU ms in it (performance.now() ms), and the profiler's summary of it. */
-interface Stall { end: number; ms: number; cpu: number; by?: string }
+interface Stall { end: number; ms: number; cpu: number; by?: string; mem?: { heap: number; old: number; ext: number } }
 
 /** A stall's profile summary is cut to this many characters on a request line: 5 functions and a 12-frame stack fit in about 900. */
 const STALL_TEXT = 1_000;
@@ -190,7 +214,7 @@ const STALL_TEXT = 1_000;
  * A server line's longest stall: its ms, the ms of it the loop thread ran on CPU (much less than `stall` means it waited for a core or on a
  * blocking call) and spent in GC, and the functions with the most self time in it and the stack under the top one (pi-host stall-profile.ts).
  */
-export interface StallPart { stall: number; stallCpu?: number; stallGc?: number; stallBy?: string }
+export interface StallPart extends GcNote { stall: number; stallCpu?: number; stallGc?: number; stallBy?: string }
 
 /** A client sample as POST /api/timings takes it; the server names its route. */
 export interface ClientTiming {
