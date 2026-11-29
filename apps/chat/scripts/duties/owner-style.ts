@@ -17,7 +17,10 @@
  *     `blind_asks_unmeasured` count what was left out, and when no set got an answer the metric keeps the value of the newest run in
  *     LAST_RUNS_FILE that measured one (`blind_carried_at`). An answered ask that breaks a rule still fails its note. A set whose runner
  *     broke (a missing module, a spawn error, no summary) measured no reply either: its notes are left out of the share the same way,
- *     `blind_notes_errored` counts them and a `blind_error` item names the error.
+ *     `blind_notes_errored` counts them and a `blind_error` item names the error. A check that reads wording by a word list can fail a
+ *     right reply, so blind-replies.mjs sends each such fail to a reader (natural-checks.mjs `confirmFails`) and the fail counts only when
+ *     the reader says the reply breaks the rule. `blind_checks_cleared` counts the fails the reader passed, and a `blind_cleared` item per
+ *     set quotes each one, so what the reader let through is read by a person and never hidden in the share.
  *   shared_all_pct: of every listed note, the share the shared text still holds, so a later edit that drops one shows.
  *   unsorted_candidates: owner posts of the last day in real rooms that read like style feedback and that neither list names.
  *
@@ -115,7 +118,7 @@ export async function roleText(profile: string): Promise<string> {
 const pct = (part: number, whole: number): number => (whole ? Math.round((1000 * part) / whole) / 10 : 100);
 
 /** One ask of a blind-replies.mjs --out file. */
-export interface AskLine { ask?: string; expect?: string; replies?: string[]; pass?: boolean; unanswered?: boolean }
+export interface AskLine { ask?: string; expect?: string; replies?: string[]; pass?: boolean; unanswered?: boolean; read?: { check: string; by: string; verdict?: string; says?: string }[] }
 /**
  * Whether a blind ask got no model answer before its wait ran out, which is no reply that breaks a rule: on 11-23 at 06:45 KST four sets
  * ended with no reply after about 1,200 s an ask while 3 of 42 accounts took new work and up to 82 sessions waited, and the run stored
@@ -132,8 +135,18 @@ export function askLines(text: string): AskLine[] {
   return text.split("\n").filter(line => line.trim()).map(line => JSON.parse(line) as AskLine).filter(line => line.ask !== undefined);
 }
 
+/**
+ * The word-list fails of a set's asks that the reader passed, one line each with the check, the ask and the reader's last line. From 11-20
+ * to 11-29 a word list failed a right reply in 9 of 49 stored failed asks, and d4 read red for it on 11-26 and 11-29; the fail no longer
+ * counts, and this is where it still shows.
+ */
+export function clearedChecks(lines: readonly AskLine[]): string[] {
+  return lines.flatMap(line => (line.read ?? []).filter(item => item.verdict === "follows")
+    .map(item => `"${item.check}" on "${(line.ask ?? "").replace(/\s+/g, " ").slice(0, 50)}": ${(item.says ?? "").slice(0, 120)}`));
+}
+
 /** One note's blind run as a run's detail file stores it under `blind`; a row from before `unmeasured` holds only its --out file's counts. */
-export interface BlindRow { note?: string; set?: string; out?: string; passed?: number; of?: number; unmeasured?: number; error?: string }
+export interface BlindRow { note?: string; set?: string; out?: string; passed?: number; of?: number; unmeasured?: number; cleared?: number; error?: string }
 /**
  * The notes whose set got an answer and the ones that pass, the notes whose set got none, the notes whose runner broke, and the asks
  * left unmeasured over each set once. A note passes when every answered ask of its set passes. A run that broke read no reply, so its
@@ -185,7 +198,7 @@ export function blindDueAt(note: Note, now: number): boolean {
 }
 
 /** One blind run of a set; answers the count of its ask lines, or an error when the run wrote none. */
-function blindRun(scripts: string, set: string, out: string, server: string): Promise<{ pass: boolean; passed?: number; of?: number; unmeasured?: number; room?: string; agent?: string; error?: string }> {
+function blindRun(scripts: string, set: string, out: string, server: string): Promise<{ pass: boolean; passed?: number; of?: number; unmeasured?: number; cleared?: string[]; room?: string; agent?: string; error?: string }> {
   return new Promise(done => {
     const child = spawn(process.execPath, blindCommand(scripts, set, out, server), { stdio: ["ignore", "ignore", "pipe"] });
     let err = "";
@@ -196,8 +209,9 @@ function blindRun(scripts: string, set: string, out: string, server: string): Pr
       const last = text.trim().split("\n").at(-1);
       const summary = last ? JSON.parse(last) as { room?: string; agent?: string; ask?: string } : undefined;
       if (!summary || summary.ask !== undefined) return done({ pass: false, error: errorLine(err) || "the run wrote no summary" });
-      const count = askCount(askLines(text));
-      done({ pass: count.of > 0 && count.passed === count.of, ...count, room: summary.room, agent: summary.agent });
+      const lines = askLines(text);
+      const count = askCount(lines);
+      done({ pass: count.of > 0 && count.passed === count.of, ...count, cleared: clearedChecks(lines), room: summary.room, agent: summary.agent });
     });
   });
 }
@@ -259,9 +273,10 @@ if (isMain(import.meta.url)) {
         const result = await blindRun(scripts, set, out, server);
         if (result.agent) await archiveAgent(server, result.agent).catch(() => undefined);
         results.set(set, { ...result, out });
+        if (result.cleared?.length) flagged.push({ kind: "blind_cleared", excerpt: `--set ${set}: the reader passed ${result.cleared.length} word-list fail${result.cleared.length === 1 ? "" : "s"}, which count as no miss; read each against his words: ${result.cleared.join("; ")}; ${out}`, sig: `blindread:${set}` });
       }
-      const { out, ...result } = results.get(set)!;
-      blindRows.push({ note: note.id, set, out, ...result });
+      const { out, cleared, ...result } = results.get(set)!;
+      blindRows.push({ note: note.id, set, out, ...result, ...(cleared?.length ? { cleared: cleared.length } : {}) });
       const none = result.unmeasured ? `${result.unmeasured} ask${result.unmeasured === 1 ? "" : "s"} got no model answer in time and ${result.unmeasured === 1 ? "is" : "are"} not measured` : "";
       if (result.error) flagged.push({ kind: "blind_error", excerpt: `${note.id} --set ${set}: the runner broke, so the note is not measured: ${result.error}; fix the runner and run the set again; ${out}`, sig: `blinderr:${note.id}` });
       else if (!result.of && result.unmeasured) flagged.push({ kind: "blind_unmeasured", excerpt: `${note.id} --set ${set}: ${none}; run the set again when a test agent answers within minutes; ${out}`, sig: `blindnone:${note.id}` });
@@ -299,6 +314,7 @@ if (isMain(import.meta.url)) {
     metrics.blind_notes_unmeasured = blind.unmeasured;
     metrics.blind_notes_errored = blind.errored;
     metrics.blind_asks_unmeasured = blind.asksUnmeasured;
+    metrics.blind_checks_cleared = [...new Map(blindRows.map(row => [row.set, row.cleared ?? 0])).values()].reduce((sum, n) => sum + n, 0);
   }
   const notes = (n: number): string => `${n} note${n === 1 ? "" : "s"}`;
   const leftWords = [blind.unmeasured ? `the sets of ${notes(blind.unmeasured)} got no model answer in time` : "", blind.errored ? `the runner broke for ${notes(blind.errored)}` : ""].filter(Boolean).join(" and ");

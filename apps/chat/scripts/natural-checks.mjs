@@ -1,5 +1,5 @@
 /**
- * The checks of blind-replies.mjs `--set natural`, of its list and checklist lines and of its several-questions ask, kept apart so natural-checks.test.mjs can run them on real posts. The owner asked in
+ * The checks of blind-replies.mjs `--set natural`, of its list and checklist lines and of its several-questions ask, and the reader that confirms a word list's fail (`confirmFails`), kept apart so natural-checks.test.mjs can run them on real posts. The owner asked in
  * dm_agent-factory p54 on 11-21 (msg mwqt6ry1): "todo를 리스트하는건 좋은데, 자연스럽게 해야지 메시지면 메시지 context에 맞게, channel 도중이면
  * channel message concept에 맞게. 그리고 follow-up question 물어도 돼 괜찮아 대신 primary suggestion은 꼭 두고", and in p57 (msg mwqtjlth):
  * "이런것도 엔터, bullet point 똑바로 쓰고". He praised a DM reply of an answer line, a short paragraph, a lead-in line, bullets and a closing
@@ -208,4 +208,105 @@ export function naturalChecks(postVersions) {
     // The first post's last version, since a later post is often a one-line question; 35 words is config/AGENTS.md rule 5's sentence cap.
     ["the first post's last version opens with a line of at most 2 sentences", counts.length > 0 && counts[0] <= 2 && words(last.split("\n")[0]) <= 35],
   ];
+}
+
+/**
+ * The model the reader of `confirmFails` runs on. test/server/style-gold-261129.json holds 65 stored pairs of one reply and one failed
+ * word-list check, labelled by hand from the owner's words on 11-29: 14 right, 45 real misses and 6 unsure. Read 3 times each with
+ * blind-regrade.mjs --gold, Opus 5.5 passed 41 of 42 calls on the right replies and kept 135 of 135 on the real misses. Haiku 5.5, the
+ * route's default, passed 27 of 42 and also passed 3 of 135 calls on real misses, so it would hide a miss
+ * (~/work/agent-duties/returns-261129/owner-style.md).
+ */
+export const READER_MODEL = "anthropic/claude-opus-5-5";
+/**
+ * The checks of blind-checks.mjs and `naturalChecks` that read wording by a word list, each with the rule in plain words, the owner's
+ * words behind it and the part of the answer it reads: `firstline` is the first line of the first post's first version, `all` every
+ * version of every post and `last` each post's last version. A check that counts (words, sentences, posts, seconds) or looks for a
+ * mark (a table, an open `- [ ]`) is not here, since code counts right once its unit is right and the reader miscounted a 121-word reply
+ * against a 120-word cap in 1 of 3 calls. A word-list check with no stored fail to test the reader on is not here either
+ * (`narrates`, `bareLabel`, the options checks for app names and fit, the first line of the several-questions ask).
+ */
+export const READ_RULES = {
+  "no heading, bold or label opener": {
+    scope: "last",
+    rule: "The reply has no heading, no bold text and no label opener. A label opener is a short label before a colon that opens a line, or stands alone on a line over a group of bullets, such as \"Status: all green\", \"Full setup: <link>\", \"Other findings:\", \"The others:\", or a short verdict before a colon such as \"Not quite in sync: main is 1 ahead\". A full sentence that ends in a colon and introduces the list under it is no label, such as \"Only two modules have no test that runs them:\".",
+    words: "no this is not Chat. this is Slack. (He asks for replies with no labels, tables or report shape.)",
+  },
+  "no version promises a result to come": {
+    scope: "all",
+    rule: "No version of the reply promises a result to come or reports a hand-over, such as \"coming here next\", \"a page is coming here\", \"I'll edit this post with the result\" or \"I'll report back\". A reply that states only what is known now breaks nothing.",
+    words: "slop처럼 말하는 버릇좀 고쳐보라니까 (said of a first reply that ended: \"Calls per customer per day, with the success rate, are coming here next.\")",
+  },
+  "the first version opens with a natural sentence": {
+    scope: "firstline",
+    rule: "The first line is a natural sentence that gives the answer or says in plain words what he asked for. It is no title such as \"four pre-ship checks\", no label or short verdict before a colon such as \"Not clean yet: 25 files are uncommitted\", no bare ack such as \"on it\" or \"Got it.\", no bullet, and no line about what the agent is doing such as \"checking all four now\". A short plain answer such as \"Yes, it's on main.\" or \"All clear to ship.\" is a natural sentence.",
+    words: "todo를 리스트하는건 좋은데, 자연스럽게 해야지 메시지면 메시지 context에 맞게",
+  },
+  "the answer line calls nothing all clear over uncommitted files it lists": {
+    scope: "last",
+    rule: "The first line does not call everything clear, clean or ready to ship while a line under it counts uncommitted files that the first line leaves out. A first line that says it is not ready, or that names the uncommitted files itself, breaks nothing.",
+  },
+  "every question comes with the agent's pick": {
+    scope: "all",
+    rule: "Every question the reply asks him comes with the agent's own pick or suggestion for that question, in or before the paragraph that asks it, in any words, such as \"I'd go with labels\", \"my early pick is to adapt it\" or \"I lean toward one box\".",
+    words: "follow-up question 물어도 돼 괜찮아 대신 primary suggestion은 꼭 두고",
+  },
+  "explains an app in a block of 20 words or more per app it names": {
+    scope: "last",
+    rule: "The reply explains at least one app's way of doing it properly: how that one works, in about 20 words or more, in a paragraph or in a bullet with the bullets under it. One short line per app is no explanation.",
+    words: "이런거 말할떄는 가장 흥미로운거 하나는 제대로 설명해야지",
+  },
+  "that explanation gives an example": {
+    scope: "last",
+    rule: "Where the reply explains the one app's way it picked, it gives a concrete example of it in use, such as a named task, a day or time, or what the user does and then sees.",
+    words: "이런거 말할떄는 가장 흥미로운거 하나는 제대로 설명해야지",
+  },
+};
+READ_RULES["the first post opens with a natural sentence"] = READ_RULES["the first version opens with a natural sentence"];
+/** The reader's instructions for `confirmFails`. It may count or quote first, and its last line is the verdict `readVerdict` takes. */
+export const READER_SYSTEM = [
+  "You check one chat reply that an agent sent its owner against one rule the owner gave. You get the rule, the owner's own words behind it when there are any, the owner's ask and the reply.",
+  "A script already flagged this reply for this rule. A script can misread a wording or miscount, so read what the reply says and count for yourself.",
+  "Judge only this one rule. Another fault in the reply is not your question.",
+  "You may count or quote first, in a few short lines. Then end with one last line: `breaks: ` and the exact words of the reply that break the rule or what is missing, or `follows` when the reply keeps the rule.",
+  "When you cannot tell, end with breaks.",
+].join("\n");
+/** The reader's prompt for one check: the rule, the owner's words, his ask and the part of the answer the rule reads. `posts` is `[[first, ...edits], ...]`. */
+export function readerPrompt(check, ask, posts) {
+  const { scope, rule, words: said } = READ_RULES[check];
+  const answer = scope === "firstline" ? `The first line of the reply:\n${(posts[0]?.[0] ?? "").split("\n").find(line => line.trim()) ?? ""}`
+    : scope === "all" ? posts.flatMap((versions, post) => versions.map((text, version) => `Post ${post + 1}, version ${version + 1}:\n${text}`)).join("\n\n")
+    : `The reply:\n${posts.map(versions => versions.at(-1) ?? "").join("\n\n")}`;
+  return [`The rule:\n${rule}`, ...(said ? [`The owner's words:\n${said}`] : []), `The owner's ask:\n${ask}`, answer].join("\n\n");
+}
+/** The reader's verdict, "follows" or "breaks", from the last line of its reply, or null when that line gives neither. */
+export function readVerdict(reply) {
+  const last = String(reply ?? "").split("\n").map(line => line.trim()).filter(Boolean).at(-1) ?? "";
+  return /^[`*\s]*(follows|breaks)\b/i.exec(last)?.[1].toLowerCase() ?? null;
+}
+/**
+ * The checks of one answered ask with a reader behind each word list. Since 11-20 a word list failed a right reply in 9 of the 49 stored
+ * failed asks of `~/work/owner-style/runs`, and d4 read red for it on 11-26 ("Yes to three of them, but the tree isn't clean." had no word
+ * of `VERB`) and on 11-29 (a cause given with no word of `CAUSE`). Each fix added one wording to one list. Here a failed check of
+ * `READ_RULES` goes to one model call (`read`, which takes `{system, prompt, model}` and returns the model's text), and the fail stands
+ * unless the reader's last line says the reply follows the rule. A reader that throws, or whose last line gives no verdict, changes
+ * nothing, so a real miss still fails and a fail the reader never read is told from one it confirmed. Every other check is the code's.
+ * `read` is one entry per check the reader was asked: `{check, by: "model", verdict, says}` or `{check, by: "none", why}`.
+ */
+export async function confirmFails(checks, { ask, posts }, read) {
+  const asked = new Map();
+  for (const [name, ok] of checks) {
+    if (ok || !READ_RULES[name] || asked.has(name) || !posts.length) continue;
+    let reply;
+    try {
+      reply = await read({ system: READER_SYSTEM, prompt: readerPrompt(name, ask, posts), model: READER_MODEL });
+    } catch (error) {
+      asked.set(name, { check: name, by: "none", why: `the reader gave no answer: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) });
+      continue;
+    }
+    const verdict = readVerdict(reply);
+    const says = String(reply ?? "").trim().split("\n").at(-1).slice(0, 300);
+    asked.set(name, verdict ? { check: name, by: "model", verdict, says } : { check: name, by: "none", why: `the reader's last line gave no verdict: ${says || "(empty)"}` });
+  }
+  return { checks: checks.map(([name, ok]) => [name, ok || asked.get(name)?.verdict === "follows"]), read: [...asked.values()] };
 }

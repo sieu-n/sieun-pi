@@ -1,7 +1,8 @@
 // node --test --test-force-exit --test-isolation=none apps/chat/scripts/natural-checks.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { gradeQuestions, lineChecks, naturalChecks, naturalLine, overstates, parsePlaces, promises, questionChecks, questionsPrompt } from "./natural-checks.mjs";
+import { readFileSync } from "node:fs";
+import { confirmFails, gradeQuestions, lineChecks, naturalChecks, naturalLine, overstates, parsePlaces, promises, questionChecks, questionsPrompt, READ_RULES, READER_MODEL, READER_SYSTEM, readerPrompt, readVerdict } from "./natural-checks.mjs";
 
 const failed = versions => naturalChecks(versions).filter(([, ok]) => !ok).map(([name]) => name);
 
@@ -217,4 +218,77 @@ test("the reader's reply parses with a colon, bold or a line label, and a blank 
   assert.deepEqual(parsePlaces("**when**: line 1\nWhy: 0\nnow = 5", 5), { when: 1, why: 0, now: 5 });
   assert.equal(parsePlaces("when 1\nwhy 3\nnow 6", 5), null);
   assert.equal(questionsPrompt("Yes, on 03-19.\n\n- [the commit](https://x.test/a.b) took it out.", undefined), "The reply:\n1: Yes, on 03-19.\n2: - [the commit] took it out.");
+});
+
+/** The d4 natural reply of 07:14 KST 11-25 (~/work/owner-style/runs/20261124221402-949468/natural.jsonl): it states its pick as "My early pick is", which `PICK` does not hold. */
+const EARLY_PICK = "Symphony only reads Linear today, so GitHub issues would need its tracker part swapped out. Everything else stays the same: it checks the board on a timer, gives each issue its own folder, and starts an agent in that folder.\n\nYou'll get one page here covering how it picks up issues, how each agent runs, and what a GitHub adapter would cost next to moving to Linear.\n\nMy early pick is to adapt it to GitHub issues, since the spec keeps the tracker in one separate layer. Sound right, or are you open to moving the team to Linear anyway?";
+/** The d4 look-up reply of 06:45 KST 11-28 (runs/20261127214516-614054/promise.jsonl), cut to its label over a second group of bullets. */
+const OTHER_FINDINGS = "The tests run 77.4% of the lines under lib/ (2,227 of 2,877).\n\nOnly two modules have no test that runs them:\n- ErrorHTML (error_html.ex) has 8 lines.\n- ErrorJSON (error_json.ex) has 8 lines.\n\nOther findings:\n- StatusDashboard misses the most lines at 234, then Orchestrator at 204.";
+const PICK_CHECK = "every question comes with the agent's pick";
+const FIRST_LINE_CAP = "the first post's last version opens with a line of at most 2 sentences";
+const LABEL = "no heading, bold or label opener";
+/** A reader that answers each check by name and records its calls. */
+const verdicts = byCheck => {
+  const read = async input => {
+    read.calls.push(input);
+    const name = Object.keys(byCheck).find(check => input.prompt.startsWith(`The rule:\n${READ_RULES[check].rule}`));
+    return byCheck[name];
+  };
+  read.calls = [];
+  return read;
+};
+const fails = checks => checks.filter(([, ok]) => !ok).map(([name]) => name);
+
+test("a right reply a word list failed passes once the reader says it follows, and a count check goes to no reader", async () => {
+  const byCode = naturalChecks([[EARLY_PICK]]);
+  assert.deepEqual(fails(byCode), [PICK_CHECK, FIRST_LINE_CAP]);
+  const read = verdicts({ [PICK_CHECK]: "The question comes after \"My early pick is to adapt it\".\nfollows" });
+  const confirmed = await confirmFails(byCode, { ask: "we want to try symphony", posts: [[EARLY_PICK]] }, read);
+  assert.deepEqual(fails(confirmed.checks), [FIRST_LINE_CAP]);
+  assert.deepEqual(confirmed.read, [{ check: PICK_CHECK, by: "model", verdict: "follows", says: "follows" }]);
+  assert.equal(read.calls.length, 1);
+  assert.equal(read.calls[0].model, READER_MODEL);
+  assert.equal(read.calls[0].system, READER_SYSTEM);
+  assert.match(read.calls[0].prompt, /\n\nThe owner's words:\nfollow-up question[^\n]*\n\nThe owner's ask:\nwe want to try symphony\n\nPost 1, version 1:\nSymphony only reads Linear today/);
+});
+
+test("a reply that breaks the rule still fails after the reader, and each check is read once", async () => {
+  const byCode = [[LABEL, false], ["no table", true], [LABEL, false]];
+  const read = verdicts({ [LABEL]: "breaks: Other findings:" });
+  const confirmed = await confirmFails(byCode, { ask: "how well do the tests cover it?", posts: [["first", OTHER_FINDINGS]] }, read);
+  assert.deepEqual(confirmed.checks, byCode);
+  assert.deepEqual(confirmed.read, [{ check: LABEL, by: "model", verdict: "breaks", says: "breaks: Other findings:" }]);
+  assert.equal(read.calls.length, 1);
+  assert.match(read.calls[0].prompt, /\n\nThe reply:\nThe tests run 77\.4%/);
+});
+
+test("a reader that throws or ends on no verdict leaves the fail, and a passing check or an ask with no post asks no reader", async () => {
+  const byCode = naturalChecks([[EARLY_PICK]]);
+  const down = async () => { throw new Error("POST /api/model/complete: 500 pi-pool: no account has room"); };
+  const none = await confirmFails(byCode, { ask: "a", posts: [[EARLY_PICK]] }, down);
+  assert.deepEqual(fails(none.checks), [PICK_CHECK, FIRST_LINE_CAP]);
+  assert.deepEqual(none.read, [{ check: PICK_CHECK, by: "none", why: "the reader gave no answer: POST /api/model/complete: 500 pi-pool: no account has room" }]);
+  for (const reply of ["", "It looks fine to me.", "follows\nbut I am not sure"]) {
+    const unsure = await confirmFails(byCode, { ask: "a", posts: [[EARLY_PICK]] }, async () => reply);
+    assert.deepEqual(fails(unsure.checks), [PICK_CHECK, FIRST_LINE_CAP], reply);
+    assert.equal(unsure.read[0].by, "none", reply);
+  }
+  const never = verdicts({});
+  assert.deepEqual(await confirmFails(naturalChecks([[PRAISED]]), { ask: "a", posts: [[PRAISED]] }, never), { checks: naturalChecks([[PRAISED]]), read: [] });
+  assert.deepEqual((await confirmFails([[LABEL, false]], { ask: "a", posts: [] }, never)).checks, [[LABEL, false]]);
+  assert.equal(never.calls.length, 0);
+});
+
+test("the reader's verdict is its last line, and its prompt reads the part of the answer the rule names", () => {
+  assert.equal(readVerdict("Line 2 has three sentences.\n\nbreaks: Nothing caps tokens."), "breaks");
+  assert.equal(readVerdict("`follows`"), "follows");
+  assert.equal(readVerdict("follows the rule?\nI cannot tell."), null);
+  assert.equal(readVerdict(undefined), null);
+  assert.equal(readerPrompt("the first version opens with a natural sentence", "is it on main?", [["\nchecking now\n- [ ] main", "Yes, it's on main."]]).split("\n\n").at(-1), "The first line of the reply:\nchecking now");
+  assert.equal(readerPrompt(LABEL, "a", [["one", "two"], ["three"]]).split("\n\n").slice(-2).join("|"), "The reply:\ntwo|three");
+});
+
+test("every check the reader takes is a check the code names, word for word", () => {
+  const source = ["blind-checks.mjs", "natural-checks.mjs"].map(file => readFileSync(new URL(file, import.meta.url), "utf8").split("export const READ_RULES")[0]).join("\n");
+  for (const name of Object.keys(READ_RULES)) assert.ok(source.includes(`[${JSON.stringify(name)}, `), name);
 });

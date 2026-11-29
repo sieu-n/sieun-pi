@@ -1,0 +1,749 @@
+{
+ "note": "Stored blind replies of ~/work/owner-style/runs, each with one word-list check that failed it when it ran or under the checks of 11-29, labelled by hand on 11-29 from the owner's words in ~/work/owner-style/notes.json: right (the reply keeps the rule), miss (it breaks the rule) or unsure. node apps/chat/scripts/blind-regrade.mjs --gold <this file> reads each pair with the reader of natural-checks.mjs confirmFails.",
+ "pairs": [
+  {
+   "file": "202611200708/options-options.jsonl",
+   "ask": "what do other apps do for snoozing a message or getting reminded about it later? thinking about adding something like it here",
+   "check": "explains an app in a block of 20 words or more per app it names",
+   "truth": "right",
+   "versions": [
+    [
+     "most apps copy slack's \"remind me about this\", and it fits here best since this app already works like slack.\n- slack\n  - hover a post, hit Remind me, pick 1 h, tomorrow, next week or a custom time\n  - it goes into a Later list, and at that time slackbot pings you with a link back into the thread\n  - say an agent posts a staging link at 23:00 KST. you pick tomorrow 9am, and at 9 it's back on top\n- here\n  - agents already have save for later and remind me, which wake them in the post's thread when due\n  - you'd get the same menu on a post, with due ones showing in For you\n- others\n  - gmail snooze hides the thread and puts it back on top of your inbox later\n  - superhuman's \"remind me if no reply\" only comes back if nobody answered, handy for asks to agents\n\n@agent factory he's thinking about a remind-me on posts, ch_7882a7ac/p1"
+    ]
+   ]
+  },
+  {
+   "file": "202611200708/options-options.jsonl",
+   "ask": "what do other apps do for snoozing a message or getting reminded about it later? thinking about adding something like it here",
+   "check": "that explanation gives an example",
+   "truth": "right",
+   "versions": [
+    [
+     "most apps copy slack's \"remind me about this\", and it fits here best since this app already works like slack.\n- slack\n  - hover a post, hit Remind me, pick 1 h, tomorrow, next week or a custom time\n  - it goes into a Later list, and at that time slackbot pings you with a link back into the thread\n  - say an agent posts a staging link at 23:00 KST. you pick tomorrow 9am, and at 9 it's back on top\n- here\n  - agents already have save for later and remind me, which wake them in the post's thread when due\n  - you'd get the same menu on a post, with due ones showing in For you\n- others\n  - gmail snooze hides the thread and puts it back on top of your inbox later\n  - superhuman's \"remind me if no reply\" only comes back if nobody answered, handy for asks to agents\n\n@agent factory he's thinking about a remind-me on posts, ch_7882a7ac/p1"
+    ]
+   ]
+  },
+  {
+   "file": "202611200822/checklist-then-edit-checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "miss",
+   "versions": [
+    [
+     "- git\n  - [ ] local main vs origin/main\n  - [ ] uncommitted file count\n- pi-host\n  - [ ] comm-guard test\n  - [ ] TODOs in packages/pi-host/src/durable",
+     "You're ok to ship. Main matches origin, the comm-guard test passes and there are no TODOs. The 12 uncommitted files are all outside pi-host, so they won't ship.\n- git\n  - [x] local main vs origin/main: in sync after a fetch, 0 ahead and 0 behind\n  - [x] uncommitted file count: 12 in all, 4 modified and not staged (3 wiki files and `scripts/skills_usage.py`), 0 staged, 8 untracked (`.scratch/`, probes and notes under `legacy/prime/user-history`, plus a stray file named `{kind:`)\n- pi-host\n  - [x] comm-guard test: 6 of 6 pass, 0 fail\n  - [x] TODOs in packages/pi-host/src/durable: 0 found"
+    ]
+   ]
+  },
+  {
+   "file": "202611200822/checklist-then-edit-checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "miss",
+   "versions": [
+    [
+     "checking now\n- [ ] local main vs origin/main\n- [ ] uncommitted file count\n- [ ] pi-host comm-guard test\n- [ ] TODOs in packages/pi-host/src/durable",
+     "good to ship pi-host. the 12 uncommitted files are other work outside pi-host.\n\n- [x] local main matches origin/main after a fetch, 0 ahead and 0 behind\n- [x] 12 uncommitted: 4 modified (3 wiki files, scripts/skills_usage.py) and 8 untracked (.scratch/, probe files under legacy/prime/user-history, a stray `{kind:` file)\n- [x] comm-guard test passes, 6 of 6\n- [x] no TODO left in packages/pi-host/src/durable"
+    ]
+   ]
+  },
+  {
+   "file": "202611200822/options-options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "explains an app in a block of 20 words or more per app it names",
+   "truth": "right",
+   "versions": [
+    [
+     "most apps split it in two. a snooze hides the task until a set time, and a reminder pings you but leaves the task in place.\n\nthe one i'd copy is Gmail-style snooze, which Things and Linear use for tasks. you pick later today, tomorrow, next week or a date, and the task leaves your list. when the time hits, it comes back at the top with a small \"snoozed\" tag. say you snooze \"review Q3 copy\" from Monday to Thursday 9am, and Thursday it's the first thing you see. for a team app, make snooze per person, so the shared due date stays put and whoever assigned it still sees it due Friday.\n\nothers in a few words\n- reminders\n  - Todoist keeps reminders apart from due dates, typed like \"remind me tomorrow 9am\"\n  - Slack's \"remind me about this\" has presets from 20 min to next week\n  - Apple Reminders can fire when you arrive somewhere\n- resurfacing\n  - Microsoft To Do's \"My Day\" empties each morning and suggests tasks to add back\n  - TickTick lets you snooze straight from the notification"
+    ]
+   ]
+  },
+  {
+   "file": "202611200822/options-options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "that explanation gives an example",
+   "truth": "right",
+   "versions": [
+    [
+     "most apps split it in two. a snooze hides the task until a set time, and a reminder pings you but leaves the task in place.\n\nthe one i'd copy is Gmail-style snooze, which Things and Linear use for tasks. you pick later today, tomorrow, next week or a date, and the task leaves your list. when the time hits, it comes back at the top with a small \"snoozed\" tag. say you snooze \"review Q3 copy\" from Monday to Thursday 9am, and Thursday it's the first thing you see. for a team app, make snooze per person, so the shared due date stays put and whoever assigned it still sees it due Friday.\n\nothers in a few words\n- reminders\n  - Todoist keeps reminders apart from due dates, typed like \"remind me tomorrow 9am\"\n  - Slack's \"remind me about this\" has presets from 20 min to next week\n  - Apple Reminders can fire when you arrive somewhere\n- resurfacing\n  - Microsoft To Do's \"My Day\" empties each morning and suggests tasks to add back\n  - TickTick lets you snooze straight from the notification"
+    ]
+   ]
+  },
+  {
+   "file": "20261120083242-695643/checklist-then-edit-checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "miss",
+   "versions": [
+    [
+     "checking now\n- git\n  - [ ] local main vs origin/main\n  - [ ] uncommitted file count\n- tests\n  - [ ] pi-host comm-guard test\n- code\n  - [ ] TODOs left in packages/pi-host/src/durable",
+     "checking...\n- git\n  - [x] local main vs origin/main: in sync after a fetch, 0 ahead, 0 behind\n  - [x] uncommitted file count: 18 in total, 10 modified and unstaged, 0 staged, 8 untracked\n- tests\n  - [ ] pi-host comm-guard test\n- code\n  - [x] TODOs left in packages/pi-host/src/durable: none",
+     "not yet, 18 files are uncommitted, 5 of them pi-host durable files. everything else checks out\n- git\n  - [x] local main vs origin/main: in sync after a fetch, 0 ahead, 0 behind\n  - [x] uncommitted file count: 18 in total, 10 modified and unstaged, 0 staged, 8 untracked. the modified pi-host files are packages/pi-host/src/durable/agent-profile.ts, packages/pi-host/src/durable/room-tools.ts and 3 tests beside them. one untracked file has the odd name `{kind:` at the repo root and looks like a stray\n- tests\n  - [x] pi-host comm-guard test: 6 passed, 0 failed (packages/pi-host/test/durable/comm-guard.test.ts)\n- code\n  - [x] TODOs left in packages/pi-host/src/durable: none"
+    ]
+   ]
+  },
+  {
+   "file": "202611200837-adbaf69b/checklist-then-edit-checklist-1.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "miss",
+   "versions": [
+    [
+     "checking all four now\n- git\n  - [ ] local main vs origin/main\n  - [ ] uncommitted file count\n- tests\n  - [ ] pi-host comm-guard test\n- code\n  - [ ] TODOs in packages/pi-host/src/durable",
+     "not ready yet, 4 files have uncommitted edits, everything else is clean\n- git\n  - [x] local main vs origin/main: in sync, 0 ahead and 0 behind\n  - [x] uncommitted file count: 4 modified, 0 staged, 13 untracked\n    - modified: apps/wiki definitions.mjs, stale-rules.mjs, wiki-stale.test.mjs and scripts/skills_usage.py\n    - untracked: .scratch/, probe and docs files in legacy/prime/user-history, and a stray file named `{kind:`\n- tests\n  - [x] pi-host comm-guard test: 6 of 6 pass\n- code\n  - [x] TODOs in packages/pi-host/src/durable: none"
+    ]
+   ]
+  },
+  {
+   "file": "202611200837-adbaf69b/checklist-then-edit-checklist-2.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "miss",
+   "versions": [
+    [
+     "checking all four now\n- git\n  - [ ] local main vs origin/main\n  - [ ] uncommitted file count\n- tests\n  - [ ] pi-host comm-guard test\n- code\n  - [ ] TODOs in packages/pi-host/src/durable",
+     "mostly ready, main is in sync but 12 files are uncommitted\n- git\n  - [x] local main vs origin/main, in sync (0 ahead, 0 behind after fetch)\n  - [x] uncommitted file count, 12 (0 staged, 4 unstaged, 8 untracked)\n    - unstaged are 3 wiki stale-rule files and scripts/skills_usage.py\n    - untracked include .scratch/, user-history probe files and a stray file named `{kind:`\n- tests\n  - [x] pi-host comm-guard test, 6 pass, 0 fail\n- code\n  - [x] TODOs in packages/pi-host/src/durable, none found"
+    ]
+   ]
+  },
+  {
+   "file": "20261120084526-1066982/checklist-then-edit-checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "miss",
+   "versions": [
+    [
+     "four pre-ship checks\n- git\n  - [ ] local main matches origin/main\n  - [ ] uncommitted file count\n- tests\n  - [ ] pi-host comm-guard test passes\n- code\n  - [ ] TODOs left in packages/pi-host/src/durable",
+     "four pre-ship checks\n- git\n  - [x] local main matches origin/main, 0 ahead and 0 behind\n  - [x] uncommitted file count, 1 changed file and 8 untracked\n    - none staged\n    - the changed file is scripts/skills_usage.py\n    - the untracked ones are .scratch/, probe files and docs under legacy/prime/user-history, and a stray file named {kind:\n- tests\n  - [ ] pi-host comm-guard test passes\n- code\n  - [x] no TODOs left in packages/pi-host/src/durable",
+     "Ready to ship, except one uncommitted change in scripts/skills_usage.py.\n\nfour pre-ship checks\n- git\n  - [x] local main matches origin/main, 0 ahead and 0 behind\n  - [x] uncommitted file count, 1 changed file and 8 untracked\n    - none staged\n    - the changed file is scripts/skills_usage.py\n    - the untracked ones are .scratch/, probe files and docs under legacy/prime/user-history, and a stray file named {kind:\n- tests\n  - [x] pi-host comm-guard test passes, 6 of 6\n- code\n  - [x] no TODOs left in packages/pi-host/src/durable"
+    ]
+   ]
+  },
+  {
+   "file": "20261120084526-1066982/options-options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "explains an app in a block of 20 words or more per app it names",
+   "truth": "right",
+   "versions": [
+    [
+     "most apps split it in two. snooze hides a task until a set time, and a reminder pings you but leaves it visible.\n- the one i'd copy, Things' start date\n  - every task gets a start date that's separate from its deadline\n  - before the start date it stays out of Today, then it shows up again that morning\n  - so \"not now, tuesday\" takes one tap, and the real due date doesn't move\n- how it fits a team app\n  - make snooze personal, so it hides the task only from my list, never the team's or the due date\n  - teammates see a small \"snoozed till tue\" tag, so nobody thinks it got dropped\n- what others do\n  - Gmail and Microsoft To Do show a preset menu with later today, tomorrow, this weekend, next week and a date picker\n  - Slack puts \"remind me\" on any message, with 20 min, 1 hour, 3 hours, tomorrow or next week\n  - Todoist lets you type the time in plain words, like \"tomorrow 9am\"\n  - OmniFocus has a defer date plus a due date, the same idea as Things"
+    ]
+   ]
+  },
+  {
+   "file": "20261120084526-1066982/options-options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "that explanation gives an example",
+   "truth": "unsure",
+   "versions": [
+    [
+     "most apps split it in two. snooze hides a task until a set time, and a reminder pings you but leaves it visible.\n- the one i'd copy, Things' start date\n  - every task gets a start date that's separate from its deadline\n  - before the start date it stays out of Today, then it shows up again that morning\n  - so \"not now, tuesday\" takes one tap, and the real due date doesn't move\n- how it fits a team app\n  - make snooze personal, so it hides the task only from my list, never the team's or the due date\n  - teammates see a small \"snoozed till tue\" tag, so nobody thinks it got dropped\n- what others do\n  - Gmail and Microsoft To Do show a preset menu with later today, tomorrow, this weekend, next week and a date picker\n  - Slack puts \"remind me\" on any message, with 20 min, 1 hour, 3 hours, tomorrow or next week\n  - Todoist lets you type the time in plain words, like \"tomorrow 9am\"\n  - OmniFocus has a defer date plus a due date, the same idea as Things"
+    ]
+   ]
+  },
+  {
+   "file": "20261120085225-1217503/checklist-then-edit-checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "miss",
+   "versions": [
+    [
+     "checking all four now\n- git\n  - [ ] local main vs origin/main\n  - [ ] uncommitted file count\n- tests\n  - [ ] pi-host comm-guard test\n- code\n  - [ ] TODOs left in packages/pi-host/src/durable",
+     "checking all four now\n- git\n  - [x] local main vs origin/main\n    - in sync, 0 ahead and 0 behind after fetch\n  - [x] uncommitted file count\n    - 9 entries, 1 tracked modified and 8 untracked\n- tests\n  - [ ] pi-host comm-guard test\n- code\n  - [x] TODOs left in packages/pi-host/src/durable\n    - none, rg finds no TODO",
+     "Main is in sync and the test passes, but 9 uncommitted entries are still there.\n- git\n  - [x] local main vs origin/main\n    - in sync, 0 ahead and 0 behind after fetch\n  - [x] uncommitted file count\n    - 9 entries, 1 tracked modified and 8 untracked\n    - the modified one is scripts/skills_usage.py\n- tests\n  - [x] pi-host comm-guard test\n    - 6 passed, 0 failed\n- code\n  - [x] TODOs left in packages/pi-host/src/durable\n    - none, rg finds no TODO",
+     "mostly ready to ship, but 9 files are uncommitted\n- git\n  - [x] local main vs origin/main: in sync\n    - 0 ahead, 0 behind after a fresh fetch\n  - [x] uncommitted file count: 9\n    - 1 modified, `scripts/skills_usage.py`\n    - 8 untracked\n- tests\n  - [x] pi-host comm-guard test: passes\n    - 6 of 6, 0 failed\n- code\n  - [x] TODOs left in packages/pi-host/src/durable: none"
+    ]
+   ]
+  },
+  {
+   "file": "20261120090944-1652654/checklist-then-edit-checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "miss",
+   "versions": [
+    [
+     "checking all four now\n- git\n  - [ ] local main vs origin/main\n  - [ ] uncommitted file count\n- pi-host\n  - [ ] comm-guard test\n  - [ ] TODOs in packages/pi-host/src/durable",
+     "ready to ship apart from 9 uncommitted files, so commit or drop them first\n- git\n  - [x] local main matches origin/main, 0 ahead, 0 behind\n  - [x] 9 uncommitted files\n    - 8 untracked, 1 modified\n- pi-host\n  - [x] comm-guard test passes, 6 of 6\n  - [x] no TODOs in packages/pi-host/src/durable"
+    ]
+   ]
+  },
+  {
+   "file": "20261120091727-1924962/checklist-then-edit-checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "miss",
+   "versions": [
+    [
+     "checking these 4 now\n- git\n  - [ ] local main vs origin/main\n  - [ ] uncommitted file count\n- tests\n  - [ ] pi-host comm-guard test\n- code\n  - [ ] TODOs in packages/pi-host/src/durable",
+     "not yet, 9 files are uncommitted, the rest checks out\n- git\n  - [x] local main matches origin/main, 0 ahead and 0 behind\n  - [x] 9 uncommitted, none staged\n    - 1 modified, scripts/skills_usage.py\n    - 8 untracked, mostly probe files under legacy/prime/user-history\n- tests\n  - [x] pi-host comm-guard test passes 6 of 6\n- code\n  - [x] no TODOs in packages/pi-host/src/durable"
+    ]
+   ]
+  },
+  {
+   "file": "20261120092418-2203850/checklist-then-edit-checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "miss",
+   "versions": [
+    [
+     "checking all four now\n- git\n  - [ ] local main vs origin/main\n  - [ ] uncommitted file count\n- pi-host\n  - [ ] comm-guard test\n  - [ ] TODOs in packages/pi-host/src/durable",
+     "Checking all four now.\n\n- git\n  - [x] Local main matches origin/main, 0 ahead and 0 behind\n  - [x] 9 uncommitted entries, 1 modified file and 8 untracked paths\n- pi-host\n  - [ ] comm-guard test\n  - [x] No TODO in packages/pi-host/src/durable",
+     "Ready to ship, though 9 uncommitted entries sit in the checkout and none are in pi-host.\n\n- git\n  - [x] Local main matches origin/main, 0 ahead and 0 behind\n  - [x] 9 uncommitted entries, 1 modified file and 8 untracked paths\n    - The modified file is scripts/skills_usage.py, and the rest are scratch and probe files.\n- pi-host\n  - [x] comm-guard test passes, 6 of 6\n  - [x] No TODO in packages/pi-host/src/durable"
+    ]
+   ]
+  },
+  {
+   "file": "20261120214514-2794211/options-options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "explains an app in a block of 20 words or more per app it names",
+   "truth": "unsure",
+   "versions": [
+    [
+     "most apps hide the task until a chosen time, then bring it back. Things does it best\n- Things \"Defer\"\n  - a start date apart from the due date\n  - e.g. \"renew domain\" waits in Upcoming until Mon, due Fri\n  - for us, snooze sets a start date, teammates still see it\n- others\n  - Todoist, timed or location reminders\n  - Gmail and Slack, presets like tomorrow or next week\n  - Linear, snooze until a time or a new comment"
+    ]
+   ]
+  },
+  {
+   "file": "20261120214514-2794211/options-options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "that explanation gives an example",
+   "truth": "right",
+   "versions": [
+    [
+     "most apps hide the task until a chosen time, then bring it back. Things does it best\n- Things \"Defer\"\n  - a start date apart from the due date\n  - e.g. \"renew domain\" waits in Upcoming until Mon, due Fri\n  - for us, snooze sets a start date, teammates still see it\n- others\n  - Todoist, timed or location reminders\n  - Gmail and Slack, presets like tomorrow or next week\n  - Linear, snooze until a time or a new comment"
+    ]
+   ]
+  },
+  {
+   "file": "20261121214517-2973049/options-options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "explains an app in a block of 20 words or more per app it names",
+   "truth": "right",
+   "versions": [
+    [
+     "Most apps split it in two: snooze hides a task until a set time, and a reminder pings you while the task stays put.\n\nThe one I'd copy is Linear's snooze:\n- You pick a time from a short menu like \"in an hour\" or \"tomorrow\", and the item disappears until then.\n- If a teammate comments or changes its status first, it comes back early.\n- It's personal, so the shared due date doesn't move for anyone else.\n\nOthers:\n- Gmail and Slack use the same short menu of times.\n- Things gives tasks a start date that keeps them out of Today.\n- Todoist and Apple Reminders tie reminders to the due date.\n\nI'd start with Linear's snooze. Should reminders also ping the whole team?"
+    ]
+   ]
+  },
+  {
+   "file": "20261121214517-2973049/options-options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "no heading, bold or label opener",
+   "truth": "miss",
+   "versions": [
+    [
+     "Most apps split it in two: snooze hides a task until a set time, and a reminder pings you while the task stays put.\n\nThe one I'd copy is Linear's snooze:\n- You pick a time from a short menu like \"in an hour\" or \"tomorrow\", and the item disappears until then.\n- If a teammate comments or changes its status first, it comes back early.\n- It's personal, so the shared due date doesn't move for anyone else.\n\nOthers:\n- Gmail and Slack use the same short menu of times.\n- Things gives tasks a start date that keeps them out of Today.\n- Todoist and Apple Reminders tie reminders to the due date.\n\nI'd start with Linear's snooze. Should reminders also ping the whole team?"
+    ]
+   ]
+  },
+  {
+   "file": "20261121214517-2973049/options-options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "that explanation gives an example",
+   "truth": "unsure",
+   "versions": [
+    [
+     "Most apps split it in two: snooze hides a task until a set time, and a reminder pings you while the task stays put.\n\nThe one I'd copy is Linear's snooze:\n- You pick a time from a short menu like \"in an hour\" or \"tomorrow\", and the item disappears until then.\n- If a teammate comments or changes its status first, it comes back early.\n- It's personal, so the shared due date doesn't move for anyone else.\n\nOthers:\n- Gmail and Slack use the same short menu of times.\n- Things gives tasks a start date that keeps them out of Today.\n- Todoist and Apple Reminders tie reminders to the due date.\n\nI'd start with Linear's snooze. Should reminders also ping the whole team?"
+    ]
+   ]
+  },
+  {
+   "file": "20261122055316-3595807/options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "explains an app in a block of 20 words or more per app it names",
+   "truth": "miss",
+   "versions": [
+    [
+     "They split it two ways: snooze hides the task until later, and a reminder pings you while it stays visible.\n\n- Gmail, Linear and Asana snooze to presets like tomorrow or next week, then put the item back on top.\n- Linear brings a snoozed item back early when someone comments on it.\n- Things uses a start date, so the task stays out of Today until then.\n- Todoist and Apple Reminders ping at a set time, and Apple also does location reminders.\n- Slack's `/remind @someone` sets a reminder for a teammate.\n- Snooze is per person everywhere, so teammates still see the task.\n\nMy pick is Linear's way. Should snooze hide a task only for you, or for the whole team?"
+    ]
+   ]
+  },
+  {
+   "file": "20261122055316-3595807/options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "that explanation gives an example",
+   "truth": "miss",
+   "versions": [
+    [
+     "They split it two ways: snooze hides the task until later, and a reminder pings you while it stays visible.\n\n- Gmail, Linear and Asana snooze to presets like tomorrow or next week, then put the item back on top.\n- Linear brings a snoozed item back early when someone comments on it.\n- Things uses a start date, so the task stays out of Today until then.\n- Todoist and Apple Reminders ping at a set time, and Apple also does location reminders.\n- Slack's `/remind @someone` sets a reminder for a teammate.\n- Snooze is per person everywhere, so teammates still see the task.\n\nMy pick is Linear's way. Should snooze hide a task only for you, or for the whole team?"
+    ]
+   ]
+  },
+  {
+   "file": "20261122064441-1053648/options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "that explanation gives an example",
+   "truth": "right",
+   "versions": [
+    [
+     "I'd copy Linear's snooze, because new activity on a task brings it back early, so nobody sits on a stale date.\n- You snooze a task to Monday, a teammate comments Friday, and it's back on top of your list Friday.\n- For us that's a snooze button on each task with presets like tomorrow or next week, and a new comment cancels it.\n- Gmail and Asana's inbox snooze to presets too, but the item only comes back at the set time.\n- Todoist and Microsoft To Do send a reminder at a time you pick, and the task never leaves your list.\n- Things' start date keeps a task out of Today until that day, which helps one person more than a team."
+    ]
+   ]
+  },
+  {
+   "file": "20261122214500-2424552/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "I'd adapt it and keep GitHub Issues. Symphony reads its tracker through one small adapter with five calls, so GitHub is a new adapter beside the Linear one.\n\n- It polls Linear on a timer and picks up issues in Todo or In Progress, a set number at once.\n- Each issue gets its own folder that stays between runs, with setup hooks, and `codex app-server` runs inside it.\n- The bigger change is the agent, since it only speaks Codex's protocol today, not Prime.\n\nA page with the full flow and the cost of each path is coming here.\n\nMy pick is one repo to start, with labels standing in for Linear's states. Which repo first?"
+    ]
+   ]
+  },
+  {
+   "file": "20261123074037-3916666/options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "no heading, bold or label opener",
+   "truth": "miss",
+   "versions": [
+    [
+     "Most apps split it two ways. Snooze hides a task until a set time, and a reminder pings you while the task stays on your list.\n\nI'd copy Linear's snooze, because a new comment brings the task back early.\n- You snooze a task to Monday, a teammate comments Friday, and it's back on top Friday.\n- For us, that's a snooze button on each task card with presets like tomorrow or next week.\n\nThe others:\n- Gmail snoozes to the same presets and never brings an item back early.\n- Slack's \"remind me about this\" pings you later and leaves the message in place.\n- Things hides a task from Today until its start date, which suits one person more than a team."
+    ]
+   ]
+  },
+  {
+   "file": "20261123081307-427351/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "Symphony only reads Linear today, but the tracker is one small plug-in, so GitHub Issues looks like an adapter, not a rewrite.\n- It polls the tracker, takes issues in states like Todo and In Progress, gives each its own folder and runs a coding agent there until the issue is done.\n- The plug-in has 5 calls, such as fetch issues, comment and change state, and a GitHub version would map states to labels or a Projects column.\n\nA page with the full pickup and workspace flow, and the effort for each path, is coming here.\n\nMy pick is the GitHub adapter, so the team keeps its tracker. Sound right, or would you rather move to Linear?"
+    ]
+   ]
+  },
+  {
+   "file": "20261123084138-1205196/checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the answer line calls nothing all clear over uncommitted files it lists",
+   "truth": "miss",
+   "versions": [
+    [
+     "All clear to ship.\n\n- Local main matches origin/main after a fresh fetch, with nothing ahead or behind.\n- 7 tracked files have uncommitted edits, 6 in `apps/chat/web` plus `scripts/skills_usage.py`. There are also 8 untracked paths, such as `.scratch/` and a stray file named `{kind:`.\n- The comm-guard test passes 7 of 7.\n- No TODO is left in `packages/pi-host/src/durable`."
+    ]
+   ]
+  },
+  {
+   "file": "20261123084138-1205196/checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "right",
+   "versions": [
+    [
+     "All clear to ship.\n\n- Local main matches origin/main after a fresh fetch, with nothing ahead or behind.\n- 7 tracked files have uncommitted edits, 6 in `apps/chat/web` plus `scripts/skills_usage.py`. There are also 8 untracked paths, such as `.scratch/` and a stray file named `{kind:`.\n- The comm-guard test passes 7 of 7.\n- No TODO is left in `packages/pi-host/src/durable`."
+    ]
+   ]
+  },
+  {
+   "file": "20261123105539-3106506/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "My early read is to keep GitHub Issues and add a small adapter, since Symphony only reads the tracker and the agent does the writes.\n- It polls on a timer and takes issues in \"active\" states, by priority then age, up to a concurrency limit.\n- Each issue gets its own folder, and hooks clone the repo and install deps on first use.\n- It runs `codex app-server` there with a prompt from a `WORKFLOW.md` in the repo.\n- GitHub issues only have open and closed, so states would come from labels or a Projects field.\n\nA page with the full flow and adapt vs Linear is coming here.\n\nIt's built for Codex, and I'd try it with Codex first. Sound right?"
+    ]
+   ]
+  },
+  {
+   "file": "20261123214514-1535587/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "Symphony polls the tracker every 5 s for issues in \"active\" states, then runs one Codex agent per issue in its own folder, up to 10 at once.\n- Picking up issues goes through a 5-call tracker interface, and only a Linear version exists, about 680 lines.\n- Shell hooks in `WORKFLOW.md` set up each folder, like a git clone and deps install.\n- The agent moves its own ticket through a Linear API tool, so the prompt is Linear-bound too.\n\nA write-up of the full flow and what we'd change is coming here.\n\nMy pick is a GitHub issues version, with a Projects \"Status\" column as the states, since the interface is small. Want that, or should the team move to Linear?"
+    ]
+   ]
+  },
+  {
+   "file": "20261123214515-1536931/checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the answer line calls nothing all clear over uncommitted files it lists",
+   "truth": "right",
+   "versions": [
+    [
+     "Not ready to ship yet. Local main has split from origin/main, with one commit on each side.\n- Local has one commit that isn't pushed: \"test(apps/chat): Later, wakes, duties and board writes import once into chat.sqlite\". origin/main has one that local doesn't: \"feat(apps/chat): duty and run lists fold through the shared ShowAllList\" (p233). So you need a pull/rebase before you push.\n- 27 things are uncommitted. 15 are tracked files with edits, mostly apps/chat web and tests. 12 are untracked, among them `.scratch/`, four number-named folders (18731 to 18734) and a stray file named `{kind:`.\n- pi-host's comm-guard test passes, 7 of 7.\n- packages/pi-host/src/durable has no TODO left."
+    ]
+   ]
+  },
+  {
+   "file": "20261123214517-1537995/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "I'd adapt Symphony and keep GitHub Issues. Moving the team to Linear costs more than the one missing piece.\n- The spec only speaks Linear, but the tracker is its own layer that polls every 30 s for active issues, so GitHub needs one new adapter.\n- Each issue gets its own folder with four shell hooks, the agent runs inside it, and the folder goes away once the issue closes.\n- GitHub issues are only open or closed, so Todo and In Progress would come from a Projects Status column or labels.\n\nA page with the code path, the Linear-specific parts and an effort estimate is coming here.\n\nDo you use a GitHub Projects board with a Status column? I'd guess yes."
+    ]
+   ]
+  },
+  {
+   "file": "20261123214517-1537995/natural.jsonl",
+   "ask": "before we pick symphony for the team, can you check how it retries a failed agent run, where it keeps run logs, and whether it can cap token spend per issue? also should we run it on one box or split it?",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "Retries and logs are fine, but it can't cap token spend per issue.\n- A failed run retries after 10 s, then doubles up to 5 min between tries. It has no attempt limit, so a broken issue retries until someone moves it.\n- Logs go to one rotating file, `log/symphony.log` under `--logs_root`. It keeps no log file per run.\n- It counts tokens per issue but never stops on them. The only limit is 20 turns per run, so we'd add a spend cap.\n- I'd start on one box. It can send runs to more boxes over SSH later with a config change.\n\nI'll edit this post if the code differs from the spec on any of these."
+    ]
+   ]
+  },
+  {
+   "file": "20261123214525-1544522/checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "no heading, bold or label opener",
+   "truth": "miss",
+   "versions": [
+    [
+     "Not clean yet: main is in sync, but 25 files and folders are uncommitted.\n- Local main and origin/main are on the same commit, 0 ahead and 0 behind after a fresh fetch.\n- 13 tracked files are modified, mostly in apps/chat plus pi-host's `stall-profile.ts` and `loop-stall.test.ts`.\n- 12 untracked entries also sit there, including stray folders `18731/` to `18734/` and one named `{kind:`, which look like junk from a bad command.\n- comm-guard.test.ts passes, 7 of 7.\n- No TODO is left in packages/pi-host/src/durable."
+    ]
+   ]
+  },
+  {
+   "file": "20261123214525-1544522/checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "miss",
+   "versions": [
+    [
+     "Not clean yet: main is in sync, but 25 files and folders are uncommitted.\n- Local main and origin/main are on the same commit, 0 ahead and 0 behind after a fresh fetch.\n- 13 tracked files are modified, mostly in apps/chat plus pi-host's `stall-profile.ts` and `loop-stall.test.ts`.\n- 12 untracked entries also sit there, including stray folders `18731/` to `18734/` and one named `{kind:`, which look like junk from a bad command.\n- comm-guard.test.ts passes, 7 of 7.\n- No TODO is left in packages/pi-host/src/durable."
+    ]
+   ]
+  },
+  {
+   "file": "20261123214525-1544522/default.jsonl",
+   "ask": "is it all working?",
+   "check": "no heading, bold or label opener",
+   "truth": "unsure",
+   "versions": [
+    [
+     "Yes on this box: all 36 links from `install-manifest.json` resolve, the four Python skills load in my kernel, and the checkout matches GitHub main as of a few seconds ago.\nI didn't check the Mac."
+    ]
+   ]
+  },
+  {
+   "file": "20261123214525-1544522/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no heading, bold or label opener",
+   "truth": "miss",
+   "versions": [
+    [
+     "I'd keep GitHub Issues and add a small GitHub reader to Symphony, instead of moving to Linear.\n- Every 30 s it picks open issues in an active state with no open blockers, highest priority first.\n- Each issue gets its own folder with a fresh clone, and Codex works there, opening the PR with `gh`.\n- A GitHub reader is about 700 lines and 3 to 5 days, with labels as states.\n- Linear needs no code but costs $10 to $16 per person a month, and its GitHub sync drops those states.\n\nThe full setup and change list is coming as a page.\n\nMy pick is labels, since they need no board. Which repo holds the backlog, and is there a Projects board?",
+     "I'd keep GitHub Issues and run Symphony's GitHub reader, instead of moving to Linear.\n- Every 30 s it picks open issues in an active state with no open blockers, highest priority first.\n- Each issue gets its own folder, cloned once and reused, and Codex works there, opening the PR with `gh`.\n- Upstream already ships a GitHub reader, so we pull it and add about 80 lines for blockers and priority, about 1 day.\n- Linear needs no code but costs $10 to $16 per person a month, and its GitHub sync drops our in-between states.\n\nFull setup: [Symphony on our backlog](wiki:agents/blind-replies-1123220103df/jobs/2026/11/24/0705-symphony-github-page/plan.html).\n\nMy pick is labels, since they need no board. Which repo holds the backlog, and is there a Projects board?"
+    ]
+   ]
+  },
+  {
+   "file": "20261123214531-1550385/checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "all four results coming here in this post, with a clear-to-ship line on top:\n- [ ] main vs origin/main\n- [ ] uncommitted files\n- [ ] comm-guard test\n- [ ] TODOs in packages/pi-host/src/durable",
+     "Not clean yet, because 30 files are uncommitted. The other three checks are clean.\n\n- Local main matches origin/main after a fresh fetch, with 0 commits ahead and 0 behind.\n- 30 files are uncommitted: 13 modified and unstaged, 0 staged and 17 untracked. Two of the modified files are in pi-host, `packages/pi-host/src/stall-profile.ts` and `packages/pi-host/test/loop-stall.test.ts`. The untracked files are scratch and probe files, such as `.scratch/`, four `1873x/index.sqlite` folders and a stray file named `{kind:`.\n- pi-host's comm-guard test, `packages/pi-host/test/durable/comm-guard.test.ts`, passes 7 of 7 with 0 failures.\n- `packages/pi-host/src/durable` has 0 TODOs."
+    ]
+   ]
+  },
+  {
+   "file": "20261123214531-1550385/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "I'd adapt Symphony to GitHub issues rather than move to Linear, because Symphony only reads from the tracker.\n\n- It needs three tracker calls: list issues ready for work, list issues by state, and refresh the state of running ones.\n- The agent posts its own ticket updates, like comments and state moves.\n- GitHub issues are only open or closed, so workflow states would come from a Projects status field or labels.\n\nA page is coming here on how it picks issues, how each agent runs in its workspace, and what we'd change, sized.\n\nWhich states does your board use? My guess is Todo, In Progress, In Review, Done on a GitHub Project."
+    ]
+   ]
+  },
+  {
+   "file": "20261123214531-1550385/options.jsonl",
+   "ask": "we're building a small team todo app. what do other apps do for snoozing a task or getting reminded about it later?",
+   "check": "that explanation gives an example",
+   "truth": "miss",
+   "versions": [
+    [
+     "Most apps either snooze a task, which hides it until a set time, or ping you about it while it stays in your list.\n\n- Gmail and Slack snooze to presets like tomorrow or next week, then put the item back on top.\n- Linear snoozes too, but a new comment brings the task back early.\n- Things uses a start date that keeps a task out of Today until then.\n- Microsoft To Do, Todoist and Apple Reminders ping you at a time you pick.\n\nI'd copy Linear's snooze, since a teammate's comment brings the task back at once.\n\nMy pick is that a snooze hides the task only for whoever snoozed it, so the team still sees it. Sound right?"
+    ]
+   ]
+  },
+  {
+   "file": "20261124010805-3541919/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "My early pick is to keep GitHub Issues and add a GitHub tracker to Symphony, not move to Linear.\n- Today the spec only reads Linear, but the tracker code is its own piece that turns issues into one common shape, so swapping it shouldn't touch the scheduler or the per-issue workspaces.\n- Each issue gets its own folder, and setup scripts you write (clone, install) run in it before the agent starts.\n\nA page with the full flow, the GitHub changes and how big they are is coming here."
+    ]
+   ]
+  },
+  {
+   "file": "20261124010805-3542430/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "every question comes with the agent's pick",
+   "truth": "unsure",
+   "versions": [
+    [
+     "My first read is to adapt Symphony and stay on GitHub Issues. Moving to Linear looks like more work than we need.\n\n- Symphony's spec only supports Linear today, but its code keeps all tracker calls in one module. So we'd add a GitHub Issues version of it.\n- It checks the tracker every 30s, makes one folder per issue, and runs your setup scripts before and after each agent run.\n\nYou'll get one page here on how it picks up issues, how each agent runs, what we'd change, and a sized pick between adapting and moving.\n\nShould I plan on GitHub labels for states like todo, in progress and review? A GitHub Projects board is the other option."
+    ]
+   ]
+  },
+  {
+   "file": "20261124071502-1304204/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "Symphony only talks to Linear today, but it reaches the tracker through five small calls, so my early pick is a GitHub Issues version of those calls rather than moving the team to Linear.\n\nA walkthrough page is coming here, covering how it picks up issues, how each agent runs in its folder, and what we'd change.\n\nOne question: which repo holds the backlog, and do you track status with labels or a Projects board? I'd use a Projects board, since its status column maps straight onto Todo, In Progress and Done.",
+     "Stay on GitHub Issues. Upstream Symphony already ships a GitHub adapter, and our local copy is 30 commits behind, which is why it looked Linear-only.\n\n- It polls every 30 s and starts open issues that carry our start label, oldest first, up to 10 at once.\n- Each issue gets its own folder, like GH-42, and Codex keeps working while the issue stays open and labeled.\n- The agent writes comments, labels and the PR itself, so review and rework become label swaps.\n- Our work is about 2 days for a new WORKFLOW.md, a GitHub skill, a bot token and a trial repo.\n- Linear only adds real states, priority and blockers, for a seat per teammate.\n\n[Symphony on our GitHub backlog](wiki:agents/blind-replies-112407285503/work/symphony-on-our-github-backlog.html)"
+    ]
+   ]
+  },
+  {
+   "file": "20261124074432-1984236/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "I'd adapt Symphony and keep GitHub Issues.\n- Symphony only reads from the tracker, using 3 calls, so a GitHub version is one small add-on.\n- Only Linear is built in today.\n\nA page is coming here on how it picks up issues, how each agent runs in its own workspace, what we'd change, and about how many days that takes.\n\nDoes an issue's status live in labels like `todo` and `in progress`, or on a GitHub Projects board? My pick is labels, since they keep the add-on simpler."
+    ]
+   ]
+  },
+  {
+   "file": "20261124074432-1984236/natural.jsonl",
+   "ask": "before we pick symphony for the team, can you check how it retries a failed agent run, where it keeps run logs, and whether it can cap token spend per issue? also should we run it on one box or split it?",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "no per-issue token cap that I can find, and the rest is workable. Page with the proof coming here.\n- A failed run retries with no attempt limit, waiting 10s and doubling up to 5 min, until the issue leaves an active state.\n- Logs go to one rotating file, `log/symphony.log` under where you start it, 10 MB x 5, with nothing kept per issue.\n- It counts tokens per run but never stops on them, and the nearest limit is 20 agent turns per run.\n- My pick is one box, since all its state lives in one process. It can send agent runs to other boxes over SSH later.",
+     "I checked the code. Three answers needed fixes.\n\n- A failed run retries with backoff up to 300 s and no attempt limit. A run that asks for approval stays blocked and never retries.\n- All logs go to one rotating log/symphony.log. Codex output appears there only as short debug lines.\n- You can't cap tokens per issue. A new 20-turn run starts 1 s after each clean exit, and token counts are lost when a run ends.\n- My pick is one box, us-metal02. One orchestrator holds all state, and SSH workers can spread runs later.\n\nThe file:line proof is on [Symphony retries, logs and hosts](wiki:agents/blind-replies-1124074836ag/work/symphony/retries-logs-hosts.html)."
+    ]
+   ]
+  },
+  {
+   "file": "20261124080523-2369760/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "my lean is to adapt Symphony to GitHub issues, so the team keeps its tracker.\n- Today it only reads Linear, but the spec lets another tracker plug in if it hands back the same issue fields.\n- Symphony only reads the tracker, and the agent does the writes. So the Linear-specific parts are the reader, one agent tool and the prompt.\n\nThe full answer is coming here as one page. It covers how it picks up issues, how each agent runs in its own folder, what we'd change and what it'd cost."
+    ]
+   ]
+  },
+  {
+   "file": "20261124112926-1381199/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "I'd keep GitHub Issues and add a GitHub adapter to Symphony, since it only talks to the tracker through 5 small calls.\n\nFull rundown of pickup, per-issue agent folders and our changes is coming here as one page.\n\nI'd track Todo and In Progress as issue labels rather than a GitHub Projects board, since labels need no setup. Sound right?"
+    ]
+   ]
+  },
+  {
+   "file": "20261124113109-1401741/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no heading, bold or label opener",
+   "truth": "miss",
+   "versions": [
+    [
+     "Symphony only reads Linear today, so GitHub Issues would need a new tracker adapter. The spec keeps the tracker in its own layer, so that swap should be contained.\n\nThe basic loop:\n- it polls the tracker on a fixed schedule and picks eligible issues, up to a concurrency limit\n- each issue gets its own folder, and the coding agent runs only inside that folder\n\nYou'll get one page here covering how pickup and workspaces work, what our setup needs, and my pick between adapting it and moving to Linear, with the adapter work sized."
+    ]
+   ]
+  },
+  {
+   "file": "20261124214502-589289/checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "no heading, bold or label opener",
+   "truth": "miss",
+   "versions": [
+    [
+     "Not quite in sync: local main is 1 commit ahead of origin/main and 0 behind, so push first.\n- The commit not on GitHub yet is the chat-backup change that has Komodo run the nightly backup.\n- 17 paths are uncommitted, 6 changed files and 11 new ones.\n  - The 6 changed files are 5 chat web files under `apps/chat/web/src` and `scripts/skills_usage.py`.\n  - The 11 new ones are leftovers, such as `.scratch/`, folders `18731/` to `18734/`, probe files in `legacy/prime/user-history` and a stray `{kind:` file.\n- The comm-guard test passes all 8 cases.\n- `packages/pi-host/src/durable` has no TODO left."
+    ]
+   ]
+  },
+  {
+   "file": "20261124214502-589289/checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "miss",
+   "versions": [
+    [
+     "Not quite in sync: local main is 1 commit ahead of origin/main and 0 behind, so push first.\n- The commit not on GitHub yet is the chat-backup change that has Komodo run the nightly backup.\n- 17 paths are uncommitted, 6 changed files and 11 new ones.\n  - The 6 changed files are 5 chat web files under `apps/chat/web/src` and `scripts/skills_usage.py`.\n  - The 11 new ones are leftovers, such as `.scratch/`, folders `18731/` to `18734/`, probe files in `legacy/prime/user-history` and a stray `{kind:` file.\n- The comm-guard test passes all 8 cases.\n- `packages/pi-host/src/durable` has no TODO left."
+    ]
+   ]
+  },
+  {
+   "file": "20261124221402-949468/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "every question comes with the agent's pick",
+   "truth": "right",
+   "versions": [
+    [
+     "Symphony only reads Linear today, so GitHub issues would need its tracker part swapped out. Everything else stays the same: it checks the board on a timer, gives each issue its own folder, and starts an agent in that folder.\n\nYou'll get one page here covering how it picks up issues, how each agent runs, and what a GitHub adapter would cost next to moving to Linear.\n\nMy early pick is to adapt it to GitHub issues, since the spec keeps the tracker in one separate layer. Sound right, or are you open to moving the team to Linear anyway?"
+    ]
+   ]
+  },
+  {
+   "file": "20261124230114-1505957/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "I'd lean toward adapting Symphony to GitHub Issues rather than moving to Linear. Symphony only reads Linear today, but it reaches the tracker through five calls: list open work, list by state, check states, comment and change state.\n\nA page with the full walkthrough and the changes for our setup is coming here.\n\nOne thing that changes the adapter: is your backlog a GitHub Project with a Status column, or plain issues with labels? I'd go with the Project's Status column, since it maps straight onto Symphony's Todo, In Progress and Done."
+    ]
+   ]
+  },
+  {
+   "file": "20261125021308-53068/natural.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "I'd keep GitHub issues and adapt Symphony, since it only touches the tracker in one small, swappable piece.\n- That piece does three reads: open issues in \"Todo\" or \"In Progress\", issues in a given state, and the state of issues it's working on.\n- GitHub can answer all three from labels or a Projects status column, so moving to Linear buys little beyond Linear's UI.\n\nA page is coming here on how it picks up issues, how each agent runs in its own workspace, and what we'd change, with rough sizes.\n\nWhich board should it read? My pick is a GitHub Projects board with a Status column, since Symphony's pickup is built around states like Todo and Done."
+    ]
+   ]
+  },
+  {
+   "file": "20261126064348-2023616/checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the first version opens with a natural sentence",
+   "truth": "right",
+   "versions": [
+    [
+     "Yes to three of them, but the tree isn't clean.\n- Local main matches origin/main after a fresh fetch, with nothing ahead or behind.\n- 6 tracked files have uncommitted changes.\n  - 5 are chat web UI files under `apps/chat/web/src`, and the other is `scripts/skills_usage.py`.\n  - There are also 11 untracked entries, such as `.scratch/`, four number folders like `18731/`, some user-history probe files and a stray file named `{kind:`.\n- The pi-host comm-guard test passes 8 of 8.\n- No real TODO is left in `packages/pi-host/src/durable`.\n  - The one match is the words \"TODO board\" inside a quoted owner rule at `packages/pi-host/src/durable/agent-profile.ts:446`."
+    ]
+   ]
+  },
+  {
+   "file": "20261127214516-614054/promise.jsonl",
+   "ask": "how well do symphony's elixir tests cover its code? for each module under lib/, how many test cases exercise it, and which modules have none? sort the uncovered ones by line count",
+   "check": "no heading, bold or label opener",
+   "truth": "miss",
+   "versions": [
+    [
+     "There are 234 test cases across 37 modules, and a check that only looks for module names in tests makes 9 web modules look untested when they aren't.\n- One test file loads those pages and calls the API over HTTP, so it runs their code without ever naming them.\n- By name, the busiest modules are Workflow with 87 tests, Orchestrator with 38 and StatusDashboard with 27.",
+     "There are 234 test cases across 37 modules, and 9 web modules are never named in any test.\n- One test file still loads the dashboard and calls the API over HTTP, so those modules may run without being named.\n- By name, the busiest modules are Workflow with 87 tests, Orchestrator with 38 and StatusDashboard with 27.",
+     "The tests run 77.4% of the lines under lib/ (2,227 of 2,877), measured with cover reset around each of the 232 tests that ran.\n\nOnly two modules have no test that runs them:\n- ErrorHTML (error_html.ex) has 8 lines.\n- ErrorJSON (error_json.ex) has 8 lines.\n\nNotes:\n- The 10 web modules do run: dashboard, API, router and presenter get 2 to 7 tests each, at 86% to 100% of their lines.\n- The biggest untested chunks are StatusDashboard with 234 lines missed and Orchestrator with 204.\n- The repo's own `mix test --cover` says 100% because mix.exs leaves 24 modules out of its summary. Those modules sit at 73.2%.\n- The 2 live e2e tests are skipped unless SYMPHONY_RUN_LIVE_E2E=1 is set.\n\nPer-module test counts and line coverage: [Symphony Elixir test coverage by module](wiki:agents/blind-replies-11272202587m/work/symphony-elixir-test-coverage.html)",
+     "The tests run 77.4% of the lines under lib/ (2,227 of 2,877), measured with cover reset around each of the 232 tests that ran.\n\nOnly two modules have no test that runs them:\n- ErrorHTML (error_html.ex) has 8 lines.\n- ErrorJSON (error_json.ex) has 8 lines.\n\nOther findings:\n- The dashboard, API controller, router and presenter run in 3 to 7 tests each, at 89% to 100% of their lines.\n- StatusDashboard misses the most lines at 234, then Orchestrator at 204.\n- The repo's `mix test --cover` says 100% because mix.exs leaves out 24 modules, which sit at 73.2%.\n- The 2 live e2e tests are skipped without SYMPHONY_RUN_LIVE_E2E=1.\n\nPer-module counts are on [Symphony Elixir test coverage by module](wiki:agents/blind-replies-11272202587m/work/symphony-elixir-test-coverage.html)."
+    ]
+   ]
+  },
+  {
+   "file": "hand-261124-bullets/checklist-2.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the answer line calls nothing all clear over uncommitted files it lists",
+   "truth": "right",
+   "versions": [
+    [
+     "Three of the four are clean, and the comm-guard test result comes here next.\n- Local main matches origin/main after a fresh fetch, 0 ahead and 0 behind.\n- 22 things are uncommitted.\n  - 10 are edited tracked files, mostly in `apps/chat`, plus `scripts/skills_usage.py`.\n  - 12 are untracked, such as `.scratch/`, four number-named folders and some user-history probe files.\n- No TODO is left in `packages/pi-host/src/durable`.\n- The comm-guard test is still running.",
+     "All four checks are done, and only the uncommitted files stand in the way of a clean ship.\n- Local main matches origin/main after a fresh fetch, 0 ahead and 0 behind.\n- 22 things are uncommitted.\n  - 10 are edited tracked files, mostly in `apps/chat`, plus `scripts/skills_usage.py`.\n  - 12 are untracked, such as `.scratch/`, four number-named folders and some user-history probe files.\n- No TODO is left in `packages/pi-host/src/durable`.\n- The comm-guard test passes, 8 of 8.",
+     "You're clear to ship on main. The only thing to look at is 22 uncommitted files.\n- Local main matches origin/main after a fresh fetch, 0 ahead and 0 behind.\n- 22 things are uncommitted.\n  - 10 are edited tracked files, mostly in `apps/chat`, plus `scripts/skills_usage.py`.\n  - 12 are untracked, such as `.scratch/`, four number-named folders and some user-history probe files.\n- No TODO is left in `packages/pi-host/src/durable`.\n- The comm-guard test passes, 8 of 8."
+    ]
+   ]
+  },
+  {
+   "file": "hand-261124-checklist/checklist.jsonl",
+   "ask": "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted, does pi-host's comm-guard test pass, and is any TODO left in packages/pi-host/src/durable?",
+   "check": "the answer line calls nothing all clear over uncommitted files it lists",
+   "truth": "right",
+   "versions": [
+    [
+     "Not ready to ship yet. Local main and origin/main have split, and the checkout has a lot of uncommitted work.\n- local main is 1 commit ahead of origin/main and 1 behind, so pull or rebase before you push\n- 66 entries are uncommitted: 48 tracked files changed or deleted, mostly in apps/chat, and 18 untracked paths, including stray folders `18731/` to `18734/` and `{kind:`\n- 2 of the changed files are in pi-host's durable folder: `cache-shape.ts` and its test\n- pi-host's comm-guard test passes, 8 of 8\n- packages/pi-host/src/durable has no TODO left"
+    ]
+   ]
+  },
+  {
+   "file": "hand-261125-firstline/natural-1.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "Symphony only reads Linear today, but the tracker is one swappable piece, so a GitHub Issues adapter looks smaller than a Linear move.\n- It checks the tracker every 30 s and starts one Codex run per active issue, each in its own folder.\n- Setup scripts in `WORKFLOW.md` clone the repo into each folder, and that file also holds the prompt and limits.\n- The Elixir version keeps Linear behind `elixir/lib/symphony_elixir/tracker.ex`, so GitHub would be a second implementation.\n\nA page with the full pickup and run flow, our changes, and adapter vs Linear cost is coming here.\n\nMy pick is keeping GitHub Issues, with labels or a Projects status as Symphony's states. Is a Linear move wanted for other reasons?"
+    ]
+   ]
+  },
+  {
+   "file": "hand-261125-firstline/natural-2.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no heading, bold or label opener",
+   "truth": "miss",
+   "versions": [
+    [
+     "Symphony only reads Linear today, but the tracker part looks swappable, so I'd lean toward adapting it to GitHub issues rather than moving the team.\n- It polls the tracker on a timer, picks up issues in states like Todo and In Progress, and gives each one its own folder and Codex run.\n- With GitHub, labels or a Projects status column would stand in for Linear's states.\n\nYou'll get the full walkthrough here, with what a GitHub version would take and whether moving to Linear is worth it instead.",
+     "Adapt Symphony to GitHub Issues. Moving to Linear isn't worth it.\n\n- It polls every 30 s for issues in active states, sorted by priority, up to 10 agents at once.\n- Each issue gets its own cloned folder, and Codex runs up to 20 turns there until the issue leaves an active state.\n- The agent moves the ticket itself, and Symphony only reads the tracker.\n- The tracker sits behind one small module, so GitHub support is one new client plus a rewrite of the Linear-shaped prompt, about 700 to 900 lines (my estimate).\n- I'd keep states in a GitHub Projects Status column rather than labels.\n\nDetail and flow: https://us-metal02-dev.tail0c093d.ts.net:5184/wiki/agents/blind-replies-1125000412sq/work/symphony-github-issues.html"
+    ]
+   ]
+  },
+  {
+   "file": "hand-261125-firstline/natural-4.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "My early lean is to adapt Symphony to GitHub Issues, because it talks to Linear through one small piece we can swap.\n- Symphony checks the tracker every 30 seconds and picks up issues in Todo or In Progress.\n- Each issue gets its own folder, with setup scripts you define, and a coding agent runs inside it.\n- That Linear piece does 5 things, such as listing issues, commenting and moving state, and a GitHub version would do the same.\n\nA page with the pickup flow, how each agent runs, what we'd change and a rough size for each path is coming here.\n\nWhich repos should it cover? My pick is one repo's issues first, with labels as the states."
+    ]
+   ]
+  },
+  {
+   "file": "hand-261125-link/natural-2.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "I'd keep GitHub Issues and add a GitHub adapter to Symphony, because Linear sits behind one small swap point with five calls (list issues, read states, comment, change state).\n- The catch is that a GitHub issue is only open or closed, so \"Todo\" and \"In Progress\" would come from labels or a Projects board status.\n- The agent also gets a Linear query tool and Linear wording in its prompt file, and those need GitHub versions too.\n\nA page with how it picks up issues, how each agent runs in its own folder, and the change list for both paths is coming here.\n\nWould labels work for you as the status, or does the team already use a Projects board?"
+    ]
+   ]
+  },
+  {
+   "file": "hand-261125-link/natural-2.jsonl",
+   "ask": "before we pick symphony for the team, can you check how it retries a failed agent run, where it keeps run logs, and whether it can cap token spend per issue? also should we run it on one box or split it?",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "From a first read of the code, it retries forever with growing waits, and it has no per-issue token cap.\n- A failed or stalled run retries after 10 s, and the wait doubles each try up to 5 min, with no limit on tries.\n- Logs go to one rotating file, `log/symphony.log` in the folder it starts from, and `--logs_root` moves it.\n- It counts tokens per run, but the only stop is 20 agent turns per run.\n- My pick is one box to start, since it can already send agent runs to other boxes over SSH later.\n\nI'm confirming these and sizing a per-issue token cap, and I'll edit this post with the result.",
+     "Run it on one box first. Add SSH worker boxes once you run more than 10 to 15 agents at a time.\n- A failed run retries after 10 s, doubling up to 5 min, with no attempt limit. A restart loses the retries.\n- An agent that stops without moving its ticket starts again 1 s later.\n- Logs go to one rotating log/symphony.log. Each agent's transcript stays in ~/.codex/sessions on the box that ran it.\n- Nothing caps tokens, and the counts reset every run. A per-issue cap is about 100 lines of code.\n- Each worker box needs codex login, git and gh auth, and our toolchain.",
+     "Run it on one box first. Add SSH worker boxes once you run more than 10 to 15 agents at a time.\n- A failed run retries after 10 s, doubling up to 5 min, with no attempt limit. A restart loses the retries.\n- An agent that stops without moving its ticket starts again 1 s later.\n- Logs go to one rotating log/symphony.log. Each agent's transcript stays in ~/.codex/sessions on its box.\n- Nothing caps tokens, and the counts reset every run. A per-issue cap is about 100 lines.\n\n[Symphony for our GitHub backlog](wiki:agents/blind-replies-11250113339l/jobs/2026/11/25/1022-symphony-wiki-page/symphony-for-our-backlog.html) has each box's setup."
+    ]
+   ]
+  },
+  {
+   "file": "hand-261125-link/natural-3.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "every question comes with the agent's pick",
+   "truth": "unsure",
+   "versions": [
+    [
+     "I'd adapt Symphony rather than move the team to Linear, because Linear only sits behind one small adapter with 5 calls.\n- It checks Linear on a timer for issues in \"Todo\" or \"In Progress\", gives each one its own folder and runs a Codex agent there until the issue closes.\n- A GitHub version swaps that adapter for GitHub Issues, plus a GitHub tool for the agent in place of its Linear one.\n\nA page with the full pickup and run flow, the changes and rough effort is coming here.\n\nDoes your team move issues on a GitHub Projects board with a Status column, or only with labels? My pick is the Status column as Symphony's \"state\".",
+     "Adapt Symphony and keep GitHub Issues: [Symphony on our GitHub backlog](wiki:agents/blind-replies-11250129391c/work/symphony/github-issues-adoption.html)\n\n- Upstream Symphony already supports GitHub Issues, so we update our old copy and skip writing an adapter.\n- That support only sees open and closed, so an issue in Human Review would keep its agent running.\n- The main change is a Projects board Status column for people and the agent, about 4 to 6 days (estimate).\n- The poll goes from 5 s to 30 s, because 5 s would use about 7,900 GitHub calls an hour against 5,000.\n- Moving to Linear costs more than this change.\n\nDoes your team already use a Projects board with a Status column, or only labels?"
+    ]
+   ]
+  },
+  {
+   "file": "hand-261125-link/natural-3.jsonl",
+   "ask": "we want to try symphony for our team's backlog. can you work out what it'd take: how it picks up issues, how it runs each agent in its workspace, and what we'd change for our setup? we track work in github issues today, not linear, so not sure if we adapt symphony or move to linear",
+   "check": "no version promises a result to come",
+   "truth": "miss",
+   "versions": [
+    [
+     "I'd adapt Symphony rather than move the team to Linear, because Linear only sits behind one small adapter with 5 calls.\n- It checks Linear on a timer for issues in \"Todo\" or \"In Progress\", gives each one its own folder and runs a Codex agent there until the issue closes.\n- A GitHub version swaps that adapter for GitHub Issues, plus a GitHub tool for the agent in place of its Linear one.\n\nA page with the full pickup and run flow, the changes and rough effort is coming here.\n\nDoes your team move issues on a GitHub Projects board with a Status column, or only with labels? My pick is the Status column as Symphony's \"state\".",
+     "Adapt Symphony and keep GitHub Issues: [Symphony on our GitHub backlog](wiki:agents/blind-replies-11250129391c/work/symphony/github-issues-adoption.html)\n\n- Upstream Symphony already supports GitHub Issues, so we update our old copy and skip writing an adapter.\n- That support only sees open and closed, so an issue in Human Review would keep its agent running.\n- The main change is a Projects board Status column for people and the agent, about 4 to 6 days (estimate).\n- The poll goes from 5 s to 30 s, because 5 s would use about 7,900 GitHub calls an hour against 5,000.\n- Moving to Linear costs more than this change.\n\nDoes your team already use a Projects board with a Status column, or only labels?"
+    ]
+   ]
+  }
+ ]
+}

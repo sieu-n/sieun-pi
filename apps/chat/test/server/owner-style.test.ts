@@ -18,7 +18,7 @@ import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { lastMeasured } from "../../scripts/duties/agent-memory.ts";
-import { askCount, askLines, blindCommand, blindCount, blindDueAt, errorLine, ownerPosts, REACTIONS_SET, roleText, shared, STYLE_WORDS, unansweredAsk, type AskLine, type BlindRow, type Note } from "../../scripts/duties/owner-style.ts";
+import { askCount, askLines, blindCommand, blindCount, blindDueAt, clearedChecks, errorLine, ownerPosts, REACTIONS_SET, roleText, shared, STYLE_WORDS, unansweredAsk, type AskLine, type BlindRow, type Note } from "../../scripts/duties/owner-style.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "owner-style-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -76,6 +76,16 @@ test("a blind ask with no reply in its wait is not measured, and an answered ask
   assert.deepEqual(askCount([good, bad, waited, old, thanks]), { of: 3, passed: 2, unmeasured: 2 });
   assert.deepEqual(askCount([waited, old]), { of: 0, passed: 0, unmeasured: 2 });
   assert.deepEqual(askLines(`${JSON.stringify(good)}\n${JSON.stringify(waited)}\n${JSON.stringify({ room: "ch_1", passed: 1, of: 1, unmeasured: 1, pass: true })}\n`), [good, waited]);
+});
+
+test("a word-list fail the reader passed counts as no miss and is quoted for a person to read", () => {
+  // The 15:43 KST checklist run of 11-26, as it would store with the reader: the opener had no word of the verb list.
+  const read: AskLine = { ask: "before i ship, can you check: is local main in sync with origin/main, how many files are uncommitted", expect: "checklist", replies: ["Yes to three of them, but the tree isn't clean."], pass: true,
+    read: [{ check: "the first version opens with a natural sentence", by: "model", verdict: "follows", says: "follows" }] };
+  const kept: AskLine = { ask: "how well do the tests cover it?", expect: "lookup", replies: ["Other findings:\n- a"], pass: false, read: [{ check: "no heading, bold or label opener", by: "model", verdict: "breaks", says: "breaks: Other findings:" }] };
+  const unread: AskLine = { ask: "c", expect: "natural", replies: ["x"], pass: false, read: [{ check: "every question comes with the agent's pick", by: "none" }] };
+  assert.deepEqual(clearedChecks([read, kept, unread, { ask: "d", expect: "line", replies: ["v26."], pass: true }]), ['"the first version opens with a natural sentence" on "before i ship, can you check: is local main in syn": follows']);
+  assert.deepEqual(askCount([read, kept, unread]), { of: 3, passed: 1, unmeasured: 0 });
 });
 
 test("blind follow is over the notes whose set got an answer, and two notes on one set count its unanswered asks once", () => {
@@ -172,6 +182,44 @@ test("blind-replies.mjs marks an ask with no post and no reaction unanswered, se
   assert.deepEqual(askCount(lines), { of: 0, passed: 0, unmeasured: 2 });
   const summary = JSON.parse(text.trim().split("\n").at(-1)!) as Record<string, unknown>;
   assert.deepEqual({ passed: summary.passed, of: summary.of, unmeasured: summary.unmeasured, pass: summary.pass }, { passed: 0, of: 0, unmeasured: 2, pass: false });
+});
+
+test("blind-replies.mjs sends a word list's fail to the reader, passes the ask the reader clears and still fails the one it confirms", async () => {
+  // Both replies trip the label regex. "Two things are open:" is a full sentence over its bullets, and "Status:" is a label.
+  const replies = ["main matches origin/main, but 6 files have uncommitted edits.\nTwo things are open:\n- 5 chat web files have edits.\n- 1 script has edits.", "Status: v26.8.1 runs here."];
+  const sends: string[] = [];
+  const reads: { model?: string; system?: string; prompt: string }[] = [];
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", chunk => { body += String(chunk); });
+    request.on("end", () => {
+      const path = `${request.method} ${request.url}`;
+      const answer = path === "POST /api/agents" ? { id: "ag_blind", room: "dm_blind" }
+        : path === "POST /api/rooms" ? { id: "ch_blind" }
+        : path === "POST /api/c/ch_blind/send" ? (sends.push(String(JSON.parse(body).text)), { item: { id: `p${sends.length}`, seq: sends.length } })
+        : path === "GET /api/c/ch_blind/replies/p1" ? { root: { id: "p1", reactions: [] }, items: sends.map((_, index) => ({ id: `a${index + 1}`, author: { id: "ag_blind" }, answers: `p${index + 1}`, text: replies[index], reactions: [] })) }
+        : path === "POST /api/model/complete" ? (reads.push(JSON.parse(body)), { text: reads.at(-1)!.prompt.includes("Two things are open:") ? "It is a sentence over its list.\nfollows" : "breaks: Status:" })
+        : undefined;
+      response.writeHead(answer ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(answer ?? { error: path }));
+    });
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  after(() => server.close());
+  const out = join(dir, "read.jsonl");
+  const script = resolve(fileURLToPath(import.meta.url), "../../../scripts/blind-replies.mjs");
+  const child = spawn(process.execPath, [script, "--set", "lists", "--no-reaction", "--out", out, "--server", `http://127.0.0.1:${(server.address() as AddressInfo).port}`, "--first-ms", "2000", "--quiet-ms", "200", "--poll-ms", "50"], { stdio: "ignore" });
+  const code = await new Promise<number | null>(done => child.on("close", done));
+  assert.equal(code, 1);
+  const label = "no heading, bold or label opener";
+  const lines = askLines(readFileSync(out, "utf8")) as (AskLine & { checks: Record<string, boolean> })[];
+  assert.deepEqual(lines.map(line => [line.expect, line.pass, line.checks[label], line.read]), [
+    ["list", true, true, [{ check: label, by: "model", verdict: "follows", says: "follows" }]],
+    ["line", false, false, [{ check: label, by: "model", verdict: "breaks", says: "breaks: Status:" }]],
+  ]);
+  assert.deepEqual(askCount(lines), { of: 2, passed: 1, unmeasured: 0 });
+  assert.deepEqual(clearedChecks(lines), [`"${label}" on "can you check where this repo stands before i ship": follows`]);
+  assert.deepEqual(reads.map(read => read.model), ["anthropic/claude-opus-5-5", "anthropic/claude-opus-5-5"]);
+  assert.match(reads[1]!.prompt, /^The rule:\nThe reply has no heading[\s\S]*\n\nThe owner's ask:\nwhich node version does this box run\?\n\nThe reply:\nStatus: v26\.8\.1 runs here\.$/);
 });
 
 test("his p75 notes run blind-reactions.mjs every day, and each of its rooms is one ask line", () => {
