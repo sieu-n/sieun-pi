@@ -39,6 +39,8 @@ export interface SplitKind extends JsonKind {
 
 /** The rows of one file as they were last written: its head, its group list and each group's keys and entries. */
 type Rows = { head: string; spec: string; groups: Map<string, { keys: string[]; bodies: Map<string, string> }> };
+/** A file's head; its groups are read from the DB at the file's first use (`KeptJson.rows`). */
+type Head = { head: string; spec: string; groups?: Rows["groups"] };
 type Split = { head: string; spec: string; groups: { grp: string; keys: string[]; bodies: string[] }[] };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -250,19 +252,25 @@ function rowsOf(prefix: string, file: string, s: Split): Stmt[] {
   ];
 }
 
-/** Every file's rows. */
-function readRows(db: DatabaseSync, prefix: string): Map<string, Rows> {
-  const out = new Map<string, Rows>();
+/** Every file's head, with its groups left unread (`readGroups`). */
+function readHeads(db: DatabaseSync, prefix: string): Map<string, Head> {
+  const out = new Map<string, Head>();
   for (const r of db.prepare(`SELECT file, head, groups FROM ${prefix}_heads`).all() as { file: string; head: string; groups: string }[]) {
-    out.set(r.file, { head: r.head, spec: r.groups, groups: new Map() });
-  }
-  for (const r of db.prepare(`SELECT file, grp, keys FROM ${prefix}_orders`).all() as { file: string; grp: string; keys: string }[]) {
-    out.get(r.file)?.groups.set(r.grp, { keys: JSON.parse(r.keys) as string[], bodies: new Map() });
-  }
-  for (const r of db.prepare(`SELECT file, grp, key, body FROM ${prefix}_parts`).all() as { file: string; grp: string; key: string; body: string }[]) {
-    out.get(r.file)?.groups.get(r.grp)?.bodies.set(r.key, r.body);
+    out.set(r.file, { head: r.head, spec: r.groups });
   }
   return out;
+}
+
+/** One file's groups: each group's keys and entries. */
+function readGroups(db: DatabaseSync, prefix: string, file: string): Rows["groups"] {
+  const groups: Rows["groups"] = new Map();
+  for (const r of db.prepare(`SELECT grp, keys FROM ${prefix}_orders WHERE file = ?`).all(file) as { grp: string; keys: string }[]) {
+    groups.set(r.grp, { keys: JSON.parse(r.keys) as string[], bodies: new Map() });
+  }
+  for (const r of db.prepare(`SELECT grp, key, body FROM ${prefix}_parts WHERE file = ?`).all(file) as { grp: string; key: string; body: string }[]) {
+    groups.get(r.grp)?.bodies.set(r.key, r.body);
+  }
+  return groups;
 }
 
 const groupRows = (rows: Rows) => (grp: string): GroupRows => {
@@ -283,7 +291,11 @@ export interface Kept {
 
 /** The values of one split kind, held in memory as its rows hold them; a write queues only the rows that changed. */
 export class KeptJson implements Kept {
-  private readonly files: Map<string, Rows>;
+  /**
+   * Each file's head, and its groups once it was used. A start used to read every file's rows: 20,090 cache rows, 19 MB, most of them the
+   * Prompt tab's stored answers, in each successor's state read between the old server's stop and its listen (11-29).
+   */
+  private readonly files: Map<string, Head>;
   private readonly prefix: string;
   /** The kind as its move sees it, whose exports render from these rows in memory (`text`). */
   readonly kind: SplitKind;
@@ -294,22 +306,33 @@ export class KeptJson implements Kept {
     this.prefix = kind.kind.replace(/\W/g, "_");
     this.kind = { ...kind, exportText: file => this.text(file) };
     this.move = open?.(this.kind);
-    this.files = readRows(chat.db, this.prefix);
+    this.files = readHeads(chat.db, this.prefix);
   }
 
   has(file: string): boolean {
     return this.files.has(file);
   }
 
+  /**
+   * `file`'s rows, read from the DB at its first use. Every write of the file goes through this object and reads them first, so the DB
+   * rows of a file not read yet are the ones the start found.
+   */
+  private rows(file: string): Rows | undefined {
+    const head = this.files.get(file);
+    if (!head) return undefined;
+    head.groups ??= readGroups(this.chat.db, this.prefix, file);
+    return head as Rows;
+  }
+
   /** A fresh copy of the value last written to `file`, or undefined when it holds none. */
   read(file: string): unknown {
-    const rows = this.files.get(file);
+    const rows = this.rows(file);
     return rows ? valueOf(rows, this.kind.indent) : undefined;
   }
 
   /** The text of `file` as `dump` renders it from the DB, rendered from the rows in memory; its move's export writes it. */
   text(file: string): string | null {
-    const rows = this.files.get(file);
+    const rows = this.rows(file);
     return rows ? `${textOf(rows.head, rows.spec, groupRows(rows), this.kind.indent)}\n` : null;
   }
 
@@ -317,7 +340,7 @@ export class KeptJson implements Kept {
   write(file: string, value: unknown): Promise<void> {
     const { prefix } = this;
     const s = split(this.kind, file, value);
-    const before = this.files.get(file);
+    const before = this.rows(file);
     const stmts: Stmt[] = [];
     if (!before || before.head !== s.head || before.spec !== s.spec) {
       stmts.push({ sql: `INSERT OR REPLACE INTO ${prefix}_heads (file, head, groups) VALUES (?, ?, ?)`, params: [file, s.head, s.spec] });

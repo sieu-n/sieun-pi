@@ -35,6 +35,35 @@ function kept(kind: SplitKind, file = join(dir(), "chat.sqlite")) {
   return { chat, kept: new KeptJson(chat, kind), writes };
 }
 
+test("a start reads each file's rows only at its first use, and a write after that start changes only what changed", async () => {
+  // A start read every file's rows before the port: 20,090 cache rows, 19 MB, mostly the Prompt tab's stored answers (11-29).
+  const file = join(dir(), "chat.sqlite");
+  const first = kept(CACHE_KIND, file);
+  await first.kept.write("cache/threads.json", { threads: [row("t1", 3), row("t2", 2)], trees: [] });
+  await first.kept.write("cache/prompt-ag_a.json", { text: "a stored answer" });
+  const chat = new ChatDb(file, { offThread: false });
+  const asked: string[] = [];
+  const prepare = chat.db.prepare.bind(chat.db);
+  chat.db.prepare = (sql: string) => {
+    asked.push(sql);
+    return prepare(sql);
+  };
+  const store = new KeptJson(chat, CACHE_KIND);
+  assert.ok(store.has("cache/prompt-ag_a.json"));
+  assert.deepEqual(asked.filter(sql => /_parts|_orders/.test(sql)), [], "the start reads heads only");
+  assert.deepEqual(store.read("cache/threads.json"), { threads: [row("t1", 3), row("t2", 2)], trees: [] });
+  assert.ok(asked.every(sql => !/_parts|_orders/.test(sql) || /WHERE file = \?/.test(sql)), "a use reads only its own file's rows");
+  const writes: Stmt[][] = [];
+  const write = chat.write.bind(chat);
+  chat.write = (stmts, label) => {
+    writes.push([...stmts]);
+    return write(stmts, label);
+  };
+  await store.write("cache/threads.json", { threads: [row("t1", 4), row("t2", 2)], trees: [] });
+  assert.equal(writes.flat().filter(s => s.sql.includes("cache_parts")).length, 1, "only the changed thread row is written");
+  assert.deepEqual(store.read("cache/prompt-ag_a.json"), { text: "a stored answer" });
+});
+
 test("every shape renders back byte for byte, a group that does not fit stays whole, and no key is lost", async () => {
   const { chat, kept: store } = kept(CACHE_KIND);
   const cases: [string, unknown][] = [
