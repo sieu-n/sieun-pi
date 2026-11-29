@@ -16,4 +16,6 @@
 **/models.json
 **/credentials.json
 apps/wiki
+# legacy/prime/user-history/src/chat-guard.ts, which pi-host loads for tell_owner, imports this one file of the wiki engine.
+!apps/wiki/src/lib/server/mount-root.ts
 apps/desktop
