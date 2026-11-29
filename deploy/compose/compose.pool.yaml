@@ -24,3 +24,6 @@ services:
       - { type: volume, source: data, target: "${HOME}", volume: { subpath: home } }
       - ${HOME}/.config/pi-pool:${HOME}/.config/pi-pool
       - ${HOME}/.local/share/pi-pool:${HOME}/.local/share/pi-pool:ro
+  # apps/chat makes each agent's folder (~/.pi/agent/agents/<slug>) and pi-host writes into it, so both run as the box user.
+  chat:
+    user: "${SWF_UID}:${SWF_GID}"
