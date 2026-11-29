@@ -167,7 +167,16 @@ test("19 the row's refresh reads that one account and marks the row", async ({ p
   await openAccounts(page);
   const line = accountRow(page, row);
   await line.hover();
-  const start = await postedAction(page, REFRESH, () => page.getByRole("button", { name: `Refresh usage for ${row.label}` }).click());
+  // The row says Reading from the click, before the server answers. On 11-29 one click on each of 42 live rows showed nothing on the
+  // row for 1.2 s or more, until the first poll after the POST.
+  await page.route(`**${REFRESH}`, async route => {
+    if (route.request().method() === "POST") await new Promise(resolve => setTimeout(resolve, 1500));
+    await route.continue();
+  });
+  const start = await postedAction(page, REFRESH, async () => {
+    await page.getByRole("button", { name: `Refresh usage for ${row.label}` }).click();
+    await expect(line.getByText("Reading", { exact: true })).toBeVisible({ timeout: 1000 });
+  });
   expect(start.body).toEqual({ provider: "anthropic", account: row.id });
   await expect(line.getByText(/^(Updated|Not read|Checked)$/)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("status").filter({ hasText: new RegExp(`(Read|Could not read) ${row.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) })).toBeVisible();

@@ -58,6 +58,12 @@
   let refreshes = $state<Partial<Record<ProviderId, UsageRefresh>>>({});
   /** Refresh runs this page started or saw running. A run that ended before the page opened stays hidden. */
   let watchedRefreshes = $state<string[]>([]);
+  /**
+   * The row whose refresh was clicked, until the server's run lists that account or ends, so the row says Reading from the click.
+   * On 11-29 one click on each of 42 live rows showed nothing on the row for 1.2 s or more: the run's answer to the POST lists no
+   * account yet, and the row waited for the next poll.
+   */
+  let clicked = $state<{ account: string; run: string | null } | null>(null);
   let reloadTimer: ReturnType<typeof setTimeout> | null = null;
   let loginCard = $state<HTMLElement>();
   let request = 0;
@@ -118,28 +124,44 @@
     const previous = refreshes[next.provider];
     refreshes = { ...refreshes, [next.provider]: next };
     if (next.status === "running" && !watchedRefreshes.includes(next.id)) watchedRefreshes = [...watchedRefreshes, next.id];
+    if (clicked && next.id === clicked.run && (next.status !== "running" || next.accounts.some(entry => entry.id === clicked?.account))) clicked = null;
     if (watchedRefreshes.includes(next.id) && (settled(next) > (previous?.id === next.id ? settled(previous) : 0) || next.status !== "running")) reloadSoon();
   }
+  let asking = false;
+  /** Ask the server for the login and the usage reads. A tick that finds the last ask still out sends none. */
   async function poll(): Promise<void> {
-    const [nextLogin, nextRefreshes] = await Promise.all([accountsApi.login().catch(() => login), accountsApi.refreshes().catch(() => [])]);
-    applyLogin(nextLogin);
-    for (const run of nextRefreshes) applyRefresh(run);
+    if (asking) return;
+    asking = true;
+    try {
+      const [nextLogin, nextRefreshes] = await Promise.all([accountsApi.login().catch(() => login), accountsApi.refreshes().catch(() => [])]);
+      applyLogin(nextLogin);
+      for (const run of nextRefreshes) applyRefresh(run);
+    } finally {
+      asking = false;
+    }
   }
   $effect(() => void poll());
-  /** The server pushes nothing for a login or a usage read, so the page asks once a second while one runs. */
-  const polling = $derived(running(login) || Object.values(refreshes).some(run => run?.status === "running"));
+  /**
+   * The server pushes nothing for a login or a usage read, so the page asks while one runs: once a second for a login, which a person
+   * finishes in a browser, and every 250 ms for a usage read, because a one-row read ends in under a second and the row is waiting for it.
+   */
+  const reading = $derived(Object.values(refreshes).some(run => run?.status === "running"));
+  const polling = $derived(running(login) || reading);
   $effect(() => {
     if (!polling) return;
-    const timer = setInterval(() => void poll(), 1000);
+    const timer = setInterval(() => void poll(), reading ? 250 : 1000);
     return () => clearInterval(timer);
   });
 
   async function startRefresh(provider: ProviderId, account: string | null): Promise<void> {
+    clicked = account ? { account, run: null } : null;
     try {
       const started = await accountsApi.startRefresh(provider, account);
       if (!watchedRefreshes.includes(started.id)) watchedRefreshes = [...watchedRefreshes, started.id];
+      if (clicked) clicked = { ...clicked, run: started.id };
       applyRefresh(started);
     } catch (caught) {
+      clicked = null;
       toast.error(message(caught));
     }
   }
@@ -204,7 +226,12 @@
   const current = $derived(view ? (view.providers.find(entry => entry.provider === tab) ?? (thread ? threadProvider(view.providers, threadInfo?.model?.provider) : view.providers[0])) : undefined);
   const resolution = $derived(current?.resolution ?? null);
   const refresh = $derived(current ? refreshes[current.provider] : undefined);
-  const refreshing = $derived(refresh?.status === "running");
+  const refreshing = $derived(refresh?.status === "running" || clicked !== null);
+  /** What a refresh says about a row: Reading from the click on its button, then the watched run's line for it. */
+  const readOf = (row: PoolAccount): UsageRefreshAccount | undefined =>
+    clicked?.account === row.id
+      ? { id: row.id, email: row.email, label: row.label, state: "reading", reason: null, usageAt: null, retryAt: null }
+      : shownRefresh?.accounts.find(entry => entry.id === row.id);
   const shownRefresh = $derived(refresh && watchedRefreshes.includes(refresh.id) ? refresh : null);
   const shownLogin = $derived(login && (running(login) || login.id === watched) ? login : null);
   const columns = $derived(current ? windowColumns(current.rows) : []);
@@ -481,7 +508,7 @@
             </div>
             {/if}
             {#each rows as row (row.id)}
-              <AccountRow {row} provider={current} {columns} {now} {thread} read={shownRefresh?.accounts.find(entry => entry.id === row.id)} readStartedAt={shownRefresh?.startedAt} {refreshing}
+              <AccountRow {row} provider={current} {columns} {now} {thread} read={readOf(row)} readStartedAt={shownRefresh?.startedAt} {refreshing}
                 busy={acting === row.id} locked={acting !== null} loginRunning={running(login)} poolConfig={view.poolConfig} menuOpen={menuOpen && menu?.row.id === row.id}
                 onuse={() => useForThread(row)} onrefresh={() => void startRefresh(current.provider, row.id)} onreset={() => askReset(row)}
                 onenable={() => void run({ action: "enable", provider: current.provider, account: row.id }, row.id)}
