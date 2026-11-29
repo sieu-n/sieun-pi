@@ -169,7 +169,7 @@ test("19 the row's refresh reads that one account and marks the row", async ({ p
   await line.hover();
   const start = await postedAction(page, REFRESH, () => page.getByRole("button", { name: `Refresh usage for ${row.label}` }).click());
   expect(start.body).toEqual({ provider: "anthropic", account: row.id });
-  await expect(line.getByText(/^(Updated|Not read)$/)).toBeVisible({ timeout: 15_000 });
+  await expect(line.getByText(/^(Updated|Not read|Checked)$/)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("status").filter({ hasText: new RegExp(`(Read|Could not read) ${row.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) })).toBeVisible();
 });
 
@@ -536,18 +536,18 @@ test("19b a row whose refresh Anthropic refuses says what is wrong and what clea
   await openAccounts(page);
   await showProvider(page, "anthropic");
   const clock = /\d{2}:\d{2}/.source;
-  const refresh = async (row: PoolAccount) => {
+  const refresh = async (row: PoolAccount, answer: string) => {
     const line = accountRow(page, row);
     await line.hover();
     await page.getByRole("button", { name: `Refresh usage for ${row.label}` }).click();
-    await expect(line.getByText("Not read", { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(line.getByTestId("account-read")).toHaveText(answer, { timeout: 15_000 });
     return line;
   };
   const staleLine = accountRow(page, stale);
   await expect(staleLine.getByTestId("account-status")).toContainText(/Usage 4d( \d+h)? old/);
   await expect(staleLine.getByTestId("account-read-failed")).toHaveCount(0);
 
-  await refresh(stale);
+  await refresh(stale, "Not read");
   await expect(staleLine.getByTestId("account-read-failed")).toHaveText("Usage locked");
   await expect(staleLine.getByTestId("account-read-until")).toHaveText(new RegExp(`^until ${clock}$`));
   await expect(staleLine.getByTestId("account-status")).not.toContainText("old");
@@ -558,7 +558,7 @@ test("19b a row whose refresh Anthropic refuses says what is wrong and what clea
   await expect(page.getByRole("button", { name: "Refresh all" })).toBeEnabled({ timeout: 15_000 });
   // The read answers 403, and the profile the pool then reads names the plan as unpaid: the row says that and what clears it.
   await expect(accountRow(page, refused).getByTestId("account-state")).toHaveText("Refused");
-  const refusedLine = await refresh(refused);
+  const refusedLine = await refresh(refused, "Checked");
   await expect(refusedLine.getByTestId("account-state")).toHaveText("Unpaid");
   await expect(refusedLine.getByTestId("account-fix")).toHaveText("Pay the invoice");
   await expect(refusedLine.getByTestId("account-read-failed")).toHaveCount(0);

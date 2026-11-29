@@ -2,7 +2,7 @@
  * What the Accounts tab, the account chip and the picker show, as pure functions of pi-pool's AccountsView. Ported from the old chat's
  * accounts helpers (legacy/prime/user-history/src/client/accounts.ts and the row notes and reset rules in AccountsSettings.svelte).
  */
-import type { AccountResets, PlanBlock, PoolAccount, PoolConfig, PoolPriority, PoolProvider, PoolWindow, ResetGrant } from "$lib/api/shared/types.ts";
+import type { AccountResets, PlanBlock, PoolAccount, PoolConfig, PoolPriority, PoolProvider, PoolWindow, ResetGrant, UsageRefreshAccount } from "$lib/api/shared/types.ts";
 
 export type { PoolAccount, PoolProvider, PoolWindow };
 export type ProviderId = PoolProvider["provider"];
@@ -156,6 +156,9 @@ export function failedRead(row: PoolAccount): { at: number; reason: string; retr
   return { at: row.readFailedAt, reason: row.readError, retryAt: row.usageRetryAt ?? null };
 }
 
+/** A failed read's reason that means the sign-in ended: the provider refused the token or the grant, or pi-pool cleared the store after that. */
+const SIGNED_OUT = /^signed out|\(needs reauth\)$/i;
+
 const sentence = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1).replace(/\.$/, "");
 
 /** The note that leads a row whose last read failed, "Usage read at 19:17 failed. Signed out: Anthropic refused the token (401)." */
@@ -169,18 +172,37 @@ export function failedReadNote(row: PoolAccount, now = Date.now()): string | nul
 /**
  * The short status-cell tag for a row whose last read failed, which fits beside a state badge: "Signed out 19:17", "403 at 19:17",
  * and for the provider's lock on usage reads "Usage locked" with `until`, "until 19:25", on its own line. The tooltip leads with
- * the full sentence. A row whose state names why Anthropic refuses the plan has none: that read failed for the reason the state gives.
+ * the full sentence. A row that names why Anthropic refuses the plan, or whose state is Needs login, has none: that read failed for
+ * the reason the row gives already.
  */
 export function failedReadTag(row: PoolAccount, now = Date.now()): { label: string; tone: Tone; until?: string } | null {
   const failed = failedRead(row);
-  if (!failed || isPlanState(accountState(row))) return null;
+  if (!failed || planState(row) || accountState(row) === "needs-login") return null;
   const at = clockText(failed.at, now);
-  if (/^signed out/i.test(failed.reason)) return { label: `Signed out ${at}`, tone: "danger" };
+  if (SIGNED_OUT.test(failed.reason)) return { label: `Signed out ${at}`, tone: "danger" };
   if (/rate limited/i.test(failed.reason))
     return failed.retryAt && failed.retryAt > now ? { label: "Usage locked", tone: "warning", until: `until ${clockText(failed.retryAt, now)}` } : { label: `Not read ${at}`, tone: "warning" };
   const code = /answered (\d{3})/.exec(failed.reason)?.[1];
   if (code) return { label: `${code} at ${at}`, tone: code.startsWith("4") ? "danger" : "warning" };
   return { label: `Not read ${at}`, tone: "warning" };
+}
+
+/**
+ * What a row says once a refresh read it, next to its refresh button; null while the read is queued or running, or with no refresh.
+ * - "Updated" for a read the click made.
+ * - "Read 51s ago" when the provider's edge answered the click with a 429 and no wait and pi-pool answered with the read it had
+ *   (11-29: claude20, 51 s after the sampler's read); `startedAt` is when the refresh started.
+ * - "Checked" for a row whose state says why it cannot be read: a plan Anthropic refuses, or a sign-in that ended.
+ * - "Not read" in red with the reason as its hint for every other failure.
+ */
+export function readAnswer(read: UsageRefreshAccount | undefined, startedAt: number | undefined, row: PoolAccount): { label: string; tone: "ok" | "bad" | "plain"; hint: string | null } | null {
+  if (read?.state === "read") {
+    const age = read.usageAt && startedAt ? startedAt - read.usageAt : 0;
+    return { label: age > 2000 ? `Read ${age < 90_000 ? `${Math.round(age / 1000)}s` : span(age)} ago` : "Updated", tone: "ok", hint: null };
+  }
+  if (read?.state !== "failed") return null;
+  if (planState(row) || accountState(row) === "needs-login" || SIGNED_OUT.test(read.reason ?? "")) return { label: "Checked", tone: "plain", hint: null };
+  return { label: "Not read", tone: "bad", hint: read.reason ? `Not read: ${read.reason.replace(/\.$/, "")}.` : null };
 }
 
 export const meterTone = (pct: number): "low" | "mid" | "high" => (pct >= 90 ? "high" : pct >= 70 ? "mid" : "low");

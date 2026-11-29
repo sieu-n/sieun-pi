@@ -481,7 +481,7 @@
             </div>
             {/if}
             {#each rows as row (row.id)}
-              <AccountRow {row} provider={current} {columns} {now} {thread} read={shownRefresh?.accounts.find(entry => entry.id === row.id)} {refreshing}
+              <AccountRow {row} provider={current} {columns} {now} {thread} read={shownRefresh?.accounts.find(entry => entry.id === row.id)} readStartedAt={shownRefresh?.startedAt} {refreshing}
                 busy={acting === row.id} locked={acting !== null} loginRunning={running(login)} poolConfig={view.poolConfig} menuOpen={menuOpen && menu?.row.id === row.id}
                 onuse={() => useForThread(row)} onrefresh={() => void startRefresh(current.provider, row.id)} onreset={() => askReset(row)}
                 onenable={() => void run({ action: "enable", provider: current.provider, account: row.id }, row.id)}

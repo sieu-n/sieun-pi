@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parsePoolRows, parseResets } from "../../../../legacy/prime/user-history/src/chat-pool.ts";
-import { accountState, clockText, failedReadNote, failedReadTag, PLAN_FIX, planState, planText, resetNote, rowNotes, STATE_LABEL } from "../../web/src/pages/accounts/model.ts";
+import { accountState, clockText, failedReadNote, failedReadTag, PLAN_FIX, planState, planText, readAnswer, resetNote, rowNotes, STATE_LABEL } from "../../web/src/pages/accounts/model.ts";
 
 const NOW = Date.UTC(2026, 10, 28, 10, 30);
 const S = (ms: number): number => ms / 1000;
@@ -63,7 +63,9 @@ test("a row Anthropic refuses for its plan says which of the three it is and wha
     assert.deepEqual(rowNotes(r, NOW, OAUTH), [c.note, "Usage from 6d ago."]);
   }
   const off = row({ ...refused, reason: "disabled", disabled: true, plan_block: "unpaid" });
-  assert.deepEqual([accountState(off), planState(off), rowNotes(off, NOW)[0]], ["off", "unpaid", cases[0].note]);
+  assert.deepEqual([accountState(off), planState(off), rowNotes(off, NOW)[0], failedReadTag(off, NOW)], ["off", "unpaid", cases[0].note, null]);
+  const needsLogin = row({ reason: "needs-reauth", usable: false, read_failed_at: S(NOW - 60_000), read_error: "signed out: Anthropic refused the sign-in (invalid_grant)" });
+  assert.deepEqual([accountState(needsLogin), failedReadTag(needsLogin, NOW)], ["needs-login", null], "Needs login says it once");
   const unknown = row({ ...refused, plan_block: "something new" });
   assert.deepEqual([unknown.planBlock, accountState(unknown), failedReadTag(unknown, NOW)?.label], [null, "refused", `403 at ${clockText(NOW - 60_000, NOW)}`]);
   const link = "https://claude.ai/settings/billing/11111111-2222-3333-4444-555555555555?action=pay_overdue_invoice";
@@ -72,6 +74,25 @@ test("a row Anthropic refuses for its plan says which of the three it is and wha
   assert.equal(row({ ...refused, plan_block: "unpaid", pay_url: "javascript:alert(1)" }).payUrl, null, "only a claude.ai link is kept");
   const paidAgain = row({ plan_block: "unpaid" });
   assert.deepEqual([accountState(paidAgain), planState(paidAgain)], [null, null], "a plan reason shows only while the pool holds the account out for its organization");
+});
+
+test("a click's answer next to the button: Updated, the age of the read that stands, Checked for a row whose state gives the reason, else Not read", () => {
+  // 11-29 18:54, one click per row on the live page: claude20 said "Not read" 51 s after the sampler's read, and 28 refused or signed-out rows said it in red.
+  const read = (state: "read" | "failed", extra: Record<string, unknown> = {}) => ({ id: "virev5", email: null, label: null, state, reason: null, usageAt: null, retryAt: null, ...extra });
+  const healthy = row({});
+  assert.deepEqual(readAnswer(read("read", { usageAt: NOW + 300 }), NOW, healthy), { label: "Updated", tone: "ok", hint: null });
+  assert.equal(readAnswer(read("read", { usageAt: NOW - 51_000 }), NOW, healthy)!.label, "Read 51s ago");
+  assert.equal(readAnswer(read("read", { usageAt: NOW - 4 * 60_000 }), NOW, healthy)!.label, "Read 4m ago");
+  assert.deepEqual(readAnswer(read("failed", { reason: "usage endpoint answered 500." }), NOW, healthy), { label: "Not read", tone: "bad", hint: "Not read: usage endpoint answered 500." });
+  const unpaid = row({ reason: "cooldown 23h", usable: false, cooldown_reason: "oauth not allowed for organization", plan_block: "unpaid" });
+  const signedOut = row({ reason: "needs-reauth", usable: false });
+  for (const r of [unpaid, signedOut]) assert.deepEqual(readAnswer(read("failed", { reason: OAUTH }), NOW, r), { label: "Checked", tone: "plain", hint: null });
+  const cleared = "claude1@slack.green's store was cleared after a failed refresh (needs reauth)";
+  const off = row({ reason: "disabled", usable: false, disabled: true, read_failed_at: S(NOW - 60_000), read_error: cleared });
+  assert.equal(readAnswer(read("failed", { reason: cleared }), NOW, off)!.label, "Checked");
+  assert.equal(failedReadTag(off, NOW)!.label, `Signed out ${clockText(NOW - 60_000, NOW)}`, "an Off row whose sign-in ended says so");
+  assert.equal(readAnswer(undefined, NOW, healthy), null);
+  assert.equal(readAnswer({ ...read("read"), state: "reading" }, NOW, healthy), null);
 });
 
 test("a good read after the failure drops the failure", () => {

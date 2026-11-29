@@ -1,14 +1,14 @@
 <script lang="ts">
   import type { PoolAccount, PoolConfig, PoolProvider, UsageRefreshAccount } from "$lib/api/shared/types.ts";
   import { Button, IconButton, Meter, Spinner, tooltip } from "$lib/ui";
-  import { accountState, failedReadTag, isManualAccount, pendingReset, PLAN_FIX, planState, planText, resetText, rowNotes, shownName, span, STATE_LABEL, staleText, threadsText, usableGrant, windowLabel } from "./model";
+  import { accountState, failedReadTag, isManualAccount, pendingReset, PLAN_FIX, planState, planText, readAnswer, resetText, rowNotes, shownName, span, STATE_LABEL, staleText, threadsText, usableGrant, windowLabel } from "./model";
 
   /**
    * One account on one line: label, plan, threads, a meter per usage window, a status cell and the row actions.
    * The status cell names what stops the account first and carries the row's plain-words notes as its tooltip.
    */
   let {
-    row, provider, columns, now, thread, read, refreshing, busy, locked, loginRunning, poolConfig, menuOpen,
+    row, provider, columns, now, thread, read, readStartedAt, refreshing, busy, locked, loginRunning, poolConfig, menuOpen,
     onuse, onrefresh, onreset, onenable, onlogin, onmore, onopen,
   }: {
     row: PoolAccount;
@@ -19,6 +19,8 @@
     thread: string | null;
     /** This row's state in the usage refresh the page watches. */
     read: UsageRefreshAccount | undefined;
+    /** Epoch ms at which that refresh started. */
+    readStartedAt: number | undefined;
     refreshing: boolean;
     /** An action on this row is running. */
     busy: boolean;
@@ -46,6 +48,7 @@
   const status = $derived(accountState(row));
   /** Why Anthropic refuses the account's plan, which an Off row shows next to Off, with what clears it. */
   const blocked = $derived(planState(row));
+  // A banked reset on an account Anthropic refuses for its plan cannot be used until the plan is back, so such a row shows none.
   const manual = $derived(isManualAccount(provider, row.id));
   const inUse = $derived(manual || row.id === provider.resolution?.account);
   const role = $derived(manual ? "Manual" : thread ? "Auto" : "Next request");
@@ -58,6 +61,8 @@
   const failed = $derived(failedReadTag(row, now));
   /** The status cell's tooltip: a failed read first, then what the in-use mark means, then the other notes. */
   const hint = $derived((failed ? [notes[0], inUse ? roleHint : null, ...notes.slice(1)] : [inUse ? roleHint : null, ...notes]).filter(Boolean).join(" "));
+  /** What the row says once a refresh read it. */
+  const answer = $derived(readAnswer(read, readStartedAt, row));
   /** How old the usage numbers are, once pi-pool calls them stale (20 min), for a row with nothing worse to say. */
   const stale = $derived(status || !staleText(row, now) ? null : row.usageAt ? `Usage ${span(now - row.usageAt)} old` : "Usage never read");
   const pickable = $derived(thread !== null && !manual && !locked);
@@ -97,22 +102,21 @@
     {#if blocked && row.payUrl}<a class="fix" href={row.payUrl} target="_blank" rel="noreferrer" data-testid="account-fix">{PLAN_FIX[blocked]}</a>
     {:else if blocked}<span class="quiet" data-testid="account-fix">{PLAN_FIX[blocked]}</span>{/if}
     {#if pending}<span class="tag warning">Reset unknown</span>
-    {:else if grant}<span class="tag success">{grant.resetsLeft} reset{grant.resetsLeft === 1 ? "" : "s"}</span>{/if}
+    {:else if grant && !blocked}<span class="tag success">{grant.resetsLeft} reset{grant.resetsLeft === 1 ? "" : "s"}</span>{/if}
     {#if stale && !failed && !inUse && !pending && !grant}<span class="quiet">{stale}</span>{/if}
   </div>
   <div class="actions" role="cell">
     {#if read?.state === "queued"}<span class="read-state">Queued</span>
     {:else if read?.state === "reading"}<span class="read-state"><Spinner size={12} /> Reading</span>
     {:else}
-      {#if read?.state === "read"}<span class="read-state ok">Updated</span>
-      {:else if read?.state === "failed"}<span class="read-state bad" use:tooltip={read.reason ? `Not read: ${read.reason.replace(/\.$/, "")}.` : null}>Not read</span>{/if}
+      {#if answer}<span class="read-state {answer.tone}" data-testid="account-read" use:tooltip={answer.hint}>{answer.label}</span>{/if}
       <span class="reveal">
         <IconButton icon="refresh" label="Refresh usage for {row.label}" size="sm" disabled={refreshing} onclick={onrefresh} />
       </span>
     {/if}
     {#if busy}<Spinner size={14} />
     {:else if pickable}<span class="reveal"><Button size="sm" variant="ghost" aria-label="Use {row.label} in this thread" onclick={onuse}>Use in this thread</Button></span>{/if}
-    {#if !row.disabled && (pending || grant)}
+    {#if !row.disabled && (pending || (grant && !blocked))}
       <Button size="sm" variant="outline" disabled={locked} onclick={onreset}>{pending ? "Retry reset" : "Use reset"}</Button>
     {/if}
     {#if row.disabled}
