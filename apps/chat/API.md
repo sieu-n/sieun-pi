@@ -37,7 +37,7 @@ Pages call the server through `web/src/lib/api` (`import { api, timeline, agents
 |---|---|---|
 | none (`scripts/release-apps-chat.mjs` waits for it) | `GET /api/ready` | `{ready: true, pid}` once the server holds its port. |
 | `api.me()` | `GET /api/me` | `Me`: the owner, the box, fixture mode, the wiki base URL, the running release's `version`, and `web`, the entry script of the web build the server serves, which tells a page loaded from an older build that it is stale (`lib/api/stale.ts`). |
-| none (a caller on this box, such as `curl`) | `GET /api/debug/heap?top=` | `{box, upMin, memory, ...}`: the server's RSS and heap spaces in MB now (`memoryNow` in `server/heap-report.ts`) and its live heap by allocating frame, the `top` frames (30 by default, 1 to 200). A call over the tailnet, or a server with no heap sampler, gets 404. |
+| none (a caller on this box, such as `curl`) | `GET /api/debug/heap?top=&allocated=&traceGc=` | `{box, upMin, memory, ...}`: the server's RSS and heap spaces in MB now (`memoryNow` in `server/heap-report.ts`) and its live heap by allocating frame, the `top` frames (30 by default, 1 to 200). With `allocated=<seconds>` (120 at most) it answers what that window allocated, alive or not, and `traceGc=<seconds>` (900 at most) has V8 log each GC with its reason for that long. A call over the tailnet, or a server with no heap sampler, gets 404. |
 
 ## Conversations and the sidebar
 
