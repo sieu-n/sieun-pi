@@ -949,14 +949,20 @@ async function forwardDrain(server: Server, address: AddressInfo, maxMs: number)
 }
 
 /**
- * A call that writes none of the chat's own stores: a read (GET or HEAD), which passes through to pi-host or reads memory, or a `/wiki`
- * call, whose store is the wiki engine. The drain does not wait for one. It finishes on the old process, which keeps its pi-host client
+ * A call that writes none of the chat's own stores: a read (GET or HEAD), which passes through to pi-host or reads memory, a `/wiki`
+ * call, whose store is the wiki engine, or a POST /api/model/complete, which only asks pi-host's model pool. The drain does not wait for one. It finishes on the old process, which keeps its pi-host client
  * open (`App.stop({ keepHost })`) and stays while the call's connection is open (`lingerForwarding`), and a write it would make there is
  * dropped (disk.ts `seal`). In after-walk 8 on 11-22, two wiki PATCHes of about 4 s held two hand-overs' drains to their 2 s cap, so new
  * calls waited up to 4 s; both edits landed once. On 11-21, 109 of the 183 calls over 2 s were reads (90 GET /api/c/:id/items, 14
  * GET /api/agents/:id/board, 9 GET /api/agents/:id/config, 5 GET /api/usage/live).
  */
-const passThrough = (req: IncomingMessage): boolean => req.method === "GET" || req.method === "HEAD" || (req.url ?? "").startsWith("/wiki");
+const passThrough = (req: IncomingMessage): boolean =>
+  req.method === "GET" || req.method === "HEAD" || (req.url ?? "").startsWith("/wiki") || (req.url ?? "").split("?")[0] === MODEL_COMPLETE;
+/**
+ * Duty prechecks' model calls, 1.2 to 3.2 s each: in a walk on 11-30 at box load 265 to 300, 4 to 16 of them in flight held each
+ * hand-over's drain 1.3 to 2.8 s while every new call waited in the socket's queue.
+ */
+const MODEL_COMPLETE = "/api/model/complete";
 
 /** Sends one call to the successor and passes its answer back with `Connection: close`. The old process runs no handler and writes nothing. */
 function forward(target: AddressInfo, req: IncomingMessage, res: ServerResponse): void {

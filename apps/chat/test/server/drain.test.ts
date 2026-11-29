@@ -192,6 +192,33 @@ test("in a hand-over, a call on a kept connection goes to the new server and ans
   }
 });
 
+test("in a hand-over, a model call in flight does not hold the drain and still answers from the old server", async () => {
+  // Duty prechecks' model calls took 1.2 to 3.2 s, and on 11-30 4 to 16 of them in flight held each hand-over's drain 1.3 to 2.8 s.
+  const { server, base } = await listening();
+  const host = s.app.host as { complete?: unknown };
+  const complete = host.complete;
+  let enter = () => {};
+  const entered = new Promise<void>(resolve => (enter = resolve));
+  host.complete = async () => {
+    enter();
+    await sleep(1500);
+    return { text: "done", model: "fixture", ms: 1500, usage: {} };
+  };
+  try {
+    const call = fetch(`${base}/api/model/complete`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: "hi" }) });
+    await entered;
+    const began = performance.now();
+    const line = await drain(server, 2000, "forward");
+    assert.ok(performance.now() - began < 1000, `the drain took ${Math.round(performance.now() - began)} ms: ${line}`);
+    assert.match(line, /leaving 1 reads and wiki calls to finish here/);
+    const answer = await call;
+    assert.equal(answer.status, 200);
+    assert.equal(((await answer.json()) as { text: string }).text, "done");
+  } finally {
+    host.complete = complete;
+  }
+});
+
 test("the old server stays at most its bound while a client keeps a connection open", async () => {
   const { server, base } = await listening();
   const client = connect({ port: Number(new URL(base).port), host: "127.0.0.1", allowHalfOpen: true });
