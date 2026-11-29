@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { closeMemoryStores, countMemory, getMemory, memoryRevision, memoryTerms, putMemory, searchMemory } from "../src/core/memory-store.ts";
+import { DatabaseSync } from "node:sqlite";
+import { closeMemoryStores, countMemory, getMemory, memoryDbPath, memoryRevision, memoryTerms, pageMemory, putMemory, searchMemory } from "../src/core/memory-store.ts";
 import { migrateMemory, readState, stateFile, updateState, type HarnessEntry } from "../src/core/store.ts";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/memory-terms.json", import.meta.url), "utf8")) as { text: string; terms: string[] }[];
@@ -63,4 +64,19 @@ test("search ranks the right entry first among 20,000, in mixed Korean and Engli
   const hits = searchMemory(dir, "아니 Where하고 이 카테고리하고 합쳐서, dropdown 말고 pill들로", 5);
   assert.ok(performance.now() - started < 200);
   assert.equal(hits[0]?.entry.id, "owner_p125_search_places");
+}));
+
+test("a page of the newest entries reads through the updated_at index, with no sort of the whole table", withDir(dir => {
+  putMemory(dir, [entry("a", "A", "first", "2026-11-26T00:00:00Z"), entry("b", "B", "second", "2026-11-27T00:00:00Z")]);
+  assert.deepEqual(pageMemory(dir, 1).map(e => e.id), ["b"]);
+  closeMemoryStores();
+  const db = new DatabaseSync(memoryDbPath(dir), { readOnly: true });
+  try {
+    const plan = (db.prepare("EXPLAIN QUERY PLAN SELECT * FROM memory ORDER BY updated_at DESC, id LIMIT 50 OFFSET 0").all() as { detail: string }[])
+      .map(row => row.detail).join("; ");
+    assert.match(plan, /USING INDEX memory_updated/);
+    assert.doesNotMatch(plan, /TEMP B-TREE/);
+  } finally {
+    db.close();
+  }
 }));

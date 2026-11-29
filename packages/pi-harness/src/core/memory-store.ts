@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS memory (
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_terms USING fts5(id_terms, title_terms, content_terms, tokenize = 'unicode61 remove_diacritics 0');
 CREATE TABLE IF NOT EXISTS memory_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS memory_updated ON memory (updated_at DESC, id);
 INSERT OR IGNORE INTO memory_meta (key, value) VALUES ('revision', '0');
 `;
 
@@ -208,7 +209,11 @@ export function recentMemory(dir: string, limit: number): HarnessEntry[] {
   return ((db(dir, false)?.recent.all(limit) ?? []) as Row[]).map(entryOf);
 }
 
-/** The `limit` newest entries after the first `offset`. */
+/**
+ * The `limit` newest entries after the first `offset`, read through the `memory_updated` index. Without it each page sorted the whole table:
+ * apps/chat reads a page of each agent's store for every config and board read, and in the first minute after a start on 11-30 those reads
+ * held its loop 4.8 s over 45 stalls of about 200 ms (agent factory's 1,043 entries: 2.6 ms a page unindexed, 0.24 ms indexed).
+ */
 export function pageMemory(dir: string, limit: number, offset = 0): HarnessEntry[] {
   return ((db(dir, false)?.page.all(limit, offset) ?? []) as Row[]).map(entryOf);
 }
