@@ -119,3 +119,42 @@ for (const size of WINDOWS) {
     });
   }
 }
+
+/**
+ * A popover scales up from 0.97 where it sits. Until 11-30 its position was a `transform: translate()`, which the `scale` property shrinks
+ * too, so each one also slid in from the window's top left by 3% of its offset, 30 px at x 900 (Popover.svelte). The enter animation runs
+ * 180 ms, so the test slows it to 3 s and reads the box inside it and at its end.
+ */
+test("a menu and a picker near the window's right edge scale up in place", async ({ page }) => {
+  const { room, post: id } = await channel(page);
+  await open(page, 1, `/#/c/${room}`);
+  await page.addStyleTag({ content: ".popover.measured { animation-duration: 3s !important; }" });
+  const entered = async (inPopover: Locator) => {
+    const popover = page.locator(".popover.measured").filter({ has: inPopover }).or(page.locator(".popover.measured").and(inPopover)).first();
+    await expect(popover).toBeVisible();
+    const { during, after } = await popover.evaluate(async (el) => {
+      const read = () => {
+        const box = el.getBoundingClientRect();
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2, width: box.width };
+      };
+      const during = read();
+      await Promise.all(el.getAnimations().map((a) => a.finished));
+      return { during, after: read() };
+    });
+    expect(during.width, "the first box is read inside the animation").toBeLessThan(after.width - 1);
+    expect(Math.abs(during.x - after.x)).toBeLessThan(2);
+    expect(Math.abs(during.y - after.y)).toBeLessThan(2);
+    return after;
+  };
+
+  await page.getByRole("button", { name: /^Profile/ }).click();
+  const menu = await entered(page.getByRole("menu", { name: "Profile" }));
+  expect(menu.x).toBeGreaterThan(page.viewportSize()!.width / 2);
+  await page.keyboard.press("Escape");
+
+  const post = page.locator(`section.conversation [data-message-id="${id}"]`);
+  await post.hover();
+  await post.getByRole("toolbar", { name: "Message actions" }).getByRole("button", { name: "Add reaction" }).click();
+  const picker = await entered(page.locator("[data-emoji-picker]"));
+  expect(picker.x).toBeGreaterThan(page.viewportSize()!.width / 2);
+});

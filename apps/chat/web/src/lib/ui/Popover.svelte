@@ -141,7 +141,7 @@
     class:measured
     data-side={side}
     data-layer={z}
-    style:transform="translate({Math.round(x)}px, {Math.round(y)}px)"
+    style:translate="{Math.round(x)}px {Math.round(y)}px"
     style:z-index={z}
     style:width={widthStyle}
     style:max-height="{height}px"
@@ -185,6 +185,11 @@
   .solid {
     background: var(--surface-popover);
   }
+  /*
+   * The position is the `translate` property, which the `scale` property leaves as it is, so the popover scales up where it sits. Until
+   * 11-30 it was `transform: translate()`, which `scale` shrinks too: each popover also slid in from the window's top left by 3% of its
+   * offset, 30 px at x 900 (~/work/send-scroll-red).
+   */
   @keyframes enter {
     from {
       opacity: 0;
