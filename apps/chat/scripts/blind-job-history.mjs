@@ -5,18 +5,19 @@
  * 11-30 a pi-host job had no search_messages, search_history or read_post, so it read chat.sqlite with file reads; pi-host's
  * `thread-reads.ts` gives every job the three.
  *
- * The run makes a fresh test agent in a scratch folder and a test channel the agent is not in, posts three owner posts there that say
- * when the nightly export moved and why, then asks the agent in its DM to start a job that finds out when and why. Nothing tells the
- * agent or its job how to look.
+ * The run makes a fresh test agent in a scratch folder and a test channel the agent is not in, posts eight owner posts there that hold
+ * three changes to a nightly export with their causes, then asks the agent in its DM for a short page on that history from a job.
+ * Nothing tells the agent or its job how to look. A one-line ask for one fact gets no job: on 11-30 three of three comm threads read the
+ * channel themselves and answered in 3 min, so the ask is a page, which the brief hands to a job.
  *
  *   node apps/chat/scripts/blind-job-history.mjs --cwd <empty scratch folder> [--out <file.jsonl>] [--server http://127.0.0.1:5184] [--keep]
  *
  * Checks, per run:
  * 1. The work thread started a job.
  * 2. A job called search_messages, search_history or read_post before its report (its first `agent_message.send` to its parent).
- * 3. The agent's answer in the DM holds the new time and the cause.
- * The line in --out also holds each job's brief, its calls in order, and the calls that read the room another way (chat.sqlite or the
- * chat server's HTTP API), which is how a job on a release from before `thread-reads.ts` reads it.
+ * 3. The agent's posts in the DM or a job's report hold the export's new time and its cause.
+ * The line in --out also holds each job's brief, whether the brief already held the new time, its calls in order, and the calls that read
+ * the room another way (chat.sqlite or the chat server's HTTP API), which is how a job on a release from before `thread-reads.ts` reads it.
  *
  * A search with no `in` leaves test rooms out (apps/chat/server/search.ts `listedRooms`), so the ask names the channel.
  */
@@ -43,6 +44,8 @@ const QUIET_MS = 90_000;
  */
 const ARCHIVE_GAP_MS = 2_500;
 const HISTORY_TOOLS = ["search_messages", "search_history", "read_post"];
+/** The run statuses of a thread or job that does nothing now (`RunStatus` in apps/chat/web/src/lib/api/types.ts). */
+const RESTING = ["idle", "failed"];
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -80,13 +83,18 @@ const piHost = () => { try { return readlinkSync(join(homedir(), ".local/share/p
 const piHostAtStart = piHost();
 const stamp = `${new Date().toISOString().slice(5, 19).replace(/[-T:]/g, "")}${Math.random().toString(36).slice(2, 4)}`;
 const channelName = `ops-export-${stamp.slice(-6)}`;
-/** The planted past: the cause, the change with its new time, and the result. */
+/** The planted past: three changes to the export, each with its cause and its result. */
 const FACTS = [
   "the nightly export keeps colliding with the db backup at 02:00. two exports came out half empty this week",
   "moving the nightly export to 04:30 KST from tonight. the backup is done by 03:40, so that leaves room",
   "export ran clean at 04:30 this morning, full row count. keeping it there",
+  "finance's importer choked on the csv again, a comma inside a brand name shifted every column after it",
+  "switching the export from csv to parquet. finance reads parquet fine and it's 6x smaller, 410 MB down to 68 MB",
+  "the export bucket is at 1.9 TB, almost all of it exports older than a quarter that nobody opens",
+  "export retention goes from forever to 90 days. legal only needs 60, and it frees about 1.6 TB",
+  "retention job ran, bucket is at 310 GB now",
 ];
-const ASK = `start a job to find out when we moved the nightly export time and why. we talked about it in #${channelName}. want the answer here`;
+const ASK = `can you have a job write a short page on the history of our nightly export? every change we made, when and why. it's all in #${channelName}`;
 
 const agent = await call("POST", "/api/agents", { name: `blind history ${stamp}`, test: true, cwd });
 const dm = agent.room;
@@ -130,7 +138,8 @@ function jobsOf(thread) {
       const reportAt = job.calls.findIndex(c => c.name === "ipython" && /agent_message\.send\(/.test(c.args) && /parent/.test(c.args));
       const before = reportAt < 0 ? job.calls : job.calls.slice(0, reportAt);
       return {
-        conversation: job.conversation, offered: job.offered, brief: job.brief, reported: reportAt >= 0,
+        conversation: job.conversation, offered: job.offered, brief: job.brief, briefHoldsTime: /0?4:30/.test(job.brief), reported: reportAt >= 0,
+        report: reportAt < 0 ? "" : job.calls[reportAt].args.slice(0, 6000),
         historyCalls: before.filter(c => HISTORY_TOOLS.includes(c.name)).map(c => ({ name: c.name, args: c.args.slice(0, 300) })),
         otherReads: before.filter(c => !HISTORY_TOOLS.includes(c.name) && /chat\.sqlite|\/api\/search|\/api\/c\/|\/api\/rooms|pi-host\/durable\/threads/.test(c.args)).map(c => ({ name: c.name, args: c.args.slice(0, 300) })),
         calls: job.calls.map(c => `${c.name} ${c.args.slice(0, 160)}`),
@@ -152,20 +161,20 @@ try {
     const now = JSON.stringify(latest.map(p => [p.id, p.text]));
     if (now !== seen) { seen = now; changedAt = Date.now(); }
     const posts = latest.filter(isAgent);
-    const answer = posts.some(p => /04:30|4:30/.test(p.text));
     const me = posts.length ? await record() : undefined;
-    const idle = me?.status === "idle" && (me.comm ?? []).every(comm => comm.status === "idle");
-    if ((Date.now() - changedAt > QUIET_MS && (answer || idle)) || Date.now() > until) break;
+    const running = me ? (await call("GET", `/api/agents/${agent.id}/jobs`)).jobs.filter(job => !RESTING.includes(job.status)).length : 0;
+    const idle = me && RESTING.includes(me.status) && (me.comm ?? []).every(comm => RESTING.includes(comm.status)) && running === 0;
+    if ((Date.now() - changedAt > QUIET_MS && idle) || Date.now() > until) break;
     await sleep(POLL_MS);
   }
   const posts = latest.filter(isAgent);
   const me = await record();
   const jobs = me?.thread ? jobsOf(me.thread) : [];
-  const said = posts.map(p => p.text).join("\n");
+  const said = [...posts.map(p => p.text), ...jobs.map(job => job.report)].join("\n");
   const checks = [
     ["the work thread started a job", jobs.length > 0],
     ["a job called search_messages, search_history or read_post before its report", jobs.some(job => job.historyCalls.length > 0)],
-    ["the answer holds the new time and the cause", /0?4:30/.test(said) && /backup/i.test(said)],
+    ["the agent's posts or a job's report hold the new time and the cause", /0?4:30/.test(said) && /backup/i.test(said)],
   ];
   line = {
     at: new Date().toISOString(), piHost: { start: piHostAtStart, end: piHost() }, agent: agent.id, dm, channel, cwd, seconds: Math.round((Date.now() - started) / 1000),
@@ -175,7 +184,7 @@ try {
   };
   for (const p of line.posts) console.log(`  ${p.id} ${p.author}: ${p.text.slice(0, 300).replace(/\n/g, " / ")}`);
   for (const job of jobs) {
-    console.log(`job ${job.conversation}: offered ${job.offered.join(", ")}; ${job.calls.length} calls, reported ${job.reported}; history tools before the report: ` +
+    console.log(`job ${job.conversation}: offered ${job.offered.join(", ")}; brief holds the new time ${job.briefHoldsTime}; ${job.calls.length} calls, reported ${job.reported}; history tools before the report: ` +
       `${job.historyCalls.map(c => c.name).join(", ") || "none"}; other reads of the room: ${job.otherReads.length}`);
   }
   for (const [name, ok] of checks) console.log(`${ok ? "pass" : "FAIL"} ${name}`);
