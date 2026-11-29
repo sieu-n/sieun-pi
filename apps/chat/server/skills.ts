@@ -9,7 +9,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { NotFound } from "./app.ts";
+import type { ParsedOffThread } from "./skills-parse-worker.ts";
 import { parseInventory, type SkillDoc, type SkillInventory, type SkillScan, type SkillsReport } from "../web/src/lib/api/shared/skills.ts";
 
 export type SkillsConfig = {
@@ -25,6 +27,8 @@ export type SkillsConfig = {
  */
 export type SkillsHooks = {
   ingest: (json: unknown) => void;
+  /** The ingest of an inventory this module parsed off its thread, which has no parsed copy to hand over: the hook reads `file` itself. */
+  ingestFile?: (file: string, stamp: string) => void;
   overlay: (rows: Record<string, unknown>[]) => Record<string, unknown>[];
   lastAttempt: () => number | null;
   /** Each box's install paths, which the scanner also reads where they sit outside every folder it walks, such as a scratch path. */
@@ -39,6 +43,16 @@ export type SkillsHooks = {
 export const SCAN_EVERY_MS = 60 * 60_000;
 /** How often the server looks whether the hourly scan is due, so a restart scans within ten minutes of when it was due. */
 const SCAN_CHECK_MS = 10 * 60_000;
+
+/**
+ * From what size an inventory is parsed in a worker thread, how many rows a chunk of its answer holds, and how long the server works on
+ * the chunks before it gives its loop a turn. On 11-29 the live inventory was 30.5 MB (1,384 skills with 9.4 MB of SKILL.md text, and as
+ * much again in `copies`): its JSON.parse held the server's loop 89 to 133 ms after each scan and the copy of the parsed list to the
+ * ingest's worker 129 ms more, and server lines read 216 to 268 ms late behind it (~/work/p155-sweep/rig-split.md). A parse costs about
+ * 4 ms a MB, so a file under 1 MB, as every fixture's and test's is, stays on the thread. A test sets `bytes` to 0. A chunk of 25 rows
+ * is about 0.5 MB of the live file and parses in 1 to 7 ms, so with 5 ms of work a turn the longest pass is about 12 ms at a quiet box.
+ */
+export const skillsOffThread = { bytes: 1_000_000, rows: 25, sliceMs: 5 };
 
 /** The inventory file as last parsed, its raw rows for the fields the page does not get, such as a row's carried `text`. */
 type Read = { inventory: SkillInventory | null; raw: Record<string, unknown>[]; error: string | null };
@@ -109,9 +123,25 @@ export class Skills {
   }
 
   private json: unknown = null;
+  /** The stamp of the inventory parsed off this thread, which left no parsed copy here (`json` is null then). */
+  private offThread: string | null = null;
 
   private ingestCurrent(): void {
-    if (!this.hooks || this.json === null) return;
+    if (!this.hooks) return;
+    if (this.offThread !== null) {
+      const stamp = this.offThread;
+      try {
+        if (this.hooks.ingestFile) return this.hooks.ingestFile(this.config.inventory, stamp);
+      } catch (error) {
+        return this.log(`skills: the ingest failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+      }
+      // A DB that takes only a parsed inventory gets one parsed here, as before.
+      void readFile(this.config.inventory, "utf8").then(text => {
+        if (this.offThread === stamp) this.hooks?.ingest(JSON.parse(text));
+      }).catch(error => this.log(`skills: the ingest failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`));
+      return;
+    }
+    if (this.json === null) return;
     try {
       this.hooks.ingest(this.json);
     } catch (error) {
@@ -161,7 +191,7 @@ export class Skills {
       let stderr = "";
       const finish = async (failure: string | null) => {
         if (failure) this.log(`skills: the scan failed: ${failure}`);
-        await this.read();
+        await this.read(true);
         this.scan = { running: false, startedAt: this.scan.startedAt, endedAt: Date.now(), error: failure };
         this.running = null;
         this.child = null;
@@ -183,18 +213,38 @@ export class Skills {
     return this.running;
   }
 
-  /** The parsed inventory, parsed again only when the file's change time or size moved; reads that arrive during a parse share it. */
-  private async read(): Promise<Read> {
-    const stamp = await stat(this.config.inventory).then(s => `${s.mtimeMs}:${s.size}`, () => "missing");
+  /** The read a parse off this thread replaces once it ends, and that parse: a read that need not be `fresh` answers from it meanwhile. */
+  private behind: { last: Parsed; next: Promise<Parsed> } | null = null;
+
+  /**
+   * The parsed inventory, parsed again only when the file's change time or size moved; reads that arrive during a parse share it. While a
+   * large file's new parse runs in its worker, about 0.5 s for the live 30.5 MB at box load 30, a read answers from the last parse
+   * unless it is `fresh`, as the end of a scan is, so no page's call waits for the worker.
+   */
+  private async read(fresh = false): Promise<Read> {
+    const file = await stat(this.config.inventory).catch(() => null);
+    const stamp = file ? `${file.mtimeMs}:${file.size}` : "missing";
     const current = this.parsed;
+    let last: Parsed | null = null;
     if (current) {
-      const last = await current;
+      if (!fresh && this.behind?.next === current) return this.behind.last.read;
+      last = await current;
       if (last.stamp === stamp) return last.read;
-      if (this.parsed !== current) return this.read();
+      if (this.parsed !== current) return this.read(fresh);
     }
-    const next = this.parse(stamp);
+    if (!file || file.size < skillsOffThread.bytes) {
+      const next = this.parse(stamp);
+      this.parsed = next;
+      return (await next).read;
+    }
+    const next = this.parseOffThread(stamp);
     this.parsed = next;
-    return (await next).read;
+    if (!last) return (await next).read;
+    const behind = (this.behind = { last, next });
+    void next.finally(() => {
+      if (this.behind === behind) this.behind = null;
+    });
+    return fresh ? (await next).read : last.read;
   }
 
   private async parse(stamp: string): Promise<Parsed> {
@@ -208,6 +258,7 @@ export class Skills {
     try {
       const json = JSON.parse(text) as { skills?: unknown };
       this.json = json;
+      this.offThread = null;
       this.ingestCurrent();
       const inventory = parseInventory(json);
       const raw = Array.isArray(json.skills) ? (json.skills as Record<string, unknown>[]) : [];
@@ -215,5 +266,44 @@ export class Skills {
     } catch (reason) {
       return { stamp, read: { inventory: null, raw: [], error: `${this.config.inventory} is not JSON: ${reason instanceof Error ? reason.message : String(reason)}` } };
     }
+  }
+
+  /**
+   * The same read for a large file, parsed in a worker thread (skills-parse-worker.ts): the rows come back as UTF-8 JSON in chunks, and
+   * this thread parses a chunk at a time with a turn of its loop each `sliceMs` of work. The ingest reads the file itself (`ingestFile`),
+   * so the whole inventory is never an object on this thread.
+   */
+  private async parseOffThread(stamp: string): Promise<Parsed> {
+    const none = `No inventory at ${this.config.inventory} yet.`;
+    const answer = await new Promise<ParsedOffThread>((resolve, reject) => {
+      const worker = new Worker(new URL("./skills-parse-worker.ts", import.meta.url), { workerData: { file: this.config.inventory, rows: skillsOffThread.rows } });
+      worker.once("message", (message: ParsedOffThread) => {
+        resolve(message);
+        void worker.terminate();
+      });
+      worker.once("error", reject);
+    }).catch((error: unknown): ParsedOffThread => ({ notJson: `its parse failed: ${error instanceof Error ? error.message : String(error)}` }));
+    if ("missing" in answer) return { stamp: "missing", read: { inventory: null, raw: [], error: none } };
+    if ("notJson" in answer) return { stamp, read: { inventory: null, raw: [], error: `${this.config.inventory} is not JSON: ${answer.notJson}` } };
+    this.json = null;
+    this.offThread = stamp;
+    this.ingestCurrent();
+    if (answer.head === null) return { stamp, read: { inventory: null, raw: [], error: `${this.config.inventory} holds no skills list.` } };
+    const head = JSON.parse(answer.head) as Record<string, unknown>;
+    const raw: Record<string, unknown>[] = [];
+    const skills: SkillInventory["skills"] = [];
+    const decoder = new TextDecoder();
+    let worked = performance.now();
+    for (const chunk of answer.chunks) {
+      const rows = JSON.parse(decoder.decode(chunk)) as Record<string, unknown>[];
+      for (const row of rows) raw.push(row);
+      // Each row parses by itself (`parseRow`), so the rows of a chunk give the rows the whole list would.
+      for (const row of parseInventory({ skills: rows })?.skills ?? []) skills.push(row);
+      if (performance.now() - worked < skillsOffThread.sliceMs) continue;
+      await new Promise(resolve => setImmediate(resolve));
+      worked = performance.now();
+    }
+    const inventory = parseInventory({ ...head, skills: [] });
+    return { stamp, read: inventory ? { inventory: { ...inventory, skills }, raw, error: null } : { inventory: null, raw: [], error: `${this.config.inventory} holds no skills list.` } };
   }
 }

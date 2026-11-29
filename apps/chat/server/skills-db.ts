@@ -588,8 +588,20 @@ export class SkillsDb {
    * for 7.2 s in a walk. Pages read the DB as before; WAL readers never wait for the worker's write.
    */
   ingestOffThread(raw: unknown): Promise<{ seeded: boolean; copies: number } | null> {
+    return this.ingestInWorker({ raw });
+  }
+
+  /**
+   * The same ingest of the inventory file itself, which the worker reads and parses: the serving thread never holds the parsed inventory.
+   * Its copy into `workerData` took that thread 129 ms for the live 30.5 MB inventory on 11-29, after 89 to 133 ms for the parse.
+   */
+  ingestFileOffThread(file: string): Promise<{ seeded: boolean; copies: number } | null> {
+    return this.ingestInWorker({ file });
+  }
+
+  private ingestInWorker(what: { raw: unknown } | { file: string }): Promise<{ seeded: boolean; copies: number } | null> {
     return new Promise((resolve, reject) => {
-      const worker = new Worker(new URL("./skills-db-worker.ts", import.meta.url), { workerData: { config: this.config, raw } });
+      const worker = new Worker(new URL("./skills-db-worker.ts", import.meta.url), { workerData: { config: this.config, ...what } });
       worker.on("message", (message: { log?: string; result?: { seeded: boolean; copies: number } | null; error?: string }) => {
         if (message.log !== undefined) return this.log(message.log);
         this.bump();

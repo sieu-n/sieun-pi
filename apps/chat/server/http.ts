@@ -180,7 +180,15 @@ function skillsDb(config: Config, log: (line: string) => void, broadcast: Broadc
     // The live inventory's ingest runs in a worker thread (SkillsDb.ingestOffThread); the fixture's small one stays inline for the specs.
     // After each ingest the server carries out the verdicts the rules mark auto (SkillsDb.autoAct), once per scan.
     const ingest = (json: unknown) => void db.ingestOffThread(json).then(() => db.autoAct()).catch(error => log(`skills: the ingest failed: ${error instanceof Error ? error.message : String(error)}`));
-    skills.attach({ ingest: once(ingest), overlay: rows => db.overlay(rows), lastAttempt: () => db.lastAttempt(), installPaths: () => db.installPaths() }, true);
+    // A large inventory is parsed off this thread and has no parsed copy here, so the worker reads the file (Skills.parseOffThread).
+    const failed = (error: unknown) => log(`skills: the ingest failed: ${error instanceof Error ? error.message : String(error)}`);
+    let ingested: string | undefined;
+    const ingestFile = (path: string, stamp: string) => {
+      if (stamp === ingested) return;
+      ingested = stamp;
+      void db.ingestFileOffThread(path).then(() => db.autoAct()).catch(failed);
+    };
+    skills.attach({ ingest: once(ingest), ingestFile, overlay: rows => db.overlay(rows), lastAttempt: () => db.lastAttempt(), installPaths: () => db.installPaths() }, true);
     return { db, skills };
   }
   const root = join(config.dataDir, "skills-db");
