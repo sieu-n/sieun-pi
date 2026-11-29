@@ -803,10 +803,23 @@ const timelinePages = new PageCache<TimelineRead, TimelineShown>(
 const threadOnly = (item: Item): boolean => item.kind === "message" && !!item.threadRoot && !item.alsoInChannel;
 
 /** A page's items as a timeline of `id` shows them: a channel without its thread-only replies, a DM's owner posts with their send line. */
-/** Whether `fresh` holds an item the screen's `shown` lacks or shows differently, so the owner waited for the read that brought it. */
-const brought = (shown: readonly Item[], fresh: readonly Item[]): boolean => {
-  const old = new Map(shown.map(item => [item.id, item]));
-  return fresh.some(item => JSON.stringify(old.get(item.id)) !== JSON.stringify(item));
+/**
+ * What a read's `fresh` items change on a screen that shows `shown`, or "" when nothing: `+id` for an item the screen lacks, `id:field+field`
+ * for one it shows differently, and `-id` for each of `gone`, which the answer holds no more. The owner waited for a read that changes
+ * the screen, and its timing line names the change (`Wait.why`).
+ */
+const changed = (shown: readonly Item[], fresh: readonly Item[], gone: Iterable<string> = []): string => {
+  const old = new Map(shown.map(item => [item.id, item as Record<string, unknown>]));
+  const parts = [...gone].map(id => `-${id}`);
+  for (const item of fresh as readonly Record<string, unknown>[]) {
+    const was = old.get(String(item.id));
+    if (!was) parts.push(`+${String(item.id)}`);
+    else if (JSON.stringify(was) !== JSON.stringify(item)) {
+      const fields = Object.keys({ ...was, ...item }).filter(key => JSON.stringify(was[key]) !== JSON.stringify(item[key]));
+      parts.push(`${String(item.id)}:${fields.join("+")}`);
+    }
+  }
+  return parts.join(",").slice(0, 200);
 };
 
 const shownItems = (id: ConversationId, items: readonly Item[]): Item[] => {
@@ -1288,7 +1301,11 @@ export class Timeline {
         const above = (item: Item) => !!page.older && !!oldest && joined && byTime(item, oldest) < 0;
         const gone = new Set(last.items.filter(item => !kept.has(item.id) && !above(item)).map(item => item.id));
         if (last.items.some(above)) older = last.older;
-        if (gone.size || brought(this.items, shownItems(this.id, page.items))) wait.background = undefined;
+        const why = changed(this.items, shownItems(this.id, page.items), gone);
+        if (why) {
+          wait.background = undefined;
+          wait.why = why;
+        }
         this.items = this.items.filter(item => !gone.has(item.id));
       }
       this.upsert(page.items);
@@ -1574,7 +1591,12 @@ export class Replies {
     void read.then(page => {
       // The screen shows each reply as threadPost draws it, so the answer is drawn the same way before the two are compared.
       const fresh = merge([], page.items.map(item => threadPost(channel, item)), new Set());
-      if (last && (brought(this.items, fresh) || this.items.some(item => !isPending(item) && !page.items.some(one => one.id === item.id)))) wait.background = undefined;
+      const left = this.items.filter(item => !isPending(item) && !page.items.some(one => one.id === item.id)).map(item => item.id);
+      const why = last ? changed(this.items, fresh, left) : "";
+      if (why) {
+        wait.background = undefined;
+        wait.why = why;
+      }
       this.root = threadPost(channel, page.root);
       if (last) {
         const kept = new Set(page.items.map(item => item.id));

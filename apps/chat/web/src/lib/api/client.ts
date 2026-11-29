@@ -93,6 +93,12 @@ const pageState = (): PageState => (leaving || pageReloading() ? "leaving" : doc
 export type Wait = {
   background?: "ahead" | "shown";
   /**
+   * What the answer of a refresh behind a kept page changed on the screen, set with `background` cleared (stores.svelte.ts `changed`),
+   * and logged as `why`. On 11-29 at 14:35 UTC a reload of the owner's page waited 234 ms on the room he had open, 35 s after he sent a
+   * post there, and no line said what the kept page lacked (requests/2026-11-29.jsonl, page l6e3ti9j).
+   */
+  why?: string;
+  /**
    * What the owner looks at now: a read ahead of the rows Cmd K lists or the thread and job pills of the open room, which the lane sends
    * before the sidebar's reads ahead, or the refresh behind the room or thread he opened, which it sends before a panel's refresh.
    */
@@ -139,7 +145,9 @@ function sendTimings(beacon = false): void {
   timingsTimer = undefined;
   if (!timings.length) return;
   const samples = timings.splice(0);
-  const body = JSON.stringify({ samples: samples.map(({ wait, ...sample }) => (wait?.background ? { ...sample, bg: wait.background } : sample)) });
+  const body = JSON.stringify({
+    samples: samples.map(({ wait, ...sample }) => ({ ...sample, ...(wait?.background ? { bg: wait.background } : wait?.why ? { why: wait.why } : {}) })),
+  });
   // The browser keeps 250 resource entries by default and then drops new ones, so each batch empties the buffer.
   performance.clearResourceTimings();
   if (beacon && navigator.sendBeacon?.("/api/timings", new Blob([body], { type: "application/json" }))) return;

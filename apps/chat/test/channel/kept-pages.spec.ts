@@ -30,7 +30,7 @@ const keptPages = (page: Page) =>
 const keeps = async (page: Page, cache: string, key: (key: string) => boolean, text: string) =>
   (await keptPages(page)).some((kept) => kept.cache === cache && key(kept.key) && kept.json.includes(text));
 
-type Sample = { p: string; bg?: string };
+type Sample = { p: string; bg?: string; why?: string };
 
 /** The timing lines the page posts from now on; the spec turns `sendBeacon` off, so each batch is a fetch. */
 const timings = (page: Page): Sample[] => {
@@ -172,6 +172,32 @@ test("a reload after a send with an image shows the room and its thread from the
     })
     .toBe(true);
   expect(Object.fromEntries(paths.map((path) => [path, of(path)]))).toEqual(Object.fromEntries(paths.map((path) => [path, ["shown"]])));
+});
+
+test("a load that draws a kept room page without its newest post logs the room's read as his wait and names the post", async ({ page, request }) => {
+  await page.addInitScript(() => {
+    navigator.sendBeacon = () => false;
+  });
+  const word = tag();
+  const room = (await (await request.post("/api/rooms", { data: { kind: "channel", name: `kept-why-${word}`, members: [], test: true } })).json()) as { id: string };
+  const send = (text: string) => request.post(`/api/c/${room.id}/send`, { data: { text, requestId: crypto.randomUUID() } });
+  expect((await send(`first ${word}`)).ok()).toBe(true);
+  await open(page, `#/c/${room.id}`);
+  await expect.poll(() => keeps(page, "timeline", (key) => key === room.id, `first ${word}`)).toBe(true);
+  // The page is away while the post lands, as a page whose socket brought nothing before its reload.
+  await page.goto("about:blank");
+  expect((await send(`second ${word}`)).ok()).toBe(true);
+  const samples = timings(page);
+  await open(page, `#/c/${room.id}`);
+  await expect(row(page, "p2")).toBeVisible();
+  const items = () => samples.filter((s) => s.p === `/api/c/${room.id}/items`);
+  await expect
+    .poll(async () => {
+      await flush(page);
+      return items().length;
+    })
+    .toBeGreaterThan(0);
+  expect(items().map((s) => [s.bg ?? "waited", s.why])).toEqual([["waited", "+p2"]]);
 });
 
 test("a reload reads the open room's header once, as the room's own refresh", async ({ page }) => {

@@ -18,3 +18,13 @@ test("a client line keeps a q of parameter names and drops any other q", () => {
   assert.equal(kept!.q, "around");
   assert.equal(dropped!.q, undefined);
 });
+
+// On 11-29 at 14:35 UTC a reload's room read counted as the owner's wait and no line said what the kept page lacked.
+test("a client line keeps a why of item ids and field names and drops any other why", () => {
+  const [kept, dropped] = clientTimings({ samples: [
+    { m: "GET", p: "/api/c/ch_f7d79163/items", s: 200, ms: 234, why: "+p27,p26:thread+deliveries+reactions,-r:53483bfb" },
+    { m: "GET", p: "/api/c/ch_f7d79163/items", s: 200, ms: 234, why: "the post's text" },
+  ] });
+  assert.equal(kept!.why, "+p27,p26:thread+deliveries+reactions,-r:53483bfb");
+  assert.equal(dropped!.why, undefined);
+});

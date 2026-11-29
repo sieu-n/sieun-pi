@@ -219,6 +219,8 @@ export interface StallPart extends GcNote { stall: number; stallCpu?: number; st
 /** A client sample as POST /api/timings takes it; the server names its route. */
 export interface ClientTiming {
   id?: string; m: string; p: string; s: number; ms: number; net?: number; enc?: number; stored?: number; err?: string; shown?: true; bg?: "ahead" | "shown"; page?: "visible" | "hidden" | "leaving"; hid?: number; q?: string;
+  /** What a refresh behind a kept page changed on the screen, which made it his wait: `+p27,p26:thread+deliveries,-p3` (web stores.svelte.ts `changed`). */
+  why?: string;
 }
 
 /** A line's `q`: the names of the query parameters of `url`, comma-joined in their first order, or nothing when it has none. */
@@ -298,7 +300,7 @@ export function clientTimings(body: unknown): ClientTiming[] {
   return samples.filter((sample): sample is ClientTiming => {
     const { m, p, s, ms } = (sample ?? {}) as Record<string, unknown>;
     return typeof m === "string" && typeof p === "string" && p.startsWith("/api/") && typeof s === "number" && typeof ms === "number" && Number.isFinite(ms) && ms >= 0;
-  }).map(({ id, m, p, s, ms, net, enc, stored, err, shown, bg, page, hid, q }) => ({
+  }).map(({ id, m, p, s, ms, net, enc, stored, err, shown, bg, page, hid, q, why }) => ({
     ...(typeof id === "string" && id && id.length <= 40 ? { id } : {}), m, p: p.split("?")[0]!, s, ms, ...(typeof net === "number" && Number.isFinite(net) && net >= 0 ? { net } : {}),
     ...(typeof enc === "number" && Number.isFinite(enc) && enc >= 0 ? { enc } : {}),
     ...(typeof stored === "number" && Number.isFinite(stored) && stored >= 0 ? { stored } : {}),
@@ -306,5 +308,6 @@ export function clientTimings(body: unknown): ClientTiming[] {
     ...(bg === "ahead" || bg === "shown" ? { bg } : {}), ...(typeof q === "string" && /^[\w.,-]{1,200}$/.test(q) ? { q } : {}),
     ...(page === "visible" || page === "hidden" || page === "leaving" ? { page } : {}),
     ...(typeof hid === "number" && Number.isFinite(hid) && hid > 0 ? { hid: Math.min(hid, ms) } : {}),
+    ...(typeof why === "string" && /^[\w.,:+-]{1,200}$/.test(why) ? { why } : {}),
   }));
 }
