@@ -24,7 +24,10 @@ def open_ro(path: Path) -> sqlite3.Connection:
 
 
 def agent_records(chat: Path) -> Dict[str, Any]:
-    """{agents, aliases} from chat.sqlite once the server keeps the agents kind there, else from agents.json."""
+    """{agents, aliases} from chat.sqlite once the server keeps the agents kind there, else from agents.json.
+
+    A failed read of the rows raises, so the pass ends and the next one reads again: agents.json is then an export that stops a week
+    after the move, and a fall back to it would name threads from a stale file with no error."""
     database = chat / "chat.sqlite"
     if database.exists():
         db = open_ro(database)
@@ -34,8 +37,6 @@ def agent_records(chat: Path) -> Dict[str, Any]:
                 agents = [json.loads(row[0]) for row in db.execute("SELECT body FROM agents_agents ORDER BY ord")]
                 aliases = {row[0]: row[1] for row in db.execute("SELECT thread, agent FROM agents_aliases")}
                 return {"agents": agents, "aliases": aliases}
-        except sqlite3.Error:
-            pass
         finally:
             db.close()
     try:

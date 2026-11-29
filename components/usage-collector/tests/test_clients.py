@@ -101,6 +101,14 @@ class PiHostTest(ClientCase):
         db.close()
         self.assertEqual(pi_host.agent_by_thread(self.home), {"t-b": "agent b", "t-bj": "agent b"})
 
+    def test_a_failed_read_of_the_agent_rows_raises_and_never_reads_the_export(self) -> None:
+        db = sqlite3.connect(str(self.home / ".pi/agent/chat/chat.sqlite"))
+        db.executescript("CREATE TABLE db_kinds (kind TEXT PRIMARY KEY); INSERT INTO db_kinds VALUES ('agents');")
+        db.commit()
+        db.close()
+        with self.assertRaises(sqlite3.OperationalError):
+            pi_host.agent_by_thread(self.home)
+
 
 class PrimeTest(ClientCase):
     def setUp(self) -> None:
