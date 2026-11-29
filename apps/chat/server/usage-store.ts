@@ -89,6 +89,92 @@ export function clickhouseReader(config: Extract<UsageStoreConfig, { transport: 
 type Frame = { schema?: { fields?: { name: string }[] }; data?: { values?: unknown[][] } };
 type DsAnswer = { results?: Record<string, { error?: string; frames?: Frame[] }> };
 
+/** Gives the loop a turn; this file loads under node's type stripping in pi-host-relay, so it imports no server helper for it. */
+const turn = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+
+/** An answer shorter than this is parsed in one call: a tail read's is a few KB to a few hundred KB, and 1 MB parsed in about 7 ms on 11-29. */
+const WHOLE_PARSE_BYTES = 1 << 20;
+/** Where a frame's columns start in Grafana's answer; read on 11-29 from the prod Grafana, which writes its JSON with no spaces. */
+const VALUES_AT = '"data":{"values":[';
+
+/** A response's body as bytes, with a turn of the loop after each MB that arrives. */
+async function bodyBytes(response: Response): Promise<Buffer> {
+  if (!response.body) return Buffer.from(await response.arrayBuffer());
+  const chunks: Uint8Array[] = [];
+  let since = 0;
+  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+    chunks.push(chunk);
+    if ((since += chunk.length) >= WHOLE_PARSE_BYTES) {
+      since = 0;
+      await turn();
+    }
+  }
+  return Buffer.concat(chunks);
+}
+
+const QUOTE = 34, OPEN = 91, CLOSE = 93, BACKSLASH = 92, COMMA = 44;
+
+/**
+ * The index of the `]` that closes the array of strings, numbers and nulls opening at `open`, or -1 when it holds anything else or never
+ * closes. It reads the bytes, in which a quote, bracket or backslash byte is never part of another character (UTF-8). The same scan over
+ * the answer as a string took 7 to 13 s for one column past the text's first 8 MB on Node v26.12.1 on 11-29, and 20 to 32 ms over the bytes.
+ */
+function columnEnd(bytes: Buffer, open: number): number {
+  let pos = open + 1;
+  let close = bytes.indexOf(CLOSE, pos);
+  let nested = bytes.indexOf(OPEN, pos);
+  for (;;) {
+    if (close < 0) return -1;
+    const quote = bytes.indexOf(QUOTE, pos);
+    if (quote < 0 || quote > close) return nested >= 0 && nested < close ? -1 : close;
+    if (nested >= 0 && nested < quote) return -1;
+    // Skips the string: its end is the next quote with an even count of backslashes before it.
+    let end = quote;
+    for (;;) {
+      end = bytes.indexOf(QUOTE, end + 1);
+      if (end < 0) return -1;
+      let slashes = 0;
+      while (bytes[end - 1 - slashes] === BACKSLASH) slashes++;
+      if (slashes % 2 === 0) break;
+    }
+    pos = end + 1;
+    if (close < pos) close = bytes.indexOf(CLOSE, pos);
+    if (nested >= 0 && nested < pos) nested = bytes.indexOf(OPEN, pos);
+  }
+}
+
+/**
+ * Grafana's answer parsed. A long answer with one frame is parsed a column per turn of the loop: the full read's answer of 11-29 was 16 MB
+ * for 102,943 sums, and its one JSON.parse held the loop 121 to 141 ms every 10 min (`lateBy` on the request lines of 00:07:25Z and
+ * 00:17:25Z). The columns are cut out of the bytes, the rest is parsed as it is, and each column is parsed by itself and put back. Any
+ * answer this does not read as one frame of plain columns is parsed in one call, as before.
+ */
+export async function framesOf(bytes: Buffer): Promise<unknown> {
+  const whole = (): unknown => JSON.parse(bytes.toString());
+  const at = bytes.length < WHOLE_PARSE_BYTES ? -1 : bytes.indexOf(VALUES_AT);
+  if (at < 0 || bytes.indexOf(VALUES_AT, at + 1) >= 0) return whole();
+  const first = at + VALUES_AT.length;
+  const spans: [number, number][] = [];
+  let pos = first;
+  while (bytes[pos] === OPEN) {
+    const end = columnEnd(bytes, pos);
+    if (end < 0) return whole();
+    spans.push([pos, end + 1]);
+    pos = bytes[end + 1] === COMMA ? end + 2 : end + 1;
+    await turn();
+  }
+  if (bytes[pos] !== CLOSE || bytes[pos - 1] === COMMA) return whole();
+  const answer = JSON.parse(bytes.toString("utf8", 0, first) + bytes.toString("utf8", pos)) as DsAnswer;
+  const frames = Object.values(answer.results ?? {}).flatMap(result => result.frames ?? []);
+  const values = frames.length === 1 ? frames[0]!.data?.values : undefined;
+  if (!Array.isArray(values) || values.length) return whole();
+  for (const [from, to] of spans) {
+    values.push(JSON.parse(bytes.toString("utf8", from, to)) as unknown[]);
+    await turn();
+  }
+  return answer;
+}
+
 export function grafanaReader(config: Extract<UsageStoreConfig, { transport: "grafana" }>): StoreReader {
   const token = secret(config.tokenFile, config.tokenKey);
   const url = `${config.url.replace(/\/+$/, "")}/api/ds/query`;
@@ -99,7 +185,7 @@ export function grafanaReader(config: Extract<UsageStoreConfig, { transport: "gr
         // The SQL names its own time bounds, so from and to only satisfy the API.
         body: JSON.stringify({ queries: [{ refId: "A", datasource: { uid: config.datasource }, rawSql: sql, format: 1 }], from: "now-1h", to: "now" }),
       });
-      const answer = (await response.json().catch(() => ({}))) as DsAnswer;
+      const answer = (await bodyBytes(response).then(framesOf).catch(() => ({}))) as DsAnswer;
       const result = answer.results?.A;
       if (!response.ok || result?.error) throw new Error(`grafana ${response.status}: ${(result?.error ?? JSON.stringify(answer)).slice(0, 400)}`);
       const frame = result?.frames?.[0];
@@ -187,7 +273,21 @@ WHERE toUnixTimestamp64Milli(call_at) >= g.3
 GROUP BY grain, bucket, host, client, agent, thread_or_session, model`;
 }
 
-function rowsOf(columns: Columns): { grain: GrainName; sum: UsageTotal }[] {
+/** Rows built or summed per turn of the loop in a full read (`rowsInTurns`, `daySums`): 2,000 rows took 3 to 5 ms on us-metal02 on 11-29. */
+const ROWS_A_TURN = 2_000;
+
+/** `rowsOf` for a full read's answer, a chunk per turn of the loop, since its 102,943 rows of 11-29 are one hold of the loop when built at once. */
+async function rowsInTurns(columns: Columns): Promise<{ grain: GrainName; sum: UsageTotal }[]> {
+  const count = columns.grain?.length ?? 0;
+  const out: { grain: GrainName; sum: UsageTotal }[] = [];
+  for (let from = 0; from < count; from += ROWS_A_TURN) {
+    for (const row of rowsOf(columns, from, Math.min(count, from + ROWS_A_TURN))) out.push(row);
+    await turn();
+  }
+  return out;
+}
+
+function rowsOf(columns: Columns, from = 0, to = columns.grain?.length ?? 0): { grain: GrainName; sum: UsageTotal }[] {
   const grains = columns.grain ?? [];
   if (!grains.length) return [];
   const col = (name: string): readonly unknown[] => {
@@ -198,7 +298,8 @@ function rowsOf(columns: Columns): { grain: GrainName; sum: UsageTotal }[] {
   const [bucket, host, client, agent, thread, threadName, model, turns, input, output, cacheRead, cacheWrite, costInput, costOutput, costCacheRead, costCacheWrite, unpriced] =
     ["bucket", "host", "client", "agent", "thread_or_session", "thread_name", "model", "turns", "input", "output", "cache_read", "cache_write", "cost_input", "cost_output",
       "cost_cache_read", "cost_cache_write", "unpriced"].map(col);
-  return grains.map((grain, i) => {
+  return grains.slice(from, to).map((grain, at) => {
+    const i = from + at;
     if (grain !== "hour" && grain !== "minute" && grain !== "tick") throw new Error(`usage store: unknown grain ${String(grain)}`);
     const n = (values: readonly unknown[] | undefined) => Number(values![i]);
     const sum: UsageTotal = {
@@ -211,6 +312,19 @@ function rowsOf(columns: Columns): { grain: GrainName; sum: UsageTotal }[] {
     sum.series = `${sum.chat}\u0000${sum.model}`;
     return { grain, sum };
   });
+}
+
+/** The Seoul day's sums per series, from the hour sums of the day that starts at `start`. */
+function daySum(hours: ReadonlyMap<number, readonly UsageTotal[]>, start: number): UsageTotal[] {
+  const merged = new Map<string, UsageTotal>();
+  for (let hour = start; hour < start + DAY_MS; hour += GRAIN_MS.hour) {
+    for (const sum of hours.get(hour) ?? []) {
+      const row = merged.get(sum.series);
+      if (!row) merged.set(sum.series, { ...sum, bucket: start });
+      else addSums(row, sum);
+    }
+  }
+  return [...merged.values()];
 }
 
 /**
@@ -414,7 +528,8 @@ export class StoreUsage implements UsageSums {
     const started = performance.now();
     let rows: { grain: GrainName; sum: UsageTotal }[];
     try {
-      rows = rowsOf(await this.reader.query(pullSql(this.table, from, full)));
+      const columns = await this.reader.query(pullSql(this.table, from, full));
+      rows = full ? await rowsInTurns(columns) : rowsOf(columns);
     } catch (error) {
       // Logged once as the store stops answering, not at each 2 s pull. The kept sums stay, and a report says how old they are.
       // A store that fails the first tail read after a restore leaves the snapshot's sums, shown as of their time.
@@ -431,7 +546,7 @@ export class StoreUsage implements UsageSums {
       return;
     }
     if (this.lastError !== undefined) this.log("usage: the store answers again");
-    let changed = full || !this.read || this.lastError !== undefined;
+    let changed = !this.read || this.lastError !== undefined;
     if (full) this.log(`usage: the full read of the store took ${Math.round(performance.now() - started)} ms for ${rows.length} sums`);
     const fresh = Object.fromEntries(GRAIN_NAMES.map(grain => [grain, new Map<number, UsageTotal[]>()])) as Record<GrainName, Map<number, UsageTotal[]>>;
     for (const { grain, sum } of rows) {
@@ -439,6 +554,7 @@ export class StoreUsage implements UsageSums {
       if (list) list.push(sum);
       else fresh[grain].set(sum.bucket, [sum]);
     }
+    if (full) return this.takeFull(now, from, fresh);
     // Most 2 s tail reads bring no new call: 41 of 300 had one in 10 min on 11-24. Each call adds to every grain, so the hour sums from the
     // tail's first hour say whether anything changed.
     if (!changed) {
@@ -454,16 +570,47 @@ export class StoreUsage implements UsageSums {
       const oldest = now - KEPT_MS[name];
       for (const start of grain.sums.keys()) if (start >= from[name] || start < oldest) grain.sums.delete(start);
       for (const [start, sums] of fresh[name]) grain.sums.set(start, sums);
-      if (full) grain.covered = from[name];
-      else grain.covered = Math.max(grain.covered, Math.floor(oldest / GRAIN_MS[name]) * GRAIN_MS[name]);
+      grain.covered = Math.max(grain.covered, Math.floor(oldest / GRAIN_MS[name]) * GRAIN_MS[name]);
     }
-    this.sumDays(full ? -Infinity : from.hour);
-    if (full) this.fullAt = now;
+    this.sumDays(from.hour);
     this.read = true;
     this.lastError = undefined;
     this.goodAt = now;
     if (changed) this.changes++;
-    if (full) void this.save(now);
+  }
+
+  /**
+   * Takes a full read's sums. A full read replaces every bucket of every grain, so its day sums are summed aside from its own hours, a few
+   * days per turn of the loop, and the grains and days are then swapped in one step: a call in between reads the sums of the read before,
+   * whole. Until 11-29 the full read built its rows, replaced the buckets and summed the days in one hold of the loop: on 11-28 and 11-29
+   * a handler began 553 to 849 ms late every 10 min (23:47:24Z, 23:57:27Z, 00:07:25Z, 00:17:25Z; request lines' `late` and `lateBy`),
+   * 161 to 180 ms of it in `sumDays` and 60 to 281 ms in GC.
+   */
+  private async takeFull(now: number, from: Readonly<Record<GrainName, number>>, fresh: Record<GrainName, Map<number, UsageTotal[]>>): Promise<void> {
+    const covered = dayOf(from.hour + DAY_MS - 1);
+    const days = new Map<number, UsageTotal[]>();
+    let rows = 0;
+    for (let start = covered, last = dayOf(this.now()); start <= last; start += DAY_MS) {
+      const merged = daySum(fresh.hour, start);
+      if (merged.length) days.set(start, merged);
+      rows += merged.length;
+      if (rows >= ROWS_A_TURN) {
+        rows = 0;
+        await turn();
+      }
+    }
+    for (const name of GRAIN_NAMES) {
+      this.grains[name].sums = fresh[name];
+      this.grains[name].covered = from[name];
+    }
+    this.days.sums = days;
+    this.days.covered = covered;
+    this.fullAt = now;
+    this.read = true;
+    this.lastError = undefined;
+    this.goodAt = now;
+    this.changes++;
+    void this.save(now);
   }
 
   ready(): boolean {
@@ -483,15 +630,8 @@ export class StoreUsage implements UsageSums {
     this.days.covered = covered;
     const last = dayOf(this.now());
     for (let start = Math.max(covered, dayOf(changed)); start <= last; start += DAY_MS) {
-      const merged = new Map<string, UsageTotal>();
-      for (let hour = start; hour < start + DAY_MS; hour += GRAIN_MS.hour) {
-        for (const sum of hours.sums.get(hour) ?? []) {
-          const row = merged.get(sum.series);
-          if (!row) merged.set(sum.series, { ...sum, bucket: start });
-          else addSums(row, sum);
-        }
-      }
-      if (merged.size) this.days.sums.set(start, [...merged.values()]);
+      const merged = daySum(hours.sums, start);
+      if (merged.length) this.days.sums.set(start, merged);
     }
   }
 
