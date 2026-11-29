@@ -205,9 +205,23 @@ export class Threads {
    * pi-host took 8 to 13 s to listen, and the chat waited for it before it opened its port, so the sidebar was blank all that time.
    */
   async start(pollMs = 2000): Promise<void> {
+    if (this.list.size) this.sentAsListed();
     const first = this.poll();
     if (!this.list.size) await first;
     this.timer = setInterval(() => void this.poll(), pollMs);
+  }
+
+  /**
+   * Takes the rows of the cached list as sent: a page that joins before the first list read ends holds them from its hello, so that read
+   * sends only the rows that changed since. It found every row new, and on 11-29 a server sent each page 5,573 `job` and 5,724
+   * `conversation` events in the 15 s after each release hand-over. A page builds its whole list again at each one, so a post in the room
+   * it had open showed up to 40 s late, and the next reload drew that room from a kept page without it (~/work/d2-reload-open/summary.md).
+   */
+  private sentAsListed(): void {
+    this.summariesFresh();
+    this.agentCache = diff(this.agentCache, this.agents({ archived: true })).cache;
+    diffThreads(this.jobCache, this.list.keys(), thread => this.threadJobs(thread));
+    diffThreads(this.convCache, this.list.keys(), thread => this.rowsOfThread(thread));
   }
 
   /** One refresh at a time: while pi-host restarts, a read waits up to 30 s, and the 2 s poll must not stack more behind it. */
