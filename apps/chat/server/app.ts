@@ -196,8 +196,9 @@ export class App {
   readonly unfurl = new Unfurler();
 
   /**
-   * What the state read spent per part, such as "chat.sqlite 12 ms, state 300 ms, agents and rooms 400 ms", which main.ts puts beside the state
-   * read on the start line. On 11-30 the state read took 1.3 s at a hand-over, while the port waited on it, and no line said where.
+   * What the state read spent per part, such as "chat.sqlite 12 ms (1 on CPU), agents and rooms 400 ms (180 on CPU)", which main.ts puts
+   * beside the state read on the start line. On 11-30 the state read took 1.3 s at a hand-over, while the port waited on it, and no line
+   * said where; at box load 200 a part's wall time on the start rig swung 5 times between runs, so each part also gives its loop CPU.
    */
   readParts = "";
 
@@ -205,10 +206,13 @@ export class App {
   constructor(readonly config: Config, readonly host: Host, readonly log: (line: string) => void = line => console.log(line), early: { storeUsage?: StoreUsage } = {}) {
     const parts: string[] = [];
     let partAt = performance.now();
+    let partCpu = process.threadCpuUsage();
     const part = (name: string) => {
       const now = performance.now();
-      parts.push(`${name} ${Math.round(now - partAt)} ms`);
+      const cpu = process.threadCpuUsage(partCpu);
+      parts.push(`${name} ${Math.round(now - partAt)} ms (${Math.round((cpu.user + cpu.system) / 1000)} on CPU)`);
       partAt = now;
+      partCpu = process.threadCpuUsage();
     };
     this.chatDb = new ChatDb(join(config.dataDir, "chat.sqlite"), { log });
     part("chat.sqlite");
@@ -279,6 +283,7 @@ export class App {
     });
     const linkOf = routing ? (box: string) => routing.link(box).state : undefined;
     const fileNotes = (text: string, refs: readonly ImageRef[]) => withFileNotes(text, refs, config.box, ref => this.uploadPath(ref));
+    part("for me, later and wakes");
     this.threads = new Threads(host, this.store, {
       agents: (changed, removed) => {
         for (const agent of changed) this.broadcast({ type: "agent", agent });
