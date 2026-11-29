@@ -1,16 +1,24 @@
 /**
  * api/usage's answers kept between changes of the sums. A 30-day report by hour took 31 to 46 ms to build from the kept sums and 102 ms at
  * box load 90 on 11-24, against about 22 ms from pi-host before, so from Korea it came 48 ms slower at p50. The sums change at one 2 s pull
- * in seven (41 of 300 on 11-24), so each answer asked for in the last day is built again off the request path after such a pull, and a call
- * gets it as it is until the sums change again or its last bucket ends.
+ * in seven (41 of 300 on 11-24), so each answer a page is reading is built again off the request path after such a pull, and a call gets
+ * it as it is until the sums change again or its last bucket ends. An answer no page asked for in three of its refreshes is dropped, and
+ * the next call for it builds it.
  */
 import type { Threads } from "./threads.ts";
 import { usageReport, type UsageReportOptions } from "./usage.ts";
 import { USAGE_PULL_MS, type UsageSums } from "./usage-store.ts";
 import { toColumns, type UsageReportWire } from "../web/src/lib/api/shared/usage-columns.ts";
+import { USAGE_REFRESH_MS } from "../web/src/lib/api/shared/usage-range.ts";
 
-/** How long an answer nobody asks for again is still built after each change: the page's day of use. */
-const ASKED_KEPT_MS = 86_400_000;
+/**
+ * How long an answer nobody asks for again is still built after each change: three refreshes of the Usage page, which reads the report
+ * it shows once a minute. It was a day: on 11-29, with no page open, the server built the 10 answers a route sweep had asked for again
+ * at each change of the sums, 42 MB of garbage a second (GET /api/debug/heap?allocated=60, ~/work/p155-sweep/rig-split.md), and the
+ * owner's 3 reads of 11-28 would have kept 2 answers built all day. A page that left comes back to a build of 31 to 46 ms, behind the
+ * stored report it draws at once (pages/usage/reports.ts).
+ */
+export const ASKED_KEPT_MS = 3 * USAGE_REFRESH_MS;
 
 type Kept = { opts: UsageReportOptions; version: number; until: number; answer: Promise<UsageReportWire>; askedAt: number };
 
@@ -64,7 +72,10 @@ export class UsageAnswers {
     return kept;
   }
 
-  /** Builds each answer asked for in the last day again, one per turn of the event loop, once the sums changed or its last bucket ended. */
+  /**
+   * Builds each answer a page asked for within `ASKED_KEPT_MS` again, one per turn of the event loop, once the sums changed or its last
+   * bucket ended, and drops the others.
+   */
   private async rebuild(): Promise<void> {
     if (this.building) return;
     this.building = true;

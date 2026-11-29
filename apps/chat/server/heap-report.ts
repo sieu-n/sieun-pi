@@ -55,7 +55,11 @@ export function traceGc(seconds: number): void {
   clearTimeout(tracing);
   tracing = setTimeout(() => setFlagsFromString("--no-trace-gc"), seconds * 1000);
   tracing.unref();
+  // The memory log writes a line a second for the same time, so what grew before a pause can be read beside V8's lines.
+  for (const log of memoryLogs) log.closely(seconds);
 }
+
+const memoryLogs = new Set<MemoryLog>();
 
 /** A memory line stays this many days, as a request line does (request-log.ts `KEEP_DAYS`). */
 const KEEP_DAYS = 2;
@@ -69,10 +73,23 @@ export class MemoryLog {
   private day = "";
   private readonly started = Date.now();
   private readonly timer: NodeJS.Timeout;
+  private close: NodeJS.Timeout | undefined;
 
   constructor(private readonly dir: string, private readonly log: (line: string) => void = () => {}, everyMs = 60_000) {
     this.timer = setInterval(() => void this.write(), everyMs);
     this.timer.unref();
+    memoryLogs.add(this);
+  }
+
+  /** Writes a line every `everyMs` for `seconds`, for a GC trace (`traceGc`). */
+  closely(seconds: number, everyMs = 1000): void {
+    clearInterval(this.close);
+    const until = Date.now() + seconds * 1000;
+    this.close = setInterval(() => {
+      if (Date.now() >= until) clearInterval(this.close);
+      else void this.write();
+    }, everyMs);
+    this.close.unref();
   }
 
   async write(at = Date.now()): Promise<void> {
@@ -95,6 +112,8 @@ export class MemoryLog {
 
   stop(): void {
     clearInterval(this.timer);
+    clearInterval(this.close);
+    memoryLogs.delete(this);
   }
 }
 

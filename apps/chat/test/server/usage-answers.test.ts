@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Threads } from "../../server/threads.ts";
-import { UsageAnswers } from "../../server/usage-answers.ts";
+import { ASKED_KEPT_MS, UsageAnswers } from "../../server/usage-answers.ts";
 import type { UsageRange, UsageTotal } from "../../server/usage-store.ts";
 
 const threads = { thread: () => undefined, threadsList: () => [] } as unknown as Threads;
@@ -69,4 +69,38 @@ test("sums with no version keep nothing", async () => {
   const reads = store.reads;
   await answers.report({ range: "24h", bucket: "hour" });
   assert.ok(store.reads > reads);
+});
+
+test("an answer no page asked for in three of its refreshes is not built again, and the next call builds it", async () => {
+  const store = sums();
+  const answers = new UsageAnswers(store, threads, () => store.now);
+  const rebuild = () => (answers as unknown as { rebuild(): Promise<void> }).rebuild();
+  await answers.report({ range: "24h", bucket: "hour" });
+  const one = store.reads;
+  await answers.report({ range: "7d", bucket: "day" });
+  assert.equal(ASKED_KEPT_MS, 180_000, "three refreshes of the page, which reads its report once a minute");
+
+  // A page still reads the first report each minute; nobody reads the second.
+  for (let minute = 1; minute <= 3; minute++) {
+    store.now += 60_000;
+    await answers.report({ range: "24h", bucket: "hour" });
+  }
+  store.now += 1;
+  store.versionNow = 2;
+  const before = store.reads;
+  await rebuild();
+  assert.equal(store.reads - before, one, "a change of the sums builds the report a page reads again, and not the one nobody reads");
+
+  // With no page at all for three minutes, a change builds nothing.
+  store.now += 180_001;
+  store.versionNow = 3;
+  const quiet = store.reads;
+  await rebuild();
+  assert.equal(store.reads, quiet, "no answer is built once every page left");
+
+  // The page comes back: its call builds the answer of the sums as they are now.
+  store.turns = 9;
+  const back = await answers.report({ range: "7d", bucket: "day" });
+  assert.ok(store.reads > quiet);
+  assert.equal(await answers.report({ range: "7d", bucket: "day" }), back, "and it is kept again");
 });

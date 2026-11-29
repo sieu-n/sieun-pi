@@ -15,13 +15,13 @@
  * (~/work/p188-usage/summary.md).
  */
 import { api, takeOver, type Wait } from "$lib/api/client";
-import { RANGE_BUCKETS, USAGE_RANGES } from "$lib/api/shared/usage-range";
+import { RANGE_BUCKETS, USAGE_RANGES, USAGE_REFRESH_MS } from "$lib/api/shared/usage-range";
 import type { UsageBucket, UsageRange, UsageReport, UsageSplit } from "$lib/api/types";
 
 export type UsageFilters = { range: UsageRange; bucket: UsageBucket; split?: UsageSplit; thread?: string; host?: string; client?: string };
 
 /** The page's refresh period, and how long a kept report counts as current. */
-export const REFRESH_MS = 60_000;
+export const REFRESH_MS = USAGE_REFRESH_MS;
 
 /** A report and when its read left the page (`performance.now()`), or -Infinity for one an earlier page load kept. */
 export type KeptReport = { report: UsageReport; read: number };

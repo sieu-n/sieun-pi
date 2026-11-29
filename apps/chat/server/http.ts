@@ -640,6 +640,8 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       // ?traceGc=<seconds> has V8 log each GC with its reason for that long, 900 s at most (heap-report.ts `traceGc`).
       const trace = Math.min(Math.max(Number(q.get("traceGc")) || 0, 0), 900);
       if (trace) traceGc(trace);
+      // ?profile=0 answers the memory numbers alone: a read of the profile makes V8 run a major GC first.
+      if (q.get("profile") === "0") return { box: app.config.box, upMin: Math.round(process.uptime() / 60), memory: memoryNow() };
       // ?allocated=<seconds> answers what was allocated in that window, alive or not, and starts the live view's samples again.
       const seconds = Math.min(Math.max(Number(q.get("allocated")) || 0, 0), 120);
       const holders = seconds ? await app.heapSampler.allocated(seconds, top) : await app.heapSampler.top(top);

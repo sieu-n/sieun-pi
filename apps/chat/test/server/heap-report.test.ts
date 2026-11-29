@@ -37,6 +37,13 @@ test("the memory now is in MB and adds up, and a memory line a minute goes besid
     assert.equal(lines.length, 2);
     assert.deepEqual(Object.keys(lines[0]!), ["at", "up", "rss", "heap", "heapTotal", "old", "young", "large", "ext", "buffers"]);
     assert.ok(lines[1]!.rss! > 0 && lines[1]!.heap! > 0);
+    // During a GC trace it writes a line each interval, and stops when the trace ends.
+    log.closely(0.12, 30);
+    await new Promise(resolve => setTimeout(resolve, 260));
+    const close = readFileSync(join(dir, `memory-${new Date().toISOString().slice(0, 10)}.jsonl`), "utf8").trim().split("\n").length;
+    assert.ok(close >= 2 && close <= 6, String(close));
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(readFileSync(join(dir, `memory-${new Date().toISOString().slice(0, 10)}.jsonl`), "utf8").trim().split("\n").length, close);
   } finally {
     log.stop();
     rmSync(dir, { recursive: true, force: true });
@@ -93,8 +100,11 @@ test("GET /api/debug/heap answers a caller on this box and is no endpoint for a 
   assert.ok(body.memory.rss > body.memory.heap && body.memory.heap > 0);
   assert.ok(body.byFrame.length <= 5 && Array.isArray(body.byOurs) && Array.isArray(body.byFile));
   assert.equal(body.sampleBytes, 64 * 1024);
-  // ?traceGc has V8 log its GCs for that long; the answer is the same report.
+  // ?traceGc has V8 log its GCs for that long; the answer is the same report, and with profile=0 the memory numbers alone.
   assert.equal((await s.send("GET", "/api/debug/heap?top=1&traceGc=1")).status, 200);
+  const bare = (await s.send("GET", "/api/debug/heap?traceGc=1&profile=0")).body as { memory: { heap: number }; byFrame?: unknown };
+  assert.ok(bare.memory.heap > 0);
+  assert.equal(bare.byFrame, undefined);
   const tailnet = await fetch(`${s.base}/api/debug/heap`, { headers: { "tailscale-user-login": "owner@example.com", "x-forwarded-for": "100.64.0.9" } });
   assert.equal(tailnet.status, 404, "a call from another node of the tailnet gets no heap report");
 });
