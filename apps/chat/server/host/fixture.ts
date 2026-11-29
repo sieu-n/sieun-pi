@@ -13,8 +13,9 @@
  */
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import type { BoxVersions, TurnPlace } from "../../web/src/lib/api/types.ts";
+import type { TurnPlace } from "../../web/src/lib/api/types.ts";
 import type { AboutBox } from "../about.ts";
+import { listingCheck } from "../about-listing.ts";
 import { DEFAULT_MODEL } from "../config.ts";
 import type { IndexRead } from "../../../../packages/pi-host/src/durable/index-db.ts";
 import type { EntryRow } from "../search-engine.ts";
@@ -52,27 +53,60 @@ const USAGE = (output: number) => ({ input: 40, output, cacheRead: 12_000, cache
 const VENDORED = { version: "0.9.8-daemon-fix.1-mem.4.2-s3int.9-crc.2-load.2.1-upd.3-load.3.9-test.51", sha: "d5d28f65cf82b5d71a41eea1e583a5dc495871be" };
 
 /**
- * The fixture's About page: us-metal02 is up and answers the version read with what the real one printed on 11-25, the Mac is away, and
- * seed.ts writes the Mac's last read 3 hours before the seed into about.json. The newest Pi on npm reads as `piLatest`.
+ * The fixture's About page: us-metal02 is up and answers the listing below, cut from what the real one printed on 11-29, the Mac is away,
+ * and seed.ts writes the Mac's last listing 3 hours before the seed into about.json. The newest Pi on npm reads as `piLatest`. The metal
+ * listing holds one of each state a row shows: up, a passed and a failed timer run, a stopped container, a job with and without a recorded
+ * run, a switched-off unit, a unit the catalog lacks, and a repo folder nothing runs.
  */
+const unit = (id: string, fields: Record<string, string>): string =>
+  ["unit", `Id=${id}`, ...Object.entries({ ActiveState: "active", UnitFileState: "enabled", Result: "success", ...fields }).map(([key, value]) => `${key}=${value}`)].join("\t");
 export const FIXTURE_ABOUT = {
   metal: "us-metal02",
   mac: "mac",
   piLatest: "1.6.1",
   metalOutput: [
-    `piHost\trelease-8ceff51\t{"sha":"8ceff51020b9667bdf0361adeb19a80083ed0f33","builtAt":"2026-11-25T20:31:22.299Z"}`,
-    `appsChat\trelease-37a7d69\t{"sha":"37a7d69023c2a5e01f17cd6e6938edd791de38a1","builtAt":"2026-11-25T20:34:54.365Z"}`,
-    `pi\t\t"version": "1.4.0",`,
+    "now\t1795971291\t+0000",
+    `release\tpi-host\trelease-8ceff51\t{"sha":"8ceff51020b9667bdf0361adeb19a80083ed0f33","builtAt":"2026-11-25T20:31:22.299Z"}`,
+    `release\tsieun-pi-apps-chat\trelease-37a7d69\t{"sha":"37a7d69023c2a5e01f17cd6e6938edd791de38a1","builtAt":"2026-11-25T20:34:54.365Z"}`,
+    `release\tprime-relay\t\t{"sha":"b98b64a980f6b5a84ca2f1c5c89b2f56beba8177","installedAt":"2026-10-28T18:13:30.124Z"}`,
+    `pi\t"version": "1.4.0",`,
     `vendored\t * Prime's harness digest code, copied verbatim from Prime's source at ${VENDORED.sha} * (${VENDORED.version}), the release the daemon ran when this file was made:`,
     `prime\t"version":"${VENDORED.version}","isDefault":true,`,
+    "tool\tnode\tv26.12.1",
+    unit("pi-host.service", { Description: "pi-host, the Pi session host", ExecMainStartTimestamp: "@1795970434" }),
+    unit("sieun-pi-apps-chat.service", { Description: "apps/chat on 127.0.0.1:5184", ExecMainStartTimestamp: "@1795945567" }),
+    unit("sieun-pi-apps-chat.socket", { Description: "apps/chat port", ActiveEnterTimestamp: "@1795339858" }),
+    unit("prime-relay.service", { Description: "prime-relay", ExecMainStartTimestamp: "@1794137621" }),
+    unit("prime-agent-daemon.service", { Description: "Prime Agent daemon", ExecMainStartTimestamp: "@1795361035" }),
+    unit("prime-agent-watchdog.timer", { Description: "Run the watchdog every 10 minutes", LastTriggerUSec: "@1795971053" }),
+    unit("prime-agent-watchdog.service", { Description: "watchdog, one cycle", ActiveState: "inactive", UnitFileState: "static", ExecMainExitTimestamp: "@1795971144" }),
+    unit("box-chat-heal.timer", { Description: "Run box-chat-heal every 30 s", LastTriggerUSec: "@1795971285" }),
+    unit("box-chat-heal.service", { Description: "box-chat-heal", ActiveState: "failed", UnitFileState: "static", Result: "exit-code", ExecMainExitTimestamp: "@1795971286" }),
+    unit("xvfb.service", { Description: "Virtual X display :99", ActiveState: "inactive", UnitFileState: "disabled" }),
+    unit("nightly-scan.service", { Description: "Scans the box each night", ExecMainStartTimestamp: "@1795900000" }),
+    "container\tbox-sieun-pi/wiki\trunning\t2026-11-28T23:16:58.911273348Z\t2026-11-28T23:16:58.833122173Z\t0\tvirev-box:1\t/etc/komodo/compose.sieun-pi.yml",
+    "container\tbox-sieun-pi/usage-feed\texited\t2026-11-25T14:10:47.935251863Z\t2026-11-29T10:00:00.000000000Z\t1\tvirev-box:1\t/etc/komodo/compose.sieun-pi.yml",
+    "container\tobs/alloy\trunning\t2026-11-25T11:50:17.22564136Z\t0001-01-01T00:00:00Z\t0\tgrafana/alloy:v1.20.1\t/etc/komodo/compose.obs.yml",
+    "job\tprime-sync\t0 1795971270",
+    "job\tsession-archive\t",
+    ...["apps/chat", "components/prime-relay", "components/new-thing", "legacy/prime/idle-reaper", "packages/pi-family", "packages/pi-host"].map(folder => `folder\t${folder}`),
+    "",
   ].join("\n"),
-  macVersions: {
-    pi: "1.4.0",
-    piHost: { release: "release-05d8665", sha: "05d8665f1c2a9b8e7d6c5b4a39281706f5e4d3c2", builtAt: "2026-11-25T20:20:11.000Z" },
-    appsChat: null,
-    primeVendored: VENDORED,
-    primeDaemon: "0.9.8-daemon-fix.1-mem.4.2-s3int.9-crc.2-load.2.1-upd.3-load.3.9-darwin-test.51",
-  } satisfies BoxVersions,
+  macOutput: [
+    "now\t1795960000\t+0800",
+    `release\tpi-host\trelease-05d8665\t{"sha":"05d8665f1c2a9b8e7d6c5b4a39281706f5e4d3c2","builtAt":"2026-11-25T20:20:11.000Z"}`,
+    `pi\t"version": "1.4.0",`,
+    `vendored\t * Prime's harness digest code, copied verbatim from Prime's source at ${VENDORED.sha} * (${VENDORED.version}), the release the daemon ran when this file was made:`,
+    `prime\t"version":"0.9.8-daemon-fix.1-mem.4.2-s3int.9-crc.2-load.2.1-upd.3-load.3.9-darwin-test.51","isDefault":false`,
+    "tool\tnode\tv26.12.1",
+    "agent\tcom.sieun.pi-host\t54070\t0\t\tkeep\tMon Nov 30 00:41:58 2026 ",
+    "agent\tcom.sieun.prime-sync\t-\t0\ttimer\t\t",
+    "agent\tcom.sieun.box-takeover-night-copy\t-\t1\ttimer\t\t",
+    "agent\tcom.sieun.usage-collector\t-\t78\t\tkeep\t",
+    "app\tsw-factory-app\t0.1.0\tThu Nov 26 04:59:44 2026 ",
+    "app\tprime-daemon\t\tSun Nov 29 02:37:55 2026",
+    "",
+  ].join("\n"),
 };
 
 export class FixtureHost implements Host, UsageSums {
@@ -92,7 +126,7 @@ export class FixtureHost implements Host, UsageSums {
 
   aboutBoxes(): AboutBox[] {
     return [
-      { box: FIXTURE_ABOUT.metal, up: true, check: async () => ({ ok: true, output: FIXTURE_ABOUT.metalOutput }) },
+      { box: FIXTURE_ABOUT.metal, up: true, check: listingCheck(FIXTURE_ABOUT.metalOutput) },
       { box: FIXTURE_ABOUT.mac, up: false, check: async () => { throw new Error("mac is away"); } },
     ];
   }

@@ -2,8 +2,10 @@
   /**
    * A long list that shows its first 10 rows and then a "Show all N" control that expands it (owner rule c123). The row snippet draws one
    * `<li>`. Expanded, it draws 10 more rows at once and then twice as many each frame, so hundreds of rows never block the first paint.
+   * With `popup` the control opens a dialog that holds every row and scrolls to the end, and the list in the page keeps its 10 (c192).
    */
   import type { Snippet } from "svelte";
+  import Dialog from "./Dialog.svelte";
 
   type Props = {
     items: readonly T[];
@@ -17,8 +19,10 @@
     dense?: boolean;
     label?: string;
     testid?: string;
+    /** Show all opens a dialog titled `label` with every row, and the list in the page stays folded. */
+    popup?: boolean;
   };
-  let { items, key, row, noun, limit = 10, open = $bindable(false), dense = false, label, testid }: Props = $props();
+  let { items, key, row, noun, limit = 10, open = $bindable(false), dense = false, label, testid, popup = false }: Props = $props();
 
   let drawn = $state(0);
   $effect(() => {
@@ -27,16 +31,23 @@
     const frame = requestAnimationFrame(() => (drawn = Math.min(items.length, Math.max(limit, drawn) * 2)));
     return () => cancelAnimationFrame(frame);
   });
-  const shown = $derived(items.length <= limit ? items : items.slice(0, open ? Math.max(drawn, limit) : limit));
+  const shown = $derived(items.length <= limit ? items : items.slice(0, open && !popup ? Math.max(drawn, limit) : limit));
 </script>
 
 <ul class="show-all-list" class:dense aria-label={label} data-testid={testid}>
   {#each shown as item, index (key(item))}{@render row(item, index)}{/each}
 </ul>
 {#if items.length > limit}
-  <button type="button" class="show-all t-caption" aria-expanded={open} onclick={() => (open = !open)}>
-    {open ? `Show fewer ${noun}` : `Show all ${items.length} ${noun}`}
+  <button type="button" class="show-all t-caption" aria-expanded={popup ? undefined : open} aria-haspopup={popup ? "dialog" : undefined} onclick={() => (open = !open)}>
+    {open && !popup ? `Show fewer ${noun}` : `Show all ${items.length} ${noun}`}
   </button>
+{/if}
+{#if popup}
+  <Dialog bind:open title={label ?? noun} width={880}>
+    <ul class="show-all-list" class:dense aria-label={label}>
+      {#each items.slice(0, Math.max(drawn, limit)) as item, index (key(item))}{@render row(item, index)}{/each}
+    </ul>
+  </Dialog>
 {/if}
 
 <style>

@@ -809,7 +809,7 @@ export const reads = {
    */
   hosts: (opts: { box?: string; threads?: HostThreadFilter; tests?: boolean } = {}) =>
     read<HostsReport>(`/api/hosts${query({ box: opts.box, threads: opts.threads === "working" ? undefined : opts.threads, tests: opts.tests ? 1 : undefined })}`),
-  /** The About page: what each box runs (Pi, pi-host, apps/chat, Prime) and the newest Pi on npm. Kept, so a visit draws the last one at once. */
+  /** The About page: every part each box runs, from the server's last read of the box. Kept, so a visit draws the last one at once. */
   about: () => read<AboutReport>("/api/about"),
   /**
    * The account pool under the Usage page's chart, 3.8 KB with br. Kept, so a visit draws the last one at once and reads it again behind.

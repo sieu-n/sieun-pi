@@ -1,81 +1,119 @@
 <script lang="ts">
-  import { reads, view, type ReleaseView } from "$lib/api";
-  import { Badge, Button, CardGroup, EmptyState, IconButton, LoadingText, Page, PanelHeader, StatusDot, stampLabel, tooltip } from "$lib/ui";
-  import SettingRow from "$pages/settings/SettingRow.svelte";
-  import { commitUrl, newer, readAtLabel, short } from "./about";
+  import { reads, view, type AboutReport } from "$lib/api";
+  import { get } from "$lib/api/client";
+  import { Button, CardGroup, Disclosure, EmptyState, IconButton, LoadingText, Page, PanelHeader, ShowAllList, StatusDot, tooltip } from "$lib/ui";
+  import PartRow from "./PartRow.svelte";
+  import { grouped, partState, readAtLabel } from "./about";
 
   /**
-   * About: what each box runs, read from GET /api/about. One card per box with its Pi, pi-host and apps/chat releases and the Prime release
-   * the vendored harness came from and the daemon runs. An away box keeps the values of its last good read and says when that was.
+   * About: every part of the agent setup each box runs, from GET /api/about. Each box lists its parts under a few headings, one PartRow
+   * each, and the repo folders no box runs sit folded at the end. The server answers from its last read of each box and reads again behind
+   * the answer, so a report that says `reading` is followed by one waited read, which brings the fresh parts. An away box keeps the parts
+   * of its last good read and says when that was.
    */
   const about = view(() => reads.about());
   const report = $derived(about.value);
-  const built = (release: ReleaseView): string => (release.builtAt ? `${release.release}, built ${stampLabel(Date.parse(release.builtAt))}` : release.release);
+  let waiting = $state(false);
+
+  async function readFresh(first: AboutReport | null): Promise<void> {
+    waiting = true;
+    try {
+      const fresh = await get<AboutReport>({ path: `${reads.about().path}?wait=1` }, { background: "shown" });
+      if (about.value === first) about.set(fresh);
+    } catch {
+      // The parts on screen stay; the next open reads again.
+    } finally {
+      waiting = false;
+    }
+  }
+  $effect(() => {
+    const first = about.value;
+    if (first?.reading) void readFresh(first);
+  });
 </script>
 
-{#snippet commit(sha: string)}
-  <a class="sha" href={commitUrl(sha)} target="_blank" rel="noreferrer" use:tooltip={sha}>{short(sha)}</a>
-{/snippet}
-
-<Page measure="narrow">
+<Page measure="wide">
   {#snippet header()}
     <PanelHeader title="About" icon="info" level={1}>
-      {#snippet actions()}<IconButton icon="refresh" label="Read again" size="sm" loading={about.loading} onclick={() => void about.refresh()} />{/snippet}
+      {#snippet actions()}<IconButton icon="refresh" label="Read again" size="sm" loading={about.loading || waiting} onclick={() => void readFresh(about.value)} />{/snippet}
     </PanelHeader>
   {/snippet}
 
   {#if !report && about.error}
-    <EmptyState icon="info" title="Versions didn't load" description={about.error}>
+    <EmptyState icon="info" title="About didn't load" description={about.error}>
       {#snippet action()}<Button variant="outline" size="sm" onclick={() => void about.refresh()}>Try again</Button>{/snippet}
     </EmptyState>
   {:else if !report}
-    <LoadingText text="Reading each box's versions…" />
+    <LoadingText text="Reading what each box runs…" />
   {:else}
     <div class="boxes" data-testid="about-hosts">
       {#each report.hosts as host (host.box)}
-        {@const v = host.versions}
-        <div data-testid="about-host-{host.box}" data-state={host.state}>
-          <CardGroup title={host.box}>
-            {#snippet actions()}
-              <span class="state" use:tooltip={host.error}>
-                <StatusDot status={host.state === "up" ? "online" : "away"} />
-                {host.state === "away" ? (host.readAt ? `Away, last read ${readAtLabel(host.readAt)}` : "Away, never read") : host.error ? "Up, read failed" : "Up"}
-              </span>
-            {/snippet}
-            {#if !v}
-              <SettingRow label="Versions" detail={host.error ?? undefined}><span class="none">Not read</span></SettingRow>
-            {:else}
-              <SettingRow label="Pi" detail={report.piLatest ? `Newest on npm ${report.piLatest.version}` : undefined}>
-                {#if v.pi}
-                  {#if report.piLatest && newer(report.piLatest.version, v.pi)}<Badge tone="warning" title="npm has a newer Pi">{report.piLatest.version} out</Badge>{/if}
-                  <span class="value" data-testid="pi-version">{v.pi}</span>
-                {:else}<span class="none">Not found</span>{/if}
-              </SettingRow>
-              <SettingRow label="pi-host" detail={v.piHost ? built(v.piHost) : undefined}>
-                {#if v.piHost}{@render commit(v.piHost.sha)}{:else}<span class="none">Not installed</span>{/if}
-              </SettingRow>
-              <SettingRow label="apps/chat" detail={v.appsChat ? built(v.appsChat) : undefined}>
-                {#if v.appsChat}{@render commit(v.appsChat.sha)}{:else}<span class="none">Not installed</span>{/if}
-              </SettingRow>
-              <SettingRow label="Prime vendored from" detail={v.primeVendored?.version}>
-                {#if v.primeVendored}<span class="value mono" use:tooltip={v.primeVendored.sha}>{short(v.primeVendored.sha)}</span>{:else}<span class="none">Not found</span>{/if}
-              </SettingRow>
-              <SettingRow label="Prime daemon" detail={v.primeDaemon ?? undefined}>
-                {#if !v.primeDaemon}<span class="none">Not running</span>{:else if v.primeDaemon === v.primeVendored?.version}<span class="value">Same as vendored</span>{/if}
-              </SettingRow>
-            {/if}
-          </CardGroup>
-        </div>
+        {@const faults = (host.parts ?? []).filter((part) => partState(part).wrong).length}
+        <section class="box" data-testid="about-host-{host.box}" data-state={host.state} aria-labelledby="about-box-{host.box}">
+          <header>
+            <h2 id="about-box-{host.box}">{host.box}</h2>
+            <span class="state" use:tooltip={host.error ?? ""}>
+              <StatusDot status={host.state === "up" ? "online" : "away"} />
+              <span>{host.state === "away" ? (host.readAt ? `Away, last read ${readAtLabel(host.readAt)}` : "Away, never read") : host.error ? "Up, read failed" : "Up"}</span>
+              {#if host.parts}<span data-testid="part-count">{host.parts.length} parts</span>{/if}
+              {#if faults}<span class="faults" data-testid="part-faults">{faults} {faults === 1 ? "needs" : "need"} a look</span>{/if}
+            </span>
+          </header>
+          {#if !host.parts}
+            <p class="none">{host.error ?? (report.reading && host.state === "up" ? "Reading…" : "Not read yet")}</p>
+          {:else}
+            {#each grouped(host.parts) as { group, parts } (group)}
+              <CardGroup title={group} level={3}>
+                <ShowAllList items={parts} key={(part) => part.id} noun="parts" label="{group} on {host.box}" dense popup>
+                  {#snippet row(part)}
+                    {@const shown = partState(part)}
+                    <PartRow id={part.id} name={part.name} purpose={part.purpose} dot={shown.dot} state={shown.text} wrong={shown.wrong} version={part.version} />
+                  {/snippet}
+                </ShowAllList>
+              </CardGroup>
+            {/each}
+          {/if}
+        </section>
       {/each}
+      {#if report.folders.length}
+        <div data-testid="about-folders">
+          <Disclosure title="In the repo, no process of its own" detail={String(report.folders.length)}>
+            <CardGroup>
+              <ul class="folders" aria-label="Repo folders with no process of their own">
+                {#each report.folders as folder (folder.path)}
+                  <PartRow id={folder.path} name={folder.name} purpose={folder.purpose} state={folder.loadedBy ?? "Runs nowhere"} wrong={folder.loadedBy === null} />
+                {/each}
+              </ul>
+            </CardGroup>
+          </Disclosure>
+        </div>
+      {/if}
     </div>
   {/if}
 </Page>
 
 <style>
-  .boxes {
+  .boxes,
+  .box {
     display: flex;
     flex-direction: column;
-    gap: var(--space-6);
+  }
+  .boxes {
+    gap: var(--space-8);
+  }
+  .box {
+    gap: var(--space-5);
+  }
+  header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: 0 4px;
+  }
+  h2 {
+    margin: 0;
+    font: var(--text-heading);
   }
   .state {
     display: inline-flex;
@@ -84,21 +122,27 @@
     color: var(--text-subtle);
     font: var(--text-caption);
   }
-  .value {
-    font: var(--text-body-sm);
-    color: var(--text-standard);
-    font-variant-numeric: tabular-nums;
+  .state > span + span::before {
+    content: "·";
+    margin-right: var(--space-2);
+    color: var(--text-metadata);
   }
-  .mono,
-  .sha {
-    font-family: var(--font-mono);
-  }
-  .sha {
-    font-size: 13px;
-    color: var(--text-message-link);
+  .faults {
+    color: var(--text-danger);
   }
   .none {
+    margin: 0;
+    padding: 0 4px;
     font: var(--text-body-sm);
     color: var(--text-metadata);
+  }
+  .folders {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  /* The shared list's Show all control sits at the card's left edge without this inset. */
+  .box :global(.show-all) {
+    margin: 10px 16px;
   }
 </style>

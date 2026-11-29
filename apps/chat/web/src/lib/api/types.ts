@@ -810,26 +810,55 @@ export type RunCounts = Record<RunStatus, number>;
 export type HostThreadFilter = RunStatus | "all";
 export interface HostsReport { checkedAt: Ms; registryError: string | null; hosts: HostView[] }
 
-/** A sieun-pi release folder on a box: its folder name and the commit it was built from. */
-export interface ReleaseView { release: string; sha: string; builtAt: string | null }
+/**
+ * What a part of the setup does on a box now: `up` has a process, `down` should have one and has none, `off` is installed and switched off,
+ * and `waiting` runs on a schedule or on demand and sits between runs.
+ */
+export type PartState = "up" | "down" | "off" | "waiting";
 
-/** What one box runs, read through its agent relay. Each value is null when the box does not have it, such as apps/chat on the Mac. */
-export interface BoxVersions {
-  /** The @earendil-works/pi-* version pi-host loads. */
-  pi: string | null;
-  piHost: ReleaseView | null;
-  appsChat: ReleaseView | null;
-  /** The Prime release vendor/prime-harness.ts was copied from, and that release's commit. */
-  primeVendored: { version: string; sha: string } | null;
-  /** The version `prime-agent status --json` reports for the default daemon. */
-  primeDaemon: string | null;
+/** The version of a part on a box: its text, the sieun-pi commit behind it when it has one, and how far it is behind the newest. */
+export interface PartVersion {
+  /** What the row shows: a short sha, a version number or a release name. */
+  label: string;
+  /** The sieun-pi commit the part was built from, which the row links. */
+  sha: string | null;
+  /** The commits on main that changed the part's folder since `sha`; null when the part has no folder or the checkout lacks the sha. */
+  behind: number | null;
+  /** A newer published version, such as the newest Pi on npm, when there is one. */
+  newer: string | null;
 }
 
-/** One box on the About page. An away box keeps the values of its last good read, and `readAt` says when that was. */
-export interface AboutHost { box: string; state: "up" | "away"; readAt: Ms | null; versions: BoxVersions | null; error: string | null }
+/** One part of the agent setup on one box, one row of the About page (server/about-catalog.ts `partsOf`). */
+export interface AboutPart {
+  /** The unit, launchd label, container or job the row was read from, or the tool's name; unique on its box. */
+  id: string;
+  name: string;
+  /** What the part is for, in a few plain words. */
+  purpose: string;
+  /** The heading the row sits under. */
+  group: string;
+  /** Null for a tool or a library, which has no process of its own. */
+  state: PartState | null;
+  /** Since when the part is up or down. */
+  since: Ms | null;
+  /** The last run of a part that runs on a schedule: when, if the box records it, and whether it passed. */
+  lastRun: { at: Ms | null; ok: boolean } | null;
+  version: PartVersion | null;
+  /** What is wrong with the part, in words; the row highlights it. */
+  wrong: string | null;
+}
 
-/** GET /api/about: each box's versions, and the newest Pi release on npm, read at most once an hour. */
-export interface AboutReport { checkedAt: Ms; piLatest: { version: string; checkedAt: Ms } | null; hosts: AboutHost[] }
+/** A folder of the repo that no unit, agent, container or job on any box runs: what loads it, or null when nothing does. */
+export interface AboutFolder { path: string; name: string; purpose: string; loadedBy: string | null }
+
+/** One box on the About page. An away box keeps the parts of its last good read, and `readAt` says when that was. */
+export interface AboutHost { box: string; state: "up" | "away"; readAt: Ms | null; parts: AboutPart[] | null; error: string | null }
+
+/**
+ * GET /api/about: every part each box runs, from the last read of the box, and the repo folders that run nowhere. `reading` says a fresh
+ * read of a box runs behind this answer; `GET /api/about?wait=1` answers once it has landed.
+ */
+export interface AboutReport { checkedAt: Ms; reading: boolean; hosts: AboutHost[]; folders: AboutFolder[] }
 
 /** A file the config names: where it is, whether it is there, and a short look inside. `loaded` says whether the agent's model sees it. */
 export interface ConfigFile {

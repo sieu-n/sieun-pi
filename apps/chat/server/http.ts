@@ -642,7 +642,7 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     ...accountRoutes(app, route),
     ...chatDbRoutes(() => app.moves, route),
     route("GET", "/api/hosts", async (_r, _p, q) => hostsReport(app.host, app.threads, app.config.box, app.config.socket, app.config.hostsFile, hostsQuery(q))),
-    route("GET", "/api/about", async () => aboutReport(app.host, app.config.box, app.config.dataDir)),
+    route("GET", "/api/about", async (_r, _p, q) => aboutReport(app.host, app.config.box, app.config.dataDir, q.get("wait") === "1")),
     // What holds this process's memory, for a caller on this box only (heap-report.ts): its numbers now and its live heap by allocating frame.
     route("GET", "/api/debug/heap", async (req, _p, q) => {
       if (viaOf(req) === "tailnet" || !app.heapSampler) throw new NotFound("No endpoint GET /api/debug/heap.");

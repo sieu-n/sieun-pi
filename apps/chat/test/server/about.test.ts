@@ -1,35 +1,45 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
-import { About, ABOUT_FILE, aboutReport, parseVersions, type AboutBox, type AboutRelay } from "../../server/about.ts";
+import { About, ABOUT_FILE, aboutReport, commitsBehind, type AboutBox, type AboutRelay } from "../../server/about.ts";
+import { partsOf, unusedFolders } from "../../server/about-catalog.ts";
+import { LISTING_SCRIPT, listingCheck, parseListing, readAll, type BoxCheck } from "../../server/about-listing.ts";
 import type { LinkState } from "../../server/host/relay-host.ts";
-import { readAtLabel } from "../../web/src/pages/about/about.ts";
+import { grouped, partState, readAtLabel } from "../../web/src/pages/about/about.ts";
 import { FIXTURE_ABOUT, FixtureHost } from "../../server/host/fixture.ts";
 import { seedFixture } from "../../server/fixture/seed.ts";
+import { runCheck } from "../../../../legacy/prime/user-history/src/wakes.ts";
+import type { AboutPart } from "../../web/src/lib/api/types.ts";
 
-/** What VERSIONS_COMMAND printed on the Mac on 11-25, which has no apps/chat and whose one daemon is not the default. */
-const MAC_OUTPUT = [
-  `piHost\trelease-8ceff51\t{  "sha": "8ceff51020b9667bdf0361adeb19a80083ed0f33",  "source": "/Users/sieunpark/Documents/Github/sieun-pi",  "builtAt": "2026-11-25T20:33:24.709Z"}`,
-  "appsChat\t\t",
-  `pi\t\t"version": "1.4.0",`,
-  "vendored\t * Prime's harness digest code, copied verbatim from Prime's source at d5d28f65cf82b5d71a41eea1e583a5dc495871be * (0.9.8-daemon-fix.1-mem.4.2-s3int.9-crc.2-load.2.1-upd.3-load.3.9-test.51), the release the daemon ran when this file was made:",
-  `prime\t"version":"0.9.8-darwin-test.51","isDefault":false`,
-  "",
-].join("\n");
+const METAL = FIXTURE_ABOUT.metalOutput;
+const MAC = FIXTURE_ABOUT.macOutput;
+const noBehind = (): null => null;
+const named = (parts: AboutPart[] | null | undefined, name: string): AboutPart => {
+  const part = parts?.find(one => one.name === name);
+  assert.ok(part, `no part named ${name} among ${parts?.map(one => one.name).join(", ")}`);
+  return part;
+};
 
-const box = (name: string, output: string | Error, up = true): AboutBox & { calls: number } => {
+/** A box that answers its listing with `output`, counting the listings started; `hold` keeps each one open until `release()`. */
+function box(name: string, output: string | Error, up = true, hold = false): AboutBox & { listings: number; release: () => void } {
+  let open: () => void = () => {};
+  const gate = hold ? new Promise<void>(resolve => { open = resolve; }) : Promise.resolve();
+  const answer = output instanceof Error ? null : listingCheck(output);
   const entry = {
-    box: name, up, calls: 0,
-    check: async () => {
-      entry.calls += 1;
-      if (output instanceof Error) throw output;
-      return { ok: true, output };
+    box: name, up, listings: 0, release: () => open(),
+    check: async (command: string, timeoutMs: number) => {
+      if (command.includes("wc -c")) {
+        entry.listings += 1;
+        await gate;
+      }
+      if (!answer) throw output;
+      return answer(command, timeoutMs);
     },
   };
   return entry;
-};
+}
 
 function dir(t: { after: (fn: () => void) => void }): string {
   const path = mkdtempSync(join(tmpdir(), "about-test-"));
@@ -37,51 +47,143 @@ function dir(t: { after: (fn: () => void) => void }): string {
   return path;
 }
 
-test("an up box reads every version, and the default daemon wins over the first", async t => {
+test("a listing folds a unit's timer and socket into one runner and reads each state the box printed", () => {
+  const listing = parseListing(METAL);
+  const runner = (id: string) => listing.runners.find(one => one.id === id);
+  assert.deepEqual(listing.runners.map(one => one.id), [
+    "pi-host", "sieun-pi-apps-chat", "prime-relay", "prime-agent-daemon", "prime-agent-watchdog", "box-chat-heal", "xvfb", "nightly-scan",
+    "box-sieun-pi/wiki", "box-sieun-pi/usage-feed", "obs/alloy", "job/prime-sync", "job/session-archive",
+  ]);
+  assert.deepEqual(runner("pi-host"), { id: "pi-host", state: "up", since: 1_795_970_434_000, lastRun: null, wrong: null, about: "pi-host, the Pi session host" });
+  assert.deepEqual(runner("sieun-pi-apps-chat")?.since, 1_795_945_567_000);
+  assert.deepEqual(runner("prime-agent-watchdog"), { id: "prime-agent-watchdog", state: "waiting", since: null, lastRun: { at: 1_795_971_144_000, ok: true }, wrong: null, about: "watchdog, one cycle" });
+  assert.deepEqual([runner("box-chat-heal")?.lastRun, runner("box-chat-heal")?.wrong], [{ at: 1_795_971_286_000, ok: false }, "Last run failed"]);
+  assert.equal(runner("xvfb")?.state, "off");
+  assert.deepEqual([runner("box-sieun-pi/usage-feed")?.state, runner("box-sieun-pi/usage-feed")?.since, runner("box-sieun-pi/usage-feed")?.wrong], ["down", Date.parse("2026-11-29T10:00:00Z"), "Container exited"]);
+  assert.deepEqual(runner("job/prime-sync")?.lastRun, { at: 1_795_971_270_000, ok: true });
+  assert.equal(runner("job/session-archive")?.lastRun, null);
+  assert.deepEqual(listing.releases["prime-relay"], { name: "b98b64a980f6", sha: "b98b64a980f6b5a84ca2f1c5c89b2f56beba8177" });
+  assert.deepEqual([listing.pi, listing.tools.node, listing.folders.length], ["1.4.0", "v26.12.1", 6]);
+  assert.throws(() => parseListing("sh: not found"), /no now line: sh: not found/);
+});
+
+test("a launchd listing reads a running agent's start in the box's own zone, a schedule's last exit and a kept agent that stopped", () => {
+  const listing = parseListing(MAC);
+  const runner = (id: string) => listing.runners.find(one => one.id === id);
+  assert.deepEqual(runner("com.sieun.pi-host"), { id: "com.sieun.pi-host", state: "up", since: Date.parse("2026-11-29T16:41:58Z"), lastRun: null, wrong: null, about: "" });
+  assert.deepEqual(runner("com.sieun.prime-sync")?.lastRun, { at: null, ok: true });
+  assert.deepEqual([runner("com.sieun.box-takeover-night-copy")?.lastRun?.ok, runner("com.sieun.box-takeover-night-copy")?.wrong], [false, "Last run failed, exit 1"]);
+  assert.deepEqual([runner("com.sieun.usage-collector")?.state, runner("com.sieun.usage-collector")?.wrong], ["down", "Stopped, exit 78"]);
+  assert.deepEqual([runner("app/prime-daemon")?.state, runner("app/sw-factory-app")?.state, listing.tools["sw-factory-app"]], ["up", "up", "0.1.0"]);
+  assert.equal(listing.primeDaemon, "0.9.8-daemon-fix.1-mem.4.2-s3int.9-crc.2-load.2.1-upd.3-load.3.9-darwin-test.51");
+});
+
+test("readAll brings a whole listing back through a check that returns only its last 1,500 characters", async () => {
+  const lines = Array.from({ length: 300 }, (_, i) => `line ${i} of a listing that is longer than one page`);
+  const script = `i=0; while [ $i -lt 300 ]; do echo "line $i of a listing that is longer than one page"; i=$((i+1)); done`;
+  const text = await readAll(runCheck, script, 30_000, `test.${process.pid}`);
+  assert.equal(text, `${lines.join("\n")}\n`);
+  assert.ok(text.length > 1_500 * 8);
+  await assert.rejects(readAll(async () => ({ ok: false, output: "sh: boom" }), script, 1_000), /printed no size: sh: boom/);
+});
+
+test("the listing script is valid sh and only reads", async t => {
+  const file = join(dir(t), "listing.sh");
+  writeFileSync(file, LISTING_SCRIPT);
+  assert.deepEqual(await runCheck(`sh -n ${file}`, 10_000), { ok: true, output: "" });
+  assert.doesNotMatch(LISTING_SCRIPT.replace('rm -f "$found"', ""), /\b(rm|kill|restart|stop|start|enable|disable|launchctl (?!list)\w+)\b/);
+});
+
+test("each runner becomes one row under its heading, with what is wrong and what is behind, and a runner the catalog lacks keeps the box's words", () => {
+  const parts = partsOf(parseListing(METAL), "1.6.1", (sha, folder) => (folder === "components/prime-relay" && sha.startsWith("b98b64a") ? 25 : 0));
+  assert.deepEqual(grouped(parts).map(group => [group.group, group.parts.map(part => part.name)]), [
+    ["Agents runtime", ["pi-host", "Pi", "Prime prompt copy", "Prime daemon", "Prime relay"]],
+    ["Chat and wiki", ["sw factory", "Wiki"]],
+    ["Accounts and usage", ["Prime usage feed"]],
+    ["Sync and upkeep", ["prime-sync", "Watchdog", "Session archive", "Chat heal"]],
+    ["Observability", ["Alloy"]],
+    ["Box base", ["Node"]],
+    ["Not named yet", ["nightly-scan"]],
+    ["Switched off", ["Virtual screen"]],
+  ]);
+  assert.deepEqual(named(parts, "pi-host").version, { label: "8ceff51", sha: "8ceff51020b9667bdf0361adeb19a80083ed0f33", behind: 0, newer: null });
+  assert.deepEqual(named(parts, "Pi").version, { label: "1.4.0", sha: null, behind: null, newer: "1.6.1" });
+  assert.equal(named(parts, "Prime relay").version?.behind, 25);
+  assert.deepEqual([named(parts, "Alloy").version?.label, named(parts, "Node").version?.label, named(parts, "Node").state], ["1.20.1", "26.12.1", null]);
+  assert.deepEqual([named(parts, "nightly-scan").purpose, named(parts, "Virtual screen").version], ["Scans the box each night", null]);
+  assert.equal(named(partsOf(parseListing(METAL), "1.4.0", noBehind), "Pi").version?.newer, null);
+
+  const now = new Date(2026, 10, 30, 12, 0).getTime();
+  assert.deepEqual(partState(named(parts, "pi-host"), 1_795_970_434_000 + 60_000), { dot: "online", text: `Up since ${new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(1_795_970_434_000)}`, wrong: false });
+  assert.deepEqual(partState({ state: "down", since: null, lastRun: null, wrong: "Stopped, exit 78" }, now), { dot: "busy", text: "Stopped, exit 78", wrong: true });
+  assert.deepEqual(partState({ state: "waiting", since: null, lastRun: { at: null, ok: false }, wrong: "Last run failed, exit 1" }, now), { dot: "busy", text: "Last run failed", wrong: true });
+  assert.deepEqual(partState({ state: "waiting", since: null, lastRun: null, wrong: null }, now), { dot: "offline", text: "No run recorded", wrong: false });
+  assert.deepEqual(partState({ state: "waiting", since: null, lastRun: { at: new Date(2026, 10, 28, 10, 48).getTime(), ok: true }, wrong: null }, now), { dot: "online", text: "Ran Nov 28, 10:48 AM, passed", wrong: false });
+  assert.deepEqual(partState({ state: "off", since: null, lastRun: null, wrong: null }, now), { dot: "offline", text: "Switched off", wrong: false });
+});
+
+test("a repo folder no runner uses is listed with what loads it, a dead one first, and a folder nobody named shows by its path", () => {
+  assert.deepEqual(unusedFolders([parseListing(METAL), parseListing(MAC)]), [
+    { path: "components/new-thing", name: "components/new-thing", purpose: "", loadedBy: null },
+    { path: "legacy/prime/idle-reaper", name: "Idle reaper", purpose: "Stopped idle Prime workers until 11-13", loadedBy: null },
+    { path: "packages/pi-family", name: "Shared agent tables", purpose: "Tables the Pi packages share", loadedBy: "Loaded by pi-host" },
+  ]);
+});
+
+test("the report answers at once from the last listing while a slow box reads behind it, and wait brings the fresh one", async t => {
+  const file = join(dir(t), ABOUT_FILE);
   let now = 1_000;
-  const about = new About(join(dir(t), ABOUT_FILE), async () => "1.6.1", () => now);
-  const daemons = FIXTURE_ABOUT.metalOutput.replace(/^prime\t.*$/m, `prime\t"version":"old","isDefault":false,"version":"new","isDefault":true,`);
-  const report = await about.report([box("us-metal02", daemons)]);
-  assert.deepEqual(report.hosts, [{
-    box: "us-metal02", state: "up", readAt: 1_000, error: null,
-    versions: {
-      pi: "1.4.0",
-      piHost: { release: "release-8ceff51", sha: "8ceff51020b9667bdf0361adeb19a80083ed0f33", builtAt: "2026-11-25T20:31:22.299Z" },
-      appsChat: { release: "release-37a7d69", sha: "37a7d69023c2a5e01f17cd6e6938edd791de38a1", builtAt: "2026-11-25T20:34:54.365Z" },
-      primeVendored: { version: "0.9.8-daemon-fix.1-mem.4.2-s3int.9-crc.2-load.2.1-upd.3-load.3.9-test.51", sha: "d5d28f65cf82b5d71a41eea1e583a5dc495871be" },
-      primeDaemon: "new",
-    },
-  }]);
-  assert.deepEqual(report.piLatest, { version: "1.6.1", checkedAt: 1_000 });
+  await new About(file, async () => "1.6.1", () => now).report([box("us-metal02", METAL)], true);
   now = 2_000;
-  assert.equal((await about.report([box("us-metal02", FIXTURE_ABOUT.metalOutput)])).hosts[0]!.versions!.primeDaemon, FIXTURE_ABOUT.macVersions.primeVendored.version);
+  const about = new About(file, async () => "1.6.1", () => now);
+  const slow = box("us-metal02", METAL.replace("Id=nightly-scan.service", "Id=weekly-scan.service"), true, true);
+  const first = await about.report([slow]);
+  assert.deepEqual([first.reading, first.hosts[0]!.readAt, slow.listings], [true, 1_000, 1]);
+  assert.equal(named(first.hosts[0]!.parts, "nightly-scan").group, "Not named yet");
+  const [second, waited] = [await about.report([slow]), about.report([slow], true)];
+  assert.deepEqual([second.reading, slow.listings], [true, 1]);
+  slow.release();
+  const fresh = await waited;
+  assert.deepEqual([fresh.reading, fresh.hosts[0]!.readAt, slow.listings], [false, 2_000, 1]);
+  assert.equal(named(fresh.hosts[0]!.parts, "weekly-scan").state, "up");
 });
 
-test("a box without apps/chat reads null for it, and a lone non-default daemon still names its version", () => {
-  const versions = parseVersions(MAC_OUTPUT);
-  assert.equal(versions.appsChat, null);
-  assert.equal(versions.primeDaemon, "0.9.8-darwin-test.51");
-  assert.equal(versions.pi, "1.4.0");
-  assert.equal(versions.piHost?.sha, "8ceff51020b9667bdf0361adeb19a80083ed0f33");
-});
-
-test("an away box keeps its last good read across a restart, and a failed read on an up box keeps it with the error", async t => {
+test("an away box keeps its last listing across a restart, and a failed read on an up box keeps it with the error", async t => {
   const file = join(dir(t), ABOUT_FILE);
   let now = 5_000;
-  await new About(file, async () => "1.6.1", () => now).report([box("mac", MAC_OUTPUT)]);
+  await new About(file, async () => "1.6.1", () => now).report([box("mac", MAC)], true);
   now = 9_000;
   const restarted = new About(file, async () => "1.6.1", () => now);
-  const away = box("mac", MAC_OUTPUT, false);
-  const [host] = (await restarted.report([away])).hosts;
-  assert.equal(away.calls, 0);
-  assert.deepEqual({ state: host!.state, readAt: host!.readAt, error: host!.error, appsChat: host!.versions?.appsChat }, { state: "away", readAt: 5_000, error: null, appsChat: null });
-  assert.equal(host!.versions?.piHost?.release, "release-8ceff51");
-  const [failed] = (await restarted.report([box("mac", new Error("relay call timed out"))])).hosts;
-  assert.deepEqual({ state: failed!.state, readAt: failed!.readAt, error: failed!.error }, { state: "up", readAt: 5_000, error: "relay call timed out" });
-  const [garbled] = (await restarted.report([box("mac", "sh: not found")])).hosts;
-  assert.match(garbled!.error ?? "", /no piHost line: sh: not found/);
-  const [never] = (await restarted.report([box("new-box", "", false)])).hosts;
-  assert.deepEqual(never, { box: "new-box", state: "away", readAt: null, versions: null, error: null });
+  const away = box("mac", MAC, false);
+  const [host] = (await restarted.report([away], true)).hosts;
+  assert.equal(away.listings, 0);
+  assert.deepEqual({ state: host!.state, readAt: host!.readAt, error: host!.error }, { state: "away", readAt: 5_000, error: null });
+  assert.equal(named(host!.parts, "pi-host").version?.label, "05d8665");
+  const [failed] = (await restarted.report([box("mac", new Error("relay call timed out"))], true)).hosts;
+  assert.deepEqual({ state: failed!.state, readAt: failed!.readAt, error: failed!.error, parts: failed!.parts?.length }, { state: "up", readAt: 5_000, error: "relay call timed out", parts: host!.parts!.length });
+  const [garbled] = (await restarted.report([box("mac", "sh: not found")], true)).hosts;
+  assert.match(garbled!.error ?? "", /no now line: sh: not found/);
+  const [mended] = (await restarted.report([box("mac", MAC)], true)).hosts;
+  assert.deepEqual([mended!.error, mended!.readAt], [null, 9_000]);
+  const [never] = (await restarted.report([box("new-box", "", false)], true)).hosts;
+  assert.deepEqual(never, { box: "new-box", state: "away", readAt: null, parts: null, error: null });
+});
+
+test("a box saved before the listing existed reads as never read", async t => {
+  const file = join(dir(t), ABOUT_FILE);
+  writeFileSync(file, JSON.stringify({ boxes: { mac: { readAt: 5, versions: { pi: "1.4.0" } } }, piLatest: null }));
+  const [host] = (await new About(file, async () => "1.6.1").report([box("mac", MAC, false)])).hosts;
+  assert.deepEqual(host, { box: "mac", state: "away", readAt: null, parts: null, error: null });
+});
+
+test("the commits-behind count comes from the checkout, and a sha it lacks gets none", { skip: process.platform !== "linux" }, async t => {
+  const repo = join(import.meta.dirname, "../../../..");
+  const head = (await runCheck(`git -C ${repo} rev-parse HEAD~3`, 10_000)).output.trim();
+  if (!/^[0-9a-f]{40}$/.test(head)) return t.skip("no git checkout around this test");
+  const git: BoxCheck = (command, timeoutMs) => runCheck(command.replaceAll(`"$HOME/src/sieun-pi"`, `"${repo}"`), timeoutMs);
+  const counts = await commitsBehind(git, [[head, "."], ["0000000000000000000000000000000000000000", "apps/chat"]], 30_000);
+  assert.deepEqual(Object.keys(counts), [`${head} .`]);
+  assert.ok(counts[`${head} .`]! >= 0);
 });
 
 test("npm is read at most once an hour, a failed read waits the hour too, and the last version stays across a restart", async t => {
@@ -94,43 +196,46 @@ test("npm is read at most once an hour, a failed read waits the hour too, and th
     if (next instanceof Error) throw next;
     return next;
   };
+  const metal = [box("us-metal02", METAL)];
+  const out = async (about: About) => named((await about.report(metal, true)).hosts[0]!.parts, "Pi").version?.newer;
   const about = new About(file, fetchLatest, () => now);
-  const [a, b] = await Promise.all([about.report([]), about.report([])]);
+  assert.deepEqual(await Promise.all([out(about), out(about)]), ["1.5.0", "1.5.0"]);
   assert.equal(reads, 1);
-  assert.deepEqual([a.piLatest, b.piLatest], [{ version: "1.5.0", checkedAt: 0 }, { version: "1.5.0", checkedAt: 0 }]);
   now = 3_599_999;
-  await about.report([]);
+  await out(about);
   assert.equal(reads, 1);
   now = 3_600_000;
-  assert.deepEqual((await about.report([])).piLatest, { version: "1.5.0", checkedAt: 0 });
+  assert.equal(await out(about), "1.5.0");
   assert.equal(reads, 2);
   now = 7_199_999;
-  await about.report([]);
+  await out(about);
   assert.equal(reads, 2);
-  assert.deepEqual((await new About(file, fetchLatest, () => now).report([])).piLatest, { version: "1.6.1", checkedAt: 7_199_999 });
+  assert.equal(await out(new About(file, fetchLatest, () => now)), "1.6.1");
   assert.equal(reads, 3);
   assert.deepEqual((JSON.parse(readFileSync(file, "utf8")) as { piLatest: unknown }).piLatest, { version: "1.6.1", checkedAt: 7_199_999 });
   now = 7_300_000;
-  assert.deepEqual((await new About(file, fetchLatest, () => now).report([])).piLatest, { version: "1.6.1", checkedAt: 7_199_999 });
+  assert.equal(await out(new About(file, fetchLatest, () => now)), "1.6.1");
   assert.equal(reads, 3);
 });
 
-test("the fixture answers with us-metal02 up and the Mac away with its seeded last read", async t => {
+test("the fixture answers with us-metal02 up and the Mac away with its seeded last listing", async t => {
   const data = dir(t);
   const host = new FixtureHost();
   seedFixture(host, data, 50_000_000, "us-metal02");
-  const report = await aboutReport(host, "us-metal02", data);
+  const report = await aboutReport(host, "us-metal02", data, true);
   assert.deepEqual(report.hosts.map(h => [h.box, h.state, h.error]), [["us-metal02", "up", null], ["mac", "away", null]]);
-  assert.equal(report.hosts[0]!.versions?.appsChat?.release, "release-37a7d69");
-  assert.deepEqual(report.hosts[1]!.versions, FIXTURE_ABOUT.macVersions);
+  assert.equal(named(report.hosts[0]!.parts, "sw factory").version?.label, "37a7d69");
+  assert.equal(named(report.hosts[1]!.parts, "Usage collector").wrong, "Stopped, exit 78");
   assert.equal(report.hosts[1]!.readAt, 50_000_000 - 3 * 3_600_000);
-  assert.equal(report.piLatest?.version, "1.6.1");
+  assert.equal(named(report.hosts[0]!.parts, "Pi").version?.newer, "1.6.1");
+  assert.deepEqual(report.folders.map(folder => folder.path), ["components/new-thing", "legacy/prime/idle-reaper", "packages/pi-family"]);
 });
 
-/** A relay link the test flips between up and away, counting its version reads. */
+/** A relay link the test flips between up and away, counting the listings it starts. */
 function relay(name: string, up: boolean): AboutRelay & { reads: number; set: (up: boolean) => void } {
   const listeners = new Set<(link: LinkState) => void>();
   let link: LinkState = { state: up ? "up" : "away", since: 0 };
+  const answer = listingCheck(MAC);
   const entry = {
     name, reads: 0,
     state: () => link,
@@ -138,9 +243,9 @@ function relay(name: string, up: boolean): AboutRelay & { reads: number; set: (u
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    check: async () => {
-      entry.reads += 1;
-      return { ok: true, output: MAC_OUTPUT };
+    check: async (command: string, timeoutMs: number) => {
+      if (command.includes("wc -c")) entry.reads += 1;
+      return answer(command, timeoutMs);
     },
     set: (next: boolean) => {
       link = { state: next ? "up" : "away", since: 0 };
@@ -159,25 +264,25 @@ test("watch reads an up relay at once, again when its link comes up and each hou
   const mac = relay("mac", true);
   const metal = relay("us-metal02", false);
   const stop = about.watch([mac, metal]);
-  await new Promise(resolve => setImmediate(resolve));
+  await about.settled();
   assert.deepEqual([mac.reads, metal.reads], [1, 0]);
   metal.set(true);
-  await new Promise(resolve => setImmediate(resolve));
+  await about.settled();
   assert.equal(metal.reads, 1);
   mac.set(false);
   now = 20_000;
   mock.timers.tick(3_599_999);
   assert.deepEqual([mac.reads, metal.reads], [1, 1]);
   mock.timers.tick(1);
-  await new Promise(resolve => setImmediate(resolve));
+  await about.settled();
   assert.deepEqual([mac.reads, metal.reads], [1, 2]);
   const [away] = (await new About(file, async () => "1.6.1", () => now).report([{ box: "mac", up: false, check: mac.check }])).hosts;
-  assert.deepEqual({ state: away!.state, readAt: away!.readAt, pi: away!.versions?.pi }, { state: "away", readAt: 10_000, pi: "1.4.0" });
+  assert.deepEqual({ state: away!.state, readAt: away!.readAt, pi: named(away!.parts, "Pi").version?.label }, { state: "away", readAt: 10_000, pi: "1.4.0" });
   stop();
   metal.set(false);
   metal.set(true);
   mock.timers.tick(3_600_000);
-  await new Promise(resolve => setImmediate(resolve));
+  await about.settled();
   assert.equal(metal.reads, 2);
 });
 
