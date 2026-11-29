@@ -199,6 +199,9 @@ class Account:
     read_failed_at: float = 0
     # What the provider answered that last failed read, in plain words (usage.read_account); None after a good read.
     read_error: "str | None" = None
+    # Why Anthropic's profile says it refuses the account: base.PLAN_UNPAID, PLAN_CANCELED or PLAN_NO_SEAT; None when
+    # the last usage read landed or the profile named no reason.
+    plan_block: "str | None" = None
     disabled: bool = False
     # True when every model the session runs is outside the gated families, so
     # a spent per-model cap (Fable) does not stop this account serving it.
@@ -355,7 +358,7 @@ def _load_index_anthropic():
             needs_reauth=bool(a.get("needsReauth")), session_pct=five, weekly_pct=seven,
             gated_pct=gated_pct(a, cfg, now), cred=Keychain(base.claude_service(a["id"])),
             tier=a.get("tier") or "", windows=tuple(a.get("windows") or ()),
-            usage_at=(a.get("lastUsageAt") or 0) / 1000, **read_state(a),
+            usage_at=(a.get("lastUsageAt") or 0) / 1000, **read_state(a), plan_block=base.plan_block(a.get("subscription")),
         ))
     return out
 

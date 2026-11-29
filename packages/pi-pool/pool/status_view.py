@@ -91,6 +91,7 @@ def build_rows(accounts, tree, book, cooldowns, cfg, now, cooldown_reasons=None)
             "usage_age_sec": max(0, round(now - a.usage_at)) if a.usage_at else None,
             "read_failed_at": round(a.read_failed_at) if a.read_failed_at else None,
             "read_error": a.read_error,
+            "plan_block": a.plan_block,
             "usage_retry_at": round(a.usage_retry_at) if a.usage_retry_at > now else None,
             "sessions": book.load.get(a.id, 0),
             "admitted_recently": sum(1 for at, _ in book.admitted.get(a.id, ()) if now - at <= cfg["admit_slot_sec"]),

@@ -72,6 +72,40 @@ class UsageReadAnswer(unittest.TestCase):
         self.assertEqual(row["read_error"], "Anthropic rate limited usage reads (429)")
         self.assertAlmostEqual(row["usage_retry_at"], time.time() + 464, delta=5)
 
+    def test_a_refused_read_asks_the_profile_and_the_row_names_why_anthropic_refuses_the_account(self):
+        """11-29: the profile answered 200 for 12 refused accounts and named the reason on each: past_due on 4,
+        canceled on 5 and an unassigned Team seat on 3."""
+        profile = lambda **org: {"account": {"email": "a@x"}, "organization": {"organization_type": "claude_max", **org}}
+        cases = [({"subscription_status": "past_due"}, base.PLAN_UNPAID),
+                 ({"organization_type": "claude_free", "subscription_status": "canceled"}, base.PLAN_CANCELED),
+                 ({"organization_type": "claude_team", "subscription_status": "active", "seat_tier": "unassigned"}, base.PLAN_NO_SEAT),
+                 ({"organization_type": "claude_team", "subscription_status": "active", "seat_tier": "team_tier_1"}, None)]
+        for org, block in cases:
+            with self.subTest(org=org):
+                self.answers = [(403, OAUTH_OFF, None), (200, profile(**org), None)]
+                self.read()
+                self.assertEqual((self.answers, self.row()["plan_block"]), ([], block))
+        self.answers = [(403, OAUTH_OFF, None), (200, profile(subscription_status="past_due"), None), (200, GOOD, None)]
+        self.read()
+        self.assertTrue(self.read()["ok"])
+        self.assertIsNone(self.row()["plan_block"])
+        self.answers = [(429, {}, {"Retry-After": "3600"}), (200, profile(subscription_status="past_due"), None)]
+        self.read()
+        self.assertEqual(self.row()["plan_block"], base.PLAN_UNPAID)
+
+    def test_a_profile_that_does_not_answer_or_has_another_shape_names_no_reason(self):
+        for answer in ((500, {}, None), (200, {"organization": {"name": "x"}}, None), (200, [], None)):
+            with self.subTest(answer=answer):
+                self.answers = [(403, OAUTH_OFF, None), answer]
+                self.read()
+                row = self.row()
+                self.assertEqual((row["plan_block"], row["read_error"][:22]), (None, "Anthropic answered 403"))
+
+    def test_a_signed_out_read_asks_no_profile(self):
+        self.answers = [(401, {}, None), (401, {}, None), (200, {"organization": {"organization_type": "claude_free", "subscription_status": "canceled"}}, None)]
+        self.read()
+        self.assertEqual((len(self.answers), self.row()["plan_block"]), (1, None))
+
     def test_a_401_on_the_token_and_on_its_refresh_reads_as_signed_out(self):
         self.answers = [(401, {}, None), (401, {}, None)]
         self.assertEqual(self.read()["reason"], "signed out: Anthropic refused the token (401)")

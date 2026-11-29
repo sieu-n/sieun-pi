@@ -437,6 +437,37 @@ def anthropic_probe(access_token, infer=False, timeout=None) -> ProbeAccepted | 
         return ProbeUnavailable()
 
 
+PROFILE_URL = "https://api.anthropic.com/api/oauth/profile"
+PLAN_UNPAID, PLAN_CANCELED, PLAN_NO_SEAT = "unpaid", "canceled", "no_seat"
+
+
+def plan_from(profile):
+    """The plan fields of a profile body, or None for a body without them: {"organizationType", "status", "seatTier"}."""
+    org = profile.get("organization") if isinstance(profile, dict) else None
+    if not isinstance(org, dict) or not isinstance(org.get("organization_type"), str):
+        return None
+    text = lambda v: v if isinstance(v, str) else None
+    return {"organizationType": org["organization_type"], "status": text(org.get("subscription_status")),
+            "seatTier": text(org.get("seat_tier"))}
+
+
+def plan_block(plan):
+    """Why Anthropic refuses an account whose profile reads `plan`, or None when the profile names no reason.
+    Measured 11-29 on the 12 refused accounts that answered: subscription_status past_due on 4 (the Max renewal
+    was not paid), canceled on 5 (organization_type claude_free by then), and seat_tier unassigned on 3 seats of
+    a Team whose subscription was active. The 14 accounts Anthropic served read active with seat_tier null
+    (personal) or team_tier_1 (Team)."""
+    if not isinstance(plan, dict):
+        return None
+    if plan.get("status") == "past_due":
+        return PLAN_UNPAID
+    if plan.get("status") == "canceled":
+        return PLAN_CANCELED
+    if plan.get("seatTier") == "unassigned":
+        return PLAN_NO_SEAT
+    return None
+
+
 def read_index(provider):
     """One provider's index, {"version", "accounts"}. A missing file is an empty
     pool (a fresh machine before its first `pi-pool login`); an unreadable or

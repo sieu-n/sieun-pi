@@ -81,6 +81,16 @@ def get_json(url, headers):
         raise RuntimeError(f"{name} did not answer ({type(e).__name__})") from None
 
 
+def read_subscription(token):
+    """What Anthropic's profile says about the account's plan (base.plan_from), or None when the read fails or
+    its body has another shape. The profile answers 200 for an account whose organization is refused and names
+    the reason (base.plan_block), where the usage read answers only a 403 or the edge's 429."""
+    try:
+        return base.plan_from(get_json(base.PROFILE_URL, {"Authorization": f"Bearer {token}", "User-Agent": base.USER_AGENT}))
+    except Exception:
+        return None
+
+
 def claude_windows(body, at_ms):
     """Windows from Claude's usage body: the 5h window and the week, each when the body
     has one, and each per-model weekly limit. A team seat's body has no week, and on
@@ -193,7 +203,23 @@ def read_account(provider, account, cfg, manual=False):
         return {"ok": False, "reason": f"the usage endpoint rate limited this account, next read in "
                                        f"{max(1, round((retry_at - now) / 60))}m", "retry_at": round(retry_at)}
     started = int(now * 1000)
-    change, outcome, body = None, None, None
+    change, outcome, body, token = None, None, None, None
+
+    def failed(reason, until=None, signed_out=False):
+        """The index change of a read that failed. A Claude read that reached Anthropic with a token it took also
+        asks the profile what the plan is, so the row can say why the account is refused (read_subscription)."""
+        subscription = read_subscription(token) if provider == "anthropic" and token and not signed_out else None
+
+        def change(rec):
+            rec["lastProbeAt"] = started
+            rec["lastReadError"] = reason
+            if until:
+                rec["usageRetryAt"] = int(until * 1000)
+            if subscription:
+                rec["subscription"] = {**subscription, "at": started}
+            return True
+        return change
+
     try:
         token, _ = vending.credential_for(account, cfg)
         try:
@@ -212,6 +238,7 @@ def read_account(provider, account, cfg, manual=False):
             rec["lastUsageAt"] = started
             rec.pop("usageRetryAt", None)
             rec.pop("lastReadError", None)
+            rec.pop("subscription", None)
             rec.update(extra)
             return True
         outcome = {"ok": True, "usage_at": round(started / 1000)}
@@ -227,22 +254,13 @@ def read_account(provider, account, cfg, manual=False):
             outcome = {"ok": False, "retry_at": None, "reason": f"{PROVIDER_NAME[provider]} rate limited this read "
                        f"{f'{max(1, round(age))} s' if age < 90 else registry.fmt_dur(age)} after the last one, whose numbers stand (429)"}
         else:
-            def change(rec):
-                rec["lastProbeAt"] = started
-                rec["lastReadError"] = reason
-                if until:
-                    rec["usageRetryAt"] = int(until * 1000)
-                return True
+            change = failed(reason, until)
             outcome = {"ok": False, "reason": reason, "retry_at": round(until) if until else None}
     except Exception as e:
         # A dead grant is a sign-out: base.GrantDead names the token endpoint's code first ("invalid_grant: ...").
         reason = (f"signed out: {PROVIDER_NAME[provider]} refused the sign-in ({str(e).split(':')[0]})"
                   if isinstance(e, base.GrantDead) else str(e)[:200])
-
-        def change(rec):
-            rec["lastProbeAt"] = started
-            rec["lastReadError"] = reason
-            return True
+        change = failed(reason, signed_out=isinstance(e, (base.GrantDead, TokenRejected)))
         outcome = {"ok": False, "reason": reason, "retry_at": None}
     if manual:
         base.log("usage_manual_read", provider=provider, account=account.label, sent_at=round(started / 1000, 1),
