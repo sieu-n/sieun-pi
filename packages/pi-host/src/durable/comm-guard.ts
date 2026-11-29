@@ -190,7 +190,7 @@ export const tableResent = (messages: readonly TurnCall[], text: string): boolea
 export const crammedResent = (messages: readonly TurnCall[], text: string): boolean => heldResent(messages, text, CRAMMED_MARK);
 
 /** Whether a speaking call with this very text was held with this mark earlier in the turn; a blocked call's result wraps the mark in a harness line. */
-function heldResent(messages: readonly TurnCall[], text: string, mark: string): boolean {
+export function heldResent(messages: readonly TurnCall[], text: string, mark: string): boolean {
   const start = messages.findLastIndex(message => message.role === "user" || message.role === "custom");
   const held = new Set<string>();
   for (const message of messages.slice(start + 1)) {

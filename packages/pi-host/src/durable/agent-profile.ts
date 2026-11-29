@@ -128,6 +128,24 @@ function richPostStep(): string {
 }
 
 /**
+ * The line that has the thread above a builder open a screenshot before it posts it (c118, filed on 10-19 for Prime chats: "Before reporting a
+ * UI job done or sending its screenshots, open each shot and compare it with the real apps"). Prime's tell_owner holds a shot once when its
+ * chat opened no image in the turn (chat-guard.ts `UI_HANDOFF`), and on pi-host that check ran only in a comm thread's tell_owner. A work
+ * thread posts through edit_message, which had no such check, and neither role text named screenshots. From 20:00 KST 11-29 to 01:01 KST
+ * 11-30 API portal's work thread opened 0 images and put 23 screenshot embeds into its edits, 21 that only their builder job had opened and
+ * 2 that nobody had (~/work/p444-shots-opened/count.md), and its comm thread opened the MCP page's shot and still wrote that it was "like
+ * SocialCrawl's" (#1128-api-portal-v2-dev p32). The owner, p48 (mx210zk0): "for the MCP connection UI you made, it's absolute slop. have a
+ * look at Socialcrawl and actual virev.ai". `what` is how the role hands a screen on and `back` where a bad one goes; `shots-opened.ts`
+ * holds once a post whose shot no thread above the builder opened.
+ */
+export function shotLine(what: string, back: string): string {
+  return `Before you ${what}, open each screenshot yourself with \`await attach_image(path)\` in ipython and compare it with the reference the owner or the brief names, ` +
+    "or else with the same kind of screen in the real app: its frame, spacing, buttons, and how much text it needs to explain itself (c118). " +
+    `A job's own look at its shot is not yours. A screen that looks unlike its reference goes back to ${back} with what differs, never to him as done, ` +
+    "and no post calls a screen \"like\" a reference you did not open beside it.";
+}
+
+/**
  * The post the owner called a model on 11-21 (dm_agent-factory, msg mwqtp2l1, "정말 훌륭한 메시지였어"), agent factory's answer to his
  * mwqtnpb6. `slackPostStep` shows it as the shape of a post with several points, and `room-post.test.ts` checks that it passes tell_owner's
  * long check in a room. Its closing line, "I'll come back with a before and after once it's live.", is cut, since on 11-25 the owner called
@@ -374,6 +392,10 @@ function memoryStep(ref: { agent: string }): string {
   return save + scope + `So for feedback on how agents write or behave, save it for your own posts and also bring it to ${PLATFORM_AGENT.name} as the step above says, since only ${PLATFORM_AGENT.name} puts it into the text every agent loads.`;
 }
 
+/** How a comm thread and a work thread hand a screen on, for `shotLine`. */
+const COMM_SHOT = { what: "post a screenshot or say what a screen looks like", back: "the work thread" } as const;
+const WORK_SHOT = { what: "report a UI job done or put its screenshot in an edit or a report", back: "its job" } as const;
+
 /** The lines with one more numbered step after the last one, or the lines as they are when the role has no such step. */
 function plusStep(lines: string[], step: string | undefined): string[] {
   if (!step) return lines;
@@ -397,6 +419,7 @@ function dmCommInstructions(ref: { agent: string; room: string; work: string }):
     `9. ${slackPostStep()}`,
     `10. ${richPostStep()}`,
     `11. ${followUp}`,
+    `12. ${shotLine(COMM_SHOT.what, COMM_SHOT.back)}`,
   ], platformFeedbackStep(ref)), memoryStep(ref)).join("\n");
 }
 
@@ -422,6 +445,7 @@ function groupCommInstructions(ref: { agent: string; room: string; work: string 
     `13. ${slackPostStep()}`,
     `14. ${richPostStep()}`,
     `15. ${followUp}`,
+    `16. ${shotLine(COMM_SHOT.what, COMM_SHOT.back)}`,
   ], platformFeedbackStep(ref)), memoryStep(ref)).join("\n");
 }
 
@@ -446,6 +470,7 @@ export function workInstructions(ref: { agent: string; comm?: string; dir?: stri
       "When his post asks several questions, the edit answers each one in his order before any fix or status, and a question whether, when or why something changed gets yes or no, the date, the cause and how it is now (#dev-api-portal p52). " +
       "Your last edit of that post is not your report: after it, still send the comm thread a one-line report, such as \"the answer is in p14\", because only that report has it take 👀 off. " +
       "Its message header `[agent-message from sibling:<name>]` names it, so run `await agent_message.send(report, receiver_role=\"sibling\", receiver_name=\"<name>\")` in ipython with that exact name.",
+    shotLine(WORK_SHOT.what, WORK_SHOT.back),
     "A task you pass on to a job still reports to the comm thread that handed it to you, once the job's result is in, so note that name on the task's board step.",
     "A follow-up on earlier work, such as a question in a thread whose result you already reported, goes to the job that did that work: steer it with `agent_message.send(task, receiver_role=\"child\", receiver_name=<job>, mode=\"steer\")` if it still runs, else start one job whose brief points at that job's findings and page. " +
       "Start several fresh research jobs for a follow-up only when the earlier findings cannot answer it.",
