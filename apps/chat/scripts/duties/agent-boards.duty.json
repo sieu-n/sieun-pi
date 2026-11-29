@@ -1,5 +1,0 @@
-{
- "name": "Agent boards",
- "text": "\"what is \n- duty\n- the 3-hourly nudge\n\nin prime-agent-chat, and in sw-factory? is it differently implemented/different in practice? (why do i feel like sw-factory is lazy) \n\n시험: what are some core concepts? like all board items should be either user-bottlenecked or actively being worked on.\" (owner, #sw-factory-build p205, 11-24, mwtu5kfz)\nEvery open step on every agent's board is worked on by a job or held on him with a For you todo, and every check-in runs on time.\nHe would check each board for an open step that nobody moves and that asks him nothing, an open goal short of its target with no job, and a check-in that stopped.",
- "helper": "cd ~/.local/share/sieun-pi-apps-chat/current/apps/chat && node --import tsx scripts/duties/agent-boards.ts"
-}

@@ -8,8 +8,9 @@
  * feedback and are not.
  *
  * Metrics:
- *   style_notes_shared_pct, the headline: of the owner style notes of the last day, the share whose words the live skill or the live role
- *     text holds. A candidate post of the last day that neither list names counts as a note that is not shared yet.
+ *   style_posts_not_shared, the headline: his style posts of the last day that the shared text does not hold yet. It counts the listed
+ *     notes of the last day whose words neither the live skill nor the live role text holds, and the candidate posts of the last day that
+ *     neither list names (`unsorted_candidates`). It is a count, since a share of the last day's notes read 100% on a day with no note.
  *   blind_follow_pct: of the notes of the last 7 days with a blind set, the share whose blind run passes; each run is a fresh `test: true`
  *     agent in a fresh channel (apps/chat/scripts/blind-replies.mjs --set <set> --no-reaction), archived after. An ask that got no post and
  *     no reaction before its wait ran out got no model answer (`unanswered`), so it is not measured: a note passes when every answered ask
@@ -21,7 +22,7 @@
  *     right reply, so blind-replies.mjs sends each such fail to a reader (natural-checks.mjs `confirmFails`) and the fail counts only when
  *     the reader says the reply breaks the rule. `blind_checks_cleared` counts the fails the reader passed, and a `blind_cleared` item per
  *     set quotes each one, so what the reader let through is read by a person and never hidden in the share.
- *   shared_all_pct: of every listed note, the share the shared text still holds, so a later edit that drops one shows.
+ *   notes_not_shared: the listed notes the shared text does not hold, of `notes_all`, so a later edit that drops one shows.
  *   unsorted_candidates: owner posts of the last day in real rooms that read like style feedback and that neither list names.
  *
  * The notes of his p75 (#sw-factory-build, 11-20: "시작하면서 눈까리 붙였으면 끝났을 떄 떼야지 / 체크도 남발하지 마 제발 the final outcome should
@@ -124,17 +125,16 @@ export async function roleText(profile: string): Promise<string> {
 const pct = (part: number, whole: number): number => (whole ? Math.round((1000 * part) / whole) / 10 : 100);
 
 /**
- * The duty's lights from its metrics: the share of the last day's notes the shared text holds (the headline), the share of blind sets a
- * fresh agent passes, the share of all `notes` listed that the text still holds, and the unsorted posts. The blind light is amber when
- * no set was measured: with the share an earlier run read (`blind_carried_at`), else as not measured.
+ * The duty's lights from its metrics: his style posts of the last day the shared text does not hold yet (the headline), the share of
+ * blind sets a fresh agent passes, and the listed notes the text no longer holds, amber when `notes`, the notes listed, is 0. The blind
+ * light is amber when no set was measured: with the share an earlier run read (`blind_carried_at`), else as not measured.
  */
 export function styleLights(metrics: Readonly<Record<string, number>>, notes: number): Light[] {
-  const blind = light("blind replies follow", metrics.blind_follow_pct, ">=", 100, "%");
+  const blind = light("blind replies follow his style notes", metrics.blind_follow_pct, ">=", 100, "%");
   return [
-    light("style notes shared", metrics.style_notes_shared_pct, ">=", 100, "%"),
+    light("his style posts of the last day not in the shared text", metrics.style_posts_not_shared, "<=", 0),
     metrics.blind_carried_at === undefined ? blind : carriedLight(blind, metrics.blind_carried_at),
-    light("all notes still shared", metrics.shared_all_pct, ">=", 100, "%", notes),
-    light("unsorted style posts", metrics.unsorted_candidates, "<=", 0),
+    light("listed style notes the shared text lost", metrics.notes_not_shared, "<=", 0, "", notes),
   ];
 }
 
@@ -317,16 +317,17 @@ if (isMain(import.meta.url)) {
     return { part: count.passed, whole: count.measured };
   });
 
+  const sharedAll = rows.filter(row => row.held.skill || row.held.role).length;
   const metrics: Record<string, number> = {
-    style_notes_shared_pct: pct(recentShared, recent.length + unsorted.length),
-    shared_all_pct: pct(rows.filter(row => row.held.skill || row.held.role).length, rows.length),
+    style_posts_not_shared: recent.length - recentShared + unsorted.length,
+    notes_not_shared: rows.length - sharedAll,
     unsorted_candidates: unsorted.length,
     notes_last_day: recent.length,
     notes_all: rows.length,
     candidates_last_day: candidates.length,
   };
   if (!values["no-blind"]) {
-    if (blind.measured || !left) metrics.blind_follow_pct = pct(blind.passed, blind.measured);
+    if (blind.measured) metrics.blind_follow_pct = pct(blind.passed, blind.measured);
     else if (carried) {
       metrics.blind_follow_pct = carried.pct;
       metrics.blind_carried_at = carried.at;
@@ -348,7 +349,7 @@ if (isMain(import.meta.url)) {
     n: rows.length + unsorted.length,
     metrics,
     flagged: [{ kind: "summary", excerpt: `${recentShared} of ${recent.length + unsorted.length} style notes of the last day are in the shared text (${unsorted.length} unsorted); ` +
-      `${rows.filter(row => row.held.skill || row.held.role).length} of ${rows.length} notes in all; ` +
+      `${sharedAll} of ${rows.length} notes in all; ` +
       `${values["no-blind"] ? "no blind run" : blindWords}`, sig: "summary" }, ...flagged],
     notesFile, skillFile, profile,
     notes: rows.map(({ note, held, recent }) => ({ id: note.id, posts: note.posts, recent, skill: held.skill, role: held.role, ...(note.owner ? { owner: note.owner } : {}) })),

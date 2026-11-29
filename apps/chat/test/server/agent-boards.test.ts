@@ -1,13 +1,12 @@
 /**
- * Agent factory's d5 helper (scripts/duties/agent-boards.ts) sums every agent's stuck steps and goal gaps from GET /steps, lists each one
- * with why it is stuck, and counts a check-in with no run in 1.5 intervals as late unless it is paused. Its `--part duties` is d7's helper:
- * the agents not keeping their duties, and the readings of duty-health.ts.
+ * Agent factory's d7 helper (scripts/duties/agent-boards.ts): the agents not keeping their duties, every agent's stuck steps and goal gaps
+ * from GET /steps, each listed with why it is stuck, and the readings of duty-health.ts.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/agent-boards.test.ts
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  agentBoards, agentPattern, askHeld, asksTo, headlineThenWorst, ongoingAsk, dutyCoverage, listedSince, liveDuty, newDuty, overdueDuty, pauseReason, planOpenSince, readAreas, readAsks, readWiki, stalePause,
+  agentBoards, agentPattern, askHeld, asksTo, cardLights, headlineThenWorst, ongoingAsk, dutyCoverage, listedSince, liveDuty, newDuty, overdueDuty, pauseReason, planOpenSince, readAreas, readAsks, readWiki, stalePause,
   wikiClutter,
   type Ask,
 } from "../../scripts/duties/agent-boards.ts";
@@ -21,32 +20,23 @@ const NOW = Date.parse("2026-11-24T00:00:00Z");
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-test("stuck steps and gaps sum over agents, each listed with why, and only an unpaused check-in past 1.5 intervals is late", () => {
+test("stuck steps and gaps sum over agents, each listed with why", () => {
   const out = agentBoards([
     {
       agent: { id: "ag_seo", name: "seo" },
       steps: { open: 3, stuck: [{ id: "p143", text: "Publish the December batch", status: "blocked", waitUntil: "2026-12-01T00:00:00Z" }], gaps: [{ id: "p2", text: "Clicks reach 1k a day" }] },
-      checkIn: { everyMs: 2 * HOUR, paused: false, lastAt: NOW - 4 * HOUR, runs: [{ at: NOW - 4 * HOUR }] },
     },
-    {
-      agent: { id: "ag_vent", name: "vent" },
-      steps: { open: 2, stuck: [{ id: "p9", text: "Rotate the key", status: "todo", job: "key rotation" }], gaps: [] },
-      checkIn: { everyMs: 6 * HOUR, paused: false, lastAt: NOW - HOUR },
-    },
-    { agent: { id: "ag_mcp", name: "mcp" }, steps: { open: 0, stuck: [], gaps: [] }, checkIn: { everyMs: 2 * HOUR, paused: true, lastAt: NOW - 30 * HOUR } },
-  ], NOW);
-  assert.deepEqual(out.counts, { agents: 3, open_steps_all: 5, stuck_steps_all: 2, goal_gaps_all: 1, checkins_late: 1 });
-  assert.deepEqual(out.lights, [
-    { label: "open steps nobody moves or holds for the owner", value: 2, target: "at most 0", color: "red" },
-    { label: "open goals short of their target with no live job", value: 1, target: "at most 0", color: "red" },
-    { label: "check-ins with no run in 1.5 intervals", value: 1, target: "at most 0", color: "red" },
-  ], "the stuck steps are the headline");
-  assert.deepEqual(out.flagged.map(flag => [flag.kind, flag.sig]), [
-    ["stuck_step", "ag_seo/p143"], ["goal_gap", "ag_seo/p2"], ["checkin_late", `ag_seo/checkin/${NOW - 4 * HOUR}`], ["stuck_step", "ag_vent/p9"],
+    { agent: { id: "ag_vent", name: "vent" }, steps: { open: 2, stuck: [{ id: "p9", text: "Rotate the key", status: "todo", job: "key rotation" }], gaps: [] } },
+    { agent: { id: "ag_mcp", name: "mcp" }, steps: { open: 0, stuck: [], gaps: [] } },
   ]);
+  assert.deepEqual(out.counts, { open_steps_all: 5, stuck_steps_all: 2, goal_gaps_all: 1 });
+  assert.deepEqual(out.stuck, { label: "open steps nobody moves or holds for the owner", value: 2, target: "at most 0", color: "red" });
+  assert.deepEqual(out.gaps, { label: "open goals short of their target with no live job", value: 1, target: "at most 0", color: "red" });
+  assert.deepEqual(out.flagged.map(flag => [flag.kind, flag.sig]), [["stuck_step", "ag_seo/p143"], ["goal_gap", "ag_seo/p2"], ["stuck_step", "ag_vent/p9"]]);
   assert.match(out.flagged[0]!.excerpt, /no job, waits until 2026-12-01/);
-  assert.match(out.flagged[3]!.excerpt, /job key rotation not at work/);
-  assert.deepEqual(agentBoards([], NOW).lights.map(each => [each.value, each.color]), [["not measured", "amber"], ["not measured", "amber"], ["not measured", "amber"]], "a run that read no agent measured nothing");
+  assert.match(out.flagged[2]!.excerpt, /job key rotation not at work/);
+  const none = agentBoards([]);
+  assert.deepEqual([none.stuck, none.gaps].map(each => [each.value, each.color]), [["not measured", "amber"], ["not measured", "amber"]], "a run that read no agent measured nothing");
 });
 
 /** A run of the new shape at `at`. */
@@ -449,12 +439,6 @@ test("a check-in is not late right after the plan gets its first open step: the 
   assert.deepEqual(late(NOW - 7 * HOUR), ["fable auditor: its check-in last ran 13 h ago on a 180 min interval"]);
   assert.deepEqual(late(0).length, 1);
   assert.deepEqual(late(null).length, 1, "a read with no plan time judges by the last run alone");
-  // d5 reads the same check-in with 1.5 intervals.
-  const board = (planOpenAt: number | null) => agentBoards([{
-    agent: { id: "ag_fable-auditor", name: "fable auditor" }, steps: { open: 1, stuck: [], gaps: [] }, planOpenAt,
-    checkIn: { everyMs: 3 * HOUR, paused: false, lastAt: NOW - 13 * HOUR, runs: [{ at: NOW - 13 * HOUR }] },
-  }], NOW).counts.checkins_late;
-  assert.deepEqual([board(NOW - 18_000), board(NOW - 5 * HOUR), board(null)], [0, 1, 1]);
 });
 
 // The readings of the owner's #1124-cost-management p60 (msg mx0bgshc, 11-28), in scripts/duties/duty-health.ts.
@@ -608,23 +592,29 @@ test("d7's headline stays first whatever its colour, and its other lights come r
   assert.deepEqual(five.map(light => light.label), ["pattern", "kept", "again", "blind", "homes"]);
 });
 
-test("the three duty definitions are a name, a text that quotes the owner's posts with their message ids, a schedule and a helper", () => {
+test("a run's lights are the headline and the three worst other readings, and the readings left are in more (c133)", () => {
+  const of = (label: string, color: Light["color"]): Light => ({ label, value: 0, color });
+  const seven = [of("pattern", "green"), of("stuck", "green"), of("kept", "red"), of("again", "green"), of("blind", "amber"), of("homes", "green"), of("gaps", "red")];
+  const card = cardLights(seven);
+  assert.deepEqual(card.lights.map(light => light.label), ["pattern", "kept", "gaps", "blind"]);
+  assert.deepEqual(card.more.map(light => light.label), ["stuck", "again", "homes"]);
+  assert.deepEqual(cardLights(seven.map(light => ({ ...light, color: "green" as const }))).lights.map(light => light.label), ["pattern", "stuck", "kept", "again"], "all green keeps the given order");
+  assert.deepEqual(cardLights(seven.slice(0, 2)), { lights: seven.slice(0, 2), more: [] });
+});
+
+test("the two duty definitions are a name, a text that quotes the owner's posts with their message ids, a schedule and a helper", () => {
   const definition = (file: string) => JSON.parse(appFile(`scripts/duties/${file}`)) as { name: string; text: string; schedule?: DutySchedule; helper: string };
   const d7 = definition("agent-duties.duty.json");
   assert.deepEqual(Object.keys(d7), ["name", "text", "helper"]);
   assert.match(d7.text, /daily monitor yourself of whether children agents are doing fine and fixing recurring issues, duties not being kept due to poor Duty system implementation\?" \(owner, #1124-cost-management p60, 11-28, mx0bgshc\)/);
-  assert.match(d7.text, /@agent factory fix devops guy, its partly YOUR responsibility if something like this happens" \(owner, #1124-cost-management p56, 11-28, mx0b5pkg\)/);
-  assert.match(d7.text, /\(owner, #sw-factory-build p234, 11-26, mwwklmfk, c249\)/);
-  assert.match(d7.helper, /scripts\/duties\/agent-boards\.ts --part duties$/);
-  const d5 = definition("agent-boards.duty.json");
-  assert.deepEqual(Object.keys(d5), ["name", "text", "helper"]);
-  assert.match(d5.text, /all board items should be either user-bottlenecked or actively being worked on\.?" \(owner, #sw-factory-build p205, 11-24, mwtu5kfz\)/);
-  assert.match(d5.helper, /scripts\/duties\/agent-boards\.ts$/);
+  assert.match(d7.text, /make sure all other agents are well behaved in terms of keeping their responsibilities" \(owner, #dev-api-portal p27, 11-26, mwwk9n6k\)/);
+  assert.match(d7.text, /\(owner, #sw-factory-build p234, 11-26, mwwklmfk, c249, [^)]*\)/);
+  assert.match(d7.helper, /scripts\/duties\/agent-boards\.ts$/);
   const sweep = definition("fable-sweep.duty.json");
   assert.deepEqual(Object.keys(sweep), ["name", "text", "schedule", "helper"]);
   assert.deepEqual(sweep.schedule, { kind: "every", minutes: 180 });
   assert.match(sweep.text, /\(owner, dm_agent-factory p72, 11-22, mwqwsgx9\)/);
   assert.match(sweep.helper, /scripts\/duties\/fable-sweep\.ts --agent ag_fable-auditor$/);
   // After his quoted posts the text is two plain lines.
-  for (const each of [d7, d5, sweep]) assert.equal(each.text.replace(/"[\s\S]*?" \(owner, [^)]*\)\n/g, "").split("\n").length, 2, each.name);
+  for (const each of [d7, sweep]) assert.equal(each.text.replace(/"[\s\S]*?" \(owner, [^)]*\)\n/g, "").split("\n").length, 2, each.name);
 });

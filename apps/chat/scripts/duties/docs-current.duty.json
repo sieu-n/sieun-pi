@@ -1,5 +1,5 @@
 {
  "name": "sw factory docs match the code",
- "text": "actual args, examples 실제로 뽑아봐 how does it look like and whether there is inefficiencies. in documentation it's super important. keep this (and all related docs, and all agents should be responsible for their llm-wiki docs btw)\n(#sw-factory-build p223, 11-25, msg mww1x0do, c245)\n\nEvery wiki page under domains/devops/sw-factory says what the code does today.\nHe would check that no page is older than a commit to the code it lists, and that each Args table names the comm tools' args as the code defines them.",
+ "text": "\"actual args, examples 실제로 뽑아봐 how does it look like and whether there is inefficiencies. in documentation it’s super important. keep this (and all related docs, and all agents should be responsible for their llm-wiki docs btw)\" (owner, #sw-factory-build p223, 11-25, mww1x0do, c245)\nEvery wiki page under domains/devops/sw-factory says what the code does today.\nHe would check that no page is older than a commit to the code it lists, and that each Args table names the comm tools' args as the code defines them.",
  "helper": "cd ~/.local/share/sieun-pi-apps-chat/current/apps/chat && node --import tsx scripts/duties/docs-current.ts"
 }

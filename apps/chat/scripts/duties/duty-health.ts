@@ -1,5 +1,5 @@
 /**
- * Readings of agent factory's duty "Agents keep their duties" (d7, agent-boards.ts --part duties), by the owner's ask in
+ * Readings of agent factory's duty "Agents keep their duties" (d7, agent-boards.ts), by the owner's ask in
  * #1124-cost-management p60 (msg mx0bgshc, 11-28): "daily monitor yourself of whether children agents are doing fine and fixing recurring
  * issues, duties not being kept due to poor Duty system implementation?". It followed p56 (msg mx0b5pkg): devops guy's daily bill duty d17
  * let a PostHog sync cost up to $80 a day from 11-15 to 11-26 and never named it.

@@ -75,9 +75,12 @@ test("an agent on another box has its folder read through the chat server's fold
   const agent = { id: "ag_5180-designer", slug: "5180-designer", name: "5180 designer", room: "dm_5180-designer", host: "mac" };
   const ledger = [{ id: "c249", rule: "two common duties", chat: { name: "5180 designer · #search-design" } }, { id: "c250", rule: "other", chat: { name: "5180 designer" } }];
   const review = reviewOf({ agent, corrections: ledger, posts: [], folder: mac, now });
-  assert.deepEqual(review.metrics, { corrections_unsaved: 1, owner_posts_24h: 0, owner_posts_answered_24h: 0, wiki_pages_touched_24h: 1, memory_changed_24h: 1 });
+  assert.deepEqual(review.metrics, { corrections_unsaved: 1, corrections_read: 2, owner_posts_24h: 0, owner_posts_answered_24h: 0, wiki_pages_touched_24h: 1, memory_changed_24h: 1 });
   assert.equal(review.n, 3);
   assert.deepEqual(review.lights, [{ label: "corrections not in memory", value: 1, target: "at most 0", color: "red" }]);
+  const none = reviewOf({ agent, corrections: [{ id: "c1", rule: "another agent's", chat: { name: "vent" } }], posts: [], folder: mac, now });
+  assert.deepEqual(none.lights, [{ label: "corrections not in memory", value: "not measured", target: "at most 0", color: "amber" }], "no correction came from its rooms, so the count is over nothing");
+  assert.equal(none.metrics.corrections_read, 0);
   const away = await remoteFolder("http://chat", { id: "ag_5180-designer", host: "mac" }, (async () => { throw new Error("connect ECONNREFUSED"); }) as typeof fetch);
   assert.deepEqual(away, { away: "mac" });
   const skipped = reviewOf({ agent, corrections: ledger, posts: [], folder: away, now });

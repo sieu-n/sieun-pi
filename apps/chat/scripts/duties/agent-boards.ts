@@ -1,16 +1,9 @@
 /**
- * Duty helper: every open step on every sw factory agent's board is moved or held on the owner, by the owner's rule (#sw-factory-build
- * p205, 11-24, msg mwtu5kfz: "all board items should be either user-bottlenecked or actively being worked on"). It reads each agent's
- * `GET /api/agents/:id/steps`, which counts by the same rule as the check-in (server/check-in-job.ts `checkInPrecheck`): a step is moved
- * while its own job is at work, a subagent of it works or it sleeps on a board.wake, and held while an open For you todo links it or it waits
- * on the owner's go. It also reads each agent's check-in runs (`GET /api/agents/:id/check-in`), and a check-in that is not paused and has no
- * run in 1.5 of its intervals is late, as Prime's d9 reads a late check-in (legacy/prime/user-history/src/checkin-schedule.ts). On 11-24, by
- * the owner's rule, 7 of 44 open steps had neither a live owner nor an open For you todo (~/work/duty-and-nudge/part3-lazy.md).
+ * Duty helper of agent factory's duty "Agents keep their duties" (agent-duties.duty.json, d7): every sw factory agent keeps its board
+ * moving and its duties kept, by the owner's c249 (#sw-factory-build p234, msg mwwklmfk, 11-26: "AND AT A META LEVEL, @agent factory
+ * your duty is to make sure all agents are working like this as intended"). It reads seven things:
  *
- * `--part duties` is the helper of agent factory's duty "Agents keep their duties" (agent-duties.duty.json, d7); the default is d5's, "Agent
- * boards" (agent-boards.duty.json). d7 reads five things and prints one light for each:
- *
- * 1. Agents not keeping their duties (`agentPattern`), by the owner's c249 (#sw-factory-build p234, msg mwwklmfk, 11-26) and his ask in
+ * 1. Agents not keeping their duties (`agentPattern`), the headline, by c249 and his ask in
  *    #dev-api-portal p27 (msg mwwk9n6k: "make sure all other agents are well behaved in terms of keeping their responsibilities"; p25:
  *    "think of duty as copy pasting this prompt every day"). An agent with an area keeps a 3-hourly board push, its check-in, and a daily
  *    "Area review" duty, keeps no duty paused or overdue, and has a live duty over each area and each standing ask he gave it. A duty is
@@ -19,25 +12,35 @@
  *    agent with the duty that watches each. A post of his the `ONGOING` words match is a candidate ask, and the sorted-asks file (ASKS_FILE,
  *    default ~/work/agent-duties/asks.json, `--asks <file>`) decides it: `standing` gives an ask to one agent, `one_time` drops a post, and
  *    a post in neither list is listed as `ask_unsorted` for d7's job to sort (`SortedAsks`). An agent with no brief, no area and no ask has
- *    no area and is left out: on 11-26 feature probe had no brief, steps, jobs or owner post, and said it owns nothing.
- * 2. Duties the duty system did not keep (duty-health.ts `dutiesNotKept`): a helper that failed, or a duty job at work over a day.
- * 3. Lights that turned red again (duty-health.ts `redAgain`), settled by the sorted-returns file (RETURNS_FILE, default
+ *    no area and is left out: on 11-26 feature probe had no brief, steps, jobs or owner post, and said it owns nothing. A board push is
+ *    late when the check-in has no run in 2 of its intervals, counted from the later of its last run and the time its plan got an open
+ *    step (`planOpenSince`), and empty when the board holds stuck steps and has not changed in 24 h.
+ * 2. Open steps nobody moves or holds for the owner (`agentBoards`), by his rule in #sw-factory-build p205 (11-24, msg mwtu5kfz: "all
+ *    board items should be either user-bottlenecked or actively being worked on"). It reads each agent's `GET /api/agents/:id/steps`,
+ *    which counts by the same rule as the check-in (server/check-in-job.ts `checkInPrecheck`): a step is moved while its own job is at
+ *    work, a subagent of it works or it sleeps on a board.wake, and held while an open For you todo links it or it waits on the owner's
+ *    go. On 11-24, by that rule, 7 of 44 open steps had neither a live owner nor an open For you todo (~/work/duty-and-nudge/part3-lazy.md).
+ * 3. Duties the duty system did not keep (duty-health.ts `dutiesNotKept`): a helper that failed, or a duty job at work over a day.
+ * 4. Lights that turned red again (duty-health.ts `redAgain`), settled by the sorted-returns file (RETURNS_FILE, default
  *    ~/work/agent-duties/returns.json, `--returns <file>`).
- * 4. Past problems a helper would still miss (duty-health.ts `blindChecks`), from the past-problems file (PAST_FILE, default
+ * 5. Past problems a helper would still miss (duty-health.ts `blindChecks`), from the past-problems file (PAST_FILE, default
  *    ~/work/agent-duties/past-problems.json, `--past <file>`).
- * 5. Agents whose jobs build outside their home (agent-homes.ts `agentHomes`), from the commits their jobs made in 24 h.
+ * 6. Agents whose jobs build outside their home (agent-homes.ts `agentHomes`), from the commits their jobs made in 24 h.
+ * 7. Open goals short of their target that no live job owns (`agentBoards`), from the same `GET /api/agents/:id/steps`.
+ *
+ * A card shows four lights (c133), so `lights` holds the headline and the three worst of the other six, red before amber before green
+ * (`cardLights`), and `more` holds the other three for the duty's job.
  *
  * Its output also lists each agent's red and amber duties (duty-health.ts `dutyColors`) and the wiki clutter of the owner's p237 (msg
  * mwwksq7v, `wikiClutter`), read from the wiki config's content root and agents mount. STATE_FILE keeps when each item was first listed,
  * so an item says since when it stands (`listedSince`).
  *
- * Usage: OUTPUT_FILE=<file> [STATE_FILE=<file>] node --import tsx scripts/duties/agent-boards.ts [--part boards|duties] [--server http://127.0.0.1:5184]
+ * Usage: OUTPUT_FILE=<file> [STATE_FILE=<file>] node --import tsx scripts/duties/agent-boards.ts [--server http://127.0.0.1:5184]
  *   [--areas <file>] [--asks <file>] [--past <file>] [--returns <file>] [--wiki <file>] [--data-dir <dir>]
- * The output is `{ lights, counts, flagged }`, the first light the headline. d7 prints its headline, then its other lights red first,
- * then amber, then green (`headlineThenWorst`). Without OUTPUT_FILE it prints to stdout.
+ * The output is `{ lights, more, counts, flagged }`, the first light the headline. Without OUTPUT_FILE it prints to stdout.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { gapMs, type DutyRow, type Light } from "../../web/src/lib/api/shared/duty.ts";
+import { CARD_LIGHTS, gapMs, type DutyRow, type Light } from "../../web/src/lib/api/shared/duty.ts";
 import { agentHomes, homeReads } from "./agent-homes.ts";
 import { blindChecks, dutiesNotKept, dutyColors, kst, readPastProblems, readReturns, redAgain, replay, type Reading } from "./duty-health.ts";
 import { light } from "./light.ts";
@@ -50,7 +53,6 @@ import { parseArgs } from "node:util";
 interface Agent { id: string; name: string; archived?: boolean; test?: boolean; hostState?: string; thread?: string }
 interface Step { id: string; text: string; status: string; job?: string; waitFor?: string; waitUntil?: string }
 interface Steps { open: number; stuck: Step[]; gaps: { id: string; text: string }[] }
-interface CheckIn { everyMs: number; paused: boolean; lastAt: number | null; runs?: { at: number }[] }
 /** One entry of the areas file: the areas the owner made an agent responsible for, each with the duty that watches it, if any. */
 export interface AgentAreas { agent: string; areas: { area: string; source?: string; duty?: string | null }[] }
 
@@ -426,23 +428,19 @@ export function readAreas(file: string): AgentAreas[] {
   return entries as AgentAreas[];
 }
 
-/** Prime's late rule (checkin-schedule.ts): a check-in with no run in 1.5 intervals is late. */
-export const LATE_INTERVALS = 1.5;
-
 /** One item a helper lists for its job: what it is, a key that stays the same from run to run, the agent or path it is about, and the line to read. */
 export interface Flag { kind: string; sig: string; item?: string; excerpt: string; since?: number }
 
 /**
- * d5's output for the agents' steps and check-ins read at `now`: a light for the stuck steps, the headline, one for the open goals short
- * of their target that no live job owns and one for the late check-ins, each amber when no agent was read.
+ * The agents' boards as their steps read: a light for the open steps nobody moves or holds for the owner and one for the open goals short
+ * of their target that no live job owns, each amber when no agent was read.
  */
-export function agentBoards(agents: readonly { agent: Agent; steps: Steps; checkIn: CheckIn; planOpenAt?: number | null }[], now: number): { lights: Light[]; counts: Record<string, number>; flagged: Flag[] } {
+export function agentBoards(agents: readonly { agent: Agent; steps: Steps }[]): { stuck: Light; gaps: Light; counts: Record<string, number>; flagged: Flag[] } {
   const flagged: Flag[] = [];
   let open = 0;
   let stuck = 0;
   let gaps = 0;
-  let late = 0;
-  for (const { agent, steps, checkIn, planOpenAt } of agents) {
+  for (const { agent, steps } of agents) {
     open += steps.open;
     stuck += steps.stuck.length;
     gaps += steps.gaps.length;
@@ -451,30 +449,28 @@ export function agentBoards(agents: readonly { agent: Agent; steps: Steps; check
       flagged.push({ kind: "stuck_step", sig: `${agent.id}/${step.id}`, item: step.id, excerpt: `${agent.name} ${step.id} "${step.text.slice(0, 120)}" ${step.status}: ${why.join(", ")}` });
     }
     for (const goal of steps.gaps) flagged.push({ kind: "goal_gap", sig: `${agent.id}/${goal.id}`, item: goal.id, excerpt: `${agent.name} ${goal.id} "${goal.text.slice(0, 120)}" is short of its target and no live job owns it` });
-    const newest = checkIn.runs?.[0]?.at ?? checkIn.lastAt;
-    if (!checkIn.paused && newest !== null && now - Math.max(newest, planOpenAt ?? 0) > LATE_INTERVALS * checkIn.everyMs) {
-      late += 1;
-      flagged.push({ kind: "checkin_late", sig: `${agent.id}/checkin/${newest}`, excerpt: `${agent.name}'s check-in last ran ${Math.round((now - newest) / 60_000)} min ago on a ${Math.round(checkIn.everyMs / 60_000)} min interval` });
-    }
   }
   return {
-    lights: [
-      light("open steps nobody moves or holds for the owner", stuck, "<=", 0, "", agents.length),
-      light("open goals short of their target with no live job", gaps, "<=", 0, "", agents.length),
-      light("check-ins with no run in 1.5 intervals", late, "<=", 0, "", agents.length),
-    ],
-    counts: { agents: agents.length, open_steps_all: open, stuck_steps_all: stuck, goal_gaps_all: gaps, checkins_late: late },
+    stuck: light("open steps nobody moves or holds for the owner", stuck, "<=", 0, "", agents.length),
+    gaps: light("open goals short of their target with no live job", gaps, "<=", 0, "", agents.length),
+    counts: { open_steps_all: open, stuck_steps_all: stuck, goal_gaps_all: gaps },
     flagged,
   };
 }
 
 const COLOR_RANK = { red: 0, amber: 1, green: 2 } as const;
-/**
- * The first light, the headline, then the others with red before amber before green, in the order given among lights of one colour. A
- * card shows a run's first four lights (shared/duty.ts `CARD_LIGHTS`), so of five the green ones leave it first.
- */
+/** The first light, the headline, then the others with red before amber before green, in the order given among lights of one colour. */
 export const headlineThenWorst = ([headline, ...others]: readonly Light[]): Light[] =>
   [...headline ? [headline] : [], ...others.toSorted((a, b) => COLOR_RANK[a.color] - COLOR_RANK[b.color])];
+
+/**
+ * The lights of a run from all its readings: the headline and the worst of the others, as many as a card shows (shared/duty.ts
+ * `CARD_LIGHTS`, c133), and the readings that are left as `more`, which the duty's job reads in the output file.
+ */
+export function cardLights(readings: readonly Light[]): { lights: Light[]; more: Light[] } {
+  const sorted = headlineThenWorst(readings);
+  return { lights: sorted.slice(0, CARD_LIGHTS), more: sorted.slice(CARD_LIGHTS) };
+}
 
 /** An agent's board as GET /board returns it, the fields `planOpenSince` and `pauseReason` read. */
 interface BoardStep { id?: string; text?: string; note?: string; status?: string; updatedAt?: string; children?: BoardStep[] }
@@ -558,72 +554,66 @@ async function get<T>(server: string, path: string): Promise<T> {
 }
 
 if (isMain(import.meta.url)) {
-  const { values } = parseArgs({ options: { server: { type: "string" }, areas: { type: "string" }, asks: { type: "string" }, past: { type: "string" }, returns: { type: "string" }, part: { type: "string" }, wiki: { type: "string" }, "data-dir": { type: "string" } } });
-  const part = values.part ?? "boards";
-  if (part !== "boards" && part !== "duties") throw new Error(`--part ${part} is neither boards nor duties`);
+  const { values } = parseArgs({ options: { server: { type: "string" }, areas: { type: "string" }, asks: { type: "string" }, past: { type: "string" }, returns: { type: "string" }, wiki: { type: "string" }, "data-dir": { type: "string" } } });
   const server = values.server ?? process.env.APPS_CHAT_URL ?? "http://127.0.0.1:5184";
   const areasFile = values.areas ?? process.env.AREAS_FILE ?? join(homedir(), "work/agent-duties/areas.json");
   const asksFile = values.asks ?? process.env.ASKS_FILE ?? join(homedir(), "work/agent-duties/asks.json");
   const pastFile = values.past ?? process.env.PAST_FILE ?? join(homedir(), "work/agent-duties/past-problems.json");
   const returnsFile = values.returns ?? process.env.RETURNS_FILE ?? join(homedir(), "work/agent-duties/returns.json");
   const agents = realAgents(await get<Agent[]>(server, "/api/agents")).filter(agent => agent.hostState !== "away");
-  const json = part === "boards"
-    ? JSON.stringify(agentBoards(await Promise.all(agents.map(async agent => ({
-      agent, steps: await get<Steps>(server, `/api/agents/${agent.id}/steps`), checkIn: await get<CheckIn>(server, `/api/agents/${agent.id}/check-in`),
-      planOpenAt: planOpenSince((await get<{ board?: BoardRead }>(server, `/api/agents/${agent.id}/board`)).board),
-    }))), Date.now()), null, 1)
-    : JSON.stringify(await (async () => {
-      const now = Date.now();
-      const dataDir = values["data-dir"] ?? process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat");
-      const { AgentStore } = await import("../../server/agent-store.ts");
-      const store = new AgentStore(dataDir);
-      const sorted = readAsks(asksFile);
-      // A standing ask given to a name no agent has, an archived one included, would count for nobody: stop, so a typo never reads as held.
-      const known = new Set((await get<Agent[]>(server, "/api/agents?archived=1")).flatMap(agent => [agent.id, agent.name]));
-      const stray = sorted.standing.filter(entry => !known.has(entry.agent));
-      if (stray.length) throw new Error(`${asksFile} gives ${stray.map(entry => `${entry.ref} to "${entry.agent}"`).join(", ")}, which names no agent: use an id or name from GET /api/agents`);
-      const reads = await Promise.all(agents.map(async (agent): Promise<AgentRead> => {
-        const [board, duties, folder, checkIn, steps] = await Promise.all([
-          get<{ board?: BoardRead }>(server, `/api/agents/${agent.id}/board`).then(answer => answer.board),
-          get<{ duties: DutyRow[] }>(server, `/api/agents/${agent.id}/duties`).then(answer => answer.duties),
-          // A folder on a box that is away answers 503 (5180 designer's Mac at 06:33 KST 11-26, right after a chat release): read it as unknown.
-          get<{ brief?: { text?: string; modifiedAt?: number | null } }>(server, `/api/agents/${agent.id}/folder`).catch(() => null),
-          get<PushRead>(server, `/api/agents/${agent.id}/check-in`),
-          get<Steps>(server, `/api/agents/${agent.id}/steps`),
-        ]);
-        return {
-          agent, duties, checkIn, stuck: steps.stuck.length, boardAt: board?.updatedAt ? Date.parse(board.updatedAt) : null, planOpenAt: planOpenSince(board),
-          pauseReasons: Object.fromEntries(duties.filter(pausedDuty).flatMap(row => { const reason = pauseReason(row, board); return reason ? [[row.duty.id, reason]] : []; })),
-          // An unread folder leaves its brief unknown: the agent keeps its area and its asks wait for a run that reads the brief.
-          ...folder ? { brief: folder.brief?.text ?? "", asks: asksTo(store, agent, folder.brief?.text?.trim() ? folder.brief.modifiedAt ?? 0 : 0, sorted.standing.filter(entry => entry.agent === agent.id || entry.agent === agent.name)) } : { brief: "(its folder did not answer)", asks: [] },
-        };
-      }));
-      const pattern = agentPattern(reads, readAreas(areasFile), now, sorted);
-      // Every agent that is not archived keeps its folder, an away one too; GET /api/agents lists no test agent.
-      const live = realAgents(await get<Agent[]>(server, "/api/agents"));
-      // A test agent at work now, such as d3's memory-recall agents during its run, is no leftover; one idle for a day is.
-      const working = (await get<(Agent & { updatedAt?: number })[]>(server, "/api/agents?test=1")).filter(agent => agent.test && !agent.archived && now - (agent.updatedAt ?? 0) < DAY_MS);
-      const slugs = new Set(await Promise.all([...live, ...working].map(async agent => basename((await get<{ dir?: string }>(server, `/api/agents/${agent.id}/folder`).catch(() => null))?.dir ?? agent.id.replace(/^ag_/, "")))));
-      const wiki = readWiki(values.wiki ?? process.env.WIKI_CONFIG ?? join(homedir(), ".config/sieun-pi/wiki.json"));
-      const clutter = wikiClutter(wiki.agentFolders, slugs, wiki.pages);
-      const past = readPastProblems(pastFile);
-      const strayPast = past.filter(problem => !known.has(problem.agent));
-      if (strayPast.length) throw new Error(`${pastFile} names ${strayPast.map(problem => `"${problem.agent}" (${problem.id})`).join(", ")}, which is no agent: use an id or name from GET /api/agents`);
-      const blind = blindChecks(await Promise.all(past.map(async problem => ({ ...problem, replayed: await replay(problem.replay, dirname(pastFile)) }))), agents);
-      const again = redAgain(reads, readReturns(returnsFile), now);
-      const kept = dutiesNotKept(reads, new Map((await get<{ id: string; status: string }[]>(server, "/api/jobs")).map(job => [job.id, job.status])), now);
-      const colors = dutyColors(reads);
-      const homes = agentHomes(await homeReads({ server, agents, now }));
-      const stateFile = process.env.STATE_FILE;
-      const listed = listedSince([...pattern.flagged, ...kept.flagged, ...again.flagged, ...blind.flagged, ...homes.flagged, ...clutter.flagged], (stateFile ? readJson<{ seen?: Record<string, number> }>(stateFile)?.seen : undefined) ?? {}, now);
-      if (stateFile) writeFileSync(stateFile, JSON.stringify({ seen: listed.seen }));
+  const json = JSON.stringify(await (async () => {
+    const now = Date.now();
+    const dataDir = values["data-dir"] ?? process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat");
+    const { AgentStore } = await import("../../server/agent-store.ts");
+    const store = new AgentStore(dataDir);
+    const sorted = readAsks(asksFile);
+    // A standing ask given to a name no agent has, an archived one included, would count for nobody: stop, so a typo never reads as held.
+    const known = new Set((await get<Agent[]>(server, "/api/agents?archived=1")).flatMap(agent => [agent.id, agent.name]));
+    const stray = sorted.standing.filter(entry => !known.has(entry.agent));
+    if (stray.length) throw new Error(`${asksFile} gives ${stray.map(entry => `${entry.ref} to "${entry.agent}"`).join(", ")}, which names no agent: use an id or name from GET /api/agents`);
+    const reads = await Promise.all(agents.map(async (agent): Promise<AgentRead & { steps: Steps }> => {
+      const [board, duties, folder, checkIn, steps] = await Promise.all([
+        get<{ board?: BoardRead }>(server, `/api/agents/${agent.id}/board`).then(answer => answer.board),
+        get<{ duties: DutyRow[] }>(server, `/api/agents/${agent.id}/duties`).then(answer => answer.duties),
+        // A folder on a box that is away answers 503 (5180 designer's Mac at 06:33 KST 11-26, right after a chat release): read it as unknown.
+        get<{ brief?: { text?: string; modifiedAt?: number | null } }>(server, `/api/agents/${agent.id}/folder`).catch(() => null),
+        get<PushRead>(server, `/api/agents/${agent.id}/check-in`),
+        get<Steps>(server, `/api/agents/${agent.id}/steps`),
+      ]);
       return {
-        lights: headlineThenWorst([pattern.light, kept.light, again.light, blind.light, homes.light]),
-        counts: { agents: agents.length, ...pattern.counts, ...kept.counts, ...again.counts, ...blind.counts, ...homes.counts, ...colors.counts, ...clutter.counts },
-        flagged: [...listed.flagged, ...colors.flagged],
-        areasFile: existsSync(areasFile) ? areasFile : null, asksFile: existsSync(asksFile) ? asksFile : null, pastFile: existsSync(pastFile) ? pastFile : null, returnsFile: existsSync(returnsFile) ? returnsFile : null,
+        agent, duties, checkIn, steps, stuck: steps.stuck.length, boardAt: board?.updatedAt ? Date.parse(board.updatedAt) : null, planOpenAt: planOpenSince(board),
+        pauseReasons: Object.fromEntries(duties.filter(pausedDuty).flatMap(row => { const reason = pauseReason(row, board); return reason ? [[row.duty.id, reason]] : []; })),
+        // An unread folder leaves its brief unknown: the agent keeps its area and its asks wait for a run that reads the brief.
+        ...folder ? { brief: folder.brief?.text ?? "", asks: asksTo(store, agent, folder.brief?.text?.trim() ? folder.brief.modifiedAt ?? 0 : 0, sorted.standing.filter(entry => entry.agent === agent.id || entry.agent === agent.name)) } : { brief: "(its folder did not answer)", asks: [] },
       };
-    })(), null, 1);
+    }));
+    const pattern = agentPattern(reads, readAreas(areasFile), now, sorted);
+    const boards = agentBoards(reads);
+    // Every agent that is not archived keeps its folder, an away one too; GET /api/agents lists no test agent.
+    const live = realAgents(await get<Agent[]>(server, "/api/agents"));
+    // A test agent at work now, such as d3's memory-recall agents during its run, is no leftover; one idle for a day is.
+    const working = (await get<(Agent & { updatedAt?: number })[]>(server, "/api/agents?test=1")).filter(agent => agent.test && !agent.archived && now - (agent.updatedAt ?? 0) < DAY_MS);
+    const slugs = new Set(await Promise.all([...live, ...working].map(async agent => basename((await get<{ dir?: string }>(server, `/api/agents/${agent.id}/folder`).catch(() => null))?.dir ?? agent.id.replace(/^ag_/, "")))));
+    const wiki = readWiki(values.wiki ?? process.env.WIKI_CONFIG ?? join(homedir(), ".config/sieun-pi/wiki.json"));
+    const clutter = wikiClutter(wiki.agentFolders, slugs, wiki.pages);
+    const past = readPastProblems(pastFile);
+    const strayPast = past.filter(problem => !known.has(problem.agent));
+    if (strayPast.length) throw new Error(`${pastFile} names ${strayPast.map(problem => `"${problem.agent}" (${problem.id})`).join(", ")}, which is no agent: use an id or name from GET /api/agents`);
+    const blind = blindChecks(await Promise.all(past.map(async problem => ({ ...problem, replayed: await replay(problem.replay, dirname(pastFile)) }))), agents);
+    const again = redAgain(reads, readReturns(returnsFile), now);
+    const kept = dutiesNotKept(reads, new Map((await get<{ id: string; status: string }[]>(server, "/api/jobs")).map(job => [job.id, job.status])), now);
+    const colors = dutyColors(reads);
+    const homes = agentHomes(await homeReads({ server, agents, now }));
+    const stateFile = process.env.STATE_FILE;
+    const listed = listedSince([...pattern.flagged, ...boards.flagged, ...kept.flagged, ...again.flagged, ...blind.flagged, ...homes.flagged, ...clutter.flagged], (stateFile ? readJson<{ seen?: Record<string, number> }>(stateFile)?.seen : undefined) ?? {}, now);
+    if (stateFile) writeFileSync(stateFile, JSON.stringify({ seen: listed.seen }));
+    return {
+      ...cardLights([pattern.light, boards.stuck, kept.light, again.light, blind.light, homes.light, boards.gaps]),
+      counts: { agents: agents.length, ...pattern.counts, ...boards.counts, ...kept.counts, ...again.counts, ...blind.counts, ...homes.counts, ...colors.counts, ...clutter.counts },
+      flagged: [...listed.flagged, ...colors.flagged],
+      areasFile: existsSync(areasFile) ? areasFile : null, asksFile: existsSync(asksFile) ? asksFile : null, pastFile: existsSync(pastFile) ? pastFile : null, returnsFile: existsSync(returnsFile) ? returnsFile : null,
+    };
+  })(), null, 1);
   if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
   else console.log(json);
 }

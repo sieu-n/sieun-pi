@@ -1,5 +1,5 @@
 {
  "name": "sw factory stays snappy",
- "text": "\"Thread > load messages 이것도 진짜 너무 느리거든? 이거 계속 느린 api 뭔지 꾸준히 (daily) monitoring 하는걸 add to duty and keep it snappy\" (owner, 11-03, mw0et67o)\nEvery :5184 call he makes answers fast enough that he never waits on it.\nHe would check his own waits of the last 24 h: the slowest route, the ⌘K search, a thread open, and sends that failed.",
+ "text": "\"Thread > load messages 이것도 진짜 너무 느리거든? 이거 계속 느린 api 뭔지 꾸준히 (daily) monitoring 하는걸 add to duty and keep it snappy\" (owner, #sw-factory-build p28, 11-03, mw0et67o)\nEvery :5184 call he makes answers fast enough that he never waits on it.\nHe would check his own waits of the last 24 h: the slowest route, the ⌘K search, a thread open, and sends that failed.",
  "helper": "cd ~/.local/share/sieun-pi-apps-chat/current/apps/chat && node --import tsx scripts/duties/api-speed.ts"
 }

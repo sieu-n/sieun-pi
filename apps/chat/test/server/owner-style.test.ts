@@ -295,16 +295,15 @@ test("the helper writes n, the listed notes plus the unsorted candidates it chec
   }
 });
 
-test("the lights are the four numbers on the card, and the blind light is amber when no set was measured", () => {
-  const metrics = { style_notes_shared_pct: 50, blind_follow_pct: 75, shared_all_pct: 100, unsorted_candidates: 1 };
+test("the lights are the three numbers on the card, counts where a day can hold no note, and the blind light is amber when no set was measured", () => {
+  const metrics = { style_posts_not_shared: 2, blind_follow_pct: 75, notes_not_shared: 0, unsorted_candidates: 1 };
   assert.deepEqual(styleLights(metrics, 20), [
-    { label: "style notes shared", value: "50%", target: "at least 100%", color: "red" },
-    { label: "blind replies follow", value: "75%", target: "at least 100%", color: "red" },
-    { label: "all notes still shared", value: "100%", target: "at least 100%", color: "green" },
-    { label: "unsorted style posts", value: 1, target: "at most 0", color: "red" },
+    { label: "his style posts of the last day not in the shared text", value: 2, target: "at most 0", color: "red" },
+    { label: "blind replies follow his style notes", value: "75%", target: "at least 100%", color: "red" },
+    { label: "listed style notes the shared text lost", value: 0, target: "at most 0", color: "green" },
   ]);
   const carried = styleLights({ ...metrics, blind_follow_pct: 100, blind_carried_at: Date.UTC(2026, 10, 27, 21, 45) }, 20);
-  assert.deepEqual(carried[1], { label: "blind replies follow", value: "100%, read 2026-11-27", target: "at least 100%", color: "amber" });
+  assert.deepEqual(carried[1], { label: "blind replies follow his style notes", value: "100%, read 2026-11-27", target: "at least 100%", color: "amber" });
   const { blind_follow_pct: _blind, ...noBlind } = metrics;
-  assert.deepEqual(styleLights(noBlind, 0).map(one => [one.color, one.value]), [["red", "50%"], ["amber", "not measured"], ["amber", "not measured"], ["red", 1]]);
+  assert.deepEqual(styleLights({ ...noBlind, style_posts_not_shared: 0 }, 0).map(one => [one.color, one.value]), [["green", 0], ["amber", "not measured"], ["amber", "not measured"]]);
 });

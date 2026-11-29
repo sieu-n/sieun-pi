@@ -388,14 +388,15 @@ test("the helper writes n, the real agents it measured, beside its metrics", () 
 });
 
 test("the lights are the four numbers on the card, amber for one that was not measured or that an earlier run read", () => {
-  const metrics = { agents_on_ideal_pct: 94.1, corrections_captured_pct: 100, recall_right_pct: 98, skills_drift: 2 };
+  const metrics = { agents_on_ideal_pct: 94.1, corrections_captured_pct: 100, corrections_due: 27, recall_right_pct: 98, skills_drift: 2 };
   assert.deepEqual(memoryLights(metrics, 17), [
     { label: "agents on their ideal memory", value: "94.1%", target: "at least 100%", color: "red" },
-    { label: "corrections saved", value: "100%", target: "at least 100%", color: "green" },
+    { label: "his corrections saved in memory", value: "100%", target: "at least 100%", color: "green" },
     { label: "recall answers right", value: "98%", target: "at least 100%", color: "red" },
-    { label: "skills drift items", value: 2, target: "at most 0", color: "red" },
+    { label: "skill folders the skills check lists", value: 2, target: "at most 0", color: "red" },
   ]);
-  const carried = memoryLights({ corrections_captured_pct: 100, recall_right_pct: 100, recall_carried_at: Date.UTC(2026, 10, 28, 22, 31) }, 17);
+  const carried = memoryLights({ corrections_captured_pct: 100, corrections_due: 3, recall_right_pct: 100, recall_carried_at: Date.UTC(2026, 10, 28, 22, 31) }, 17);
   assert.deepEqual(carried.map(one => [one.color, one.value]), [["amber", "not measured"], ["green", "100%"], ["amber", "100%, read 2026-11-28"], ["amber", "not measured"]]);
-  assert.deepEqual(memoryLights({ agents_on_ideal_pct: 100, corrections_captured_pct: 100 }, 0).map(one => one.color), ["amber", "amber", "amber", "amber"]);
+  assert.deepEqual(memoryLights({ ...metrics, corrections_due: 0 }, 17)[1], { label: "his corrections saved in memory", value: "not measured", target: "at least 100%", color: "amber" }, "no correction was due, so the share is over nothing");
+  assert.deepEqual(memoryLights({ agents_on_ideal_pct: 100, corrections_captured_pct: 100, corrections_due: 2 }, 0).map(one => one.color), ["amber", "amber", "amber", "amber"]);
 });

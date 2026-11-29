@@ -108,17 +108,17 @@ const pct = (part: number, whole: number): number => (whole ? Math.round((1000 *
 
 /**
  * The duty's lights from its metrics: the share of the `agents` measured whose store is on its ideal (the headline), the share of due
- * corrections their stores name, the share of recall answers right and the skills drift items. A light is amber when its number was not
- * measured: no agent or no ideal file, a skills check that failed, or no recall answer, where it shows the share an earlier run read
- * (`recall_carried_at`) when one did.
+ * corrections their stores name, the share of recall answers right and the items the skills check lists. A light is amber when its number
+ * was not measured: no agent or no ideal file, no correction due (`corrections_due` 0), a skills check that failed, or no recall answer,
+ * where it shows the share an earlier run read (`recall_carried_at`) when one did.
  */
 export function memoryLights(metrics: Readonly<Record<string, number>>, agents: number): Light[] {
   const recall = light("recall answers right", metrics.recall_right_pct, ">=", 100, "%");
   return [
     light("agents on their ideal memory", metrics.agents_on_ideal_pct, ">=", 100, "%", agents),
-    light("corrections saved", metrics.corrections_captured_pct, ">=", 100, "%", agents),
+    light("his corrections saved in memory", metrics.corrections_captured_pct, ">=", 100, "%", agents && metrics.corrections_due),
     metrics.recall_carried_at === undefined ? recall : carriedLight(recall, metrics.recall_carried_at),
-    light("skills drift items", metrics.skills_drift, "<=", 0),
+    light("skill folders the skills check lists", metrics.skills_drift, "<=", 0),
   ];
 }
 

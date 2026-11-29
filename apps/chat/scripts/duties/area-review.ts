@@ -7,7 +7,8 @@
  * The review itself is the duty job's work, and the output's `area_review` item says what it covers. The helper gives that job what a
  * person would read first:
  *   corrections_unsaved, the headline: the owner's corrections in force (corrections ledger) made in this agent's rooms, whose id the agent's
- *     own memory store names nowhere, so the same frustration can come back (target 0). Each one is flagged with its rule.
+ *     own memory store names nowhere, so the same frustration can come back (target 0). Each one is flagged with its rule, and
+ *     corrections_read counts the corrections of its rooms the run read.
  *   owner_posts_24h: the owner's posts of the last 24 h in the agent's DM, or naming the agent in its rooms, that the agent has not answered
  *     (`answeredBy`). Each of his posts is flagged with its text and its state, answered with the reply's post id or not, and
  *     owner_posts_answered_24h counts the answered ones.
@@ -92,7 +93,8 @@ export function areaReview(input: {
   const { agent, now } = input;
   const day = new Date(now).toISOString().slice(0, 10);
   const memoryText = Object.entries(input.memory).map(([id, e]) => `${id} ${e.title ?? ""} ${e.content ?? ""}`).join("\n");
-  const unsaved = agentCorrections(input.corrections, agent.name).filter(c => !new RegExp(`\\b${c.id}\\b`).test(memoryText));
+  const made = agentCorrections(input.corrections, agent.name);
+  const unsaved = made.filter(c => !new RegExp(`\\b${c.id}\\b`).test(memoryText));
   const ownerPosts = input.posts.filter(p => p.author === "owner" && !p.testSend && typeof p.at === "number" && now - p.at <= DAY_MS &&
     (p.room === agent.room || (p.mentions ?? []).includes(agent.id)));
   const answers = new Map(ownerPosts.map(p => [`${p.room}/${p.id}`, answeredBy(p, input.posts, agent.id)]));
@@ -119,6 +121,7 @@ export function areaReview(input: {
   return {
     metrics: {
       corrections_unsaved: unsaved.length,
+      corrections_read: made.length,
       owner_posts_24h: unanswered.length,
       owner_posts_answered_24h: ownerPosts.length - unanswered.length,
       wiki_pages_touched_24h: input.folderTimes.filter(f => now - f.mtimeMs <= DAY_MS && /\.(html|md)$/.test(f.path)).length,
@@ -190,8 +193,12 @@ export async function remoteFolder(server: string, agent: { id: string; host?: s
   return { memory, folderTimes };
 }
 
-/** The review's one light, its headline: the owner's corrections the agent's memory names nowhere; amber when its folder was not read. */
-const unsavedLight = (metrics: Readonly<Record<string, number>>): Light => light("corrections not in memory", metrics.corrections_unsaved, "<=", 0);
+/**
+ * The review's one light, its headline: the owner's corrections the agent's memory names nowhere. It is amber when its folder was not read
+ * and when the ledger holds no correction from the agent's rooms (`corrections_read` 0): on 11-30 enrichment researcher's light read 0 and
+ * green over 0 of the 254 corrections in force.
+ */
+const unsavedLight = (metrics: Readonly<Record<string, number>>): Light => light("corrections not in memory", metrics.corrections_unsaved, "<=", 0, "", metrics.corrections_read);
 
 /**
  * The review with its folder read: the measure, with its light and `n`, the memory entries and folder files it read. When the agent's box
