@@ -140,20 +140,29 @@ def tier_label(creds):
     return f"{sub} {multiplier}" if multiplier else sub
 
 
-def fetch_usage(provider, account, token, started):
-    """(windows, extra index fields) from one usage read with `token`."""
+def fetch_usage(provider, account, token, started, resets=False):
+    """(windows, extra index fields, body) from one usage read with `token`. With `resets`, a Claude read also
+    asks for the account's banked resets in the same request (limit_resets.usage_request): Anthropic's edge
+    answers a second request to the usage path within seconds with a 429, so the read and the reset check
+    cannot be two requests (11-29: the reset check after each of the owner's 10 refresh clicks on the healthy
+    claude-virev1 failed, and 6 of his 8 reads did)."""
     if provider == "anthropic":
-        body = get_json(CLAUDE_USAGE_URL + "?" + urllib.parse.urlencode({"at_wall": 1, "skip_spend": 1}),
-                        {"Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20"})
+        if resets:
+            from . import limit_resets
+            params, client = limit_resets.usage_request()
+        else:
+            params, client = {}, {}
+        body = get_json(CLAUDE_USAGE_URL + "?" + urllib.parse.urlencode({"at_wall": 1, "skip_spend": 1, **params}),
+                        {"Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20", **client})
         tier = tier_label(base.KeychainAdapter(account.cred.service).read() or {})
-        return claude_windows(body, started), {"tier": tier} if tier else {}
+        return claude_windows(body, started), {"tier": tier} if tier else {}, body
     headers = {"Authorization": f"Bearer {token}", "User-Agent": "codex-cli", "ChatGPT-Account-Id": account.id}
     body = get_json(CODEX_USAGE_URL, headers)
     extra = {k: body[v] for k, v in (("email", "email"), ("tier", "plan_type")) if isinstance(body.get(v), str)}
     models = codex_models(headers)
     if models:
         extra["models"] = models
-    return codex_windows(body, started), extra
+    return codex_windows(body, started), extra, body
 
 
 def codex_models(headers):
@@ -173,7 +182,8 @@ def read_account(provider, account, cfg, manual=False):
     """Read one account's usage and save it in the index. Returns
     {"ok": True, "usage_at"} or {"ok": False, "reason", "retry_at"}. A `manual` read, which a person asked for,
     sends the request even while a rate limit the endpoint set earlier runs (owner, #sw-factory-build p249, 11-28:
-    "don't reject this manual refreshes"), and logs one `usage_manual_read` line with the time it was sent."""
+    "don't reject this manual refreshes"), logs one `usage_manual_read` line with the time it was sent, and saves
+    the Claude account's banked resets from the same answer."""
     now = time.time()
     record = next((r for r in base.read_index(provider)["accounts"] if r["id"] == account.id), None)
     if record is None:
@@ -183,16 +193,16 @@ def read_account(provider, account, cfg, manual=False):
         return {"ok": False, "reason": f"the usage endpoint rate limited this account, next read in "
                                        f"{max(1, round((retry_at - now) / 60))}m", "retry_at": round(retry_at)}
     started = int(now * 1000)
-    change, outcome = None, None
+    change, outcome, body = None, None, None
     try:
         token, _ = vending.credential_for(account, cfg)
         try:
-            windows, extra = fetch_usage(provider, account, token, started)
+            windows, extra, body = fetch_usage(provider, account, token, started, resets=manual)
         except TokenRejected:
             # A revoked grant leaves an access token that still looks live (fhnyq29tw5, 10-22: 58 h left,
             # 401 on every read). Refreshing it either marks a dead grant needsReauth or reads again.
             token, _ = vending.credential_for(account, cfg, rejected=token)
-            windows, extra = fetch_usage(provider, account, token, started)
+            windows, extra, body = fetch_usage(provider, account, token, started, resets=manual)
 
         def change(rec):
             rec["lastProbeAt"] = started
@@ -208,14 +218,22 @@ def read_account(provider, account, cfg, manual=False):
     except RateLimited as e:
         until = e.retry_at
         reason = f"{PROVIDER_NAME[provider]} rate limited usage reads (429)"
-
-        def change(rec):
-            rec["lastProbeAt"] = started
-            rec["lastReadError"] = reason
-            if until:
-                rec["usageRetryAt"] = int(until * 1000)
-            return True
-        outcome = {"ok": False, "reason": reason, "retry_at": round(until) if until else None}
+        landed = (record.get("lastUsageAt") or 0) / 1000
+        if not until and landed and landed >= (record.get("lastProbeAt") or 0) / 1000:
+            # A 429 with no wait is the edge's answer to a read that follows another within seconds (11-29:
+            # claude-virev1 read 200 at 16:39:03 and 429 with Retry-After 0 at 16:39:30). The account's last
+            # read landed, so its numbers stand and the row keeps them.
+            age = now - landed
+            outcome = {"ok": False, "retry_at": None, "reason": f"{PROVIDER_NAME[provider]} rate limited this read "
+                       f"{f'{max(1, round(age))} s' if age < 90 else registry.fmt_dur(age)} after the last one, whose numbers stand (429)"}
+        else:
+            def change(rec):
+                rec["lastProbeAt"] = started
+                rec["lastReadError"] = reason
+                if until:
+                    rec["usageRetryAt"] = int(until * 1000)
+                return True
+            outcome = {"ok": False, "reason": reason, "retry_at": round(until) if until else None}
     except Exception as e:
         # A dead grant is a sign-out: base.GrantDead names the token endpoint's code first ("invalid_grant: ...").
         reason = (f"signed out: {PROVIDER_NAME[provider]} refused the sign-in ({str(e).split(':')[0]})"
@@ -229,9 +247,13 @@ def read_account(provider, account, cfg, manual=False):
     if manual:
         base.log("usage_manual_read", provider=provider, account=account.label, sent_at=round(started / 1000, 1),
                  ok=outcome["ok"], reason=outcome.get("reason"), retry_at=outcome.get("retry_at"))
-    with base.index_lock(provider):
-        if not base.update_account(provider, account.id, change):
-            return {"ok": False, "reason": "the account left the pool during the read", "retry_at": None}
+    if change is not None:
+        with base.index_lock(provider):
+            if not base.update_account(provider, account.id, change):
+                return {"ok": False, "reason": "the account left the pool during the read", "retry_at": None}
+    if manual and provider == "anthropic" and outcome["ok"]:
+        from . import limit_resets
+        limit_resets.save_from_usage(account.id, round(started / 1000), body)
     return outcome
 
 

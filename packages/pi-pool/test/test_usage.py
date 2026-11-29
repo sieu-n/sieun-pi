@@ -32,7 +32,7 @@ class Store(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         d = self.tmp.name
-        self.bodies, self.probed = {}, []
+        self.bodies, self.probed, self.resets = {}, [], []
         for patch in (
                 unittest.mock.patch.dict(base.INDEX, {"anthropic": os.path.join(d, "anthropic.json"),
                                                       "openai-codex": os.path.join(d, "openai-codex.json")}),
@@ -44,6 +44,9 @@ class Store(unittest.TestCase):
                     {"claudeAiOauth": {"subscriptionType": "max", "rateLimitTier": "default_claude_max_20x"}})),
                 unittest.mock.patch.object(vending, "credential_for", lambda a, cfg: ("token-" + a.id, "store")),
                 unittest.mock.patch.object(vending, "probe_failed_reads", self.probed.append),
+                unittest.mock.patch.object(limit_resets, "reset_user_agent", lambda: "claude-cli/9.9.9 (external, cli)"),
+                unittest.mock.patch.object(limit_resets, "save_reset_status", lambda account_id, entry: self.resets.append((account_id, entry))),
+                unittest.mock.patch.object(limit_resets, "save_reset_error", lambda account_id, at, error: self.resets.append((account_id, error))),
                 unittest.mock.patch.object(usage, "get_json", self.answer)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -155,11 +158,13 @@ class CodexReads(Store):
 class Refresh(Store):
     def setUp(self):
         super().setUp()
-        self.checked = []
-        patch = unittest.mock.patch.object(limit_resets, "check_resets",
-                                           lambda accounts, cfg: self.checked.append(sorted(a.id for a in accounts)))
-        patch.start()
-        self.addCleanup(patch.stop)
+        self.sent = []
+        answer = self.answer
+        for patch in (
+                unittest.mock.patch.object(usage, "get_json", lambda url, headers: self.sent.append((url, headers)) or answer(url, headers)),
+                unittest.mock.patch.object(limit_resets, "check_resets", lambda *a: self.fail("a refresh sends no second request"))):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def run_refresh(self, *args):
         out = io.StringIO()
@@ -191,23 +196,51 @@ class Refresh(Store):
         self.assertEqual(sorted(r["id"] for r in report["anthropic"]), ["a", "b"])
         self.assertTrue(all(r["ok"] for rows in report.values() for r in rows))
 
-    def test_a_refresh_reads_through_a_rate_limit_and_checks_the_resets_of_what_it_read(self):
+    def test_a_refresh_reads_through_a_rate_limit_and_reads_the_resets_in_the_same_request(self):
+        """11-29: a refresh sent the usage read and then the reset check to the same path, and Anthropic's edge
+        answered the second with a 429 on each of the owner's 10 clicks on the healthy claude-virev1."""
         self.bodies["token-a"] = usage.RateLimited(time.time() + 3600)
         self.read("anthropic", "a")
-        self.bodies["token-a"] = CLAUDE
+        self.bodies["token-a"] = {**CLAUDE, "cedar_ember": {"eligible": True, "grants": []}}
+        self.sent.clear()
         code, out = self.run_refresh("--json", "--provider", "anthropic", "a@x")
         self.assertEqual((code, [r["ok"] for r in json.loads(out)["providers"]["anthropic"]]), (0, [True]))
         self.assertNotIn("usageRetryAt", self.record("anthropic", "a"))
-        self.assertEqual(self.checked, [["a"]])
+        self.assertEqual(len(self.sent), 1)
+        url, headers = self.sent[0]
+        self.assertIn("cedar_ember=1", url)
+        self.assertIn("at_wall=1", url)
+        self.assertEqual(headers["User-Agent"], "claude-cli/9.9.9 (external, cli)")
+        self.assertEqual([(i, e["status"]["eligible"]) for i, e in self.resets], [("a", True)])
 
-    def test_a_background_refresh_waits_out_the_rate_limit_and_checks_no_resets(self):
+    def test_a_refresh_notes_an_answer_without_the_reset_block_as_a_failed_reset_check(self):
+        self.bodies["token-a"] = CLAUDE
+        self.run_refresh("--json", "--provider", "anthropic", "a@x")
+        self.assertEqual(self.resets, [("a", "the reset block is missing or changed shape")])
+
+    def test_a_background_refresh_waits_out_the_rate_limit_and_reads_no_resets(self):
         self.bodies["token-a"] = usage.RateLimited(time.time() + 3600)
         self.read("anthropic", "a")
         self.bodies["token-a"] = CLAUDE
+        self.sent.clear()
         code, out = self.run_refresh("--json", "--background", "--provider", "anthropic", "a@x")
         row = json.loads(out)["providers"]["anthropic"][0]
-        self.assertEqual((row["ok"], self.checked), (False, []))
+        self.assertEqual((row["ok"], self.sent, self.resets), (False, [], []))
         self.assertIn("usageRetryAt", self.record("anthropic", "a"))
+
+    def test_a_429_with_no_wait_right_after_a_good_read_keeps_that_reads_numbers_on_the_row(self):
+        """11-29 16:39: claude-virev1 read 200 at :03 and 429 with Retry-After 0 at :30."""
+        self.bodies["token-a"] = CLAUDE
+        self.read("anthropic", "a")
+        before = dict(self.record("anthropic", "a"))
+        self.bodies["token-a"] = usage.RateLimited(None)
+        out = self.read("anthropic", "a")
+        self.assertEqual((out["ok"], out["retry_at"]), (False, None))
+        self.assertRegex(out["reason"], r"^Anthropic rate limited this read \d+ s after the last one, whose numbers stand \(429\)$")
+        self.assertEqual(self.record("anthropic", "a"), before)
+        self.bodies["token-b"] = usage.RateLimited(None)
+        self.read("anthropic", "b")
+        self.assertEqual(self.record("anthropic", "b")["lastReadError"], "Anthropic rate limited usage reads (429)")
 
     def test_the_hooks_read_of_an_unsampled_account_runs_in_the_background(self):
         account = next(a for a in registry.load_index("anthropic") if a.id == "a")

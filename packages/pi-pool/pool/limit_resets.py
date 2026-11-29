@@ -220,6 +220,30 @@ def save_reset_status(account_id, entry):
         base.save_json(RESETS, cache)
 
 
+def save_reset_error(account_id, checked_at, error):
+    """Note a failed reset check next to the last good grants, which stay."""
+    with limited.pool_lock():
+        cache = base.load_json(RESETS, {}) or {}
+        cache[account_id] = {**(cache.get(account_id) or {}), "checked_at": checked_at, "error": error, "error_at": checked_at}
+        base.save_json(RESETS, cache)
+
+
+def usage_request():
+    """(query params, headers) that make a usage read also return the account's banked resets: the `cedar_ember`
+    flag and Claude Code's client name (reset_user_agent). 11-29: one GET of claude-virev4 with these and the
+    usage read's own params returned both windows and both grants."""
+    return {RESET_PROGRAM: 1}, {"User-Agent": reset_user_agent()}
+
+
+def save_from_usage(account_id, checked_at, body):
+    """Save the banked resets a usage answer asked for with usage_request carries, as a reset check of its own does."""
+    status = parse_grant_status(body.get(RESET_PROGRAM) if isinstance(body, dict) else None)
+    if status is None:
+        save_reset_error(account_id, checked_at, "the reset block is missing or changed shape")
+    else:
+        save_reset_status(account_id, {"checked_at": checked_at, "status": status})
+
+
 def reset_rows(accounts):
     """What `ls --json` shows per Claude account: the last grant read and any claim with an unknown outcome."""
     cache, claims = base.load_json(RESETS, {}) or {}, base.load_json(RESET_CLAIMS, {}) or {}
@@ -254,11 +278,7 @@ def check_resets(accounts, cfg):
         results = list(pool.map(read, accounts))
     for a, entry in results:
         if "error" in entry:
-            with limited.pool_lock():
-                cache = base.load_json(RESETS, {}) or {}
-                cache[a.id] = {**(cache.get(a.id) or {}), "checked_at": entry["checked_at"],
-                               "error": entry["error"], "error_at": entry["checked_at"]}
-                base.save_json(RESETS, cache)
+            save_reset_error(a.id, entry["checked_at"], entry["error"])
     base.log("resets_read", accounts=[a.label for a, _ in results], failed=[a.label for a, e in results if "error" in e])
     return results
 
