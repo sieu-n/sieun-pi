@@ -591,7 +591,8 @@ test("a slow wait whose server line began behind a loop stall of half the wait o
   const start = Date.UTC(2026, 10, 29, 0, 40);
   writeFileSync(join(dir, "requests", "2026-11-29.jsonl"), `${[
     // GET /api/later: 20 fast waits and one of 2,900 ms whose server line began 2,650 ms behind a stall, 9 s before the page's post.
-    ...Array.from({ length: 20 }, () => own("/api/later", 220)), own("/api/later", 2900), server("/api/later", at - 9000, 2650),
+    ...Array.from({ length: 20 }, () => own("/api/later", 220)), own("/api/later", 2900),
+    JSON.stringify({ ...JSON.parse(server("/api/later", at - 9000, 2650)), lateCpu: 2600, lateBy: "profile self: appsOwnerReads /release-1/apps/chat/server/x.ts:116 221 ms, fnv /release-1/apps/chat/web/y.ts:61 40 ms | its stack: appsOwnerReads < tick" }),
     // GET /api/hosts: its one wait of 2,400 ms has a server line with a stall of 400 ms, under half the wait.
     own("/api/hosts", 2400), server("/api/hosts", at - 9000, 400),
     // GET /api/pool: a wait of 1,800 ms whose only late server line of that path ended an hour before it.
@@ -615,7 +616,7 @@ test("a slow wait whose server line began behind a loop stall of half the wait o
   assert.match(finding(later), /so the network or the server held the wait/);
   assert.deepEqual(rows("loop_freeze"), [
     `a handler began over 300 ms behind a stall of the server's loop in 6 seconds of the window, and in 2 more within 60 s after a start of the server, which are left out; ` +
-      `the worst was 2650 ms at ${new Date(at - 9000).toISOString()} before GET /api/later; 3 of the 6 fall on second 40 of a minute`,
+      `the worst was 2650 ms at ${new Date(at - 9000).toISOString()} before GET /api/later, with 2600 ms of it on CPU in appsOwnerReads server/x.ts:116 221 ms, fnv web/y.ts:61 40 ms; 3 of the 6 fall on second 40 of a minute`,
   ]);
   assert.deepEqual(Object.keys(out.metrics).filter(key => /freeze|late/.test(key)), [], "a freeze is a flagged row, not a metric");
 });

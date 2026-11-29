@@ -32,3 +32,24 @@ test("a handler that begins while the loop still stands, or right after its stal
     stalls.stop();
   }
 });
+
+test("a fast handler behind a stall names the stall's CPU time, which its own line's stall does not hold", async () => {
+  const stalls = new LoopStalls();
+  try {
+    hold(300);
+    // The handler begins in the turn the stall ended and is done in 1 ms; its response closes a turn later, after the stall timer ran.
+    const began = performance.now();
+    assert.ok(stalls.before(began) > 200);
+    await turn(30);
+    assert.equal(stalls.worst(performance.now()).stall, 0, "a line that began after the stall carries no stall of its own");
+    const behind = stalls.behind(began);
+    assert.ok(behind && behind.lateCpu > 200, `the stall behind the handler ran ${behind?.lateCpu} ms on CPU`);
+    // A handler well after the stall began behind none, and a short stall is not named.
+    // On a loaded box an idle loop stalls by itself with little CPU, so this reads "not the 300 ms hold", not none.
+    await turn(150);
+    const later = stalls.behind(performance.now());
+    assert.ok((later?.lateCpu ?? 0) < 200, `a handler 150 ms after the stall read ${later?.lateCpu} ms of CPU behind it`);
+  } finally {
+    stalls.stop();
+  }
+});

@@ -708,7 +708,7 @@ export function serve(app: App, parts: SkillsParts = skillsParts(app.config, app
       phases.set(req, phase);
       res.once("close", () => requests.write({
         at: Date.now(), src: "server", m: method, r: routeLabel(table, method, path), p: path, ...queryOf(req.url), s: res.writableFinished ? res.statusCode : 0, ms: performance.now() - started,
-        ...phase, ...stalls.worst(started), ...(late ? { late } : {}), via: viaOf(req), ...uaOf(req),
+        ...phase, ...stalls.worst(started), ...(late ? { late, ...stalls.behind(started) } : {}), via: viaOf(req), ...uaOf(req),
       }));
     }
     void handle(app, table, req, res);

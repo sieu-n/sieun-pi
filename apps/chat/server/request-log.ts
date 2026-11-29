@@ -38,6 +38,8 @@ export interface RequestTiming {
   stallCpu?: number; stallGc?: number; stallBy?: string;
   /** On a server line, the ms the loop had stood still when the handler began (`LoopStalls.before`): the call may have waited that long before `ms` began. */
   late?: number;
+  /** On a server line whose `late` is LATE_BY_MS or more, the parts of that stall as `stallCpu`, `stallGc` and `stallBy` give them (`LoopStalls.behind`). */
+  lateCpu?: number; lateGc?: number; lateBy?: string;
   /** On a server line of GET /api/search, where its handler time went by part, with its pending count and filter size (search-engine.ts `SearchSplit`). */
   split?: Record<string, number>;
   /**
@@ -126,6 +128,25 @@ export class LoopStalls {
     return stall ? stall.ms : 0;
   }
 
+  /**
+   * The parts of the stall a handler that began at `at` began behind, once the stall timer has recorded it: the CPU ms, the GC ms and what
+   * ran. A handler behind a stall is often fast, so its line's own `stall` is empty and nothing named what held the loop: on 11-28 after
+   * 99a06e4e7 and a86e5a70a, handlers began 453 and 614 ms late at 23:56:12Z and 23:57:27Z on lines of 0.5 to 14 ms with no stall.
+   * A line asks when its response closed; a handler that began and closed in the turn the stall ended asks before the timer ran, and gets none.
+   */
+  behind(at: number): { lateCpu: number; lateGc?: number; lateBy?: string } | undefined {
+    const stall = this.stalls.findLast(each => each.end - each.ms - 20 <= at && each.end > at - LATE_MS);
+    if (!stall || stall.ms < LATE_BY_MS) return undefined;
+    const gc = this.gcIn(stall);
+    return { lateCpu: Math.round(stall.cpu), ...(gc ? { lateGc: Math.round(gc) } : {}), ...(stall.by ? { lateBy: stall.by } : {}) };
+  }
+
+  /** The GC ms inside a stall. */
+  private gcIn(stall: Stall): number {
+    const start = stall.end - stall.ms - 20;
+    return this.gc.filter(pause => pause.start < stall.end && pause.start + pause.ms > start).reduce((sum, pause) => sum + pause.ms, 0);
+  }
+
   /** The longest stall that ended after `since` (performance.now()), counting one still running now. */
   longest(since: number): number {
     return this.worst(since).stall;
@@ -143,8 +164,7 @@ export class LoopStalls {
     const ms = worst ? Math.min(worst.ms, worst.end - since) : 0;
     if (open > 50 && open >= ms) return { stall: open };
     if (!worst) return { stall: 0 };
-    const start = worst.end - worst.ms - 20;
-    const gc = this.gc.filter(pause => pause.start < worst.end && pause.start + pause.ms > start).reduce((sum, pause) => sum + pause.ms, 0);
+    const gc = this.gcIn(worst);
     return { stall: ms, stallCpu: Math.round(worst.cpu), ...(gc ? { stallGc: Math.round(gc) } : {}), ...(worst.by ? { stallBy: worst.by } : {}) };
   }
 
@@ -157,6 +177,8 @@ export class LoopStalls {
 
 /** A handler that begins this soon after a stall ended began right behind it: the stall timer and the waiting requests run in the same loop turn. */
 const LATE_MS = 50;
+/** A line names what ran in the stall its handler began behind from this length on, the `late` the speed duty's target leaves no room for (api-speed.ts). */
+export const LATE_BY_MS = 100;
 
 /** One stall: when it ended, its length and the loop thread's CPU ms in it (performance.now() ms), and the profiler's summary of it. */
 interface Stall { end: number; ms: number; cpu: number; by?: string }

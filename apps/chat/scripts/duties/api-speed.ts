@@ -251,6 +251,16 @@ const ownSlowest = (timings: readonly RequestTiming[], route: string): RequestTi
 const stoodStill = (s: RequestTiming): string => `the server's loop stood still ${Math.round(s.late ?? 0)} ms before the handler ran (the server's line at ${new Date(s.at).toISOString()})`;
 
 /**
+ * What a late line says ran in the stall before it (`lateCpu`, `lateBy`, request-log.ts `LoopStalls.behind`): the loop thread's CPU ms, and
+ * the profile's top functions without its stack. CPU far under the stall means the box gave the process no core, which no code here holds.
+ */
+function ranIn(t: RequestTiming): string {
+  if (t.lateCpu === undefined) return "";
+  const top = t.lateBy?.split(" | its stack:")[0]?.replace(/^profile self: /, "").replace(/\/\S*\/apps\/chat\//g, "");
+  return `, with ${t.lateCpu} ms of it on CPU${top ? ` in ${top}` : ""}`;
+}
+
+/**
  * A handler that began this far behind a loop stall counts as a freeze. Before 99a06e4e7 each pass of the board clock held the loop 304 to
  * 488 ms, and after it a pass held 21 to 41 ms in a replay on the live data, so a line over 300 ms is a hold that came back or a new one.
  */
@@ -518,7 +528,7 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
         kind: "loop_freeze", sig: "loop_freeze",
         excerpt: `a handler began over ${LOOP_FREEZE_MS} ms behind a stall of the server's loop in ${freezes.seconds} seconds of the window${
           freezes.afterStart ? `, and in ${freezes.afterStart} more within ${AFTER_START_MS / 1000} s after a start of the server, which are left out` : ""}; the worst was ${
-          Math.round(freezes.worst.late ?? 0)} ms at ${new Date(freezes.worst.at - freezes.worst.ms).toISOString()} before ${freezes.worst.m} ${freezes.worst.p}; ${
+          Math.round(freezes.worst.late ?? 0)} ms at ${new Date(freezes.worst.at - freezes.worst.ms).toISOString()} before ${freezes.worst.m} ${freezes.worst.p}${ranIn(freezes.worst)}; ${
           freezes.onSecond} of the ${freezes.seconds} fall on second ${freezes.second} of a minute`,
       }] : []),
       ...walkSlowest.map(s => ({ kind: "walk_slow_api", sig: `${s.src}:${s.route}`, excerpt: finding(s) })),
