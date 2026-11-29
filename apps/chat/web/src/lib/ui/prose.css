@@ -330,9 +330,9 @@
   overflow-y: hidden;
 }
 /*
- * A table or code block wider than its post scrolls sideways, and its cut edge fades out until the scroll reaches the end, so a cut word
- * reads as more to see. The fade and the sticky column's shadow follow the scroll position (scroll-driven animations), and neither shows
- * when the block fits. `--fold-mask` adds a folded code block's bottom fade.
+ * A table, code block or diagram wider than its post scrolls sideways, and its cut edge fades out until the scroll reaches the end, so a
+ * cut word or box reads as more to see. The fade and the sticky column's shadow follow the scroll position (scroll-driven animations), and
+ * neither shows when the block fits. `--fold-mask` adds a folded code block's bottom fade. `.mermaid-view` is Mermaid.svelte's scroll box.
  */
 @property --scroll-end-fade {
   syntax: "<length>";
@@ -345,12 +345,14 @@
   initial-value: 0;
 }
 .prose .table-wrap,
-.prose pre {
+.prose pre,
+.prose .mermaid-view {
   --fold-mask: linear-gradient(#000, #000);
 }
 @supports (animation-timeline: scroll()) {
   .prose .table-wrap,
-  .prose pre {
+  .prose pre,
+  .prose .mermaid-view {
     -webkit-mask-image: var(--fold-mask), linear-gradient(to left, transparent, #000 var(--scroll-end-fade));
     -webkit-mask-composite: source-in;
     mask-image: var(--fold-mask), linear-gradient(to left, transparent, #000 var(--scroll-end-fade));
