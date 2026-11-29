@@ -248,6 +248,11 @@ export function runFile(name: string): { duty: string; at: number } | null {
  * a past run's wait (`heldJobs`) and never who waits now, which `JobNow` reads live.
  */
 export const JOB_WAITS_ACCOUNT = /\b(?:still waits|still waited|is waiting) for a model account\b/;
+/**
+ * The words boards.ts `runDutyOnce` adds to the summary of a verify run that started no job because somebody holds or moves the fix step of
+ * each metric it missed. test/server/agent-boards.test.ts reads them in boards.ts.
+ */
+export const FIX_OWNED = /\bso this verify run started no job\b/;
 /** The summary of a run whose precheck exited nonzero, hit its hard stop or wrote no valid output (server/duty-run.ts `measure`). */
 export const PRECHECK_FAILED = "the precheck failed";
 /**
@@ -341,6 +346,7 @@ export interface DutyHealthRead {
  * - not_measured: the run left a metric with no value while no box was away, no outside wait was named and no open fix step of the duty
  *   waits on the owner (`ownerHeldFix`), so the card shows no number and nobody holds it.
  * - red_no_job: the duty reads missed, the run names no job, no fix step has a job at work and none waits on the owner, so nobody moves it.
+ *   A verify run that left its misses to the fix steps somebody holds or moves is no such run (`FIX_OWNED`).
  * - job_unreported: the duty's newest job ended (its after-job measure ran) and its report never reached the agent's work thread.
  * - held_by_one_job: the job its newest run names holds the duty (`heldJobs`), with HELD_RUNS runs that gave it nothing while it waited for
  *   no model account. Since 11-28 the duty runner steers such a job with each new item and replaces it past its stuck limit
@@ -402,7 +408,7 @@ export function dutySystemFaults(reads: readonly DutyHealthRead[], now = Date.no
       }
       // A fix step that waits on the owner holds both of these: no job can give the metric a value or move the number until he answers.
       const noValue = unmeasured(newest);
-      const noJob = verdict === "missed" && !held(newest) && !newest.job && !Object.values(newest.fixes ?? {}).some(fix => fix.live);
+      const noJob = verdict === "missed" && !held(newest) && !newest.job && !FIX_OWNED.test(newest.summary ?? "") && !Object.values(newest.fixes ?? {}).some(fix => fix.live);
       const wait = noValue || noJob ? ownerHeldFix(row.duty.id, steps, todos) : undefined;
       if (wait) {
         ownerWaits += 1;

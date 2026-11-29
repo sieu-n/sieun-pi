@@ -955,11 +955,16 @@ export class Boards {
     const measured = await measure({
       duty, chat: { id: chat, name: this.nameOf(chat) }, dir, trigger, previous: before.runs[dutyId] ?? [], ...(before.past?.[dutyId] ? { past: before.past[dutyId] } : {}), board: await this.board(chat),
       liveJob: job => working.has(job), boardApi: `${this.selfUrl}/api/threads/${thread}/board`, now: at, log: this.log, signal: this.stopping.signal,
-      ...(resume ? { resume: resume.launch } : {}),
+      ...(resume ? { resume: resume.launch } : {}), ...(trigger === "verify" ? { moved: await this.owners.movedFix(chat, at) } : {}),
       launched: launch => this.save(chat, Boards.pend(this.file(chat), dutyId, { mode: "run", at, trigger, launch })),
     });
     const { record, heldBy, items } = measured;
     let { brief } = measured;
+    // A verify run with no job at work starts none for misses that each have a fix step somebody holds or moves (`owned` in duty-run.ts).
+    if (!busy && measured.owned) {
+      brief = null;
+      record.summary += `; ${measured.owned}, so this verify run started no job`;
+    }
     if (busy) {
       const run = { brief, holds: heldBy.includes(busy.id), items, runs: before.runs[dutyId] ?? [], ...(measured.findingsFile ? { findingsFile: measured.findingsFile } : {}) };
       const done = await this.besideBusyJob(chat, duty, busy, record, run);

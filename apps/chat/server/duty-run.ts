@@ -368,6 +368,11 @@ export interface DutyRunResult {
   items: RunItems;
   /** The run's findings file, which lists every flagged item; an error run has none. */
   findingsFile?: string;
+  /**
+   * Set on a verify run whose brief is due only to missed metrics that each have a fix step somebody holds or moves, with those steps in
+   * words: such a run starts no job (`Boards.runDutyOnce`).
+   */
+  owned?: string;
 }
 
 /**
@@ -402,6 +407,8 @@ export async function detailItems(detail: string, dutyId: string): Promise<Flagg
 export async function measure(input: {
   duty: Duty; chat: { id: string; name: string }; dir: string; trigger: DutyTrigger; previous: readonly DutyRunRecord[]; past?: PastStreaks; board: ChatBoard | null;
   liveJob: (job: string) => boolean; boardApi: string; now?: number;
+  /** Whether somebody moves an open fix step of the chat's board (`StepOwners.movedFix`), which a verify run reads its misses with. */
+  moved?: (item: PlanItem) => boolean;
 } & PrecheckHooks): Promise<DutyRunResult> {
   const { duty, dir, trigger } = input;
   // A skipped run measured nothing, so the precheck's LAST_RUNS_FILE and the streaks read the measured runs only, as Prime's `Duties.run` does.
@@ -441,11 +448,9 @@ export async function measure(input: {
   }
   const counted = new Set(verdictMetrics(duty.metrics).map(m => m.key));
   const missed = Object.entries(record.metrics).filter(([key, result]) => !result.met && counted.has(key)).map(([key]) => key);
-  if (record.verdict === "missed") {
-    const { fixes, owners } = fixesOn(input.board, duty.id, missed, input.liveJob, Object.fromEntries(missed.map(key => [key, countedItems(key, flagged)])));
-    if (Object.keys(fixes).length) record.fixes = fixes;
-    if (Object.keys(owners).length) record.owners = owners;
-  }
+  const found = record.verdict === "missed" ? fixesOn(input.board, duty.id, missed, input.liveJob, Object.fromEntries(missed.map(key => [key, countedItems(key, flagged)]))) : undefined;
+  if (found && Object.keys(found.fixes).length) record.fixes = found.fixes;
+  if (found && Object.keys(found.owners).length) record.owners = found.owners;
   const misses: MetricStreak[] = record.verdict === "missed" ? metricStreaks([record, ...previous], input.past).filter(streak => counted.has(streak.key)) : [];
   const runNotes = [record.overrun ? `This run went over: ${overrunWords(record.overrun)}. Make the precheck faster or set its timeoutMs to what it needs.` : "",
     noN ? NO_N_LINE : "", noSample.length && !record.waitsOn ? zeroNLine(noSample) : ""].filter(Boolean).join("\n\n");
@@ -488,7 +493,14 @@ export async function measure(input: {
   const ownerHeld = ownerWait(record.fixes, missed);
   const idle = (ownerHeld !== undefined || ((record.verdict === "met" || waits) && !misses.length)) && !record.overrun && !acts;
   if (idle && ownerHeld) record.summary += `; ${ownerHeld}, so this run started no job`;
-  return { record, heldBy, items: { flagged: [...flagged, ...nSlice], missed }, ...(findingsFile ? { findingsFile } : {}), brief: idle ? null : dutyJobBrief({ duty, chat: input.chat, at: started, measure: record.verdict === "error" ? `no measure (${record.summary})` : record.summary, findings, misses, record, boardApi: input.boardApi }) };
+  // A verify run measures the land of a fix step that closed, so its misses owe a job by the push run's rule (`unheldMisses`): only a miss
+  // with no fix step that somebody holds or moves. On 11-29 API portal's d4 ran at 00:33:10Z with a job on org_operation_jumps 2, whose fix
+  // step p120 the chat's own wake for 12-01 named. The job ended at 00:33:42Z, the chat closed p94 (d4/slow_route_over_target_s, on target
+  // in that run) at 00:33:59Z, and the verify run of 00:34:00Z started a second job on the same reading.
+  const owned = trigger === "verify" && !idle && found && input.moved && !record.overrun && !acts && !unheldMisses(input.board, duty.id, missed, found, input.moved).length
+    ? [...new Set(missed.map(key => found.fixes[key]!.step))] : [];
+  return { record, heldBy, items: { flagged: [...flagged, ...nSlice], missed }, ...(findingsFile ? { findingsFile } : {}),
+    ...(owned.length ? { owned: `somebody already holds or moves fix step${owned.length === 1 ? "" : "s"} ${owned.join(" and ")}` } : {}), brief: idle ? null : dutyJobBrief({ duty, chat: input.chat, at: started, measure: record.verdict === "error" ? `no measure (${record.summary})` : record.summary, findings, misses, record, boardApi: input.boardApi }) };
 }
 
 /**

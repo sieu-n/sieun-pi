@@ -11,7 +11,7 @@ import {
   type Ask, type DutyRow,
 } from "../../scripts/duties/agent-boards.ts";
 import {
-  JOB_WAITS_ACCOUNT, NOT_MEASURED, PRECHECK_FAILED, blindChecks, dutySystemFaults, fixCloses, heldJobs, ownerHeldFix, readPastProblems, readReturns, readsOf, replay, returningProblems, returnsOf, runFile, zeroSampled,
+  FIX_OWNED, JOB_WAITS_ACCOUNT, NOT_MEASURED, PRECHECK_FAILED, blindChecks, dutySystemFaults, fixCloses, heldJobs, ownerHeldFix, readPastProblems, readReturns, readsOf, replay, returningProblems, returnsOf, runFile, zeroSampled,
   type PastProblem,
 } from "../../scripts/duties/duty-health.ts";
 import { judge, type DutyMetric } from "../../web/src/lib/api/shared/chat-duties.ts";
@@ -804,6 +804,21 @@ test("an unmeasured run whose fix step waits on the owner's open For you todo is
     assert.deepEqual([out.metrics.duty_system_faults, out.metrics.duties_not_measured, out.metrics.duties_waiting_on_owner], [1, 1, 0]);
     assert.deepEqual(out.flagged.map(flag => [flag.kind, flag.handOff]), [["system_not_measured", true]]);
   }
+});
+
+test("a verify run that started no job because somebody holds or moves each missed metric's fix step is no red duty with no job", () => {
+  // API portal's d4 after 00:34Z on 11-29 with the rule in place: p120, which the chat's own wake for 12-01 names, owns its one miss.
+  const words = [...appFile("server/boards.ts").matchAll(/`; \$\{measured\.owned\}(, so [^`]*)`/g)].map(match => match[1]!);
+  assert.equal(words.length, 1, "the ending runDutyOnce gives such a verify run");
+  assert.match(words[0]!, FIX_OWNED);
+  const summary = "customer_5xx_share_pct 0.4% (on target), org_operation_jumps 2 (target at most 0)";
+  const d4 = (ending: string): DutyRow => ({
+    duty: { id: "d4", name: "Customer API failures", status: "active", metrics: [{ key: "customer_5xx_share_pct", op: "<=", target: 1 }, { key: "org_operation_jumps", op: "<=", target: 0 }] }, paused: false,
+    runs: [{ verdict: "missed", at: NOW - HOUR, summary: `${summary}${ending}`, fixes: { org_operation_jumps: { step: "p120", live: false } } }],
+  });
+  const faults = (ending: string) => dutySystemFaults([{ agent: { id: "ag_api-portal", name: "API portal" }, duties: [d4(ending)], steps: [], todos: [], jobs: new Map() }], NOW);
+  assert.equal(faults(`; somebody already holds or moves fix step p120${words[0]}`).metrics.duty_system_faults, 0);
+  assert.deepEqual(faults("").flagged.map(flag => flag.kind), ["system_red_no_job"]);
 });
 
 test("d7's definition counts the three readings of p60 and quotes the owner's posts with their message ids", () => {
