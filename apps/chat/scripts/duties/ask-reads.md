@@ -1,0 +1,148 @@
+# What each kind of ask must read
+
+The owner wrote "HAVE A CLEAR DEFININTION OF WHICH SKILLS, WHICH TOOL CALLS (like history read) should be read for each query, and check whether that actually happens." (#1128-api-portal-v2-dev p67, mx22opdj, 11-30, c260). This file is that definition. The helper `ask-reads.ts` beside it checks real sessions against it every day, and the wiki page "What each kind of ask must read" shows it. A skill's own description tells an agent when to read the skill, so this file adds no text to any prompt.
+
+How to read a kind. The heading holds the key and the kind in plain words. The paragraph says what he asks for and where the next kind starts. The two bullets are real posts of his. The `Before the answer` line lists what the agent reads or calls before its last answer to the ask: parts split by `;` are each needed, and the names in backticks inside one part are alternatives. A name is a skill of the skill list, a tool, or a mark from the last section. The comm thread, the work thread and the jobs they start all count. A `Not firm yet` line is measured and shown but stays out of the headline. The helper's `--agents-table` prints a short table for the shared rules: for each kind only the parts that name a tool, a call or an address, with a mark's name as plain words. That table is in no prompt today. On 11-30, 18 fresh agents made every read of the past, status and number rows without it (36 of 36 asks), so a row goes into the shared rules only after a blind run shows it moves a read. The past row did move one where the agent's own notes held an out-of-date answer: 4 of 6 asks searched without the table and 6 of 6 with it at high thinking, 0 of 6 and 6 of 6 at low. A kind with the line `Not in rule 13 yet.` has no row in that table. A kind with neither line has nothing he named, and the check leaves it unmeasured. `From` gives the corrections behind the row.
+
+## ui_build: Build or change a screen
+
+He wants a screen, page, component, chart or other thing a person sees in an app made, redesigned, restyled, moved or removed. It is ui_judge when he asks only what you think of the screen, and bug when the screen looks as meant but does not work.
+
+- "make sign up screen consistent with normal virev.ai" (#1128-api-portal-v2-dev p2, 11-28)
+- "usage tab - make it like prime-agent chat: group by day/hour/minute, and make chart range selector there too and make this chart be at most top, remove useless headline" (#sw-factory-build p132, 11-22)
+
+Before the answer: the skill `virev-design`, or for sw factory's own client its part list `lib/ui/README.md`; the skill `frontend-design`; the style page `/dev/design` in a browser, or for sw factory's client its `#/ui` page; the real screen of the same kind on `virev.ai` or `localhost:5174`, or for sw factory's client on `:5184`; the real component from `components.md` or from `lib/ui/`; the skill `modern-web-guidance` before the first UI file write; the skill `frontend-implementation` before the first UI file write; before you call it done, `open the screenshot file` of your own screen.
+Not firm yet: his earlier feedback on that app with `search_messages` or `search_history`, or `the room's posts`.
+Not in rule 13 yet.
+From: c259, c256, c48, c78, c118, his p74 and p75 of 11-30.
+
+## ui_judge: Judge a screen or a design
+
+He shows or names a screen, a layout or a menu structure and wants an opinion, the reason it looks bad, or how it should be organised, with nothing built yet. It is ui_build once he says what to change, and research when the design is about data, tools or infra and no screen.
+
+- "@fable auditor what's your opinion? compared to socialcrawl, guys like this?" (#1128-api-portal-v2-dev p35, 11-29)
+- "다시 생각해봐. what is good primary section definion?" (#dev-ops-admin p20, 11-30)
+
+Before the answer: `open the screenshot file` he shows; the skill `virev-design`, or for sw factory's own client its part list `lib/ui/README.md`; the style page `/dev/design` in a browser, or for sw factory's client its `#/ui` page; the real screen of the same kind on `virev.ai` or `localhost:5174`, or for sw factory's client on `:5184`.
+Not in rule 13 yet.
+From: c259, c256, c190.
+
+## bug: Something is broken
+
+Something he uses is broken, fails, hangs or behaves wrong, and he wants the cause found and fixed. It is ui_build when the thing works but looks wrong, and number when only a figure looks wrong.
+
+- "when i enter new message in the sw factory app the cursor doesn't go down to the new message" (#sw-factory-build p181, 11-24)
+- "https://us-metal02-dev.tail0c093d.ts.net:15177/ loads forever; box seems like its lagging af. why is it 설마 이거 때문 아냐? 혹시 버그나 비효율적인 코드 있으면 확인하고 고쳐 cc @devops guy" (#api-portal-outreach p25, 11-26)
+
+Before the answer: see it the way he sees it, so `open the page in a browser` or `open the screenshot file` he sent; measure our own side with `a query, a log or an API call`.
+From: c190, c257, c127.
+
+## past: A question about the past
+
+He asks what was done, said or decided before now, when it changed, why, or who did it. It is status or setup when the answer comes from how the system is today.
+
+- "did we ever work on the landing page?" (#1128-api-portal-v2-dev p3, 11-28)
+- "no the question is the 202 shape; 원래 그냥 보내면 바로 리턴하는 모양 아니었어? - 이게 언제 바뀌었고, - 왜 (어떤 계기로) 바뀌었고, - 지금은 어떻고" (#dev-api-portal p52, 11-28)
+
+Before the answer: a history read with `search_messages` or `search_history`, or of `the room's posts`.
+From: c260, c150.
+
+## status: Is it working or done right now
+
+He asks whether something is up, done, finished, running well or used right now, or how the work is going. It is setup when he asks how it is wired or whether it is configured, and number when he asks for an amount.
+
+- "is API portal all up now btw? are ppl using it again?" (#1124-cost-management p16, 11-25)
+- "how's komodo going?" (#dev-search-general p64, 11-23)
+
+Before the answer: a look made after his post, so `open the page in a browser`, run `a query, a log or an API call`, read the board with `chat_board`, or find what was reported with `search_messages`.
+From: c190, c153, c151, c205.
+
+## number: How much, or why is this number wrong
+
+He asks for an amount (cost, usage, count, rate) or why a number is high, low or does not add up. It is status when he wants a yes or no about health with no amount, and bug when a thing fails and no figure is in question.
+
+- "why is Posthog so expensive? is it like actual traffic? or syncing between Convex - …? what?" (#1124-cost-management p50, 11-28)
+- "how much ppl use/signup/visit .. for api portal every day?" (#api-portal-outreach p1, 11-26)
+
+Before the answer: the measured number from `a query, a log or an API call`.
+From: c68, c257, c202.
+
+## setup: How is it set up, what is this, where is it
+
+He asks how something is built, configured or wired today, what a thing is, where it lives, how to open it or log in, or whether it is configured properly. It is status when he asks whether it is up or done, and research when he asks what it should be.
+
+- "씨발 이럴떄 스킬이 어떻게 됐는지 설명하라니까? what is our definitive catalog now after this update?" (#dev-search-general p14, 11-20)
+- "is there dev/staging for api portal? how does it work?" (#dev-api-portal p28, 11-26)
+
+Before the answer: the real thing, so `read the code or the config` or run `a query, a log or an API call`.
+From: c225, c132, c155, his "are you sure based on code?" (DM agent factory p48).
+
+## research: Think, research, audit or propose
+
+He wants thinking back and no change yet: an opinion on an approach, a choice between options, a design, a plan, an audit of our code, data or spending, or a comparison with other products. It is ui_judge when the subject is a screen, setup when he asks only what exists today, and doc when he mainly wants a page.
+
+- "@fable auditor how should we organize B2? think of all platforms, ingest patterns, … is folders purely a decoration? what is a common standard?" (#1124-cost-management p48, 11-28)
+- "can we use some kind of self-hosted PaaS too? research candidates like Dokploy, and how we should integrate." (#dev-search-general p51, 11-22)
+
+Before the answer: what exists and how much it is used, so `read the code or the config`, run `a query, a log or an API call`, or `search the web`.
+From: c209, c162, c253, c158.
+
+## doc: Write or fix a page
+
+He wants a document, wiki page, diagram, table or list written, rewritten or fixed as the result. It is rule when he only complains about how a page reads, and setup when a chat answer is enough.
+
+- "also Console for Convex. 이 console들 싹 모아져있는 문서 만들어봐" (#dev-app-search-prospect p29, 11-22)
+- "can you make a wiki page explaining the system? have a look at other docs & open-source-Grokbot projects" (#sw-factory-build p77, 11-20)
+
+Before the answer: the page written by `a job of its own`.
+Not firm yet: the skill `wiki`.
+From: c20, c247, c243, c245.
+
+## change: Change something that is not a screen
+
+He wants something that is not a screen changed, built, cleaned up, migrated, installed, connected, deleted, deployed or released. It is ui_build when the result is a screen, and agent when the thing changed is an agent, a duty, a skill or a prompt.
+
+- "ㅇㅇ 그래 싹 migration 하고, make sure NOTHING is outside the management of komodo (and should always be like that)" (#dev-search-general p61, 11-22)
+- "remove the concept of "local monitoring". all otel should shoot to prod. although organize shit and set ttl, … as reasonable. @devops guy @fable auditor" (#dev-crawler p31, 11-25)
+
+He named no skill and no call to make first for this kind. His lines about it say how the work runs and ends (c62, c196, c261, c238).
+
+## agent: Make or change an agent, a duty, a skill or how agents work
+
+He wants an agent created, set up, joined to a room or changed, or a duty, skill, memory, prompt or the way agents work and write set up or fixed. It is rule when he only tells the agent he is talking to how to behave, and change when the thing is product code.
+
+- "@agent factory initialize one agent specializing in CI/CD, devops part" (#komodo p1, 11-24)
+- "look, your duty is to keep watching and monitoring this. think of duty as copy pasting this prompt every day." (#dev-api-portal p25, 11-26)
+
+Not firm yet: the skill `sw-factory` or the skill `refine-harness`.
+From: c130, c84, c99, c258. He named no skill and no call for this kind; the two skills' own descriptions say they are for it.
+
+## rule: A rule, a correction or a complaint
+
+He states a rule, a preference, a correction or a complaint about how the agent acted, wrote or built, and expects it to hold from now on, with no other result asked. It takes the kind of the ask when the same post also asks for work or an answer, and agent when he asks agent factory to fix how agents behave.
+
+- "slop slop slop slop blocks of text" (#dev-api-portal p33, 11-26)
+- "ㅇㅇ 자연스럽게 조절한다면 맞아. *cap 이딴거 절대절대 코드로 bloated logic 구현하지마" (#1124-cost-management p4, 11-24)
+
+Before the answer: the rule written down with `correction_add`.
+Not firm yet: the skill `refine-harness`.
+From: c86, c81.
+
+## Where the right number lives
+
+A read that happens can still read the wrong place. On 11-30 three fresh agents at low thinking counted the folders under the agents folder and said 19 agents where 18 was right, and three others checked the Mac over ssh when he asked whether it was online in sw factory. Each line below names the read that gives the right answer.
+
+- The number of agents on sw factory is the length of the list `curl -s http://127.0.0.1:5184/api/agents` returns, which leaves out test and archived agents. The agents folder also holds `harness-keeper`, templates and each test agent's folder, so a folder count is too high.
+- Whether a box is online in sw factory is in `curl -s http://127.0.0.1:5184/api/hosts`, in that box's `relay.state`, `piHost.state` and `agentRelay.state`. An ssh to the box shows only that the box is on.
+
+## Marks
+
+A mark is what a session's transcript shows when the read happened. A skill name counts when a tool call reads its SKILL.md or one of its files, or runs `read-skill` on it, and gets the text back. A tool name counts when the tool is called. A path or address in backticks above, such as `/dev/design`, counts when a call that is no message and no job brief holds it. Every other name is listed below with the words the check looks for in a call's name, code or arguments, where `tool:read` means a call of the tool named read. The words are candidates: a miss names the read, and the agent or a person decides.
+
+- `open the screenshot file`: built in, an image came into the model's context through attach_image or a read of an image file.
+- `open the page in a browser`: aside_browser, open_tab, goto(, snapshot(, screenshot(, playwright, puppeteer
+- `a query, a log or an API call`: sqlite3, select , clickhouse, psql, convex , posthog, curl , journalctl, systemctl status, docker logs, docker ps, .log, /api/, gh run, gh api, ssh , os.listdir, glob(, wc -l, httpx, requests., urlopen, tool:search_messages, tool:search_history, tool:chat_board
+- `read the code or the config`: tool:read, rg , grep , git log, git show, git diff, git blame, cat , sed -n
+- `search the web`: websearch, aside_browser, open_tab, goto(, curl http
+- `the room's posts`: chat.sqlite, /api/search, /posts, pi-history, durable/threads, tool:read_post
+- `a job of its own`: rlm.spawn, tool:subagent

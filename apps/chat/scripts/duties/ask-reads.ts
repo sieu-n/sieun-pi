@@ -1,0 +1,1064 @@
+/**
+ * Duty helper: did the sessions that answered the owner's asks make the reads their kind of ask names (owner's words,
+ * #1128-api-portal-v2-dev p67, 11-30, c260: "HAVE A CLEAR DEFININTION OF WHICH SKILLS, WHICH TOOL CALLS (like history read) should be read
+ * for each query, and check whether that actually happens."). The definition is `ask-reads.md` beside this file: one block per kind of ask with a
+ * `Before the answer` line, and a Marks section with the words a transcript shows for each read. This file holds no second copy of the
+ * kinds, the reads or the mark words. Three things are built in: a skill name (a call that reads the skill's files and gets over 1,000
+ * characters back), a tool name (a call of that tool) and the mark whose Marks line starts with "built in" (an image came back in a tool
+ * result). A backticked name with a `/`, a `.` or a port and no Marks line is an address, which counts in any call that is no message, no job brief
+ * and no post. A port alone, such as `:5184`, counts only where a page is opened: with a path after it that is no `/api/`, or in a call that
+ * drives a browser. Any other name has no mark: the helper prints it and exits 1.
+ *
+ * What it counts, for each of his posts of the window that a real agent got (`asksOf` of open-asks.ts) and each agent the post names, or
+ * each agent it reached when it names none:
+ *   1. The kind, from one model call per post, kept in `KINDS_FILE`. A row with `hand: true` is a person's and no run overwrites it. A
+ *      verdict with a second kind and no hand row is `unsure` and stays out of the headline.
+ *   2. The sessions that worked on it: the comm thread turn the post's delivery started, the pieces of the work thread that turn's
+ *      messages started, the jobs spawned there whose brief holds the post's message id or names the post and its room, their children,
+ *      the pieces their reports started, and the pieces that posted or edited the agent's reply. A job spawned elsewhere in the work
+ *      thread whose brief holds the id is linked when it started before the last edit of the agent's reply. A job that is linked only
+ *      by its place is a candidate and is not counted.
+ *   3. Each `;` part of the kind's `Before the answer` line is done when a call before the agent's last post or edit in the ask's
+ *      thread has the mark of one of its names. A `Not firm yet` part is checked and shown and stays out of the headline.
+ * `asks_all_reads_pct` is the asks with every part done, of the asks checked. An ask is not checked when its kind names nothing firm, when a
+ * thread file is on another box, when the agent posted nothing and handed nothing on, or when the work was handed on and no answer is
+ * posted yet. Each miss is a candidate: the agent or a person reads the session before calling it a miss.
+ *
+ * Usage, from apps/chat: OUTPUT_FILE=<file> node --import tsx scripts/duties/ask-reads.ts [--hours 24 | --days 14] [--age-hours 0]
+ *   [--now <ISO time>] [--rooms <room id,...>] [--definition <file>] [--kinds <file>] [--run-file <file>] [--data-dir <dir>]
+ *   [--threads-dir <dir>] [--server <url>] [--judge-ms <ms>] [--parallel <n>] [--json]
+ * The tables for a person print to stdout and the `{n, metrics, lights, flagged}` JSON goes to OUTPUT_FILE. Without OUTPUT_FILE, `--json`
+ * prints the JSON to stdout and nothing else. `--run-file` gets every ask and agent pair with its links and parts.
+ *   --seed <B-labels.json>   loads hand-read kinds into the kinds file and exits
+ *   --agents-table           prints the table a rule 13 of config/AGENTS.md would hold and exits. No such rule is there today: a row goes
+ *                            in on the day a blind run shows it moves a read.
+ *   --page-rows              prints the definition for the wiki page as JSON, `{rows, rightSources}`, and exits
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { AgentStore, type AgentRecord, type RoomPost } from "../../server/agent-store.ts";
+import type { Light } from "../../web/src/lib/api/shared/duty.ts";
+import { light } from "./light.ts";
+import { isMain } from "./main-module.ts";
+import { ASK_AGE_MS, asksOf, type Ask, type AskJudge } from "./open-asks.ts";
+import { ASK_JUDGE_MS, ASK_PARALLEL, serverAskJudge } from "./relay-posts.ts";
+
+export const DEFINITION_FILE = join(dirname(fileURLToPath(import.meta.url)), "ask-reads.md");
+export const KINDS_FILE = join(homedir(), "work/ask-reads/kinds.json");
+const RUNS_DIR = join(homedir(), "work/ask-reads/runs");
+const SHOTS_DIR = join(homedir(), "work/p444-shots-opened");
+const LIVE_DATA_DIR = join(homedir(), ".pi/agent/chat");
+
+// ---------- the definition
+
+export interface Part { text: string; tokens: string[] }
+export interface Kind {
+  key: string; name: string; paragraph: string; posts: string[];
+  before: string | null; notFirm: string | null; from: string | null; inRule13: boolean;
+  parts: Part[]; notFirmParts: Part[];
+}
+export interface Definition { kinds: Kind[]; marks: Map<string, string[] | "built in">; rightSources: string[] }
+export type Mark =
+  | { how: "image" }
+  | { how: "skill"; skill: string }
+  | { how: "tool"; tool: string }
+  | { how: "address"; text: string }
+  | { how: "port"; text: string; browser: string[] }
+  | { how: "words"; words: string[] };
+
+const tokensOf = (text: string): string[] => [...text.matchAll(/`([^`]+)`/g)].map(m => m[1]!);
+
+const partsOf = (line: string | null): Part[] =>
+  (line ?? "").split(";").map(text => text.trim().replace(/\.$/, "")).filter(Boolean).map(text => ({ text, tokens: tokensOf(text) }));
+
+const RIGHT_SOURCES = "Where the right number lives";
+
+/**
+ * The kinds in file order, the Marks section and the bullets of the section on where the right number lives. A kind is a heading
+ * `## key: Name` whose key is lower case letters and underscores. Any other heading is no kind, and nothing in its text is checked.
+ */
+export function parseDefinition(text: string): Definition {
+  const kinds: Kind[] = [];
+  const marks = new Map<string, string[] | "built in">();
+  let rightSources: string[] = [];
+  for (const block of text.split(/^## /m).slice(1)) {
+    const [heading = "", ...lines] = block.split("\n");
+    if (heading.trim() === RIGHT_SOURCES) rightSources = lines.filter(line => line.startsWith("- ")).map(line => line.slice(2).trim());
+    if (heading.trim() === "Marks") {
+      for (const line of lines) {
+        const row = /^- `([^`]+)`: (.*)$/.exec(line);
+        if (!row) continue;
+        // A word keeps its trailing space: "select " and "ssh " are in the file to keep "selected" and "sshd" out.
+        marks.set(row[1]!, row[2]!.startsWith("built in") ? "built in" : row[2]!.split(",").map(word => word.replace(/^\s+/, "")).filter(word => word.trim()));
+      }
+      continue;
+    }
+    const head = /^([a-z_]+): (.+)$/.exec(heading.trim());
+    if (!head) continue;
+    const labelled = (label: string): string | null => lines.find(line => line.startsWith(`${label}: `))?.slice(label.length + 2).trim() ?? null;
+    const before = labelled("Before the answer");
+    const notFirm = labelled("Not firm yet");
+    kinds.push({
+      key: head[1]!, name: head[2]!,
+      paragraph: lines.find(line => line.trim() && !line.startsWith("- ") && !/^(Before the answer|Not firm yet|From): /.test(line))?.trim() ?? "",
+      posts: lines.filter(line => line.startsWith("- ")).map(line => line.slice(2).trim()),
+      before, notFirm, from: labelled("From"), inRule13: !lines.some(line => line.trim() === "Not in rule 13 yet."),
+      parts: partsOf(before), notFirmParts: partsOf(notFirm),
+    });
+  }
+  return { kinds, marks, rightSources };
+}
+
+const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The Marks line whose words say a call drives a browser. A port alone, such as `:5184`, counts by it. */
+const BROWSER_MARK = "open the page in a browser";
+
+/**
+ * What a name in a part counts by, or null when nothing can check it. A name with a Marks line counts by that line. The file writes a
+ * skill as "the skill `name`". A port alone is a colon and digits. An address holds a `/`, a `.` or a port. A tool is named as every chat
+ * tool is, in lower case with an underscore.
+ */
+export function markOf(def: Definition, part: Part, token: string): Mark | null {
+  const listed = def.marks.get(token);
+  if (listed === "built in") return { how: "image" };
+  if (listed) return { how: "words", words: listed };
+  if (new RegExp(`\\bskill \`${escaped(token)}\``).test(part.text)) return { how: "skill", skill: token };
+  if (/^:\d+$/.test(token)) { const browser = def.marks.get(BROWSER_MARK); return { how: "port", text: token, browser: Array.isArray(browser) ? browser : [] }; }
+  if (/[/.]|:\d/.test(token)) return { how: "address", text: token };
+  if (/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(token)) return { how: "tool", tool: token };
+  return null;
+}
+
+/** Every name of every part with nothing to check it by, as "kind: name". */
+export function unmarked(def: Definition): string[] {
+  return def.kinds.flatMap(kind => [...kind.parts, ...kind.notFirmParts].flatMap(part => part.tokens.filter(token => !markOf(def, part, token)).map(token => `${kind.key}: \`${token}\``)));
+}
+
+const marksOf = (def: Definition, how: "skill" | "address"): string[] =>
+  [...new Set(def.kinds.flatMap(kind => [...kind.parts, ...kind.notFirmParts].flatMap(part => part.tokens.filter(token => markOf(def, part, token)?.how === how))))];
+
+/**
+ * The table for a rule 13 of config/AGENTS.md, which that file does not hold today: one row per kind in file order, with the `;` parts
+ * of its `Before the answer` line that hold a name that is no skill, since a skill's description says when to read it. A name with a
+ * Marks line prints as plain words, and a tool or an address keeps its backticks. A kind with the line "Not in rule 13 yet." or with no
+ * such part has no row.
+ */
+export function agentsTable(def: Definition): string[] {
+  const rows = def.kinds.flatMap(kind => {
+    if (!kind.inRule13) return [];
+    const parts = kind.parts.filter(part => part.tokens.some(token => markOf(def, part, token)?.how !== "skill"));
+    if (!parts.length) return [];
+    const cell = parts.map(part => part.text.replace(/`([^`]+)`/g, (whole, token: string) => (def.marks.has(token) ? token : whole))).join("; ");
+    return [`| ${kind.name} | ${cell.replaceAll("|", "\\|")}. |`];
+  });
+  return ["| His ask | Before the answer |", "|---|---|", ...rows];
+}
+
+export const pageRows = (def: Definition): { rows: object[]; rightSources: string[] } => ({
+  rows: def.kinds.map(({ key, name, paragraph, posts, before, notFirm, from }) => ({ key, name, paragraph, posts, before, notFirm, from })),
+  rightSources: def.rightSources,
+});
+
+// ---------- one tool call and its marks
+
+export type ThreadKind = "comm" | "work" | "job";
+/** One tool call of a transcript: `text` is its code, its command or its arguments as JSON, and `result` is kept only where a rule reads it. */
+export interface Call { id: string; name: string; text: string; resultChars: number; images: number; ts: number; entry: number; resultTs?: number; result?: string }
+
+const POST_TOOLS: ReadonlySet<string> = new Set(["tell_owner", "send_message", "edit_message"]);
+const SENDS = /agent_message\.send\(|rlm\.spawn\(|rlm\.create_session\(/;
+const RUNS_TEXT = /(?:bash|run|sh|execute|executescript|query|check_output|system|popen)\(\s*[A-Za-z]{0,2}$/;
+
+/** A call's code without its triple-quoted texts, unless a shell or query call runs the text: a brief, a message or a page names skills and addresses the call never opens. */
+export function withoutTexts(code: string): string {
+  return code.replace(/('{3}|"{3})[\s\S]*?\1/g, (whole, _quote: string, at: number) => (RUNS_TEXT.test(code.slice(Math.max(0, at - 24), at)) ? whole : "''"));
+}
+
+const STRING = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/y;
+
+/** A call's code without the texts it sends: the triple-quoted texts, and every string inside the brackets of a send or a spawn. */
+export function withoutSent(code: string): string {
+  const text = withoutTexts(code);
+  let out = "";
+  let at = 0;
+  for (const send of text.matchAll(new RegExp(SENDS, "g"))) {
+    const open = send.index + send[0].length;
+    if (open < at) continue;
+    out += text.slice(at, open);
+    let depth = 1;
+    for (at = open; at < text.length && depth > 0; ) {
+      STRING.lastIndex = at;
+      const string = STRING.exec(text);
+      if (string) { out += "''"; at += string[0].length; continue; }
+      if (text[at] === "(") depth++;
+      if (text[at] === ")") depth--;
+      out += text[at++];
+    }
+  }
+  return out + text.slice(at);
+}
+
+/** Whether the call is a post or a job brief: its text is for a reader, so an address or a skill name in it is no open. */
+const isText = (call: Call): boolean => POST_TOOLS.has(call.name) || call.name === "subagent";
+
+/** What the word marks read of a call: its tool name and its code, with the texts it sends left out. */
+export function haystack(call: Call): string {
+  if (isText(call)) return call.name;
+  return `${call.name} ${withoutSent(call.text)}`;
+}
+
+const RUN_BREAK = /[\s'"`<>()[\],]+/;
+const pagePaths = (others: readonly string[]): string[] => others.filter(other => other.startsWith("/") || other.startsWith("#"));
+
+/**
+ * Whether an address is in the text. A host or a port does not count in a run that also holds a page path of the definition: `virev.ai` in
+ * a `/dev/design` URL and `:5184` in a `#/ui` URL are the style page, no real screen.
+ */
+function holdsAddress(text: string, address: string, others: readonly string[]): boolean {
+  const paths = address.startsWith("/") || address.startsWith("#") ? [] : pagePaths(others).filter(other => other !== address);
+  return text.split(RUN_BREAK).some(run => run.includes(address) && !paths.some(path => run.includes(path)));
+}
+
+/**
+ * Whether the text opens a page on the port. Every job calls the port's API, so a run with `/api/` after the port is no page. A run with
+ * a path after the port is one. A run that ends at the port, such as a base URL kept in a variable, is one only in a call that drives a
+ * browser.
+ */
+function holdsPage(text: string, port: string, drivesBrowser: boolean, others: readonly string[]): boolean {
+  const paths = pagePaths(others);
+  return text.split(RUN_BREAK).some(run => {
+    const at = run.indexOf(port);
+    if (at < 0 || /\d/.test(run[at + port.length] ?? "") || paths.some(path => run.includes(path))) return false;
+    const rest = run.slice(at + port.length);
+    if (rest.includes("/api/") || rest.endsWith("/api")) return false;
+    return rest.replace(/^\/+$/, "") ? true : drivesBrowser;
+  });
+}
+
+/** The shortest SKILL.md of the seven skills the definition named on 11-30 is 8,090 characters (virev-design), and a path error or a redirect to a file returns under 300. */
+export const SKILL_RESULT_CHARS = 1000;
+
+/** Whether the call shows the mark. `addresses` is every address of the definition, for `holdsAddress`. */
+export function callMatches(mark: Mark, call: Call, addresses: readonly string[] = []): boolean {
+  switch (mark.how) {
+    case "image": return call.images > 0;
+    case "tool": return call.name === mark.tool;
+    case "skill": {
+      if (isText(call) || call.resultChars <= SKILL_RESULT_CHARS) return false;
+      const text = withoutSent(call.text);
+      const name = `(?<![\\w-])${escaped(mark.skill)}`;
+      return new RegExp(`${name}/(?:SKILL\\.md|references/|playbooks/)|read-skill(?:\\.mjs)?["']?\\s+["']?(?:[\\w.-]+/)*${name}(?![\\w-])`).test(text);
+    }
+    case "address": return !isText(call) && holdsAddress(withoutSent(call.text), mark.text, addresses);
+    case "port": {
+      if (isText(call)) return false;
+      const text = withoutSent(call.text);
+      const hay = `${call.name} ${text}`.toLowerCase();
+      return holdsPage(text, mark.text, mark.browser.some(word => hay.includes(word.toLowerCase())), addresses);
+    }
+    case "words": {
+      const hay = haystack(call).toLowerCase();
+      return mark.words.some(word => (word.startsWith("tool:") ? call.name === word.slice(5).trim() : hay.includes(word.toLowerCase())));
+    }
+  }
+}
+
+// ---------- one pi-host thread file
+
+interface Sub { request: string | undefined; entry: number; answer: number | undefined }
+interface Input { entry: number; ts: number; from: string; text: string }
+interface Kid { conv: number; spawnAt: number | null; started: number | null; name: string | null; brief: string | null }
+interface Edit { entry: number; ts: number; room: string; post: string }
+
+interface Message { role?: string; content?: unknown; timestamp?: number; toolCallId?: string; sections?: Record<string, unknown> }
+
+const textOf = (content: unknown): string =>
+  typeof content === "string" ? content : Array.isArray(content) ? content.map(part => ((part as { type?: string; text?: string }).type === "text" ? (part as { text?: string }).text ?? "" : "")).join("\n") : "";
+
+/** One thread's sqlite file, read-only. Conversation 1 is the thread, and a job is another conversation of its work thread's file. */
+export class ThreadFile {
+  private static readonly open = new Map<string, ThreadFile | undefined>();
+  private readonly db: DatabaseSync;
+  private readonly subsBy = new Map<number, Sub[]>();
+  private readonly kidsBy = new Map<number, Kid[]>();
+  private readonly callsBy = new Map<string, Call[]>();
+  private readonly sectionsBy = new Map<number, { entry: number; skills?: string | null; repo?: string | null }[]>();
+  private readonly editsBy = new Map<number, Edit[]>();
+  private readonly entryBy = new Map<number, number | undefined>();
+  private readonly briefBy = new Map<number, string>();
+  private inputsAll?: Input[];
+  private ids?: number[];
+
+  static at(dir: string, id: string): ThreadFile | undefined {
+    const file = join(dir, `${id}.sqlite`);
+    if (!ThreadFile.open.has(file)) ThreadFile.open.set(file, existsSync(file) ? new ThreadFile(id, file) : undefined);
+    return ThreadFile.open.get(file);
+  }
+
+  private constructor(readonly id: string, file: string) {
+    this.db = new DatabaseSync(file, { readOnly: true });
+  }
+
+  /** The inputs that were placed in a conversation, by entry. `answer` is the last entry of the turn that took the input. */
+  subs(conv = 1): Sub[] {
+    let subs = this.subsBy.get(conv);
+    if (!subs) {
+      subs = (this.db.prepare("SELECT record FROM submissions WHERE conversation_id = ?").all(conv) as { record: string }[])
+        .map(row => JSON.parse(row.record) as { requestId?: string; entry?: number; answer?: number })
+        .flatMap(row => (typeof row.entry === "number" ? [{ request: row.requestId, entry: row.entry, answer: row.answer }] : []))
+        .sort((a, b) => a.entry - b.entry);
+      this.subsBy.set(conv, subs);
+    }
+    return subs;
+  }
+
+  submission(id: number): { conv: number; request: string | undefined; entry: number | undefined; answer: number | undefined } | undefined {
+    const row = this.db.prepare("SELECT conversation_id AS conv, record FROM submissions WHERE id = ?").get(id) as { conv: number; record: string } | undefined;
+    if (!row) return undefined;
+    const record = JSON.parse(row.record) as { requestId?: string; entry?: number; answer?: number };
+    return { conv: row.conv, request: record.requestId, entry: record.entry, answer: record.answer };
+  }
+
+  private lastEntry(conv: number): number {
+    return (this.db.prepare("SELECT max(id) AS id FROM entries WHERE conversation_id = ?").get(conv) as { id: number | null }).id ?? 0;
+  }
+
+  /**
+   * The part of a turn that the input at or before `entry` started: from that input's entry to the entry before the next input (`hi`), with
+   * the turn's last entry (`turnHi`). An input that arrives while the thread works is placed inside the running turn and shares its answer.
+   */
+  piece(entry: number, conv = 1): { lo: number; hi: number; turnHi: number } | undefined {
+    const subs = this.subs(conv);
+    const at = subs.findLastIndex(sub => sub.entry <= entry);
+    if (at < 0) return undefined;
+    const turnHi = subs[at]!.answer ?? this.lastEntry(conv);
+    const next = subs[at + 1]?.entry;
+    return { lo: subs[at]!.entry, hi: next !== undefined ? Math.min(turnHi, next - 1) : turnHi, turnHi };
+  }
+
+  /** The messages another thread or a job sent into conversation 1. pi-host writes `kind` first in such an entry (536 of 536 read on 11-30). */
+  inputs(): Input[] {
+    this.inputsAll ??= (this.db.prepare(
+      "SELECT id, json_extract(record, '$.data.from') AS sender, json_extract(record, '$.model[0].timestamp') AS ts, json_extract(record, '$.model[0].content[0].text') AS text " +
+      "FROM entries WHERE conversation_id = 1 AND instr(substr(record, 1, 40), '\"kind\":\"agent.message\"') > 0 ORDER BY id",
+    ).all() as { id: number; sender: string | null; ts: number | null; text: string | null }[]).map(row => ({ entry: row.id, ts: row.ts ?? 0, from: row.sender ?? "", text: row.text ?? "" }));
+    return this.inputsAll;
+  }
+
+  /** The first entry of conversation 1 at or after a time, by a binary search over its entries, whose ids rise with time. */
+  entryAt(ts: number): number | undefined {
+    if (this.entryBy.has(ts)) return this.entryBy.get(ts);
+    this.ids ??= (this.db.prepare("SELECT id FROM entries WHERE conversation_id = 1 ORDER BY id").all() as { id: number }[]).map(row => row.id);
+    const at = this.db.prepare("SELECT json_extract(record, '$.model[0].timestamp') AS ts FROM entries WHERE id = ?");
+    let lo = 0;
+    let hi = this.ids.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (((at.get(this.ids[mid]!) as { ts: number | null }).ts ?? 0) < ts) lo = mid + 1;
+      else hi = mid;
+    }
+    this.entryBy.set(ts, this.ids[lo]);
+    return this.ids[lo];
+  }
+
+  /** The tool calls of entries `lo..hi` of a conversation, each with its result, which may sit in an entry up to `resultsTo`. */
+  calls(conv: number, lo?: number, hi?: number, resultsTo = hi): Call[] {
+    const key = `${conv}:${lo}:${hi}`;
+    let calls = this.callsBy.get(key);
+    if (calls) return calls;
+    calls = [];
+    const byId = new Map<string, Call>();
+    const sql = `SELECT id, record FROM entries WHERE conversation_id = ?${lo !== undefined ? " AND id >= ?" : ""}${resultsTo !== undefined ? " AND id <= ?" : ""} ORDER BY id`;
+    const params = [conv, ...(lo !== undefined ? [lo] : []), ...(resultsTo !== undefined ? [resultsTo] : [])];
+    for (const row of this.db.prepare(sql).iterate(...params) as Iterable<{ id: number; record: string }>) {
+      for (const message of (JSON.parse(row.record) as { model?: Message[] }).model ?? []) {
+        if (message.role === "assistant" && Array.isArray(message.content) && (hi === undefined || row.id <= hi)) {
+          for (const part of message.content as { type?: string; id?: string; name?: string; arguments?: Record<string, unknown> }[]) {
+            if (part.type !== "toolCall" || !part.id || !part.name) continue;
+            const args = part.arguments ?? {};
+            const text = typeof args.code === "string" ? args.code : typeof args.command === "string" ? args.command : JSON.stringify(args);
+            const call: Call = { id: part.id, name: part.name, text, resultChars: 0, images: 0, ts: message.timestamp ?? 0, entry: row.id };
+            calls.push(call);
+            byId.set(part.id, call);
+          }
+        } else if (message.role === "toolResult" && message.toolCallId) {
+          const call = byId.get(message.toolCallId);
+          if (!call) continue;
+          const result = textOf(message.content);
+          call.resultChars = result.length;
+          call.resultTs = message.timestamp;
+          call.images = Array.isArray(message.content) ? message.content.filter(part => (part as { type?: string }).type === "image").length : 0;
+          if (call.name === "edit_message" || SENDS.test(call.text)) call.result = result;
+        }
+      }
+    }
+    this.callsBy.set(key, calls);
+    return calls;
+  }
+
+  /** The conversations `conv` spawned. The owner task of an rlm.spawn job holds its name and brief, and its id marks where in the parent it was spawned, since entries and tasks share one id counter. */
+  kids(conv: number): Kid[] {
+    let kids = this.kidsBy.get(conv);
+    if (!kids) {
+      kids = (this.db.prepare("SELECT c.id AS conv, c.owner_task_id AS task, t.record AS record FROM conversations c LEFT JOIN tasks t ON t.id = c.owner_task_id WHERE c.owner_conversation_id = ? ORDER BY c.id")
+        .all(conv) as { conv: number; task: number | null; record: string | null }[]).map(row => {
+        const task = (row.record ? JSON.parse(row.record) : {}) as { startedAt?: number; input?: { assistant?: number; name?: string; content?: unknown } };
+        return {
+          conv: row.conv, spawnAt: task.input?.assistant ?? row.task, started: task.startedAt ?? null,
+          name: task.input?.name ?? null, brief: typeof task.input?.content === "string" ? task.input.content : null,
+        };
+      });
+      this.kidsBy.set(conv, kids);
+    }
+    return kids;
+  }
+
+  /** A job's brief: the text its owner task holds, or for an older job its first user message. */
+  brief(kid: Kid): string {
+    if (kid.brief !== null) return kid.brief;
+    let brief = this.briefBy.get(kid.conv);
+    if (brief === undefined) {
+      const rows = this.db.prepare("SELECT record FROM entries WHERE conversation_id = ? ORDER BY id LIMIT 3").all(kid.conv) as { record: string }[];
+      brief = textOf(rows.flatMap(row => (JSON.parse(row.record) as { model?: Message[] }).model ?? []).find(message => message.role === "user")?.content);
+      this.briefBy.set(kid.conv, brief);
+    }
+    return brief;
+  }
+
+  /** The edit_message calls of conversation 1 that were applied, from the entry `since` on, with the post each changed. */
+  edits(since: number): Edit[] {
+    const known = this.editsBy.get(since);
+    if (known) return known;
+    const pending = new Map<string, { entry: number; ts: number }>();
+    const edits: Edit[] = [];
+    this.editsBy.set(since, edits);
+    const rows = this.db.prepare("SELECT id, record FROM entries WHERE conversation_id = 1 AND id >= ? AND instr(record, 'edit_message') > 0 ORDER BY id").iterate(since) as Iterable<{ id: number; record: string }>;
+    for (const row of rows) {
+      for (const message of (JSON.parse(row.record) as { model?: Message[] }).model ?? []) {
+        if (message.role === "assistant" && Array.isArray(message.content)) {
+          for (const part of message.content as { type?: string; id?: string; name?: string }[]) if (part.type === "toolCall" && part.name === "edit_message" && part.id) pending.set(part.id, { entry: row.id, ts: message.timestamp ?? 0 });
+        } else if (message.role === "toolResult" && message.toolCallId && pending.has(message.toolCallId)) {
+          const done = /^Edited (p\d+) in ([\w-]+)/.exec(textOf(message.content));
+          if (done) edits.push({ ...pending.get(message.toolCallId)!, post: done[1]!, room: done[2]! });
+        }
+      }
+    }
+    return edits;
+  }
+
+  /**
+   * The skill names in the conversation's stored prompt as it stood at the entry `upTo`: its `skills` and `repo-skills` sections, each as
+   * the newest system entry before that left it. A system entry starts with its message, whose role comes first, and names only the
+   * sections that changed, with null for one that was removed.
+   */
+  skillList(conv: number, upTo = Infinity): string[] | undefined {
+    let changes = this.sectionsBy.get(conv);
+    if (!changes) {
+      const text = (key: string): string => `json_extract(record, '$.model[0].sections.${key}') AS "${key}", json_type(record, '$.model[0].sections.${key}') AS "${key}Type"`;
+      changes = (this.db.prepare(`SELECT id, ${text("skills")}, ${text("repo-skills")} FROM entries WHERE conversation_id = ? AND instr(substr(record, 1, 60), '"role":"system"') > 0 ORDER BY id`)
+        .all(conv) as Record<string, string | number | null>[]).map(row => ({
+        entry: row.id as number,
+        ...(row.skillsType ? { skills: row.skills as string | null } : {}),
+        ...(row["repo-skillsType"] ? { repo: row["repo-skills"] as string | null } : {}),
+      }));
+      this.sectionsBy.set(conv, changes);
+    }
+    let skills: string | null | undefined;
+    let repo: string | null | undefined;
+    for (const change of changes) {
+      if (change.entry > upTo && skills !== undefined) break;
+      if ("skills" in change) skills = change.skills;
+      if ("repo" in change) repo = change.repo;
+    }
+    return typeof skills === "string" ? [...`${skills}\n${repo ?? ""}`.matchAll(/<name>(.*?)<\/name>/g)].map(m => m[1]!) : undefined;
+  }
+}
+
+// ---------- the link from one ask and one agent to its sessions
+
+export interface Piece { thread: ThreadFile; kind: "comm" | "work"; conv: number; lo: number; hi: number; turnHi: number; how: string }
+export interface Job { thread: ThreadFile; conv: number; name: string; how: string }
+export interface Link {
+  state: "linked" | "not_on_box" | "not_delivered";
+  note?: string;
+  pieces: Piece[]; jobs: Job[];
+  /** Jobs linked only by where they were spawned: listed, never counted. */
+  candidates: { conv: number; name: string; how: string }[];
+  handedOn: boolean;
+}
+
+/** The id agents quote for his post, such as mx210zk0: base 36 of the time its input entered the agent's comm thread (`RoomPost.inputs`). */
+export const messageId = (post: RoomPost, thread: string): string | undefined => post.inputs?.find(input => input.thread === thread)?.at.toString(36);
+
+const runsOf = (text: string): string[] => {
+  const body = text.startsWith("[agent-message") && text.includes("\n\n") ? text.slice(text.indexOf("\n\n") + 2) : text;
+  return (body.match(/[^'"\\\n{}`]{30,}/g) ?? []).map(run => run.trim().slice(0, 30)).filter(run => run.length === 30).slice(0, 3);
+};
+
+/** A send with no id and no matching words takes the first arrival up to 60 s after its result: the 185 sends that printed an id arrived 0.3 s after it at the median. */
+const FORWARD_LAG_MS = 60_000;
+
+/**
+ * The work thread entries that hold a message the comm turn sent. Exact when the send's result prints its `agentmsg_<id>`, which the work
+ * thread keeps as the input's request id. Else one of the next six arrivals from this comm thread whose opening words are in the send's
+ * code: on 11-30 that picked the same arrival as the id for 176 of the 185 sends that printed one. Else the first arrival within
+ * FORWARD_LAG_MS. A later arrival from the comm thread that holds the ask's message id, up to the reply's last edit, is a second forward.
+ */
+function forwards(comm: Piece, work: ThreadFile, msg: string | undefined, replyEnd: number | undefined): { entry: number | undefined; how: string }[] {
+  const arrivals = work.inputs().filter(input => input.from === comm.thread.id);
+  const byRequest = new Map(work.subs().map(sub => [sub.request, sub.entry]));
+  const used = new Set<number>();
+  const found: { entry: number | undefined; how: string }[] = [];
+  for (const call of comm.thread.calls(comm.conv, comm.lo, comm.hi)) {
+    if (call.name !== "ipython" || !call.text.includes("agent_message.send")) continue;
+    const ids = [...(call.result ?? "").matchAll(/agentmsg_[0-9a-f-]{36}/g)].map(m => byRequest.get(`agentmsg:${m[0]}`)).filter(entry => entry !== undefined);
+    if (ids.length) {
+      for (const entry of ids) { used.add(entry); found.push({ entry, how: "the send's message id" }); }
+      continue;
+    }
+    const later = arrivals.filter(input => !used.has(input.entry) && input.ts >= call.ts);
+    let hit = later.slice(0, 6).find(input => runsOf(input.text).some(run => call.text.includes(run)));
+    let how = "the message's words in the send's code";
+    if (!hit && later[0] && later[0].ts <= (call.resultTs ?? call.ts) + FORWARD_LAG_MS && !(call.result ?? "").includes("Traceback")) {
+      hit = later[0];
+      how = "the first arrival after the send";
+    }
+    if (hit) used.add(hit.entry);
+    found.push({ entry: hit?.entry, how: hit ? how : "no arrival found" });
+  }
+  if (msg && replyEnd !== undefined) {
+    for (const input of arrivals) if (!used.has(input.entry) && input.ts <= replyEnd && input.text.includes(msg)) found.push({ entry: input.entry, how: "a later message that holds the ask's message id" });
+  }
+  return found;
+}
+
+/**
+ * How a job the work thread spawned belongs to the ask. Its brief holds the ask's message id, or names the post and the room and was
+ * spawned in the piece's turn. A job spawned in the piece whose brief does neither is a candidate: read by hand on 11-30, 0 of 3 such
+ * jobs with no post named and about 1 of 8 with another post named were the ask's.
+ */
+function jobLink(kid: Kid, brief: string, piece: Piece, ask: Ask, msg: string | undefined): string | undefined {
+  if (kid.spawnAt === null || kid.spawnAt < piece.lo || kid.spawnAt > piece.turnHi) return undefined;
+  if (msg && brief.includes(msg)) return "its brief holds the ask's message id";
+  const named = new RegExp(`\\b${ask.post.id}\\b`).test(brief) && (brief.includes(ask.room) || brief.includes(ask.roomName.replace(/^#/, "")));
+  if (named) return "its brief names the post and the room";
+  return kid.spawnAt <= piece.hi ? "candidate: spawned in the piece, its brief names neither" : undefined;
+}
+
+/** Whether a post is in the ask's thread: a DM is one thread, and a channel thread is its root, its replies and any post that names his as the one it answers. */
+const inThread = (ask: Ask, post: RoomPost): boolean =>
+  post.room === ask.room && (ask.room.startsWith("dm_") || post.answers === ask.post.id || (post.threadRoot ?? post.id) === (ask.post.threadRoot ?? ask.post.id));
+
+/** Every piece and job that worked on the ask for one agent. `windowStart` is the run's oldest time: the work thread's edits are read from there on. */
+export function linkAsk(store: AgentStore, threadsDir: string, ask: Ask, agent: AgentRecord, windowStart: number): Link {
+  const link: Link = { state: "linked", pieces: [], jobs: [], candidates: [], handedOn: false };
+  const delivery = (ask.post.deliveries ?? (ask.post.delivery ? [ask.post.delivery] : [])).find(d => d.target === agent.id && d.state === "delivered" && !d.testSend);
+  if (!delivery?.thread || delivery.submission === undefined) return { ...link, state: "not_delivered", note: "the post has no delivery to a comm thread of this agent" };
+  const commThread = ThreadFile.at(threadsDir, delivery.thread);
+  if (!commThread) return { ...link, state: "not_on_box", note: `the comm thread ${delivery.thread} is not on this box` };
+  const placed = commThread.submission(delivery.submission);
+  if (!placed || placed.request !== delivery.requestId || placed.entry === undefined) return { ...link, state: "not_delivered", note: "the delivery's input was never placed in the comm thread" };
+  const commPiece = commThread.piece(placed.entry, placed.conv);
+  if (!commPiece) return { ...link, state: "not_delivered", note: "the delivery's input has no turn" };
+  const comm: Piece = { thread: commThread, kind: "comm", conv: placed.conv, lo: placed.entry, hi: commPiece.turnHi, turnHi: commPiece.turnHi, how: "the post's delivery" };
+  const msg = messageId(ask.post, delivery.thread);
+  const seen = new Set<string>();
+  const jobs = new Map<number, Job>();
+  const candidates = new Map<number, { conv: number; name: string; how: string }>();
+  const work = ThreadFile.at(threadsDir, agent.workThread);
+
+  const add = (piece: Piece | undefined): void => {
+    if (!piece || seen.has(`${piece.thread.id}:${piece.lo}`)) return;
+    seen.add(`${piece.thread.id}:${piece.lo}`);
+    link.pieces.push(piece);
+    if (piece.kind !== "work" || !work) return;
+    for (const kid of work.kids(1)) {
+      if (kid.spawnAt === null || kid.spawnAt < piece.lo || kid.spawnAt > piece.turnHi || (kid.started ?? 0) > until) continue;
+      const how = jobLink(kid, work.brief(kid), piece, ask, msg);
+      if (!how) continue;
+      const row = { thread: work, conv: kid.conv, name: kid.name ?? `job ${kid.conv}`, how };
+      if (how.startsWith("candidate")) candidates.set(kid.conv, row);
+      else if (!jobs.has(kid.conv)) jobs.set(kid.conv, row);
+    }
+  };
+  const workPiece = (entry: number, how: string): Piece | undefined => {
+    const piece = work?.piece(entry);
+    return work && piece ? { thread: work, kind: "work", conv: 1, ...piece, how } : undefined;
+  };
+
+  // This agent's posts that name his post as the one they answer. The time of their last edit bounds the links that are made by the
+  // message id alone, since a brief or a message of a later week can quote the id of a post of his as a rule (rule 9 of config/AGENTS.md
+  // quotes mwto3ob0). With no such post yet, only the jobs spawned in a linked piece are linked.
+  const replies = store.postsOf(ask.room).filter(post => post.author === agent.id && post.answers === ask.post.id && post.deletedAt === undefined);
+  const replyEnd = replies.length ? Math.max(...replies.map(reply => reply.editedAt ?? reply.at)) : undefined;
+  const until = replyEnd ?? Infinity;
+
+  add(comm);
+  link.handedOn = commThread.calls(comm.conv, comm.lo, comm.hi).some(call => call.name === "ipython" && call.text.includes("agent_message.send"));
+  if (link.handedOn && !work) return { ...link, state: "not_on_box", note: `the work thread ${agent.workThread} is not on this box` };
+  if (work) {
+    for (const forward of forwards(comm, work, msg, replyEnd)) if (forward.entry !== undefined) add(workPiece(forward.entry, `a message from the comm turn, by ${forward.how}`));
+    if (msg && replyEnd !== undefined) for (const kid of work.kids(1)) {
+      if (kid.started !== null && kid.started >= ask.post.at && kid.started <= replyEnd && kid.brief?.includes(msg) && !jobs.has(kid.conv)) jobs.set(kid.conv, { thread: work, conv: kid.conv, name: kid.name ?? `job ${kid.conv}`, how: "its brief holds the ask's message id" });
+    }
+    for (let size = -1; size !== jobs.size;) {
+      size = jobs.size;
+      const senders = new Set([...jobs.keys()].map(conv => `${work.id}:${conv}`));
+      for (const input of work.inputs()) if (senders.has(input.from) && input.ts <= until) add(workPiece(input.entry, "a linked job's report"));
+    }
+  }
+  for (const reply of replies) {
+    const source = reply.source;
+    const thread = source && source.conversation === 1 ? (source.thread === agent.workThread ? work : source.thread === commThread.id ? commThread : undefined) : undefined;
+    const piece = thread && source ? thread.piece(source.entry) : undefined;
+    if (thread && piece) add({ thread, kind: thread === work ? "work" : "comm", conv: 1, ...piece, how: `it posted the reply ${reply.id}` });
+  }
+  const mine = new Set(replies.map(reply => reply.id));
+  for (const thread of [commThread, ...(work ? [work] : [])]) {
+    const since = thread === commThread ? comm.hi + 1 : thread.entryAt(windowStart);
+    if (since === undefined) continue;
+    for (const edit of thread.edits(thread === commThread ? 0 : since)) {
+      if (edit.room !== ask.room || !mine.has(edit.post) || edit.entry < since) continue;
+      const piece = thread.piece(edit.entry);
+      if (piece) add({ thread, kind: thread === work ? "work" : "comm", conv: 1, ...piece, how: `it edited the reply ${edit.post}` });
+    }
+  }
+  if (work) {
+    const children = (conv: number): Kid[] => work.kids(conv).flatMap(kid => [kid, ...children(kid.conv)]);
+    for (const job of [...jobs.values()]) for (const kid of children(job.conv)) if (!jobs.has(kid.conv)) jobs.set(kid.conv, { thread: work, conv: kid.conv, name: kid.name ?? `job ${kid.conv}`, how: `a child of the linked job ${job.name}` });
+  }
+  link.jobs = [...jobs.values()];
+  link.candidates = [...candidates.values()].filter(row => !jobs.has(row.conv)).map(({ conv, name, how }) => ({ conv, name, how }));
+  return link;
+}
+
+// ---------- the check of one ask and one agent
+
+export interface PartResult { part: string; firm: boolean; done: boolean; by: ThreadKind[]; with?: string }
+export type PairState = "checked" | "answer_pending" | "stood_by" | "not_measured";
+export interface PairResult {
+  agent: string; agentName: string; state: PairState; note?: string;
+  answerAt?: number; threads: { thread: string; kind: ThreadKind; conversation: number; entries?: [number, number]; name?: string; how: string }[];
+  candidates: Link["candidates"]; parts: PartResult[]; allDone: boolean; missing: string[];
+  /** Skills of the definition that a linked conversation's stored prompt does not list, by "<thread>:<conversation>". */
+  skillGaps: { thread: string; conversation: number; kind: ThreadKind; missing: string[] }[];
+  /** The linked conversations whose stored skill list was read, as "<thread>:<conversation>". */
+  skillLists: string[];
+}
+
+/** The time of each post the pieces made in the ask's thread: a tell_owner or send_message call whose post sits there, and an applied edit of a post there. */
+function postTimes(store: AgentStore, ask: Ask, link: Link): { piece: Piece; ts: number }[] {
+  const posts = new Map(store.postsOf(ask.room).map(post => [post.id, post]));
+  const byRequest = new Map(store.postsOf(ask.room).map(post => [post.requestId, post]));
+  const times: { piece: Piece; ts: number }[] = [];
+  for (const piece of link.pieces) {
+    for (const call of piece.thread.calls(piece.conv, piece.lo, piece.hi, piece.turnHi)) {
+      if (call.name === "edit_message") {
+        const done = /^Edited (p\d+) in ([\w-]+)/.exec(call.result ?? "");
+        const post = done && done[2] === ask.room ? posts.get(done[1]!) : undefined;
+        if (post && inThread(ask, post)) times.push({ piece, ts: call.ts });
+      } else if (call.name === "tell_owner" || call.name === "send_message") {
+        const post = byRequest.get(`m:${piece.thread.id}:${call.id}`);
+        if (post && inThread(ask, post)) times.push({ piece, ts: call.ts });
+      }
+    }
+  }
+  return times;
+}
+
+/** What one agent's sessions did for one ask, checked against the kind's parts. */
+export function checkPair(store: AgentStore, def: Definition, kind: Kind, ask: Ask, agent: AgentRecord, link: Link, now: number): PairResult {
+  const base = { agent: agent.id, agentName: agent.name, candidates: link.candidates, parts: [], allDone: false, missing: [], skillGaps: [], skillLists: [] } satisfies Partial<PairResult>;
+  if (link.state !== "linked") return { ...base, state: "not_measured", note: link.note, threads: [] };
+  const threads: PairResult["threads"] = [
+    ...link.pieces.map(piece => ({ thread: piece.thread.id, kind: piece.kind as ThreadKind, conversation: piece.conv, entries: [piece.lo, piece.hi] as [number, number], how: piece.how })),
+    ...link.jobs.map(job => ({ thread: job.thread.id, kind: "job" as const, conversation: job.conv, name: job.name, how: job.how })),
+  ];
+  const posted = postTimes(store, ask, link);
+  const answerAt = posted.length ? Math.max(...posted.map(row => row.ts)) : undefined;
+  const beyondFirstTurn = posted.some(row => row.piece !== link.pieces[0]);
+  // Of his asks that got an answer, 98.1% had it within ASK_AGE_MS (open-asks.ts), so a younger ask the comm turn handed on, with no post
+  // since that turn, still waits for its answer. An older one is read with the comm turn's post as the answer.
+  const waits = link.handedOn && !beyondFirstTurn && now - ask.post.at < ASK_AGE_MS;
+  const state: PairState = !posted.length && !link.handedOn ? "stood_by" : waits ? "answer_pending" : "checked";
+  const end = state === "checked" && answerAt !== undefined ? answerAt : Infinity;
+  const calls: { call: Call; kind: ThreadKind }[] = [
+    ...link.pieces.flatMap(piece => piece.thread.calls(piece.conv, piece.lo, piece.hi, piece.turnHi).map(call => ({ call, kind: piece.kind as ThreadKind }))),
+    ...link.jobs.flatMap(job => job.thread.calls(job.conv).map(call => ({ call, kind: "job" as const }))),
+  ].filter(row => row.call.ts <= end);
+  const addresses = marksOf(def, "address");
+  const parts: PartResult[] = [...kind.parts.map(part => ({ part, firm: true })), ...kind.notFirmParts.map(part => ({ part, firm: false }))].map(({ part, firm }) => {
+    const by = new Set<ThreadKind>();
+    let first: string | undefined;
+    for (const token of part.tokens) {
+      const mark = markOf(def, part, token);
+      if (!mark) continue;
+      for (const row of calls) if (callMatches(mark, row.call, addresses)) { by.add(row.kind); first ??= token; }
+    }
+    return { part: part.text, firm, done: by.size > 0, by: [...by], ...(first ? { with: first } : {}) };
+  });
+  const missing = parts.filter(part => part.firm && !part.done).map(part => part.part);
+  const skills = marksOf(def, "skill");
+  const lists = [
+    ...link.pieces.map(piece => ({ thread: piece.thread, conversation: piece.conv, kind: piece.kind as ThreadKind, upTo: piece.hi })),
+    ...link.jobs.map(job => ({ thread: job.thread, conversation: job.conv, kind: "job" as const, upTo: Infinity })),
+  ].filter((row, at, all) => all.findLastIndex(other => other.thread === row.thread && other.conversation === row.conversation) === at)
+    .flatMap(row => { const listed = row.thread.skillList(row.conversation, row.upTo); return listed ? [{ ...row, listed }] : []; });
+  const skillGaps = lists.map(row => ({ thread: row.thread.id, conversation: row.conversation, kind: row.kind, missing: skills.filter(skill => !row.listed.includes(skill)) })).filter(row => row.missing.length);
+  return { ...base, state, ...(answerAt !== undefined ? { answerAt } : {}), threads, parts, allDone: missing.length === 0, missing, skillGaps, skillLists: lists.map(row => `${row.thread.id}:${row.conversation}`) };
+}
+
+// ---------- the kind of each ask
+
+export interface KindRow { kind: string; second?: string; why: string; at: number; hand?: true }
+export interface KindFile { v: 1; kinds: Record<string, KindRow> }
+
+/**
+ * The rules of the sort that are no kind's own text, as the prompt of 11-30 had them (~/work/p454-ask-definition/B-classify-prompt.txt):
+ * its kind equalled the final hand-read label for 321 of 398 of his posts. Rules 2 and 9 now give a second kind only for an unsure post.
+ * The rules name kinds by key, and `staleRuleKeys` fails the run when the definition no longer has one of them.
+ */
+const KIND_RULES = [
+  "How to decide:",
+  "1. A short follow-up that only makes sense with the earlier posts (\"hello?\", \"and?\", \"if any\", \"each app, each environment\", \"@fable auditor what do you think?\") takes the kind of the ask it continues or repeats.",
+  "2. A post with several asks takes the kind of the main one, the ask that needs the most work.",
+  "3. A question form that is really an order (\"can you clean up environments though?\") is the kind of the order. So is a bare order such as \"setup tableplus please\" or \"여기다가도 추가해줘\": it is \"change\", \"ui_build\", \"doc\" or \"agent\" by the thing it touches, never \"setup\".",
+  "4. An answer to an agent's question (\"yes move everything\", \"ㄱㄱ\", \"yeah weekly duty sound good\") takes the kind of the work it starts.",
+  "5. \"status\" against \"setup\": a yes or no about whether something is up, done, finished, running well or used right now is \"status\". A yes or no about whether it is loaded, configured, wired a certain way, supported or possible (\"skill:unslop 이거 로드되고 있지?\", \"can Agents send new message?\", \"설마 그냥 서버 ip로 하는거야?\") is \"setup\".",
+  "6. \"past\" against the present: \"did we finish X\", \"did we migrate everything\" and \"did we fork Pi\" ask how things stand today, so they are \"status\" or \"setup\". \"past\" is only for what was done, said or decided earlier, when, why and by whom.",
+  "7. A recurring report, check or watch he wants from now on (\"daily로 ... 분석해서 알려줘\", \"keep monitoring\") is a duty, so it is \"agent\".",
+  "8. A complaint about the agent's own reply or page with nothing else asked is \"rule\", also when it is written as a question (\"does this feel like slack to you?\").",
+  "9. Give \"second\" only when the rules above still leave two kinds about equal. Most posts have none.",
+].join("\n");
+
+/** The kind keys the rules name that the definition does not have. */
+export function staleRuleKeys(def: Definition): string[] {
+  const keys = new Set([...def.kinds.map(kind => kind.key), "second", "none"]);
+  return [...new Set([...KIND_RULES.matchAll(/"([a-z_]+)"/g)].map(m => m[1]!))].filter(key => !keys.has(key));
+}
+
+/** The system prompt of the sort, built from the definition: each kind's key, name, paragraph and posts, then `none` and the rules. */
+export function kindSystem(def: Definition): string {
+  return [
+    "You sort posts that the owner (Sieun) wrote to AI agents in a Slack-like workspace. He writes in English and Korean, often mixed, short and blunt. You get one owner post, marked THE POST, and up to five posts before it in its thread, oldest first. Give THE POST one kind from the list below. The kind says what the agent has to do first, so pick by what he wants back, never by a single word in the post.",
+    "Kinds:",
+    ...def.kinds.map(kind => `- "${kind.key}": ${kind.name}. ${kind.paragraph}${kind.posts.map(post => ` Example: ${post.replace(/\s*\([^()]*\)$/, "")}`).join("")}`),
+    "- \"none\": no ask. Thanks, praise, an ack, a bare @mention, a bare image, a remark or fact with nothing to do (\"great\", \"added btw\", \"딱 이정도가 좋음\").",
+    KIND_RULES,
+    "Reply with one JSON object and nothing else:\n{\"kind\": \"<one kind>\", \"second\": \"<the other kind when two are about equal, else null>\", \"reason\": \"at most 15 words\"}",
+  ].join("\n\n");
+}
+
+const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)} […]` : text);
+
+/** What the model reads for one ask: the room, up to five posts before his in its thread, and his post. */
+export function kindPrompt(ask: Ask, posts: readonly RoomPost[], nameOf: (author: string) => string): string {
+  const root = ask.post.threadRoot ?? ask.post.id;
+  const before = posts.filter(post => post.seq < ask.post.seq && post.deletedAt === undefined && (ask.room.startsWith("dm_") || post.id === root || post.threadRoot === root)).slice(-5);
+  const line = (post: RoomPost): string => `[${post.id}] ${post.author === "owner" ? "owner" : nameOf(post.author)}:\n${clip(post.text.trim(), 600)}`;
+  return [
+    `Room: ${ask.roomName}. His post went to: ${ask.to.map(nameOf).join(", ")}.`,
+    ...(before.length ? [`Posts before THE POST:\n\n${before.map(line).join("\n\n")}`] : []),
+    `THE POST >>> [${ask.post.id}]${ask.post.images.length ? ` (with ${ask.post.images.length} image${ask.post.images.length === 1 ? "" : "s"})` : ""}:\n${clip(ask.post.text.trim(), 3000)}`,
+  ].join("\n\n");
+}
+
+/** The verdict in a model reply, or null when it names no kind of the definition. */
+export function parseKind(text: string, keys: readonly string[]): Pick<KindRow, "kind" | "second" | "why"> | null {
+  const json = /\{[\s\S]*\}/.exec(text)?.[0];
+  if (!json) return null;
+  let reply: { kind?: unknown; second?: unknown; reason?: unknown };
+  try { reply = JSON.parse(json) as typeof reply; } catch { return null; }
+  if (typeof reply.kind !== "string" || !keys.includes(reply.kind)) return null;
+  const second = typeof reply.second === "string" && keys.includes(reply.second) && reply.second !== reply.kind ? reply.second : undefined;
+  return { kind: reply.kind, ...(second ? { second } : {}), why: typeof reply.reason === "string" ? clip(reply.reason, 200) : "" };
+}
+
+export function readKindFile(file: string): KindFile {
+  if (!existsSync(file)) return { v: 1, kinds: {} };
+  const data = JSON.parse(readFileSync(file, "utf8")) as KindFile;
+  if (data?.v !== 1 || typeof data.kinds !== "object" || data.kinds === null) throw new Error(`${file} is no kind file: it needs {v: 1, kinds: {"<room>:<post>": {kind, why, at}}}.`);
+  return data;
+}
+
+function writeKindFile(file: string, fresh: Record<string, KindRow>): KindFile {
+  const now = readKindFile(file);
+  for (const [key, row] of Object.entries(fresh)) if (!now.kinds[key]?.hand || row.hand) now.kinds[key] = row;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(`${file}.tmp`, `${JSON.stringify(now, null, 1)}\n`);
+  renameSync(`${file}.tmp`, file);
+  return now;
+}
+
+/**
+ * The kind of each ask: the stored row, else one model call, `parallel` at a time until `deadline`. New rows are written over a fresh read
+ * of the file, so a hand row added while the calls ran is kept. It returns the rows and how many calls it made.
+ */
+export async function judgeKinds(asks: readonly Ask[], file: string, judge: AskJudge, opts: { def: Definition; deadline: number; parallel: number; postsOf: (room: string) => readonly RoomPost[]; nameOf: (author: string) => string }):
+  Promise<{ rows: Record<string, KindRow>; called: number; errors: string[] }> {
+  const stored = readKindFile(file).kinds;
+  const keys = [...opts.def.kinds.map(kind => kind.key), "none"];
+  const system = kindSystem(opts.def);
+  const rows: Record<string, KindRow> = {};
+  const fresh: Record<string, KindRow> = {};
+  const errors: string[] = [];
+  const queue = asks.filter(ask => { const row = stored[ask.key]; if (row && keys.includes(row.kind)) rows[ask.key] = row; return !rows[ask.key]; }).reverse();
+  let called = 0;
+  const worker = async (): Promise<void> => {
+    for (let ask = queue.shift(); ask; ask = queue.shift()) {
+      const left = opts.deadline - Date.now();
+      if (left <= 0) return;
+      called++;
+      try {
+        const reply = await judge({ system, prompt: kindPrompt(ask, opts.postsOf(ask.room), opts.nameOf) }, left);
+        const parsed = parseKind(reply, keys);
+        if (parsed) fresh[ask.key] = rows[ask.key] = { ...parsed, at: Date.now() };
+        else errors.push(`${ask.key}: the model's reply names no kind: ${JSON.stringify(reply.trim().slice(-80))}`);
+      } catch (error) {
+        errors.push(`${ask.key}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, opts.parallel) }, worker));
+  if (Object.keys(fresh).length) {
+    const now = writeKindFile(file, fresh).kinds;
+    for (const key of Object.keys(fresh)) if (now[key]?.hand) rows[key] = now[key];
+  }
+  return { rows, called, errors };
+}
+
+/** Loads hand-read labels, `{"<room>/<post>": {kind, at}}`, as hand rows. A label whose kind the definition lacks is left out and named. */
+export function seedKinds(def: Definition, labelsFile: string, kindsFile: string): { seeded: number; skipped: string[] } {
+  const keys = [...def.kinds.map(kind => kind.key), "none"];
+  const labels = JSON.parse(readFileSync(labelsFile, "utf8")) as Record<string, { kind?: string; at?: number; label_source?: string }>;
+  const fresh: Record<string, KindRow> = {};
+  const skipped: string[] = [];
+  for (const [key, label] of Object.entries(labels)) {
+    if (!label.kind || !keys.includes(label.kind)) { skipped.push(`${key}: ${label.kind}`); continue; }
+    fresh[key.replace("/", ":")] = { kind: label.kind, why: `hand label from ${labelsFile} (${label.label_source ?? "hand"})`, at: Date.now(), hand: true };
+  }
+  writeKindFile(kindsFile, fresh);
+  return { seeded: Object.keys(fresh).length, skipped };
+}
+
+// ---------- the run
+
+export interface AskResult {
+  key: string; room: string; roomName: string; post: string; at: number; text: string;
+  kind: string | null; second?: string; hand: boolean; state: "checked" | "nothing_firm" | "unsure" | "none" | "unmeasured_kind" | "no_kind" | "not_checked";
+  pairs: PairResult[];
+}
+
+/** The agents an ask is checked for: the real agents his post names, else every real agent it reached. */
+export function askedOf(ask: Ask): string[] {
+  const named = (ask.post.mentions ?? []).filter(id => ask.to.includes(id));
+  return named.length ? named : ask.to;
+}
+
+const pct = (done: number, of: number): number => (of ? Math.round((1000 * done) / of) / 10 : 0);
+const colourOf = (done: number, of: number): string => { const one = light("", pct(done, of), ">=", 100, "%", of); return one.value === "not measured" ? "not measured" : one.color; };
+const row = (cells: readonly (string | number)[]): string => `| ${cells.join(" | ")} |`;
+const table = (head: readonly string[], rows: readonly (readonly (string | number)[])[]): string[] => [row(head), row(head.map(() => "---")), ...rows.map(row)];
+
+/** The skills of the definition that linked conversations do not list in their stored prompt: one row per skill, with how many lists lack it and whose. */
+export function skillGaps(asks: readonly AskResult[], skills: readonly string[]): { rows: { skill: string; lacking: number; where: string; example: string }[]; read: number; lacking: number } {
+  const read = new Set<string>();
+  const gaps = new Map<string, { agentName: string; kind: ThreadKind; missing: string[] }>();
+  for (const ask of asks) for (const pair of ask.pairs) {
+    for (const list of pair.skillLists) read.add(list);
+    for (const gap of pair.skillGaps) gaps.set(`${gap.thread}:${gap.conversation}`, { agentName: pair.agentName, kind: gap.kind, missing: gap.missing });
+  }
+  const rows = skills.flatMap(skill => {
+    const lacking = [...gaps.entries()].filter(([, gap]) => gap.missing.includes(skill));
+    if (!lacking.length) return [];
+    const where = new Map<string, number>();
+    for (const [, gap] of lacking) where.set(`${gap.agentName} ${gap.kind}`, (where.get(`${gap.agentName} ${gap.kind}`) ?? 0) + 1);
+    return [{ skill, lacking: lacking.length, where: [...where.entries()].sort((x, y) => y[1] - x[1]).map(([name, count]) => `${name} ${count}`).join(", "), example: lacking[0]![0] }];
+  });
+  return { rows, read: read.size, lacking: gaps.size };
+}
+
+/**
+ * The screenshots an agent posted that its posting thread had not opened, from the p444 counter and the rows.json it writes. The counter
+ * took 64 s for 24 h on 11-30, and with no counter on this box the light reads not measured.
+ */
+export function shotsLight(hours: number, now: number | undefined, dir = SHOTS_DIR): { light: Light; seconds: number; rows: { agent: string; room: string; post: string; path: string; opened_by: string }[] } {
+  const label = "screenshots posted that the posting thread had not opened";
+  const script = join(dir, "count.py");
+  if (!existsSync(script)) return { light: light(label, undefined, "<=", 0), seconds: 0, rows: [] };
+  const started = Date.now();
+  const ran = spawnSync("python3", [script, "--hours", String(hours), ...(now !== undefined ? ["--now", new Date(now).toISOString()] : [])], { encoding: "utf8" });
+  const seconds = Math.round((Date.now() - started) / 1000);
+  if (ran.status !== 0 || !existsSync(join(dir, "rows.json"))) return { light: light(label, undefined, "<=", 0), seconds, rows: [] };
+  const all = (JSON.parse(readFileSync(join(dir, "rows.json"), "utf8")) as { rows: { agent_name: string; test: boolean; room_name: string; post: string; path: string; opened: string; opened_by: string }[] }).rows.filter(shot => !shot.test);
+  const unopened = all.filter(shot => shot.opened !== "a");
+  return { light: light(label, unopened.length, "<=", 0, "", all.length), seconds, rows: unopened.map(shot => ({ agent: shot.agent_name, room: shot.room_name, post: shot.post, path: shot.path, opened_by: shot.opened_by })) };
+}
+
+if (isMain(import.meta.url)) {
+  const { values } = parseArgs({ options: {
+    hours: { type: "string" }, days: { type: "string" }, "age-hours": { type: "string" }, now: { type: "string" }, rooms: { type: "string" },
+    definition: { type: "string" }, kinds: { type: "string" }, seed: { type: "string" }, "run-file": { type: "string" },
+    "data-dir": { type: "string" }, "threads-dir": { type: "string" }, server: { type: "string" }, "judge-ms": { type: "string" }, parallel: { type: "string" },
+    "agents-table": { type: "boolean" }, "page-rows": { type: "boolean" }, json: { type: "boolean" },
+  } });
+  const definitionFile = resolve(values.definition ?? DEFINITION_FILE);
+  const def = parseDefinition(readFileSync(definitionFile, "utf8"));
+  const noMark = unmarked(def);
+  if (noMark.length) {
+    process.stderr.write(`red: ${noMark.length} name${noMark.length === 1 ? "" : "s"} in ${definitionFile} that nothing can check: ${noMark.join(", ")}. Give each a line in the Marks section, or write a skill as "the skill \`name\`".\n`);
+    process.exit(1);
+  }
+  const stale = staleRuleKeys(def);
+  if (stale.length) {
+    process.stderr.write(`red: the sort's rules in ask-reads.ts name ${stale.map(key => `"${key}"`).join(", ")}, which ${definitionFile} no longer has as a kind. Change KIND_RULES to the new keys.\n`);
+    process.exit(1);
+  }
+  if (values["agents-table"]) { process.stdout.write(`${agentsTable(def).join("\n")}\n`); process.exit(0); }
+  if (values["page-rows"]) { process.stdout.write(`${JSON.stringify(pageRows(def), null, 1)}\n`); process.exit(0); }
+  const kindsFile = resolve(values.kinds ?? KINDS_FILE);
+  if (values.seed) {
+    const seeded = seedKinds(def, resolve(values.seed), kindsFile);
+    process.stdout.write(`${seeded.seeded} hand rows written to ${kindsFile}${seeded.skipped.length ? `; left out, kind not in the definition: ${seeded.skipped.join(", ")}` : ""}\n`);
+    process.exit(0);
+  }
+
+  const dir = resolve(values["data-dir"] ?? process.env.APPS_CHAT_DATA_DIR ?? LIVE_DATA_DIR);
+  const threadsDir = resolve(values["threads-dir"] ?? join(homedir(), ".prime/agent/pi-host/durable/threads"));
+  const now = values.now ? Date.parse(values.now) : Date.now();
+  if (!Number.isFinite(now)) throw new Error(`--now ${values.now} is no time; give one such as 2026-11-30T00:00:00Z.`);
+  const hours = values.days ? Number(values.days) * 24 : Number(values.hours ?? 24);
+  const ageMs = Number(values["age-hours"] ?? 0) * 3600_000;
+  const windowStart = now - ageMs - hours * 3600_000;
+  const started = Date.now();
+  const store = new AgentStore(dir);
+  const nameOf = (author: string): string => (author === "owner" ? "owner" : store.agentOf(author)?.name ?? author);
+  const asks = asksOf(store, now, { ageMs, windowMs: ageMs + hours * 3600_000, ...(values.rooms ? { rooms: values.rooms.split(",") } : {}) });
+  const live = dir === LIVE_DATA_DIR;
+  const server = values.server ?? (live ? "http://127.0.0.1:5184" : undefined);
+  const judge: AskJudge = server ? serverAskJudge(server) : async () => { throw new Error("no model server for this data dir; name one with --server"); };
+  const judged = await judgeKinds(asks, kindsFile, judge, {
+    def, deadline: started + Number(values["judge-ms"] ?? ASK_JUDGE_MS), parallel: Number(values.parallel ?? ASK_PARALLEL), postsOf: room => store.postsOf(room), nameOf,
+  });
+
+  const kindBy = new Map(def.kinds.map(kind => [kind.key, kind]));
+  const linkStarted = Date.now();
+  const results: AskResult[] = asks.map(ask => {
+    const verdict = judged.rows[ask.key];
+    const base = { key: ask.key, room: ask.room, roomName: ask.roomName, post: ask.post.id, at: ask.post.at, text: ask.post.text.slice(0, 200), hand: verdict?.hand === true, ...(verdict?.second ? { second: verdict.second } : {}) };
+    if (!verdict) return { ...base, kind: null, state: "no_kind", pairs: [] };
+    if (verdict.kind === "none") return { ...base, kind: "none", state: "none", pairs: [] };
+    if (verdict.second && !verdict.hand) return { ...base, kind: verdict.kind, state: "unsure", pairs: [] };
+    const kind = kindBy.get(verdict.kind)!;
+    if (!kind.parts.length && !kind.notFirmParts.length) return { ...base, kind: kind.key, state: "unmeasured_kind", pairs: [] };
+    const pairs = askedOf(ask).flatMap(id => {
+      const agent = store.agentOf(id);
+      return agent ? [checkPair(store, def, kind, ask, agent, linkAsk(store, threadsDir, ask, agent, windowStart), now)] : [];
+    });
+    return { ...base, kind: kind.key, state: !pairs.some(pair => pair.state === "checked") ? "not_checked" : kind.parts.length ? "checked" : "nothing_firm", pairs };
+  });
+
+  const linkSeconds = Math.round((Date.now() - linkStarted) / 1000);
+
+  const checked = results.filter(ask => ask.state === "checked");
+  const done = (ask: AskResult): boolean => ask.pairs.filter(pair => pair.state === "checked").every(pair => pair.allDone);
+  const checkedPairs = checked.flatMap(ask => ask.pairs.filter(pair => pair.state === "checked").map(pair => ({ ask, pair })));
+  const misses = checkedPairs.filter(({ pair }) => !pair.allDone);
+  const pending = results.flatMap(ask => ask.pairs.filter(pair => pair.state === "answer_pending").map(pair => ({ ask, pair })));
+  const unsure = results.filter(ask => ask.state === "unsure");
+  const unmeasured = results.filter(ask => ask.state === "unmeasured_kind" || ask.state === "nothing_firm" || ask.state === "not_checked" || ask.state === "no_kind");
+  const shownPairs = results.filter(ask => ask.state === "checked" || ask.state === "nothing_firm").flatMap(ask => ask.pairs.filter(pair => pair.state === "checked").map(pair => ({ ask, pair })));
+  const agents = [...new Map(checkedPairs.map(({ pair }) => [pair.agent, pair.agentName])).entries()];
+  const gaps = skillGaps(results, marksOf(def, "skill"));
+  const shots = shotsLight(hours, values.now ? now : undefined);
+
+  const perKind = def.kinds.map(kind => {
+    const of = checked.filter(ask => ask.kind === kind.key);
+    return { kind, listed: results.filter(ask => ask.kind === kind.key).length, of: of.length, done: of.filter(done).length };
+  });
+  const perAgent = agents.map(([id, name]) => {
+    const of = checkedPairs.filter(({ pair }) => pair.agent === id);
+    return { id, name, of: of.length, done: of.filter(({ pair }) => pair.allDone).length };
+  });
+  const perPart = def.kinds.flatMap(kind => [...kind.parts.map(part => ({ part, firm: true })), ...kind.notFirmParts.map(part => ({ part, firm: false }))].map(({ part, firm }) => {
+    const of = shownPairs.filter(({ ask }) => ask.kind === kind.key).map(({ pair }) => pair.parts.find(one => one.part === part.text && one.firm === firm)).filter(one => one !== undefined);
+    const by = (thread: ThreadKind): number => of.filter(one => one.by.includes(thread)).length;
+    return { kind: kind.key, part: part.text, firm, of: of.length, done: of.filter(one => one.done).length, comm: by("comm"), work: by("work"), job: by("job") };
+  }));
+
+  const stamp = (ms: number): string => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+  const where = (ask: AskResult, pair: PairResult): string => `${ask.roomName} ${ask.post}, ${pair.agentName}`;
+  const report = [
+    `What each kind of ask must read: his posts from ${stamp(windowStart)}Z to ${stamp(now - ageMs)}Z, checked against ${definitionFile}.`,
+    `${asks.length} posts listed, ${checked.length} asks checked, ${checked.filter(done).length} with every read done (${checked.length ? `${pct(checked.filter(done).length, checked.length)}%` : "not measured"}). ${results.filter(ask => ask.state === "none").length} posts ask nothing, ${unsure.length} are unsure, ${unmeasured.length} are not measured.`,
+    "",
+    "Per kind (asks):",
+    ...table(["kind", "posts", "asks checked", "every read done", "share", "colour"], perKind.map(({ kind, listed, of, done: n }) =>
+      [`${kind.key}: ${kind.name}`, listed, kind.parts.length ? of : kind.notFirmParts.length ? "nothing firm named" : "nothing named", of ? n : "-", of ? `${pct(n, of)}%` : "not measured", colourOf(n, of)])),
+    "",
+    "Per agent (one row per ask and agent):",
+    ...table(["agent", "checked", "every read done", "share", "colour"], perAgent.map(({ name, of, done: n }) => [name, of, n, of ? `${pct(n, of)}%` : "not measured", colourOf(n, of)])),
+    "",
+    "Per part (ask and agent pairs; comm, work and job say which thread kind made the read):",
+    ...table(["kind", "part", "firm", "checked", "done", "comm", "work", "job", "colour"], perPart.map(part =>
+      [part.kind, part.part.replaceAll("|", "/"), part.firm ? "yes" : "not yet", part.of, part.done, part.comm, part.work, part.job, colourOf(part.done, part.of)])),
+    "",
+    `Misses (${misses.length}), each a candidate to read:`,
+    ...misses.map(({ ask, pair }) => `- ${where(ask, pair)} (${ask.kind}): missing ${pair.missing.map(part => `"${part}"`).join("; ")}`),
+    "",
+    `Handed on with no answer posted yet (${pending.length}), not in the headline:`,
+    ...pending.map(({ ask, pair }) => `- ${where(ask, pair)} (${ask.kind})${pair.missing.length ? `: so far missing ${pair.missing.map(part => `"${part}"`).join("; ")}` : ": every read done so far"}`),
+    "",
+    `Unsure kinds (${unsure.length}), not in the headline; a hand row in ${kindsFile} settles one:`,
+    ...unsure.map(ask => `- ${ask.roomName} ${ask.post}: ${ask.kind} or ${ask.second}: ${ask.text.replace(/\s+/g, " ").slice(0, 120)}`),
+    "",
+    `Not measured (${unmeasured.length}): ${unmeasured.filter(ask => ask.state === "unmeasured_kind").length} of a kind that names nothing, ${unmeasured.filter(ask => ask.state === "nothing_firm").length} of a kind that names nothing firm, ${unmeasured.filter(ask => ask.state === "no_kind").length} with no kind yet, ${unmeasured.filter(ask => ask.state === "not_checked").length} where no agent's sessions could be checked:`,
+    ...unmeasured.filter(ask => ask.state === "not_checked").map(ask => `- ${ask.roomName} ${ask.post}: ${ask.pairs.map(pair => `${pair.agentName} ${pair.state.replaceAll("_", " ")}${pair.note ? ` (${pair.note})` : ""}`).join(", ")}`),
+    "",
+    `Skills in the list: ${gaps.lacking} of ${gaps.read} linked conversations have a stored skill list that lacks a skill the definition names.`,
+    ...gaps.rows.map(gap => `- ${gap.skill}: not in ${gap.lacking} lists (${gap.where}), such as ${gap.example}`),
+    "",
+    `Screenshots opened by the poster: ${shots.light.value === "not measured" ? "not measured" : `${shots.light.value} posted with no open by the posting thread`}. The p444 counter took ${shots.seconds} s for ${hours} h, and the sessions' link and check took ${linkSeconds} s.`,
+    ...shots.rows.map(shot => `- ${shot.agent}, ${shot.room} ${shot.post}: ${shot.path} (opened by ${shot.opened_by})`),
+    ...(judged.errors.length ? ["", `Kind calls that failed (${judged.errors.length}): ${judged.errors.slice(0, 3).join("; ")}`] : []),
+  ].join("\n");
+
+  const output = {
+    n: { asks_all_reads_pct: checked.length, skill_lists_lacking: gaps.read },
+    metrics: {
+      asks_all_reads_pct: pct(checked.filter(done).length, checked.length), asks_checked: checked.length, asks_missing_reads: checked.length - checked.filter(done).length,
+      asks_unsure: unsure.length, asks_unmeasured: unmeasured.length, asks_answer_pending: pending.length, kind_model_calls: judged.called,
+      skill_lists_lacking: gaps.lacking,
+    },
+    lights: [
+      light("his asks with every named read made before the answer", pct(checked.filter(done).length, checked.length), ">=", 100, "%", checked.length),
+      ...perKind.filter(({ kind }) => kind.parts.length > 0).map(({ kind, of, done: n }) => light(`${kind.name}: asks with every read made (${n} of ${of})`, pct(n, of), ">=", 100, "%", of)),
+      ...perAgent.map(({ name, of, done: n }) => light(`${name}: asks with every read made (${n} of ${of})`, pct(n, of), ">=", 100, "%", of)),
+      light("linked conversations whose skill list lacks a skill the definition names", gaps.lacking, "<=", 0, "", gaps.read),
+      shots.light,
+    ] satisfies Light[],
+    flagged: [
+      ...misses.map(({ ask, pair }) => ({
+        kind: "read_missing", at: ask.at, sig: `${ask.key}:${pair.agent}:reads`, room: ask.room, post: ask.post, agents: [pair.agent],
+        excerpt: `${where(ask, pair)}, a ${ask.kind} ask: no call before the answer shows ${pair.missing.map(part => `"${part}"`).join("; ")}. His post: ${ask.text.replace(/\s+/g, " ").slice(0, 160)}`,
+      })),
+      ...gaps.rows.map(gap => ({
+        kind: "skill_not_listed", at: now, sig: `skill-list:${gap.skill}`,
+        excerpt: `The skill ${gap.skill} is in the definition and not in the stored skill list of ${gap.lacking} linked conversations (${gap.where}), such as ${gap.example}.`,
+      })),
+    ],
+  };
+  const runFile = resolve(values["run-file"] ?? join(RUNS_DIR, `${new Date(now).toISOString().replace(/[:.]/g, "-")}.json`));
+  mkdirSync(dirname(runFile), { recursive: true });
+  writeFileSync(runFile, `${JSON.stringify({ at: now, windowStart, hours, ageHours: ageMs / 3600_000, definition: definitionFile, ...output, perKind: perKind.map(({ kind, ...rest }) => ({ kind: kind.key, name: kind.name, ...rest })), perAgent, perPart, asks: results, shots: shots.rows }, null, 1)}\n`);
+  const json = JSON.stringify(output, null, 1);
+  if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
+  process.stdout.write(values.json && !process.env.OUTPUT_FILE ? `${json}\n` : `${report}\n\nEvery pair with its links: ${runFile}\n`);
+  process.exit(0);
+}
