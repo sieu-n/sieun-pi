@@ -8,7 +8,7 @@
  * the owner's rule, 7 of 44 open steps had neither a live owner nor an open For you todo (~/work/duty-and-nudge/part3-lazy.md).
  *
  * `--part duties` is the helper of agent factory's duty "Agents keep their duties" (agent-duties.duty.json, d7); the default is d5's, "Agent
- * boards" (agent-boards.duty.json). d7 reads four things and prints one light for each:
+ * boards" (agent-boards.duty.json). d7 reads five things and prints one light for each:
  *
  * 1. Agents not keeping their duties (`agentPattern`), by the owner's c249 (#sw-factory-build p234, msg mwwklmfk, 11-26) and his ask in
  *    #dev-api-portal p27 (msg mwwk9n6k: "make sure all other agents are well behaved in terms of keeping their responsibilities"; p25:
@@ -25,6 +25,7 @@
  *    ~/work/agent-duties/returns.json, `--returns <file>`).
  * 4. Past problems a helper would still miss (duty-health.ts `blindChecks`), from the past-problems file (PAST_FILE, default
  *    ~/work/agent-duties/past-problems.json, `--past <file>`).
+ * 5. Agents whose jobs build outside their home (agent-homes.ts `agentHomes`), from the commits their jobs made in 24 h.
  *
  * Its output also lists each agent's red and amber duties (duty-health.ts `dutyColors`) and the wiki clutter of the owner's p237 (msg
  * mwwksq7v, `wikiClutter`), read from the wiki config's content root and agents mount. STATE_FILE keeps when each item was first listed,
@@ -36,6 +37,7 @@
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { gapMs, type DutyRow, type Light } from "../../web/src/lib/api/shared/duty.ts";
+import { agentHomes, homeReads } from "./agent-homes.ts";
 import { blindChecks, dutiesNotKept, dutyColors, kst, readPastProblems, readReturns, redAgain, replay, type Reading } from "./duty-health.ts";
 import { light } from "./light.ts";
 import { isMain } from "./main-module.ts";
@@ -602,12 +604,13 @@ if (isMain(import.meta.url)) {
       const again = redAgain(reads, readReturns(returnsFile), now);
       const kept = dutiesNotKept(reads, new Map((await get<{ id: string; status: string }[]>(server, "/api/jobs")).map(job => [job.id, job.status])), now);
       const colors = dutyColors(reads);
+      const homes = agentHomes(await homeReads({ server, agents, now }));
       const stateFile = process.env.STATE_FILE;
-      const listed = listedSince([...pattern.flagged, ...kept.flagged, ...again.flagged, ...blind.flagged, ...clutter.flagged], (stateFile ? readJson<{ seen?: Record<string, number> }>(stateFile)?.seen : undefined) ?? {}, now);
+      const listed = listedSince([...pattern.flagged, ...kept.flagged, ...again.flagged, ...blind.flagged, ...homes.flagged, ...clutter.flagged], (stateFile ? readJson<{ seen?: Record<string, number> }>(stateFile)?.seen : undefined) ?? {}, now);
       if (stateFile) writeFileSync(stateFile, JSON.stringify({ seen: listed.seen }));
       return {
-        lights: [pattern.light, kept.light, again.light, blind.light],
-        counts: { agents: agents.length, ...pattern.counts, ...kept.counts, ...again.counts, ...blind.counts, ...colors.counts, ...clutter.counts },
+        lights: [pattern.light, kept.light, again.light, blind.light, homes.light],
+        counts: { agents: agents.length, ...pattern.counts, ...kept.counts, ...again.counts, ...blind.counts, ...homes.counts, ...colors.counts, ...clutter.counts },
         flagged: [...listed.flagged, ...colors.flagged],
         areasFile: existsSync(areasFile) ? areasFile : null, asksFile: existsSync(asksFile) ? asksFile : null, pastFile: existsSync(pastFile) ? pastFile : null, returnsFile: existsSync(returnsFile) ? returnsFile : null,
       };
