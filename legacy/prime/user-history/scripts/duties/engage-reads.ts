@@ -53,8 +53,12 @@ const DUTY_FILE = join(dirname(fileURLToPath(import.meta.url)), "engage-reads.du
  *   run until it moves on: on 10-19 the metric read 100% while 32 open walks sat on cursor_provenance_missing. The run detail
  *   deep_walks_open_stuck counts them. An open walk that errored and started inside one cadence is retrying, so it is left out, and the
  *   deep_walks flag shows those as their own count with their codes. NOT_PAGINATION below names the codes left out of the stops.
- * - canary_ig_deaths_1h, canary_accounts_short, staging_tagged_overdue_24h, deep_walks_open_stuck, paced_busy_hour_share, paced_accts_200plus, paced_serveable_hours, best_proven_rate and source_errors are run detail:
+ * - canary_ig_deaths_1h, canary_accounts_short, staging_tagged_overdue_24h, deep_walks_open_stuck, paced_busy_hour_share, paced_accts_200plus, paced_serveable_hours, best_proven_rate, prod_proven_rate, prod_accounts_on_hand and source_errors are run detail:
  *   report() writes them to the output, the server does not judge them, and the canary_short, staging_stall and busy_hour_share flags carry them to the fix jobs.
+ * - main() also sends prod_accounts_on_hand, prod_proven_rate, prod_capacity_pages_day and the headline's target to prod otel (capacityGauges), and the Grafana
+ *   rule engage-buy-accounts-prod (auto-sns-agent apps/infra/metal/config/obs/grafana/alerting/engage-capacity.yaml) DMs the owner when on hand x proven rate is
+ *   under the target: the owner, 10-09, "send me a slack dm if i need to buy more accounts". Until 11-29 that rule fired only when backlog demand passed
+ *   capacity, so it read Normal while 26 on hand x 979 = 25,454 missed 100,000.
  * - paced_busy_hour_share keeps closed goal p229 ("Engage accounts spread their pages across the day on prod, busiest hour at most a tenth of the
  *   day", 0.074 on 10-28) as run detail, because c75 holds d1 at one headline and 3 supporting metrics. Over BUSY_HOUR_SHARE_MAX the busy_hour_share
  *   flag is a handOff, so a run whose metrics read met still starts or steers a fix job. It counts serveable hours as servedDays() does, and a day
@@ -558,6 +562,8 @@ export function report(data: EngageData, dutyMetrics: readonly DutyMetric[]): Pr
       if (windowEnd !== undefined) lastEventAt.prod_capacity_pages_day = windowEnd;
       metrics.best_proven_rate = best?.rate ?? 0;
       const onHand = onHandOf(data.accounts).length;
+      metrics.prod_accounts_on_hand = onHand;
+      if (proof) metrics.prod_proven_rate = rate;
       const need = rate ? Math.ceil(PAGES_A_DAY_GOAL / rate) : null;
       const lag = windowEnd === undefined ? ""
         : windowEnd + CAPACITY_WINDOW_MS > at ? ` This reads the window ${newestDays!.join(" and ")}, and each day leaves it ${PROOF_DAYS} days after it ends: the newest window day leaves at ${utc(windowEnd + CAPACITY_WINDOW_MS)}.`
@@ -923,6 +929,32 @@ export async function measure(query: DsQuery | null, authError: string | null, n
   return data;
 }
 
+/** The box's Alloy, which sends OTLP on to prod otel with the tier shared and the box in host.name (sieun-pi components/prime-relay/metrics-push.ts). */
+export const OTLP_METRICS_URL = "http://127.0.0.1:14318/v1/metrics";
+/** ServiceName of d1's points in otel.otel_metrics_gauge, which engage-buy-accounts-prod reads. */
+export const CAPACITY_SERVICE = "duty-engage-reads";
+
+/**
+ * The OTLP/HTTP JSON body of the numbers engage-buy-accounts-prod judges, each a gauge with world prod: the accounts on hand, the proven rate, the
+ * headline (prod_capacity_pages_day) and the headline's target from the duty file. Null when the run proved no rate or did not read the accounts,
+ * so a failed read sends nothing and the rule keeps its last state instead of reading 0 accounts.
+ */
+export function capacityGauges(metrics: Readonly<Record<string, number>>, target: number, now: number): string | null {
+  const onHand = metrics.prod_accounts_on_hand;
+  const rate = metrics.prod_proven_rate;
+  if (onHand === undefined || rate === undefined || !(rate > 0)) return null;
+  const timeUnixNano = `${BigInt(now) * 1_000_000n}`;
+  const values: [string, number][] = [
+    ["engage_d1_accounts_on_hand", onHand],
+    ["engage_d1_proven_rate_pages_day", rate],
+    ["engage_d1_target_pages_day", target],
+    ...(Number.isFinite(metrics.prod_capacity_pages_day) ? [["engage_d1_capacity_pages_day", metrics.prod_capacity_pages_day!] as [string, number]] : []),
+  ];
+  const gauge = ([name, value]: [string, number]) => ({ name, gauge: { dataPoints: [{ timeUnixNano, asDouble: value, attributes: [{ key: "world", value: { stringValue: "prod" } }] }] } });
+  return JSON.stringify({ resourceMetrics: [{ resource: { attributes: [{ key: "service.name", value: { stringValue: CAPACITY_SERVICE } }] },
+    scopeMetrics: [{ scope: { name: CAPACITY_SERVICE }, metrics: values.map(gauge) }] }] });
+}
+
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("engage-reads: OUTPUT_FILE is not set\n"); process.exit(2); }
@@ -935,6 +967,14 @@ async function main(): Promise<void> {
   const prodRead: ProdRead = query ? prodReader(query) : async () => { throw new Error("not read: no Grafana login"); };
   const result = report(await measure(query, authError, now, prodRead), dutyMetrics);
   await writeFile(output, JSON.stringify(result, null, 2) + "\n");
+  const target = dutyMetrics.find(metric => metric.key === "prod_capacity_pages_day")?.target;
+  const body = target === undefined ? null : capacityGauges(result.metrics, target, now);
+  if (body) {
+    try {
+      const answer = await fetch(OTLP_METRICS_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      if (!answer.ok) process.stderr.write(`engage-reads: capacity push: ${OTLP_METRICS_URL} answered ${answer.status}\n`);
+    } catch (error) { process.stderr.write(`engage-reads: capacity push: ${error instanceof Error ? error.message : String(error)}\n`); }
+  }
   process.stdout.write(`engage-reads: ${Object.entries(result.metrics).map(([key, value]) => `${key}=${value}`).join(" ")}\n`);
 }
 

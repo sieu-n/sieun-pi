@@ -3,7 +3,7 @@
 // them to staging, where they read on as 245 and 246 (244 waits on a re-login). Only 73 and 75, parked by hand on 10-12, were on hand and unable to read.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Account, MOVED_PREFIX, onHandOf } from "../scripts/duties/engage-reads.ts";
+import { type Account, CAPACITY_SERVICE, capacityGauges, MOVED_PREFIX, onHandOf } from "../scripts/duties/engage-reads.ts";
 
 const MOVE = `${MOVED_PREFIX}prod->staging@2026-10-18T16:54:47.557871+00:00`;
 const HAND_PARK = "fleet canary: never served a page; keep first contact out of the 1000/day canary";
@@ -29,4 +29,14 @@ test("a row parked on a refused password is not on hand, since no code logs it i
     { id: 21, status: "parked", reason: "valid jar, no live route: account_authority_changed" },
   ];
   assert.deepEqual(onHandOf(accounts).map(account => account.id), [15, 21]);
+});
+
+test("d1 sends on hand, rate and target for the buy-accounts DM, and nothing when it proved no rate (11-29: the rule read Normal at 26 x 979 < 100,000)", () => {
+  const body = capacityGauges({ prod_accounts_on_hand: 26, prod_proven_rate: 979, prod_capacity_pages_day: 21_538 }, 100_000, Date.UTC(2026, 10, 29));
+  const [resource] = JSON.parse(body!).resourceMetrics;
+  assert.equal(resource.resource.attributes[0].value.stringValue, CAPACITY_SERVICE);
+  const sent = Object.fromEntries(resource.scopeMetrics[0].metrics.map((metric: { name: string; gauge: { dataPoints: { asDouble: number }[] } }) => [metric.name, metric.gauge.dataPoints[0]!.asDouble]));
+  assert.deepEqual(sent, { engage_d1_accounts_on_hand: 26, engage_d1_proven_rate_pages_day: 979, engage_d1_target_pages_day: 100_000, engage_d1_capacity_pages_day: 21_538 });
+  assert.equal(capacityGauges({ prod_accounts_on_hand: 26 }, 100_000, 0), null, "a run with no proof sends no rate of 0");
+  assert.equal(capacityGauges({}, 100_000, 0), null, "a run that could not read the accounts sends nothing");
 });
