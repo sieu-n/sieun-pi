@@ -5,8 +5,6 @@
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { SearchResult } from "../../web/src/lib/api/types.ts";
 import { AgentStore } from "../../server/agent-store.ts";
@@ -19,7 +17,9 @@ const NOW = Date.UTC(2026, 10, 20, 3);
 let s: Running;
 let dataDir: string;
 before(async () => {
-  dataDir = mkdtempSync(join(tmpdir(), "apps-chat-test-"));
+  // A seeded answer embeds an image path under the data dir, and a search reads that path's words. The folder sits at a fixed place, so
+  // the answers do not follow TMPDIR: under the release checks' /tmp/apps-chat-release-<pid>/tmp, q=rel found that answer as one more hit.
+  dataDir = mkdtempSync("/tmp/apps-chat-test-");
   const host = new FixtureHost();
   host.wordMs = 0;
   seedFixture(host, dataDir, NOW);
