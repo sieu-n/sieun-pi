@@ -103,6 +103,26 @@ test("the keys page's rate limit line and its Ask for more link are policy notes
   assert.deepEqual(kinds(read({ texts: [text("Brand deals: contact us at hi@x.com", { data: true })] })), [], "a creator's own bio in the result view");
 });
 
+test("an Add $X to run button and a page's Balance line are flagged (p144); Run, a price and Billing's own balance are not", () => {
+  const spots = kinds(read({
+    texts: [
+      text("Add $1.00 to run", { tag: "button", control: true }),
+      text("Balance", { tag: "span", full: "Balance $0.00", color: MUTED, size: 12.5 }),
+      text("$0.00", { tag: "span" }),
+    ],
+    buttons: [{ text: "Add $4.21 and resume", cls: "btn", look: true, shared: true }],
+  }));
+  assert.deepEqual(spots.sort(), [
+    "page_balance: Balance $0.00",
+    "shortfall_button: Add $1.00 to run",
+    "shortfall_button: Add $4.21 and resume",
+  ]);
+  const fine = [text("Find emails · $0.05", { tag: "button", control: true }), text("Add funds"), text("Pay $1.00"), text("Balance after this run")];
+  assert.deepEqual(kinds(read({ texts: fine })), []);
+  const billing = classify(read({ texts: [text("Balance", { full: "Balance $12.40" })] }), "/settings/billing", "low_balance");
+  assert.deepEqual(billing, []);
+});
+
 test("railPages reads v1 and v2 rows, the explorer's queries and one page per v2 network", () => {
   const rows = "const EXPLORER = '/dashboard/explorer';\nsearch: { href: `${EXPLORER}?find=1` },\nhref: `${EXPLORER}?ask=1`,\n" +
     "page('/keys', 'API keys', icon('keys'), ['/keys', '/dashboard/keys']),\n{ href: '/dashboard', label: 'Home' },\npage('/playground/email-finder', 'Email finder', icon('email')),";

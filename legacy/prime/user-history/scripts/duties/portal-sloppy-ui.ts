@@ -50,7 +50,7 @@ const CLERK = "https://api.clerk.com/v1";
 
 export type State = "empty" | "low_balance" | "failed_call" | "after_failed_call" | "no_key";
 export type SpotKind = "raw_error" | "url_text" | "money_decimals" | "explainer_caption" | "red_box" | "off_style_button" | "off_style_card" | "policy_note"
-  | "describe_fill_box" | "empty_state_form";
+  | "describe_fill_box" | "empty_state_form" | "shortfall_button" | "page_balance";
 
 /** A color the page computed, as 0-255 channels and alpha 0-1 (the browser converts oklch and color-mix through a canvas). */
 export type Rgba = [number, number, number, number];
@@ -125,6 +125,14 @@ export const DESCRIBE_FILL: readonly RegExp[] = [
   /\bfill (?:in |out )?the form\b/i,
   /\b(?:in|with) (?:a|one) sentence\b/i,
 ];
+/** A button or line that sells the missing money in place of the action. The owner, #1128-api-portal-v2-dev p144 (mx283oow, 11-30), on
+ *  the Email finder's "Add $1.00 to run": "Add $1.00 to run 이딴거 넣지 말라니까? 클릭하면 팝업으로 유도해 즉시 결제 가능한 팝업으로". Run
+ *  stays Run, and its click opens the pay popup when the balance is short. */
+export const SHORTFALL_BUTTON = /\badd \$\s?[\d,]+(?:\.\d+)?(?:\s+\w+){0,2}\s+(?:to|and)\s+(?:run|buy|start|resume|continue|search|send|find|download|unlock)\b/i;
+/** A "Balance $0.00" line on a page. The same post: "remove bullshit text like Balance $0.00 (show in bottom-left of sidebar instead". The
+ *  balance shows once, in the rail, outside the <main> this duty reads; Billing is the one page about it. */
+export const PAGE_BALANCE = /^(?:your |api )?balance:?\s+-?\$\s?[\d,]+(?:\.\d+)?$/i;
+const BALANCE_PAGE = /^\/settings\/billing\b/;
 const NOTE_WORDS = 40;
 /** An HTTP method badge in the endpoint lists, whose red DELETE is no error state. */
 const METHOD_BADGE = /^(?:GET|POST|PUT|PATCH|DELETE)$/;
@@ -173,6 +181,8 @@ export function classify(read: PageRead, page: string, state: State, shot?: stri
     const note = words(t.full) <= NOTE_WORDS ? t.full || t.own : t.own;
     if (!t.data && POLICY_NOTE.some(re => re.test(note))) add("policy_note", note);
     if (!t.data && DESCRIBE_FILL.some(re => re.test(note))) add("describe_fill_box", note);
+    if (!t.data && SHORTFALL_BUTTON.test(note)) add("shortfall_button", note);
+    if (!t.data && !BALANCE_PAGE.test(page) && PAGE_BALANCE.test(t.full.trim())) add("page_balance", t.full);
   }
   for (const box of read.boxes) {
     if (box.text && !METHOD_BADGE.test(box.text) && (isRedPink(box.bg) || (box.borderWidth >= 1 && isRedPink(box.border)))) add("red_box", box.text);
@@ -180,6 +190,7 @@ export function classify(read: PageRead, page: string, state: State, shot?: stri
   for (const button of read.buttons) {
     if (button.look && !button.shared && button.text) add("off_style_button", button.text);
     if (DESCRIBE_FILL.some(re => re.test(button.text))) add("describe_fill_box", button.text);
+    if (SHORTFALL_BUTTON.test(button.text)) add("shortfall_button", button.text);
   }
   for (const card of read.cards) add("off_style_card", card.text);
   for (const form of read.emptyForms ?? []) add("empty_state_form", form);

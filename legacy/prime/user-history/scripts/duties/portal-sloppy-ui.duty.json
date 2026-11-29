@@ -1,6 +1,6 @@
 {
  "name": "Portal UI stays clean",
- "text": "\"these type of sloppy shitty UI. totally overhaul, remove. 철저하게 지워. make it your Duty.\" (owner, 11-29, #1128-api-portal-v2-dev p26, mx1xxorj)\nEvery signed-in page of the portal looks finished in the states a new customer hits first: $0, no API key, a refused run and an empty list.\nHe would check by clicking through the dev portal as a fresh $0 org: no raw server text, no red box for an ordinary state, no explainer caption or policy note, and buttons and cards from @virev/ui.",
+ "text": "\"these type of sloppy shitty UI. totally overhaul, remove. 철저하게 지워. make it your Duty.\" (owner, 11-29, #1128-api-portal-v2-dev p26, mx1xxorj)\nEvery signed-in page of the portal looks finished in the states a new customer hits first: $0, no API key, a refused run and an empty list.\nHe would check by clicking through the dev portal as a fresh $0 org: no raw server text, no red box for an ordinary state, no explainer caption or policy note, no \"Add $X to run\" button and no Balance line on a page (p144, mx283oow), and buttons and cards from @virev/ui.",
  "schedule": {
   "kind": "daily",
   "at": "06:33"
