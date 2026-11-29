@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { open } from "./helpers";
+import { liveHello, liveSocket, open } from "./helpers";
 
 /**
  * Reads around the live socket's open and hello. In a walk of live :5184 at a 200 ms round trip on 11-28 (work/p324-dup-reads/live/r4):
@@ -56,7 +56,7 @@ test("a room opened before the socket's hello reads over HTTP at once, not behin
   await page.waitForLoadState("networkidle");
   // The socket drops and opens again, and the new socket's hello and every answer after it are held. A read of the room now marks it
   // current, since it left after the open.
-  const reopened = page.waitForEvent("websocket");
+  const reopened = liveSocket(page);
   held.drop();
   await reopened;
   await page.waitForTimeout(500);
@@ -74,7 +74,7 @@ test("a room opened before the socket's hello reads over HTTP at once, not behin
 test("a page load reads Saved, the owner's settings and the open room's header once over HTTP, though the socket opens after", async ({ page }) => {
   const room = "ch_general";
   const seen = gets(page, ["/api/later", "/api/owner-settings", `/api/c/${room}`]);
-  const hello = page.waitForEvent("websocket").then((ws) => ws.waitForEvent("framereceived", { predicate: (f) => String(f.payload).includes('"type":"hello"') }));
+  const hello = liveHello(page);
   await open(page, `#/c/${room}`);
   await hello;
   await page.waitForTimeout(1500);

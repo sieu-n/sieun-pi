@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { open, VENT } from "./helpers";
+import { liveHello, open, VENT } from "./helpers";
 
 /**
  * The lane in client.ts that every read ahead goes through. On 11-21 the owner's POST /read, a 4 ms handler, waited 1.1 to 4.7 s behind
@@ -273,7 +273,7 @@ test("a work thread's open reads its header once", async ({ page }) => {
 test("a room the socket kept current opens with no read of its posts or header over HTTP", async ({ page }) => {
   const room = "ch_general";
   // A room opens over the socket only once the socket's hello came (live.svelte.ts `greeted`).
-  const hello = page.waitForEvent("websocket").then((ws) => ws.waitForEvent("framereceived", { predicate: (f) => String(f.payload).includes('"type":"hello"') }));
+  const hello = liveHello(page);
   await open(page, `#/c/${room}`);
   await hello;
   await page.waitForLoadState("networkidle");

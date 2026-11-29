@@ -26,6 +26,12 @@ export async function open(page: Page, hash: string, ready = "timeline"): Promis
   }
 }
 
+/** The page's next socket to /api/live. On the vite dev server a load opens vite's own socket first, which never sends a hello. */
+export const liveSocket = (page: Page) => page.waitForEvent("websocket", (ws) => new URL(ws.url()).pathname === "/api/live");
+
+export const liveHello = (page: Page) =>
+  liveSocket(page).then((ws) => ws.waitForEvent("framereceived", { predicate: (f) => String(f.payload).includes('"type":"hello"') }));
+
 /** A fresh word, so a spec's sends never match another run's on the shared fixture server. */
 export const tag = (): string => Math.random().toString(36).slice(2, 8);
 
