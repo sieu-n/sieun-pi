@@ -14,6 +14,8 @@ import { type DsQuery, sqlRows } from "./estate-reads.ts";
  *    then its status and results) and passes only on a ready job whose results answer 200. org_virev_websearch pays $0 a call.
  * 2. REFUSALS_SQL counts the refusals product.usage_events holds for HOUSE_TOOL_ORGS over the 24 h before the run. Over the 31 days to
  *    11-29 it read 0 on every day but 11-23 to 11-26 (crawl_unpaid_paused and rate limits on both orgs), so the target is 0.
+ *    It leaves out INSTAGRAM_ANSWERS, the DM answers about one Instagram account, because the portal answered them as designed: on 11-29
+ *    d3's probe reruns got 3 HTTP 409 sender_paused after Instagram challenged the probe's sender mana51318, and d1 read 1 failing check.
  */
 
 export const PORTAL = "https://api.virev.ai";
@@ -21,6 +23,12 @@ export const PORTAL = "https://api.virev.ai";
 export const HOUSE_TOOL_ORGS = ["org_virev_websearch", "org_virev_d2_monitoring"] as const;
 /** The answers that are a refusal of the call, not a platform's answer: auth, credit, access, the crawl gate and the rate limit. */
 export const REFUSAL_STATUSES = [401, 402, 403, 409, 429] as const;
+/**
+ * The 409 DM answers about one Instagram account, never the portal refusing the call: the thread's sender is paused (the crawler's
+ * sender_paused, which the portal answers as account_paused) or the person has not accepted the first message (recipient_request_pending,
+ * answered as recipient_pending). d3's daily probe meets both and moves on to the next recipient.
+ */
+export const INSTAGRAM_ANSWERS = ["sender_paused", "account_paused", "recipient_request_pending", "recipient_pending"] as const;
 /** Vent's per-workspace crawl switch answers 503 with this code (apps/api-portal crawl-paused.ts), the 11-22 to 11-25 refusal. */
 export const CRAWL_PAUSED = "crawl_paused";
 const CLICKHOUSE = "estate_ch_prod";
@@ -90,6 +98,7 @@ export const refusalsSql = (now: number): string => `SELECT org_id AS org, http_
  toUnixTimestamp64Milli(min(ts)) AS first_ms FROM product.usage_events
 WHERE ts >= ${at(now - DAY_MS)} AND ts < ${at(now)} AND org_id IN (${HOUSE_TOOL_ORGS.map(org => `'${org}'`).join(", ")})
  AND (http_status IN (${REFUSAL_STATUSES.join(", ")}) OR error_code = '${CRAWL_PAUSED}')
+ AND error_code NOT IN (${INSTAGRAM_ANSWERS.map(code => `'${code}'`).join(", ")})
 GROUP BY org, status, code ORDER BY first_ms`;
 
 export async function readRefusals(query: DsQuery, now: number): Promise<Refusal[]> {

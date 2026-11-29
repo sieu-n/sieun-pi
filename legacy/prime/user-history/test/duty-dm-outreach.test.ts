@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DutyMetric } from "../src/shared/chat-duties.ts";
 import { judge } from "../src/shared/chat-duties.ts";
-import { codeOf, failedOf, failedSql, ourAccountsOf, pastProbesOf, probeExcerpt, probeHandle, probeRecipients, probeToken, report, runSendingState, sendableOf, sentSql } from "../scripts/duties/dm-outreach.ts";
+import { codeOf, dmLights, failedOf, failedSql, ourAccountsOf, type PastProbe, pastProbesOf, pausedSenders, probeExcerpt, probeHandle, probeLight, probeRecipients, probeToken, report, runProbe, runSendingState, sendableOf, sentSql } from "../scripts/duties/dm-outreach.ts";
 
 /** sendingState as prod runs it on 11-20, counting census.new plus census.active, and as auto-sns-agent dev/sieun has it after it read sendable_now. */
 const CENSUS_SUM = `export async function sendingState(who: Record<string, string>): Promise<Sending> {
@@ -118,28 +118,30 @@ test("7 days with no prod send leave failed_sends_24h out, so the run reads not 
 // engage account to a staging engage account of ours, through prod's Send outreach, and the 24 h read judges it.
 const ACCOUNT = (id: number, username: string) => ({ id, username, batch: "g2g-1787367634022Q5N5-1", generation: 94 });
 const OURS = [ACCOUNT(93, "yumekaakiho"), ACCOUNT(90, "remineori"), ACCOUNT(96, "bagjia1225")];
+const PAST = (day: string, handle: string, at: number, sender = "randy61191", senderStatus = "active", status = "sent"): PastProbe =>
+  ({ token: probeToken(day, handle), at, status, conversation: at, sender, senderStatus });
 
 test("the probe token names its day and recipient, and the handle reads back with dots and underscores", () => {
   const token = probeToken("2026-11-29", "panda.45631736");
   assert.equal(token, "d3-probe-2026-11-29-panda.45631736");
   assert.equal(probeHandle(token), "panda.45631736");
-  assert.deepEqual(pastProbesOf(`${token}\t1795900000000\n`), [{ token, at: 1795900000000 }]);
+  assert.deepEqual(pastProbesOf(`${token}\t1795900000000\tsent\t16\tmana51318\tchallenged\n`), [{ token, at: 1795900000000, status: "sent", conversation: 16, sender: "mana51318", senderStatus: "challenged" }]);
   assert.throws(() => pastProbesOf("p109-prod-20261102\t1\n"), /unexpected past probe row/);
 });
 
 test("the probe writes only to an account of ours that prod cannot send from, the one it reached longest ago first", () => {
   const order = probeRecipients("2026-11-30", OURS, new Set(["bagjia1225"]), [
-    { token: probeToken("2026-11-28", "remineori"), at: 2 },
-    { token: probeToken("2026-11-29", "yumekaakiho"), at: 3 },
+    PAST("2026-11-28", "remineori", 2),
+    PAST("2026-11-29", "yumekaakiho", 3),
   ]);
   assert.deepEqual(order.map(account => account.username), ["remineori", "yumekaakiho"]);
-  const fresh = probeRecipients("2026-11-30", [...OURS, ACCOUNT(5, "never")], new Set(), [{ token: probeToken("2026-11-29", "remineori"), at: 3 }]);
+  const fresh = probeRecipients("2026-11-30", [...OURS, ACCOUNT(5, "never")], new Set(), [PAST("2026-11-29", "remineori", 3)]);
   assert.deepEqual(fresh.map(account => account.username), ["never", "yumekaakiho", "bagjia1225", "remineori"]);
   assert.deepEqual(probeRecipients("2026-11-30", OURS, new Set(["yumekaakiho", "remineori", "bagjia1225"]), []), []);
 });
 
 test("a rerun on the same day replays the day's recipient and token, so it sends nothing new", () => {
-  const past = [{ token: probeToken("2026-11-29", "bagjia1225"), at: 5 }];
+  const past = [PAST("2026-11-29", "bagjia1225", 5)];
   assert.deepEqual(probeRecipients("2026-11-29", OURS, new Set(), past).map(account => account.username), ["bagjia1225"]);
   assert.deepEqual(ourAccountsOf([{ id: 90, username: "Remineori", source_batch: "g2g-x", credential_generation: 94 }]), [{ id: 90, username: "remineori", batch: "g2g-x", generation: 94 }]);
   assert.throws(() => ourAccountsOf([{ id: 90, username: "remineori", source_batch: "", credential_generation: 94 }]), /unexpected staging account row/);
@@ -158,4 +160,61 @@ test("a sent probe gives the judged send and its item; a refused one leaves the 
   assert.notEqual(judge(METRICS, none).verdict, "met");
   assert.match(probeExcerpt(refused), /refused 503 dm_sending_paused, nothing sent; before it yumekaakiho recipient_pending/);
   assert.match(probeExcerpt({ kind: "skipped", at: probe.at, reason: "no org_virev_d2_monitoring key" }), /not sent at 11-29 00:10Z: no org_virev_d2_monitoring key/);
+});
+
+// On 11-30 at 04:10 KST Instagram challenged mana51318 (prod account 209), the sender of the 11-28 and 11-29 probes. The crawler answers a
+// person the org already wrote to from that thread's own account, so a probe to remineori or yumekaakiho got 409 account_paused, and the
+// reruns of 11-29 replayed the token into the same 409, which d3 read red and d1 counted as a failing check.
+const CHALLENGED = [PAST("2026-11-28", "remineori", 2, "mana51318", "challenged"), PAST("2026-11-29", "yumekaakiho", 3, "mana51318", "challenged")];
+const answer = (status: number, body: Record<string, unknown> | null) => ({ status, body });
+const recorder = (answers: Record<string, ReturnType<typeof answer>>) => {
+  const sent: string[] = [];
+  return { sent, calls: {
+    send: async (to: { username: string }) => { sent.push(to.username); return answers[to.username] ?? answer(500, null); },
+    check: async (conversation: number) => answer(200, { id: conversation, messages: [{ client_token: probeToken("2026-11-30", "bagjia1225"), status: "sent", sent_at: "2026-11-30T00:01:00Z" }] }),
+    sender: async () => "randy61191",
+  } };
+};
+
+test("a recipient whose thread waits on a paused sender goes last, so the day's probe goes out from an account that can send (11-30 mana51318)", () => {
+  const order = probeRecipients("2026-11-30", OURS, new Set(), CHALLENGED);
+  assert.deepEqual(order.map(account => account.username), ["bagjia1225", "remineori", "yumekaakiho"]);
+  assert.deepEqual(pausedSenders(CHALLENGED), [{ sender: "mana51318", status: "challenged", handles: ["remineori", "yumekaakiho"] }]);
+  assert.deepEqual(pausedSenders([...CHALLENGED, PAST("2026-11-30", "remineori", 4)]), [{ sender: "mana51318", status: "challenged", handles: ["yumekaakiho"] }]);
+});
+
+test("a 409 account_paused moves the probe on to the next recipient, and the paused sender reads as an item with the probe light green", async () => {
+  const order = probeRecipients("2026-11-30", OURS, new Set(), [PAST("2026-11-27", "bagjia1225", 1, "mana51318", "challenged"), PAST("2026-11-28", "remineori", 2)]);
+  assert.deepEqual(order.map(account => account.username), ["yumekaakiho", "remineori", "bagjia1225"]);
+  const { sent, calls } = recorder({ yumekaakiho: answer(409, { error: { code: "account_paused" } }), remineori: answer(200, { id: 21 }) });
+  const probe = await runProbe(Date.parse("2026-11-30T00:00:00Z"), order, [], calls);
+  assert.deepEqual(sent, ["yumekaakiho", "remineori"]);
+  assert.equal(probe.kind, "sent");
+  assert.match(probeExcerpt(probe), /; before it yumekaakiho account_paused$/);
+  const paused = pausedSenders(CHALLENGED);
+  const out = report({ now: NOW, sendable: 24, accounts: 251, failed: [], sent: 1, probe: { ...probe, arrived: true, status: "sent" }, paused, errors: [] }, METRICS);
+  assert.match(out.flagged!.find(slice => slice.kind === "paused_sender")!.excerpt, /^probe sender mana51318 is challenged now, so the org's threads with remineori, yumekaakiho wait on it .*prod sendable_now is 24$/);
+  assert.deepEqual(dmLights({ now: NOW, probe: { ...probe, arrived: true, status: "sent" }, paused, errors: [] }, out).map(one => one.color), ["green", "green", "green"]);
+});
+
+test("a rerun on a day whose probe prod sent reads that row and posts nothing, even with its sender paused now (11-29 reruns got 409)", async () => {
+  const today = PAST("2026-11-29", "yumekaakiho", Date.parse("2026-11-29T19:08:33Z"), "mana51318", "challenged");
+  const targets = probeRecipients("2026-11-29", OURS, new Set(), [today]);
+  const { sent, calls } = recorder({});
+  const probe = await runProbe(Date.parse("2026-11-29T21:59:00Z"), targets, [today], calls);
+  assert.deepEqual(sent, []);
+  assert.equal(probe.kind, "sent");
+  assert.equal(probeLight(probe).color, "green");
+  assert.match(probeExcerpt(probe), /^probe DM mana51318 to yumekaakiho .* at 11-29 19:08Z: sent, arrived .*read from prod's row, so this rerun sent nothing/);
+  assert.deepEqual(await runProbe(Date.parse("2026-11-30T00:00:00Z"), targets, [], "dry"), { kind: "skipped", at: Date.parse("2026-11-30T00:00:00Z"), reason: "dry run, would try yumekaakiho in this order" });
+});
+
+test("every recipient waiting on a paused sender reads not measured, and any other refusal stays red", async () => {
+  const order = probeRecipients("2026-11-30", OURS.slice(0, 2), new Set(), CHALLENGED);
+  const { sent, calls } = recorder({ remineori: answer(409, { error: { code: "account_paused" } }), yumekaakiho: answer(409, { error: { code: "account_paused" } }) });
+  const probe = await runProbe(Date.parse("2026-11-30T00:00:00Z"), order, CHALLENGED, calls);
+  assert.deepEqual(sent, ["remineori", "yumekaakiho"]);
+  assert.deepEqual(probeLight(probe), { label: "today's probe DM", target: "sent and arrived", value: "not measured, every recipient tried waits on a paused sender", color: "amber" });
+  const auth = await runProbe(Date.parse("2026-11-30T00:00:00Z"), order, CHALLENGED, recorder({ remineori: answer(401, { error: { code: "invalid_api_key" } }) }).calls);
+  assert.equal(probeLight(auth).color, "red");
 });
