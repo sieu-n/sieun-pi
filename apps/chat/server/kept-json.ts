@@ -30,6 +30,11 @@ export interface SplitKind extends JsonKind {
   groups(file: string, value: unknown): Group[];
   /** The `JSON.stringify` indent the release before the move wrote the files with: 0 for none, 1 for `writeJson`'s. */
   indent: number;
+  /**
+   * Set when nothing changes an item of an `id` group in place, so an item that is the same object as at an earlier write is rendered
+   * once. The host routes hold each box's thread rows, and a thread list read replaces a row that changed (multi-host.ts `boxThreads`).
+   */
+  sameItems?: boolean;
 }
 
 /** The rows of one file as they were last written: its head, its group list and each group's keys and entries. */
@@ -39,17 +44,36 @@ type Split = { head: string; spec: string; groups: { grp: string; keys: string[]
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const own = (target: object, key: string, value: unknown) => Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 
-/** The group's entries as `[key, body]`, each body as the file renders it at the top level, or null when the value does not fit. */
-function entriesOf(value: unknown, by: By, indent: number): [string, string][] | null {
+/** The body of each item a `sameItems` kind rendered, by its indent. */
+const rendered = new Map<number, WeakMap<object, string>>();
+
+/**
+ * The group's entries as `[key, body]`, each body as the file renders it at the top level, or null when the value does not fit. With
+ * `same`, an `id` item rendered before keeps its body, and so does a string a `key` group holds many times, such as a thread's box: on
+ * 11-29 each 2 s write of the 2.7 MB host routes rendered every row again, 2.5 MB a second of strings that lived until the next write.
+ */
+function entriesOf(value: unknown, by: By, indent: number, same = false): [string, string][] | null {
   const json = (v: unknown): string | undefined => JSON.stringify(v, null, indent);
   if (by === "key") {
     if (!isRecord(value)) return null;
-    // JSON leaves out a key whose value is undefined, as the file did.
-    return Object.entries(value).flatMap(([key, v]): [string, string][] => {
-      const body = json(v);
-      return body === undefined ? [] : [[key, body]];
-    });
+    const strings = new Map<string, string>();
+    const out: [string, string][] = [];
+    for (const key in value) {
+      if (!Object.hasOwn(value, key)) continue;
+      const v = value[key];
+      let body = typeof v === "string" ? strings.get(v) : undefined;
+      if (body === undefined) {
+        body = json(v);
+        // JSON leaves out a key whose value is undefined, as the file did.
+        if (body === undefined) continue;
+        if (typeof v === "string") strings.set(v, body);
+      }
+      out.push([key, body]);
+    }
+    return out;
   }
+  let bodies = same && by === "id" ? rendered.get(indent) : undefined;
+  if (same && by === "id" && !bodies) rendered.set(indent, bodies = new WeakMap());
   if (!Array.isArray(value)) return null;
   const out: [string, string][] = [];
   const seen = new Set<string>();
@@ -58,7 +82,11 @@ function entriesOf(value: unknown, by: By, indent: number): [string, string][] |
     if (by === "id") {
       if (!isRecord(item)) return null;
       key = item.id;
-      body = json(item) ?? "null";
+      body = bodies?.get(item);
+      if (body === undefined) {
+        body = json(item) ?? "null";
+        bodies?.set(item, body);
+      }
     } else {
       if (!Array.isArray(item) || item.length !== 2) return null;
       key = item[0];
@@ -98,7 +126,7 @@ export function split(kind: SplitKind, file: string, value: unknown): Split {
     // A path inside or around one already taken would split the same entries twice.
     if (taken.some(p => p.length <= group.path.length ? p.every((k, i) => group.path[i] === k) : group.path.every((k, i) => p[i] === k))) continue;
     const found = at(value, group.path);
-    const entries = found.found ? entriesOf(found.value, group.by, kind.indent) : null;
+    const entries = found.found ? entriesOf(found.value, group.by, kind.indent, kind.sameItems) : null;
     if (!entries) continue;
     taken.push(group.path);
     groups.push({ ...group, entries });
@@ -148,6 +176,7 @@ const recordsOf = (s: Split): number => (s.groups.length ? s.groups.reduce((n, g
 /** The JsonKind and the rows of a kind whose files split by `groups`, with tables `<prefix>_heads`, `_orders` and `_parts`. */
 export function splitKind(options: {
   kind: string; prefix: string; files: (dataDir: string) => string[]; groups: SplitKind["groups"]; indent: number; exportDelayMs?: number;
+  sameItems?: boolean;
 }): SplitKind {
   const { prefix } = options;
   const parse = (text: string): { ok: true; value: unknown } | { ok: false } => {
@@ -167,6 +196,7 @@ export function splitKind(options: {
     files: options.files,
     groups: options.groups,
     indent: options.indent,
+    ...(options.sameItems ? { sameItems: true } : {}),
     ...(options.exportDelayMs === undefined ? {} : { exportDelayMs: options.exportDelayMs }),
     load(db, file, text) {
       const parsed = parse(text);
@@ -295,16 +325,23 @@ export class KeptJson implements Kept {
     const groups: Rows["groups"] = new Map();
     for (const g of s.groups) {
       const old = before?.groups.get(g.grp);
-      const bodies = new Map<string, string>();
-      g.keys.forEach((key, i) => {
+      // The group's map is changed in place: a new one of 5,300 thread rows for each 2 s write of the host routes went to the old space
+      // and died there (11-29). A key is in the group once, so the map is larger than the keys only when a key left.
+      const bodies = old?.bodies ?? new Map<string, string>();
+      for (let i = 0; i < g.keys.length; i++) {
+        const key = g.keys[i]!;
         const body = g.bodies[i]!;
+        if (bodies.get(key) === body) continue;
         bodies.set(key, body);
-        if (old?.bodies.get(key) !== body) {
-          stmts.push({ sql: `INSERT OR REPLACE INTO ${prefix}_parts (file, grp, key, body) VALUES (?, ?, ?, ?)`, params: [file, g.grp, key, body] });
+        stmts.push({ sql: `INSERT OR REPLACE INTO ${prefix}_parts (file, grp, key, body) VALUES (?, ?, ?, ?)`, params: [file, g.grp, key, body] });
+      }
+      if (bodies.size !== g.keys.length) {
+        const now = new Set(g.keys);
+        for (const key of [...bodies.keys()]) {
+          if (now.has(key)) continue;
+          bodies.delete(key);
+          stmts.push({ sql: `DELETE FROM ${prefix}_parts WHERE file = ? AND grp = ? AND key = ?`, params: [file, g.grp, key] });
         }
-      });
-      for (const key of old?.bodies.keys() ?? []) {
-        if (!bodies.has(key)) stmts.push({ sql: `DELETE FROM ${prefix}_parts WHERE file = ? AND grp = ? AND key = ?`, params: [file, g.grp, key] });
       }
       if (!old || old.keys.length !== g.keys.length || old.keys.some((k, i) => k !== g.keys[i])) {
         stmts.push({ sql: `INSERT OR REPLACE INTO ${prefix}_orders (file, grp, keys) VALUES (?, ?, ?)`, params: [file, g.grp, JSON.stringify(g.keys)] });
@@ -351,6 +388,7 @@ export const HOST_ROUTES_KIND = splitKind({
       Object.keys(isRecord(lists) ? lists : {}).map((list): Group => ({ path: ["rows", box, list], by: "id" }))),
   ],
   indent: 0,
+  sameItems: true,
   exportDelayMs: EXPORT_DELAY_MS,
 });
 

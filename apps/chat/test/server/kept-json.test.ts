@@ -69,7 +69,8 @@ test("a write queues only the rows that changed, and an order row only when the 
   assert.equal(writes.length, 1);
   await store.write(ROUTES_FILE, structuredClone(routes));
   assert.equal(writes.length, 1, "the same routes write nothing");
-  routes.rows.metal.live[1]!.name = "renamed";
+  // A changed thread is a new row, as a thread list read makes one (multi-host.ts `boxThreads`); the kind renders a row it saw once.
+  routes.rows.metal.live[1] = { ...routes.rows.metal.live[1]!, name: "renamed" };
   await store.write(ROUTES_FILE, routes);
   assert.deepEqual(writes.at(-1)!.map(s => s.params?.[2]), ["t2"], "one changed row is one statement");
   routes.rows.metal.live = [row("t2", 5), row("t1", 2)];
