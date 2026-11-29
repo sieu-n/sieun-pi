@@ -53,7 +53,7 @@
   /** Each card's page is read ahead while the grid shows, so a card opens with its configuration on the screen. */
   $effect(() => {
     panelsAhead("agents", shown.map((agent) => ({
-      id: agent.id, at: agent.updatedAt, working: agent.status === "working",
+      id: agent.id, at: agent.updatedAt, status: agent.status,
       reads: [reads.agentConfig(agent.id), ...(hasForList(agent.id) ? [reads.forMe(agent.id)] : [])],
     })));
     return () => panelsAhead("agents", []);

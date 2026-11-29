@@ -902,7 +902,7 @@ function sawHeader(header: ConversationHeader): void {
 function boardsAhead(agents: readonly AgentSummary[] = global.agents): void {
   const chats = agents.filter(agent => agent.kind === "chat" && !agent.archived).sort((a, b) => b.updatedAt - a.updatedAt)
     .map(agent => ({ id: agent.id, at: agent.updatedAt, status: agent.status }));
-  const homes = [...homeChats].filter(chat => !chats.some(agent => agent.id === chat)).map(chat => ({ id: chat, at: 0, status: "idle" }));
+  const homes = [...homeChats].filter(chat => !chats.some(agent => agent.id === chat)).map((chat): Ahead => ({ id: chat, at: 0, status: "idle" }));
   panelsAhead("boards", [...chats, ...homes].slice(0, BOARDS_AHEAD).map(chat => ({ ...chat, reads: boardReads(chat.id) })));
 }
 
