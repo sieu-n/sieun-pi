@@ -1,9 +1,9 @@
 <script lang="ts">
   import type { DutyRow, DutySchedule } from "$lib/api/shared/duty";
-  import { Button, IconButton, IdChip, Menu, StatusDot, Switch, tooltip, type MenuEntry, type Status } from "$lib/ui";
+  import { Button, IconButton, IdChip, Menu, StatusDot, Switch, tooltip, type MenuEntry } from "$lib/ui";
   import { hrefFor } from "$lib/router.svelte";
   import { boardHref } from "./chips";
-  import { cardTone, fieldsSchedule, fieldsValid, headline, lightRows, newest, sameSchedule, scheduleFields, valueText, type RunBar, type Tone } from "./duty-view";
+  import { TONE_DOT, TONE_WORDS, cardTone, fieldsSchedule, fieldsValid, headline, lightRows, newest, sameSchedule, scheduleFields, valueText, type RunBar } from "./duty-view";
   import ScheduleEditor from "./ScheduleEditor.svelte";
   import { nextLabel, scheduleLabel, whenLabel } from "./schedule";
 
@@ -16,7 +16,8 @@
     chatId: string;
     row: DutyRow;
     now: number;
-    open?: boolean;
+    open: boolean;
+    ontoggle: (open: boolean) => void;
     /** The action of this duty the server works on now. */
     busy?: "run" | "pause" | "resume" | "schedule" | null;
     onrun: () => void;
@@ -25,12 +26,10 @@
     onedit: () => void;
     onremove: () => void;
   };
-  let { chatId, row, now, open = $bindable(false), busy = null, onrun, onswitch, onschedule, onedit, onremove }: Props = $props();
+  let { chatId, row, now, open, ontoggle, busy = null, onrun, onswitch, onschedule, onedit, onremove }: Props = $props();
 
   /** A text longer than this many characters opens folded to 4 lines, so the lights stay in view; vent's d2 goal was 3,700 on 11-23. */
   const TEXT_FOLD = 360;
-  const DOT: Record<Tone, Status> = { green: "online", amber: "away", red: "busy", none: "offline" };
-  const TONE_WORDS: Record<Tone, string> = { green: "green", amber: "amber", red: "red", none: "no reading" };
 
   const duty = $derived(row.duty);
   const paused = $derived(duty.status === "paused");
@@ -62,8 +61,8 @@
 
 <div class="duty-card" data-tone={tone} data-open={open}>
   <div class="row" class:paused>
-    <button type="button" class="summary" aria-expanded={open} onclick={() => { open = !open; }}>
-      <span class="state"><StatusDot status={DOT[tone]} label={TONE_WORDS[tone]} /></span>
+    <button type="button" class="summary" aria-expanded={open} onclick={() => ontoggle(!open)}>
+      <span class="state"><StatusDot status={TONE_DOT[tone]} label={TONE_WORDS[tone]} /></span>
       <span class="words">
         <span class="name t-body-sm">{duty.name}</span>
         <span class="headline t-caption">

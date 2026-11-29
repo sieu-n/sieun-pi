@@ -25,6 +25,7 @@
 
 <style>
   .schedule { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-  .schedule :global(.input) { width: 8.5rem; }
+  /* A 12-hour locale draws "06:30 AM" with the clock icon, which 8.5rem cut to "06:30 AN". */
+  .schedule :global(.input) { width: 9.5rem; }
   .unit { color: var(--text-subtle); }
 </style>

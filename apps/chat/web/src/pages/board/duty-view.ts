@@ -3,6 +3,10 @@ import { CARD_LIGHTS, worst, type DutyRow, type DutyRun, type DutySchedule, type
 /** A light's colour, or "none" where nothing was read: no run yet, a run with no such light, or a helper that failed. */
 export type Tone = LightColor | "none";
 
+/** The shared StatusDot that draws each tone, and the word a screen reader hears for it. */
+export const TONE_DOT = { green: "online", amber: "away", red: "busy", none: "offline" } as const satisfies Record<Tone, string>;
+export const TONE_WORDS: Record<Tone, string> = { green: "green", amber: "amber", red: "red", none: "no reading" };
+
 /** The Runs column draws one bar per run for the last 7 runs. */
 export const RUNS_SHOWN = 7;
 
