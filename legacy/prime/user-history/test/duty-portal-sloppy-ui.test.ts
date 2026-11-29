@@ -132,3 +132,10 @@ test("the describe-and-fill box on the old platform page picker is a spot, and t
     ["describe_fill_box: Describe the creators you want in a sentence."]);
   assert.deepEqual(page({ texts: [text("Fill in handle."), text("Profile and details")], buttons: [{ text: "Run · $0.0005", cls: "btn", look: true, shared: true }] }), []);
 });
+
+test("a form that stands in for an empty list is a spot (owner p111 mx26365u); a run page's own form gives none", () => {
+  const page = (more: Partial<PageRead>) => classify(read(more), "/playground/dm-playground", "empty").map(spot => `${spot.kind}: ${spot.text}`);
+  assert.deepEqual(page({ emptyForms: ["Message a creator on Instagram We send it from an Instagram account we run for you.", "New track"] }),
+    ["empty_state_form: Message a creator on Instagram We send it from an Instagram account we run for you.", "empty_state_form: New track"]);
+  assert.deepEqual(page({ emptyForms: [] }), []);
+});

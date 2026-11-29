@@ -27,7 +27,7 @@ import { BoxBrowser } from "./box-browser.ts";
  * call costs at most $0.0005 of the $0.01 test credit, which goes with the org.
  * The org is deleted at the end, and Clerk's organization.deleted makes staging Convex drop its rows (convex/org/mirror.ts). A run also deletes
  * orgs an earlier run left behind (ORG_NAME, older than LEFTOVER_MS).
- * It counts sloppy_ui_spots, the spots that break the owner's p22, p26, p50 and p77 rules (`classify`), with n the page visits it read. A run that never
+ * It counts sloppy_ui_spots, the spots that break the owner's p22, p26, p50, p77 and p111 rules (`classify`), with n the page visits it read. A run that never
  * signed in or read no page writes no metric and a source_error item, so it reads not measured. SLOPPY_UI_BASE points it at another portal,
  * such as the local dev portal https://us-metal02-dev.tail0c093d.ts.net:15175, which uses the same Clerk instance. Each spot also goes to
  * SPOTS_FILE (default ~/work/api-portal/sloppy-ui/duty/latest.json) with its page screenshot under ~/work/api-portal/sloppy-ui/duty/<run>/.
@@ -45,7 +45,7 @@ const CLERK = "https://api.clerk.com/v1";
 
 export type State = "empty" | "low_balance" | "failed_call" | "after_failed_call" | "no_key";
 export type SpotKind = "raw_error" | "url_text" | "money_decimals" | "explainer_caption" | "red_box" | "off_style_button" | "off_style_card" | "policy_note"
-  | "describe_fill_box";
+  | "describe_fill_box" | "empty_state_form";
 
 /** A color the page computed, as 0-255 channels and alpha 0-1 (the browser converts oklch and color-mix through a canvas). */
 export type Rgba = [number, number, number, number];
@@ -66,7 +66,12 @@ export interface BoxRead { text: string; tag: string; cls: string; bg: Rgba; bor
 export interface ButtonRead { text: string; cls: string; look: boolean; shared: boolean }
 /** A bordered, rounded block of card size that is not @virev/ui's Card ([data-card]). */
 export interface CardRead { text: string; cls: string }
-export interface PageRead { url: string; status?: number; texts: TextRead[]; boxes: BoxRead[]; buttons: ButtonRead[]; cards: CardRead[] }
+export interface PageRead { url: string; status?: number; texts: TextRead[]; boxes: BoxRead[]; buttons: ButtonRead[]; cards: CardRead[];
+  /** A form that stands in for an empty list: a field in a card titled "New ...", in a card with a centered intro line above it, or in
+   *  [data-empty-state]. The owner, #1128-api-portal-v2-dev p111 (mx26365u, 11-30), on the Instagram DMs page that showed its composer
+   *  card when it had no conversation: "remove the weird badly desgined form that shows when each tab is empty". An empty list shows
+   *  nothing or one short line, and the page's action stays in its header. Holds the card's title or intro text. */
+  emptyForms?: string[] }
 export interface Spot { page: string; state: State; kind: SpotKind; text: string; shot?: string }
 export interface Visit { page: string; state: State; shot?: string; error?: string; spots: Spot[] }
 
@@ -172,6 +177,7 @@ export function classify(read: PageRead, page: string, state: State, shot?: stri
     if (DESCRIBE_FILL.some(re => re.test(button.text))) add("describe_fill_box", button.text);
   }
   for (const card of read.cards) add("off_style_card", card.text);
+  for (const form of read.emptyForms ?? []) add("empty_state_form", form);
   return [...found.values()];
 }
 
@@ -259,6 +265,22 @@ export const EXTRACT = `() => {
       const radius = parseFloat(s.borderTopLeftRadius) || 0, pad = (parseFloat(s.paddingTop) || 0) + (parseFloat(s.paddingLeft) || 0);
       if (sides && radius >= 6 && pad >= 24 && r.width >= 240 && r.height >= 64 && !el.querySelector('[data-card]') && !(hue(bg) || hue(border))) out.cards.push({ text: text(el).slice(0, 120), cls: String(el.className).slice(0, 200) });
     }
+  }
+  const FIELD = 'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select, [contenteditable="true"]';
+  const bold = (el) => [...el.querySelectorAll('*')].some((c) => parseFloat(getComputedStyle(c).fontWeight) >= 600 && [...c.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()));
+  const centered = (el) => { const s = getComputedStyle(el); return s.textAlign === 'center' || (/flex/.test(s.display) && s.flexDirection === 'column' && s.alignItems === 'center'); };
+  const hosts = new Set();
+  out.emptyForms = [];
+  for (const field of root.querySelectorAll(FIELD)) {
+    if (field.closest(SKIP) || !shown(field)) continue;
+    const host = field.closest('[data-empty-state], [data-card], section');
+    if (!host || hosts.has(host)) continue;
+    const head = host.querySelector(':scope > [data-card-head]');
+    const title = head ? text(head) : '';
+    const intro = [...host.querySelectorAll('div, header')].find((el) => shown(el) && !el.querySelector(FIELD + ', button') && centered(el) && bold(el) && !!(el.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING));
+    if (!field.closest('[data-empty-state]') && !/^New\\b/.test(title) && !intro) continue;
+    hosts.add(host);
+    out.emptyForms.push((title || (intro ? text(intro) : text(host))).slice(0, 120));
   }
   return out;
 }`;
