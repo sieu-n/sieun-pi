@@ -243,8 +243,8 @@ export const OWN_CHECKS: OwnChecks = {
 
 /**
  * The whole review of one agent, as the script runs it: reads the agent and its rooms' posts from chat.sqlite, its folder on its own box
- * and the corrections ledger, then runs the agent's own checks (`OWN_CHECKS`). Another helper, such as API portal's
- * legacy/prime/user-history/scripts/duties/portal-area-review.ts, can import and call this; importing the file runs nothing (`isMain`).
+ * and the corrections ledger, then runs the agent's own checks (`OWN_CHECKS`). Importing the file runs nothing (`isMain`), so another
+ * helper or a test can call this.
  */
 export async function runAreaReview(options: { agent: string; db?: string; agentsDir?: string; ledger?: string; ideal?: string; server?: string; box?: string; now?: number; ownChecks?: OwnChecks }): Promise<AreaReview & { n: number; lights: Light[] }> {
   const now = options.now ?? Date.now();
