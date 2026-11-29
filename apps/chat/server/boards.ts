@@ -16,7 +16,7 @@ import { newestAskFirst } from "../web/src/lib/api/shared/board-lists.ts";
 import { boardDelta, boardKey, boardStep } from "../web/src/lib/api/shared/board-delta.ts";
 import { CHECK_IN_DUTY_ID, KEPT_RUNS, due, morningTime, nextRun, nextRunAt, upsertDuty, worst, type Duty, type DutyRecords, type DutyRow, type DutyRun } from "../web/src/lib/api/shared/duty.ts";
 import { clearHelper, dutyBrief, dutyJobName, helperRun, isDutyJobName, lightsMessage, runStamp, type HelperLaunch } from "./duty-run.ts";
-import { fromOldFile } from "./duty-convert.ts";
+import { fromOldFile, type OldDuty, type OldRun } from "./duty-convert.ts";
 import type { ChatAgent } from "../web/src/lib/api/shared/types.ts";
 import { threadModel, type Agents } from "./agents.ts";
 import { agentFolderDir } from "./agent-folder.ts";
@@ -620,14 +620,14 @@ export class Boards {
       this.changed(chat, board, this.remember(chat, board));
       this.events.forYou(await this.forYouCount());
     }
-    const prime = readJson<{ duties?: unknown[]; checkIn?: { lastRunAt?: number } }>(join(primeDir, "duties", `${primeId}.json`), {});
-    const runs: Record<string, unknown[]> = {};
+    const prime = readJson<{ duties?: OldDuty[]; checkIn?: { lastRunAt?: number } }>(join(primeDir, "duties", `${primeId}.json`), {});
+    const runs: Record<string, OldRun[]> = {};
     const runsFile = join(primeDir, "duties", `${primeId}.runs.jsonl`);
     if (existsSync(runsFile)) {
       for (const line of readFileSync(runsFile, "utf8").split("\n")) {
         if (!line.trim()) continue;
         try {
-          const run = JSON.parse(line) as { duty: string };
+          const run = JSON.parse(line) as OldRun & { duty: string };
           (runs[run.duty] ??= []).push(run);
         } catch {
           continue;

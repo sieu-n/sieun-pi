@@ -5,7 +5,7 @@
  * (`Boards.importPrime`).
  */
 import { isAbsolute, posix } from "node:path";
-import { isDuty, isDutyRun, KEPT_RUNS, type Duty, type DutyJobRef, type DutyRecords, type DutyRun, type DutySchedule, type Light } from "../web/src/lib/api/shared/duty.ts";
+import { CHECK_IN_DUTY_ID, KEPT_RUNS, type Duty, type DutyJobRef, type DutyRecords, type DutyRun, type DutySchedule, type Light } from "../web/src/lib/api/shared/duty.ts";
 import { keyLabel, targetWords, thresholdArg, type Op } from "../scripts/duties/light.ts";
 
 export interface OldMetric { key: string; op: Op; target: number; unit?: string; headline?: true }
@@ -24,8 +24,6 @@ export interface OldRun extends OldMeasure {
 export interface ConvertOptions {
   /** The lights.mjs a helper line runs a `{ metrics }` precheck through, such as `<live app folder>/scripts/duties/lights.mjs`. */
   lightsPath: string;
-  /** The agent's home folder, where the runner starts a helper: a precheck that ran there needs no `cd`. */
-  home?: string;
 }
 
 /** The scripts of apps/chat/scripts/duties that write `lights` themselves, so their helper line runs them as they are. */
@@ -46,7 +44,7 @@ const headlineFirst = (metrics: readonly OldMetric[]): OldMetric[] => {
   return lead ? [lead, ...metrics.filter(metric => metric !== lead)] : [];
 };
 
-const inFolder = (cwd: string | undefined, home: string | undefined, line: string): string => (cwd && cwd !== home ? `cd ${shellQuote(cwd)} && ${line}` : line);
+const inFolder = (cwd: string | undefined, line: string): string => (cwd ? `cd ${shellQuote(cwd)} && ${line}` : line);
 
 /**
  * The duty in the model of shared/duty.ts. The text is the owner's words, a blank line and the goal. The helper runs the precheck's argv in
@@ -60,10 +58,10 @@ export function fromOldDuty(old: OldDuty, opts: ConvertOptions): Duty {
   const argv = command.map(shellQuote).join(" ");
   const thresholds = headlineFirst(old.metrics ?? []).map(metric => `'${thresholdArg(metric)}'`);
   const helper = !command.length ? undefined
-    : inFolder(cwd, opts.home, printsLights(command, cwd ?? "/") ? argv : ["node", shellQuote(opts.lightsPath), ...thresholds, "--", argv].join(" "));
+    : inFolder(cwd, printsLights(command, cwd ?? "/") ? argv : ["node", shellQuote(opts.lightsPath), ...thresholds, "--", argv].join(" "));
   return {
     id: old.id, name: old.name, text, schedule: old.schedule, ...(helper ? { helper } : {}),
-    ...(old.firingCall ? { firingCall: inFolder(cwd, opts.home, old.firingCall) } : {}),
+    ...(old.firingCall ? { firingCall: inFolder(cwd, old.firingCall) } : {}),
     status: old.status, createdAt: old.createdAt, updatedAt: old.updatedAt, runCount: old.runCount, ...(old.lastRunAt !== undefined ? { lastRunAt: old.lastRunAt } : {}),
   };
 }
@@ -107,26 +105,15 @@ export function fromOldCheckInRun(old: OldRun): DutyRun {
   return { ...kept(old), lights, ...(old.error ? { error: old.error } : {}) };
 }
 
-/** The runs list a board's file keeps for its check-in, beside one list per duty id. */
-const CHECK_IN = "checkin";
-
-type Converted<File> = Omit<File, "duties" | "runs" | "past"> & DutyRecords;
-
 /**
- * A board's stored duties file in the model of shared/duty.ts: each duty and each duty's newest runs converted, newest first, and the rest of the file
- * (the check-in's state, `hidden`, `lastId`) as it is. The prechecks at work, the job starts still to try and the streak counts of a file in
- * the Prime chat's form go, since they name records of that form. A file with every duty and run in the model already, and no streak
- * counts, comes back as it is, so converting twice changes nothing.
+ * A Prime chat's duties and runs in the model of shared/duty.ts. `runs` holds one list per duty id and the check-in's list under
+ * "checkin", in any order; each comes out newest first, cut to its newest `KEPT_RUNS`.
  */
-export function fromOldFile<File extends { duties: unknown[]; runs?: Record<string, unknown[]> }>(file: File, opts: ConvertOptions): Converted<File> {
-  const lists = Object.entries(file.runs ?? {});
-  if (file.duties.every(isDuty) && lists.every(([, runs]) => runs.every(isDutyRun)) && !("past" in file)) return file as unknown as Converted<File>;
-  const { duties: _duties, runs: _runs, pending: _pending, starts: _starts, past: _past, ...rest } = file as File & Record<"pending" | "starts" | "past", unknown>;
-  const old = new Map(file.duties.filter(duty => !isDuty(duty)).map(duty => [(duty as OldDuty).id, duty as OldDuty]));
-  const runs = Object.fromEntries(lists.map(([id, list]) => [id, list.flatMap((run): DutyRun[] => {
-    if (isDutyRun(run)) return [run];
-    const converted = id === CHECK_IN ? fromOldCheckInRun(run as OldRun) : fromOldRun(run as OldRun, old.get(id)?.metrics);
+export function fromOldFile(file: { duties: readonly OldDuty[]; runs: Record<string, readonly OldRun[]> }, opts: ConvertOptions): DutyRecords {
+  const metrics = new Map(file.duties.map(duty => [duty.id, duty.metrics]));
+  const runs = Object.fromEntries(Object.entries(file.runs).map(([id, list]) => [id, list.flatMap((run): DutyRun[] => {
+    const converted = id === CHECK_IN_DUTY_ID ? fromOldCheckInRun(run) : fromOldRun(run, metrics.get(id));
     return converted ? [converted] : [];
   }).sort((a, b) => b.at - a.at).slice(0, KEPT_RUNS)]));
-  return { ...rest, duties: file.duties.map(duty => (isDuty(duty) ? duty : fromOldDuty(duty as OldDuty, opts))), runs } as Converted<File>;
+  return { duties: file.duties.map(duty => fromOldDuty(duty, opts)), runs };
 }

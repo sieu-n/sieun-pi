@@ -1,13 +1,14 @@
 /**
- * duty-convert.ts turns a stored duty, run and duties file of the Prime chat's form (metrics, precheck argv) into the model of
+ * duty-convert.ts turns a duty, a run and a chat's duties and runs of the Prime chat's form (metrics, precheck argv) into the model of
  * shared/duty.ts: a text, a helper command line and runs with lights.
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fromOldCheckInRun, fromOldDuty, fromOldFile, fromOldRun, shellQuote, type OldDuty, type OldRun } from "../../server/duty-convert.ts";
-import { isDuty, isDutyRun, parseDutyInput, parseDutyRecords, type Duty } from "../../web/src/lib/api/shared/duty.ts";
+import { isDuty, isDutyRun, parseDutyInput, parseDutyRecords } from "../../web/src/lib/api/shared/duty.ts";
 
-const OPTS = { lightsPath: "/home/o/.local/share/sieun-pi-apps-chat/current/apps/chat/scripts/duties/lights.mjs", home: "/home/o/Documents/Github/auto-sns-agent" };
+const OPTS = { lightsPath: "/home/o/.local/share/sieun-pi-apps-chat/current/apps/chat/scripts/duties/lights.mjs" };
+const REPO = "/home/o/Documents/Github/auto-sns-agent";
 const APP = "/home/o/.local/share/sieun-pi-apps-chat/current/apps/chat";
 
 const uptime = {
@@ -41,10 +42,10 @@ test("a duty keeps its words, schedule and run state, and its precheck becomes o
 test("a script of scripts/duties that writes its own lights runs as it is, by a relative or an absolute path", () => {
   const relative = fromOldDuty({ ...uptime, precheck: { command: ["node", "--import", "tsx", "scripts/duties/api-speed.ts"], cwd: APP } }, OPTS);
   assert.equal(relative.helper, `cd ${APP} && node --import tsx scripts/duties/api-speed.ts`);
-  const absolute = fromOldDuty({ ...uptime, precheck: { command: ["node", `${APP}/scripts/duties/area-review.ts`, "--agent", "ag_seo"], cwd: OPTS.home } }, OPTS);
-  assert.equal(absolute.helper, `node ${APP}/scripts/duties/area-review.ts --agent ag_seo`);
-  const joined = fromOldDuty({ ...uptime, precheck: { command: ["sh", "-c", `node ${APP}/scripts/duties/area-review.ts --agent ag_seo && node scripts/more.mjs`], cwd: OPTS.home } }, OPTS);
-  assert.equal(joined.helper, `node ${OPTS.lightsPath} 'uptime_pct>=99.5' 'pages_down<=0' 'slowest_page_ms<=1000' -- sh -c 'node ${APP}/scripts/duties/area-review.ts --agent ag_seo && node scripts/more.mjs'`);
+  const absolute = fromOldDuty({ ...uptime, precheck: { command: ["node", `${APP}/scripts/duties/area-review.ts`, "--agent", "ag_seo"], cwd: REPO } }, OPTS);
+  assert.equal(absolute.helper, `cd ${REPO} && node ${APP}/scripts/duties/area-review.ts --agent ag_seo`);
+  const joined = fromOldDuty({ ...uptime, precheck: { command: ["sh", "-c", `node ${APP}/scripts/duties/area-review.ts --agent ag_seo && node scripts/more.mjs`], cwd: REPO } }, OPTS);
+  assert.equal(joined.helper, `cd ${REPO} && node ${OPTS.lightsPath} 'uptime_pct>=99.5' 'pages_down<=0' 'slowest_page_ms<=1000' -- sh -c 'node ${APP}/scripts/duties/area-review.ts --agent ag_seo && node scripts/more.mjs'`);
   const relay = fromOldDuty({ ...uptime, precheck: { command: ["node", "--import", "tsx", "scripts/duties/relay-posts.ts"], cwd: APP } }, OPTS);
   assert.equal(relay.helper, `cd ${APP} && node --import tsx scripts/duties/relay-posts.ts`);
   const sameName = fromOldDuty({ ...uptime, precheck: { command: ["node", "scripts/duties/api-speed.ts"], cwd: "/home/o/other-repo" } }, OPTS);
@@ -113,20 +114,11 @@ test("a check-in run keeps a light per count it has, and a skipped check-in stay
   assert.deepEqual(fromOldCheckInRun({ at: 11, trigger: "schedule", ms: 4, verdict: "error", metrics: {}, error: "no board" }), { at: 11, trigger: "schedule", ms: 4, lights: [], error: "no board" });
 });
 
-test("a duties file converts whole: duties, the newest 20 runs of each and the check-in's runs, and it keeps the check-in state", () => {
+test("a chat's duties and runs convert whole: the duties, the newest 20 runs of each and the check-in's runs", () => {
   // Oldest first, as a Prime chat's runs.jsonl holds them.
   const many = Array.from({ length: 25 }, (_, index): OldRun => ({ ...measured, at: 5000 + index, verdict: index === 23 ? "skipped" : "missed" }));
-  const checkIn = { everyMs: 10_800_000, pausedUntil: 0, lastAt: 77, job: { id: "c1", name: "check-in 06:00" } };
-  const file = {
-    duties: [uptime], runs: { d1: many, d7: [measured], checkin: [{ at: 10, trigger: "schedule", ms: 0, verdict: "skipped", metrics: {}, summary: "skipped" }] },
-    pending: { d1: { at: 1, mode: "run" } }, starts: { d1: { run: 1, name: "x", brief: "y" } }, past: { d1: { missed: 30, metrics: {} } },
-    checkIn, hidden: 5, lastId: 9,
-  };
-  const converted = fromOldFile(file, OPTS);
-  assert.deepEqual(Object.keys(converted).sort(), ["checkIn", "duties", "hidden", "lastId", "runs"]);
-  const typed: Duty[] = converted.duties;
-  assert.equal(typed.length, 1);
-  assert.deepEqual({ checkIn: converted.checkIn, hidden: converted.hidden, lastId: converted.lastId }, { checkIn, hidden: 5, lastId: 9 });
+  const converted = fromOldFile({ duties: [uptime], runs: { d1: many, d7: [measured], checkin: [{ at: 10, trigger: "schedule", ms: 0, verdict: "skipped", metrics: {}, summary: "skipped" }] } }, OPTS);
+  assert.deepEqual(Object.keys(converted).sort(), ["duties", "runs"]);
   const { duties, runs } = parseDutyRecords(converted);
   assert.deepEqual(duties, [fromOldDuty(uptime, OPTS)]);
   assert.equal(runs.d1!.length, 20);
@@ -135,16 +127,5 @@ test("a duties file converts whole: duties, the newest 20 runs of each and the c
   assert.equal(runs.d1![0]!.lights[0]!.label, "uptime pct");
   assert.deepEqual(runs.d7![0]!.lights.map(light => light.label), ["slowest page ms", "pages down", "uptime pct"]);
   assert.deepEqual(runs.checkin, [{ at: 10, trigger: "schedule", ms: 0, lights: [] }]);
-});
-
-test("a file already in the model comes back as it is, so converting twice changes nothing", () => {
-  const once = fromOldFile({ duties: [uptime], runs: { d1: [measured] }, checkIn: { everyMs: 1, pausedUntil: 0, lastAt: 0 } }, OPTS);
-  const live = { ...once, pending: { d1: { at: 3 } }, starts: { d1: { run: 3 } } };
-  assert.equal(fromOldFile(live, OPTS), live);
-  const empty = { duties: [], runs: {} };
-  assert.equal(fromOldFile(empty, OPTS), empty);
-  const half = parseDutyRecords(fromOldFile({ duties: [...once.duties, { ...uptime, id: "d2", name: "Second" }], runs: { ...once.runs, d2: [measured] } }, OPTS));
-  assert.deepEqual(half.duties[0], once.duties[0]);
-  assert.deepEqual(half.runs.d1, once.runs.d1);
-  assert.equal(half.duties[1]!.id, "d2");
+  assert.deepEqual(fromOldFile({ duties: [], runs: {} }, OPTS), { duties: [], runs: {} });
 });
