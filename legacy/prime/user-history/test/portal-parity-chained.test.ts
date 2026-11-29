@@ -1,7 +1,7 @@
 // 10-20: staging runs of Portal matches crawler started POST /v1/jobs/{job_id}/cancel together with the reads of the same job, and when the cancel won, GET /v1/jobs/{job_id}/results read a cancelled job and answered 502 upstream_error, so staging_working_pct read 99.4%.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BATCH_DEADLINE_MS, BATCH_POLL_MS, QUERY_CHAINS, batchRowsBroken, buildRequest, firstItemId, inScope, parseScope, readsThenWrites, untilBatchEnds, type Operation } from "../scripts/duties/portal-parity.ts";
+import { BATCH_DEADLINE_MS, BATCH_POLL_MS, QUERY_CHAINS, chainOf, batchRowsBroken, buildRequest, firstItemId, inScope, parseScope, readsThenWrites, untilBatchEnds, type Operation } from "../scripts/duties/portal-parity.ts";
 
 test("no chained write starts before every chained read of the run has answered", async () => {
   const log: string[] = [];
@@ -90,6 +90,11 @@ test("a scoped run calls only the named operations, their job mode and the call 
   // 11-26: the /v2 wrapped routes needed a rerun of their own, and the v2 note reads its id from an explore answer too.
   const v2Note = parseScope(["--only", "GET /v2/xiaohongshu/note"])!;
   assert.deepEqual([...v2Note.only!], ["GET /v2/xiaohongshu/note", "GET /v1/xiaohongshu/explore"]);
+  // 11-29: staging serves note_detail and explore only under /v2/raw, so the raw note takes its id from the raw explore.
+  const rawNote = parseScope(["--only", "GET /v2/raw/xiaohongshu/note_detail"])!;
+  assert.deepEqual([...rawNote.only!], ["GET /v2/raw/xiaohongshu/note_detail", "GET /v2/raw/xiaohongshu/explore"]);
+  const rawOps = new Map([["GET /v2/raw/xiaohongshu/note_detail", {}], ["GET /v2/raw/xiaohongshu/explore", {}]]);
+  assert.equal(chainOf("GET /v2/raw/xiaohongshu/note_detail", rawOps)?.from, "GET /v2/raw/xiaohongshu/explore");
   assert.throws(() => parseScope(["--only", "/v1/search/google"]), /METHOD \/v1\/path/);
   assert.throws(() => parseScope(["--only", "GET /v1/search/google", "--env", "local"]), /--env takes prod or staging/);
   assert.deepEqual(parseScope(["--env", "staging"]), { only: undefined, envs: ["staging"] });

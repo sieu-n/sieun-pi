@@ -26,9 +26,11 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  *    call works only when its job ends ready, never on its 202 receipt alone (jobVerdict). A failure whose message tells the caller to retry,
  *    such as 502 scrape_blocked, goes out once more with the same input and scores on that second answer (againOnRetry).
  * 4. It maps answers to crawler routes through portal-parity.routes.json: an env scores a route its own crawler lists, the route works there
- *    when one of its /v1 operations works there, and a route with no /v1 operation in that env's openapi is missing there.
- * 5. On staging it also scores every v2 endpoint of auto-sns-agent apps/api-portal/src/lib/v2/catalog.ts (V2_CATALOG), read at run time, so
- *    staging_working_pct drops when one breaks (v2Routes). Prod answers /v2 with 404 while API_V2_ENABLED is off there (owner, #dev-api-portal
+ *    when one of its /v1 operations works there, and a route with no /v1 operation in that env's openapi is missing there. An env that lists
+ *    a read only as /v2/raw/<the path after /v1/> serves it there, so the run calls and scores that path (servedOp): since 11-29 staging
+ *    documents 39 /v1 paths and puts every other network read under /v2/raw (auto-sns-agent apps/api-portal/src/lib/server/v2/raw.ts).
+ * 5. On staging it also scores every select endpoint staging's own openapi lists, GET /v2/<platform>/<subject> (v2SelectRoutes), so
+ *    staging_working_pct drops when one breaks. Prod answers /v2 with 404 while API_V2_ENABLED is off there (owner, #dev-api-portal
  *    p47: "NEVER deploy anything to prod before approval. make in dev."), so prod scores no v2 endpoint.
  * A source it cannot read, an env's crawler openapi included, gives -1 for that env's share, a source_errors count and a flagged slice.
  *
@@ -128,18 +130,39 @@ export type OpenApi = { paths?: Record<string, Record<string, Operation>> };
  */
 export interface Route { crawler: string; group: string; portal: string[]; aliases?: string[]; byDesign?: string; envs?: Env[]; v2?: true }
 
-/** The v2 catalog every /v2 route, the v2 docs and the sidebar read (auto-sns-agent apps/api-portal), one copy this run imports. */
-export const V2_CATALOG = "apps/api-portal/src/lib/v2/catalog.ts";
-/** The fields of a V2_PLATFORMS entry this run reads. */
-export interface V2PlatformRow { id: string; endpoints: readonly { path: string }[] }
 /**
- * One staging-only route entry per v2 endpoint. No crawler route sits behind it, so `crawler` holds its own operation and `v2` lets it score
- * with no crawler openapi listing; it is missing on staging when staging's openapi does not document it.
+ * A select endpoint's path, GET /v2/<platform>/<subject> such as /v2/instagram/creator, which takes include= parts (auto-sns-agent
+ * 20fa6dd79c). /v2/raw paths have three or more segments and /v2/batch and /v2/track ids carry a {param}, so neither matches.
  */
-export function v2Routes(platforms: readonly V2PlatformRow[]): Route[] {
-  return platforms.flatMap(platform => platform.endpoints.map(endpoint => ({
-    crawler: `GET ${endpoint.path}`, group: `v2 ${platform.id}`, portal: [`GET ${endpoint.path}`], envs: ["staging" as Env], v2: true as const,
-  })));
+const V2_SELECT = /^\/v2\/(?!raw\/)([a-z0-9_]+)\/([a-z0-9_]+)$/;
+/**
+ * One staging-only route entry per select endpoint the env's openapi lists. The run read them from auto-sns-agent's
+ * apps/api-portal/src/lib/v2/catalog.ts until that file took a `$lib` import on 11-29 18:20Z, which no plain import resolves, and staging
+ * read not measured; the served openapi is what staging answers. No crawler route sits behind an endpoint, so `crawler` holds its own
+ * operation and `v2` lets it score with no crawler openapi listing.
+ */
+export function v2SelectRoutes(doc: OpenApi): Route[] {
+  return Object.entries(doc.paths ?? {}).flatMap(([path, ops]) => {
+    const match = V2_SELECT.exec(path);
+    return match && ops.get ? [{ crawler: `GET ${path}`, group: `v2 ${match[1]}`, portal: [`GET ${path}`], envs: ["staging" as Env], v2: true as const }] : [];
+  });
+}
+/** Where an env documents a network read it lists only under /v2/raw (auto-sns-agent apps/api-portal/src/lib/server/v2/raw.ts RAW_PREFIX). */
+export const RAW_PREFIX = "/v2/raw/";
+/** "GET /v1/x" as its raw path "GET /v2/raw/x", and any other operation as it is. */
+export const rawOp = (op: string) => op.replace(/^(\S+) \/v1\//, `$1 ${RAW_PREFIX}`);
+/** "GET /v2/raw/x" as the /v1 operation "GET /v1/x" it runs, and any other operation as it is. */
+export const v1Op = (op: string) => op.replace(/^(\S+) \/v2\/raw\//, "$1 /v1/");
+/**
+ * The operation an env serves for a route map entry: the entry itself when the env documents it, else its /v2/raw path when the env
+ * documents that, keeping a " job" suffix. On 11-29 staging documented 39 /v1 paths against prod's 196, and the run read 142 crawler
+ * routes as failing in the portal there, though staging served each one under /v2/raw.
+ */
+export function servedOp(op: string, ops: ReadonlyMap<string, unknown>): string {
+  const base = baseOp(op);
+  if (ops.has(base)) return op;
+  const raw = rawOp(base);
+  return raw !== base && ops.has(raw) ? `${raw}${op.slice(base.length)}` : op;
 }
 export interface ProbeRequest { method: string; path: string; query: Record<string, string>; body?: unknown }
 export type Verdict = "ok" | "crawler" | "portal" | "held" | "unprobed" | "skipped";
@@ -171,7 +194,7 @@ export function operations(doc: OpenApi): Map<string, Operation> {
 }
 
 /** DM operations are never called: a send reaches a real Instagram user (c37), and board item p12 owns DM. */
-export const isDm = (op: string) => / \/v1\/instagram\/dm(\/|$)/.test(op);
+export const isDm = (op: string) => / \/v(1|2\/raw)\/instagram\/dm(\/|$)/.test(op);
 /** A route map entry "GET /v1/x job" is GET /v1/x in job mode. */
 export const JOB = " job";
 export const baseOp = (op: string) => op.endsWith(JOB) ? op.slice(0, -JOB.length) : op;
@@ -211,6 +234,12 @@ export const QUERY_CHAINS: Readonly<Record<string, { from: string; what: string;
     return keys && from.post ? { ...keys, url: from.post } : keys;
   } },
 };
+
+/** The query chain of an operation in an env, for its /v1 name or its /v2/raw name, with `from` as that env serves it (servedOp). */
+export function chainOf(op: string, ops: ReadonlyMap<string, unknown>): typeof QUERY_CHAINS[string] | undefined {
+  const chain = QUERY_CHAINS[op] ?? QUERY_CHAINS[v1Op(op)];
+  return chain && { ...chain, from: servedOp(chain.from, ops) };
+}
 
 /** The first comment of a list answer that carries both `extra.feedback_id` and `extra.expansion_token`, as post_comment_replies' query. */
 export function firstReplyKeys(body: unknown): Record<string, string> | undefined {
@@ -613,8 +642,8 @@ export function parseScope(args: readonly string[]): { only: ReadonlySet<string>
     const op = raw.trim().replace(/^(\S+)\s+/, (_, method: string) => `${method.toUpperCase()} `);
     if (!/^(GET|POST|PUT|PATCH|DELETE) \/v[12]\/\S+$/.test(op)) throw new Error(`--only takes "METHOD /v1/path" or "METHOD /v2/path", such as "GET /v1/search/google", not ${JSON.stringify(raw)}`);
     only.add(op);
-    const feeder = QUERY_CHAINS[op]?.from;
-    if (feeder) only.add(feeder);
+    const feeder = QUERY_CHAINS[op]?.from ?? QUERY_CHAINS[v1Op(op)]?.from;
+    if (feeder) only.add(op === v1Op(op) ? feeder : rawOp(feeder));
   }
   return { only, envs: values.env ? [values.env as Env] : ENVS };
 }
@@ -686,7 +715,7 @@ export async function probeMedia(url: string | null): Promise<ProbeResult> {
 /** A route's verdict on one env from that env's documented operations (null when unread) and that env's probe results. */
 export function routeVerdict(route: Route, ops: Map<string, Operation> | null, byOp: ReadonlyMap<string, ProbeResult>): RouteVerdict {
   if (!ops) return "unprobed";
-  const listed = route.portal.filter(op => op === MEDIA_OP || ops.has(baseOp(op)));
+  const listed = route.portal.map(op => op === MEDIA_OP ? op : servedOp(op, ops)).filter(op => op === MEDIA_OP || ops.has(baseOp(op)));
   if (!listed.length) return "missing";
   // A route works only when none of its called operations fails: 18 /v1/crawl presets share POST /api/crawl/fetch, and on 11-02 from 21:20Z
   // GET /v1/crawl/taplink/page answered 502 on prod while the other 17 passed, so "any ok" scored the route working and d2 read 100.
@@ -704,8 +733,8 @@ export function routeVerdict(route: Route, ops: Map<string, Operation> | null, b
 
 /**
  * The duty's metrics. The headline is the share of customer crawler routes whose /v1 route works on prod; staging_working_pct is the same on
- * staging with every v2 catalog endpoint counted in too (v2Routes). Each env scores the routes its own crawler openapi lists (scoredRoutes), and an env whose crawler openapi is unread has an
- * unmeasured share. routes_failing_portal counts routes that fail on either env for a portal cause (no /v1 route there, or a portal error), and
+ * staging with every select endpoint of staging's openapi counted in too (v2SelectRoutes). Each env scores the routes its own crawler openapi lists (scoredRoutes), and an env whose crawler openapi is unread has an
+ * unmeasured share. routes_failing_portal counts routes that fail on either env for a portal cause (no /v1 or /v2/raw route there, or a portal error), and
  * routes_failing_crawler those that fail with an upstream crawler error or a held answer and no portal cause, because a proxy supply hold
  * stops the crawler's reads. A held route counts as not working, and `<env>_routes_held` and `routes_held` count it apart. Every other count
  * goes to the run detail.
@@ -759,7 +788,7 @@ export function parityMetrics(input: {
     for (const route of missing) byGroup.set(route.group, [...(byGroup.get(route.group) ?? []), route.crawler]);
     for (const [group, list] of byGroup) flagged.push({ at, kind: `missing_${env}`, item: group, excerpt: (group.startsWith("v2 ")
       ? `${group}: ${list.length} v2 catalog endpoints that ${env}'s openapi does not document: ${list.join(", ")}`
-      : `${group}: ${list.length} crawler routes with no /v1 route on ${env}: ${list.join(", ")}`).slice(0, 600) });
+      : `${group}: ${list.length} crawler routes with no /v1 or /v2/raw route on ${env}: ${list.join(", ")}`).slice(0, 600) });
     for (const probe of input.probes[env]) {
       if (probe.firstTry && probe.verdict === "ok") flagged.push({ at, kind: `retried_${env}`,
         excerpt: `${probe.op} on ${env}: first try ${probe.firstTry.status} ${probe.firstTry.code ?? ""} after ${probe.firstTry.ms} ms, second try ${probe.status} after ${probe.ms} ms`.slice(0, 400) });
@@ -782,7 +811,7 @@ export function parityMetrics(input: {
   if (!n.routes_failing_portal) flagged.push({ at, kind: "no_routes", excerpt: "routes_failing_portal and routes_failing_crawler read 0 judged routes: no route got a verdict on either env, so their 0 measured nothing" });
   metrics.source_errors = input.sourceErrors.length + cleanupErrors.length;
   // A run whose staging test orgs were not deleted never passes: its staging share is unmeasured (test-org-cleanup.ts).
-  // So does a run that could not read the v2 catalog, because staging's share counts every v2 endpoint.
+  // So does a run whose staging openapi lists no select endpoint, because staging's share counts every v2 endpoint.
   if (cleanupErrors.length || input.v2Unread) { metrics.staging_working_pct = UNMEASURED_PCT; n.staging_working_pct = 0; }
   if (input.prodCostUsd !== undefined) metrics.prod_cost_usd = Math.round(input.prodCostUsd * 10_000) / 10_000;
   const paid = input.probes.prod.filter(probe => probe.costUsd).sort((a, b) => b.costUsd! - a.costUsd!);
@@ -1061,14 +1090,15 @@ async function probeEnv(target: ProbeTarget, routes: readonly Route[]): Promise<
   const all = operations(doc);
   // A byDesign route is not scored, so its own operations are not called: on 10-20 at 01:52Z the staging Douyin posts call alone ran 147.7 s,
   // the slowest of the run, and the precheck took 168 s.
-  const scoredOps = new Set(routes.filter(route => !route.byDesign).flatMap(route => route.portal.map(baseOp)));
-  const notScored = new Set(routes.filter(route => route.byDesign).flatMap(route => route.portal.map(baseOp)).filter(op => !scoredOps.has(op)));
+  const served = (route: Route) => route.portal.map(op => baseOp(servedOp(op, all)));
+  const scoredOps = new Set(routes.filter(route => !route.byDesign).flatMap(served));
+  const notScored = new Set(routes.filter(route => route.byDesign).flatMap(served).filter(op => !scoredOps.has(op)));
   const ops = [...all].filter(([op]) => !isDm(op) && !notScored.has(op) && inScope(op, target.only));
   const later: [string, Operation][] = [];
   const fedLater: [string, Operation][] = [];
   const first = ops.filter(([op, operation]) => {
     if (CHAINED.test(op)) { later.push([op, operation]); return false; }
-    if (QUERY_CHAINS[op]) { fedLater.push([op, operation]); return false; }
+    if (chainOf(op, all)) { fedLater.push([op, operation]); return false; }
     return true;
   });
   // With perMinute, calls start one every 60 s / perMinute. The calls slowest at the last run go first, so
@@ -1076,7 +1106,7 @@ async function probeEnv(target: ProbeTarget, routes: readonly Route[]): Promise<
   const lastMs = (op: string) => target.lastMs?.[`${env} ${op}`] ?? Number.POSITIVE_INFINITY;
   first.sort(([a], [b]) => lastMs(b) - lastMs(a));
   // A job entry this env does not document is not called: the map holds both grammars' job rows, and each env documents one of them.
-  const jobOps = [...new Set(routes.flatMap(route => route.portal).filter(op => op.endsWith(JOB) && all.has(baseOp(op)) && !notScored.has(baseOp(op)) && inScope(op, target.only)))];
+  const jobOps = [...new Set(routes.flatMap(route => route.portal).map(op => servedOp(op, all)).filter(op => op.endsWith(JOB) && all.has(baseOp(op)) && !notScored.has(baseOp(op)) && inScope(op, target.only)))];
   // The portal allows an org JOB_SLOTS open crawl jobs (the 429 rate_limited message, measured on staging 10-12 and prod 10-15), and a run
   // has more job-mode entries than that. So job calls go one at a time, each waits for a free slot of its org, and each job is watched until
   // it ends or JOB_DEADLINE_MS passes (jobVerdict). A job that has not ended by then is cancelled, except the first, which the chained calls
@@ -1155,7 +1185,7 @@ async function probeEnv(target: ProbeTarget, routes: readonly Route[]): Promise<
   const fed = await Promise.all(fedLater.map(async ([op, operation]) => {
     const before = preset(op);
     if (before) return before;
-    const chain = QUERY_CHAINS[op]!;
+    const chain = chainOf(op, all)!;
     const index = first.findIndex(([name]) => name === chain.from);
     const source = index >= 0 ? phase1[index] : undefined;
     const fromRequest = index >= 0 ? buildRequest(chain.from, first[index]![1]) : undefined;
@@ -1255,9 +1285,7 @@ async function main(): Promise<void> {
   const attempt = async <T>(what: string, run: () => Promise<T>): Promise<T | null> => {
     try { return await run(); } catch (error) { sourceErrors.push(`${what}: ${errorText(error)}`); return null; }
   };
-  const v2 = only ? [] : await attempt(`auto-sns-agent ${V2_CATALOG}`, async () =>
-    v2Routes((await import(pathToFileURL(join(REPO, V2_CATALOG)).href) as { V2_PLATFORMS: readonly V2PlatformRow[] }).V2_PLATFORMS));
-  const routes = [...(JSON.parse(await readFile(join(HERE, "portal-parity.routes.json"), "utf8")) as { routes: Route[] }).routes, ...v2 ?? []];
+  const mapped = (JSON.parse(await readFile(join(HERE, "portal-parity.routes.json"), "utf8")) as { routes: Route[] }).routes;
   type EnvFile = { urls: Record<string, string>; keySources: Record<string, { cmd: string }> };
   // A supply hold the run cannot read counts as held, so a batch whose rows all failed under an unread /ops/status reads held.
   const supplyHold = async (name: Env, file: EnvFile | null): Promise<string | null> => {
@@ -1284,6 +1312,11 @@ async function main(): Promise<void> {
   const [stagingHold, prodHold] = await Promise.all([runs("staging") ? supplyHold("staging", env) : null, runs("prod") ? supplyHold("prod", prodEnv) : null]);
   const base = env?.urls.apiPortal ?? "";
   const staging = env && runs("staging") ? await attempt(`${base}/openapi.json`, () => getJson(`${base}/openapi.json`)) : null;
+  // Staging serves the v2 build, so an openapi with no select endpoint means v2 went dark there, and staging's share is unmeasured.
+  const v2 = only || !staging ? [] : v2SelectRoutes(staging);
+  const v2Unread = !only && !!staging && !v2.length;
+  if (v2Unread) sourceErrors.push(`${base}/openapi.json lists no GET /v2/<platform>/<subject> select endpoint, so the v2 build is not served on staging`);
+  const routes = [...mapped, ...v2];
   const probes: Record<Env, ProbeResult[]> = { prod: [], staging: [] };
   const orgs: Org[] = [];
   const spend = { usd: 0 };
@@ -1312,7 +1345,7 @@ async function main(): Promise<void> {
     process.stdout.write(JSON.stringify({ only: [...only], envs, sourceErrors, cleanupErrors, ...(probes.prod.length ? { prodCostUsd: spend.usd } : {}) }, null, 2) + "\n");
     return;
   }
-  const result = parityMetrics({ routes, cleanupErrors, v2Unread: v2 === null, crawler: { prod: crawlerProd, staging: crawlerStaging }, docs: { prod, staging }, probes, sourceErrors, previous, at: start, ...(skips ? { paid: skips.paid } : {}), ...(probes.prod.length ? { prodCostUsd: spend.usd } : {}) });
+  const result = parityMetrics({ routes, cleanupErrors, v2Unread, crawler: { prod: crawlerProd, staging: crawlerStaging }, docs: { prod, staging }, probes, sourceErrors, previous, at: start, ...(skips ? { paid: skips.paid } : {}), ...(probes.prod.length ? { prodCostUsd: spend.usd } : {}) });
   await writeFile(output!, JSON.stringify({ lights: parityLights(result.output), ...result.output }, null, 2) + "\n");
   if (stateFile && (probes.prod.length || probes.staging.length)) await writeFile(stateFile, JSON.stringify(result.state) + "\n");
 }

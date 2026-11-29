@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { MEDIA_OP, UNMEASURED_PCT, classify, firstMediaUrl, heldInput, heldMedia, heldPaidReads, parityMetrics, probeMedia, scoredRoutes, v2Routes, snapshotRowsVerdict, supplyHoldOf, type OpenApi, type ProbeResult, type Route } from "../scripts/duties/portal-parity.ts";
+import { MEDIA_OP, UNMEASURED_PCT, classify, firstMediaUrl, operations as operationsOf, heldInput, heldMedia, heldPaidReads, parityMetrics, probeMedia, scoredRoutes, servedOp, v2SelectRoutes, snapshotRowsVerdict, supplyHoldOf, type OpenApi, type ProbeResult, type Route } from "../scripts/duties/portal-parity.ts";
 
 const doc = (...ops: string[]): OpenApi => {
   const paths: NonNullable<OpenApi["paths"]> = {};
@@ -240,12 +240,13 @@ test("n is the routes each env judged and the routes judged on either env, and a
 });
 
 // 11-27: the v2 build sat behind API_V2_ENABLED on staging, and d2 called its endpoints there but scored none, so a broken v2 read left
-// staging_working_pct at 100.
-test("v2 catalog endpoints score on staging only, with no crawler route behind them", () => {
-  const v2 = v2Routes([{ id: "instagram", endpoints: [{ path: "/v2/instagram/profile" }, { path: "/v2/instagram/timeline" }] }, { id: "meta_ads", endpoints: [{ path: "/v2/meta_ads/ad" }] }]);
-  assert.equal(v2.length, 3);
-  const stagingDoc = doc("GET /v1/tiktok/user_detail", "GET /v1/youtube/channel", "GET /v1/douyin/stored/profile", "GET /v2/instagram/profile", "GET /v2/instagram/timeline");
-  const stagingProbes = [...probes.staging, ok("GET /v2/instagram/profile"), { op: "GET /v2/instagram/timeline", verdict: "portal" as const, status: 500, ms: 5, note: "docs example" }];
+// staging_working_pct at 100. 11-29 18:20Z: catalog.ts took a $lib import, so the run reads the select endpoints from staging's openapi.
+test("v2 select endpoints of staging's openapi score on staging only, with no crawler route behind them", () => {
+  const listed = doc("GET /v2/instagram/creator", "GET /v2/meta_ads/ad", "GET /v2/raw/instagram/profile", "POST /v2/batch", "GET /v2/track/{track_id}");
+  assert.deepEqual(v2SelectRoutes(listed).map(route => `${route.group}: ${route.crawler}`), ["v2 instagram: GET /v2/instagram/creator", "v2 meta_ads: GET /v2/meta_ads/ad"]);
+  const v2 = v2SelectRoutes(doc("GET /v2/instagram/creator", "GET /v2/instagram/post", "GET /v2/meta_ads/ad"));
+  const stagingDoc = doc("GET /v1/tiktok/user_detail", "GET /v1/youtube/channel", "GET /v1/douyin/stored/profile", "GET /v2/instagram/creator", "GET /v2/instagram/post");
+  const stagingProbes = [...probes.staging, ok("GET /v2/instagram/creator"), { op: "GET /v2/instagram/post", verdict: "portal" as const, status: 500, ms: 5, note: "docs example" }];
   const { metrics, flagged } = run({ routes: [...ROUTES, ...v2], docs: { ...docs, staging: stagingDoc }, probes: { ...probes, staging: stagingProbes } });
   assert.equal(metrics.prod_working_pct, 100);
   assert.equal(metrics.prod_routes_scored, 2);
@@ -259,7 +260,21 @@ test("v2 catalog endpoints score on staging only, with no crawler route behind t
   assert.match(flagged.find(slice => slice.kind === "missing_staging")!.excerpt, /v2 meta_ads: 1 v2 catalog endpoints that staging's openapi does not document: GET \/v2\/meta_ads\/ad/);
 });
 
-test("a run that cannot read the v2 catalog leaves staging unmeasured", () => {
+// 11-29: staging documented 39 /v1 paths against prod's 196 and served every other network read under /v2/raw, and d2 read 142 crawler
+// routes as failing in the portal there.
+test("a route an env lists only under /v2/raw scores on that path there", () => {
+  const stagingDoc = doc("GET /v2/raw/tiktok/user_detail", "GET /v1/youtube/channel", "GET /v2/raw/douyin/stored/profile");
+  assert.equal(servedOp("GET /v1/tiktok/user_detail job", operationsOf(stagingDoc)), "GET /v2/raw/tiktok/user_detail job");
+  assert.equal(servedOp("GET /v1/youtube/channel", operationsOf(stagingDoc)), "GET /v1/youtube/channel");
+  const stagingProbes = [ok("GET /v2/raw/tiktok/user_detail"), ok("GET /v1/youtube/channel"), { op: "GET /v2/raw/douyin/stored/profile", verdict: "portal" as const, status: 500, ms: 5, note: "docs example" }];
+  const { metrics, flagged } = run({ docs: { ...docs, staging: stagingDoc }, probes: { ...probes, staging: stagingProbes } });
+  assert.equal(metrics.staging_routes_missing, 0);
+  assert.equal(metrics.staging_routes_works, 2);
+  assert.equal(metrics.staging_routes_portal, 1);
+  assert.equal(flagged.filter(slice => slice.kind === "missing_staging").length, 0);
+});
+
+test("a staging openapi with no select endpoint leaves staging unmeasured", () => {
   const { metrics } = run({ v2Unread: true });
   assert.equal(metrics.staging_working_pct, UNMEASURED_PCT);
   assert.equal(metrics.prod_working_pct, 100);
