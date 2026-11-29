@@ -459,8 +459,9 @@ def record_probe(state, account_id, result, expected, cfg, now):
 
 def cmd_probe(rest=()):
     """Probe every anthropic account with a still-valid access token for an
-    API refusal, at most once per probe_interval_sec unless --force. Never
-    refreshes a token, so it rotates nothing. The extension runs this at session
+    API refusal, at most once per probe_interval_sec unless --force. It refreshes
+    only the expired token of an account refused for its organization
+    (probe_accounts). The extension runs this at session
     start, which is how a refusal is found before any request lands on it."""
     cfg, now = base.config(), time.time()
     with limited.pool_lock():
@@ -526,17 +527,28 @@ def probe_accounts(accounts, reasons, cfg, now):
     for a in accounts:
         if a.needs_reauth:
             continue
-        try:
-            creds = base.KeychainAdapter(a.cred.service).read()
-        except Exception:
-            continue
-        if not creds or (creds.get("expiresAt") or 0) / 1000 - now < 60:
-            continue
+        if reasons.get(a.id) == base.OAUTH_OFF:
+            # An account refused for its organization is checked at every hour, so its token is refreshed when
+            # it has expired. Until 11-29 the check skipped an expired token, which left 16 of each 24 h
+            # unchecked: the 24 h cooldown then ran out and the account read as usable for up to a minute
+            # (11-29: 6 usage reads of refused accounts, and the CLIProxy sync took claude12 as serving).
+            try:
+                token = credential_for(a, cfg)[0]
+            except Exception as e:
+                base.log("probe_no_token", account=a.label, error=str(e)[:160])
+                continue
+        else:
+            try:
+                creds = base.KeychainAdapter(a.cred.service).read()
+            except Exception:
+                continue
+            if not creds or (creds.get("expiresAt") or 0) / 1000 - now < 60:
+                continue
+            token = creds["accessToken"]
         prov = registry.load_state()["providers"]["anthropic"]
         expected = (reasons.get(a.id), prov["cooldowns"].get(a.id))
-        block = plan_check(a, creds["accessToken"]) if expected[0] == base.OAUTH_OFF else None
-        result = (base.ProbeRefused(base.OAUTH_OFF) if block
-                  else base.anthropic_probe(creds["accessToken"], infer=expected[0] == base.NEEDS_TERMS))
+        block = plan_check(a, token) if expected[0] == base.OAUTH_OFF else None
+        result = base.ProbeRefused(base.OAUTH_OFF) if block else base.anthropic_probe(token, infer=expected[0] == base.NEEDS_TERMS)
         if isinstance(result, base.ProbeUnavailable):
             continue
         try:

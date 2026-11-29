@@ -195,6 +195,11 @@ class ManualRefusal(unittest.TestCase):
 
 
 class ProbeEvidence(unittest.TestCase):
+    def setUp(self):
+        token = patch.object(vending, "credential_for", return_value=("fixture", "store"))
+        token.start()
+        self.addCleanup(token.stop)
+
     def probe(self, reason, response, concurrent=None):
         state = state_v2(cooldowns={"b": NOW + 600})
         prov = state["providers"][P]
@@ -311,6 +316,12 @@ class OrganizationRefusalCheck(unittest.TestCase):
     Anthropic's edge puts on a token's usage reads after three 403s (claude-virev7: 104 probes, then a 429 on its
     first usage read)."""
 
+    def setUp(self):
+        self.tokens = []
+        token = patch.object(vending, "credential_for", side_effect=lambda a, cfg: self.tokens.append(a.id) or ("fixture", "store"))
+        token.start()
+        self.addCleanup(token.stop)
+
     def check(self, subscription, probe):
         state = state_v2(cooldowns={"b": NOW + 600})
         prov = state["providers"][P]
@@ -383,6 +394,46 @@ class OrganizationRefusalCheck(unittest.TestCase):
             stack.enter_context(patch.object(base, "log"))
             self.assertEqual(vending.probe_accounts([B], {"b": base.TOKEN_REJECTED}, CFG, NOW), ["b@x: accepted again"])
         profile.assert_not_called()
+        self.assertEqual(self.tokens, [])
+
+    def test_an_expired_token_is_refreshed_for_the_check_so_the_account_is_checked_at_every_hour(self):
+        """Until 11-29 the check skipped an expired token: a refused account was checked 8 of each 24 h, its 24 h
+        cooldown ran out, and it read as usable for up to a minute (6 usage reads of refused accounts on 11-29)."""
+        expired = {"accessToken": "old", "expiresAt": (NOW - 3600) * 1000}
+        state = state_v2(cooldowns={"b": NOW + 600, "a": NOW + 600})
+        state["providers"][P]["cooldown_reasons"] = {"b": base.OAUTH_OFF, "a": base.TOKEN_REJECTED}
+        unpaid = {"organizationType": "claude_max", "status": "past_due", "seatTier": None}
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(registry, "load_state", return_value=state))
+            stack.enter_context(patch.object(base.KeychainAdapter, "read", return_value=expired))
+            profile = stack.enter_context(patch.object(usage, "read_subscription", return_value=unpaid))
+            probe = stack.enter_context(patch.object(base, "anthropic_probe", return_value=base.ProbeAccepted()))
+            stack.enter_context(patch.object(base, "Flock", lambda *a, **k: contextlib.nullcontext()))
+            stack.enter_context(patch.object(base, "update_account", return_value=True))
+            stack.enter_context(patch.object(base, "save_json"))
+            stack.enter_context(patch.object(base, "log"))
+            lines = vending.probe_accounts([B, A], dict(state["providers"][P]["cooldown_reasons"]), CFG, NOW)
+        self.assertEqual(self.tokens, ["b"])
+        profile.assert_called_once_with("fixture")
+        probe.assert_not_called()
+        self.assertEqual(lines, [f"b@x: {base.OAUTH_OFF} (profile: unpaid)"])
+        self.assertEqual(state["providers"][P]["cooldowns"], {"b": NOW + CFG["refused_cooldown_sec"], "a": NOW + 600})
+
+    def test_a_dead_sign_in_is_logged_and_gets_no_request(self):
+        state = state_v2(cooldowns={"b": NOW + 600})
+        state["providers"][P]["cooldown_reasons"] = {"b": base.OAUTH_OFF}
+        logged = []
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(registry, "load_state", return_value=state))
+            stack.enter_context(patch.object(vending, "credential_for", side_effect=base.GrantDead("invalid_grant: refresh token is dead (needs reauth)")))
+            profile = stack.enter_context(patch.object(usage, "read_subscription"))
+            probe = stack.enter_context(patch.object(base, "anthropic_probe"))
+            stack.enter_context(patch.object(base, "log", side_effect=lambda e, **kw: logged.append((e, kw))))
+            self.assertEqual(vending.probe_accounts([B], {"b": base.OAUTH_OFF}, CFG, NOW), [])
+        profile.assert_not_called()
+        probe.assert_not_called()
+        self.assertIn(("probe_no_token", {"account": "b@x", "error": "invalid_grant: refresh token is dead (needs reauth)"}), logged)
+        self.assertEqual(state["providers"][P]["cooldowns"], {"b": NOW + 600})
 
 
 if __name__ == "__main__":
