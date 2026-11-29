@@ -515,7 +515,7 @@ export class DurableRlm {
       if (start.skillErrors) notes.push(`[python-skills-unavailable]\n${Object.entries(start.skillErrors).map(([k, v]) => `- ${k}: ${v}`).join("\n")}`);
       if (notes.length) text = `${notes.join("\n\n")}${text ? `\n\n${text}` : ""}`;
       const images = cellImages(r.displays);
-      // An image the root conversation loaded with attach_image counts as opened for its agent's posts (`shots-opened.ts`, c118).
+      // An image the root conversation loaded with attach_image goes into its agent's open log (`shots-opened.ts`, c118).
       const shots = api.conversationId === ROOT_CONVERSATION_ID ? attachedPaths(r.displays, thread.cwd) : [];
       const agent = shots.length ? await threadAgent(thread.harness(), ctx).catch(() => undefined) : undefined;
       if (agent) noteOpened(agent.dir, { thread: thread.id, role: agent.role, paths: shots });

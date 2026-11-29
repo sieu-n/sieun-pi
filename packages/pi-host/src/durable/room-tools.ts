@@ -16,7 +16,6 @@
  * An edit that runs long by tell_owner's check or holds a table is held once with a note by apps/chat, which runs `editHold` on every agent
  * edit, and the same text sent again goes out (c98).
  * An edit with hand-over words is refused and one with progress words is held once (comm-guard.ts `relayEdit`).
- * An edit that embeds a screenshot file nobody above its builder opened is held once (shots-opened.ts `shotHold`, c118).
  *
  * `list_for_me_messages` and `mark_message` (`for-me.ts`) read the agent's For list and mark its items, and `save_message`, `remind_me` and
  * `list_saved_messages` (`later.ts`) keep its Later list, `read_post` (`read-post.ts`) reads one post and its thread by id, and
@@ -25,7 +24,6 @@
 import { Type } from "typebox";
 import { defineExtension, defineTool, ROOT_CONVERSATION_ID, type Extension } from "@earendil-works/pi-durable";
 import type { ChatApp } from "./chat-app.ts";
-import { threadAgent } from "./agent-profile.ts";
 import { crammedEdit, relayEdit } from "./comm-guard.ts";
 import { closingControl, forMeTools } from "./for-me.ts";
 import { laterTools, MESSAGE_ID } from "./later.ts";
@@ -33,7 +31,6 @@ import { readPostTools } from "./read-post.ts";
 import { CAP_LINE } from "./room-post.ts";
 import { searchTools } from "./search-messages.ts";
 import { roomMemberTools } from "./room-members.ts";
-import { shotHold } from "./shots-opened.ts";
 
 export const ROOM_TOOLS_EXTENSION = "room-tools";
 export const SET_EMOJI_TOOL = "set_emoji";
@@ -67,7 +64,6 @@ const isEyes = (emoji: string): boolean => ["eyes", ":eyes:", "👀"].includes(e
 export function roomTools(app: ChatApp, thread: string): Extension {
   const heldCrammed = new Set<string>();
   const heldRelays = new Set<string>();
-  const heldShots = new Set<string>();
   return defineExtension({
     name: ROOM_TOOLS_EXTENSION,
     tools: [
@@ -125,13 +121,6 @@ export function roomTools(app: ChatApp, thread: string): Extension {
           if (relay) return { output: text(relay), isError: true };
           const crammed = crammedEdit(args.text.trim(), heldCrammed);
           if (crammed) return { output: text(crammed), isError: true };
-          // A read that fails names no agent, so the edit goes out as before.
-          const ref = await threadAgent(api, context).catch(() => undefined);
-          const shot = ref && shotHold(args.text, { dir: ref.dir, thread, verb: "edited", resent: heldShots.has(args.text.trim()) });
-          if (shot) {
-            heldShots.add(args.text.trim());
-            return { output: text(shot), isError: true };
-          }
           try {
             const answer = await app.editPost(thread, { message: args.message_id, text: args.text }, context.abortSignal);
             return { output: text(answer.text), ...await closingControl(true, api, context) };

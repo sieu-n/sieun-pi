@@ -10,7 +10,7 @@
  * posts the agent's edit of its own post the same way.
  */
 import { strict as assert } from "node:assert";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,13 +32,12 @@ import { LIST_FOR_ME_TOOL, MARK_MESSAGE_TOOL } from "../../src/durable/for-me.ts
 import { LIST_SAVED_TOOL, REMIND_ME_TOOL, SAVE_MESSAGE_TOOL } from "../../src/durable/later.ts";
 import { READ_POST_TOOL } from "../../src/durable/read-post.ts";
 import { SEARCH_MESSAGES_TOOL } from "../../src/durable/search-messages.ts";
-import { loadPrimeChat, noteReadImage, PRIME_CHAT_TOOLS, withTurnWrappers, type ChatThread, type PrimeChat } from "../../src/durable/prime-chat.ts";
+import { loadPrimeChat, PRIME_CHAT_TOOLS, withTurnWrappers, type ChatThread, type PrimeChat } from "../../src/durable/prime-chat.ts";
 import { guidelines, WRITING_SKILL } from "../../src/durable/prime-prompt.ts";
 import { ChatDoc } from "../../src/durable/chat-doc.ts";
 import { threadRegistry } from "../../src/durable/registry.ts";
 import { ROOM_TELL_OWNER_DESCRIPTION, ROOM_TELL_OWNER_PARAMETERS, roomIdNote } from "../../src/durable/room-post.ts";
 import { EDIT_MESSAGE_DESCRIPTION, EDIT_MESSAGE_TOOL, SET_EMOJI_TOOL } from "../../src/durable/room-tools.ts";
-import { noteOpened, SHOT_MARK, shotOpens } from "../../src/durable/shots-opened.ts";
 import { SEND_MESSAGE_TOOL } from "../../src/durable/send-message.ts";
 import { SET_ROOM_MEMBER_TOOL } from "../../src/durable/room-members.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
@@ -439,67 +438,6 @@ test("correction_add runs the extension's own execute and writes the shared ledg
   assert.ok(existsSync(join(ledgerDir, "corrections.json")));
   const ledger = JSON.parse(readFileSync(join(ledgerDir, "corrections.json"), "utf8")) as { corrections: { chat: { id: string; name: string } }[] };
   assert.deepEqual(ledger.corrections[0]!.chat, { id: "corrections", name: "corrections" });
-});
-
-/** A 1x1 PNG, which the read tool returns as an image. */
-const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
-/** A fresh agent folder and a screenshot in it, for the hold on unopened screenshots (`shots-opened.ts`). */
-function shotRig(name: string): { folder: string; shot: string; post: string } {
-  const folder = join(dir, `agent-${name}`);
-  mkdirSync(folder);
-  const shot = join(folder, "mcp-page.png");
-  writeFileSync(shot, PIXEL);
-  return { folder, shot, post: `The MCP page is done on local dev.\n\n![the MCP page](${shot})` };
-}
-
-test("a work thread's edit with a screenshot it never opened is held once and goes out when sent again, and one it read first goes out at once (c118)", async () => {
-  const { folder, shot, post } = shotRig("work-shot");
-  const texts = [post, post, `${post}\n- Sign in sits top right.`, `${post}\n- Sign in sits top right, as on virev.ai.`];
-  let made = 0;
-  const { harness, root } = await open("work-shot", async () => {
-    const text = texts[made++];
-    // Before the last edit the thread reads the image, as the hook notes it from the read tool's result.
-    if (made === 4) await noteReadImage({ id: "work-shot", cwd: folder }, { path: "mcp-page.png" }, [{ type: "image" }], async () => ({ agent: "ag_vent", dir: folder, role: "work" }));
-    return text ? fauxAssistantMessage([fauxToolCall(EDIT_MESSAGE_TOOL, { message_id: "reply:dm_vent/p12", text })], { stopReason: "toolUse" }) : fauxAssistantMessage("done");
-  });
-  await harness.commit(async tx => {
-    (await tx.doc(ChatDoc, ROOT_CONVERSATION_ID, AGENT_REF_DOC, null)).value = { agent: "ag_vent", dir: folder, role: "work", comm: "c-1" };
-  }, context);
-  const before = calls.length;
-  await (await root.submit({ type: "input", content: "[agent-message from child:mcp page]\n\nBuilt, the shot is at " + shot, entry: { kind: "agent.message", data: { from: "j-1", via: "agent_message" } } }, context)).wait(context);
-  const out = results(await entriesOf(root)).filter(result => result.name === EDIT_MESSAGE_TOOL);
-  await harness.close(context);
-  assert.equal(out.length, 4);
-  assert.equal(out[0]!.isError, true);
-  assert.ok(out[0]!.text.startsWith(`Not edited, ${SHOT_MARK}: ${shot}.`), out[0]!.text);
-  assert.equal(out[1]!.isError, false, "the very same text again is edited in");
-  assert.ok(out[2]!.text.startsWith(`Not edited, ${SHOT_MARK}`), "a new text with the shot still unopened is held");
-  assert.equal(out[3]!.isError, false, "after the read showed the image, a new text with it goes out");
-  assert.deepEqual(shotOpens(folder).map(open => [open.thread, open.role, open.path]), [["work-shot", "work", shot]]);
-  assert.deepEqual(calls.slice(before).filter(call => call.path.endsWith("/edits")).map(call => (call.body as { text: string }).text), [texts[0], texts[3]]);
-});
-
-test("a comm thread's post with a screenshot nobody above the builder opened is held once, and the work thread's look lets it out with no second hold", async () => {
-  const { folder, shot, post } = shotRig("comm-shot");
-  const other = `${post}\n- The keys page is next to it.`;
-  let made = 0;
-  const { harness, root } = await open("comm-shot", () => {
-    made += 1;
-    if (made === 3) noteOpened(folder, { thread: "w-1", role: "work", paths: [shot] });
-    const text = made <= 2 ? post : made === 3 ? other : undefined;
-    return text ? fauxAssistantMessage([fauxToolCall("tell_owner", { text })], { stopReason: "toolUse" }) : fauxAssistantMessage("");
-  });
-  await harness.commit(async tx => {
-    (await tx.doc(ChatDoc, ROOT_CONVERSATION_ID, AGENT_REF_DOC, null)).value = { agent: "ag_vent", dir: folder, role: "comm", room: "ch_1a2b3c4d", work: "w-1" };
-  }, context);
-  await (await root.submit({ type: "input", content: "[#dev · post 14 from You (owner) · hops 0]\n\nshow me the MCP page" }, context)).wait(context);
-  const told = results(await entriesOf(root)).filter(result => result.name === "tell_owner");
-  await harness.close(context);
-  assert.equal(told.length, 3);
-  assert.equal(told[0]!.isError, true);
-  assert.match(told[0]!.text, new RegExp(`Not sent, ${SHOT_MARK}: `));
-  assert.match(told[1]!.text, /^told the owner/, "the very same text again goes out, past Prime's check of the turn too");
-  assert.match(told[2]!.text, /^told the owner/, "a shot the work thread opened goes out in the comm thread's post");
 });
 
 test("a subagent's child conversation is offered none of the chat's tools and gets no turn wrappers", async () => {

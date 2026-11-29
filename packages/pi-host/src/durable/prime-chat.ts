@@ -63,11 +63,11 @@ import { roundEndsTurn, TOLD, toldText } from "./turn-end.ts";
 import { speak } from "./speak.ts";
 import { ChatApp } from "./chat-app.ts";
 import { CommHandedDoc } from "./comm.ts";
-import { commPostRefusal, crammedResent, heldResent, tableResent, turnAsked, turnAskedTable, turnStartedAt, type CommPostTurn } from "./comm-guard.ts";
+import { commPostRefusal, crammedResent, tableResent, turnAsked, turnAskedTable, turnStartedAt, type CommPostTurn } from "./comm-guard.ts";
 import { unpostedReply, unpostedReplyRequest } from "./comm-reply.ts";
 import { ROOM_LONG, ROOM_TELL_OWNER_DESCRIPTION, ROOM_TELL_OWNER_PARAMETERS, roomIdNote } from "./room-post.ts";
 import { durableTool, loadPiExtension, piContext, type LoadedPiExtension, type PiSession, type PiTool, type PiToolResult } from "./pi-extensions.ts";
-import { embeddedShots, noteOpened, SHOT_MARK, shotHold } from "./shots-opened.ts";
+import { noteOpened } from "./shots-opened.ts";
 
 export const PRIME_CHAT_EXTENSION = "prime-chat";
 /** The tools a durable chat thread offers from the extension, in the order a Prime chat's request lists them. */
@@ -300,27 +300,8 @@ async function commTurn(chat: PrimeChat, thread: ChatThread, call: { id: string;
 }
 
 /**
- * In the root of an agent's thread, the note that holds once a speaking call whose text shows a screenshot nobody above its builder opened
- * (`shots-opened.ts`, c118). Undefined for a text with no image file, in a thread of no agent, and when the turn cannot be read, so a read
- * failure lets the post through as before.
- */
-async function shotRefusal(thread: ChatThread, call: { id: string; arguments?: unknown }, conversation: ConversationId, context: Context): Promise<string | undefined> {
-  const text = (call.arguments as { text?: unknown } | undefined)?.text;
-  const harness = thread.harness();
-  if (typeof text !== "string" || !harness || conversation !== ROOT_CONVERSATION_ID || !embeddedShots(text).length) return undefined;
-  try {
-    const ref = await threadAgent(harness, context);
-    const view = ref && await contextOf(thread, conversation, context);
-    if (!ref || !view) return undefined;
-    return shotHold(text, { dir: ref.dir, thread: thread.id, verb: "sent", resent: heldResent(threadMessages(view, call.id) as never, text, SHOT_MARK) });
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Notes an image file the root conversation read with the read tool as opened for its agent's posts (`shots-opened.ts`), as `rlm.ts` notes
- * one that attach_image loaded. A read that fails notes nothing.
+ * Notes an image file the root conversation read with the read tool in its agent's open log (`shots-opened.ts`), as `rlm.ts` notes one
+ * that attach_image loaded. A read that fails notes nothing.
  */
 export async function noteReadImage(thread: Pick<ChatThread, "id" | "cwd">, args: unknown, output: readonly { type: string }[] | undefined, agent: () => Promise<AgentRef | undefined>): Promise<void> {
   const path = (args as { path?: unknown } | undefined)?.path;
@@ -328,7 +309,7 @@ export async function noteReadImage(thread: Pick<ChatThread, "id" | "cwd">, args
   try {
     const ref = await agent();
     if (ref) noteOpened(ref.dir, { thread: thread.id, role: ref.role, paths: [resolve(thread.cwd, path.replace(/^~(?=\/)/, homedir()))] });
-  } catch { /* no note, so a post of this file is held once */ }
+  } catch { /* no note for this read */ }
 }
 
 /**
@@ -367,10 +348,6 @@ async function tellOwner(chat: PrimeChat, thread: ChatThread, params: unknown, a
     if (board) turn = { ...turn, asked: asked(board.todos, turn.startedAt), plan: board.plan };
     if (why === "decision" || why === "blocker") turn = { ...turn, others: await chat.app.otherAsks(thread.id, context.abortSignal) };
   } catch { /* no board read, so no todo holds the message */ }
-  // A text that embeds an image file passed the hold on unopened screenshots before this call (`shotRefusal`), which reads every thread of
-  // the agent, so Prime's check of this turn alone (`looked`) does not hold it a second time.
-  const shown = embeddedShots(String((params as TellInput).text ?? "")).length > 0;
-  if (turn.looked === false && shown && await threadAgent(thread.harness(), context).catch(() => undefined)) turn = { ...turn, looked: true };
   // A room post's cap and note on length (`room-post.ts`), which a guard from before them leaves at a Prime chat's.
   const result = guard.tellOwner(params as TellInput, { ...turn, long: ROOM_LONG });
   if (result.kind === "refused") throw new Error(result.text);
@@ -408,7 +385,7 @@ export function primeChat(chat: PrimeChat, thread: ChatThread): Extension {
       beforeTool: async (call, api, context) => {
         if (!SPEAKING_TOOLS.has(call.name)) return undefined;
         const comm = await commTurn(chat, thread, call, api.conversationId, context);
-        const refused = (comm && commPostRefusal(comm.text, comm.turn)) ?? await shotRefusal(thread, call, api.conversationId, context);
+        const refused = comm && commPostRefusal(comm.text, comm.turn);
         return refused ? { block: refused } : undefined;
       },
       // A comm thread's post that went out in a round of posts and closing calls ends the turn with the round (`turn-end.ts`).

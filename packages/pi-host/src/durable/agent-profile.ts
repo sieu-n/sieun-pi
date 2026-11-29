@@ -130,13 +130,13 @@ function richPostStep(): string {
 /**
  * The line that has the thread above a builder open a screenshot before it posts it (c118, filed on 10-19 for Prime chats: "Before reporting a
  * UI job done or sending its screenshots, open each shot and compare it with the real apps"). Prime's tell_owner holds a shot once when its
- * chat opened no image in the turn (chat-guard.ts `UI_HANDOFF`), and on pi-host that check ran only in a comm thread's tell_owner. A work
- * thread posts through edit_message, which had no such check, and neither role text named screenshots. From 20:00 KST 11-29 to 01:01 KST
+ * chat opened no image in the turn (chat-guard.ts `UI_HANDOFF`), and on pi-host that check runs only in a comm thread's tell_owner. A work
+ * thread posts through edit_message, which has no such check, and until 11-30 neither role text named screenshots. From 20:00 KST 11-29 to 01:01 KST
  * 11-30 API portal's work thread opened 0 images and put 23 screenshot embeds into its edits, each opened only by its builder job
  * (~/work/p444-shots-opened/count.md), and its comm thread opened the MCP page's shot and still wrote that it was "like
  * SocialCrawl's" (#1128-api-portal-v2-dev p32). The owner, p48 (mx210zk0): "for the MCP connection UI you made, it's absolute slop. have a
  * look at Socialcrawl and actual virev.ai". `what` is how the role hands a screen on and `back` where a bad one goes; `shots-opened.ts`
- * holds once a post whose shot no thread above the builder opened.
+ * logs each open.
  */
 export function shotLine(what: string, back: string): string {
   return `Before you ${what}, open each screenshot yourself with \`await attach_image(path)\` in ipython and compare it with the reference the owner or the brief names, ` +

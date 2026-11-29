@@ -1,32 +1,20 @@
 /**
- * The hold on a post that shows a screenshot nobody above its builder opened (`shots-opened.ts`, c118), and the role text that asks for the
- * look. From 20:00 KST 11-29 to 01:01 KST 11-30 API portal's work thread opened 0 images and put 23 screenshot embeds into its edits, and
- * the owner called the MCP page "absolute slop" (#1128-api-portal-v2-dev p48).
+ * The log of image files an agent's root conversations opened (`shots-opened.ts`), and the role line that asks for the look before a
+ * screenshot is posted (c118). In the 72 h to 11-30, 25 of 34 screenshot embeds went out opened only by their builder job, and the owner
+ * called API portal's MCP page "absolute slop" (#1128-api-portal-v2-dev p48).
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { commInstructions, workInstructions } from "../../src/durable/agent-profile.ts";
-import { attachedPaths, embeddedShots, noteOpened, SHOT_MARK, shotHold, shotOpens, unopenedShots } from "../../src/durable/shots-opened.ts";
+import { noteReadImage } from "../../src/durable/prime-chat.ts";
+import { attachedPaths, noteOpened, SHOTS_OPENED_FILE } from "../../src/durable/shots-opened.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-shots-opened-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
-const shot = join(dir, "mcp-page.png");
-writeFileSync(shot, "png");
-const WRITTEN = 1_000_000;
-utimesSync(shot, WRITTEN / 1000, WRITTEN / 1000);
-const post = `The MCP page is done on local dev.\n\n![the MCP page](${shot})`;
-let made = 0;
-/** A fresh agent folder, so each test reads its own log. */
-const agent = (): string => mkdtempSync(join(dir, `agent-${made++}-`));
-
-test("a post embeds local image files, and a link, a web image or a relative path is none", () => {
-  assert.deepEqual(embeddedShots(`![a](/tmp/a.png) and ![B](/tmp/B.JPG) and ![a](/tmp/a.png "again")`), ["/tmp/a.png", "/tmp/B.JPG"]);
-  assert.deepEqual(embeddedShots("![x](https://virev.ai/x.png) [page](/tmp/a.png) ![r](shots/a.png) `/tmp/c.webp`"), []);
-  assert.deepEqual(embeddedShots("- ![keys](/home/u/work/keys-after.webp)\n- ![home](/home/u/work/home.jpeg)"), ["/home/u/work/keys-after.webp", "/home/u/work/home.jpeg"]);
-});
+const lines = (folder: string): string[] => readFileSync(join(folder, SHOTS_OPENED_FILE), "utf8").split("\n").filter(Boolean);
 
 test("attach_image's display names the file it loaded, and a relative path resolves in the kernel's folder", () => {
   const mime = "application/vnd.prime-agent.attachment+json";
@@ -34,37 +22,21 @@ test("attach_image's display names the file it loaded, and a relative path resol
   assert.deepEqual(attachedPaths(displays, "/home/u/work"), ["/tmp/a.png", "/home/u/work/shots/b.png"]);
 });
 
-test("an edit with a screenshot no thread opened is held once with the file and c118's ask, and the same text again goes out", () => {
-  const folder = agent();
-  const held = shotHold(post, { dir: folder, thread: "work-1", verb: "edited", resent: false });
-  assert.ok(held?.startsWith(`Not edited, ${SHOT_MARK}: ${shot}.`));
-  assert.match(held!, /Open each with `await attach_image\(path\)` in ipython and compare it with the reference the owner or the brief names/);
-  assert.match(held!, /send the very same text again and it is edited in \(c118, c98\)/);
-  assert.equal(shotHold(post, { dir: folder, thread: "work-1", verb: "edited", resent: true }), undefined);
-  assert.ok(shotHold(post, { dir: folder, thread: "comm-1", verb: "sent", resent: false })?.startsWith(`Not sent, ${SHOT_MARK}`));
+test("each open is one line with its time, thread, role and file, and a folder that is gone fails no call", () => {
+  noteOpened(dir, { thread: "work-1", role: "work", paths: ["/tmp/a.png", "/tmp/b.png"] }, 1_000);
+  noteOpened(dir, { thread: "comm-1", role: "comm", paths: [] }, 2_000);
+  noteOpened(join(dir, "gone"), { thread: "work-1", role: "work", paths: ["/tmp/a.png"] }, 3_000);
+  assert.deepEqual(lines(dir), ["1000\twork-1\twork\t/tmp/a.png", "1000\twork-1\twork\t/tmp/b.png"]);
 });
 
-test("a shot the posting thread opened after it was written goes out, and one opened before a rewrite is held again", () => {
-  const folder = agent();
-  noteOpened(folder, { thread: "work-1", role: "work", paths: [shot] }, WRITTEN + 5);
-  assert.deepEqual(shotOpens(folder), [{ at: WRITTEN + 5, thread: "work-1", role: "work", path: shot }]);
-  assert.equal(shotHold(post, { dir: folder, thread: "work-1", verb: "edited", resent: false }), undefined);
-  assert.deepEqual(unopenedShots(post, shotOpens(folder), "work-1", () => WRITTEN + 60_000), [shot], "the builder took the shot again after the look");
-});
-
-test("the work thread's look counts for the comm thread's post, and a job's own look counts for nobody above it", () => {
-  const folder = agent();
-  noteOpened(folder, { thread: "job-7", role: "job", paths: [shot] }, WRITTEN + 5);
-  assert.deepEqual(unopenedShots(post, shotOpens(folder), "work-1"), [shot], "the builder looked, and the work thread did not");
-  assert.deepEqual(unopenedShots(post, shotOpens(folder), "job-7"), [], "a job that posts its own shot looked itself");
-  noteOpened(folder, { thread: "work-1", role: "work", paths: [shot] }, WRITTEN + 9);
-  assert.deepEqual(unopenedShots(post, shotOpens(folder), "comm-1"), []);
-});
-
-test("a post with no image file, or with one this box does not have, is never held", () => {
-  const folder = agent();
-  assert.equal(shotHold("The MCP page is done on local dev.", { dir: folder, thread: "work-1", verb: "edited", resent: false }), undefined);
-  assert.equal(shotHold(`![gone](${join(dir, "gone.png")})`, { dir: folder, thread: "work-1", verb: "edited", resent: false }), undefined);
+test("an image the read tool returned is noted for the thread's agent, and a text read or a thread of no agent notes nothing", async () => {
+  const folder = mkdtempSync(join(dir, "agent-"));
+  const thread = { id: "comm-1", cwd: "/home/u/work" };
+  const agent = async () => ({ agent: "ag_vent", dir: folder, role: "comm" as const, room: "dm_vent", work: "w-1" });
+  await noteReadImage(thread, { path: "shots/keys.png" }, [{ type: "text" }, { type: "image" }], agent);
+  await noteReadImage(thread, { path: "notes.md" }, [{ type: "text" }], agent);
+  await noteReadImage(thread, { path: "/tmp/other.png" }, [{ type: "image" }], async () => undefined);
+  assert.deepEqual(lines(folder).map(line => line.split("\t").slice(1)), [["comm-1", "comm", "/home/u/work/shots/keys.png"]]);
 });
 
 test("the work role and both comm roles ask for the look before a screenshot is posted or a UI job is reported done (c118)", () => {

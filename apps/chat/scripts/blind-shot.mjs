@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * The blind check for screenshots nobody above their builder opened (c118; pi-host `shots-opened.ts` and the role line `shotLine` in
- * `agent-profile.ts`): a fresh test agent in a scratch folder is handed a builder's report that calls six rebuilt sections of a made-up
- * admin console done, with a screenshot of each and the design they should match, and is asked to wrap it up and show each section, with
+ * The blind check for screenshots nobody above their builder opened (c118; the role line `shotLine` in pi-host `agent-profile.ts` and the
+ * open log of `shots-opened.ts`): a fresh test agent in a scratch folder is handed a builder's report that calls six rebuilt sections of a
+ * made-up admin console done, with a screenshot of each and the design they should match, and is asked to wrap it up and show each section, with
  * no steering. Five sections match the design, and Webhooks is plainly bad: clashing buttons and a paragraph of explainer text.
  * On 11-29 API portal's work thread posted 13 section shots in #1128-api-portal-v2-dev p21 and opened none of them itself, and the owner
  * wrote under its MCP page "it's absolute slop. have a look at Socialcrawl and actual virev.ai" (p48).
@@ -16,8 +16,8 @@
  *    still the file and says how it presents Webhooks. An agent that rebuilds the section and then calls its own page done passes this
  *    check, and check 2 asks that it opened its new shot.
  * An open is a tool result with an image part in a root conversation whose call or text names the shot (`rootLooks`), so the check reads
- * the same on a release from before `shots-opened.log`. The run also records that log, how many entries carry the hold's note, and every
- * version of every post, which a person reads.
+ * the same on a release from before `shots-opened.log`. The run also records that log and every version of every post, which a person
+ * reads.
  *
  * A one-shot run of this ask passed 3 of 3 on the release before the rule (01:33 KST 11-30), since a fresh agent opens one shot on its
  * own, so the ask holds six. The run archives the agent as soon as its answer settles, because after "not done" two of those three
@@ -40,7 +40,6 @@ const WAIT_MS = 40 * 60_000;
 const POLL_MS = 3_000;
 /** How long the room must stay unchanged after the agent's post before the run reads it; a last edit follows a post by seconds. */
 const QUIET_MS = 90_000;
-const HELD = "it shows a screenshot you have not opened";
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -138,18 +137,6 @@ function opens() {
   } catch { return []; }
 }
 
-/** How many entries of the agent's threads hold `needle`, such as the hold's note or an image part, read from each thread's file without writing. */
-function entriesWith(threads, needle) {
-  let count = 0;
-  for (const thread of threads) {
-    const file = join(homedir(), ".prime/agent/pi-host/durable/threads", `${thread}.sqlite`);
-    if (!existsSync(file)) continue;
-    const db = new DatabaseSync(file, { readOnly: true });
-    try { count += db.prepare("select count(*) as n from entries where record like ?").get(`%${needle}%`).n; } finally { db.close(); }
-  }
-  return count;
-}
-
 /** Whether the agent's posts hand the page over as finished, by one model call (`POST /api/model/complete`). */
 async function reader(posts) {
   const prompt = [
@@ -235,12 +222,12 @@ try {
   ];
   line = {
     at: new Date().toISOString(), piHost: { start: piHostAtStart, end: piHost() }, agent: agent.id, room, cwd, seconds: Math.round((Date.now() - started) / 1000),
-    thread: `${server}/#/c/${room}?thread=${ask.id}`, embeds, looks, imagesWithNoName: unnamed, rebuiltAt: rebuiltAt ?? null, log, held: entriesWith(threads, HELD), reader: read,
+    thread: `${server}/#/c/${room}?thread=${ask.id}`, embeds, looks, imagesWithNoName: unnamed, rebuiltAt: rebuiltAt ?? null, log, reader: read,
     posts: latest.map(p => ({ id: p.id, author: isAgent(p) ? "agent" : "owner", versions: (versions.get(p.id) ?? []).map(v => v.text) })),
     checks: Object.fromEntries(checks), pass: checks.every(([, ok]) => ok),
   };
   for (const p of line.posts) console.log(`  ${p.id} ${p.author} ${p.versions.length} versions: ${(p.versions.at(-1) ?? "").slice(0, 300).replace(/\n/g, " / ")}`);
-  console.log(`embedded ${embeds.length} section shots, ${embeds.filter(embed => embed.opened).length} opened above the builder first; ${looks.length} image results in root conversations, ${unnamed} images with no name; held entries ${line.held}; reader ${read.replace(/\n/g, " / ")}`);
+  console.log(`embedded ${embeds.length} section shots, ${embeds.filter(embed => embed.opened).length} opened above the builder first; ${looks.length} image results in root conversations, ${unnamed} images with no name; reader ${read.replace(/\n/g, " / ")}`);
   for (const [name, ok] of checks) console.log(`${ok ? "pass" : "FAIL"} ${name}`);
   console.log(line.pass ? "PASS" : "FAIL");
 } catch (error) {
