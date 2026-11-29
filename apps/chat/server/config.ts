@@ -40,8 +40,14 @@ export interface Config {
   version: string;
   /** The home folder, which the server refuses as a thread's cwd: no project's AGENTS.md, skills or rules load there. */
   home: string;
-  /** Project checkouts a new agent can run in, first the default; `server/projects.ts` keeps the ones on this box. */
+  /** Project checkouts a new agent can run in; `server/projects.ts` keeps the ones on this box. */
   projects: string[];
+  /**
+   * "first" gives a new agent whose maker names no folder the first project: the fixture, whose tests name none. The live server sets
+   * none and refuses that create (`App.createAgent`): API portal, made on 11-22 with the first folder, sieun-pi, ran 8 days with
+   * sieun-pi's AGENTS.md though its app is in auto-sns-agent, and 0 of its 51 jobs read the app repo's rules (p442).
+   */
+  projectDefault?: "first";
   /** Where each agent's folder (`<slug>/brief.md`, `<slug>/harness/`) lives on this box: `APPS_CHAT_AGENTS_DIR`, else `~/.pi/agent/agents`. */
   agentsDir: string;
   /**
@@ -136,9 +142,9 @@ export function readAgentHosts(file: string, box: string, log: (line: string) =>
  * them. The test servers spread these over a live `readConfig([])`, which read the live 36 MB skills inventory on 11-23: its parse held their
  * event loop 4.9 s at a box load of 750.
  */
-export function fixtureFolders(dataDir: string): Pick<Config, "home" | "projects" | "agentsDir" | "skills" | "skillsReview"> {
+export function fixtureFolders(dataDir: string): Pick<Config, "home" | "projects" | "projectDefault" | "agentsDir" | "skills" | "skillsReview"> {
   return {
-    home: join(dataDir, "home"), projects: [join(dataDir, "work", "harness"), join(dataDir, "work", "crawler")], agentsDir: join(dataDir, "agent-folders"),
+    home: join(dataDir, "home"), projects: [join(dataDir, "work", "harness"), join(dataDir, "work", "crawler")], projectDefault: "first", agentsDir: join(dataDir, "agent-folders"),
     skills: { inventory: join(resolve(import.meta.dirname, ".."), "server/fixture/skills-inventory.json"), scanner: null },
     skillsReview: { dir: join(dataDir, "skills-review"), fixture: true, macHost: null },
   };

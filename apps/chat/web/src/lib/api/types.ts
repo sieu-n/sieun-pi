@@ -87,7 +87,7 @@ export interface AgentSummary {
   host: string;
   /** An agent's DM room, `dm_<slug>`. */
   room?: RoomId;
-  /** An agent's home folder: its work thread's cwd when the agent was made. */
+  /** An agent's home: the project folder its work thread and comm threads run in, which `PATCH /api/c/:id {cwd}` moves. */
   home?: string;
   /** For a job: the registered agent it works for, even when its `parent` is another job. */
   agent?: { id: AgentId; name: string };
@@ -599,7 +599,10 @@ export interface RoomPatch {
  */
 export interface ConversationPatch { name?: string; archived?: boolean; model?: string; thinkingLevel?: ThinkingLevel; cwd?: string; test?: true }
 
-/** `GET /api/projects`: the project checkouts on this box a new agent can run in, the default first, and the home folder the server refuses. */
+/**
+ * `GET /api/projects`: the project checkouts on this box a new agent can run in and the home folder the server refuses. `default` is null
+ * on the live server, where the maker of an agent names its folder.
+ */
 export interface ProjectFolder { path: string; name: string }
 export interface ProjectList { projects: ProjectFolder[]; default: string | null; home: string }
 

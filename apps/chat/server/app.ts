@@ -1422,8 +1422,9 @@ export class App {
   }
 
   /**
-   * On a DM, a rename or archive changes the agent and its work thread, cwd changes the work thread, and model and thinking level change the
-   * work thread and every comm thread, since a comm thread took the work thread's model only when it was made (`threadModel`). `owner` says
+   * On a DM, a rename or archive changes the agent and its work thread, cwd changes the agent's home, which is its work thread's folder and
+   * every comm thread's, and model and thinking level change the work thread and every comm thread, since a comm thread took the work
+   * thread's model only when it was made (`threadModel`). `owner` says
    * the owner's own page sent the change, which an agent's record keeps for its model (`Agents.modelSet`).
    */
   async patch(id: ConversationId, patch: ConversationPatch, owner = false): Promise<ConversationHeader> {
@@ -1455,6 +1456,14 @@ export class App {
     else if (!(patch.cwd === undefined && known && this.threads.change(thread, set))) this.threads.put(await this.host.set(thread, set));
     const archivedAgent = conversation === 1 && patch.archived !== undefined ? this.agents.ofWorkThread(thread) : undefined;
     if (archivedAgent) await this.archiveRest(archivedAgent, patch.archived!);
+    // A work thread's new folder is its agent's home: the record keeps it for the comm threads made later, and each comm thread it has
+    // moves too, so its prompt reads the same AGENTS.md chain. The same call again finishes a move that stopped half way.
+    const moved = conversation === 1 && set.cwd !== undefined ? this.agents.ofWorkThread(thread) : undefined;
+    if (moved) {
+      const home = set.cwd!;
+      this.agents.homeSet(moved, home);
+      await Promise.all(Object.values(moved.comm ?? {}).map(async comm => this.threads.put(await this.host.set(comm, { cwd: home }))));
+    }
     const model = { ...(set.model !== undefined ? { model: set.model } : {}), ...(set.thinkingLevel !== undefined ? { thinkingLevel: set.thinkingLevel } : {}) };
     const record = conversation === 1 && Object.keys(model).length ? this.agents.ofWorkThread(thread) : undefined;
     if (record) this.agents.modelSet(record, { owner, model: this.modelOf(thread), newModel: set.model !== undefined, at: Date.now() });
@@ -1547,8 +1556,9 @@ export class App {
   }
 
   /**
-   * A new agent: its work thread in a project folder (the one given, else the default project, never the home folder), its record and its DM
-   * room, made at once. With `kind: "job"` or a `parent`, the thread is a root job filed under that agent instead. With `test` it is a walk's
+   * A new agent: its work thread in the project folder its maker names (never the home folder), its record and its DM room, made at once.
+   * The live server refuses a real agent with no folder named. With `kind: "job"` or a `parent`, the thread is a root job filed under that
+   * agent instead. With `test` it is a walk's
    * throwaway agent, which no owner list, live event or badge shows (`AgentStore.isTest`). `brief`, the owner's words for what the agent is
    * for, becomes its brief.md: until 11-21 creation wrote none, so the knowledge manager agent (11-20) sat with an empty board and a
    * responsibility only its name held, and its check-ins said "nothing changed" for a day.
@@ -1557,12 +1567,17 @@ export class App {
     const box = input.host ?? this.config.box;
     let cwd: string;
     let agentsDir: string | undefined;
-    if (box === this.config.box) cwd = projectCwd(this.config, input.cwd);
+    // A root job filed under an agent on the same box works in that agent's home. A walk's test agent, made for no app, and every agent
+    // of a server with `projectDefault` get the box's first project. Any other create with no folder named is refused (`projectCwd`).
+    const parent = input.parent ? this.agents.record(input.parent) : undefined;
+    const named = input.cwd?.trim() ? input.cwd : parent?.host === box ? parent.home : undefined;
+    const first = input.test === true || this.config.projectDefault === "first";
+    if (box === this.config.box) cwd = projectCwd(this.config, named ?? (first ? projectList(this.config).projects[0]?.path : undefined));
     else {
       if (!this.routing?.has(box)) throw new Error(`No box ${box} runs agents; GET /api/agent-hosts lists the boxes.`);
       const info = this.routing.info(box);
       if (!info) throw new Error(`A new agent on ${box} needs its relay's hello first, for its project folders, and ${box} has not said hello since this server started.`);
-      cwd = boxCwd(info, input.cwd);
+      cwd = boxCwd(info, named ?? (first ? info.projects[0] : undefined));
       agentsDir = info.agentsDir;
     }
     let record: AgentRecord | undefined;

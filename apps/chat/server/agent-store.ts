@@ -25,7 +25,7 @@ export interface AgentRecord {
   host: string;
   /** Where the agent folders live on its box, for an agent on another box than the chat's (`BoxInfo.agentsDir`); absent means this box's. */
   agentsDir?: string;
-  /** The work thread's cwd when the agent was made. */
+  /** The agent's project folder on its box: its work thread's cwd, which its maker named and a move changes (`Agents.homeSet`). */
   home: string;
   createdAt: Ms;
   archived: boolean;

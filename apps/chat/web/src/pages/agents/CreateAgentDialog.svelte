@@ -55,7 +55,8 @@
   function pickHost(next: string) {
     touched = true;
     host = next;
-    cwd = folders?.default ?? "";
+    // Another box's first folder is a default only where this server has one (`ProjectList.default`): the live server has none.
+    cwd = projects?.default ? (folders?.default ?? "") : "";
   }
 
   $effect(() => {
@@ -100,6 +101,10 @@
     if (pending) return;
     if (!name.trim()) {
       nameError = "Add a name to create your agent";
+      return;
+    }
+    if (!cwd.trim()) {
+      error = "Pick the project folder: the repo the agent works on";
       return;
     }
     pending = true;
@@ -188,7 +193,7 @@
       </div>
       <p class="hint t-caption">
         A new agent is a new root thread on pi-host{#if hosts && hosts.length > 1}{" "}on the box you pick{/if}, in its project folder, whose AGENTS.md, skills and rules it reads.
-        {#if folders && !folders.default}No project folder is configured on this box, so name one.{/if}
+        {#if folders && !folders.projects.length}No project folder is configured on this box, so name one.{/if}
         You can change its model and folder later from its page, and it stays on the host it starts on.
       </p>
     </div>

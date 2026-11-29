@@ -260,6 +260,13 @@ export class Agents {
     this.store.saveAgents();
   }
 
+  /** Keeps the agent's home after its work thread moved to `cwd` (`App.patch`), so a comm thread made later starts there. */
+  homeSet(record: AgentRecord, cwd: string): void {
+    if (record.home === cwd) return;
+    record.home = cwd;
+    this.store.saveAgents();
+  }
+
   /**
    * Turns an agent into a walk's test agent, as `POST /api/agents {test: true}` makes one: every owner list leaves it out from the next
    * thread list read, the ref sweep after that read writes `test` into each thread's agent.ref, and an archived one loses its folder. Nine

@@ -5,7 +5,7 @@
 
   type Props = {
     projects: ProjectList | null;
-    /** The chosen folder; "" until the list loads. */
+    /** The chosen folder; "" until the list loads, and until a pick when the list has no default. */
     value: string;
     disabled?: boolean;
     id?: string;
@@ -14,16 +14,20 @@
   let { projects, value = $bindable(""), disabled = false, id = "project-folder", onchange }: Props = $props();
 
   const OTHER = "__other";
+  const NONE = "__none";
   const known = $derived(projects?.projects ?? []);
   let other = $state(false);
   $effect(() => {
     if (value && !known.some((p) => p.path === value)) other = true;
   });
+  /** No folder yet: the list has no default (`ProjectList.default`), so the first row asks for a pick and cannot be picked itself. */
+  const unpicked = $derived(!other && !value);
   const options = $derived([
+    ...(unpicked ? [{ value: NONE, label: "Pick a folder…", disabled: true }] : []),
     ...known.map((p) => ({ value: p.path, label: `${p.name} · ${shortPath(p.path)}` })),
     { value: OTHER, label: "Other folder…" },
   ]);
-  const selected = $derived(other ? OTHER : value || OTHER);
+  const selected = $derived(other ? OTHER : value || NONE);
 
   function pick(next: string) {
     if (next === OTHER) {

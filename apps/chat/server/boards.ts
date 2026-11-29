@@ -1016,8 +1016,10 @@ export class Boards {
       brief = `${brief}\n\n${failedSection({ job: lastJob.name, error: await this.lastError(lastJob.id).catch(() => "") })}`;
     }
     if (!busy && brief) {
-      // The duty job works where its precheck runs, else in its chat's project folder, so it reads that folder's AGENTS.md chain.
-      const cwd = duty.precheck.cwd || this.threads.thread(thread)?.cwd;
+      // The duty job works in its agent's home, as each job the agent starts does, so it reads the AGENTS.md chain of the repo it fixes;
+      // its brief names the precheck's folder (`dutyJobBrief`). Until 11-30 it worked where its precheck ran, which for all 9 duties of
+      // API portal was sieun-pi or the :5182 release folder, so a job on its portal UI duty read none of the app repo's rules (p442).
+      const cwd = this.threads.thread(thread)?.cwd || duty.precheck.cwd;
       // A run resumed after a stop that came after its job was made submits to that job, and the request id lands the brief once.
       const kept = this.file(chat).starts?.[dutyId];
       const made = resume?.job ?? (kept?.run === record.at ? kept.job : undefined);

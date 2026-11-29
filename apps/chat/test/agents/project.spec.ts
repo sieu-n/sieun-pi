@@ -53,6 +53,36 @@ test("a new agent runs in the project picked in the dialog, and its panel moves 
   }
 });
 
+test("where the server has no default project, the dialog asks for a pick and makes the agent in the picked folder", async ({ page, request }) => {
+  const list = (await (await request.get("/api/projects")).json()) as Projects;
+  test.skip(list.projects.length < 2, "needs two project folders on this server");
+  const second = list.projects[1]!;
+  // The live server answers default null (server/projects.ts); the fixture has a default, so the page gets the live answer here.
+  await page.route("**/api/projects", (route) => route.fulfill({ json: { ...list, default: null } }));
+
+  await openAgents(page);
+  await newAgentButton(page).click();
+  const dialog = page.getByRole("dialog", { name: "Create agent" });
+  const picker = dialog.getByRole("combobox", { name: "Project folder" });
+  await expect(picker.locator("option:checked")).toHaveText("Pick a folder…");
+  const name = uniqueName("spec pick");
+  await dialog.getByRole("textbox", { name: "Name" }).fill(name);
+  await dialog.getByRole("button", { name: "Create agent" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Pick the project folder");
+
+  await picker.selectOption(second.path);
+  await dialog.getByRole("button", { name: "Create agent" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/c\/dm_[^/?]+$/);
+  const id = `ag_${decodeURIComponent(page.url().split("#/c/")[1]!).slice(3)}`;
+  try {
+    const config = (await (await request.get(`/api/agents/${encodeURIComponent(id)}/config`)).json()) as { runs: { cwd: string } };
+    expect(config.runs.cwd).toBe(second.path);
+  } finally {
+    await request.patch(`/api/c/${encodeURIComponent(id)}`, { data: { archived: true } });
+  }
+});
+
 test("an agent in the home folder is flagged as no project in its Brief", async ({ page, request }) => {
   const home = ((await (await request.get("/api/projects")).json()) as Projects).home;
   let found: string | null = null;
