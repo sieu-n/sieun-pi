@@ -11,12 +11,15 @@
 // It writes nothing: the page's every call but a GET is answered here, and the rig's proxy refuses every write but the sweep's own.
 //
 // Run it through Komodo, as every use of the rig:   sh ~/work/p155-sweep/run.sh <label> ../walks/sign-in-link
-// For part 1, start one sign-in on the box just before and cancel it right after, since a sign-in holds the box's one login slot:
+// For part 1, start one sign-in on the box just before, name it in the rig's data folder, and cancel it once the walk has written
+// runs/<label>/sign-in-link-real-done, since a sign-in holds the box's one login slot:
 //   curl -s -X POST -H 'content-type: application/json' -d '{"provider":"anthropic","account":null}' http://127.0.0.1:5184/api/accounts/login
+//   echo '{"real":"<its id>"}' > ~/work/p155-sweep/rig/sign-in-link.json
 //   curl -s -X POST -H 'content-type: application/json' -d '{"id":"<its id>"}' http://127.0.0.1:5184/api/accounts/login/cancel
+// Without that file, or when the box's running sign-in is another one, the walk does part 2 only.
 // It writes runs/<label>/sign-in-link.json and sign-in-link-<engine>-<shell>-<what>.png. The second pass of the rig ("kept") does nothing.
 import { createRequire } from "node:module";
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { INSTALLED_MAC_APP } from "../../../test/shell/installed-mac-app.mjs";
@@ -34,33 +37,40 @@ export default async function run(ctx) {
   const outFile = process.argv[4];
   if (outFile.endsWith("kept-walk.json")) return;
   const out = dirname(outFile);
+  const askFile = join(dirname(dirname(out)), "rig", "sign-in-link.json");
+  const ask = existsSync(askFile) ? JSON.parse(readFileSync(askFile, "utf8")) : {};
   const me = await (await fetch(`${ctx.base}/api/me`)).json();
   const live = await (await fetch(`${ctx.base}${LOGIN}`)).json().catch(() => null);
-  const real = live && RUNNING.includes(live.status) && live.url ? { provider: live.provider, status: live.status, url: place(live.url) } : null;
+  // Part 1 runs only on the sign-in the caller started for it, so the walk never opens the link of a sign-in the owner runs himself.
+  const real = live && live.id === ask.real && RUNNING.includes(live.status) && live.url ? { provider: live.provider, status: live.status, url: place(live.url) } : null;
   const results = [];
   const save = () => writeFileSync(join(out, "sign-in-link.json"), JSON.stringify({ version: me.version, web: me.web, realSignIn: real, results }, null, 1));
-  for (const engine of [chromium, webkit]) {
-    let browser;
-    try {
-      browser = await engine.launch(engine === chromium ? { headless: true, args: ["--ignore-certificate-errors"] } : { headless: true });
-      for (const shell of ["browser", "mac-app"]) {
-        const result = { engine: `${engine.name()} ${browser.version()}`, shell };
-        results.push(result);
-        const shot = join(out, `sign-in-link-${engine.name()}-${shell}`);
-        try {
-          if (real) result.real = await realClick(browser, ctx, shell, shot);
-          result.card = await cardButtons(browser, ctx, shell, shot);
-        } catch (error) {
-          result.error = String(error?.stack ?? error).split("\n").slice(0, 4).join(" | ");
+  const each = async (part, act) => {
+    for (const engine of [chromium, webkit]) {
+      let browser;
+      try {
+        browser = await engine.launch(engine === chromium ? { headless: true, args: ["--ignore-certificate-errors"] } : { headless: true });
+        for (const shell of ["browser", "mac-app"]) {
+          const name = `${engine.name()} ${browser.version()}`;
+          const result = results.find(entry => entry.engine === name && entry.shell === shell) ?? results[results.push({ engine: name, shell }) - 1];
+          try {
+            result[part] = await act(browser, ctx, shell, join(out, `sign-in-link-${engine.name()}-${shell}`));
+          } catch (error) {
+            result[`${part}Error`] = String(error?.stack ?? error).split("\n").slice(0, 4).join(" | ");
+          }
+          save();
+          ctx.mark(`sign-in-link:${part}:${engine.name()}:${shell}`);
+          console.error(JSON.stringify({ part, ...result }).slice(0, 3000));
         }
-        save();
-        ctx.mark(`sign-in-link:${engine.name()}:${shell}`);
-        console.error(JSON.stringify(result).slice(0, 3000));
+      } finally {
+        await browser?.close();
       }
-    } finally {
-      await browser?.close();
     }
-  }
+  };
+  // Part 1 comes first in both engines, and the file below tells the caller it may cancel its sign-in.
+  if (real) await each("real", realClick);
+  writeFileSync(join(out, "sign-in-link-real-done"), "");
+  await each("card", cardButtons);
 }
 
 async function open(browser, ctx, shell, loginRoute) {
