@@ -3,7 +3,7 @@
  * (components/usage-collector). The chat keeps its sums by hour, minute and 10 s in memory, so api/usage answers with no call to the store.
  */
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { open, readFile, rename } from "node:fs/promises";
 import { BUCKET_MS, RANGE_BUCKETS, RANGE_MS, USAGE_RANGES } from "../web/src/lib/api/shared/usage-range.ts";
 
 /**
@@ -466,12 +466,19 @@ export class StoreUsage implements UsageSums {
     this.saving = true;
     const started = performance.now();
     try {
-      const lines: string[] = [];
-      for (const line of this.snapshotLines(at)) {
-        lines.push(line);
-        await new Promise(resolve => setImmediate(resolve));
+      // A write per chunk: the one join of every line and its write as one string held the loop 135 to 167 ms after each full read
+      // in the sweep of 02:10Z on 11-29 (`save` 60 to 81 ms and the string's copy as much).
+      const file = await open(`${this.snapshot}.tmp`, "w");
+      try {
+        let first = true;
+        for (const line of this.snapshotLines(at)) {
+          await file.write(first ? line : `\n${line}`);
+          first = false;
+          await new Promise(resolve => setImmediate(resolve));
+        }
+      } finally {
+        await file.close();
       }
-      await writeFile(`${this.snapshot}.tmp`, lines.join("\n"));
       await rename(`${this.snapshot}.tmp`, this.snapshot);
       this.log(`usage: wrote the kept sums of ${new Date(at).toISOString()} to ${this.snapshot} in ${Math.round(performance.now() - started)} ms`);
     } catch (error) {
