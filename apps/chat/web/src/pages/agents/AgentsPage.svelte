@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { agents, connection, jobs, kept, panelsAhead, reads, view, type AgentSummary, type ThinkingLevel } from "$lib/api";
   import { Button, EmptyState, Menu, PanelHeader, Skeleton, Tabs, renderMarkdown, toast, type Anchor, type MenuEntry } from "$lib/ui";
   import { router, hrefFor } from "$lib/router.svelte";
@@ -115,6 +115,18 @@
     elements[id]?.focus();
   }
   const focusId = $derived(shown.some((agent) => agent.id === focused) ? focused : (shown[0]?.id ?? null));
+  /**
+   * The grid sorts by newest activity, and Chrome drops the focus of a card it moves to another place in the row, so Enter and the arrow
+   * keys went to the page once the focused card's agent started a run. The card that had the focus takes it back after the sort.
+   */
+  $effect.pre(() => {
+    void shown;
+    const held = focused ? elements[focused] : undefined;
+    if (!held || document.activeElement !== held) return;
+    void tick().then(() => {
+      if (held.isConnected && document.activeElement === document.body) held.focus({ preventScroll: true });
+    });
+  });
 </script>
 
 {#if configId}
