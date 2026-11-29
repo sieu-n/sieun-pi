@@ -24,11 +24,8 @@
   $effect(() => {
     if (later.lists.open) now = Date.now();
   });
-  /** `?test=1` shows a walk's test-room posts too (lib/later.svelte.ts `refresh`), so the lists are read again when it comes or goes. */
+  /** `?test=1` shows a walk's test-room posts too, which the store reads when it comes or goes (lib/later.svelte.ts `start`). */
   const test = $derived(router.route.params.test === "1");
-  $effect(() => {
-    if (test !== later.withTest) void later.refresh();
-  });
 
   /** `#/c/saved` is In progress, `#/c/saved/archived` Archived and `#/c/saved/done` Completed, so back and a link keep the tab. */
   const tab = $derived<LaterState>(router.route.rest[1] === "done" ? "done" : router.route.rest[1] === "archived" ? "archived" : "open");

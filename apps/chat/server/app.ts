@@ -106,6 +106,9 @@ export const MODELS: ModelCatalog = {
 /** The watch prefix of an agent's For list: `for:<agent id>`. */
 const FOR_ME_WATCH = "for:";
 
+/** The watch of a page that shows walks' test-room posts in Saved, as `#/c/saved?test=1` does; it gets their `later` events. */
+const LATER_TEST_WATCH = "later:test";
+
 /** How long the start waits for this box's own relay, PiHost's wait for a pi-host restart (RESTART_WAIT_MS in host/pi-host.ts). */
 const OWN_RELAY_WAIT_MS = 30_000;
 
@@ -221,8 +224,12 @@ export class App {
       lists: config.dbKinds?.includes(LATER.kind) ? new LaterRows(this.chatDb, this.move(LATER)) : new LaterFiles(config.dataDir),
       item: (row, post) => (row.kind === "dm" ? this.rooms.item(post) : this.groups.item(row, post)),
     });
-    this.later.onChange(({ by, item }) => {
-      this.broadcast({ type: "later", by, open: this.later.openCount(by) });
+    this.later.onChange(({ by, item, removed }) => {
+      const row = this.later.row(item);
+      const event: LiveEvent = { type: "later", by, open: this.later.openCount(by), row, ...(removed ? { removed } : {}) };
+      // A walk's save in a test room is on no owner list, so it goes only to the pages that show test-room posts in Saved.
+      if (row.test) this.toWatchers(LATER_TEST_WATCH, event);
+      else this.broadcast(event);
       const post = by === "owner" && item.room !== undefined ? this.agentStore.postsOf(item.room).find(p => p.id === item.post) : undefined;
       if (post && item.room !== undefined) this.emitPosts(item.room, [post]);
     });
@@ -1757,6 +1764,7 @@ export class App {
         return;
       }
       client.watching.set(command.conversation, []);
+      if (command.conversation === LATER_TEST_WATCH) return;
       if (isRoomId(command.conversation)) {
         const record = this.roomAgent(command.conversation);
         if (command.after) {

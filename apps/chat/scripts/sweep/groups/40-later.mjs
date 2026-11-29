@@ -6,7 +6,7 @@
 //     to the owner's recent searches (PATCH /api/owner-settings).
 //   later: in the fixture room, each picked post is saved from its hover bar (POST /api/later), given a reminder from its menu (POST),
 //     and the reminder is removed (PATCH). The Saved page (sidebar row, then `#/c/saved?test=1`, which shows test-room posts) walks its tabs,
-//     snoozes and checks off each saved row (PATCH, each one re-reads GET /api/later three times) and removes it from Completed (DELETE).
+//     snoozes and checks off each saved row (PATCH, whose `later` event brings the row with no read of the list) and removes it from Completed (DELETE).
 //     Only posts this walk saved are touched; the front refuses a change to any other Later item.
 const QUERIES = ["duty", "release", "sweep post", "later", "snappy", "pi-host", "wiki", "reminder", "thread", "search", "board", "usage"];
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==", "base64");

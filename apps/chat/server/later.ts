@@ -280,7 +280,7 @@ export class Later {
   }
 
   /** The item with what its row shows: the post's author, room, text and time, or `gone` once the post was deleted or its room is gone. */
-  private row(item: LaterItem): LaterRow {
+  row(item: LaterItem): LaterRow {
     if (item.note !== undefined) return { ...item, author: this.deps.principal(item.by), text: item.note, at: item.savedAt, images: 0 };
     const room = this.deps.store.rooms.rooms.find(r => r.id === item.room);
     const post = room ? this.deps.store.postsOf(room.id).find(p => p.id === item.post) : undefined;

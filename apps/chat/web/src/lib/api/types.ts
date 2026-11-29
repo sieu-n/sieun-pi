@@ -1103,8 +1103,12 @@ export type LiveEvent =
   /** A chat's duty rows, sent when a run starts or ends and when a duty is paused, resumed or rescheduled. */
   | { type: "duties"; chatId: string; duties: DutyRow[] }
   | { type: "room"; room: Room }
-  /** A principal's Later list changed (server/later.ts): `by` is owner or an agent id, `open` its In progress count. */
-  | { type: "later"; by: string; open: number }
+  /**
+   * A principal's Later list changed (server/later.ts): `by` is owner or an agent id, `open` its In progress count, and `row` the item after
+   * the write as its list shows it, or as it was when the write `removed` it, so a page changes its list with no read. A row of a walk's
+   * test room (`row.test`) goes only to pages that watch `later:test`.
+   */
+  | { type: "later"; by: string; open: number; row: LaterRow; removed?: true }
   /** Someone else wrote a new post in a room the owner sees (server/notices.ts); one tab raises a system notification if his setting asks. */
   | { type: "notice"; notice: Notice }
   /** The owner's reminder on a saved post fell due (server/later-due.ts); every tab shows it and one of them notifies. */
@@ -1123,7 +1127,10 @@ export type LiveEvent =
 
 /** Page to server. `after` is the newest item id the page holds, so a reconnect sends only what it missed. */
 export type LiveCommand =
-  /** `conversation` may be `for:<agent id>`, which watches that agent's For list and gets its `for_me` events. */
+  /**
+   * `conversation` may be `for:<agent id>`, which watches that agent's For list and gets its `for_me` events, or `later:test`, which gets
+   * the `later` events of posts saved in walks' test rooms.
+   */
   | { type: "watch"; conversation: ConversationId; after?: string }
   | { type: "unwatch"; conversation: ConversationId }
   /** Asks for a `pong`. A page that has heard nothing for a while sends it, and drops the socket when no answer comes (live.svelte.ts). */

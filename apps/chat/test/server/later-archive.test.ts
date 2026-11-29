@@ -66,6 +66,8 @@ describe("Later's Archived tab and test rooms", () => {
 
   test("a post saved in a test room stays out of the owner's lists and badge unless test=1 asks for it", async () => {
     const live = await s.live();
+    // Only a page that shows test-room posts gets the save's event (later-event.test.ts).
+    live.watch("later:test");
     const room = ((await s.send<{ id: string }>("POST", "/api/rooms", { kind: "channel", name: "later-archive-test", members: [], test: true })).body).id;
     const post = (await s.send<{ item: { id: string } }>("POST", `/api/c/${room}/send`, { text: "walk post", requestId: crypto.randomUUID() })).body.item.id;
     const before = (await s.get<LaterList>("/api/later?state=open")).open;

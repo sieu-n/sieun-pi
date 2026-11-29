@@ -3,6 +3,7 @@
  * item call, and the memo he writes on a saved item (server/later.ts). A post's own `later` mark says whether it is saved; `optimistic`
  * covers the moment between his click and the post the server sends back, so the bookmark fills at once.
  */
+import { untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { api, type Item, type LaterItem, type LaterList, type LaterMark, type LaterRow, type LaterState } from "$lib/api";
 import { live, UNCHANGED } from "$lib/api/live.svelte";
@@ -17,6 +18,10 @@ import { toast } from "$lib/ui/toast.svelte";
 type Message = Extract<Item, { kind: "message" }>;
 
 const key = (room: string, post: string): string => `${room}:${post}`;
+/** The watch that brings the `later` events of posts saved in walks' test rooms (server/app.ts LATER_TEST_WATCH). */
+const TEST_WATCH = "later:test";
+/** When a row took its place in its tab, which orders the tab newest first (server/later.ts `list`). */
+const placedAt = (row: LaterRow): number => (row.state === "done" ? row.doneAt : row.state === "archived" ? row.archivedAt : undefined) ?? row.savedAt;
 
 class LaterStore {
   /** Each tab's rows, newest first, once read. */
@@ -25,13 +30,13 @@ class LaterStore {
   archived = $state(0);
   done = $state(0);
   error = $state<string | null>(null);
-  /** Whether the last read kept test-room posts, for `#/c/saved?test=1`. */
+  /** Whether the last read kept test-room posts, as a page whose address has `?test=1` shows them. */
   withTest = $state(false);
+  private unwatchTest: (() => void) | undefined;
   /** Saves and unsaves on their way, by `<room>:<post>`, which the bookmark shows before the server's answer. */
   readonly optimistic = new SvelteMap<string, boolean>();
   private started = false;
   private latest = 0;
-  private timer: ReturnType<typeof setTimeout> | undefined;
   /** The last Saved toast, which the next one replaces, so three quick saves show one toast as in Slack. */
   private toastId: number | undefined;
   /** The item whose memo the save toast's Add memo is writing (lib/MemoPrompt.svelte), or null. */
@@ -58,13 +63,54 @@ class LaterStore {
     if (this.started) return;
     this.started = true;
     live.on((event) => {
-      if (event.type === "later" && event.by === "owner") this.open = event.open;
-      if (event.type === "later" && event.by === "owner") {
-        clearTimeout(this.timer);
-        this.timer = setTimeout(() => void this.refresh(), 80);
-      } else if (event.type === "hello") this.recheck();
+      if (event.type === "later" && event.by === "owner") this.changed(event.row, event.removed);
+      else if (event.type === "hello") this.recheck();
     });
     void this.refresh();
+    // A walk's address with `?test=1` shows the posts it saved in its test rooms, so the lists are read again when that comes or goes.
+    $effect.root(() => {
+      $effect(() => {
+        if ((router.route.params.test === "1") !== this.withTest) untrack(() => void this.refresh());
+      });
+    });
+  }
+
+  /** Keeps `withTest`, and the socket's watch of test-room saves while it is true. */
+  private showTest(test: boolean): void {
+    this.withTest = test;
+    if (test) this.unwatchTest ??= live.watch(TEST_WATCH);
+    else {
+      this.unwatchTest?.();
+      this.unwatchTest = undefined;
+    }
+  }
+
+  /**
+   * A Later write of any tab, the Mac app or the server's reminder timer, taken from its event with no read. On 11-29 the route sweep's
+   * 114 writes on posts of its test room each made the owner's page read GET /api/later as a call of his, 107 reads in two windows of two
+   * minutes, the slowest 1,133 ms (~/work/d2-later-reads/summary.md). A read on its way may have left the server before the write, so
+   * the list is read again over the socket once it lands.
+   */
+  private changed(row: LaterRow, removed?: true): void {
+    if (this.flying) this.missed = true;
+    else if (this.lists.open) this.put(row, removed);
+    else this.recheck(true);
+  }
+
+  /**
+   * Puts a row in its tab at its place in the server's order and out of the other tabs, or out of every tab when it was removed. The lists
+   * then differ from the held answer, so the next reconnect reads them whole.
+   */
+  private put(row: LaterRow, removed?: true): void {
+    const without = (list: LaterRow[] | null) => list?.filter((r) => r.id !== row.id) ?? [];
+    const lists = { open: without(this.lists.open), archived: without(this.lists.archived), done: without(this.lists.done) };
+    if (!removed) lists[row.state] = [row, ...lists[row.state]].sort((a, b) => placedAt(b) - placedAt(a));
+    this.lists = lists;
+    this.held = undefined;
+    this.open = lists.open.length;
+    this.archived = lists.archived.length;
+    this.done = lists.done.length;
+    this.settleDue(lists.open);
   }
 
   /**
@@ -76,8 +122,9 @@ class LaterStore {
   async refresh(behind = false): Promise<void> {
     const mine = ++this.latest;
     const test = router.route.params.test === "1";
-    this.withTest = test;
+    this.showTest(test);
     this.leftAt = performance.now();
+    this.flying += 1;
     try {
       const all = await api.later(undefined, test, behind ? { background: "shown" } : undefined);
       if (mine !== this.latest) return;
@@ -86,32 +133,45 @@ class LaterStore {
       this.error = null;
     } catch (error) {
       if (mine === this.latest) this.error = error instanceof Error ? error.message : "Could not read your saved items.";
+    } finally {
+      this.landed();
     }
   }
 
   /** When the last read of the list left (`performance.now()`), and the last answer with whether it held test-room posts. */
   private leftAt = -Infinity;
   private held: { all: LaterList; test: boolean } | undefined;
+  /** The reads of the list on their way, and whether a `later` event came during one. */
+  private flying = 0;
+  private missed = false;
+
+  private landed(): void {
+    this.flying -= 1;
+    if (this.flying || !this.missed) return;
+    this.missed = false;
+    this.recheck(true);
+  }
 
   /**
    * A reconnect may have missed an event, so each hello reads the list again, unless a read left after the socket opened. It goes over the
    * socket with the held answer's tag, so an unchanged list comes back with no body, and over HTTP behind his calls when the socket read
    * fails. Each load at a 200 ms round trip on 11-28 read GET /api/later twice over HTTP, the second time at the socket's open about 2 s
-   * after the first (work/p324-dup-reads/live/r4).
+   * after the first (work/p324-dup-reads/live/r4). `always` reads whenever it is asked, for a write the page's list may not hold.
    */
-  private recheck(): void {
-    if (this.leftAt >= live.openedAt) return;
+  private recheck(always = false): void {
+    if (!always && this.leftAt >= live.openedAt) return;
     const test = router.route.params.test === "1";
     const held = this.held?.test === test ? this.held.all : undefined;
     const mine = ++this.latest;
     this.leftAt = performance.now();
+    this.flying += 1;
     live.read(`/api/later${test ? "?test=1" : ""}`, held ? answerTag(held) : undefined).then((answer) => {
       if (mine !== this.latest || answer === UNCHANGED) return;
       this.held = { all: answer as LaterList, test };
-      this.withTest = test;
+      this.showTest(test);
       this.set(answer as LaterList);
       this.error = null;
-    }, () => void (mine === this.latest && this.refresh(true)));
+    }, () => void (mine === this.latest && this.refresh(true))).finally(() => this.landed());
   }
 
   /** Each tab's rows from the whole list, in the server's order, which within a tab is its tab's order (server/later.ts `list`). */
@@ -221,7 +281,6 @@ class LaterStore {
     try {
       const { item } = await api.remindNote(`[${title.replace(/[[\]]/g, "") || path}](wiki:${path})`);
       this.savedToast(item);
-      void this.refresh();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not save the page");
     }
@@ -234,7 +293,7 @@ class LaterStore {
     toast.success(remindedText(at, Date.now()));
   }
 
-  /** Sets, snoozes or clears (`null`) a row's reminder, or on a post kept unread moves or stops its return; the live later event re-reads the list. */
+  /** Sets, snoozes or clears (`null`) a row's reminder, or on a post kept unread moves or stops its return; the write's `later` event brings the row. */
   async remind(row: Pick<LaterRow, "id" | "unread">, at: number | null): Promise<void> {
     try {
       if (at !== null) void askNotifyPermission();
@@ -249,7 +308,10 @@ class LaterStore {
     return this.saved(room, message) ? this.unsave(room, message.id) : this.save(room, message.id);
   }
 
-  /** Checks a row off, archives it, or moves it back to In progress; the row leaves its tab at once, and the toast's Undo moves it back. */
+  /**
+   * Checks a row off, archives it, or moves it back to In progress; the row leaves its tab at once, the write's `later` event puts it in
+   * its new one, and the toast's Undo moves it back. A write that fails puts the row back where it was.
+   */
   async setState(row: LaterRow, state: LaterState): Promise<void> {
     const from = row.state;
     this.move(row, state);
@@ -258,9 +320,9 @@ class LaterStore {
       const moved = state === "done" ? "Marked complete" : state === "archived" ? "Archived" : from === "archived" ? "Moved out of Archived" : "Moved to In progress";
       if (from !== state) this.note(moved, { label: "Undo", run: () => void this.setState({ ...row, state }, from) });
     } catch (error) {
+      this.put(row);
       toast.error(error instanceof Error ? error.message : "Could not change the item");
     }
-    if (from !== state) void this.refresh();
   }
 
   /** Sets an item's memo, or clears it when the text is blank; its row shows the new memo at once and goes back if the write fails. */
