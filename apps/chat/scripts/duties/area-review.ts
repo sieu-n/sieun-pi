@@ -17,6 +17,10 @@
  *     `gradeStore` agent factory's d3 "Agent memory" uses (memory-ideal.ts). Each miss is a `memory_off_row` item that says how to settle
  *     it, and the area_review item names the command the job runs after it changes memory. From 11-26 to 11-28 the review rewrote entries
  *     its row still expected in the old words, nothing told it, and d3 turned red at 07:31 KST on each of the three mornings.
+ *   web_type_errors and shell_specs_failing, for agent factory only (`OWN_CHECKS`): what svelte-check of apps/chat/web counts and how many
+ *     spec files under test/shell fail, both on the live release (web-checks.ts). Nothing ran either check, and on 11-29 main had carried
+ *     11 svelte-check errors and one failing spec file since 11-24. A count above 0 is one flagged item with the first lines, and a check
+ *     that could not run leaves its key out, so it reads not measured, with one item that names the reason.
  *
  * Usage: OUTPUT_FILE=<file> node <apps/chat>/scripts/duties/area-review.ts --agent <agent id> [--db <chat.sqlite>] [--agents-dir <dir>]
  *   [--ledger <corrections.json>] [--ideal <ideal.json>] [--server http://127.0.0.1:5184] [--box <this box>]
@@ -33,6 +37,7 @@ import { parseArgs } from "node:util";
 import { listMemory } from "../../../../packages/pi-harness/src/core/memory-store.ts";
 import { liveAppDir, MEMORY_KEEP } from "../../server/common-duties.ts";
 import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
+import { runWebChecks, webCheckReview } from "./web-checks.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -199,12 +204,24 @@ export function reviewOf(input: Omit<Parameters<typeof areaReview>[0], "memory" 
   return { ...areaReview({ ...rest, memory: folder.memory, folderTimes: folder.folderTimes }), n: Object.keys(folder.memory).length + folder.folderTimes.length };
 }
 
+/** What one agent's own check adds to its review. */
+export type OwnChecks = Readonly<Record<string, (agentId: string) => Promise<AreaReview>>>;
+/**
+ * The checks only one agent's review reads, by agent id. An agent's home cannot pick it: on 11-29 four live agents (agent factory, API
+ * portal, fable auditor and a probe) had the home /home/sieun/src/sieun-pi. An agent with no entry gets no key and no item from here, so
+ * its output is what it was before this table.
+ */
+export const OWN_CHECKS: OwnChecks = {
+  // Agent factory owns apps/chat, whose web client's type check and shell specs no release runs.
+  "ag_agent-factory": async agentId => webCheckReview(agentId, await runWebChecks()),
+};
+
 /**
  * The whole review of one agent, as the script runs it: reads the agent and its rooms' posts from chat.sqlite, its folder on its own box
- * and the corrections ledger. Another precheck, such as API portal's legacy/prime/user-history/scripts/duties/portal-area-review.ts, can
- * import and call this; importing the file runs nothing (`isMain`).
+ * and the corrections ledger, then runs the agent's own checks (`OWN_CHECKS`). Another precheck, such as API portal's
+ * legacy/prime/user-history/scripts/duties/portal-area-review.ts, can import and call this; importing the file runs nothing (`isMain`).
  */
-export async function runAreaReview(options: { agent: string; db?: string; agentsDir?: string; ledger?: string; ideal?: string; server?: string; box?: string; now?: number }): Promise<AreaReview & { n: number }> {
+export async function runAreaReview(options: { agent: string; db?: string; agentsDir?: string; ledger?: string; ideal?: string; server?: string; box?: string; now?: number; ownChecks?: OwnChecks }): Promise<AreaReview & { n: number }> {
   const now = options.now ?? Date.now();
   const dbPath = options.db ?? join(process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"), "chat.sqlite");
   const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -235,7 +252,9 @@ export async function runAreaReview(options: { agent: string; db?: string; agent
   const memoryRow = remote ? undefined : selfCheck(agentsDir, agent.slug, publicValuesOf(options.ideal ?? DEFAULT_IDEAL()));
   const ledgerPath = options.ledger ?? join(homedir(), ".prime/agent/browser-chat/corrections.json");
   const corrections = existsSync(ledgerPath) ? ((JSON.parse(readFileSync(ledgerPath, "utf8")) as { corrections?: Correction[] }).corrections ?? []) : [];
-  return reviewOf({ agent, corrections, posts, folder, now, ...(memoryRow ? { memoryRow } : {}) });
+  const review = reviewOf({ agent, corrections, posts, folder, now, ...(memoryRow ? { memoryRow } : {}) });
+  const own = await (options.ownChecks ?? OWN_CHECKS)[agent.id]?.(agent.id);
+  return own ? { ...review, metrics: { ...review.metrics, ...own.metrics }, flagged: [...review.flagged, ...own.flagged] } : review;
 }
 
 // The chat server runs this through the current symlink, and node resolves the main module to the release folder, so `isMain` compares real
