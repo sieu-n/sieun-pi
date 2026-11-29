@@ -3,6 +3,9 @@
 // the headline carried no lastEventAt; 07e5b4d4 added it. The key throughput_goals_missed names no window, so d9 still printed no clear time
 // and no push read the duty when that slot left the window, until the precheck named the window too (windowMs).
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { agingSince, agingUntil, fixNotMoving, fixWindowWait, itemsAbove, precheckWindows, sameTargetItems, type RedDuty } from "../scripts/duties/chat-system.ts";
 import { agedOut } from "../src/duty-push.ts";
@@ -91,7 +94,10 @@ test("at 04:26Z p1022 waits on the window: the precheck's duty file names 24 h, 
   const streak = metricStreaks(STATE).find(entry => entry.key === "throughput_goals_missed")!;
   assert.equal(streak.windowMs, undefined, "no run on record carries windowMs");
   assert.ok(streak.lastEventAt !== undefined, "the 00:35Z after-measure dated the miss");
-  const windows = await precheckWindows({ command: ["node", "--import", "tsx", "scripts/duties/throughput-goal.ts"], cwd: new URL("..", import.meta.url).pathname, timeoutMs: 1 });
+  const cwd = mkdtempSync(join(tmpdir(), "d9-windows-"));
+  mkdirSync(join(cwd, "scripts/duties"), { recursive: true });
+  writeFileSync(join(cwd, "scripts/duties/throughput-goal.duty.json"), JSON.stringify({ metrics: [{ key: "throughput_goals_missed", windowMs: DAY }] }));
+  const windows = await precheckWindows({ command: ["node", "--import", "tsx", "scripts/duties/throughput-goal.ts"], cwd, timeoutMs: 1 });
   assert.equal(windows.throughput_goals_missed, DAY);
   const metric = { ...streak, windowMs: windows.throughput_goals_missed!, fix: { step: "p1022", live: true } };
   const base: RedDuty = { chat: "crawler", duty: "d9", name: "Throughput goal achieved", green: false, misses: metric.misses, stuck: false, metric, fix: "p1022" };

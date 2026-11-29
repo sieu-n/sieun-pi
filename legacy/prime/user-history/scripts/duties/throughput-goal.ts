@@ -1,15 +1,17 @@
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { DutyMetric, FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 import { BASE } from "./apps-chat.ts";
-import { DAY, type DsQuery, GRAFANA, HOUR, MINUTE, PG, PROM, REPO, grafanaClient, num, promInstant, promRange, readGrafanaAuth, round1, settle, sqlRows, unmeasuredFlag, utc } from "./estate-reads.ts";
+import { DAY, type DsQuery, GRAFANA, HOUR, MINUTE, PG, PROM, REPO, UNMEASURED, grafanaClient, num, promInstant, promRange, readGrafanaAuth, round1, settle, sqlRows, unmeasuredFlag, utc } from "./estate-reads.ts";
 
 /**
- * The Throughput goal achieved duty's precheck for Crawler guy (`node --import tsx scripts/duties/throughput-goal.ts`). Code only, reads only.
+ * The Throughput goal achieved duty's helper for Crawler guy (`node --import tsx scripts/duties/throughput-goal.ts`). Code only, reads only.
+ * It writes `{ lights, metrics, n, flagged }` to OUTPUT_FILE: the duty runner reads `lights`, and the duty's job reads the rest.
  * The owner, 10-22 (msg mvj491h5): "Crawler running -> Throughput goal achieved ( unified for all platform )". The duty moved from Crawler VP's
  * d9 to Crawler guy's d8 on 11-24 (owner, t9: "Yes, hand everything over so the crawler has one owner (my pick)"). The headline counts the
  * throughput goals prod misses, over every platform that has one, each read the way the crawler Throughput dashboard on obs.virev.ai reads it:
@@ -36,7 +38,30 @@ import { DAY, type DsQuery, GRAFANA, HOUR, MINUTE, PG, PROM, REPO, grafanaClient
  * caller whose wire GB in 24 h jumped past JUMP_RATIO times its 7-day median (owner, #1124-cost-management p52 and p54, 11-28).
  */
 
-const DUTY_FILE = join(dirname(fileURLToPath(import.meta.url)), "throughput-goal.duty.json");
+/**
+ * The duty's lights, headline first: the label a person reads, the metric it shows and its target. The headline counts the goal rows
+ * missed (`goalRows`: the three house lanes, the two Instagram re-read rows and the census writer), and each row's own number is a goal
+ * line of the output. The owner's 10-19 list names the next two ("nothing is backlogging", "Check the Observability and Metrics").
+ */
+const LIGHTS = [
+  ["crawl goals missed, all platforms", "throughput_goals_missed", "<=", 0],
+  ["Instagram queues backlogging", "ig_queues_growing_6h", "<=", 0],
+  ["crawler dashboard panels blank", "crawler_panels_blank", "<=", 0],
+  ["lanes over 2 times their week's GB", "lane_gb_jumps", "<=", 0],
+] as const;
+/** Each metric's target, as `report` settles it; the headline's miss stays live for a day (`windowMs`). */
+export const TARGETS: DutyMetric[] = LIGHTS.map(([label, key, op, target]) => ({ key, label, op, target, ...key === "throughput_goals_missed" ? { windowMs: DAY } : {} }));
+
+/**
+ * The lights of a `report`: a number a source could not give holds UNMEASURED there and is amber "not measured" here, as is one read over
+ * 0 things. The headline's value names how many goal rows it judged, such as "5 of 6".
+ */
+export function lights(out: PrecheckOutput & { n: Record<string, number> }) {
+  return LIGHTS.map(([label, key, op, target]) => {
+    const one = light(label, Math.abs(out.metrics[key]!) >= UNMEASURED ? undefined : out.metrics[key], op, target, "", out.n[key]);
+    return key === "throughput_goals_missed" && one.color !== "amber" ? { ...one, value: `${one.value} of ${out.n[key]}` } : one;
+  });
+}
 /** Crawler guy, the sw factory agent that owns the crawler since 11-24; apps/chat serves its board from its work thread's root conversation. */
 export const AGENT_ID = "ag_crawler-guy";
 export const BOARD_URL = `${BASE}/api/agents/${AGENT_ID}/board`;
@@ -889,7 +914,6 @@ export async function measure(query: DsQuery | null, api: GrafanaApi | null, aut
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("throughput-goal: OUTPUT_FILE is not set\n"); process.exit(2); }
-  const dutyMetrics = (JSON.parse(await readFile(DUTY_FILE, "utf8")) as { metrics: DutyMetric[] }).metrics;
   const now = Date.now();
   let query: DsQuery | null = null;
   let api: GrafanaApi | null = null;
@@ -907,8 +931,8 @@ async function main(): Promise<void> {
     if (!plan) throw new Error(`${BOARD_URL} answered no board plan`);
     return plan;
   };
-  const result = report(await measure(query, api, authError, now, readBoard), dutyMetrics);
-  await writeFile(output, JSON.stringify(result, null, 2) + "\n");
+  const result = report(await measure(query, api, authError, now, readBoard), TARGETS);
+  await writeFile(output, JSON.stringify({ lights: lights(result), ...result }, null, 2) + "\n");
   process.stdout.write(`throughput-goal: ${Object.entries(result.metrics).map(([key, value]) => `${key}=${value}`).join(" ")}\n`);
 }
 

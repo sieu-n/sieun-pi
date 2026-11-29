@@ -6,9 +6,11 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 
 /**
- * The Crawler API and MCP duty's precheck for the Crawler VP chat (`node --import tsx scripts/duties/crawler-api-mcp.ts`). Reads only.
+ * The Crawler API and MCP duty's helper for Crawler guy (`node --import tsx scripts/duties/crawler-api-mcp.ts`, d5 since 11-24). Reads only.
+ * It writes `{ lights, metrics, n, flagged }` to OUTPUT_FILE: the duty runner reads `lights`, and the duty's job reads the rest.
  * The owner merged the Crawler API and Query MCP duties on 10-22 (msg mvj491h5): "merge Crawler API & Query MCP".
  * The headline counts what fails on prod for a customer: the documented crawler API routes that fail for a crawler reason, read by
  * auto-sns-agent scripts/duties/crawler/crawler-api.mjs from the API portal chat's d2 detail file, plus each Query MCP call that fails on
@@ -28,6 +30,23 @@ import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.
  * the search app's MCP_TOKEN_SIGNING_SECRET from apps/search/.env at the commit prod serves (https://virev.ai/health names it). On 10-22
  * the incident QH8L8B3E rotation changed the secret on sieun/dev at 10:02Z while prod still served main 6cdb32f, and a token signed with
  * the checkout's secret read invalid_token on all 8 calls.
+ * Each number, how it is measured and where its line comes from:
+ * - prod_routes_and_mcp_tools_failing: A failing documented route or MCP call is what a customer hits. It is prod_routes_crawler from the newest d2
+ *   detail file of chat 01a1301d-18de-7129-a559-cfb92f9b5fb1 plus each of the 8 MCP calls (describe, sql, search, follower-bucket sql on 2 tiers)
+ *   that fails on prod. Before the merge, d6 read 2 failing routes on 10-21 00:43Z and d10 read 3 of 3 tools and 2 of 2 follower-bucket tiers on
+ *   10-21 14:33Z.
+ * - api_down_minutes_24h: sum_over_time((1 - up{job="crawler-v3",instance="crawler-api:8787"})[24h:1m]) on estate_prometheus, where a minute with
+ *   no up sample counts as down too. It read 4 min at 15:36Z and 5 min at 16:50Z on 10-19, both from deploys.
+ * - health_snapshot_down_minutes_24h: sum_over_time(((count(crawler_v3_health_snapshot_up{world="prod"}==0)>bool 0) or vector(0))[24h:1m]). It read
+ *   1,323 of 1,440 min at 15:36Z on 10-19, and at 16:50Z tiktok_shop_frontier (1,143 min), instagram_census (805) and watch_targets (762) were down
+ *   the longest.
+ * - ig_few_post_stats_pct: A daily sample of 500 prod crawler_v3_profiles docs with total_content_count 1 to 4 (30 seeded three-character username
+ *   prefixes, through Grafana ds/query on Main Org's estate_os_prod_profiles), and each one's counted and hidden like counts over its 240-post
+ *   stats window from estate_pg_prod. A doc counts only where content_stats.counts_stand holds (more posts with a like count than posts whose
+ *   author hides it), because a doc whose likes are mostly hidden shows no rate on purpose; the detail line names how many it leaves out. It shows
+ *   both when it has engagement_ratio and either median_views or no reel. The owner chose "Always show it" for creators under 5 counted posts on
+ *   t89 (2026-11-03). At 21:45Z on 11-03 it read 51.9% (214 of 412, 88 of 500 left out) before the prod profile_pass refill under
+ *   PROFILE_STATS_VERSION 3.
  */
 
 const REPO = process.env.LLM_WIKI_REPO || join(homedir(), "Documents/Github/auto-sns-agent");
@@ -226,13 +245,25 @@ export function report(api: CrawlerApiOutput | Error, mcp: Record<string, CallRe
   return { metrics, n, flagged, ...(lastEventAt && Object.keys(lastEventAt).length ? { lastEventAt } : {}) };
 }
 
+/** The duty's lights, headline first: the label a person reads, the metric it shows, its target and its unit. */
+const LIGHTS = [
+  ["prod API routes and MCP calls failing", HEADLINE, "<=", 0, ""],
+  ["prod API down, 24 h", "api_down_minutes_24h", "<=", 0, " min"],
+  ["a health snapshot down, 24 h", "health_snapshot_down_minutes_24h", "<=", 0, " min"],
+  ["small Instagram profiles that show their stats", "ig_few_post_stats_pct", ">=", 95, "%"],
+] as const;
+
+/** The lights of a `report`: a number a half could not read holds UNMEASURED there and is amber "not measured" here, as is one read over 0 things. */
+export const lights = (out: CrawlerApiMcpOutput) =>
+  LIGHTS.map(([label, key, op, target, unit]) => light(label, Math.abs(out.metrics[key]!) === UNMEASURED ? undefined : out.metrics[key], op, target, unit, out.n[key]));
+
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("crawler-api-mcp: OUTPUT_FILE is not set\n"); process.exit(2); }
   const asError = (reason: unknown) => (reason instanceof Error ? reason : new Error(String(reason)));
   const [api, mcp] = await Promise.all([readCrawlerApi().catch(asError), readMcp().catch(asError)]);
   const out = report(api, mcp, Date.now());
-  await writeFile(output, JSON.stringify(out, null, 2) + "\n");
+  await writeFile(output, JSON.stringify({ lights: lights(out), ...out }, null, 2) + "\n");
   process.stdout.write(`crawler-api-mcp: ${Object.entries(out.metrics).map(([k, v]) => `${k}=${v}`).join(" ")}\n`);
 }
 
