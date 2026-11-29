@@ -38,7 +38,11 @@ Environment=APPS_CHAT_USAGE_STORE=%h/.config/sieun-pi/usage-store.json
 # A semi-space of 64 MB: the server reads the whole thread list every 2 s, and what one read makes lives until the next. On 11-29 with
 # V8's default the server allocated 21 MB a second in a walk, a scavenge ran each 1.4 s, 3.8 MB a second outlived two of them and
 # died in the old space, which a major GC then cleared every 23 s (GET /api/debug/heap?traceGc=, ~/work/p155-sweep/rig-split.md).
-ExecStart=%h/.local/node/bin/node --max-semi-space-size=64 --import tsx server/main.ts --port 5184 --listen 127.0.0.1 --data-dir %h/.pi/agent/chat --socket %t/pi-host/host.sock
+# A heap growing factor of 1.3: V8 picks its own from how fast the program allocates into the old space, and a burst gets the largest,
+# about 4. On 11-29 a walk step that saved the agent records and rooms about 30 times in 106 s got no major GC in that time, the heap
+# grew from 277 to 1,050 MB, and the GC that ended it paused 604 ms (667, 495 and 349 ms in three sweeps before). With 30 percent a
+# major GC comes once the old space is 30 percent over what the last one left (~/work/p155-sweep/rig-split.md, fix/growth-exp.mjs).
+ExecStart=%h/.local/node/bin/node --max-semi-space-size=64 --heap-growing-percent=30 --import tsx server/main.ts --port 5184 --listen 127.0.0.1 --data-dir %h/.pi/agent/chat --socket %t/pi-host/host.sock
 # systemd kills a server that stops pinging (server/handoff.ts startWatchdog) and Restart= starts it again. The limit is above the longest
 # time the box itself stopped a server's event loop: 42.0 s for pi-host at 02:17:59Z on 11-28 (host.log "loop stall 41950 ms", 1.1 s of it
 # on CPU), and 23.7 s at 18:12:45Z that day, when the 15 s limit of 11-22 killed this server 13.5 s into the same freeze. A restart then
