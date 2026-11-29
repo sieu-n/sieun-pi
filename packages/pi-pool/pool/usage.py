@@ -81,6 +81,18 @@ def get_json(url, headers):
         raise RuntimeError(f"{name} did not answer ({type(e).__name__})") from None
 
 
+class PlanRefused(Exception):
+    """Anthropic's profile names why it refuses the account (base.plan_block), so its usage is not read."""
+    def __init__(self, block):
+        super().__init__(block)
+        self.block = block
+
+
+PLAN_REASON = {base.PLAN_UNPAID: "Anthropic refuses this account while its invoice is unpaid",
+               base.PLAN_CANCELED: "Anthropic refuses this account because its plan was canceled",
+               base.PLAN_NO_SEAT: "Anthropic refuses this account because it has no seat in its Team"}
+
+
 def read_subscription(token):
     """What Anthropic's profile says about the account's plan (base.plan_from), or None when the read fails or
     its body has another shape. The profile answers 200 for an account whose organization is refused and names
@@ -203,12 +215,13 @@ def read_account(provider, account, cfg, manual=False):
         return {"ok": False, "reason": f"the usage endpoint rate limited this account, next read in "
                                        f"{max(1, round((retry_at - now) / 60))}m", "retry_at": round(retry_at)}
     started = int(now * 1000)
-    change, outcome, body, token = None, None, None, None
+    change, outcome, body, token, asked = None, None, None, None, {}
 
     def failed(reason, until=None, signed_out=False):
         """The index change of a read that failed. A Claude read that reached Anthropic with a token it took also
         asks the profile what the plan is, so the row can say why the account is refused (read_subscription)."""
-        subscription = read_subscription(token) if provider == "anthropic" and token and not signed_out else None
+        subscription = (asked["plan"] if "plan" in asked else
+                        read_subscription(token) if provider == "anthropic" and token and not signed_out else None)
 
         def change(rec):
             rec["lastProbeAt"] = started
@@ -222,6 +235,14 @@ def read_account(provider, account, cfg, manual=False):
 
     try:
         token, _ = vending.credential_for(account, cfg)
+        if manual and provider == "anthropic" and base.plan_block(record.get("subscription")):
+            # A click on an account whose profile named why Anthropic refuses it asks the profile again, which
+            # answers 200, and reads usage only once the profile names no reason. Its usage read answers 403,
+            # and the third 403 on one token makes the edge answer that token's usage reads 429 for an hour
+            # (11-29 18:54: two clicks on claude-virev10 got the 403 and the third got 429 until 19:54).
+            asked["plan"] = read_subscription(token)
+            if base.plan_block(asked["plan"]):
+                raise PlanRefused(base.plan_block(asked["plan"]))
         try:
             windows, extra, body = fetch_usage(provider, account, token, started, resets=manual)
         except TokenRejected:
@@ -259,6 +280,9 @@ def read_account(provider, account, cfg, manual=False):
         else:
             change = failed(reason, until)
             outcome = {"ok": False, "reason": reason, "retry_at": round(until) if until else None}
+    except PlanRefused as e:
+        change = failed(PLAN_REASON[e.block])
+        outcome = {"ok": False, "reason": PLAN_REASON[e.block], "retry_at": None, "plan_block": e.block}
     except Exception as e:
         # A dead grant is a sign-out: base.GrantDead names the token endpoint's code first ("invalid_grant: ...").
         reason = (f"signed out: {PROVIDER_NAME[provider]} refused the sign-in ({str(e).split(':')[0]})"

@@ -108,6 +108,32 @@ class UsageReadAnswer(unittest.TestCase):
         self.assertEqual((self.answers, base.read_index("anthropic")["accounts"][0]["subscription"]["at"]), ([], first), "the time is when the state was first read")
         self.assertEqual(self.row()["plan_block"], base.PLAN_UNPAID)
 
+    def test_a_click_on_a_row_the_profile_refuses_asks_the_profile_and_reads_usage_once_it_names_no_reason(self):
+        """11-29 18:54: two clicks on claude-virev10 each got Anthropic's 403 on the usage read, and the third got
+        the edge's 429 with Retry-After 3600."""
+        profile = lambda **org: {"account": {"email": "a@x"}, "organization": {"organization_type": "claude_team", "subscription_status": "active", **org}}
+        click = lambda: usage.read_account("anthropic", registry.load_index("anthropic")[0], base.config(), manual=True)
+        self.answers = [(403, OAUTH_OFF, None), (200, profile(seat_tier="unassigned"), None)]
+        self.read()
+        with unittest.mock.patch.object(limit_resets, "save_from_usage") as saved:
+            for _ in range(3):
+                self.answers = [(200, profile(seat_tier="unassigned"), None)]
+                out = click()
+                self.assertEqual((self.answers, out["ok"], out["plan_block"], out["reason"]),
+                                 ([], False, base.PLAN_NO_SEAT, "Anthropic refuses this account because it has no seat in its Team"))
+            self.assertEqual(self.row()["plan_block"], base.PLAN_NO_SEAT)
+            self.answers = [(500, {}, None), (403, OAUTH_OFF, None)]
+            out = click()
+            self.assertEqual((self.answers, out["reason"][:22], self.row()["plan_block"]), ([], "Anthropic answered 403", base.PLAN_NO_SEAT),
+                             "a profile that does not answer sends the usage read and is not asked twice")
+            self.answers = [(403, OAUTH_OFF, None), (200, profile(seat_tier="unassigned"), None)]
+            self.read()
+            self.assertEqual(self.answers, [], "the pool's own read asks usage first, as before")
+            self.answers = [(200, profile(seat_tier="team_tier_1"), None), (200, GOOD, None)]
+            out = click()
+            self.assertEqual((self.answers, out["ok"], self.row()["plan_block"]), ([], True, None), "a seat given back reads usage on the same click")
+            self.assertEqual(saved.call_count, 1)
+
     def test_a_profile_that_does_not_answer_or_has_another_shape_names_no_reason(self):
         for answer in ((500, {}, None), (200, {"organization": {"name": "x"}}, None), (200, [], None)):
             with self.subTest(answer=answer):

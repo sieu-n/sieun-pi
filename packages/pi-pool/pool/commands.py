@@ -272,7 +272,7 @@ def cmd_refresh(rest):
 
     def emit(event):
         if event.get("event") == "read":
-            rows[event["provider"]].append({k: event.get(k) for k in ("id", "email", "label", "ok", "reason", "retry_at", "usage_at")})
+            rows[event["provider"]].append({k: event.get(k) for k in ("id", "email", "label", "ok", "reason", "retry_at", "usage_at", "plan_block")})
         if stream:
             print(json.dumps(event), flush=True)
         elif not as_json and event.get("event") == "read":
@@ -283,7 +283,8 @@ def cmd_refresh(rest):
     base.log("usage_refresh", providers=list(selection), accounts=sum(len(r) for r in rows.values()), failed=failed, errors=errors)
     for provider, provider_rows in rows.items():
         vending.book_opened(provider, [r["id"] for r in provider_rows if r["ok"]])
-    failed_claude = {r["id"] for r in rows.get("anthropic", []) if not r["ok"]}
+    # A read the profile answered (plan_block) needs no probe: the profile is what the probe would ask.
+    failed_claude = {r["id"] for r in rows.get("anthropic", []) if not r["ok"] and not r["plan_block"]}
     if failed_claude:
         vending.probe_failed_reads(failed_claude)
     if stream:
