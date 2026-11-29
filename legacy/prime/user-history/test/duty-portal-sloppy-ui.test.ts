@@ -84,6 +84,25 @@ test("a red or pink box counts, a blue or grey one does not", () => {
   assert.equal(kinds(read({ boxes: [box([224, 242, 254, 1]), box([244, 244, 245, 1], [228, 228, 231, 1], 1)] })).length, 0);
 });
 
+test("the keys page's rate limit line and its Ask for more link are policy notes (p50); a refusal's own label is not", () => {
+  const keys = classify(read({
+    url: "https://x/keys",
+    texts: [
+      text("Up to requests a minute, shared by all keys.", { tag: "span", full: "Up to 100 requests a minute, shared by all keys.", color: MUTED, size: 12.5 }),
+      text("100", { tag: "span" }),
+      text("Ask for more", { tag: "button", control: true }),
+    ],
+    buttons: [{ text: "Ask for more", cls: "btn btn-link", look: false, shared: true }],
+  }), "/keys", "empty").map(spot => `${spot.kind}: ${spot.text}`);
+  assert.deepEqual(keys, ["policy_note: Up to 100 requests a minute, shared by all keys.", "policy_note: Ask for more"]);
+  for (const own of ["No rate limit on this organization.", "Contact support", "Need more?", "Request an increase"]) {
+    assert.deepEqual(kinds(read({ texts: [text(own)] })).map(spot => spot.split(":")[0]), ["policy_note"], own);
+  }
+  const refusals = ["Too many calls this minute", "Daily limit reached", "Wait a minute and run it again", "$0.0005 per call"];
+  assert.deepEqual(kinds(read({ texts: refusals.map(own => text(own)) })), []);
+  assert.deepEqual(kinds(read({ texts: [text("Brand deals: contact us at hi@x.com", { data: true })] })), [], "a creator's own bio in the result view");
+});
+
 test("railPages reads v1 and v2 rows, the explorer's queries and one page per v2 network", () => {
   const rows = "const EXPLORER = '/dashboard/explorer';\nsearch: { href: `${EXPLORER}?find=1` },\nhref: `${EXPLORER}?ask=1`,\n" +
     "page('/keys', 'API keys', icon('keys'), ['/keys', '/dashboard/keys']),\n{ href: '/dashboard', label: 'Home' },\npage('/playground/email-finder', 'Email finder', icon('email')),";

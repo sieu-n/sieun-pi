@@ -27,7 +27,7 @@ import { BoxBrowser } from "./box-browser.ts";
  * call costs at most $0.0005 of the $0.01 test credit, which goes with the org.
  * The org is deleted at the end, and Clerk's organization.deleted makes staging Convex drop its rows (convex/org/mirror.ts). A run also deletes
  * orgs an earlier run left behind (ORG_NAME, older than LEFTOVER_MS).
- * It counts sloppy_ui_spots, the spots that break the owner's p22 and p26 rules (`classify`), with n the page visits it read. A run that never
+ * It counts sloppy_ui_spots, the spots that break the owner's p22, p26 and p50 rules (`classify`), with n the page visits it read. A run that never
  * signed in or read no page writes no metric and a source_error item, so it reads not measured. SLOPPY_UI_BASE points it at another portal,
  * such as the local dev portal https://us-metal02-dev.tail0c093d.ts.net:15175, which uses the same Clerk instance. Each spot also goes to
  * SPOTS_FILE (default ~/work/api-portal/sloppy-ui/duty/latest.json) with its page screenshot under ~/work/api-portal/sloppy-ui/duty/<run>/.
@@ -44,7 +44,7 @@ const SHOT_KEEP_MS = 7 * 86_400_000;
 const CLERK = "https://api.clerk.com/v1";
 
 export type State = "empty" | "low_balance" | "failed_call" | "after_failed_call" | "no_key";
-export type SpotKind = "raw_error" | "url_text" | "money_decimals" | "explainer_caption" | "red_box" | "off_style_button" | "off_style_card";
+export type SpotKind = "raw_error" | "url_text" | "money_decimals" | "explainer_caption" | "red_box" | "off_style_button" | "off_style_card" | "policy_note";
 
 /** A color the page computed, as 0-255 channels and alpha 0-1 (the browser converts oklch and color-mix through a canvas). */
 export type Rgba = [number, number, number, number];
@@ -95,6 +95,18 @@ export const PER_UNIT = /(?:\/\s?|\bper\s(?:\d[\d,]*\s)?|\ba\s)(?:call|request|r
 export const PRICE_BADGE = /^\+?\$\d+\.\d+$/;
 /** Zeros past the cents, as "$0.0500" or "$0.0010": never a price as it should be written. */
 export const PADDED_MONEY = /\$\s?\d[\d,]*\.\d{2}\d*?0\b/;
+/** A limit or policy note nobody asked for, and an ask-for-more or contact-us link. The owner, #1128-api-portal-v2-dev p50 (mx211ozz, 11-29),
+ *  on the keys page line "Up to 100 requests a minute, shared by all keys. Ask for more": "이거 없애". The limit lives in the API docs and the
+ *  429 answer. A refusal's own label, such as "Too many calls this minute", names no number and passes. */
+export const POLICY_NOTE: readonly RegExp[] = [
+  /\b[\d,]+\s+(?:requests?|calls?|req)\s*(?:a|per|\/)\s*(?:second|sec|minute|min|hour|day|month)\b/i,
+  /\bshared (?:by|across|between) (?:all )?(?:your |its |the )?(?:api )?keys\b/i,
+  /\brate[- ]limit/i,
+  /\b(?:fair use|usage policy|quota)\b/i,
+  /\b(?:ask for (?:more|a higher|an increase)|request (?:more|a higher|an increase)|contact (?:us|support|sales)|talk to (?:us|sales)|get in touch|reach out)\b/i,
+  /^(?:need more|questions)\?$/i,
+];
+const NOTE_WORDS = 40;
 /** An HTTP method badge in the endpoint lists, whose red DELETE is no error state. */
 const METHOD_BADGE = /^(?:GET|POST|PUT|PATCH|DELETE)$/;
 const CAPTION_WORDS = 8;
@@ -139,6 +151,8 @@ export function classify(read: PageRead, page: string, state: State, shot?: stri
     if (MONEY_DECIMALS.test(t.own) && (!price || PADDED_MONEY.test(t.own))) add("money_decimals", t.full || t.own);
     if (t.under && !t.control && !t.row && !t.heading && t.size <= 14 && isMuted(t.color, t.cls) && words(t.full) > CAPTION_WORDS) add("explainer_caption", t.full);
     if (!t.control && !METHOD_BADGE.test(t.own) && isRedPink(t.color) && hsl(t.color)[2] < 0.7) add("red_box", `red text: ${t.full || t.own}`);
+    const note = words(t.full) <= NOTE_WORDS ? t.full || t.own : t.own;
+    if (!t.data && POLICY_NOTE.some(re => re.test(note))) add("policy_note", note);
   }
   for (const box of read.boxes) {
     if (box.text && !METHOD_BADGE.test(box.text) && (isRedPink(box.bg) || (box.borderWidth >= 1 && isRedPink(box.border)))) add("red_box", box.text);
