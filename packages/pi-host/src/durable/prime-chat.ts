@@ -346,7 +346,7 @@ async function tellOwner(chat: PrimeChat, thread: ChatThread, params: unknown, a
     const why = (params as TellInput).why;
     const board = await chat.app.board(thread.id, context.abortSignal);
     if (board) turn = { ...turn, asked: asked(board.todos, turn.startedAt), plan: board.plan };
-    if (why === "decision" || why === "blocker") turn = { ...turn, others: await chat.app.otherAsks(thread.id, context.abortSignal) };
+    if (why === "decision" || why === "blocker") turn = { ...turn, others: await chat.app.otherAsks((await threadAgent(api, context))?.agent ?? thread.id, context.abortSignal) };
   } catch { /* no board read, so no todo holds the message */ }
   // A room post's cap and note on length (`room-post.ts`), which a guard from before them leaves at a Prime chat's.
   const result = guard.tellOwner(params as TellInput, { ...turn, long: ROOM_LONG });

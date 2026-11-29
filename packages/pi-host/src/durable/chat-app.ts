@@ -161,10 +161,13 @@ export class ChatApp {
     return this.call<SearchResult>("GET", `/api/search?${query}`, undefined, signal);
   }
 
-  /** The open todos the owner's other chats asked him, which tell_owner's same-ask check reads (Prime's `otherAsks`). */
-  async otherAsks(thread: string, signal?: AbortSignal): Promise<OtherAsk[]> {
+  /**
+   * The open todos the owner's other chats asked him, which tell_owner's same-ask check reads (Prime's `otherAsks`). `own` is the caller's
+   * board key as apps/chat's For you list names it (`Boards.chatId`): its agent's id, else a root chat's thread id.
+   */
+  async otherAsks(own: string, signal?: AbortSignal): Promise<OtherAsk[]> {
     const body = await this.call<{ items?: { chatId: string; todo: OwnerTodo }[] }>("GET", "/api/for-you", undefined, signal);
-    return (body.items ?? []).filter(item => item.chatId !== thread && !item.todo.done && item.todo.from === "agent")
+    return (body.items ?? []).filter(item => item.chatId !== own && !item.todo.done && item.todo.from === "agent")
       .map(item => ({ chat: item.chatId, id: item.todo.id, text: item.todo.text, at: item.todo.at }));
   }
 

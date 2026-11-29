@@ -64,6 +64,7 @@ mkdirSync(ledgerDir);
 interface Call { method: string; path: string; body: unknown }
 const calls: Call[] = [];
 let board: Record<string, unknown> | null = null;
+let forYou: { chatId: string; todo: Record<string, unknown> }[] = [];
 let server: Server;
 let chat: PrimeChat;
 const readBody = async (req: IncomingMessage): Promise<unknown> => {
@@ -84,7 +85,7 @@ before(async () => {
     if (req.url!.endsWith("/board")) return send({ board, awaitingGo: [] });
     if (req.url!.endsWith("/check-in")) return send({ everyMs: 120 * 60_000, paused: false, pausedUntil: null, nextAt: null, lastAt: null });
     if (req.url!.endsWith("/agents")) return send({ agents: [] });
-    if (req.url === "/api/for-you") return send({ items: [] });
+    if (req.url === "/api/for-you") return send({ items: forYou });
     if (req.url!.endsWith("/reactions")) {
       const { message, emoji, on } = body as { message: string; emoji: string; on: boolean };
       if (message === "p404") { res.writeHead(404, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ error: "No post p404 in dm_vent. Pass a post id such as p12." })); }
@@ -214,6 +215,29 @@ test("tell_owner sends on the owner's turn, refuses a call with no why on a chec
   assert.match(told[1]!.text, /^why is required on a turn the owner did not start/);
   assert.ok(told[2]!.text.startsWith(TELL_OWNER_HELD), told[2]!.text);
   assert.ok(calls.some(call => call.method === "GET" && call.path === "/api/threads/tell/board"), "the check read the thread's board");
+});
+
+test("an ask on a turn the owner did not start goes out past the open todo of the thread's own agent, and another agent's todo on it still refuses it", async () => {
+  // vent's DM comm thread on 10-30: the ask and its todo t19 went out in one step, and the ask was refused as "another chat" asking, as t19 of chat ag_vent.
+  const ask = { text: "Zernio paused our account for nonpayment, so Inbox DMs have been down on virev.ai and staging since 10:17 KST. Please pay at https://zernio.com/dashboard/billing to bring them back (p113).", why: "blocker", about: "Zernio account paused for payment, p113" };
+  const todo = (chatId: string) => ({ chatId, todo: { id: "t19", text: "Pay Zernio at https://zernio.com/dashboard/billing so Inbox DMs work again", done: false, from: "agent", at: new Date().toISOString() } });
+  let made = 0;
+  const { harness, root } = await open("own-todo", () => made++ % 2 ? fauxAssistantMessage("") : fauxAssistantMessage([fauxToolCall("tell_owner", ask)], { stopReason: "toolUse" }));
+  await harness.commit(async tx => {
+    (await tx.doc(ChatDoc, ROOT_CONVERSATION_ID, AGENT_REF_DOC, null)).value = { agent: "ag_vent", dir: agentDir, role: "comm", room: "dm_vent", work: "w-1" };
+  }, context);
+  const handOver = () => root.submit({ type: "input", content: "[agent-message from sibling:vent]\n\nZernio answers 402, only the owner can pay.", entry: { kind: "agent.message", data: { from: "w-1", via: "agent_message" } } }, context);
+  after(() => { forYou = []; });
+  forYou = [todo("ag_vent")];
+  await (await handOver()).wait(context);
+  forYou = [todo("ag_seo")];
+  await (await handOver()).wait(context);
+  const told = results(await entriesOf(root)).filter(result => result.name === "tell_owner");
+  await harness.close(context);
+  assert.equal(told.length, 2);
+  assert.equal(told[0]!.text, "told the owner", "the agent's own todo holds no ask of its threads");
+  assert.equal(told[1]!.isError, true);
+  assert.match(told[1]!.text, /^Not sent, another chat already asks him this on For you, as t19 of chat ag_seo/);
 });
 
 test("in a comm thread, a relay of the turn's hand-over is refused, and a question and a result go out", async () => {
