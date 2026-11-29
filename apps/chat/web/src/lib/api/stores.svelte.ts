@@ -877,15 +877,19 @@ export function prefetchThread(channel: ConversationId | null, key: string, root
  * Reads a conversation's newest page ahead and keeps it as the page to show; `limit` is the page size, the server's own when absent, and
  * `opts` say whether the owner looks at it now (`PageCache.warm`).
  */
-const warmTimeline = (limit?: number, opts: { first?: boolean; listed?: boolean } = {}) => ({ id }: Ahead): Promise<void> =>
-  timelinePages.warm(id, wait => {
+const warmTimeline = (limit?: number, opts: { first?: boolean; listed?: boolean } = {}) => ({ id }: Ahead): Promise<void> => {
+  const arrived: Arrived[] = [];
+  return timelinePages.warm(id, wait => {
     const left = performance.now();
+    arrivedAhead.set(id, arrived);
     return readTimeline(id, undefined, wait, limit).then(read => (readWhileFollowed(id, left), read));
   },
     ({ page, header }) => {
       sawHeader(header);
-      return { items: shownItems(id, page.items), older: page.older, header, ...(limit ? { limit } : {}) };
-    }, opts);
+      const items = arrived.reduce((held, event) => merge(held, shownItems(id, event.items), new Set(), event.removed), shownItems(id, page.items));
+      return { items, older: page.older, header, ...(limit ? { limit } : {}) };
+    }, opts).finally(() => void (arrivedAhead.get(id) === arrived && arrivedAhead.delete(id)));
+};
 const viewingTimeline = (id: string): boolean => timelinePages.viewing(id);
 /**
  * The ones a read ahead can ask for: not a thread or a job on an away box, whose every read answers 503 until the box is back. On 11-29
@@ -1000,8 +1004,18 @@ function follow(list: string, ids: readonly ConversationId[]): void {
   for (const id of wanted) if (!followed.has(id)) followed.set(id, live.watch(id, () => timelinePages.last(id)?.items.findLast(item => !isPending(item))?.id));
 }
 
+type Arrived = { items: readonly Item[]; removed: readonly string[] };
+/**
+ * What the socket brought for a room while a read ahead of it was on its way, the oldest first. The server may have built the read's answer
+ * before those posts, and the answer replaces the kept page, so they go into it (`warmTimeline`). Without that the post was gone from a
+ * room the socket keeps current, whose open reads nothing: on 11-30 a forward into Vent's DM that landed during the DM's read ahead never
+ * showed there (~/work/send-scroll-red/runs/folder-channel-3.log, forced in test/channel/forward.spec.ts).
+ */
+const arrivedAhead = new Map<ConversationId, Arrived[]>();
+
 /** Puts posts and replies the socket brought into the pages kept for a room and its threads that no view shows now. */
 function keepArrived(id: ConversationId, items: readonly Item[], removed: readonly string[]): void {
+  arrivedAhead.get(id)?.push({ items, removed });
   const page = timelinePages.viewing(id) ? undefined : timelinePages.last(id);
   if (page) timelinePages.remember(id, { ...page, items: merge(page.items, shownItems(id, items), new Set(), removed) });
   if (!threaded(id)) return;
