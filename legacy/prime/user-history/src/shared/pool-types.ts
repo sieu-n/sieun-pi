@@ -7,6 +7,9 @@
 export interface ClaudeState { serves: boolean; freeAt: number | null }
 
 export interface PoolWindow { kind: "session" | "weekly" | "model"; label: string; pct: number; resetsAt: number | null }
+/** An unpaid plan (subscription past_due), a canceled plan, or a Team member with no seat. */
+export const PLAN_BLOCKS = ["unpaid", "canceled", "no_seat"] as const;
+export type PlanBlock = typeof PLAN_BLOCKS[number];
 export interface PoolAccount {
   /** `label` is what to show: the email, plus the organization when two pooled accounts share the email. */
   id: string; email: string; label: string; plan?: string; usage: string; session_pct: number | null; weekly_pct: number | null;
@@ -19,6 +22,11 @@ export interface PoolAccount {
   readError?: string | null;
   /** Epoch ms the usage endpoint's own 429 asked the pool to wait until before the next read; null when none runs. */
   usageRetryAt?: number | null;
+  /** Claude only: why Anthropic's profile says it refuses the account (pi-pool's pool/base.py plan_block); null when it names no reason. */
+  planBlock?: PlanBlock | null;
+  /** Epoch ms at which the pool first read the plan in that state, and Anthropic's own link to the overdue invoice of an unpaid plan. */
+  planBlockAt?: number | null;
+  payUrl?: string | null;
   /** Threads on this account: root sessions (each with its jobs) whose last request through the pool was within `active_session_sec`. */
   sessions: number;
   /** Claude only: the last read of the account's banked usage-limit resets; null when never read. */

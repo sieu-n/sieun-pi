@@ -27,9 +27,10 @@ test("GET /api/pool lists every seeded account with its state", async () => {
   const view = await s.get<AccountsView>("/api/pool");
   assert.equal(view.sessionId, null);
   assert.deepEqual(provider(view, "anthropic").rows.map(entry => entry.id).sort(), [
-    "claude-cooldown", "claude-depleted", "claude-limited", "claude-off", "claude-pending", "claude-pinned", "claude-ready", "claude-reauth",
-    "claude-refused", "claude-resets", "claude-stale", "claude-terms",
+    "claude-canceled", "claude-cooldown", "claude-depleted", "claude-limited", "claude-noseat", "claude-off", "claude-pending", "claude-pinned", "claude-ready",
+    "claude-reauth", "claude-refused", "claude-resets", "claude-stale", "claude-terms", "claude-unpaid",
   ]);
+  assert.deepEqual(["claude-unpaid", "claude-canceled", "claude-noseat", "claude-refused"].map(id => row(view, id)!.planBlock), ["unpaid", "canceled", "no_seat", null]);
   assert.deepEqual(provider(view, "openai-codex").rows.map(entry => entry.id), ["codex-ready", "codex-off"]);
   assert.equal(row(view, "claude-pinned")!.pinned, true);
   assert.equal(row(view, "claude-off")!.disabled, true);
@@ -133,7 +134,7 @@ test("off, on and remove change the account", async () => {
 
 test("resets, reset, a retried claim and check again answer with a notice", async () => {
   const all = await act({ action: "resets", provider: "anthropic" });
-  assert.equal(all.body.notice, "Resets read for 10 of 11 accounts. claude-reauth@example.test: the account needs a new sign-in.");
+  assert.equal(all.body.notice, "Resets read for 13 of 14 accounts. claude-reauth@example.test: the account needs a new sign-in.");
   const one = await act({ action: "resets", provider: "anthropic", account: "claude-ready" });
   assert.equal(one.body.notice, "Resets read for claude-ready@example.test.");
   const spent = await act({ action: "reset", provider: "anthropic", account: "claude-resets", grant: "grant-a" });
@@ -207,8 +208,9 @@ test("a usage refresh reads the accounts one by one and names the one it could n
   const seen = await until(refreshes, runs => runs.some(run => run.accounts.some(entry => entry.state === "reading")));
   assert.ok(seen.find(run => run.provider === "anthropic")!.accounts.some(entry => entry.state === "queued"));
   const done = (await until(refreshes, runs => runs.find(run => run.provider === "anthropic")?.status === "done")).find(run => run.provider === "anthropic")!;
-  assert.equal(done.accounts.length, 12);
-  assert.deepEqual(done.accounts.filter(entry => entry.state === "failed").map(entry => entry.id), ["claude-reauth", "claude-refused", "claude-stale"]);
+  assert.equal(done.accounts.length, 15);
+  assert.deepEqual(done.accounts.filter(entry => entry.state === "failed").map(entry => entry.id),
+    ["claude-reauth", "claude-refused", "claude-unpaid", "claude-canceled", "claude-noseat", "claude-stale"]);
   assert.equal(done.accounts.filter(entry => entry.state === "read").length, 9);
   await s.send("POST", "/api/accounts/refresh", { provider: "openai-codex", account: "codex-ready" });
   const one = (await until(refreshes, runs => runs.find(run => run.provider === "openai-codex")?.status === "done")).find(run => run.provider === "openai-codex")!;

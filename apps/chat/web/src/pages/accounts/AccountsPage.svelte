@@ -12,7 +12,7 @@
   import PoolMeters from "./PoolMeters.svelte";
   import { accountsApi } from "./api";
   import {
-    accountState, isManualAccount, NO_QUERY, pendingReset, plansOf, POOL_PRIORITY_HINT, POOL_PRIORITY_LABEL, PROVIDER_LABEL, PROVIDER_SLUG, providerFromSlug, queryRows,
+    accountState, isManualAccount, NO_QUERY, pendingReset, plansOf, planState, POOL_PRIORITY_HINT, POOL_PRIORITY_LABEL, PROVIDER_LABEL, PROVIDER_SLUG, providerFromSlug, queryRows,
     REMOVE_UNDO_MS, resetConfirm, resolutionSentence, shownName, sortedRows, STATE_FILTERS, threadProvider, usableGrant, windowColumns, type ProviderId, type RowQuery,
     type SortKey, type StateFilter,
   } from "./model";
@@ -348,7 +348,7 @@
         : { id: "pin", label: "Pin for all sessions", icon: "pin", onselect: () => askPin(provider, row) },
       !!resetable && { id: "reset", label: pendingReset(row.resets, now) ? "Retry the reset" : "Use a reset", onselect: () => askReset(row) },
       claude && !row.disabled && { id: "resets", label: "Check resets", disabled: acting !== null, onselect: () => void run({ action: "resets", provider, account: row.id }, row.id) },
-      claude && !row.disabled && (state === "refused" || state === "cooldown" || state === "needs-terms") && { id: "recheck", label: "Check again", onselect: () => askRecheck(provider, row) },
+      claude && !row.disabled && (state === "refused" || state === "cooldown" || state === "needs-terms" || planState(row) !== null) && { id: "recheck", label: "Check again", onselect: () => askRecheck(provider, row) },
       { id: "login", label: "Sign in again", icon: "user", disabled: running(login), onselect: () => void startLogin(provider, row.id) },
       row.disabled
         ? { id: "enable", label: "Turn on", onselect: () => void run({ action: "enable", provider, account: row.id }, row.id) }
@@ -564,7 +564,7 @@
   .problem { margin: var(--space-4) 0; font: var(--text-body-sm); }
   .frame { container-type: inline-size; }
   .table {
-    /* A failed read's tag ("429 until 20:05") fits the status column, and a state badge such as Refused wraps to a second line. */
+    /* A failed read's tag ("Not read 20:05") fits the status column, and a state badge such as Refused wraps to a second line. */
     --cols: minmax(11rem, 3fr) auto auto repeat(var(--windows), minmax(6.5rem, 1fr)) minmax(6rem, auto) auto;
     display: grid; grid-template-columns: var(--cols); column-gap: var(--space-4);
   }

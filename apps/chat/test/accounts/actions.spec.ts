@@ -528,7 +528,7 @@ test("36 choosing an account in the chip's picker keeps it for the thread, and A
   await expect(chip).toContainText("Auto");
 });
 
-test("19b a row whose refresh Anthropic refuses leads with that answer and its time, ahead of the old usage age", async ({ page, request }) => {
+test("19b a row whose refresh Anthropic refuses says what is wrong and what clears it, ahead of the old usage age", async ({ page, request }) => {
   const rows = providerOf(await readView(request), "anthropic").rows;
   const stale = rows.find(row => row.id === "claude-stale")!;
   const refused = rows.find(row => row.id === "claude-refused")!;
@@ -548,23 +548,33 @@ test("19b a row whose refresh Anthropic refuses leads with that answer and its t
   await expect(staleLine.getByTestId("account-read-failed")).toHaveCount(0);
 
   await refresh(stale);
-  await expect(staleLine.getByTestId("account-read-failed")).toHaveText(new RegExp(`^429 until ${clock}$`));
+  await expect(staleLine.getByTestId("account-read-failed")).toHaveText("Usage locked");
+  await expect(staleLine.getByTestId("account-read-until")).toHaveText(new RegExp(`^until ${clock}$`));
   await expect(staleLine.getByTestId("account-status")).not.toContainText("old");
   await staleLine.getByTestId("account-status").hover();
   const tip = page.getByRole("tooltip");
   await expect(tip).toContainText(new RegExp(`^Usage read at ${clock} failed\\. Anthropic rate limited usage reads \\(429\\) until ${clock}\\. .*Usage from 4d`));
 
   await expect(page.getByRole("button", { name: "Refresh all" })).toBeEnabled({ timeout: 15_000 });
+  // The read answers 403, and the profile the pool then reads names the plan as unpaid: the row says that and what clears it.
+  await expect(accountRow(page, refused).getByTestId("account-state")).toHaveText("Refused");
   const refusedLine = await refresh(refused);
-  await expect(refusedLine.getByTestId("account-read-failed")).toHaveText(new RegExp(`^403 at ${clock}$`));
-  for (const line of [staleLine, refusedLine]) {
-    const cut = await line.evaluate(row => [...row.querySelectorAll<HTMLElement>(".plan, [data-testid=account-status], .tag")]
+  await expect(refusedLine.getByTestId("account-state")).toHaveText("Unpaid");
+  await expect(refusedLine.getByTestId("account-fix")).toHaveText("Pay the invoice");
+  await expect(refusedLine.getByTestId("account-read-failed")).toHaveCount(0);
+  const pay = accountRow(page, rows.find(row => row.id === "claude-unpaid")!).getByRole("link", { name: "Pay the invoice" });
+  await expect(pay).toHaveAttribute("href", "https://claude.ai/settings/billing/claude-unpaid?action=pay_overdue_invoice");
+  const noSeat = accountRow(page, rows.find(row => row.id === "claude-noseat")!);
+  await expect(noSeat.getByTestId("account-status")).toHaveText(/No seat\s*Give it a seat/);
+  await expect(noSeat.locator(".plan")).toHaveText("Team");
+  for (const line of [staleLine, refusedLine, noSeat]) {
+    const cut = await line.evaluate(row => [...row.querySelectorAll<HTMLElement>(".plan, [data-testid=account-status], .tag, .quiet, .fix")]
       .filter(el => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1 || el.getBoundingClientRect().right > el.closest<HTMLElement>("[data-testid=account-status], .plan")!.getBoundingClientRect().right + 1)
       .map(el => el.textContent));
-    expect(cut, "the plan, the failed read's tag and the Refused badge each show whole").toEqual([]);
+    expect(cut, "the plan, the failed read's tag, the state and what clears it each show whole").toEqual([]);
   }
   await refusedLine.getByTestId("account-status").hover();
-  await expect(tip).toContainText(new RegExp(`^Usage read at ${clock} failed\\. Anthropic answered 403: OAuth authentication is currently not allowed for this organization\\.`));
+  await expect(tip).toContainText(/^Anthropic refuses this account while its plan's invoice is unpaid\./);
 });
 
 test("38 a new agent can start on a chosen account", async () => {

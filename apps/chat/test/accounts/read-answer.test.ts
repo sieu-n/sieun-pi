@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parsePoolRows, parseResets } from "../../../../legacy/prime/user-history/src/chat-pool.ts";
-import { clockText, failedReadNote, failedReadTag, resetNote, rowNotes } from "../../web/src/pages/accounts/model.ts";
+import { accountState, clockText, failedReadNote, failedReadTag, PLAN_FIX, planState, planText, resetNote, rowNotes, STATE_LABEL } from "../../web/src/pages/accounts/model.ts";
 
 const NOW = Date.UTC(2026, 10, 28, 10, 30);
 const S = (ms: number): number => ms / 1000;
@@ -29,7 +29,8 @@ test("the server parses the pool's last failed read, and a row with none reads n
 
 test("a 429 leads the row with the provider's retry time, and the old numbers' age comes second", () => {
   const r = row({ read_failed_at: S(NOW - 60_000), read_error: "Anthropic rate limited usage reads (429)", usage_retry_at: S(NOW + 8 * 60_000) });
-  assert.deepEqual(failedReadTag(r, NOW), { label: `429 until ${clockText(NOW + 8 * 60_000, NOW)}`, tone: "warning" });
+  assert.deepEqual(failedReadTag(r, NOW), { label: "Usage locked", tone: "warning", until: `until ${clockText(NOW + 8 * 60_000, NOW)}` });
+  assert.deepEqual(failedReadTag({ ...r, usageRetryAt: null }, NOW), { label: `Not read ${clockText(NOW - 60_000, NOW)}`, tone: "warning" });
   const notes = rowNotes(r, NOW, "Anthropic rate limited usage reads (429)");
   assert.equal(notes[0], `Usage read at ${clockText(NOW - 60_000, NOW)} failed. Anthropic rate limited usage reads (429) until ${clockText(NOW + 8 * 60_000, NOW)}.`);
   assert.equal(notes[1], "Usage from 6d ago.");
@@ -43,6 +44,34 @@ test("a refused token reads as signed out and a 403 keeps Anthropic's own messag
   const org = row({ read_failed_at: S(NOW - 60_000), read_error: OAUTH });
   assert.deepEqual(failedReadTag(org, NOW), { label: `403 at ${clockText(NOW - 60_000, NOW)}`, tone: "danger" });
   assert.match(failedReadNote(org, NOW)!, /OAuth authentication is currently not allowed for this organization\.$/);
+});
+
+test("a row Anthropic refuses for its plan says which of the three it is and what clears it, with no bare status code", () => {
+  // 11-29: Anthropic's profile named the reason on 12 refused accounts, while the rows read "403 at 16:15" and "429 at Nov 28 12:14".
+  const refused = { reason: "cooldown 23h", usable: false, cooldown_reason: "oauth not allowed for organization", cooldown_until: S(NOW + 23 * 3600_000), tier: "max 20x",
+    read_failed_at: S(NOW - 60_000), read_error: OAUTH };
+  const cases = [
+    { block: "unpaid", state: "unpaid", label: "Unpaid", fix: "Pay the invoice", plan: "Max 20x", note: "Anthropic refuses this account while its plan's invoice is unpaid." },
+    { block: "canceled", state: "canceled", label: "Plan canceled", fix: "Resubscribe", plan: "Free", note: "Anthropic canceled this account's plan, and its free plan takes no Claude Code sign-in." },
+    { block: "no_seat", state: "no-seat", label: "No seat", fix: "Give it a seat", plan: "Team", note: "The account's Team gives it no seat, so Anthropic refuses it." },
+  ] as const;
+  for (const c of cases) {
+    const r = row({ ...refused, plan_block: c.block, ...(c.block === "no_seat" ? { tier: "team 5x" } : {}) });
+    assert.equal(accountState(r), c.state);
+    assert.deepEqual([STATE_LABEL[c.state].label, STATE_LABEL[c.state].tone, PLAN_FIX[c.state], planText(r)], [c.label, "danger", c.fix, c.plan]);
+    assert.equal(failedReadTag(r, NOW), null, "the state says why the read failed");
+    assert.deepEqual(rowNotes(r, NOW, OAUTH), [c.note, "Usage from 6d ago."]);
+  }
+  const off = row({ ...refused, reason: "disabled", disabled: true, plan_block: "unpaid" });
+  assert.deepEqual([accountState(off), planState(off), rowNotes(off, NOW)[0]], ["off", "unpaid", cases[0].note]);
+  const unknown = row({ ...refused, plan_block: "something new" });
+  assert.deepEqual([unknown.planBlock, accountState(unknown), failedReadTag(unknown, NOW)?.label], [null, "refused", `403 at ${clockText(NOW - 60_000, NOW)}`]);
+  const link = "https://claude.ai/settings/billing/11111111-2222-3333-4444-555555555555?action=pay_overdue_invoice";
+  const unpaid = row({ ...refused, plan_block: "unpaid", plan_block_at: S(NOW - 3600_000), pay_url: link });
+  assert.deepEqual([unpaid.payUrl, unpaid.planBlockAt], [link, NOW - 3600_000]);
+  assert.equal(row({ ...refused, plan_block: "unpaid", pay_url: "javascript:alert(1)" }).payUrl, null, "only a claude.ai link is kept");
+  const paidAgain = row({ plan_block: "unpaid" });
+  assert.deepEqual([accountState(paidAgain), planState(paidAgain)], [null, null], "a plan reason shows only while the pool holds the account out for its organization");
 });
 
 test("a good read after the failure drops the failure", () => {

@@ -46,7 +46,12 @@ function seed(now = Date.now() / 1000) {
     account("anthropic", "claude-off", { disabled: true, session_pct: 0, weekly_pct: 0 }),
     account("anthropic", "claude-reauth", { reason: "needs-reauth", resets: { error: "the account needs a new sign-in", error_at: now - HOUR } }),
     account("anthropic", "claude-terms", { reason: "cooldown 23h", cooldown_reason: "needs terms", cooldown_until: now + 23 * HOUR }),
-    account("anthropic", "claude-refused", { reason: "cooldown 20h", cooldown_reason: "oauth not allowed for organization", cooldown_until: now + 20 * HOUR, answer: { code: 403 } }),
+    account("anthropic", "claude-refused", { reason: "cooldown 20h", cooldown_reason: "oauth not allowed for organization", cooldown_until: now + 20 * HOUR, answer: { code: 403, plan: "unpaid" } }),
+    // What the three plan reasons of pi-pool's base.plan_block look like once the pool has read the account's profile.
+    ...[["claude-unpaid", "unpaid", "max 20x"], ["claude-canceled", "canceled", "max 20x"], ["claude-noseat", "no_seat", "team 5x"]].map(([id, plan, tier]) =>
+      account("anthropic", id, { reason: "cooldown 23h", cooldown_reason: "oauth not allowed for organization", cooldown_until: now + 23 * HOUR, tier,
+        session_pct: 0, weekly_pct: 0, usage_at: now - 9 * DAY, plan_block: plan, plan_block_at: now - 9 * DAY,
+        pay_url: plan === "unpaid" ? `https://claude.ai/settings/billing/${id}?action=pay_overdue_invoice` : null, answer: { code: 403, plan } })),
     account("anthropic", "claude-cooldown", { reason: "cooldown 15m", cooldown_until: now + 15 * MIN }),
     account("anthropic", "claude-limited", { reason: "limited 2h", limited_until: now + 2 * HOUR, session_pct: 71, weekly_pct: 74, sessions: 2 }),
     account("anthropic", "claude-depleted", { reason: "depleted", session_pct: 100, weekly_pct: 99, model_pct: 92, sessions: 1 }),
@@ -182,7 +187,8 @@ function ls(state, f) {
       current: picked.account?.id === account.id, pinned: poolPin === account.id, disabled: account.disabled, score: reason === null ? 100 - account.session_pct : null,
       slot_cap: 1, tier: account.tier, windows: windows(account), usage_at: account.usage_at, sessions: account.sessions, cooldown_until: account.cooldown_until,
       cooldown_reason: account.cooldown_reason, limited_until: account.limited_until, ...(account.resets ? { resets: account.resets } : {}),
-      read_failed_at: account.read_failed_at ?? null, read_error: account.read_error ?? null,
+      read_failed_at: account.read_failed_at ?? null, read_error: account.read_error ?? null, plan_block: account.plan_block ?? null,
+      plan_block_at: account.plan_block_at ?? null, pay_url: account.pay_url ?? null,
       usage_retry_at: account.usage_retry_at > Date.now() / 1000 ? account.usage_retry_at : null,
     };
   });
@@ -334,8 +340,9 @@ async function refresh(f) {
       continue;
     }
     if (account.answer) {
-      // What pi-pool's usage.read_account writes for the provider's refusal, in its words.
+      // What pi-pool's usage.read_account writes for the provider's refusal, in its words, with what the profile it then reads names.
       const now = Date.now() / 1000;
+      if (account.answer.plan) account.plan_block = account.answer.plan;
       const reason = account.answer.code === 429 ? "Anthropic rate limited usage reads (429)"
         : `Anthropic answered ${account.answer.code}: OAuth authentication is currently not allowed for this organization.`;
       Object.assign(account, { read_failed_at: now, read_error: reason, usage_retry_at: account.answer.retryIn ? now + account.answer.retryIn : null });
@@ -344,7 +351,7 @@ async function refresh(f) {
       continue;
     }
     account.usage_at = Date.now() / 1000;
-    Object.assign(account, { read_failed_at: null, read_error: null, usage_retry_at: null });
+    Object.assign(account, { read_failed_at: null, read_error: null, usage_retry_at: null, plan_block: null });
     save(state);
     say({ event: "read", id, ok: true, reason: null, usage_at: account.usage_at, retry_at: null });
   }

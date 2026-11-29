@@ -2,7 +2,7 @@
  * What the Accounts tab, the account chip and the picker show, as pure functions of pi-pool's AccountsView. Ported from the old chat's
  * accounts helpers (legacy/prime/user-history/src/client/accounts.ts and the row notes and reset rules in AccountsSettings.svelte).
  */
-import type { AccountResets, PoolAccount, PoolConfig, PoolPriority, PoolProvider, PoolWindow, ResetGrant } from "$lib/api/shared/types.ts";
+import type { AccountResets, PlanBlock, PoolAccount, PoolConfig, PoolPriority, PoolProvider, PoolWindow, ResetGrant } from "$lib/api/shared/types.ts";
 
 export type { PoolAccount, PoolProvider, PoolWindow };
 export type ProviderId = PoolProvider["provider"];
@@ -17,13 +17,31 @@ export function providerFromSlug(slug: string | undefined): ProviderId | null {
 }
 
 export type Tone = "accent" | "success" | "muted" | "warning" | "danger";
-export type AccountState = "off" | "needs-login" | "needs-terms" | "refused" | "cooldown" | "limited" | "depleted" | "pinned";
+export type AccountState = "off" | "needs-login" | "needs-terms" | "unpaid" | "canceled" | "no-seat" | "refused" | "cooldown" | "limited" | "depleted" | "pinned";
 /** The pool's cooldown reason for an account whose updated Consumer Terms are not accepted on claude.ai yet (pi-pool's pool/base.py NEEDS_TERMS). */
 export const NEEDS_TERMS = "needs terms";
+/** The pool's cooldown reason for an account whose organization Anthropic refuses (pi-pool's pool/base.py OAUTH_OFF). */
+export const ORG_REFUSED = "oauth not allowed for organization";
+/** The state of an account Anthropic refuses for its plan, by what its profile names (pi-pool's pool/base.py plan_block). */
+const PLAN_STATE = { unpaid: "unpaid", canceled: "canceled", no_seat: "no-seat" } as const satisfies Record<PlanBlock, AccountState>;
+type PlanState = typeof PLAN_STATE[PlanBlock];
+const isPlanState = (state: AccountState | null): state is PlanState => state === "unpaid" || state === "canceled" || state === "no-seat";
+/** What clears a plan state, which the status cell shows next to it. */
+export const PLAN_FIX: Record<PlanState, string> = { unpaid: "Pay the invoice", canceled: "Resubscribe", "no-seat": "Give it a seat" };
+const PLAN_NOTE: Record<PlanState, string> = {
+  unpaid: "Anthropic refuses this account while its plan's invoice is unpaid.",
+  canceled: "Anthropic canceled this account's plan, and its free plan takes no Claude Code sign-in.",
+  "no-seat": "The account's Team gives it no seat, so Anthropic refuses it.",
+};
+/** The plan state of a row Anthropic refuses for its plan, also while the row is Off; null for every other row. */
+export const planState = (row: PoolAccount): PlanState | null => (row.cooldownReason === ORG_REFUSED && row.planBlock ? PLAN_STATE[row.planBlock] : null);
 export const STATE_LABEL: Record<AccountState, { label: string; tone: Tone }> = {
   off: { label: "Off", tone: "muted" },
   "needs-login": { label: "Needs login", tone: "danger" },
   "needs-terms": { label: "Needs terms", tone: "danger" },
+  unpaid: { label: "Unpaid", tone: "danger" },
+  canceled: { label: "Plan canceled", tone: "danger" },
+  "no-seat": { label: "No seat", tone: "danger" },
   refused: { label: "Refused", tone: "danger" },
   cooldown: { label: "Cooldown", tone: "warning" },
   limited: { label: "Limited", tone: "warning" },
@@ -35,7 +53,10 @@ export const STATE_LABEL: Record<AccountState, { label: string; tone: Tone }> = 
 export function accountState(row: PoolAccount): AccountState | null {
   if (row.disabled) return "off";
   if (row.reason === "needs-reauth") return "needs-login";
-  if (row.reason?.startsWith("cooldown")) return row.cooldownReason === NEEDS_TERMS ? "needs-terms" : row.cooldownReason ? "refused" : "cooldown";
+  if (row.reason?.startsWith("cooldown")) {
+    if (row.cooldownReason === NEEDS_TERMS) return "needs-terms";
+    return planState(row) ?? (row.cooldownReason ? "refused" : "cooldown");
+  }
   if (row.reason?.startsWith("limited")) return "limited";
   if (row.reason === "depleted") return "depleted";
   if (row.pinned) return "pinned";
@@ -146,16 +167,17 @@ export function failedReadNote(row: PoolAccount, now = Date.now()): string | nul
 }
 
 /**
- * The short status-cell tag for a row whose last read failed, which fits beside a state badge: "429 until 19:25", "Signed out 19:17",
- * "403 at 19:17". The tooltip leads with the full sentence.
+ * The short status-cell tag for a row whose last read failed, which fits beside a state badge: "Signed out 19:17", "403 at 19:17",
+ * and for the provider's lock on usage reads "Usage locked" with `until`, "until 19:25", on its own line. The tooltip leads with
+ * the full sentence. A row whose state names why Anthropic refuses the plan has none: that read failed for the reason the state gives.
  */
-export function failedReadTag(row: PoolAccount, now = Date.now()): { label: string; tone: Tone } | null {
+export function failedReadTag(row: PoolAccount, now = Date.now()): { label: string; tone: Tone; until?: string } | null {
   const failed = failedRead(row);
-  if (!failed) return null;
+  if (!failed || isPlanState(accountState(row))) return null;
   const at = clockText(failed.at, now);
   if (/^signed out/i.test(failed.reason)) return { label: `Signed out ${at}`, tone: "danger" };
   if (/rate limited/i.test(failed.reason))
-    return { label: failed.retryAt && failed.retryAt > now ? `429 until ${clockText(failed.retryAt, now)}` : `429 at ${at}`, tone: "warning" };
+    return failed.retryAt && failed.retryAt > now ? { label: "Usage locked", tone: "warning", until: `until ${clockText(failed.retryAt, now)}` } : { label: `Not read ${at}`, tone: "warning" };
   const code = /answered (\d{3})/.exec(failed.reason)?.[1];
   if (code) return { label: `${code} at ${at}`, tone: code.startsWith("4") ? "danger" : "warning" };
   return { label: `Not read ${at}`, tone: "warning" };
@@ -178,12 +200,16 @@ export function threadsText(row: PoolAccount, config: PoolConfig | null | undefi
   };
 }
 
+/** The plan column: the plan the account signed in with, "Free" once Anthropic canceled it, and the bare plan for a member with no seat. */
 export const planText = (row: PoolAccount): string | null => {
-  const plan = row.plan ?? row.tier;
+  if (row.planBlock === "canceled") return "Free";
+  const plan = row.planBlock === "no_seat" ? (row.plan ?? row.tier)?.split(" ")[0] : row.plan ?? row.tier;
   return plan ? plan.charAt(0).toUpperCase() + plan.slice(1) : null;
 };
 
-const RANK: Record<AccountState | "ready", number> = { pinned: 1, ready: 2, depleted: 3, limited: 3, cooldown: 4, refused: 4, "needs-terms": 4, "needs-login": 5, off: 6 };
+const RANK: Record<AccountState | "ready", number> = {
+  pinned: 1, ready: 2, depleted: 3, limited: 3, cooldown: 4, refused: 4, unpaid: 4, canceled: 4, "no-seat": 4, "needs-terms": 4, "needs-login": 5, off: 6,
+};
 /** Rows in table order: the thread's account first, then pinned, ready, spent, refused, needs login, off, each by label. */
 export function sortedRows(provider: PoolProvider): PoolAccount[] {
   const rank = (row: PoolAccount): number =>
@@ -242,19 +268,22 @@ export function resetNote(resets: AccountResets | null | undefined, now = Date.n
 export function rowNotes(row: PoolAccount, now = Date.now(), unread: string | null = null): string[] {
   const state = accountState(row);
   // The last read's failure leads, with the provider's answer and its time; the run's own reason repeats it once the pool wrote it.
-  const failed = failedReadNote(row, now);
+  // A plan state says why that read failed, so its own sentence stands in for the failure.
+  const failed = isPlanState(state) ? null : failedReadNote(row, now);
   const notRead = failed ? [failed] : unread ? [`Not read: ${unread.replace(/\.$/, "")}.`] : [];
-  if (state === "off") return [...notRead, "Off excludes this account from Auto. Manual can still use it."];
+  const blocked = planState(row);
+  if (state === "off") return [...(blocked ? [PLAN_NOTE[blocked]] : notRead), "Off excludes this account from Auto. Manual can still use it."];
   const out: string[] = failed ? [failed] : [];
   if (state === "needs-login") out.push("The sign-in expired.");
   else if (state === "needs-terms")
     out.push(`Anthropic refuses every request until the updated Consumer Terms are accepted. Open claude.ai signed in as ${row.label}, accept them, then choose Check again.`);
+  else if (isPlanState(state)) out.push(PLAN_NOTE[state]);
   else if (state === "refused" || state === "cooldown") {
     const left = row.cooldownUntil && row.cooldownUntil > now ? ` The pool tries it again in ${span(row.cooldownUntil - now)}.` : "";
     out.push((row.cooldownReason ? `Refused: ${row.cooldownReason}.` : "Cooling down after a failure.") + left);
   } else if (state === "limited" && row.limitedUntil && row.limitedUntil > now)
     out.push(`The provider answered 429. Auto skips it for ${span(row.limitedUntil - now)}. Manual stays on it and reports the limit.`);
-  if (!failed) out.push(...notRead);
+  if (!failed && !isPlanState(state)) out.push(...notRead);
   const stale = staleText(row, now);
   if (stale && state !== "needs-login") out.push(stale + ".");
   const resets = state === "needs-login" ? null : resetNote(row.resets, now);
@@ -297,7 +326,8 @@ export const STATE_FILTERS: { value: StateFilter; label: string }[] = [
   { value: "off", label: "Off" },
 ];
 const STATE_GROUP: Record<AccountState | "ready", StateFilter> = {
-  ready: "ready", pinned: "ready", limited: "spent", depleted: "spent", refused: "refused", cooldown: "refused", "needs-terms": "refused", "needs-login": "needs-login", off: "off",
+  ready: "ready", pinned: "ready", limited: "spent", depleted: "spent", refused: "refused", unpaid: "refused", canceled: "refused", "no-seat": "refused",
+  cooldown: "refused", "needs-terms": "refused", "needs-login": "needs-login", off: "off",
 };
 
 /** The table's sort: pi-pool's own order, the name, the thread count, or a usage window by its column label. */

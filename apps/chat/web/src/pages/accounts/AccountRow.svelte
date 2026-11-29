@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { PoolAccount, PoolConfig, PoolProvider, UsageRefreshAccount } from "$lib/api/shared/types.ts";
   import { Button, IconButton, Meter, Spinner, tooltip } from "$lib/ui";
-  import { accountState, failedReadTag, isManualAccount, pendingReset, planText, resetText, rowNotes, shownName, span, STATE_LABEL, staleText, threadsText, usableGrant, windowLabel } from "./model";
+  import { accountState, failedReadTag, isManualAccount, pendingReset, PLAN_FIX, planState, planText, resetText, rowNotes, shownName, span, STATE_LABEL, staleText, threadsText, usableGrant, windowLabel } from "./model";
 
   /**
    * One account on one line: label, plan, threads, a meter per usage window, a status cell and the row actions.
@@ -44,6 +44,8 @@
   }
 
   const status = $derived(accountState(row));
+  /** Why Anthropic refuses the account's plan, which an Off row shows next to Off, with what clears it. */
+  const blocked = $derived(planState(row));
   const manual = $derived(isManualAccount(provider, row.id));
   const inUse = $derived(manual || row.id === provider.resolution?.account);
   const role = $derived(manual ? "Manual" : thread ? "Auto" : "Next request");
@@ -88,8 +90,12 @@
   {/each}
   <div class="status" role="cell" data-testid="account-status" use:tooltip={hint ? { text: hint, placement: "bottom" } : null}>
     {#if failed}<span class="tag {failed.tone}" data-testid="account-read-failed">{failed.label}</span>{/if}
+    {#if failed?.until}<span class="quiet" data-testid="account-read-until">{failed.until}</span>{/if}
     {#if inUse}<span class="tag accent">{role}</span>{/if}
-    {#if status}<span class="tag {STATE_LABEL[status].tone}">{STATE_LABEL[status].label}</span>{/if}
+    {#if blocked && status !== blocked}<span class="tag {STATE_LABEL[blocked].tone}">{STATE_LABEL[blocked].label}</span>{/if}
+    {#if status}<span class="tag {STATE_LABEL[status].tone}" data-testid="account-state">{STATE_LABEL[status].label}</span>{/if}
+    {#if blocked && row.payUrl}<a class="fix" href={row.payUrl} target="_blank" rel="noreferrer" data-testid="account-fix">{PLAN_FIX[blocked]}</a>
+    {:else if blocked}<span class="quiet" data-testid="account-fix">{PLAN_FIX[blocked]}</span>{/if}
     {#if pending}<span class="tag warning">Reset unknown</span>
     {:else if grant}<span class="tag success">{grant.resetsLeft} reset{grant.resetsLeft === 1 ? "" : "s"}</span>{/if}
     {#if stale && !failed && !inUse && !pending && !grant}<span class="quiet">{stale}</span>{/if}
@@ -153,6 +159,8 @@
   .tag.danger::before { background: var(--border-danger); }
   .tag.muted { color: var(--text-subtle); }
   .quiet { overflow: hidden; color: var(--text-subtle); text-overflow: ellipsis; }
+  .fix { color: var(--text-standard); text-decoration: underline; text-decoration-color: var(--border-standard); text-underline-offset: 2px; }
+  .fix:hover { text-decoration-color: currentColor; }
   .actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1); white-space: nowrap; }
   .read-state { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-1); color: var(--text-subtle); font: var(--text-caption); }
   .read-state.ok { color: var(--status-online-border); }

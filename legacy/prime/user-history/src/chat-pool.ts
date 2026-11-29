@@ -4,7 +4,7 @@ import { realpath } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { NO_MODEL_ROOM, POOL_PRIORITIES, TURN_KINDS, type NoModelRoom, type NoModelRoomSetting, type AccountAction, type AgentQueueReading, type AgentQueueSession, type AgentQueueWorking, type AgentQueuedSession, type AccountLogin, type AccountResets, type AccountsView, type PoolAccount, type PoolConfig, type PoolPriority, type PoolProvider, type PoolSetRecord,
+import { NO_MODEL_ROOM, PLAN_BLOCKS, POOL_PRIORITIES, TURN_KINDS, type PlanBlock, type NoModelRoom, type NoModelRoomSetting, type AccountAction, type AgentQueueReading, type AgentQueueSession, type AgentQueueWorking, type AgentQueuedSession, type AccountLogin, type AccountResets, type AccountsView, type PoolAccount, type PoolConfig, type PoolPriority, type PoolProvider, type PoolSetRecord,
   type PoolResolution, type PoolSelection, type TurnKind, type PoolWait, type PoolWindow, type UsageRefresh, type UsageRefreshAccount, type ClaudeState } from "./shared/pool-types.ts";
 
 /**
@@ -23,6 +23,9 @@ const isPooled = (value: string): value is PooledProvider => (pooledProviders as
 const epochMs = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) && value > 0 ? value * 1000 : null;
 const text = (value: unknown): string | null => typeof value === "string" && value ? value : null;
 const WINDOW_KINDS = new Set<unknown>(["session", "weekly", "model"]);
+const planBlock = (value: unknown): PlanBlock | null => PLAN_BLOCKS.find(block => block === value) ?? null;
+/** Anthropic's link to an overdue invoice, kept only when it opens claude.ai, since the page renders it as a link. */
+const payUrl = (value: unknown): string | null => typeof value === "string" && value.startsWith("https://claude.ai/") ? value : null;
 
 function parseWindows(value: unknown): PoolWindow[] {
   if (!Array.isArray(value)) return [];
@@ -64,7 +67,8 @@ export function parsePoolRows(value: unknown, provider: string): PoolAccount[] {
       ...(typeof row.plan === "string" ? { plan: row.plan } : {}),
       tier: text(row.tier), windows: parseWindows(row.windows), usageAt: epochMs(row.usage_at), cooldownUntil: epochMs(row.cooldown_until),
       cooldownReason: text(row.cooldown_reason), limitedUntil: epochMs(row.limited_until), disabled: row.disabled === true,
-      readFailedAt: epochMs(row.read_failed_at), readError: text(row.read_error), usageRetryAt: epochMs(row.usage_retry_at),
+      readFailedAt: epochMs(row.read_failed_at), readError: text(row.read_error), usageRetryAt: epochMs(row.usage_retry_at), planBlock: planBlock(row.plan_block),
+      planBlockAt: epochMs(row.plan_block_at), payUrl: payUrl(row.pay_url),
       sessions: typeof row.sessions === "number" && Number.isInteger(row.sessions) && row.sessions > 0 ? row.sessions : 0, ...("resets" in row ? { resets: parseResets(row.resets) } : {}) };
   });
 }
