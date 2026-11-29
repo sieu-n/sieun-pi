@@ -11,9 +11,9 @@ import { measure, readSmoothness } from "../scripts/duties/whole-system.ts";
 const RUN = Date.parse("2026-11-07T23:27:49Z");
 const FROM = RUN - 30 * 60_000;
 const at = (clock: string): number => Date.parse(`2026-11-07T${clock}Z`) / 1000;
-const park = (session: string, clock: string, slot: string, priority: string, since?: string): string =>
+const park = (session: string, clock: string, slot: string, priority: string, since?: string, room: string[] = []): string =>
   JSON.stringify({ ts: `2026-11-07T${clock}`, event: "parked", provider: "anthropic", session, at: at(clock), account: "claude12@slack.green", slot_at: at(slot),
-    ...since ? { since: at(since) } : {}, priority, room: [] });
+    ...since ? { since: at(since) } : {}, priority, room });
 const enter = (session: string, clock: string, account = "claude16"): string =>
   JSON.stringify({ ts: `2026-11-07T${clock}`, event: "unparked", provider: "anthropic", session, at: at(clock), account: `${account}@slack.green` });
 const holds = (lines: string[]): number => measure({ now: RUN, watch: [], log: { holds: [] }, chats: [], smooth: readSmoothness(lines, new Set(), FROM, RUN) }).metrics.queue_holds_30!;
@@ -22,11 +22,12 @@ const minutes = (lines: string[], session: string): number | undefined =>
 
 const EARLY = "01a189cd-4f2a-7400-8f95-5ad51d000000", DURABLE = "pi-durable:72ba1ed2-0000-4000-8000-000000000000";
 // The tail's first lines: the durable tree asks every 30 s, so its line comes first, and the tree that waits from earlier asks a minute later.
+// Its room named claude11, as its parked line at 21:07:59Z did, so a tree that entered claude11 took an account it could use.
 const cut = (since: boolean): string[] => {
   const lines: string[] = [];
   for (let s = at("20:40:05"); s < at("23:03:00"); s += 30) {
     const clock = new Date(s * 1000).toISOString().slice(11, 19);
-    lines.push(park(DURABLE, clock, new Date((s + 30) * 1000).toISOString().slice(11, 19), "high", since ? "20:00:47" : undefined));
+    lines.push(park(DURABLE, clock, new Date((s + 30) * 1000).toISOString().slice(11, 19), "high", since ? "20:00:47" : undefined, ["claude11@slack.green"]));
   }
   lines.splice(3, 0, park(EARLY, "20:41:30", "21:08:00", "high", since ? "18:52:46" : undefined));
   lines.push(enter(EARLY, "21:08:00", "claude11"), enter(DURABLE, "23:03:00"));
@@ -71,7 +72,8 @@ test("a tree that entered after pi-pool dropped the cell of the park's sleeping 
 
 test("a tree that entered while the park's tree asked at each cell passes it", () => {
   const LATER = "01a1b532-2c96-70a1-9f5b-0391da000000";
-  const lines = [...slept.slice(0, -1), park(LATER, "22:00:00", "22:10:00", "normal"), enter(LATER, "22:10:00"), slept.at(-1)!]
+  // It enters claude12, the account whose cell the park waits for; the park's room is empty.
+  const lines = [...slept.slice(0, -1), park(LATER, "22:00:00", "22:10:00", "normal"), enter(LATER, "22:10:00", "claude12"), slept.at(-1)!]
     .sort((a, b) => (JSON.parse(a) as { at: number }).at - (JSON.parse(b) as { at: number }).at);
   assert.equal(minutes(lines, SLEPT), 65.5);
   assert.equal(holds(lines), 1);

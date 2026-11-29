@@ -874,17 +874,42 @@ export function poolHosts(state: unknown, boxes: readonly { name: string; addres
   return out;
 }
 const POOL_STATE = join(process.env.PI_POOL_DIR || join(homedir(), ".config", "pi-pool"), "state.json");
+const POOL_CONFIG = join(process.env.PI_POOL_DIR || join(homedir(), ".config", "pi-pool"), "config.json");
+/** pi-pool's tree_working_max from its config.json (`limits` in packages/pi-pool/pool/turns.py); absent when the file holds no number. */
+export function poolTreeMax(config: unknown): number | undefined {
+  const value = typeof config === "object" && config !== null ? (config as { tree_working_max?: unknown }).tree_working_max : undefined;
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
 const RANK: Readonly<Record<string, number>> = { high: 0, normal: 1, low: 2 };
 /** pi-pool's WAIT_STALE_SEC (packages/pi-pool/pool/sched.py): a wait whose cell passed this long ago with no ask gives up its cell. */
 const CELL_STALE_MS = 15 * MINUTE;
+/** How old a park's latest refusal may be for its room to say which accounts it could enter (`readSmoothness`); 72ba1ed2 asked every 1.7 s on 11-29. */
+const ROOM_FRESH_MS = MINUTE;
 const KST_MS = 9 * 60 * MINUTE;
 
 /**
  * pi-pool stamps `ts` in its writer's local time, and on 10-21 about 45,000 of the lines since 10-19 were KST. `at` on parked and unparked lines is
  * epoch seconds, so each other line takes whichever of its `ts` read as UTC or as KST lies nearer the last `at` before it.
  */
-export function readSmoothness(lines: readonly string[], heads: ReadonlySet<string>, from: number, to: number, offline?: TreeOffline): Smoothness {
+export function readSmoothness(lines: readonly string[], heads: ReadonlySet<string>, from: number, to: number, offline?: TreeOffline, treeMax?: number): Smoothness {
   const headWaits: Smoothness["headWaits"] = [];
+  // Each working run's tree, from its turn_admitted line to its turn_released, turn_swept or failed turn_wake line, and each tree's count of
+  // them. pi-pool's admit pass skips a queued run whose tree holds tree_working_max (`treeMax`, the owner's number in pi-pool's config.json)
+  // working runs, so a job run of another tree that starts meanwhile does not pass a head of that tree. The chat head 01a19f38 queued at
+  // 19:01:50Z on 11-29 and started after 102.8 s, while its tree 72ba1ed2 held 30 of 30, and d7 read it as passed by a job run.
+  const working = new Map<string, string>();
+  const treeRuns = new Map<string, number>();
+  const treeOf = new Map<string, string>();
+  const stop = (session: string): void => {
+    const tree = working.get(session);
+    if (tree === undefined) return;
+    working.delete(session);
+    treeRuns.set(tree, (treeRuns.get(tree) ?? 1) - 1);
+  };
+  const capped = (session: string): boolean => {
+    const tree = treeOf.get(session);
+    return treeMax !== undefined && tree !== undefined && (treeRuns.get(tree) ?? 0) >= treeMax;
+  };
   // Each head run in line, from its turn_queued line on, and whether a job run started from the queue since. pi-pool logs each turn.lock
   // holder's lines right after it lets go, so the log's order is the queue's: on 10-22 at 15:16:00Z a job run took the slot 01a11a24's ending
   // run let go, and the head's next run queued the same second after it, which the old second-stamped reading counted as a pass.
@@ -900,10 +925,15 @@ export function readSmoothness(lines: readonly string[], heads: ReadonlySet<stri
   // `slot` is the cell the tree's latest refusal gave it, and `asleep` each span from such a cell to the tree's next ask: pi-pool admits only a
   // tree that asks, so a tree that slept past its own cell waited on itself. SEO guy (01a11a24), low, was given claude16's 09:15:30Z cell on
   // 11-01 at 09:14:40Z, asked nothing until 09:25:42Z, and d7 read it as passed for 11.2 min by 01a19659, low, which entered at 09:14:31Z.
+  // `rooms` is the accounts pi-pool could give the tree at each refusal (the parked line's `room`, sched.Wait's admissible candidates, absent
+  // on a line without one) beside the account whose cell it waits for (the line's `account`), and an ended park's `account` the account its
+  // unparked line entered. A later tree that entered an account that was neither did not pass it:
+  // pi-durable:72ba1ed2, a Fable 5.2 tree, parked with room [] from 17:55Z to 18:53Z on 11-29 and read as passed for 55.9 min by trees that
+  // entered claude16, whose Fable window read 100%.
   const parks = new Map<string, { start: number; last: number; from?: number; ranks: { at: number; rank: number }[]; held: { at: number; budget: boolean }[];
-    manual: boolean; served?: boolean; slot: number | undefined; asleep: [number, number][] }>();
+    rooms: { at: number; room: string[] | undefined; account: string | undefined }[]; manual: boolean; served?: boolean; slot: number | undefined; asleep: [number, number][] }>();
   const ended: { session: string; start: number; from: number; end: number; ranks: { at: number; rank: number }[]; held: { at: number; budget: boolean }[];
-    led: boolean; served: boolean; asleep: [number, number][] }[] = [];
+    rooms: { at: number; room: string[] | undefined; account: string | undefined }[]; account: string | undefined; led: boolean; served: boolean; asleep: [number, number][] }[] = [];
   const woke = (park: { slot: number | undefined; asleep: [number, number][] }, at: number): void => {
     if (park.slot !== undefined && at > park.slot) park.asleep.push([park.slot, at]);
   };
@@ -922,10 +952,11 @@ export function readSmoothness(lines: readonly string[], heads: ReadonlySet<stri
   for (const line of lines) {
     if (!line.includes('"turn_admitted"') && !line.includes('"turn_queued"') && !line.includes('"turn_dropped"') && !line.includes('"parked"') &&
       !line.includes('"unparked"') && !line.includes('"vend"') && !line.includes('"wait"') && !line.includes('"limited"') && !line.includes('"priority"') &&
-      !line.includes('"turn_lead_set"') && !line.includes('"cell_opened"')) continue;
+      !line.includes('"turn_lead_set"') && !line.includes('"cell_opened"') && !line.includes('"turn_released"') && !line.includes('"turn_swept"') &&
+      !line.includes('"turn_wake"') && !line.includes('"turn_renewed_after_lapse"')) continue;
     let entry: { ts?: unknown; event?: unknown; session?: unknown; at?: unknown; waited_s?: unknown; priority?: unknown; provider?: unknown; reason?: unknown; manual?: unknown;
       vend?: unknown; budget?: unknown; slot_at?: unknown; since?: unknown; lead?: unknown; lead_s?: unknown; led?: unknown; unled?: unknown;
-      booked?: unknown; cells?: unknown };
+      booked?: unknown; cells?: unknown; tree?: unknown; part?: unknown; woke?: unknown; room?: unknown; account?: unknown };
     try { entry = JSON.parse(line) as typeof entry; } catch { continue; }
     // A run leads from the moment pi-pool marks it (`mark_led` in packages/pi-pool/pool/turns.py): its turn_queued line says `lead` when its
     // session was on the lead list as it queued, and a turn_lead_set line names the queued runs it put on the list (`led`) or took off
@@ -950,6 +981,23 @@ export function readSmoothness(lines: readonly string[], heads: ReadonlySet<stri
       continue;
     }
     if (typeof entry.session !== "string") continue;
+    if (typeof entry.tree === "string" && (entry.event === "turn_queued" || entry.event === "turn_admitted")) treeOf.set(entry.session, entry.tree);
+    // turns.py ends a working run with turn_released, a sweep of its slot (turn_swept, part working) or a wake that did not take (turn_wake
+    // other than timer or park, which puts the slot back in line); turn_renewed_after_lapse starts one with no turn_admitted line.
+    if (entry.event === "turn_released" || (entry.event === "turn_swept" && entry.part === "working") ||
+      (entry.event === "turn_wake" && entry.woke !== "timer" && entry.woke !== "park")) {
+      stop(entry.session);
+      continue;
+    }
+    if (entry.event === "turn_swept" || entry.event === "turn_wake") continue;
+    if (entry.event === "turn_renewed_after_lapse") {
+      if (typeof entry.tree === "string") {
+        stop(entry.session);
+        working.set(entry.session, entry.tree);
+        treeRuns.set(entry.tree, (treeRuns.get(entry.tree) ?? 0) + 1);
+      }
+      continue;
+    }
     const head = heads.has(entry.session) || (entry.event === "turn_queued" && entry.lead === true) ||
       (entry.event === "turn_admitted" && typeof entry.lead_s === "number");
     const lineAt = () => {
@@ -975,7 +1023,13 @@ export function readSmoothness(lines: readonly string[], heads: ReadonlySet<stri
       led.set(entry.session, head || kind === "owner" || kind === "ahead");
       const at = lineAt();
       // Only a run the queue started counts as passing a head: an owner run or a run its owner turn moved ahead never waits in line.
-      if (!head && (entry as { kind?: unknown }).kind === "slot") for (const session of inLine.keys()) inLine.set(session, true);
+      // A head whose own tree held tree_working_max runs could not start, so this run did not pass it.
+      if (!head && (entry as { kind?: unknown }).kind === "slot") for (const session of inLine.keys()) if (!capped(session)) inLine.set(session, true);
+      if (typeof entry.tree === "string") {
+        stop(entry.session);
+        working.set(entry.session, entry.tree);
+        treeRuns.set(entry.tree, (treeRuns.get(entry.tree) ?? 0) + 1);
+      }
       if (head) {
         const passed = inLine.get(entry.session) ?? false;
         inLine.delete(entry.session);
@@ -1010,7 +1064,7 @@ export function readSmoothness(lines: readonly string[], heads: ReadonlySet<stri
     // pinned to claude8, waited from 15:19Z for its 16:30Z reset and read as passed for 70 min by Auto trees that entered claude19.
     const manual = entry.manual === true;
     if (entry.event === "parked") {
-      const park = parks.get(entry.session) ?? { start: at, last: at, ranks: [], held: [], manual, slot: undefined, asleep: [] };
+      const park = parks.get(entry.session) ?? { start: at, last: at, ranks: [], held: [], rooms: [], manual, slot: undefined, asleep: [] };
       // pi-pool ranks a waiter by its wait start, which each parked line names as `since` from 11-08. The first parked line in this
       // tail is later for a park that began before the tail: at 23:27Z on 11-07 the 8 MB tail began at about 20:40Z, and 9 trees
       // waiting since 19:15Z to 20:37Z read as passed for 91 to 116 min by trees waiting since 18:52Z.
@@ -1020,6 +1074,8 @@ export function readSmoothness(lines: readonly string[], heads: ReadonlySet<stri
       park.last = at;
       park.ranks.push({ at, rank: RANK[String(entry.priority)] ?? 1 });
       park.held.push({ at, budget: entry.budget === true });
+      park.rooms.push({ at, room: Array.isArray(entry.room) ? entry.room.filter((name): name is string => typeof name === "string") : undefined,
+        account: typeof entry.account === "string" ? entry.account : undefined });
       park.manual ||= manual;
       parks.set(entry.session, park);
     } else if (entry.event === "unparked") {
@@ -1027,7 +1083,8 @@ export function readSmoothness(lines: readonly string[], heads: ReadonlySet<stri
       parks.delete(entry.session);
       if (park) woke(park, at);
       if (park && !park.manual && !manual) {
-        ended.push({ session: entry.session, start: park.start, from: park.from ?? park.start, end: at, ranks: park.ranks, held: park.held, led: led.get(entry.session) ?? false,
+        ended.push({ session: entry.session, start: park.start, from: park.from ?? park.start, end: at, ranks: park.ranks, held: park.held, rooms: park.rooms,
+          account: typeof entry.account === "string" ? entry.account : undefined, led: led.get(entry.session) ?? false,
           served: park.served ?? vends.get(entry.session) ?? false, asleep: park.asleep });
       }
     }
@@ -1039,10 +1096,19 @@ export function readSmoothness(lines: readonly string[], heads: ReadonlySet<stri
   // until 19:19Z, and read as passed for 84.8 min by 01a1a3bd, normal, which entered at 18:17Z, though no tree of its class entered from
   // 19:19Z until its own entry at 23:15Z.
   const asleepAt = (park: (typeof ended)[number], at: number) => park.asleep.some(([a, b]) => a + CELL_STALE_MS <= at && at < b);
+  // Whether the account `other` entered was in the park's room, or was the account it waited for, at its latest parked line before `other`
+  // ended. A line with no room field, an unparked line with no account, or a latest line over ROOM_FRESH_MS before `other` ended keeps the
+  // old reading: an account can open to the park after a refusal, and on 10-24 01a1692f entered claude12 at 01:06:46Z, which 01a11af8's room
+  // had not named at its last refusal at 00:59:54Z.
+  const inRoom = (park: (typeof ended)[number], other: (typeof ended)[number]) => {
+    const step = park.rooms.findLast(line => line.at <= other.end);
+    return step?.room === undefined || other.account === undefined || other.end - step.at > ROOM_FRESH_MS || other.account === step.account ||
+      step.room.includes(other.account);
+  };
   const overtaken = ended.filter(park => park.end >= from && park.end < to).map(park => {
     if (park.served) return { session: park.session, minutes: 0, end: park.end };
     const passed = ended.find(other => !other.led && other.end < park.end && other.end > park.from && other.start > park.start &&
-      rankAt(other, other.end) >= rankAt(park, other.end) && !heldAt(park, other.end) && !asleepAt(park, other.end));
+      rankAt(other, other.end) >= rankAt(park, other.end) && !heldAt(park, other.end) && !asleepAt(park, other.end) && inRoom(park, other));
     if (!passed) return { session: park.session, minutes: 0, end: park.end };
     const away = offline?.(park.session, passed.end, park.end) ?? 0;
     // A span the box read offline counts once, as offline.
@@ -2162,9 +2228,9 @@ export function measure(input: Inputs): PrecheckOutput {
     const slow = [...slowAll].sort((a, b) => b.waitedS - a.waitedS);
     flagged.push({ kind: "smoothness", excerpt: `${input.smooth.headWaits.length} chat head runs started in the window, ${slow.length} of them after over ${HEAD_WAIT_S} s in pi-pool's turn queue` +
       (slow.length ? ` (${slow.slice(0, 5).map(run => `${run.session.slice(0, 8)} ${run.waitedS} s${run.passed ? " behind a job run" : ""}`).join(", ")})` : "") +
-      `, ${slowHeads.length} of them passed by a job run and the rest waited for a free slot, p90 ${metrics.head_queue_wait_p90_s} s. ` +
+      `, ${slowHeads.length} of them passed by a job run and the rest waited for a free slot or for their own tree's runs under tree_working_max, p90 ${metrics.head_queue_wait_p90_s} s. ` +
       `${input.smooth.overtaken.length} parked trees got an account, and ${late.length} of them stayed parked over ${HOLD_MS / MINUTE} min after a tree of their priority or lower that parked later got one` +
-      (late.length ? ` (${late.slice(0, 5).map(park => `${park.session.slice(0, 8)} ${park.minutes} min`).join(", ")})` : "") + `, p90 ${metrics.parked_overtaken_min_p90} min.` + offlineWords(input.smooth.overtaken) });
+      (late.length ? ` (${late.slice(0, 5).map(park => `${treeName(park.session)} ${park.minutes} min`).join(", ")})` : "") + `, p90 ${metrics.parked_overtaken_min_p90} min.` + offlineWords(input.smooth.overtaken) });
   }
   for (const [name, reading] of worstByHost) {
     const key = name.replace(/[^A-Za-z0-9]+/g, "_");
@@ -2705,7 +2771,8 @@ async function main(): Promise<void> {
     // head. An archived chat still runs jobs but leads nothing: counting archived chats as heads read 01a14210's 2,330 s wait as a head held at
     // the 10:21Z run.
     smooth: readSmoothness(poolLines, new Set(live), now - WINDOW_MS, now, treeOffline(day, new Map([
-      ...poolHosts(await readJson(POOL_STATE), (await loadHosts().catch(() => null))?.hosts ?? []), ...await sessionHosts(dataDir, box)]))),
+      ...poolHosts(await readJson(POOL_STATE), (await loadHosts().catch(() => null))?.hosts ?? []), ...await sessionHosts(dataDir, box)])),
+      poolTreeMax(await readJson(POOL_CONFIG))),
     daemonFaults,
     primeUpdates: [...(await readUpdateSpans(join(dataDir, ".."))).map(update => ({ ...update, host: box })), ...await otherBoxUpdates(box, since)],
     prime: { host: box, events: readPrimeEvents(await readCallLogs(join(dataDir, "..", "logs"), since), since, now) },
