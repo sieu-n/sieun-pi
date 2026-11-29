@@ -125,6 +125,14 @@ export class Threads {
   private list = new Map<string, DurableThread>();
   /** The rows `put` holds until a list read as new as each comes back. */
   private readonly fresh = new Map<string, DurableThread>();
+  /** How many thread list reads have begun. */
+  private reads = 0;
+  /**
+   * A watched thread's newest status event, with the count of list reads begun when it came. A read that began before it brings an
+   * older row: on 11-29 three agent cards in 952 s on live said working 172 to 1,088 ms after their run's idle status event, each with
+   * the row's time from before the run ended, and the next read took 1.0 to 1.2 s to put them back (~/work/p445-agents-reds/flips).
+   */
+  private readonly heard = new Map<string, { status: ThreadStatus; read: number }>();
   /** Each thread's last change sent to its host, which its next change waits for. */
   private readonly changing = new Map<string, Promise<void>>();
   private trees = new Map<string, { updatedAt: number; nodes: TreeNode[] }>();
@@ -203,14 +211,22 @@ export class Threads {
   private creating = 0;
 
   constructor(readonly host: Host, readonly store: Store, readonly events: ThreadEvents, readonly box: string, private readonly log: (line: string) => void = () => {}) {
+    let tA = performance.now(); const tp: string[] = []; const tm = (n: string) => { const x = performance.now(); tp.push(`${n} ${Math.round(x - tA)}`); tA = x; };
     const cache = store.cache<ThreadsCache>(THREADS_CACHE, { threads: [], trees: [] });
+    tm("cache");
     this.list = new Map(cache.threads.map(t => [t.id, t]));
     this.trees = new Map(cache.trees);
+    tm("maps");
     this.cached = JSON.stringify(cache);
+    tm("stringify");
     for (const [id, time] of store.cache<JobTimesCache>(JOB_TIMES_CACHE, { times: [] }).times) this.jobTimes.set(id, time);
+    tm("jobtimes");
     this.tails = new TailCache({ entries: (thread, query) => this.entries(thread, query) }, 64, TURN_READ_CAP + 200 + WIDEN, join(store.dir, "cache", "tails"));
+    tm("tails");
     this.scans = new Map(firstSendScans(store.cache<FirstSendsCache | Record<string, FirstSendScan>>(FIRST_SENDS_CACHE, {})));
     for (const [id, scan] of this.scans) if (scan.first !== undefined) this.firstSends.set(id, scan.first);
+    tm("scans");
+    console.log(`TMP threads ctor: ${tp.join(", ")}`);
   }
 
   /**
@@ -350,6 +366,7 @@ export class Threads {
     const changed = new Set([...waking].filter(w => !this.waking.has(w)).concat([...this.waking].filter(w => !waking.has(w))).map(w => wakeTarget(w).thread));
     this.waking = waking;
     const known = new Set(this.list.keys());
+    const reading = ++this.reads;
     const read = await this.host.threads();
     // A thread new to this read may be one a create in flight has not claimed yet; the next read lists it.
     const listed = this.creating ? read.filter(t => this.list.has(t.id)) : read;
@@ -381,6 +398,9 @@ export class Threads {
       let row = t;
       if (kept && (this.changing.has(t.id) || kept.updatedAt > t.updatedAt)) row = kept;
       else if (kept) this.fresh.delete(t.id);
+      const heard = this.heard.get(t.id);
+      if (heard && heard.read < reading) this.heard.delete(t.id);
+      else if (heard && heard.status !== row.status) row = { ...row, status: heard.status };
       const before = this.list.get(row.id);
       if (before && (before === row || sameRow(before, row))) return before;
       changed.add(row.id);
@@ -1232,6 +1252,7 @@ export class Threads {
     }
     if (event.type === "status") {
       if (live.conversation === 1) {
+        this.heard.set(live.thread, { status: event.status, read: this.reads });
         // The event came from the thread's box, so the box is linked.
         const status = statusOf(event.status, false);
         live.hostStatus = status;
