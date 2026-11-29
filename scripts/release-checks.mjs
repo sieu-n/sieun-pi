@@ -35,6 +35,9 @@ export const parsers = {
   },
 };
 
+/** The box's 1-minute load, the first field of /proc/loadavg, rounded; null where /proc is absent. */
+const boxLoad = () => { try { return Math.round(Number(readFileSync("/proc/loadavg", "utf8").split(" ")[0])); } catch { return null; } };
+
 const git = (repo, args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" }).stdout?.trim() ?? "";
 
 /** The released range as git reads it: `<from>..<to>`, or `<to>` alone when nothing is live to compare with. */
@@ -121,12 +124,16 @@ export function check({ name, command, args, cwd, env, parse, tree, repo, range,
  * A file that fails beside the others runs once more alone: on 11-29 at a load of 300 apps/chat's drain, for-you and request-late tests
  * failed among 223 files and passed alone a minute later (~/work/p457-loud-checks/a/apps-chat-alone.tsv). A file that fails alone runs
  * alone once more in `baseline`, the folder of the release before (`cwd`, `tree` and `sha`), with the same environment and flags: one that
- * fails there too was red before this release ("since": "before"), and one that passes there, or that the release before does not hold,
- * was broken by the range ("since": "range"). On 11-29 search-same-results.test.ts failed in the release's own TMPDIR on every commit.
- * With no `baseline` every file that fails alone counts as broken by the range.
+ * fails there too was red before this release ("since": "before"). On 11-29 search-same-results.test.ts failed in the release's own
+ * TMPDIR on every commit. One that passes there runs alone a second time in the new folder, and only one that fails again was broken by
+ * the range ("since": "range"); one that passes then is listed with the files that passed alone. On 11-29 at 19:45Z search-boxes.test.ts
+ * failed alone at a load of 250 to 280, passed on the release before and then passed alone 3 of 3 at a load of 178, and pi-host's
+ * digest-off-loop and list-agents-rows tests did the same. A file the release before does not hold, and any file that fails alone when
+ * there is no `baseline`, counts as broken by the range after its one alone run.
  *
- * Returns { ran, failedAlone: [{ file, test, commit, subject, since }], passedAlone: [file] }, each file as a path of the repo, `commit`
- * and `subject` the commit of `range` that last changed the file or null.
+ * Returns { ran, failedAlone: [{ file, test, commit, subject, since, load }], passedAlone: [file], passedAloneRuns: { [file]: { run, load } } },
+ * each file as a path of the repo, `commit` and `subject` the commit of `range` that last changed the file or null, `load` the box's
+ * 1-minute load at each alone run in the new folder, in order, and `run` the alone run that passed, 1 or 2.
  */
 export async function testReds({ tests, name, baseline, ...rest }) {
   const run = async (files, title, where = rest) => {
@@ -135,21 +142,33 @@ export async function testReds({ tests, name, baseline, ...rest }) {
     if (error && !(error instanceof CheckFailed)) throw error;
     return error;
   };
-  const reds = { ran: tests.length, failedAlone: [], passedAlone: [] };
+  const reds = { ran: tests.length, failedAlone: [], passedAlone: [], passedAloneRuns: {} };
   process.stderr.write(`${name}: ${tests.length} test file(s) to run for ${rest.range}\n`);
   if (!tests.length) return reds;
+  const firstLoad = boxLoad();
   const failure = await run(tests, name);
   if (!failure) return reds;
   const inRepo = file => relative(rest.tree, resolve(rest.cwd, file));
+  const passed = (file, load) => { reds.passedAlone.push(inRepo(file)); reds.passedAloneRuns[inRepo(file)] = { run: load.length, load }; };
   for (const file of failure.failing.length ? failure.failing : tests) {
+    const load = [tests.length === 1 ? firstLoad : boxLoad()];
     const alone = tests.length === 1 ? failure : await run([file], `${name}, ${file} alone`);
-    if (!alone) { reds.passedAlone.push(inRepo(file)); continue; }
-    const before = baseline && existsSync(join(baseline.cwd, file)) && await run([file], `${name}, ${file} alone on ${baseline.sha.slice(0, 7)}, the release before`, { cwd: baseline.cwd, tree: baseline.tree });
+    if (!alone) { passed(file, load); continue; }
+    const held = baseline && existsSync(join(baseline.cwd, file));
+    const before = held && await run([file], `${name}, ${file} alone on ${baseline.sha.slice(0, 7)}, the release before`, { cwd: baseline.cwd, tree: baseline.tree });
+    let last = alone;
+    if (held && !before) {
+      load.push(boxLoad());
+      last = await run([file], `${name}, ${file} alone a second time`);
+      if (!last) { passed(file, load); continue; }
+    }
     const [commit, subject] = git(rest.repo, ["log", "-1", "--format=%h%x09%s", rest.range, "--", inRepo(file)]).split("\t");
-    reds.failedAlone.push({ file: inRepo(file), test: alone.tests.get(file) ?? "its run failed and named no test", commit: commit || null, subject: subject ?? null, since: before ? "before" : "range" });
+    reds.failedAlone.push({ file: inRepo(file), test: last.tests.get(file) ?? "its run failed and named no test", commit: commit || null, subject: subject ?? null, since: before ? "before" : "range", load });
   }
   return reds;
 }
+
+const loads = load => load?.length && load.every(each => each !== null) ? ` (box load ${load.join(", then ")})` : "";
 
 /** The lines that close a test run's log: each file the range broke with its commit, each file red before it, each file that passed alone. */
 export function redsLines({ name, range, scope, repo, baseline }, reds) {
@@ -157,10 +176,11 @@ export function redsLines({ name, range, scope, repo, baseline }, reds) {
   const before = reds.failedAlone.filter(red => red.since === "before");
   const lines = [`${name}: ${reds.ran} test file(s) ran for ${range}, ${reds.failedAlone.length} failed alone, ${reds.passedAlone.length} failed beside the other files and passed alone.`];
   if (broken.length) lines.push(`${broken.length} test file(s) broken by ${range}${baseline ? `: each fails alone, and ${baseline.sha.slice(0, 7)}, the release before, passes it or does not hold it` : ""}:`,
-    ...broken.flatMap(red => [`  ${red.file} ${red.test}`, `    ${red.commit ? `last changed by ${red.commit} ${red.subject}` : `not changed in ${range}, so a file it reads changed`}`]));
+    ...broken.flatMap(red => [`  ${red.file} ${red.test}${loads(red.load)}`, `    ${red.commit ? `last changed by ${red.commit} ${red.subject}` : `not changed in ${range}, so a file it reads changed`}`]));
   if (broken.some(red => !red.commit)) lines.push(`Commits of ${range} under ${scope.join(", ")}:`, ...git(repo, ["log", "--format=%h %s", range, "--", ...scope]).split("\n").map(line => `  ${line}`));
-  if (before.length) lines.push(`${before.length} test file(s) red before this release, on ${baseline.sha.slice(0, 7)} too:`, ...before.map(red => `  ${red.file} ${red.test}`));
-  if (reds.passedAlone.length) lines.push(`${reds.passedAlone.length} test file(s) passed alone:`, ...reds.passedAlone.map(file => `  ${file} passed alone`));
+  if (before.length) lines.push(`${before.length} test file(s) red before this release, on ${baseline.sha.slice(0, 7)} too:`, ...before.map(red => `  ${red.file} ${red.test}${loads(red.load)}`));
+  if (reds.passedAlone.length) lines.push(`${reds.passedAlone.length} test file(s) passed alone:`,
+    ...reds.passedAlone.map(file => `  ${file} passed ${reds.passedAloneRuns?.[file]?.run === 2 ? "on its second alone run" : "alone"}${loads(reds.passedAloneRuns?.[file]?.load)}`));
   return lines;
 }
 
@@ -175,11 +195,11 @@ export async function checkTests(options) {
 
 /**
  * Runs `tests` for a release that is live already and records the reds: `file` holds { sha, base, range, at, ran, failedAlone, passedAlone,
- * done }, with "done": false and empty lists while the tests run, so a reader can tell a run that has not ended from one with no red, and
+ * passedAloneRuns, done }, with "done": false and empty lists while the tests run, so a reader can tell a run that has not ended from one with no red, and
  * `journal` gets one line per release, the last 20 kept. Returns the reds; a failing test rejects nothing.
  */
 export async function recordTestReds({ file, journal, sha, base, ...options }) {
-  const record = (reds, done) => ({ sha, base, range: options.range, at: new Date().toISOString(), ran: reds.ran, failedAlone: reds.failedAlone, passedAlone: reds.passedAlone, done });
+  const record = (reds, done) => ({ sha, base, range: options.range, at: new Date().toISOString(), ran: reds.ran, failedAlone: reds.failedAlone, passedAlone: reds.passedAlone, passedAloneRuns: reds.passedAloneRuns ?? {}, done });
   const write = body => { try { writeFileSync(`${file}.${process.pid}`, `${JSON.stringify(body, null, 1)}\n`); renameSync(`${file}.${process.pid}`, file); } catch (error) { process.stderr.write(`${file}: ${error.message}\n`); } };
   write(record({ ran: options.tests.length, failedAlone: [], passedAlone: [] }, false));
   const reds = await testReds(options);
