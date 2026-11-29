@@ -107,8 +107,10 @@ const BAD_EVENTS = ["bounced", "complained"];
  * bounced@ and the rest at resend.dev, https://resend.com/docs/dashboard/emails/send-test-emails); our own test sends are left out. On 10-22
  * the "sg-qa key check" and "slack-green breach check" mails to delivered@resend.dev read as 4 bad sends.
  * QA walks also sign up throwaway mail.tm inboxes named sgqa-*; on 11-26 one to sgqa-00323376@euploading.com read as a bad send.
+ * support@slack.green is our own inbox, which the billing contact form mails (PR #666, packages/frontend/src/lib/support-message.ts);
+ * on 11-29 a QA walk's "Support message from sg-qa-support-3d3dbb@slack.green" to it read as a bad send to an address with no account.
  */
-const QA_EMAIL = /^(sg-qa-[^@]*@slack\.green|sgqa-[^@]*@.*|qa\+[^@]*@example\.com|[^@]*\+sgqa[^@]*@.*|[^@]*@resend\.dev)$/;
+const QA_EMAIL = /^(support@slack\.green|sg-qa-[^@]*@slack\.green|sgqa-[^@]*@.*|qa\+[^@]*@example\.com|[^@]*\+sgqa[^@]*@.*|[^@]*@resend\.dev)$/;
 
 export const templateOf = (subject: string): Template => SUBJECTS.find(([, pattern]) => pattern.test(subject))?.[0] ?? "other";
 
