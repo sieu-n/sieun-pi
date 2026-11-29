@@ -101,3 +101,37 @@ test("a run with a metric on n = 0 records error and tells its job to make it me
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// On 11-29 chrome extension's d1 read e2e_pass 0 because its rig stopped at sign-in, so its 24 h counts had no test DM to count. Its precheck
+// names that as an outside_wait since sieun-pi ba54b0b77, and the run's job was still told to make the precheck measure the counts.
+const dm: DutyMetric[] = [
+  { key: "e2e_pass", label: "End to end", op: ">=", target: 1, headline: true },
+  { key: "maybe_sent_24h", label: "Maybe sent", op: "<=", target: 0 },
+  { key: "send_restricted_24h", label: "Send restricted", op: "<=", target: 0 },
+];
+const noDm = { kind: "outside_wait", excerpt: "staging had no extension DM in 24 h. The only such traffic is this run's test DM and the rig stopped before it (see e2e_pass), so maybe_sent_24h, send_restricted_24h wait on the next run that sends" };
+
+test("a missed run whose zero-sample metrics wait outside the precheck starts its job for the miss and names the wait, not a precheck fix", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "duty-zero-wait-"));
+  try {
+    const duty = (flagged: unknown[]) => ({
+      id: "d1", name: "DM extension working", ownerWords: "w", goal: "g", onMiss: "m", metrics: dm, schedule: { kind: "daily", at: "15:49" },
+      precheck: { command: ["node", "-e", `require("fs").writeFileSync(process.env.OUTPUT_FILE, ${JSON.stringify(JSON.stringify({ metrics: { e2e_pass: 0, maybe_sent_24h: 0, send_restricted_24h: 0 }, n: { e2e_pass: 0, maybe_sent_24h: 0, send_restricted_24h: 0 }, flagged }))})`], cwd: dir, timeoutMs: 30_000 },
+    }) as unknown as Duty;
+    let at = Date.now();
+    const run = (d: Duty) => measure({ duty: d, chat: { id: "ag_x", name: "X" }, dir, trigger: "schedule", previous: [], board: null, liveJob: () => false, boardApi: "http://x", now: at++ });
+    const fixLine = zeroNLine(["maybe_sent_24h", "send_restricted_24h"]);
+    const waiting = await run(duty([noDm]));
+    assert.equal(waiting.record.verdict, "missed", "the real miss keeps its verdict");
+    assert.deepEqual(Object.keys(waiting.record.metrics), ["e2e_pass"]);
+    assert.equal(waiting.record.waitsOn, undefined, "only an error run keeps waitsOn, which the error streak and d7 read as no measure");
+    assert.notEqual(waiting.brief, null, "the miss starts its job");
+    assert.ok(!waiting.brief?.includes(fixLine), "the job is not told to make the precheck measure what waits outside it");
+    assert.match(waiting.brief ?? "", /Not measured, with nothing to fix in the precheck: maybe_sent_24h, send_restricted_24h read on target from n = 0 because their samples wait on something outside the precheck: staging had no extension DM in 24 h\..* wait on the next run that sends\. Leave the precheck as it is for them/);
+    const gap = await run(duty([]));
+    assert.equal(gap.record.verdict, "missed");
+    assert.ok(gap.brief?.includes(fixLine), "with no wait named, the job is told to make the precheck measure them");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -386,11 +386,19 @@ const namesN = (output: PrecheckOutput): boolean => {
 export const NO_N_LINE = "This duty's precheck output has no top-level n. In this run, add n, the count of things the run measured, to its output.";
 /**
  * What a run tells its job about the counted metrics it read on target from n = 0 (`unsampled` in chat-duties.ts), which `judge` reads as
- * not measured. A run that names an outside wait leaves it out, since its job has nothing to fix.
+ * not measured. An error run that names an outside wait leaves it out, since its findings lead with the wait and it starts no job.
  */
 export const zeroNLine = (keys: readonly string[]): string =>
   `Not measured, never met: ${keys.join(", ")} read on target from n = 0, so no sample measured ${keys.length === 1 ? "it" : "them"}, and 0 failed of 0 tried is no pass. ` +
   "In this run, make the precheck measure each one on a day with no traffic too, such as with a probe of our own that it counts in n, or have it flag an outside_wait item that names what the samples wait on outside the code.";
+/**
+ * What a missed run tells its job about those metrics when the precheck names what their samples wait on outside its code (`outsideWaitOf`).
+ * The job works the real miss and leaves the precheck alone: on 11-29 chrome extension's d1 read e2e_pass 0 because its rig stopped at
+ * sign-in, so its three 24 h counts had no test DM to count, and `zeroNLine` told the job to make the precheck measure them.
+ */
+const zeroWaitLine = (keys: readonly string[], wait: string): string =>
+  `Not measured, with nothing to fix in the precheck: ${keys.join(", ")} read on target from n = 0 because ${keys.length === 1 ? "its" : "their"} samples wait on something outside the precheck: ` +
+  `${wait.replace(/[.!?]$/, "")}. Leave the precheck as it is for ${keys.length === 1 ? "it" : "them"} and work only the numbers this run missed.`;
 /** A precheck output with no n hands its fix to one job a day, as a hand-off sig does. */
 const noNSlice = (dutyId: string): FlaggedSlice => ({ kind: "no_sample_size", excerpt: NO_N_LINE, handOff: true, sig: `${dutyId}/n` });
 
@@ -424,12 +432,15 @@ export async function measure(input: {
   let flagged: FlaggedSlice[] = [];
   let noN = false;
   let noSample: string[] = [];
+  let outsideWait: string | undefined;
   try {
     const output = await precheckOf(duty, dir, detail, previous.slice(0, 10), "run", `${input.chat.id.slice(0, 8)}-${duty.id}-${runStamp(started)}-run`, input, trigger);
     const judged = judge(duty.metrics, output, { now: started, runs: previous });
     const readings = outputReadings(duty.readings, output);
     const hostAway = hostAwayOf(output);
-    const waitsOn = judged.verdict === "error" ? outsideWaitOf(output) : undefined;
+    outsideWait = outsideWaitOf(output);
+    // Only an error run keeps the wait on its record: `errorStreak`, `waits` below and d7 read a run with waitsOn as one that measured nothing.
+    const waitsOn = judged.verdict === "error" ? outsideWait : undefined;
     flagged = output.flagged ?? [];
     noN = !namesN(output);
     noSample = unsampled(duty.metrics, output);
@@ -453,7 +464,7 @@ export async function measure(input: {
   if (found && Object.keys(found.owners).length) record.owners = found.owners;
   const misses: MetricStreak[] = record.verdict === "missed" ? metricStreaks([record, ...previous], input.past).filter(streak => counted.has(streak.key)) : [];
   const runNotes = [record.overrun ? `This run went over: ${overrunWords(record.overrun)}. Make the precheck faster or set its timeoutMs to what it needs.` : "",
-    noN ? NO_N_LINE : "", noSample.length && !record.waitsOn ? zeroNLine(noSample) : ""].filter(Boolean).join("\n\n");
+    noN ? NO_N_LINE : "", !noSample.length || record.waitsOn ? "" : outsideWait ? zeroWaitLine(noSample, outsideWait) : zeroNLine(noSample)].filter(Boolean).join("\n\n");
   let findings: string;
   let findingsFile: string | undefined;
   if (record.verdict === "error" && record.waitsOn) {
