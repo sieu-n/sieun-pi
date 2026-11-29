@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { type DutyMetric, type FlaggedSlice, type PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import { type DutyMetric, type FlaggedSlice, OUTSIDE_WAIT, type PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { DAY, REPO, settle, SOURCE_DEADLINE_MS, unmeasuredFlag, utc } from "./estate-reads.ts";
 
 /**
@@ -30,7 +30,8 @@ import { DAY, REPO, settle, SOURCE_DEADLINE_MS, unmeasuredFlag, utc } from "./es
  *    Between the two rigs it reads the sender's daily count in the world's org from Connections' own query, and runs the sending rig
  *    only when SENDS_PER_RUN sends fit under the sender's daily limit; otherwise a sender_daily_limit slice says so and e2e_pass reads
  *    unmeasured instead of a fake 0.
- * 4. It reads staging's searchDmMessages and searchDmDevices for the 24 h counts below, before the world goes down.
+ * 4. It reads staging's searchDmMessages and searchDmDevices for the 24 h counts below, before the world goes down, also when a rig stopped
+ *    early. When a count has no sample because the rig made no test DM, an outside_wait item says so (countsWait).
  * The headline e2e_pass is 1 only when all four parts hold, each read from the rigs' evidence.json, which they fill from staging rows.
  *
  * Targets in dm-extension.duty.json (the JSON cannot hold comments):
@@ -189,7 +190,8 @@ const STOP_WORDS: Readonly<Record<Exclude<Stop["kind"], "other">, string>> = {
 
 /** The slice that names a rig run stopped by a slow or down Instagram exit or by Instagram refusing the account, apart from an extension failure. */
 export function stopSlice(rig: "autopair" | "e2e", stop: Stop | undefined, at: number): FlaggedSlice | undefined {
-  if (!stop || stop.kind === "other") return undefined;
+  // A kind outside STOP_WORDS is no exit or Instagram cause: on 11-29 the autopair rig wrote its page load's kind "drawn" as stoppedOn.kind.
+  if (!stop || !Object.hasOwn(STOP_WORDS, stop.kind)) return undefined;
   const where = stop.causeStep && stop.causeStep !== stop.step ? `${stop.causeStep} (it stopped at ${stop.step})` : stop.step;
   const excerpt = stop.kind === "slow_exit"
     ? `the ${rig} rig failed on a slow Instagram exit at ${where}, not on the extension: ${stop.reason ?? ""}`
@@ -221,6 +223,29 @@ export function sampleSizes(data: DutyData): Record<string, number> {
   const counts = data.rows ? errorCounts(data.rows, data.now) : undefined;
   const sent = data.e2e?.firstOutreach ? 1 : 0;
   return { e2e_pass: sent, maybe_sent_24h: counts?.recent.length ?? 0, send_restricted_24h: counts?.recent.length ?? 0, unknown_username_24h: counts?.devices.length ?? 0 };
+}
+
+const newest = (times: number[]): string => times.length ? utc(Math.max(...times)) : "none in the table";
+
+/**
+ * The `outside_wait` item for the 24 h counts read on n = 0 from staging rows that did load. Staging's only extension traffic is this run's
+ * own test DM: the world's down deletes it, and on 11-29 staging's searchDmMessages held 22 extension rows, the newest attempted on 10-30,
+ * and its newest searchDmDevices report was of 11-18. So a run whose rig made no test DM has no sample, and the counts wait on the
+ * next run whose rig sends. None when a source that feeds e2e_pass failed or the rig made a row the counts missed, because then the
+ * precheck itself has a gap to fix.
+ */
+export function countsWait(data: DutyData, at: number): FlaggedSlice | undefined {
+  if (!data.rows || data.e2e?.firstOutreach || data.errors.some(error => FEEDS[error.source].includes("e2e_pass"))) return undefined;
+  const n = sampleSizes(data);
+  const waiting = FEEDS["staging rows"].filter(key => n[key] === 0);
+  if (!waiting.length) return undefined;
+  const extension = data.rows.messages.filter(row => row.queue?.transport === "extension");
+  const why = data.sender && !senderFits(data.sender) ? "the sending rig did not run (sender_daily_limit)" : "the rig stopped before it (see e2e_pass)";
+  return {
+    at, kind: OUTSIDE_WAIT,
+    excerpt: `staging had no extension DM in 24 h (newest ${newest(extension.map(lastTouch))}) and ${n.unknown_username_24h} Chromes reported (newest ${newest(data.rows.devices.map(device => device.updatedAt ?? 0).filter(Boolean))}). ` +
+      `The only such traffic is this run's test DM and ${why}, so ${waiting.join(", ")} wait on the next run that sends`,
+  };
 }
 
 export function report(data: DutyData, dutyMetrics: readonly DutyMetric[]): PrecheckOutput & { n: Record<string, number> } {
@@ -271,6 +296,8 @@ export function report(data: DutyData, dutyMetrics: readonly DutyMetric[]): Prec
     if (maybeSent.length) flagged.push({ at, kind: "maybe_sent", excerpt: `${maybeSent.length} staging extension DMs settled delivery_unknown in 24 h: ${rowList(maybeSent)}`.slice(0, 300) });
     if (restricted.length) flagged.push({ at, kind: "send_restricted", excerpt: `${restricted.length} staging extension DMs hit send_restricted in 24 h: ${rowList(restricted)}`.slice(0, 300) });
     if (unknown.length) flagged.push({ at, kind: "unknown_username", excerpt: `${unknown.length} accounts a paired Chrome reported in 24 h are unregistered for unknown_username: ${unknown.map(entry => `${entry.platformUserId} on device ${entry.device} (${entry.org})`).join(", ")}`.slice(0, 300) });
+    const wait = countsWait(data, at);
+    if (wait) flagged.push(wait);
     if (data.rows.truncated) flagged.push({ at, kind: "rows_truncated", excerpt: `searchDmMessages returned the ${ROWS_LIMIT} newest rows, the CLI's most; older rows attempted in 24 h are not counted. Read by index instead.` });
   }
   const replaced = settle(dutyMetrics, metrics, unmeasured);

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { DutyMetric } from "../src/shared/chat-duties.ts";
-import { type BrowserJar, errorCounts, jarIgUserId, jarReader, jars, otherRuns, outreachAccounts, parts, report, rigDeadline, senderFits, TAIL_MS, type AutopairEvidence, type DmRow, type E2eEvidence } from "../scripts/duties/dm-extension.ts";
+import { type BrowserJar, countsWait, errorCounts, jarIgUserId, jarReader, jars, otherRuns, outreachAccounts, parts, report, rigDeadline, senderFits, TAIL_MS, type AutopairEvidence, type DmRow, type E2eEvidence } from "../scripts/duties/dm-extension.ts";
 
 const METRICS = (JSON.parse(readFileSync(new URL("../scripts/duties/dm-extension.duty.json", import.meta.url), "utf8")) as { metrics: DutyMetric[] }).metrics;
 const NOW = Date.parse("2026-10-30T12:00:00Z");
@@ -114,6 +114,27 @@ test("n counts each metric's sample, and a run whose world never came up reads n
   assert.deepEqual(report({ now: NOW, rows, errors: [] }, METRICS).n, { e2e_pass: 0, maybe_sent_24h: 1, send_restricted_24h: 1, unknown_username_24h: 1 });
   assert.deepEqual(report({ now: NOW, errors: [{ source: "staging rows", message: "convex data exited 1" }] }, METRICS).n, { e2e_pass: 0, maybe_sent_24h: 0, send_restricted_24h: 0, unknown_username_24h: 0 });
   assert.equal(report({ now: NOW, autopair: AUTOPAIR, e2e: E2E, rows, errors: [] }, METRICS).n.e2e_pass, 1);
+});
+
+// d1 on 11-29: the autopair rig stopped at sign-in, staging held no extension DM of 24 h, and the counts read 0 on n 0 with no word why.
+test("counts on n 0 from rows that loaded flag an outside_wait that names the wait, unless the precheck itself has a gap", () => {
+  const old: DmRow = { _id: "a", _creationTime: NOW - 30 * 24 * HOUR, status: "sent", orgId: "org", queue: { transport: "extension", lastAttemptAt: NOW - 30 * 24 * HOUR } };
+  const rows = { messages: [old], devices: [{ _id: "d1", orgId: "org", updatedAt: NOW - 11 * 24 * HOUR }], truncated: false };
+  const stopped: AutopairEvidence = { checks: [{ name: "jar A is signed in to Instagram", ok: false }], stoppedOn: { kind: "drawn" as "other", step: "instagram sign-in" } };
+  const errors = [{ source: "sender" as const, message: "Connections lists no account" }];
+  const out = report({ now: NOW, autopair: stopped, rows, errors }, METRICS);
+  const wait = out.flagged?.find(s => s.kind === "outside_wait");
+  assert.match(wait?.excerpt ?? "", /newest 09-30 12:00Z\) and 0 Chromes reported \(newest 10-19 12:00Z\)/);
+  assert.match(wait?.excerpt ?? "", /rig stopped before it \(see e2e_pass\), so maybe_sent_24h, send_restricted_24h, unknown_username_24h wait on the next run that sends$/);
+  assert.equal(out.metrics.e2e_pass, 0, "the rig's stop stays a miss");
+  assert.ok(!out.flagged?.some(s => s.kind === "instagram_refused" || s.kind === "drawn"), "a load kind in stoppedOn is no Instagram refusal");
+  const blocked = report({ now: NOW, sender: { username: "temariyunori", sentToday: 1, dailyLimit: 1 }, rows, errors: [] }, METRICS);
+  assert.match(blocked.flagged?.find(s => s.kind === "outside_wait")?.excerpt ?? "", /sending rig did not run \(sender_daily_limit\)/);
+  assert.equal(countsWait({ now: NOW, rows, errors: [{ source: "jars", message: "browser-jar answered 404" }] }, NOW), undefined, "a jars error is the precheck's to fix");
+  assert.equal(countsWait({ now: NOW, autopair: AUTOPAIR, e2e: { firstOutreach: { id: "m1", status: "sent" } }, rows, errors: [] }, NOW), undefined, "a test DM the counts missed is a gap");
+  assert.equal(countsWait({ now: NOW, autopair: stopped, errors: [] }, NOW), undefined, "rows that never loaded read source_error, not a wait");
+  const fresh = { ...rows, messages: [{ ...old, queue: { transport: "extension", lastAttemptAt: NOW - HOUR } }], devices: [{ _id: "d1", orgId: "org", updatedAt: NOW - HOUR }] };
+  assert.equal(countsWait({ now: NOW, autopair: stopped, rows: fresh, errors: [] }, NOW), undefined, "another org's send of 24 h is a sample");
 });
 
 test("a jar with a null ig_user_id is named by its ds_user_id cookie, as on 10-31 for 206", () => {
