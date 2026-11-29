@@ -81,9 +81,9 @@ export function agentHomes(reads: readonly HomeRead[]): { light: Light; counts: 
   };
 }
 
-const GIT_COMMIT = /^\[[^\]\n]+ ([0-9a-f]{7,40})\] /gm;
+const GIT_COMMIT = /(?<!\S)\[[^\]\n]+ ([0-9a-f]{7,40})\] /g;
 const COMMIT_MJS = /Committed \d+ file\(s\) as ([0-9a-f]{7,40})\b/g;
-const GIT_PUSH = /^To \S+\n((?:[ \t]+\S.*(?:\n|$))+)/gm;
+const GIT_PUSH = /(?<!\S)To \S+\n((?:[ \t]+\S.*(?:\n|$))+)/g;
 const PUSHED_TO = /\.\.\.?([0-9a-f]{7,40})\s/g;
 /** The words the three kinds of line share, as a full-text query: `git commit` prints "N file(s) changed", and a push prints "To <url>". */
 const COMMIT_WORDS = '"file s as" OR "file changed" OR "files changed" OR "to https github com" OR "to github com"';
@@ -91,7 +91,7 @@ const COMMIT_WORDS = '"file s as" OR "file changed" OR "files changed" OR "to ht
 /**
  * The shas of the commits a tool result says were made: the line `git commit` prints ("[main 1a2b3c4] message"), the line of
  * auto-sns-agent's commit.mjs ("Committed 2 file(s) as 1a2b3c4"), and the new tip of each ref under a push's "To <url>" line, which is
- * all a commit made with `git commit-tree` prints.
+ * all a commit made with `git commit-tree` prints. A line may follow other words, as in a job's `print(exit_code, output)`.
  */
 export function commitShas(text: string): string[] {
   const shas = [...text.matchAll(GIT_COMMIT), ...text.matchAll(COMMIT_MJS)].map(match => match[1]!);

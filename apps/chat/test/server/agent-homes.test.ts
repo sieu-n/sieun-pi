@@ -63,6 +63,8 @@ test("a work thread that runs in another folder than the record's home is red, a
 test("commitShas reads the lines a commit prints, and no line of a log or a fetch", () => {
   assert.deepEqual(commitShas("[main 1a2b3c4] fix(x): y\n 1 file changed, 2 insertions(+)\n"), ["1a2b3c4"]);
   assert.deepEqual(commitShas("[detached HEAD 9f8e7d6c5] wip\n[main (root-commit) 0a1b2c3] first\n"), ["9f8e7d6c5", "0a1b2c3"]);
+  assert.deepEqual(commitShas("0 [main b36c226] Add probe notes\n 1 file changed, 1 insertion(+)\n create mode 100644 notes.md\n"), ["b36c226"]);
+  assert.deepEqual(commitShas("rc 0 To https://github.com/sieu-n/sieun-pi.git\n   f840bd166..b6440af18  HEAD -> main\n"), ["b6440af18"]);
   assert.deepEqual(commitShas("Committed 2 file(s) as 336e40e8f on dev/sieun\n"), ["336e40e8f"]);
   assert.deepEqual(commitShas("To https://github.com/sieu-n/sieun-pi.git\n   a2bfdd909..3704e0ce2  HEAD -> main\n3704e0ce2 feat: x\n"), ["3704e0ce2"]);
   assert.deepEqual(commitShas("From https://github.com/sieu-n/sieun-pi\n   68f9bec..d6c3ee5  main       -> origin/main\n"), []);
