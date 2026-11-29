@@ -417,11 +417,13 @@ export class Agents {
   sweepRefs(listed: (thread: string) => boolean = () => true): Promise<void> {
     if (!this.config.agentRefs) return Promise.resolve();
     this.sweeping ??= (async () => {
-      for (const [thread, ref] of this.wantedRefs()) {
-        // A thread that holds its ref, with no write on its way, takes no turn of the write queue: nearly every thread of every sweep.
-        if (!listed(thread) || (this.holds(thread, ref) && !this.refQueue.has(thread))) continue;
-        await this.putRef(thread, ref);
-      }
+      // A thread that holds its ref, with no write on its way, takes no turn of the write queue: nearly every thread of every sweep.
+      // forEach hands out no [thread, ref] pair per thread, which was 0.5 MB a second of the sweep on live.
+      const missing: [string, AgentRef][] = [];
+      this.wantedRefs().forEach((ref, thread) => {
+        if (listed(thread) && !(this.holds(thread, ref) && !this.refQueue.has(thread))) missing.push([thread, ref]);
+      });
+      for (const [thread, ref] of missing) await this.putRef(thread, ref);
       this.keepRefs();
     })().finally(() => { this.sweeping = undefined; });
     this.startVerifying();

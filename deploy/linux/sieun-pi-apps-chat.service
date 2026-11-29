@@ -35,7 +35,10 @@ Environment=APPS_CHAT_DB_KINDS=agents,rooms,state,for_me,channels,cache,host-rou
 # Settings > Usage reads every host's and client's model calls from prod ClickHouse ai_usage.model_calls through Grafana estate_ch_prod as
 # grafana_ro (server/usage-store.ts); the file names the transport, table and token file. A failed read keeps the last sums, marked as of then.
 Environment=APPS_CHAT_USAGE_STORE=%h/.config/sieun-pi/usage-store.json
-ExecStart=%h/.local/node/bin/node --import tsx server/main.ts --port 5184 --listen 127.0.0.1 --data-dir %h/.pi/agent/chat --socket %t/pi-host/host.sock
+# A semi-space of 64 MB: the server reads the whole thread list every 2 s, and what one read makes lives until the next. On 11-29 with
+# V8's default the server allocated 21 MB a second in a walk, a scavenge ran each 1.4 s, 3.8 MB a second outlived two of them and
+# died in the old space, which a major GC then cleared every 23 s (GET /api/debug/heap?traceGc=, ~/work/p155-sweep/rig-split.md).
+ExecStart=%h/.local/node/bin/node --max-semi-space-size=64 --import tsx server/main.ts --port 5184 --listen 127.0.0.1 --data-dir %h/.pi/agent/chat --socket %t/pi-host/host.sock
 # systemd kills a server that stops pinging (server/handoff.ts startWatchdog) and Restart= starts it again. The limit is above the longest
 # time the box itself stopped a server's event loop: 42.0 s for pi-host at 02:17:59Z on 11-28 (host.log "loop stall 41950 ms", 1.1 s of it
 # on CPU), and 23.7 s at 18:12:45Z that day, when the 15 s limit of 11-22 killed this server 13.5 s into the same freeze. A restart then
