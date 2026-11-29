@@ -134,14 +134,14 @@ test("a keyed send that is only queued when the receiver dies is not repeated by
   const s = await openAgent(root, "J");
   const run = s.runtime.session.prompt("busy 5000").catch(() => undefined);
   await until(() => s.runtime.session.isStreaming);
-  const first = await sendFromClient({ target: s.id, message: "queued keyed", clientId: "chat", idempotencyKey: "chat:q-1" });
+  const first = await sendFromClient({ target: s.id, message: "queued keyed", clientId: "chat", idempotencyKey: "chat:q-1", mode: "follow_up" });
   assert.equal(first.deliveryStatus, "queued");
   const file = s.file()!;
   await s.runtime.dispose();
   await run;
   assert.ok(!landed(file).some(m => m.id === first.id), "the kill dropped it from memory");
   const reopened = await openAgent(root, "J", undefined, file);
-  const retry = await sendFromClient({ target: s.id, message: "queued keyed", clientId: "chat", idempotencyKey: "chat:q-1" });
+  const retry = await sendFromClient({ target: s.id, message: "queued keyed", clientId: "chat", idempotencyKey: "chat:q-1", mode: "follow_up" });
   assert.equal(retry.id, first.id);
   assert.equal(retry.duplicate, true);
   await until(() => landed(file).some(m => m.id === first.id), 30_000, "replay");
