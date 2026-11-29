@@ -245,6 +245,8 @@ const valueOf = (rows: Rows, indent: number): unknown => JSON.parse(textOf(rows.
 
 /** A place that keeps JSON values by their file path relative to the data dir. */
 export interface Kept {
+  /** Whether a value was ever written to `file`, without parsing it. */
+  has(file: string): boolean;
   read(file: string): unknown;
   write(file: string, value: unknown): Promise<void>;
 }
@@ -263,6 +265,10 @@ export class KeptJson implements Kept {
     this.kind = { ...kind, exportText: file => this.text(file) };
     this.move = open?.(this.kind);
     this.files = readRows(chat.db, this.prefix);
+  }
+
+  has(file: string): boolean {
+    return this.files.has(file);
   }
 
   /** A fresh copy of the value last written to `file`, or undefined when it holds none. */

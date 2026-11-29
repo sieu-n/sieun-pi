@@ -147,6 +147,9 @@ export function warmPrompts(app: App): void {
     if (first) void agentPrompt(app, first.id).catch(error => app.log(`prompt: the builder did not warm: ${error instanceof Error ? error.message : String(error)}`));
   };
   warm();
+  void dropTestPrompts(app).then(dropped => {
+    if (dropped) app.log(`prompt: emptied the stored answers of ${dropped} test agents`);
+  }).catch(error => app.log(`prompt: the test agents' stored answers were not emptied: ${error instanceof Error ? error.message : String(error)}`));
   const installed = process.env.PI_HOST_DIR ?? join(homedir(), ".local/share/pi-host/current");
   try {
     watch(dirname(installed), (_event, name) => {
@@ -183,6 +186,23 @@ function storedPrompt(app: App, id: AgentId): AgentPrompt | undefined {
   return kept?.answer;
 }
 
+/**
+ * Empties the stored answer of every test agent, a few a turn of the loop. The store keeps every cache's rows in memory (kept-json.ts
+ * `KeptJson`), and until 11-29 each test agent whose prompt a walk read left its answer there for good: on a copy of the live data that
+ * day 276 of the 296 stored answers were test agents', 98 of 110 million characters, and the rows of the caches were 229 MB of the
+ * 431 MB the server's heap held after a start (~/work/p155-sweep/fix/heap-1.json). A stored null reads as no answer (`storedPrompt`).
+ */
+export async function dropTestPrompts(app: App): Promise<number> {
+  let dropped = 0;
+  for (const record of app.agents.list()) {
+    if (!record.test || !app.store.hasCache(cacheName(record.id))) continue;
+    app.store.saveCache(cacheName(record.id), null);
+    newest.delete(record.id);
+    if ((dropped += 1) % 10 === 0) await new Promise(resolve => setImmediate(resolve));
+  }
+  return dropped;
+}
+
 /** The state a new server process starts with: no builder and no answer in memory; a test calls it. */
 export function forgetPrompts(): void {
   builder?.stop();
@@ -199,7 +219,8 @@ export function agentPrompt(app: App, id: AgentId): Promise<AgentPrompt> {
       const kept = storedPrompt(app, id);
       if (kept && newest.get(id)?.text === text) return kept;
       newest.set(id, { text, answer });
-      app.store.saveCache(cacheName(id), answer);
+      // A walk's test agent's answer is kept for this process only (`dropTestPrompts`).
+      if (!app.agentStore.isTest(id)) app.store.saveCache(cacheName(id), answer);
       return answer;
     }).finally(() => building.delete(id));
     building.set(id, pending);

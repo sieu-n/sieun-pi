@@ -93,6 +93,10 @@ export class Store {
     if (this.caches) return (this.caches.read(`cache/${name}.json`) as T | undefined) ?? fallback;
     return readJson<T>(join(this.dir, "cache", `${name}.json`), fallback);
   }
+  /** Whether a cache of that name was ever saved, read without its parse. */
+  hasCache(name: string): boolean {
+    return this.caches ? this.caches.has(`cache/${name}.json`) : readLatest(join(this.dir, "cache", `${name}.json`)) !== undefined;
+  }
   saveCache(name: string, value: unknown): void {
     if (this.caches) void this.caches.write(`cache/${name}.json`, value);
     else writeJsonLater(join(this.dir, "cache", `${name}.json`), value);
