@@ -514,6 +514,13 @@ def family(row: dict) -> str:
     return src
 
 
+def upstream_of(row: dict, upstreams: dict) -> dict | None:
+    """The upstream a copy is judged against. An entry with a `family` covers only copies of that family, because another repo may hold its
+    own skill of the same name: on 2026-11-30 slack-green's own 1,061 byte frontend-design read as a fork of Anthropic's."""
+    up = upstreams.get(row.get("name"))
+    return up if up and up.get("family") in (None, family(row)) else None
+
+
 def merge_usage(scans: list[dict]) -> dict:
     merged: dict[str, dict] = {}
     for scan in scans:
@@ -601,7 +608,7 @@ def build(scans: list[dict], config: dict) -> dict:
     for row in rows:
         flags = []
         kind = "rule" if row["exists"] and not row.get("skillMd", "").endswith("SKILL.md") else None
-        up = upstreams.get(row["name"])
+        up = upstream_of(row, upstreams)
         if kind is None:
             if not row["exists"]:
                 kind = "pointer"
@@ -673,7 +680,7 @@ def build(scans: list[dict], config: dict) -> dict:
     out_rows.sort(key=lambda r: (r["group"], r["name"], r["box"], r["path"]))
     for scan in scans:
         for row in scan["rows"]:
-            up = upstreams.get(row.get("name"))
+            up = upstream_of(row, upstreams)
             row["asShipped"] = up.get("url") if up and up.get("sha256") and up["sha256"] == row.get("hash") else None
     names = {r["name"] for r in out_rows}
     counts = {

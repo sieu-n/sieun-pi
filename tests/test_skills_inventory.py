@@ -110,6 +110,21 @@ class DeepSections(unittest.TestCase):
         self.assertIsNone(scanner.build(scans(), edited)["copies"][0]["asShipped"])
         self.assertIsNone(scanner.build(scans(), {})["copies"][0]["asShipped"])
 
+    def test_an_upstream_with_a_family_judges_only_that_family(self):
+        spec = importlib.util.spec_from_file_location("skills_inventory", SCANNER)
+        scanner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(scanner)
+        base = {"box": "us-metal02", "linkTarget": None, "how": "test", "runtimes": [], "exists": True, "name": "frontend-design", "deepSections": None}
+        ours = {**base, "path": "/x/sieun-pi/skills/frontend-design", "realPath": "/x/sieun-pi/skills/frontend-design", "source": "sieun-pi", "root": "/x/sieun-pi/skills",
+                "skillMd": "/x/sieun-pi/skills/frontend-design/SKILL.md", "hash": "a" * 64}
+        theirs = {**base, "path": "/x/slack-green/.agents/skills/stack/frontend-design", "realPath": "/x/slack-green/.agents/skills/stack/frontend-design",
+                  "source": "repo:slack-green", "root": "/x/slack-green/.agents/skills", "skillMd": "/x/slack-green/.agents/skills/stack/frontend-design/SKILL.md", "hash": "b" * 64}
+        scans = lambda: [{"box": "us-metal02", "scannedAt": None, "ok": True, "error": None, "rows": [dict(ours), dict(theirs)]}]
+        kinds = lambda config: {c["path"].split("/")[2]: c["kind"] for c in scanner.build(scans(), config)["skills"]}
+        entry = {"url": "https://example.com/frontend-design", "sha256": "a" * 64}
+        self.assertEqual(kinds({"upstreams": {"frontend-design": entry}}), {"sieun-pi": "upstream", "slack-green": "fork"})
+        self.assertEqual(kinds({"upstreams": {"frontend-design": {**entry, "family": "sieun-pi"}}}), {"sieun-pi": "upstream", "slack-green": "ours"})
+
 
 if __name__ == "__main__":
     unittest.main()
