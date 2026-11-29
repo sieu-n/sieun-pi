@@ -390,11 +390,21 @@ async function instant(auth: string, expr: string, now: number): Promise<Series[
   return framesToSeries(result.frames);
 }
 
-/** One gh api GET on sieu-n/auto-sns-agent, through the gh login. */
-const ghApi = (path: string, accept: string) => new Promise<string>((resolve, reject) => {
+/**
+ * A gh api call's deadline. One call takes about 5 s on us-metal02, and on 11-30 01:27 KST, with other duties' prechecks running at the
+ * same time, a call ran past the old 15 s probe deadline, gh was killed with no stderr and env_keys_staging_only read not measured.
+ */
+const GITHUB_TIMEOUT_MS = 45_000;
+const ghOnce = (path: string, accept: string) => new Promise<string>((resolve, reject) => {
   execFile("gh", ["api", "-H", `Accept: ${accept}`, `repos/sieu-n/auto-sns-agent/${path}`],
-    { encoding: "utf8", maxBuffer: 1024 * 1024, timeout: PROBE_TIMEOUT_MS }, (error, stdout, stderr) => error ? reject(new Error(`${path}: ${String(stderr).trim().slice(-160) || error.message}`)) : resolve(stdout));
+    { encoding: "utf8", maxBuffer: 1024 * 1024, timeout: GITHUB_TIMEOUT_MS }, (error, stdout, stderr) => {
+      if (!error) return resolve(stdout);
+      const cause = String(stderr).trim().slice(-160) || ((error as { killed?: boolean }).killed ? `gh timed out after ${GITHUB_TIMEOUT_MS / 1000} s` : error.message);
+      reject(new Error(`${path}: ${cause}`));
+    });
 });
+/** One gh api GET on sieu-n/auto-sns-agent, through the gh login, tried a second time when the first fails. */
+const ghApi = (path: string, accept: string) => ghOnce(path, accept).catch(() => ghOnce(path, accept));
 /** One file of sieu-n/auto-sns-agent at a ref. */
 const githubRaw = (path: string, ref: string) => ghApi(`contents/${path}?ref=${encodeURIComponent(ref)}`, "application/vnd.github.raw");
 
