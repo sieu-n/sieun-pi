@@ -6,6 +6,7 @@ description: Read a browser chat's board, corrections and the log of outside sen
 # Board
 
 A chat's board holds the plan of goals and steps and the owner's todos. A Prime browser chat's server keeps it in `~/.prime/agent/browser-chat/boards/<chat session id>.json`. An sw factory agent's board is the `chat.board` document of its work thread's root conversation in pi-host, which apps/chat on :5184 serves (`apps/chat/server/boards.ts`). The `chat_board` tool shows only the open checklist, so read the rest with this module.
+After the two sections on reading and waiting, this file has seven more, named "Record what a job throws away", "Rules a VP chat reads on demand", "Plan shape", "Plan and duties", "Upkeep", "chat_board ops" and "Gates and waits".
 
 ## Read the board
 

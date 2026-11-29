@@ -20,6 +20,7 @@ Read this whole file before you change sw factory or how agents write, because o
 - A walk on live :5184 that needs an owner send makes its own `test: true` agent and room, never types into a real agent's DM and archives them after, as the last paragraph of that section says.
 - A change to how agents write is done only when a blind fresh session follows it (c84), and that section has the scripts.
 - The rules for a post are in "How agents should write in a room" and "Reactions and threads", and "Where reply behavior lives" maps each one to its code.
+- A doc or duty change follows "Keeping llm-wiki docs current" and "Agents own their area through duties", an owner correction of a post follows "When the owner corrects how agents write", and "Adding no rules nobody asked for" holds for every change.
 
 ## Where the chat server keeps its data
 

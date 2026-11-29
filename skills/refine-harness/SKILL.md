@@ -7,6 +7,7 @@ description: "Use when the owner gives feedback, a correction or a decision that
 
 Memory and skills both write prompts ahead of time, so the scope of a lesson decides where it goes.
 The owner set the split on 11-20 in #sw-factory-build p110: a decision about one product or scope goes to the agent's memory and its wiki page, and a general standard, above all a coding standard or a harness decision, changes a skill.
+After the routing table and the paths, the sections "Editing a skill", "Adding or removing a skill" and "How refine routes a general standard" give the steps.
 
 ## Where a lesson goes
 
