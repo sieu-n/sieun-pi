@@ -11,8 +11,8 @@
  * (`startTestsAfter`), so the relay restart that follows the install command does not wait for the tests. It writes
  * <release folder>/test-reds.json, with "done": false while the tests run, and one line per release to
  * ~/work/pi-host-release-tests/last.jsonl. Its log ends with each test file the range broke, with its failing test and the commit that
- * last changed it, each file that is red on the release before too, each file that passed alone, and
- * "release-<sha7> is live, with N red test file(s)". It exits 0 whatever the tests say.
+ * last changed it, each file that is red on the release before too, each file that flaked, each file that passed alone, and
+ * "release-<sha7> is live, with N red test file(s) and M that flaked". It exits 0 whatever the tests say.
  *
  * A first install has no range and runs none. macOS runs none: the Mac installs a commit us-metal02 tested, 9 Linux-only tests failed
  * there on 10-21, and test runs stay off the owner's Mac (AGENTS.md rule 6).
@@ -66,7 +66,7 @@ export async function testsAfter(repo, release, before, journal = join(homedir()
   try {
     const run = changedTestRun(repo, release, before, sha, testEnv(root));
     const reds = await recordTestReds({ ...run, file: join(release, "test-reds.json"), journal, sha, base: run.baseline?.sha ?? null });
-    process.stderr.write(`${basename(release)} is live, with ${reds.failedAlone.length} red test file(s)\n`);
+    process.stderr.write(`${basename(release)} is live, with ${reds.failedAlone.length} red test file(s) and ${reds.flaked.length} that flaked\n`);
     return reds;
   } finally {
     rmSync(root, { recursive: true, force: true });
