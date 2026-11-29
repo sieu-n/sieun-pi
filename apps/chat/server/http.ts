@@ -547,6 +547,11 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       }),
       route("GET", `/api/${scope}/:id/agents`, async (_r, p) => ({ agents: app.boards.chatAgents(p.id!) })),
       route("GET", `/api/${scope}/:id/duties`, async (_r, p) => ({ duties: app.boards.duties(p.id!) })),
+      route("GET", `/api/${scope}/:id/duties/:duty`, async (_r, p) => {
+        const duty = app.boards.duty(p.id!, p.duty!);
+        if (!duty) throw new NotFound(`No duty ${p.duty} on ${p.id}; GET /api/${scope}/${p.id}/duties lists its duties.`);
+        return { duty };
+      }),
       route("POST", `/api/${scope}/:id/duties`, async (_r, p, _q, body) => {
         const action = dutyAction(await body());
         if (!app.boards.has(p.id!)) throw new NotFound(`No agent or thread ${p.id}.`);

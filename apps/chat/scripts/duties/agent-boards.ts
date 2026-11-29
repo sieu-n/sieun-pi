@@ -765,10 +765,11 @@ if (isMain(import.meta.url)) {
           get<Steps>(server, `/api/agents/${agent.id}/steps`),
           get<{ agents: { lastActivityAt?: string }[] }>(server, `/api/agents/${agent.id}/agents`).then(answer => answer.agents),
         ]);
-        const stored = readJson<{ duties?: { id: string; updatedAt?: number }[] }>(join(dataDir, "agents", agent.id, "duties.json"))?.duties ?? [];
-        const pauses = Object.fromEntries(duties.filter(pausedDuty).map(row => [row.duty.id, {
-          since: stored.find(duty => duty.id === row.duty.id)?.updatedAt ?? now, ...pauseReason(row, board) ? { reason: pauseReason(row, board)! } : {},
-        }]));
+        // A pause began at the duty's last change, which only the stored duty carries (GET duties/<id>); the duties file itself is a chat.sqlite row.
+        const pauses = Object.fromEntries(await Promise.all(duties.filter(pausedDuty).map(async (row): Promise<[string, { since: number; reason?: string }]> => {
+          const stored = (await get<{ duty: { updatedAt?: number } }>(server, `/api/agents/${agent.id}/duties/${row.duty.id}`)).duty;
+          return [row.duty.id, { since: stored.updatedAt ?? now, ...pauseReason(row, board) ? { reason: pauseReason(row, board)! } : {} }];
+        })));
         // Each run that started a job, with the hand-off sigs it gave: from the record since 11-26, else from its precheck output.
         const handOffJobs = Object.fromEntries(duties.map(row => [row.duty.id, row.runs.filter(run => run.job).map(run => {
           const slices = run.flagged ?? (run.detail?.endsWith(".json") && existsSync(run.detail) ? readJson<{ flagged?: { handOff?: true; sig?: string }[] }>(run.detail)?.flagged : undefined) ?? [];

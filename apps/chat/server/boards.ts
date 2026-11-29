@@ -802,6 +802,14 @@ export class Boards {
     });
   }
 
+  /**
+   * One duty as stored, with the `precheck`, `onMiss` and `updatedAt` that `duties` leaves out of its rows: the object a `set` takes back.
+   * A script or an agent reads it here, since the duties file is a chat.sqlite row whose JSON export stops a week after the move.
+   */
+  duty(id: string, dutyId: string): Duty | undefined {
+    return this.peek(this.chatId(id))?.duties.find(duty => duty.id === dutyId);
+  }
+
   /** Whether an id names an agent, a thread or a root chat this server knows, so a duty is never filed under a typo. */
   has(id: string): boolean {
     const chat = this.chatId(id);

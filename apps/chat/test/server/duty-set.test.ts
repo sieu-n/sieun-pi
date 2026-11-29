@@ -52,6 +52,13 @@ test("a set adds the duty to a fresh agent, daily at a free minute of the high m
   assert.ok(minute >= MORNING_BANDS.high[0] && minute <= MORNING_BANDS.high[1], `${minute} is outside the high band`);
 });
 
+test("GET duties/<id> answers the duty as stored, with the precheck, onMiss and updatedAt its row leaves out", async () => {
+  const stored = (await s.get<{ duty: Record<string, unknown> }>(`/api/agents/${agent}/duties/d2`)).duty;
+  assert.deepEqual([stored.id, stored.name, stored.onMiss, stored.precheck], ["d2", "Probe system", definition.onMiss, definition.precheck]);
+  assert.equal(typeof stored.updatedAt, "number");
+  assert.equal((await s.send("GET", `/api/agents/${agent}/duties/d9`)).status, 404);
+});
+
 test("a second set with the same name updates the duty and keeps its id, runs and run count", async () => {
   const ran = await s.send("POST", `/api/agents/${agent}/duties`, { action: "run", duty: "d2" });
   assert.equal(ran.status, 200);

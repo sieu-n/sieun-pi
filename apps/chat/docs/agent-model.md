@@ -102,7 +102,7 @@ classDiagram
 
 | Thing | What it is | Who stores it | Example |
 |---|---|---|---|
-| Agent | A template with a responsibility. It has no transcript of its own. | The agent folder on its host, plus a row in the chat server's `agents.json` | `ag_vent`, home `/Users/sieunpark/Documents/Github/auto-sns-agent`, on us-metal02 |
+| Agent | A template with a responsibility. It has no transcript of its own. | The agent folder on its host, plus a row in the chat server's `agents_agents` table (chat.sqlite) | `ag_vent`, home `/Users/sieunpark/Documents/Github/auto-sns-agent`, on us-metal02 |
 | Room | A conversation of people and agents. | The chat server | `dm_vent`, `ch_cutover`, `so_relay-protocol` |
 | Comm thread | That agent's local context in that room. It reads the room's posts as inputs and speaks with `tell_owner`. | pi-host on the agent's host, one durable thread file | "vent · DM" |
 | Work thread | Where the agent works: the main thread, its subagents and its jobs. | pi-host on the agent's host | "vent", the existing thread |
@@ -247,7 +247,7 @@ Phase 3 is built this way. The agent folder lives on the agent's host, at `~/.pi
 | `memory-ideal.json` | The agent's memory row: the entries its store must hold, each with the words a right entry holds and an example, 3 recall questions, what the store must not hold, and a `changes` list (`scripts/duties/memory-ideal.ts`) | agent factory on the agent's first day, then the agent itself, in the review that changes the fact | no thread; the agent's Area review precheck and agent factory's d3 "Agent memory" read the store against it, and the agent runs `node scripts/duties/memory-ideal.ts --agent <slug>` after it changes memory |
 | `working-memory.md` | What the agent knows now across its rooms: what it works on and for which post, what waits on whom, the owner's latest asks and decisions, and what comes next. Step status stays on the board. | the agent's work thread, after each turn that changed it, and the owner on the Brief tab (`PUT /api/agents/:id/working-memory`) | every thread of the agent and every job inside one, in full, as the `working` section |
 
-The agent record stays in the chat server's `agents.json`. An `agent.json` on the box waits for phase 6, when the relay needs it there.
+The agent record stays in the chat server's chat.sqlite, table `agents_agents`. An `agent.json` on the box waits for phase 6, when the relay needs it there.
 
 ### Memory is Prime's harness store, not a second system
 
@@ -357,7 +357,7 @@ The chat server dials `ws://<box>:7791/v2/agents` with the box's bearer token fr
 | A chat listed under Solo today | The same as a DM when it has a name: an agent with a DM room. An untitled chat ("New thread", "Untitled" or no name) becomes no agent and has no sidebar row. |
 | A job (`<thread>:<n>`) or a root job with a parent | A job of that agent. Duty threads are the agent's jobs, with kind `duty`. |
 | `chat.board` doc per chat | The `chat.board` doc of the agent's work thread, so the board did not move. Ids stay, so p12 and t4 keep working. |
-| `boards/<chat>/duties.json`, check-in, wakes | Under the chat server's `agents/<id>/`. Wakes fire from the chat server's `server/wakes.ts`, and a wake's shell check runs on the agent's box through the relay's `check` op. |
+| `boards/<chat>/duties.json`, check-in, wakes | In chat.sqlite, tables `duties_files` and `wakes`; the precheck run files stay under the chat server's `agents/<id>/duties/`. Wakes fire from the chat server's `server/wakes.ts`, and a wake's shell check runs on the agent's box through the relay's `check` op. |
 | Channel members (thread ids) | Agent ids. The thread-id-to-agent map is kept, so old links `#/c/<thread id>` open the agent's DM. |
 | A channel mention | A delivery to that agent's comm thread for the channel. Until phase 4, it goes to the work thread as today. A mention of an agent that is not a member reaches its comm thread for the channel too, made on demand, and its answer lands in the channel without adding it as a member. |
 
