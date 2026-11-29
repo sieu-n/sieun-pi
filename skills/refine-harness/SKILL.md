@@ -43,6 +43,8 @@ A global prompt note is never the place for a general standard, because a note r
 ## Editing a skill
 
 1. Find the skill that owns the area and read it in full, so the rule lands in its section.
+   In a skill, an AGENTS.md, a CLAUDE.md or a brief, put the rules that break something when missed first, then the map of the area, then pointers to other files, and when a rule must sit past the first 6,000 characters, name its section in the file's first paragraph.
+   A fresh agent reads a long file only through its first 6,000 to 9,000 characters: in the p432 blind runs of 11-29 agents piped a 45,000 character skill through `head -c 6000`, the agent of run 7 never reached a landing page rule deep in it, and the agent of run 8 reached it only after the first paragraph named its section (`~/work/p432-ui-section-rule/runs.json`).
 2. Make the smallest change, usually one numbered line with the owner's words and the post or correction id. Never make a new skill for one rule (c99).
 3. Change code defaults and tool text first when they carry the behavior, and the skill second (c130).
 4. Commit only your file with `git commit -m "<what agents now do>" -- skills/<name>/SKILL.md` in the one checkout, then push to `main`.

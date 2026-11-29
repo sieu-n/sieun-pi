@@ -9,6 +9,13 @@ sw factory is the Slack-like app on :5184, `apps/chat` in sieun-pi, over pi-host
 The Prime agent chat on :5182 is its older sibling, `legacy/prime/user-history`.
 Each agent has one comm thread per room that talks there, and a work thread that does the work (`apps/chat/docs/agent-model.md`).
 
+Read this whole file before you change sw factory or how agents write, because on 11-29 fresh agents read a 45,000 character skill only through its first 6,000 characters (p432 blind runs), and these rules sit far below that.
+
+- Only agent factory's work thread runs `scripts/install-pi-host-box.mjs`, and any other thread sends it the pushed sha, as step 2 of "A behavior change is done when a blind fresh session behaves" says.
+- A walk on live :5184 that needs an owner send makes its own `test: true` agent and room, never types into a real agent's DM and archives them after, as the last paragraph of that section says.
+- A change to how agents write is done only when a blind fresh session follows it (c84), and that section has the scripts.
+- The rules for a post are in "How agents should write in a room" and "Reactions and threads", and "Where reply behavior lives" maps each one to its code.
+
 ## Where the chat server keeps its data
 
 The chat server's data dir is `~/.pi/agent/chat` on us-metal02.
