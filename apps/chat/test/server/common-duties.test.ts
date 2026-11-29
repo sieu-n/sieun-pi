@@ -10,7 +10,7 @@ import type { AgentSummary, CheckInView, DutyRow } from "../../web/src/lib/api/t
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AREA_REVIEW_NAME, areaReviewDuty, areaReviewUpdate, BOARD_PUSH_EVERY_MS, hostCwd, liveAppDir, MEMORY_KEEP } from "../../server/common-duties.ts";
+import { AREA_REVIEW_NAME, areaReviewDuty, areaReviewUpdate, BOARD_PUSH_EVERY_MS, hostCwd, hostFolder, liveAppDir, MEMORY_KEEP } from "../../server/common-duties.ts";
 import { areaReview, reviewOf } from "../../scripts/duties/area-review.ts";
 import { hostAwayOf, judge } from "../../web/src/lib/api/shared/chat-duties.ts";
 import { start, type Running } from "./helpers.ts";
@@ -64,6 +64,10 @@ test("the duty runs where the chat host keeps the agent's project: a metal agent
     assert.equal(mac.precheck.cwd, repo);
     assert.equal(hostCwd("/Users/sieunpark/Documents/Github/nothing-here", "/app", home), "/app");
     assert.equal(hostCwd(undefined, "/app", home), "/app");
+    // A duty job starts in the same folder (boards.ts): the agent's home here, a Mac home's copy, and none for a folder this box lacks.
+    assert.equal(hostFolder(repo, home), repo);
+    assert.equal(hostFolder("/Users/sieunpark/Documents/Github/auto-sns-agent", home), repo);
+    assert.equal(hostFolder("/Users/sieunpark/Documents/Github/nothing-here", home), undefined);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

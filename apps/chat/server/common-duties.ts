@@ -37,10 +37,15 @@ export function liveAppDir(dir = resolve(import.meta.dirname, "..")): string {
  * folder with no copy here falls back to the apps/chat folder.
  */
 export function hostCwd(cwd: string | undefined, appDir: string, home = homedir()): string {
-  if (!cwd) return appDir;
+  const here = cwd ? hostFolder(cwd, home) : undefined;
+  return here === undefined ? appDir : here === cwd ? realpathSync(cwd) : here;
+}
+
+/** The folder on this box that is the agent folder `cwd`: its copy under this box's home for a Mac path, itself when it exists here, else none. */
+export function hostFolder(cwd: string, home = homedir()): string | undefined {
   const mac = /^\/Users\/[^/]+\/(.+)$/.exec(cwd);
   if (mac && existsSync(join(home, mac[1]!))) return join(home, mac[1]!);
-  return existsSync(cwd) ? realpathSync(cwd) : appDir;
+  return existsSync(cwd) ? cwd : undefined;
 }
 
 /**

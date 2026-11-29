@@ -117,8 +117,8 @@ export interface AwayBox { box: string; seenAt?: Ms | undefined }
 /** One box agents can run on, as `GET /api/agent-hosts` lists it; `since` is when its link last changed state. */
 export interface AgentHost {
   box: string; label: string; self: boolean; state: AgentHostState; since?: Ms;
-  /** The box's home folder and project checkouts, the default first, once its relay said hello. */
-  home?: string; projects?: string[];
+  /** The box's home folder and project checkouts, once its relay said hello, and the checkout most of its real agents run in, when any does. */
+  home?: string; projects?: string[]; usualProject?: string;
 }
 export interface AgentHostList { hosts: AgentHost[] }
 
@@ -600,8 +600,9 @@ export interface RoomPatch {
 export interface ConversationPatch { name?: string; archived?: boolean; model?: string; thinkingLevel?: ThinkingLevel; cwd?: string; test?: true }
 
 /**
- * `GET /api/projects`: the project checkouts on this box a new agent can run in and the home folder the server refuses. `default` is null
- * on the live server, where the maker of an agent names its folder.
+ * `GET /api/projects`: the project checkouts on this box a new agent can run in and the home folder the server refuses. `default` is the
+ * folder the Create agent dialog starts on: the one most real agents of the box run in, and null on the live server when none runs in a
+ * listed folder. `POST /api/agents` has no default there: a real agent names its folder.
  */
 export interface ProjectFolder { path: string; name: string }
 export interface ProjectList { projects: ProjectFolder[]; default: string | null; home: string }

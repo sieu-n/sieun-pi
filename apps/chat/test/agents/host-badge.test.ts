@@ -83,4 +83,6 @@ test("another box offers the project folders its host row names", () => {
     home: "/Users/sieun",
   });
   assert.deepEqual(hostProjects({ ...mac, projects: undefined }), { projects: [], default: "/Users/sieun", home: "/Users/sieun" });
+  // The form starts on the folder most of that box's agents run in, when its row names one.
+  assert.equal(hostProjects({ ...mac, usualProject: "/Users/sieun/src/auto-sns-agent" }).default, "/Users/sieun/src/auto-sns-agent");
 });

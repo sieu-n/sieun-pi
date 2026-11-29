@@ -71,7 +71,7 @@ export function hostProjects(host: AgentHost): ProjectList {
   const paths = host.projects ?? [];
   return {
     projects: paths.map((path) => ({ path, name: path.split("/").filter(Boolean).at(-1) ?? path })),
-    default: paths[0] ?? host.home ?? null,
+    default: host.usualProject ?? paths[0] ?? host.home ?? null,
     home: host.home ?? "",
   };
 }

@@ -1,8 +1,9 @@
 /**
  * Project folders: the checkouts an agent can run in. A thread's cwd picks the AGENTS.md chain, skills and rules Prime's prompt loads
  * (packages/pi-host/src/durable/prime-prompt.ts), so a thread in the home folder runs with no project's rules. The list is `Config.projects`,
- * kept to the folders that exist on this box. The maker of a new agent names its folder; only a server with `Config.projectDefault`, the
- * fixture, has a default one, the first.
+ * kept to the folders that exist on this box. The maker of a new agent names its folder: the API refuses a real agent with none, and only
+ * a server with `Config.projectDefault`, the fixture, falls back to the first. The Create agent dialog starts on the folder most real
+ * agents of the box run in (`usualProject`, `App.projects`), which the owner sees and can change.
  */
 import { existsSync, statSync } from "node:fs";
 import { basename, isAbsolute, relative, resolve } from "node:path";
@@ -25,6 +26,16 @@ export function projectList(config: Pick<Config, "projects" | "home" | "projectD
     .filter(path => isFolder(path) && !isNoProject(path, config.home))
     .map(path => ({ path, name: basename(path) }));
   return { projects, default: config.projectDefault === "first" ? projects[0]?.path ?? null : null, home: resolve(config.home) };
+}
+
+/**
+ * The folder of `folders` that most of `homes`, the homes of a box's real agents, name: what the Create agent dialog starts on, so the
+ * owner's name-then-Create makes an agent where nearly all of them work. A tie goes to the folder listed first; none when no agent runs in
+ * a listed folder.
+ */
+export function usualProject(folders: readonly string[], homes: readonly string[]): string | undefined {
+  const count = (folder: string) => homes.filter(home => home === folder).length;
+  return folders.reduce<string | undefined>((best, folder) => (count(folder) > (best === undefined ? 0 : count(best)) ? folder : best), undefined);
 }
 
 /** The refusal of a new thread whose maker named no folder, with the folders `listed` on its box. */

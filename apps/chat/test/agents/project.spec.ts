@@ -53,11 +53,11 @@ test("a new agent runs in the project picked in the dialog, and its panel moves 
   }
 });
 
-test("where the server has no default project, the dialog asks for a pick and makes the agent in the picked folder", async ({ page, request }) => {
+test("where no agent runs in a listed folder yet, the dialog asks for a pick and makes the agent in the picked folder", async ({ page, request }) => {
   const list = (await (await request.get("/api/projects")).json()) as Projects;
   test.skip(list.projects.length < 2, "needs two project folders on this server");
   const second = list.projects[1]!;
-  // The live server answers default null (server/projects.ts); the fixture has a default, so the page gets the live answer here.
+  // A live server answers default null until one of its agents runs in a listed folder (server/projects.ts); the fixture has a default.
   await page.route("**/api/projects", (route) => route.fulfill({ json: { ...list, default: null } }));
 
   await openAgents(page);

@@ -55,8 +55,7 @@
   function pickHost(next: string) {
     touched = true;
     host = next;
-    // Another box's first folder is a default only where this server has one (`ProjectList.default`): the live server has none.
-    cwd = projects?.default ? (folders?.default ?? "") : "";
+    cwd = folders?.default ?? "";
   }
 
   $effect(() => {

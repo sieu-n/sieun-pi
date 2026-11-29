@@ -26,7 +26,7 @@ import { dutyCard, judgedRun, keepRuns, missStreak } from "../web/src/lib/api/sh
 import type { ChatAgent } from "../web/src/lib/api/shared/types.ts";
 import { threadModel, type Agents } from "./agents.ts";
 import { agentFolderDir } from "./agent-folder.ts";
-import { BOARD_PUSH_EVERY_MS } from "./common-duties.ts";
+import { BOARD_PUSH_EVERY_MS, hostFolder } from "./common-duties.ts";
 import { checkInDetail, checkInIdle, checkInJobBrief, checkInMeasure, checkInJobName, checkInPrecheck, checkInPrompt, datedName, planEveryMs, planHasOpenStep } from "./check-in-job.ts";
 import { isHostAway, type DurableThread, type Host } from "./host/types.ts";
 import { readJson, type Store } from "./store.ts";
@@ -1019,7 +1019,9 @@ export class Boards {
       // The duty job works in its agent's home, as each job the agent starts does, so it reads the AGENTS.md chain of the repo it fixes;
       // its brief names the precheck's folder (`dutyJobBrief`). Until 11-30 it worked where its precheck ran, which for all 9 duties of
       // API portal was sieun-pi or the :5182 release folder, so a job on its portal UI duty read none of the app repo's rules (p442).
-      const cwd = this.threads.thread(thread)?.cwd || duty.precheck.cwd;
+      // The job's thread is made on this box, so an agent of another box works in this box's copy of its home (`hostFolder`).
+      const home = this.threads.thread(thread)?.cwd;
+      const cwd = (home && hostFolder(home)) || duty.precheck.cwd;
       // A run resumed after a stop that came after its job was made submits to that job, and the request id lands the brief once.
       const kept = this.file(chat).starts?.[dutyId];
       const made = resume?.job ?? (kept?.run === record.at ? kept.job : undefined);

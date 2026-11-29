@@ -20,7 +20,7 @@
   $effect(() => {
     if (value && !known.some((p) => p.path === value)) other = true;
   });
-  /** No folder yet: the list has no default (`ProjectList.default`), so the first row asks for a pick and cannot be picked itself. */
+  /** No folder yet: the list has no default, as on a box where no agent runs in a listed folder, so the first row asks for a pick. */
   const unpicked = $derived(!other && !value);
   const options = $derived([
     ...(unpicked ? [{ value: NONE, label: "Pick a folder…", disabled: true }] : []),

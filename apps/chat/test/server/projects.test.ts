@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import type { AgentConfig, AgentSummary, ProjectList } from "../../web/src/lib/api/types.ts";
+import { usualProject } from "../../server/projects.ts";
 import { FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
 import { start, type Running } from "./helpers.ts";
 
@@ -111,11 +112,39 @@ test("a root job filed under an agent runs in that agent's home when it names no
   assert.equal(await cwdOf(job.body.thread), work("crawler"));
 });
 
+test("the Create agent dialog starts on the folder most real agents run in, and a tie or no agent goes to the first listed", async () => {
+  assert.equal(usualProject(["/a", "/b"], ["/b", "/a", "/b", "/elsewhere"]), "/b");
+  assert.equal(usualProject(["/a", "/b"], ["/a", "/b"]), "/a");
+  assert.equal(usualProject(["/a", "/b"], ["/elsewhere"]), undefined);
+
+  const real = async () => (await s.get<AgentSummary[]>("/api/agents")).filter(a => a.kind === "chat" && !a.archived).map(a => a.home!);
+  const folders = [work("harness"), work("crawler")];
+  const lead = (homes: string[]) => homes.filter(home => home === folders[0]).length - homes.filter(home => home === folders[1]).length;
+  // Walk agents do not count, however many run in a folder.
+  const before = await real();
+  for (let i = 0; i <= Math.max(0, lead(before)); i += 1) await s.send("POST", "/api/agents", { name: `walk in crawler ${i}`, cwd: work("crawler"), test: true });
+  assert.equal((await s.get<ProjectList>("/api/projects")).default, usualProject(folders, before) ?? work("harness"));
+  // Real agents do: one more in crawler than in harness moves the start folder there.
+  for (let i = 0; i <= Math.max(0, lead(before)); i += 1) await s.send("POST", "/api/agents", { name: `works in crawler ${i}`, cwd: work("crawler") });
+  assert.equal((await s.get<ProjectList>("/api/projects")).default, work("crawler"));
+
+  // With no server default and no agent in a listed folder there is no start folder, and the dialog asks for a pick.
+  const config = s.app.config as { projectDefault?: "first"; projects: string[] };
+  const listed = config.projects;
+  delete config.projectDefault;
+  config.projects = [join(s.app.config.dataDir, "agent-folders")];
+  try {
+    assert.equal((await s.get<ProjectList>("/api/projects")).default, null);
+  } finally {
+    config.projectDefault = "first";
+    config.projects = listed;
+  }
+});
+
 test("a server with no default project refuses a real agent that names no folder, and gives a test agent the first one", async () => {
   const config = s.app.config as { projectDefault?: "first" };
   delete config.projectDefault;
   try {
-    assert.equal((await s.get<ProjectList>("/api/projects")).default, null);
     const before = (await s.host.threads()).length;
     const refused = await s.send<{ error: string }>("POST", "/api/agents", { name: "no folder named, live" });
     assert.equal(refused.status, 400, JSON.stringify(refused.body));
