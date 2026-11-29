@@ -472,12 +472,69 @@ export const UI_RULE_LINE = "- c48 This job reads as UI work, so before you desi
  * fix that ... also frontend design skill please". Of the 2,782 job briefs in us-metal02's session artifacts on 10-20, 5 get the line.
  * Since 10-28 the brief must also name the page shape and a shot beside its reference app: the c78 clean room's run5 chat named the skill and the
  * shared components, but its job brief named neither, after the owner's "why is 5180 one broken?" on 10-27.
+ * Since 11-30 a brief for UI work in another app of that repo, such as the API portal or a landing page, gets APP_UI_RULE_LINE (`appUiWork`).
  */
 export function uiRuleLine(brief: string): string | null {
+  if (appUiWork(brief)) return NAMES_DESIGN_SKILL.test(brief) && NAMES_STYLE_PAGE.test(brief) ? null : APP_UI_RULE_LINE;
   if (!UI_SURFACE.test(brief) || !UI_WORK.test(brief)) return null;
   if (CHAT_WEB_SURFACE.test(brief) && !AUTO_SNS_APP.test(brief)) return null;
   const named = NAMES_DESIGN_SKILL.test(brief) && NAMES_SHARED_COMPONENTS.test(brief) && NAMES_SHAPE.test(brief) && NAMES_SIDE_SHOT.test(brief);
   return named ? null : UI_RULE_LINE;
+}
+
+/**
+ * An auto-sns-agent app with pages, other than the 5180 sandbox and the search app the 5180 line names: its folder, its dev port (also behind
+ * the tailnet proxy, 15175) or a landing page. "API portal" in words is left out, since it is also an agent's name: with it the replay below
+ * gave the line to 4 more agent factory jobs about that agent's prompts.
+ */
+const OTHER_APP_UI = /apps\/(?:api-portal|admin|blog)\b|(?<![\d.])[12]?517[57]\b|\blanding page\b/i;
+/**
+ * The kinds of word a brief for UI work uses, one pattern per kind, so a brief counts once per kind however often it says "sidebar".
+ * A word alone is weak: 354 of 592 other agents' job briefs say "page" and 82 say "design", so `appUiWork` asks for three kinds.
+ */
+const UI_WORDS: readonly RegExp[] = [
+  /\b(?:redesign\w*|restyl\w*|styling)\b/i,
+  /\b(?:layouts?|spacing|padding)\b/i,
+  /\b(?:sidebars?|top ?bars?)\b/i,
+  /\b(?:UI|UX)\b/,
+  /\bcomponents?\b|\.svelte\b/i,
+  /\b(?:buttons?|icons?|pickers?)\b/i,
+  /\bmock(?:s|ups?)?\b/i,
+  /packages\/ui\b|@virev\/ui\b|\$lib\/ui\b/i,
+  /\bempty states?\b/i,
+  /\bscreenshots?\b/i,
+  /\bdesign(?:s|ed|ing)?\b/i,
+  /\b(?:landing page|hero|cta)\b/i,
+  /\b(?:themes?|dark mode|light and dark|typography|fonts?|css|tailwind)\b/i,
+  /\b(?:viewport|mobile|responsive)\b/i,
+];
+const APP_UI_KINDS = 3;
+const NAMES_STYLE_PAGE = /\/dev\/design\b/;
+/**
+ * The c48 line for UI work in an app the 5180 line does not name. It gives the style page's public address beside localhost:5180, which has
+ * no listener on us-metal02, and the compare target as the brief's reference or the real app, where the 5180 line names Inbox and
+ * Connections: 0 of API portal's 43 UI jobs before p48 opened the style page, and its MCP page was one clause of a job with six other
+ * deliverables that three jobs edited in 2.5 h (~/work/designer-question/findings.md rows 3 and 10).
+ */
+export const APP_UI_RULE_LINE = "- c48 This job reads as UI work in a repo app, so before you plan, design or change a page, section or component read " +
+  "auto-sns-agent's frontend-implementation skill to its end (run `node scripts/skills/read-skill.mjs workflows/frontend-implementation` in the " +
+  "auto-sns-agent checkout, ~/Documents/Github/auto-sns-agent). It holds the four checks before a page is done, the design rules and the shared " +
+  "@virev/ui and $lib/ui components to reuse (c78). Open the style page first, http://localhost:5180/dev/design/guidelines, or " +
+  "https://demo.virev.ai/dev/design/guidelines when that port has no listener. Each page or section gets its own builder, never one clause of a job " +
+  "with other deliverables (c140, c141, c223). Each builder takes a shot of its page beside the reference the brief names, or beside the same kind of " +
+  "page in the real app (virev.ai), opens both and fixes what differs before it reports. Keep each page compact with no gray, padded or boxed tables " +
+  "or containers, and name that skill in the brief of every builder you start.";
+/**
+ * Whether a brief asks for UI work in an auto-sns-agent app that the 5180 line above does not name: it names such an app (`OTHER_APP_UI`) and
+ * uses three or more kinds of UI word. On 11-30 the owner wrote of API portal's MCP page "it's absolute slop" and asked "why does he suck so
+ * bad at design?" (#1128-api-portal-v2-dev p48, mx210zk0): `uiRuleLine` matched 17 of that agent's 46 UI job briefs by the search app's name
+ * and none of its MCP or landing briefs. A replay over the 710 job briefs of 16 agents from 11-27 to 11-30 (~/work/p443-ui-line/replay.mjs)
+ * gives the line to 49 of API portal's 51 UI briefs, its 12 MCP, landing and topbar briefs among them, and to no backend brief of the 15 other
+ * agents. Two kinds instead of three would add three of its wiki page writers, a price table refresh and a land reliability count. A brief that
+ * names both the skill and the style page already holds what the line says.
+ */
+function appUiWork(brief: string): boolean {
+  return OTHER_APP_UI.test(brief) && UI_WORDS.filter(kind => kind.test(brief)).length >= APP_UI_KINDS;
 }
 
 /** A brief about sieun-pi's chat web client (apps/chat/web, served on :5184 and :5185 in dev), which keeps its own shared parts in web/src/lib/ui. */

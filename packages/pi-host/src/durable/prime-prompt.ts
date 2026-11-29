@@ -50,7 +50,7 @@ export const TOOLS: Record<PromptTools, { root: string[]; child: string[] }> = {
 
 /** Section keys in the order they render. `preamble` stays first and keeps its old key, so a thread from before keeps its order. */
 export const PRIME_SECTIONS = ["preamble", "delegation", "mcp", "guidance", "context", "skills"] as const;
-export const EXTRA_SECTIONS = ["rules", "harness", "corrections", "writing"] as const;
+export const EXTRA_SECTIONS = ["repo-skills", "rules", "harness", "corrections", "writing"] as const;
 export type PromptKey = (typeof PRIME_SECTIONS)[number] | (typeof EXTRA_SECTIONS)[number];
 /**
  * Sections that keep the text a conversation first got, as Prime pins them: the chat brief (`pinnedBrief`), the corrections block and the
@@ -92,6 +92,8 @@ export interface PrimePromptInput {
   skip?: ReadonlySet<PromptKey>;
   /** The input of the turn the digest goes with, which ranks its entries as Prime's digest at that turn does. */
   query?: string;
+  /** A job's task, the first input of its conversation, which picks the brief-dependent lines of its corrections block (`jobLedgerPrompt`). */
+  task?: string;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -103,6 +105,7 @@ interface Skill { name: string; filePath: string; disableModelInvocation?: boole
 interface PrimeModules {
   buildSystemPrompt(options: Record<string, unknown>): string;
   formatSkillsForPrompt(skills: Skill[]): string;
+  loadSkillsFromDir(options: { dir: string; source: string }): { skills: Skill[] };
   DefaultResourceLoader: new (options: Record<string, unknown>) => { reload(): Promise<void>; getSkills(): { skills: Skill[] }; getAgentsFiles(): { agentsFiles: ContextFile[] } };
 }
 let modules: Promise<PrimeModules> | undefined;
@@ -143,7 +146,37 @@ export function chatDataDir(agentDir: string, env: NodeJS.ProcessEnv = process.e
 // ---------------------------------------------------------------------------------------------------------------------------
 // Skills and context files, loaded by Prime's resource loader and kept until one of the files it read changes.
 
-interface Resources { skills: Skill[]; contextFiles: ContextFile[]; mcpServers: string[]; writing?: ContextFile }
+interface Resources { skills: Skill[]; repoSkills: Skill[]; contextFiles: ContextFile[]; mcpServers: string[]; writing?: ContextFile }
+
+/** Each `.agents/skills` folder from the cwd up to its git root, nearest first: the folders Prime's loader takes a repo's skills from. */
+function repoSkillDirs(cwd: string): string[] {
+  const dirs: string[] = [];
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    dirs.push(join(dir, ".agents", "skills"));
+    if (existsSync(join(dir, ".git"))) return dirs.filter(path => existsSync(path));
+    if (dirname(dir) === dir) return existsSync(dirs[0]!) ? [dirs[0]!] : [];
+  }
+}
+
+/**
+ * The cwd repo's skills that Prime's loader left out of `listed`, which happens when the repo's own Prime settings hide them:
+ * auto-sns-agent's `.prime/agent/settings.json` has held `"!../../.agents/skills/**"` since 2fc6257458 (10-15), so none of its 19 skills
+ * reached a pi thread's list. Of API portal's 51 UI job prompts from 11-27 to 11-30, 0 listed a repo skill, and in
+ * the p432 blind runs 0 of 3 fresh agents at home in that repo opened a repo skill on a plan ask (~/work/designer-question/B.md).
+ */
+function unlistedRepoSkills(prime: PrimeModules, cwd: string, listed: readonly Skill[]): Skill[] {
+  const names = new Set(listed.map(skill => skill.name));
+  const paths = new Set(listed.map(skill => skill.filePath));
+  const out: Skill[] = [];
+  for (const dir of repoSkillDirs(cwd)) {
+    for (const skill of prime.loadSkillsFromDir({ dir, source: "project" }).skills) {
+      if (skill.disableModelInvocation || names.has(skill.name) || paths.has(skill.filePath)) continue;
+      names.add(skill.name);
+      out.push(skill);
+    }
+  }
+  return out;
+}
 
 /**
  * Prime runs as a Bun binary, whose readdir returns entries in directory order, while Node's sorts them by name. Prime's
@@ -195,7 +228,7 @@ export function inDirectoryOrder<T extends { filePath: string }>(skills: readonl
 
 /** Every file whose change would change the loaded resources: settings, the skill folders and files, and each AGENTS.md candidate. */
 function watchedPaths(agentDir: string, cwd: string, bundled: string, skills: readonly Skill[]): string[] {
-  const paths = [join(agentDir, "settings.json"), join(agentDir, "skills"), bundled, join(cwd, ".prime"), join(cwd, ".agents"), join(homedir(), ".agents", "skills")];
+  const paths = [join(agentDir, "settings.json"), join(agentDir, "skills"), bundled, join(cwd, ".prime"), join(cwd, ".agents"), join(homedir(), ".agents", "skills"), ...repoSkillDirs(cwd)];
   for (const skill of skills) paths.push(skill.filePath, dirname(skill.filePath));
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
     for (const name of ["AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"]) paths.push(join(dir, name));
@@ -224,8 +257,9 @@ export async function primeResources(agentDir: string, cwd: string, bundled: str
   await loader.reload();
   const skills = inDirectoryOrder(loader.getSkills().skills, [join(agentDir, "skills"), bundled, join(homedir(), ".agents", "skills"), join(cwd, ".agents", "skills"), join(cwd, ".prime", "skills")]);
   const writing = writingStandard(skills);
-  const resources: Resources = { skills, contextFiles: withFolderFiles(loader.getAgentsFiles().agentsFiles), mcpServers: mcpServers(agentDir), ...(writing ? { writing } : {}) };
-  const paths = watchedPaths(agentDir, cwd, bundled, skills);
+  const repoSkills = unlistedRepoSkills(prime, cwd, skills);
+  const resources: Resources = { skills, repoSkills, contextFiles: withFolderFiles(loader.getAgentsFiles().agentsFiles), mcpServers: mcpServers(agentDir), ...(writing ? { writing } : {}) };
+  const paths = watchedPaths(agentDir, cwd, bundled, [...skills, ...repoSkills]);
   loaded.set(key, { paths, stamp: stampOf(paths), resources });
   return resources;
 }
@@ -278,7 +312,20 @@ export async function primePromptParts(input: PrimePromptInput): Promise<PromptP
   const full = prime.buildSystemPrompt(options);
   const parts = splitParts(prime, options, full, tools);
   if (input.primeOnly) return parts;
-  return [...parts, ...await extraParts(input, tools, resources)];
+  return [...parts, ...await extraParts(input, tools, resources, prime)];
+}
+
+/**
+ * The `repo-skills` section: the cwd repo's skills that Prime's list lacks, as Prime's own formatter lists a skill, under a line that
+ * says whose they are. A Prime chat in the same repo does not get it (docs/prime-pi-prompt-parity.md lists the difference).
+ */
+export function repoSkillsSection(prime: Pick<PrimeModules, "formatSkillsForPrompt">, skills: readonly Skill[]): string | undefined {
+  const formatted = prime.formatSkillsForPrompt([...skills]);
+  const at = formatted.indexOf("<available_skills>");
+  if (at < 0) return undefined;
+  const root = dirname(skills[0]!.filePath).replace(/\/\.agents\/skills(?:\/.*)?$/, "");
+  return `# Repo skills\n\nThe skills of the repo at ${root}, listed like the skills above. Open the one whose description matches the task before you plan or build, ` +
+    `and read it to its end.\n\n${formatted.slice(at)}`;
 }
 
 function splitParts(prime: PrimeModules, options: Record<string, unknown> & { skills: Skill[] }, full: string, tools: readonly string[]): PromptPart[] {
@@ -319,8 +366,11 @@ const sessionRules = (): SessionRules =>
   claudeRules ??= new SessionRules({ cellStart: () => "", cellSteps: (code, start) => [{ code, cwd: start }] }, homedir());
 
 /** The parts Prime sends as messages rather than in its system prompt, in the order they reach the model there, then the unslop skill's text. */
-async function extraParts(input: PrimePromptInput, tools: readonly string[], { skills, writing }: Resources): Promise<PromptPart[]> {
+async function extraParts(input: PrimePromptInput, tools: readonly string[], { skills, repoSkills, writing }: Resources, prime: PrimeModules): Promise<PromptPart[]> {
   const out: PromptPart[] = [];
+  // A comm thread's root opens no file, so it goes without the list.
+  const repo = input.comm || input.skip?.has("repo-skills") || repoSkills.length === 0 ? undefined : repoSkillsSection(prime, repoSkills);
+  if (repo) out.push({ key: "repo-skills", text: repo, source: "prime-agent loadSkillsFromDir and formatSkillsForPrompt over the cwd repo's .agents/skills that Prime's list lacks (Prime: absent)" });
   // claude-rules' context hook puts the cwd repo's unscoped .claude/rules first in every request.
   let rules: string | null = null;
   try {
@@ -340,7 +390,7 @@ async function extraParts(input: PrimePromptInput, tools: readonly string[], { s
   }
   // The legacy chat's corrections block, which its context hook puts in once per context.
   const ledger = input.skip?.has("corrections") ? undefined : readLedger(input.ledgerDir ?? chatDataDir(input.agentDir));
-  const corrections = ledger === undefined ? undefined : input.comm ? commLedgerPrompt(ledger) : input.depth === 0 ? ledger && ledgerPrompt(ledger, BRIEF_CORRECTIONS) : jobLedgerPrompt(ledger);
+  const corrections = ledger === undefined ? undefined : input.comm ? commLedgerPrompt(ledger) : input.depth === 0 ? ledger && ledgerPrompt(ledger, BRIEF_CORRECTIONS) : jobLedgerPrompt(ledger, input.task ?? "");
   if (corrections) out.push({ key: "corrections", text: corrections, source: "chat-corrections.ts ledgerPrompt or jobLedgerPrompt (Prime: [corrections] message)" });
   if (writing && !input.skip?.has("writing")) out.push({ key: "writing", text: writingSection(writing), source: "the unslop skill's SKILL.md without its frontmatter (Prime: only its name and description in the skills list)" });
   return out;
@@ -402,6 +452,8 @@ export interface PromptAt {
   thread?: { id: string; file: string; name: string };
   /** The input a job's digest is ranked by. */
   query?: string;
+  /** A job's task, which picks the brief-dependent lines of its corrections block. */
+  task?: string;
   /** The sections the conversation already shows; a pinned one keeps that text and is not built. */
   shown?: Partial<Record<string, unknown>>;
   /** Build the harness digest of a root conversation too, which a thread sends as a message before each turn's input rather than as a section. */
@@ -426,6 +478,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     ...(harnessDir ? { harnessDir } : {}),
     ...(at.agent ? { agent: agentName(at.agent) } : {}),
     ...(at.query ? { query: at.query } : {}),
+    ...(at.task ? { task: at.task } : {}),
     ...(brief ? { agentBrief: brief } : {}),
     depth,
     ...(comm ? { comm, brief: COMM_BRIEF } : {}),
@@ -450,14 +503,18 @@ export function primePrompt(options: PrimePromptOptions): Extension {
   const parts = async (input: PromptInput, context: Context): Promise<Map<PromptKey, string>> => {
     const thread = options.thread;
     const agent = await threadAgent(input.read, context);
-    // A job's digest is ranked by its task, the first input of its conversation, as Prime ranks a session's first digest by its first input.
-    const query = input.conversationId !== ROOT_CONVERSATION_ID && input.shown.harness === undefined ? await firstInput(thread?.harness?.(), input.conversationId, context) : undefined;
+    // A job's digest is ranked by its task, the first input of its conversation, as Prime ranks a session's first digest by its first input,
+    // and its corrections block takes the lines that task calls for, as Prime's does (`correction-delivery.ts` firstPrompt).
+    const pending = input.conversationId !== ROOT_CONVERSATION_ID && (input.shown.harness === undefined || input.shown.corrections === undefined);
+    const task = pending ? await firstInput(thread?.harness?.(), input.conversationId, context) : undefined;
+    const query = input.shown.harness === undefined ? task : undefined;
     const built = await primePromptParts(conversationPromptInput(options, {
       conversationId: input.conversationId,
       cwd: input.agent.cwd ?? (input.env as { cwd?: string } | undefined)?.cwd ?? thread?.cwd ?? process.cwd(),
       ...(thread ? { thread: { id: thread.id, file: thread.file, name: thread.name() } } : {}),
       ...(agent ? { agent } : {}),
       ...(query ? { query } : {}),
+      ...(task ? { task } : {}),
       shown: input.shown,
     }));
     return new Map(built.map(part => [part.key, part.text]));

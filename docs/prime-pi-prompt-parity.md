@@ -38,12 +38,16 @@ Bytes are from Prime chat `01a1180e` (VP of CI) at 18:05 UTC on 2026-10-28, cwd 
 | 4 | `guidance` | "# Additional Guidance": the `chat_board` tool's promptGuidelines (`CHAT_BRIEF` in `legacy/prime/user-history/src/chat-brief.ts`) and the `poteto_mode` tool's two lines, the poteto line (`personaGuideline`) and the unslop skill's text (`writingGuideline`); for a job, `jobReplyGuideline` and the same two | system prompt | 14,711 | no | identical, except that pi sends the unslop text as section 10 |
 | 5 | `context` | "# Project Context": `~/.prime/agent/AGENTS.md` (from `config/AGENTS.md`), then AGENTS.md or CLAUDE.md of the cwd and each folder above it (Prime's `loadProjectContextFiles`) | system prompt | 13,298 | no | identical, except that pi adds the CLAUDE.md beside an AGENTS.md (`context-files.ts`) |
 | 6 | `skills` | `formatSkillsForPrompt` over Prime's loaded skills: `~/.prime/agent/skills/*` (from `skills/`) and the release's bundled skills, filtered by `settings.json` | system prompt | 10,388 | no | identical |
+| 6b | `repo-skills` | none: a Prime session in a repo whose `.prime/agent/settings.json` hides its `.agents/skills` lists none of them (auto-sns-agent, since 2fc6257458 on 10-15) | absent | 0 (pi: 8,382 for auto-sns-agent's 19 skills on 11-30) | no | pi only, a wanted difference: prime-agent's `loadSkillsFromDir` over each `.agents/skills` from the cwd up to its git root, less the skills section 6 holds, in `formatSkillsForPrompt`'s list form (`repoSkillsSection`) |
 | 7 | `rules` | claude-rules (`packages/pi-claude-rules`): the cwd repo's unscoped `.claude/rules/*.md` | first user message of every request | 52,028 | no | identical text, in the system prompt |
 | 8 | `harness` | Prime's harness digest (`formatHarnessStateForPrompt` of the running release) over `~/.prime/agent/harness` merged with the session's local store | `[harness-digest]` message before a turn's input, then `[harness-digest update]` messages | 10,616 (pi before: 9,898, global only) | no | identical bytes, as a message before the turn's input, see [Harness digest](#harness-digest) |
 | 9 | `corrections` | `ledgerPrompt` over `browser-chat/corrections.json` (`chat-corrections.ts`), or `jobLedgerPrompt` for a job | `[corrections]` user message, once per context | 21,750 (Prime: 21,418) | no | same rules; pi lists the 1 correction added since that chat's snapshot |
 | 10 | `writing` | the unslop skill's `SKILL.md` without its frontmatter, from the path the skills list names (`writingStandard` in `prime-prompt.ts`) | the last guideline of section 4 since 11-22, through the same `skillBody` and `writingGuideline` in `chat-brief.ts`; before that, only the skill's name | 10,077 | no | in every conversation, since 11-21 |
 
 Sections 1 to 6 joined with a blank line are the exact string Prime's `buildSystemPrompt` returns, less the unslop guideline that pi moves to section 10.
+Section 6b follows them only in a thread or job whose cwd repo hides its skills from Prime's list, and never in a comm thread's root, which opens no file.
+The owner asked on 11-30 why API portal designs badly (#1128-api-portal-v2-dev p48): 0 of its 51 UI job prompts listed a repo skill, and in the p432 blind runs 0 of 3 fresh agents at home in auto-sns-agent opened one on a plan ask.
+A Prime chat in that repo still lists none, and dropping the `skills` line from that repo's `.prime/agent/settings.json` would give both the same list in section 6.
 Sections 7 and 9 follow them in the system prompt, because pi-durable can add text only as sections or as hooks that are not stored.
 Section 10 closes the leading system block, before its cache breakpoint, so a warm request reads it from the cache.
 Before it, a measure of 7 days on us-metal02 (`~/work/unslop-loaded/measure_reads.py`) found unslop opened before the first post, report or commit in 0 of 187 comm roots, 1 of 226 work roots and 339 of 538 jobs.
@@ -255,6 +259,7 @@ Nothing writes a thread's local store yet: pi-harness (`packages/pi-harness/src/
 
 The root conversation of a thread is a Prime chat root (depth 0, the chat brief).
 A subagent's child conversation is a chat's job: depth 1, "You are a child agent spawned by <thread name>", `jobReplyGuideline` and the poteto line, no brief and no progress-update paragraph, and `jobLedgerPrompt` for corrections.
+Its corrections block reads the job's task, the first input of its conversation (`firstInput` in `prime-prompt.ts`), as Prime's reads a job's first prompt (`correction-delivery.ts`), so a task that reads as UI work, token cost work or model compute gets the `uiRuleLine`, `chatWebRuleLine`, `tokenCostRuleLine` or `heavyComputeRuleLine` line.
 
 Three details keep the bytes equal:
 
@@ -304,7 +309,6 @@ Its brief is the chat brief with the shape rules of the tell_owner line left out
 | A child conversation gets the digest as an unranked section. | Record the child's delivery when the subagent tool, or the kernel's `rlm.spawn`, creates it, ranked by its task. |
 | Nothing writes a thread's local harness store. | Point the kernel's `RLM_HARNESS_STATE_DIR` at `threadHarnessDir` when it lands, and run pi-harness's refine after a thread's runs. |
 | A Prime update can change its digest code. | Run `node scripts/vendor-prime-harness.mjs` after a Prime install; `prime-harness.test.ts` fails on this box until the copy matches the running release. |
-| A job's corrections block misses the brief-dependent lines (`uiRuleLine`, `tokenCostRuleLine`), because a section cannot see the child's task. | Pass the task to the child through a document when the subagent tool creates it. |
 | A job's `jobReplyGuideline` names a `~/scratch/<thread>-<conversation>` folder that nothing deletes. | Delete it with the child when `rlm.delete_subagent` or the thread's archive ends it. |
 | Skill CLIs are not on pi's PATH. | Add `~/.prime/agent/kernel-venv/bin` to the PATH of `NodeExecutionEnv`, after checking each CLI runs outside the kernel. |
 | `apps/chat/server/agent-config.ts` still reports the system text as `PRIME_BASE_PROMPT`. | Point it at the builder once this lands. |
@@ -347,5 +351,11 @@ Its brief is the chat brief with the shape rules of the tell_owner line left out
 2. The Prime sections are byte for byte what prime-agent's `buildSystemPrompt` returns for the same skills, AGENTS.md files and guidelines, for a chat, a job and the `pi` profile.
 3. A thread keeps its prompt across turns with no new `pi.system` entry; a changed AGENTS.md sends only `context`, the first system message stays the same, and the pinned corrections stay; the root's system prompt holds no digest; a child conversation gets a job's prompt.
 4. `DurableThreads` with `prompt` names the thread file as the conversation log, and the digest message before the owner's words is ranked by them.
+
+`packages/pi-host/test/durable/job-brief-lines.test.ts` covers the job's task and the repo's skills:
+
+1. A job's corrections block takes the c48, c157 and d1 lines its task calls for, and a backend task and a root get none.
+2. A subagent started with a portal UI task reads the c48 line in its first prompt.
+3. A repo that hides its skills from Prime's list gets them in `repo-skills` for a work root and a job, a comm root gets none, and Prime's own part stays as it was.
 
 The real comparison against Prime's captured requests is `scripts/prompt-parity.mjs`, because the captures hold private session text and cannot be a fixture.

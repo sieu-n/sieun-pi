@@ -56,7 +56,8 @@ function directoryOrder(skillsDir: string): string[] {
 test("the sections come in Prime's order, each with its source's text", async () => {
   const f = fixture("order");
   const parts = await primePromptParts({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 0, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir });
-  assert.deepEqual(parts.map(part => part.key), [...PRIME_SECTIONS, ...EXTRA_SECTIONS]);
+  // The fixture repo hides no skills, so it has no `repo-skills` part (job-brief-lines.test.ts covers one that does).
+  assert.deepEqual(parts.map(part => part.key), [...PRIME_SECTIONS, ...EXTRA_SECTIONS.filter(key => key !== "repo-skills")]);
   const text = Object.fromEntries(parts.map(part => [part.key, part.text]));
   assert.ok(text.preamble!.startsWith(`${PRIME_BASE_PROMPT}\n\n`), "Prime's preamble opens the prompt, as Anthropic needs for a subscription token");
   assert.match(text.preamble!, new RegExp(`Working directory: ${f.cwd}\nConversation log: /threads/t.sqlite\nRecursive agent depth: 0\n`));

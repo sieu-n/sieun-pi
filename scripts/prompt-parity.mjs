@@ -228,8 +228,11 @@ const lineDiff = (pi, prime) => {
 const rows = parts.map(part => {
   const inGuidance = part.key === "writing" && writingLine !== undefined;
   const prime = builder.PRIME_SECTIONS.includes(part.key) || inGuidance ? system : { rules: primeRules, harness: primeHarness, corrections: primeCorrections }[part.key];
-  const where = builder.PRIME_SECTIONS.includes(part.key) ? "system prompt" : inGuidance ? "system prompt, guidance's last line" : "message";
-  const same = part.key === "harness" && harness?.sameEntries ? (harness.digestIdentical && harness.messageIdentical ? "identical for the same entries (newest digest message)" : "different for the same entries")
+  // `repo-skills` is pi's own: the cwd repo's skills that Prime's list lacks (docs/prime-pi-prompt-parity.md, section 6b).
+  const piOnly = part.key === "repo-skills";
+  const where = builder.PRIME_SECTIONS.includes(part.key) ? "system prompt" : inGuidance ? "system prompt, guidance's last line" : piOnly ? "nothing" : "message";
+  const same = piOnly ? "pi only, a wanted difference"
+    : part.key === "harness" && harness?.sameEntries ? (harness.digestIdentical && harness.messageIdentical ? "identical for the same entries (newest digest message)" : "different for the same entries")
     : part.key === "harness" && harness ? "stores changed since the newest digest message"
     : prime === null || prime === undefined ? "absent in capture" : inGuidance ? (prime.includes(`\n- ${writingLine}`) ? "identical" : "different")
     : builder.PRIME_SECTIONS.includes(part.key) ? (prime.includes(part.text) ? "identical" : "different")
