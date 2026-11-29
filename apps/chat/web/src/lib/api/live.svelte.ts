@@ -10,6 +10,7 @@
  * not answer, and tries a new one until one opens, at once when the browser says it is online or the page shows again.
  */
 import { ApiError, RIDE_OUT_MS, retryNow } from "./client.ts";
+import { holdsEvents, type EventsSent } from "./shared/event-marks.ts";
 import type { ConversationId, LiveCommand, LiveEvent } from "./types.ts";
 
 /**
@@ -70,6 +71,18 @@ class Live {
    * opens waited 1.3 to 6.6 s on a header read over the socket before reading over HTTP (work/p324-dup-reads/live/r4).
    */
   greeted = false;
+  /** The server's counts of sent events as the open socket joined, from its hello; unset until the hello came. */
+  private eventsSent: EventsSent | undefined;
+
+  /**
+   * Whether an answer the server began at `mark` (`Wait.events`) holds every event of `types` sent before the page's first socket joined,
+   * which brings every later one, so the answer missed none (shared/event-marks.ts). Never before that socket's hello, and never for a
+   * socket that opened again: it follows an outage, and the read at its hello also brings what no event tells, such as the edited text
+   * of a saved post.
+   */
+  holds(mark: string | undefined, types: readonly LiveEvent["type"][]): boolean {
+    return this.opens === 1 && this.greeted && holdsEvents(mark, this.eventsSent, types);
+  }
 
   /** Whether a socket is open now, so a `read` over it can go. */
   get open(): boolean {
@@ -185,7 +198,10 @@ class Live {
         return;
       }
       if (event.type === "answer") return this.answered(event);
-      if (event.type === "hello") this.greeted = true;
+      if (event.type === "hello") {
+        this.greeted = true;
+        this.eventsSent = event.events;
+      }
       for (const listener of this.listeners) listener(event);
     };
     socket.onclose = () => {

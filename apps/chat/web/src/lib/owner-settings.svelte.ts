@@ -58,7 +58,7 @@ class OwnerSettingsSync {
     this.started = true;
     live.on(event => {
       if (event.type === "owner_settings") this.take(event.settings);
-      else if (event.type === "hello") this.recheck();
+      else if (event.type === "hello") void this.landed.then(() => this.recheck());
     });
     void this.refresh();
   }
@@ -87,13 +87,15 @@ class OwnerSettingsSync {
   }
 
   /**
-   * A reconnect may have missed an event, so each hello reads the settings again, unless a read left after the socket opened. It goes over
+   * A reconnect may have missed an event, so each hello reads the settings again, unless a read left after the socket opened, or the
+   * socket is the page's first and the server sent no settings event since it began their answer (live.svelte.ts `holds`). It goes over
    * the socket with the held copy's tag, so an unchanged copy comes back with no body, and over HTTP behind his calls when the socket read
    * fails (client.ts lane). Each load at a 200 ms round trip on 11-28 read them twice over HTTP, the second time at the socket's open about
-   * 2 s after the first (work/p324-dup-reads/live/r4).
+   * 2 s after the first (work/p324-dup-reads/live/r4), and until 11-29 each load read them again over the socket at the hello
+   * (~/work/p431-lists-twice).
    */
   private recheck(): void {
-    if (this.leftAt >= live.openedAt) return;
+    if (this.leftAt >= live.openedAt || live.holds(this.eventMark, ["owner_settings"])) return;
     this.leftAt = performance.now();
     live.read("/api/owner-settings", answerTag(this.server)).then(
       answer => (answer === UNCHANGED ? undefined : this.take(answer as SavedSettings)),
@@ -103,15 +105,19 @@ class OwnerSettingsSync {
 
   /** When the last read of the settings left (`performance.now()`). */
   private leftAt = -Infinity;
+  /** The server's count of sent events as it began the last answer read over HTTP (`Wait.events`). */
+  private eventMark: string | undefined;
+  /** The last read over HTTP, settled once its answer is taken or it failed; a hello during it waits for the answer's event count. */
+  private landed: Promise<boolean> = Promise.resolve(false);
 
-  private async refresh(wait?: Wait): Promise<void> {
+  private async refresh(wait: Wait = {}): Promise<void> {
     this.leftAt = performance.now();
-    try {
-      this.take(await api.ownerSettings(wait));
-    } catch {
-      return;
-    }
-    await this.moveOld();
+    this.landed = api.ownerSettings(wait).then(saved => {
+      this.take(saved);
+      this.eventMark = wait.events;
+      return true;
+    }, () => false);
+    if (await this.landed) await this.moveOld();
   }
 
   /** Sends this browser's old localStorage copies to the server once and removes them after the server took them. */

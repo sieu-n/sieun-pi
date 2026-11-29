@@ -13,10 +13,11 @@ import type {
 } from "./shared/skills.ts";
 import { NOTES_OPEN, type NoteCut } from "./shared/board-notes.ts";
 import type { ConsolesReport } from "./shared/consoles.ts";
+import { EVENTS_HEADER } from "./shared/event-marks.ts";
 import type { OwnerSettings, SavedSettings } from "./shared/owner-settings.ts";
 import type { ReviewDecideBody, ReviewItem, ReviewReport, ReviewResult, ReviewUndoBody } from "./shared/skills-review.ts";
 import { fromColumns, type UsageReportWire } from "./shared/usage-columns.ts";
-import type { PinRequest } from "./types.ts";
+import type { LiveEvent, PinRequest } from "./types.ts";
 import type { SavedLayout, SidebarLayout } from "./types.ts";
 import type { ConversationPrefs, PrefsPatch } from "./types.ts";
 import { pageReloading } from "./reload.ts";
@@ -117,6 +118,8 @@ export type Wait = {
    * missed no event of it, so the socket's hello reads it no more (kept.svelte.ts `missed`).
    */
   sent?: number;
+  /** The server's count of sent events as it began the answer, which `send` sets from its header (shared/event-marks.ts). */
+  events?: string;
 };
 
 /**
@@ -641,6 +644,7 @@ async function send<T>(method: string, path: string, body: unknown, signal: Abor
     const failure = response.ok ? error : said ?? error ?? `${method} ${path} failed with ${response.status}`;
     recordTiming(method, path, response.status, started, failure, wait, asked, first);
     if (failure !== undefined) throw response.ok ? new Error(failure) : new ApiError(response.status, failure);
+    if (wait) wait.events = response.headers.get(EVENTS_HEADER) ?? undefined;
     if (method === "GET") answered(path, value);
     return value as T;
   }
@@ -696,12 +700,18 @@ export function attach(file: Blob): Attached {
  */
 export interface Read<T> {
   readonly path: string; readonly live?: true; readonly pick?: (answer: never) => T; readonly answer?: T;
+  /**
+   * The event types that change the kept answer on this page, none for an answer no event changes. With it, an answer read before the
+   * page's first socket opened is read again at that socket's hello only when the server sent such an event since it began the answer
+   * (kept.svelte.ts `settle`); without it, always.
+   */
+  readonly fed?: readonly LiveEvent["type"][];
   /** Whether an answer an earlier build's page kept has the shape this build draws; one that does not counts as none kept and is read. */
   readonly fits?: (kept: unknown) => boolean;
   /** How long a read may take before it fails with `error`, so a panel with nothing to show offers Retry instead of loading forever. */
   readonly deadline?: { ms: number; error: string };
 }
-const read = <T>(path: string, live?: true): Read<T> => ({ path, ...(live ? { live } : {}) });
+const read = <T>(path: string): Read<T> => ({ path });
 export function get<T>(of: Read<T>, wait?: Wait): Promise<T> {
   const signal = of.deadline ? AbortSignal.timeout(of.deadline.ms) : undefined;
   const answer = call<never>("GET", of.path, undefined, signal, wait).catch((error: unknown) => {
@@ -741,10 +751,10 @@ export const reads = {
   /** Every open room with walks' test rooms, for a test agent's channel picker. */
   testRooms: () => read<Room[]>("/api/rooms?test=1"),
   /** Live and archived agents, for the Agents page: its Archived tab, and its list while the live socket has not connected. */
-  allAgents: () => read<AgentSummary[]>("/api/agents?archived=1"),
-  models: () => read<ModelCatalog>("/api/models"),
-  /** Channels and Solo rooms; a DM is listed by agent, never here. */
-  rooms: (): Read<ListedRoom[]> => ({ path: "/api/rooms", pick: (rooms: Room[]) => rooms.map(listedRoom) }),
+  allAgents: (): Read<AgentSummary[]> => ({ path: "/api/agents?archived=1", fed: [] }),
+  models: (): Read<ModelCatalog> => ({ path: "/api/models", fed: [] }),
+  /** Channels and Solo rooms; a DM is listed by agent, never here. Each `room` event changes the kept list (pages/channel/directory.svelte.ts). */
+  rooms: (): Read<ListedRoom[]> => ({ path: "/api/rooms", pick: (rooms: Room[]) => rooms.map(listedRoom), fed: ["room"] }),
   /** Archived channels and Solo rooms, newest first, for the sidebar's Archived channels list. */
   archivedRooms: () => read<Room[]>("/api/rooms?archived=1"),
   boards: () => read<BoardRow[]>("/api/boards"),
@@ -770,10 +780,10 @@ export const reads = {
   /** An agent's For list, newest activity first; the counts cover the whole list whatever `status` picks (API.md, For <agent>). */
   forMe: (agent: AgentId, status: ForMeStatus | "all" = "pending") => read<ForMeList>(`/api/agents/${enc(agent)}/for-me${query({ status })}`),
   /** A chat's board without its finished steps' notes, which a Done fold reads apart (shared/board-notes.ts). */
-  board: (chat: string) => read<BoardView>(boardPath(chat), true),
+  board: (chat: string): Read<BoardView> => ({ path: boardPath(chat), live: true, fed: ["board"] }),
   /** Each finished step's note as its row shows it, its first sentence, by step id; the Board page reads it when a Done fold opens. */
   boardNotes: (chat: string) => read<{ notes: Record<string, NoteCut> }>(`${boardBase(chat)}/board/notes`),
-  duties: (chat: string) => read<{ duties: DutyRow[] }>(`${boardBase(chat)}/duties`, true),
+  duties: (chat: string): Read<{ duties: DutyRow[] }> => ({ path: `${boardBase(chat)}/duties`, live: true, fed: ["duties"] }),
   checkIn: (chat: string) => read<CheckInView>(`${boardBase(chat)}/check-in`),
   /**
    * A chat's jobs as its board shows them, on a step's owner chip. The page keeps only that part: a job thread's time moves while it

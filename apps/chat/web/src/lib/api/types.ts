@@ -10,6 +10,7 @@ import type { SkillScan } from "./shared/skills.ts";
 import type { ReviewEvent } from "./shared/skills-review.ts";
 import type { SavedSettings } from "./shared/owner-settings.ts";
 import type { ThreadTimes, Timed } from "./shared/hello-buckets.ts";
+import type { EventsSent } from "./shared/event-marks.ts";
 import type { JobFilter } from "./shared/agent-jobs.ts";
 
 export type { BoardOp, ChatBoard, CheckInPause, CheckInView, ChatAgent, OwnerTodo, PlanItem, PlanStatus, AccountsView, MachineView } from "./shared/types.ts";
@@ -1069,11 +1070,12 @@ export type LiveEvent =
    * `jobs` and `conversations` are in their `Timed` form, an item whose time is its thread's without it, and `times` holds each thread's
    * time. `partial` names, per list, the buckets whose items they hold, for a page that sent the digests of what it holds
    * (shared/hello-buckets.ts); a list it does not name is whole. A big hello carries only the first part of its lists' items, and `parts`
-   * is the number of `list_part` messages right after it that carry the rest (server/app.ts `helloMessages`).
+   * is the number of `list_part` messages right after it that carry the rest (server/app.ts `helloMessages`). `events` is the server's
+   * count of sent events as the socket joined, by type, which tells the page whether an answer it holds missed one (shared/event-marks.ts).
    */
   | {
     type: "hello"; me: Me; sidebar: Sidebar; agents: AgentSummary[]; jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[]; times: ThreadTimes;
-    partial?: Partial<Record<"jobs" | "conversations", number[]>>; parts?: number;
+    partial?: Partial<Record<"jobs" | "conversations", number[]>>; parts?: number; events: EventsSent;
   }
   /** More items of the hello's lists, in their order; the page takes the lists once the hello's last part came. */
   | { type: "list_part"; jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[] }

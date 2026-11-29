@@ -53,6 +53,7 @@ import { movedNote, movedPosts, readMoved } from "./moved.ts";
 import { applyPrefs, withPrefs } from "./sidebar-prefs.ts";
 import { parseLayout } from "../web/src/lib/api/shared/sidebar-layout.ts";
 import { answerTag } from "../web/src/lib/api/shared/answer-tag.ts";
+import { eventMark, type EventsSent } from "../web/src/lib/api/shared/event-marks.ts";
 import { PARTIAL_LISTS, type PartialList } from "../web/src/lib/api/shared/hello-buckets.ts";
 import type { HeapSampler } from "./heap-report.ts";
 import { helloLists, type HelloBase, type HelloLists } from "./hello-lists.ts";
@@ -1717,14 +1718,28 @@ export class App {
   private readonly hello: { base?: HelloBase } = {};
   /** The most characters of list items one hello message carries (`helloMessages`); a spec sets it lower to split a fixture's hello. */
   helloPartChars = HELLO_PART_CHARS;
+  /** The events this server has sent, counted, with the count at the last one of each type (shared/event-marks.ts). */
+  private readonly sent: EventsSent & { count: number } = { boot: randomUUID().slice(0, 8), count: 0, last: {} };
+
+  /** The count of sent events now, which an /api answer begun now names: it holds every event sent so far. */
+  eventMark(): string {
+    return eventMark(this.sent.boot, this.sent.count);
+  }
+
+  /** Counts an event about to go to pages, whichever pages get it. */
+  private counted(type: LiveEvent["type"]): void {
+    this.sent.last[type] = ++this.sent.count;
+  }
 
   private connect(socket: WebSocket, req?: IncomingMessage): void {
     const held = new URL(req?.url ?? "/", "http://x").searchParams;
     const client: Client = { socket, watching: new Map(), req, boards: parseBoardsParam(held.get("boards")) };
     this.clients.add(client);
+    // The counts as the socket joins: it gets every event sent from here on.
+    const events: EventsSent = { boot: this.sent.boot, last: { ...this.sent.last } };
     void this.sidebar().then(sidebar => {
       const lists = helloLists(held, { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello);
-      for (const message of helloMessages({ type: "hello", me: this.me(), sidebar, agents: this.threads.agents() }, lists, this.helloPartChars)) {
+      for (const message of helloMessages({ type: "hello", me: this.me(), sidebar, agents: this.threads.agents(), events }, lists, this.helloPartChars)) {
         if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);
       }
     });
@@ -1825,6 +1840,7 @@ export class App {
 
   /** Sends an event to every page, except one about a walk's test agent, room or job, which no owner list shows. */
   broadcast(event: LiveEvent): void {
+    this.counted(event.type);
     if (this.aboutTest(event)) return;
     const json = JSON.stringify(event);
     for (const client of this.clients) if (client.socket.readyState === WebSocket.OPEN) client.socket.send(json);
@@ -1838,6 +1854,7 @@ export class App {
    */
   private boardChanged(chatId: string, board: ChatBoard, before: ChatBoard | null, rest: Omit<Extract<LiveEvent, { type: "board" }>, "type" | "chatId" | "board" | "delta">): void {
     const whole: LiveEvent = { type: "board", chatId, board: openNotes(board), ...rest };
+    this.counted(whole.type);
     if (this.aboutTest(whole)) return;
     const base = before && boardKey(before);
     const step = before && boardStep(before, board);
@@ -1870,6 +1887,7 @@ export class App {
   }
 
   private toWatchers(conversation: ConversationId, event: LiveEvent): void {
+    this.counted(event.type);
     const json = JSON.stringify(event);
     for (const client of this.clients) if (client.watching.has(conversation) && client.socket.readyState === WebSocket.OPEN) client.socket.send(json);
   }
@@ -1892,7 +1910,7 @@ export const HELLO_PART_CHARS = 128 * 1024;
  * part of the items and `parts`, the number of `list_part` messages that follow it with the rest, in list order, which the page joins
  * before it takes the lists (stores.svelte.ts). The item JSON comes from `helloLists` (hello-lists.ts), so no item is stringified again here.
  */
-export function helloMessages(head: Pick<Extract<LiveEvent, { type: "hello" }>, "type" | "me" | "sidebar" | "agents">, lists: HelloLists, budget: number): string[] {
+export function helloMessages(head: Pick<Extract<LiveEvent, { type: "hello" }>, "type" | "me" | "sidebar" | "agents" | "events">, lists: HelloLists, budget: number): string[] {
   const empty = (): Record<PartialList, string[]> => ({ jobs: [], conversations: [] });
   const parts = [empty()];
   let size = 0;

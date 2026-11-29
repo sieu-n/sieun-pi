@@ -48,6 +48,7 @@ import { testAgentPage, WikiPageList } from "./wiki/pages.ts";
 import { sharedIn } from "./wiki/shared.ts";
 import { WORKSPACE_ROUTE } from "./wiki/workspaces.ts";
 import { answering, compressibleFile, KeptJson, listedEntries, sendCompressed, sendFileCompressed, sendKeptJson, warmKeptJson } from "./compress.ts";
+import { EVENTS_HEADER } from "../web/src/lib/api/shared/event-marks.ts";
 
 type Params = Record<string, string>;
 type Handler = (req: IncomingMessage, params: Params, query: URLSearchParams, body: () => Promise<unknown>) => Promise<unknown>;
@@ -737,6 +738,8 @@ export function serve(app: App, parts: SkillsParts = skillsParts(app.config, app
     const method = req.method ?? "GET";
     if (path === "/api/timings" && method === "POST") return void takeTimings(table, requests, app.log, req, res);
     if (path.startsWith("/api/")) {
+      // Named before the handler runs, so the answer holds every event counted here (shared/event-marks.ts).
+      res.setHeader(EVENTS_HEADER, app.eventMark());
       const started = performance.now();
       const late = Math.round(stalls.before(started));
       const phase: Phase = {};

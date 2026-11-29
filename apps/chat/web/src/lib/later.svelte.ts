@@ -5,7 +5,7 @@
  */
 import { untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
-import { api, type Item, type LaterItem, type LaterList, type LaterMark, type LaterRow, type LaterState } from "$lib/api";
+import { api, type Item, type LaterItem, type LaterList, type LaterMark, type LaterRow, type LaterState, type Wait } from "$lib/api";
 import { live, UNCHANGED } from "$lib/api/live.svelte";
 import { answerTag } from "$lib/api/shared/answer-tag";
 import { hrefFor, router } from "$lib/router.svelte";
@@ -64,7 +64,11 @@ class LaterStore {
     this.started = true;
     live.on((event) => {
       if (event.type === "later" && event.by === "owner") this.changed(event.row, event.removed);
-      else if (event.type === "hello") this.recheck();
+      else if (event.type === "hello") {
+        // A read on its way names its answer's event count only once it lands (`landed`).
+        if (this.flying) this.greeted = true;
+        else this.recheck();
+      }
     });
     void this.refresh();
     // A walk's address with `?test=1` shows the posts it saved in its test rooms, so the lists are read again when that comes or goes.
@@ -126,9 +130,11 @@ class LaterStore {
     this.leftAt = performance.now();
     this.flying += 1;
     try {
-      const all = await api.later(undefined, test, behind ? { background: "shown" } : undefined);
+      const wait: Wait = behind ? { background: "shown" } : {};
+      const all = await api.later(undefined, test, wait);
       if (mine !== this.latest) return;
       this.held = { all, test };
+      this.eventMark = wait.events;
       this.set(all);
       this.error = null;
     } catch (error) {
@@ -141,25 +147,31 @@ class LaterStore {
   /** When the last read of the list left (`performance.now()`), and the last answer with whether it held test-room posts. */
   private leftAt = -Infinity;
   private held: { all: LaterList; test: boolean } | undefined;
-  /** The reads of the list on their way, and whether a `later` event came during one. */
+  /** The server's count of sent events as it began the last answer read over HTTP (`Wait.events`). */
+  private eventMark: string | undefined;
+  /** The reads of the list on their way, and whether a `later` event or the socket's hello came during one. */
   private flying = 0;
   private missed = false;
+  private greeted = false;
 
   private landed(): void {
     this.flying -= 1;
-    if (this.flying || !this.missed) return;
-    this.missed = false;
-    this.recheck(true);
+    if (this.flying || !(this.missed || this.greeted)) return;
+    const always = this.missed;
+    this.missed = this.greeted = false;
+    this.recheck(always);
   }
 
   /**
-   * A reconnect may have missed an event, so each hello reads the list again, unless a read left after the socket opened. It goes over the
+   * A reconnect may have missed an event, so each hello reads the list again, unless a read left after the socket opened, or the socket is
+   * the page's first and the server sent no Later event since it began the list's answer (live.svelte.ts `holds`). It goes over the
    * socket with the held answer's tag, so an unchanged list comes back with no body, and over HTTP behind his calls when the socket read
    * fails. Each load at a 200 ms round trip on 11-28 read GET /api/later twice over HTTP, the second time at the socket's open about 2 s
-   * after the first (work/p324-dup-reads/live/r4). `always` reads whenever it is asked, for a write the page's list may not hold.
+   * after the first (work/p324-dup-reads/live/r4), and until 11-29 each load read it again over the socket at the hello
+   * (~/work/p431-lists-twice). `always` reads whenever it is asked, for a write the page's list may not hold.
    */
   private recheck(always = false): void {
-    if (!always && this.leftAt >= live.openedAt) return;
+    if (!always && (this.leftAt >= live.openedAt || live.holds(this.eventMark, ["later", "later_due"]))) return;
     const test = router.route.params.test === "1";
     const held = this.held?.test === test ? this.held.all : undefined;
     const mine = ++this.latest;

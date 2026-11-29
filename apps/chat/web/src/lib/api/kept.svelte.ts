@@ -50,6 +50,10 @@ export class Kept<T> {
   private current = false;
   /** When the read of the kept answer left the page (`Wait.sent`), unset for an answer the last page load kept. */
   private sent = -Infinity;
+  /** The server's count of sent events as it began the kept answer (`Wait.events`), unset for an answer read over the socket. */
+  private eventMark: string | undefined;
+  /** Whether the page's first socket opened after the answer's read left, until its hello says whether the answer missed an event (`settle`). */
+  private unsettled = false;
 
   constructor(private readonly of: Read<T>, value: T | null) {
     this.value = value;
@@ -104,6 +108,7 @@ export class Kept<T> {
       read: (overSocket ? laneTask<T | typeof UNCHANGED>(wait, this.of.path, () => live.read(this.of.path, tag) as Promise<T | typeof UNCHANGED>).catch(() => get(this.of, wait)) : get(this.of, wait)).then(answer => {
         if (this.flight !== flight) return;
         this.sent = wait.sent ?? -Infinity;
+        this.eventMark = wait.events;
         if (answer === UNCHANGED) {
           this.error = null;
           this.current = true;
@@ -129,6 +134,7 @@ export class Kept<T> {
       }).finally(() => {
         if (this.flight === flight) this.flight = undefined;
         if (unplaced) void this.read();
+        this.settle();
       }),
     };
     this.flight = flight;
@@ -181,6 +187,9 @@ export class Kept<T> {
    * left after the socket opened missed nothing, and on the page's first open so did one still waiting to leave. On a page load the panels read before the socket's hello
    * came, and the hello read each of them again: in a walk at a 200 ms round trip on 11-22 every load read /api/rooms, the board and its
    * duties twice (~/work/p189-rooms).
+   *
+   * The page's first socket follows no outage, so an answer read before it opened missed only an event the server sent between that answer
+   * and the socket's join. For a read that names its events (`Read.fed`) the socket's hello tells (`settle`).
    */
   missed(): void {
     // After a drop, a read still waiting to leave may wait behind the owner's calls on the old HTTP connection, which TCP brings back seconds
@@ -188,9 +197,28 @@ export class Kept<T> {
     // socket opened at 0.8 s (~/work/p209-wake/after7). So only a read that left after this open counts then.
     const waiting = live.opens > 1 ? -Infinity : Infinity;
     if ((this.flight ? this.flight.wait.sent ?? waiting : this.sent) >= live.openedAt) return;
+    this.unsettled = live.opens === 1 && !!this.of.fed && (!!this.flight || this.sent > -Infinity);
+    if (!this.unsettled) this.lapsed();
+  }
+
+  /** The kept answer may be behind: a read ahead may run again, and an open panel reads again now. */
+  private lapsed(): void {
     this.current = false;
     this.sent = -Infinity;
     if (this.views) this.readOverSocket();
+  }
+
+  /**
+   * Once the first socket's hello came and the answer's read landed: the answer stays as it is when the server sent no event that changes
+   * it since it began the answer (live.svelte.ts `holds`), and counts as behind when it did. On 11-29 each load of #/agents on live :5184
+   * read /api/rooms, /api/models and /api/agents?archived=1 over HTTP and again over the socket 1 to 6 ms later, when the socket opened
+   * (~/work/p431-lists-twice/before-agents.json).
+   */
+  settle(): void {
+    const fed = this.of.fed;
+    if (!fed || !this.unsettled || this.flight || !live.greeted) return;
+    this.unsettled = false;
+    if (!live.holds(this.eventMark, fed)) this.lapsed();
   }
 
   /**
@@ -329,7 +357,8 @@ export function kept<T>(of: Read<T>): Kept<T> {
       for (const entry of entries.values()) entry.missed();
     });
     live.on(event => {
-      if (event.type === "board") {
+      if (event.type === "hello") for (const entry of entries.values()) entry.settle();
+      else if (event.type === "board") {
         changeKept(reads.board(event.chatId), view => boardView(view, event));
         changeKept(reads.boards(), rows => withRow(rows, event.chatId, event.row));
         changeKept(reads.forYou(), items => withAsks(items, event.chatId, event.forYou));
