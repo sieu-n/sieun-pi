@@ -89,7 +89,9 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::init())
+        // The plugin's click script is off: it cancels every click on a link with target="_blank" and calls its open_url command, which
+        // capabilities/main.json does not allow, so such a link did nothing. WebKit asks on_navigation and on_new_window below instead.
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .menu(menu)
         .on_menu_event(|app, event| {

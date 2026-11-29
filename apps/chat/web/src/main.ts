@@ -8,6 +8,7 @@ import { later } from "$lib/later.svelte";
 import { storeFirstViewAhead } from "./pages/usage/reports";
 import { holdImages } from "$lib/held-images";
 import { warmMarkdown } from "$lib/ui/markdown";
+import { openLinksOutside } from "$lib/shell/desktop";
 
 const target = document.getElementById("app");
 if (!target) throw new Error("index.html has no #app element");
@@ -30,4 +31,5 @@ watchNotices();
 holdImages(document.body);
 await nextTask();
 export default mount(App, { target });
+openLinksOutside();
 storeFirstViewAhead();
