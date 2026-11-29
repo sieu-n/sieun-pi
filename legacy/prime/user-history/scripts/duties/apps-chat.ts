@@ -1,3 +1,5 @@
+import type { DutyRow } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
+
 /**
  * The new chat (apps/chat on :5184, or `PI_HOST_CHAT_URL` in a pi-host thread's kernel) keeps the duties of its agents and threads in its own
  * data dir, `<data dir>/agents/<agent id>/duties.json`, and changes them through `POST /api/agents/:id/duties`. add.ts and remove.ts send a
@@ -16,12 +18,10 @@ export async function appsChatDuties(chatId: string): Promise<string | null> {
   }
 }
 
-export interface AppsChatDuty { duty: { id: string; name: string }; schedule: { kind: "daily"; at: string } | { kind: "every"; minutes: number } }
-
 /** One duties call; a refusal throws with the server's own error text. */
-export async function dutiesCall(url: string, body?: unknown): Promise<{ duties: AppsChatDuty[]; result?: string }> {
+export async function dutiesCall(url: string, body?: unknown): Promise<{ duties: DutyRow[]; result?: string }> {
   const response = await fetch(url, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const parsed = await response.json().catch(() => ({})) as { duties?: AppsChatDuty[]; result?: string; error?: string };
+  const parsed = await response.json().catch(() => ({})) as { duties?: DutyRow[]; result?: string; error?: string };
   if (!response.ok) throw new Error(parsed.error ?? `${url} answered ${response.status}`);
   return { duties: parsed.duties ?? [], ...(parsed.result ? { result: parsed.result } : {}) };
 }

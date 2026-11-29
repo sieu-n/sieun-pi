@@ -25,7 +25,9 @@ import { appsChatDuties, dutiesCall } from "./apps-chat.ts";
  * sidebar label in labels.json, none is high), and an update keeps the duty's schedule. Keep a duty daily unless the owner asks for another
  * cadence (c66). It prints the schedule and the chat's priority.
  * A chat the new chat holds (a :5184 agent or thread, `apps-chat.ts`) gets the duty through its `POST /api/agents/:id/duties {action: "set"}`,
- * which upserts it the same way, with the high band of a chat. With `--data-dir`, add.ts writes that Prime store and skips the new chat.
+ * which upserts it by name or id at a free morning minute. Its duty file is `{ name, text, schedule?, helper? }` (`parseDutyInput` in
+ * apps/chat web/src/lib/api/shared/duty.ts), and the server answers 400 to Prime's fields, such as `precheck` or `metrics`. With
+ * `--data-dir`, add.ts writes that Prime store and skips the new chat.
  */
 const FLAGS = ["--data-dir"] as const;
 const args = process.argv.slice(2);
@@ -57,7 +59,7 @@ if (appsChat) {
     process.stderr.write(`refused ${file}: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);
   });
-  const schedule = duties.find(row => row.duty.name === name?.trim())?.schedule;
+  const schedule = duties.find(row => row.duty.name === name?.trim())?.duty.schedule;
   const when = !schedule ? "" : schedule.kind === "daily" ? ` daily ${schedule.at}` : ` every ${schedule.minutes} min`;
   process.stdout.write(`${result} "${name}" in ${chatId}${when}, on the new chat ${appsChat}\n`);
   process.exit(0);
