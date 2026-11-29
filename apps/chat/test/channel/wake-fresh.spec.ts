@@ -228,20 +228,23 @@ function renderers(): number[] {
  */
 async function cpuWait(request: APIRequestContext): Promise<{ between: (from: number, to: number) => number; stop: () => void; pids: number[] }> {
   const server = ((await (await request.get("/api/ready")).json()) as { pid: number }).pid;
-  const pids = [process.pid, server, ...renderers()];
-  const samples: [number, number[]][] = [];
-  const sample = () => samples.push([Date.now(), pids.map(cpuWaited)]);
-  sample();
-  const timer = setInterval(sample, 50);
-  // The last sample at or before `at`, so a wait after the change showed never counts.
-  const at = (when: number) => (samples.filter(([taken]) => taken <= when).at(-1) ?? samples[0])[1];
+  const watch = (pid: number) => {
+    const samples: [[number, number], ...[number, number][]] = [[Date.now(), cpuWaited(pid)]];
+    // The last sample at or before `when`, so a wait after the change showed never counts.
+    const at = (when: number) => (samples.filter(([taken]) => taken <= when).at(-1) ?? samples[0])[1];
+    return { pid, sample: (now: number) => samples.push([now, cpuWaited(pid)]), between: (from: number, to: number) => at(to) - at(from) };
+  };
+  const relay = watch(process.pid);
+  const fixture = watch(server);
+  const rendering = renderers().map(watch);
+  const watched = [relay, fixture, ...rendering];
+  const timer = setInterval(() => {
+    const now = Date.now();
+    for (const one of watched) one.sample(now);
+  }, 50);
   return {
-    pids,
-    between: (from, to) => {
-      const [start, end] = [at(from), at(to)];
-      const waited = end.map((ms, i) => ms - start[i]);
-      return waited[0] + waited[1] + Math.max(0, ...waited.slice(2));
-    },
+    pids: watched.map(one => one.pid),
+    between: (from, to) => relay.between(from, to) + fixture.between(from, to) + Math.max(0, ...rendering.map(one => one.between(from, to))),
     stop: () => clearInterval(timer),
   };
 }
@@ -283,10 +286,9 @@ test("after a 5 s network cut the open room, its board and its duties show what 
     const backAt = Date.now();
     cut.end();
     const shown = await shownAfter(changes(page, t, "21:37")).finally(cpu.stop);
-    const after = shown.map(at => at - backAt);
-    const waited = shown.map(at => Math.round(cpu.between(backAt, at)));
-    test.info().annotations.push({ type: "ms after the network came back (board, duty, message), and the CPU wait in them", description: `${after.join(", ")}; ${waited.join(", ")} (pids ${cpu.pids.join(" ")})` });
-    after.forEach((ms, i) => expect(ms - waited[i]).toBeLessThan(2_000));
+    const waits = shown.map(at => ({ after: at - backAt, cpu: Math.round(cpu.between(backAt, at)) }));
+    test.info().annotations.push({ type: "ms after the network came back (board, duty, message), and the CPU wait in them", description: `${waits.map(wait => wait.after).join(", ")}; ${waits.map(wait => wait.cpu).join(", ")} (pids ${cpu.pids.join(" ")})` });
+    for (const wait of waits) expect(wait.after - wait.cpu).toBeLessThan(2_000);
   } finally {
     cut.close();
     await request.patch(`/api/c/${s.room}`, { data: { archived: true } }).catch(() => undefined);
@@ -309,12 +311,11 @@ test("a live socket whose server side closed while the page heard nothing on it 
     await change(request, s, t, "22:41");
     // A page that waits for the socket's own close event never opens a new one: the held close never comes.
     const shown = await shownAfter(changes(page, t, "22:41")).finally(cpu.stop);
-    const after = shown.map(at => at - closedAt);
-    const waited = shown.map(at => Math.round(cpu.between(closedAt, at)));
-    test.info().annotations.push({ type: "ms after the server closed the socket (board, duty, message), and the CPU wait in them", description: `${after.join(", ")}; ${waited.join(", ")} (pids ${cpu.pids.join(" ")})` });
+    const waits = shown.map(at => ({ after: at - closedAt, cpu: Math.round(cpu.between(closedAt, at)) }));
+    test.info().annotations.push({ type: "ms after the server closed the socket (board, duty, message), and the CPU wait in them", description: `${waits.map(wait => wait.after).join(", ")}; ${waits.map(wait => wait.cpu).join(", ")} (pids ${cpu.pids.join(" ")})` });
     expect(cut.connections).toBeGreaterThan(before);
     // The ping waits 2 s of quiet and 1.5 s for its pong (live.svelte.ts), then a new socket opens and reads in about 0.5 s.
-    after.forEach((ms, i) => expect(ms - waited[i]).toBeLessThan(4_500));
+    for (const wait of waits) expect(wait.after - wait.cpu).toBeLessThan(4_500);
   } finally {
     cut.close();
     await request.patch(`/api/c/${s.room}`, { data: { archived: true } }).catch(() => undefined);
