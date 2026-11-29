@@ -28,7 +28,7 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  * 2. uncounted_calls_24h: prod calls that logged `[gateway] rate_check_failed` or `[gateway] deduct_failed` and still answered 2xx, joined on
  *    vercel.requestId. Prod's gateway at a8f85b4206 lets a call through when the rate check fails (failMode open); 0982ee03ca answers 503.
  * 3. empty_charged_probe: one call each to a missing Hacker News user, a zero-hit Hacker News search and a missing Instagram profile, which
- *    must cost $0, and to Hacker News user pg, which must cost the price its openapi x-dashboard-cost names when it answers 2xx and $0 when it
+ *    must cost $0, and to Hacker News user pg, which must cost its operations.ts price at the commit that env serves (prod's deployment, staging's /health revision) when it answers 2xx and $0 when it
  *    does not, on staging-api.virev.ai (a seeded test org) and api.virev.ai (VIREV_API_KEY_PROD). The charge is the sum of that env's
  *    ledger rows for the answer's request_id, so it reads the ledger, never the answer's own meta.cost.
  * 4. balance_mismatch_orgs: prod orgs whose Convex API balance is not their completed credits minus the net Data API charges in the ledger,
@@ -225,12 +225,19 @@ export function reconcileBalances(balances: readonly { orgId: string; balanceMic
 export const offInBoth = (first: BalanceCheck, second: BalanceCheck): BalanceCheck =>
   ({ orgs: second.orgs, off: second.off.filter(miss => first.off.some(entry => entry.orgId === miss.orgId)) });
 
-/** "$0.0005" as micros, the unit the duty counts in. */
-export const micros = (cost: string): number => {
-  const match = /^\$(\d+(?:\.\d+)?)$/.exec(cost.trim());
-  if (!match) throw new Error(`unreadable x-dashboard-cost ${cost}`);
-  return Math.round(Number(match[1]) * 1_000_000);
-};
+/** A tier's price catalog: API_OPERATIONS of operations.ts at the commit that tier serves. */
+export interface Catalog { sha: string; operations: Operation[] }
+
+/**
+ * The price in micros of a probe's GET path in its tier's catalog. A `/v2/raw/<rest>` path is the `/v1/<rest>` read, as the portal's
+ * server/v2/raw.ts routes it. A path with no catalog row throws, so its probe stays unjudged and says why.
+ */
+export function probePrice(catalog: Catalog, path: string): number {
+  const v1 = path.startsWith("/v2/raw/") ? `/v1/${path.slice("/v2/raw/".length)}` : path;
+  const op = operationMatcher(catalog.operations)("GET", v1);
+  if (!op) throw new Error(`operations.ts at ${catalog.sha.slice(0, 10)} has no GET ${v1} row to price it`);
+  return op.costMicros;
+}
 
 /** What a probe answer must cost: its price only for the known-good input answered 2xx, else nothing. */
 export const expectedCharge = (probe: Probe, status: number, price: number): number => !probe.empty && status >= 200 && status < 300 ? price : 0;
@@ -427,9 +434,17 @@ export async function inlineConvexImports(source: string, sha: string, dir: stri
   return out;
 }
 
+/** The commit staging-api.virev.ai serves, from the `revision` its GET /health names (the staging land sha its image was built from). */
+async function stagingSha(signal: AbortSignal): Promise<string> {
+  const answer = await fetch(`${(await envFile("staging")).urls.apiPortal}/health`, { signal });
+  const revision = answer.ok ? ((await answer.json()) as { revision?: unknown }).revision : undefined;
+  if (typeof revision !== "string" || !/^[0-9a-f]{40}$/.test(revision)) throw new Error(`staging api-portal /health gave HTTP ${answer.status} with no 40-hex revision`);
+  return revision;
+}
+
 /** API_OPERATIONS from operations.ts at `sha`, imported from a temp copy. */
 async function catalogAt(sha: string, signal: AbortSignal): Promise<Operation[]> {
-  const source = await sh(`git cat-file -e ${sha}^{commit} 2>/dev/null || git fetch --quiet origin main; git show ${sha}:${OPERATIONS}`, REPO, signal);
+  const source = await sh(`git cat-file -e ${sha}^{commit} 2>/dev/null || git fetch --quiet origin main staging; git show ${sha}:${OPERATIONS}`, REPO, signal);
   const dir = await mkdtemp(join(tmpdir(), "portal-billing-"));
   try {
     const file = join(dir, "operations.ts");
@@ -464,22 +479,26 @@ LEFT JOIN
  AND LogAttributes['vercel.type'] = 'stdout' AND Body LIKE 'START RequestId%' GROUP BY rid) AS r
 ON f.rid = r.rid GROUP BY kind, status, path`;
 
-/** Calls the probes on one env and reads that env's ledger for each answer's request_id, once the env's outbox sent every charge they wrote. */
-async function probeEnv(env: Env, key: string, query: (path: string, args: unknown) => Promise<unknown>, ledger: SqlRead, signal: AbortSignal): Promise<ProbeResult[]> {
+/**
+ * Calls the probes on one env and reads that env's ledger for each answer's request_id, once the env's outbox sent every charge they wrote.
+ * Each probe is priced from `catalog`, the env's own operations.ts at the commit it serves. Until 11-30 the price came from the env's openapi
+ * x-dashboard-cost, and staging's v2 document lists the reads only under /v2/raw, so all 4 staging probes went unjudged.
+ */
+async function probeEnv(env: Env, key: string, query: (path: string, args: unknown) => Promise<unknown>, ledger: SqlRead, catalog: Promise<Catalog>, signal: AbortSignal): Promise<ProbeResult[]> {
   const file = await envFile(env);
-  const doc = await (await fetch(`${file.urls.apiPortal}/openapi.json`, { signal })).json() as { paths: Record<string, { get?: { "x-dashboard-cost"?: string } }> };
+  const prices = await catalog.catch((error: unknown) => new Error(`${env} price catalog: ${error instanceof Error ? error.message : String(error)}`));
   const started = Date.now();
   const results = await Promise.all(PROBES.map(async (probe): Promise<ProbeResult> => {
     const url = new URL(file.urls.apiPortal + probe.path);
     for (const [name, value] of Object.entries(probe.query)) url.searchParams.set(name, value);
     try {
-      const cost = doc.paths[probe.path]?.get?.["x-dashboard-cost"];
-      if (!cost) throw new Error(`${env} openapi has no x-dashboard-cost for GET ${probe.path}`);
+      if (prices instanceof Error) throw prices;
+      const price = probePrice(prices, probe.path);
       const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(PROBE_DEADLINE_MS)]);
       const response = await fetch(url, { headers: { authorization: `Bearer ${key}` }, signal: probeSignal });
       const body = await response.json().catch(() => null) as { meta?: { request_id?: string }; error?: { request_id?: string } } | null;
       const requestId = body?.meta?.request_id ?? body?.error?.request_id;
-      const result: ProbeResult = { env, probe: probe.name, status: response.status, expected: expectedCharge(probe, response.status, micros(cost)) };
+      const result: ProbeResult = { env, probe: probe.name, status: response.status, expected: expectedCharge(probe, response.status, price) };
       return requestId ? { ...result, requestId } : { ...result, error: `HTTP ${response.status} with no request_id` };
     } catch (error) {
       const timedOut = error instanceof Error && error.name === "TimeoutError";
@@ -494,7 +513,7 @@ async function probeEnv(env: Env, key: string, query: (path: string, args: unkno
 }
 
 /** Staging probes run under a throwaway org seeded through the staging Convex test routes, deleted again at the end. */
-async function stagingProbes(ledger: SqlRead, signal: AbortSignal): Promise<ProbeResult[]> {
+async function stagingProbes(ledger: SqlRead, catalog: Promise<Catalog>, signal: AbortSignal): Promise<ProbeResult[]> {
   const file = await envFile("staging");
   const secret = lastLine(await sh(file.keySources.CONVEX_WEBHOOK_SECRET!.cmd, REPO, signal));
   if (!secret) throw new Error("the staging CONVEX_WEBHOOK_SECRET is empty");
@@ -507,7 +526,7 @@ async function stagingProbes(ledger: SqlRead, signal: AbortSignal): Promise<Prob
   if (!seeded.ok) throw new Error(`staging /api/test/seed gave HTTP ${seeded.status}: ${(await seeded.text()).slice(0, 160)}`);
   const keyId = ((await seeded.json()) as { keyId?: string }).keyId;
   try {
-    return await probeEnv("staging", key, query, ledger, signal);
+    return await probeEnv("staging", key, query, ledger, catalog, signal);
   } finally {
     if (keyId) await post("/api/test/revoke-key", { keyId }).catch(() => undefined);
     // A cleanup that fails throws here, so "staging probes" becomes a source error naming the org and its metrics are unmeasured, never a pass.
@@ -515,10 +534,10 @@ async function stagingProbes(ledger: SqlRead, signal: AbortSignal): Promise<Prob
   }
 }
 
-async function prodProbes(ledger: SqlRead, signal: AbortSignal): Promise<ProbeResult[]> {
+async function prodProbes(ledger: SqlRead, catalog: Promise<Catalog>, signal: AbortSignal): Promise<ProbeResult[]> {
   const key = process.env.VIREV_API_KEY_PROD || lastLine(await sh("cd apps/api-portal && npx --no-install dotenvx get VIREV_API_KEY_PROD -f .env", REPO, signal));
   if (!key.startsWith("kb_live_")) throw new Error("VIREV_API_KEY_PROD from apps/api-portal/.env is not a kb_live_ key");
-  return probeEnv("prod", key, await convexAdmin("prod", signal), ledger, signal);
+  return probeEnv("prod", key, await convexAdmin("prod", signal), ledger, catalog, signal);
 }
 
 async function measure(now: number, signal: AbortSignal): Promise<BillingData> {
@@ -532,8 +551,13 @@ async function measure(now: number, signal: AbortSignal): Promise<BillingData> {
     return async (rawSql: string) => frameRows(await query({ datasource: CLICKHOUSE, rawSql, format: 1, queryType: "sql" }));
   });
   const prodLedger = grafana.then(query => ledgerOf("prod", query));
+  const catalogOf = async (sha: Promise<string>): Promise<Catalog> => { const commit = await sha; return { sha: commit, operations: await catalogAt(commit, signal) }; };
+  const prodCatalog = catalogOf(prodSha().then(sha => (data.sha = sha)));
+  const stagingCatalog = catalogOf(stagingSha(signal));
+  // Each catalog is awaited by a source that reports its failure, but a staging seed that fails first never awaits stagingCatalog.
+  for (const catalog of [prodCatalog, stagingCatalog]) catalog.catch(() => undefined);
   const [operations, requests, ledger, uncounted, staging, prod, balances] = await Promise.all([
-    step("prod catalog", async () => { const sha = await prodSha(); data.sha = sha; return catalogAt(sha, signal); }),
+    step("prod catalog", async () => (await prodCatalog).operations),
     clickhouse.then(read => read && step("prod requests", async () => (await read(REQUESTS_SQL(now))).map((row): RequestLine => ({
       rid: String(row.rid), method: String(row.method), path: String(row.path), status: Number(row.status), start: Number(row.start), durationMs: Number(row.duration) || 0,
     })).filter(line => Number.isFinite(line.start) && line.status > 0))),
@@ -541,8 +565,8 @@ async function measure(now: number, signal: AbortSignal): Promise<BillingData> {
     clickhouse.then(read => read ? step("gateway failures", async () => (await read(UNCOUNTED_SQL(now))).map((row): Uncounted => ({
       kind: String(row.kind), status: String(row.status ?? ""), path: String(row.path ?? ""), calls: Number(row.calls), lastAt: Number(row.last),
     }))) : (data.errors.push({ source: "gateway failures", message: "no ClickHouse read" }), undefined)),
-    step("staging probes", async () => stagingProbes(ledgerOf("staging", await grafana), signal)),
-    step("prod probes", async () => prodProbes(await prodLedger, signal)),
+    step("staging probes", async () => stagingProbes(ledgerOf("staging", await grafana), stagingCatalog, signal)),
+    step("prod probes", async () => prodProbes(await prodLedger, prodCatalog, signal)),
     step("prod balances", async () => prodBalances(await prodLedger, signal)),
   ]);
   if (balances) data.balances = balances;

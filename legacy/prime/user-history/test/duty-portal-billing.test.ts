@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DutyMetric } from "../src/shared/chat-duties.ts";
-import { type BillingData, convexAdmin, type Operation, type RequestLine, type UsageRow, expectedCharge, micros, offInBoth, PAIR_LEAD_MS, PROBES, reconcile, reconcileBalances, report, usdMicros } from "../scripts/duties/portal-billing.ts";
+import { type BillingData, convexAdmin, type Operation, type RequestLine, type UsageRow, expectedCharge, offInBoth, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, usdMicros } from "../scripts/duties/portal-billing.ts";
 
 const NOW = Date.parse("2026-10-19T16:00:00Z");
 const AT = NOW - 6 * 3_600_000;
@@ -56,10 +56,19 @@ test("a charge that pairs only with a 404 is a charge for an error, and a voided
   assert.deepEqual(result.chargedOnError.map(entry => entry.row.requestId), ["r1"]);
 });
 
+test("a probe is priced from its tier's operations.ts rows, a /v2/raw path as its /v1 read, and a path with no row says so (11-30: 4 staging probes unjudged)", () => {
+  const catalog = { sha: "1d6d036d686a0ca0a02114746379d5a979db0a47", operations: [
+    { id: "crawl.hackernews.profile", path: "/v1/crawl/hackernews/profile", method: "GET", costMicros: 500 },
+    { id: "instagram.profile", path: "/v1/instagram/profile", method: "GET", costMicros: 700 },
+  ] };
+  assert.equal(probePrice(catalog, "/v1/crawl/hackernews/profile"), 500);
+  assert.equal(probePrice(catalog, "/v2/raw/instagram/profile"), 700);
+  assert.throws(() => probePrice(catalog, "/v1/crawl/hackernews/search"), /operations\.ts at 1d6d036d68 has no GET \/v1\/crawl\/hackernews\/search row/);
+});
+
 test("the report counts uncounted 2xx calls and probe charges, and a failed source never reads green", () => {
   const empty = PROBES.find(probe => probe.empty)!;
   const good = PROBES.find(probe => !probe.empty)!;
-  assert.equal(micros("$0.0005"), 500);
   assert.equal(expectedCharge(empty, 200, 500), 0);
   assert.equal(expectedCharge(good, 200, 500), 500);
   assert.equal(expectedCharge(good, 502, 500), 0);
