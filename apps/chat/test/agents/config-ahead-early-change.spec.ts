@@ -39,6 +39,22 @@ async function noteReads(page: Page, agent: string): Promise<void> {
   }, `/api/agents/${encodeURIComponent(agent)}`);
 }
 
+/**
+ * Answers each ping of the page's socket in the page. `runFor` runs 100 s of the page's clock in about a second, and the page drops a socket
+ * that heard nothing in the 1.5 s of its clock after a ping (live.svelte.ts `tick`), which is less real time than the server's pong takes on
+ * a busy box. The socket that opens next ends each kept answer's hold (kept.svelte.ts `lapsed`), so the queue times the second read from its
+ * own pick of the first, earlier by that read's wait in the lane: 99,823 ms in 1 of 3 runs on 11-29 (~/work/p431-lists-twice/diag-base-3.log).
+ */
+async function answerPings(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      send.call(this, data);
+      if (data === '{"type":"ping"}') this.dispatchEvent(new MessageEvent("message", { data: '{"type":"pong"}' }));
+    };
+  });
+}
+
 const asked = (page: Page): Promise<Asked> => page.evaluate(() => (window as unknown as { asked: Asked }).asked);
 const counts = async (page: Page) => {
   const reads = await asked(page);
@@ -84,6 +100,7 @@ async function walk(page: Page, request: APIRequestContext, pass: () => Promise<
 
 test("an agent renamed right after the grid read it ahead is read again once READ_AGAIN_MS passed, and reads of a path stay that far apart", async ({ page, request }) => {
   await page.clock.install();
+  await answerPings(page);
   await walk(page, request, () => page.clock.runFor(READ_AGAIN_MS));
 });
 

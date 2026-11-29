@@ -167,7 +167,9 @@ test("an image that loads late while the feed sits at its bottom keeps the feed 
 });
 
 test("a post from elsewhere and an agent's answer to it leave the feed where he reads above", async ({ page }) => {
-  const { room } = await channel(page, ["ag_frontend-bro"]);
+  // A test room wakes only test agents (group-rooms.ts rule 8), so the member that answers is this test's own test agent.
+  const member = (await (await page.request.post("/api/agents", { data: { name: `send scroll member ${tag()}`, test: true } })).json()) as { id: string };
+  const { room } = await channel(page, [member.id]);
   await open(page, `#/c/${room}`);
   const feed = mainFeed(page);
   await expect.poll(() => gap(feed)).toBeLessThan(4);

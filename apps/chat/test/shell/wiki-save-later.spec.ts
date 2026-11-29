@@ -29,6 +29,8 @@ test("the owner saves a wiki page with a memo, Saved lists it as a Wiki page tha
   await toast.getByRole("button", { name: "Add memo" }).click();
   const prompt = page.getByRole("dialog", { name: "Memo for this saved page" });
   await expect(prompt).toBeVisible();
+  // The popover's enter animation scales it up from 0.97 for 180 ms, and a box read during it sits up to 5 px in from the button's edge.
+  await prompt.evaluate((el) => Promise.all(el.closest(".popover")?.getAnimations().map((a) => a.finished) ?? []));
   const saveBox = (await save.boundingBox())!;
   const promptBox = (await prompt.boundingBox())!;
   expect(promptBox.y).toBeGreaterThanOrEqual(saveBox.y + saveBox.height);
