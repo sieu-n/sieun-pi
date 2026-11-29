@@ -142,7 +142,7 @@ const routesMs = Math.round(performance.now() - servedAt);
 const fd = port.fd;
 await new Promise<void>(resolve => (fd === null ? http.listen(config.port, config.listen, resolve) : http.listen({ fd }, resolve)));
 log(`apps/chat on http://${config.listen}:${config.port}${fd === null ? "" : ` through fd ${fd}`} (${config.fixture ? "fixture" : `pi-host ${config.socket}`}, data ${config.dataDir}); ` +
-  `modules ${loadedMs} ms, skills ${skillsMs} ms, stall profiler ${profilerMs} ms${port.predecessor ? `, main process and core scope ${boostMs} ms, the old server's stop ${waitedMs} ms` : ""}, state and start ${Math.round(performance.now() - startAt)} ms (state read ${builtMs} ms, ${started}, routes ${routesMs} ms)`);
+  `modules ${loadedMs} ms, skills ${skillsMs} ms, stall profiler ${profilerMs} ms${port.predecessor ? `, main process and core scope ${boostMs} ms, the old server's stop ${waitedMs} ms` : ""}, state and start ${Math.round(performance.now() - startAt)} ms (state read ${builtMs} ms: ${app!.readParts}; ${started}, routes ${routesMs} ms)`);
 // The loops start once the queued calls had their answers, and after cpu-protect.py's next 2 s pass (INTERVAL_S) moved this process into the
 // unit's core scope, where their scan of every room's posts runs at its weight.
 setTimeout(() => { if (!stopping) log(`loops: started in ${app!.startLoops()} ms`); }, 2000);

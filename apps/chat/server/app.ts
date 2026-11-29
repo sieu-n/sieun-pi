@@ -194,9 +194,23 @@ export class App {
   /** Slack-style link previews of the web links posts hold (unfurl.ts). */
   readonly unfurl = new Unfurler();
 
+  /**
+   * What the state read spent per part, such as "chat.sqlite 12 ms, state 300 ms, agents and rooms 400 ms", which main.ts puts beside the state
+   * read on the start line. On 11-30 the state read took 1.3 s at a hand-over, while the port waited on it, and no line said where.
+   */
+  readParts = "";
+
   /** `early.storeUsage` is the usage store a successor made and `prepare`d before the server it follows stopped (main.ts). */
   constructor(readonly config: Config, readonly host: Host, readonly log: (line: string) => void = line => console.log(line), early: { storeUsage?: StoreUsage } = {}) {
+    const parts: string[] = [];
+    let partAt = performance.now();
+    const part = (name: string) => {
+      const now = performance.now();
+      parts.push(`${name} ${Math.round(now - partAt)} ms`);
+      partAt = now;
+    };
     this.chatDb = new ChatDb(join(config.dataDir, "chat.sqlite"), { log });
+    part("chat.sqlite");
     // A kind a server moved that APPS_CHAT_DB_KINDS no longer names, a rollback by kind, goes back to its files before any store reads them.
     const kinds: JsonKind[] = [AGENTS, ROOMS, STATE, FOR_ME].map(spec => docKind(spec as unknown as DocSpec<object>));
     kinds.push(CHANNELS, POSTS, CACHE_KIND, HOST_ROUTES_KIND, WAKES, LATER, DUTIES, BOARD_WRITES, OUTBOX);
@@ -205,10 +219,13 @@ export class App {
     if (this.records.inDb(CHANNELS.kind)) this.records.move(CHANNELS);
     this.store = new Store(config.dataDir, this.records);
     if (config.dbKinds?.includes(CACHE_KIND.kind)) this.store.caches = new KeptJson(this.chatDb, CACHE_KIND, kind => this.move(kind));
+    part("state and caches");
     this.ownerSettings = new OwnerSettingsStore(this.store, settings => this.broadcast({ type: "owner_settings", settings }));
     mkdirSync(this.store.imagePath(""), { recursive: true });
     this.agentStore = new AgentStore(config.dataDir, this.records);
+    part("agents and rooms");
     this.agents = new Agents(this.agentStore, this.store, host, config, log);
+    part("agent records");
     const routing = host instanceof MultiHost ? host : undefined;
     this.routing = routing;
     if (routing) {
@@ -298,6 +315,7 @@ export class App {
       jobs: (thread, jobs) => this.broadcast({ type: "jobs", thread, jobs }),
     }, config.box, log);
     this.threads.agentRecords = this.agents;
+    part("threads");
     this.agents.createThread = (opts, claim) => this.threads.create(opts, claim);
     this.rooms = new Rooms({
       store: this.agentStore, state: this.store, host, threads: this.threads, agents: this.agents,
@@ -342,6 +360,7 @@ export class App {
     this.threads.groupSummaries = () => this.groups.summaries(row => !this.agentStore.isTest(row.id));
     this.threads.roomsOf = agent => this.groups.memberRooms(agent).map(row => row.id);
     this.threads.pendingWakes = () => wakes.list().map(({ wake }) => wake.session);
+    part("rooms, later and wakes");
     const inDb = (kind: JsonKind) => config.dbKinds?.includes(kind.kind) === true;
     this.boards = new Boards(host, this.store, this.threads, this.agents, {
       duties: inDb(DUTIES) ? new DutyFiles(this.chatDb, this.move(DUTIES)) : new DutyJsonFiles(config.dataDir),
@@ -400,6 +419,7 @@ export class App {
     this.threads.onDoc = (thread, name, value) => {
       if (name === "chat.board") this.boards.docChanged(thread, value);
     };
+    part("boards");
     this.searchEngine = this.newSearchEngine(routing?.list()[0]!.host ?? host, routing);
     if (config.usageStore) {
       this.usage = this.storeUsage = early.storeUsage ?? storeUsageOf(config, log)!;
@@ -439,6 +459,8 @@ export class App {
     });
     this.boards.sends = this.outbox;
     this.wss.on("connection", (socket: WebSocket, req?: IncomingMessage) => this.connect(socket, req));
+    part("search, usage and outbox");
+    this.readParts = parts.join(", ");
   }
 
   /**

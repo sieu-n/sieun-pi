@@ -53,6 +53,12 @@ const FIRST_SENDS_CACHE = "first-sends";
 /** How often the first-send scans are saved at most (`Threads.saveScans`). */
 const SCANS_SAVE_MS = 2000;
 /**
+ * How long a thread of an archived test agent stays in the thread list after its last change (`Threads.spent`). On 11-30 the list held
+ * 5,998 threads, 4,414 of them of the 2,151 archived walk agents with no change in 6 h, and every start read, diffed and summarized them all:
+ * the thread cache read took 250 to 440 ms and the first list diff 300 to 500 ms of a hand-over, while calls waited for the port.
+ */
+export const SPENT_TEST_MS = 6 * 3_600_000;
+/**
  * Version 2 counts only a speaking call that went out (timeline.ts `firstSendIn`). A version 1 scan that found a call may have found one that
  * failed, so it is read again; one that found none still holds.
  */
@@ -226,6 +232,12 @@ export class Threads {
    * pi-host took 8 to 13 s to listen, and the chat waited for it before it opened its port, so the sidebar was blank all that time.
    */
   async start(pollMs = 2000): Promise<void> {
+    for (const [id, row] of this.list) {
+      if (!this.spent(row)) continue;
+      this.list.delete(id);
+      this.trees.delete(id);
+      this.listChanged = "threads";
+    }
     if (this.list.size) this.sentAsListed();
     const first = this.poll();
     if (!this.list.size) await first;
@@ -243,6 +255,14 @@ export class Threads {
     this.agentCache = diff(this.agentCache, this.agents({ archived: true })).cache;
     diffThreads(this.jobCache, this.list.keys(), thread => this.threadJobs(thread));
     diffThreads(this.convCache, this.list.keys(), thread => this.rowsOfThread(thread));
+  }
+
+  /**
+   * Whether the list leaves a thread out: one of a walk's test agent that is archived, with no change in `SPENT_TEST_MS`. The agent's
+   * record, rooms and posts stay, so its ids still read as a test agent's, and a page or walk that opens it reads the thread from pi-host.
+   */
+  private spent(row: DurableThread): boolean {
+    return Date.now() - row.updatedAt > SPENT_TEST_MS && this.agentRecords?.store.spentTest(row.id) === true;
   }
 
   /** One refresh at a time: while pi-host restarts, a read waits up to 30 s, and the 2 s poll must not stack more behind it. */
@@ -361,7 +381,11 @@ export class Threads {
     const reading = ++this.reads;
     const read = await this.host.threads();
     // A thread new to this read may be one a create in flight has not claimed yet; the next read lists it.
-    const listed = this.creating ? read.filter(t => this.list.has(t.id)) : read;
+    const listed = (this.creating ? read.filter(t => this.list.has(t.id)) : read).filter(t => {
+      if (!this.spent(t)) return true;
+      this.trees.delete(t.id);
+      return false;
+    });
     for (const thread of listed) {
       const tree = this.trees.get(thread.id);
       // A retrying run sleeps between attempts and writes no newer row, so its tree is read again while the row carries pi-host's flag.

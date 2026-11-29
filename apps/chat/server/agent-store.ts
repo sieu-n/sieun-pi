@@ -337,6 +337,12 @@ export class AgentStore {
   aliasedTo(id: AgentId): readonly string[] {
     return this.lookup().aliasedTo.get(id) ?? [];
   }
+  /** Whether `thread` is the work, job or comm thread of a walk's test agent that is archived (`Threads.spent`). */
+  spentTest(thread: string): boolean {
+    const record = this.agentOf(thread) ?? this.agentByWorkThread(thread);
+    return record?.test === true && record.archived === true;
+  }
+
   /** The agent and room whose comm thread `thread` is. */
   commOwner(thread: string): { record: AgentRecord; room: RoomId } | undefined {
     return this.lookup().byComm.get(thread);
