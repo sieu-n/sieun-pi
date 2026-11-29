@@ -3,7 +3,8 @@
  * `chat_board`, `correction_add`, `search_history` and `poteto_mode` with the definitions the user-history extension itself registers,
  * an owner input reaches the model with Prime's `[message id: ...]` and another sender's with Prime's `[not from the owner: ...]` while the
  * stored entries keep the raw text, tell_owner's guard holds a message on a turn the owner did not start, chat_board reads and writes the
- * new chat's board through its HTTP API, correction_add writes the shared ledger, and a subagent's child conversation gets none of them. In a
+ * new chat's board through its HTTP API, correction_add writes the shared ledger, and a job's child conversation gets only the read-only
+ * history tools of `thread-reads.ts` (`search_history`, `read_post`, `search_messages`), with the root's definitions. In a
  * comm thread, tell_owner refuses a post after the turn's hand-over and a relay line (`comm-guard.ts`) before Prime's guard reads it.
  * A DM comm thread's answer left as text on the owner's turn queues one note that asks it to post (`comm-reply.ts`), also when his next post waits.
  * `set_emoji` (`room-tools.ts`) posts the thread's reaction to the chat server and passes its answer or its error through, and `edit_message`
@@ -36,6 +37,7 @@ import { loadPrimeChat, PRIME_CHAT_TOOLS, withTurnWrappers, type ChatThread, typ
 import { guidelines, WRITING_SKILL } from "../../src/durable/prime-prompt.ts";
 import { ChatDoc } from "../../src/durable/chat-doc.ts";
 import { threadRegistry } from "../../src/durable/registry.ts";
+import { THREAD_READ_TOOLS } from "../../src/durable/thread-reads.ts";
 import { ROOM_TELL_OWNER_DESCRIPTION, ROOM_TELL_OWNER_PARAMETERS, roomIdNote } from "../../src/durable/room-post.ts";
 import { EDIT_MESSAGE_DESCRIPTION, EDIT_MESSAGE_TOOL, SET_EMOJI_TOOL } from "../../src/durable/room-tools.ts";
 import { SEND_MESSAGE_TOOL } from "../../src/durable/send-message.ts";
@@ -88,6 +90,8 @@ before(async () => {
       if (message === "p404") { res.writeHead(404, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ error: "No post p404 in dm_vent. Pass a post id such as p12." })); }
       return send({ room: "dm_vent", post: message, reactions: on ? [{ emoji: "👀", by: ["vent"] }] : [], text: `${emoji === "eyes" ? "👀" : emoji} is ${on ? "on" : "off"} ${message} in dm_vent.` });
     }
+    if (req.url!.includes("/post?message=")) return send({ room: "dm_vent", post: "p12", text: "dm_vent/p12 in DM with vent · from Sieun (owner)\nthe cap went from 80 to 120 words" });
+    if (req.url!.startsWith("/api/search?")) return send({ hits: [], total: 0 });
     if (req.url!.endsWith("/edits")) {
       const { message } = body as { message: string; text: string };
       if (message === "p3") { res.writeHead(400, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ error: "You edit only your own posts; p3 in dm_vent is the owner's post." })); }
@@ -440,24 +444,41 @@ test("correction_add runs the extension's own execute and writes the shared ledg
   assert.deepEqual(ledger.corrections[0]!.chat, { id: "corrections", name: "corrections" });
 });
 
-test("a subagent's child conversation is offered none of the chat's tools and gets no turn wrappers", async () => {
-  const childTools: string[][] = [];
+test("a job's child conversation is offered the read-only history tools as the root has them, no tool that posts, and gets no turn wrappers", async () => {
+  const childTools: ReturnType<typeof offered>[] = [];
   const childUsers: Message[] = [];
+  let rootTools: ReturnType<typeof offered> = [];
   const { harness, root } = await open("child", ({ messages }) => {
-    const system = JSON.stringify(messages.filter(m => m.role === "system"));
     const user = lastUser(messages)!;
-    if (textOf(user.content).startsWith("Count")) {
-      childTools.push(offered(messages).map(tool => tool.name));
+    if (textOf(user.content).startsWith("When")) {
+      childTools.push(offered(messages));
       childUsers.push(user);
-      return fauxAssistantMessage("1 2 3");
+      const reads = messages.filter(m => m.role === "toolResult").length;
+      if (reads === 0) return fauxAssistantMessage([fauxToolCall(READ_POST_TOOL, { message_id: "dm_vent/p12" })], { stopReason: "toolUse" });
+      if (reads === 1) return fauxAssistantMessage([fauxToolCall(SEARCH_MESSAGES_TOOL, { query: "cap", place: ["threads"] })], { stopReason: "toolUse" });
+      return fauxAssistantMessage("on 11-21");
     }
-    if (messages.at(-1)?.role === "toolResult") return fauxAssistantMessage("done");
-    void system;
-    return fauxAssistantMessage([fauxToolCall("subagent", { task: "Count to three." })], { stopReason: "toolUse" });
+    rootTools = offered(messages);
+    if (messages.at(-1)?.role === "toolResult" || !textOf(user.content).startsWith("Ask")) return fauxAssistantMessage("done");
+    return fauxAssistantMessage([fauxToolCall("subagent", { task: "When did the cap change?" })], { stopReason: "toolUse" });
   });
-  await (await root.submit({ type: "input", content: "Ask a subagent to count." }, context)).wait(context);
+  const from = calls.length;
+  await (await root.submit({ type: "input", content: "Ask a job when the cap changed." }, context)).wait(context);
+  for (let waited = 0; childTools.length < 3 && waited < 100; waited++) await new Promise(resolve => setTimeout(resolve, 100));
+  const started = (await entriesOf(root)).flatMap(entry => (entry.model?.[0] as { details?: { conversationId?: number } } | undefined)?.details?.conversationId ?? []);
+  const child = await harness.conversation(started[0] as never, context);
+  const read = results([...(await child!.entries({ order: "ascending" }, 1000, undefined, context)).items]);
   await harness.close(context);
-  assert.deepEqual(childTools[0], ["read", "write", "edit", "bash"]);
-  assert.equal(textOf(childUsers[0]!.content), "Count to three.");
+  // The subagent tool and rlm.spawn drop the same extensions (`CHILD_DROPS`), so this list is an rlm.spawn job's too, with ipython after it.
+  assert.deepEqual(childTools[0]!.map(tool => tool.name), ["read", "write", "edit", "bash", ...THREAD_READ_TOOLS]);
+  assert.deepEqual([...THREAD_READ_TOOLS], ["search_history", "read_post", "search_messages"]);
+  for (const name of ["tell_owner", SEND_MESSAGE_TOOL, EDIT_MESSAGE_TOOL, SET_EMOJI_TOOL, "chat_board", "subagent"]) assert.ok(!childTools[0]!.some(tool => tool.name === name), `a job gets no ${name}`);
+  for (const name of THREAD_READ_TOOLS) assert.deepEqual(childTools[0]!.find(tool => tool.name === name), rootTools.find(tool => tool.name === name), `${name} reads the same in a job as in the root`);
+  assert.deepEqual(read.map(result => [result.name, result.isError]), [[READ_POST_TOOL, false], [SEARCH_MESSAGES_TOOL, false]]);
+  assert.match(read[0]!.text, /the cap went from 80 to 120 words/);
+  assert.match(read[1]!.text, /^0 of 0 hits\./);
+  assert.deepEqual(calls.slice(from).map(call => call.path).filter(path => path.includes("/post?") || path.startsWith("/api/search")),
+    ["/api/threads/child/post?message=dm_vent%2Fp12", "/api/search?q=cap&brief=1&place=threads"]);
+  assert.equal(textOf(childUsers[0]!.content), "When did the cap change?");
   assert.equal(ROOT_CONVERSATION_ID, 1);
 });

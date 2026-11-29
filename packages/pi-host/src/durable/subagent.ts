@@ -22,6 +22,12 @@ export const SUBAGENT_STARTED = "Started the subagent. Its answer arrives as a n
 export const Subagent: Extension = defineExtension({ name: "subagent" });
 
 /**
+ * What a child conversation drops, as the subagent tool and `rlm.spawn` (`rlm.ts`) make it: the subagent tool, send_message, and the root's
+ * chat and room tools. It keeps the read-only history tools of `thread-reads.ts`.
+ */
+export const CHILD_DROPS: readonly Extension[] = [Subagent, SendMessage, PrimeChatName, RoomToolsName];
+
+/**
  * The subagent tool: the call starts a child conversation and returns at once, as Prime's `rlm.spawn` does, and the child's whole answer
  * reaches the parent later as an agent message input (`[subagent-answer child:<name>]`), from the `rlm.deliver` task of `children.ts`. The
  * parent's run ends meanwhile, so an owner message or a steer sent while the child works starts or joins the parent's next run.
@@ -52,7 +58,7 @@ export function subagentExtension(thread: { id: string; file?: string }): Extens
               via: "subagent", requestId: `subagent:${api.taskId}`, whenBusy: "steer", report: "answer",
             }, { ownership: { kind: "conversation" }, conversationId: api.conversationId, background: true });
             const created = await tx.createConversation({ ownership: { kind: "task", taskId: task } });
-            await configure(tx, created.id, { extensions: { remove: [Subagent, SendMessage, PrimeChatName, RoomToolsName] } });
+            await configure(tx, created.id, { extensions: { remove: CHILD_DROPS } });
             await dropAgentRole(tx, created.id);
             Object.assign(await tx.doc(RlmChildDoc, created.id), {
               id: `sub-${randomBytes(4).toString("hex")}`, name, task: args.task, sessionDir: thread.file ? artifactDirOf(thread.file, thread.id, created.id) : "",
@@ -97,7 +103,7 @@ export const ForegroundSubagent: Extension = defineExtension({
           const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
           if (existing !== undefined) return existing.id;
           const created = await tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } });
-          await configure(tx, created.id, { extensions: { remove: [Subagent, SendMessage, PrimeChatName, RoomToolsName] } });
+          await configure(tx, created.id, { extensions: { remove: CHILD_DROPS } });
           return created.id;
         }, context);
         return foreground(api, child, args.task, context);

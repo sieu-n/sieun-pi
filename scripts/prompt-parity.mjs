@@ -19,7 +19,10 @@
  * `input_schema` {type, properties, required}); the chat tools come from Prime's own chat extension as pi-host loads it (prime-chat.ts),
  * and ipython from pi-rlm's extension as rlm.ts loads it.
  *
- * Writes prime/*.txt, builder/*.txt, pi-live/*.txt, pi-tools.json, summary.json and summary.md under --out.
+ * Jobs: the read-only history tools a job's child conversation keeps (thread-reads.ts) with their bytes as sent, and the tools the pi
+ * thread's newest job holds today.
+ *
+ * Writes prime/*.txt, builder/*.txt, pi-live/*.txt, pi-tools.json, pi-job-read-tools.json, summary.json and summary.md under --out.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -131,8 +134,21 @@ if (thread) {
       for (const tool of message.toolsAdded ?? []) tools.set(tool.name, tool);
     }
   }
+  // The thread's newest job: the tools its child conversation holds today, in the form the provider sends.
+  const jobTools = new Map();
+  const jobId = db.prepare("select max(conversation_id) as id from entries where conversation_id != 1").get()?.id;
+  for (const row of jobId ? db.prepare("select record from entries where conversation_id = ? order by id").all(jobId) : []) {
+    const record = JSON.parse(row.record);
+    if (record.kind !== "pi.system") continue;
+    for (const message of record.model ?? []) {
+      for (const tool of message.toolsRemoved ?? []) jobTools.delete(tool.name);
+      for (const tool of message.toolsAdded ?? []) jobTools.set(tool.name, tool);
+    }
+  }
   db.close();
-  live = { thread, sections: [...sections].map(([key, text]) => ({ key, bytes: bytes(text) })), tools: [...tools.keys()] };
+  const sent = tool => ({ name: tool.name, description: tool.description, input_schema: { type: "object", properties: tool.parameters?.properties ?? {}, required: tool.parameters?.required ?? [] } });
+  const job = jobTools.size ? { conversation: jobId, tools: [...jobTools.keys()], toolBytes: bytes(JSON.stringify([...jobTools.values()].map(sent))) } : null;
+  live = { thread, sections: [...sections].map(([key, text]) => ({ key, bytes: bytes(text) })), tools: [...tools.keys()], toolBytes: bytes(JSON.stringify([...tools.values()].map(sent))), job };
   write("pi-live/system.txt", [...sections.values()].join("\n\n"));
   write("pi-live/tools.json", [...tools.values()]);
 }
@@ -217,6 +233,10 @@ const toolRows = payload.tools.map(tool => {
   return { name: tool.name, parity, primeBytes: bytes(tool.description), piBytes: bytes(pi.description) };
 });
 for (const name of piTools.keys()) if (!payload.tools.some(tool => tool.name === name)) toolRows.push({ name, parity: "pi only (not in this capture)", piBytes: bytes(piTools.get(name).description) });
+// The read-only history tools a job's child conversation keeps (thread-reads.ts), each against the root's definition, with its bytes as sent.
+const jobReads = ((await import("../packages/pi-host/src/durable/thread-reads.ts")).threadReads(chat, { id: "parity", name: () => "parity", file: "", cwd, harness: () => undefined }).tools ?? []).map(wire);
+write("pi-job-read-tools.json", jobReads);
+const jobReadRows = jobReads.map(tool => ({ name: tool.name, bytes: bytes(JSON.stringify(tool)), sameAsRoot: sameJson(tool, piTools.get(tool.name)) }));
 
 // ---- Compare.
 const lineDiff = (pi, prime) => {
@@ -244,7 +264,7 @@ const rows = parts.map(part => {
 const summary = {
   capturedAt: capture.capturedAt, session, sessionFile: capture.sessionFile, cwd, brief: pinned, tools, bundledSkillsDir, installedBundled,
   primeSystemBytes: bytes(system), builderPrimeBytes: bytes(primeJoined), systemIdentical: primeJoined === system, systemDiff: firstDiff(primeJoined, system),
-  identity: identity, primeTools: payload.tools.map(tool => tool.name), live, rows, toolRows, harness, primeUpdates: primeUpdates.map(bytes),
+  identity: identity, primeTools: payload.tools.map(tool => tool.name), live, rows, toolRows, jobReadRows, harness, primeUpdates: primeUpdates.map(bytes),
 };
 write("summary.json", summary);
 const md = [
@@ -270,7 +290,9 @@ const md = [
   ...toolRows.map(row => `| ${row.name} | ${row.parity} | ${row.primeBytes ?? ""} | ${row.piBytes ?? ""} |`),
   "",
   `Prime tools: ${summary.primeTools.join(", ")}.`,
-  live ? `pi thread ${live.thread} tools: ${live.tools.join(", ")}; its sections today: ${live.sections.map(section => `${section.key} (${section.bytes} bytes)`).join(", ")}.` : "No pi thread found.",
+  `A job's read-only history tools: ${jobReadRows.map(row => `${row.name} (${row.bytes} bytes, ${row.sameAsRoot ? "the root's definition" : "differs from the root's"})`).join(", ")}; ${jobReadRows.reduce((sum, row) => sum + row.bytes, 0)} bytes of tool definitions per job prompt.`,
+  live?.job ? `pi thread ${live.thread}'s newest job (conversation ${live.job.conversation}) holds today: ${live.job.tools.join(", ")}; ${live.job.toolBytes} bytes as sent.` : "No job found in the pi thread.",
+  live ? `pi thread ${live.thread} tools (${live.toolBytes} bytes as sent): ${live.tools.join(", ")}; its sections today: ${live.sections.map(section => `${section.key} (${section.bytes} bytes)`).join(", ")}.` : "No pi thread found.",
   "",
 ].join("\n");
 write("summary.md", md);

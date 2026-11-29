@@ -55,14 +55,11 @@ import { CHAT_URL_ENV, ChatApp, DEFAULT_CHAT_URL } from "./chat-app.ts";
 import { agentIdOf, artifactDirOf, childWakes, childWork, DeliverTask, RlmChildDoc, sessionOf, textOfMessage, type RlmChild } from "./children.ts";
 import { childTitle } from "./job-title.ts";
 import { durableTool, loadPiExtension, type PiTool, type PiToolResult } from "./pi-extensions.ts";
-import { PrimeChatName } from "./prime-chat.ts";
 import { stopThreadUnits } from "./thread-units.ts";
-import { RoomToolsName } from "./room-tools.ts";
 import { attachedPaths, noteOpened } from "./shots-opened.ts";
 import { piThreadHeader } from "./prime-roots.ts";
 import { bundledSkillsDir, primeResources } from "./prime-prompt.ts";
-import { SendMessage } from "./send-message.ts";
-import { Subagent } from "./subagent.ts";
+import { CHILD_DROPS } from "./subagent.ts";
 import type { HostCall, HostModule } from "./host-modules.ts";
 import type { UsageRow } from "./index-db.ts";
 import { goalModule } from "./goal.ts";
@@ -940,7 +937,7 @@ export class DurableRlm {
         via: "rlm.spawn", requestId: `rlm-task:${id}`, whenBusy: "steer",
       }, { ownership: { kind: "conversation" }, conversationId: slot.conversation as ConversationId, background: true });
       const created = await tx.createConversation({ ownership: { kind: "task", taskId: task } });
-      await configure(tx, created.id, { model, thinkingLevel: thinking as ModelThinkingLevel, extensions: { remove: [Subagent, SendMessage, PrimeChatName, RoomToolsName] } });
+      await configure(tx, created.id, { model, thinkingLevel: thinking as ModelThinkingLevel, extensions: { remove: CHILD_DROPS } });
       await dropAgentRole(tx, created.id);
       const doc = await tx.doc(RlmChildDoc, created.id);
       Object.assign(doc, { id, name, task: prompt, model: `${model.provider}/${model.modelId}`, thinking, sessionDir: artifactDirOf(slot.thread.file, slot.thread.id, created.id), createdAt: Date.now(), status: "running" });

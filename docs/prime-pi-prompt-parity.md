@@ -127,7 +127,7 @@ On 2026-10-28 at 18:35 UTC `scripts/prompt-parity.mjs` compared every tool of Pr
 | none | | `read`, `write`, `edit`, `bash`, `subagent`, `send_message` | pi only |
 
 The tool list a pi chat thread offers is `read, write, edit, bash, subagent, send_message, search_history, chat_board, tell_owner, correction_add, poteto_mode, ipython`; a Prime chat's is `ipython, search_history, chat_board, tell_owner, correction_add, poteto_mode`.
-A child conversation, from `rlm.spawn` or the `subagent` tool, offers `read, write, edit, bash, ipython` and none of the chat's tools, as a Prime job has no `tell_owner`.
+A child conversation, from `rlm.spawn` or the `subagent` tool, offers `read, write, edit, bash, search_history, read_post, search_messages, ipython`: the read-only history tools with the root's definitions (`thread-reads.ts`), as a Prime job has `search_history`, and no tool that posts, as a Prime job has no `tell_owner`.
 
 ### How each chat tool runs in a thread
 
@@ -324,7 +324,7 @@ Its brief is the chat brief with the shape rules of the tell_owner line left out
 4. `tell_owner` answers `told the owner` on the owner's turn, refuses a call with no `why` on a check-in, and holds an `update` there.
 5. `chat_board` posts the ops to apps/chat as the agent and returns Prime's summary and open-plan lines.
 6. `correction_add` writes `corrections.json` in the shared dir with the thread as the chat.
-7. A subagent's child conversation gets none of the chat's tools and no wrappers.
+7. A job's child conversation gets `search_history`, `read_post` and `search_messages` as the root has them, no other chat or room tool, and no wrappers.
 
 `packages/pi-host/test/durable/rlm.test.ts` runs a real kernel on a faux model:
 

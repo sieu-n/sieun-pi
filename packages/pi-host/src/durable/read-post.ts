@@ -4,10 +4,11 @@
  * read a post by its id (ch_14ad7a70/p224, owner c245).
  *
  * It takes the one message id every room tool takes (`MESSAGE_ID` in later.ts). The room-tools extension lists it beside `set_emoji`
- * (`room-tools.ts`), so a job's child conversation drops it with the others. Reading changes nothing, so a rerun after a crash is safe.
+ * (`room-tools.ts`), and `thread-reads.ts` lists it again for a job's child conversation, which reads as its thread's agent. Reading
+ * changes nothing, so a rerun after a crash is safe.
  */
 import { Type } from "typebox";
-import { defineTool, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import { defineTool } from "@earendil-works/pi-durable";
 import type { ChatApp } from "./chat-app.ts";
 import { MESSAGE_ID } from "./later.ts";
 
@@ -27,9 +28,7 @@ export function readPostTools(app: ChatApp, thread: string) {
       description: READ_POST_DESCRIPTION,
       parameters: Type.Object({ message_id: MESSAGE_ID }),
       replay: "safe",
-      execute: async (args, api, context) => {
-        // A job made before its conversation dropped this extension still lists it, so the call refuses there.
-        if (api.conversationId !== ROOT_CONVERSATION_ID) return { output: text(`${READ_POST_TOOL} works only in your agent's own thread, not in a job.`), isError: true };
+      execute: async (args, _api, context) => {
         try {
           return { output: text((await app.readPost(thread, args.message_id, context.abortSignal)).text) };
         } catch (error) {
