@@ -37,7 +37,7 @@ test("a hello that comes the moment the socket opens fills the sidebar and reads
     });
     route.onMessage((message) => {
       const command = JSON.parse(String(message)) as { type: string; path?: string };
-      if (command.type === "read" && command.path === `/api/agents/${AGENT}/board`) boardOverSocket = true;
+      if (command.type === "read" && command.path?.split("?")[0] === `/api/agents/${AGENT}/board`) boardOverSocket = true;
       return upstream.readyState === WebSocket.OPEN ? upstream.send(message) : upstream.once("open", () => upstream.send(message));
     });
     route.onClose(() => upstream.close());
