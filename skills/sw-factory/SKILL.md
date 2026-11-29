@@ -31,6 +31,7 @@ The JSON and JSONL files of each kind that moved, such as `rooms/<room id>.jsonl
 ## Building the UI
 
 Don't put `backdrop-filter` on an element repeated across a list or grid, because in WebKit, the Mac app's engine, it stalls every frame (12 blurred model pills froze `#/agents` for 8 s or more; fix 45b23e9f).
+sw factory's own UI takes every part from `apps/chat/web/src/lib/ui` (c78) and follows this section, so the general `frontend-design` skill, which every session lists since 11-30, applies only where the kit and this section are silent, and never picks a new colour, font or control for a page.
 
 ## Code the agent relay loads
 
