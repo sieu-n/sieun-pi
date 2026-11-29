@@ -43,6 +43,15 @@ Modern Web Guidance
   Scope: skills/modern-web-guidance/SKILL.md. The file is unmodified. The guides
   and the CLI stay in the npm package and are not copied here.
 
+Frontend Design skill
+  Author: Anthropic. Upstream ships no copyright line.
+  License: Apache-2.0, shipped by upstream as
+  skills/frontend-design/LICENSE.txt.
+  Source: https://github.com/anthropics/skills at commit
+  41bbe19d1a1a7eaab5e7bb9050a417e5c6cffc8f, folder skills/frontend-design.
+  Scope: skills/frontend-design/SKILL.md and LICENSE.txt. Both files are
+  unmodified.
+
 Keep this notice and the applicable LICENSES files when redistributing
 these portions. External dependencies retain their own licenses.
 

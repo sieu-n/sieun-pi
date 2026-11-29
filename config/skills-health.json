@@ -22,6 +22,7 @@
   "aside-browser": "browser and web",
   "websearch": "browser and web",
   "modern-web-guidance": "browser and web",
+  "frontend-design": "browser and web",
   "poteto-mode": "poteto workflow",
   "poteto-agent": "poteto workflow",
   "architect": "poteto workflow",
@@ -357,6 +358,10 @@
   "modern-web-guidance": {
    "url": "https://github.com/googlechrome/modern-web-guidance/tree/64a6d708",
    "sha256": "1292f0ce14794a5bc49af58e99d5f6d4edf10acd9472cade94ab0c5590892716"
+  },
+  "frontend-design": {
+   "url": "https://github.com/anthropics/skills/tree/41bbe19d1a1a7eaab5e7bb9050a417e5c6cffc8f/skills/frontend-design",
+   "sha256": "d91970639e9f5c37682ac7ab60094d35f1c7c1f38d731bd56396563aee10c1d3"
   }
  }
 }
