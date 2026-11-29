@@ -5,9 +5,9 @@
  * Prime's tell_owner holds a shot once when its chat saw no image in the turn (chat-guard.ts `UI_HANDOFF`, `looked`), since on 10-19 50 of
  * frontend bro's 78 such texts went out unseen, and 13 of the 25 after c118 was filed. On pi-host that check ran only in a comm thread's
  * tell_owner, while a work thread posts through edit_message. In the 72 h to 01:14 KST 11-30, 3 agents sent 34 screenshot embeds in 15 posts
- * and edits (~/work/p444-shots-opened/count.md): the posting thread had opened 9, only a builder job 22 and nobody 3. All 25 unseen ones
- * went through edit_message, 25 of its 31, and tell_owner, which held 2 such calls, sent 3 of 3 opened. 23 of the 25 were API portal's work
- * thread from 20:00 KST 11-29 on, and the owner called its MCP page "absolute slop" (#1128-api-portal-v2-dev p48, mx210zk0).
+ * and edits (~/work/p444-shots-opened/count.md): the posting thread had opened 9, and only a builder job the other 25. All 25 went through
+ * edit_message, 25 of its 31, and tell_owner, which held 2 such calls, sent 3 of 3 opened. 23 of the 25 were API portal's work thread
+ * from 20:00 KST 11-29 on, and the owner called its MCP page "absolute slop" (#1128-api-portal-v2-dev p48, mx210zk0).
  *
  * 1. `noteOpened` appends one line per image a root conversation loads with attach_image to `<agent folder>/shots-opened.log` (`rlm.ts`), or
  *    reads with the read tool (`prime-chat.ts`). attach_image's display names the file, so the line holds the exact path.

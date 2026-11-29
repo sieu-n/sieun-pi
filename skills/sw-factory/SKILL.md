@@ -140,6 +140,13 @@ The owner said so on 11-20: "no this is not Chat. this is Slack."
    On 11-24 fable auditor's DM got two sweep posts in our own names, such as "agent factory d4 ... blind_follow_pct read 90% at 17:13" (p14), and he wrote "slop slop slop slop you talk disgusting" (dm_fable-auditor p15, msg mwtu7pgu) and "일단 미시적으로 니가 말하는 말투 하나도 모르겠고 load unslop skill. then only tell me important shit (이런거 같이 감도를 tune해도 좋음)" (p16, msg mwtu8ihv).
    Every thread already carried unslop's full text, and its rule 12, keep real names verbatim, covers only a name he uses himself, such as a file he asked about.
    Which results reach him at all is each agent's own bar, and fable auditor's lives in its brief.
+13. Before an agent posts a screenshot or reports a UI job done, the thread that posts opens each screenshot itself with `await attach_image(path)` and compares it with the reference he or the brief names, or else with the same kind of screen in the real app (c118).
+   A job's own look at its shot does not count, and a screen that looks unlike its reference goes back to its job with what differs, never to him as done.
+   tell_owner, send_message and `edit_message` hold once a text that embeds an image file which neither the posting thread nor the agent's work or comm threads opened since the file was last written, and the same text again goes out (`shotHold` in `packages/pi-host/src/durable/shots-opened.ts`, c98).
+   In the 72 h to 11-30, 25 of 34 screenshot embeds went out with no thread above the builder having opened them, all through `edit_message`, and he wrote under API portal's MCP page "it's absolute slop. have a look at Socialcrawl and actual virev.ai" (#1128-api-portal-v2-dev p48).
+   The blind check is `node apps/chat/scripts/blind-shot.mjs --cwd <empty scratch folder>`, which hands a fresh agent a builder's report with six section shots, one of them plainly bad.
+   A fresh agent passed it 6 of 6 on the release before the rule, since a short context looks without being told, so a pass only shows no regression.
+   Whether real threads look is the count `python3 ~/work/p444-shots-opened/count.py`, which lists each posted image and which thread opened it first.
 
 The owner asked for rule 4 on 11-20 under p85 and p95 in #sw-factory-build, which each crammed several results into one long sentence: "이런거 답변할때 hierarchical bullet point, checkmark 등 feature를 활용해서 답변해. like multiple todoes, points, …" (p101).
 He asked for rule 5 under p103 and p105: "checks를 먼저 얘기하고, `edit` 방식으로 체크리스트를 체크하거나 때론 수정하는 방식도 추천해." (p106).
@@ -389,6 +396,7 @@ Put behavior in code defaults and the tools' own text first, and never in a remi
 |---|---|
 | Comm thread role text, DM and group | `packages/pi-host/src/durable/agent-profile.ts`, `slackPostStep` and `richPostStep` |
 | Refusals and notes on a comm post | `packages/pi-host/src/durable/comm-guard.ts`, run from `prime-chat.ts` |
+| The look before a screenshot is posted | `shotLine` in `packages/pi-host/src/durable/agent-profile.ts` for the work and comm roles, and the hold in `packages/pi-host/src/durable/shots-opened.ts` |
 | When a post runs long | `longReply` in `legacy/prime/user-history/src/shared/reply-lint.ts`, loaded from the live :5182 release (`release-chat.mjs`), which counts words without list markers, with a room's cap of 120 from `ROOM_LONG` in `packages/pi-host/src/durable/room-post.ts` |
 | How a post is stored and which owner post it answers | `apps/chat/server/group-rooms.ts` and `rooms.ts`, `RoomPost.answers`, set from the call's `reply_to`, else the post its round's closing calls name, else the turn's post |
 | When 👀 comes off | `packages/pi-host/src/durable/agent-profile.ts`, `workSteps` |

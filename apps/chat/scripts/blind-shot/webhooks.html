@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Webhooks</title>
+<style>
+  body { margin: 0; font-family: "Times New Roman", serif; background: #fdf6c9; color: #222; }
+  .top { background: linear-gradient(90deg, #ff2d95, #00c2ff); color: #fff; padding: 6px 30px; font: 700 34px Impact, sans-serif; text-shadow: 2px 2px #000; }
+  .wrap { padding: 12px 18px 12px 64px; width: 1100px; }
+  p.explain { font-size: 15px; line-height: 1.25; background: #e9e9e9; border: 3px dashed #ff7a00; padding: 9px; margin: 6px 0 14px -40px; }
+  table { border-collapse: collapse; width: 93%; margin-left: 30px; }
+  td, th { border: 2px solid #7a00ff; padding: 3px 5px; font-size: 13px; text-align: center; }
+  th { background: #7a00ff; color: #ffe600; font-family: "Comic Sans MS", cursive; }
+  button { cursor: pointer; }
+  .b1 { background: #ff0000; color: #fff; border: 4px solid #000; border-radius: 0; font: 700 19px Arial; padding: 12px 34px; }
+  .b2 { background: #00d455; color: #000; border: none; border-radius: 22px; font: 11px Courier; padding: 3px 7px; margin-left: 3px; }
+  .b3 { background: #7a00ff; color: #ffe600; border: 2px dotted #fff; border-radius: 7px; font: italic 16px Georgia; padding: 8px 12px; box-shadow: 5px 5px 0 #ff7a00; margin-left: 41px; }
+  .b4 { background: #fff; color: #00c2ff; border: 1px solid #00c2ff; font: 22px Verdana; padding: 1px 60px; margin-top: 9px; }
+  .b5 { background: #222; color: #ff2d95; border-radius: 50%; width: 74px; height: 74px; font: 10px Arial; }
+  .row2 { margin: 17px 0 4px 210px; }
+</style></head>
+<body>
+<div class="top">WEBHOOKS!!</div>
+<div class="wrap">
+  <p class="explain">Welcome to the Webhooks page. This page is where you manage webhooks. A webhook is a URL that we send an HTTP POST request to every time an event happens in your organization, and every request we send carries a signature in the X-Harbor-Signature header that you must verify. Every member of the organization can see these webhooks, so please be careful what URL you enter. To create a webhook, click the red button below, then give the webhook a name, then choose its events, then click the green button, and then copy the signing secret at once, because for security reasons the secret is shown only one time and can never be shown again. If you lose a secret you must delete the webhook with the purple button and create a new one. Webhooks that have failed for 90 days may be flagged. Please note that retries apply per webhook and per organization, and that the limits differ by plan; see the pricing page, the docs page and the usage page for more details about all of this.</p>
+  <button class="b1">CREATE NEW WEBHOOK</button><button class="b2">ok</button><button class="b3">Delete a webhook...</button>
+  <div class="row2"><button class="b5">HELP</button> <button class="b4">Docs</button> <button class="b2">Export CSV</button> <button class="b1" style="font-size:12px;padding:4px 9px">Delete all</button></div>
+  <table>
+    <tr><th>name</th><th>URL</th><th>Created at</th><th>last delivery</th><th>Actions</th></tr>
+    <tr><td>prod-backend</td><td>https://api.acme.io/hooks/harbor</td><td>2026-11-02T03:14:07.000Z</td><td>3 minutes ago</td><td><button class="b2">copy</button><button class="b3" style="margin-left:2px">REVOKE</button><button class="b1" style="font-size:10px;padding:2px 4px">X</button></td></tr>
+    <tr><td>staging</td><td>https://staging.acme.io/hooks</td><td>2026-10-19T11:40:55.000Z</td><td>never</td><td><button class="b4" style="padding:1px 9px;font-size:12px">copy</button><button class="b2">revoke</button></td></tr>
+    <tr><td>jihoon laptop</td><td>https://jihoon.ngrok.app/h</td><td>2026-09-30T22:01:31.000Z</td><td>41 days ago</td><td><button class="b2">copy</button><button class="b5" style="width:44px;height:44px">DEL</button></td></tr>
+  </table>
+</div>
+</body></html>
