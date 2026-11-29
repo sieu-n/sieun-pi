@@ -58,14 +58,18 @@
     cwd = folders?.default ?? "";
   }
 
+  /** The read of the folder list, which sets the folder the dialog starts on; `create` waits for it. */
+  let projectsRead: Promise<void> | undefined;
   $effect(() => {
     if (!open || projects) return;
-    api.projects().then(
+    projectsRead = api.projects().then(
       (list) => {
         projects = list;
         if (!cwd) cwd = list.default ?? "";
       },
-      () => (projects = { projects: [], default: null, home: "" }),
+      () => {
+        projects = { projects: [], default: null, home: "" };
+      },
     );
   });
   $effect(() => {
@@ -102,12 +106,15 @@
       nameError = "Add a name to create your agent";
       return;
     }
-    if (!cwd.trim()) {
-      error = "Pick the project folder: the repo the agent works on";
-      return;
-    }
     pending = true;
     error = "";
+    // A Create pressed before the folder list answered waits for the start folder, so it never reads as no folder picked.
+    await projectsRead;
+    if (!cwd.trim()) {
+      error = "Pick the project folder: the repo the agent works on";
+      pending = false;
+      return;
+    }
     try {
       const agent = await api.createAgent({ name: name.trim(), ...(brief.trim() ? { brief: brief.trim() } : {}), ...(model ? { model } : {}), ...(level ? { thinkingLevel: level } : {}), ...(cwd.trim() ? { cwd: cwd.trim() } : {}), ...(picked && !picked.self ? { host: picked.box } : {}) });
       if (agent.room) keepOpened(agent.room, agent.opened);
