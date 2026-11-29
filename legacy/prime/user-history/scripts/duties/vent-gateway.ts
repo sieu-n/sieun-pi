@@ -281,9 +281,15 @@ export const KEPT_GUARDS: readonly { path: string; reason: string }[] = [
 ];
 /**
  * Tip folders of article copy that names a removed provider to readers and calls nothing: api-portal's SEO blog and its endpoint docs link
- * Meta's Graph API references when they compare our API with Meta's. On 11-26 d1 counted 10 such files as removed provider refs.
+ * Meta's Graph API references when they compare our API with Meta's. On 11-26 d1 counted 10 such files as removed provider refs, and on
+ * 11-30 10 more after api-portal kept a copy of both folders under src/lib/legacy/, which also holds code, so only these two folders skip.
  */
-export const ARTICLE_COPY: readonly string[] = ["apps/api-portal/src/lib/blog/", "apps/api-portal/src/lib/docs/endpoint-copy/"];
+export const ARTICLE_COPY: readonly string[] = [
+  "apps/api-portal/src/lib/blog/",
+  "apps/api-portal/src/lib/docs/endpoint-copy/",
+  "apps/api-portal/src/lib/legacy/blog/",
+  "apps/api-portal/src/lib/legacy/docs/endpoint-copy/",
+];
 const kept = (path: string) => ARTICLE_COPY.some(folder => path.startsWith(folder))
   || KEPT_GUARDS.some(guard => guard.path.endsWith("/") ? path.startsWith(guard.path) : path === guard.path);
 

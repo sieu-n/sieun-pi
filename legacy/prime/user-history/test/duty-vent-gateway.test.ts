@@ -464,6 +464,19 @@ test("removed_provider_refs skips api-portal's blog and docs copy that names Met
   assert.deepEqual(result.flagged.map(flag => flag.item), ["apps/api-portal/src/lib/server/meta.ts"]);
 });
 
+test("removed_provider_refs skips api-portal's legacy blog and docs copy and still counts a Graph call in other legacy code (d1, 11-30)", () => {
+  const line = (path: string, text: string) => `origin/dev/sieun:${path}\0${1}\0${text}`;
+  const grep = [
+    line("apps/api-portal/src/lib/legacy/blog/articles/meta-ad-library-api.ts", "'Create an app under My Apps, then call `https://graph.facebook.com/<version>/ads_archive` with its access token.',"),
+    line("apps/api-portal/src/lib/legacy/blog/index.ts", "import { instagramGraphApiGetFollowers } from '$lib/legacy/blog/articles/instagram-graph-api-get-followers';"),
+    line("apps/api-portal/src/lib/legacy/docs/endpoint-copy/instagram.ts", "md: \"Meta's [IG User reference](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user)\","),
+    line("apps/api-portal/src/lib/legacy/server/meta.ts", "await fetch('https://graph.facebook.com/v21.0/me?fields=followers_count')"),
+  ].join("\n");
+  const result = removedProviderRefs({ grep, tables: TABLES }, 0);
+  assert.ok(!("error" in result));
+  assert.deepEqual(result.flagged.map(flag => flag.item), ["apps/api-portal/src/lib/legacy/server/meta.ts"]);
+});
+
 test("removed_provider_refs skips the crawler's pinned tech fingerprints and the adblock rules fixture and still counts a call beside them (d1, 11-26)", () => {
   const line = (path: string, text: string) => `origin/dev/sieun:${path}\0${1}\0${text}`;
   const grep = [
