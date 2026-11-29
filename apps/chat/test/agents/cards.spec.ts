@@ -1,17 +1,21 @@
-import { expect, test } from "@playwright/test";
-import { agentPage, agentsFilter, card, grid, listAgents, listJobs, newAgentButton, openAgents, roomOf } from "./helpers.ts";
+import { expect, test, type Page } from "@playwright/test";
+import { agentPage, agentsFilter, agentsSidebar, card, grid, listAgents, listJobs, newAgentButton, openAgents, roomOf, type Agent } from "./helpers.ts";
 
 // Chrome drops in-flight dev-server loads with ERR_NETWORK_CHANGED when the box's interfaces change, so one rerun covers that.
 test.describe.configure({ retries: 1 });
 
-test("Your agents shows one card per registered agent with its name, model and status", async ({ page, request }) => {
-  const chats = await listAgents(request);
+test("Your agents shows one card per registered agent with its name, model and status", async ({ page }) => {
+  // The cards are checked against the hello the page itself got, with later changes held back: the fixture's agents really run, and a
+  // list read over HTTP before the load named a status Crawler VP had left by the time its card showed, in 2 of 10 runs on 11-30
+  // (~/work/p445-agents-reds/singles/p445s-fix-serial.log).
+  const live = await ownGrid(page);
   await openAgents(page);
+  const chats = (await live.agents) as unknown as Agent[];
   if (!chats.length) {
     await expect(page.getByRole("button", { name: "Create your first agent" })).toBeVisible();
     return;
   }
-  await expect(grid(page).getByRole("gridcell")).toHaveCount(chats.length);
+  await heldOrder(page, live.agents);
   for (const chat of chats) {
     const cell = card(page, chat);
     await expect(cell).toContainText(chat.name);
@@ -86,10 +90,14 @@ test("a card opens the agent's page in place of the grid, and Message opens an a
   await expect(page).toHaveURL(new RegExp(`#/c/${roomOf(job.agent!.id)}\\?thread=${encodeURIComponent(job.id)}$`));
 });
 
-test("the ... button and a right click open the same menu, with Stop only while working", async ({ page, request }) => {
-  const agents = await listAgents(request);
-  test.skip(!agents.length, "no agents on this server");
+test("the ... button and a right click open the same menu, with Stop only while working", async ({ page }) => {
+  // Each menu is checked against the status the page's own hello gave its agent, as in the first test: a list read over HTTP before the
+  // load named a run that had ended by the time the menu opened, in 1 of 10 runs on 11-30 (~/work/p445-agents-reds/singles/p445s-cards-x10.log).
+  const live = await ownGrid(page);
   await openAgents(page);
+  const agents = (await live.agents) as unknown as Agent[];
+  test.skip(!agents.length, "no agents on this server");
+  await heldOrder(page, live.agents);
   for (const agent of agents) {
     const cell = card(page, agent);
     await cell.getByRole("button", { name: `Actions for ${agent.name}` }).click();
@@ -125,20 +133,86 @@ test("Stop sends the abort for that agent", async ({ page, request }) => {
   await expect(page.getByText(`Stopped ${working.name}`)).toBeVisible();
 });
 
-test("arrow keys move between cards, Enter opens one's page and back returns to the grid", async ({ page, request }) => {
-  const chats = await listAgents(request);
-  test.skip(chats.length < 2, "needs two agents");
+type Json = Record<string, unknown>;
+
+/**
+ * Proxies /api/live and, from its hello on, holds back the server's `agent`, `agent_removed` and `status` events, so the grid keeps the
+ * hello's cards in their order and state while a test works it. Other specs make and archive agents on the shared fixture server meanwhile: on 11-30 one
+ * landed before the card a test had moved to, and the card the test then read at that place was another one
+ * (~/work/send-scroll-red/runs/folder-agents-4.log). `agents` are the hello's live agents, and `send` puts an event on the page's socket
+ * as the server would.
+ */
+async function ownGrid(page: Page): Promise<{ agents: Promise<Json[]>; send: (event: Json) => void }> {
+  let socket: { send: (message: string) => void } | undefined;
+  let greeted!: (agents: Json[]) => void;
+  const agents = new Promise<Json[]>((resolve) => (greeted = resolve));
+  let first: Json[] | undefined;
+  await page.routeWebSocket(/\/api\/live/, (ws) => {
+    socket = ws;
+    const server = ws.connectToServer();
+    server.onMessage((message) => {
+      const event = JSON.parse(String(message)) as Json;
+      if (event.type === "agent" || event.type === "agent_removed" || event.type === "status") return;
+      if (event.type !== "hello") return ws.send(message);
+      // A socket that opens again gets a new hello, which carries the first one's agents.
+      first ??= event.agents as Json[];
+      ws.send(JSON.stringify({ ...event, agents: first }));
+      greeted(first.filter((agent) => !agent.archived));
+    });
+    ws.onMessage((message) => server.send(message));
+  });
+  return { agents, send: (event) => socket!.send(JSON.stringify(event)) };
+}
+
+/** The ids of the grid's cards in their order, once the grid shows the hello's agents. */
+async function heldOrder(page: Page, agents: Promise<Json[]>): Promise<string[]> {
+  const ids = (await agents).map((agent) => agent.id as string).sort();
+  // Until the page took the hello the grid shows the list it read over HTTP, which may hold other agents in another order; the sidebar's
+  // sections show only from then on.
+  await expect(agentsSidebar(page).locator("[data-section]").first()).toBeVisible();
+  const order = () => grid(page).getByRole("gridcell").evaluateAll((cells) => cells.map((cell) => (cell as HTMLElement).dataset.agentId!));
+  await expect.poll(async () => (await order()).sort()).toEqual(ids);
+  return order();
+}
+
+test("arrow keys move between cards, Enter opens one's page and back returns to the grid", async ({ page }) => {
+  const live = await ownGrid(page);
   await openAgents(page);
-  const cells = grid(page).getByRole("gridcell");
-  await cells.first().focus();
+  const ids = await heldOrder(page, live.agents);
+  test.skip(ids.length < 2, "needs two agents");
+  const [first, second] = ids as [string, string];
+  await card(page, { id: first }).focus();
   await page.keyboard.press("ArrowRight");
-  await expect(cells.nth(1)).toBeFocused();
-  const id = await cells.nth(1).getAttribute("data-agent-id");
+  await expect(card(page, { id: second })).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(new RegExp(`#/agents/${id}$`));
-  await expect(agentPage(page)).toHaveAttribute("data-agent-id", id!);
+  await expect(page).toHaveURL(new RegExp(`#/agents/${second}$`));
+  await expect(agentPage(page)).toHaveAttribute("data-agent-id", second);
   await page.goBack();
   await expect(page).toHaveURL(/#\/agents$/);
   await expect(agentPage(page)).toHaveCount(0);
-  await expect(cells).toHaveCount(chats.length);
+  await expect(grid(page).getByRole("gridcell")).toHaveCount(ids.length);
+});
+
+// The grid sorts by newest activity, and Chrome drops the focus of a card it moves: until 11-30 Enter did nothing once the focused card's
+// agent started a run (~/work/p445-agents-reds/singles/cards-probe-1.log).
+test("the card that has the keyboard focus keeps it when the grid sorts again, and Enter opens it", async ({ page }) => {
+  const live = await ownGrid(page);
+  await openAgents(page);
+  const ids = await heldOrder(page, live.agents);
+  test.skip(ids.length < 3, "needs three agents");
+  const agents = await live.agents;
+  const newest = Math.max(...agents.map((agent) => agent.updatedAt as number));
+  const runs = (id: string, at: number) => live.send({ type: "agent", agent: { ...agents.find((agent) => agent.id === id)!, updatedAt: at } });
+  const front = grid(page).getByRole("gridcell").first();
+  const focused = ids[1]!;
+  const other = ids.at(-1)!;
+  await card(page, { id: focused }).focus();
+  runs(other, newest + 1);
+  await expect(front).toHaveAttribute("data-agent-id", other);
+  await expect(card(page, { id: focused })).toBeFocused();
+  runs(focused, newest + 2);
+  await expect(front).toHaveAttribute("data-agent-id", focused);
+  await expect(card(page, { id: focused })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`#/agents/${focused}$`));
 });
