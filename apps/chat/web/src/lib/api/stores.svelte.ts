@@ -883,19 +883,22 @@ const reachable = <T extends { id: ConversationId }>(list: readonly T[]): T[] =>
 
 /** A panel to keep read: the reads it shows when it opens (`reads` in client.ts). */
 type PanelAhead = Ahead & { reads: Read<unknown>[] };
-const panelQueues = new Map<string, ReadAhead<PanelAhead>>();
+/** One read of a panel, queued by its path with its panel's activity. */
+type KeptAhead = Ahead & { read: Read<unknown> };
+const panelQueues = new Map<string, ReadAhead<KeptAhead>>();
 
 /**
  * Keeps the panels of one screen read ahead, the first one first, each read kept in kept.svelte.ts; `screen` names the list, and a new
- * list replaces the last one of that screen.
+ * list replaces the last one of that screen. Each read is queued on its own, since its kept answer says when it may be read again
+ * (`Kept.ahead`) and a panel's reads leave the lane at different times: a read held then goes again alone once its hold ends.
  */
 export function panelsAhead(screen: string, list: PanelAhead[]): void {
   let queue = panelQueues.get(screen);
   if (!queue) {
-    queue = new ReadAhead<PanelAhead>(panel => Promise.all(panel.reads.map(read => kept(read).ahead())));
+    queue = new ReadAhead<KeptAhead>(({ read }) => kept(read).ahead());
     panelQueues.set(screen, queue);
   }
-  queue.want(list);
+  queue.want(list.flatMap(({ reads, ...panel }) => reads.map(read => ({ ...panel, id: read.path, read }))));
 }
 
 /**

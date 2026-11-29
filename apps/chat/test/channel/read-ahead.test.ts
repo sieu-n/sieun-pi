@@ -106,3 +106,73 @@ test("one the socket keeps current is not read again, and is once the socket sto
   await settle();
   assert.deepEqual(read, ["ch_general", "ch_general"]);
 });
+
+/**
+ * A keeper like kept.svelte.ts `Kept.ahead`: a read leaves `lane` ms after the queue asked for it, and until `READ_AGAIN_MS` after that
+ * the keeper reads nothing and says how long it holds. `left` is the page clock at which each read left.
+ */
+function keeper(lane: number, sent = -Infinity) {
+  mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  const left: number[] = [];
+  const ahead = new ReadAhead(async () => {
+    const hold = sent + READ_AGAIN_MS - Date.now();
+    if (hold > 0) return hold;
+    sent = Date.now() + lane;
+    left.push(sent);
+    return 0;
+  });
+  const want = async (at: number, status: RunStatus = "idle") => {
+    ahead.want([{ id: "ag_seo", at, status }]);
+    await settle();
+  };
+  const tick = async (ms: number) => {
+    mock.timers.tick(ms);
+    await settle();
+  };
+  return { left, want, tick };
+}
+
+test("a change 1 s after a read that waited in the lane is read once the keeper's hold ends, not counted as read", async (t) => {
+  t.after(() => mock.timers.reset());
+  const { left, want, tick } = keeper(286);
+  await want(1);
+  await tick(1_000);
+  await want(2);
+  // The queue's own gap ends 100 s after it picked the read, 286 ms before the keeper's.
+  await tick(READ_AGAIN_MS - 1_000);
+  assert.deepEqual(left, [286]);
+  await tick(285);
+  assert.deepEqual(left, [286]);
+  await tick(1);
+  assert.deepEqual(left, [286, READ_AGAIN_MS + 286 + 286]);
+  // The change is read now: nothing more goes until the next one.
+  await tick(2 * READ_AGAIN_MS);
+  assert.equal(left.length, 2);
+});
+
+test("an agent whose jobs step every 2 s, with reads that wait in the lane, is read each 100 s and its last change too", async (t) => {
+  t.after(() => mock.timers.reset());
+  const { left, want, tick } = keeper(286);
+  for (let step = 0; step < 150; step += 1) {
+    await want(step + 1);
+    await tick(2_000);
+  }
+  const gaps = left.slice(1).map((when, index) => when - left[index]!);
+  assert.ok(left.length >= 3 && Math.min(...gaps) >= READ_AGAIN_MS, `reads left at ${left.join(", ")} ms`);
+  await tick(READ_AGAIN_MS);
+  const reads = left.length;
+  assert.ok(left.at(-1)! >= 298_000, `reads left at ${left.join(", ")} ms`);
+  await tick(READ_AGAIN_MS);
+  assert.equal(left.length, reads);
+});
+
+test("a first read the keeper holds, since another reader read its answer 40 s ago, goes once the hold ends, also for a working run", async (t) => {
+  t.after(() => mock.timers.reset());
+  const { left, want, tick } = keeper(0, -40_000);
+  await want(1, "working");
+  assert.deepEqual(left, []);
+  await tick(59_999);
+  assert.deepEqual(left, []);
+  await tick(1);
+  assert.deepEqual(left, [60_000]);
+});

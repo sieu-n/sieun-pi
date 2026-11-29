@@ -75,10 +75,14 @@ export class Kept<T> {
    * Reads the answer before any panel shows it, unless a panel has it open, the socket keeps it current, or its read left under
    * `READ_AGAIN_MS` ago. The profile card reads an agent's config ahead at each pointer move onto its name or avatar: on 11-28 between
    * 10:18 and 10:20 UTC his page read agent factory's config, 370 KB, 7 times in 3 min, 3 of them ahead (requests/2026-11-28.jsonl).
+   *
+   * It resolves with 0 once the answer is current or was read, and with the ms until a read may leave when it read nothing because the
+   * last one left under `READ_AGAIN_MS` ago, so a queue that knows of a change asks again then (read-ahead.ts `warm`).
    */
-  ahead(): Promise<void> {
-    const recent = performance.now() - this.sent < READ_AGAIN_MS;
-    return this.views || (this.of.live && this.current) || recent ? Promise.resolve() : this.fetch("ahead");
+  ahead(): Promise<number> {
+    if (this.views || (this.of.live && this.current)) return Promise.resolve(0);
+    const hold = Math.ceil(this.sent + READ_AGAIN_MS - performance.now());
+    return hold > 0 ? Promise.resolve(hold) : this.fetch("ahead").then(() => 0);
   }
 
   private fetch(background: Wait["background"]): Promise<void> {
