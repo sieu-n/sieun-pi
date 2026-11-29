@@ -23,7 +23,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { call, captured, EMPTY_TURN, emptyTurn, finishedReply, idealUnwritten, lastMeasuredRecall, recall, recallCount, splitAnswers, sweepRecallAgents, unanswered } from "../../scripts/duties/agent-memory.ts";
+import { call, captured, EMPTY_TURN, emptyTurn, finishedReply, idealUnwritten, lastMeasuredRecall, memoryLights, recall, recallCount, splitAnswers, sweepRecallAgents, unanswered } from "../../scripts/duties/agent-memory.ts";
 import { holds, onIdealStore, scratchReason, secretReason } from "../../scripts/duties/memory-ideal.ts";
 
 const ask = { kind: "message", text: "Quick questions" };
@@ -378,10 +378,24 @@ test("the precheck writes n, the real agents it measured, beside its metrics", (
       "--agents-dir", join(dir, "agents"), "--ideal", join(dir, "ideal.json"), "--corrections", join(dir, "corrections.json"), "--server", "http://127.0.0.1:9"], {
       env: { ...process.env, OUTPUT_FILE: out },
     });
-    const output = JSON.parse(readFileSync(out, "utf8")) as { n: number; metrics: Record<string, number> };
+    const output = JSON.parse(readFileSync(out, "utf8")) as { n: number; metrics: Record<string, number>; lights: unknown };
     assert.equal(output.n, 1, "ag_a only: ag_mac keeps its folder on another box and ag_new has no ideal row yet");
     assert.equal(output.metrics.agents_real, 1);
+    assert.deepEqual(output.lights, memoryLights(output.metrics, 1));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the lights are the four numbers on the card, amber for one that was not measured or that an earlier run read", () => {
+  const metrics = { agents_on_ideal_pct: 94.1, corrections_captured_pct: 100, recall_right_pct: 98, skills_drift: 2 };
+  assert.deepEqual(memoryLights(metrics, 17), [
+    { label: "agents on their ideal memory", value: "94.1%", target: "at least 100%", color: "red" },
+    { label: "corrections saved", value: "100%", target: "at least 100%", color: "green" },
+    { label: "recall answers right", value: "98%", target: "at least 100%", color: "red" },
+    { label: "skills drift", value: "2 items", target: "at most 0 items", color: "red" },
+  ]);
+  const carried = memoryLights({ corrections_captured_pct: 100, recall_right_pct: 100, recall_carried_at: Date.UTC(2026, 10, 28, 22, 31) }, 17);
+  assert.deepEqual(carried.map(one => [one.color, one.value]), [["amber", "not measured"], ["green", "100%"], ["amber", "100%, read 2026-11-28"], ["amber", "not measured"]]);
+  assert.deepEqual(memoryLights({ agents_on_ideal_pct: 100, corrections_captured_pct: 100 }, 0).map(one => one.color), ["amber", "amber", "amber", "amber"]);
 });

@@ -20,6 +20,8 @@ import { isMain } from "./main-module.ts";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { parseArgs } from "node:util";
+import type { Light } from "../../web/src/lib/api/shared/duty.ts";
+import { light } from "./light.ts";
 
 export const SPACE = "domains/devops/sw-factory";
 const SKIP = new Set(["archive", "evidence", "assets"]);
@@ -98,10 +100,11 @@ function argsFlags(page: Page, tools: ToolArgs): { flags: Flag[]; checked: numbe
 const named = (change: Change, chars: number): string => `${change.sha.slice(0, 8)} "${change.subject.slice(0, chars)}"`;
 
 /**
- * The precheck output for `pages`, each with the commits that touched its code, newest first. `tools` holds the comm tools' args from the
- * code, which each page's Args rows must match. `n` is the count of pages it read.
+ * The helper's output for `pages`, each with the commits that touched its code, newest first. `tools` holds the comm tools' args from the
+ * code, which each page's Args rows must match. `n` is the count of pages it read. The lights are the share of reference pages that are
+ * current (the headline), the stale pages, the pages with no code list and the wrong tool args; one is amber when it had nothing to read.
  */
-export function docsCurrent(pages: readonly { page: Page; changes: readonly Change[] }[], tools: ToolArgs = {}): { n: number; metrics: Record<string, number>; flagged: Flag[] } {
+export function docsCurrent(pages: readonly { page: Page; changes: readonly Change[] }[], tools: ToolArgs = {}): { lights: Light[]; n: number; metrics: Record<string, number>; flagged: Flag[] } {
   const flagged: Flag[] = [];
   let mismatched = 0;
   let toolsChecked = 0;
@@ -141,10 +144,17 @@ export function docsCurrent(pages: readonly { page: Page; changes: readonly Chan
         : `${page.path} (${verified}) is older than ${head}, which changed its declared code`,
     });
   }
+  const referenceCurrentPct = reference ? Math.round((referenceCurrent / reference) * 1000) / 10 : 100;
   return {
+    lights: [
+      light("reference pages current", referenceCurrentPct, ">=", 100, "%", reference),
+      light("stale pages", stale, "<=", 0, " pages", pages.length),
+      light("pages with no code list", noCode, "<=", 0, " pages", pages.length),
+      light("comm tool args wrong", mismatched, "<=", 0, " args", toolsChecked),
+    ],
     n: pages.length,
     metrics: {
-      reference_current_pct: reference ? Math.round((referenceCurrent / reference) * 1000) / 10 : 100,
+      reference_current_pct: referenceCurrentPct,
       stale_pages: stale,
       pages_without_code: noCode,
       args_mismatch: mismatched,

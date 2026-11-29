@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newer, piCurrent, pins } from "../../scripts/duties/pi-current.ts";
+import { parseLights } from "../../web/src/lib/api/shared/duty.ts";
 
 /** npm's versions of @earendil-works/pi-ai from 1.3.0 on, as of 11-26, with a prerelease added. */
 const VERSIONS = ["1.3.0", "1.4.0", "1.5.0", "1.5.1", "1.5.2", "1.6.0-rc.1", "1.6.0", "1.6.1"];
@@ -29,10 +30,19 @@ test("the headline is the package furthest behind, with a flag per package behin
   assert.equal(out.n, 3, "n is the pinned packages read");
   assert.deepEqual(out.flagged.map(f => f.sig), ["@earendil-works/pi-ai@1.6.1", "@earendil-works/chord@1.6.1", "prime@d5d28f65cf82b5d71a41eea1e583a5dc495871be"]);
   assert.equal(out.flagged[1]!.excerpt, "@earendil-works/chord is pinned at 1.6.0 in packages/pi-host/package.json, 1 release behind npm latest 1.6.1 (1.6.1)");
+  assert.deepEqual(out.lights, [
+    { label: "Pi releases behind", value: "5 releases", target: "at most 0 releases", color: "red" },
+    { label: "Pi packages behind", value: "2 packages", target: "at most 0 packages", color: "red" },
+    { label: "vendored Prime behind", value: 1, target: "at most 0", color: "red" },
+  ]);
 });
 
 test("everything at latest with vendored Prime matching reads 0 behind and no flag, and a run that read no package has n 0", () => {
-  assert.equal(piCurrent([], { behind: false, line: "match" }).n, 0);
-  const out = piCurrent([pkg("@earendil-works/pi-ai", "1.6.1")], { behind: false, line: "match" });
+  const none = piCurrent([], { behind: false, line: "match" });
+  assert.equal(none.n, 0);
+  assert.deepEqual(none.lights.map(one => [one.color, one.value]), [["amber", "not measured"], ["amber", "not measured"], ["green", 0]]);
+  const { lights, ...out } = piCurrent([pkg("@earendil-works/pi-ai", "1.6.1")], { behind: false, line: "match" });
   assert.deepEqual(out, { n: 1, metrics: { pi_releases_behind: 0, packages_behind: 0, prime_vendor_behind: 0, packages_checked: 1 }, flagged: [] });
+  assert.deepEqual(parseLights({ lights }).map(one => one.color), ["green", "green", "green"]);
+  assert.equal(lights[0]!.value, "0 releases");
 });

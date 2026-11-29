@@ -33,7 +33,14 @@ test("a page with a code list is stale once a commit to that code is newer than 
   ]);
   assert.deepEqual(out.metrics, { reference_current_pct: 66.7, stale_pages: 1, pages_without_code: 1, args_mismatch: 0, args_tools_checked: 0, reference_pages_checked: 3, pages_checked: 4 });
   assert.equal(out.n, 4, "n is the pages read");
+  assert.deepEqual(out.lights, [
+    { label: "reference pages current", value: "66.7%", target: "at least 100%", color: "red" },
+    { label: "stale pages", value: "1 pages", target: "at most 0 pages", color: "red" },
+    { label: "pages with no code list", value: "1 pages", target: "at most 0 pages", color: "red" },
+    { label: "comm tool args wrong", value: "not measured", target: "at most 0 args", color: "amber" },
+  ]);
   assert.equal(docsCurrent([]).n, 0);
+  assert.deepEqual(docsCurrent([]).lights.map(one => one.color), ["amber", "amber", "amber", "amber"]);
   assert.deepEqual(out.flagged.map(f => f.kind), ["stale_page", "no_code"]);
   assert.match(out.flagged[0]!.excerpt, /reference\/stale\.html \(last_verified 2026-11-24T12:00Z\) is older than 590b9abc "feat: a change"/);
   assert.match(out.flagged[1]!.excerpt, /its text cites apps\/chat\/server\/app\.ts$/);
@@ -73,6 +80,7 @@ test("an Args row that leaves out an arg, names one the code lacks or marks one 
   const out = docsCurrent([{ page: listed, changes: [] }], { remind_me: { message_id: true, in_minutes: false, at: false } });
   assert.equal(out.metrics.args_mismatch, 3);
   assert.equal(out.metrics.args_tools_checked, 1);
+  assert.deepEqual(out.lights[3], { label: "comm tool args wrong", value: "3 args", target: "at most 0 args", color: "red" });
   assert.deepEqual(out.flagged.map(f => f.excerpt), [
     `The Args row for remind_me on ${SPACE}/reference/t.html marks \`message_id\` optional, and the code makes it required.`,
     `The Args row for remind_me on ${SPACE}/reference/t.html leaves out \`in_minutes\`, which the code defines.`,

@@ -53,6 +53,8 @@ import { parseArgs } from "node:util";
 import { listMemory, putMemory } from "../../../../packages/pi-harness/src/core/memory-store.ts";
 import { ChatRecords } from "../../server/chat-records.ts";
 import { AGENTS } from "../../server/record-kinds.ts";
+import type { Light } from "../../web/src/lib/api/shared/duty.ts";
+import { carriedLight, light } from "./light.ts";
 import { DEFAULT_AGENTS_DIR, DEFAULT_IDEAL, entryText, gradeStore, holds, readRow, rowPath, storeEntries, type Ideal, type Question } from "./memory-ideal.ts";
 
 const DAY_MS = 86_400_000;
@@ -99,6 +101,22 @@ export const idealUnwritten = (record: { createdAt?: number }, want: unknown, no
   !want && record.createdAt !== undefined && record.createdAt > now - DAY_MS;
 
 const pct = (part: number, whole: number): number => (whole ? Math.round((1000 * part) / whole) / 10 : 100);
+
+/**
+ * The duty's lights from its metrics: the share of the `agents` measured whose store is on its ideal (the headline), the share of due
+ * corrections their stores name, the share of recall answers right and the skills drift items. A light is amber when its number was not
+ * measured: no agent or no ideal file, a skills check that failed, or no recall answer, where it shows the share an earlier run read
+ * (`recall_carried_at`) when one did.
+ */
+export function memoryLights(metrics: Readonly<Record<string, number>>, agents: number): Light[] {
+  const recall = light("recall answers right", metrics.recall_right_pct, ">=", 100, "%");
+  return [
+    light("agents on their ideal memory", metrics.agents_on_ideal_pct, ">=", 100, "%", agents),
+    light("corrections saved", metrics.corrections_captured_pct, ">=", 100, "%", agents),
+    metrics.recall_carried_at === undefined ? recall : carriedLight(recall, metrics.recall_carried_at),
+    light("skills drift", metrics.skills_drift, "<=", 0, " items"),
+  ];
+}
 
 /**
  * How long a call keeps trying while the chat server does not answer at all. An apps/chat release restarts the server for a second or two,
@@ -569,6 +587,7 @@ if (isMain(import.meta.url)) {
       (carried ? `, so recall_right_pct keeps the ${carried.pct}% measured at ${new Date(carried.at).toISOString().slice(0, 16)}Z` : ", and no earlier run measured it");
   const skillsWords = "error" in skills ? "sw skills check failed" : `${skills.items.length} skills drift item${skills.items.length === 1 ? "" : "s"}`;
   const output = {
+    lights: memoryLights(metrics, measured),
     n: measured,
     metrics,
     flagged: [...(idealDoc ? [] : [{ kind: "source_error", excerpt: `no ideal file at ${idealFile}`, sig: "no-ideal" }]), { kind: "summary", excerpt: `${onIdeal} of ${measured} agents hold their ideal memory${unwritten ? ` (${unwritten} made under a day ago ${unwritten === 1 ? "has" : "have"} no ideal yet and ${unwritten === 1 ? "is" : "are"} not measured)` : ""}; ${correctionsKept} of ${correctionsDue} corrections a day old are kept; ` +

@@ -110,23 +110,23 @@ export function fromOldCheckInRun(old: OldRun): DutyRun {
 /** The runs list a board's file keeps for its check-in, beside one list per duty id. */
 const CHECK_IN = "checkin";
 
-type Converted<File> = Omit<File, "duties" | "runs" | "pending" | "starts" | "past"> & DutyRecords;
+type Converted<File> = Omit<File, "duties" | "runs" | "past"> & DutyRecords;
 
 /**
- * A board's stored duties file in the model of shared/duty.ts: each duty and each duty's newest runs converted, and the rest of the file
+ * A board's stored duties file in the model of shared/duty.ts: each duty and each duty's newest runs converted, newest first, and the rest of the file
  * (the check-in's state, `hidden`, `lastId`) as it is. The prechecks at work, the job starts still to try and the streak counts of a file in
  * the Prime chat's form go, since they name records of that form. A file with every duty and run in the model already, and no streak
  * counts, comes back as it is, so converting twice changes nothing.
  */
-export function fromOldFile<File extends { duties: unknown[]; runs?: Record<string, unknown[]> }>(file: File, opts: ConvertOptions): File | Converted<File> {
+export function fromOldFile<File extends { duties: unknown[]; runs?: Record<string, unknown[]> }>(file: File, opts: ConvertOptions): Converted<File> {
   const lists = Object.entries(file.runs ?? {});
-  if (file.duties.every(isDuty) && lists.every(([, runs]) => runs.every(isDutyRun)) && !("past" in file)) return file;
+  if (file.duties.every(isDuty) && lists.every(([, runs]) => runs.every(isDutyRun)) && !("past" in file)) return file as unknown as Converted<File>;
   const { duties: _duties, runs: _runs, pending: _pending, starts: _starts, past: _past, ...rest } = file as File & Record<"pending" | "starts" | "past", unknown>;
   const old = new Map(file.duties.filter(duty => !isDuty(duty)).map(duty => [(duty as OldDuty).id, duty as OldDuty]));
   const runs = Object.fromEntries(lists.map(([id, list]) => [id, list.flatMap((run): DutyRun[] => {
     if (isDutyRun(run)) return [run];
     const converted = id === CHECK_IN ? fromOldCheckInRun(run as OldRun) : fromOldRun(run as OldRun, old.get(id)?.metrics);
     return converted ? [converted] : [];
-  }).slice(0, KEPT_RUNS)]));
+  }).sort((a, b) => b.at - a.at).slice(0, KEPT_RUNS)]));
   return { ...rest, duties: file.duties.map(duty => (isDuty(duty) ? duty : fromOldDuty(duty as OldDuty, opts))), runs } as Converted<File>;
 }

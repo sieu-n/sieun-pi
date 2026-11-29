@@ -20,6 +20,8 @@ import { isMain } from "./main-module.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import type { Light } from "../../web/src/lib/api/shared/duty.ts";
+import { light } from "./light.ts";
 
 export const SCOPE = "@earendil-works/";
 const PACKAGE_JSON = "packages/pi-host/package.json";
@@ -47,8 +49,11 @@ export function newer(pkg: PiPackage): string[] {
   return pkg.versions.filter(v => /^\d+\.\d+\.\d+$/.test(v) && compare(v, pkg.pinned) > 0 && compare(v, pkg.latest) <= 0).sort(compare);
 }
 
-/** The precheck output for the pinned packages and the vendored Prime check; `n` is the count of pinned packages it read. */
-export function piCurrent(packages: readonly PiPackage[], prime: PrimeCheck): { n: number; metrics: Record<string, number>; flagged: Flag[] } {
+/**
+ * The helper's output for the pinned packages and the vendored Prime check; `n` is the count of pinned packages it read. The lights are the
+ * releases behind for the package furthest behind (the headline), the packages behind and vendored Prime, each green at 0.
+ */
+export function piCurrent(packages: readonly PiPackage[], prime: PrimeCheck): { lights: Light[]; n: number; metrics: Record<string, number>; flagged: Flag[] } {
   const flagged: Flag[] = [];
   let most = 0;
   let behind = 0;
@@ -67,6 +72,11 @@ export function piCurrent(packages: readonly PiPackage[], prime: PrimeCheck): { 
     flagged.push({ kind: "prime_vendor_behind", sig: `prime@${sha}`, excerpt: `vendored Prime is behind the daemon's Prime release: ${prime.line}` });
   }
   return {
+    lights: [
+      light("Pi releases behind", most, "<=", 0, " releases", packages.length),
+      light("Pi packages behind", behind, "<=", 0, " packages", packages.length),
+      light("vendored Prime behind", prime.behind ? 1 : 0, "<=", 0),
+    ],
     n: packages.length,
     metrics: { pi_releases_behind: most, packages_behind: behind, prime_vendor_behind: prime.behind ? 1 : 0, packages_checked: packages.length },
     flagged,

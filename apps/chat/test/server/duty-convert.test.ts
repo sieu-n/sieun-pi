@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fromOldCheckInRun, fromOldDuty, fromOldFile, fromOldRun, shellQuote, type OldDuty, type OldRun } from "../../server/duty-convert.ts";
-import { isDuty, isDutyRun, parseDutyInput, parseDutyRecords } from "../../web/src/lib/api/shared/duty.ts";
+import { isDuty, isDutyRun, parseDutyInput, parseDutyRecords, type Duty } from "../../web/src/lib/api/shared/duty.ts";
 
 const OPTS = { lightsPath: "/home/o/.local/share/sieun-pi-apps-chat/current/apps/chat/scripts/duties/lights.mjs", home: "/home/o/Documents/Github/auto-sns-agent" };
 const APP = "/home/o/.local/share/sieun-pi-apps-chat/current/apps/chat";
@@ -112,7 +112,8 @@ test("a check-in run keeps a light per count it has, and a skipped check-in stay
 });
 
 test("a duties file converts whole: duties, the newest 20 runs of each and the check-in's runs, and it keeps the check-in state", () => {
-  const many = Array.from({ length: 25 }, (_, index): OldRun => ({ ...measured, at: 5000 - index, verdict: index === 1 ? "skipped" : "missed" }));
+  // Oldest first, as a Prime chat's runs.jsonl holds them.
+  const many = Array.from({ length: 25 }, (_, index): OldRun => ({ ...measured, at: 5000 + index, verdict: index === 23 ? "skipped" : "missed" }));
   const checkIn = { everyMs: 10_800_000, pausedUntil: 0, lastAt: 77, job: { id: "c1", name: "check-in 06:00" } };
   const file = {
     duties: [uptime], runs: { d1: many, d7: [measured], checkin: [{ at: 10, trigger: "schedule", ms: 0, verdict: "skipped", metrics: {}, summary: "skipped" }] },
@@ -121,11 +122,14 @@ test("a duties file converts whole: duties, the newest 20 runs of each and the c
   };
   const converted = fromOldFile(file, OPTS);
   assert.deepEqual(Object.keys(converted).sort(), ["checkIn", "duties", "hidden", "lastId", "runs"]);
+  const typed: Duty[] = converted.duties;
+  assert.equal(typed.length, 1);
   assert.deepEqual({ checkIn: converted.checkIn, hidden: converted.hidden, lastId: converted.lastId }, { checkIn, hidden: 5, lastId: 9 });
   const { duties, runs } = parseDutyRecords(converted);
   assert.deepEqual(duties, [fromOldDuty(uptime, OPTS)]);
   assert.equal(runs.d1!.length, 20);
-  assert.deepEqual(runs.d1!.map(run => run.at), many.filter(run => run.verdict !== "skipped").slice(0, 20).map(run => run.at));
+  assert.deepEqual(runs.d1!.map(run => run.at), many.filter(run => run.verdict !== "skipped").map(run => run.at).reverse().slice(0, 20));
+  assert.equal(runs.d1![0]!.at, 5024);
   assert.equal(runs.d1![0]!.lights[0]!.label, "uptime pct");
   assert.deepEqual(runs.d7![0]!.lights.map(light => light.label), ["slowest page ms", "pages down", "uptime pct"]);
   assert.deepEqual(runs.checkin, [{ at: 10, trigger: "schedule", ms: 0, lights: [] }]);
@@ -139,6 +143,6 @@ test("a file already in the model comes back as it is, so converting twice chang
   assert.equal(fromOldFile(empty, OPTS), empty);
   const half = parseDutyRecords(fromOldFile({ duties: [...once.duties, { ...uptime, id: "d2", name: "Second" }], runs: { ...once.runs, d2: [measured] } }, OPTS));
   assert.deepEqual(half.duties[0], once.duties[0]);
-  assert.deepEqual(half.runs.d1, parseDutyRecords(once).runs.d1);
+  assert.deepEqual(half.runs.d1, once.runs.d1);
   assert.equal(half.duties[1]!.id, "d2");
 });

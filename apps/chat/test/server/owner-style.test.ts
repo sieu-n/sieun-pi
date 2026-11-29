@@ -18,7 +18,7 @@ import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { lastMeasured } from "../../scripts/duties/agent-memory.ts";
-import { askCount, askLines, blindCommand, blindCount, blindDueAt, clearedChecks, errorLine, ownerPosts, REACTIONS_SET, roleText, shared, STYLE_WORDS, unansweredAsk, type AskLine, type BlindRow, type Note } from "../../scripts/duties/owner-style.ts";
+import { askCount, askLines, blindCommand, blindCount, blindDueAt, clearedChecks, errorLine, ownerPosts, REACTIONS_SET, roleText, shared, STYLE_WORDS, styleLights, unansweredAsk, type AskLine, type BlindRow, type Note } from "../../scripts/duties/owner-style.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "owner-style-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -286,10 +286,25 @@ test("the precheck writes n, the listed notes plus the unsorted candidates it ch
     const child = spawn(process.execPath, ["--import", "tsx", script, "--no-blind", "--notes", join(work, "notes.json"), "--skill", join(work, "skill.md"), "--profile", profile, "--data-dir", data],
       { env: { ...process.env, OUTPUT_FILE: out }, stdio: "ignore" });
     assert.equal(await new Promise(done => child.on("close", done)), 0);
-    const output = JSON.parse(readFileSync(out, "utf8")) as { n: number; metrics: Record<string, number> };
+    const output = JSON.parse(readFileSync(out, "utf8")) as { n: number; metrics: Record<string, number>; lights: unknown };
     assert.equal(output.n, 3, "two listed notes and one unsorted candidate");
     assert.equal(output.metrics.unsorted_candidates, 1);
+    assert.deepEqual(output.lights, styleLights(output.metrics, 2));
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+test("the lights are the four numbers on the card, and the blind light is amber when no set was measured", () => {
+  const metrics = { style_notes_shared_pct: 50, blind_follow_pct: 75, shared_all_pct: 100, unsorted_candidates: 1 };
+  assert.deepEqual(styleLights(metrics, 20), [
+    { label: "style notes shared", value: "50%", target: "at least 100%", color: "red" },
+    { label: "blind replies follow", value: "75%", target: "at least 100%", color: "red" },
+    { label: "all notes still shared", value: "100%", target: "at least 100%", color: "green" },
+    { label: "unsorted style posts", value: "1 posts", target: "at most 0 posts", color: "red" },
+  ]);
+  const carried = styleLights({ ...metrics, blind_follow_pct: 100, blind_carried_at: Date.UTC(2026, 10, 27, 21, 45) }, 20);
+  assert.deepEqual(carried[1], { label: "blind replies follow", value: "100%, read 2026-11-27", target: "at least 100%", color: "amber" });
+  const { blind_follow_pct: _blind, ...noBlind } = metrics;
+  assert.deepEqual(styleLights(noBlind, 0).map(one => [one.color, one.value]), [["red", "50%"], ["amber", "not measured"], ["amber", "not measured"], ["red", "1 posts"]]);
 });

@@ -31,6 +31,7 @@ import { parseArgs } from "node:util";
 import type { RequestTiming } from "../../server/request-log.ts";
 import { parseStarts, RESTART_WINDOW_MS, restartHits } from "../restart-walk-hits.ts";
 import type { Item } from "../../web/src/lib/api/types.ts";
+import { light } from "./light.ts";
 
 /**
  * Who measured a line: the server's handler time, or a page's wait, `tailnet` for the owner's devices and `client` for a browser on the box,
@@ -424,6 +425,14 @@ export const SLOW_CALL_MS = 1000;
 const SLOW_CALL_ROWS = 5;
 
 /**
+ * The targets of the lights. 1 s for his slowest route is Nielsen's limit for keeping the user's flow (nngroup.com, Response Times: The 3
+ * Important Limits). He chose to keep the full ⌘K results at about 235 ms from Korea ("Keep about 235 ms, since first matches already show
+ * at once", 11-20, msg mwodh95a), and 260 ms is the top of the 228 to 260 ms measured at 200 ms latency. 200 ms for a thread open is the
+ * agent factory brief's of 11-03, and no call of his may fail.
+ */
+export const TARGETS = { slowestMs: 1000, searchMs: 260, threadOpenMs: 200, failedSends: 0 };
+
+/**
  * The owner's own waits of SLOW_CALL_MS or more in the window that the p90 of their route does not show: the slowest of each route, with
  * how many of that route's waits passed SLOW_CALL_MS, slowest first. A p90 over 20 or more requests is not their slowest, so one slow call
  * of a busy route would show in no metric.
@@ -450,7 +459,10 @@ export function slowCalls(timings: readonly RequestTiming[], p90Of: (route: stri
  * they leave the lookback. An estimate or a probe has no `lastEventAt` and pushes as before. On 11-24 he made no call after 19:30 KST, and the push runs of 19:32 and 20:03 KST each started a duty job on
  * slowest_api_p90_ms 3,631 ms from his GET /api/usage waits of 23:27 KST on 11-23. failed_sends_24h dates its newest counted failure.
  */
-/** The precheck output; `n` is the count of request log lines it read in the window. */
+/**
+ * The helper's output; `n` is the count of request log lines it read in the window. The lights are his slowest route's p90 (the headline),
+ * the ⌘K search p90, the thread open p90 and his failed calls; a speed with no call, estimate or probe to read is amber.
+ */
 export function apiSpeed(dir: string, now: number, windowMs: number, probes: readonly Probe[] = [], restarts: readonly number[] = []) {
   const all = readTimings(dir, now, Math.max(windowMs, LOOKBACK_MS));
   const timings = all.filter(t => t.at >= now - windowMs);
@@ -500,6 +512,12 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
   };
   const freezes = loopFreezes(timings, restarts);
   return {
+    lights: [
+      light("slowest api p90", metrics.slowest_api_p90_ms, "<=", TARGETS.slowestMs, " ms"),
+      light("⌘K search p90", metrics.search_p90_ms, "<=", TARGETS.searchMs, " ms"),
+      light("thread open p90", metrics.thread_open_p90_ms, "<=", TARGETS.threadOpenMs, " ms"),
+      light("failed sends", metrics.failed_sends_24h, "<=", TARGETS.failedSends),
+    ],
     n: timings.length,
     metrics,
     lastEventAt,

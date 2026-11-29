@@ -36,6 +36,8 @@ import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { listMemory } from "../../../../packages/pi-harness/src/core/memory-store.ts";
 import { liveAppDir, MEMORY_KEEP } from "../../server/common-duties.ts";
+import type { Light } from "../../web/src/lib/api/shared/duty.ts";
+import { light } from "./light.ts";
 import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
 import { runWebChecks, webCheckReview } from "./web-checks.ts";
 
@@ -182,18 +184,22 @@ export async function remoteFolder(server: string, agent: { id: string; host?: s
   return { memory, folderTimes };
 }
 
+/** The review's one light, its headline: the owner's corrections the agent's memory names nowhere; amber when its folder was not read. */
+const unsavedLight = (metrics: Readonly<Record<string, number>>): Light => light("corrections not in memory", metrics.corrections_unsaved, "<=", 0, " corrections");
+
 /**
- * The review with its folder read: the measure, with `n`, the memory entries and folder files it read. When the agent's box is away, the
+ * The review with its folder read: the measure, with its light and `n`, the memory entries and folder files it read. When the agent's box is away, the
  * output leaves the folder counts out, so they read not measured, n is 0 and a `host_away` item names the box. The duty system reruns the
  * duty once the box is back, and agent factory's d7 and fable auditor's sweep skip the run. From 11-26 to 11-28 5180 designer's runs wrote
  * 999999 for corrections_unsaved while the Mac slept, and each one read as an error with that number.
  */
-export function reviewOf(input: Omit<Parameters<typeof areaReview>[0], "memory" | "folderTimes"> & { folder: FolderRead }): AreaReview & { n: number } {
+export function reviewOf(input: Omit<Parameters<typeof areaReview>[0], "memory" | "folderTimes"> & { folder: FolderRead }): AreaReview & { n: number; lights: Light[] } {
   const { folder, ...rest } = input;
   if ("away" in folder) {
     const posts = areaReview({ ...rest, memory: {}, folderTimes: [] });
     const { owner_posts_24h, owner_posts_answered_24h } = posts.metrics;
     return {
+      lights: [unsavedLight({})],
       metrics: { owner_posts_24h: owner_posts_24h!, owner_posts_answered_24h: owner_posts_answered_24h! }, n: 0,
       flagged: [
         ...posts.flagged.filter(flag => flag.kind === "owner_post"),
@@ -201,7 +207,8 @@ export function reviewOf(input: Omit<Parameters<typeof areaReview>[0], "memory" 
       ],
     };
   }
-  return { ...areaReview({ ...rest, memory: folder.memory, folderTimes: folder.folderTimes }), n: Object.keys(folder.memory).length + folder.folderTimes.length };
+  const review = areaReview({ ...rest, memory: folder.memory, folderTimes: folder.folderTimes });
+  return { lights: [unsavedLight(review.metrics)], ...review, n: Object.keys(folder.memory).length + folder.folderTimes.length };
 }
 
 /** What one agent's own check adds to its review. */
@@ -221,7 +228,7 @@ export const OWN_CHECKS: OwnChecks = {
  * and the corrections ledger, then runs the agent's own checks (`OWN_CHECKS`). Another precheck, such as API portal's
  * legacy/prime/user-history/scripts/duties/portal-area-review.ts, can import and call this; importing the file runs nothing (`isMain`).
  */
-export async function runAreaReview(options: { agent: string; db?: string; agentsDir?: string; ledger?: string; ideal?: string; server?: string; box?: string; now?: number; ownChecks?: OwnChecks }): Promise<AreaReview & { n: number }> {
+export async function runAreaReview(options: { agent: string; db?: string; agentsDir?: string; ledger?: string; ideal?: string; server?: string; box?: string; now?: number; ownChecks?: OwnChecks }): Promise<AreaReview & { n: number; lights: Light[] }> {
   const now = options.now ?? Date.now();
   const dbPath = options.db ?? join(process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"), "chat.sqlite");
   const db = new DatabaseSync(dbPath, { readOnly: true });

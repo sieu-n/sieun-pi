@@ -238,6 +238,12 @@ test("the precheck reads each metric from the owner's lines, falls back to the s
     slowest_api_p90_ms: 2500, search_p90_ms: 25, thread_open_p90_ms_messages: 190, thread_open_p90_ms_replies: 2500, thread_open_p90_ms: 2500, send_p90_ms: 60,
     failed_sends_24h: 0,
   });
+  assert.deepEqual(out.lights, [
+    { label: "slowest api p90", value: "2,500 ms", target: "at most 1,000 ms", color: "red" },
+    { label: "⌘K search p90", value: "25 ms", target: "at most 260 ms", color: "green" },
+    { label: "thread open p90", value: "2,500 ms", target: "at most 200 ms", color: "red" },
+    { label: "failed sends", value: 0, target: "at most 0", color: "green" },
+  ]);
   assert.equal(out.n, rows.length - 1, "n is the request log lines of the window: every row but the 80 h old one and the torn line");
   assert.equal(out.metricSources.messages, "GET /api/c/:id/items: the owner's devices, 10 requests");
   assert.equal(out.metricSources.send, "POST /api/c/:id/send: an estimate, since the owner made no request of this route in the request log's last 72 h: the server's handler p90 40 ms over 1 requests plus his network p50 20 ms over 30 tailnet requests");
@@ -693,4 +699,13 @@ test("a red reading with no call of the owner's since the run before gets no pus
   assert.equal(metricStreaks([third, second, first]).find(one => one.key === "slowest_api_p90_ms")?.quietSince, undefined);
   assert.deepEqual(pushMisses([third, second, first], counted, 30 * minute, third.at + 30 * minute), ["slowest_api_p90_ms"]);
   assert.equal(agingSince([third, second, first]), undefined);
+});
+
+test("with no request line to read, each speed light is amber and failed sends reads 0", () => {
+  const dir = tempDir();
+  mkdirSync(join(dir, "requests"));
+  const out = apiSpeed(dir, Date.UTC(2026, 10, 30, 6), 24 * 3600_000);
+  assert.deepEqual(out.lights.map(one => [one.label, one.color, one.value]), [
+    ["slowest api p90", "amber", "not measured"], ["⌘K search p90", "amber", "not measured"], ["thread open p90", "amber", "not measured"], ["failed sends", "green", 0],
+  ]);
 });

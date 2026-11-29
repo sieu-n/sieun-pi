@@ -34,6 +34,9 @@ export function light(label: string, value: unknown, op: Op, target: number, uni
   return { label, value: unit ? shown(value, unit) : value, target: words, color: onTarget(value, op, target) ? "green" : "red" };
 }
 
+/** `one` with the number an earlier run read at `at`, for a run that could not measure it: amber, with the day it was read. */
+export const carriedLight = (one: Light, at: number): Light => ({ ...one, value: `${one.value}, read ${new Date(at).toISOString().slice(0, 10)}`, color: "amber" });
+
 /** One target of a helper that prints `{ metrics: { key: number } }`, written on the lights.mjs command line as `key<=1000` or `key>=99.5`. */
 export interface Threshold { key: string; op: Op; target: number }
 

@@ -47,8 +47,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { lastMeasured } from "./agent-memory.ts";
+import { carriedLight, light } from "./light.ts";
 import { holds } from "./memory-ideal.ts";
 import { AgentStore } from "../../server/agent-store.ts";
+import type { Light } from "../../web/src/lib/api/shared/duty.ts";
 
 const DAY_MS = 86_400_000;
 /** How far back a note's blind check reruns each day; 7 days of notes was 4 sets on 11-20. */
@@ -116,6 +118,21 @@ export async function roleText(profile: string): Promise<string> {
 }
 
 const pct = (part: number, whole: number): number => (whole ? Math.round((1000 * part) / whole) / 10 : 100);
+
+/**
+ * The duty's lights from its metrics: the share of the last day's notes the shared text holds (the headline), the share of blind sets a
+ * fresh agent passes, the share of all `notes` listed that the text still holds, and the unsorted posts. The blind light is amber when
+ * no set was measured: with the share an earlier run read (`blind_carried_at`), else as not measured.
+ */
+export function styleLights(metrics: Readonly<Record<string, number>>, notes: number): Light[] {
+  const blind = light("blind replies follow", metrics.blind_follow_pct, ">=", 100, "%");
+  return [
+    light("style notes shared", metrics.style_notes_shared_pct, ">=", 100, "%"),
+    metrics.blind_carried_at === undefined ? blind : carriedLight(blind, metrics.blind_carried_at),
+    light("all notes still shared", metrics.shared_all_pct, ">=", 100, "%", notes),
+    light("unsorted style posts", metrics.unsorted_candidates, "<=", 0, " posts"),
+  ];
+}
 
 /** One ask of a blind-replies.mjs --out file. */
 export interface AskLine { ask?: string; expect?: string; replies?: string[]; pass?: boolean; unanswered?: boolean; read?: { check: string; by: string; verdict?: string; says?: string }[] }
@@ -323,6 +340,7 @@ if (isMain(import.meta.url)) {
     : `blind follow not measured, since ${leftWords}` +
       (carried ? `, so blind_follow_pct keeps the ${carried.pct}% measured at ${new Date(carried.at).toISOString().slice(0, 16)}Z` : ", and no earlier run measured it");
   const output = {
+    lights: styleLights(metrics, rows.length),
     n: rows.length + unsorted.length,
     metrics,
     flagged: [{ kind: "summary", excerpt: `${recentShared} of ${recent.length + unsorted.length} style notes of the last day are in the shared text (${unsorted.length} unsorted); ` +
