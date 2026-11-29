@@ -220,12 +220,11 @@ function checkEnv(root) {
 
 /**
  * The test files a release's copy cannot run, each for the repo file it needs and `archive` leaves out. They run in the checkout only, and a
- * release that changes one says so. On 11-29 these four failed alone in release-ae53182 with ERR_MODULE_NOT_FOUND
+ * release that changes one says so. On 11-29 these three failed alone in release-ae53182 with ERR_MODULE_NOT_FOUND
  * (~/work/p457-loud-checks/a/apps-chat-alone.tsv).
  */
 const NEEDS_CHECKOUT = new Map([
   ["test/server/docs-current.test.ts", "it runs packages/pi-host code with pi-host's own node_modules"],
-  ["test/server/duty-set.test.ts", "it runs legacy/prime/user-history/scripts/duties/add.ts with that folder's node_modules"],
   ["test/server/models-run.test.ts", "it imports packages/pi-host/src/durable/models.ts, which needs pi-host's pi-ai"],
   ["test/server/owner-style.test.ts", "it reads packages/pi-host/src/durable/agent-profile.ts"],
 ]);

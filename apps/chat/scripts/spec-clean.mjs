@@ -20,7 +20,7 @@
  * settings, so a new spec that must run one at a time or on the dev server waits for a release that lists it in playwright.config.ts.
  * The run's folder sits under TMPDIR, which must be short (Chrome refuses long socket paths), and is deleted after a run that passed.
  * SPEC_CLEAN_REPO names the checkout, for a test that runs a script the release leaves out with that script's own node_modules, such as
- * duty-set.test.ts with legacy/prime/user-history/scripts/duties/add.ts.
+ * docs-current.test.ts with packages/pi-host code.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
