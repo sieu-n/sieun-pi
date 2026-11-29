@@ -33,7 +33,8 @@
  *
  * Usage: OUTPUT_FILE=<file> [STATE_FILE=<file>] node --import tsx scripts/duties/agent-boards.ts [--part boards|duties] [--server http://127.0.0.1:5184]
  *   [--areas <file>] [--asks <file>] [--past <file>] [--returns <file>] [--wiki <file>] [--data-dir <dir>]
- * The output is `{ lights, counts, flagged }`, the first light the headline. Without OUTPUT_FILE it prints to stdout.
+ * The output is `{ lights, counts, flagged }`, the first light the headline. d7 prints its lights red first, then amber, then green
+ * (`worstFirst`). Without OUTPUT_FILE it prints to stdout.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { gapMs, type DutyRow, type Light } from "../../web/src/lib/api/shared/duty.ts";
@@ -467,6 +468,13 @@ export function agentBoards(agents: readonly { agent: Agent; steps: Steps; check
   };
 }
 
+const COLOR_RANK = { red: 0, amber: 1, green: 2 } as const;
+/**
+ * The lights with red before amber before green, in the order given among lights of one colour. A card shows a run's first four lights
+ * (shared/duty.ts `CARD_LIGHTS`), so with five the red ones are on it and the headline is the first of the worst colour.
+ */
+export const worstFirst = (lights: readonly Light[]): Light[] => lights.toSorted((a, b) => COLOR_RANK[a.color] - COLOR_RANK[b.color]);
+
 /** An agent's board as GET /board returns it, the fields `planOpenSince` and `pauseReason` read. */
 interface BoardStep { id?: string; text?: string; note?: string; status?: string; updatedAt?: string; children?: BoardStep[] }
 interface BoardRead { updatedAt?: string; plan?: BoardStep[]; todos?: { text?: string; note?: string }[] }
@@ -609,7 +617,7 @@ if (isMain(import.meta.url)) {
       const listed = listedSince([...pattern.flagged, ...kept.flagged, ...again.flagged, ...blind.flagged, ...homes.flagged, ...clutter.flagged], (stateFile ? readJson<{ seen?: Record<string, number> }>(stateFile)?.seen : undefined) ?? {}, now);
       if (stateFile) writeFileSync(stateFile, JSON.stringify({ seen: listed.seen }));
       return {
-        lights: [pattern.light, kept.light, again.light, blind.light, homes.light],
+        lights: worstFirst([pattern.light, kept.light, again.light, blind.light, homes.light]),
         counts: { agents: agents.length, ...pattern.counts, ...kept.counts, ...again.counts, ...blind.counts, ...homes.counts, ...colors.counts, ...clutter.counts },
         flagged: [...listed.flagged, ...colors.flagged],
         areasFile: existsSync(areasFile) ? areasFile : null, asksFile: existsSync(asksFile) ? asksFile : null, pastFile: existsSync(pastFile) ? pastFile : null, returnsFile: existsSync(returnsFile) ? returnsFile : null,

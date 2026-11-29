@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   agentBoards, agentPattern, askHeld, asksTo, ongoingAsk, dutyCoverage, listedSince, liveDuty, newDuty, overdueDuty, pauseReason, planOpenSince, readAreas, readAsks, readWiki, stalePause,
-  wikiClutter,
+  wikiClutter, worstFirst,
   type Ask,
 } from "../../scripts/duties/agent-boards.ts";
 import { blindChecks, dutiesNotKept, dutyColors, lightReads, readPastProblems, readReturns, redAgain, replay, returnsOf, type PastProblem } from "../../scripts/duties/duty-health.ts";
@@ -596,6 +596,14 @@ test("each agent's red and amber duties are listed in one item, red first, with 
     'd3 "DM outreach works" amber in its newest run, since 11-24 08:00 KST: failed sends 0 (target at most 0)');
   const always = dutyColors([{ agent: { id: "ag_seo", name: "seo" }, duties: [series("d1", "Search traffic", "visits", ["red", "red", "red"], 1)] }]);
   assert.match(always.flagged[0]!.excerpt, /^seo: d1 "Search traffic" red in all 3 runs the server keeps, since 11-22 08:00 KST/);
+});
+
+test("d7's lights come red first, then amber, then green, in the order given among one colour", () => {
+  const of = (label: string, color: Light["color"]): Light => ({ label, value: 0, color });
+  const five = [of("pattern", "green"), of("kept", "amber"), of("again", "green"), of("blind", "amber"), of("homes", "red")];
+  assert.deepEqual(worstFirst(five).map(light => light.label), ["homes", "kept", "blind", "pattern", "again"]);
+  assert.deepEqual(worstFirst(five.slice(0, 3)).map(light => light.label), ["kept", "pattern", "again"]);
+  assert.deepEqual(five.map(light => light.label), ["pattern", "kept", "again", "blind", "homes"]);
 });
 
 test("the three duty definitions are a name, a text that quotes the owner's posts with their message ids, a schedule and a helper", () => {
