@@ -1,5 +1,5 @@
-import { expect, test, type Page, type Request } from "@playwright/test";
-import { conversation, open, tag } from "./helpers";
+import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
+import { composerInput, conversation, open, row, tag } from "./helpers";
 
 /**
  * A new release reloads the page when the owner switches away (reload.ts). On 11-20, 197 ms from the box, four such loads from 06:43 to
@@ -96,6 +96,82 @@ test("a reload shows the room and its open thread from the pages the last load k
   expect(of((path) => path === "/api/c/ch_general/items")).toEqual(["shown"]);
   expect(of((path) => path.startsWith("/api/c/ch_general/replies/"))).toContain("shown");
   expect(of((path) => path.startsWith("/api/c/ch_general/replies/"))).not.toContain("waited");
+});
+
+/** Pastes a small PNG into a composer, as a screenshot from his clipboard. */
+const pasteDot = (input: Locator) =>
+  input.evaluate((el) => {
+    const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+    const data = new DataTransfer();
+    data.items.add(new File([bytes], "dot.png", { type: "image/png" }));
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+
+/**
+ * A post sent with an image from this page draws that image from the page's own bytes, a blob: URL that dies with the page. On 11-29 at
+ * 13:33 UTC a release reloaded the owner's page on #1128-api-portal-v2-dev, where he had sent three posts with screenshots an hour before:
+ * the kept room page held those blob: URLs, so its images drew broken and the read that brought the server's URLs logged as a wait of
+ * 241 ms for the items and 360 ms for the header (requests/2026-11-29.jsonl, page v5xetu4v). The next reload, of a page that had read the
+ * room from the server, logged the same read as a refresh.
+ */
+test("a reload after a send with an image shows the room and its thread from the kept pages, each image by the server's address", async ({ page, request }) => {
+  await page.addInitScript(() => {
+    navigator.sendBeacon = () => false;
+  });
+  const word = tag();
+  const room = (await (await request.post("/api/rooms", { data: { kind: "channel", name: `kept-image-${word}`, members: [], test: true } })).json()) as { id: string };
+  await open(page, `#/c/${room.id}`);
+  const input = composerInput(conversation(page));
+  await input.click();
+  await pasteDot(input);
+  await expect(conversation(page).locator(".thumb img")).toBeVisible();
+  await page.keyboard.type(`root ${word}`);
+  await page.keyboard.press("Enter");
+  const root = row(page, "p1");
+  await expect(root.locator(".images img")).toHaveAttribute("src", /^blob:/);
+
+  await page.evaluate((id) => (location.hash = `#/c/${id}?thread=p1`), room.id);
+  const pane = page.getByTestId("thread-pane");
+  const reply = composerInput(pane);
+  await reply.click();
+  await pasteDot(reply);
+  await expect(pane.locator(".thumb img")).toBeVisible();
+  await page.keyboard.type(`reply ${word}`);
+  await page.keyboard.press("Enter");
+  const answer = pane.locator('[data-message-id="p2"]');
+  await expect(answer.locator(".images img")).toHaveAttribute("src", /^blob:/);
+  await expect.poll(() => keeps(page, "timeline", (key) => key === room.id, '"replies":1')).toBe(true);
+  await expect.poll(() => keeps(page, "replies", (key) => key === `${room.id}\u0000p1`, `reply ${word}`)).toBe(true);
+  const kept = (await keptPages(page)).filter((kept) => kept.key.startsWith(room.id));
+  expect.soft(kept.filter((kept) => kept.json.includes("blob:")).map((kept) => kept.cache)).toEqual([]);
+
+  // Every read of the room hangs after the reload, so only the kept pages can draw its images.
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const asked: string[] = [];
+  await page.route(held, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    asked.push(new URL(route.request().url()).pathname);
+    await gate;
+    await route.fallback();
+  });
+  await page.reload();
+  await expect.soft(root.locator(".images img")).toHaveAttribute("data-src", /^\/api\/uploads\//);
+  await expect.soft(answer.locator(".images img")).toHaveAttribute("data-src", /^\/api\/uploads\//);
+  await expect.poll(() => asked).toContain(`/api/c/${room.id}/items`);
+  await expect.poll(() => asked).toContain(`/api/c/${room.id}/replies/p1`);
+
+  const samples = timings(page);
+  release();
+  const of = (path: string) => samples.filter((s) => s.p === path).map((s) => s.bg ?? "waited");
+  const paths = [`/api/c/${room.id}/items`, `/api/c/${room.id}`, `/api/c/${room.id}/replies/p1`];
+  await expect
+    .poll(async () => {
+      await flush(page);
+      return paths.every((path) => of(path).length > 0);
+    })
+    .toBe(true);
+  expect(Object.fromEntries(paths.map((path) => [path, of(path)]))).toEqual(Object.fromEntries(paths.map((path) => [path, ["shown"]])));
 });
 
 test("a reload reads the open room's header once, as the room's own refresh", async ({ page }) => {

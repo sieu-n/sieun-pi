@@ -84,10 +84,20 @@ const threadPost = (id: ConversationId, item: Item): Item => (isRoom(id) ? roomP
  * page already holds, where on 11-19 the owner's page fetched the 1.76 MB PNG it had just uploaded back from the box to draw it.
  */
 const previews = new Map<string, string>();
-const withPreviews = (item: Item): Item =>
-  item.kind === "message" && item.images.some(image => previews.has(image.url))
-    ? { ...item, images: item.images.map(image => ({ ...image, url: previews.get(image.url) ?? image.url })) }
+/** The url the server gave each such image, by its preview. */
+const served = new Map<string, string>();
+const withUrls = (item: Item, urls: ReadonlyMap<string, string>): Item =>
+  item.kind === "message" && item.images.some(image => urls.has(image.url))
+    ? { ...item, images: item.images.map(image => ({ ...image, url: urls.get(image.url) ?? image.url })) }
     : item;
+const withPreviews = (item: Item): Item => withUrls(item, previews);
+/**
+ * Items as IndexedDB keeps them, each image by the server's url, since a preview is a blob: URL that ends with the page. On 11-29 a release
+ * reloaded his page on a room where he had sent three posts with screenshots: the kept page drew their previews broken, and the read that
+ * brought the server's urls counted as his wait, 241 ms for the items and 360 ms for the header (requests/2026-11-29.jsonl, page v5xetu4v).
+ */
+const servedItem = (item: Item): Item => withUrls(item, served);
+const asServed = (items: Item[]): Item[] => (served.size ? items.map(servedItem) : items);
 
 /**
  * Upserts items by id, oldest first. A pending send never steps back from sent to sending and never comes back once it landed, and the
@@ -112,7 +122,12 @@ function merge(items: readonly Item[], incoming: readonly Item[], landed: Set<st
       if (pending >= 0) {
         const sent = next[pending]!;
         if (sent.kind === "message" && sent.images.length === real.images.length) {
-          for (const [i, image] of real.images.entries()) if (sent.images[i]!.url.startsWith("blob:") && image.mimeType.startsWith("image/")) previews.set(image.url, sent.images[i]!.url);
+          for (const [i, image] of real.images.entries()) {
+            const preview = sent.images[i]!.url;
+            if (!preview.startsWith("blob:") || !image.mimeType.startsWith("image/")) continue;
+            previews.set(image.url, preview);
+            served.set(preview, image.url);
+          }
           item = withPreviews(real);
         }
         landed.add(sent.id);
@@ -613,10 +628,10 @@ class PageCache<Raw, Shown> {
   private readonly keeping = new Map<string, () => void>();
 
   /**
-   * With `stored` false the pages live in memory only. A page `held` names stays when the cache is full, and the oldest page it does not
-   * name goes instead.
+   * `stored` gives a page as IndexedDB keeps it, and with none the pages live in memory only. A page `held` names stays when the cache is
+   * full, and the oldest page it does not name goes instead.
    */
-  constructor(readonly name: string, readonly keep: number, private readonly stored = true, private readonly held: (key: string) => boolean = () => false) {}
+  constructor(readonly name: string, readonly keep: number, private readonly stored?: (page: Shown) => Shown, private readonly held: (key: string) => boolean = () => false) {}
 
   /** Takes the pages a page before this one kept, the oldest first; a page this one already holds stays. */
   restore(pages: readonly KeptPage[]): void {
@@ -722,7 +737,7 @@ class PageCache<Raw, Shown> {
   remember(key: string, value: Shown): void {
     this.shown.delete(key);
     this.shown.set(key, value);
-    if (this.stored) void pageDb.put(this.name, key, value);
+    if (this.stored) void pageDb.put(this.name, key, this.stored(value));
     for (const oldest of this.shown.keys()) {
       if (this.shown.size <= this.keep) break;
       if (this.held(oldest)) continue;
@@ -780,7 +795,9 @@ const LIVE_JOBS_AHEAD = 20;
  * never reads one again until it shows newer activity. On 11-23 a reload walk at a 200 ms round trip opened 12 work threads, whose jobs read
  * ahead 101 job pages, and all 9 channels it opened next waited 210 to 387 ms for a page the client had read and dropped (work/p215-opens).
  */
-const timelinePages = new PageCache<TimelineRead, TimelineShown>("timeline", ROOMS_AHEAD + WORK_AHEAD + JOBS_AHEAD + THREAD_JOBS_AHEAD + LIVE_JOBS_AHEAD, true, key => followed.has(key));
+const timelinePages = new PageCache<TimelineRead, TimelineShown>(
+  "timeline", ROOMS_AHEAD + WORK_AHEAD + JOBS_AHEAD + THREAD_JOBS_AHEAD + LIVE_JOBS_AHEAD, page => ({ ...page, items: asServed(page.items) }), key => followed.has(key),
+);
 
 /** A channel thread reply that shows only in its thread, not one also sent to the channel. */
 const threadOnly = (item: Item): boolean => item.kind === "message" && !!item.threadRoot && !item.alsoInChannel;
@@ -803,7 +820,7 @@ type RepliesShown = { root: Item | null; items: Item[] };
  * The page around one message, by conversation and message, for the search hits Cmd K lists: two pages of 20 hits. They stay in memory
  * only, since a page load lists no hit.
  */
-const aroundPages = new PageCache<TimelineRead, TimelineShown>("around", 40, false);
+const aroundPages = new PageCache<TimelineRead, TimelineShown>("around", 40);
 const aroundKey = (id: ConversationId, message: string) => `${id}\u0000${message}`;
 /**
  * How many threads of each room are read ahead, the newest first, and how many threads the cache keeps in all. With one cache of 20 for
@@ -812,7 +829,7 @@ const aroundKey = (id: ConversationId, message: string) => `${id}\u0000${message
  * 224 KB of JSON that evening, 4.1 KB at the median, so 200 kept threads hold about 1 MB.
  */
 const THREADS_AHEAD = 20;
-const repliesPages = new PageCache<RepliesRead, RepliesShown>("replies", 200);
+const repliesPages = new PageCache<RepliesRead, RepliesShown>("replies", 200, ({ root, items }) => ({ root: root && servedItem(root), items: asServed(items) }));
 
 /**
  * Brings back the pages the last page load kept, before the first view mounts (main.ts), and then opens the socket with the page's lists
