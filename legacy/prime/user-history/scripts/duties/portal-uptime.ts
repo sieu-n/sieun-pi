@@ -45,7 +45,8 @@ import { type Refusal, type SearchProbe, readRefusals, refusalVerdict, searchVer
  * The note's dm_senders_prod metric is left out: the owner chose reader accounts that send (board p12) over buying aiograpi senders (p6 dropped).
  * A source it cannot read gives 999999 for its counts and -1 for its share, a source_errors count and a flagged slice, never a good-looking value.
  * The card's lights (`uptimeLights`) are the three numbers the owner's question "지금 prod api.virev.ai 되고 있는거야?" needs: the 24 h uptime of
- * the three probe targets at 100%, the prod checks failing now at 0, and the newest prod check at most 15 min old. A number the run could
+ * the three probe targets at 100%, the prod checks failing at 0 (probes_down_now, which also counts our house tools' refusals of the last
+ * 24 h), and the newest prod check at most 15 min old. A number the run could
  * not read has n 0 and reads amber "not measured". env_keys_staging_only, portal_openapi_p90_ms and source_errors stay in `metrics` for the
  * duty's job, off the card. The duty's definition is portal-uptime.duty.json beside this file.
  */
@@ -490,7 +491,7 @@ export async function probeRows(query: <T>(path: string, args: unknown) => Promi
 /** The duty card's lights, headline first. A number the run could not read has n 0 and reads amber "not measured". */
 export const uptimeLights = ({ metrics, n }: UptimeOutput) => [
   light("prod uptime, last 24 h", metrics.probe_uptime_24h_pct, ">=", 100, "%", n.probe_uptime_24h_pct),
-  light("prod checks failing now", metrics.probes_down_now, "<=", 0, "", n.probes_down_now),
+  light("prod checks failing", metrics.probes_down_now, "<=", 0, "", n.probes_down_now),
   light("age of the newest prod check", metrics.probe_age_min, "<=", 15, " min", n.probe_age_min),
 ];
 

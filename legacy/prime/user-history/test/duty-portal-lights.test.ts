@@ -17,7 +17,7 @@ test("Portal stays up: three lights with units, and a source that gave nothing r
     n: { probe_uptime_24h_pct: 4320, probes_down_now: 17, probe_age_min: 15, env_keys_staging_only: 29 } });
   assert.deepEqual(lights, [
     { label: "prod uptime, last 24 h", value: "99.93%", target: "at least 100%", color: "red" },
-    { label: "prod checks failing now", value: 0, target: "at most 0", color: "green" },
+    { label: "prod checks failing", value: 0, target: "at most 0", color: "green" },
     { label: "age of the newest prod check", value: "0.7 min", target: "at most 15 min", color: "green" },
   ]);
   const unread = uptimeLights({ metrics: { probe_uptime_24h_pct: -1, probes_down_now: UNMEASURED, probe_age_min: UNMEASURED },
@@ -41,6 +41,8 @@ test("DM outreach works: the probe DM leads, and no send to judge reads not meas
   assert.equal(probeLight({ kind: "sent", to, token: "t", at: 1, status: "queued", arrived: false, conversation: 11 }).color, "red");
   assert.deepEqual(probeLight({ kind: "refused", to, token: "t", at: 1, status: 409, code: "sender_paused", refusals: [] }),
     { label: "today's probe DM", target: "sent and arrived", value: "refused, 409 sender_paused", color: "red" });
+  assert.deepEqual(probeLight({ kind: "refused", to, token: "t", at: 1, status: 409, code: "account_paused", refusals: [], sentAt: Date.parse("2026-11-29T19:08:33Z") }),
+    { label: "today's probe DM", target: "sent and arrived", value: "sent 11-29 19:08Z, a replay now is refused, 409 account_paused", color: "red" });
   assert.equal(probeLight({ kind: "skipped", at: 1, reason: "no key" }).color, "amber");
   assert.equal(probeLight(undefined).value, "not measured");
   const week = dmLights({ now: 1, window: "7 days", errors: [] }, { metrics: { sending_available: 1, sendable_accounts: 24 }, n: { sendable_accounts: 251, failed_sends_24h: 0 } });

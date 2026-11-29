@@ -40,7 +40,10 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  * so the run reads not measured instead of met.
  *
  * The card's lights (`dmLights`): the day's probe DM first, green only when prod sent it and Check conversation read it back as sent, red
- * when prod refused it or it did not arrive, and amber "not measured" when no probe went out. Then sendable_now at 1 or more, and the
+ * when prod refused it or it did not arrive, and amber "not measured" when no probe went out. A rerun on the same UTC day replays the
+ * day's client_token, and prod refuses a replay too once the sender is paused: on 11-29 the probe went out at 19:08Z, Instagram challenged
+ * its sender mana51318 at 19:10Z, and the 19:40Z rerun got 409 account_paused. That light stays red, since the org's DMs wait now, and its
+ * value names the time the day's DM went out. Then sendable_now at 1 or more, and the
  * sends that failed in the window the run judged, 24 h or 7 days, at 0. A number whose source failed or that had no send to judge reads
  * amber "not measured". sending_available stays in `metrics` off the card, since it is 1 exactly when sendable_now is 1 or more. The
  * duty's definition is dm-outreach.duty.json beside this file.
@@ -73,7 +76,9 @@ export interface ProbeTarget { id: number; username: string; batch: string; gene
 export interface PastProbe { token: string; at: number }
 export type Probe =
   | { kind: "sent"; to: ProbeTarget; token: string; at: number; from?: string; status: string; arrived: boolean; conversation: number }
-  | { kind: "refused"; to: ProbeTarget; token: string; at: number; status: number; code: string; refusals: string[] }
+  | { kind: "refused"; to: ProbeTarget; token: string; at: number; status: number; code: string; refusals: string[];
+      /** When prod took this token's DM earlier in the day, so this refusal is of a replay and the day's DM did go out. */
+      sentAt?: number }
   | { kind: "skipped"; at: number; reason: string };
 export interface DmData {
   now: number;
@@ -223,7 +228,7 @@ const ours = (to: ProbeTarget) => `${to.username} (our staging engage account ${
 /** The probe's one line: "probe DM <from> to <to> at <time>: sent/arrived". */
 export function probeExcerpt(probe: Probe): string {
   if (probe.kind === "skipped") return `probe DM not sent at ${utc(probe.at)}: ${probe.reason}`;
-  if (probe.kind === "refused") return `probe DM to ${ours(probe.to)} at ${utc(probe.at)}: refused ${probe.status} ${probe.code}, nothing sent${probe.refusals.length ? `; before it ${probe.refusals.join(", ")}` : ""}`;
+  if (probe.kind === "refused") return `probe DM to ${ours(probe.to)} at ${utc(probe.at)}: refused ${probe.status} ${probe.code}, ${probe.sentAt === undefined ? "nothing sent" : `a replay of the DM prod took at ${utc(probe.sentAt)}`}${probe.refusals.length ? `; before it ${probe.refusals.join(", ")}` : ""}`;
   return `probe DM ${probe.from ?? "an unread sender"} to ${ours(probe.to)} at ${utc(probe.at)}: ${probe.status === "sent" ? "sent" : `status ${probe.status}`}, ${probe.arrived ? "arrived" : "not arrived"} (conversation ${probe.conversation}, ${probe.token})`;
 }
 
@@ -275,7 +280,7 @@ type Light = ReturnType<typeof light>;
 export function probeLight(probe: Probe | undefined): Light {
   const base = { label: "today's probe DM", target: "sent and arrived" };
   if (!probe || probe.kind === "skipped") return { ...base, value: "not measured", color: "amber" };
-  if (probe.kind === "refused") return { ...base, value: `refused, ${probe.status} ${probe.code}`, color: "red" };
+  if (probe.kind === "refused") return { ...base, value: `${probe.sentAt === undefined ? "refused" : `sent ${utc(probe.sentAt)}, a replay now is refused`}, ${probe.status} ${probe.code}`, color: "red" };
   return probe.arrived ? { ...base, value: "sent and arrived", color: "green" } : { ...base, value: `status ${probe.status}, not arrived`, color: "red" };
 }
 
@@ -315,7 +320,8 @@ const errorCode = (body: Record<string, unknown> | null): string => String((body
 async function sendProbe(now: number, signal: AbortSignal, read: (sql: string) => Promise<string>, staging: (sql: string) => Promise<Record<string, unknown>[]>): Promise<Probe> {
   const day = probeDay(now);
   const [rows, senders, past] = await Promise.all([staging(ourAccountsSql), read(prodSendersSql), read(pastProbesSql)]);
-  const targets = probeRecipients(day, ourAccountsOf(rows), new Set(senders.split("\n").map(line => line.trim()).filter(Boolean)), pastProbesOf(past));
+  const taken = pastProbesOf(past);
+  const targets = probeRecipients(day, ourAccountsOf(rows), new Set(senders.split("\n").map(line => line.trim()).filter(Boolean)), taken);
   if (!targets.length) return { kind: "skipped", at: now, reason: "no active staging engage account with our login that prod cannot send from" };
   const key = process.env.VIREV_API_KEY_PROD_MONITOR?.trim() || (await sh(PROD_KEY_CMD, REPO, signal)).trim();
   if (!key.startsWith("kb_live_")) return { kind: "skipped", at: now, reason: "no org_virev_d2_monitoring key (VIREV_API_KEY_PROD_MONITOR)" };
@@ -327,7 +333,8 @@ async function sendProbe(now: number, signal: AbortSignal, read: (sql: string) =
     if (sent.status !== 200) {
       const code = errorCode(sent.body);
       if (RECIPIENT_REFUSALS.has(code) && to !== targets.at(-1)) { refusals.push(`${to.username} ${code}`); continue; }
-      return { kind: "refused", to, token, at, status: sent.status, code, refusals };
+      const sentAt = taken.find(probe => probe.token === token)?.at;
+      return { kind: "refused", to, token, at, status: sent.status, code, refusals, ...(sentAt === undefined ? {} : { sentAt }) };
     }
     const conversation = Number(sent.body?.id);
     const checked = await portal(key, `/v1/instagram/dm/conversations/${conversation}`, signal);
