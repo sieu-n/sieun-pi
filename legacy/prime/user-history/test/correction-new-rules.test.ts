@@ -7,6 +7,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { SessionEntry } from "prime-agent";
 import type { Correction, Ledger } from "../src/chat-corrections.ts";
 import { CORRECTION_CHECKPOINT, deliverCorrections } from "../src/correction-delivery.ts";
+import { userSource } from "../src/prompt-view.ts";
 
 const at = (n: number) => `2026-11-29T10:${String(n).padStart(2, "0")}:00.000Z`;
 const user = (id: string, n: number): SessionEntry => ({ type: "message", id, parentId: null, timestamp: at(n), message: { role: "user", content: [{ type: "text", text: id }], timestamp: n } }) as SessionEntry;
@@ -73,4 +74,8 @@ test("a rule the owner reopens after a job's block went in reaches that job once
   assert.ok(notices[0]!.includes("- c100") && !notices[0]!.includes("c90"), "only the rule reopened after the block");
   branch.push(reply("a2", 4), user("u3", 5));
   assert.equal(call(ledger, 5).filter(text => text.includes("- c100")).length, 1, "not again");
+});
+
+test("the Prompt view labels the update as the hook's, not the owner's", () => {
+  assert.equal(userSource("[corrections update] The owner recorded these.").label, "[corrections update]");
 });

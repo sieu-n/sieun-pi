@@ -362,6 +362,7 @@ const PREFIXES: readonly [RegExp, (match: RegExpExecArray) => Source][] = [
   [/^\[compaction-summary\]/, () => ({ kind: "message", label: "Compaction summary", source: "Prime compaction" })],
   [/^\[branch-summary\]/, () => ({ kind: "message", label: "Branch summary", source: "Prime" })],
   [/^\[corrections\]/, () => ({ kind: "instructions", label: "[corrections]", source: `${HOOK}: the owner's corrections ledger` })],
+  [/^\[corrections update\]/, () => ({ kind: "instructions", label: "[corrections update]", source: `${HOOK}: the rules filed or reopened after the block` })],
   [/^\[message id: /, () => ({ kind: "instructions", label: "[message id]", source: `${HOOK}: the owner message's id for tell_owner reply_to` })],
   [/^\[not from the owner: /, () => ({ kind: "instructions", label: "[wake note]", source: `${HOOK}: the line after each wake-up in a chat (WAKE_NOTE)` })],
   [/^\[An image (of [0-9]+ x [0-9]+ px )?was left out of this request/, () => ({ kind: "message", label: "Image left out", source: `${HOOK}: an image it could not shrink` })],
