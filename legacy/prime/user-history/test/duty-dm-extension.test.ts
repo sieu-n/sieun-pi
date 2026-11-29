@@ -1,15 +1,12 @@
-// Guards the DM extension working duty of the chrome extension chat. The headline holds only when all four parts of the staging proof hold,
+// Guards the staging half of the chrome extension agent's duty "DM extension works". Its light counts the four parts of the staging proof,
 // as the 10-29 proof read them (send row sent, the reply in the test DM's thread), and the 24 h counts read only extension rows of 24 h.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { DutyMetric } from "../src/shared/chat-duties.ts";
-import { type BrowserJar, countsWait, errorCounts, jarIgUserId, jarReader, jars, otherRuns, outreachAccounts, parts, report, rigDeadline, senderFits, TAIL_MS, type AutopairEvidence, type DmRow, type E2eEvidence } from "../scripts/duties/dm-extension.ts";
+import { type BrowserJar, countsWait, errorCounts, jarIgUserId, jarReader, jars, otherRuns, outreachAccounts, parts, report, rigDeadline, senderFits, stagingLight, TAIL_MS, type AutopairEvidence, type DmRow, type E2eEvidence } from "../scripts/duties/dm-extension.ts";
 
-const METRICS = (JSON.parse(readFileSync(new URL("../scripts/duties/dm-extension.duty.json", import.meta.url), "utf8")) as { metrics: DutyMetric[] }).metrics;
 const NOW = Date.parse("2026-10-30T12:00:00Z");
 const HOUR = 3_600_000;
 
@@ -41,17 +38,19 @@ test("the reply part reads the test DM's thread after the fold, and names the se
 });
 
 test("all four parts hold: e2e_pass 1, and an unrelated autopair check is a slice, not a miss", () => {
-  const out = report({ now: NOW, autopair: AUTOPAIR, e2e: E2E, rows: { messages: [], devices: [], truncated: false }, errors: [] }, METRICS);
+  const out = report({ now: NOW, autopair: AUTOPAIR, e2e: E2E, rows: { messages: [], devices: [], truncated: false }, errors: [] });
   assert.deepEqual(out.metrics, { e2e_pass: 1, maybe_sent_24h: 0, send_restricted_24h: 0, unknown_username_24h: 0 });
   assert.ok(out.flagged?.some(slice => slice.kind === "autopair_check" && slice.excerpt.includes("5a")));
   assert.ok(out.flagged?.some(slice => slice.kind === "inbox_card" && slice.excerpt.includes("Inbox DM window")));
 });
 
-test("a sender with too few sends left reads sender_daily_limit and an unmeasured e2e_pass, never a fake 0", () => {
+test("a sender with too few sends left reads sender_daily_limit and no e2e_pass, never a fake 0", () => {
   const sender = { username: "temariyunori", sentToday: 8, dailyLimit: 8 };
   assert.equal(senderFits(sender), false);
-  const out = report({ now: NOW, autopair: AUTOPAIR, sender, rows: { messages: [], devices: [], truncated: false }, errors: [] }, METRICS);
-  assert.ok(out.metrics.e2e_pass! < 0);
+  const data = { now: NOW, autopair: AUTOPAIR, sender, rows: { messages: [], devices: [], truncated: false }, errors: [] };
+  const out = report(data);
+  assert.ok(!("e2e_pass" in out.metrics));
+  assert.equal(stagingLight(data).value, "not measured");
   assert.ok(out.flagged?.some(slice => slice.kind === "sender_daily_limit" && slice.excerpt.includes("8 of its daily limit of 8")));
   assert.ok(!out.flagged?.some(slice => slice.kind === "e2e_part"));
 });
@@ -59,7 +58,7 @@ test("a sender with too few sends left reads sender_daily_limit and an unmeasure
 test("a fresh org's sender row fits a run, and the four parts decide e2e_pass", () => {
   assert.equal(senderFits({ username: "temariyunori", sentToday: 7, dailyLimit: 8 }), true);
   assert.equal(senderFits({ username: "temariyunori", sentToday: 8, dailyLimit: 8 }), false);
-  const out = report({ now: NOW, autopair: AUTOPAIR, e2e: E2E, sender: { username: "temariyunori", sentToday: 0, dailyLimit: 8 }, errors: [] }, METRICS);
+  const out = report({ now: NOW, autopair: AUTOPAIR, e2e: E2E, sender: { username: "temariyunori", sentToday: 0, dailyLimit: 8 }, errors: [] });
   assert.equal(out.metrics.e2e_pass, 1);
 });
 
@@ -79,15 +78,29 @@ test("a reply in another thread fails the reply part", () => {
 });
 
 test("a send that settled delivery_unknown fails the sent part and names the row", () => {
-  const out = report({ now: NOW, autopair: AUTOPAIR, e2e: { ...E2E, firstOutreach: { id: "m1", status: "delivery_unknown", errorCode: "send_response_lost", threadId: "t1" } }, errors: [] }, METRICS);
+  const out = report({ now: NOW, autopair: AUTOPAIR, e2e: { ...E2E, firstOutreach: { id: "m1", status: "delivery_unknown", errorCode: "send_response_lost", threadId: "t1" } }, errors: [] });
   assert.equal(out.metrics.e2e_pass, 0);
   assert.ok(out.flagged?.some(slice => slice.kind === "e2e_part" && slice.item === "sent" && slice.excerpt.includes("send_response_lost")));
 });
 
-test("no rig evidence reads unmeasured, never green", () => {
-  const out = report({ now: NOW, errors: [{ source: "world", message: "up exited 1" }] }, METRICS);
-  assert.ok(out.metrics.e2e_pass! < 0);
-  assert.ok(out.metrics.maybe_sent_24h! > 0);
+test("no rig evidence leaves every metric out, never green", () => {
+  const out = report({ now: NOW, errors: [{ source: "world", message: "up exited 1" }] });
+  assert.deepEqual(out.metrics, {});
+});
+
+test("the staging light counts the parts that held, and reads not measured when no rig measured the extension", () => {
+  const label = "today's build on staging: pair, link, send, reply";
+  assert.deepEqual(stagingLight({ now: NOW, autopair: AUTOPAIR, e2e: E2E, errors: [] }), { label, value: "4 of 4 steps", target: "all 4 steps", color: "green" });
+  const unsent = { ...E2E, firstOutreach: { id: "m1", status: "delivery_unknown", threadId: "t1" } };
+  assert.deepEqual(stagingLight({ now: NOW, autopair: AUTOPAIR, e2e: unsent, errors: [] }), { label, value: "3 of 4 steps", target: "all 4 steps", color: "red" });
+  const amber = { label, value: "not measured", target: "all 4 steps", color: "amber" };
+  assert.deepEqual(stagingLight(undefined), amber, "a run that left staging out");
+  assert.deepEqual(stagingLight({ now: NOW, errors: [{ source: "world", message: "up exited 1" }] }), amber);
+  assert.deepEqual(stagingLight({ now: NOW, autopair: AUTOPAIR, e2e: E2E, errors: [{ source: "e2e", message: "no evidence.json" }] }), amber);
+  const slow: E2eEvidence = { connectionsRow: "@temariyunori", stoppedOn: { kind: "slow_exit", step: "test DM" } };
+  assert.deepEqual(stagingLight({ now: NOW, autopair: AUTOPAIR, e2e: slow, errors: [] }), amber, "a stop on the account's exit says nothing about the extension");
+  const drawn: AutopairEvidence = { checks: [], stoppedOn: { kind: "drawn" as "other", step: "instagram sign-in" } };
+  assert.equal(stagingLight({ now: NOW, autopair: drawn, errors: [] }).value, "0 of 4 steps", "any other stop is the walk's own");
 });
 
 test("24 h counts take extension rows of the last day by their last attempt", () => {
@@ -111,9 +124,9 @@ test("24 h counts take extension rows of the last day by their last attempt", ()
 test("n counts each metric's sample, and a run whose world never came up reads n 0 for e2e_pass (c249, 11-26)", () => {
   const row: DmRow = { _id: "a", _creationTime: NOW - HOUR, status: "sent", orgId: "org", queue: { transport: "extension", lastAttemptAt: NOW - HOUR } };
   const rows = { messages: [row], devices: [{ _id: "d1", orgId: "org", updatedAt: NOW - HOUR }], truncated: false };
-  assert.deepEqual(report({ now: NOW, rows, errors: [] }, METRICS).n, { e2e_pass: 0, maybe_sent_24h: 1, send_restricted_24h: 1, unknown_username_24h: 1 });
-  assert.deepEqual(report({ now: NOW, errors: [{ source: "staging rows", message: "convex data exited 1" }] }, METRICS).n, { e2e_pass: 0, maybe_sent_24h: 0, send_restricted_24h: 0, unknown_username_24h: 0 });
-  assert.equal(report({ now: NOW, autopair: AUTOPAIR, e2e: E2E, rows, errors: [] }, METRICS).n.e2e_pass, 1);
+  assert.deepEqual(report({ now: NOW, rows, errors: [] }).n, { e2e_pass: 0, maybe_sent_24h: 1, send_restricted_24h: 1, unknown_username_24h: 1 });
+  assert.deepEqual(report({ now: NOW, errors: [{ source: "staging rows", message: "convex data exited 1" }] }).n, { e2e_pass: 0, maybe_sent_24h: 0, send_restricted_24h: 0, unknown_username_24h: 0 });
+  assert.equal(report({ now: NOW, autopair: AUTOPAIR, e2e: E2E, rows, errors: [] }).n.e2e_pass, 1);
 });
 
 // d1 on 11-29: the autopair rig stopped at sign-in, staging held no extension DM of 24 h, and the counts read 0 on n 0 with no word why.
@@ -122,13 +135,13 @@ test("counts on n 0 from rows that loaded flag an outside_wait that names the wa
   const rows = { messages: [old], devices: [{ _id: "d1", orgId: "org", updatedAt: NOW - 11 * 24 * HOUR }], truncated: false };
   const stopped: AutopairEvidence = { checks: [{ name: "jar A is signed in to Instagram", ok: false }], stoppedOn: { kind: "drawn" as "other", step: "instagram sign-in" } };
   const errors = [{ source: "sender" as const, message: "Connections lists no account" }];
-  const out = report({ now: NOW, autopair: stopped, rows, errors }, METRICS);
+  const out = report({ now: NOW, autopair: stopped, rows, errors });
   const wait = out.flagged?.find(s => s.kind === "outside_wait");
   assert.match(wait?.excerpt ?? "", /newest 09-30 12:00Z\) and 0 Chromes reported \(newest 10-19 12:00Z\)/);
   assert.match(wait?.excerpt ?? "", /rig stopped before it \(see e2e_pass\), so maybe_sent_24h, send_restricted_24h, unknown_username_24h wait on the next run that sends$/);
   assert.equal(out.metrics.e2e_pass, 0, "the rig's stop stays a miss");
   assert.ok(!out.flagged?.some(s => s.kind === "instagram_refused" || s.kind === "drawn"), "a load kind in stoppedOn is no Instagram refusal");
-  const blocked = report({ now: NOW, sender: { username: "temariyunori", sentToday: 1, dailyLimit: 1 }, rows, errors: [] }, METRICS);
+  const blocked = report({ now: NOW, sender: { username: "temariyunori", sentToday: 1, dailyLimit: 1 }, rows, errors: [] });
   assert.match(blocked.flagged?.find(s => s.kind === "outside_wait")?.excerpt ?? "", /sending rig did not run \(sender_daily_limit\)/);
   assert.equal(countsWait({ now: NOW, rows, errors: [{ source: "jars", message: "browser-jar answered 404" }] }, NOW), undefined, "a jars error is the precheck's to fix");
   assert.equal(countsWait({ now: NOW, autopair: AUTOPAIR, e2e: { firstOutreach: { id: "m1", status: "sent" } }, rows, errors: [] }, NOW), undefined, "a test DM the counts missed is a gap");
@@ -144,22 +157,22 @@ test("a jar with a null ig_user_id is named by its ds_user_id cookie, as on 10-3
   assert.throws(() => jarIgUserId(jar(null, [])), /no ds_user_id/);
 });
 
-test("the precheck waits on another copy of itself or a rig, never on itself or its own shell, and says how long it waited", () => {
+test("the helper waits on another copy of itself or a rig, never on itself or its own shell, and says how long it waited", () => {
   const lines = [
-    "100 node --import tsx scripts/duties/dm-extension.ts",
-    "90 sh -c cd x && OUTPUT_FILE=y node --import tsx scripts/duties/dm-extension.ts > z",
-    "200 node --import tsx scripts/duties/dm-extension.ts",
+    "100 node --import tsx scripts/duties/dm-extension-works.ts",
+    "90 sh -c cd x && OUTPUT_FILE=y node --import tsx scripts/duties/dm-extension-works.ts > z",
+    "200 node --import tsx scripts/duties/dm-extension-works.ts",
     "300 node /repo/apps/dm-extension/tests/staging-real-ig.mjs --a jar",
     "400 node --test test/duty-dm-extension.test.ts",
     "500 node /repo/apps/dm-extension/tests/multi-account-real-ig.mjs --a jar",
   ].join("\n");
   assert.deepEqual(otherRuns(lines, new Set([100, 90])).map(line => line.split(" ")[0]), ["200", "300", "500"]);
   assert.deepEqual(otherRuns(lines.split("\n").slice(0, 2).join("\n"), new Set([100, 90])), []);
-  // 11-24: a run from 15:27Z and the d1 rerun from 15:31Z each waited on the other for 47 min; only the later one waits now.
+  // 11-24: a run from 15:27Z and the duty's rerun from 15:31Z each waited on the other for 47 min; only the later one waits now.
   const started = (pid: number) => ({ 100: 50, 200: 60 } as Record<number, number>)[pid] ?? 0;
   assert.deepEqual(otherRuns(lines, new Set([100, 90]), started, started(100)).map(line => line.split(" ")[0]), ["300", "500"]);
   assert.deepEqual(otherRuns(lines, new Set([200]), started, started(200)).map(line => line.split(" ")[0]), ["100", "90", "300", "500"]);
-  const out = report({ now: NOW, autopair: AUTOPAIR, e2e: E2E, waited: { ms: 332_400, on: ["node --import tsx scripts/duties/dm-extension.ts"] }, errors: [] }, METRICS);
+  const out = report({ now: NOW, autopair: AUTOPAIR, e2e: E2E, waited: { ms: 332_400, on: ["node --import tsx scripts/duties/dm-extension-works.ts"] }, errors: [] });
   assert.equal(out.metrics.e2e_pass, 1);
   assert.ok(out.flagged?.some(slice => slice.kind === "waited" && slice.excerpt.startsWith("waited 332 s")));
 });
@@ -217,22 +230,22 @@ test("a run stopped by a slow exit names it in a slow_exit slice and in each fai
     firstOutreach: { id: "m1", status: "scheduled", threadId: "t1" },
     stoppedOn: { kind: "slow_exit", step: "test DM", causeStep: "test DM", code: 11, exit: "residential-unlimited-us-08-proxy.geonode.io", reason: "A's Instagram tab was still loading when the wait ended" },
   };
-  const out = report({ now: NOW, autopair: AUTOPAIR, e2e: slow, errors: [] }, METRICS);
+  const out = report({ now: NOW, autopair: AUTOPAIR, e2e: slow, errors: [] });
   assert.equal(out.metrics.e2e_pass, 0);
   const slice = out.flagged?.find(s => s.kind === "slow_exit");
   assert.ok(slice?.excerpt.startsWith("the e2e rig failed on a slow Instagram exit at test DM, not on the extension: A's Instagram tab"));
   assert.ok(out.flagged?.some(s => s.kind === "e2e_part" && s.item === "sent" && s.excerpt.includes("stopped on a slow Instagram exit")));
-  const refused = report({ now: NOW, autopair: { checks: [], stoppedOn: { kind: "instagram_refused", step: "instagram sign-in", reason: "Instagram sent the page to /challenge/" } }, errors: [] }, METRICS);
+  const refused = report({ now: NOW, autopair: { checks: [], stoppedOn: { kind: "instagram_refused", step: "instagram sign-in", reason: "Instagram sent the page to /challenge/" } }, errors: [] });
   assert.ok(refused.flagged?.some(s => s.kind === "instagram_refused" && s.excerpt.includes("/challenge/")));
   assert.ok(!refused.flagged?.some(s => s.kind === "slow_exit"));
-  const other = report({ now: NOW, autopair: AUTOPAIR, e2e: { ...slow, stoppedOn: { kind: "other", step: "connect", code: 3 } }, errors: [] }, METRICS);
+  const other = report({ now: NOW, autopair: AUTOPAIR, e2e: { ...slow, stoppedOn: { kind: "other", step: "connect", code: 3 } }, errors: [] });
   assert.ok(!other.flagged?.some(s => s.kind === "slow_exit" || s.kind === "instagram_refused"));
 });
 
 // d1 on 11-10 06:49Z: the lapsed GeoNode account's gateway opened no tunnel, and the run read both accounts as signed out on a slow exit.
 test("a run stopped by a down gateway names it in an exit_down slice and in each failed part", () => {
   const reason = "residential-unlimited-us-08-proxy.geonode.io:12001 opened 0 of 5 tunnels (no TCP answer in 30 s) for the account's session";
-  const out = report({ now: NOW, autopair: { checks: [], stoppedOn: { kind: "exit_down", step: "instagram sign-in", reason } }, errors: [] }, METRICS);
+  const out = report({ now: NOW, autopair: { checks: [], stoppedOn: { kind: "exit_down", step: "instagram sign-in", reason } }, errors: [] });
   assert.equal(out.metrics.e2e_pass, 0);
   assert.ok(out.flagged?.some(s => s.kind === "exit_down" && s.excerpt.includes("opened no tunnel, not on the extension") && s.excerpt.includes("0 of 5 tunnels")));
   assert.ok(out.flagged?.some(s => s.kind === "e2e_part" && s.item === "pair" && s.excerpt.includes("stopped on a proxy gateway that opened no tunnel")));

@@ -1,15 +1,17 @@
 import { execFile, spawn } from "node:child_process";
-import { createWriteStream, readFileSync, realpathSync } from "node:fs";
+import { createWriteStream, readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { type DutyMetric, type FlaggedSlice, OUTSIDE_WAIT, type PrecheckOutput } from "../../src/shared/chat-duties.ts";
-import { DAY, REPO, settle, SOURCE_DEADLINE_MS, unmeasuredFlag, utc } from "./estate-reads.ts";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
+import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
+import { type FlaggedSlice, OUTSIDE_WAIT, type PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import { DAY, REPO, SOURCE_DEADLINE_MS, utc } from "./estate-reads.ts";
 
 /**
- * The chrome extension chat's "DM extension working" precheck (`node --import tsx scripts/duties/dm-extension.ts`). No model call. It sends
- * test DMs only between two of the crawler's own Instagram accounts.
+ * The staging half of the chrome extension agent's duty "DM extension works", which dm-extension-works.ts runs after the prod half
+ * (dm-store-prod.ts). No model call. It sends test DMs only between two of the crawler's own Instagram accounts.
  * It answers what the owner checks by hand: a member installs the extension, it pairs and finds the Instagram account by itself, an enqueue
  * from the app goes out, and the reply shows in the same Inbox thread (owner 10-28: "실제 왔다갔다 conversation render되는지 잘 확인해").
  * 1. It builds the store zip and the dev zip from the auto-sns-agent checkout with apps/dm-extension/scripts/package.mjs. The store zip drops
@@ -28,30 +30,32 @@ import { DAY, REPO, settle, SOURCE_DEADLINE_MS, unmeasuredFlag, utc } from "./es
  *    screenshots go to .cache/duties/dm-extension/latest in auto-sns-agent. `down` deletes the org's staging rows through
  *    search/orgCascade:cascadeDeleteOrg (its devices, Instagram account rows, threads and messages), then the Clerk org and user.
  *    Between the two rigs it reads the sender's daily count in the world's org from Connections' own query, and runs the sending rig
- *    only when SENDS_PER_RUN sends fit under the sender's daily limit; otherwise a sender_daily_limit slice says so and e2e_pass reads
- *    unmeasured instead of a fake 0.
+ *    only when SENDS_PER_RUN sends fit under the sender's daily limit; otherwise a sender_daily_limit slice says so and the light reads
+ *    not measured instead of a fake 0.
  * 4. It reads staging's searchDmMessages and searchDmDevices for the 24 h counts below, before the world goes down, also when a rig stopped
  *    early. When a count has no sample because the rig made no test DM, an outside_wait item says so (countsWait).
- * The headline e2e_pass is 1 only when all four parts hold, each read from the rigs' evidence.json, which they fill from staging rows.
- *
- * Targets in dm-extension.duty.json (the JSON cannot hold comments):
- * - e2e_pass >= 1: the owner's done line for the extension (chrome extension brief, "What done means").
- * - maybe_sent_24h <= 0: an extension row settled delivery_unknown, which nobody retries and a person must check by hand (settle route).
- * - send_restricted_24h <= 0: Instagram refused a send from the extension's account (ig-page.js `send_restricted`).
- * - unknown_username_24h <= 0: a paired Chrome reported an account the server could not register because it had no handle, so Connections
+ * Its light (stagingLight) counts how many of the four parts hold, each read from the rigs' evidence.json, which they fill from staging
+ * rows. All four is the owner's done line for the extension (chrome extension brief, "What done means"). The light is amber "not
+ * measured" when no rig ran (a failed build, jar read or world, or a sender at its daily limit) and when a rig stopped on the account's
+ * exit or on Instagram (evidence.stoppedOn slow_exit, exit_down or instagram_refused), since such a run says nothing about the extension.
+ * The output keeps three counts of staging's last 24 h outside the lights, because their only sample is this run's own test DM:
+ * - maybe_sent_24h: an extension row settled delivery_unknown, which nobody retries and a person must check by hand (settle route).
+ * - send_restricted_24h: Instagram refused a send from the extension's account (ig-page.js `send_restricted`).
+ * - unknown_username_24h: a paired Chrome reported an account the server could not register because it had no handle, so Connections
  *   shows it stuck (dmDevices.heartbeat `unregistered`).
- * A source that failed makes the metrics it feeds read missValue() and adds a source_error flag.
- * The duty's timeoutMs of 2,618 s is its soft target: one run's own work on a slow Instagram exit plus one wait for another run. The rigs'
- * page loads wait while a page still gets bytes (apps/dm-extension/tests/lib/ig-load.mjs), so the precheck hands them DM_RIG_DEADLINE,
- * its start plus timeoutMs less TAIL_MS, and every wait ends by then. measured: the 10-31 14:22:43Z run at DM_RIG_IG_KBPS=12 took
- * 2,286 s to 15:00:49Z, its sign-in loads 101 to 159 s and the sender's inbox 376 s, and the 10-31 06:49Z run waited 332 s for a fix
- * job's own run of this precheck. On a fast exit the 06:49Z run's own work took 542 s (06:54:47Z to 07:03:47Z), 458 s of it the e2e rig.
+ * A source that failed leaves the metrics it feeds out of the output and adds a source_error slice.
  * A slow_exit or instagram_refused slice names a rig run stopped by the account's exit or by Instagram (evidence.stoppedOn).
- * A `waited` slice names any such wait.
+ * A `waited` slice names any wait for another run.
  */
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const DUTY_FILE = join(HERE, "dm-extension.duty.json");
+/**
+ * The time one staging run gets: its own work on a slow Instagram exit plus one wait for another run. The rigs' page loads wait while a
+ * page still gets bytes (apps/dm-extension/tests/lib/ig-load.mjs), so the run hands them DM_RIG_DEADLINE, its start plus BUDGET_MS less
+ * TAIL_MS, and every wait ends by then. measured: the 10-31 14:22:43Z run at DM_RIG_IG_KBPS=12 took 2,286 s to 15:00:49Z, its sign-in
+ * loads 101 to 159 s and the sender's inbox 376 s, and the 10-31 06:49Z run waited 332 s for a fix job's own run. On a fast exit the
+ * 06:49Z run's own work took 542 s (06:54:47Z to 07:03:47Z), 458 s of it the e2e rig.
+ */
+export const BUDGET_MS = 2_618_000;
 /**
  * The two test accounts by handle: @temariyunori (prod 279) sends and @kokomi.yua (prod 33) replies since 11-25 14:48Z, both of lot
  * g2g-1787367634022Q5N5-1, with no box-keeper event, no read or binding through 64.34.205.x and no quarantine event (Crawler guy,
@@ -93,8 +97,8 @@ const OUT = join(REPO, ".cache/duties/dm-extension/latest");
 /** Every real-Instagram rig in apps/dm-extension/tests drives the two test accounts on their exits. On 11-03 13:43Z this run
  *  started while multi-account-real-ig.mjs drove @caiyiting8674 through the same exit, and A's sign-in failed ERR_TUNNEL_CONNECTION_FAILED. */
 const RIG = /tests\/[a-z-]+-real-ig\.mjs/;
-/** Another copy of this precheck or of d3's dm-store-prod.ts, such as a fix job's own run of it (10-31 06:33Z to 06:54Z). */
-const DUTY_RUN = /scripts\/duties\/dm-(extension|store-prod)\.ts/;
+/** Another copy of the duty's helper, such as a fix job's own run of it (10-31 06:33Z to 06:54Z). */
+const DUTY_RUN = /scripts\/duties\/dm-extension-works\.ts/;
 
 export type Part = "pair" | "found" | "sent" | "reply";
 export const PARTS: Readonly<Record<Part, string>> = {
@@ -248,7 +252,23 @@ export function countsWait(data: DutyData, at: number): FlaggedSlice | undefined
   };
 }
 
-export function report(data: DutyData, dutyMetrics: readonly DutyMetric[]): PrecheckOutput & { n: Record<string, number> } {
+/** How many of the four parts held, or undefined when the run did not measure the extension: no rig ran, a source the walk needs failed,
+ *  the sender was at its daily limit, or a rig stopped on the account's exit or on Instagram. */
+export function partsHeld(data: DutyData): number | undefined {
+  const ran = (data.autopair || data.e2e) && !(data.sender && !senderFits(data.sender)) && !data.errors.some(error => FEEDS[error.source].includes("e2e_pass"));
+  const outside = [data.autopair?.stoppedOn, data.e2e?.stoppedOn].some(stop => stop && Object.hasOwn(STOP_WORDS, stop.kind));
+  return ran && !outside ? Object.values(parts(data.autopair, data.e2e)).filter(part => part.ok).length : undefined;
+}
+
+/** The light of an end-to-end walk: how many of its `of` steps held, green only when all did, amber "not measured" for an undefined `held`. */
+export const stepsLight = (label: string, held: number | undefined, of: number): Light =>
+  ({ ...light(label, held, ">=", of, ` of ${of} steps`), target: `all ${of} steps` });
+
+/** The staging light of the duty; `data` is undefined for a run that left staging out. */
+export const stagingLight = (data: DutyData | undefined): Light =>
+  stepsLight("today's build on staging: pair, link, send, reply", data && partsHeld(data), Object.keys(PARTS).length);
+
+export function report(data: DutyData): PrecheckOutput & { n: Record<string, number> } {
   const at = data.now;
   const flagged: FlaggedSlice[] = [];
   const metrics: Record<string, number> = {};
@@ -300,8 +320,7 @@ export function report(data: DutyData, dutyMetrics: readonly DutyMetric[]): Prec
     if (wait) flagged.push(wait);
     if (data.rows.truncated) flagged.push({ at, kind: "rows_truncated", excerpt: `searchDmMessages returned the ${ROWS_LIMIT} newest rows, the CLI's most; older rows attempted in 24 h are not counted. Read by index instead.` });
   }
-  const replaced = settle(dutyMetrics, metrics, unmeasured);
-  if (replaced.length) flagged.push(unmeasuredFlag(replaced, at));
+  for (const key of unmeasured) delete metrics[key];
   return { metrics, flagged, n: sampleSizes(data) };
 }
 
@@ -431,8 +450,8 @@ async function senderCount(igUserId: string): Promise<Sender> {
 }
 
 /**
- * The `pgrep -af node` lines of another copy of this precheck or a real-Instagram rig, leaving out this run and its parents, and a copy of
- * this precheck that started after this run (`startedAt` orders pids by their start, `ownStart` is this run's). Two copies that each waited on the
+ * The `pgrep -af node` lines of another copy of the duty's helper or a real-Instagram rig, leaving out this run and its parents, and a copy of
+ * the helper that started after this run (`startedAt` orders pids by their start, `ownStart` is this run's). Two copies that each waited on the
  * other waited for good: on 11-24 a manual run from 15:27:27Z and the d1 rerun from 15:31:30Z each sat in this wait for 47 min.
  */
 export function otherRuns(pgrepLines: string, own: ReadonlySet<number>, startedAt: (pid: number) => number = () => 0, ownStart = Infinity): string[] {
@@ -466,7 +485,7 @@ async function ownPids(): Promise<Set<number>> {
 }
 
 /**
- * Waits while another copy of this precheck, d3's dm-store-prod.ts or a real-Instagram rig runs on this box, so two browsers never drive
+ * Waits while another copy of the duty's helper or a real-Instagram rig runs on this box, so two browsers never drive
  * one account at once and two runs never share OUT and the dm-ext-duty world. Resolves the ms it waited and what it waited on.
  */
 export async function waitForOtherRuns(): Promise<{ ms: number; on: string[] }> {
@@ -505,11 +524,11 @@ async function staging(table: string, limit: number, cwd: string): Promise<unkno
  */
 export const TAIL_MS = 61_000;
 
-/** The time by which the rigs must end their Instagram waits, so the run ends near its soft target: the precheck's start plus the
- *  duty's timeoutMs, less the tail. The rigs read it as DM_RIG_DEADLINE (apps/dm-extension/tests/lib/ig-load.mjs ceilingMs). */
+/** The time by which the rigs must end their Instagram waits, so the run ends near its budget: the run's start plus
+ *  BUDGET_MS, less the tail. The rigs read it as DM_RIG_DEADLINE (apps/dm-extension/tests/lib/ig-load.mjs ceilingMs). */
 export const rigDeadline = (start: number, budgetMs: number): number => start + budgetMs - TAIL_MS;
 
-async function measure(now: number, budgetMs: number): Promise<DutyData> {
+export async function measure(now: number, budgetMs: number): Promise<DutyData> {
   const data: DutyData = { now, errors: [] };
   const step = async <T>(source: Source, run: () => Promise<T>): Promise<T | undefined> => {
     try { return await run(); } catch (error) { data.errors.push({ source, message: message(error) }); return undefined; }
@@ -569,14 +588,3 @@ async function measure(now: number, budgetMs: number): Promise<DutyData> {
   }
   return data;
 }
-
-async function main(): Promise<void> {
-  const output = process.env.OUTPUT_FILE;
-  if (!output) { process.stderr.write("dm-extension: OUTPUT_FILE is not set\n"); process.exit(2); }
-  const duty = JSON.parse(await readFile(DUTY_FILE, "utf8")) as { metrics: DutyMetric[]; precheck: { timeoutMs: number } };
-  const result = report(await measure(Date.now(), duty.precheck.timeoutMs), duty.metrics);
-  await writeFile(output, JSON.stringify(result, null, 2) + "\n");
-  process.stdout.write(`dm-extension: ${Object.entries(result.metrics).map(([key, value]) => `${key}=${value} (n ${result.n[key] ?? 0})`).join(" ")}\n`);
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();

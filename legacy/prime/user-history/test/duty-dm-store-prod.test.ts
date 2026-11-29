@@ -1,13 +1,10 @@
-// Guards d3 "DM extension on prod" of the chrome extension chat: the store CRX loads under the store id, each account's parts decide its
-// metric, and the 24 h failure count leaves out cancelled rows, other transports and older rows.
+// Guards the prod half of the chrome extension agent's duty "DM extension works": the store CRX loads under the store id, each account's
+// parts decide its light, and the 24 h failure count leaves out cancelled rows, other transports and older rows.
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import type { DutyMetric } from "../src/shared/chat-duties.ts";
-import { type DmRow, extensionIdOf, report, type RigEvidence, sendFailures, splitCrx, STORE_ID } from "../scripts/duties/dm-store-prod.ts";
+import { type DmRow, extensionIdOf, prodLights, report, type RigEvidence, sendFailures, splitCrx, STORE_ID } from "../scripts/duties/dm-store-prod.ts";
 
-const METRICS = (JSON.parse(readFileSync(new URL("../scripts/duties/dm-store-prod.duty.json", import.meta.url), "utf8")) as { metrics: DutyMetric[] }).metrics;
 const NOW = Date.parse("2026-11-26T12:00:00Z");
 const HOUR = 3_600_000;
 
@@ -28,20 +25,20 @@ const PASSED: RigEvidence = {
 };
 
 test("a run whose every part held reads 1 for both accounts, and a Link press on an already linked account proves nothing", () => {
-  const out = report({ now: NOW, rig: PASSED, rows: { messages: [], read: 0, truncated: false }, errors: [] }, METRICS);
+  const out = report({ now: NOW, rig: PASSED, rows: { messages: [], read: 0, truncated: false }, errors: [] });
   assert.deepEqual(out.metrics, { prod_store_e2e_pass: 1, two_accounts_pass: 1, prod_send_failures_24h: 0 });
   assert.deepEqual(out.n, { prod_store_e2e_pass: 2, two_accounts_pass: 2, prod_send_failures_24h: 0 });
-  const already = report({ now: NOW, rig: { ...PASSED, linkB: { already: true, ms: 10 } }, errors: [] }, METRICS);
+  const already = report({ now: NOW, rig: { ...PASSED, linkB: { already: true, ms: 10 } }, errors: [] });
   assert.equal(already.metrics.prod_store_e2e_pass, 1);
   assert.equal(already.metrics.two_accounts_pass, 0);
   assert.match(already.flagged?.find(slice => slice.kind === "second_account_part")?.excerpt ?? "", /linked before the press/);
 });
 
 test("a reply in the store that the Inbox page does not show fails the headline, and the rig's error names where it stopped", () => {
-  const unseen = report({ now: NOW, rig: { ...PASSED, inboxShowsReply: { a: false, b: true } }, errors: [] }, METRICS);
+  const unseen = report({ now: NOW, rig: { ...PASSED, inboxShowsReply: { a: false, b: true } }, errors: [] });
   assert.equal(unseen.metrics.prod_store_e2e_pass, 0);
   assert.equal(unseen.metrics.two_accounts_pass, 1);
-  const stopped = report({ now: NOW, rig: { error: "A is not signed in to Instagram.", code: 1 }, errors: [] }, METRICS);
+  const stopped = report({ now: NOW, rig: { error: "A is not signed in to Instagram.", code: 1 }, errors: [] });
   assert.deepEqual([stopped.metrics.prod_store_e2e_pass, stopped.metrics.two_accounts_pass], [0, 0]);
   assert.deepEqual(stopped.n, { prod_store_e2e_pass: 0, two_accounts_pass: 0, prod_send_failures_24h: 0 });
   assert.match(stopped.flagged?.find(slice => slice.item === "pair")?.excerpt ?? "", /The rig stopped: A is not signed in to Instagram\. the rig stopped before the pairing/);
@@ -61,9 +58,30 @@ test("prod send failures count every org's extension failures of 24 h and leave 
     row("proxy", "failed", NOW - HOUR, { queue: { transport: "proxy", lastAttemptAt: NOW - HOUR } }),
   ];
   assert.deepEqual(sendFailures(rows, NOW).map(r => r._id), ["failed", "unknown", "restricted"]);
-  const out = report({ now: NOW, rows: { messages: rows, read: 1545, truncated: false }, errors: [] }, METRICS);
+  const out = report({ now: NOW, rows: { messages: rows, read: 1545, truncated: false }, errors: [] });
   assert.equal(out.metrics.prod_send_failures_24h, 3);
   assert.equal(out.n.prod_send_failures_24h, 1545);
+  assert.deepEqual(prodLights({ now: NOW, rows: { messages: rows, read: 1545, truncated: false }, errors: [] })[2], { label: "prod DMs that failed, 24 h", value: "3 of 4 DMs", target: "at most 0 DMs", color: "red" });
+});
+
+test("the prod lights count each account's parts, and read not measured for a rig or a row read that did not run", () => {
+  const sent: DmRow = { _id: "sent", _creationTime: NOW - HOUR, status: "sent", orgId: "org_x", queue: { transport: "extension", lastAttemptAt: NOW - HOUR } };
+  const steps = (label: string, value: string, of: number, color: string) => ({ label, value, target: `all ${of} steps`, color });
+  const store = "store build on virev.ai: pair, link, send, reply";
+  const second = "second Instagram account in the same Chrome";
+  assert.deepEqual(prodLights({ now: NOW, rig: PASSED, rows: { messages: [sent], read: 1, truncated: false }, errors: [] }), [
+    steps(store, "4 of 4 steps", 4, "green"), steps(second, "5 of 5 steps", 5, "green"),
+    { label: "prod DMs that failed, 24 h", value: "0 of 1 DMs", target: "at most 0 DMs", color: "green" },
+  ]);
+  const already = prodLights({ now: NOW, rig: { ...PASSED, linkB: { already: true, ms: 10 } }, rows: { messages: [], read: 0, truncated: false }, errors: [] });
+  assert.deepEqual(already, [
+    steps(store, "4 of 4 steps", 4, "green"), steps(second, "4 of 5 steps", 5, "red"),
+    { label: "prod DMs that failed, 24 h", value: "not measured", target: "at most 0 DMs", color: "amber" },
+  ]);
+  const amber = [steps(store, "not measured", 4, "amber"), steps(second, "not measured", 5, "amber"), { label: "prod DMs that failed, 24 h", value: "not measured", target: "at most 0 DMs", color: "amber" }];
+  assert.deepEqual(prodLights(undefined), amber, "a run that left prod out");
+  assert.deepEqual(prodLights({ now: NOW, errors: [{ source: "jars", message: "browser-jar answered 404" }, { source: "prod rows", message: "convex data exited 1" }] }), amber);
+  assert.deepEqual(prodLights({ now: NOW, rig: { error: "A is not signed in to Instagram.", code: 1 }, errors: [] }).map(one => one.value), ["0 of 4 steps", "0 of 5 steps", "not measured"]);
 });
 
 test("splitCrx returns the zip and the key whose id is the asked one, out of the publisher's and the store's keys", () => {

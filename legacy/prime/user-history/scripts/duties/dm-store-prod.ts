@@ -1,17 +1,19 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createWriteStream, realpathSync } from "node:fs";
+import { createWriteStream } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { type DutyMetric, type FlaggedSlice, type PrecheckOutput } from "../../src/shared/chat-duties.ts";
-import { type BrowserJar, crawlerJars, type ReadJar, waitForOtherRuns } from "./dm-extension.ts";
-import { DAY, REPO, settle, SOURCE_DEADLINE_MS, unmeasuredFlag, utc } from "./estate-reads.ts";
+import { pathToFileURL } from "node:url";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
+import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
+import { type FlaggedSlice, type PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import { type BrowserJar, crawlerJars, type ReadJar, stepsLight, waitForOtherRuns } from "./dm-extension.ts";
+import { DAY, REPO, SOURCE_DEADLINE_MS, utc } from "./estate-reads.ts";
 
 /**
- * The chrome extension chat's "DM extension on prod" precheck (`node --import tsx scripts/duties/dm-store-prod.ts`), duty d3. No model call.
- * d1 checks staging with the dev build of today's tree and one sender; this checks what a member installs, on production, with two
+ * The prod half of the chrome extension agent's duty "DM extension works", which dm-extension-works.ts runs first. No model call.
+ * dm-extension.ts checks staging with the dev build of today's tree and one sender; this checks what a member installs, on production, with two
  * Instagram accounts in one Chrome (owner 10-28: "실제 왔다갔다 conversation render되는지 잘 확인해" and "동일 클라이언트 부계정 usecase도 돼야됨").
  * 1. It downloads the Chrome Web Store's current CRX of the extension and unpacks it with the store's public key as the manifest key, so
  *    Chromium loads it under the store id STORE_ID, the same files and id a member's install has.
@@ -22,22 +24,22 @@ import { DAY, REPO, settle, SOURCE_DEADLINE_MS, unmeasuredFlag, utc } from "./es
  *    extension with no click, presses Link for A, switches the Chrome to B on instagram.com and presses Link for B, switches back to A,
  *    and queues one DM from each account to the other from Connections. Each must settle sent from its own account while A stays in
  *    front, and each must land in the other account's Inbox thread and show on its Inbox page. The rig sweeps its device and any unsent
- *    DM when it ends (lib/rig-cleanup.mjs). One run sends one DM from each account, and no account of d1 (279, 33) is used here.
+ *    DM when it ends (lib/rig-cleanup.mjs). One run sends one DM from each account, and no account of the staging half (279, 33) is used here.
  * 4. It revokes the Clerk sessions the rig's virev sign-in opened, and reads prod searchDmMessages for every org's extension send
  *    failures of the 24 h before it.
  *
- * The duty's timeoutMs of 3,600 s is its soft target. measured: the first run (11-25 21:00Z to 21:31Z) took 1,870 s, 720 s of it the rig's full
- * reply wait after B's send was lost, and the rig's send wait can run 1,200 s on a slow exit (multi-account-real-ig.mjs SEND_WAIT_MS).
+ * measured: the first run (11-25 21:00Z to 21:31Z) took 1,870 s, 720 s of it the rig's full reply wait after B's send was lost, and the
+ * rig's send wait can run 1,200 s on a slow exit (multi-account-real-ig.mjs SEND_WAIT_MS).
  *
- * Targets in dm-store-prod.duty.json:
- * - prod_store_e2e_pass >= 1: the owner's done line for the extension on prod (chrome extension brief, "What done means").
- * - two_accounts_pass >= 1: the second account in the same Chrome works as the first does.
- * - prod_send_failures_24h <= 0: a prod extension DM a customer or the rig queued that settled failed, delivery_unknown or
- *   send_restricted. A row the queue cancelled before it was sent (errorCode cancelled) is no send failure.
+ * Its three lights (prodLights):
+ * - the store build's four parts on virev.ai (PARTS), all four the owner's done line for the extension on prod (chrome extension brief,
+ *   "What done means"), and the second account's five parts in the same Chrome (SECOND_PARTS). Each is amber "not measured" when the rig
+ *   left no evidence (a failed CRX download, jar read or rig start).
+ * - prod DMs that failed in 24 h: every org's extension DMs, a customer's or the rig's, that settled failed, delivery_unknown or
+ *   send_restricted, out of the extension DMs queued or tried in those 24 h. A row the queue cancelled before it was sent (errorCode
+ *   cancelled) is neither. It is amber "not measured" when the prod rows could not be read or held no such DM.
  */
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const DUTY_FILE = join(HERE, "dm-store-prod.duty.json");
 /** The Chrome Web Store item "virev DM sender". */
 export const STORE_ID = "jcoaoifnchpadejdimobidgoglimgfkd";
 /** The store's CRX download for STORE_ID. prodversion names the asking Chrome, and the store serves the current CRX to any version at or
@@ -46,7 +48,7 @@ const CRX_URL = `https://clients2.google.com/service/update2/crx?response=redire
 /**
  * A is @aoi.otoha (prod engage 21) and B @rinayui37 (prod 18), both of the clean Q5N5 lot with no box history. Each had seller logins,
  * which a password change with "Log out of other devices" removed (21 on 11-26, 18 on 11-26 by this duty's build job), and they follow
- * each other. d1 uses 279 and 33, so each test account sends at most one DM a day: every test sender of 11-24 that sent more was
+ * each other. The staging half uses 279 and 33, so each test account sends at most one DM a day: every test sender of 11-24 that sent more was
  * limited by Instagram within an hour (wiki agents/chrome-extension/jobs/2026/11/25/0007-dm-test-sender-limits).
  */
 export const ACCOUNT_A = "aoi.otoha";
@@ -148,10 +150,13 @@ export function secondParts(rig: RigEvidence | undefined): Record<SecondPart, He
 
 const lastTouch = (row: DmRow): number => row.queue?.lastAttemptAt ?? row._creationTime;
 
-/** Every org's extension DMs of the 24 h before `now` that settled failed, delivery_unknown or send_restricted, leaving out rows the queue cancelled. */
+/** Every org's extension DMs queued or tried in the 24 h before `now`, leaving out rows the queue cancelled: what sendFailures is counted over. */
+export const extensionDms = (messages: readonly DmRow[], now: number): DmRow[] =>
+  messages.filter(row => row.queue?.transport === "extension" && lastTouch(row) >= now - DAY && row.errorCode !== "cancelled");
+
+/** The extensionDms of the 24 h before `now` that settled failed, delivery_unknown or send_restricted. */
 export function sendFailures(messages: readonly DmRow[], now: number): DmRow[] {
-  return messages.filter(row => row.queue?.transport === "extension" && lastTouch(row) >= now - DAY && row.errorCode !== "cancelled"
-    && (row.status === "failed" || row.status === "delivery_unknown" || row.errorCode === "send_restricted"));
+  return extensionDms(messages, now).filter(row => row.status === "failed" || row.status === "delivery_unknown" || row.errorCode === "send_restricted");
 }
 
 /** The rows each metric read (agent factory, 11-26): for each account the DM it sent and the other account's DM read back into its thread,
@@ -165,7 +170,19 @@ export function counts(data: DutyData): Record<string, number> {
   };
 }
 
-export function report(data: DutyData, dutyMetrics: readonly DutyMetric[]): PrecheckOutput & { n: Record<string, number> } {
+/** The duty's prod lights: the store build's parts, the second account's parts and the failed DMs of 24 h; `data` is undefined for a run that left prod out. */
+export function prodLights(data: DutyData | undefined): [Light, Light, Light] {
+  const measured = data?.rig && !data.errors.some(error => FEEDS[error.source].includes("prod_store_e2e_pass"));
+  const held = (all: Record<string, Held>) => Object.values(all).filter(part => part.ok).length;
+  const dms = data?.rows && extensionDms(data.rows.messages, data.now).length;
+  return [
+    stepsLight("store build on virev.ai: pair, link, send, reply", measured ? held(parts(data.rig)) : undefined, Object.keys(PARTS).length),
+    stepsLight("second Instagram account in the same Chrome", measured ? held(secondParts(data.rig)) : undefined, Object.keys(SECOND_PARTS).length),
+    { ...light("prod DMs that failed, 24 h", data?.rows && sendFailures(data.rows.messages, data.now).length, "<=", 0, ` of ${dms ?? 0} DMs`, dms), target: "at most 0 DMs" },
+  ];
+}
+
+export function report(data: DutyData): PrecheckOutput & { n: Record<string, number> } {
   const at = data.now;
   const flagged: FlaggedSlice[] = [];
   const metrics: Record<string, number> = {};
@@ -197,8 +214,7 @@ export function report(data: DutyData, dutyMetrics: readonly DutyMetric[]): Prec
     if (failures.length) flagged.push({ at, kind: "send_failure", excerpt: `${failures.length} prod extension DMs failed in 24 h: ${failures.map(row => `${row._id} ${row.orgId} ${row.status} ${row.errorCode ?? ""} ${utc(lastTouch(row))}`).join(", ")}`.slice(0, 300) });
     if (data.rows.truncated) flagged.push({ at, kind: "rows_truncated", excerpt: `searchDmMessages returned the ${ROWS_LIMIT} newest rows, the CLI's most; older rows attempted in 24 h are not counted. Read by index instead.` });
   }
-  const replaced = settle(dutyMetrics, metrics, unmeasured);
-  if (replaced.length) flagged.push(unmeasuredFlag(replaced, at));
+  for (const key of unmeasured) delete metrics[key];
   return { metrics, flagged, n: counts(data) };
 }
 
@@ -352,7 +368,7 @@ async function rigEnv(envFile: string, extensionDir: string): Promise<NodeJS.Pro
   };
 }
 
-async function measure(now: number): Promise<DutyData> {
+export async function measure(now: number): Promise<DutyData> {
   const data: DutyData = { now, errors: [] };
   const step = async <T>(source: Source, run: () => Promise<T>): Promise<T | undefined> => {
     try { return await run(); } catch (error) { data.errors.push({ source, message: message(error) }); return undefined; }
@@ -394,14 +410,3 @@ async function measure(now: number): Promise<DutyData> {
   }
   return data;
 }
-
-async function main(): Promise<void> {
-  const output = process.env.OUTPUT_FILE;
-  if (!output) { process.stderr.write("dm-store-prod: OUTPUT_FILE is not set\n"); process.exit(2); }
-  const duty = JSON.parse(await readFile(DUTY_FILE, "utf8")) as { metrics: DutyMetric[] };
-  const result = report(await measure(Date.now()), duty.metrics);
-  await writeFile(output, JSON.stringify(result, null, 2) + "\n");
-  process.stdout.write(`dm-store-prod: ${Object.entries(result.metrics).map(([key, value]) => `${key}=${value}`).join(" ")}\n`);
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();
