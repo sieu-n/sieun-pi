@@ -31,7 +31,10 @@
  *     new work: four whose jobs read idle with every subagent parked since 20:53 to 22:22 KST, and the first step of an agent made at
  *     22:07 KST whose first turn pi-pool had parked since 22:07:51 KST. At 00:50 KST on 11-29 vent's p220 read stalled 5 min after its wake
  *     went out, while the turn that wake started slept on the account slot. A step nobody owned before the wait is left out too and shows
- *     at the first sweep after the work thread gets an account.
+ *     at the first sweep after the work thread gets an account. A step that waits on a box is no item either and `n.stepBoxWaits` counts
+ *     it: one of its jobs sits on a box that is away (`onAwayBox`, the one rule GET /steps and d9 read too) and resumes when the box
+ *     answers. The 10:33 KST sweep on 11-29 listed 5180 designer's p20 and started a Fable turn for it while its job "5180 home after
+ *     brand added" sat on the owner's Mac, asleep since 06:13 KST.
  *   model_off: an agent other than this one whose work thread runs on Fable, which the owner keeps for this advisor (msg mwqwsgx9: "main
  *     worker들은 opus가 되면 좋겠거든? 워낙 비용이 비싸니까"), except an agent whose model he set himself from his page (`modelFindings`).
  *
@@ -63,8 +66,8 @@
  * thread shares one `updatedAt` in the :5184 lists. A step's age is the start of the job on it, else the first run that saw it open.
  *
  * Its output's `n` counts what it read, one count per kind: agents, owner posts of the window, live jobs, duties and board steps, and the
- * quiet working jobs and the open steps that wait for a model account (`poolWaits`, `stepPoolWaits`), and the duties left out as not
- * measured (`dutiesNotMeasured`).
+ * quiet working jobs and the open steps that wait for a model account (`poolWaits`, `stepPoolWaits`), the open steps that wait on a box
+ * that is away (`stepBoxWaits`), and the duties left out as not measured (`dutiesNotMeasured`).
  *
  * Usage: OUTPUT_FILE=<file> [STATE_FILE=<file>] [LAST_RUNS_FILE=<file>] [PRECHECK_MODE=run|after|peek] [PRECHECK_TRIGGER=<trigger>] node --import tsx scripts/duties/fable-sweep.ts
  *   --agent <agent id> [--server http://127.0.0.1:5184] [--threads-dir <dir>] [--data-dir <dir>]
@@ -79,7 +82,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
-import { appsOwnerReads, wokenStep, type AppsChat } from "../../../../legacy/prime/user-history/src/apps-step-owners.ts";
+import { appsOwnerReads, onAwayBox, wokenStep, type AppsChat } from "../../../../legacy/prime/user-history/src/apps-step-owners.ts";
 import { readPoolStatus, reservedWaits } from "../../../../legacy/prime/user-history/src/chat-pool.ts";
 import type { Wake } from "../../../../legacy/prime/user-history/src/wakes.ts";
 import { boardHold } from "../../../../legacy/prime/user-history/src/unmoved-steps.ts";
@@ -224,16 +227,18 @@ export function lastMoved(job: Job, all: readonly Job[], last: (job: Job) => num
 /**
  * The open steps of a plan with no live job, no running wait, no board.wake the app still owes for it and no open owner todo (`stalled`),
  * and how many more are left out because they wait for a model account (`waiting`): one of the step's jobs or their subagents waits
- * (`wait.job`), or none of them moves it and the work thread does (`wait.thread`). A step moves while one of its jobs or their subagents
+ * (`wait.job`), or none of them moves it and the work thread does (`wait.thread`), or because one of the step's jobs or their subagents
+ * sits on a box that is away (`away`, by `onAwayBox`). A step moves while one of its jobs or their subagents
  * works, sleeps or wrote in the last 45 min; `last` gives a job's newest entry time when known. A step's wakes are read as the board tells
  * a chat its unowned steps (`wokenStep` in legacy/prime/user-history/src/apps-step-owners.ts), from the wakes in `wakes`.
  */
 export function stalledSteps(input: {
   agent: Agent; plan: readonly PlanItem[]; todos: readonly Todo[]; jobs: readonly Job[]; now: number; seen: Record<string, number>; last?: (job: Job) => number | undefined;
   wakes?: readonly Wake[]; wait?: AgentWait;
-}): { stalled: Item[]; waiting: number } {
+}): { stalled: Item[]; waiting: number; away: number } {
   const { agent, todos, jobs, now, seen } = input;
   let waiting = 0;
+  let away = 0;
   const mine = jobs.filter(job => job.agent?.id === agent.id);
   const chat: AppsChat = { id: agent.id, name: agent.name, board: null, duties: [], thread: agent.thread, jobs: mine.map(job => ({ name: job.name, state: job.status, sessionId: job.id })) };
   const reads = appsOwnerReads(chat, [], input.wakes ?? [], now);
@@ -245,9 +250,10 @@ export function stalledSteps(input: {
       if ((step.children ?? []).some(child => child.status !== "done" && child.status !== "dropped")) continue;
       const until = typeof step.waitUntil === "string" ? Date.parse(step.waitUntil) : step.waitUntil;
       if ((until && until > now) || step.waitFor || ownerHeld(step, todos)) continue;
-      if (wokenStep({ id: step.id, job: step.job, waitUntil: typeof step.waitUntil === "string" ? step.waitUntil : undefined }, reads)) continue;
       const named = step.job ? mine.filter(job => job.name === step.job) : [];
       const family = withSubagents(named, mine);
+      if (family.some(job => onAwayBox(job.status))) { away += 1; continue; }
+      if (wokenStep({ id: step.id, job: step.job, waitUntil: typeof step.waitUntil === "string" ? step.waitUntil : undefined }, reads)) continue;
       if (family.some(job => input.wait?.job(job))) { waiting += 1; continue; }
       if (family.some(job => job.status === "working" || job.status === "sleeping" || now - (input.last?.(job) ?? 0) < STUCK_MS)) continue;
       if (input.wait?.thread) { waiting += 1; continue; }
@@ -262,7 +268,7 @@ export function stalledSteps(input: {
     }
   };
   visit(input.plan);
-  return { stalled: items, waiting };
+  return { stalled: items, waiting, away };
 }
 
 /** The newest entry time of each conversation asked for in one thread file, read only; empty when the file is not on this box. */
@@ -477,7 +483,8 @@ type DutyMissInput = {
  * metrics no fix step moves, a duty job that still waits for a model account with the run's brief (`dutyJobWaits`; at 00:51 KST on 11-29
  * Search product, misc.'s d4 read not passed on 30 min after its miss, while its duty job had waited for an account since 00:21 KST), or for each
  * metric the newest run missed an open fix step that names that duty and metric (`duty` is `<dutyId>/<metric>`) whose job works or sleeps
- * or that a board.wake or a working subagent moves (`wokenStep`), or that an open For you todo holds (`boardHold`, as d9 reads it), or that
+ * or sits on a box that is away (`onAwayBox`), or that a board.wake or a working subagent moves (`wokenStep`), or that an open For you
+ * todo holds (`boardHold`, as d9 reads it), or that
  * waits for a model account as a stalled step does (`stalledSteps`): at 22:31 KST on 11-28 agent factory d2 read not passed on for
  * search_p90_ms while the job on its step p279 read idle with both subagents asleep on the account slot since 22:20 KST. A closed
  * step covers nothing, and neither does a step for another metric of the duty: agent factory d2 read passed on through p235 while its
@@ -533,9 +540,11 @@ function dutyFixes(input: DutyMissInput): string | { missed: string[]; moved: Ma
       const works = (job: Job): boolean => job.status === "working" || job.status === "sleeping";
       const waits = family.find(job => input.wait?.job(job));
       const live = named.find(works) ?? family.find(works);
+      const away = family.find(job => onAwayBox(job.status));
       const who = (job: Job): string => named.includes(job) ? `job ${job.name}` : `subagent ${job.name} of job ${step.job}`;
       if (waits) moved.set(key, `${key} fix step ${step.id}, ${who(waits)} waits for a model account`);
       else if (live) moved.set(key, `${key} fix step ${step.id}, ${who(live)} ${live.status}`);
+      else if (away) moved.set(key, `${key} fix step ${step.id}, ${who(away)} is on a box that is away`);
       else if (wokenStep({ id: step.id, job: step.job, waitUntil: typeof step.waitUntil === "string" ? step.waitUntil : undefined }, reads)) moved.set(key, `${key} fix step ${step.id}, a board.wake or subagent moves it`);
       else {
         const hold = ownerHeld(step, input.todos ?? []);
@@ -672,7 +681,7 @@ if (isMain(import.meta.url)) {
 
   // Boards and duties, per agent.
   const seen: Record<string, number> = {};
-  const read = { agents: agents.length, posts: ownerHits.length, jobs: liveJobs.length, duties: 0, dutiesNotMeasured: 0, steps: 0, poolWaits: waitingJobs.size, stepPoolWaits: 0 };
+  const read = { agents: agents.length, posts: ownerHits.length, jobs: liveJobs.length, duties: 0, dutiesNotMeasured: 0, steps: 0, poolWaits: waitingJobs.size, stepPoolWaits: 0, stepBoxWaits: 0 };
   await Promise.all(agents.map(async agent => {
     const [board, duties] = await Promise.all([
       get<{ board: { plan: PlanItem[]; todos: Todo[] } | null }>(server, `/api/agents/${agent.id}/board`).catch(() => ({ board: null })),
@@ -686,6 +695,7 @@ if (isMain(import.meta.url)) {
       for (const step of steps.stalled) seen[step.sig.slice("step:".length)] = Math.min(state.seen?.[step.sig.slice("step:".length)] ?? now, step.at ?? now);
       items.push(...steps.stalled);
       read.stepPoolWaits += steps.waiting;
+      read.stepBoxWaits += steps.away;
     }
     for (const row of duties.duties) {
       // This agent's own sweep duty is the one judging, so its misses are never a finding of it.

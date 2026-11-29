@@ -327,6 +327,33 @@ test("a step whose job read idle while its subagents waited for a model account 
   assert.deepEqual(jobFindings(subs, last, now, undefined, waiting), [], "and the waiting subagents are no stuck jobs");
 });
 
+test("a step whose job sits on a box that is away waits on the box and is no item, and a step with an ended job or none still lists (5180 designer p20, 11-29 10:33 KST)", () => {
+  // The owner's Mac slept from 06:13 KST; the job had worked when the link dropped, so GET /api/jobs gave it status away.
+  const designer = { id: "ag_5180-designer", name: "5180 designer", status: "away", thread: "td" };
+  const of = (name: string, conversation: number, status: string, parent?: number): Job => ({ id: `td:${conversation}`, name, status, thread: "td", conversation, createdAt: now - 840 * MIN,
+    agent: { id: designer.id, name: designer.name }, ...(parent ? { parent: { id: `td:${parent}` } } : {}) });
+  const home = of("5180 home after brand added", 8801, "away");
+  const handed = [of("5180 brand rail", 8900, "idle"), of("rail-states", 8901, "away", 8900)];
+  const ended = of("5180 empty states", 8950, "idle");
+  const plan: PlanItem[] = [
+    { id: "p20", text: "Fix Staging-line Home after a competitor brand is added", status: "doing", job: home.name },
+    { id: "p21", text: "Draw the brand rail states", status: "doing", job: handed[0]!.name },
+    { id: "p22", text: "Draw the empty states", status: "doing", job: ended.name },
+    { id: "p23", text: "Pick the next screen", status: "todo" },
+  ];
+  const read = stalledSteps({ agent: designer, plan, todos: [], jobs: [home, ...handed, ended], now, seen: {}, last: () => now - 300 * MIN });
+  assert.deepEqual([read.stalled.map(i => i.sig), read.away, read.waiting], [["step:ag_5180-designer/p22", "step:ag_5180-designer/p23"], 2, 0],
+    "p20's job and the subagent of p21's job resume when the box answers; p22's job ended and p23 has none");
+  const back = stalledSteps({ agent: designer, plan: [plan[0]!], todos: [], jobs: [{ ...home, status: "idle" }], now, seen: {}, last: () => now - 300 * MIN });
+  assert.deepEqual([back.stalled.map(i => i.text), back.away],
+    [["5180 designer p20 doing, its job 5180 home after brand added is idle, open 14 h+: Fix Staging-line Home after a competitor brand is added"], 0],
+    "once the box answers, a job that reads idle stalls its step as before");
+  const fix: PlanItem[] = [{ ...plan[0]!, duty: "d1/parity_gaps" }];
+  const miss = (jobs: Job[]) => ({ agent: designer, dutyId: "d1", runs: [missedRun(30, "5180 parity duty a", ["parity_gaps"]), missedRun(900, "5180 parity duty b", ["parity_gaps"])], plan: fix, jobs, now });
+  assert.equal(passedOn(miss([home])), "parity_gaps fix step p20, job 5180 home after brand added is on a box that is away");
+  assert.equal(passedOn(miss([{ ...home, status: "idle" }])), undefined);
+});
+
 test("a duty miss whose fix step's job read idle while its subagents waited for a model account is passed on (agent factory d2 p279, 11-28 22:31 KST)", () => {
   const factory = { id: "ag_agent-factory", name: "agent factory", status: "working", thread: "tf" };
   const of = (name: string, conversation: number, status: string, parent?: number): Job => ({ id: `tf:${conversation}`, name, status, thread: "tf", conversation, createdAt: now - 180 * MIN,
@@ -619,7 +646,7 @@ test("a verify run after a posted sweep reads met with no job, and passed-on mis
     const scheduled = await measureAs("schedule");
     assert.equal(scheduled.record.metrics.findings_unposted?.value, 1, "only seo d1, which nobody has; Crawler guy's d1 and d2 are passed on");
     const detail = JSON.parse(readFileSync(scheduled.record.detail!, "utf8")) as { n: Record<string, number>; items: (Item & { fresh: boolean })[] };
-    assert.deepEqual(detail.n, { agents: 3, posts: 0, jobs: 1, duties: 4, dutiesNotMeasured: 1, steps: 1, poolWaits: 0, stepPoolWaits: 0 }, "n counts each kind the sweep read");
+    assert.deepEqual(detail.n, { agents: 3, posts: 0, jobs: 1, duties: 4, dutiesNotMeasured: 1, steps: 1, poolWaits: 0, stepPoolWaits: 0, stepBoxWaits: 0 }, "n counts each kind the sweep read");
     const items = detail.items;
     assert.deepEqual(items.map(i => [i.sig, i.fresh, i.passedOn]).sort(), [
       ["duty:ag_crawler-guy/d1", false, "proxy_kb_per_read fix step p48, job crawler ops train working"],

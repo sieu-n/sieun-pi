@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { appsWakes, greenPct, movedPrimeChats, readAppsChats } from "../scripts/duties/chat-system-apps.ts";
-import { appsChatDuties, appsOwnerReads, appsStuckSteps, type AppsChat, type AppsSession } from "../src/apps-step-owners.ts";
+import { appsChatDuties, appsOwnerReads, appsStuckSteps, onAwayBox, type AppsChat, type AppsSession } from "../src/apps-step-owners.ts";
 import type { Wake } from "../src/wakes.ts";
 import { chatSystemOutput, type RedDuty } from "../scripts/duties/chat-system.ts";
 
@@ -227,6 +227,30 @@ test("a blocked :5184 step moves only on a job at work, a wake, an open For you 
   assert.deepEqual(stuck([]), ["p17", "p20"]);
   assert.deepEqual(stuck([{ session: "s20--1", on: { kind: "time", at: at + 3_600_000 }, note: "", since: at } as Wake]), ["p17"]);
   assert.deepEqual(stuck([], [{ id: "s17", name: "meta walks", status: "working", lastActivityAt: at }]), ["p20"]);
+});
+
+test("a :5184 step whose job sits on a box that is away has an owner, by the session's status or the job row's state", () => {
+  // 11-29 10:33 KST: the owner's Mac slept since 06:13 KST, GET /api/conversations gave 5180 designer's job status away, and GET /steps
+  // counted its step p20 stuck while fable auditor's sweep listed it as a step nobody moves.
+  const at = Date.parse("2026-11-29T01:33:00Z");
+  const wrote = at - 5 * 3_600_000;
+  const step = (id: string, extra: Record<string, unknown> = {}) => ({ id, text: id, status: "doing", children: [], ...extra });
+  const job = (name: string, sessionId: string, state = "idle") => ({ name, state, sessionId, lastActivityAt: new Date(wrote).toISOString() });
+  const chat = (jobs: AppsChat["jobs"]): AppsChat => ({ id: "ag_5180-designer", name: "5180 designer", thread: "4f9dad47", duties: [], everyMs: 3 * 3_600_000,
+    board: { plan: [step("p20", { job: "5180 home after brand added" }), step("p21", { job: "5180 brand rail" }), step("p22", { job: "5180 empty states" }), step("p23")], todos: [] } as never, jobs });
+  const rows = chat([job("5180 home after brand added", "4f9dad47:8801"), job("5180 brand rail", "4f9dad47:8900"), job("5180 empty states", "4f9dad47:8950")]);
+  const sessions = (status: string): AppsSession[] => [
+    { id: "4f9dad47:8801", name: "5180 home after brand added", status, lastActivityAt: wrote, parent: "ag_5180-designer" },
+    { id: "4f9dad47:8900", name: "5180 brand rail", status: "idle", lastActivityAt: wrote, parent: "ag_5180-designer" },
+    { id: "4f9dad47:8901", name: "rail-states", status, lastActivityAt: wrote, parent: "4f9dad47:8900" },
+    { id: "4f9dad47:8950", name: "5180 empty states", status: "idle", lastActivityAt: wrote, parent: "ag_5180-designer" },
+  ];
+  const stuck = (of: AppsChat, list: AppsSession[]) => appsStuckSteps(of, appsOwnerReads(of, list, [], at), at).map(item => item.id);
+  assert.deepEqual(stuck(rows, sessions("away")), ["p22", "p23"], "p20's job and the subagent of p21's job resume when the box answers");
+  assert.deepEqual(stuck(rows, sessions("idle")), ["p20", "p21", "p22", "p23"], "once the box answers, an idle job owns nothing");
+  assert.deepEqual(stuck(chat([job("5180 home after brand added", "4f9dad47:8801", "away")]), []), ["p21", "p22", "p23"], "a job row that reads away says the same");
+  assert.equal(onAwayBox("away"), true);
+  assert.deepEqual(["working", "sleeping", "idle", "failed", undefined].map(onAwayBox), [false, false, false, false, false]);
 });
 
 test("d9 reads the app's owed wakes from chat.sqlite once the app moved them there, and from the wakes folder before", async () => {

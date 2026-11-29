@@ -122,6 +122,27 @@ export interface AppsSessionIndex {
   activity: ReadonlyMap<string, number>;
   parents: ReadonlyMap<string, string>;
   below: ReadonlyMap<string, readonly number[]>;
+  /** The sessions on a box that is away (`onAwayBox`), and every session above one. */
+  away: ReadonlySet<string>;
+}
+
+/**
+ * Whether a session's run sits on a box the chat server has no link to: its status reads "away" (apps/chat server/host/types.ts
+ * `statusOf`), which a run gets that worked or slept when the link dropped. It resumes when the box answers, so its step waits on the box
+ * and has an owner, as a step whose job sleeps on a board.wake has. At 10:33 KST on 11-29 fable auditor's sweep listed 5180 designer's p20
+ * as a step nobody moves and started a Fable turn for it, and GET /steps counted it stuck, while its job "5180 home after brand added" sat
+ * on the owner's Mac, asleep since 06:13 KST. Every reader of a step's owners asks this one rule: `appsOwnerReads`, and the sweep for the
+ * jobs it reads itself.
+ */
+export const onAwayBox = (status: string | undefined): boolean => status === "away";
+
+/** `sessions` and every session above one of them (`parents`, child to parent, at any depth). */
+function withAncestors(sessions: Iterable<string>, parents: ReadonlyMap<string, string>): Set<string> {
+  const out = new Set<string>();
+  for (const session of sessions) {
+    for (let up: string | undefined = session; up !== undefined && !out.has(up); up = parents.get(up)) out.add(up);
+  }
+  return out;
 }
 
 export function appsSessionIndex(sessions: readonly AppsSession[], now: number): AppsSessionIndex {
@@ -131,6 +152,7 @@ export function appsSessionIndex(sessions: readonly AppsSession[], now: number):
     if (Number.isFinite(at) && at > (activity.get(row.id) ?? -Infinity)) activity.set(row.id, at);
   }
   const parents = new Map(sessions.flatMap(row => row.parent ? [[row.id, row.parent] as const] : []));
+  const away = withAncestors(sessions.filter(row => onAwayBox(row.status)).map(row => row.id), parents);
   const below = new Map<string, number[]>();
   sessions.forEach((row, place) => {
     if (!row.name) return;
@@ -142,12 +164,13 @@ export function appsSessionIndex(sessions: readonly AppsSession[], now: number):
       else below.set(up, [place]);
     }
   });
-  return { sessions, now, activity: withDescendantActivity(activity, parents), parents, below };
+  return { sessions, now, activity: withDescendantActivity(activity, parents), parents, below, away };
 }
 
 /**
  * A :5184 chat's owner reads, as `rowOwnerReads` builds a Prime chat's from its catalog row: the chat and each job wrote at its last activity,
- * or now while it works, each job's name and sender name its session, and a session asleep on a wake the app still owes is live. `index`
+ * or now while it works, each job's name and sender name its session, and a session asleep on a wake the app still owes is live. A session
+ * on a box that is away is live too (`onAwayBox`), with every session above it, by a job row's state or a session's status. `index`
  * is `appsSessionIndex(sessions, now)`, which a caller that reads many chats builds once.
  */
 export function appsOwnerReads(chat: AppsChat, sessions: readonly AppsSession[], wakes: readonly Wake[], now: number,
@@ -180,7 +203,8 @@ export function appsOwnerReads(chat: AppsChat, sessions: readonly AppsSession[],
     if (row.name && !named.get(row.name)?.includes(row.id)) named.set(row.name, [...named.get(row.name) ?? [], row.id]);
   }
   const threadWakes = chat.thread ? wakes.filter(wake => wake.session.startsWith(`${chat.thread}--`)) : [];
-  return { activity, live: new Set(wakes.map(wake => wakeRowSession(wake.session))), named, threadWakes };
+  const awayJobs = withAncestors(chat.jobs.flatMap(job => job.sessionId !== undefined && onAwayBox(job.state) ? [job.sessionId] : []), index.parents);
+  return { activity, live: new Set([...wakes.map(wake => wakeRowSession(wake.session)), ...index.away, ...awayJobs]), named, threadWakes };
 }
 
 /** A :5184 chat's owner reads with the wakes its own thread still owes, which hold a step their note names (`heldByChat`). */
@@ -214,7 +238,8 @@ const chatWakeNames = (item: Pick<PlanItem, "id" | "waitUntil">, threadWakes: re
 
 /**
  * Whether a board.wake the app still owes moves a step: one of its owners (`stepSessions`) sleeps on it, or the chat's own thread owes one
- * that names the step (`chatWakeNames`), as the board skill's waits rule 2 reads it. The fable auditor's sweep (apps/chat
+ * that names the step (`chatWakeNames`), as the board skill's waits rule 2 reads it. An owner on a box that is away counts as well, since
+ * `reads.live` holds it (`appsOwnerReads`). The fable auditor's sweep (apps/chat
  * scripts/duties/fable-sweep.ts) reads a step's wakes with it: at 04:08 KST on 11-24 it flagged Search product, misc.'s p96 as nobody moving
  * while its job komodo resource sync slept on a check wake whose note named p96.
  */
@@ -224,8 +249,8 @@ export function wokenStep(item: Pick<PlanItem, "id" | "job" | "sessionId" | "wai
 
 /**
  * The open steps of a :5184 chat that nobody moves, read as a paused Prime chat's are (`unmovedSteps`), with its own owner reads. A blocked
- * step only waits, so its owner's last write within the live window does not move it: it moves while an owner works now or sleeps on a
- * board.wake or pool slot, while a wake of the chat's thread names it, or while an open For you todo or another chat's named step carries its
+ * step only waits, so its owner's last write within the live window does not move it: it moves while an owner works now, sleeps on a
+ * board.wake or pool slot or sits on a box that is away (`onAwayBox`), while a wake of the chat's thread names it, or while an open For you todo or another chat's named step carries its
  * wait. Until 11-26 a blocked step whose idle job wrote within the window read as moving with nothing set to wake it, and fable auditor's
  * duty audit for the owner's c249 (#sw-factory-build p234, msg mwwklmfk) asked d5 to count such a step stuck.
  */
