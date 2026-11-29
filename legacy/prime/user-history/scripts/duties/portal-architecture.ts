@@ -56,7 +56,7 @@ export function parseStatus(text: string): Status {
 export const lastVerified = (markdown: string): number => Date.parse(/^last_verified:\s*"?([^"\n]+)"?\s*$/m.exec(markdown)?.[1] ?? "");
 
 /**
- * The precheck output with `n`, what each duty metric read (agent factory's sampleSize in apps/chat/scripts/duties/agent-boards.ts): the
+ * The precheck output with `n`, what each duty metric read (a key with n 0 reads not measured, amber, in lights.mjs): the
  * problem rows of STATUS_FILE, fixed ones included, for the two counts, and the two review times (checkedAt and last_verified) for the age.
  */
 export type ArchitectureOutput = PrecheckOutput & { n: Record<string, number> };

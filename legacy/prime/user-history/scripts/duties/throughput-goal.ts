@@ -557,7 +557,7 @@ function igExtra(d: ThroughputData): string | undefined {
 const when = (t: number): string => `${utc(t).slice(6)} ${utc(t).slice(0, 5)}`;
 
 /**
- * The sample size of each metric, which agent factory's daily check reads as `n` (sieun-pi apps/chat agent-boards.ts `sampleSize`): the goal
+ * The sample size of each metric, the output's `n`, whose 0 makes lights.mjs show the key amber, not measured: the goal
  * rows read with a value and a goal, the Instagram queues read, and the crawler dashboard panels read. A source that failed counts 0.
  */
 export function sampleSizes(d: ThroughputData): Record<string, number> {

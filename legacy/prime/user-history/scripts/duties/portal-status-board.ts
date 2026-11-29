@@ -120,7 +120,7 @@ export interface EndpointRow { endpoint: string; calls: number; failedPct: numbe
 export interface PanelCheck { id: number; title: string; problem?: "error" | "no_data"; detail?: string }
 
 /**
- * The precheck output with `n`, what each duty metric read (agent factory's sampleSize in apps/chat/scripts/duties/agent-boards.ts): the
+ * The precheck output with `n`, what each duty metric read (a key with n 0 reads not measured, amber, in lights.mjs): the
  * customer calls of the endpoints with MIN_CALLS or more for the two endpoint counts, and the panels checked for broken_panels_24h.
  */
 export type StatusBoardOutput = PrecheckOutput & { n: Record<string, number> };

@@ -150,7 +150,7 @@ export async function measureTidiness(deps: TidyDeps): Promise<PrecheckOutput & 
     retired_status: verdicts.filter(verdict => verdict.kinds.includes("retired")).length,
     one_off: verdicts.filter(verdict => verdict.kinds.includes("one_off")).length,
   };
-  /** What each metric measured, so a met run on no input never reads green (Agent factory d7 `sampleSize`, 11-26). */
+  /** What each metric measured, so a met run on no input never reads green: lights.mjs shows a key with n 0 amber, not measured. */
   const live = read - stubs;
   const n: Record<string, number> = {
     pages_needing_fix: live, retired_pages_shown: live, pages_off_shape: linted, source_errors: 2 + (paths?.length ?? 0),

@@ -147,7 +147,7 @@ const latencyLine = (rows: RouteLatency[]): string => SLOW_ROUTES.map(endpoint =
   return `${endpoint} ${row?.calls ?? 0} calls p90 ${p90}${pooled} against ${ROUTE_P90_TARGET_S[endpoint]} s${row?.failed5xx ? `, ${row.failed5xx} answered 5xx` : ""}`;
 }).join(", ");
 
-/** The precheck output with `n`, the calls each duty metric read (agent factory's sampleSize in apps/chat/scripts/duties/agent-boards.ts). */
+/** The precheck output with `n`, the calls each duty metric read (a key with n 0 reads not measured, amber, in lights.mjs). */
 export type FailuresOutput = PrecheckOutput & { n: Record<string, number> };
 
 /** The day's metrics and one flagged slice per 5xx, grouped in the excerpt by operation and error code. */

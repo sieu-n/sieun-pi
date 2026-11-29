@@ -102,7 +102,7 @@ export interface BoxDeps {
  * or when ssh exits 255 on a Mac that answers no tailscale ping either.
  */
 export async function boxPrecheck(deps: BoxDeps): Promise<{ code: number; text: string; stderr: string }> {
-  // A Mac that is away measured nothing, so n is 0 and agent factory's d7 sees a sample size (sampleSize in apps/chat/scripts/duties/agent-boards.ts).
+  // A Mac that is away measured nothing, so n is 0 and every metric reads not measured.
   const awayOutput = (item: FlaggedSlice, stderr: string) => ({ code: 0, text: JSON.stringify({ metrics: {}, flagged: [item], n: 0 } satisfies PrecheckOutput), stderr });
   const away = await deps.away();
   if (away) return awayOutput(away, "");

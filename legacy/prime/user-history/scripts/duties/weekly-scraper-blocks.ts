@@ -223,7 +223,7 @@ function blockCommand(key: string, client: Client, at: number, nets: [number, { 
 }
 
 /**
- * The sample size per metric (`n`, read by sampleSize in apps/chat/scripts/duties/agent-boards.ts): the crawler clients classified, the signed-in
+ * The sample size per metric (`n`, whose 0 makes lights.mjs show the key amber, not measured): the crawler clients classified, the signed-in
  * accounts read and the Google pageviews the ratio divides by. A source that failed counts 0.
  */
 const NOTHING_READ: Readonly<Record<string, number>> = { unblocked_crawlers: 0, heavy_view_accounts: 0 };

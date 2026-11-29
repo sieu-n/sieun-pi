@@ -74,7 +74,7 @@ export const overrunWords = (overrun: PrecheckOverrun): string =>
 export interface PrecheckOutput { metrics: Record<string, number>; flagged?: FlaggedSlice[]; lastEventAt?: Record<string, number>;
   /**
    * The count of things the run measured, or one count per metric key. A counted metric whose own count is 0 is not measured (`unsampled`),
-   * and agent factory's d7 flags a run whose output names no n (`sampleSize` in apps/chat/scripts/duties/agent-boards.ts, #sw-factory-build p234).
+   * and sw factory's lights.mjs turns its light amber (apps/chat/scripts/duties/light.ts `light`).
    */
   n?: number | Record<string, number>;
   /**

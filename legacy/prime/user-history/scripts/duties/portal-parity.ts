@@ -149,7 +149,7 @@ export interface ProbeResult { op: string; verdict: Verdict; status: number; ms:
  * `ms` holds each "<env> <op>" call's last answer time, which orders the next run's page-1 calls slowest first. `paidAt` holds when each
  * paid prod read last got a working answer, so the run calls it once a UTC day while it works.
  */
-/** The precheck output with `n`, the routes each duty metric judged (agent factory's sampleSize in apps/chat/scripts/duties/agent-boards.ts). */
+/** The precheck output with `n`, the routes each duty metric judged (a key with n 0 reads not measured, amber, in lights.mjs). */
 export type ParityOutput = PrecheckOutput & { n: Record<string, number> };
 export interface ParityState { verdicts: Record<string, Verdict>; ms?: Record<string, number>; paidAt?: Record<string, number> }
 /** The saved state, or undefined for none. The duty runner seeds STATE_FILE with "{}" before the first run, which has no verdicts. */

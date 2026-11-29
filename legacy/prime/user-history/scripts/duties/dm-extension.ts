@@ -221,7 +221,7 @@ export function errorCounts(rows: { messages: DmRow[]; devices: DeviceRow[] }, n
 /**
  * The sample size behind each metric (c249, #sw-factory-build p234): the test DM rows the run read back from staging for e2e_pass, 0 when
  * no browser opened, the staging extension DM rows of 24 h for the two send counts, and the paired Chromes that reported in 24 h for
- * unknown_username_24h. A met run on n 0 measured nothing (agent factory's sampleSize, apps/chat/scripts/duties/agent-boards.ts).
+ * unknown_username_24h. A met run on n 0 measured nothing, so lights.mjs shows the key amber, not measured.
  */
 export function sampleSizes(data: DutyData): Record<string, number> {
   const counts = data.rows ? errorCounts(data.rows, data.now) : undefined;

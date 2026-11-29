@@ -251,7 +251,7 @@ export const blobFingerprint = (text: string): string =>
   createHash("sha256").update(`${text.replace(/\s+$/, "")}\n`).digest("hex").slice(0, 16);
 
 /**
- * The precheck output with `n`, what each duty metric read (agent factory's sampleSize in apps/chat/scripts/duties/agent-boards.ts): the probe
+ * The precheck output with `n`, what each duty metric read (a key with n 0 reads not measured, amber, in lights.mjs): the probe
  * rounds the 24 h uptime judged, the checks probes_down_now read (probe targets, /docs and the key check), the probe series whose age was read,
  * and the staging key names compared against prod. A metric that was not measured reads 0.
  */

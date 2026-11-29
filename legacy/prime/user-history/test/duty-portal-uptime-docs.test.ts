@@ -135,7 +135,7 @@ test("a target the owner stopped for the lapsed proxy is flagged proxy_stopped a
   assert.equal(uptimeMetrics({ ...ANSWERS, up }, DIRECT, 0).metrics.probes_down_now, 1);
 });
 
-test("n names what each metric read, and probe rows of no round read n 0 for the uptime (agent factory's sampleSize, c249)", () => {
+test("n names what each metric read, and probe rows of no round read n 0 for the uptime, which lights.mjs shows as not measured (c249)", () => {
   const files = { prod: "A=1\nB=2\n", staging: "A=1\nB=2\n" };
   const env = { main: files, "dev/sieun": files };
   const uptime = UP.map(series => ({ ...series, rounds: 1440 }));
