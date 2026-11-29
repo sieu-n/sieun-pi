@@ -533,10 +533,16 @@ function watchContent(): boolean {
 	return true;
 }
 
-/** Watch one folder before it is read, so a file written after the read is still reported. */
+/**
+ * Watch one folder before it is read, so a file written after the read is still reported. The map is keyed by the folder on
+ * disk: the content root's own `agents/` and the `agents` mount both have the content path `agents`, and keyed by that path the
+ * mount went unwatched once the content root's folder was walked first. On 2026-11-29 the live index kept 12 job folders of
+ * archived test agents that apps/chat had removed from the mount, and the session list showed them while close and delete
+ * answered 404.
+ */
 function watchFolder(fullPath: string): void {
 	const folder = toContentPath(fullPath);
-	if (!folderWatchers || folderWatchers.has(folder)) return;
+	if (!folderWatchers || folderWatchers.has(fullPath)) return;
 	try {
 		const watcher = watch(fullPath, { persistent: false }, (_event, filename) => {
 			if (filename) changedPaths.add(path.join(folder, String(filename)));
@@ -544,10 +550,10 @@ function watchFolder(fullPath: string): void {
 		});
 		watcher.on('error', (error) => {
 			console.error('[llm-wiki] content folder watcher failed, rescanning', error);
-			unwatchFolders(folder);
+			unwatchDisk(fullPath);
 			needsFullScan = true;
 		});
-		folderWatchers.set(folder, watcher);
+		folderWatchers.set(fullPath, watcher);
 	} catch (error) {
 		if (isMissing(error)) return;
 		console.error('[llm-wiki] cannot watch a content folder, rescanning on a timer', error);
@@ -557,13 +563,22 @@ function watchFolder(fullPath: string): void {
 	}
 }
 
-/** Close the watch on a removed or moved folder and on every folder under it. */
+/** Close the watch on a removed or moved content folder and on every folder under it, in the content root and in a mount. */
 function unwatchFolders(folder: string): void {
-	const watcher = folderWatchers?.get(folder);
+	unwatchDisk(path.join(CONTENT_ROOT, folder));
+	for (const mount of mounts()) {
+		if (folder === mount.name) unwatchDisk(mount.dir);
+		else if (folder.startsWith(`${mount.name}/`)) unwatchDisk(path.join(mount.dir, folder.slice(mount.name.length + 1)));
+	}
+}
+
+/** Close the watch on the folder `fullPath` on disk and on every folder under it. */
+function unwatchDisk(fullPath: string): void {
+	const watcher = folderWatchers?.get(fullPath);
 	if (!folderWatchers || !watcher) return;
 	watcher.close();
-	folderWatchers.delete(folder);
-	const prefix = `${folder}/`;
+	folderWatchers.delete(fullPath);
+	const prefix = `${fullPath}${path.sep}`;
 	for (const [key, nested] of folderWatchers) {
 		if (!key.startsWith(prefix)) continue;
 		nested.close();
@@ -678,7 +693,7 @@ async function stubArtifacts(root: string, pages: Map<string, WikiPageSummary>):
 		if (isMissing(error)) return;
 		throw error;
 	}
-	if (isRepoCopy(entries)) return unwatchFolders(toContentPath(root));
+	if (isRepoCopy(entries)) return unwatchDisk(root);
 	const files: MirrorFile[] = [];
 	for (const entry of entries) {
 		if (entry.isSymbolicLink()) continue;
@@ -780,7 +795,7 @@ async function walkContent(root: string, prune?: string, files: string[] = []): 
 		throw error;
 	}
 	if (isRepoCopy(entries)) {
-		unwatchFolders(toContentPath(root));
+		unwatchDisk(root);
 		return files;
 	}
 
