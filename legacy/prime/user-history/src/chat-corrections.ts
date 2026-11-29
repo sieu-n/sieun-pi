@@ -379,7 +379,7 @@ export const OUTSIDE_ACTION_RULE = "Before any outside action (an email, a ticke
  */
 export const JOB_RULES: ReadonlySet<string> = new Set(["c18", "c20", "c30", "c31", "c35", "c37", "c47", "c49", "c50", "c62", "c72", "c79"]);
 export function jobLedgerPrompt(ledger: Ledger | null, brief: string = ""): string {
-  const lines = [uiRuleLine(brief), chatWebRuleLine(brief), tokenCostRuleLine(brief), heavyComputeRuleLine(brief)].filter((line): line is string => line !== null);
+  const lines = [chatWebRuleLine(brief), tokenCostRuleLine(brief), heavyComputeRuleLine(brief)].filter((line): line is string => line !== null);
   return [`[corrections] The owner's corrections that bind jobs, live from the ledger; every other correction holds in this job too. ${OUTSIDE_ACTION_RULE} ${READ_RULE}`,
     ...(ledger ? liveRules(ledger).filter(entry => JOB_RULES.has(entry.id)).map(shortLine) : []), ...lines].join("\n");
 }
@@ -446,44 +446,18 @@ export function heavyComputeRuleLine(brief: string): string | null {
   return HEAVY_COMPUTE.test(brief) ? HEAVY_COMPUTE_RULE_LINE : null;
 }
 
-/** A brief about one of auto-sns-agent's app screens: it names the demo or its shared UI, and a word for building or styling a screen. */
-const UI_SURFACE = /\b51(?:80|74)\b|apps\/virev-demo|\bvirev-demo\b|apps\/search\b|\$lib\/ui\b|overlay\/src\/lib/i;
-/** An auto-sns-agent app by name, so a chat web client brief that says `$lib/ui` gets that client's line and not this one. */
-const AUTO_SNS_APP = /\b51(?:80|74)\b|apps\/virev-demo|\bvirev-demo\b|apps\/search\b|overlay\/src\/lib/i;
-const UI_WORK = /\b(?:(?<!on )(?<!his )screens?|layouts?|laid out|sidebars?|views?|frontend-implementation|redesign\w*|restyl\w*|styling|polish\w*|light and dark|dark mode|spacing|padding|page builders?)\b/i;
-const NAMES_DESIGN_SKILL = /frontend[- ]design|frontend-implementation/i;
-const NAMES_SHARED_COMPONENTS = /frontend-implementation|\$lib\/ui\b|shared (?:kit|components?|component set)|\bc78\b/i;
-/** The page shape and a shot beside its reference app, which a 5180 brief names since the owner's 10-27 "why is 5180 one broken?" (c78). */
-const NAMES_SHAPE = /\b(?:AppFrame|PageFrame|ListPage|page shape)\b/;
-const NAMES_SIDE_SHOT = /\b(?:beside|next to|side by side with)\b[^.\n]{0,80}\b(?:Inbox|Connections|Campaigns list|reference app)\b/i;
-export const UI_RULE_LINE = "- c48 This job reads as UI work, so before you design or change a screen read auto-sns-agent's frontend-implementation skill " +
-  "(`node scripts/skills/read-skill.mjs workflows/frontend-implementation`), which holds the frontend design rules, the shared $lib/ui components to " +
-  "reuse (c78) and the reference app for sibling screens (the Dashboards app). Keep each screen compact with no gray, padded or boxed tables or " +
-  "containers, and name that skill in the brief of every builder you start. Each 5180 app uses its look-alikes' page shape from $lib/ui (AppFrame " +
-  "like Inbox, Watchlist and a campaign; ListPage like the Campaigns list and Outreach templates; PageFrame like Connections and Settings) and passes " +
-  "it no width of its own (c78). After any screen, route, layout or PIN change, take an Aside shot of each app you touched beside its shape's reference " +
-  "app (Inbox, the Campaigns list or Connections) in the same run, and put the shape and that shot in every builder's brief.";
 /**
- * The c48 line for a job's [corrections] block: UI_RULE_LINE when its brief reads as UI work and does not name both the frontend design skill
- * and the shared components, else null. The owner gave c48 in frontend bro on 10-12 06:55Z ("use frontend design skill ... never use this gray
- * fat needlessly containerized table") and c78 on 10-15 ("consistent design. always use frontend design skill"), and jobs read neither, since
- * JOB_RULES leaves them out. On 10-19 frontend bro's UI briefs said "Read the frontend design and frontend-implementation skills first" until
- * 08:57Z, none it wrote from 09:01 to 17:11Z named the skill, and at 17:14Z the owner gave c48 again: "it doens't do fat-as-fuck containers
- * fix that ... also frontend design skill please". Of the 2,782 job briefs in us-metal02's session artifacts on 10-20, 5 get the line.
- * Since 10-28 the brief must also name the page shape and a shot beside its reference app: the c78 clean room's run5 chat named the skill and the
- * shared components, but its job brief named neither, after the owner's "why is 5180 one broken?" on 10-27.
- * UI work in another app of that repo, such as the API portal or a landing page, gets no line. For a few hours on 11-30 a second
- * line (APP_UI_RULE_LINE, sieun-pi 051bb105d) covered it, after the owner asked why API portal's MCP page was "absolute slop"
- * (#1128-api-portal-v2-dev p48). It came out again because the frontend skill is listed in every session since 623a2027b
- * (config/settings.shared.json `skills`): 3 of 3 blind jobs with no line read the skill and opened the style page before their plan, against
- * 4 of 5 and 3 of 5 for jobs that held the line (~/work/p453-frontend-skills-auto/runs/), and two ways to say one rule is one too many (c258).
+ * A job gets no c48 line for UI work on an auto-sns-agent app. From 10-20 to 11-30 a brief that named 5180, 5174, virev-demo, apps/search or
+ * $lib/ui with a word for screen work got UI_RULE_LINE, which told the job to read the frontend-implementation skill, use the 5180 page shapes
+ * (c78) and take a shot beside the reference app, and for a few hours on 11-30 a second line (APP_UI_RULE_LINE, sieun-pi 051bb105d) covered
+ * the API portal and landing pages. Both are gone, and the skill list is the one trigger: `config/settings.shared.json` lists the app repo's
+ * virev-design and frontend-implementation skills in every session (623a2027b, 05053c9fb), and virev-design holds the design rules and the
+ * page shapes since auto-sns-agent 8c21d9953e, so the line named a skill for rules that had moved. Blind jobs with only the list read the
+ * skill and opened the style page before their plan 3 of 3 times, against 4 of 5 and 3 of 5 for jobs that held a line
+ * (~/work/p453-frontend-skills-auto/runs/), and in a replay of 592 job briefs of 15 other agents the 5180 line went to 22, of which 15 were
+ * no UI work (~/work/p443-ui-line/replay.mjs). The owner asked for the skills to load through their descriptions or one instruction file
+ * (#1128-api-portal-v2-dev p75) and for few strong mechanisms (c258).
  */
-export function uiRuleLine(brief: string): string | null {
-  if (!UI_SURFACE.test(brief) || !UI_WORK.test(brief)) return null;
-  if (CHAT_WEB_SURFACE.test(brief) && !AUTO_SNS_APP.test(brief)) return null;
-  const named = NAMES_DESIGN_SKILL.test(brief) && NAMES_SHARED_COMPONENTS.test(brief) && NAMES_SHAPE.test(brief) && NAMES_SIDE_SHOT.test(brief);
-  return named ? null : UI_RULE_LINE;
-}
 
 /** A brief about sieun-pi's chat web client (apps/chat/web, served on :5184 and :5185 in dev), which keeps its own shared parts in web/src/lib/ui. */
 const CHAT_WEB_SURFACE = /apps\/chat\/web|\bapps\/chat\b[^.\n]{0,40}\bweb\b|\bnew chat app\b|\bchat web client\b|:518[45]\b/i;
@@ -496,7 +470,7 @@ export const CHAT_WEB_RULE_LINE = "- c78 This job reads as UI work on sieun-pi's
   "select, input, text area, menu, tabs or dialog.";
 /**
  * The c78 line for a chat web client job's [corrections] block: CHAT_WEB_RULE_LINE when its brief is UI work on apps/chat/web and does not
- * name its lib/ui, else null. The c48 line above names only auto-sns-agent's apps, and from 10-27 the AI harness chat's jobs built the chat web
+ * name its lib/ui, else null. The c48 line that jobs got until 11-30 named only auto-sns-agent's apps, and from 10-27 the AI harness chat's jobs built the chat web
  * client's shell, Agents, Search, Board, Usage, Hosts and Settings pages with only lib/ui/README.md and the chat's own "(c78)" to hold the rule.
  */
 export function chatWebRuleLine(brief: string): string | null {

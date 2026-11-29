@@ -259,7 +259,7 @@ Nothing writes a thread's local store yet: pi-harness (`packages/pi-harness/src/
 
 The root conversation of a thread is a Prime chat root (depth 0, the chat brief).
 A subagent's child conversation is a chat's job: depth 1, "You are a child agent spawned by <thread name>", `jobReplyGuideline` and the poteto line, no brief and no progress-update paragraph, and `jobLedgerPrompt` for corrections.
-Its corrections block reads the job's task, the first input of its conversation (`firstInput` in `prime-prompt.ts`), as Prime's reads a job's first prompt (`correction-delivery.ts`), so a task that reads as UI work, token cost work or model compute gets the `uiRuleLine`, `chatWebRuleLine`, `tokenCostRuleLine` or `heavyComputeRuleLine` line.
+Its corrections block reads the job's task, the first input of its conversation (`firstInput` in `prime-prompt.ts`), as Prime's reads a job's first prompt (`correction-delivery.ts`), so a task that reads as chat web UI work, token cost work or model compute gets the `chatWebRuleLine`, `tokenCostRuleLine` or `heavyComputeRuleLine` line. A task for UI work on an auto-sns-agent app gets no line: its design skills are in every session's skill list through `config/settings.shared.json`.
 
 Three details keep the bytes equal:
 
@@ -354,8 +354,8 @@ Its brief is the chat brief with the shape rules of the tell_owner line left out
 
 `packages/pi-host/test/durable/job-brief-lines.test.ts` covers the job's task and the repo's skills:
 
-1. A job's corrections block takes the c48, c157 and d1 lines its task calls for, and a backend task, a portal UI task and a root get none. A portal UI task has no line of its own, because the frontend skill is in every session's skill list through `config/settings.shared.json`.
-2. A subagent started with a 5180 UI task reads the c48 line in its first prompt.
+1. A job's corrections block takes the c157 and d1 lines its task calls for, and a backend task, a UI task and a root get none.
+2. A subagent started with a cost task reads the c157 line in its first prompt.
 3. A repo that hides its skills from Prime's list gets them in `repo-skills` for a work root and a job, a comm root gets none, and Prime's own part stays as it was.
 
 The real comparison against Prime's captured requests is `scripts/prompt-parity.mjs`, because the captures hold private session text and cannot be a fixture.

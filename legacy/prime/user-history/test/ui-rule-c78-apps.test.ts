@@ -4,7 +4,10 @@
 // got nothing, and the chat web client's jobs built seven pages with only lib/ui/README.md and the chat's own "(c78)" to hold it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CHAT_WEB_RULE_LINE, chatWebRuleLine, jobLedgerPrompt, UI_RULE_LINE, uiRuleLine } from "../src/chat-corrections.ts";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { SessionEntry } from "prime-agent";
+import { CHAT_WEB_RULE_LINE, chatWebRuleLine, jobLedgerPrompt } from "../src/chat-corrections.ts";
+import { deliverCorrections } from "../src/correction-delivery.ts";
 import { NAMES_PARTS, PARTS_LINE } from "../scripts/clean-room/chat-web-parts.ts";
 
 // The AI harness chat's 'new app settings menu' brief, 10-28 03:17Z, cut to its UI lines.
@@ -21,11 +24,14 @@ const AGENTS_FILTER = "the agents page in the new chat app needs a filter row on
 const SEARCH_INDEX = "In sieun-pi apps/chat (web/src/lib/api and server/search-index.ts) the search index rebuild takes 40 s on a cold start; cut it under 5 s.";
 // A real-app brief that names apps/search by path and no port.
 const SEARCH_APP = "Port the Inbox sidebar into apps/search/src/routes/app/inbox so the real app's layout matches; keep its routes.";
+// From frontend bro's 'dashboard first run' brief, 10-19 15:19Z, which got the c48 line until 11-30.
+const DASHBOARD_FIRST_RUN = "My read: work on Staging's Dashboards Home (home/dashboard-final) for two cases. Rules: one long-lived builder per part (the to-do card, " +
+  "the bare-bones layout and empty states, the live stream). Shared components (c78), the shared motion kit ($lib/ui/motion), and blue only for main " +
+  "actions (c95). Where things run: localhost:5180 is pm2 virev-demo. Take shots in an Aside tab with the aside-browser skill.";
 
-test("a chat web client UI brief that does not name its lib/ui gets the c78 line, and not the auto-sns-agent c48 line", () => {
+test("a chat web client UI brief that does not name its lib/ui gets the c78 line", () => {
   assert.equal(chatWebRuleLine(SETTINGS_MENU), CHAT_WEB_RULE_LINE);
   assert.equal(chatWebRuleLine(AGENTS_FILTER), CHAT_WEB_RULE_LINE);
-  assert.equal(uiRuleLine(SETTINGS_MENU), null);
   const block = jobLedgerPrompt(null, AGENTS_FILTER);
   assert.match(block, /^- c78 .*apps\/chat\/web\/src\/lib\/ui.*web-shared-ui\.test\.ts/m);
   assert.doesNotMatch(block, /^- c48 /m);
@@ -37,8 +43,24 @@ test("a chat web client brief that names lib/ui, or touches no screen, gets no c
   assert.equal(chatWebRuleLine(SEARCH_APP), null);
 });
 
-test("a UI brief for apps/search by its path gets the c48 line with the shared components", () => {
-  assert.equal(uiRuleLine(SEARCH_APP), UI_RULE_LINE);
+// The app repo's design skills are in every session's skill list (sieun-pi config/settings.shared.json `skills`), which is the one trigger for
+// reading them: a second one in the job's block went to 15 briefs that were no UI work out of 22 (~/work/p443-ui-line/replay.mjs).
+test("a UI brief for an auto-sns-agent app, by 5180 or by apps/search, gets no c48 line", () => {
+  for (const brief of [DASHBOARD_FIRST_RUN, SEARCH_APP]) assert.doesNotMatch(jobLedgerPrompt(null, brief), /^- c48 /m);
+});
+
+const briefMessage: AgentMessage = { role: "user", content: [{ type: "text", text: `[task from parent]\n\n${AGENTS_FILTER}` }], timestamp: 0 };
+const briefEntry = { type: "message", id: "e1", parentId: null, timestamp: "2026-10-28T03:17:00.000Z", message: briefMessage } as SessionEntry;
+
+test("a job's first context carries the c78 line read from its brief, and a compacted job's block reads the brief again", () => {
+  const appended: string[] = [];
+  const first = deliverCorrections({ messages: [briefMessage], branch: [briefEntry], ledger: null, job: true, brief: new Set(), append: data => appended.push(data.text) });
+  assert.match(appended[0]!, /^- c78 /m);
+  assert.ok(first.some(message => message.role === "user" && JSON.stringify(message.content).includes("apps/chat/web/src/lib/ui")));
+  const compaction = { type: "compaction", id: "e2", parentId: "e1", timestamp: "2026-10-28T04:00:00.000Z", summary: "s", firstKeptEntryId: "e2", tokensBefore: 1 } as unknown as SessionEntry;
+  appended.length = 0;
+  deliverCorrections({ messages: [], branch: [briefEntry, compaction], ledger: null, job: true, brief: new Set(), append: data => appended.push(data.text) });
+  assert.match(appended[0]!, /^- c78 /m);
 });
 
 test("the chat-web-parts clean-room judge reads the real c78 line and a brief that names lib/ui", () => {
