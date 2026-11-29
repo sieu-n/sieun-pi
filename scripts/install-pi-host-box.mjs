@@ -3,6 +3,7 @@
  * Installs one commit of pi-host on this box, on Linux as the systemd user unit pi-host.service and on macOS as the launchd job com.sieun.pi-host.
  *
  *   node scripts/install-pi-host-box.mjs [--ref origin/main] [--chat-url <url>] [--prepare-only] [--no-restart]
+ *   node scripts/install-pi-host-box.mjs --ref <commit> --checks-only
  *
  * 1. It exports the commit to ~/.local/share/pi-host/release-<sha7>, with its own node_modules in the root, packages and
  *    legacy/prime/user-history. A folder whose dependencies and package-lock.json match the current release or the sieun-pi runtime
@@ -12,6 +13,12 @@
  *    temp socket, and asks `/v1/health`. Either check failing leaves `current` and both services as they were.
  * 3. It writes the unit or plist, points `current` at the release and restarts the service a few seconds later from a detached process, so
  *    a pi-host thread that runs this command can still answer before its host restarts. Durable threads resume after the restart.
+ * 4. On Linux it starts the release's tests in a unit of their own, pi-host-tests-<sha7>-<time>: the pi-host test files that reach a file
+ *    changed since the release before (scripts/pi-host-release-tests.mjs). They stop no install. Their log is <release>/test-reds.log and
+ *    their reds are in <release>/test-reds.json, and the command's answer names the unit and both files under `tests`.
+ *
+ * --checks-only exports the commit, runs those tests there and removes the export. It takes any commit of this checkout, pushed or not,
+ * changes nothing that is live, and exits 1 when the commit broke a test file, with the file and the commit that last changed it.
  *
  * When `current` already points at the commit's release, the unit or plist it would write is the one on disk and the live socket answers
  * `durable_threads`, the install changes nothing and restarts nothing. On macOS, where no apps/chat runs, PI_HOST_CHAT_URL defaults to the
@@ -29,6 +36,7 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { changedTestsCheck, startTestsAfter } from "./pi-host-release-tests.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEP_DIRS = [".", "packages", "legacy/prime/user-history"];
@@ -163,7 +171,7 @@ function copyModules(from, to) {
   try { run("cp", ["-al", from, to], dirname(to)); } catch { rmSync(to, { recursive: true, force: true }); run("cp", ["-a", from, to], dirname(to)); }
 }
 
-function buildRelease(repo, sha, release, current, home, npmCache) {
+async function buildRelease(repo, sha, release, current, home, npmCache, checksOnly = false) {
   const staging = `${release}.staging-${process.pid}`;
   rmSync(staging, { recursive: true, force: true });
   mkdirSync(staging, { recursive: true });
@@ -176,6 +184,10 @@ function buildRelease(repo, sha, release, current, home, npmCache) {
     const donor = donorModules(home, current, dir, target);
     if (donor) { process.stderr.write(`node_modules in ${dir}: reused from ${donor}\n`); copyModules(donor, join(target, "node_modules")); }
     else { process.stderr.write(`node_modules in ${dir}: npm ci\n`); run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--cache", npmCache], target); }
+  }
+  if (checksOnly) {
+    try { await changedTestsCheck(repo, sha, staging, present(current) ? realpathSync(current) : undefined); } finally { rmSync(staging, { recursive: true, force: true }); }
+    return;
   }
   writeFileSync(join(staging, "release.json"), JSON.stringify({ sha, source: repo, builtAt: new Date().toISOString() }, null, 2) + "\n");
   renameSync(staging, release);
@@ -323,7 +335,7 @@ function delayedRestart(platform, sha7, unitFile, delaySec = 5) {
 const readText = path => { try { return readFileSync(path, "utf8"); } catch { return undefined; } };
 const linkOf = path => { try { return readlinkSync(path); } catch { return undefined; } };
 
-export async function installPiHost({ repo = checkout, ref = "origin/main", home = homedir(), node = process.execPath, chatUrl = chatUrlFor(home), prepareOnly = false, restart = true, socket } = {}) {
+export async function installPiHost({ repo = checkout, ref = "origin/main", home = homedir(), node = process.execPath, chatUrl = chatUrlFor(home), prepareOnly = false, checksOnly = false, restart = true, socket } = {}) {
   const platform = process.platform;
   if (platform !== "darwin" && platform !== "linux") throw new Error(`pi-host installs on Linux and macOS, not ${platform}`);
   // prime-sync fetches every box's checkout each minute, so a failed fetch (the Mac reached no github.com on 10-30) builds the last fetched ref.
@@ -333,6 +345,10 @@ export async function installPiHost({ repo = checkout, ref = "origin/main", home
   const paths = { ...layout(home, platform), ...(socket ? { socket } : {}) };
   mkdirSync(paths.root, { recursive: true });
   const release = join(paths.root, `release-${sha7}`);
+  if (checksOnly) {
+    await buildRelease(repo, sha, `${release}.checks`, paths.current, home, join(home, ".npm"), true);
+    return { sha, checked: true };
+  }
   const lock = join(paths.root, ".installing");
   try { mkdirSync(lock); } catch (error) {
     if (error.code === "EEXIST") throw new Error(`pi-host install is locked at ${lock}; remove it only after the process in ${join(lock, "owner.json")} has exited.`);
@@ -355,7 +371,7 @@ export async function installPiHost({ repo = checkout, ref = "origin/main", home
       }
     }
     const npmCache = join(home, ".npm");
-    if (!existsSync(release)) buildRelease(repo, sha, release, paths.current, home, npmCache);
+    if (!existsSync(release)) await buildRelease(repo, sha, release, paths.current, home, npmCache);
     const relay = relayNode(home, platform);
     const boot = await bootCheck(release, node, home, chatUrl, relay);
     process.stderr.write(`boot check: answered durable_threads in ${boot.ms} ms; ${boot.relay ? `pi-host-relay answered /v1/health in ${boot.relay.ms} ms` : "no pi-host-relay on this box"}\n`);
@@ -367,7 +383,8 @@ export async function installPiHost({ repo = checkout, ref = "origin/main", home
     writeFileSync(paths.unitFile, unit);
     flip(paths, release);
     const restarted = restart ? delayedRestart(platform, sha7, paths.unitFile) : "not restarted (--no-restart)";
-    return { sha, release, previous, unitFile: paths.unitFile, socket: paths.socket, boot, restarted };
+    const tests = startTestsAfter(repo, release, previous && join(paths.root, previous));
+    return { sha, release, previous, unitFile: paths.unitFile, socket: paths.socket, boot, restarted, tests };
   } finally {
     rmSync(lock, { recursive: true, force: true });
   }
@@ -376,13 +393,13 @@ export async function installPiHost({ repo = checkout, ref = "origin/main", home
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({ options: {
     ref: { type: "string", default: "origin/main" }, repo: { type: "string", default: checkout }, home: { type: "string", default: homedir() }, node: { type: "string", default: process.execPath },
-    "chat-url": { type: "string" }, "prepare-only": { type: "boolean", default: false }, "no-restart": { type: "boolean", default: false }, help: { type: "boolean" },
+    "chat-url": { type: "string" }, "prepare-only": { type: "boolean", default: false }, "checks-only": { type: "boolean", default: false }, "no-restart": { type: "boolean", default: false }, help: { type: "boolean" },
   } });
   if (values.help) {
-    console.log("usage: node scripts/install-pi-host-box.mjs [--ref origin/main] [--repo <checkout>] [--home <dir>] [--node <node>] [--chat-url <url>] [--prepare-only] [--no-restart]");
+    console.log("usage: node scripts/install-pi-host-box.mjs [--ref origin/main] [--repo <checkout>] [--home <dir>] [--node <node>] [--chat-url <url>] [--prepare-only] [--checks-only] [--no-restart]");
   } else {
     try {
-      console.log(JSON.stringify(await installPiHost({ ref: values.ref, repo: values.repo, home: values.home, node: values.node, chatUrl: values["chat-url"], prepareOnly: values["prepare-only"], restart: !values["no-restart"] }), null, 2));
+      console.log(JSON.stringify(await installPiHost({ ref: values.ref, repo: values.repo, home: values.home, node: values.node, chatUrl: values["chat-url"], prepareOnly: values["prepare-only"], checksOnly: values["checks-only"], restart: !values["no-restart"] }), null, 2));
     } catch (error) {
       console.error(`install-pi-host-box: ${error.message}`);
       process.exitCode = 1;

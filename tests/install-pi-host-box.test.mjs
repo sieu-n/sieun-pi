@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { chatUrlFor, installPiHost, layout, plist, relayBootCheck, relayNode, serviceEnv, systemdUnit } from "../scripts/install-pi-host-box.mjs";
+import { startTestsAfter } from "../scripts/pi-host-release-tests.mjs";
 
 const dirs = [];
 const temp = name => { const dir = mkdtempSync(join(tmpdir(), `${name}-`)); dirs.push(dir); return dir; };
@@ -116,4 +117,10 @@ test("this checkout's relay passes the boot check in front of a pi-host socket",
   } finally {
     server.close();
   }
+});
+
+test("the tests after an install start only on Linux and only when a release was live before", () => {
+  assert.equal(startTestsAfter("/repo", "/root/release-bbbbbbb", "/root/release-aaaaaaa", "darwin"), null);
+  assert.equal(startTestsAfter("/repo", "/root/release-bbbbbbb", undefined, "linux"), null);
+  assert.equal(startTestsAfter("/repo", "/root/release-bbbbbbb", "/root/release-bbbbbbb", "linux"), null);
 });
