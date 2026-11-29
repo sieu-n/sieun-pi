@@ -15,6 +15,8 @@
  * account while his next ask queued, so its "ALPHA" was lost.
  * A handed turn gets no note: its text announces the hand-over, and the result posts when the work-done notice brings it. Group rooms get no
  * note either, since a post there often needs nothing from the agent.
+ * A post the turn was told to drop gets no note, and neither does the notice that says so: on 11-03 vent's DM comm thread got p149 as
+ * the owner's, the test-send notice for it ("do not answer it") came 2 s later in the same turn, and the note then asked for an answer.
  */
 import { CHECK_IN_PREFIX, OWNER_RETRY_MARK, serverNote, TELL_OWNER_HELD } from "../../../../legacy/prime/user-history/src/shared/chat-feed.ts";
 import type { ThreadMessage } from "../../../../legacy/prime/user-history/src/shared/types.ts";
@@ -33,6 +35,10 @@ export function unpostedReplyNote(owner: string): string {
     "Post your answer with tell_owner now. If your reaction already answers it, end the turn with no text.";
 }
 
+const DROP_NOTICES = [/^\[test send from [^\]]*\] Post \S+ in your DM, "([\s\S]*?)…?", came from /, /^\[The owner deleted post \S+ in [\s\S]*?, which read "([\s\S]*?)…?"\. Drop anything /];
+/** The post an input tells the agent to drop, as apps/chat quotes it for a job's test send (rooms.ts `testSendNotice`) and for a post the owner deleted (post-edits.ts `deleteNotice`); undefined for any other input. */
+const droppedPost = (notice: string): string | undefined => DROP_NOTICES.map(shape => shape.exec(notice)?.[1]).find(quoted => quoted !== undefined);
+
 /**
  * The note a DM comm thread's final answer gets, with the time of the owner post it is for, or undefined when it needs none. `messages` is the root's context as Prime reads it
  * (`threadMessages`), before `answer`; `handedAt` is when the comm thread last handed its work thread a task (`CommHandedDoc`), 0 for never.
@@ -44,7 +50,9 @@ export function unpostedReply(messages: readonly ThreadMessage[], answer: { cont
   const turn = messages.slice(settled + 1);
   const inputs = turn.filter(message => message.role === "user" || message.role === "custom");
   if (inputs.some(message => textOf(message.content).trim().startsWith(UNPOSTED_REPLY))) return undefined;
-  const owner = inputs.findLast(message => message.role === "user" && serverNote(textOf(message.content).trim()) === undefined);
+  const texts = inputs.map(message => textOf(message.content).trim());
+  const dropped = texts.flatMap(text => droppedPost(text) || []);
+  const owner = inputs.findLast((message, at) => message.role === "user" && serverNote(texts[at]!) === undefined && droppedPost(texts[at]!) === undefined && !dropped.some(quoted => texts[at]!.includes(quoted)));
   if (!owner) return undefined;
   const startedAt = inputs[0]!.timestamp;
   if (handedAt > 0 && typeof startedAt === "number" && handedAt >= startedAt) return undefined;
