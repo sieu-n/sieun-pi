@@ -10,7 +10,7 @@ import { basename, dirname, join, normalize, relative, resolve } from "node:path
 
 const SOURCE = /\.(?:ts|mts|cts|mjs|cjs|js|svelte|json)$/;
 const ROOTS = ["src", "test", "scripts", "extension"];
-const TEST = /^test\/[^/]+\.test\.ts$/;
+const DEFAULT_TEST = /^test\/[^/]+\.test\.ts$/;
 const RELATIVE = /["'`](\.{1,2}\/[^"'`\s$]+)["'`]/g;
 const EXTENSIONS = ["", ".ts", ".mts", ".mjs", ".js", ".svelte", "/index.ts", "/index.mjs"];
 const TYPED = /\.(?:ts|mts|cts|svelte)$|^tsconfig\.json$/;
@@ -39,16 +39,19 @@ function target(app, from, spec, known) {
 /**
  * The test files under `app` (paths relative to it) that reach one of `changed`: a changed test, a test that imports or names a changed file
  * by relative path, and a test whose text names a changed file other than an index file by its basename, as the tests that spawn a duty script
- * do. Only direct importers count, so a test that reaches a changed file through another file it imports does not run.
+ * do. Only direct importers count, so a test that reaches a changed file through another file it imports does not run. `roots` and `test`
+ * name another app's source folders and test files, and `name` what a test's text calls a changed file, as scripts/release-checks.mjs sets
+ * them for apps/chat and pi-host. `typesErased` leaves `import type` lines out, for tests that tsx runs with their types removed.
  */
-export function testsFor(app, changed) {
+export function testsFor(app, changed, { roots = ROOTS, test: TEST = DEFAULT_TEST, name = basename, typesErased = false } = {}) {
   const files = [];
-  for (const root of ROOTS) walk(app, root, files);
+  for (const root of roots) walk(app, root, files);
   const known = new Set(files);
   const importers = new Map();
   const texts = new Map();
   for (const file of files) {
-    const text = readFileSync(join(app, file), "utf8");
+    const source = readFileSync(join(app, file), "utf8");
+    const text = typesErased ? source.replace(/^import type [^;]*;/gm, "") : source;
     if (TEST.test(file)) texts.set(file, text);
     for (const [, spec] of text.matchAll(RELATIVE)) {
       const to = target(app, file, spec, known);
@@ -59,7 +62,7 @@ export function testsFor(app, changed) {
   }
   const reached = new Set(changed);
   for (const file of changed) for (const from of importers.get(file) ?? []) reached.add(from);
-  const named = changed.filter(file => !TEST.test(file)).map(file => basename(file)).filter(name => !/^index\.[a-z]+$/.test(name));
+  const named = changed.filter(file => !TEST.test(file)).map(file => name(file)).filter(name => !/^index\.[a-z]+$/.test(name));
   const tests = new Set([...reached].filter(file => TEST.test(file) && known.has(file)));
   for (const [file, text] of texts) if (!tests.has(file) && named.some(name => text.includes(name))) tests.add(file);
   return [...tests].sort();

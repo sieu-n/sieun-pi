@@ -6,8 +6,10 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prune } from "./release-prune.mjs";
 import { owesRestart } from "./release-unit-start.mjs";
+import { baseOf, changedTests, check, checkTests, parsers, rangeOf } from "./release-checks.mjs";
 
 const USAGE = `usage: node scripts/release-apps-chat.mjs <commit|release-id> [--rollback] [--no-restart] [--repo <dir>]
+       node scripts/release-apps-chat.mjs <commit> --checks-only
 
 Builds ~/.local/share/sieun-pi-apps-chat/release-<sha7> from the commit, points current at it and reloads the systemd user unit
 sieun-pi-apps-chat.service (apps/chat on 127.0.0.1:5184), whose server hands the port held by sieun-pi-apps-chat.socket to a successor on the new
@@ -25,8 +27,12 @@ The rules follow scripts/release-chat.mjs.
    installed a changed unit (scripts/release-unit-start.mjs).
 APPS_CHAT_RELEASE_HOME, APPS_CHAT_RELEASE_UNIT and APPS_CHAT_RELEASE_PORT point it at another release folder, unit and port, as the hand-over
 rig's release race does (apps/chat/scripts/handoff-rig/release-race.mjs); the defaults are the live ones.
-The build copies the commit with git archive, runs npm ci, the server typecheck and the fixture specs in apps/chat with a private HOME and TMPDIR,
-and npm ci and npm run build in apps/chat/web. When the release's deploy/linux service or socket unit differs from ~/.config/systemd/user, it
+The build copies the commit with git archive, runs npm ci in apps/chat and apps/chat/web, the checks below and npm run build in apps/chat/web.
+The checks run in that copy, which holds only the commit: the server typecheck, test/server/fixture.test.ts, the page type check (npm run check
+in apps/chat/web) and the apps/chat/test/**/*.test.ts files that changed since the live release's commit or that import or name a file that
+did (scripts/release-checks.mjs). A failed check ends the command with exit 1 before anything goes live, and its last lines name each failing
+file with the commit of the released range that last changed it. --checks-only runs the same copy and checks for any commit of this checkout,
+pushed or not, takes no lock and builds, flips and starts nothing, so a job can run them before its push. When the release's deploy/linux service or socket unit differs from ~/.config/systemd/user, it
 installs it, runs daemon-reload and restarts the unit instead of a reload, and it removes the socket unit when the release has none. Then it checks
 that a new main process runs from the release, answers GET http://127.0.0.1:5184/api/ready and stays up for 8 s; when it does not, current goes
 back to the release before and the command exits 5.
@@ -52,6 +58,7 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--rollback") options.rollback = true;
     else if (arg === "--no-restart") options.restart = false;
+    else if (arg === "--checks-only") options.checksOnly = true;
     else if (arg === "--repo") options.repo = resolve(argv[++i] ?? "");
     else if (arg === "-h" || arg === "--help") { console.log(USAGE); process.exit(0); }
     else if (arg.startsWith("-") || options.target) throw new UsageError(`unexpected argument ${arg}`);
@@ -201,10 +208,47 @@ function checkEnv(root) {
   return env;
 }
 
-async function build(repo, home, sha) {
+/**
+ * The test files a release's copy cannot run, each for the repo file it needs and `archive` leaves out. They run in the checkout only, and a
+ * release that changes one says so. On 11-29 these four failed alone in release-ae53182 with ERR_MODULE_NOT_FOUND
+ * (~/work/p457-loud-checks/a/apps-chat-alone.tsv).
+ */
+const NEEDS_CHECKOUT = new Map([
+  ["test/server/docs-current.test.ts", "it runs packages/pi-host code with pi-host's own node_modules"],
+  ["test/server/duty-set.test.ts", "it runs legacy/prime/user-history/scripts/duties/add.ts with that folder's node_modules"],
+  ["test/server/models-run.test.ts", "it imports packages/pi-host/src/durable/models.ts, which needs pi-host's pi-ai"],
+  ["test/server/owner-style.test.ts", "it reads packages/pi-host/src/durable/agent-profile.ts"],
+]);
+
+/**
+ * The checks of the commit `sha` in its copy `tree`, each of which ends the command on a failure (scripts/release-checks.mjs): the server
+ * typecheck, the fixture test, the page type check and the tests that reach a file changed since the live release's commit. The tests run
+ * with the real HOME, where the search tests find Meilisearch and the prompt tests pi-host's release: on 11-29 19 test files failed with
+ * the private HOME and passed with the real one.
+ */
+async function checks(repo, home, tree, env, sha) {
+  const app = join(tree, "apps/chat");
+  const web = join(app, "web");
+  const live = liveRelease(home);
+  const from = baseOf(repo, live && releaseCommit(repo, resolve(home, live)), sha);
+  const common = { tree, repo, range: rangeOf(from, sha), scope: ["apps/chat"] };
+  const withHome = { ...env, HOME: homedir() };
+  await check({ ...common, name: "server typecheck", command: "npm", args: ["run", "--silent", "typecheck"], cwd: app, env, parse: parsers.tsc });
+  await checkTests({ ...common, name: "fixture test", tests: ["test/server/fixture.test.ts"], cwd: app, env });
+  if (existsSync(join(web, "package.json")))
+    await check({ ...common, name: "page type check", command: "npm", args: ["run", "--silent", "check"], cwd: web, env, parse: parsers.svelteCheck });
+  const changed = changedTests(repo, tree, "apps/chat", from, sha, ["server", "scripts", "test", "web/src"]).filter(test => test !== "test/server/fixture.test.ts");
+  const tests = changed.filter(test => !NEEDS_CHECKOUT.has(test));
+  for (const test of changed.filter(test => NEEDS_CHECKOUT.has(test))) log(`${test} changed or reads a changed file and does not run in a release, because ${NEEDS_CHECKOUT.get(test)}; run it in the checkout`);
+  log(`${common.range} reaches ${tests.length} test file(s) of apps/chat`);
+  if (tests.length) await checkTests({ ...common, name: `tests of the files changed in ${common.range}`, tests, cwd: app, env: withHome });
+}
+
+/** Builds release-<sha7> from the commit and returns its name; with `checksOnly` it runs the checks in a copy it removes and returns null. */
+async function build(repo, home, sha, checksOnly = false) {
   const name = `release-${sha.slice(0, 7)}`;
   const dir = join(home, name);
-  if (existsSync(join(dir, "release.json"))) { log(`${name} is built already`); return name; }
+  if (!checksOnly && existsSync(join(dir, "release.json"))) { log(`${name} is built already`); return name; }
   const work = `${dir}.building-${process.pid}`;
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });
@@ -213,13 +257,12 @@ async function build(repo, home, sha) {
     const app = join(work, "apps/chat");
     const env = checkEnv(join("/tmp", `apps-chat-release-${process.pid}`));
     run("npm", ["ci", "--no-audit", "--no-fund"], app, { ...env, HOME: homedir() });
-    run("npm", ["run", "--silent", "typecheck"], app, env);
-    run("node", ["--import", "tsx", "--test", "--test-force-exit", "--test-isolation=none", "test/server/fixture.test.ts"], app, env);
     const web = join(app, "web");
-    if (existsSync(join(web, "package.json"))) {
-      run("npm", [existsSync(join(web, "package-lock.json")) ? "ci" : "install", "--no-audit", "--no-fund"], web, { ...env, HOME: homedir() });
-      run("npm", ["run", "--silent", "build"], web, env);
-    }
+    const hasWeb = existsSync(join(web, "package.json"));
+    if (hasWeb) run("npm", [existsSync(join(web, "package-lock.json")) ? "ci" : "install", "--no-audit", "--no-fund"], web, { ...env, HOME: homedir() });
+    await checks(repo, home, work, env, sha);
+    if (checksOnly) { rmSync(work, { recursive: true, force: true }); return null; }
+    if (hasWeb) run("npm", ["run", "--silent", "build"], web, env);
     writeFileSync(join(work, "release.json"), `${JSON.stringify({ sha, builtAt: new Date().toISOString() })}\n`);
     rmSync(dir, { recursive: true, force: true });
     renameSync(work, dir);
@@ -335,6 +378,11 @@ async function main() {
   const prebuilt = options.rollback && RELEASE_NAME.test(options.target) && existsSync(join(home, options.target, "release.json"));
   const sha = prebuilt ? releaseCommit(options.repo, join(home, options.target)) ?? options.target : git(options.repo, ["rev-parse", "--verify", "--quiet", `${options.target}^{commit}`]);
   if (!sha) throw new UsageError(`${options.target} is not a commit in ${options.repo}`);
+  if (options.checksOnly) {
+    await build(options.repo, home, sha, true);
+    log(`${sha.slice(0, 7)} passes the checks of a release`);
+    return;
+  }
   const releaseLock = await takeLock(home, { pid: process.pid, sha, startedAt: new Date().toISOString(), rollback: options.rollback });
   try {
     const live = checkNewer(options.repo, home, sha, options.rollback);
