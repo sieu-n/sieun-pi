@@ -19,6 +19,9 @@ import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.
  * The walk is a headful aside-browser walk that the duty's job runs and saves to WALK_FILE. This script never opens a browser. It hands the
  * job a `walk_due` item whenever the walk is older than WALK_DUE_MS or was taken on another pin, so each daily run reruns the owner's ask.
  * Run detail, not judged: commits_behind (apps/search and convex/ staging commits the pin lacks) and walk_age_h.
+ * With each walk_due item it names whether staging's onboarding changed since the saved walk's staging revision (`stagingOnboarding`), because
+ * each fresh staging sign-up screens its first campaign's real creator pool, about 4,800 Jev calls a walk on 11-28 from the prepaid balance prod
+ * shares, so the walk makes one only per onboarding change set (rule agreed with Search product, misc. on 11-27).
  * The output's `n` names what each metric measured: pin_behind_h the staging lands on PIN_PATHS it read, and each walk metric the screens of
  * the walk it read, 0 while the walk is missing or stale, so a met run on no walk does not read green (agent factory's d7, #sw-factory-build p234).
  */
@@ -30,6 +33,8 @@ export const WALK_FILE = process.env.PARITY_WALK_FILE || join(homedir(), ".pi/ag
 export const DEMO_HEALTH_URL = "http://localhost:5180/__demo/health";
 /** The paths whose staging commits 5180 takes through its pin (apps/virev-demo/scripts/materialize.mjs copies apps/search and convex/). */
 export const PIN_PATHS = ["apps/search", "convex"];
+/** The staging paths of onboarding and the first campaign it files (apps/search/src/lib/onboarding/draft.ts), whose change needs a fresh sign-up. */
+export const ONBOARDING_PATHS = ["apps/search/src/routes/app/welcome", "apps/search/src/routes/api/onboarding", "apps/search/src/lib/onboarding", "convex/search/onboarding"];
 /** The duty runs once a day, so a walk from an earlier day's run is due again; 20 h stays under the 24 h between two daily runs. */
 export const WALK_DUE_MS = 20 * 60 * 60_000;
 /** A walk older than two daily runs means a run's walk failed or never ran, so it counts 1 on both walk metrics. */
@@ -124,6 +129,21 @@ async function pinLag(pin: string, now: number): Promise<{ metrics: Record<strin
   return { metrics: { pin_behind_h: hours, commits_behind: missing.length }, n: { pin_behind_h: missing.length }, flagged };
 }
 
+/** A fresh_signup_due item with the newest staging land on ONBOARDING_PATHS since the saved walk's staging revision, else onboarding_unchanged. */
+async function stagingOnboarding(walk: ParityWalk | null, now: number): Promise<FlaggedSlice> {
+  const since = walk ? await git("rev-parse", "--verify", "--quiet", `${walk.staging}^{commit}`).catch(() => "") : "";
+  const lands = (await git("rev-list", since ? `${since}..origin/staging` : "-1", ...(since ? [] : ["origin/staging"]), "--", ...ONBOARDING_PATHS))
+    .split("\n").filter(Boolean);
+  if (since && lands.length === 0) {
+    return { at: now, kind: "onboarding_unchanged", excerpt: `no staging land since the saved walk's staging ${since.slice(0, 10)} touches onboarding, so ` +
+      "reuse its staging onboarding screens and problems and walk staging Home through signIn to the kept walk org" };
+  }
+  const base = since ? `${lands.length} staging lands since the saved walk's staging ${since.slice(0, 10)} touch onboarding` :
+    walk ? `the saved walk's staging ${walk.staging.slice(0, 10)} is not in this checkout` : "no parity walk is saved";
+  return { at: now, kind: "fresh_signup_due", handOff: true, excerpt: `${base}; walk staging onboarding as one signUpFresh user with ` +
+    `changeSet '${lands[0]?.slice(0, 10) ?? ""}', the newest staging land on onboarding` };
+}
+
 async function readWalk(): Promise<ParityWalk | null> {
   const exists = await stat(WALK_FILE).then(() => true, () => false);
   return exists ? parseWalk(JSON.parse(await readFile(WALK_FILE, "utf8"))) : null;
@@ -133,8 +153,11 @@ if (isMain(import.meta.url)) {
   const now = Date.now();
   const live = await livePin(now);
   const lag = await pinLag(live.pin, now);
-  const walk = walkReading(await readWalk(), live.pin, now);
-  const output: PrecheckOutput = { metrics: { ...lag.metrics, ...walk.metrics }, n: { ...lag.n, ...walk.n }, flagged: [...live.flagged, ...lag.flagged, ...walk.flagged] };
+  const saved = await readWalk();
+  const walk = walkReading(saved, live.pin, now);
+  const signUp = walk.flagged.some(item => item.kind === "walk_due") ? [await stagingOnboarding(saved, now)] : [];
+  const output: PrecheckOutput = { metrics: { ...lag.metrics, ...walk.metrics }, n: { ...lag.n, ...walk.n },
+    flagged: [...live.flagged, ...lag.flagged, ...walk.flagged, ...signUp] };
   const json = JSON.stringify(output);
   if (process.env.OUTPUT_FILE) await writeFile(process.env.OUTPUT_FILE, json);
   else process.stdout.write(`${json}\n`);
