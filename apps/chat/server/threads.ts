@@ -107,6 +107,16 @@ export type ItemsSplit = Record<string, number>;
 const itemsSplit = new AsyncLocalStorage<ItemsSplit>();
 
 const THREADS_CACHE = "threads";
+/**
+ * Each job's time as this server held it at its stop (`jobTime`), which the next server starts on. The times lived in memory only, so a new
+ * server gave every job that did not run its thread's time: each such row differed from the old server's, and a page that reconnected
+ * after a release hand-over got 34 to 36 parts and 4.4 to 4.7 MB of hello on 11-29 although it named the lists it held
+ * (~/work/d2-reload-open/handover/live-2.json). The same stamp made a thread's jobs change together later: the first job of agent
+ * factory's work thread to run moved 391 rows off the thread's time, and a reconnect to the same server got 205 of 256 job buckets
+ * again, 4.0 MB (hello-diff.jsonl, 17:01:00Z).
+ */
+const JOB_TIMES_CACHE = "job-times";
+type JobTimesCache = { times: [ConversationId, { seen: string; at: number }][] };
 /** Lets the calls waiting on the event loop run, such as a search whose Meilisearch answer came in. */
 export const yieldLoop = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 type ThreadsCache = { threads: DurableThread[]; trees: [string, { updatedAt: number; nodes: TreeNode[] }][] };
@@ -197,6 +207,7 @@ export class Threads {
     this.list = new Map(cache.threads.map(t => [t.id, t]));
     this.trees = new Map(cache.trees);
     this.cached = JSON.stringify(cache);
+    for (const [id, time] of store.cache<JobTimesCache>(JOB_TIMES_CACHE, { times: [] }).times) this.jobTimes.set(id, time);
     this.tails = new TailCache({ entries: (thread, query) => this.entries(thread, query) }, 64, TURN_READ_CAP + 200 + WIDEN, join(store.dir, "cache", "tails"));
     this.scans = new Map(firstSendScans(store.cache<FirstSendsCache | Record<string, FirstSendScan>>(FIRST_SENDS_CACHE, {})));
     for (const [id, scan] of this.scans) if (scan.first !== undefined) this.firstSends.set(id, scan.first);
@@ -248,6 +259,7 @@ export class Threads {
     for (const live of watched) void live.stop?.().catch(() => undefined);
     if (this.scansTimer) this.writeScans();
     this.saveListCache(true);
+    this.store.saveCache(JOB_TIMES_CACHE, { times: [...this.jobTimes].filter(([id]) => this.list.has(parseConversationId(id).thread)) } satisfies JobTimesCache);
     this.tails.stop();
     return watched.length;
   }
@@ -596,6 +608,13 @@ export class Threads {
   }
 
   /**
+   * What the summaries cost since the start: how often a save of the agent records, a save of the thread kinds or a box link's change dropped
+   * them all, how many thread rows were built and the ms spent on them. main.ts logs it a minute after the listen, where late server lines
+   * of 11-29 named the room and agent summaries for 93 s of loop stalls between 19:00 and 02:00 KST, most within a minute of a start.
+   */
+  readonly summaryWork = { records: 0, state: 0, hosts: 0, built: 0, ms: 0 };
+
+  /**
    * A thread's summaries, built once until its row, its tree or its pending wakes change, a row they read changes (`forget`), the agent records,
    * the rooms or the thread kinds are saved, or a box's link changes. On 11-03 the 2 s thread list read, each board, duty and For you read and
    * the step owners' tick built every thread's summaries again, up to once per chat, and held the event loop for 250 to 310 ms at a time. Until
@@ -607,7 +626,10 @@ export class Threads {
     if (hit?.row === row) return hit.out;
     this.rebuilt.add(row.id);
     this.summariesMoved = true;
+    const began = performance.now();
     const out = this.buildAgentsOf(row);
+    this.summaryWork.ms += performance.now() - began;
+    this.summaryWork.built += 1;
     this.summaries.set(row.id, { row, out });
     const record = this.agentRecords?.ofWorkThread(row.id);
     if (record) this.roomSigs.set(row.id, this.roomSig(record));
@@ -622,6 +644,9 @@ export class Threads {
     const store = this.agentRecords?.store;
     const records = store?.agentsVersion ?? 0;
     if (records !== this.keyRecords || this.store.version !== this.keyState || this.hostKey !== this.keyHosts) {
+      if (records !== this.keyRecords) this.summaryWork.records += 1;
+      if (this.store.version !== this.keyState) this.summaryWork.state += 1;
+      if (this.hostKey !== this.keyHosts) this.summaryWork.hosts += 1;
       this.keyRecords = records;
       this.keyState = this.store.version;
       this.keyHosts = this.hostKey;

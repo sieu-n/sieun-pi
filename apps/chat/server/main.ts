@@ -146,6 +146,15 @@ log(`apps/chat on http://${config.listen}:${config.port}${fd === null ? "" : ` t
 // The loops start once the queued calls had their answers, and after cpu-protect.py's next 2 s pass (INTERVAL_S) moved this process into the
 // unit's core scope, where their scan of every room's posts runs at its weight.
 setTimeout(() => { if (!stopping) log(`loops: started in ${app!.startLoops()} ms`); }, 2000);
+// A line a minute after the listen with what that minute cost the loop thread: late server lines of 11-29 put most loop stalls of the
+// evening within a minute of a start (room and agent summaries, thread list refresh and save, hello builds).
+const minuteCpu = process.threadCpuUsage();
+setTimeout(() => {
+  const cpu = process.threadCpuUsage(minuteCpu);
+  const w = app!.threads.summaryWork;
+  log(`first minute: the loop thread ran ${Math.round((cpu.user + cpu.system) / 1000)} ms on CPU; the summaries were dropped whole ` +
+    `${w.records} times by agent record saves, ${w.state} by thread kind saves and ${w.hosts} by box link changes, and ${w.built} rows took ${Math.round(w.ms)} ms`);
+}, 60_000).unref();
 if (!port.predecessor) {
   try {
     await tellSystemd(false, log);
