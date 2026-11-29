@@ -75,7 +75,7 @@ export class StepOwners {
     const jobs = this.boards.chatAgents(agent.id, summaries);
     return {
       id: agent.id, name: agent.name, board: await this.boards.board(agent.id), thread: agent.thread, working: agent.status === "working", updatedAt: agent.updatedAt,
-      duties: [], jobs, everyMs: this.boards.checkIn(agent.id).everyMs,
+      jobs, everyMs: this.boards.checkIn(agent.id).everyMs,
     };
   }
 
@@ -118,7 +118,7 @@ export class StepOwners {
     const jobs = this.boards.chatAgents(id, summaries);
     return {
       id, name: this.boards.nameOf(id), board: await this.boards.board(id), thread, working: this.boards.rootRunning(thread), ...(row ? { updatedAt: row.updatedAt } : {}),
-      duties: [], jobs, everyMs: this.boards.checkIn(id).everyMs,
+      jobs, everyMs: this.boards.checkIn(id).everyMs,
     };
   }
 

@@ -200,7 +200,7 @@ test("GET /steps lists the open steps nobody moves or holds by d9's rule, and a 
   const after = await s.get<{ open: number; stuck: unknown[] }>(`/api/agents/${busy.id}/steps`);
   assert.deepEqual([after.open, after.stuck.length], [1, 0]);
   await s.app.boards.apply(busy.id, [{ op: "plan_update", id: before.stuck[0]!.id, job: null }], "agent");
-  // With no job, a wake of the agent's work thread whose note names the step moves it, as d9 counts it (`heldByChat`).
+  // With no job, a wake of the agent's work thread whose note names the step moves it (`chatWakeNames` in legacy/prime/user-history/src/apps-step-owners.ts).
   const step = before.stuck[0]!.id;
   const armed = await s.send("POST", `/api/threads/${busy.thread}/wakes`, { id: `${busy.thread}-1-steps`, conversation: 1, on: { kind: "time", at: Date.now() + 3_600_000 }, note: `${step} reads prod lanes again`, since: Date.now() });
   assert.equal(armed.status, 200, JSON.stringify(armed.body));

@@ -60,7 +60,7 @@ test("one session index for every chat reads the same times and named sessions a
     const index = appsSessionIndex(sessions, now);
     chats.forEach((id, at) => {
       const chat: AppsChat = {
-        id, name: id, board: null, duties: [], thread: threads[at]!, working: next() < 0.3, updatedAt: now - pick(5_000_000),
+        id, name: id, board: null, thread: threads[at]!, working: next() < 0.3, updatedAt: now - pick(5_000_000),
         jobs: Array.from({ length: pick(6) }, () => ({
           sessionId: next() < 0.9 ? ids[pick(40)]! : undefined, name: `job ${pick(12)}`, sender: `job ${pick(12)}`, state: next() < 0.2 ? "working" : "idle",
           ...next() < 0.9 ? { lastActivityAt: new Date(now - pick(8_000_000)).toISOString() } : {},
@@ -79,7 +79,7 @@ test("one session index for every chat reads the same times and named sessions a
 
 test("an index of other sessions or another time is refused", () => {
   const sessions: AppsSession[] = [{ id: "s1" }];
-  const chat: AppsChat = { id: "ag_a", name: "a", board: null, duties: [], jobs: [] };
+  const chat: AppsChat = { id: "ag_a", name: "a", board: null, jobs: [] };
   assert.throws(() => appsOwnerReads(chat, sessions, [], 2, appsSessionIndex(sessions, 1)), /index/);
   assert.throws(() => appsOwnerReads(chat, sessions, [], 1, appsSessionIndex([{ id: "s1" }], 1)), /index/);
 });
@@ -96,7 +96,7 @@ test("a chat's reads take the index's times as they are: no copy of them per cha
     Object.defineProperty(times, way, { value: (...args: unknown[]) => { passes += 1; return real(...args); } });
   }
   const chat: AppsChat = {
-    id: "ag_a", name: "a", board: null, duties: [], thread: "t_a", working: true, updatedAt: now - 5000,
+    id: "ag_a", name: "a", board: null, thread: "t_a", working: true, updatedAt: now - 5000,
     jobs: [{ sessionId: "s9", name: "job 9", sender: "a", state: "working" }, { sessionId: "new", name: "made since", sender: "a", state: "idle", lastActivityAt: new Date(now - 50).toISOString() }] as AppsChat["jobs"],
   };
   const reads = appsOwnerReads(chat, sessions, [], now, index);

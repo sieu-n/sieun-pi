@@ -38,8 +38,7 @@ import { CLEAN_ROOM_CHATS_FILE } from "../../src/chat-corrections.ts";
 import { peerReach, readTailscaleStatus } from "../../src/host-reach.ts";
 import { type AwayHost, hostHolds } from "../../src/shared/host-hold.ts";
 import { stepIds } from "../../src/shared/step-ids.ts";
-import { appsWakes, greenPct, movedPrimeChats, readAppsChats } from "./chat-system-apps.ts";
-import { appsChatDuties, appsOwnerReads } from "../../src/apps-step-owners.ts";
+import { appsFleetDuties, greenPct, movedPrimeChats, readAppsChats } from "./chat-system-apps.ts";
 import { trainRepo } from "../../src/checkin-load.ts";
 import { dueWaits, dueWords, landCarry, waitOnCommits } from "./due-waits.ts";
 
@@ -1075,15 +1074,11 @@ async function main(): Promise<void> {
     ? entry.items.map(id => { const waitsOn = waitsOnStep(plan.boards.get(entry.chat.id) ?? null, id);
       return { chat: entry.chat.id, id, text: text(entry.chat.id, id) ?? "", ...waitsOn ? { waitsOn } : {} }; })
     : [{ chat: entry.chat.id, count: entry.value }]);
-  // A :5184 chat's fix steps are read only to judge its duties for duties_green_pct; its open steps are on no list (`actingFacts`).
-  const appsWaking = await appsWakes(now);
-  const appsReads = new Map(apps.chats.map(chat => [chat.id, appsOwnerReads(chat, apps.sessions, appsWaking, now)] as const));
   const upkeep = plan.chats.filter(chat => !plan.pausedChats.has(chat.id) && !moved.has(chat.id)).flatMap(chat => planUpkeep(chat.id, plan.boards.get(chat.id) ?? null));
   const fleet = await dutyFleet({ dataDir, now, sessions: daemonSessions, chats: plan.chats });
-  const appsDuties = apps.chats.flatMap(chat => appsChatDuties(chat, now, appsReads.get(chat.id)));
+  const appsDuties = apps.chats.flatMap(chat => appsFleetDuties(chat));
   const fleetDuties = [...fleet.duties.filter(counted), ...appsDuties];
-  for (const chat of apps.chats) runsByChat.set(chat.id, chat.duties.flatMap(row => row.runs).sort((a, b) => b.at - a.at));
-  const boardOf = (chat: string): ChatBoard | null => plan.boards.get(chat) ?? apps.chats.find(entry => entry.id === chat)?.board ?? null;
+  const boardOf = (chat: string): ChatBoard | null => plan.boards.get(chat) ?? null;
   const runsOf = (chat: string, duty: string) => (runsByChat.get(chat) ?? []).filter(run => run.duty === duty);
   const wakes = await pendingWakes(join(dataDir, "wakes"), now);
   const store = new DutyStore(dataDir);
@@ -1106,7 +1101,7 @@ async function main(): Promise<void> {
     return !!item && stepSessions(item, owners.named.get(step.chat) ?? new Map()).some(session => plan.waking.has(session));
   };
   const stuck = withDueWaits(primeStuck, due.map(entry => ({ chat: entry.chat, id: entry.id, text: entry.text, why: `${quote(entry.waitFor)} is over, as ${dueWords(entry)}` })), hostHeld, asleep);
-  const red = await Promise.all(fleetDuties.filter(duty => !duty.green && !duty.pending).map(async (duty): Promise<RedDuty> => {
+  const primeRed = await Promise.all(fleet.duties.filter(duty => counted(duty) && !duty.green && !duty.pending).map(async (duty): Promise<RedDuty> => {
     const own = runsOf(duty.chat, duty.duty);
     const since = agingSince(own);
     const board = boardOf(duty.chat);
@@ -1134,6 +1129,7 @@ async function main(): Promise<void> {
     const hides = plain !== undefined && fixNotMoving([{ ...entry, underFix: plain }], () => "").length > 0;
     return { ...entry, ...waits.length && hides ? { windowWait: Math.max(...waits) } : {} };
   }));
+  const red: RedDuty[] = [...primeRed, ...appsDuties.filter(duty => !duty.green && !duty.pending)];
   const goalGaps = plan.chats.map(chat => ({ chat: chat.id, goals: goalsWithNoJob(linked(chat.id),
     { now, named: plan.named.get(chat.id) ?? new Map(), jobs: jobs.get(chat.id) ?? [], activity: plan.ownerActivity, waking: plan.waking, poolWaiting: plan.poolWaiting,
       onHost: new Set(hostHeld.filter(step => step.chat === chat.id).map(step => step.id)) }) }));
@@ -1153,7 +1149,7 @@ async function main(): Promise<void> {
   const tag = pushTag(now);
   const name = (chat: string): string => names.get(chat) ?? chat.slice(0, 8);
   const serialDone = serialAsked(await readFile(PUSHES_FILE, "utf8").catch(() => ""));
-  const notMoving = fixNotMoving(red.filter(duty => !appsIds.has(duty.chat)), name, serialDone, now);
+  const notMoving = fixNotMoving(primeRed, name, serialDone, now);
   const listedPushes = pushList({ idleGoals, stuck, stuckDuties, lagging: owned.lagging.filter(counted), notMoving, upkeep });
   const down: ChatDown[] = [];
   for (const chat of new Set([...listedPushes.map(entry => entry.chat), ...followUps.map(check => check.push.chat)])) {
@@ -1199,7 +1195,7 @@ async function main(): Promise<void> {
   result.flagged!.push({ kind: "spot_audit", chat: spot, excerpt: `Spot audit this run: ${names.get(spot)} (${spot}). Its files and the owner's last messages in it are in ${detail}; ` +
     `log what you found to ${log}, and send the owner nothing.` });
 
-  const verify = unreadFixes(red).filter(duty => !appsIds.has(duty.chat)).map(duty => ({ chat: duty.chat, duty: duty.duty }));
+  const verify = unreadFixes(primeRed).map(duty => ({ chat: duty.chat, duty: duty.duty }));
   const md = [
     `# Chat system run of ${new Date(now).toISOString()}`, "",
     `stuck_steps_all ${result.metrics.stuck_steps_all}, plan_upkeep_all ${result.metrics.plan_upkeep_all}, duties_green_pct ${result.metrics.duties_green_pct}, ` +

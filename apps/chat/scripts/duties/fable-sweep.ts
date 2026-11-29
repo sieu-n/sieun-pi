@@ -230,7 +230,7 @@ export function stalledSteps(input: {
   let waiting = 0;
   let away = 0;
   const mine = jobs.filter(job => job.agent?.id === agent.id);
-  const chat: AppsChat = { id: agent.id, name: agent.name, board: null, duties: [], thread: agent.thread, jobs: mine.map(job => ({ name: job.name, state: job.status, sessionId: job.id })) };
+  const chat: AppsChat = { id: agent.id, name: agent.name, board: null, thread: agent.thread, jobs: mine.map(job => ({ name: job.name, state: job.status, sessionId: job.id })) };
   const reads = appsOwnerReads(chat, [], input.wakes ?? [], now);
   const items: Item[] = [];
   const visit = (list: readonly PlanItem[]): void => {

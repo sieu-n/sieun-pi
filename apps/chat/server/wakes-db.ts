@@ -8,10 +8,9 @@
  *
  * A wake whose message went to its thread stays here, held, with `sent` in its body, until the thread answered that message (`hold`). The
  * ticker, the board and Remind me read it as gone (`list`, `get`), and every reader of who owns a step reads it as owed: `owed`, and the
- * readers of the rows or files themselves, which are `owedWakesOf` for the fable sweep and d9's `appsWakes`
- * (legacy/prime/user-history/scripts/duties/chat-system-apps.ts). On 11-28 the check wake for devops guy's p150 passed at 11:55:57Z and its
- * message waited in the busy thread's queue until 14:01:37Z. The wake was deleted at the send, so for 126 min p150 read as a step nobody
- * owned, and 7 of that thread's 12 newest wakes waited 8 to 126 min the same way.
+ * fable sweep's `owedWakesOf`, which reads the rows or files themselves. On 11-28 the check wake for devops guy's p150 passed at 11:55:57Z
+ * and its message waited in the busy thread's queue until 14:01:37Z. The wake was deleted at the send, so for 126 min p150 read as a step
+ * nobody owned, and 7 of that thread's 12 newest wakes waited 8 to 126 min the same way.
  */
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
