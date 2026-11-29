@@ -45,13 +45,80 @@ export function encodingFor(req: IncomingMessage | undefined): Encoding | undefi
   return taken.has("br") ? "br" : taken.has("gzip") ? "gzip" : undefined;
 }
 
-/** Sends a body made for this request, compressed when the client takes an encoding and the body is over one packet. */
+/**
+ * A body from this size on is compressed off the event loop (`sendCompressed`). On 11-29 brotli quality 4 took 0.8 ms for 20 KB of
+ * GET /api/agents, 12 ms for the 277 KB of an agent's jobs and 21 ms for the 768 KB of GET /api/search/recent on an idle core
+ * (~/work/p155-sweep/fix/answer-sizes.mjs), and a burst of such answers compressed back to back held the loop: 108 ms of one 311 ms
+ * stall at 00:40:53Z.
+ */
+export const OFF_LOOP_BYTES = 20_000;
+/**
+ * The compressed bytes kept for a repeat of the same body. In a sweep of 11-28 every one of 25 big routes but GET /api/search answered a
+ * second GET with the same bytes, and the bodies its 1,061 big answers were made of took about 3 MB compressed.
+ */
+const KEPT_ANSWER_BYTES = 32 << 20;
+const keptAnswers = new Map<string, Buffer | Promise<Buffer>>();
+let keptAnswerBytes = 0;
+/** The responses whose body is being compressed off the loop: no header is sent yet, and an answer is on its way (`answering`). */
+const underway = new WeakSet<ServerResponse>();
+/** How `sendCompressed` answered since the start, for the tests: on the loop, off it, or from the kept bytes of the same body. */
+export const sent = { onLoop: 0, offLoop: 0, kept: 0 };
+
+/** Whether an answer for `res` is already on its way, with its header still unsent: an error after it must not answer again. */
+export const answering = (res: ServerResponse): boolean => underway.has(res);
+
+function keepAnswer(key: string, out: Buffer): void {
+  keptAnswers.delete(key);
+  keptAnswers.set(key, out);
+  keptAnswerBytes += out.length;
+  // The oldest kept or used go first: a Map lists its keys in the order they were set.
+  for (const [oldest, bytes] of keptAnswers) {
+    if (keptAnswerBytes <= KEPT_ANSWER_BYTES) break;
+    if (!Buffer.isBuffer(bytes)) continue;
+    keptAnswers.delete(oldest);
+    keptAnswerBytes -= bytes.length;
+  }
+}
+
+/**
+ * Sends a body made for this request, compressed when the client takes an encoding and the body is over one packet. A body of
+ * OFF_LOOP_BYTES or more is compressed on a worker thread of the process and its bytes are kept by the body's hash, so the answer goes
+ * a moment after this returns and a repeat of the same body is not compressed again.
+ */
 export function sendCompressed(res: ServerResponse, status: number, headers: OutgoingHttpHeaders, body: string | Buffer): void {
   const bytes = typeof body === "string" ? Buffer.from(body) : body;
   const encoding = bytes.length < MIN_BYTES ? undefined : encodingFor(res.req);
-  const out = encoding === "br" ? brotliCompressSync(bytes, brotliOptions(LIVE_QUALITY, bytes.length)) : encoding === "gzip" ? gzipSync(bytes) : bytes;
-  res.writeHead(status, { ...headers, vary: "accept-encoding", "content-length": out.length, ...(encoding ? { "content-encoding": encoding } : {}) });
-  res.end(out);
+  const send = (out: Buffer, sentAs: Encoding | undefined): void => {
+    underway.delete(res);
+    if (res.destroyed || res.headersSent) return;
+    res.writeHead(status, { ...headers, vary: "accept-encoding", "content-length": out.length, ...(sentAs ? { "content-encoding": sentAs } : {}) });
+    res.end(out);
+  };
+  if (!encoding || bytes.length < OFF_LOOP_BYTES) {
+    sent.onLoop++;
+    return send(encoding === "br" ? brotliCompressSync(bytes, brotliOptions(LIVE_QUALITY, bytes.length)) : encoding === "gzip" ? gzipSync(bytes) : bytes, encoding);
+  }
+  const key = `${encoding}:${createHash("sha1").update(bytes).digest("base64url")}`;
+  const held = keptAnswers.get(key);
+  if (Buffer.isBuffer(held)) {
+    sent.kept++;
+    // Used now, so it is the last to go.
+    keptAnswers.delete(key);
+    keptAnswers.set(key, held);
+    return send(held, encoding);
+  }
+  underway.add(res);
+  let pending = held;
+  if (pending) sent.kept++;
+  else {
+    sent.offLoop++;
+    pending = (encoding === "br" ? brotliAsync(bytes, brotliOptions(LIVE_QUALITY, bytes.length)) : gzipAsync(bytes)).then(
+      out => (keepAnswer(key, out), out),
+      error => { keptAnswers.delete(key); throw error; });
+    keptAnswers.set(key, pending);
+  }
+  // A compress that failed sends the body as it is.
+  pending.then(out => send(out, encoding), () => send(bytes, undefined));
 }
 
 /** One entry of a listed answer's list: its id, its JSON text and a hash of that text. */

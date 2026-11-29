@@ -46,7 +46,7 @@ import { WikiEngine } from "./wiki/engine.ts";
 import { testAgentPage, WikiPageList } from "./wiki/pages.ts";
 import { sharedIn } from "./wiki/shared.ts";
 import { WORKSPACE_ROUTE } from "./wiki/workspaces.ts";
-import { compressibleFile, KeptJson, listedEntries, sendCompressed, sendFileCompressed, sendKeptJson, warmKeptJson } from "./compress.ts";
+import { answering, compressibleFile, KeptJson, listedEntries, sendCompressed, sendFileCompressed, sendKeptJson, warmKeptJson } from "./compress.ts";
 
 type Params = Record<string, string>;
 type Handler = (req: IncomingMessage, params: Params, query: URLSearchParams, body: () => Promise<unknown>) => Promise<unknown>;
@@ -1106,7 +1106,7 @@ function refuse(app: App, table: Route[], req: IncomingMessage, res: ServerRespo
   const phase = phases.get(req);
   if (phase) phase.err = message.slice(0, 500);
   app.log(`${method} ${routeLabel(table, method, path)} ${path} ${status}: ${stack ?? message}`);
-  if (!res.headersSent) json(res, status, { error: message });
+  if (!res.headersSent && !answering(res)) json(res, status, { error: message });
   else res.end();
 }
 
