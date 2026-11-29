@@ -5,7 +5,8 @@
  * the released range that last changed it (owner rule c261: fail loudly and name the file).
  */
 import { spawn, spawnSync } from "node:child_process";
-import { relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { testsFor } from "./release-chat-scope.mjs";
 
 /**
@@ -84,7 +85,9 @@ function failure({ name, status, output, parse, cwd, tree, repo, range, scope })
     lines.push(`  ${path}${line ? `:${line}` : ""} ${what}${more ? ` (and ${more} more)` : ""}`, `    ${last ? `last changed by ${last}` : `not changed in ${range}, so a file it reads changed`}`);
   }
   const commits = unchanged ? [`Commits of ${range} under ${scope.join(", ")}:`, ...git(repo, ["log", "--format=%h %s", range, "--", ...scope]).split("\n").map(line => `  ${line}`)] : [];
-  return new CheckFailed([head, ...lines, ...commits].join("\n"), [...files.keys()].map(path => relative(cwd, resolve(tree, path))), lines, commits);
+  const error = new CheckFailed([head, ...lines, ...commits].join("\n"), [...files.keys()].map(path => relative(cwd, resolve(tree, path))), lines, commits);
+  error.tests = new Map([...files].map(([path, { what }]) => [relative(cwd, resolve(tree, path)), what]));
+  return error;
 }
 
 /**
@@ -110,30 +113,83 @@ export function check({ name, command, args, cwd, env, parse, tree, repo, range,
 }
 
 /**
- * Runs the test files `tests` (paths relative to `cwd`) with the node test runner. One file runs with --test-isolation=none, because under
- * --test-force-exit the default isolation drops trailing cases (nodejs/node#64857). 16 files run at once: at the runner's default of one per
- * core, 79 on us-metal02, pi-host's suite passed 8 GiB in 11 s on 11-25, and at 16 its 325 tests took 168 to 360 s.
- * A file that fails beside the others runs once more alone, and only a file that fails alone too fails the check: on 11-29 at a load of 300
- * apps/chat's drain, for-you and request-late tests failed among 223 files and passed alone a minute later
- * (~/work/p457-loud-checks/a/apps-chat-alone.tsv). The failure's last lines list every file that failed alone, with its commit, and every
- * file that passed alone, so a reader needs no log; a run in which every such file passed alone prints that list and passes.
+ * Runs the test files `tests` (paths relative to `cwd`) with the node test runner and returns its reds; it rejects only when a run could
+ * not start. One file runs with --test-isolation=none, because under --test-force-exit the default isolation drops trailing cases
+ * (nodejs/node#64857). 16 files run at once: at the runner's default of one per core, 79 on us-metal02, pi-host's suite passed 8 GiB in
+ * 11 s on 11-25, and at 16 its 325 tests took 168 to 360 s.
+ *
+ * A file that fails beside the others runs once more alone: on 11-29 at a load of 300 apps/chat's drain, for-you and request-late tests
+ * failed among 223 files and passed alone a minute later (~/work/p457-loud-checks/a/apps-chat-alone.tsv). A file that fails alone runs
+ * alone once more in `baseline`, the folder of the release before (`cwd`, `tree` and `sha`), with the same environment and flags: one that
+ * fails there too was red before this release ("since": "before"), and one that passes there, or that the release before does not hold,
+ * was broken by the range ("since": "range"). On 11-29 search-same-results.test.ts failed in the release's own TMPDIR on every commit.
+ * With no `baseline` every file that fails alone counts as broken by the range.
+ *
+ * Returns { ran, failedAlone: [{ file, test, commit, subject, since }], passedAlone: [file] }, each file as a path of the repo, `commit`
+ * and `subject` the commit of `range` that last changed the file or null.
  */
-export async function checkTests({ tests, name, ...rest }) {
-  const run = (files, title) => check({ ...rest, name: title, command: "node", parse: parsers.nodeTest,
-    args: ["--import", "tsx", "--test", "--test-force-exit", "--test-concurrency=16", ...(files.length === 1 ? ["--test-isolation=none"] : []), ...files] });
-  try { await run(tests, name); } catch (error) {
-    if (!(error instanceof CheckFailed) || tests.length === 1 || !error.failing.length) throw error;
-    const inRepo = file => relative(rest.tree, resolve(rest.cwd, file));
-    const failed = [], passed = [];
-    for (const file of error.failing) {
-      try { await run([file], `${name}, ${file} alone`); passed.push(`  ${inRepo(file)} passed alone`); } catch (again) {
-        if (!(again instanceof CheckFailed)) throw again;
-        failed.push(again.files.length ? again : new CheckFailed("", [file], [`  ${inRepo(file)} failed alone, and its output above names no test`], again.commits));
-      }
-    }
-    const passedAlone = passed.length ? [`${passed.length} test file(s) failed beside the other files and passed alone:`, ...passed] : [];
-    if (!failed.length) { process.stderr.write(`${name} passes. ${passedAlone.join("\n")}\n`); return; }
-    throw new CheckFailed([`${name} failed for ${rest.range}. ${failed.length} test file(s) failed alone:`, ...failed.flatMap(each => each.files), ...passedAlone,
-      ...(failed.find(each => each.commits.length)?.commits ?? [])].join("\n"), failed.flatMap(each => each.failing));
+export async function testReds({ tests, name, baseline, ...rest }) {
+  const run = async (files, title, where = rest) => {
+    const error = await check({ ...rest, ...where, name: title, command: "node", parse: parsers.nodeTest,
+      args: ["--import", "tsx", "--test", "--test-force-exit", "--test-concurrency=16", ...(files.length === 1 ? ["--test-isolation=none"] : []), ...files] }).then(() => null, error => error);
+    if (error && !(error instanceof CheckFailed)) throw error;
+    return error;
+  };
+  const reds = { ran: tests.length, failedAlone: [], passedAlone: [] };
+  if (!tests.length) return reds;
+  const failure = await run(tests, name);
+  if (!failure) return reds;
+  const inRepo = file => relative(rest.tree, resolve(rest.cwd, file));
+  for (const file of failure.failing.length ? failure.failing : tests) {
+    const alone = tests.length === 1 ? failure : await run([file], `${name}, ${file} alone`);
+    if (!alone) { reds.passedAlone.push(inRepo(file)); continue; }
+    const before = baseline && existsSync(join(baseline.cwd, file)) && await run([file], `${name}, ${file} alone on ${baseline.sha.slice(0, 7)}, the release before`, { cwd: baseline.cwd, tree: baseline.tree });
+    const [commit, subject] = git(rest.repo, ["log", "-1", "--format=%h%x09%s", rest.range, "--", inRepo(file)]).split("\t");
+    reds.failedAlone.push({ file: inRepo(file), test: alone.tests.get(file) ?? "its run failed and named no test", commit: commit || null, subject: subject ?? null, since: before ? "before" : "range" });
   }
+  return reds;
+}
+
+/** The lines that close a test run's log: each file the range broke with its commit, each file red before it, each file that passed alone. */
+export function redsLines({ name, range, scope, repo, baseline }, reds) {
+  const broken = reds.failedAlone.filter(red => red.since === "range");
+  const before = reds.failedAlone.filter(red => red.since === "before");
+  const lines = [`${name}: ${reds.ran} test file(s) ran for ${range}, ${reds.failedAlone.length} failed alone, ${reds.passedAlone.length} failed beside the other files and passed alone.`];
+  if (broken.length) lines.push(`${broken.length} test file(s) broken by ${range}${baseline ? `: each fails alone, and ${baseline.sha.slice(0, 7)}, the release before, passes it or does not hold it` : ""}:`,
+    ...broken.flatMap(red => [`  ${red.file} ${red.test}`, `    ${red.commit ? `last changed by ${red.commit} ${red.subject}` : `not changed in ${range}, so a file it reads changed`}`]));
+  if (broken.some(red => !red.commit)) lines.push(`Commits of ${range} under ${scope.join(", ")}:`, ...git(repo, ["log", "--format=%h %s", range, "--", ...scope]).split("\n").map(line => `  ${line}`));
+  if (before.length) lines.push(`${before.length} test file(s) red before this release, on ${baseline.sha.slice(0, 7)} too:`, ...before.map(red => `  ${red.file} ${red.test}`));
+  if (reds.passedAlone.length) lines.push(`${reds.passedAlone.length} test file(s) passed alone:`, ...reds.passedAlone.map(file => `  ${file} passed alone`));
+  return lines;
+}
+
+/** Runs `tests` as a gate: it rejects with CheckFailed, whose message is `redsLines`, when the range broke a file. */
+export async function checkTests(options) {
+  const reds = await testReds(options);
+  const lines = redsLines(options, reds).join("\n");
+  if (reds.failedAlone.some(red => red.since === "range")) throw new CheckFailed(lines, reds.failedAlone.map(red => red.file));
+  if (reds.failedAlone.length || reds.passedAlone.length) process.stderr.write(`${lines}\n`);
+  return reds;
+}
+
+/**
+ * Runs `tests` for a release that is live already and records the reds: `file` holds { sha, base, range, at, ran, failedAlone, passedAlone,
+ * done }, with "done": false and empty lists while the tests run, so a reader can tell a run that has not ended from one with no red, and
+ * `journal` gets one line per release, the last 20 kept. Returns the reds; a failing test rejects nothing.
+ */
+export async function recordTestReds({ file, journal, sha, base, ...options }) {
+  const record = (reds, done) => ({ sha, base, range: options.range, at: new Date().toISOString(), ran: reds.ran, failedAlone: reds.failedAlone, passedAlone: reds.passedAlone, done });
+  const write = body => { try { writeFileSync(`${file}.${process.pid}`, `${JSON.stringify(body, null, 1)}\n`); renameSync(`${file}.${process.pid}`, file); } catch (error) { process.stderr.write(`${file}: ${error.message}\n`); } };
+  write(record({ ran: options.tests.length, failedAlone: [], passedAlone: [] }, false));
+  const reds = await testReds(options);
+  const done = record(reds, true);
+  write(done);
+  try {
+    mkdirSync(dirname(journal), { recursive: true });
+    let kept = [];
+    try { kept = readFileSync(journal, "utf8").split("\n").filter(Boolean); } catch {}
+    writeFileSync(journal, `${[...kept, JSON.stringify(done)].slice(-20).join("\n")}\n`);
+  } catch (error) { process.stderr.write(`${journal}: ${error.message}\n`); }
+  process.stderr.write(`${redsLines(options, reds).join("\n")}\n`);
+  return reds;
 }

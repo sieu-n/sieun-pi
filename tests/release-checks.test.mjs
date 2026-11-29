@@ -1,11 +1,11 @@
 // scripts/release-checks.mjs on a temp git repo: a failed check names each failing file and the commit of the range that last changed it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { baseOf, changedTests, check, CheckFailed, checkTests, parsers, rangeOf } from "../scripts/release-checks.mjs";
+import { baseOf, changedTests, check, CheckFailed, checkTests, parsers, rangeOf, recordTestReds, redsLines, testReds } from "../scripts/release-checks.mjs";
 
 const dirs = [];
 after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
@@ -66,24 +66,87 @@ test("the changed tests are the ones that reach a file changed in the range, in 
   assert.equal(baseOf(repo, undefined, second), null);
 });
 
-test("a failed test run lists every file that failed alone with its commit, and every file that passed alone", async () => {
+const FAILING = 'import { test } from "node:test";\ntest("fails", () => { throw new Error("no"); });\n';
+const PASSING = 'import { test } from "node:test";\ntest("passes", () => {});\n';
+const ONCE = 'import { existsSync, writeFileSync } from "node:fs";\nimport { test } from "node:test";\n' +
+  'test("fails on its first run", () => { if (!existsSync("ran-once")) { writeFileSync("ran-once", ""); throw new Error("first run"); } });\n';
+
+/** The two-commit repo as the release's folder and a folder for the release before, each with the named test files under app/test. */
+function releaseAndBefore(now, before) {
+  const made = repoWithTwoCommits();
+  const live = mkdtempSync(join(tmpdir(), "release-checks-before-"));
+  dirs.push(live);
+  for (const [dir, files] of [[made.repo, now], [live, before]]) {
+    symlinkSync(join(import.meta.dirname, "../node_modules"), join(dir, "node_modules"));
+    mkdirSync(join(dir, "app/test"), { recursive: true });
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, `app/test/${name}.test.mjs`), text);
+  }
+  const range = rangeOf(made.first, made.second);
+  return { ...made, live, range, suite: { name: "suite", cwd: join(made.repo, "app"), env: process.env, tree: made.repo, repo: made.repo, range, scope: ["app"],
+    baseline: { cwd: join(live, "app"), tree: live, sha: made.first } } };
+}
+
+test("the reds split into files the range broke, files red on the release before too and files that passed alone", async () => {
+  const { suite, range, first, second } = releaseAndBefore({ red: FAILING, broken: FAILING, added: FAILING, once: ONCE, ok: PASSING }, { red: FAILING, broken: PASSING });
+  const tests = ["red", "broken", "added", "once", "ok"].map(name => `test/${name}.test.mjs`);
+  const reds = await testReds({ ...suite, tests });
+  assert.deepEqual(reds, { ran: 5, passedAlone: ["app/test/once.test.mjs"], failedAlone: [
+    { file: "app/test/added.test.mjs", test: "fails", commit: null, subject: null, since: "range" },
+    { file: "app/test/broken.test.mjs", test: "fails", commit: null, subject: null, since: "range" },
+    { file: "app/test/red.test.mjs", test: "fails", commit: null, subject: null, since: "before" },
+  ] });
+  const before = first.slice(0, 7);
+  assert.deepEqual(redsLines(suite, reds), [
+    `suite: 5 test file(s) ran for ${range}, 3 failed alone, 1 failed beside the other files and passed alone.`,
+    `2 test file(s) broken by ${range}: each fails alone, and ${before}, the release before, passes it or does not hold it:`,
+    "  app/test/added.test.mjs fails", `    not changed in ${range}, so a file it reads changed`,
+    "  app/test/broken.test.mjs fails", `    not changed in ${range}, so a file it reads changed`,
+    `Commits of ${range} under app:`, `  ${second.slice(0, 7)} a becomes a string`,
+    `1 test file(s) red before this release, on ${before} too:`, "  app/test/red.test.mjs fails",
+    "1 test file(s) passed alone:", "  app/test/once.test.mjs passed alone",
+  ]);
+});
+
+test("a failing file names the commit of the range that last changed it, and with no release before it counts as broken by the range", async () => {
   const { repo, first, second } = repoWithTwoCommits();
   symlinkSync(join(import.meta.dirname, "../node_modules"), join(repo, "node_modules"));
-  const app = join(repo, "app");
-  writeFileSync(join(app, "test/always.test.mjs"), 'import { test } from "node:test";\ntest("always fails", () => { throw new Error("no"); });\n');
-  writeFileSync(join(app, "test/once.test.mjs"), 'import { existsSync, writeFileSync } from "node:fs";\nimport { test } from "node:test";\n' +
-    'test("fails on its first run", () => { if (!existsSync("ran-once")) { writeFileSync("ran-once", ""); throw new Error("first run"); } });\n');
-  writeFileSync(join(app, "test/ok.test.mjs"), 'import { test } from "node:test";\ntest("passes", () => {});\n');
-  const suite = { name: "suite", cwd: app, env: process.env, tree: repo, repo, range: rangeOf(first, second), scope: ["app"] };
-  await assert.rejects(checkTests({ ...suite, tests: ["test/always.test.mjs", "test/once.test.mjs", "test/ok.test.mjs"] }), error => {
+  writeFileSync(join(repo, "app/test/a.test.ts"), 'import { test } from "node:test";\ntest("a is a number", () => { throw new Error("no"); });\n');
+  const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).trim();
+  git("commit", "-qam", "the a test fails");
+  const third = git("rev-parse", "HEAD");
+  const suite = { name: "suite", cwd: join(repo, "app"), env: process.env, tree: repo, repo, range: rangeOf(first, third), scope: ["app"], tests: ["test/a.test.ts"] };
+  assert.deepEqual((await testReds(suite)).failedAlone, [{ file: "app/test/a.test.ts", test: "a is a number", commit: third.slice(0, 7), subject: "the a test fails", since: "range" }]);
+  await assert.rejects(checkTests(suite), error => {
     assert.ok(error instanceof CheckFailed);
-    assert.deepEqual(error.failing, ["test/always.test.mjs"]);
-    assert.match(error.message, new RegExp(`^suite failed for ${suite.range}\\. 1 test file\\(s\\) failed alone:\n` +
-      `  app/test/always\\.test\\.mjs always fails\n    not changed in ${suite.range}, so a file it reads changed\n` +
-      `1 test file\\(s\\) failed beside the other files and passed alone:\n  app/test/once\\.test\\.mjs passed alone\n` +
-      `Commits of ${suite.range} under app:\n  ${second.slice(0, 7)}\\S* a becomes a string$`));
+    assert.match(error.message, new RegExp(`1 test file\\(s\\) broken by ${suite.range}:\n  app/test/a\\.test\\.ts a is a number\n    last changed by ${third.slice(0, 7)} the a test fails$`));
     return true;
   });
-  rmSync(join(app, "ran-once"));
-  await checkTests({ ...suite, tests: ["test/once.test.mjs", "test/ok.test.mjs"] });
+  assert.notEqual(second, third);
+});
+
+test("as a gate, only a file the range broke fails the check", async () => {
+  const { suite } = releaseAndBefore({ red: FAILING, broken: FAILING, once: ONCE, ok: PASSING }, { red: FAILING, broken: PASSING });
+  assert.equal((await checkTests({ ...suite, tests: ["test/red.test.mjs", "test/once.test.mjs", "test/ok.test.mjs"] })).failedAlone.length, 1);
+  await checkTests({ ...suite, tests: ["test/red.test.mjs"] });
+  await assert.rejects(checkTests({ ...suite, tests: ["test/broken.test.mjs"] }), /1 test file\(s\) broken by /);
+  await assert.rejects(checkTests({ ...suite, baseline: undefined, tests: ["test/red.test.mjs"] }), /1 test file\(s\) broken by /);
+});
+
+test("a live release's reds go to test-reds.json, not done while the tests run, and to a journal of the last 20 releases", async () => {
+  const { suite, range, first, second, repo } = releaseAndBefore({ red: FAILING, ok: PASSING }, { red: FAILING });
+  const file = join(repo, "test-reds.json");
+  const journal = join(repo, "journal/last.jsonl");
+  mkdirSync(join(repo, "journal"));
+  writeFileSync(journal, Array.from({ length: 25 }, (_, n) => `{"n":${n}}\n`).join(""));
+  writeFileSync(join(repo, "app/test/reads.test.mjs"), `import assert from "node:assert/strict";\nimport { readFileSync } from "node:fs";\nimport { test } from "node:test";\n` +
+    `test("the file says not done", () => { const now = JSON.parse(readFileSync(${JSON.stringify(file)}, "utf8")); assert.deepEqual([now.done, now.failedAlone, now.passedAlone, now.ran], [false, [], [], 3]); });\n`);
+  const reds = await recordTestReds({ ...suite, tests: ["test/red.test.mjs", "test/ok.test.mjs", "test/reads.test.mjs"], file, journal, sha: second, base: first });
+  const written = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(Object.keys(written), ["sha", "base", "range", "at", "ran", "failedAlone", "passedAlone", "done"]);
+  assert.deepEqual({ ...written, at: "" }, { sha: second, base: first, range, at: "", ran: 3, passedAlone: [], done: true,
+    failedAlone: [{ file: "app/test/red.test.mjs", test: "fails", commit: null, subject: null, since: "before" }] });
+  assert.deepEqual(reds.failedAlone, written.failedAlone);
+  const lines = readFileSync(journal, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(lines.length, 20);
+  assert.deepEqual([lines[0], lines[19]], [{ n: 6 }, written]);
 });
