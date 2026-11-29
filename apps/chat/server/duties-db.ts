@@ -70,8 +70,6 @@ export const DUTIES: JsonKind = {
 
 /** The duties files the board reads and saves, keyed by their path in the data dir. */
 export interface DutyStore {
-  /** The path of every duties file kept. */
-  paths(): string[];
   /** The file at `path` as kept, for a read that changes nothing, or undefined when there is none. */
   peek(path: string): DutyFile | undefined;
   /** A copy of the file at `path` for the caller to change and save, or an empty one. */
@@ -87,10 +85,6 @@ export interface DutyStore {
 /** The duties files as JSON files, read on each use and written whole on each save. */
 export class DutyJsonFiles implements DutyStore {
   constructor(private readonly dataDir: string) {}
-
-  paths(): string[] {
-    return DUTIES.files(this.dataDir);
-  }
 
   peek(path: string): DutyFile | undefined {
     return readJson<DutyFile | undefined>(join(this.dataDir, path), undefined);
@@ -119,10 +113,6 @@ export class DutyFiles implements DutyStore {
     for (const row of chat.db.prepare("SELECT path, body FROM duties_files").all() as { path: string; body: string }[]) {
       this.files.set(row.path, JSON.parse(row.body) as DutyFile);
     }
-  }
-
-  paths(): string[] {
-    return [...this.files.keys()];
   }
 
   /** The file at `path`, kept as saved; the caller reads it and never changes it. */

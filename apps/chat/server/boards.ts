@@ -8,7 +8,6 @@
  * reaches the thread that set it. Check-in jobs are server/check-in-job.ts, wakes server/wakes.ts.
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import type { AgentSummary, BoardOp, BoardRow, BoardView, BoardWrite, ChatBoard, CheckInPatch, CheckInView, DutyAction, ForYouItem, PlanItem } from "../web/src/lib/api/types.ts";
 import { applyBoardOp, BOARD_PREFIX, emptyBoard, idsTop, needsGo, nextIds, parseBoard, parseBoardOps, stepGo } from "../web/src/lib/api/shared/chat-board.ts";
@@ -101,11 +100,8 @@ export interface DutyStart { run: number; name: string; brief: string; cwd?: str
 /** A duty's runs as its file keeps them: newest first, the newest `KEPT_RUNS`. */
 const keepRuns = (runs: readonly DutyRun[]): DutyRun[] => [...runs].sort((a, b) => b.at - a.at).slice(0, KEPT_RUNS);
 
-/** The wrapper a converted duty's helper runs its Prime-form command through, in the live release (`fromOldFile`). */
+/** The wrapper an imported Prime duty's helper runs its command through, in the live release (`fromOldFile`). */
 const LIGHTS_PATH = join(liveAppDir(), "scripts/duties/lights.mjs");
-
-/** The folder under the home folder that keeps each duties file as it was before `Boards.convertStored` converted it. */
-export const CONVERT_BEFORE = "work/p452-duty-primitives/before";
 
 /** The highest duty id number a duties file names: in `lastId`, a duty, its runs or a helper at work. */
 const dutyIdFloor = (file: DutyFile): number =>
@@ -198,8 +194,6 @@ export class Boards {
 
   /** This server's own base URL, which a duty job's brief names for the board. */
   selfUrl = "http://127.0.0.1:5184";
-  /** Where `convertStored` writes a stored duties file as it was, before it converts the file. */
-  convertBefore = join(homedir(), CONVERT_BEFORE);
   /** The check of a thread's check wake when the thread runs on another box: that box's relay runs it. Undefined runs it here. */
   checkOn: (thread: string) => BoxCheckRun | undefined = () => undefined;
   /**
@@ -641,9 +635,7 @@ export class Boards {
       }
     }
     const everyMs = readJson<Record<string, { everyMs?: number }>>(join(primeDir, "check-in-settings.json"), {})[primeId]?.everyMs ?? null;
-    // A Prime chat's duties and runs are in Prime's form, which `fromOldFile` writes as this server's; it keeps the first runs of each list,
-    // and Prime's file holds the oldest first.
-    for (const list of Object.values(runs)) list.sort((a, b) => (b as { at: number }).at - (a as { at: number }).at);
+    // A Prime chat's duties and runs are in Prime's form, which `fromOldFile` writes as this server's.
     const moved = fromOldFile({ duties: prime.duties ?? [], runs }, { lightsPath: LIGHTS_PATH });
     const file = this.file(chat);
     const kept = file.runs ?? {};
@@ -1439,7 +1431,6 @@ export class Boards {
     if (this.stopping.signal.aborted) this.stopping = new AbortController();
     this.putsStopped = false;
     for (const chat of this.unput.keys()) void this.putBoards(chat);
-    this.convertStored();
     this.resumeHelpers();
     this.timer = setInterval(() => void this.tick().catch(error => this.log(`board tick failed: ${String(error)}`)), everyMs);
     this.stopWakes = startThreadWakes({
@@ -1454,25 +1445,6 @@ export class Boards {
     clearInterval(this.timer);
     clearTimeout(this.snoozeTimer);
     this.stopWakes?.();
-  }
-
-  /**
-   * Writes each stored duties file that holds a duty or a run in the Prime chat's form into the duty model (`fromOldFile`), once, before
-   * any run reads it. The file as it was goes to `convertBefore` first, under its agent's or chat's id.
-   */
-  private convertStored(): void {
-    for (const path of this.db.duties.paths()) {
-      const file = this.db.duties.peek(path);
-      if (!file) continue;
-      const id = path.split("/")[1]!;
-      const home = this.homeOf(this.chatId(id));
-      const converted = fromOldFile(file, { lightsPath: LIGHTS_PATH, ...(home ? { home } : {}) });
-      if (converted === file) continue;
-      mkdirSync(this.convertBefore, { recursive: true });
-      writeFileSync(join(this.convertBefore, `${id}.json`), `${JSON.stringify(file, null, 1)}\n`, { mode: 0o600 });
-      void this.db.duties.save(path, converted);
-      this.log(`duties ${path}: converted ${converted.duties.length} duties to the duty model; the file as it was is ${join(this.convertBefore, `${id}.json`)}`);
-    }
   }
 
   /**

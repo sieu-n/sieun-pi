@@ -20,7 +20,7 @@ import type { FeedRow } from "../../../components/prime-relay/agents/protocol.ts
 import { AgentFolders, type BoxFiles } from "./agent-folder.ts";
 import { AgentStore, type AgentRecord, type MemberChange, type RoomDelivery, type RoomId, type RoomPost, type WakeOn } from "./agent-store.ts";
 import { Agents, isGroupRoomId, isRoomId } from "./agents.ts";
-import { Boards, CONVERT_BEFORE } from "./boards.ts";
+import { Boards } from "./boards.ts";
 import { AREA_REVIEW_NAME, areaReviewDuty } from "./common-duties.ts";
 import { MIN_BYTES } from "./compress.ts";
 import { CHANNEL_COPY_LIKE, GroupRooms, roomLabel } from "./group-rooms.ts";
@@ -385,7 +385,6 @@ export class App {
       duties: (chatId, duties) => this.broadcast({ type: "duties", chatId, duties }),
     }, log);
     this.boards.selfUrl = `http://127.0.0.1:${config.port}`;
-    this.boards.convertBefore = join(config.home, CONVERT_BEFORE);
     this.agentLater = new AgentLater({
       later: this.later, wakes, postsOf: room => this.agentStore.postsOf(room), principal: id => this.threads.principal(id),
       label: (record, room) => {

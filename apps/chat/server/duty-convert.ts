@@ -1,8 +1,8 @@
 /**
  * Converts a duty written in the Prime chat's form (legacy/prime/user-history/src/shared/chat-duties.ts: the owner's words, a goal, metrics
  * with targets and a precheck argv) into the duty model of web/src/lib/api/shared/duty.ts: a text, a schedule and one helper command line
- * that prints lights. Pure functions over stored JSON. The server converts a board's stored duties file with `fromOldFile`, and a Prime
- * chat's duties moved into sw factory go through `fromOldDuty`.
+ * that prints lights. Pure functions over stored JSON. A Prime chat's duties and runs moved into sw factory go through `fromOldFile`
+ * (`Boards.importPrime`).
  */
 import { isAbsolute, posix } from "node:path";
 import { isDuty, isDutyRun, KEPT_RUNS, type Duty, type DutyJobRef, type DutyRecords, type DutyRun, type DutySchedule, type Light } from "../web/src/lib/api/shared/duty.ts";
