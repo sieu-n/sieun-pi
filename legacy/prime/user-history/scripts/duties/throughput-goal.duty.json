@@ -1,6 +1,6 @@
 {
   "name": "Throughput goal achieved",
-  "text": "\"Crawler running -> Throughput goal achieved ( unified for all platform )\" (owner, 10-22, mvj491h5), from his 10-19 list (mvfe8foz): \"Keep crawler running actively - Check the Observability and Metrics ... - nothing is backlogging: pg -> os/ch, media worker\"\n\"for tiktok shop and meta ads, the goal is FULL database indexed constantly every week, similar for instagram.\" (owner, 10-12) and \"1k+ every month, 10K+ every week.\" (owner, 10-24, todo t65 on p683)\nEvery crawl lane (Instagram census, TikTok Shop, Meta Ads) runs at its goal inside the 250 GB GeoNode month, nothing backlogs, and the crawler dashboards draw.\nHe would check the crawler Throughput dashboard on obs.virev.ai.",
+  "text": "\"Crawler running -> Throughput goal achieved ( unified for all platform )\" (owner, 10-22, Crawler VP chat, mvj491h5), from his 10-19 list (mvfe8foz): \"Keep crawler running actively - Check the Observability and Metrics ... - nothing is backlogging: pg -> os/ch, media worker\"\n\"for tiktok shop and meta ads, the goal is FULL database indexed constantly every week, similar for instagram.\" (owner, 10-12) and \"1k+ every month, 10K+ every week.\" (owner, 10-24, todo t65 on p683)\nEvery crawl lane (Instagram census, TikTok Shop, Meta Ads) runs at its goal inside the 250 GB GeoNode month, nothing backlogs, and the crawler dashboards draw.\nHe would check the crawler Throughput dashboard on obs.virev.ai.",
   "schedule": {
     "kind": "daily",
     "at": "07:47"
