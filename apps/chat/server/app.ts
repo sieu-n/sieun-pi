@@ -7,6 +7,7 @@ import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { StopTimes } from "./stop-times.ts";
 import type { IncomingMessage } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import { watchAbout } from "./about.ts";
@@ -491,7 +492,8 @@ export class App {
    * Stops the app's loops and writes its queue. A hand-over's old server passes `keepHost`: its pi-host client stays open for the reads it
    * still finishes after the stop (http.ts `passThrough`), and closes when the process exits.
    */
-  async stop(options: { keepHost?: boolean } = {}): Promise<void> {
+  async stop(options: { keepHost?: boolean } = {}): Promise<string> {
+    const times = new StopTimes();
     // A hand-over's stop writes no usage snapshot: its successor read the last full read's before this stop (usage-store.ts `prepare`).
     this.rooms.stop();
     this.groups.stop();
@@ -502,21 +504,35 @@ export class App {
     clearTimeout(this.sidebarTimer);
     this.aboutStop?.();
     this.aboutStop = undefined;
+    times.mark("loops");
     // The stop leaves a board put at work running. Its board stays in board-writes.json or chat.sqlite, which `drained` and `chatDb.written`
     // below write, and the next process puts it again, and its newerOnly keeps a later board when it lands after that put (boards.ts `putBoards`). On 11-23 a stop that waited
     // for it held a hand-over's calls up to 28.6 s behind puts held 35 s (~/work/pi-host-stalls/d-put-wait).
     // The host client closes first: a watch's unwatch sent to a pi-host that restarts beside the chat retried for 30 s, past systemd's
     // 20 s stop timeout, so restarting both services on 10-28 ended in a SIGKILL. pi-host drops a closed connection's watches itself.
     if (!options.keepHost) await this.host.close();
-    await this.threads.stop();
+    times.mark("host");
+    const watched = this.threads.stop();
+    times.mark("threads", `${watched} watched conversations`);
     for (const client of this.clients) client.socket.close();
     this.searchStop();
     this.storeUsage?.stop(!options.keepHost);
     this.usageAnswers.stop();
     this.records.flush();
-    await Promise.all([...this.moves.values()].map(move => move.flushExports()));
+    times.mark("records");
+    const exports: string[] = [];
+    await Promise.all([...this.moves.values()].map(async move => {
+      const began = performance.now();
+      await move.flushExports();
+      const ms = Math.round(performance.now() - began);
+      if (ms >= 1) exports.push(`${move.kind.kind} ${ms} ms`);
+    }));
+    times.mark("exports", exports.join(", "));
     await this.chatDb.written();
+    times.mark("chat.sqlite");
     await drained();
+    times.mark("files");
+    return times.end();
   }
 
   /**

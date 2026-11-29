@@ -382,8 +382,8 @@ export async function takeFromStray(lock: DataLock, dataDir: string, log: (line:
 export interface Running {
   fd: number;
   server: Server;
-  /** Stops the app and writes its queued files; the port is closed and drained by then. */
-  stop(): Promise<void>;
+  /** Stops the app and writes its queued files; the port is closed and drained by then. Answers the time of each step, for the log. */
+  stop(): Promise<string | void>;
   /** Releases the data dir's lock, once the app stopped, so the successor can take it. */
   unlock(): void;
   /** Closes the server and waits for its calls in flight (http.ts `drain`). */
@@ -441,12 +441,12 @@ export async function handOver(side: Running, args: string[] = serveArgs(), cwd 
         clearTimeout(loading);
         void (async () => {
           const drained = await side.drain(side.server);
-          await side.stop();
+          const steps = await side.stop();
           // The pings go on while a write in flight runs (up to http.ts WRITE_WAIT_MS, past WatchdogSec), and end once this process serves nothing.
           side.quiet?.();
           side.unlock();
           stoppedAt = Date.now();
-          side.log(`handoff: ${child.pid} loaded in ${loadedAt - began} ms; this process stopped in ${Date.now() - loadedAt} ms${drained ? ` (${drained})` : ""}, and calls wait in the socket's queue until ${child.pid} takes it`);
+          side.log(`handoff: ${child.pid} loaded in ${loadedAt - began} ms; this process stopped in ${Date.now() - loadedAt} ms${drained ? ` (${drained})` : ""}${steps ? ` (app stop: ${steps})` : ""}, and calls wait in the socket's queue until ${child.pid} takes it`);
           child.send({ kind: "stopped" } satisfies ToNew);
           // A successor that hangs after the stop is ended here; systemd then reads the end of its main process and starts the unit again.
           setTimeout(() => {

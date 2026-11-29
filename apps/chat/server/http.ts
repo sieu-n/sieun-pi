@@ -173,7 +173,7 @@ const opt = (value: unknown): string | null => (typeof value === "string" && val
  * The skills DB over the live scanner and the live review set, or on the fixture server over a throwaway tree under the data dir that the
  * real scanner reads with HOME pointed at it, so `sw skills` and the layouts run against real files there too.
  */
-function skillsDb(config: Config, log: (line: string) => void, broadcast: Broadcast, skills: Skills, review: SkillsReview): { db: SkillsDb; skills: Skills } {
+function skillsDb(config: Config, log: (line: string) => void, broadcast: Broadcast, skills: Skills, review: SkillsReview): { db: SkillsDb; skills: Skills; firstIngest?: () => Promise<void> | undefined } {
   const piHost = join(config.home, ".local/share/pi-host/current/legacy/prime/user-history/src/chat-brief.ts");
   const file = join(config.dataDir, "chat.sqlite");
   if (!config.skillsReview.fixture) {
@@ -181,17 +181,22 @@ function skillsDb(config: Config, log: (line: string) => void, broadcast: Broadc
     db.viewsOffThread = true;
     // The live inventory's ingest runs in a worker thread (SkillsDb.ingestOffThread); the fixture's small one stays inline for the specs.
     // After each ingest the server carries out the verdicts the rules mark auto (SkillsDb.autoAct), once per scan.
-    const ingest = (json: unknown) => void db.ingestOffThread(json).then(() => db.autoAct()).catch(error => log(`skills: the ingest failed: ${error instanceof Error ? error.message : String(error)}`));
     // A large inventory is parsed off this thread and has no parsed copy here, so the worker reads the file (Skills.parseOffThread).
     const failed = (error: unknown) => log(`skills: the ingest failed: ${error instanceof Error ? error.message : String(error)}`);
+    let first: Promise<void> | undefined;
+    const track = (run: Promise<unknown>) => {
+      const ended = run.then(() => undefined, failed);
+      first ??= ended;
+    };
+    const ingest = (json: unknown) => track(db.ingestOffThread(json).then(() => db.autoAct()));
     let ingested: string | undefined;
     const ingestFile = (path: string, stamp: string) => {
       if (stamp === ingested) return;
       ingested = stamp;
-      void db.ingestFileOffThread(path).then(() => db.autoAct()).catch(failed);
+      track(db.ingestFileOffThread(path).then(() => db.autoAct()));
     };
     skills.attach({ ingest: once(ingest), ingestFile, overlay: rows => db.overlay(rows), lastAttempt: () => db.lastAttempt(), installPaths: () => db.installPaths() }, true);
-    return { db, skills };
+    return { db, skills, firstIngest: () => first };
   }
   const root = join(config.dataDir, "skills-db");
   const setFile = join(config.skillsReview.dir, "sets", "skills-db.json");
@@ -220,8 +225,11 @@ function once(ingest: (json: unknown) => void): (json: unknown) => void {
   };
 }
 
-/** The skills scanner, review and DB that the routes use, and `ready`, which settles once the first inventory read and its ingest ended. */
-export type SkillsParts = { skills: Skills; review: SkillsReview; db: { db: SkillsDb; skills: Skills }; ready: Promise<void> };
+/**
+ * The skills scanner, review and DB that the routes use; `ready`, which settles once the first inventory read ended; and `ingested`, which
+ * settles once that inventory's ingest into chat.sqlite ended too, or with `ready` when it started none.
+ */
+export type SkillsParts = { skills: Skills; review: SkillsReview; db: { db: SkillsDb; skills: Skills }; ready: Promise<void>; ingested: Promise<void> };
 
 /**
  * Builds the skills parts apart from the App, so the first ingest runs before the server takes the port. On a copy of the live data on 11-22
@@ -271,7 +279,8 @@ export function skillsParts(config: Config, log: (line: string) => void, app: ()
     .catch(error => log(`skills: the first answer was not made ahead: ${error instanceof Error ? error.message : String(error)}`));
   db.db.onChange = warm;
   void ready.then(warm);
-  return { skills, review, db, ready };
+  const ingested = ready.then(() => db.firstIngest?.());
+  return { skills, review, db, ready, ingested };
 }
 
 export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageList(new WikiEngine(app.config.wikiEngine))): Route[] {
@@ -714,14 +723,19 @@ export const WRITE_WAIT_MS = 30_000;
 /** How long the server keeps an idle keep-alive connection open; see `serve`. */
 export const KEEP_ALIVE_MS = 100_000;
 
-/** `wikiPages` is the Wiki view's list, which main.ts reads while the server it follows still serves, so a release's first open finds it. */
-export function serve(app: App, parts: SkillsParts = skillsParts(app.config, app.log, () => app), wikiPages?: WikiPageList): Server {
+/**
+ * `wikiPages` is the Wiki view's list, which main.ts reads while the server it follows still serves, so a release's first open finds it.
+ * `profiler` names the code in each loop stall. Its first start logs every compiled function and held the loop 312 ms on a copy of the
+ * live data on 11-29 (450 to 800 ms in the live starts' "routes" that day), so main.ts starts it before a successor's predecessor stops.
+ */
+export function serve(app: App, parts: SkillsParts = skillsParts(app.config, app.log, () => app), wikiPages?: WikiPageList,
+  profiler: StallProfiler | undefined = app.config.fixture ? undefined : new StallProfiler()): Server {
   const table = routes(app, parts, wikiPages);
   app.socketRead = (path, req) => readRoute(table, path, req);
   const requests = new RequestLog(join(app.config.dataDir, "requests"), app.log);
   // A profiler samples the loop every 20 ms, so each stall line names the code that held it; pi-host measured 0.3 s of CPU a minute for it
   // (stall-profile.ts). The fixture and the tests run without it.
-  const stalls = new LoopStalls(app.config.fixture ? undefined : new StallProfiler());
+  const stalls = new LoopStalls(profiler);
   // A line a minute of what the process holds, beside the request log (heap-report.ts); the fixture and the tests write none.
   const memory = app.config.fixture ? undefined : new MemoryLog(join(app.config.dataDir, "requests"), app.log);
   if (memory) void memory.write();

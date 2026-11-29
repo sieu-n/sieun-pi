@@ -218,12 +218,25 @@ export class Threads {
     return this.refreshing;
   }
 
-  async stop(): Promise<void> {
+  /**
+   * Ends the poll and every watch, and saves the thread list. The unwatches go out together and the stop waits for none of them. A stop
+   * that awaited each in turn took one relay round trip per watched conversation while a hand-over's calls waited in the socket's queue,
+   * and a successor's relay counted 114 watches in its first 10 s on 11-29. pi-host drops a connection's watches when it closes. Returns
+   * how many conversations were watched.
+   */
+  stop(): number {
     clearInterval(this.timer);
-    for (const live of this.live.values()) await live.stop?.().catch(() => undefined);
+    this.stopped = true;
+    const watched = [...this.live.values()];
+    this.live.clear();
+    for (const live of watched) void live.stop?.().catch(() => undefined);
     this.saveListCache(true);
     this.tails.stop();
+    return watched.length;
   }
+
+  /** Set by `stop`: a watch event that comes after it changes nothing. */
+  private stopped = false;
 
   /**
    * Saves the thread list the next server starts on (`start`), with every thread this one knows, one made since the last list read too.
@@ -1157,6 +1170,7 @@ export class Threads {
   }
 
   private onEvent(id: ConversationId, live: LiveConversation, event: DurableEvent): void {
+    if (this.stopped) return;
     if (event.type === "doc") {
       this.onDoc(live.thread, event.name, event.value);
       return;

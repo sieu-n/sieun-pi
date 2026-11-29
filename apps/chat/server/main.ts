@@ -18,11 +18,14 @@ import { drain, lingerForwarding, serve, skillsParts, windDown, WRITE_WAIT_MS } 
 import { seedFixture } from "./fixture/seed.ts";
 import { warmPrompts } from "./agent-prompt.ts";
 import { HeapSampler } from "./heap-report.ts";
+import { StallProfiler } from "../../../packages/pi-host/src/stall-profile.ts";
 import { WikiEngine } from "./wiki/engine.ts";
 import { WikiPageList } from "./wiki/pages.ts";
 import { boostBeforeStop, DataLock, handOverOnHangup, keepUnitEnv, listening, reclaimMain, startWatchdog, systemdEnv, takeFromStray, tellSystemd } from "./handoff.ts";
 
 const loadedMs = Math.round(performance.now());
+/** How long a successor waits for its first skills ingest before the running server stops (a hand-over's whole load gets LOAD_MS, 60 s). */
+const INGEST_WAIT_MS = 20_000;
 const config = readConfig();
 // The heap sampler starts before the app reads its state, so what the state holds is in its samples (heap-report.ts).
 const heapSampler = config.fixture ? undefined : new HeapSampler();
@@ -34,12 +37,18 @@ process.on("exit", () => {
   flushSync();
 });
 let app: App | undefined;
-let stopping: Promise<void> | undefined;
-const stopApp = () => (stopping ??= app ? app.stop().catch(() => undefined) : Promise.resolve());
-/** A hand-over's stop: the app keeps its pi-host client for the reads it still finishes, and every later write is dropped before the lock moves. */
-const handOverStop = async () => {
-  await (stopping ??= app ? app.stop({ keepHost: true }).catch(() => undefined) : Promise.resolve());
+let stopping: Promise<string | undefined> | undefined;
+const stopApp = () => (stopping ??= app ? app.stop().catch(() => undefined) : Promise.resolve(undefined));
+/**
+ * A hand-over's stop: the app keeps its pi-host client for the reads it still finishes, and every later write is dropped before the lock
+ * moves. Returns the time of each step of the app's stop.
+ */
+const handOverStop = async (): Promise<string | undefined> => {
+  // The successor runs the skills scans from now on; a scan here would ingest into chat.sqlite beside it.
+  skills.skills.stop();
+  const steps = await (stopping ??= app ? app.stop({ keepHost: true }).catch(() => undefined) : Promise.resolve(undefined));
   seal("this server handed the data dir to its successor");
+  return steps;
 };
 let server: ReturnType<typeof serve> | undefined;
 const shutdown = async () => {
@@ -72,7 +81,15 @@ if (!config.fixture) void wikiPages.get("").catch(() => undefined);
 const storeUsage = storeUsageOf(config, log);
 void storeUsage?.prepare();
 await skills.ready;
+// A successor lets its first ingest end before the running server stops: on 11-29 at 14:34Z one held chat.sqlite's write lock 2,756 ms
+// while the running server's stop waited for it to commit its last writes, so calls waited in the socket's queue 2,897 ms. A fresh start
+// listens first and ingests behind it. The bound only ends a wait for an ingest that hangs.
+if (port.predecessor) await Promise.race([skills.ingested, new Promise(resolve => setTimeout(resolve, INGEST_WAIT_MS).unref())]);
 const skillsMs = Math.round(performance.now() - skillsAt);
+// The stall profiler's first start holds the loop 0.3 to 0.8 s (http.ts `serve`); a successor takes it while the old server still serves.
+const profilerAt = performance.now();
+const stallProfiler = config.fixture ? undefined : new StallProfiler();
+const profilerMs = Math.round(performance.now() - profilerAt);
 // A successor reads the data dir only once the server it follows stopped and wrote its files (server/handoff.ts).
 // systemd's ExecReload sends SIGHUP to the main process, which a successor is from its MAINPID= on; until it serves, a reload is left out.
 const earlyHangup = () => log("handoff: a reload came before this process took the port; it is left out");
@@ -119,13 +136,13 @@ const started = await app.start({ loops: false });
 // A fixture server fills its own search index at once, so its first search does not wait for it.
 if (config.fixture) void app.searchEngine.start().catch(() => undefined);
 const servedAt = performance.now();
-const http = (server = serve(app, skills, wikiPages));
+const http = (server = serve(app, skills, wikiPages, stallProfiler));
 warmPrompts(app);
 const routesMs = Math.round(performance.now() - servedAt);
 const fd = port.fd;
 await new Promise<void>(resolve => (fd === null ? http.listen(config.port, config.listen, resolve) : http.listen({ fd }, resolve)));
 log(`apps/chat on http://${config.listen}:${config.port}${fd === null ? "" : ` through fd ${fd}`} (${config.fixture ? "fixture" : `pi-host ${config.socket}`}, data ${config.dataDir}); ` +
-  `modules ${loadedMs} ms, skills ${skillsMs} ms${port.predecessor ? `, main process and core scope ${boostMs} ms, the old server's stop ${waitedMs} ms` : ""}, state and start ${Math.round(performance.now() - startAt)} ms (state read ${builtMs} ms, ${started}, routes ${routesMs} ms)`);
+  `modules ${loadedMs} ms, skills ${skillsMs} ms, stall profiler ${profilerMs} ms${port.predecessor ? `, main process and core scope ${boostMs} ms, the old server's stop ${waitedMs} ms` : ""}, state and start ${Math.round(performance.now() - startAt)} ms (state read ${builtMs} ms, ${started}, routes ${routesMs} ms)`);
 // The loops start once the queued calls had their answers, and after cpu-protect.py's next 2 s pass (INTERVAL_S) moved this process into the
 // unit's core scope, where their scan of every room's posts runs at its weight.
 setTimeout(() => { if (!stopping) log(`loops: started in ${app!.startLoops()} ms`); }, 2000);
