@@ -83,7 +83,9 @@
     const set = (emoji: string | null) =>
       void api
         .updateRoom(row.id, { emoji })
-        .then(() => openTestRoom.row?.id === row.id && openTestRoom.load(row.id, true))
+        .then(async () => {
+          if (openTestRoom.row?.id === row.id) await openTestRoom.load(row.id, true);
+        })
         .catch(() => toast.error(`Could not change the emoji of #${row.name}`));
     iconPick = { anchor, label: `Emoji for #${row.name}`, ...(row.emoji ? { emoji: row.emoji } : {}), set };
   }
