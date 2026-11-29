@@ -214,6 +214,8 @@ interface Start { kernel: Kernel; restarted: boolean; restore?: RestoreResult; s
 class Slot {
   kernel: Kernel | undefined;
   starting: Promise<Start> | undefined;
+  /** Ends a start that still waits for its relay's socket, which an archive does (`endKernels`). */
+  startAbort: AbortController | undefined;
   /** A free in flight. A start waits for it, because the old relay listens on the socket the new kernel would attach to until it ends. */
   freeing: Promise<void> | undefined;
   /** The ipython call running now, for host requests that need its model catalog, and the children its cell spawned. */
@@ -397,7 +399,12 @@ export class DurableRlm {
   private async ensure(slot: Slot, depth: number, progress: (text: string) => void): Promise<Start> {
     while (slot.freeing) await slot.freeing;
     if (slot.kernel?.alive && !slot.starting) return { kernel: slot.kernel, restarted: false };
-    slot.starting ??= this.start(slot, depth, progress).finally(() => (slot.starting = undefined));
+    const began = Date.now();
+    // host.log's "kernel start failed" and "kernel start slow" lines are what apps/chat scripts/duties/kernel-starts.ts counts.
+    slot.starting ??= this.start(slot, depth, progress).catch(error => {
+      if (!slot.startAbort?.signal.aborted) this.log(`${slot.session}: kernel start failed after ${Math.round((Date.now() - began) / 1000)} s: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`);
+      throw error;
+    }).finally(() => (slot.starting = undefined));
     return slot.starting;
   }
 
@@ -438,13 +445,19 @@ export class DurableRlm {
     const cwd = slot.thread.cwd;
     let kernel: Kernel | undefined;
     slot.jobs.clear();
+    const abort = new AbortController();
+    slot.startAbort = abort;
+    const onSlowStart = (line: string): void => {
+      progress(`Starting Python kernel: ${line}`);
+      this.log(`${slot.session}: kernel start slow: ${line}`);
+    };
     kernel = await Kernel.relay({
       python, cwd, env, stderrLogPath: join(slot.artifactDir, "kernel-stderr.log"),
       onHostRequest: request => track(request.type, harnessSessionOf(slot.thread.id, slot.conversation), () => this.hostRequest(slot, request)),
       onDisplay: data => this.onBashActivity(slot, data[BASH_ACTIVITY]),
       interruptGraceMs: Number(process.env.PI_RLM_INTERRUPT_GRACE_MS ?? 3000),
       onExit: () => { if (slot.kernel === kernel) slot.kernel = undefined; this.wake(slot); },
-    }, { ...paths, wakeSession: "" }, true);
+    }, { ...paths, wakeSession: "", onSlowStart, signal: abort.signal }, true);
     if (!kernel) throw new Error(`the kernel relay for ${slot.session} did not start`);
     await kernel.ready;
     const marker = join(slot.artifactDir, MARKER);
@@ -1049,6 +1062,7 @@ export class DurableRlm {
   private async endKernels(threadId: string): Promise<void> {
     const slots = [...this.slots.entries()].filter(([key]) => key.startsWith(`${threadId}:`));
     await Promise.all(slots.map(async ([key, slot]) => {
+      if (slot.starting) slot.startAbort?.abort();
       await slot.starting?.catch(() => undefined);
       slot.notices.clear();
       await this.free(slot, 5_000);

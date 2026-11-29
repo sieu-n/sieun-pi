@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, mkdirSync, openSync, closeSync } from "node:fs";
+import { appendFileSync, mkdirSync, openSync, closeSync, readFileSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -118,9 +118,20 @@ export interface RelayOptions {
   wakeSession: string;
   /** The systemd unit name for the relay's scope, when systemd-run is there. */
   unit: string;
+  /** Gets a line that says what the start waits on, once per `startTargetMs` the relay's socket stays closed (`startRelay`). */
+  onSlowStart?(line: string): void;
+  /** How long a relay start should take, default `RELAY_START_TARGET_MS`. Past it the start is flagged and goes on. */
+  startTargetMs?: number;
+  /** Ends a start that still waits for its relay: the starter is killed and the start throws. */
+  signal?: AbortSignal;
 }
 
 const STDERR_TAIL = 16_384;
+/**
+ * The target of a relay start. On us-metal02 4,081 relay scopes of 11-26 to 11-29 started a median 0.13 s after pi-host asked, 2.4 s at p99
+ * (the journal's `Started pi-rlm-kernel-*` lines against the time in each unit name).
+ */
+export const RELAY_START_TARGET_MS = 30_000;
 const READY_TIMEOUT_MS = 120_000;
 const RELAY_SCRIPT = resolve(import.meta.dirname, "..", "..", "relay", "kernel_relay.py");
 
@@ -180,10 +191,34 @@ async function hasSystemdRun(): Promise<boolean> {
   });
 }
 
+/** What a relay start that has no socket yet waits on: `systemd-run` until the user manager started its scope, then the relay it became. */
+function waitsOn(pid: number | undefined, relay: RelayOptions): string {
+  let comm = "";
+  try {
+    comm = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+  } catch {}
+  return comm === "systemd-run"
+    ? `systemd-run (pid ${pid}) waits for the systemd user manager to start ${relay.unit}.scope; \`systemctl --user list-jobs\` shows what is queued`
+    : `the relay process (pid ${pid}) has not opened it; see ${relay.logPath}`;
+}
+
+function logTail(path: string): string {
+  try {
+    return readFileSync(path, "utf8").slice(-2000).trim() || "(empty)";
+  } catch {
+    return "(unreadable)";
+  }
+}
+
 /**
  * Starts `kernel_relay.py` outside this process's cgroup and session, so stopping pi-host leaves the kernel running, and returns the
  * first connection to it. Under load a probe connection closed and a second one made after the kernel printed `ready` read as a
  * reattach, so the session skipped its bootstrap cell.
+ *
+ * The start waits for the socket as long as its starter lives, and throws at once when the starter ended without one. On 11-29
+ * 17:03-17:05Z the systemd user manager on us-metal02 started no unit for 118 s, and this start gave up after 30 s while its `systemd-run`
+ * still waited: 5 sessions got "did not open ... within 30 s", the next cell of 4 of them started a second `systemd-run`, and both relays
+ * came up at 17:05:17Z on one socket path. A start past `startTargetMs` now says what it waits on (`onSlowStart`) and goes on.
  */
 async function startRelay(options: KernelOptions, relay: RelayOptions): Promise<Socket> {
   mkdirSync(dirname(relay.socket), { recursive: true, mode: 0o700 });
@@ -192,17 +227,28 @@ async function startRelay(options: KernelOptions, relay: RelayOptions): Promise<
   const viaSystemd = await hasSystemdRun();
   const [cmd, ...args] = viaSystemd ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${relay.unit}`, ...argv] : argv;
   const child = spawn(cmd!, args, { cwd: options.cwd, env: options.env, stdio: ["ignore", log, log], detached: true });
-  child.on("error", () => {});
+  const starter: { ended?: string } = {};
+  child.on("error", error => (starter.ended = `did not start: ${error.message}`));
+  child.on("exit", (code, signal) => (starter.ended = `exited (code ${code}, signal ${signal})`));
   child.unref();
   closeSync(log);
-  const deadline = Date.now() + 30_000;
+  const target = relay.startTargetMs ?? RELAY_START_TARGET_MS;
+  const began = Date.now();
+  let flagAt = began + target;
   for (;;) {
     try {
       return await connect(relay.socket);
-    } catch {
-      if (Date.now() > deadline) throw new Error(`the kernel relay did not open ${relay.socket} within 30 s; see ${relay.logPath}`);
-      await new Promise(r => setTimeout(r, 50));
+    } catch {}
+    if (starter.ended) throw new Error(`the kernel relay ${starter.ended} before it opened ${relay.socket}; ${relay.logPath} ends:\n${logTail(relay.logPath)}`);
+    if (relay.signal?.aborted) {
+      child.kill("SIGKILL");
+      throw new Error(`the kernel relay start was ended before it opened ${relay.socket}`);
     }
+    if (Date.now() >= flagAt) {
+      flagAt += target;
+      relay.onSlowStart?.(`${Math.round((Date.now() - began) / 1000)} s without the kernel relay's socket ${relay.socket}, past the ${Math.round(target / 1000)} s target: ${waitsOn(child.pid, relay)}`);
+    }
+    await new Promise(r => setTimeout(r, 50));
   }
 }
 
