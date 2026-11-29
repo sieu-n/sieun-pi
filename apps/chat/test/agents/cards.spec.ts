@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { agentPage, agentsFilter, agentsSidebar, card, grid, listAgents, listJobs, newAgentButton, openAgents, roomOf, type Agent } from "./helpers.ts";
+import { agentPage, agentsFilter, agentsSidebar, archiveAgent, card, grid, listAgents, listJobs, newAgentButton, openAgents, roomOf, uniqueName, type Agent } from "./helpers.ts";
 
 // Chrome drops in-flight dev-server loads with ERR_NETWORK_CHANGED when the box's interfaces change, so one rerun covers that.
 test.describe.configure({ retries: 1 });
@@ -25,11 +25,15 @@ test("Your agents shows one card per registered agent with its name, model and s
   }
 });
 
-test("a job has no card of its own and counts on the card of the agent it works for", async ({ page, request }) => {
-  const [agents, jobs] = await Promise.all([listAgents(request), listJobs(request)]);
-  test.skip(!agents.length, "no agents on this server");
+test("a job has no card of its own and counts on the card of the agent it works for", async ({ page }) => {
+  // The cards and their counts are checked against the hello the page itself got, with later changes held back. Lists read over HTTP
+  // before the load named an agent another spec archived before the grid showed: 5 cards expected and 4 shown in 2 of 3 folder runs on
+  // 11-30 (~/work/p445-agents-reds/runs/pre-1.log).
+  const live = await ownGrid(page);
   await openAgents(page);
-  await expect(grid(page).getByRole("gridcell")).toHaveCount(agents.length);
+  const [agents, jobs] = (await Promise.all([live.agents, live.jobs])) as unknown as [Agent[], Agent[]];
+  test.skip(!agents.length, "no agents on this server");
+  await heldOrder(page, live.agents);
   await expect(page.getByRole("tab", { name: /Jobs/ })).toHaveCount(0);
   for (const job of jobs) await expect(card(page, job)).toHaveCount(0);
   for (const agent of agents) {
@@ -56,11 +60,15 @@ test("a card's jobs line sits under its status and fits a 192 px card at four-di
   expect(await line.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
-test("the grid has Buzz's measures: a 768 px column, 192 px tracks, 244 px cards with a 24 px radius", async ({ page, request }) => {
-  const chats = await listAgents(request);
-  test.skip(!chats.length, "no agents on this server");
+test("the grid has Buzz's measures: a 768 px column, 192 px tracks, 244 px cards with a 24 px radius", async ({ page }) => {
+  // Any card has the measures, so the test takes the first of the hello's cards and holds the grid: the newest agent of a list read
+  // before the load may be one another spec archives before the grid shows, and a card that leaves the grid has no box
+  // (~/work/p445-agents-reds/singles/p445s-folder-1.log).
+  const live = await ownGrid(page);
   await openAgents(page);
-  const first = card(page, chats[0]!);
+  const ids = await heldOrder(page, live.agents);
+  test.skip(!ids.length, "no agents on this server");
+  const first = card(page, { id: ids[0]! });
   const box = (await first.boundingBox())!;
   expect(box.height).toBeGreaterThanOrEqual(244);
   expect(box.width).toBeGreaterThanOrEqual(192);
@@ -71,23 +79,28 @@ test("the grid has Buzz's measures: a 768 px column, 192 px tracks, 244 px cards
 });
 
 test("a card opens the agent's page in place of the grid, and Message opens an agent's DM or a job's pane beside its agent's DM", async ({ page, request }) => {
-  const [agents, jobs] = await Promise.all([listAgents(request), listJobs(request)]);
-  const chat = agents[0];
-  test.skip(!chat, "no agents on this server");
-  await openAgents(page);
-  await card(page, chat!).click({ position: { x: 40, y: 120 } });
-  await expect(page).toHaveURL(new RegExp(`#/agents/${chat!.id}$`));
-  await expect(agentPage(page)).toHaveAttribute("data-agent-id", chat!.id);
-  await expect(grid(page)).toHaveCount(0);
-  await expect(page.getByTestId("side-panel")).toHaveCount(0);
-  await agentPage(page).getByRole("button", { name: "Message" }).click();
-  await expect(page).toHaveURL(new RegExp(`#/c/${roomOf(chat!.id)}$`));
-  const job = jobs.find((entry) => entry.agent);
-  if (!job) return;
-  await page.goto(`/#/agents/${encodeURIComponent(job.id)}`);
-  await expect(agentPage(page)).toHaveAttribute("data-agent-id", job.id, { timeout: 20_000 });
-  await agentPage(page).getByRole("button", { name: "Message" }).click();
-  await expect(page).toHaveURL(new RegExp(`#/c/${roomOf(job.agent!.id)}\\?thread=${encodeURIComponent(job.id)}$`));
+  // The card is of an agent of the test's own, which the grid lists: the newest agent of a list read before the load may be one another
+  // spec archives before the test clicks its card.
+  const chat = (await (await request.post("/api/agents", { data: { name: uniqueName("card opens") } })).json()) as Agent;
+  try {
+    const jobs = await listJobs(request);
+    await openAgents(page);
+    await card(page, chat).click({ position: { x: 40, y: 120 } });
+    await expect(page).toHaveURL(new RegExp(`#/agents/${chat.id}$`));
+    await expect(agentPage(page)).toHaveAttribute("data-agent-id", chat.id);
+    await expect(grid(page)).toHaveCount(0);
+    await expect(page.getByTestId("side-panel")).toHaveCount(0);
+    await agentPage(page).getByRole("button", { name: "Message" }).click();
+    await expect(page).toHaveURL(new RegExp(`#/c/${roomOf(chat.id)}$`));
+    const job = jobs.find((entry) => entry.agent);
+    if (!job) return;
+    await page.goto(`/#/agents/${encodeURIComponent(job.id)}`);
+    await expect(agentPage(page)).toHaveAttribute("data-agent-id", job.id, { timeout: 20_000 });
+    await agentPage(page).getByRole("button", { name: "Message" }).click();
+    await expect(page).toHaveURL(new RegExp(`#/c/${roomOf(job.agent!.id)}\\?thread=${encodeURIComponent(job.id)}$`));
+  } finally {
+    await archiveAgent(request, chat.id);
+  }
 });
 
 test("the ... button and a right click open the same menu, with Stop only while working", async ({ page }) => {
@@ -135,33 +148,53 @@ test("Stop sends the abort for that agent", async ({ page, request }) => {
 
 type Json = Record<string, unknown>;
 
+/** The server's events that change a card after the hello: an agent or a job that comes, changes or goes, and a run's status. */
+const HELD = new Set(["agent", "agent_removed", "job", "job_removed", "status"]);
+
 /**
- * Proxies /api/live and, from its hello on, holds back the server's `agent`, `agent_removed` and `status` events, so the grid keeps the
- * hello's cards in their order and state while a test works it. Other specs make and archive agents on the shared fixture server meanwhile: on 11-30 one
+ * Proxies /api/live and, from its hello on, holds back the server's events that change a card, so the grid keeps the hello's cards in
+ * their order and state while a test works it. Other specs make and archive agents on the shared fixture server meanwhile: on 11-30 one
  * landed before the card a test had moved to, and the card the test then read at that place was another one
- * (~/work/send-scroll-red/runs/folder-agents-4.log). `agents` are the hello's live agents, and `send` puts an event on the page's socket
- * as the server would.
+ * (~/work/send-scroll-red/runs/folder-agents-4.log). `agents` are the hello's live agents and `jobs` its live jobs, and `send` puts an
+ * event on the page's socket as the server would.
  */
-async function ownGrid(page: Page): Promise<{ agents: Promise<Json[]>; send: (event: Json) => void }> {
+async function ownGrid(page: Page): Promise<{ agents: Promise<Json[]>; jobs: Promise<Json[]>; send: (event: Json) => void }> {
   let socket: { send: (message: string) => void } | undefined;
-  let greeted!: (agents: Json[]) => void;
-  const agents = new Promise<Json[]>((resolve) => (greeted = resolve));
-  let first: Json[] | undefined;
+  /** The first hello as the server sent it, with the `list_part` messages a big one comes in (server/app.ts `helloMessages`). */
+  const first: string[] = [];
+  let whole!: (lists: { agents: Json[]; jobs: Json[] }) => void;
+  const lists = new Promise<{ agents: Json[]; jobs: Json[] }>((resolve) => (whole = resolve));
+  const live = (items: Json[]) => items.filter((item) => !item.archived);
+  const done = () => {
+    const [hello, ...parts] = first.map((message) => JSON.parse(message) as Json);
+    whole({ agents: live(hello!.agents as Json[]), jobs: live([hello!, ...parts].flatMap((part) => part.jobs as Json[])) });
+  };
   await page.routeWebSocket(/\/api\/live/, (ws) => {
     socket = ws;
     const server = ws.connectToServer();
+    /** How many `list_part` messages of this socket's hello are still to come, and whether that hello is the first one. */
+    let left = 0;
+    let own = false;
     server.onMessage((message) => {
       const event = JSON.parse(String(message)) as Json;
-      if (event.type === "agent" || event.type === "agent_removed" || event.type === "status") return;
-      if (event.type !== "hello") return ws.send(message);
-      // A socket that opens again gets a new hello, which carries the first one's agents.
-      first ??= event.agents as Json[];
-      ws.send(JSON.stringify({ ...event, agents: first }));
-      greeted(first.filter((agent) => !agent.archived));
+      if (HELD.has(event.type as string)) return;
+      if (event.type !== "hello" && !(event.type === "list_part" && left)) return ws.send(message);
+      if (event.type === "hello") {
+        left = (event.parts as number | undefined) ?? 0;
+        own = !first.length;
+      } else left -= 1;
+      if (own) {
+        first.push(String(message));
+        ws.send(message);
+        if (!left) done();
+      } else if (event.type === "hello") {
+        // A socket that opens again gets the first hello again, whole, so the page's lists stay the ones the test read.
+        void lists.then(() => first.forEach((kept) => ws.send(kept)));
+      }
     });
     ws.onMessage((message) => server.send(message));
   });
-  return { agents, send: (event) => socket!.send(JSON.stringify(event)) };
+  return { agents: lists.then((held) => held.agents), jobs: lists.then((held) => held.jobs), send: (event) => socket!.send(JSON.stringify(event)) };
 }
 
 /** The ids of the grid's cards in their order, once the grid shows the hello's agents. */
