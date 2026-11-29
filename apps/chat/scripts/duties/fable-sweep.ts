@@ -613,11 +613,13 @@ if (isMain(import.meta.url)) {
   const counts = (list: readonly Item[]) => KINDS.map(kind => [kind, list.filter(item => item.kind === kind).length] as const).filter(([, n]) => n);
   const unpostedLabel = "last sweep's findings not passed on";
   const newest = lastRuns[0];
+  const some = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
+  const unposted = report === "unposted" ? last!.fresh : 0;
   const lights: Light[] = [
     report === "waiting"
-      ? { label: unpostedLabel, value: `${last!.fresh}, its job still works`, target: "at most 0", color: "amber" }
-      : light(unpostedLabel, report === "unposted" ? last!.fresh : 0, "<=", 0),
-    { label: "items worth a look now", value: fresh.length, color: fresh.length ? "amber" : "green" },
+      ? { label: unpostedLabel, value: `${some(last!.fresh, "finding")}, its job still works`, target: "at most 0 findings", color: "amber" }
+      : { ...light(unpostedLabel, unposted, "<=", 0, " findings"), value: some(unposted, "finding") },
+    { label: "items worth a look now", value: some(fresh.length, "item"), color: fresh.length ? "amber" : "green" },
     ...newest ? [light("minutes since the sweep before", Math.round((now - newest.at) / MIN), "<=", 195, " min")] : [],
   ];
   const output = {

@@ -1,6 +1,6 @@
 {
  "name": "Everything at a glance",
- "text": "\"Fable auditor agent를 하나 만들고 싶어\" (owner, dm_agent-factory p68, 11-22, mwqwpszf)\n\"이게 main worker들은 opus가 되면 좋겠거든? 워낙 비용이 비싸니까\n얘는 그냥 다양한 분야에서 advisor가 됬으면 좋겠고, 일을 하는거보다 검토하고 나한테 말을 거는 용도였으면 좋겠어\n- 가끔 @로 occationally 멘션해서 조언 구하는 용도\n- 3-hourly로 모든 문제들을 전반적으로 훑어보고 문제가 될만한 부분/보고사항 제안사항 특이사항을 나한테 넘기는 식으로\ninteract하는걸 상상하긴함\" (owner, dm_agent-factory p72, 11-22, mwqwsgx9)\nEvery 3 hours look over all of sw factory and tell him in your DM what is a problem, worth reporting, a suggestion or unusual, and say nothing when nothing stands out.\nHe would check that each sweep's findings reached his DM. The helper lists every item with its link and what you need to judge it in the items file its output names, so judge from that one file.",
+ "text": "\"3-hourly로 모든 문제들을 전반적으로 훑어보고 문제가 될만한 부분/보고사항 제안사항 특이사항을 나한테 넘기는 식으로\" (owner, dm_agent-factory p72, 11-22, mwqwsgx9)\n\"then only tell me important shit (이런거 같이 감도를 tune해도 좋음)\" (owner, dm_fable-auditor p16, 11-24, mwtu8ihv)\nEvery 3 hours look over all of sw factory. Post in his DM only what meets the bar in your brief, tell each owning agent the rest, and post nothing when nothing meets it.\nHe would check that what the last sweep found reached his DM or its owning agent. Every item is in the items file the helper's output names, with its link.",
  "schedule": {
   "kind": "every",
   "minutes": 180
