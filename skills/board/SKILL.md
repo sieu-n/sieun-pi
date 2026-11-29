@@ -1,6 +1,6 @@
 ---
 name: board
-description: Read a browser chat's board, corrections and the log of outside sends from Python, set a kernel-free wake for a CI run, a time or a shell check, record the paths and units a job throws away, plus the chat_board op rules and a VP chat's rules for jobs, check-ins and git.
+description: Use before your first chat_board write of a turn, when you must wait for a CI run, a time or a shell check across a turn end, when a job makes a throwaway path or systemd unit, and when a chat starts a job, runs a check-in or commits. Reads a chat's board, the corrections ledger and the log of outside sends from Python, sets a kernel-free wake, and holds the chat_board op rules and a VP chat's rules for jobs, check-ins and git.
 ---
 
 # Board
