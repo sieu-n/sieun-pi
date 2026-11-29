@@ -1,36 +1,51 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { uniqueName } from "./helpers.ts";
+import { expect, test as base } from "@playwright/test";
+import { archiveAgent, uniqueName } from "./helpers.ts";
 
-/** The AgentPrompt fields the spec reads; the full type is web/src/lib/api/types.ts. */
+/** The AgentPromptOutline and AgentPrompt fields the spec reads; the full types are in web/src/lib/api/types.ts. */
+interface Outline {
+  kinds: { kind: "work" | "comm" | "job"; sections: { key: string; chars: number; message?: true }[] }[];
+}
 interface Prompt {
-  kinds: { kind: "work" | "comm" | "job"; conversation: number; sections: { key: string; text: string; message?: true }[] }[];
+  kinds: { kind: "work" | "comm" | "job"; sections: { key: string; text: string }[] }[];
 }
 
-test("the Prompt tab shows each thread kind's whole prompt with its size, folded sections, their text and copy", async ({ page, request }) => {
-  // The spec owns its agent: other specs move a shared agent's project folder mid-run, which changes its prompt between two reads.
-  const created = await request.post("/api/agents", { data: { name: uniqueName("prompt"), test: true } });
-  expect(created.ok()).toBeTruthy();
-  const agent = (await created.json()) as { id: string };
-  try {
-    await checkPrompt(page, request, agent.id);
-  } finally {
-    await request.patch(`/api/c/${encodeURIComponent(agent.id)}`, { data: { archived: true } });
-  }
+/**
+ * The spec owns its agent: other specs move a shared agent's project folder mid-run, which changes its prompt. A fixture archives it,
+ * because a `finally` in the test body ran only after a test timeout had closed the request context, and its error replaced the test's own.
+ */
+const test = base.extend<{ agent: { id: string } }>({
+  agent: async ({ request }, use) => {
+    const created = await request.post("/api/agents", { data: { name: uniqueName("prompt"), test: true } });
+    expect(created.ok()).toBeTruthy();
+    const agent = (await created.json()) as { id: string };
+    await use(agent);
+    await archiveAgent(request, agent.id);
+  },
 });
 
-async function checkPrompt(page: Page, request: APIRequestContext, id: string) {
-  const response = await request.get(`/api/agents/${encodeURIComponent(id)}/prompt`);
-  expect(response.ok()).toBeTruthy();
-  const prompt = (await response.json()) as Prompt;
-  expect(prompt.kinds.map((k) => k.kind)[0]).toBe("work");
+test("the Prompt tab shows each thread kind's whole prompt with its size, folded sections, their text and copy", async ({ page, request, agent }) => {
+  // A fresh server's first prompt read starts its builder, a child process (agent-prompt.ts `Builder`): that read took 13.6 s and over
+  // 20.9 s at box load 184 to 439 on 11-29, where the other runs took 4 to 13 s in all. knowledge.spec.ts gives the same start 90 s.
+  test.setTimeout(90_000);
+  const path = `/api/agents/${encodeURIComponent(agent.id)}/prompt`;
+  const kinds = async () => ((await (await request.get(`${path}/outline`)).json()) as Outline).kinds.map((k) => k.kind);
+  await kinds();
+  // POST /api/agents answers before the agent's DM comm thread is made: one thread list read and a pass later (app.ts `ensureComms`), 14 ms
+  // alone and 343 to 1,314 ms in a folder run on 11-29, and a prompt built before it has no comm kind. Each outline read builds, so the
+  // poll sees the thread once it is there.
+  await expect.poll(kinds).toEqual(["work", "comm", "job"]);
 
-  await page.goto(`/#/agents/${encodeURIComponent(id)}?section=prompt`);
+  // The tab is checked against the outline the page itself read: every outline read builds again, so a read of the spec's own may be
+  // another build, with other sizes, than the one the page draws.
+  const outlineRead = page.waitForResponse((r) => new URL(r.url()).pathname === `${path}/outline` && r.ok());
+  await page.goto(`/#/agents/${encodeURIComponent(agent.id)}?section=prompt`);
+  const outline = (await (await outlineRead).json()) as Outline;
+  expect(outline.kinds.map((k) => k.kind)).toEqual(["work", "comm", "job"]);
   const panel = page.getByTestId("agent-config").getByRole("tabpanel");
-  for (const kind of prompt.kinds) {
+  for (const kind of outline.kinds) {
     const block = panel.locator(`section[data-kind="${kind.kind}"]`);
-    const size = kind.sections.reduce((n, s) => n + s.text.length, 0);
-    // The server builds the prompts in a child process, about 3 s alone and longer beside the other workers' fixture load.
-    await expect(block.locator(".kind-head")).toContainText(`${size.toLocaleString("en-US")} characters`, { timeout: 30_000 });
+    const size = kind.sections.reduce((n, s) => n + s.chars, 0);
+    await expect(block.locator(".kind-head")).toContainText(`${size.toLocaleString("en-US")} characters`);
     await expect(block.getByRole("button", { name: /^Copy the .* prompt$/ })).toBeVisible();
     // Each group (Prime's prompt, what pi-host adds, a root's digest) holds at most 6 sections, so every row shows with no Show all.
     await expect(block.locator("li.section")).toHaveCount(kind.sections.length);
@@ -38,13 +53,15 @@ async function checkPrompt(page: Page, request: APIRequestContext, id: string) {
 
   // A section opens to its text and source, and a root's digest says it goes in before each turn.
   const work = panel.locator('section[data-kind="work"]');
-  const first = prompt.kinds[0]!.sections[0]!;
+  const first = outline.kinds[0]!.sections[0]!;
   await work.locator(`li.section[data-key="${first.key}"]`).getByRole("button", { expanded: false }).click();
-  await expect(work.locator(`li.section[data-key="${first.key}"] pre`)).toContainText(first.text.slice(0, 60));
-  const digest = prompt.kinds[0]!.sections.find((s) => s.key === "harness");
+  // The whole answer is the newest build's, read with no new build (agent-prompt.ts `agentPromptAnswer`), so it holds the text the page reads.
+  const texts = (await (await request.get(path)).json()) as Prompt;
+  await expect(work.locator(`li.section[data-key="${first.key}"] pre`)).toContainText(texts.kinds[0]!.sections[0]!.text.slice(0, 60));
+  const digest = outline.kinds[0]!.sections.find((s) => s.key === "harness");
   if (digest?.message) {
     await expect(work.locator('p[data-group="turn"]')).toHaveText("Sent as a message before each turn's input");
     await expect(work.locator('li.section[data-key="harness"]')).toBeVisible();
   }
   await expect(panel.getByText(/^Built by pi-host /)).toBeVisible();
-}
+});
