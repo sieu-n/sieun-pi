@@ -162,9 +162,14 @@ export const skillsText = new KeptAnswer<ReadonlyMap<string, string>, { skills: 
 );
 
 /**
- * Reads the view, then the texts, ahead in the lane, so his first open of the page draws a kept answer: once the page is idle after each
- * hello of the live socket, and when Settings opens. Without it a fresh profile's first open waited on the whole view, 1,263 ms at a 200 ms
- * round trip in the p155 rig on 11-23 (runs/p179-default-tree-80271e3). A kept answer reads only its changes, a few bytes when none.
+ * Reads the view, then the texts, ahead in the lane, so his first open of the page draws a kept answer: once the page is idle after the
+ * first hello of the live socket, and when Settings opens. Without it a fresh profile's first open waited on the whole view, 1,263 ms at a
+ * 200 ms round trip in the p155 rig on 11-23 (runs/p179-default-tree-80271e3). A kept answer reads only its changes, a few bytes when none.
+ *
+ * A socket that opens again reads nothing ahead: an open of the page reads its answers again behind what it shows, and the open page reads
+ * them again at each hello itself (SkillsPage.svelte). Until 11-29 every hello read both ahead. The owner's page drops a socket whose pong
+ * takes over 1.5 s (live.svelte.ts), and between 19:57 and 22:01 KST that day it read each of the two 19 times, 5 times in the 3 min from
+ * 21:45, each after 230 to 4,890 ms on the network (~/work/p324-dup-reads/owner-recount-261129.json).
  */
 export function readSkillsAhead(): void {
   void skillsView.ahead().then(() => skillsText.ahead());
@@ -172,8 +177,10 @@ export function readSkillsAhead(): void {
 
 if (typeof window !== "undefined") {
   const idle = (run: () => void) => (typeof requestIdleCallback === "function" ? requestIdleCallback(run) : setTimeout(run));
-  live.on(event => {
-    if (event.type === "hello") idle(readSkillsAhead);
+  const off = live.on(event => {
+    if (event.type !== "hello") return;
+    off();
+    idle(readSkillsAhead);
   });
 }
 /** GET /api/skills/inventory, the scanner's inventory the `current` layout draws. */

@@ -94,3 +94,68 @@ test("a second open and a page load draw the kept inventory while its read is on
   await page.reload();
   await expect(page.getByTestId("skills-summary")).toContainText("skills", { timeout: 2500 });
 });
+
+/**
+ * Passes the page's live socket through to the server. The returned function closes the open socket, so the page opens a new one, and
+ * resolves once the new socket's hello reached the page.
+ */
+async function droppable(page: Page): Promise<() => Promise<void>> {
+  let close = () => {};
+  let hellos = 0;
+  await page.routeWebSocket(/\/api\/live/, ws => {
+    const server = ws.connectToServer();
+    close = () => void ws.close();
+    ws.onMessage(message => server.send(message));
+    server.onMessage(message => {
+      if (String(message).startsWith('{"type":"hello"')) hellos += 1;
+      ws.send(message);
+    });
+  });
+  return async () => {
+    await expect.poll(() => hellos, { timeout: 10_000 }).toBeGreaterThan(0);
+    const before = hellos;
+    close();
+    await expect.poll(() => hellos, { timeout: 10_000 }).toBeGreaterThan(before);
+  };
+}
+
+/** The Skills reads the page sent so far, by path. */
+function skillsReads(page: Page): () => Record<"view" | "text", number> {
+  const seen: string[] = [];
+  page.on("request", request => void seen.push(new URL(request.url()).pathname));
+  return () => ({ view: seen.filter(path => path === "/api/skills").length, text: seen.filter(path => path === "/api/skills/text").length });
+}
+
+test("a page that holds the Skills view reads it ahead once, however often its socket opens again and through a new post", async ({ page, request }) => {
+  const made = (await (await request.post("/api/rooms", { data: { name: `skills-kept-${Math.random().toString(36).slice(2, 8)}`, kind: "channel", test: true } })).json()) as { id: string };
+  const drop = await droppable(page);
+  const reads = skillsReads(page);
+  await page.goto("/");
+  await expect.poll(() => storedKeys(page), { timeout: 15_000 }).toEqual(["text", "view"]);
+  expect(reads()).toEqual({ view: 1, text: 1 });
+  // On 11-29 the owner's socket opened again 5 times in the 3 min from 21:45 KST, and each hello read both ahead again.
+  for (let i = 0; i < 3; i++) {
+    await drop();
+    await page.waitForTimeout(1000);
+  }
+  expect((await request.post(`/api/c/${made.id}/send`, { data: { text: "a new post", requestId: crypto.randomUUID() } })).ok()).toBe(true);
+  await page.waitForTimeout(1000);
+  expect(reads()).toEqual({ view: 1, text: 1 });
+  await request.patch(`/api/c/${made.id}`, { data: { archived: true } });
+});
+
+test("the open Skills page reads what it shows again once when its socket opens again", async ({ page }) => {
+  const drop = await droppable(page);
+  const reads = skillsReads(page);
+  await page.goto("/#/settings/skills");
+  await expect(page.getByTestId("tree-folder")).toBeVisible();
+  await expect.poll(() => storedKeys(page)).toEqual(["text", "view"]);
+  await page.waitForTimeout(1000);
+  const before = reads();
+  const refresh = page.waitForResponse(response => new URL(response.url()).pathname === "/api/skills", { timeout: 10_000 });
+  await drop();
+  expect(await (await refresh).json()).toMatchObject({ same: true });
+  await page.waitForTimeout(1000);
+  expect(reads()).toEqual({ view: before.view + 1, text: before.text + 1 });
+  await expect(page.getByTestId("tree-folder")).toBeVisible();
+});

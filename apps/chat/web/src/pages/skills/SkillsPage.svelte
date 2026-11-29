@@ -14,7 +14,8 @@
    * the inventory, for a switch to another layout. Both are kept (kept.svelte.ts), so an open draws the last answer at once and reads it
    * again behind. The descriptions come in their own read after the view (kept.svelte.ts `skillsText`): the tree draws from the view
    * alone, and a layout that shows descriptions draws once both came. The header's scan button starts a scan, and the `skills` live event
-   * says when it ends; the page reads the view again then, so every layout shows the new scan.
+   * says when it ends; the page reads the view again then, so every layout shows the new scan. A socket that opened again may have missed
+   * that event, so at its hello the page reads again what it shows, as every open panel does (lib/api/kept.svelte.ts `missed`).
    */
   let scanError = $state<string | null>(null);
   let scanState = $state<boolean | null>(null);
@@ -55,6 +56,10 @@
 
   $effect(() =>
     live.on(event => {
+      if (event.type === "hello" && live.opens > 1) {
+        const shown = untrack(() => drawsView) ? skillsView.read("shown").then(() => skillsText.read("shown")) : skillsInventory.read("shown");
+        return void shown.then(() => (scanState = null));
+      }
       if (event.type !== "skills") return;
       scanState = event.scan.running;
       if (event.scan.running) return;
