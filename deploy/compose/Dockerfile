@@ -43,5 +43,5 @@ COPY --chmod=a+rX . .
 COPY --from=web /app/apps/chat/web/dist apps/chat/web/dist
 # One folder holds the instance: HOME, so every home-relative default of apps/chat and pi-host (agent dir, chat data, agent folders,
 # kernel venvs) lands in the compose volume mounted here. Mode 1777, so the instance runs as any uid (compose.pool.yaml uses the box's).
-ENV HOME=/data/home LANG=C.UTF-8 PI_TELEMETRY=0 PI_SKIP_VERSION_CHECK=1
+ENV HOME=/data/home LANG=C.UTF-8 PI_SKIP_VERSION_CHECK=1
 RUN mkdir -p /data/home/workspace /data/run && chmod -R 1777 /data

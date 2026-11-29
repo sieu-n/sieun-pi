@@ -63,7 +63,6 @@ export function layout(home = homedir(), platform = process.platform) {
 export function serviceEnv(home, node, chatUrl) {
   return {
     PATH: [dirname(node), join(home, ".local/bin"), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
-    PI_TELEMETRY: "0",
     PI_SKIP_VERSION_CHECK: "1",
     SIEUN_CHAT_BACKEND: "pi-host",
     AGENT_CHAT_DATA_DIR: join(home, ".prime/agent/browser-chat-pi"),
