@@ -337,6 +337,11 @@ export class AgentStore {
     return this.lookup().byWorkThread.get(thread);
   }
 
+  /** An object that stays the same while the records, the rooms and the aliases do, as `lookup` reads them; a cache over them keys on it. */
+  get shape(): object {
+    return this.lookup();
+  }
+
   /**
    * Maps over the records and rooms, built again after each save and whenever the record or room list is another array or another length.
    * Each map keeps the first match, as the scans it replaced did. On 11-03 the scans took 3.5 s of the server's 15 s busy time in 100 s, as

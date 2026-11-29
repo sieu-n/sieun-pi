@@ -93,6 +93,8 @@ test("GET /api/debug/heap answers a caller on this box and is no endpoint for a 
   assert.ok(body.memory.rss > body.memory.heap && body.memory.heap > 0);
   assert.ok(body.byFrame.length <= 5 && Array.isArray(body.byOurs) && Array.isArray(body.byFile));
   assert.equal(body.sampleBytes, 64 * 1024);
+  // ?traceGc has V8 log its GCs for that long; the answer is the same report.
+  assert.equal((await s.send("GET", "/api/debug/heap?top=1&traceGc=1")).status, 200);
   const tailnet = await fetch(`${s.base}/api/debug/heap`, { headers: { "tailscale-user-login": "owner@example.com", "x-forwarded-for": "100.64.0.9" } });
   assert.equal(tailnet.status, 404, "a call from another node of the tailnet gets no heap report");
 });

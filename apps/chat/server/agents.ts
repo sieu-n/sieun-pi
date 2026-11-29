@@ -391,7 +391,12 @@ export class Agents {
    * The `agent.ref` each thread of each agent should hold: the work thread as "work", each root job thread aliased to it as "job", and each
    * comm thread as "comm".
    */
-  wantedRefs(): Map<string, AgentRef> {
+  wantedRefs(): ReadonlyMap<string, AgentRef> {
+    // Built once per change of the records, the rooms or the aliases (`AgentStore.shape`). Until 11-29 each sweep built it again, 2 s
+    // apart: with 1,919 agents and 5,325 refs on the box that and the sweep's turn per thread were 7 MB of the 19.5 MB a second the
+    // live server allocated with nobody on a page (GET /api/debug/heap?allocated=60, ~/work/p155-sweep/rig-split.md).
+    const shape = this.store.shape;
+    if (this.wanted?.shape === shape && this.wanted.agentsDir === this.config.agentsDir) return this.wanted.refs;
     const out = new Map<string, AgentRef>();
     for (const record of this.list()) {
       const dir = this.agentsDirOf(record);
@@ -399,8 +404,10 @@ export class Agents {
       for (const thread of this.jobThreads(record)) out.set(thread, agentRef(dir, record, "job"));
       for (const [room, thread] of Object.entries(record.comm ?? {})) out.set(thread, commRef(dir, record, room));
     }
+    this.wanted = { shape, agentsDir: this.config.agentsDir, refs: out };
     return out;
   }
+  private wanted?: { shape: object; agentsDir: string; refs: ReadonlyMap<string, AgentRef> };
 
   /**
    * Writes `agent.ref` into every thread of every agent that pi-host lists (`listed`) and does not hold it yet, one sweep at a time. A
@@ -410,7 +417,11 @@ export class Agents {
   sweepRefs(listed: (thread: string) => boolean = () => true): Promise<void> {
     if (!this.config.agentRefs) return Promise.resolve();
     this.sweeping ??= (async () => {
-      for (const [thread, ref] of this.wantedRefs()) if (listed(thread)) await this.putRef(thread, ref);
+      for (const [thread, ref] of this.wantedRefs()) {
+        // A thread that holds its ref, with no write on its way, takes no turn of the write queue: nearly every thread of every sweep.
+        if (!listed(thread) || (this.holds(thread, ref) && !this.refQueue.has(thread))) continue;
+        await this.putRef(thread, ref);
+      }
       this.keepRefs();
     })().finally(() => { this.sweeping = undefined; });
     this.startVerifying();

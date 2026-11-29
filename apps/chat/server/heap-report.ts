@@ -12,7 +12,7 @@ import { Session } from "node:inspector";
 import { findSourceMap, type SourceMapping } from "node:module";
 import { join } from "node:path";
 import { constants } from "node:perf_hooks";
-import { getHeapSpaceStatistics } from "node:v8";
+import { getHeapSpaceStatistics, setFlagsFromString } from "node:v8";
 
 const MB = 1024 * 1024;
 const mb = (bytes: number): number => Math.round(bytes / MB);
@@ -43,6 +43,18 @@ export function gcKind(kind: number | undefined, flags = 0): string {
     [constants.NODE_PERFORMANCE_GC_FLAGS_SYNCHRONOUS_PHANTOM_PROCESSING, "phantom"], [constants.NODE_PERFORMANCE_GC_FLAGS_SCHEDULE_IDLE, "idle"],
   ].flatMap(([bit, word]) => (flags & (bit as number) ? [word as string] : []));
   return said.length ? `${name}(${said.join("+")})` : name;
+}
+
+let tracing: NodeJS.Timeout | undefined;
+/**
+ * Has V8 print a line per GC to the server's log for `seconds`, with each pause's length, its reason and how much of a major GC ran
+ * in steps beside the program (`--trace-gc`). perf_hooks gives a pause's length and kind and not why it ran or why it was long.
+ */
+export function traceGc(seconds: number): void {
+  setFlagsFromString("--trace-gc");
+  clearTimeout(tracing);
+  tracing = setTimeout(() => setFlagsFromString("--no-trace-gc"), seconds * 1000);
+  tracing.unref();
 }
 
 /** A memory line stays this many days, as a request line does (request-log.ts `KEEP_DAYS`). */
@@ -122,6 +134,8 @@ function place(url: string): string {
  * V8's sampling heap profiler on this process, through an in-process inspector session as the stall profiler's (pi-host
  * stall-profile.ts): no port and no outside debugger. It keeps a sample only while the object it stands for is alive, so `top` answers
  * what holds the heap now, by the code that allocated it. Objects made before it started are not in it, so main.ts starts it first.
+ * V8 runs a major GC before it answers a profile ("sampling profiler" in `--trace-gc`), to drop the samples of dead objects: a read of
+ * GET /api/debug/heap paused the live server 166 ms on 11-29, so nothing reads it on a timer.
  */
 export class HeapSampler {
   private readonly session = new Session();

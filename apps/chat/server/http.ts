@@ -38,7 +38,7 @@ import { SkillsDb, SkillsRefused, SkillsStepFailed } from "./skills-db.ts";
 import { fixtureScanner, writeSkillsDbFixture } from "./skills-db-fixture.ts";
 import type { InstallBody } from "../web/src/lib/api/shared/skills.ts";
 import { type ClientVia, clientTimings, LoopStalls, queryOf, RequestLog } from "./request-log.ts";
-import { MemoryLog, memoryNow } from "./heap-report.ts";
+import { MemoryLog, memoryNow, traceGc } from "./heap-report.ts";
 import { StallProfiler } from "../../../packages/pi-host/src/stall-profile.ts";
 import { accountRoutes, PoolError } from "./accounts.ts";
 import { chatDbRoutes } from "./chat-db-routes.ts";
@@ -637,6 +637,9 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     route("GET", "/api/debug/heap", async (req, _p, q) => {
       if (viaOf(req) === "tailnet" || !app.heapSampler) throw new NotFound("No endpoint GET /api/debug/heap.");
       const top = Math.min(Math.max(Number(q.get("top")) || 30, 1), 200);
+      // ?traceGc=<seconds> has V8 log each GC with its reason for that long, 900 s at most (heap-report.ts `traceGc`).
+      const trace = Math.min(Math.max(Number(q.get("traceGc")) || 0, 0), 900);
+      if (trace) traceGc(trace);
       // ?allocated=<seconds> answers what was allocated in that window, alive or not, and starts the live view's samples again.
       const seconds = Math.min(Math.max(Number(q.get("allocated")) || 0, 0), 120);
       const holders = seconds ? await app.heapSampler.allocated(seconds, top) : await app.heapSampler.top(top);
