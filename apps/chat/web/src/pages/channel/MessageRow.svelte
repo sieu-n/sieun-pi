@@ -32,6 +32,7 @@
   import ForwardDialog from "./ForwardDialog.svelte";
   import PostEditor from "./PostEditor.svelte";
   import { setPin } from "./pins";
+  import { previewText } from "$pages/agents/agents-model";
   import { offlineText } from "$pages/agents/host-badge";
   import { avatarKind, avatarOf, deliveryText, isOwn, placeText, QUIET_TURN, runningTool } from "./present";
 
@@ -467,13 +468,14 @@
         </div>
       {/if}
       {#if replyTo?.kind === "message"}
-        <p class="reply-to" data-reply-to={replyTo.id} title={replyTo.text}>
-          <Icon name="reply" size={12} /><span class="reply-author">{replyTo.author.name}</span><span class="reply-text">{replyTo.text}</span>
+        {@const quoted = previewText(replyTo.text)}
+        <p class="reply-to" data-reply-to={replyTo.id} title={quoted}>
+          <Icon name="reply" size={12} /><span class="reply-author">{replyTo.author.name}</span><span class="reply-text">{quoted}</span>
         </p>
       {/if}
       {#if alsoIn === "channel" && message?.alsoInChannel}
         <button type="button" class="reply-to also-in" title="Open the thread" onclick={() => onthread(replyKey)} data-also-in="channel">
-          <Icon name="thread" size={12} /><span class="reply-author">replied to a thread:</span><span class="reply-text">{message.alsoInChannel.rootText || "a deleted message"}</span>
+          <Icon name="thread" size={12} /><span class="reply-author">replied to a thread:</span><span class="reply-text">{previewText(message.alsoInChannel.rootText) || "a deleted message"}</span>
         </button>
       {/if}
       {#if turn && sent}
@@ -982,13 +984,13 @@
     margin: 0 0 2px;
     padding-left: 8px;
     border-left: 2px solid var(--border-message-thread);
+    max-inline-size: 100%;
     font: var(--text-caption);
     letter-spacing: var(--tracking-caption);
     color: var(--text-metadata);
     white-space: nowrap;
   }
   .also-in {
-    max-inline-size: 100%;
     background: none;
     border-top: 0;
     border-right: 0;

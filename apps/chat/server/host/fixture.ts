@@ -3,7 +3,8 @@
  * and answers each input with a streamed reply, so pages see tool steps, jobs, Stop and status without pi-host.
  * A message that says "spawn" starts a job (a child conversation), "fail" ends the turn with an error, "slow" streams for a minute, and
  * "queue" waits two seconds in a fake turn queue (place 3 of 7, then 1 of 7) before it starts, "rich" answers with `richReply`, which uses
- * every format the chat renders, and "broken diagram" answers with a mermaid block that does not parse.
+ * every format the chat renders, and "broken diagram" answers with a mermaid block that does not parse. "reply to p3" sets the answer's
+ * `reply_to` to that post, as an agent that answers an older post than its turn's does.
  *
  * The agents answer as pi-host's agents do, through `send_message` (packages/pi-host/src/durable/send-message.ts): each message is one call
  * and its "Sent." result, the plain answer is two calls (one in a channel or Solo room, whose header opens `[#` or `[Solo "`), and a message
@@ -266,9 +267,10 @@ export class FixtureHost implements Host, UsageSums {
     const speaks = sends && !stopped && !failed && !quiet;
     if (speaks) {
       // Each message is its own call and result, a beat apart, so the page shows the first before the second is sent.
+      const replyTo = /\breply to (p\d+)\b/i.exec(text)?.[1];
       for (const [index, said] of messages.entries()) {
         const callId = `call_${randomUUID().slice(0, 8)}`;
-        this.append(thread, conversation, { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", id: callId, name: "send_message", arguments: { text: said } }], provider: "anthropic", model: "claude-opus-5-5", usage: USAGE(said.length / 4), stopReason: "toolUse", timestamp: this.now() }] });
+        this.append(thread, conversation, { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", id: callId, name: "send_message", arguments: { text: said, ...(replyTo ? { reply_to: replyTo } : {}) } }], provider: "anthropic", model: "claude-opus-5-5", usage: USAGE(said.length / 4), stopReason: "toolUse", timestamp: this.now() }] });
         this.emit(thread, { type: "events", conversation, events: [{ type: "tool_execution_start", toolCallId: callId, toolName: "send_message", args: { text: said } }] });
         const result = this.append(thread, conversation, { kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: callId, toolName: "send_message", content: [{ type: "text", text: "Sent." }], isError: false, timestamp: this.now() }] });
         this.emit(thread, { type: "events", conversation, events: [{ type: "tool_execution_end", toolCallId: callId, toolName: "send_message", entry: result }] });
