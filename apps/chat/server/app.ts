@@ -673,6 +673,9 @@ export class App {
   }
 
   async sidebar(): Promise<Sidebar> {
+    // The count is read first, so the rows are built in the tick the answer leaves in and sidebars go out in the order they were built.
+    // With the rows built before this wait, a hello that waited longer than a `sidebar` event went out after it with older rows.
+    const forYou = await this.boards.forYouCount().catch(() => 0);
     const byNew = (a: ConversationSummary, b: ConversationSummary) => b.lastActivityAt - a.lastActivityAt;
     const mark = (c: ConversationSummary) => this.marked(c);
     // A test room's row and an archived room's are not built: nearly every room on the box is a walk's (`Rooms.summaries`).
@@ -683,7 +686,7 @@ export class App {
       solo: [...solo.filter(c => c.closedAt === undefined).sort(byNew), ...solo.filter(c => c.closedAt !== undefined).sort(byNew)],
       channels: groups.filter(c => c.kind === "channel").sort((a, b) => a.name.localeCompare(b.name)),
       dms: this.rooms.summaries(record => !this.agentStore.isTest(record.room)).filter(c => !c.archived).map(mark).sort(byNew),
-      forYou: await this.boards.forYouCount().catch(() => 0),
+      forYou,
       ...(this.store.state.sidebarLayout ? { layout: this.store.state.sidebarLayout } : {}),
     };
   }
