@@ -40,8 +40,9 @@ import { DAY, type DsQuery, GRAFANA, HOUR, MINUTE, PG, PROM, REPO, UNMEASURED, g
 
 /**
  * The duty's lights, headline first: the label a person reads, the metric it shows and its target. The headline counts the goal rows
- * missed (`goalRows`: the three house lanes, the two Instagram re-read rows and the census writer), and each row's own number is a goal
- * line of the output. The owner's 10-19 list names the next two ("nothing is backlogging", "Check the Observability and Metrics").
+ * missed that no answer of the owner holds (`counts`). The three house lane rows read against Crawler guy's shares of the 250 GB plan, not the
+ * owner's weekly goal, so they never count; while his t4 answer keeps a lane off they read held, as the two re-read rows do under his t3
+ * answer. Each row's own number is a goal line of the output. The owner's 10-19 list names the next two ("nothing is backlogging", "Check the Observability and Metrics").
  */
 const LIGHTS = [
   ["crawl goals missed, all platforms", "throughput_goals_missed", "<=", 0],
@@ -54,12 +55,19 @@ export const TARGETS: DutyMetric[] = LIGHTS.map(([label, key, op, target]) => ({
 
 /**
  * The lights of a `report`: a number a source could not give holds UNMEASURED there and is amber "not measured" here, as is one read over
- * 0 things. The headline's value names how many goal rows it judged, such as "5 of 6".
+ * 0 things. The headline's value names how many goal rows it judged, such as "1 of 2", and the rows an answer of the owner holds: with no
+ * miss it reads amber and names each answer, since a held goal is not met.
  */
-export function lights(out: PrecheckOutput & { n: Record<string, number> }) {
+export function lights(out: PrecheckOutput & { n: Record<string, number> }, rows: readonly GoalRow[]) {
+  const holds = [...new Set(rows.flatMap(row => row.hold === undefined ? [] : [row.hold]))]
+    .map((hold, index) => `${rows.filter(row => row.hold === hold).length}${index ? "" : " held"} by his ${hold.short}`);
+  const held = holds.length;
   return LIGHTS.map(([label, key, op, target]) => {
     const one = light(label, Math.abs(out.metrics[key]!) >= UNMEASURED ? undefined : out.metrics[key], op, target, "", out.n[key]);
-    return key === "throughput_goals_missed" && one.color !== "amber" ? { ...one, value: `${one.value} of ${out.n[key]}` } : one;
+    if (key !== "throughput_goals_missed" || (one.color === "amber" && !held)) return one;
+    const counted = one.color === "amber" ? "none judged" : `${one.value} of ${out.n[key]}`;
+    if (!held) return { ...one, value: counted };
+    return { ...one, value: `${counted}; ${holds.join(", ")}`, color: one.color === "red" ? "red" : "amber" };
   });
 }
 /** Crawler guy, the sw factory agent that owns the crawler since 11-24; apps/chat serves its board from its work thread's root conversation. */
@@ -109,6 +117,26 @@ export const planRate = (lane: keyof typeof LANE_PACE_MONTH_GB): number => round
 export const IG_HOUSE_READS_PER_MIN = planRate("instagram");
 export const TTS_PRODUCTS_PER_MIN = planRate("tiktokShop");
 export const META_WALKS_PER_MIN = planRate("metaAds");
+/**
+ * The owner's answers that hold goal rows: a held row reads amber with its reason and counts toward no miss. t3 pauses the Instagram re-reads
+ * until he can buy an unlimited plan again, and t4 keeps the house lanes off on the 250 GB plan. A house row is held while crawl_gate.paid_only
+ * stands and crawl_gate.house_lanes leaves its lane out (crawler_v3_control_value in prod Prometheus). Delete REREAD_HOLD when he says he bought
+ * an unlimited plan again.
+ */
+export interface Hold { short: string; text: string }
+export const REREAD_HOLD: Hold = { short: "t3 answer (re-reads paused)", text: "held by the owner's t3 answer (11-30, mx29prd9): \"i mean we are pausing it until we have enough money to repurchase the unlimited plans\"" };
+export const HOUSE_HOLD: Hold = { short: "t4 answer (house crawling off)", text: "held by the owner's t4 answer (11-30, mx2dg95m): \"Keep house crawling off on the 250 GB plan\"" };
+/** The house lane a goal row reads, as crawl_gate.house_lanes names it (auto-sns-agent apps/crawler-v3/src/control/paid_work.py HOUSE_LANES). */
+export type HouseLane = "instagram_census" | "tiktok_shop" | "meta_ads";
+const HOUSE_LANES: readonly HouseLane[] = ["instagram_census", "tiktok_shop", "meta_ads"];
+/** The crawl gate from GATE_EXPR's series: paid_only, and each house lane house_lanes names (1 per named member, 0 per member left out). */
+export function gateOf(series: readonly { labels: Record<string, string>; value: number }[]): { paidOnly: boolean; admitted: HouseLane[] } {
+  const value = (key: string): number | undefined => series.find(one => one.labels.key === key)?.value;
+  const paidOnly = value("crawl_gate.paid_only");
+  if (paidOnly === undefined) throw new Error("crawler_v3_control_value has no prod crawl_gate.paid_only series");
+  return { paidOnly: paidOnly === 1, admitted: HOUSE_LANES.filter(lane => value(`crawl_gate.house_lanes.${lane}`) === 1) };
+}
+export const GATE_EXPR = 'crawler_v3_control_value{key=~"crawl_gate[.](paid_only|house_lanes[.].+)"}';
 
 /**
  * Crawler guy's re-read goal, Crawler VP's p683 before the hand-over (owner 10-26: "1k+ every month, 10K+ every week" and "under 1k also
@@ -440,6 +468,8 @@ export interface ThroughputData {
   censusFrom: number; censusTo: number; census?: CensusWindow; queues?: Queue[]; panels?: PanelRead[]; others?: OtherRate[];
   /** Prod's deploy lock in seconds, its most in the 5 minutes up to this run, the slot the panel read falls in. */
   panelDeployLock?: number;
+  /** crawl_gate.paid_only, and the house lanes crawl_gate.house_lanes admits; absent when the read failed, which holds no house row. */
+  gate?: { paidOnly: boolean; admitted: HouseLane[] };
   /** Wire bytes per lane and product-read caller over the JUMP_DAYS + 1 windows of 24 h, for lane_gb_jumps; absent when either read failed. */
   groupDays?: GroupDay[];
 }
@@ -458,7 +488,13 @@ export interface GoalRow {
   lastEventAt?: number;
   /** The trailing window that `lastEventAt` waits to leave (`PrecheckOutput.windowMs`). */
   windowMs?: number;
+  /** The house lane the row reads. Its line is Crawler guy's share of the 250 GB plan, not the owner's goal, so it never counts as a miss. */
+  lane?: HouseLane;
+  /** The owner's answer that holds the row (REREAD_HOLD, HOUSE_HOLD). */
+  hold?: Hold;
 }
+/** Whether a row counts toward the headline: an owner goal or a backlog line that no answer of his holds. */
+export const counts = (row: GoalRow): boolean => row.lane === undefined && row.hold === undefined;
 export const missed = (row: GoalRow): boolean => row.value === null || row.goal === null || (row.op === ">=" ? row.value < row.goal : row.value > row.goal);
 
 export function findItem(items: readonly BoardItem[] | undefined, id: string): BoardItem | null {
@@ -502,7 +538,7 @@ export function goalLine(row: GoalRow): string {
   const value = row.value === null ? "not read" : fmt(row.value, row.unit);
   const goal = row.goal === null ? "no goal number on the board item" : `${row.op === ">=" ? "at least" : "at most"} ${fmt(row.goal, row.unit)}`;
   const source = row.source === "title" ? ", from its title since it has no target" : "";
-  const verdict = row.value === null || row.goal === null ? "Unmeasured" : missed(row) ? "Missed" : "Met";
+  const verdict = row.hold ? `Not counted, ${row.hold.text}` : row.value === null || row.goal === null ? "Unmeasured" : `${missed(row) ? "Missed" : "Met"}${row.lane ? ", reported against Crawler guy's lane share of the 250 GB plan and not counted" : ""}`;
   return `${row.platform}${row.item ? ` (${row.item})` : ""}: ${value} ${row.reads}, against ${goal}${source}${row.extra ? ` ${row.extra}` : ""}. ${verdict}.`;
 }
 
@@ -511,18 +547,19 @@ export function goalRows(d: ThroughputData): GoalRow[] {
   const refreshGoal = (d.board ? boardGoal(d.board, REFRESH_ITEM) : null) ?? { goal: null, source: null };
   const shares = d.refresh ? refreshShares(d.refresh) : null;
   const window = `in the slowest hour of the last ${HOLD_MS / HOUR} h${d.deployMinutes ? ` outside ${d.deployMinutes} min of prod deploys` : ""}`;
+  const house = (lane: HouseLane) => ({ lane, ...d.gate?.paidOnly && !d.gate.admitted.includes(lane) ? { hold: HOUSE_HOLD } : {} });
   return [
-    { platform: "Instagram house census reads", value: d.igSlowest ?? null, op: ">=", goal: IG_HOUSE_READS_PER_MIN, source: "duty", unit: "", reads: `ok a minute ${window}`,
+    { ...house("instagram_census"), platform: "Instagram house census reads", value: d.igSlowest ?? null, op: ">=", goal: IG_HOUSE_READS_PER_MIN, source: "duty", unit: "", reads: `ok a minute ${window}`,
       extra: igExtra(d) },
-    { platform: "TikTok Shop products", value: d.ttsSlowest ?? null, op: ">=", unit: "", goal: TTS_PRODUCTS_PER_MIN, source: "duty", reads: `good a minute ${window}`,
+    { ...house("tiktok_shop"), platform: "TikTok Shop products", value: d.ttsSlowest ?? null, op: ">=", unit: "", goal: TTS_PRODUCTS_PER_MIN, source: "duty", reads: `good a minute ${window}`,
       extra: d.ttsWeekly && d.ttsWeekly.live > 0 ? `(${fmt((100 * d.ttsWeekly.read) / d.ttsWeekly.live, "%")} of live US products read in the last 7 days, ${d.ttsWeekly.read.toLocaleString("en-US")} of ${d.ttsWeekly.live.toLocaleString("en-US")}, gone products left out)` : undefined },
-    { platform: "Meta Ads advertiser re-reads", op: ">=", unit: "", reads: "walks finished a minute over 24 h", source: "duty",
+    { ...house("meta_ads"), platform: "Meta Ads advertiser re-reads", op: ">=", unit: "", reads: "walks finished a minute over 24 h", source: "duty",
       value: d.meta ? d.meta.finished24h / (24 * 60) : null, goal: META_WALKS_PER_MIN,
       extra: d.meta ? `(about ${count(d.meta.due)} advertiser walks due now from a ${META_SAMPLE_PCT}% page sample, ${fmt(d.meta.due / (META_WALKS_PER_MIN * 24 * 60))} days at the plan line)` : undefined },
-    { platform: "Instagram 10k+ weekly re-reads", item: REFRESH_ITEM, value: shares?.big7Pct ?? null, op: "<=", unit: "%",
+    { platform: "Instagram 10k+ weekly re-reads", item: REFRESH_ITEM, hold: REREAD_HOLD, value: shares?.big7Pct ?? null, op: "<=", unit: "%",
       reads: "of sampled read accounts with 10,000+ followers last read over 7 days ago", ...refreshGoal,
       extra: shares ? `(${shares.sum.past7Big.toLocaleString("en-US")} of ${shares.sum.readBig.toLocaleString("en-US")})` : undefined },
-    { platform: "Instagram under-10k monthly re-reads", item: REFRESH_ITEM, value: shares?.rest30Pct ?? null, op: "<=", unit: "%",
+    { platform: "Instagram under-10k monthly re-reads", item: REFRESH_ITEM, hold: REREAD_HOLD, value: shares?.rest30Pct ?? null, op: "<=", unit: "%",
       reads: "of the other sampled read accounts last read over 30 days ago", ...refreshGoal,
       extra: shares ? `(${shares.sum.past30Rest.toLocaleString("en-US")} of ${(shares.sum.read - shares.sum.readBig).toLocaleString("en-US")})` : undefined },
     writerLagRow(d),
@@ -561,7 +598,7 @@ const when = (t: number): string => `${utc(t).slice(6)} ${utc(t).slice(0, 5)}`;
  * rows read with a value and a goal, the Instagram queues read, and the crawler dashboard panels read. A source that failed counts 0.
  */
 export function sampleSizes(d: ThroughputData): Record<string, number> {
-  return { throughput_goals_missed: goalRows(d).filter(row => row.value !== null && row.goal !== null).length,
+  return { throughput_goals_missed: goalRows(d).filter(row => counts(row) && row.value !== null && row.goal !== null).length,
     ig_queues_growing_6h: d.queues?.length ?? 0, crawler_panels_blank: d.panels?.length ?? 0,
     lane_gb_jumps: d.groupDays ? gbGroups(d.groupDays).length : 0 };
 }
@@ -574,13 +611,13 @@ export function report(d: ThroughputData, dutyMetrics: readonly DutyMetric[]): P
   const lastEventAt: Record<string, number> = {};
   const windowMs: Record<string, number> = {};
   const rows = goalRows(d);
-  const missedRows = rows.filter(missed);
+  const missedRows = rows.filter(row => counts(row) && missed(row));
   metrics.throughput_goals_missed = missedRows.length;
   if (missedRows.length && missedRows.every(row => row.lastEventAt !== undefined && row.windowMs !== undefined)) {
     lastEventAt.throughput_goals_missed = Math.max(...missedRows.map(row => row.lastEventAt!));
     windowMs.throughput_goals_missed = Math.max(...missedRows.map(row => row.lastEventAt! + row.windowMs!)) - lastEventAt.throughput_goals_missed;
   }
-  if (rows.some(row => row.value === null || row.goal === null)) unmeasured.add("throughput_goals_missed");
+  if (rows.some(row => counts(row) && (row.value === null || row.goal === null))) unmeasured.add("throughput_goals_missed");
   for (const row of rows) flagged.push({ at: d.now, kind: "goal", ...row.item ? { item: row.item } : {}, excerpt: goalLine(row).slice(0, 300) });
   const judged = rows.filter(row => row.item !== undefined && row.value !== null && row.goal !== null);
   const items = Object.fromEntries([...judged.filter(row => !missed(row)), ...judged.filter(missed)].map(row => [row.item, { value: row.value!, target: row.goal!, op: row.op }] as const));
@@ -814,6 +851,8 @@ export async function measure(query: DsQuery | null, api: GrafanaApi | null, aut
   const board = await step("board", readBoard);
   if (board) d.board = board;
   if (!query || !api) { d.errors.push({ source: "grafana auth", message: authError ?? "no client" }); return d; }
+  const gate = await step("crawl gate", async () => gateOf(await promInstant(query, PROM.prod, GATE_EXPR)));
+  if (gate) d.gate = gate;
   const holdTo = Math.floor((now - SETTLE_MS) / SLOT_MS) * SLOT_MS;
   const holdFrom = holdTo - HOLD_MS;
   const lagFrom = holdTo - WRITER_LAG_MS;
@@ -931,8 +970,9 @@ async function main(): Promise<void> {
     if (!plan) throw new Error(`${BOARD_URL} answered no board plan`);
     return plan;
   };
-  const result = report(await measure(query, api, authError, now, readBoard), TARGETS);
-  await writeFile(output, JSON.stringify({ lights: lights(result), ...result }, null, 2) + "\n");
+  const data = await measure(query, api, authError, now, readBoard);
+  const result = report(data, TARGETS);
+  await writeFile(output, JSON.stringify({ lights: lights(result, goalRows(data)), ...result }, null, 2) + "\n");
   process.stdout.write(`throughput-goal: ${Object.entries(result.metrics).map(([key, value]) => `${key}=${value}`).join(" ")}\n`);
 }
 

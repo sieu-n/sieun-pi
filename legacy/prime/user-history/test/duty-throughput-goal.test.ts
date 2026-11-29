@@ -4,7 +4,7 @@
 // drawing ("Check the Observability and Metrics"), where on 10-19 at 15:55Z two panels read No data.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type BoardItem, COUNTED_BYTES, IG_HOUSE_READS_PER_MIN, laneMonthGb, META_WALKS_PER_MIN, MONTH_MINUTES, PLAN_MONTH_GB, planRate, PROD_PAID_MONTH_GB, STAGING_MONTH_GB, WATCHLIST_MONTH_GB, WATCHLIST_WALKS_IN_PAID_GB, TTS_PRODUCTS_PER_MIN, sampledMetaDue, paidPerMinute, slotsOfRows, HOLD_MS, META_FINISHED_EXPR, META_SAMPLE_PCT, META_SAMPLE_RUNS, REFRESH_SAMPLE_PCT, REFRESH_SAMPLE_RUNS, type ThroughputData, backlogged, blankPanels, boardGoal, deploySlots, goalLine, goalRows, grew, interpolate, lastHalfHour,
+import { type BoardItem, COUNTED_BYTES, IG_HOUSE_READS_PER_MIN, laneMonthGb, META_WALKS_PER_MIN, MONTH_MINUTES, PLAN_MONTH_GB, planRate, PROD_PAID_MONTH_GB, STAGING_MONTH_GB, WATCHLIST_MONTH_GB, WATCHLIST_WALKS_IN_PAID_GB, TTS_PRODUCTS_PER_MIN, sampledMetaDue, paidPerMinute, slotsOfRows, HOLD_MS, META_FINISHED_EXPR, META_SAMPLE_PCT, META_SAMPLE_RUNS, REFRESH_SAMPLE_PCT, REFRESH_SAMPLE_RUNS, type ThroughputData, backlogged, blankPanels, boardGoal, gateOf, lights, deploySlots, goalLine, goalRows, grew, interpolate, lastHalfHour,
   type Dashboard, folderBoards, type GroupDay, gbGroups, jumped, folderFiles, lagSlots, metaDueSql, PROVIDERS, QUEUES, missed, readPanels, pageRuns, panelQueries, panelState, refreshShares, refreshSql, report, scaleDue, slowestHour, writerLagAtRate } from "../scripts/duties/throughput-goal.ts";
 import type { DutyMetric } from "../src/shared/chat-duties.ts";
 
@@ -98,7 +98,7 @@ test("Instagram counts only house census reads: a day of paid product reads alon
   const row = goalRows(data)[0]!;
   assert.equal(row.goal, IG_HOUSE_READS_PER_MIN);
   assert.ok(missed(row));
-  assert.match(goalLine(row), /^Instagram house census reads: 0 ok a minute .*\(0 a minute in the last 30 min; 20 paid product reads a minute over 6 h left out\)\. Missed\.$/);
+  assert.match(goalLine(row), /^Instagram house census reads: 0 ok a minute .*\(0 a minute in the last 30 min; 20 paid product reads a minute over 6 h left out\)\. Missed, reported against Crawler guy's lane share of the 250 GB plan and not counted\.$/);
   const house = slotsOfRows(rows.map(r => ({ ...r, good: "100", paid: "0" })));
   assert.ok(!missed(goalRows(base({ board: BOARD, igSlowest: slowestHour(house, from, to) }))[0]!));
   assert.deepEqual(slotsOfRows([{ slot: "1", good: "7" }]), [{ slot: 1, good: 7 }], "TikTok Shop rows carry no paid count, since only the house walker writes them");
@@ -106,23 +106,30 @@ test("Instagram counts only house census reads: a day of paid product reads alon
   assert.match(rowsOut[0]!.reads, /outside 45 min of prod deploys/);
 });
 
-test("every throughput goal is one row, and the headline counts the rows prod misses", () => {
-  const data = base({ board: BOARD, igSlowest: 10, ttsSlowest: 1, ttsWeekly: { read: 5_900_000, live: 6_000_000 }, meta: { due: 2_780_536, finished24h: 2_000 }, refresh: [HALF, { ...HALF, past30Rest: 127 }], ...LAG_OK });
+test("the headline counts no house lane share and no row an owner answer holds, and reads amber with each answer (11-30, t3 and t4)", () => {
+  const data = base({ board: BOARD, igSlowest: 10, ttsSlowest: 1, ttsWeekly: { read: 5_900_000, live: 6_000_000 }, meta: { due: 2_780_536, finished24h: 2_000 }, refresh: [HALF, { ...HALF, past7Big: 5_000 }], ...LAG_OK,
+    gate: { paidOnly: true, admitted: ["meta_ads"] } });
   const rows = goalRows(data);
-  assert.deepEqual(rows.map(row => [row.item, missed(row)]), [[undefined, true], [undefined, true], [undefined, true], ["p8", false], ["p8", false], [undefined, false]]);
+  assert.deepEqual(rows.map(row => [row.item, missed(row), row.hold?.short.slice(0, 2)]), [[undefined, true, "t4"], [undefined, true, "t4"], [undefined, true, undefined], ["p8", true, "t3"], ["p8", false, "t3"], [undefined, false, undefined]]);
   assert.equal(rows[2]!.goal, META_WALKS_PER_MIN);
   const out = report(data, METRICS);
-  assert.equal(out.metrics.throughput_goals_missed, 3);
-  assert.ok(out.flagged!.some(item => item.excerpt.startsWith("TikTok Shop products: 1 good a minute") && item.excerpt.includes("at least 1.6")));
-  const met = report(base({ ...data, igSlowest: 20, ttsSlowest: 2, meta: { due: 300_000, finished24h: 53_570 } }), METRICS);
-  assert.equal(met.metrics.throughput_goals_missed, 0);
+  assert.equal(out.metrics.throughput_goals_missed, 0);
+  assert.ok(out.flagged!.some(item => item.excerpt.startsWith("TikTok Shop products: 1 good a minute") && item.excerpt.includes("Not counted, held by the owner's t4 answer")));
+  assert.ok(out.flagged!.some(item => item.excerpt.startsWith("Meta Ads") && item.excerpt.endsWith("Missed, reported against Crawler guy's lane share of the 250 GB plan and not counted.")));
+  assert.deepEqual(lights(out, rows)[0], { label: "crawl goals missed, all platforms", value: "0 of 1; 2 held by his t4 answer (house crawling off), 2 by his t3 answer (re-reads paused)", target: "at most 0", color: "amber" });
+  const writerOver = base({ ...data, writerLag: [{ slot: LAG_OK.writerLag![0]!.slot, good: 17_425 }] });
+  const red = report(writerOver, METRICS);
+  assert.equal(red.metrics.throughput_goals_missed, 1);
+  assert.equal(lights(red, goalRows(writerOver))[0]!.color, "red");
+  assert.deepEqual(gateOf([{ labels: { key: "crawl_gate.paid_only" }, value: 1 }, { labels: { key: "crawl_gate.house_lanes.meta_ads" }, value: 0 }, { labels: { key: "crawl_gate.house_lanes.tiktok_shop" }, value: 1 }]), { paidOnly: true, admitted: ["tiktok_shop"] });
+  assert.throws(() => gateOf([]), /no prod crawl_gate.paid_only series/);
 });
 
 test("the output names its sample size n per metric: goal rows read, queues read and panels read (c249 sample check)", () => {
   const queues = [{ family: "census", name: "a", now: 1, ago6h: 1, slope6h: 0 }, { family: "census", name: "b", now: 1, ago6h: 1, slope6h: 0 }];
   const panels = [{ dashboard: "d", title: "t", state: "ok" }] as unknown as NonNullable<ThroughputData["panels"]>;
   const out = report(base({ board: BOARD, igSlowest: 10_400, ttsSlowest: 2_100, meta: { due: 300_000, finished24h: 53_570 }, refresh: [HALF], queues, panels, ...LAG_OK }), METRICS);
-  assert.deepEqual(out.n, { throughput_goals_missed: 6, ig_queues_growing_6h: 2, crawler_panels_blank: 1, lane_gb_jumps: 0 });
+  assert.deepEqual(out.n, { throughput_goals_missed: 1, ig_queues_growing_6h: 2, crawler_panels_blank: 1, lane_gb_jumps: 0 });
   assert.deepEqual(report(base({}), METRICS).n, { throughput_goals_missed: 0, ig_queues_growing_6h: 0, crawler_panels_blank: 0, lane_gb_jumps: 0 });
 });
 
@@ -319,9 +326,8 @@ test("p895 dates its miss at the newest slot over 5,000, not the worst one, and 
   assert.equal(out.lastEventAt?.throughput_goals_missed, later);
   assert.equal(out.windowMs?.throughput_goals_missed, 24 * 3_600_000, "the key names no window, so the precheck names it");
   assert.ok(out.flagged!.find(item => item.excerpt.startsWith("Census Postgres writer"))!.excerpt.endsWith("Missed."));
-  // Every counted slot under the line reads met with no time; another missed row with no time leaves the headline undated.
+  // Every counted slot under the line reads met with no time.
   assert.equal(report(base({ ...data, writerLag: [{ slot: calm, good: 3_622 }] }), METRICS).lastEventAt?.throughput_goals_missed, undefined);
-  assert.equal(report(base({ ...data, igSlowest: 10 }), METRICS).lastEventAt?.throughput_goals_missed, undefined);
 });
 
 test("the Meta Ads row reads finished walks from the crawler gauge and due walks from page runs, which answered under the 10-29 load that timed out TABLESAMPLE", () => {
