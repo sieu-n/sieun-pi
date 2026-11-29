@@ -15,12 +15,12 @@ import { SPENT_TEST_MS, Threads, type ThreadEvents } from "../../server/threads.
 
 const events = new Proxy({}, { get: () => () => {} }) as ThreadEvents;
 
-/** Agent records whose only answer is which threads belong to an archived test agent; every other call answers nothing. */
+/** Agent records whose only answer is which threads belong to an archived test agent; every other call answers an empty list or nothing. */
 function records(spent: Set<string>): Threads["agentRecords"] {
   const store = new Proxy({ spentTest: (thread: string) => spent.has(thread) }, {
     get: (target, name) => (name in target ? target[name as keyof typeof target] : () => undefined),
   });
-  return new Proxy({ store }, { get: (target, name) => (name === "store" ? target.store : () => undefined) }) as unknown as Threads["agentRecords"];
+  return new Proxy({ store }, { get: (target, name) => (name === "store" ? target.store : () => []) }) as unknown as Threads["agentRecords"];
 }
 
 test("an archived test agent's thread with no change in 6 h leaves the list at a start and at a read, and a newer one stays", async () => {
