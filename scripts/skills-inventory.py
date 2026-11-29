@@ -45,6 +45,11 @@ USER_SKILL_DIRS = (
     (".agents/skills", "claude", "~/.agents/skills (skills CLI)"),
 )
 REF_RE = re.compile(r"(?<![\w./-])((?:scripts|references|playbooks)/[\w.-]+(?:/[\w.-]+)*\.\w+)")
+# How far into a long SKILL.md a fresh agent reads, in characters. Measured at 6,000 to 9,000: in the p432 blind runs of 11-29 agents piped
+# a 45,000-character skill through `head -c 6000` (~/work/p432-ui-section-rule/runs.json), and the 2 UI jobs that opened the 41,600-character
+# frontend skill read 7,007 and 12,001 characters and never reached its Workflow section at 12,702 (~/work/designer-question/findings.md).
+# This is the low end, the 6,000 that step 1 of 'Editing a skill' in skills/refine-harness/SKILL.md gives.
+READ_CHARS = 6000
 
 
 def sha256(path: Path) -> str:
@@ -67,6 +72,31 @@ def frontmatter(text: str) -> dict:
         elif key and line.startswith((" ", "\t")) and key == "description":
             out[key] = (out[key] + " " + line.strip()).strip()
     return out
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[`*]", "", text)).strip().casefold()
+
+
+def deep_sections(text: str) -> dict | None:
+    """The `##` sections of a SKILL.md that start past READ_CHARS and whose heading text the first READ_CHARS characters never name, as
+    `{"readChars", "sections": [{"heading", "offset"}]}`, or None when there is none. A heading is named when its words stand in the
+    first part as written, whatever the case, the spacing or the backticks. A `##` line inside a code fence is no heading."""
+    if len(text) <= READ_CHARS:
+        return None
+    head = _plain(text[:READ_CHARS])
+    sections = []
+    offset = 0
+    fenced = False
+    for line in text.split("\n"):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and offset >= READ_CHARS and line.startswith("## "):
+            heading = line[3:].strip()
+            if heading and not re.search(r"(?<!\w)" + re.escape(_plain(heading)) + r"(?!\w)", head):
+                sections.append({"heading": heading, "offset": offset})
+        offset += len(line) + 1
+    return {"readChars": READ_CHARS, "sections": sections} if sections else None
 
 
 def dir_size(path: Path) -> tuple[int, int]:
@@ -244,6 +274,8 @@ def scan_entry(path: Path, box: str, how: str, runtimes: list[str], source: str,
         "mtime": datetime.fromtimestamp(skill_md.stat().st_mtime, timezone.utc).isoformat(),
         "lastChange": last,
         "deadRefs": dead,
+        "deepSections": deep_sections(text) if skill_md.name == "SKILL.md" else None,
+        "lastSha": last["sha"] if last else None,
         "text": text if box != "us-metal02" else None,
     })
     return row
@@ -639,6 +671,10 @@ def build(scans: list[dict], config: dict) -> dict:
             "entryId": row.get("entryId"),
         })
     out_rows.sort(key=lambda r: (r["group"], r["name"], r["box"], r["path"]))
+    for scan in scans:
+        for row in scan["rows"]:
+            up = upstreams.get(row.get("name"))
+            row["asShipped"] = up.get("url") if up and up.get("sha256") and up["sha256"] == row.get("hash") else None
     names = {r["name"] for r in out_rows}
     counts = {
         "skills": len(names),
