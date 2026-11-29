@@ -238,7 +238,15 @@ export interface DutyRunRecord {
    * for pi-pool or a quota resume gets a whole limit of work once it runs.
    */
   keptAt?: number;
+  /**
+   * The live job this run handed its items to instead of starting one (`IDLE_TAKES`, or a job still at work): that job owns the run's misses
+   * (`runOwner`). At 08:29:37Z on 11-29 d9 read the AI harness chat's d4 as stuck on the 08:20Z run's wiki_problems 4, which that run had
+   * handed to its 06:31Z job, and the job fixed all 15 pages by 08:24Z.
+   */
+  handed?: DutyJobRef;
 }
+/** The job that owns a run's misses: the one it started, else the one it handed its items to. */
+export const runOwner = (run: Pick<DutyRunRecord, "job" | "handed">): DutyJobRef | undefined => run.job ?? run.handed;
 /**
  * How a duty job was cut: its last turn failed on the model call, on a pi-pool wait or a provider error, and nothing came after it
  * (`readJobCut` in src/chat-duty-job.ts). `at` is when that turn failed, `provider` the provider whose pool the rerun waits for, and `slotAt`

@@ -10,7 +10,7 @@ import { withStalls, withWakes } from "../../src/checkin-load.ts";
 import { stalledCalls } from "../../src/shared/stalled-calls.ts";
 import { activePause, checkInSettings } from "../../src/checkin-settings.ts";
 import { jobFacts, liveJobs, liveWindowMs, ownerOf, OPEN, walk } from "../../src/checkin-steps.ts";
-import { CHECK_IN_DUTY, CHECK_IN_DUTY_ID, headlineMetric, type DutyMetric, type DutyRunRecord, type FixLink, type FlaggedSlice, shownValue } from "../../src/shared/chat-duties.ts";
+import { CHECK_IN_DUTY, CHECK_IN_DUTY_ID, headlineMetric, type DutyMetric, type DutyRunRecord, type FixLink, type FlaggedSlice, runOwner, shownValue } from "../../src/shared/chat-duties.ts";
 import { CHANGE_APPROACH_MISSES, effectiveRun, leadMetric, metricStreaks, missStreak, newestReading, type MetricStreak, verdictNow } from "../../src/shared/duty-streak.ts";
 import type { ChatBoard, ChildAgent, PlanItem, SessionRow } from "../../src/shared/types.ts";
 import { fixJobLive } from "../../src/shared/duty-fixes.ts";
@@ -276,8 +276,10 @@ export async function dutyFleet(options: { dataDir: string; now: number; session
             if (entry.metric?.key === key) entry.metric.fix = fix;
             break;
           }
-          // The duty's own job still at work owns its misses this run: on 10-15 at 16:29Z ops guy's check-in read stuck 20 min into its 01:08 job.
-          const job = fix === undefined ? runs.find(run => run.duty === duty.id && run.job)?.job : undefined;
+          // The duty's own job still at work, or the job its run handed its items to (`runOwner`), owns its misses this run: on 10-15 at 16:29Z
+          // ops guy's check-in read stuck 20 min into its 01:08 job.
+          const owner = fix === undefined ? runs.find(run => run.duty === duty.id && runOwner(run)) : undefined;
+          const job = owner && runOwner(owner);
           if (job && sessionRows(all).some(row => row.id === job.id && row.working)) entry.working = job.name;
           else if (fix !== undefined) entry.fix = fix.step;
           else entry.stuck = long && entry.agingUntil === undefined;

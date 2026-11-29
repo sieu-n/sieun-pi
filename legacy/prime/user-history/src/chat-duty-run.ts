@@ -260,7 +260,7 @@ export function runStamp(at: number): string {
 }
 
 /** What a run's start of its duty job did: started one (`replaced` notes a stuck job it retired), skipped with why, or nothing (the slot already has its job). */
-type Launched = { job: DutyJobRef; replaced?: string } | { skipped: string } | null;
+type Launched = { job: DutyJobRef; replaced?: string } | { skipped: string; handed?: DutyJobRef } | null;
 /** The duty's last job as a new run finds it: the slot already has its job (null), it still works (skip), or it is the job to retire, if any. */
 type Previous = { last?: DutyJobRef; lastRun?: DutyRunRecord; replaced?: string } | { skipped: string; working?: DutyJobRef; held?: Held } | null;
 /**
@@ -1167,6 +1167,7 @@ export class Duties {
       if (launched && "job" in launched) { stored.job = launched.job; if (launched.replaced) stored.summary += launched.replaced; }
       else if (launched && checkIn) { stored.verdict = "skipped"; stored.summary = launched.skipped; }
       else if (launched) stored.summary += `; ${launched.skipped}`;
+      if (launched && "handed" in launched && launched.handed) stored.handed = launched.handed;
       if (checkIn) stored.ms = ms;
     };
     attach(record);
@@ -1374,7 +1375,7 @@ export class Duties {
         (waitsUntil === null || !due ? "" : `; ${noWriterWords(due.items.length, waitsUntil)}`);
       if (previous.working && handOff) {
         const handed = await this.handOff(chatId, dutyId, previous.working, handOff, brief.duty.name, at);
-        if (handed) return { skipped: `${skipped}; handed it ${plural(handed)}` };
+        if (handed) return { skipped: `${skipped}; handed it ${plural(handed)}`, handed: previous.working };
       }
       // A held job that takes no hand-off (POOL_PARKED, a quota park) leaves the chat the items no maker works: never asked, or parked by pi-pool.
       if (previous.held && due && (dutyId === CHECK_IN_DUTY_ID || !previous.working) && waitsUntil === null) {
@@ -1392,7 +1393,7 @@ export class Duties {
     if (last && lastRun && !replaced && !idle && handOff && dutyId !== CHECK_IN_DUTY_ID && (brief.misses ?? []).every(streak => streak.key === headline) &&
       !(await this.cutOf(chatId, { ...lastRun, job: last })) && await this.keepsIdle(last, lastRun.at)) {
       const handed = await this.handOff(chatId, dutyId, last, handOff, brief.duty.name, at, true);
-      if (handed) return { skipped: `${IDLE_TAKES} (job ${last.name}); handed it ${handed} new flagged item${handed === 1 ? "" : "s"}` };
+      if (handed) return { skipped: `${IDLE_TAKES} (job ${last.name}); handed it ${handed} new flagged item${handed === 1 ? "" : "s"}`, handed: last };
     }
     // A last job cut on a failed model call that pi-pool keeps in no line is replaced, and its replacement asks for an account too: on 11-08
     // d4's jobs of 03:42Z and 03:58Z were each cut within 6 min on credential_unavailable, so the makers are asked here as beside a held job.

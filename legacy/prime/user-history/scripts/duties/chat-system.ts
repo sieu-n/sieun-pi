@@ -16,7 +16,7 @@ export { type ChatDown, downLine, failingTurns, manualSelection, type Push, type
 import { fileSlotPark } from "../../src/slot-park.ts";
 import { ownerChats } from "../../src/owner-chats.ts";
 import { chatDataDir } from "../../src/owner-ok.ts";
-import { CHECK_IN_DUTY_ID, type DutyPrecheck, type DutyRunRecord, type FlaggedSlice, type PrecheckOutput, type RedOwners, shownValue } from "../../src/shared/chat-duties.ts";
+import { CHECK_IN_DUTY_ID, type DutyPrecheck, type DutyRunRecord, type FlaggedSlice, type PrecheckOutput, type RedOwners, runOwner, shownValue } from "../../src/shared/chat-duties.ts";
 import { DutyStore } from "../../src/chat-duty-store.ts";
 import { D9_PUSH_PREFIX, serverNote } from "../../src/shared/chat-feed.ts";
 import type { ChatBoard, PlanItem } from "../../src/shared/types.ts";
@@ -448,7 +448,9 @@ export function withCatalogOwners(plan: { ownerActivity?: ReadonlyMap<string, nu
  * way: at 07:01Z d9 counted CI and RepoOps' d4, whose 06:56Z verify job got a slot wait as its first reply and was parked to 08:16Z.
  * So does a job whose tree has a turn working or queued in pi-pool (`poolTrees`), as the duty runner's `treeWait` reads a subagent's wait: at
  * 16:03Z on 10-22 d9 counted Prospect feature bro's d2 while its 21:00 job waited on a subagent queued in pi-pool from 15:17Z to 16:05Z.
- * So does a run the duty runner is measuring now (`measuringRuns`), whose record will judge the duty again.
+ * So does a run the duty runner is measuring now (`measuringRuns`), whose record will judge the duty again. A run that handed its items to a
+ * live job owns the miss through that job (`runOwner`): at 08:29:37Z on 11-29 d9 counted the AI harness chat's d4, whose 08:20Z run had
+ * handed its 15 pages to the idle 06:31Z dream job, from that job's after-job measure, while the job fixed them by 08:24Z.
  */
 export function withoutWorkingRuns<T extends { chat: string; duty: string }>(stuck: readonly T[], runs: ReadonlyMap<string, readonly DutyRunRecord[]>,
   rows: readonly CatalogRow[], now: number, poolCut: ReadonlySet<string> = new Set(), poolTrees: ReadonlySet<string> = new Set(),
@@ -457,11 +459,12 @@ export function withoutWorkingRuns<T extends { chat: string; duty: string }>(stu
   return stuck.filter(entry => {
     if (measuring.has(`${entry.chat}/${entry.duty}`)) return false;
     const own = (runs.get(entry.chat) ?? []).filter(run => run.duty === entry.duty);
-    const last = own.find(run => run.job !== undefined);
-    const wrote = last?.job ? at.get(last.job.id) ?? 0 : 0;
+    const last = own.find(run => runOwner(run) !== undefined);
+    const owner = last && runOwner(last);
+    const wrote = owner ? at.get(owner.id) ?? 0 : 0;
     if (last && !last.after && now - wrote <= LIVE_GAP_MS && wrote > (last.cut?.at ?? 0)) return false;
-    if (last?.job && !last.after && poolTrees.has(last.job.id)) return false;
-    const cut = last?.cut ?? (last?.job && !last.after && poolCut.has(last.job.id) ? true : undefined);
+    if (owner && !last?.after && poolTrees.has(owner.id)) return false;
+    const cut = last?.cut ?? (owner && !last?.after && poolCut.has(owner.id) ? true : undefined);
     return !(cut && (last!.trigger !== "rerun" || cut === true || transientTurnError(cut.error)) && !own.some(run => run.rerunOf === last!.at));
   });
 }
@@ -494,10 +497,11 @@ async function poolCutJobs(stuck: readonly { chat: string; duty: string }[], run
   file: (id: string) => string | undefined): Promise<Set<string>> {
   const out = new Set<string>();
   for (const entry of stuck) {
-    const last = (runs.get(entry.chat) ?? []).find(run => run.duty === entry.duty && run.job !== undefined);
-    if (!last?.job || last.after || last.cut) continue;
-    const copy = localCopy(file(last.job.id) ?? join(homedir(), ".prime/agent/sessions", `${last.job.id}.jsonl`));
-    if (copy && fileSlotPark(await tail(copy.file, POOL_TAIL_BYTES)).park) out.add(last.job.id);
+    const last = (runs.get(entry.chat) ?? []).find(run => run.duty === entry.duty && runOwner(run) !== undefined);
+    const owner = last && runOwner(last);
+    if (!owner || last.after || last.cut) continue;
+    const copy = localCopy(file(owner.id) ?? join(homedir(), ".prime/agent/sessions", `${owner.id}.jsonl`));
+    if (copy && fileSlotPark(await tail(copy.file, POOL_TAIL_BYTES)).park) out.add(owner.id);
   }
   return out;
 }

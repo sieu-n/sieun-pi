@@ -83,6 +83,7 @@ test("an ended dream job idle 20 min stays up and takes a push run's due pages, 
     const newest = (await store.runs(CHAT))[0]!;
     assert.equal(newest.trigger, "push");
     assert.equal(newest.job, undefined);
+    assert.deepEqual(newest.handed, JOB, "the run names the job it handed its pages to, which d9 reads as the duty's owner");
     assert.ok(newest.summary.includes(`the last job is idle under 60 min and takes the run's items (job ${JOB.name}); handed it 3 new flagged items`), newest.summary);
     duties.close();
   } finally {
