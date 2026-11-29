@@ -16,6 +16,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { AgentStore, RoomPost } from "../../server/agent-store.ts";
+import type { Light } from "../../web/src/lib/api/shared/duty.ts";
+import { light } from "./light.ts";
 
 /**
  * How old his post is before it counts. Of his 365 asks of the 30 days to 11-30 that got their answer, read by a model and 97 of them by
@@ -176,13 +178,11 @@ export async function judgeAsks(asks: readonly Ask[], file: string, judge: AskJu
   return { rows, unsorted: asks.filter(ask => !rows[ask.key]), called, errors };
 }
 
-type LightOut = { label: string; value: number | string; target: string; color: "red" | "amber" | "green" };
-/** A count with target 0 as one light of the duty's helper output: red above 0, green at 0, and amber "not measured" when it read nothing. */
-export const countLight = (label: string, value: number, read: number): LightOut =>
-  (read ? { label, value, target: "0", color: value ? "red" : "green" } : { label, value: "not measured", target: "0", color: "amber" });
-/** The asks count as a light: as `countLight`, and amber at 0 while some asks have no verdict yet, because 0 open of 0 read is no pass. */
-export function askLight(open: number, judged: number, unsorted: number): LightOut {
-  const label = `His asks of 30 days, over ${Math.round(ASK_AGE_MS / 3600_000)} h old, with no answer in their room`;
-  const light = countLight(label, open, judged);
-  return judged && unsorted ? { ...light, value: `${open}, ${unsorted} not read yet`, color: open ? "red" : "amber" } : light;
+/**
+ * The asks count as a light (`light.ts`): red with an open ask, green at 0, amber "not measured" when no ask has a verdict, and amber at 0
+ * while some asks have no verdict yet, because 0 open of 0 read is no pass.
+ */
+export function askLight(open: number, judged: number, unsorted: number): Light {
+  const one = light(`His asks of 30 days, over ${Math.round(ASK_AGE_MS / 3600_000)} h old, with no answer in their room`, open, "<=", 0, "", judged);
+  return judged && unsorted ? { ...one, value: `${open}, ${unsorted} not read yet`, color: open ? "red" : "amber" } : one;
 }

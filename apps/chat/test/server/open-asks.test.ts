@@ -163,8 +163,8 @@ test("the precheck counts the open asks as asks_unanswered_30d, names room, post
 
   const output = await run("judged", ["--verdicts", join(dir, "run-verdicts.json"), "--server", `http://127.0.0.1:${(server.address() as AddressInfo).port}`]);
   assert.equal(output.metrics.asks_unanswered_30d, 1);
-  assert.deepEqual(output.lights.map(l => [l.value, l.target, l.color]), [[0, "0", "green"], [4, "0", "red"], [1, "0", "red"]]);
-  assert.deepEqual(blind.lights.at(-1), { label: "His asks of 30 days, over 12 h old, with no answer in their room", value: "not measured", target: "0", color: "amber" });
+  assert.deepEqual(output.lights.map(l => [l.value, l.target, l.color]), [[0, "at most 0", "green"], [4, "at most 0", "red"], [1, "at most 0", "red"]]);
+  assert.deepEqual(blind.lights.at(-1), { label: "His asks of 30 days, over 12 h old, with no answer in their room", value: "not measured", target: "at most 0", color: "amber" });
   assert.equal(output.n.asks_unanswered_30d, 5);
   assert.equal(output.metrics.asks_unsorted, 0);
   const mine = output.flagged.filter(f => f.kind === "ask_unanswered");

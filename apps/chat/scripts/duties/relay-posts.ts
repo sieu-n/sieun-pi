@@ -41,7 +41,8 @@ import { parseArgs } from "node:util";
 import { asks } from "../../../../packages/pi-host/src/durable/comm-guard.ts";
 import { relayWords } from "../../../../packages/pi-host/src/durable/relay-line.ts";
 import { AgentStore, type RoomPost } from "../../server/agent-store.ts";
-import { ASK_WINDOW_MS, askLight, asksOf, countLight, judgeAsks, type AskJudge } from "./open-asks.ts";
+import { light } from "./light.ts";
+import { ASK_WINDOW_MS, askLight, asksOf, judgeAsks, type AskJudge } from "./open-asks.ts";
 
 export interface RelayFinding { room: string; post: string; author: string; at: number; kind: string; words: string; text: string }
 
@@ -196,10 +197,10 @@ if (isMain(import.meta.url)) {
       asks_unanswered_30d: open.length, asks_unsorted: judged.unsorted.length, asks_read_30d: asks.length, ask_model_calls: judged.called,
     },
     windowMs: { relay_posts_24h: windowMs, no_first_reply_3min_24h: windowMs, asks_unanswered_30d: ASK_WINDOW_MS },
-    // The same three numbers as lights (web/src/lib/api/shared/duty.ts `parseLights`), the headline first.
+    // The same three numbers as lights (`light.ts`), the headline first.
     lights: [
-      countLight("Agent posts in real rooms over 24 h that relay the agent's own work instead of giving a result", findings.length, agentPosts),
-      countLight("His posts over 24 h with no agent post in their thread within 3 min of the agent's first model answer", silent.length, quiet.ownerPosts),
+      light("Agent posts in real rooms over 24 h that relay the agent's own work instead of giving a result", findings.length, "<=", 0, "", agentPosts),
+      light("His posts over 24 h with no agent post in their thread within 3 min of the agent's first model answer", silent.length, "<=", 0, "", quiet.ownerPosts),
       askLight(open.length, asks.length - judged.unsorted.length, judged.unsorted.length),
     ],
     flagged: [
