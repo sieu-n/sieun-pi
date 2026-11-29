@@ -7,7 +7,7 @@
   import { markAllRead, unreadRooms } from "$lib/unreads.svelte";
   import MessageRow from "$pages/channel/MessageRow.svelte";
   import { directory } from "$pages/channel/directory.svelte";
-  import { mentionContext } from "$pages/channel/present";
+  import { mentionContext, type MessageItem } from "$pages/channel/present";
   import { layoutRows } from "$pages/channel/rows";
 
   type Post = Exclude<Item, { kind: "system" }>;
@@ -22,7 +22,7 @@
   const context = $derived({ mentions: mentionContext(directory.agents, directory.channels, me.value?.owner.name ?? ""), plain: true });
 
   /** A root post whose thread is his, which he started or replied in, as the room's bold counts it (server/group-rooms.ts `summary`). */
-  const his = (item: Post): boolean => item.author.id === "owner" || !!item.thread?.authors.some((author) => author.id === "owner");
+  const his = (item: MessageItem): boolean => item.author.id === "owner" || !!item.thread?.authors.some((author) => author.id === "owner");
 
   /**
    * The posts after the room's read point from its newest page: top-level ones, and the root of each thread of his with a reply after it.
