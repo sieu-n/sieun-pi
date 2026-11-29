@@ -1277,7 +1277,7 @@ function upkeepTitles(before: ChatBoard, plan: readonly PlanItem[]): string[] {
     const words = OPEN_STATUSES.has(item.status) && was.get(item.id) !== item.text ? upkeepWords(item.text) : null;
     if (words) flags.push(`${item.id} ${quote(item.text)} reads like upkeep (${quote(words)}), and a plan holds only tasks that finish. Make the keeping a ` +
       "duty metric and close this item, or retitle it as the one fix it is with a \"Done when\" note. A request with both parts gets one step for the fix " +
-      "and one duty metric for the keeping (board skill, references/plan-and-duties.md).");
+      "and one duty for the keeping (board skill, references/plan-and-duties.md).");
   });
   return flags;
 }

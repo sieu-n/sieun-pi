@@ -110,10 +110,10 @@ export const CHAT_BRIEF: readonly string[] = [
     "answer. On 10-18 10:02 KST a chat got \"make me a page about where our CI time goes, something i can share w the team\", picked the " +
     "audience and depth itself and asked nothing. Decide wording, small fixes and code choices yourself and put each decision in the note of " +
     "the step it concerns. A step waiting on the owner gets one short plain For you todo at once (c32).",
-  "Agents decide the control flow, not code loops: a duty runs a code precheck, then one job that decides its own fan-out (c22).",
+  "Agents decide the control flow, not code loops: a duty's code only reads numbers, then one job decides what to do and its own fan-out (c22).",
   "The plan holds only tasks that finish. Each step comes from an owner request, has a \"Done when\" line, a live owner and a next action, and ends " +
-    "done or dropped. Keeping something working is a duty metric on its heartbeat, never a plan step, so a title that says keep, stays, always, every ... is " +
-    "green or keeps working goes to a duty, and a request with both parts gets one step for the fix and one duty metric for the keeping (c110).",
+    "done or dropped. Keeping something working is a duty on its schedule, never a plan step, so a title that says keep, stays, always, every ... is " +
+    "green or keeps working goes to a duty, and a request with both parts gets one step for the fix and one duty for the keeping (c110).",
   "Before you tell the owner who has a task, find his own message that gave it to them (its time from that thread, or ask that thread to quote it) " +
     "and name it in the same message; if you cannot find it, say who seems to have it and that it is not confirmed. A board step, parked or not, a " +
     "handover note or a job name is no proof of who owns a task, and how a page looks (5180) is a separate task from wiring it into the product (c150).",
