@@ -67,3 +67,34 @@ test("a server that starts on a saved thread list sends at its first list read o
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// A job's time is its thread's time when the job last changed (`jobTime`). A server that starts with no memory of it gives each job its
+// thread's time now, so every such row differs from the row the page holds, and a reconnect after a hand-over brought the whole lists.
+test("a job that did not run keeps its time on the next server, so a page that reconnects holds the same rows", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "threads-cache-"));
+  const events = new Proxy({}, { get: () => () => {} }) as ThreadEvents;
+  try {
+    const host = new FixtureHost();
+    const work = host.addThread({ name: "a work thread", createdAt: Date.now() - 3_600_000 });
+    const jobs = [host.addChild(work, 1, "a job that ended", work.row.createdAt), host.addChild(work, 1, "another job that ended", work.row.createdAt)].map(node => `${work.row.id}:${node.id}`);
+    const before = new Threads(host, new Store(dir), events, "test-box");
+    await before.start(60_000);
+    const times = (threads: Threads) => jobs.map(id => threads.conversations().find(row => row.id === id)!.lastActivityAt);
+    const first = times(before);
+    // The work thread moves on while its finished jobs stay as they are.
+    work.row.updatedAt += 60_000;
+    await before.poll();
+    assert.deepEqual(times(before), first, "the jobs keep their times on the first server");
+    const held = before.conversations();
+    await before.stop();
+    await drained();
+
+    const after = new Threads(host, new Store(dir), events, "test-box");
+    assert.deepEqual(times(after), first, "and on the next one");
+    assert.deepEqual(after.conversations(), held);
+    await after.stop();
+    await drained();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
