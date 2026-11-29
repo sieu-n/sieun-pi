@@ -198,3 +198,53 @@ test("d17's stored runs: the fourth run replaces the job, and the lines the old 
   assert.deepEqual(acts, ["start", "leave", "leave", "replace", "steer openai/sieunpark77@gmail.com/credits", "leave", "steer openai/sieunpark77@gmail.com/credits", "leave"]);
   assert.ok(runs[3]!.given!.includes(itemKey(EVENTS)), "the job that replaced the first one got PostHog Events in its brief");
 });
+
+/**
+ * Agent factory's d2 job "sw factory stays snappy duty 261129-063010" as its runs read, from ~/.pi/agent/chat/agents/ag_agent-factory/
+ * duties.json and its d2-*.json detail files: the run of 06:30 KST 11-29 started it on slowest_api_p90_ms 9143, the runs of 20:15 and 23:20
+ * KST read 678 and 483 ms, and the runs of 00:01 and 00:34 KST 11-30 read 5,807 ms behind GET /api/agents/:id/config. Until 11-30 both said
+ * "still works, so this run started none" and the job heard nothing of it.
+ */
+test("agent factory's d2 runs: a number missed again after a run read it on target reaches the job once, with the call behind it", async () => {
+  const at = (iso: string) => Date.parse(iso);
+  const job = { id: "job-d2", name: "sw factory stays snappy duty 261129-063010" };
+  const d2 = (iso: string, values: [number, number, number], sigs: string[], given?: string[]): { record: DutyRunRecord; flagged: FlaggedSlice[] } => {
+    const metrics = Object.fromEntries((["slowest_api_p90_ms", "search_p90_ms", "thread_open_p90_ms"] as const).map((key, index) => {
+      const target = [1000, 260, 200][index]!;
+      return [key, { value: values[index]!, target, op: "<=" as const, met: values[index]! <= target }];
+    }));
+    const missed = Object.values(metrics).some(result => !result.met);
+    return { flagged: sigs.map(sig => ({ kind: sig.split(":")[0]!, sig, excerpt: sig })),
+      record: { duty: "d2", at: at(iso), slot: at(iso), trigger: "verify", ms: 900, verdict: missed ? "missed" : "met", summary: "", metrics, detail: iso, job, ...(given ? { given } : {}) } };
+  };
+  const config = "tailnet:GET /api/agents/:id/config";
+  const read = "slow_call:POST /api/c/:id/read";
+  const stored = [
+    d2("2026-11-28T21:30:10Z", [9143, 1305, 0], [config, read, "tailnet:GET /api/boards", "loop_freeze"], [config, read, "tailnet:GET /api/boards", "loop_freeze", "metric|slowest_api_p90_ms", "metric|search_p90_ms"]),
+    d2("2026-11-29T11:15:52Z", [678, 1305, 0], ["loop_freeze", "tailnet:GET /api/pool"], ["tailnet:GET /api/pool"]),
+    d2("2026-11-29T14:20:40Z", [483, 1305, 241], ["loop_freeze", "slow_call:GET /api/later"], ["slow_call:GET /api/later", "metric|thread_open_p90_ms"]),
+  ];
+  const flaggedOf = async (detail: string) => [...stored, ...later].find(entry => entry.record.detail === detail)?.flagged ?? [];
+  const later = [d2("2026-11-29T15:01:31Z", [5807, 1305, 234], [config, read, "loop_freeze", "slow_call:GET /api/later"]),
+    d2("2026-11-29T15:34:23Z", [5807, 1305, 234], [config, read, "loop_freeze", "slow_call:GET /api/later"])];
+  const itemsOf = (entry: (typeof later)[number]) => ({ flagged: entry.flagged, missed: Object.entries(entry.record.metrics).filter(([, result]) => !result.met).map(([key]) => key) });
+
+  const first = unseen(itemsOf(later[0]!), await givenTo(stored.map(entry => entry.record), flaggedOf));
+  assert.deepEqual(first.missed, ["slowest_api_p90_ms"], "the 00:01 KST run gives the job the headline it read on target twice since its brief");
+  assert.deepEqual(first.flagged.map(slice => slice.sig), [config, read], "and the calls its brief named that the runs between no longer flagged");
+  assert.ok(!first.keys.includes("metric|search_p90_ms") && !first.keys.includes("loop_freeze"), "a number or item every run since kept red is not given again");
+  const text = newItemsText({ duty: { name: "sw factory stays snappy" }, record: later[0]!.record, fresh: first });
+  assert.match(text, /Newly missed: slowest_api_p90_ms 5807 \(target at most 1000\)\./);
+
+  const second = unseen(itemsOf(later[1]!), await givenTo([...stored.map(entry => entry.record), { ...later[0]!.record, given: first.keys }], flaggedOf));
+  assert.deepEqual(second.keys, [], "the 00:34 KST run reads the same and gives the job nothing twice");
+});
+
+test("a run that did not measure a metric, or whose detail file no longer reads, leaves the job's keys given", async () => {
+  const start = run(T0, 2, { detail: "start.json", given: [itemKey(SYNCED), metricKey("lines_over_pace")] });
+  const unmeasured = { ...run(T0 + HOUR, 0, { detail: "gone.json", given: [] }), metrics: {} };
+  const given = await givenTo([start, unmeasured], async detail => { if (detail === "gone.json") throw new Error("no such file"); return [SYNCED]; });
+  assert.deepEqual([...given].sort(), [itemKey(SYNCED), metricKey("lines_over_pace")]);
+  const gone = await givenTo([start, run(T0 + HOUR, 2, { detail: "later.json", given: [] })], async detail => (detail === "start.json" ? [SYNCED] : [GEONODE]));
+  assert.deepEqual([...gone], [metricKey("lines_over_pace")], "a flagged item the next run no longer lists goes out again when it comes back");
+});

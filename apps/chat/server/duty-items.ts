@@ -46,17 +46,29 @@ export function unseen(items: RunItems, given: ReadonlySet<string>): Unseen {
 }
 
 /**
- * The keys every run gave a job, from the runs that name it, oldest first. A record with no `given` is from before 11-28 or started its job
+ * The keys a job still holds from the runs that name it, oldest first. A record with no `given` is from before 11-28 or started its job
  * on a later try: the oldest such run gave the job its brief, which names its missed metrics and the findings file with every flagged item of
  * its detail file (`flaggedOf`), and a later one, a run beside the job, gave it nothing.
+ *
+ * A key the job got stops counting as given once a later run of the job reads it gone: a missed metric that run read on target, or a flagged
+ * item its detail file no longer lists. The next run that misses it again gives it out again. Until 11-30 a key counted for the job's whole
+ * life: agent factory's d2 job got slowest_api_p90_ms 9143 in its brief at 06:30 KST 11-29, two runs read it on target (678 and 483 ms),
+ * and the runs of 00:01 and 00:34 KST 11-30 read it at 5,807 ms and told the job nothing, nor of the /api/agents/:id/config call behind it.
+ * A metric a run did not measure, and a run whose detail file no longer reads, say nothing of a key, so it stays given.
  */
 export async function givenTo(jobRuns: readonly DutyRunRecord[], flaggedOf: (detail: string) => Promise<readonly FlaggedSlice[]>): Promise<Set<string>> {
   const given = new Set<string>();
   for (const [index, run] of jobRuns.entries()) {
+    const flagged = run.detail ? await flaggedOf(run.detail).catch(() => undefined) : undefined;
+    for (const [key, result] of Object.entries(run.metrics)) if (result.met) given.delete(metricKey(key));
+    if (flagged) {
+      const listed = new Set(flagged.map(itemKey));
+      for (const key of given) if (!key.startsWith("metric|") && !listed.has(key)) given.delete(key);
+    }
     let keys = run.given;
     if (!keys && index === 0) {
       const missed = Object.entries(run.metrics).filter(([, result]) => !result.met).map(([key]) => key);
-      keys = runKeys({ flagged: run.detail ? await flaggedOf(run.detail).catch(() => []) : [], missed });
+      keys = runKeys({ flagged: flagged ?? [], missed });
     }
     for (const key of keys ?? []) given.add(key);
   }
