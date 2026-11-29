@@ -228,18 +228,23 @@ class Refresh(Store):
         self.assertEqual((row["ok"], self.sent, self.resets), (False, [], []))
         self.assertIn("usageRetryAt", self.record("anthropic", "a"))
 
-    def test_a_429_with_no_wait_right_after_a_good_read_keeps_that_reads_numbers_on_the_row(self):
-        """11-29 16:39: claude-virev1 read 200 at :03 and 429 with Retry-After 0 at :30."""
+    def test_a_click_that_gets_a_429_with_no_wait_right_after_a_good_read_answers_with_that_read(self):
+        """11-29 18:54: the click on claude20 came 51 s after the sampler's read, got 429 with Retry-After 0, and
+        the row said "Not read" over numbers under a minute old."""
+        account = next(a for a in registry.load_index("anthropic") if a.id == "a")
         self.bodies["token-a"] = CLAUDE
-        self.read("anthropic", "a")
+        usage.read_account("anthropic", account, base.config(), manual=True)
         before = dict(self.record("anthropic", "a"))
         self.bodies["token-a"] = usage.RateLimited(None)
-        out = self.read("anthropic", "a")
-        self.assertEqual((out["ok"], out["retry_at"]), (False, None))
-        self.assertRegex(out["reason"], r"^Anthropic rate limited this read \d+ s after the last one, whose numbers stand \(429\)$")
+        out = usage.read_account("anthropic", account, base.config(), manual=True)
+        self.assertEqual((out["ok"], out["usage_at"]), (True, round(before["lastUsageAt"] / 1000)), "the click's answer is the read that landed")
+        self.assertRegex(out["reason"], r"^Anthropic rate limited this read \(429\); the read from \d+ s ago stands$")
         self.assertEqual(self.record("anthropic", "a"), before)
+        self.assertEqual(len(self.resets), 1, "the resets saved with the read that landed stay")
+        self.assertFalse(self.read("anthropic", "a")["ok"], "the sampler's read keeps its failure")
+        self.assertEqual(self.record("anthropic", "a")["lastReadError"], "Anthropic rate limited usage reads (429)")
         self.bodies["token-b"] = usage.RateLimited(None)
-        self.read("anthropic", "b")
+        self.assertFalse(usage.read_account("anthropic", next(a for a in registry.load_index("anthropic") if a.id == "b"), base.config(), manual=True)["ok"])
         self.assertEqual(self.record("anthropic", "b")["lastReadError"], "Anthropic rate limited usage reads (429)")
 
     def test_the_hooks_read_of_an_unsampled_account_runs_in_the_background(self):

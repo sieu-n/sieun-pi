@@ -246,13 +246,16 @@ def read_account(provider, account, cfg, manual=False):
         until = e.retry_at
         reason = f"{PROVIDER_NAME[provider]} rate limited usage reads (429)"
         landed = (record.get("lastUsageAt") or 0) / 1000
-        if not until and landed and landed >= (record.get("lastProbeAt") or 0) / 1000:
-            # A 429 with no wait is the edge's answer to a read that follows another within seconds (11-29:
-            # claude-virev1 read 200 at 16:39:03 and 429 with Retry-After 0 at 16:39:30). The account's last
-            # read landed, so its numbers stand and the row keeps them.
+        if manual and not until and landed and landed >= (record.get("lastProbeAt") or 0) / 1000:
+            # A 429 with no wait is the edge's answer to a read that follows another too closely (11-29:
+            # claude-virev1 read 200 at 16:39:03 and 429 with Retry-After 0 at 16:39:30; claude20, which the
+            # sampler reads every 90 s at 99% of its week, answered it 23 s and 51 s after a sampler read and
+            # 4 times more in the next 8 s). The account's last read landed, so a click's answer is that read:
+            # its numbers stand, and usage_at says how old they are. The sampler's own read keeps its failure.
             age = now - landed
-            outcome = {"ok": False, "retry_at": None, "reason": f"{PROVIDER_NAME[provider]} rate limited this read "
-                       f"{f'{max(1, round(age))} s' if age < 90 else registry.fmt_dur(age)} after the last one, whose numbers stand (429)"}
+            outcome = {"ok": True, "usage_at": round(landed), "reason": f"{PROVIDER_NAME[provider]} rate limited this read (429); "
+                       f"the read from {f'{max(1, round(age))} s' if age < 90 else registry.fmt_dur(age)} ago stands"}
+            body = None
         else:
             change = failed(reason, until)
             outcome = {"ok": False, "reason": reason, "retry_at": round(until) if until else None}
@@ -269,7 +272,7 @@ def read_account(provider, account, cfg, manual=False):
         with base.index_lock(provider):
             if not base.update_account(provider, account.id, change):
                 return {"ok": False, "reason": "the account left the pool during the read", "retry_at": None}
-    if manual and provider == "anthropic" and outcome["ok"]:
+    if manual and provider == "anthropic" and outcome["ok"] and body is not None:
         from . import limit_resets
         limit_resets.save_from_usage(account.id, round(started / 1000), body)
     return outcome
