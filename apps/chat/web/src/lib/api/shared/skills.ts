@@ -270,6 +270,12 @@ export type SkillSight =
   | { kind: ThreadKind; how: "cwd"; repo: string; copyId: string }
   | { kind: ThreadKind; how: "hidden"; why: string };
 
+/**
+ * Why a thread kind does not see a skill that no folder it reads holds, which is most rows of `sees`: 4,587 of the live view's 5,313 on
+ * 11-30 (~/work/p466-mac-memory/p466-fix-kept-answers/audit/skills-view.md).
+ */
+export const HIDDEN_NO_FOLDER = "no folder this kind reads holds it";
+
 /** Use in the last 30 days: tool calls that opened the SKILL.md or called its module, the sessions they came from, and the last one. */
 export type SkillUse30d = {
   uses: number;
@@ -435,9 +441,14 @@ export type SkillsView = {
  * its realPath where it is the path, its hash and mtime (no layout reads them), and each skill's description, 86 KB of the 243, which
  * GET /api/skills/text sends apart (`SkillText`) and the page puts back (`withText`). Without them the live view was 77 KB as brotli at
  * the kept answers' quality 9 on release-885d7bd, and the texts 70 KB.
+ *
+ * A kind that sees a skill in no folder is sent as its name in `hid`, not as a row of `sees`: those rows, each the same but for its kind,
+ * were 355 KB of the 1.56 MB view the page kept on 11-30 (~/work/p466-mac-memory/p466-fix-kept-answers/audit/skills-view.md). `fromWire`
+ * puts the rows back in the order of `THREAD_KINDS`, the order the server builds `sees` in (skills-model.ts). A page of a build before
+ * `hid` draws a skill without those rows until it reloads, and its Kinds layout fills them in itself.
  */
 export type WireCopy = Omit<SkillCopy, "checkout" | "id" | "hash" | "mtime" | "realPath"> & { checkout: SkillCopy["checkout"] | string; realPath?: string };
-export type WireSkill = Omit<SkillEntry, "copies" | "description" | "useful"> & { copies: WireCopy[] };
+export type WireSkill = Omit<SkillEntry, "copies" | "description" | "useful"> & { copies: WireCopy[]; hid?: ThreadKind[] };
 export type WireView = Omit<SkillsView, "skills"> & { skills: WireSkill[]; checkouts: Record<string, NonNullable<SkillCopy["checkout"]>> };
 
 /** A skill's description as GET /api/skills/text sends it, apart from the view. */
@@ -446,8 +457,10 @@ export type SkillText = { id: string; description: string };
 export function toWire<V extends Omit<SkillsView, "scan">>({ skills, ...rest }: V): Omit<V, "skills"> & { skills: WireSkill[]; checkouts: WireView["checkouts"] } {
   const checkouts: WireView["checkouts"] = {};
   const same = (a: SkillCopy["checkout"], b: SkillCopy["checkout"]) => JSON.stringify(a) === JSON.stringify(b);
-  const wire = skills.map(({ description: _description, useful: _useful, ...skill }) => ({
+  const noFolder = (sight: SkillSight): boolean => sight.how === "hidden" && sight.why === HIDDEN_NO_FOLDER;
+  const wire = skills.map(({ description: _description, useful: _useful, ...skill }): WireSkill => ({
     ...skill,
+    ...(skill.sees.some(noFolder) ? { sees: skill.sees.filter(sight => !noFolder(sight)), hid: skill.sees.filter(noFolder).map(sight => sight.kind) } : {}),
     copies: skill.copies.map(({ id: _id, hash: _hash, mtime: _mtime, realPath, checkout, ...copy }): WireCopy => {
       const real = realPath === copy.path ? {} : { realPath };
       if (!checkout) return { ...copy, ...real, checkout };
@@ -467,10 +480,16 @@ export function fromWire({ checkouts, skills, ...rest }: WireView): SkillsView {
     id: `${copy.box}:${copy.path}`, ...copy, realPath: realPath ?? copy.path, hash: null, mtime: null,
     checkout: typeof checkout === "string" ? (checkouts[checkout] ?? null) : checkout,
   });
+  // One row object per kind, for every skill that no folder gives to that kind.
+  const hidden = new Map<ThreadKind, SkillSight>();
+  const hiddenRow = (kind: ThreadKind): SkillSight => hidden.get(kind) ?? (hidden.set(kind, { kind, how: "hidden", why: HIDDEN_NO_FOLDER }), hidden.get(kind)!);
+  // A kind this build does not know sorts last.
+  const place = (sight: SkillSight): number => (THREAD_KINDS.includes(sight.kind) ? THREAD_KINDS.indexOf(sight.kind) : THREAD_KINDS.length);
   return {
     ...rest,
-    skills: skills.map(skill => {
-      const entry = { ...skill, description: "", copies: skill.copies.map(copyOf) };
+    skills: skills.map(({ hid, ...skill }) => {
+      const sees = hid?.length ? [...skill.sees, ...hid.map(hiddenRow)].sort((a, b) => place(a) - place(b)) : skill.sees;
+      const entry = { ...skill, sees, description: "", copies: skill.copies.map(copyOf) };
       return { ...entry, useful: usefulOf(entry) };
     }),
   };

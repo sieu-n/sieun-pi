@@ -8,7 +8,7 @@
  */
 import { basename, relative } from "node:path";
 import {
-  SKILL_RUNTIMES, THREAD_KINDS, type ApplyStep, type CopyRole, type DeepSectionItem, type DriftItem, type InstallState, type SkillOwner, type SkillRuntime, type SkillSight,
+  HIDDEN_NO_FOLDER, SKILL_RUNTIMES, THREAD_KINDS, type ApplyStep, type CopyRole, type DeepSectionItem, type DriftItem, type InstallState, type SkillOwner, type SkillRuntime, type SkillSight,
   type SkillSource, type SkillThresholds, type SkillTreeNode, type SkillUse30d, type SkillVerdictRow, type ThreadKind,
 } from "../web/src/lib/api/shared/skills.ts";
 
@@ -872,7 +872,7 @@ export function sees(name: string, copies: readonly CopyFact[], settings: BoxSet
       if (root.includes("/.codex/skills")) give("codex", { kind: "codex", how: "cwd", repo, copyId: id });
     }
   }
-  return THREAD_KINDS.map(kind => out.get(kind) ?? { kind, how: "hidden", why: hidden.get(kind) ?? "no folder this kind reads holds it" });
+  return THREAD_KINDS.map(kind => out.get(kind) ?? { kind, how: "hidden", why: hidden.get(kind) ?? HIDDEN_NO_FOLDER });
 }
 
 // The folder tree

@@ -16,7 +16,7 @@ import { brotliDecompressSync } from "node:zlib";
 import { KeptJson, listedEntries, sendKeptJson, warmKeptJson } from "../../server/compress.ts";
 import { listedView, SkillsDb } from "../../server/skills-db.ts";
 import { applyListed, type ListedAnswer } from "../../web/src/lib/api/shared/listed.ts";
-import { fromWire, toWire, usefulOf, withText, type SkillEntry, type SkillsView, type SkillText, type WireView } from "../../web/src/lib/api/shared/skills.ts";
+import { HIDDEN_NO_FOLDER, THREAD_KINDS, fromWire, toWire, usefulOf, withText, type SkillEntry, type SkillsView, type SkillText, type ThreadKind, type WireView } from "../../web/src/lib/api/shared/skills.ts";
 import { start, until, type Running } from "./helpers.ts";
 
 let s: Running;
@@ -55,7 +55,7 @@ const onPage = (view: SkillsView): SkillsView => ({ ...view, skills: view.skills
  * leaves `useful` out and `fromWire` works it out again from those.
  */
 function skillRow(id: string, description: string, copies: unknown[]): SkillEntry {
-  const skill = { id, description, copies, installs: [], verdicts: [], use: { nameUses: 0 } } as unknown as SkillEntry;
+  const skill = { id, description, copies, installs: [], verdicts: [], use: { nameUses: 0 }, sees: [] } as unknown as SkillEntry;
   return { ...skill, useful: usefulOf(skill) };
 }
 
@@ -131,6 +131,31 @@ test("the wire leaves out what the page rebuilds or never shows, and the texts p
   assert.deepEqual(sent.copies.map(c => Object.keys(c).filter(k => ["id", "hash", "mtime", "realPath"].includes(k))), [["realPath"], []]);
   const back = withText(fromWire(toWire(view) as unknown as WireView), new Map([["s", "Does s."]]));
   assert.deepEqual(back, onPage(view as SkillsView));
+});
+
+/**
+ * The page keeps the view it read, 1.9 MB in IndexedDB on 11-30, and most rows of `sees` say the same of a kind: 4,587 of 5,313 rows,
+ * 355 KB of the view's 1.56 MB (~/work/p466-mac-memory/p466-fix-kept-answers/audit/skills-view.md). If this fails, `toWire` in
+ * web/src/lib/api/shared/skills.ts sends those rows whole again, or `fromWire` no longer gives the layouts the rows the server built.
+ */
+test("the wire names a kind that sees a skill in no folder once, and the page gets every row back in the server's order", () => {
+  const hidden = (kind: ThreadKind) => ({ kind, how: "hidden" as const, why: HIDDEN_NO_FOLDER });
+  const sees = (shown: Partial<Record<ThreadKind, SkillEntry["sees"][number]>>) => THREAD_KINDS.map(kind => shown[kind] ?? hidden(kind));
+  const rows = [
+    { ...skillRow("none", "", []), sees: sees({}) },
+    { ...skillRow("some", "", []), sees: sees({ "sw-work": { kind: "sw-work", how: "listed", copyId: "m:/a/some" }, claude: { kind: "claude", how: "hidden", why: "its Claude Code plugin is off" }, codex: { kind: "codex", how: "cwd", repo: "r", copyId: "m:/r/some" } }) },
+    { ...skillRow("all", "", []), sees: THREAD_KINDS.map(kind => ({ kind, how: "listed" as const, copyId: "m:/a/all" })) },
+  ];
+  const view = { generatedAt: null, skills: rows } as unknown as Omit<SkillsView, "scan">;
+  const wire = toWire(view);
+  assert.deepEqual(wire.skills.map(skill => [skill.sees.length, skill.hid?.length]), [[0, THREAD_KINDS.length], [3, THREAD_KINDS.length - 3], [THREAD_KINDS.length, undefined]]);
+  assert.equal(JSON.stringify(wire).includes(HIDDEN_NO_FOLDER), false, "no row of the wire repeats the reason");
+  const whole = JSON.stringify(rows.map(row => row.sees)).length, sent = JSON.stringify(wire.skills.map(skill => [skill.sees, skill.hid])).length;
+  assert.ok(sent * 2 < whole, `the three skills' rows are ${sent} bytes on the wire and ${whole} whole`);
+  assert.deepEqual(fromWire(wire as unknown as WireView).skills.map(skill => skill.sees), rows.map(row => row.sees));
+  // A view an older server sent, each row whole, comes back as it is.
+  const old = { ...wire, skills: wire.skills.map(({ hid: _hid, ...skill }, at) => ({ ...skill, sees: rows[at]!.sees })) };
+  assert.deepEqual(fromWire(old as unknown as WireView).skills.map(skill => skill.sees), rows.map(row => row.sees));
 });
 
 test("the changes since a version carry new rows, gone rows and the new order", () => {
