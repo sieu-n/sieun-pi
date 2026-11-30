@@ -356,7 +356,9 @@ export class App {
       store: this.agentStore, state: this.store, host, threads: this.threads, agents: this.agents,
       events: {
         items: (room, items) => {
-          this.toWatchers(room, { type: "items", conversation: room, items });
+          // The room's count of open threads goes with each change, since a post, a done mark or a delete may move it.
+          const group = this.groups.row(room);
+          this.toWatchers(room, { type: "items", conversation: room, items, ...(group ? { openThreads: this.groups.openCount(group) } : {}) });
           this.forMeChanged();
         },
         room: room => this.broadcast({ type: "room", room }),
@@ -859,6 +861,7 @@ export class App {
       return {
         summary: this.marked(this.groups.summary(group)), members: this.groups.members(group), model: null, thinkingLevel: null, createdAt: group.createdAt,
         pins: pinnedPosts(posts).map(p => this.groups.item(group, p, posts)),
+        openThreads: this.groups.openCount(group), ...(this.store.state.sidebar?.[group.id]?.openOnly ? { openOnly: true as const } : {}),
         boards: group.members.filter(m => this.agents.record(m.agent)).map(m => m.agent),
         ...(group.kind === "channel"
           ? { purpose: group.purpose, ...(group.homeChat ? { homeChat: group.homeChat } : {}) }

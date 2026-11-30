@@ -1302,8 +1302,11 @@ export class Timeline {
     this.isRoom = isRoom(id);
     this.sends = new Sends(id, () => this.items, items => (this.items = items));
     this.stopListen = live.on(event => {
-      if (event.type === "items" && event.conversation === id) this.upsert(event.items, event.removed);
-      else if (event.type === "status" && event.conversation === id) this.status = event.status;
+      if (event.type === "items" && event.conversation === id) {
+        this.upsert(event.items, event.removed);
+        // A channel's or Solo room's event names its count of open threads after the change, which the header's Open threads button shows.
+        if (event.openThreads !== undefined && this.header && this.header.openThreads !== event.openThreads) this.header = { ...this.header, openThreads: event.openThreads };
+      } else if (event.type === "status" && event.conversation === id) this.status = event.status;
       else if (event.type === "queue" && event.conversation === id) this.queue = event.place;
       else if (event.type === "room" && event.room.id === id) void this.refreshHeader();
       else if (event.type === "agent" || event.type === "hello" || event.type === "list_part") this.followBox();
@@ -1505,6 +1508,18 @@ export class Timeline {
     } catch (error) {
       this.error = message(error);
     }
+  }
+
+  /**
+   * Stores his choice to see only the room's open threads (the header's Open threads button): on the header this view and the kept page
+   * hold, so the room's next open starts as he left it, and on the server, for every browser and the Mac app.
+   */
+  openOnly(on: boolean): Promise<unknown> {
+    if (this.header) {
+      const { openOnly: _was, ...rest } = this.header;
+      this.header = on ? { ...rest, openOnly: true } : rest;
+    }
+    return api.setPrefs(this.id, { openOnly: on });
   }
 
   /** Adds or replaces items by id and drops `removed`. A pending send drops when the real message it became lands. */

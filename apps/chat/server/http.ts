@@ -405,6 +405,8 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       const opts = { before: str(q.get("before")), after: str(q.get("after")), around: str(q.get("around")), limit: num(q.get("limit")) };
       return app.items(p.id!, opts, splitOf(r));
     }),
+    // A channel's or Solo room's open threads, which its header's Open threads button lists (group-rooms.ts `openThreads`).
+    route("GET", "/api/c/:id/open-threads", async (_r, p, q) => app.groups.openThreads(p.id!, { before: str(q.get("before")), limit: num(q.get("limit")) })),
     route("GET", "/api/c/:id/output/:entry", async (_r, p) => {
       const entry = Number(p.entry);
       if (!Number.isSafeInteger(entry) || entry < 0) throw new BadRequest(`An output names a tool result entry id, a whole number, got ${p.entry}.`);

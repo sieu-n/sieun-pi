@@ -1,6 +1,8 @@
 /**
- * The owner's sidebar choices per room, as Slack's row menu sets them: Star, Mute, Close conversation for a DM and Leave channel for a
- * channel. They live in state.json under `sidebar`, and `withPrefs` marks each sidebar row with them. A closed DM comes back with its next
+ * The owner's choices per room, the same in every browser and the Mac app. Slack's row menu sets the sidebar's: Star, Mute, Close
+ * conversation for a DM and Leave channel for a channel. A channel's or Solo room's header sets `openOnly`, its Open threads filter, which
+ * the room's header read carries (app.ts `header`). They live in state.json under `sidebar`, and `withPrefs` marks each sidebar row with
+ * the sidebar's. A closed DM comes back with its next
  * post, and every agent's DM is listed, posts or not, until the owner closes it (owner, DM msg mwr0j3it). A left channel comes back when
  * the owner posts in it or joins it again.
  */
@@ -23,13 +25,17 @@ function hiddenAs(row: ConversationSummary, prefs: ConversationPrefs | undefined
 
 /** Why a prefs body is refused, or the patch it holds. */
 export function parsePrefsPatch(body: unknown): PrefsPatch | string {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return "A prefs patch is an object with starred, muted or hidden.";
-  const { starred, muted, hidden, ...rest } = body as Record<string, unknown>;
-  if (Object.keys(rest).length) return `A prefs patch carries only starred, muted and hidden, not ${Object.keys(rest).join(", ")}.`;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return "A prefs patch is an object with starred, muted, hidden or openOnly.";
+  const { starred, muted, hidden, openOnly, ...rest } = body as Record<string, unknown>;
+  if (Object.keys(rest).length) return `A prefs patch carries only starred, muted, hidden and openOnly, not ${Object.keys(rest).join(", ")}.`;
   if (starred !== undefined && typeof starred !== "boolean") return "starred is true or false.";
   if (muted !== undefined && typeof muted !== "boolean") return "muted is true or false.";
   if (hidden !== undefined && hidden !== null && hidden !== "closed" && hidden !== "left") return 'hidden is "closed", "left" or null.';
-  return { ...(starred !== undefined ? { starred } : {}), ...(muted !== undefined ? { muted } : {}), ...(hidden !== undefined ? { hidden } : {}) };
+  if (openOnly !== undefined && typeof openOnly !== "boolean") return "openOnly is true or false.";
+  return {
+    ...(starred !== undefined ? { starred } : {}), ...(muted !== undefined ? { muted } : {}), ...(hidden !== undefined ? { hidden } : {}),
+    ...(openOnly !== undefined ? { openOnly } : {}),
+  };
 }
 
 /** The prefs after a patch, or undefined when nothing is left to keep. */
@@ -46,6 +52,10 @@ export function applyPrefs(current: ConversationPrefs | undefined, patch: PrefsP
   if (patch.hidden !== undefined) {
     if (patch.hidden) next.hidden = { kind: patch.hidden, at: now };
     else delete next.hidden;
+  }
+  if (patch.openOnly !== undefined) {
+    if (patch.openOnly) next.openOnly = true;
+    else delete next.openOnly;
   }
   return Object.keys(next).length ? next : undefined;
 }

@@ -156,6 +156,8 @@ export interface ConversationPrefs {
   starred?: true;
   muted?: true;
   hidden?: { kind: "closed" | "left"; at: Ms };
+  /** A channel or Solo room shows only its open threads, from its header's Open threads button (`ConversationHeader.openOnly`). */
+  openOnly?: true;
 }
 
 /** `PUT /api/c/:id/prefs`: each given field sets or clears that choice; `hidden: null` puts the room back in the sidebar. */
@@ -163,6 +165,7 @@ export interface PrefsPatch {
   starred?: boolean;
   muted?: boolean;
   hidden?: "closed" | "left" | null;
+  openOnly?: boolean;
 }
 
 
@@ -514,6 +517,13 @@ export interface ConversationHeader {
   readSeq?: number;
   /** DMs, channels and Solo rooms: the pinned posts, newest pin first, which the header's Pinned button lists (server/pins.ts). */
   pins?: Item[];
+  /**
+   * Channels and Solo rooms: how many open threads the room holds, root posts he has not marked done (server/thread-done.ts
+   * `isOpenThread`). The header's Open threads button shows it, and each `items` event of the room brings it again.
+   */
+  openThreads?: number;
+  /** Channels and Solo rooms: he turned the Open threads filter on, so the room opens with only its open threads (`GET /api/c/:id/open-threads`). */
+  openOnly?: true;
   /** A walk's throwaway room (`POST /api/rooms {test: true}`), whose member picker lists test agents too. */
   test?: true;
 }
@@ -1114,7 +1124,11 @@ export type LiveEvent =
   | { type: "job_removed"; id: AgentId }
   | { type: "conversation"; conversation: ConversationSummary }
   /** Only for a conversation the page watches. */
-  | { type: "items"; conversation: ConversationId; items: Item[]; /** Ids to drop, such as a pending send that landed or was discarded. */ removed?: string[] }
+  | {
+      type: "items"; conversation: ConversationId; items: Item[]; /** Ids to drop, such as a pending send that landed or was discarded. */ removed?: string[];
+      /** A channel's or Solo room's count of open threads after the change (`ConversationHeader.openThreads`). */
+      openThreads?: number;
+    }
   | { type: "status"; conversation: ConversationId; status: RunStatus }
   /** Only to tabs that watch it: the run's place in pi-pool's turn queue while it waits, then null once it works or ends. */
   | { type: "queue"; conversation: ConversationId; place: TurnPlace | null }

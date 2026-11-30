@@ -37,6 +37,14 @@ export function doneOf(post: RoomPost): { done?: ThreadDone } {
   return post.done?.done ? { done: { at: post.done.at } } : {};
 }
 
+/**
+ * Whether `post` is an open thread, which the room's Open threads filter lists (owner, #sw-factory-build p282: "i want a button to see
+ * only Non-completed threads"): a root post he has not marked done, replies or none. A deleted root takes no done mark, so it is left out.
+ */
+export function isOpenThread(post: RoomPost): boolean {
+  return !post.threadRoot && post.deletedAt === undefined && post.done?.done !== true;
+}
+
 /** The one form every agent-facing surface shows the flag in, `[thread done]`, or "" while the thread is open. */
 export function doneLine(post: RoomPost): string {
   return post.done?.done ? "[thread done]" : "";

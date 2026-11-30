@@ -37,6 +37,8 @@
   import { addMemberships, removeMembership } from "./membership";
   import ThreadPane from "./ThreadPane.svelte";
   import PinnedButton from "./PinnedButton.svelte";
+  import { OpenThreads } from "$lib/api/open-threads.svelte";
+  import EmptyState from "$lib/ui/EmptyState.svelte";
   import { roomDraftKey, threadDraftKey } from "$lib/drafts.svelte";
   import Timeline from "./Timeline.svelte";
   import { directory } from "./directory.svelte";
@@ -88,6 +90,41 @@
   const agent = $derived(header?.agent ?? null);
   const dmAgent = $derived(agent?.id ?? listed?.agent ?? (id.startsWith("dm_") ? `ag_${id.slice(3)}` : undefined));
   const items = $derived(store.items);
+  /**
+   * The Open threads filter of a channel or a Solo room (owner, #sw-factory-build p282: "i want a button to see only Non-completed
+   * threads"): the header's button shows only the root posts he has not marked done. His choice is kept with the room (`header.openOnly`),
+   * so it holds across reloads, browsers and the Mac app. A link to one message opens the whole feed around it, so the post shows also
+   * when its thread is done, and the room's next open is filtered again.
+   */
+  // svelte-ignore state_referenced_locally
+  const openThreads = new OpenThreads(id, () => store.items);
+  // svelte-ignore state_referenced_locally
+  let wholeFeed = $state(!!around);
+  const openOnly = $derived(header?.openOnly === true && !wholeFeed);
+  const openCount = $derived(header?.openThreads);
+  $effect.pre(() => openThreads.show(openOnly));
+  function toggleOpenOnly() {
+    const on = !openOnly;
+    wholeFeed = false;
+    void store.openOnly(on).catch(() => toast.error("Could not keep the Open threads filter for this room"));
+  }
+  /** While the filter is on, a thread he marks done leaves the list, so a toast offers Undo, as for a room that leaves the sidebar. */
+  let listedOpen = new Set<string>();
+  $effect(() => {
+    const now = new Set(openOnly ? openThreads.items.map((item) => item.id) : []);
+    for (const gone of listedOpen) {
+      const item = now.has(gone) ? undefined : store.items.find((i) => i.id === gone);
+      if (item?.kind !== "message" || !item.done) continue;
+      toast.show("Thread marked done", { action: { label: "Undo", run: () => void api.threadDone(id, gone, false).catch(() => toast.error("Could not reopen the thread")) } });
+    }
+    listedOpen = now;
+  });
+  /** What the feed draws: the room's open threads while the filter is on, else every post. */
+  const feed = $derived(
+    openOnly
+      ? { items: openThreads.items, loading: store.loading || (!openThreads.ready && !openThreads.items.length), error: store.error ?? openThreads.error, hasOlder: !!openThreads.older, loadingOlder: openThreads.loadingOlder }
+      : { items, loading: store.loading, error: store.error, hasOlder: !!store.older, loadingOlder: store.loadingOlder },
+  );
   const waiting = $derived(store.status === "sleeping");
   const waitText = $derived(placeText(store.queue));
   const liveLabel = $derived(waiting ? "Waiting for a model slot" : null);
@@ -527,6 +564,12 @@
   <Button variant="outline" size="sm" icon="plus" onclick={() => channelMembers?.openAdd()}>Add people</Button>
 {/snippet}
 
+{#snippet noOpenThreads()}
+  <EmptyState icon="check" title="No open threads" description="Every thread in {isChannel ? `#${name}` : name} is marked done.">
+    {#snippet action()}<Button variant="outline" size="sm" onclick={toggleOpenOnly}>Show all messages</Button>{/snippet}
+  </EmptyState>
+{/snippet}
+
 {#snippet titleContent()}
   {#if isChannel && header}
     <h1 class="title t-label-sm" data-testid="conversation-title">
@@ -575,6 +618,9 @@
   {/if}
   {#if workThread}
     <span class="work-thread" data-work-thread title="Open main thread"><Button variant="ghost" size="sm" icon="robot" href={conversationHref(workThread)}>Open main thread</Button></span>
+  {/if}
+  {#if header && (isChannel || isSolo)}
+    <span class="open-threads" data-testid="open-threads"><Button variant={openOnly ? "primary" : "outline"} size="sm" icon="thread" aria-pressed={openOnly} onclick={toggleOpenOnly}>{openCount ?? ""}<span class="open-words">{openCount === undefined ? "Open threads" : openCount === 1 ? " open thread" : " open threads"}</span></Button></span>
   {/if}
   {#if header?.pins}
     <PinnedButton room={id} pins={header.pins} {items} refresh={() => void store.refreshHeader()} />
@@ -638,18 +684,20 @@
       </div>
     </div>
   {/if}
+  {#key openOnly}
   <Timeline
-    {items}
+    items={feed.items}
     {layout}
-    beginning={layout === "slack" && header ? { name, purpose: header.purpose ?? null, kind: isSolo ? "solo" : "channel" } : isDm && agent ? { kind: "dm", name, agent: agent.id } : null}
+    beginning={openOnly ? null : layout === "slack" && header ? { name, purpose: header.purpose ?? null, kind: isSolo ? "solo" : "channel" } : isDm && agent ? { kind: "dm", name, agent: agent.id } : null}
     introActions={isChannel && header && !archived ? channelIntroActions : undefined}
-    loading={store.loading}
-    error={store.error}
+    loading={feed.loading}
+    error={feed.error}
+    empty={openOnly ? noOpenThreads : undefined}
     away={store.awayBox}
-    hasOlder={!!store.older}
-    loadingOlder={store.loadingOlder}
-    loadOlder={(wait) => store.loadOlder(wait)}
-    focus={store.focus}
+    hasOlder={feed.hasOlder}
+    loadingOlder={feed.loadingOlder}
+    loadOlder={(wait) => (openOnly ? openThreads.loadOlder(wait) : store.loadOlder(wait))}
+    focus={openOnly ? undefined : store.focus}
     flashFocus={!replyFocus}
     {context}
     {liveLabel}
@@ -669,6 +717,7 @@
     onbottom={markRead}
     onmarkread={readNow}
   />
+  {/key}
   <div class="typing" aria-live="polite">
     {#if retrying && agent}
       <TypingDots mode="waiting" />
@@ -773,7 +822,13 @@
   .conversation > :global(.panel-header .title) {
     min-width: min(40%, 12rem);
   }
+  .open-threads {
+    display: inline-flex;
+    font-variant-numeric: tabular-nums;
+  }
   @container conversation (max-width: 640px) {
+    /* A narrow room keeps the open threads count and hides its words, which the button's name still reads. */
+    .open-words,
     .conversation > :global(.panel-header [data-work-thread] .label) {
       position: absolute;
       width: 1px;

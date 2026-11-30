@@ -868,6 +868,9 @@ export const api = {
   header: (id: ConversationId, wait?: Wait) => call<ConversationHeader>("GET", `/api/c/${enc(id)}`, undefined, undefined, wait),
   items: (id: ConversationId, opts: { before?: string; after?: string; around?: string; limit?: number } = {}, wait?: Wait) =>
     call<TimelinePage>("GET", `/api/c/${enc(id)}/items${query(opts)}`, undefined, undefined, wait),
+  /** A page of a channel's or Solo room's open threads, oldest first: the newest ones, or those before the post `before`. */
+  openThreads: (id: ConversationId, opts: { before?: string; limit?: number } = {}, wait?: Wait) =>
+    call<TimelinePage>("GET", `/api/c/${enc(id)}/open-threads${query(opts)}`, undefined, undefined, wait),
   replies: (id: ConversationId, root: string, wait?: Wait) =>
     call<{ root: Item; items: Item[] }>("GET", `/api/c/${enc(id)}/replies/${enc(root)}`, undefined, undefined, wait),
   /** A tool step's output, which a page leaves out until the owner opens it. */

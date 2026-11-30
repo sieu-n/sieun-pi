@@ -48,6 +48,8 @@
     beginning?: { name: string; purpose?: string | null; kind?: "channel" | "solo" } | { kind: "dm"; name: string; agent: string } | null;
     /** Buttons under a channel's or Solo room's intro, such as Slack's Add description and Add people. */
     introActions?: Snippet;
+    /** Drawn in place of the feed while it holds no items, such as a filter's empty result with its way out. */
+    empty?: Snippet;
     /** In a thread pane, the replies under the root; Timeline draws an "N replies" divider after the first row. */
     replyCount?: number | null;
     statusOf?: (id: string) => Status | null;
@@ -69,7 +71,7 @@
   };
   let {
     items, loading, error, away = null, hasOlder, loadingOlder, loadOlder, focus, flashFocus = true, context, liveLabel = null, queue = null, openThread = null, canReply = false, compact = false,
-    layout = "bubble", beginning = null, introActions, replyCount = null, newLine = null,
+    layout = "bubble", beginning = null, introActions, empty, replyCount = null, newLine = null,
     statusOf, onretry, onretrysend, ondiscardsend, onthread, oncopylink, onmention, onboardid, onartifact, onbottom, onmarkread,
   }: Props = $props();
 
@@ -428,6 +430,8 @@
         <p>Could not load messages. {error}</p>
         <Button variant="outline" size="sm" icon="refresh" onclick={onretry}>Retry messages</Button>
       </div>
+    {:else if !items.length && empty}
+      <div class="state">{@render empty()}</div>
     {:else if !items.length && !intro}
       <div class="state empty">
         <p class="title">No messages yet.</p>

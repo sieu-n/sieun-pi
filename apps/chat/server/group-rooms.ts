@@ -38,7 +38,7 @@ import { postState } from "./post-edits.ts";
 import { laterLine, reminderPost } from "./later-agents.ts";
 import { namedPost, reactionsLine, reactionsOf, repliedPost } from "./reactions.ts";
 import { emojiOf } from "../web/src/lib/api/shared/emoji.ts";
-import { doneOf, reopens } from "./thread-done.ts";
+import { doneOf, isOpenThread, reopens } from "./thread-done.ts";
 import { pinnedSection, pinOf } from "./pins.ts";
 import { forwardPart, withForward } from "./forward.ts";
 import type { ForwardedPost } from "../web/src/lib/api/types.ts";
@@ -1029,6 +1029,24 @@ export class GroupRooms {
     const ids = new Set(newer.flatMap(p => [p.id, ...(p.threadRoot ? [p.threadRoot] : []), ...(p.answers ? [p.answers] : [])]));
     const lines = (row.memberLog ?? []).filter(c => c.at > from.at).map(c => this.memberLine(c));
     return [...all.filter(p => ids.has(p.id)).map(p => this.item(row, p, all)), ...lines].sort((a, b) => a.at - b.at);
+  }
+
+  /**
+   * A page of the room's open threads (thread-done.ts `isOpenThread`), oldest first: the newest ones, or those before the post `before`.
+   * `before` is read by its place in the room, so a cursor whose thread he marked done since still pages from there.
+   */
+  openThreads(id: string, opts: { before?: string; limit?: number } = {}): TimelinePage {
+    const row = this.require(id);
+    const all = this.store.postsOf(row.id);
+    const before = opts.before === undefined ? undefined : all.find(p => p.id === opts.before);
+    const open = all.filter(p => isOpenThread(p) && (!before || p.seq < before.seq));
+    const start = Math.max(0, open.length - Math.min(Math.max(opts.limit ?? PAGE, 1), 200));
+    return { items: open.slice(start).map(p => this.item(row, p, all)), ...(start > 0 ? { older: open[start]!.id } : {}) };
+  }
+
+  /** How many open threads the room holds, which the header's Open threads button shows. */
+  openCount(row: GroupRoom): number {
+    return this.store.postsOf(row.id).filter(isOpenThread).length;
   }
 
   /** A thread in a channel or a Solo room: the root post and every reply, oldest first. */
