@@ -285,8 +285,11 @@ def cmd_refresh(rest):
         vending.book_opened(provider, [r["id"] for r in provider_rows if r["ok"]])
     # A read the profile answered (plan_block) needs no probe: the profile is what the probe would ask.
     failed_claude = {r["id"] for r in rows.get("anthropic", []) if not r["ok"] and not r["plan_block"]}
-    if failed_claude:
-        vending.probe_failed_reads(failed_claude)
+    # An account read while its organization cooldown still runs has its seat or plan back, so the click runs the
+    # check that frees it now. Left to the sampler, the account served up to a minute after the click.
+    returned = usage.refused_by_org([r["id"] for r in rows.get("anthropic", []) if r["ok"]], time.time())
+    if failed_claude | returned:
+        vending.probe_failed_reads(failed_claude | returned)
     if stream:
         print(json.dumps({"event": "end"}), flush=True)
     elif as_json:

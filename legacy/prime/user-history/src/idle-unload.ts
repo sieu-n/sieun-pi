@@ -522,8 +522,8 @@ const within = <T>(work: Promise<T>, ms: number, late: T): Promise<T> => {
  */
 const skipUntilRowChanges = (error: string): boolean => /Unknown active session|Session worker is failed/.test(error) || error === NO_BARE_KILL;
 /**
- * The supervisor's answer when the worker it routed a call to exited before it answered. At 03:17:48Z on 11-13 the Mac's idle-reaper sent
- * SIGTERM to the workers of 01a14c02 and 01a14b76 while this unload's kills of both were closing them ("close in flight: c22eed7576ba
+ * The supervisor's answer when the worker it routed a call to exited before it answered. At 03:17:48Z on 11-13 an outside SIGTERM reached
+ * the workers of 01a14c02 and 01a14b76 while this unload's kills of both were closing them ("close in flight: c22eed7576ba
  * (idle_unload)"), both kills answered "Daemon worker socket closed", and d7 booked the minute as a failed idle check.
  */
 const WORKER_CLOSED = /Daemon worker (?:socket|client) closed/;

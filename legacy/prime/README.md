@@ -7,7 +7,6 @@ The layout is the wiki page `sessions/2026/10/28/0421-sieun-pi-final-layout/layo
 | Folder | What it did | What replaces it after the switch |
 |---|---|---|
 | `daemon-keeper/` | Restarts the Prime daemon on the Mac when it stops answering. | The pi-host unit restart. |
-| `idle-reaper/` | Stops idle Prime workers on the Mac. | Nothing, because pi-host runs every session in one process. |
 | `usage-feed/` | Sends Prime's model call usage from session transcripts to LGTM. | pi-telemetry from pi-host. |
 | `deploy/` | The Prime daemon unit, `prime-agent-daemon-ctl`, the `prime-agent` wrapper and `prime-install.sh`. | `pi-host.service`. |
 | `scripts/` | `sync-prime-agent.mjs`, which moves the SDK to the installed Prime version, and `prove_runtime.mjs`, which proves the runtime loads in Prime. | `scripts/check-standalone.mjs` and the release scripts. |

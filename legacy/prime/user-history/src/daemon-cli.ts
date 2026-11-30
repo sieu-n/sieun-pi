@@ -8,7 +8,7 @@ const USAGE = `usage: node src/daemon-cli.mjs <command>
   slot-park <file> ...       prints {"parks": {<session id>: {since, place?, total?, resumeAt?, starting?, words} or null}} (src/slot-park.ts)
 Each waits 30 s for the daemon's hello where prime-agent waits 3 s, and tries a failed hello again once (src/daemon-list.ts).`;
 
-/** The Python scripts' reader of this box's daemon: resume_paused.py, idle-reaper and prime-sync call it instead of the prime-agent CLI. */
+/** The Python scripts' reader of this box's daemon: resume_paused.py and prime-sync call it instead of the prime-agent CLI. */
 export async function runDaemonCommand(args: readonly string[]): Promise<void> {
   const [command, target, ...words] = args;
   if (command === "list" && args.slice(1).every(arg => arg === "--all")) {

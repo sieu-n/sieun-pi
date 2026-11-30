@@ -200,7 +200,7 @@ export function installRuntime({ repo = checkout, home = homedir(), ref = "HEAD"
         else execute("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--cache", join(scratch, "npm-cache")], join(staging, directory));
       }
       bundleExtension(join(staging, "legacy/prime/user-history"), execute);
-      // Installed watchdog and idle-reaper copies and chat duties name <runtime>/components/user-history until the switch to Pi.
+      // Installed watchdog copies and chat duties name <runtime>/components/user-history until the switch to Pi.
       if (!existsSync(join(staging, "components/user-history"))) {
         mkdirSync(join(staging, "components"), { recursive: true });
         symlinkSync("../legacy/prime/user-history", join(staging, "components/user-history"));

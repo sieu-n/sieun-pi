@@ -63,7 +63,7 @@ test("a listing folds a unit's timer and socket into one runner and reads each s
   assert.deepEqual(runner("job/prime-sync")?.lastRun, { at: 1_795_971_270_000, ok: true });
   assert.equal(runner("job/session-archive")?.lastRun, null);
   assert.deepEqual(listing.releases["prime-relay"], { name: "b98b64a980f6", sha: "b98b64a980f6b5a84ca2f1c5c89b2f56beba8177", at: Date.parse("2026-10-28T18:13:30.124Z") });
-  assert.deepEqual([listing.pi, listing.tools.node, listing.folders.length], ["1.4.0", "v26.12.1", 6]);
+  assert.deepEqual([listing.pi, listing.tools.node, listing.folders.length], ["1.4.0", "v26.12.1", 5]);
   assert.throws(() => parseListing("sh: not found"), /no now line: sh: not found/);
 });
 
@@ -135,7 +135,6 @@ test("a version behind main takes the badge only when it was installed over a da
 test("a repo folder no runner uses is listed with what loads it, a dead one first, and a folder nobody named shows by its path", () => {
   assert.deepEqual(unusedFolders([parseListing(METAL), parseListing(MAC)]), [
     { path: "components/new-thing", name: "components/new-thing", purpose: "", loadedBy: null },
-    { path: "legacy/prime/idle-reaper", name: "Idle reaper", purpose: "Stopped idle Prime workers until 11-13", loadedBy: null },
     { path: "packages/pi-family", name: "Shared agent tables", purpose: "Tables the Pi packages share", loadedBy: "Loaded by pi-host" },
   ]);
 });
@@ -238,7 +237,7 @@ test("the fixture answers with us-metal02 up and the Mac away with its seeded la
   assert.equal(named(report.hosts[1]!.parts, "Usage collector").wrong, "Stopped, exit 78");
   assert.equal(report.hosts[1]!.readAt, 50_000_000 - 3 * 3_600_000);
   assert.equal(named(report.hosts[0]!.parts, "Pi").version?.newer, "1.6.1");
-  assert.deepEqual(report.folders.map(folder => folder.path), ["components/new-thing", "legacy/prime/idle-reaper", "packages/pi-family"]);
+  assert.deepEqual(report.folders.map(folder => folder.path), ["components/new-thing", "packages/pi-family"]);
 });
 
 /** A relay link the test flips between up and away, counting the listings it starts. */

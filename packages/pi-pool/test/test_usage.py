@@ -188,6 +188,14 @@ class Refresh(Store):
         self.assertEqual((reads["a"]["ok"], reads["a"]["label"], reads["b"]["ok"]), (True, "a@x", False))
         self.assertEqual(self.probed, [{"b"}])
 
+    def test_a_click_that_reads_an_account_still_in_its_organization_cooldown_runs_the_check_that_frees_it(self):
+        """11-30: seven Team members had no seat and one account of 32 took new trees. A seat given back was read by
+        the click, and the account served only after the sampler's next run, up to a minute later."""
+        self.bodies.update({"token-a": CLAUDE, "token-b": CLAUDE})
+        with unittest.mock.patch.object(usage, "refused_by_org", lambda ids, now: {"a"} & set(ids)):
+            code, _ = self.run_refresh("--json", "--provider", "anthropic")
+        self.assertEqual((code, self.probed), (0, [{"a"}]))
+
     def test_json_reports_every_provider(self):
         self.bodies.update({"token-a": CLAUDE, "token-b": CLAUDE, "token-c": CODEX})
         code, out = self.run_refresh("--json")

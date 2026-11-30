@@ -1,4 +1,4 @@
-"""The Python daemon callers (idle-reaper, prime-sync, resume_paused.py) wait past prime-agent's fixed 3 s hello and try a missed hello once more.
+"""The Python daemon callers (prime-sync, resume_paused.py) wait past prime-agent's fixed 3 s hello and try a missed hello once more.
 On 10-22 65 of 108 probes on us-metal02 got the daemon's hello after 3 to 7 s, and from 10-21 136 resume passes failed on it."""
 import importlib.util
 import subprocess
@@ -17,7 +17,6 @@ def load(name, rel):
     return module
 
 
-reaper = load("reaper_hello", "legacy/prime/idle-reaper/reaper.py")
 sync = load("sync_hello", "components/prime-sync/sync.py")
 resume_paused = load("resume_paused_hello", "legacy/prime/skills/resume-paused-sessions/scripts/resume_paused.py")
 
@@ -32,26 +31,6 @@ def answers(*results):
         binary = not kwargs.get("text")
         return subprocess.CompletedProcess(cmd, code, out.encode() if binary else out, err.encode() if binary else err)
     return run, calls
-
-
-class IdleReaperHello(unittest.TestCase):
-    def test_the_cli_read_tries_a_missed_hello_once_more(self):
-        run, calls = answers((1, "", MISS), (0, '{"sessions": [{"sessionId": "s1"}]}', ""))
-        with patch.object(reaper, "daemon_reader", return_value=None), patch.object(reaper.subprocess, "run", run):
-            self.assertEqual(reaper.read_sessions("/bin/prime-agent"), [{"sessionId": "s1"}])
-        self.assertEqual([cmd for cmd, _ in calls], [["/bin/prime-agent", "sessions", "--json"]] * 2)
-
-    def test_another_cli_failure_is_not_tried_again(self):
-        run, calls = answers((1, "", "Error: something else"))
-        with patch.object(reaper, "daemon_reader", return_value=None), patch.object(reaper.subprocess, "run", run):
-            self.assertRaises(RuntimeError, reaper.read_sessions, "/bin/prime-agent")
-        self.assertEqual(len(calls), 1)
-
-    def test_the_reader_lists_with_its_own_longer_limit(self):
-        run, calls = answers((0, '{"sessions": []}', ""))
-        with patch.object(reaper, "daemon_reader", return_value=["node", "daemon-cli.mjs"]), patch.object(reaper.subprocess, "run", run):
-            self.assertEqual(reaper.read_sessions("/bin/prime-agent"), [])
-        self.assertEqual(calls, [(["node", "daemon-cli.mjs", "list"], reaper.READER_S)])
 
 
 class PrimeSyncHello(unittest.TestCase):

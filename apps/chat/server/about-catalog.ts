@@ -116,7 +116,6 @@ const LIBRARIES: Readonly<Record<string, Omit<AboutFolder, "path">>> = {
   "legacy/prime/skills": { name: "Prime-only skills", purpose: "Skills only Prime sessions load", loadedBy: "Loaded by the Prime daemon" },
   "legacy/prime/tests": { name: "Prime-only tests", purpose: "Tests of the Prime-only pieces", loadedBy: "Run by the repo's checks" },
   "legacy/prime/utils": { name: "Prime version helpers", purpose: "Read Prime's version and context", loadedBy: "Loaded by scripts and tests" },
-  "legacy/prime/idle-reaper": { name: "Idle reaper", purpose: "Stopped idle Prime workers until 11-13", loadedBy: null },
   "packages/pi-claude-rules": { name: "Claude rules loader", purpose: "Loads a repo's .claude rules into each session", loadedBy: "Loaded by pi-host and Prime" },
   "packages/pi-family": { name: "Shared agent tables", purpose: "Tables the Pi packages share", loadedBy: "Loaded by pi-host" },
   "packages/pi-harness": { name: "Agent memory", purpose: "Gives each agent its saved memory and notes", loadedBy: "Loaded by pi-host" },

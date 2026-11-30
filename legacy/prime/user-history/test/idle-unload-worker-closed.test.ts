@@ -1,5 +1,5 @@
-// Replays d7's 03:17Z minute on us-metal02 on 11-13: the idle unload sent the kills of 01a14c02 and 01a14b76 on the Mac at 03:17:47.6Z, the
-// Mac's idle-reaper sent SIGTERM to both workers at 03:17:48.39Z while each was closing its session for that kill ("close in flight:
+// Replays d7's 03:17Z minute on us-metal02 on 11-13: the idle unload sent the kills of 01a14c02 and 01a14b76 on the Mac at 03:17:47.6Z, an
+// outside SIGTERM reached both workers at 03:17:48.39Z while each was closing its session for that kill ("close in flight:
 // c22eed7576ba (idle_unload)"), and both kills answered "Daemon worker socket closed", which d7 booked as a failed idle check. The check now
 // reads the session once more and, when the daemon no longer holds it, takes the session as stopped.
 import assert from "node:assert/strict";

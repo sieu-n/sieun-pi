@@ -89,7 +89,7 @@ export const FIXTURE_ABOUT = {
     "container\tobs/alloy\trunning\t2026-11-25T11:50:17.22564136Z\t0001-01-01T00:00:00Z\t0\tgrafana/alloy:v1.20.1\t/etc/komodo/compose.obs.yml",
     "job\tprime-sync\t0 1795971270",
     "job\tsession-archive\t",
-    ...["apps/chat", "components/prime-relay", "components/new-thing", "legacy/prime/idle-reaper", "packages/pi-family", "packages/pi-host"].map(folder => `folder\t${folder}`),
+    ...["apps/chat", "components/prime-relay", "components/new-thing", "packages/pi-family", "packages/pi-host"].map(folder => `folder\t${folder}`),
     "",
   ].join("\n"),
   macOutput: [

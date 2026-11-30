@@ -71,8 +71,8 @@ test("the fixture's boxes list their parts under headings, with only the faults 
   const folders = page.getByTestId("about-folders");
   await expect(folders.locator("[data-part]")).toHaveCount(0);
   await folders.getByRole("button", { name: /In the repo, no process of its own/ }).click();
-  await expect(folders.locator("[data-part]")).toHaveCount(3);
-  await expect(folders.locator('[data-part="legacy/prime/idle-reaper"]')).toContainText("Runs nowhere");
+  await expect(folders.locator("[data-part]")).toHaveCount(2);
+  await expect(folders.locator('[data-part="components/new-thing"]')).toContainText("Runs nowhere");
   await expect(folders.locator('[data-part="packages/pi-family"]')).toContainText("Loaded by pi-host");
 
   // Every row is one line and nothing runs past the page's right edge.
