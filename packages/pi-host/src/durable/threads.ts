@@ -39,7 +39,7 @@ import { jobTitle } from "./job-title.ts";
 import { peekDoc } from "./doc-peek.ts";
 import { chunkScans } from "./chunked-scan.ts";
 import { FirstEntries } from "./first-entry.ts";
-import { loopSlices, rlmChildName, type DurableRlm, type PiRootView, type RlmThread, type RootRow } from "./rlm.ts";
+import { loopSlices, rlmChildName, testReach, type DurableRlm, type PiRootView, type RlmThread, type RootRow } from "./rlm.ts";
 import type { DurableRules } from "./rules.ts";
 import type { PoolLabels } from "./pool-labels.ts";
 import { AGENT_REF_DOC, applyAgentRole, parseAgentRef, threadAgent } from "./agent-profile.ts";
@@ -604,6 +604,7 @@ export class DurableThreads {
       submitRoot: async (root, input) => {
         if (root.kind === "pi") return this.sendRoot(id, root.id, input);
         if (!this.primeRoots) throw new Error(`Prime session ${root.id} is not reachable from here`);
+        if ((await threadAgent((await this.thread(id)).harness, context))?.test) throw new Error(testReach(`${root.name} (${root.id}, a Prime session on ${root.box})`));
         return this.primeRoots.send(root.id, input.text);
       },
       observeRoot: (root, open) => this.observe(root, { open }),
@@ -646,7 +647,8 @@ export class DurableThreads {
   /**
    * An agent message from one thread's root to another's. A comm thread's message to its agent's work thread becomes a `comm.hand` task of
    * the comm thread, which admits it and sends the work-done notice when it settles; a message to a comm thread from its work thread is
-   * counted there, so that notice goes out only when the work thread wrote nothing back.
+   * counted there, so that notice goes out only when the work thread wrote nothing back. A walk's test agent's message goes only to a
+   * thread whose own `agent.ref` names a test agent, read from the target's file with nothing submitted to it (`rlm.ts` testReach).
    */
   private async sendRoot(from: string, to: string, input: CommSubmit): Promise<unknown> {
     const sender = await this.thread(from);
@@ -661,6 +663,7 @@ export class DurableThreads {
       this.onWake(sender, sender.harness.wake());
       return { task };
     }
+    if (ref?.test && !parseAgentRef(await this.docGet(to, AGENT_REF_DOC))?.test) throw new Error(testReach(`${this.index.get(to)?.name ?? to} (${to}, a pi-host thread)`));
     const result = await this.submit(to, { text: input.text, requestId: input.requestId, whenBusy: input.whenBusy, entry: input.entry });
     const target = await this.thread(to);
     const targetRef = await threadAgent(target.harness, context);
