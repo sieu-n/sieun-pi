@@ -35,6 +35,15 @@ const TRY_EVERY_MS = 1_000;
 const SHORT_TRY_LIFE_MS = 2_000;
 const SHORT_OUTAGE_MS = 30_000;
 const TRY_LIFE_MS = 4_000;
+/**
+ * The life of the first try after the server closed the socket with a close frame, as each release's hand-over does. Nobody accepts connections
+ * while the old server stops and the new one takes the port: 1.1 to 5.6 s, over 2 s in 49 of 110 hand-overs from 11-27 to 11-30 (the
+ * journal's "took the port" lines). The new server answers a try left waiting in that gap, while a 2 s try was dropped and its successor
+ * waited behind the new server's first wave. On 4 live hand-overs on 11-29 and 11-30 (~/work/d2-reload-open/handover/try-life.jsonl) a
+ * 2 s first try had the hello 4,483 and 4,574 ms after the close where a 4 s one had it at 3,180 and 3,360 ms, and the two were equal in
+ * the other two; an 8 s try was no sooner than 4 s. A network cut ends a socket with no close frame, so its tries keep the 2 s life.
+ */
+const AFTER_CLEAN_CLOSE_TRY_LIFE_MS = TRY_LIFE_MS;
 
 /**
  * How long the page waits with nothing heard before it pings. The owner's page hears an event every few seconds while his agents work,
@@ -109,6 +118,12 @@ class Live {
   private askedAt: number | undefined;
   /** The tries since the socket went down. */
   private tries = 0;
+  /**
+   * Whether the server closed the last open socket with a close frame, as a hand-over does, so the first try may wait out the hand-over.
+   * A socket that ends with no close frame, as in a network cut, closes with 1006. Chrome reports a hand-over's close as unclean with code
+   * 1005 (test/channel/handover-try.spec.ts), so `wasClean` cannot tell the two apart.
+   */
+  private closedByServer = false;
   /** What the page holds of the hello's lists, sent with each try so the hello carries only what changed (shared/hello-buckets.ts). */
   private held: () => Record<string, string> = () => ({});
   /** The reads on their way over the open socket, by id. */
@@ -170,12 +185,14 @@ class Live {
     this.trying = socket;
     this.tries += 1;
     const down = this.downSince === undefined ? 0 : performance.now() - this.downSince;
-    this.nextTry = setTimeout(() => this.tryOpen(), down < SHORT_OUTAGE_MS ? SHORT_TRY_LIFE_MS : TRY_LIFE_MS);
+    const life = this.tries === 1 && this.closedByServer ? AFTER_CLEAN_CLOSE_TRY_LIFE_MS : down < SHORT_OUTAGE_MS ? SHORT_TRY_LIFE_MS : TRY_LIFE_MS;
+    this.nextTry = setTimeout(() => this.tryOpen(), life);
     socket.onopen = () => {
       clearTimeout(this.nextTry);
       this.trying = null;
       this.socket = socket;
       this.tries = 0;
+      this.closedByServer = false;
       this.opens += 1;
       this.greeted = false;
       this.openedAt = performance.now();
@@ -204,9 +221,11 @@ class Live {
       }
       for (const listener of this.listeners) listener(event);
     };
-    socket.onclose = () => {
-      if (this.socket === socket) this.lost(QUICK_RETRY_MS);
-      else if (this.trying === socket) {
+    socket.onclose = event => {
+      if (this.socket === socket) {
+        this.closedByServer = event.code !== 1006;
+        this.lost(QUICK_RETRY_MS);
+      } else if (this.trying === socket) {
         this.trying = null;
         this.wentDown();
         clearTimeout(this.nextTry);
