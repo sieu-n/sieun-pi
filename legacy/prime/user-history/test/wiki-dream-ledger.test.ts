@@ -82,3 +82,41 @@ test("open_mistakes leaves out a landed fix and the flagged list names it once f
   assert.match(open[0]!.excerpt, /^fixed by sieun-pi bddf1d97aa, ledger row still open: Pages say/);
   assert.match(open[1]!.excerpt, /^fixing: A dream write clobbers a page/);
 });
+
+test("a done board step the ledger row names fixes its class though no commit carried a trailer (dev_env_on_mocks, 11-30)", async () => {
+  const chat = "01a1164b-4a2d-742d-b27a-82f086ed0200";
+  const ledger: Ledger = {
+    classes: {
+      dev_env_on_mocks: {
+        title: "The owner's local dev portal runs on a crawler stub and Vent mock mode", status: "open", firstSeen: "2026-11-29T12:37Z", recurred: [],
+        board: "p1720",
+      },
+      still_open: { status: "open", title: "Its step is still open", firstSeen: "2026-11-28T10:00Z", board: "p1721" },
+    },
+  };
+  const plan = [{ id: "p1", status: "doing", children: [
+    { id: "p1720", status: "done", text: "Land a check that fails when api-portal points at a crawler stub", children: [] },
+    { id: "p1721", status: "doing", text: "Still open", children: [] },
+  ] }];
+  const checkIns = { chats: { [chat]: { at: 0, steps: {
+    p1720: { sig: "done", at: at("2026-11-29T19:52:50.698Z"), doneAt: at("2026-11-29T19:52:50.698Z") },
+    p1721: { sig: "doing", at: at("2026-11-29T10:00:00Z") },
+  } } } };
+  const facts = { hub_orphans: 0, dead_links: 0, session_links: 0, superseded_linked: 0, missing_meta: 0, stale_vs_code: 0, lint_failing_pages: 0, over_core_length: 0 };
+  const files: Record<string, string> = {
+    corrections: JSON.stringify({ corrections: [] }), harness: JSON.stringify({ entries: { memory: {} }, refinements: [] }), ledger: JSON.stringify(ledger),
+    [`/boards/${chat}.json`]: JSON.stringify({ plan, todos: [] }), checkIns: JSON.stringify(checkIns),
+  };
+  const deps: DreamDeps = {
+    now: at("2026-11-30T14:57:07Z"), node: "node", repos: { wiki: "/wiki", pi: "/pi" },
+    files: { corrections: "corrections", harness: "harness", ledger: "ledger", agentDir: "/nonexistent-agent-dir", board: `/boards/${chat}.json`, checkIns: "checkIns" },
+    readText: async path => files[path]!,
+    exec: async file => file === "node" ? JSON.stringify({ facts, items: [], errors: [], dupPairs: [], signals: [], stale: { stale: [] } }) : "",
+  };
+  const result = await measureDream(deps, [{ at: at("2026-11-30T14:41:37Z"), verdict: "missed" }] as never);
+  assert.equal(result.metrics.open_mistakes, 1);
+  assert.equal(result.metrics.mistakes_back, 0);
+  const open = (result.flagged ?? []).filter(slice => slice.kind === "open_class");
+  assert.match(open.find(slice => slice.item === "dev_env_on_mocks")!.excerpt, /^fixed by p1720, ledger row still open: The owner's local dev portal/);
+  assert.match(open.find(slice => slice.item === "still_open")!.excerpt, /^open: Its step is still open/);
+});

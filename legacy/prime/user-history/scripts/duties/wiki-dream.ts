@@ -57,7 +57,9 @@ export interface DreamDeps {
   /** `wiki` is the code repo the pages describe (auto-sns-agent), whose git dates deletions and dream commits; `pi` runs wiki-health. */
   repos: { wiki: string; pi: string };
   /** `agentDir` is Prime's agent folder, which holds the clean-room indexes under browser-chat and the session transcripts. */
-  files: { corrections: string; harness: string; ledger: string; agentDir: string; claims?: string };
+  files: { corrections: string; harness: string; ledger: string; agentDir: string; claims?: string;
+    /** The duty chat's board (`boards/<chat id>.json`) and the check-in record that dates its steps; left out, no board step fixes a class. */
+    board?: string; checkIns?: string };
   /** The page revisions the wiki recorded since an ISO time (wiki.db `revisions`); left out, the precheck reads no page churn and follows no near-cap page. */
   revisions?: (sinceIso: string) => Promise<PageRevision[]>;
   /** The root of the Prime session tree that holds a session (`sessionTree`); left out, no page names its maker. */
@@ -103,6 +105,8 @@ export interface Health {
 export interface LedgerClass {
   title?: string; skill?: string; gap?: string; status?: string; firstSeen?: string; fixCommit?: string; fixedAt?: string;
   watchUntil?: string; recurred?: string[]; sources?: string[];
+  /** The board step of the class's fix job on the duty chat's board, such as "p1720" (`stepFixes`). */
+  board?: string;
 }
 export interface Ledger {
   version?: number;
@@ -186,8 +190,12 @@ export function trailerArgs(repo: string, ref: string, since: string): string[] 
     "--format=%x1e%H%x1f%ct%x1f%(trailers:key=Dream-class,valueonly,separator=%x1d)"];
 }
 
+/** A class's fix the ledger row does not hold yet: a `Dream-class` trailer commit, or the done board step the row names, at its close time. */
+export type ClassFix = TrailerFix | { step: string; at: number };
+const fixName = (fix: ClassFix): string => "step" in fix ? fix.step : `${fix.repo} ${fix.sha.slice(0, 10)}`;
+
 /** Adds the trailer commits of `trailerArgs` output to `fixes`, keeping the newest commit per class slug. */
-export function parseTrailers(repo: string, text: string, fixes: Map<string, TrailerFix>): Map<string, TrailerFix> {
+export function parseTrailers(repo: string, text: string, fixes: Map<string, ClassFix>): Map<string, ClassFix> {
   for (const record of text.split("\x1e").map(block => block.trim()).filter(Boolean)) {
     const [sha = "", time = "", slugs = ""] = record.split("\x1f");
     const at = Number(time) * 1000;
@@ -200,24 +208,59 @@ export function parseTrailers(repo: string, text: string, fixes: Map<string, Tra
 }
 
 /**
+ * The done steps of a chat board with their close time: the time the chat's check-in saw each turn done (`StepMemo.doneAt` in check-ins.json),
+ * or its memo's last change for a step it first saw done. A done step the check-in never saw has no time and is left out.
+ */
+export function doneSteps(board: unknown, checkIns: unknown, chat: string): Map<string, number> {
+  const record = isRecord(checkIns) && isRecord(checkIns.chats) ? checkIns.chats[chat] : undefined;
+  const memos = isRecord(record) && isRecord(record.steps) ? record.steps : {};
+  const done = new Map<string, number>();
+  const walk = (items: unknown): void => {
+    if (!Array.isArray(items)) return;
+    for (const item of items.filter(isRecord)) {
+      const memo = typeof item.id === "string" ? memos[item.id] : undefined;
+      const at = isRecord(memo) ? (typeof memo.doneAt === "number" ? memo.doneAt : memo.at) : undefined;
+      if (item.status === "done" && typeof at === "number" && at > 0) done.set(item.id as string, at);
+      walk(item.children);
+    }
+  };
+  if (!isRecord(board) || !Array.isArray(board.plan)) throw new Error("board has no plan list");
+  walk(board.plan);
+  return done;
+}
+
+/**
+ * Adds to `fixes` each open class whose ledger row names a done board step (`board`), at the step's close time, unless a newer trailer commit
+ * fixed it. On 2026-11-30 dev_env_on_mocks kept open_mistakes at 1 for 9 runs from 12:50Z: its fix job "dev env on mocks check" closed p1720
+ * at 11-29 19:52Z with auto-sns-agent a7fb69b1e8 and 7211d4a58f on dev/sieun, neither commit carried a trailer, and the row stayed open.
+ */
+export function stepFixes(ledger: Ledger, done: ReadonlyMap<string, number>, fixes: Map<string, ClassFix>): Map<string, ClassFix> {
+  for (const [slug, row] of Object.entries(ledger.classes ?? {})) {
+    const at = row.status !== "fixed" && row.board ? done.get(row.board) : undefined;
+    if (row.board && at !== undefined && !((fixes.get(slug)?.at ?? 0) >= at)) fixes.set(slug, { step: row.board, at });
+  }
+  return fixes;
+}
+
+/**
  * A class's current fix: the newer of the ledger's `fixedAt` and its newest `Dream-class` trailer commit, with the commit that made it. On
  * 2026-11-04 dream_second_writes recurred at 18:06Z and job "wiki write base version 11-05" landed its fix, sieun-pi 76bd7a2f, at 18:16:18Z,
  * but no dream run was alive to copy that into the ledger, which still said eaca53de at 12:13Z, so mistakes_back read 1 for 3 runs.
  */
-export function currentFix(row: LedgerClass, trailer?: TrailerFix): { at: number; iso?: string; commit?: string } {
+export function currentFix(row: LedgerClass, trailer?: ClassFix): { at: number; iso?: string; commit?: string } {
   const ledgerAt = ms(row.fixedAt);
   if (trailer && !(ledgerAt >= trailer.at)) {
-    return { at: trailer.at, iso: new Date(trailer.at).toISOString().replace(".000Z", "Z"), commit: `${trailer.repo} ${trailer.sha.slice(0, 10)}` };
+    return { at: trailer.at, iso: new Date(trailer.at).toISOString().replace(".000Z", "Z"), commit: fixName(trailer) };
   }
   return { at: Number.isFinite(ledgerAt) ? ledgerAt : -Infinity, ...(Number.isFinite(ledgerAt) ? { iso: row.fixedAt! } : {}), ...(row.fixCommit ? { commit: row.fixCommit } : {}) };
 }
 
 /**
- * Ledger classes still open (any status but "fixed"); of those, the ones a `Dream-class` trailer commit newer than the class's last opening
+ * Ledger classes still open (any status but "fixed"); of those, the ones a `Dream-class` trailer commit or a done board step newer than the class's last opening
  * (its firstSeen or newest recurrence) fixed while the ledger row stayed open (`landed`); the other open ones the last run already had (first
  * seen before `since`, or with no date), which open_mistakes counts (`due`); classes with a recurrence in the last 7 days (`recurred`); and of
  * those, the ones whose recurrence came after the class's current fix (`back`, or any recurrence when the class has neither a fixedAt nor a
- * trailer commit), where `fixes` holds the `Dream-class` trailer commits (currentFix). A class gets a day to land its fix, counted from its
+ * trailer commit), where `fixes` holds the `Dream-class` trailer commits and the done board steps the rows name (currentFix, stepFixes). A class gets a day to land its fix, counted from its
  * firstSeen, because a rule takes a CI probe: the 10-13 rules took 22 h from draft (10-13 17:47Z) to land (68d53dd86d, 10-14 16:07Z). The cutoff
  * was the last run alone while d4 ran daily; push runs come every 15 min, so on 11-21 shipped_without_real_e2e_flow, found at 11:29Z with its
  * fix job (slack green p258) started that minute, counted at 11:57Z. On 10-18
@@ -226,14 +269,14 @@ export function currentFix(row: LedgerClass, trailer?: TrailerFix): { at: number
  * their fix landed hid or counted: dream_write_clobber sat at "fixing", which open_mistakes did not count, from 11-05 to 11-09 though 76bd7a2f
  * fixed it on 11-04, and page_states_unlanded_commit kept open_mistakes at 1 at 11-08 17:00Z though bddf1d97 had landed at 16:34Z.
  */
-export function classStates(ledger: Ledger, now: number, since = now, fixes: ReadonlyMap<string, TrailerFix> = new Map()): {
-  open: [string, LedgerClass][]; landed: [string, LedgerClass, TrailerFix][]; due: [string, LedgerClass][]; recurred: [string, LedgerClass][];
+export function classStates(ledger: Ledger, now: number, since = now, fixes: ReadonlyMap<string, ClassFix> = new Map()): {
+  open: [string, LedgerClass][]; landed: [string, LedgerClass, ClassFix][]; due: [string, LedgerClass][]; recurred: [string, LedgerClass][];
   back: [string, LedgerClass][];
 } {
   const classes = Object.entries(ledger.classes ?? {});
   const open = classes.filter(([, row]) => row.status !== "fixed");
   const opened = (row: LedgerClass): number => Math.max(...[row.firstSeen, ...row.recurred ?? []].map(ms).filter(Number.isFinite));
-  const landed = open.flatMap(([slug, row]): [string, LedgerClass, TrailerFix][] => {
+  const landed = open.flatMap(([slug, row]): [string, LedgerClass, ClassFix][] => {
     const fix = fixes.get(slug);
     return fix && !(fix.at <= opened(row)) ? [[slug, row, fix]] : [];
   });
@@ -780,11 +823,17 @@ export async function measureDream(deps: DreamDeps, lastRuns: readonly DutyRunRe
   }
 
   // A fix commit names its class with a `Dream-class: <slug>` trailer, read on sieun-pi origin/main and the auto-sns-agent checkout's HEAD.
-  const fixes = new Map<string, TrailerFix>();
+  const fixes = new Map<string, ClassFix>();
   let trailersOk = true;
   for (const [name, repo, ref] of [["auto-sns-agent", deps.repos.wiki, "HEAD"], ["sieun-pi", deps.repos.pi, "origin/main"]] as const) {
     await deps.exec("git", trailerArgs(repo, ref, gitSince), { cwd: repo, timeoutMs: GIT_TIMEOUT_MS })
       .then(text => { parseTrailers(name, text, fixes); }).catch(error => { trailersOk = false; fail(`git log ${name} Dream-class`, error); });
+  }
+  const { board, checkIns } = deps.files;
+  if (board && checkIns && ledger) {
+    await Promise.all([readJson(board), readJson(checkIns)])
+      .then(([plan, record]) => { stepFixes(ledger, doneSteps(plan, record, basename(board, ".json")), fixes); })
+      .catch(error => { trailersOk = false; fail("board steps", error); });
   }
 
   const pageRows = deps.revisions ? await deps.revisions(gitSince).catch(error => fail("wiki.db revisions", error)) : [];
@@ -872,7 +921,7 @@ export async function measureDream(deps: DreamDeps, lastRuns: readonly DutyRunRe
   const landed = new Map((classes?.landed ?? []).map(([slug, , fix]) => [slug, fix]));
   for (const [slug, row] of classes?.open ?? []) {
     const fix = landed.get(slug);
-    const state = fix ? `fixed by ${fix.repo} ${fix.sha.slice(0, 10)}, ledger row still open` : row.status;
+    const state = fix ? `fixed by ${fixName(fix)}, ledger row still open` : row.status;
     slices.push({ kind: "open_class", item: slug, excerpt: clip(`${state}: ${row.title ?? slug}; skill ${row.skill ?? "?"}; gap ${row.gap ?? "?"}; sources ${(row.sources ?? []).join("; ")}`) });
   }
   slices.push(...corrections ?? []);
@@ -961,6 +1010,9 @@ async function main(): Promise<void> {
   if (!output) { process.stderr.write("wiki-dream: OUTPUT_FILE is not set\n"); process.exit(2); }
   const home = homedir();
   const lastRuns = await readFile(process.env.LAST_RUNS_FILE ?? "", "utf8").then(text => JSON.parse(text) as unknown, () => []);
+  // The ledger sits in the duty chat's own duties folder, the folder the runner keeps LAST_RUNS_FILE in, which is named for the chat.
+  const ledger = process.env.WIKI_DREAM_LEDGER || join(dirname(process.env.LAST_RUNS_FILE || "."), "wiki-dream-ledger.json");
+  const chatDir = join(home, ".prime/agent/browser-chat");
   const deps: DreamDeps = {
     now: Date.now(), exec: execNoShell, readText: path => readFile(path, "utf8"), node: process.execPath,
     repos: { wiki: process.env.LLM_WIKI_REPO || join(home, "Documents/Github/auto-sns-agent"), pi: piCheckout(dirname(fileURLToPath(import.meta.url))) },
@@ -968,8 +1020,9 @@ async function main(): Promise<void> {
       corrections: join(home, ".prime/agent/browser-chat/corrections.json"),
       harness: join(home, ".prime/agent/harness/harness_state.json"),
       agentDir: join(home, ".prime/agent"),
-      // The ledger sits in the duty chat's own duties folder, the folder the runner keeps LAST_RUNS_FILE in.
-      ledger: process.env.WIKI_DREAM_LEDGER || join(dirname(process.env.LAST_RUNS_FILE || "."), "wiki-dream-ledger.json"),
+      ledger,
+      board: join(chatDir, "boards", `${basename(dirname(ledger))}.json`),
+      checkIns: join(chatDir, "check-ins.json"),
       claims: process.env.WIKI_DREAM_CLAIMS || join(dirname(process.env.LAST_RUNS_FILE || "."), "wiki-dream-claims.json"),
     },
     revisions: sinceIso => readRevisions(join(wikiContentDir(), ".wiki/wiki.db"), sinceIso),

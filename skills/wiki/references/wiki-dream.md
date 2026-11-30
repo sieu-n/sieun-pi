@@ -175,9 +175,9 @@ Log hits are keyword matches, and logs mention CI and git in normal work, so rea
 12. A sieun-pi commit is live at once on a box whose `~/.prime/agent/skills` links point into the checkout, such as us-metal02, and it reaches the other boxes only after `git -C <sieun-pi checkout> push origin HEAD:main`. prime-sync then moves each checkout to `main` every minute, and on the Mac, whose links point at an installed runtime, it installs `main` as that runtime when the push changed `config/`, `skills/` or `install-manifest.json`, so push it right after the commit (c74). On 2026-11-20 the 19:27 run committed AGENTS rule 9 for c230 as 11ef45fd under the old "never push" line and left it on one box while the 17:00 run had pushed its own.
 13. Never push auto-sns-agent `dev/sieun`, and never pass `--allow-shared`.
 14. After the commit lands, set the class to `fixed` with `fixCommit`, `fixedAt`, and `watchUntil` 7 days out.
-15. Every fix commit, a fix job's included, carries one `Dream-class: <slug>` trailer line per class, and every fix job brief must name that trailer with the class slug, because the precheck takes the newer of `fixedAt` and that commit as the class's fix time.
+15. Every fix commit, a fix job's included, carries one `Dream-class: <slug>` trailer line per class, and every fix job brief must name that trailer with the class slug, because the precheck takes the newer of `fixedAt` and that commit as the class's fix time. Write the fix job's board step id into the row's `board` field when you start the job. The brief also tells the job to set the row in `~/.prime/agent/browser-chat/duties/01a1164b-4a2d-742d-b27a-82f086ed0200/wiki-dream-ledger.json` to `fixed` with `fixCommit`, `fixedAt` and `watchUntil` 7 days out in the same minute it closes its step, through a temp file and a rename. On 2026-11-29 job "dev env on mocks check" closed p1720 with auto-sns-agent a7fb69b1e8 and 7211d4a58f, neither carried the trailer, nobody set the row, and open_mistakes read 1 for 9 runs on 11-30.
 16. On 2026-11-04 sieun-pi 76bd7a2f fixed dream_second_writes at 18:16Z with no dream run alive to copy it into the ledger, and mistakes_back read 1 for 3 runs until a run fixed the row by hand.
-17. The precheck counts every class status but `fixed` as open, and it reads an open class whose newest trailer commit is newer than its `firstSeen` or newest recurrence as fixed, so it leaves that class out of open_mistakes and flags it once as "fixed by <commit>, ledger row still open" for you to copy into the row.
+17. The precheck counts every class status but `fixed` as open, and it reads an open class as fixed when its newest trailer commit, or the done board step its row names in `board`, is newer than its `firstSeen` or newest recurrence. It leaves that class out of open_mistakes and flags it once as "fixed by <commit or step>, ledger row still open" for you to copy into the row. A step's fix time is when the check-in saw it turn done (`doneSteps` and `stepFixes` in `wiki-dream.ts`).
 18. Before that change, dream_write_clobber sat at "fixing" from 11-05 to 11-09, which open_mistakes did not count, and page_states_unlanded_commit kept open_mistakes at 1 at 11-08 17:00Z though its fix bddf1d97 had landed at 16:34Z.
 19. A class counts in open_mistakes only a day after its `firstSeen`, because push runs come every 15 min and a fix that takes a CI probe needs most of a day; on 11-21 shipped_without_real_e2e_flow counted 28 min after it was found though its fix job had started that minute.
 
@@ -230,7 +230,9 @@ A run that dies mid-way leaves the ledger as it was, so the next run redoes its 
 			"fixedAt": "<iso>",
 			"watchUntil": "<iso>",
 			"recurred": ["<iso>"],
-			"sources": ["..."]
+			"sources": ["..."],
+			"fixJob": "<job name>",
+			"board": "<fix job step id, such as p1720>"
 		}
 	},
 	"archiveCandidates": { "<path>": { "since": "<iso>" } },
