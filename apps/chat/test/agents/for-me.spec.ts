@@ -70,8 +70,10 @@ test("a post whose event comes while an older read of the list is on its way sho
   const agent = await makeAgent(request, "for race");
   try {
     await page.goto(`/#/agents/${agent.id}?section=for`);
+    // The empty list is on the screen before the first post, so a page that never drew the tab fails here and not at the post's row.
+    await expect(forTab(page).getByTestId("for-me-empty")).toBeVisible({ timeout: 20_000 });
     const first = await ask(request, agent, uniqueName("quiet: first ask"));
-    await expect(row(page, first.id)).toBeVisible({ timeout: 20_000 });
+    await expect(row(page, first.id)).toBeVisible();
 
     // The next read of the Pending list gets the server's answer at once, and the spec holds it in the browser.
     let armed = true;
@@ -95,6 +97,53 @@ test("a post whose event comes while an older read of the list is on its way sho
     land();
     await expect(row(page, first.id)).toHaveCount(0);
     await expect(row(page, second.id)).toBeVisible();
+  } finally {
+    await archiveAgent(request, agent.id);
+  }
+});
+
+/**
+ * A post can land after the tab's list read was answered and before the server holds the page's `for:<agent>` watch, and no event of that
+ * post reaches the page. The server answers each such watch with a for_me event (app.ts `command`), which makes the tab read the list
+ * again. The spec holds the page's watch frame to make that order: on a server whose watch sends no answer the row never came
+ * (~/work/p445-agents-reds/cfg92/runs/gap-no-watch-answer.log).
+ */
+test("a post that lands before the tab's watch reaches the server shows on Pending once it does", async ({ page, request }) => {
+  const agent = await makeAgent(request, "for gap");
+  type HeldWatch = { release: () => void; held: number; hellos: number };
+  const heldWatch = (key: "held" | "hellos") => page.evaluate((k) => (window as unknown as { heldForWatch: HeldWatch }).heldForWatch[k], key);
+  try {
+    await page.addInitScript(() => {
+      const Real = WebSocket;
+      let release = () => {};
+      const free = new Promise<void>((resolve) => (release = resolve));
+      const held = { release, held: 0, hellos: 0 };
+      (window as unknown as { heldForWatch: typeof held }).heldForWatch = held;
+      class Held extends Real {
+        constructor(url: string | URL) {
+          super(url);
+          this.addEventListener("message", (event) => {
+            if (String(event.data).startsWith('{"type":"hello"')) held.hellos += 1;
+          });
+        }
+        override send(data: string): void {
+          const sent = JSON.parse(data) as { type: string; conversation?: string };
+          if (sent.type !== "watch" || !sent.conversation?.startsWith("for:")) return super.send(data);
+          held.held += 1;
+          void free.then(() => super.send(data));
+        }
+      }
+      (window as unknown as { WebSocket: unknown }).WebSocket = Held;
+    });
+    await page.goto(`/#/agents/${agent.id}`);
+    await expect(page.getByTestId("agent-config").getByRole("tab", { name: "Brief" })).toHaveAttribute("aria-selected", "true", { timeout: 20_000 });
+    await expect.poll(() => heldWatch("hellos")).toBeGreaterThan(0);
+    await page.getByTestId("agent-config").getByRole("tab", { name: `For ${agent.name}` }).click();
+    await expect(forTab(page).getByTestId("for-me-empty")).toBeVisible();
+    await expect.poll(() => heldWatch("held")).toBeGreaterThan(0);
+    const { id } = await ask(request, agent, uniqueName("quiet: asked before the watch"));
+    await page.evaluate(() => (window as unknown as { heldForWatch: HeldWatch }).heldForWatch.release());
+    await expect(row(page, id)).toBeVisible();
   } finally {
     await archiveAgent(request, agent.id);
   }
