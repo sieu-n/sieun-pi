@@ -25,6 +25,8 @@ const E2E: E2eEvidence = {
   replyInStore: { threadId: "t1", messageId: "m2" },
   replyInInboxUi: true,
   inboxCard: { sent: false, error: "no DM window at https://staging.virev.ai/app/inbox?outreach=1&to_handle=glenmyftiu945" },
+  proxyReplyMode: { ok: true, sessionId: "s1", savedAt: "2026-10-30T09:50:00Z", closedAt: "2026-10-30T09:51:00Z" },
+  proxyReply: { id: "m3", status: "sent", sentBy: { deviceId: null } },
 };
 
 test("the reply part reads the test DM's thread after the fold, and names the settle-time thread when they differ", () => {
@@ -89,18 +91,35 @@ test("no rig evidence leaves every metric out, never green", () => {
 });
 
 test("the staging light counts the parts that held, and reads not measured when no rig measured the extension", () => {
-  const label = "today's build on staging: pair, link, send, reply";
-  assert.deepEqual(stagingLight({ now: NOW, autopair: AUTOPAIR, e2e: E2E, errors: [] }), { label, value: "4 of 4 steps", target: "all 4 steps", color: "green" });
+  const label = "today's build on staging: pair, link, send, proxy reply, reply";
+  assert.deepEqual(stagingLight({ now: NOW, autopair: AUTOPAIR, e2e: E2E, errors: [] }), { label, value: "5 of 5 steps", target: "all 5 steps", color: "green" });
   const unsent = { ...E2E, firstOutreach: { id: "m1", status: "delivery_unknown", threadId: "t1" } };
-  assert.deepEqual(stagingLight({ now: NOW, autopair: AUTOPAIR, e2e: unsent, errors: [] }), { label, value: "3 of 4 steps", target: "all 4 steps", color: "red" });
-  const amber = { label, value: "not measured", target: "all 4 steps", color: "amber" };
+  assert.deepEqual(stagingLight({ now: NOW, autopair: AUTOPAIR, e2e: unsent, errors: [] }), { label, value: "4 of 5 steps", target: "all 5 steps", color: "red" });
+  const amber = { label, value: "not measured", target: "all 5 steps", color: "amber" };
   assert.deepEqual(stagingLight(undefined), amber, "a run that left staging out");
   assert.deepEqual(stagingLight({ now: NOW, errors: [{ source: "world", message: "up exited 1" }] }), amber);
   assert.deepEqual(stagingLight({ now: NOW, autopair: AUTOPAIR, e2e: E2E, errors: [{ source: "e2e", message: "no evidence.json" }] }), amber);
-  const slow: E2eEvidence = { connectionsRow: "@temariyunori", stoppedOn: { kind: "slow_exit", step: "test DM" } };
-  assert.deepEqual(stagingLight({ now: NOW, autopair: AUTOPAIR, e2e: slow, errors: [] }), amber, "a stop on the account's exit says nothing about the extension");
   const drawn: AutopairEvidence = { checks: [], stoppedOn: { kind: "drawn" as "other", step: "instagram sign-in" } };
-  assert.equal(stagingLight({ now: NOW, autopair: drawn, errors: [] }).value, "0 of 4 steps", "any other stop is the walk's own");
+  assert.equal(stagingLight({ now: NOW, autopair: drawn, errors: [] }).value, "0 of 5 steps", "any other stop is the walk's own");
+});
+
+// 11-30: a stop that Instagram or the account's exit caused read amber "not measured" on staging and plain red on prod.
+test("a walk stopped by the account's exit or by Instagram stays red and names the stop, so the job swaps the account", () => {
+  const slow: E2eEvidence = { connectionsRow: "@temariyunori", stoppedOn: { kind: "slow_exit", step: "test DM" } };
+  assert.deepEqual(stagingLight({ now: NOW, autopair: AUTOPAIR, e2e: slow, errors: [] }), {
+    label: "today's build on staging: pair, link, send, proxy reply, reply", value: "2 of 5 steps, stopped on a slow Instagram exit at test DM", target: "all 5 steps", color: "red",
+  });
+  const refused: AutopairEvidence = { checks: [], stoppedOn: { kind: "instagram_refused", step: "instagram sign-in", reason: "Instagram sent the page to /challenge/" } };
+  assert.equal(stagingLight({ now: NOW, autopair: refused, errors: [] }).value, "0 of 5 steps, stopped on an Instagram refusal at instagram sign-in");
+});
+
+test("the proxy part holds only for an answer the proxy sweep sent from a saved session", () => {
+  assert.equal(parts(AUTOPAIR, E2E).proxy.ok, true);
+  const byBrowser = parts(AUTOPAIR, { ...E2E, proxyReply: { id: "m3", status: "sent", sentBy: { deviceId: "dev2" } } }).proxy;
+  assert.equal(byBrowser.ok, false);
+  assert.match(byBrowser.why, /sent by device dev2, not the proxy sweep/);
+  assert.equal(parts(AUTOPAIR, { ...E2E, proxyReplyMode: { ok: false, sessionId: null, savedAt: null } }).proxy.ok, false);
+  assert.equal(parts(AUTOPAIR, { ...E2E, proxyReply: { id: "m3", status: "failed", errorCode: "send_error", sentBy: { deviceId: null } } }).proxy.ok, false);
 });
 
 test("24 h counts take extension rows of the last day by their last attempt", () => {

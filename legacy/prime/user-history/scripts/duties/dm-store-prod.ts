@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
 import { type FlaggedSlice, type PrecheckOutput } from "../../src/shared/chat-duties.ts";
-import { type BrowserJar, crawlerJars, type ReadJar, stepsLight, waitForOtherRuns } from "./dm-extension.ts";
+import { type BrowserJar, crawlerJars, type ReadJar, type Stop, stepsLight, stopSlice, waitForOtherRuns } from "./dm-extension.ts";
 import { DAY, REPO, SOURCE_DEADLINE_MS, utc } from "./estate-reads.ts";
 
 /**
@@ -34,7 +34,8 @@ import { DAY, REPO, SOURCE_DEADLINE_MS, utc } from "./estate-reads.ts";
  * Its three lights (prodLights):
  * - the store build's four parts on virev.ai (PARTS), all four the owner's done line for the extension on prod (chrome extension brief,
  *   "What done means"), and the second account's five parts in the same Chrome (SECOND_PARTS). Each is amber "not measured" when the rig
- *   left no evidence (a failed CRX download, jar read or rig start).
+ *   left no evidence (a failed CRX download, jar read or rig start). A rig that Instagram or the account's exit stopped (evidence.stoppedOn
+ *   instagram_refused, slow_exit or exit_down) stays red with that stop named in the value, so the run's job swaps the account.
  * - prod DMs that failed in 24 h: every org's extension DMs, a customer's or the rig's, that settled failed, delivery_unknown or
  *   send_restricted, out of the extension DMs queued or tried in those 24 h. A row the queue cancelled before it was sent (errorCode
  *   cancelled) is neither. It is amber "not measured" when the prod rows could not be read or held no such DM.
@@ -93,6 +94,8 @@ export interface RigEvidence {
   checks?: { aSentAsA: boolean; bSentAsB: boolean; aStayedInFront: boolean; replyInAThread: boolean; replyInBThread: boolean; twoThreads: boolean };
   inboxShowsReply?: { a: boolean; b: boolean };
   endSweep?: { revoked: string[]; cancelled: string[] };
+  /** Why the rig stopped or a send failed, in the staging rigs' shape (apps/dm-extension/tests/lib/stop-cause.mjs). */
+  stoppedOn?: Stop;
   error?: string;
   code?: number;
 }
@@ -175,9 +178,10 @@ export function prodLights(data: DutyData | undefined): [Light, Light, Light] {
   const measured = data?.rig && !data.errors.some(error => FEEDS[error.source].includes("prod_store_e2e_pass"));
   const held = (all: Record<string, Held>) => Object.values(all).filter(part => part.ok).length;
   const dms = data?.rows && extensionDms(data.rows.messages, data.now).length;
+  const stop = data?.rig?.stoppedOn;
   return [
-    stepsLight("store build on virev.ai: pair, link, send, reply", measured ? held(parts(data.rig)) : undefined, Object.keys(PARTS).length),
-    stepsLight("second Instagram account in the same Chrome", measured ? held(secondParts(data.rig)) : undefined, Object.keys(SECOND_PARTS).length),
+    stepsLight("store build on virev.ai: pair, link, send, reply", measured ? held(parts(data.rig)) : undefined, Object.keys(PARTS).length, stop),
+    stepsLight("second Instagram account in the same Chrome", measured ? held(secondParts(data.rig)) : undefined, Object.keys(SECOND_PARTS).length, stop),
     { ...light("prod DMs that failed, 24 h", data?.rows && sendFailures(data.rows.messages, data.now).length, "<=", 0, ` of ${dms ?? 0} DMs`, dms), target: "at most 0 DMs" },
   ];
 }
@@ -204,6 +208,8 @@ export function report(data: DutyData): PrecheckOutput & { n: Record<string, num
       if (!ok) flagged.push({ at, kind: "e2e_part", item: part, excerpt: `${PARTS[part]}: NO.${stopped} ${why}. Evidence: ${OUT}`.slice(0, 300) });
     for (const [part, { ok, why }] of Object.entries(second) as [SecondPart, Held][])
       if (!ok) flagged.push({ at, kind: "second_account_part", item: part, excerpt: `${SECOND_PARTS[part]}: NO.${stopped} ${why}. Evidence: ${OUT}`.slice(0, 300) });
+    const stop = stopSlice("prod", data.rig.stoppedOn, at);
+    if (stop) flagged.push(stop);
     const sweep = data.rig.endSweep;
     if (!sweep) flagged.push({ at, kind: "cleanup", excerpt: `the rig wrote no end sweep, so its device or unsent DMs in ${ORG} may be left; see ${OUT}/rig.log` });
   }

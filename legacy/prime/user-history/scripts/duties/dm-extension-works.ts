@@ -10,12 +10,14 @@
  * 2. second Instagram account in the same Chrome: B is found after the Chrome switches to it, a Link press joins it, B's DM settles
  *    sent from B, A's DM lands in B's own thread, and A stays in front. The value is how many of these five parts held.
  * 3. today's build on staging: the dev zip of the auto-sns-agent checkout, in a fresh staging world, pairs with no click, lists the
- *    account and links it on a Link press, a DM from Connections settles sent, and the replier's answer lands in the same Inbox thread.
- *    The value is how many of these four parts held.
+ *    account and links it on a Link press, a DM from Connections settles sent, the replier's answer goes out in proxy mode from its
+ *    saved session with its Chrome closed (10-28: "add save session token and send from resi proxy mode"), and it lands in the same
+ *    Inbox thread. The value is how many of these five parts held.
  * 4. prod DMs that failed, 24 h: every org's extension DMs that settled failed, delivery_unknown or send_restricted, out of the
  *    extension DMs queued or tried in those 24 h, read from prod searchDmMessages.
  * Lights 1 to 3 are green only when every part held, and light 4 only at 0. A light whose walk or read did not run is amber "not
- * measured". dm-store-prod.ts (lights 1, 2 and 4) and dm-extension.ts (light 3) say how each part is read and which accounts each uses.
+ * measured". A walk that Instagram or a test account's exit stopped stays red and names that stop in its value, so the run's job swaps
+ * the account through Crawler guy instead of debugging the extension. dm-store-prod.ts (lights 1, 2 and 4) and dm-extension.ts (light 3) say how each part is read and which accounts each uses.
  * The output keeps each half's parts, slices and counts under `prod` and `staging` for the duty's job, and the rigs' logs, evidence and
  * screenshots are in auto-sns-agent .cache/duties/dm-store-prod/latest and .cache/duties/dm-extension/latest.
  * The duty's definition is dm-extension-works.duty.json beside this file: its name, text, schedule and helper line. This sets the live duty to it:

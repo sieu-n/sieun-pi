@@ -26,7 +26,9 @@ import { DAY, REPO, SOURCE_DEADLINE_MS, utc } from "./estate-reads.ts";
  *    (the world's `run` hands them E2E_USER_EMAIL and E2E_ORG_ID) with DM_EXTENSION_DIR set to the unpacked zip:
  *    tests/autopair-real-ig.mjs (pair with no click, account listed in the popup with a Link button, linked by a Link press and on
  *    Connections, unlinked and linked again) and tests/staging-real-ig.mjs (Link pressed in the popup, then a
- *    test DM from Connections settles sent, the replier answers on Instagram, the reply lands in the store and the Inbox). Evidence and
+ *    test DM from Connections settles sent; with --proxy-reply the replier's Chrome also pairs, links its account and picks Proxy, the
+ *    rig closes that Chrome, and the replier's answer goes out from Connections through the proxy sweep and crawler-v3 on its saved
+ *    session; the reply lands in the store and the Inbox). Evidence and
  *    screenshots go to .cache/duties/dm-extension/latest in auto-sns-agent. `down` deletes the org's staging rows through
  *    search/orgCascade:cascadeDeleteOrg (its devices, Instagram account rows, threads and messages), then the Clerk org and user.
  *    Between the two rigs it reads the sender's daily count in the world's org from Connections' own query, and runs the sending rig
@@ -34,10 +36,12 @@ import { DAY, REPO, SOURCE_DEADLINE_MS, utc } from "./estate-reads.ts";
  *    not measured instead of a fake 0.
  * 4. It reads staging's searchDmMessages and searchDmDevices for the 24 h counts below, before the world goes down, also when a rig stopped
  *    early. When a count has no sample because the rig made no test DM, an outside_wait item says so (countsWait).
- * Its light (stagingLight) counts how many of the four parts hold, each read from the rigs' evidence.json, which they fill from staging
- * rows. All four is the owner's done line for the extension (chrome extension brief, "What done means"). The light is amber "not
- * measured" when no rig ran (a failed build, jar read or world, or a sender at its daily limit) and when a rig stopped on the account's
- * exit or on Instagram (evidence.stoppedOn slow_exit, exit_down or instagram_refused), since such a run says nothing about the extension.
+ * Its light (stagingLight) counts how many of the five parts hold, each read from the rigs' evidence.json, which they fill from staging
+ * rows. Pair, found, sent and reply are the owner's done line for the extension (chrome extension brief, "What done means"), and the
+ * proxy part is his "add save session token and send from resi proxy mode" (10-28), walked on the replier's one DM of the day, so the
+ * walk sends no extra DM. The light is amber "not measured" when no rig ran (a failed build, jar read or world, or a sender at its daily
+ * limit). A rig that stopped on the account's exit or on Instagram (evidence.stoppedOn slow_exit, exit_down or instagram_refused) reads
+ * red with that stop named in its value, so the run's job swaps the account or the exit instead of debugging the extension.
  * The output keeps three counts of staging's last 24 h outside the lights, because their only sample is this run's own test DM:
  * - maybe_sent_24h: an extension row settled delivery_unknown, which nobody retries and a person must check by hand (settle route).
  * - send_restricted_24h: Instagram refused a send from the extension's account (ig-page.js `send_restricted`).
@@ -100,13 +104,16 @@ const RIG = /tests\/[a-z-]+-real-ig\.mjs/;
 /** Another copy of the duty's helper, such as a fix job's own run of it (10-31 06:33Z to 06:54Z). */
 const DUTY_RUN = /scripts\/duties\/dm-extension-works\.ts/;
 
-export type Part = "pair" | "found" | "sent" | "reply";
+export type Part = "pair" | "found" | "sent" | "proxy" | "reply";
 export const PARTS: Readonly<Record<Part, string>> = {
   pair: "the signed-in /app tab paired the extension with no click",
   found: "the extension found the Instagram account and Connections lists it",
   sent: "a test DM enqueued from Connections settled sent",
+  proxy: "the replier's answer, queued in proxy mode with its Chrome closed, settled sent from its saved session",
   reply: "the replier's answer landed in the same Inbox thread and shows there",
 };
+/** A DM row's status once it went out; a read moves sent on to delivered or read (convex/search/dmOutreach.ts). */
+const SENT = new Set(["sent", "delivered", "read"]);
 export type Source = "build" | "jars" | "world" | "autopair" | "sender" | "e2e" | "staging rows";
 export const FEEDS: Readonly<Record<Source, readonly string[]>> = {
   build: ["e2e_pass"], jars: ["e2e_pass"], world: ["e2e_pass"], autopair: ["e2e_pass"], e2e: ["e2e_pass"],
@@ -133,6 +140,9 @@ export interface E2eEvidence {
   replyInStore?: { threadId: string; messageId: string } | null;
   replyInInboxUi?: boolean;
   inboxCard?: { sent?: boolean; error?: string; text?: string };
+  /** --proxy-reply: the replier's Proxy pick and the session its extension saved, then its answer's row; `deviceId` is null for a row the proxy sweep sent. */
+  proxyReplyMode?: { ok: boolean; sessionId: string | null; savedAt: string | null; closedAt?: string } | null;
+  proxyReply?: { id: string; status: string; errorCode?: string; error?: string; sentBy?: { deviceId: string | null } } | null;
   stoppedOn?: Stop;
 }
 /** A searchDmMessages row; `queue` is on the rows the send queue writes (auto-sns-agent 8d9fea2be2 moved every DM writer there on 10-30). */
@@ -179,6 +189,7 @@ export function parts(autopair: AutopairEvidence | undefined, e2e: E2eEvidence |
       why: `autopair Link offered ${offer?.ok ?? "no check"}, linked ${popup?.ok ?? "no check"}, Connections ${listed?.ok ?? "no check"}; e2e Connections row ${e2e?.connectionsRow ?? "none"}`,
     },
     sent: { ok: first?.status === "sent", why: first ? `row ${first.id} ${first.status}${first.errorCode ? ` ${first.errorCode}` : ""}${first.error ? `: ${first.error}` : ""}` : "no outbound row for the test DM" },
+    proxy: proxyPart(e2e),
     reply: {
       ok: sameThread && e2e?.replyInInboxUi === true,
       why: !e2e?.bReply ? "the replier never answered on Instagram (the rig stopped earlier)"
@@ -188,15 +199,34 @@ export function parts(autopair: AutopairEvidence | undefined, e2e: E2eEvidence |
   };
 }
 
-const STOP_WORDS: Readonly<Record<Exclude<Stop["kind"], "other">, string>> = {
+/** The replier's answer went out in proxy mode: its session was saved, and the proxy sweep, which holds no device lease, sent the row. */
+function proxyPart(e2e: E2eEvidence | undefined): { ok: boolean; why: string } {
+  const mode = e2e?.proxyReplyMode;
+  const row = e2e?.proxyReply;
+  if (!mode) return { ok: false, why: "the replier never reached proxy mode (the rig stopped earlier)" };
+  if (!mode.ok) return { ok: false, why: "the replier's extension saved no session after Proxy was picked" };
+  if (!row) return { ok: false, why: `session ${mode.sessionId} saved ${mode.savedAt}, but no row for the replier's answer` };
+  const device = row.sentBy?.deviceId ?? null;
+  return {
+    ok: SENT.has(row.status) && device === null,
+    why: `row ${row.id} ${row.status}${row.errorCode ? ` ${row.errorCode}` : ""}${row.error ? `: ${row.error}` : ""}, ${device ? `sent by device ${device}, not the proxy sweep` : "sent by the proxy sweep"}, session ${mode.sessionId}`,
+  };
+}
+
+export const STOP_WORDS: Readonly<Record<Exclude<Stop["kind"], "other">, string>> = {
   slow_exit: "a slow Instagram exit", exit_down: "a proxy gateway that opened no tunnel", instagram_refused: "an Instagram refusal",
 };
 
+/** The first stop of a rig run that a slow or down exit or Instagram caused. A kind outside STOP_WORDS is no exit or Instagram cause: on
+ *  11-29 the autopair rig wrote its page load's kind "drawn" as stoppedOn.kind. */
+export const outsideStop = (...stops: (Stop | undefined)[]): Stop | undefined => stops.find(stop => stop && Object.hasOwn(STOP_WORDS, stop.kind));
+
+const stopWhere = (stop: Stop): string => stop.causeStep && stop.causeStep !== stop.step ? `${stop.causeStep} (it stopped at ${stop.step})` : stop.step;
+
 /** The slice that names a rig run stopped by a slow or down Instagram exit or by Instagram refusing the account, apart from an extension failure. */
-export function stopSlice(rig: "autopair" | "e2e", stop: Stop | undefined, at: number): FlaggedSlice | undefined {
-  // A kind outside STOP_WORDS is no exit or Instagram cause: on 11-29 the autopair rig wrote its page load's kind "drawn" as stoppedOn.kind.
-  if (!stop || !Object.hasOwn(STOP_WORDS, stop.kind)) return undefined;
-  const where = stop.causeStep && stop.causeStep !== stop.step ? `${stop.causeStep} (it stopped at ${stop.step})` : stop.step;
+export function stopSlice(rig: "autopair" | "e2e" | "prod", stop: Stop | undefined, at: number): FlaggedSlice | undefined {
+  if (!stop || !outsideStop(stop)) return undefined;
+  const where = stopWhere(stop);
   const excerpt = stop.kind === "slow_exit"
     ? `the ${rig} rig failed on a slow Instagram exit at ${where}, not on the extension: ${stop.reason ?? ""}`
     : stop.kind === "exit_down"
@@ -252,21 +282,28 @@ export function countsWait(data: DutyData, at: number): FlaggedSlice | undefined
   };
 }
 
-/** How many of the four parts held, or undefined when the run did not measure the extension: no rig ran, a source the walk needs failed,
- *  the sender was at its daily limit, or a rig stopped on the account's exit or on Instagram. */
+/** How many of the parts held, or undefined when the run did not measure the extension: no rig ran, a source the walk needs failed, or
+ *  the sender was at its daily limit. */
 export function partsHeld(data: DutyData): number | undefined {
   const ran = (data.autopair || data.e2e) && !(data.sender && !senderFits(data.sender)) && !data.errors.some(error => FEEDS[error.source].includes("e2e_pass"));
-  const outside = [data.autopair?.stoppedOn, data.e2e?.stoppedOn].some(stop => stop && Object.hasOwn(STOP_WORDS, stop.kind));
-  return ran && !outside ? Object.values(parts(data.autopair, data.e2e)).filter(part => part.ok).length : undefined;
+  return ran ? Object.values(parts(data.autopair, data.e2e)).filter(part => part.ok).length : undefined;
 }
 
-/** The light of an end-to-end walk: how many of its `of` steps held, green only when all did, amber "not measured" for an undefined `held`. */
-export const stepsLight = (label: string, held: number | undefined, of: number): Light =>
-  ({ ...light(label, held, ">=", of, ` of ${of} steps`), target: `all ${of} steps` });
+/**
+ * The light of an end-to-end walk: how many of its `of` steps held, green only when all did, amber "not measured" for an undefined `held`.
+ * A walk that a test account's exit or Instagram stopped stays red and names that stop in its value, so the run's job swaps the account
+ * through Crawler guy or measures the exit instead of debugging the extension.
+ */
+export function stepsLight(label: string, held: number | undefined, of: number, stop?: Stop): Light {
+  const one: Light = { ...light(label, held, ">=", of, ` of ${of} steps`), target: `all ${of} steps` };
+  const outside = outsideStop(stop);
+  if (!outside || one.color === "amber") return one;
+  return { ...one, value: `${one.value}, stopped on ${STOP_WORDS[outside.kind as keyof typeof STOP_WORDS]} at ${stopWhere(outside)}` };
+}
 
 /** The staging light of the duty; `data` is undefined for a run that left staging out. */
 export const stagingLight = (data: DutyData | undefined): Light =>
-  stepsLight("today's build on staging: pair, link, send, reply", data && partsHeld(data), Object.keys(PARTS).length);
+  stepsLight("today's build on staging: pair, link, send, proxy reply, reply", data && partsHeld(data), Object.keys(PARTS).length, outsideStop(data?.autopair?.stoppedOn, data?.e2e?.stoppedOn));
 
 export function report(data: DutyData): PrecheckOutput & { n: Record<string, number> } {
   const at = data.now;
@@ -297,8 +334,8 @@ export function report(data: DutyData): PrecheckOutput & { n: Record<string, num
       const slice = stopSlice(rig, stop, at);
       if (slice) flagged.push(slice);
     }
-    const stopKind = stops.map(stop => stop?.kind).find(kind => kind === "slow_exit" || kind === "exit_down" || kind === "instagram_refused");
-    const cause = stopKind ? ` The run stopped on ${STOP_WORDS[stopKind]} (${stopKind} slice).` : "";
+    const stop = outsideStop(...stops);
+    const cause = stop ? ` The run stopped on ${STOP_WORDS[stop.kind as keyof typeof STOP_WORDS]} (${stop.kind} slice).` : "";
     for (const [part, { ok, why }] of Object.entries(held) as [Part, { ok: boolean; why: string }][])
       if (!ok) flagged.push({ at, kind: "e2e_part", item: part, excerpt: `${PARTS[part]}: NO.${cause} ${why}. Evidence: ${OUT}`.slice(0, 300) });
     const failedChecks = (data.autopair?.checks ?? []).filter(c => !c.ok && !/^[23][ab]? /.test(c.name)).map(c => c.name);
@@ -568,7 +605,8 @@ export async function measure(now: number, budgetMs: number): Promise<DutyData> 
         if (sender) data.sender = sender;
         if (!sender || senderFits(sender)) {
           // --accept-first, because a new replier's first DM to the sender waits as a request the sender never accepted (11-20).
-          data.e2eExit = await run("staging-real-ig.mjs", ["--a", files.sender, "--b", files.replier, "--accept-first", "--one-dm"], "e2e");
+          // --proxy-reply sends the replier's one DM of the day in proxy mode with its Chrome closed (owner 10-28, "send from resi proxy mode").
+          data.e2eExit = await run("staging-real-ig.mjs", ["--a", files.sender, "--b", files.replier, "--accept-first", "--one-dm", "--proxy-reply"], "e2e");
           const e2e = await step("e2e", async () => JSON.parse(await readFile(join(OUT, "e2e/evidence.json"), "utf8")) as E2eEvidence);
           if (e2e) data.e2e = e2e;
         }

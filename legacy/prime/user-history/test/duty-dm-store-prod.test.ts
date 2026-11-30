@@ -84,6 +84,17 @@ test("the prod lights count each account's parts, and read not measured for a ri
   assert.deepEqual(prodLights({ now: NOW, rig: { error: "A is not signed in to Instagram.", code: 1 }, errors: [] }).map(one => one.value), ["0 of 4 steps", "0 of 5 steps", "not measured"]);
 });
 
+// 11-30: a prod rig stop on Instagram read the same plain red as an extension failure.
+test("a prod rig that Instagram stopped stays red, names the stop in both walk lights and flags an instagram_refused slice", () => {
+  const stoppedOn = { kind: "instagram_refused" as const, step: "A instagram sign-in", reason: "Instagram sent the page to /challenge/" };
+  const rig: RigEvidence = { error: "A is not signed in to Instagram.", code: 1, stoppedOn };
+  const [store, second] = prodLights({ now: NOW, rig, errors: [] });
+  assert.deepEqual([store.value, store.color], ["0 of 4 steps, stopped on an Instagram refusal at A instagram sign-in", "red"]);
+  assert.equal(second.value, "0 of 5 steps, stopped on an Instagram refusal at A instagram sign-in");
+  assert.match(report({ now: NOW, rig, errors: [] }).flagged?.find(slice => slice.kind === "instagram_refused")?.excerpt ?? "", /the prod rig stopped because Instagram refused the account at A instagram sign-in/);
+  assert.equal(prodLights({ now: NOW, rig: { ...PASSED, stoppedOn: { kind: "other", step: "sends" } }, errors: [] })[0].value, "4 of 4 steps");
+});
+
 test("splitCrx returns the zip and the key whose id is the asked one, out of the publisher's and the store's keys", () => {
   const key = () => generateKeyPairSync("rsa", { modulusLength: 1024 }).publicKey.export({ type: "spki", format: "der" });
   const [publisher, store] = [key(), key()];
