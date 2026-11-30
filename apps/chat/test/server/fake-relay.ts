@@ -68,6 +68,11 @@ export class FakeRelay {
     for (const socket of this.sockets) (socket as unknown as { _socket: { pause(): void } })._socket.pause();
   }
 
+  /** Sends a pong up every live link without a ping, for a spec that reads the link's last pong: RelayHost's first ping leaves 15 s after the link opens. */
+  pong(): void {
+    for (const socket of this.sockets) socket.pong();
+  }
+
   /** Sends a feed row up every live link. */
   feed(row: FeedRow): void {
     for (const socket of this.sockets) this.send(socket, { type: "event", kind: "message", row });

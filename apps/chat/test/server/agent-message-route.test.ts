@@ -32,7 +32,7 @@ before(async () => {
   local.wordMs = 0;
   relay = new FakeRelay("mac", TOKEN);
   await relay.listening;
-  const remote = new RelayHost({ box: "mac", url: relay.url, token: TOKEN, dataDir, redialWait: () => 20, livenessMs: 100 });
+  const remote = new RelayHost({ box: "mac", url: relay.url, token: TOKEN, dataDir, redialWait: () => 20 });
   const host = new MultiHost("test-box", [{ box: "test-box", label: "metal", host: local }, { box: "mac", label: "Mac", host: remote }], dataDir,
     { box: "test-box", platform: "linux", home: config.home, projects: config.projects, agentsDir: config.agentsDir });
   app = new App(config, host, () => {});

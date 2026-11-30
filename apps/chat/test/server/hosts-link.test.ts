@@ -42,7 +42,7 @@ before(async () => {
   seedFixture(local, dataDir);
   relay = new FakeRelay("mac", TOKEN);
   await relay.listening;
-  remote = new RelayHost({ box: "mac", url: relay.url, token: TOKEN, dataDir, redialWait: () => 20, livenessMs: 100 });
+  remote = new RelayHost({ box: "mac", url: relay.url, token: TOKEN, dataDir, redialWait: () => 20 });
   const host = new MultiHost("test-box", [{ box: "test-box", label: "metal", host: local }, { box: "mac", label: "Mac", host: remote }], dataDir,
     { box: "test-box", platform: "linux", home: config.home, projects: config.projects, agentsDir: config.agentsDir });
   app = new App(config, host, () => {});
@@ -61,6 +61,8 @@ after(async () => {
 });
 
 test("the Mac reads up with its last pong, the hello's pi-host and the feed cursor; dropped it reads away, and back it reads up", async () => {
+  await until(mac, h => h?.agentRelay?.state === "up");
+  relay.pong();
   const up = await until(mac, h => h?.agentRelay?.state === "up" && h.agentRelay.lastPongAt !== null);
   assert.equal(up.self, false);
   assert.equal(up.agentRelay!.version, "fake");
