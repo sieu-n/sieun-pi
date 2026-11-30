@@ -465,7 +465,7 @@ export interface LinkPreview {
   site: string;
   title: string;
   description?: string;
-  /** An https image the page names, absolute. */
+  /** The https image the page names, as this server's thumbnail of it: `/api/unfurl/image?src=<the image>`, never the site's own file. */
   image?: string;
 }
 

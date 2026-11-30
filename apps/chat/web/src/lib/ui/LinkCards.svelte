@@ -57,7 +57,9 @@
    * One card under a post per link it previews, in the order the text links them. A wiki page shows its title and one-line summary, and a
    * click opens it through `onopen` (the app's page viewer); a Cmd, Ctrl or Shift click opens the wiki in a tab. After
    * legacy/prime/user-history's WikiEmbeds. A web page shows its site, title, description and image, as a Slack unfurl does, and opens in a
-   * tab; one that states no title shows no card. Previews load once the post scrolls near the viewport.
+   * tab; one that states no title shows no card. Previews load once the post scrolls near the viewport. The image is the chat server's
+   * 144 px thumbnail of the page's image (`preview.image`, server/unfurl.ts), which is all a 72 px square shows at 2x; the site's own file
+   * is never loaded here, and an image the server could not fetch draws nothing.
    */
   type Props = { text: string; onopen?: (path: string, e: MouseEvent) => void };
   let { text, onopen }: Props = $props();

@@ -2,6 +2,11 @@
  * Slack-style link previews: the title, description, site name and image a web page states in its Open Graph and Twitter meta tags, read
  * from its <head>. `GET /api/unfurl?url=` answers one; the page draws it as a card under the post that links it. Slack unfurls every link
  * in a message by default (docs.slack.dev/messaging/unfurling-links-in-messages), so the page asks for each web link a post holds.
+ *
+ * The card's image comes from this server, never from the site: a preview names it as `GET /api/unfurl/image?src=<the site's image>`,
+ * which answers a square thumbnail of `LINK_THUMB_PX` (image-rendition.ts `thumb`). The server fetches the site's image on the first ask
+ * and keeps only the thumbnail, for good, under the image's URL, so a site that swaps the picture behind one URL keeps its old thumbnail
+ * here until someone deletes the kept `link-*` file. A fetch that fails keeps nothing and answers 404, and the card draws no image.
  */
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
@@ -15,7 +20,14 @@ type Resolve = (host: string) => Promise<string[]>;
 /** The Fetch standard's redirect limit, which browsers follow too. */
 const MAX_REDIRECTS = 20;
 
-const resolveAll: Resolve = async host => (await lookup(host, { all: true })).map(a => a.address);
+/** A link card's thumbnail, px a side: twice the 72 px square LinkCards.svelte draws it in, which is what a 2x screen shows. */
+export const LINK_THUMB_PX = 144;
+
+/** Where the page reads a link card's image: this server's thumbnail of `src`, the https image the linked page names. */
+export const LINK_IMAGE_ROUTE = "/api/unfurl/image";
+export const linkImagePath = (src: string): string => `${LINK_IMAGE_ROUTE}?src=${encodeURIComponent(src)}`;
+
+export const resolveAll: Resolve = async host => (await lookup(host, { all: true })).map(a => a.address);
 
 /** Security: a preview fetch reaches only the public internet, never this box, the tailnet or a LAN. */
 export function isPrivateAddress(address: string): boolean {
@@ -56,7 +68,7 @@ export function readHead(html: string, pageUrl: string): LinkPreview | null {
   if (rawImage) {
     try {
       const resolved = new URL(rawImage, pageUrl);
-      if (resolved.protocol === "https:") image = resolved.href;
+      if (resolved.protocol === "https:") image = linkImagePath(resolved.href);
     } catch {
       image = undefined;
     }
@@ -92,7 +104,33 @@ export class Unfurler {
     return hit;
   }
 
+  /**
+   * The bytes of the https image at `src`, which a linked page named, fetched as the page is: from the public internet only. Null when
+   * the site answers no image there.
+   */
+  async image(src: string): Promise<Buffer | null> {
+    if (!URL.canParse(src) || new URL(src).protocol !== "https:") return null;
+    const hit = await this.reach(src, "image/*");
+    if (!hit) return null;
+    if (!/^image\//i.test(hit.response.headers.get("content-type") ?? "")) {
+      await hit.response.body?.cancel();
+      return null;
+    }
+    return Buffer.from(await hit.response.arrayBuffer());
+  }
+
   private async read(start: string): Promise<LinkPreview | null> {
+    const hit = await this.reach(start, "text/html,application/xhtml+xml");
+    if (!hit) return null;
+    if (!/html/i.test(hit.response.headers.get("content-type") ?? "")) {
+      await hit.response.body?.cancel();
+      return null;
+    }
+    return readHead(await headOf(hit.response), hit.url);
+  }
+
+  /** The answer at the end of `start`'s redirects with the URL that gave it, or null when a hop is private or the last one answers an error. */
+  private async reach(start: string, accept: string): Promise<{ response: Response; url: string } | null> {
     let url = start;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
@@ -100,7 +138,7 @@ export class Unfurler {
       if (!addresses.length || addresses.some(isPrivateAddress)) return null;
       const response = await this.fetcher(url, {
         redirect: "manual",
-        headers: { "user-agent": "Mozilla/5.0 (compatible; sw-factory-link-preview/1.0)", accept: "text/html,application/xhtml+xml" },
+        headers: { "user-agent": "Mozilla/5.0 (compatible; sw-factory-link-preview/1.0)", accept },
       });
       if (response.status >= 300 && response.status < 400) {
         const next = response.headers.get("location");
@@ -110,11 +148,11 @@ export class Unfurler {
         if (!/^https?:$/.test(new URL(url).protocol)) return null;
         continue;
       }
-      if (!response.ok || !/html/i.test(response.headers.get("content-type") ?? "")) {
+      if (!response.ok) {
         await response.body?.cancel();
         return null;
       }
-      return readHead(await headOf(response), url);
+      return { response, url };
     }
     return null;
   }

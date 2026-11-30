@@ -64,6 +64,7 @@ import type { ChatBoard } from "../web/src/lib/api/shared/types.ts";
 import { OwnerSettingsStore } from "./owner-settings.ts";
 import { ownerPatch } from "./owner-patch.ts";
 import { Unfurler } from "./unfurl.ts";
+import { fixtureUnfurler } from "./fixture/link-site.ts";
 import { POST_KINDS, postHas, Search } from "./search.ts";
 import { likeRegex, postDocId, SEARCH_DOC_VERSION, SearchEngine, SqliteEntries, type EntrySource, type PostDoc } from "./search-engine.ts";
 import { STORE_FULL_PULL_MS, StoreUsage, storeReader, type UsageSums } from "./usage-store.ts";
@@ -192,8 +193,8 @@ export class App {
    * to the owner 197 ms away; zlib level 3 made it 88 KB in 4.7 ms on us-metal02 (min of 30), against 80 KB in 14.1 ms at the default level 6.
    */
   readonly wss = new WebSocketServer({ noServer: true, perMessageDeflate: { threshold: MIN_BYTES, zlibDeflateOptions: { level: 3 } } });
-  /** Slack-style link previews of the web links posts hold (unfurl.ts). */
-  readonly unfurl = new Unfurler();
+  /** Slack-style link previews of the web links posts hold (unfurl.ts); the fixture's also read its own web site (fixture/link-site.ts). */
+  readonly unfurl: Unfurler;
 
   /**
    * What the state read spent per part, such as "chat.sqlite 12 ms (1 on CPU), agents and rooms 400 ms (180 on CPU)", which main.ts puts
@@ -214,6 +215,7 @@ export class App {
       partAt = now;
       partCpu = process.threadCpuUsage();
     };
+    this.unfurl = config.fixture ? fixtureUnfurler() : new Unfurler();
     this.chatDb = new ChatDb(join(config.dataDir, "chat.sqlite"), { log });
     part("chat.sqlite");
     // A kind a server moved that APPS_CHAT_DB_KINDS no longer names, a rollback by kind, goes back to its files before any store reads them.

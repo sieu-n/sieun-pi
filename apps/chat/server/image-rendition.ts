@@ -7,6 +7,10 @@
  * A rendition is built once and kept in `<data dir>/renditions/<sha256 of the file>-<width>-<type>`, so a second ask reads the kept file,
  * and a file whose bytes changed gets a new name and builds again. The upload or screenshot itself is never changed, and the route without
  * `w` still answers its exact bytes.
+ *
+ * A link card's image goes the same way (`thumb`): on 11-30 the cards of firecrawl.dev and Exa in one thread each drew the site's 2400 x 1260
+ * image whole into a 72 px square, 11.5 MB decoded apiece (work/p466-mac-memory, page-memory walk p466-r1), against 0.08 MB for the
+ * 144 px square the card needs on a 2x screen.
  */
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -46,6 +50,8 @@ export class Renditions {
   /** Content hashes by path, size and change time, so a second ask of an unchanged file reads and hashes nothing. */
   private readonly hashes = new Map<string, string>();
   private readonly building = new Map<string, Promise<Buffer>>();
+  /** The thumbnails being fetched and built (`thumb`), so two cards of one link fetch its image once. */
+  private readonly fetching = new Map<string, Promise<Buffer | null>>();
   private queue: Promise<unknown> = Promise.resolve();
   /** Renditions this process built; the tests read it. */
   built = 0;
@@ -62,11 +68,32 @@ export class Renditions {
     if (kept) return { bytes: kept, mimeType: typeOf(kept) };
     let pending = this.building.get(out);
     if (!pending) {
-      pending = this.build(file.path, bytes, out, width, type).finally(() => this.building.delete(out));
+      pending = this.build(async () => bytes ?? (await readFile(file.path)), out, { width }, type, true).finally(() => this.building.delete(out));
       this.building.set(out, pending);
     }
     const made = await pending;
     return { bytes: made, mimeType: typeOf(made) };
+  }
+
+  /**
+   * The square thumbnail, at most `side` px a side, of an image this server holds no file of, such as the image a linked page names
+   * (unfurl.ts): kept under the image's URL, so `read`, the fetch from its site, runs only while no thumbnail is kept, and a read that
+   * answers null keeps nothing. It cuts the image as CSS `object-fit: cover` does, around its center, and is never the image's own bytes.
+   */
+  async thumb(url: string, side: number, webp: boolean, read: () => Promise<Buffer | null>): Promise<Rendition | null> {
+    const type = webp ? "image/webp" : "image/png";
+    const out = join(this.dir, `link-${createHash("sha256").update(url).digest("hex").slice(0, 32)}-${side}-${type.slice("image/".length)}`);
+    const kept = await readFile(out).catch(() => undefined);
+    if (kept) return { bytes: kept, mimeType: typeOf(kept) };
+    let pending = this.fetching.get(out);
+    if (!pending) {
+      pending = read()
+        .then(source => (source ? this.build(async () => source, out, { width: side, height: side, fit: "cover" }, type, false) : null))
+        .finally(() => this.fetching.delete(out));
+      this.fetching.set(out, pending);
+    }
+    const made = await pending;
+    return made && { bytes: made, mimeType: typeOf(made) };
   }
 
   private async hashOf(file: SourceFile): Promise<{ hash: string; bytes?: Buffer }> {
@@ -83,12 +110,12 @@ export class Renditions {
    * One build at a time. sharp runs each build on a thread of libuv's pool, which also serves the server's file reads and has 4 threads;
    * a build of one 1280 to 1512 px screenshot took 60 to 150 ms on us-metal02 (11-23), so seven at once held the whole pool for about 300 ms.
    */
-  private build(path: string, read: Buffer | undefined, out: string, width: number, type: string): Promise<Buffer> {
+  private build(read: () => Promise<Buffer>, out: string, box: { width: number; height?: number; fit?: "cover" }, type: string, orSource: boolean): Promise<Buffer> {
     const run = this.queue.then(async () => {
-      const source = read ?? (await readFile(path));
-      const resized = sharp(source).rotate().resize({ width, withoutEnlargement: true });
+      const source = await read();
+      const resized = sharp(source).rotate().resize({ ...box, withoutEnlargement: true });
       const made = await (type === "image/webp" ? resized.webp({ quality: 80 }) : type === "image/jpeg" ? resized.jpeg({ quality: 82, mozjpeg: true }) : resized.png({ compressionLevel: 9 })).toBuffer();
-      const bytes = made.length < source.length ? made : source;
+      const bytes = orSource && made.length >= source.length ? source : made;
       await mkdir(this.dir, { recursive: true });
       const temp = `${out}.${process.pid}.${Date.now()}.tmp`;
       await writeFile(temp, bytes);

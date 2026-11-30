@@ -22,6 +22,7 @@ import { uploadHeaders } from "./files.ts";
 import { LocalImageError, localImageFile, matches, readLocalImage, type LocalImage } from "./local-image.ts";
 import { renditionWidth, Renditions, takesWebp, type SourceFile } from "./image-rendition.ts";
 import { ReactionError } from "./reactions.ts";
+import { LINK_IMAGE_ROUTE, LINK_THUMB_PX } from "./unfurl.ts";
 import { parsePrefsPatch } from "./sidebar-prefs.ts";
 import { LaterError } from "./later.ts";
 import { CwdRefused } from "./projects.ts";
@@ -1085,6 +1086,7 @@ async function handle(app: App, table: Route[], req: IncomingMessage, res: Serve
       if (width !== null) return await serveLocalRendition(url.searchParams.get("path") ?? "", width, req, res, renditionsOf(app));
       return await serveLocalImage(url.searchParams.get("path") ?? "", req.headers["if-none-match"], res);
     }
+    if (path === LINK_IMAGE_ROUTE && req.method === "GET") return await serveLinkImage(app, url.searchParams.get("src") ?? "", req, res);
     if (path.startsWith("/api/")) {
       for (const r of table) {
         if (r.method !== req.method) continue;
@@ -1201,6 +1203,17 @@ function renditionsOf(app: App): Renditions {
   let set = renditionSets.get(app);
   if (!set) renditionSets.set(app, (set = new Renditions(join(app.config.dataDir, "renditions"))));
   return set;
+}
+
+/**
+ * A link card's image (unfurl.ts): the square thumbnail of the image a linked page names, which the server fetches on the first ask and
+ * keeps for good, so the answer keeps for a year in the browser too. A site that answers no image there is a 404, which keeps nothing.
+ */
+async function serveLinkImage(app: App, src: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const made = await renditionsOf(app).thumb(src, LINK_THUMB_PX, takesWebp(req.headers.accept), () => app.unfurl.image(src)).catch(() => null);
+  if (!made) return json(res, 404, { error: "The site answers no image at that address." });
+  res.writeHead(200, { "content-type": made.mimeType, "content-length": made.bytes.length, "cache-control": "private, max-age=31536000, immutable", vary: "accept", "x-content-type-options": "nosniff" });
+  res.end(made.bytes);
 }
 
 /** A local image at the width a post draws it (image-rendition.ts); a GIF or SVG answers as the file itself. */

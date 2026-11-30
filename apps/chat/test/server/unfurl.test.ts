@@ -4,14 +4,14 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isPrivateAddress, readHead, Unfurler } from "../../server/unfurl.ts";
+import { isPrivateAddress, LINK_IMAGE_ROUTE, readHead, Unfurler } from "../../server/unfurl.ts";
 
 const page = (head: string, body = "<p>body</p>") => `<!doctype html><html><head>${head}</head><body>${body}</body></html>`;
 
-test("a page's Open Graph tags make the card, with <title> and the host as fallbacks and entities decoded", () => {
+test("a page's Open Graph tags make the card, with <title> and the host as fallbacks and entities decoded, and its image is this server's thumbnail", () => {
   const full = readHead(page(`<title>Plain</title><meta property="og:title" content="Svelte &amp; you"><meta property="og:description" content='Docs for &quot;runes&quot;'>
     <meta property="og:site_name" content="Svelte"><meta property="og:image" content="/img/card.png">`), "https://svelte.dev/docs");
-  assert.deepEqual(full, { url: "https://svelte.dev/docs", site: "Svelte", title: "Svelte & you", description: 'Docs for "runes"', image: "https://svelte.dev/img/card.png" });
+  assert.deepEqual(full, { url: "https://svelte.dev/docs", site: "Svelte", title: "Svelte & you", description: 'Docs for "runes"', image: `${LINK_IMAGE_ROUTE}?src=${encodeURIComponent("https://svelte.dev/img/card.png")}` });
   assert.deepEqual(readHead(page(`<title> Only a
     title </title><meta name="description" content="From the description tag">`), "https://www.example.com/a"),
   { url: "https://www.example.com/a", site: "example.com", title: "Only a title", description: "From the description tag" });
