@@ -258,3 +258,23 @@ test("linkUnchanged keeps its own copy of a file whose bytes or owner execute bi
   assert.notEqual(statSync(join(fresh, "d/bytes.txt")).ino, statSync(join(old, "d/bytes.txt")).ino);
   assert.notEqual(statSync(join(fresh, "d/mode.sh")).ino, statSync(join(old, "d/mode.sh")).ino);
 });
+
+// 11-30: from 15:27Z every us-metal02 release lacked skills/aside-browser/box/node_modules, and each box Chrome start failed on import('playwright-core').
+test("every counted folder whose package.json names dependencies gets them, and a release that lacks them never becomes current", t => {
+  const f = fixture(t);
+  const box = join(f.repo, "skills/aside-browser/box");
+  f.write(join(box, "package.json"), JSON.stringify({ name: "box", type: "module", dependencies: { "runtime-fixture": "1.0.0" } }));
+  f.write(join(box, "package-lock.json"), JSON.stringify({ lockfileVersion: 3 }));
+  f.write(join(f.repo, "skills/unused/package.json"), JSON.stringify({ name: "unused", devDependencies: { "runtime-fixture": "1.0.0" } }));
+  f.write(join(f.repo, "apps/elsewhere/package.json"), JSON.stringify({ name: "elsewhere", dependencies: { "runtime-fixture": "1.0.0" } }));
+  const manifest = JSON.parse(readFileSync(join(f.repo, "install-manifest.json"), "utf8"));
+  writeFileSync(join(f.repo, "install-manifest.json"), JSON.stringify({ ...manifest, carries: ["skills"] }));
+  const initial = installRuntime(f.options, f.hooks);
+  assert.deepEqual(f.calls.filter(call => call.command === "npm").map(call => call.cwd.slice(call.cwd.indexOf("/release") + 8)), ["", "/legacy/prime/user-history", "/skills/aside-browser/box"]);
+  assert.equal(readFileSync(join(initial.release, "skills/aside-browser/box/node_modules/runtime-fixture/index.js"), "utf8"), "export const loaded = true;\n");
+  f.write(join(box, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, changed: true }));
+  const execute = (command, args, cwd, capture) => command === "npm" && cwd.endsWith("skills/aside-browser/box") ? "" : f.hooks.execute(command, args, cwd, capture);
+  assert.throws(() => installRuntime({ ...f.options, ref: second }, { ...f.hooks, execute }), /Missing node_modules in skills\/aside-browser\/box/);
+  assert.equal(readlinkSync(initial.current), `releases/${first}`);
+  assert.equal(existsSync(join(f.root, "releases", second)), false);
+});

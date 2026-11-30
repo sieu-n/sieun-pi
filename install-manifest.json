@@ -20,7 +20,8 @@
     "apps/chat/server/usage-store.ts",
     "apps/wiki/src/lib",
     "apps/wiki/scripts/read-cap.mjs",
-    "scripts/git-hooks/no-headless.mjs"
+    "scripts/git-hooks/no-headless.mjs",
+    "scripts/install-runtime.mjs"
   ],
   "entries": [
     {

@@ -2,12 +2,32 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, uptime } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const packageDirs = [".", "legacy/prime/user-history"];
+const LOCKFILES = ["package-lock.json", "bun.lock"];
+
+/**
+ * Every folder of the release whose package.json names dependencies, within the paths install-manifest.json counts (each entry's source,
+ * its `carries` and the root package.json). Until 12-01 only the root and legacy/prime/user-history got node_modules, so from 11-30 15:27Z
+ * each us-metal02 release lacked skills/aside-browser/box/node_modules and every box Chrome start failed on import('playwright-core').
+ */
+export function dependencyDirs(root) {
+  const manifest = JSON.parse(readFileSync(join(root, "install-manifest.json"), "utf8"));
+  const found = new Set();
+  const visit = rel => {
+    let stat;
+    try { stat = lstatSync(join(root, rel)); } catch { return; }
+    if (stat.isDirectory()) {
+      for (const name of readdirSync(join(root, rel))) if (name !== "node_modules") visit(join(rel, name));
+    } else if (stat.isFile() && basename(rel) === "package.json"
+      && Object.keys(JSON.parse(readFileSync(join(root, rel), "utf8")).dependencies ?? {}).length) found.add(dirname(rel));
+  };
+  for (const path of new Set(["package.json", ...(manifest.carries ?? []), ...manifest.entries.flatMap(entry => entry.source ? [entry.source] : [])])) visit(path);
+  return [...found].sort();
+}
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "NODE_PATH"].includes(key)));
 
 export function run(command, args, cwd, capture = false) {
@@ -46,10 +66,11 @@ function validate(root, execute) {
     if (entry.source && (!inside(root, resolve(root, entry.source)) || !existsSync(join(root, entry.source)))) throw new Error(`Missing or unsafe manifest source: ${entry.source}`);
   }
   validateLinks(root);
-  for (const directory of packageDirs) {
+  for (const directory of dependencyDirs(root)) {
     const cwd = join(root, directory);
+    // Data integrity: a release whose folder lacks the node_modules its package.json names fails here and never becomes current.
+    if (!existsSync(join(cwd, "node_modules"))) throw new Error(`Missing node_modules in ${directory}, whose package.json names dependencies`);
     physicalDirectory(join(cwd, "node_modules"));
-    JSON.parse(readFileSync(join(cwd, "package-lock.json"), "utf8"));
     execute(process.execPath, ["--input-type=module", "--eval", `
       import { existsSync, readFileSync, realpathSync } from 'node:fs';
       import { fileURLToPath } from 'node:url';
@@ -72,7 +93,8 @@ const dependencyFields = path => { const { pi: _pi, ...rest } = JSON.parse(readF
 function sameDependencies(installed, staged) {
   try {
     physicalDirectory(join(realpathSync(installed), "node_modules"));
-    return readFileSync(join(installed, "package-lock.json")).equals(readFileSync(join(staged, "package-lock.json")))
+    const lock = (dir, name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name)) : Buffer.alloc(0);
+    return LOCKFILES.every(name => lock(installed, name).equals(lock(staged, name)))
       && dependencyFields(join(installed, "package.json")) === dependencyFields(join(staged, "package.json"));
   } catch {
     return false;
@@ -229,10 +251,12 @@ export function installRuntime({ repo = checkout, home = homedir(), ref = "HEAD"
       archive(repo, sha, staging, execute);
       const previous = join(root, "current");
       if (existsSync(previous)) linkUnchanged(realpathSync(previous), staging);
-      for (const directory of packageDirs) {
+      for (const directory of dependencyDirs(staging)) {
         const installed = join(root, "current", directory);
-        if (sameDependencies(installed, join(staging, directory))) cloneTree(join(installed, "node_modules"), join(staging, directory, "node_modules"), execute);
-        else execute("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--cache", join(scratch, "npm-cache")], join(staging, directory));
+        const cwd = join(staging, directory);
+        if (sameDependencies(installed, cwd)) cloneTree(join(installed, "node_modules"), join(cwd, "node_modules"), execute);
+        else if (existsSync(join(cwd, "package-lock.json"))) execute("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--cache", join(scratch, "npm-cache")], cwd);
+        else execute("npm", ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--no-package-lock", "--cache", join(scratch, "npm-cache")], cwd);
       }
       bundleExtension(join(staging, "legacy/prime/user-history"), execute);
       // Installed watchdog copies and chat duties name <runtime>/components/user-history until the switch to Pi.
