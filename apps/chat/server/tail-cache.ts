@@ -7,8 +7,13 @@
  * conversation's file on its first read of it. On 11-22 the chat restarted 27 to 31 times an hour during release walks, and 253 of the
  * 269 page reads that went to pi-host whole in one such hour were the first read of their conversation after a restart
  * (~/work/thread-reads/window.py).
+ *
+ * A saved tail of any age is used when one catch-up read reaches the newest entry, and a tail a read used without a change keeps its file
+ * fresh. Until 11-30 a file was left unread 10 minutes after its tail last changed, so a conversation the pages watched while it stood
+ * idle was read whole at every start: at the 06:14Z hand-over that day the new server's watches sent pi-host 370 entry reads of 56 to 140
+ * rows each, pi-host's loop stood still 622 ms on them, and two page reads behind them took 3.9 and 4.4 s.
  */
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { EntryRecord, Host } from "./host/types.ts";
 
@@ -36,8 +41,8 @@ const CATCH_UP = 100;
  * entries was 0.6 to 1.3 MB and took 4 to 11 ms to write as JSON and as long to read (~/work/thread-reads/save-cost.mts).
  */
 const SAVE_KEEP = 300;
-/** A saved tail older than this is left unread and deleted: catching it up could cost more reads than reading the page again. */
-const SAVED_FOR_MS = 10 * 60_000;
+/** A saved tail that no server wrote or used for this long is deleted; a running server keeps the files of the conversations it reads. */
+const SAVED_FOR_MS = 24 * 3_600_000;
 /** How long after a tail changes its file is written; a tail that changes again meanwhile is written once. */
 const SAVE_EVERY_MS = 5000;
 
@@ -45,6 +50,8 @@ export class TailCache {
   private readonly tails = new Map<string, Tail>();
   /** The keys whose tail changed since its file was written. */
   private readonly dirty = new Set<string>();
+  /** The keys whose tail a read used without a change since the last save, whose files' times the save moves to now. */
+  private readonly used = new Set<string>();
   private timer?: NodeJS.Timeout;
   private stopped = false;
   /** When `save` last deleted the files older than SAVED_FOR_MS. */
@@ -63,13 +70,14 @@ export class TailCache {
    */
   async reader(thread: string, conversation: number, before: number | undefined): Promise<ReadBefore> {
     const key = `${thread}:${conversation}`;
+    const loaded = !this.tails.has(key);
     let tail = this.tails.get(key) ?? (await this.load(key));
     if (tail) {
       this.tails.delete(key);
       this.tails.set(key, tail);
     }
     const newest = tail?.entries[0]?.id;
-    if (before === undefined || (newest !== undefined && before > newest + 1)) tail = await this.sync(key, thread, conversation, tail);
+    if (before === undefined || (newest !== undefined && before > newest + 1)) tail = await this.sync(key, thread, conversation, tail, loaded);
     else if (newest === undefined || before < tail!.entries.at(-1)!.id) tail = undefined;
     if (!tail) return (from, limit) => this.host.entries(thread, { conversation, ...(from === undefined ? {} : { before: from }), limit, lean: true });
     const held = tail;
@@ -89,16 +97,21 @@ export class TailCache {
     };
   }
 
-  /** The conversation's tail brought up to its newest entry, held as the key's tail. */
-  private async sync(key: string, thread: string, conversation: number, tail: Tail | undefined): Promise<Tail> {
+  /**
+   * The conversation's tail brought up to its newest entry, held as the key's tail. A tail `loaded` from its file that one catch-up read
+   * cannot bring up is read again from the newest, which costs no more reads than it would have with no file.
+   */
+  private async sync(key: string, thread: string, conversation: number, tail: Tail | undefined, loaded: boolean): Promise<Tail> {
     const newest = tail?.entries[0]?.id;
     let next: Tail;
     if (newest === undefined) next = { entries: [], more: true };
     else {
       const top = (await this.host.entries(thread, { conversation, limit: 1, lean: true })).entries[0];
       if (!top) next = { entries: [], more: false };
-      else if (top.id === newest) return tail!;
-      else if (top.id < newest) next = { entries: [], more: true };
+      else if (top.id === newest) {
+        this.use(key);
+        return tail!;
+      } else if (top.id < newest || (loaded && top.id - newest > CATCH_UP)) next = { entries: [], more: true };
       else next = await this.catchUp(thread, conversation, tail!, top.id);
     }
     this.tails.delete(key);
@@ -115,6 +128,17 @@ export class TailCache {
   private touch(key: string): void {
     if (!this.dir || this.stopped) return;
     this.dirty.add(key);
+    this.later();
+  }
+
+  /** Marks the key's file as read, so the next background save keeps it from the sweep. */
+  private use(key: string): void {
+    if (!this.dir || this.stopped) return;
+    this.used.add(key);
+    this.later();
+  }
+
+  private later(): void {
     if (this.timer) return;
     this.timer = setTimeout(() => void this.save().catch(() => undefined), SAVE_EVERY_MS);
     this.timer.unref();
@@ -122,8 +146,8 @@ export class TailCache {
 
   /**
    * Writes each tail that changed since its last write to `dir`, up to SAVE_KEEP entries, one file per conversation through a rename, so a
-   * reader sees a file whole. A file older than SAVED_FOR_MS goes. The files are written while the server serves, so a hand-over's stop
-   * writes nothing and the next server reads a conversation's file on its first read of it.
+   * reader sees a file whole, and moves the time of each file a read used to now. A file older than SAVED_FOR_MS goes. The files are
+   * written while the server serves, so a hand-over's stop writes nothing and the next server reads a conversation's file on its first read.
    */
   async save(): Promise<void> {
     this.timer = undefined;
@@ -138,6 +162,10 @@ export class TailCache {
       await rename(`${path}.tmp`, path);
     }
     const now = Date.now();
+    for (const key of [...this.used]) {
+      this.used.delete(key);
+      if (!this.stopped) await utimes(join(this.dir, fileOf(key)), now / 1000, now / 1000).catch(() => undefined);
+    }
     if (now - this.swept < SAVED_FOR_MS) return;
     this.swept = now;
     for (const name of await readdir(this.dir)) {
@@ -154,13 +182,10 @@ export class TailCache {
     this.timer = undefined;
   }
 
-  /** The tail a server saved for `key` within SAVED_FOR_MS, which a read catches up from its newest entry. */
+  /** The tail a server saved for `key`, which a read catches up from its newest entry. */
   private async load(key: string): Promise<Tail | undefined> {
     if (!this.dir) return undefined;
-    const path = join(this.dir, fileOf(key));
-    const info = await stat(path).catch(() => undefined);
-    if (!info || Date.now() - info.mtimeMs > SAVED_FOR_MS) return undefined;
-    const text = await readFile(path, "utf8").catch(() => undefined);
+    const text = await readFile(join(this.dir, fileOf(key)), "utf8").catch(() => undefined);
     if (this.tails.has(key) || !text) return this.tails.get(key);
     const tail = JSON.parse(text) as Tail;
     if (!Array.isArray(tail.entries) || !tail.entries.length) return undefined;

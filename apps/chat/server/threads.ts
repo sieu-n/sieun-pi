@@ -1259,11 +1259,11 @@ export class Threads {
 
   private async attach(id: ConversationId, live: LiveConversation): Promise<void> {
     await this.loadFirstEntry(live.thread, live.conversation);
-    const tail = await this.entries(live.thread, { conversation: live.conversation, limit: 1, lean: true });
-    const newest = tail.entries[0]?.id;
+    // A page, not only the newest turn, so a live quiet turn of a conversation that talks through send_message reads as one. It is read
+    // through the read tails, so a watch of a conversation a server read before costs one one-entry read (tail-cache.ts).
+    const page = await this.pageBefore(live.thread, live.conversation, undefined, this.firstSends.has(id) ? 1 : PAGE);
+    const newest = page.entries.at(-1)?.id;
     if (newest !== undefined) {
-      // A page, not only the newest turn, so a live quiet turn of a conversation that talks through send_message reads as one.
-      const page = await this.pageBefore(live.thread, live.conversation, newest + 1, this.firstSends.has(id) ? 1 : PAGE);
       this.noteSends(live.thread, live.conversation, page.entries);
       const start = page.entries.findLastIndex(isInput);
       live.recent = start >= 0 ? page.entries.slice(start) : page.entries;
