@@ -249,7 +249,7 @@
   {/each}
 {/snippet}
 
-<Popover bind:open {anchor} {placement} {width} maxHeight={showAll ? 560 : undefined} role="dialog" {label} onclose={close} padding={6} autofocus={!typeahead}>
+<Popover bind:open {anchor} {placement} {width} maxHeight={showAll ? 560 : undefined} role="dialog" {label} onclose={close} padding={6} autofocus={!typeahead} class={all ? "picker-under" : ""}>
   <div class="picker" class:capped={!!showAll} onkeydown={onKeydown} onmousedown={(e) => typeahead && e.preventDefault()} role="presentation">
     {#if showSearch}{@render field(listId, !all)}{/if}
     <div class="list" id={listId} role="listbox" aria-multiselectable={multiple || undefined} bind:this={listEl} tabindex={showSearch ? -1 : 0}>
@@ -295,6 +295,11 @@
     flex-direction: column;
     gap: 4px;
     max-height: min(440px, var(--popover-available-height, 440px));
+  }
+  /* The dropdown stays in the page under its Show all popup, for Esc to come back to, and does not show beside it. The class is named
+     twice so the rule wins over Popover's own `.popover.measured` whatever order the two style sheets load in. */
+  :global(.popover.measured.picker-under.picker-under) {
+    opacity: 0;
   }
   /* Room for the search field, 10 rows under a pinned row and a group heading, and the Show all row, so the list needs no scroll. */
   .picker.capped {

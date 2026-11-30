@@ -137,9 +137,12 @@ test("the results page's In filter has the same list, and a pick in its popup la
   const full = popup(page);
   await expect(full.getByRole("searchbox")).toBeFocused();
   await expect(full.getByRole("option")).toHaveCount(12);
+  // The dropdown is wider than the popup's edge here, and none of it shows beside the popup.
+  await expect(list).toHaveCSS("opacity", "0");
   await page.keyboard.press("Escape");
   await expect(full).toBeHidden();
   await expect(list).toBeVisible();
+  await expect(list).toHaveCSS("opacity", "1");
   await showAll(page).click();
   await full.getByRole("option", { name: mine[6]!, exact: true }).click();
   await expect(full).toBeHidden();
