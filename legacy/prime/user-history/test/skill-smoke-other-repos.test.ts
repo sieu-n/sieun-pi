@@ -46,3 +46,18 @@ test("a path::name definition ref resolves by its file", async t => {
   ].join("\n"));
   assert.deepEqual(await missingPaths(skill, [other]), ["SKILL.md names scripts/dev/gone.mjs"]);
 });
+
+// From 11-30 prime-sync links each skill into a sieun-pi runtime release with no `.git`, so on 12-01 the d5 run counted board, sw-factory
+// and wiki as broken for naming repo paths such as `scripts/release-chat-scope.mjs`. The release root holds install-manifest.json.
+test("a repo path resolves against a runtime release root that has install-manifest.json and no .git", async t => {
+  const root = mkdtempSync(join(tmpdir(), "skill-smoke-runtime-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const release = join(root, "releases/abc");
+  const skill = join(release, "skills/demo");
+  mkdirSync(join(release, "scripts"), { recursive: true });
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(release, "install-manifest.json"), "{}");
+  writeFileSync(join(release, "scripts/release-chat-scope.mjs"), "");
+  writeFileSync(join(skill, "SKILL.md"), "Run `scripts/release-chat-scope.mjs`, then `scripts/gone.mjs`.\n");
+  assert.deepEqual(await missingPaths(skill), ["SKILL.md names scripts/gone.mjs"]);
+});

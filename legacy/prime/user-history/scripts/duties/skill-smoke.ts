@@ -33,9 +33,13 @@ const run = (file: string, args: readonly string[], options: { cwd?: string; env
 const lastLine = (text: string): string => text.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 200) ?? "";
 const exists = (path: string) => stat(path).then(() => true, () => false);
 
+/**
+ * The repo a skill lives in: the nearest folder with a `.git`, or with the `install-manifest.json` of a sieun-pi runtime release, which
+ * has no `.git`. From 11-30 prime-sync links skills into that release, and the d5 run of 12-01 counted board, sw-factory and wiki as broken.
+ */
 async function gitRoot(dir: string): Promise<string | null> {
   for (let at = dir; ; at = dirname(at)) {
-    if (await exists(join(at, ".git"))) return at;
+    if (await exists(join(at, ".git")) || await exists(join(at, "install-manifest.json"))) return at;
     if (dirname(at) === at) return null;
   }
 }
