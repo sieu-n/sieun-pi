@@ -102,7 +102,6 @@ export interface ThreadEvents {
   conversations(changed: ConversationSummary[]): void;
   items(conversation: ConversationId, items: Item[]): void;
   status(conversation: ConversationId, status: RunStatus): void;
-  jobs(thread: string, jobs: JobNode[]): void;
 }
 
 /**
@@ -402,7 +401,6 @@ export class Threads {
           // A job made, gone or renamed is a change the next server must start with; a run status is read again at its first list read.
           const shape = (list: readonly TreeNode[]) => list.map(n => `${n.id}:${n.name}`).join("\n");
           this.listChanged = !tree || shape(tree.nodes) !== shape(nodes) ? "threads" : this.listChanged === "threads" ? "threads" : "rows";
-          this.events.jobs(thread.id, this.jobs(thread.id));
         }
       }
     }

@@ -1118,7 +1118,6 @@ export type LiveEvent =
   | { type: "status"; conversation: ConversationId; status: RunStatus }
   /** Only to tabs that watch it: the run's place in pi-pool's turn queue while it waits, then null once it works or ends. */
   | { type: "queue"; conversation: ConversationId; place: TurnPlace | null }
-  | { type: "jobs"; thread: string; jobs: JobNode[] }
   /**
    * `row` and `forYou` are the chat's row in All boards and its asks in For you, a null row and no asks for a chat neither lists. A tab
    * that holds the board before the change, as its socket's `boards=` or the last board event said, gets what changed (`delta`), and any

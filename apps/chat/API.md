@@ -338,7 +338,6 @@ The page's wiki pickers read the engine through two routes of their own (`server
 | `connection.connected` | Whether the live socket is open. |
 | `timeline(id, {around})` | `Timeline`: `items`, `older`, `loadOlder()`, `header`, `status`, `queue`, `focus`, `send(text, {images, mentions, threadRoot})`, `retrySend(itemId)`, `discardSend(itemId)`, `stop()`, `markRead()`, `close()`. |
 | `replies(channel, root)` | `Replies`: `root`, `items`, `send(text, opts)`, `retrySend(itemId)`, `discardSend(itemId)`, `close()`. |
-| `jobsStore(thread)` | `JobsStore`: `jobs`, live. |
 | `boardStore(chat)` | `BoardStore`: `view` (`BoardView`), `apply(ops)`, `refresh()`, `close()`. |
 
 1. A page makes a per-view store when it opens and calls `close()` when it leaves, so the server stops watching that conversation.
@@ -361,7 +360,6 @@ The page's wiki pickers read the engine through two routes of their own (`server
 | `job_removed` | every tab | A job left that list. |
 | `conversation` | every tab | A conversation's summary row changed. |
 | `status` | every tab | A thread started or stopped working. A DM's `status` follows its agent, so the page draws typing dots while the agent works. |
-| `jobs` | every tab | A thread's job tree changed. |
 | `board` | every tab | A board changed, with its row in All boards and its asks in For you. A tab that holds the board before the change, as its `boards=`, its `boards` command or the last `board` event left it, gets what changed in `delta` (`shared/board-delta.ts`); any other tab gets the whole `board`. Both come without the notes of done and dropped steps, as `notes=open` reads the board. |
 | `board_row` | every tab | A board's row changed with no board change, such as a check-in's next time or a duty's last verdict. |
 | `for_you` | every tab | The open For you count changed. |

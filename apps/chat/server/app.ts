@@ -318,7 +318,6 @@ export class App {
         }
         this.sidebarSoon();
       },
-      jobs: (thread, jobs) => this.broadcast({ type: "jobs", thread, jobs }),
     }, config.box, log);
     this.threads.agentRecords = this.agents;
     part("threads");
@@ -1981,7 +1980,7 @@ export class App {
   private aboutTest(event: LiveEvent): boolean {
     const id = event.type === "agent" ? event.agent.id : event.type === "job" ? event.job.agent?.id ?? event.job.id
       : event.type === "conversation" ? event.conversation.agent ?? event.conversation.id : event.type === "room" ? event.room.id
-      : event.type === "status" ? event.conversation : event.type === "jobs" ? event.thread : event.type === "board" || event.type === "board_row" || event.type === "duties" ? event.chatId : undefined;
+      : event.type === "status" ? event.conversation : event.type === "board" || event.type === "board_row" || event.type === "duties" ? event.chatId : undefined;
     return id !== undefined && this.agentStore.isTest(id);
   }
 

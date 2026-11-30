@@ -27,7 +27,6 @@ function idsIn(event: LiveEvent): string[] {
     case "conversation": return [event.conversation.id, event.conversation.agent ?? "", event.conversation.parent ?? ""];
     case "room": return [event.room.id];
     case "status": return [event.conversation];
-    case "jobs": return [event.thread];
     case "board": case "duties": return [event.chatId];
     case "sidebar": return [...event.sidebar.solo, ...event.sidebar.channels, ...event.sidebar.dms].map(c => c.id);
     default: return [];
