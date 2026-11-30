@@ -563,8 +563,10 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       }),
       route("POST", `/api/${scope}/:id/board`, async (r, p, q, body) => {
         const input = (await body()) as { ops: unknown; actor?: string; base?: unknown };
+        const actor = input.actor === "agent" ? "agent" : "owner";
+        if (actor === "owner" && !app.config.fixture && viaOf(r) !== "tailnet" && answersTodo(input.ops)) throw new BadRequest(OWNER_ANSWER_ERROR);
         // A refused op (a bad shape, or an agent answering a todo) is the caller's error.
-        const answer = await app.boards.apply(p.id!, input.ops, input.actor === "agent" ? "agent" : "owner", input.base, splitOf(r)).catch(error => {
+        const answer = await app.boards.apply(p.id!, input.ops, actor, input.base, splitOf(r)).catch(error => {
           throw new BadRequest(error instanceof Error ? error.message : String(error));
         });
         return q.get("notes") === NOTES_OPEN ? openNotesAnswer(answer) : answer;
@@ -1078,6 +1080,23 @@ const viaOf = (req: IncomingMessage): ClientVia => {
   const from = String(req.headers["x-forwarded-for"] ?? "").split(",")[0]!.trim();
   return from && ownAddress(from) ? "local" : "tailnet";
 };
+
+/**
+ * Whether board ops write an answer on a todo, which the reducer stores as the owner's (`answeredBy: "owner"`) and the send guard reads as
+ * his approval of an outside send (owner-ok.ts, c37). A reply of null clears an answer and approves nothing.
+ */
+export const answersTodo = (ops: unknown): boolean =>
+  Array.isArray(ops) && ops.some(op => (op as { op?: unknown } | null)?.op === "todo_update" && typeof (op as { reply?: unknown }).reply === "string");
+
+/**
+ * Hard limit, it guards an outside send (c37): a todo's answer is saved only from the owner's page, a request tailscale serve passed on from
+ * another of his devices (`viaOf`). Until 11-30 a board write that named no actor counted as the owner's from any caller, so a job on this
+ * box could post `{ops: [{op: "todo_update", reply: "Send it", done: true}]}` and pass the send guard with its own todo. The fixture takes
+ * the answer from any caller, since its specs and their pages write over loopback and it holds no real board.
+ */
+export const OWNER_ANSWER_ERROR =
+  "Not saved: only the owner answers a todo, from his own page. This request did not come from one of his devices through tailscale serve. " +
+  "Ask with a todo and wait for his answer on the board; an outside send needs that answer (c37).";
 
 /**
  * A caller that is no browser, named by the first word of its User-Agent, such as `node` for a pi-host tool call. tailscale serve puts the
