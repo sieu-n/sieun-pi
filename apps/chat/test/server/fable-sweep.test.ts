@@ -212,6 +212,8 @@ test("the last sweep's findings are passed on once the DM has the agent's post, 
   assert.equal(state([], { status: "working" }), "waiting");
   assert.equal(state([], { status: "sleeping" }), "waiting");
   assert.equal(state([], { status: "away" }), "waiting");
+  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "sleeping" }), "waiting", "a DM post while the sweep's job has sent no report is another post, such as a reply to the owner (11-30 07:34 KST)");
+  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "working", reported: true }), "posted", "the job reported, its post is in the DM, and it works on");
   assert.equal(state([], { status: "failed" }), "unposted");
   assert.equal(state([]), "unposted", "a sweep that started no job passed nothing on");
 });

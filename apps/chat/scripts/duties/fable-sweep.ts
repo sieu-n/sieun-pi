@@ -466,14 +466,18 @@ export function unraised(state: SweepState): SweepState {
 /**
  * Whether the sweep before this one passed its findings on. "posted": the agent's DM holds a post of the agent's after `since`. "nothing":
  * the job that got its lights ended and sent no report, which is its answer that nothing was worth a post. "waiting": that job still
- * works, sleeps or sits on a box that is away. "unposted": the job's report reached the work thread and no DM post followed, the job
- * failed, or the sweep has no job.
+ * works, sleeps or sits on a box that is away, and has sent no report, so a DM post after `since` is not this sweep's. "unposted": the
+ * job's report reached the work thread and no DM post followed, the job failed, or the sweep has no job. On 11-30 the 07:34 KST sweep
+ * read the 04:34 KST sweep as posted and its 22 items as raised, from the agent's 04:51 KST reply to the owner in the DM, while that
+ * sweep's job had waited for a model account since 04:34 KST with no turn.
  */
 export function reportState(input: { dm: readonly Post[]; agent: string; since: number; job?: { status?: string; reported?: boolean } }): "posted" | "nothing" | "waiting" | "unposted" {
-  if (input.dm.some(post => post.author.id === input.agent && post.at > input.since)) return "posted";
   const { job } = input;
+  const live = job !== undefined && (job.status === "working" || job.status === "sleeping" || onAwayBox(job.status));
+  if (live && !job.reported) return "waiting";
+  if (input.dm.some(post => post.author.id === input.agent && post.at > input.since)) return "posted";
   if (!job || job.reported || job.status === "failed") return "unposted";
-  return job.status === "working" || job.status === "sleeping" || onAwayBox(job.status) ? "waiting" : "nothing";
+  return "nothing";
 }
 
 /**
