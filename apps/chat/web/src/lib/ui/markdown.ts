@@ -313,7 +313,7 @@ function appLink(href: string, text: string, bare: boolean): string | null {
 /** `#vent-dev` for a channel and the agent's name for its DM, when the context's mentions name it; else the id. */
 function conversationName(id: string): string {
   const agent = id.startsWith("dm_") ? `ag_${id.slice(3)}` : id;
-  for (const [name, hit] of ctx.mentions ?? []) {
+  for (const [name, hit] of mentionTargets() ?? []) {
     if (hit.id === id) return hit.kind === "channel" ? `#${name}` : name;
     if (hit.id === agent) return name;
   }
@@ -322,15 +322,14 @@ function conversationName(id: string): string {
 
 /**
  * `data-src` and `data-srcset`: the image loads once the calls he waits on answered (held-images.ts), as its sized copy, and `data-full`
- * is the file the lightbox opens. A box image whose size the server read (`ctx.imageSizes`) draws its box at the shown size at once.
+ * is the file the lightbox opens. A box image whose size the server read (the context's `imageSizes`) draws its box at the shown size at once.
  */
 function imageTag(src: string, alt: string, source: string, thumb = false): string {
   const sized = sizedImage(src, thumb ? IMAGE_WIDTH.thumb : IMAGE_WIDTH.image);
   const load = sized ? `data-src="${escapeHtml(sized.src)}" data-srcset="${escapeHtml(sized.srcset)}" data-full="${escapeHtml(src)}"` : `data-src="${escapeHtml(src)}"`;
   const path = src.startsWith("/api/local-image?") ? new URLSearchParams(src.slice(src.indexOf("?") + 1)).get("path") : null;
-  const size = path ? ctx.imageSizes?.[path] : undefined;
-  const box = size ? ` width="${size.width}" height="${size.height}" style="--w: ${size.width}; --h: ${size.height}"` : "";
-  return `<img class="md-image${thumb ? " thumb" : ""}${size ? " sized" : ""}" ${load}${box} alt="${escapeHtml(alt)}" title="${escapeHtml(source)}" loading="lazy" decoding="async" data-source="${escapeHtml(source)}">`;
+  const box = path ? ask("box", path) : "";
+  return `<img class="md-image${thumb ? " thumb" : ""}${box ? " sized" : ""}" ${load}${box} alt="${escapeHtml(alt)}" title="${escapeHtml(source)}" loading="lazy" decoding="async" data-source="${escapeHtml(source)}">`;
 }
 
 /** The same 13 px glyph MentionChip draws, from the shared icon set. */
@@ -338,7 +337,75 @@ function chipGlyph(name: "robot" | "hash"): string {
   return `<svg class="icon" width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 }
 
-let ctx: MarkdownContext = {};
+/** The mode of the render now running. It changes how the whole text parses, so it is part of the render cache's key (`render`). */
+let ctx: Pick<MarkdownContext, "plain" | "bold"> = {};
+/** The context of the render now running, which only `ASK` and `mentionTargets` read. */
+let asking: MarkdownContext = {};
+/** What the render now running asked, as question, about, answer in turn; null when the render is not kept. */
+let asked: Answer[] | null = null;
+type Answer = string | boolean | null;
+
+/** A job name list as a set, kept per list: agent factory had 1,305 live jobs on 11-30, and a post asks once per code span. */
+const nameSets = new WeakMap<readonly string[], Set<string>>();
+function nameSet(names: readonly string[]): Set<string> {
+  let set = nameSets.get(names);
+  if (!set) nameSets.set(names, (set = new Set(names)));
+  return set;
+}
+
+/** Every mention target as one string, kept per map. An equal list in a new map answers with the same string, so kept renders share it. */
+const targetKeys = new WeakMap<object, string>();
+let lastTargets = "";
+function targetsKey(names: NonNullable<MarkdownContext["mentions"]>): string {
+  let key = targetKeys.get(names);
+  if (key === undefined) {
+    key = [...names].map(([name, hit]) => `${name}\u0001${hit.id}\u0001${hit.kind}${hit.self ? "\u0001" : ""}`).join("\u0002");
+    if (key === lastTargets) key = lastTargets;
+    else lastTargets = key;
+    targetKeys.set(names, key);
+  }
+  return key;
+}
+
+/**
+ * Every question a render asks of its context. A render reads the context's lists only through `ask`, which notes each answer, so the
+ * kept HTML serves any later context that answers the same (`render`): a new job name, board step or image size renders again only the
+ * posts that asked about it. Each answer is a string, a boolean or null, which `===` compares.
+ */
+const ASK = {
+  /** Whether a code span's text is one of the context's job names. */
+  job: (c: MarkdownContext, name: string) => !!c.jobs && nameSet(c.jobs).has(name),
+  /** The chat whose board ids become chips, null for none. */
+  board: (c: MarkdownContext) => (c.board ? c.board.chatId : null),
+  /** A board id's title, null when the board has no such id. */
+  step: (c: MarkdownContext, id: string) => (c.board?.titles.has(id) ? (c.board.titles.get(id) ?? id) : null),
+  /** Every mention target, null for none: a post with an @ or a link into this app depends on all of them (`mentionTargets`). */
+  mentions: (c: MarkdownContext) => (c.mentions ? targetsKey(c.mentions) : null),
+  /** The folder that relative image paths resolve against. */
+  cwd: (c: MarkdownContext) => c.cwd ?? "",
+  /** The size attributes of a box image whose size the server read, "" for any other. */
+  box: (c: MarkdownContext, path: string) => {
+    const size = c.imageSizes?.[path];
+    return size ? ` width="${size.width}" height="${size.height}" style="--w: ${size.width}; --h: ${size.height}"` : "";
+  },
+};
+function ask<K extends keyof typeof ASK>(question: K, about = ""): ReturnType<(typeof ASK)[K]> {
+  const answer = ASK[question](asking, about) as ReturnType<(typeof ASK)[K]>;
+  if (!asked) return answer;
+  for (let i = 0; i < asked.length; i += 3) if (asked[i] === question && asked[i + 1] === about) return answer;
+  asked.push(question, about, answer);
+  return answer;
+}
+/** The mention targets, for the two places that walk the whole map. */
+function mentionTargets(): MarkdownContext["mentions"] {
+  ask("mentions");
+  return asking.mentions;
+}
+/** Whether a context still answers what a kept render asked. */
+function answersSame(notes: readonly Answer[], context: MarkdownContext): boolean {
+  for (let i = 0; i < notes.length; i += 3) if (ASK[notes[i] as keyof typeof ASK](context, notes[i + 1] as string) !== notes[i + 2]) return false;
+  return true;
+}
 
 const wikiLinks: TokenizerAndRendererExtension = {
   name: "wikiLink",
@@ -430,7 +497,7 @@ const filePaths: TokenizerAndRendererExtension = {
     const path = String(token.path);
     const target = token.target ? String(token.target) : null;
     if (target && IMAGE_FILE.test(path)) {
-      const src = target.startsWith("wiki:") ? `${wikiOrigin()}/raw/${target.slice(5)}` : imageSource(path, ctx.cwd);
+      const src = target.startsWith("wiki:") ? `${wikiOrigin()}/raw/${target.slice(5)}` : imageSource(path, ask("cwd"));
       if (src) return imageTag(src, path.split("/").at(-1) ?? path, path, true);
     }
     return target ? artifactLink(target, escapeHtml(path)) : pathPill(path);
@@ -455,17 +522,6 @@ const loopbackLinks: TokenizerAndRendererExtension = {
   },
 };
 
-/** A job name list's join, kept per list for the render cache key, since a room's agents had 349 jobs on 11-03. */
-const joinedNames = new WeakMap<readonly string[], string>();
-function namesKey(names: readonly string[]): string {
-  let key = joinedNames.get(names);
-  if (key === undefined) {
-    key = names.join("\u0001");
-    joinedNames.set(names, key);
-  }
-  return key;
-}
-
 const boardIds: TokenizerAndRendererExtension = {
   name: "boardId",
   level: "inline",
@@ -474,16 +530,17 @@ const boardIds: TokenizerAndRendererExtension = {
     return m ? m.index + m[1]!.length : undefined;
   },
   tokenizer(src, tokens) {
-    const board = ctx.board;
-    if (!board || this.lexer.state.inLink) return undefined;
+    if (this.lexer.state.inLink) return undefined;
     const m = /^[pstd]\d+\b/.exec(src);
-    if (!m || !board.titles.has(m[0]) || /\w$/.test(tokens.at(-1)?.raw ?? "")) return undefined;
-    return { type: "boardId", raw: m[0], id: m[0] };
+    if (!m || /\w$/.test(tokens.at(-1)?.raw ?? "")) return undefined;
+    const chatId = ask("board");
+    const title = chatId === null ? null : ask("step", m[0]);
+    return title === null ? undefined : { type: "boardId", raw: m[0], id: m[0], chatId, title };
   },
   renderer(token) {
     const id = String(token.id);
-    const chatId = ctx.board?.chatId ?? "";
-    const title = ctx.board?.titles.get(id) ?? id;
+    const chatId = String(token.chatId);
+    const title = String(token.title);
     return `<button type="button" class="id-chip" style="--h:${hueFor(`${chatId}:${id}`)}" data-board-id="${escapeHtml(id)}" data-chat-id="${escapeHtml(chatId)}" title="${escapeHtml(title)}"><span class="dot"></span>${escapeHtml(id)}</button>`;
   },
 };
@@ -496,9 +553,9 @@ const mentions: TokenizerAndRendererExtension = {
     return m ? m.index + m[1]!.length : undefined;
   },
   tokenizer(src, tokens) {
-    const names = ctx.mentions;
-    if (!names || this.lexer.state.inLink || /\w$/.test(tokens.at(-1)?.raw ?? "")) return undefined;
-    if (!/^@\w/.test(src)) return undefined;
+    if (this.lexer.state.inLink || /\w$/.test(tokens.at(-1)?.raw ?? "") || !/^@\w/.test(src)) return undefined;
+    const names = mentionTargets();
+    if (!names) return undefined;
     const head = src.slice(1).toLowerCase();
     let key = "";
     for (const known of names.keys()) {
@@ -576,7 +633,7 @@ const marked = new Marked({
     },
     codespan({ text }) {
       // A code span that is exactly one target or one job name is its link, since the chats write `wiki:<path>` and job names in backticks.
-      const target = ctx.jobs?.includes(text) ? `job:${text}` : bareTarget(text);
+      const target = ask("job", text) ? `job:${text}` : bareTarget(text);
       if (target && !(target.startsWith("file:") && IMAGE_FILE.test(target))) return artifactLink(target, escapeHtml(text));
       return FILE_PATH.test(text) || FILE_LINE.test(text) ? pathPill(text) : `<code>${slashBreaks(escapeHtml(text))}</code>`;
     },
@@ -598,7 +655,7 @@ const marked = new Marked({
       if (target) {
         const path = target.replace(/^\w+:/, "");
         if (IMAGE_FILE.test(path)) {
-          const src = target.startsWith("wiki:") ? `${wikiOrigin()}/raw/${path}` : imageSource(path, ctx.cwd);
+          const src = target.startsWith("wiki:") ? `${wikiOrigin()}/raw/${path}` : imageSource(path, ask("cwd"));
           if (src) return imageTag(src, tokens.map((t) => t.raw).join("") || path, href, true);
         }
         return artifactLink(target, text);
@@ -609,7 +666,7 @@ const marked = new Marked({
     },
     image({ href, title, text }) {
       const target = /^(?:wiki|file):/.test(href) ? artifactTarget(href) : null;
-      const src = target?.startsWith("wiki:") ? `${wikiOrigin()}/raw/${target.slice(5)}` : imageSource(href, ctx.cwd);
+      const src = target?.startsWith("wiki:") ? `${wikiOrigin()}/raw/${target.slice(5)}` : imageSource(href, ask("cwd"));
       if (!src) return `<span class="inert-image">Image: ${escapeHtml(text || href)}</span>`;
       return imageTag(src, text, title || href);
     },
@@ -655,17 +712,43 @@ function sanitize(html: string): string {
   return purifier.sanitize(html);
 }
 
-const cache = new Map<string, string>();
-function cached(key: string, make: () => string): string {
-  const hit = cache.get(key);
-  if (hit !== undefined) return hit;
-  const html = make();
-  cache.set(key, html);
-  if (cache.size > 3000) cache.delete(cache.keys().next().value!);
+/** One kept render of a text: its mode, what it asked of its context (`ASK`) and the HTML. */
+type Kept = { mode: number; asked: readonly Answer[]; html: string };
+const ASKED_NOTHING: readonly Answer[] = [];
+/**
+ * The kept renders, by the text itself, one per mode. No part of the context is in the key: until 11-30 the key held every job name of
+ * the room's agents, 10 to 28 KB a key, so 848 kept renders took 16.5 MB after the owner's 248 opens, and each new job rendered every row
+ * on the page again (~/work/p466-mac-memory/md-cache/report.md). A render whose answers changed is replaced, so no stale one stays.
+ */
+const cache = new Map<string, Kept[]>();
+/** How many texts were parsed since the page loaded, for test/channel/markdown-cache.test.ts; a kept render adds none. */
+export const parses = { count: 0 };
+
+function render(text: string, context: MarkdownContext, inline: boolean): string {
+  const mode = (inline ? 3 : 0) + (context.plain ? (context.bold ? 2 : 1) : 0);
+  const renders = cache.get(text);
+  let at = -1;
+  if (renders) for (at = renders.length - 1; at >= 0 && renders[at]!.mode !== mode; ) at--;
+  if (at >= 0 && answersSame(renders![at]!.asked, context)) return renders![at]!.html;
+  parses.count++;
+  const notes: Answer[] = [];
+  ctx = asking = context;
+  asked = notes;
+  let html: string;
+  try {
+    html = sanitize(inline ? marked.parseInline(text.replace(/\r\n?/g, "\n"), { async: false, breaks: true }) : marked.parse(text, { async: false, breaks: !!context.plain }));
+  } finally {
+    ctx = asking = {};
+    asked = null;
+  }
+  const kept: Kept = { mode, asked: notes.length ? notes : ASKED_NOTHING, html };
+  if (at >= 0) renders![at] = kept;
+  else if (renders) renders.push(kept);
+  else {
+    cache.set(text, [kept]);
+    if (cache.size > 3000) cache.delete(cache.keys().next().value!);
+  }
   return html;
-}
-function contextKey(c: MarkdownContext): string {
-  return [c.plain ? (c.bold ? 2 : 1) : 0, c.cwd ?? "", c.board ? `${c.board.chatId}:${c.board.titles.size}` : "", c.mentions ? c.mentions.size : "", c.jobs ? namesKey(c.jobs) : "", c.imageSizes ? JSON.stringify(c.imageSizes) : ""].join("|");
 }
 
 /** A link a post previews as a card under its text: a wiki page, or a web page as Slack unfurls it. */
@@ -723,14 +806,7 @@ export function previewLinks(text: string): PreviewLink[] {
 
 /** Block markdown to sanitized HTML. */
 export function renderMarkdown(text: string, context: MarkdownContext = {}): string {
-  return cached(`b${contextKey(context)}\0${text}`, () => {
-    ctx = context;
-    try {
-      return sanitize(marked.parse(text, { async: false, breaks: !!context.plain }));
-    } finally {
-      ctx = {};
-    }
-  });
+  return render(text, context, false);
 }
 
 /** A post with each kind of block and inline markdown, which `warmMarkdown` renders once. */
@@ -757,12 +833,5 @@ export function warmMarkdown(): void {
 
 /** Inline markdown only (links, code, bold, chips, line breaks), for one-line rows and the owner's own bubbles. */
 export function renderInline(text: string, context: MarkdownContext = {}): string {
-  return cached(`i${contextKey(context)}\0${text}`, () => {
-    ctx = context;
-    try {
-      return sanitize(marked.parseInline(text.replace(/\r\n?/g, "\n"), { async: false, breaks: true }));
-    } finally {
-      ctx = {};
-    }
-  });
+  return render(text, context, true);
 }
