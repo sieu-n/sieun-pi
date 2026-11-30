@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { homedir, uptime } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { bundleExtension, installRuntime, run } from "../scripts/install-runtime.mjs";
+import { bundleExtension, installRuntime, linkUnchanged, run } from "../scripts/install-runtime.mjs";
 
 const source = dirname(dirname(fileURLToPath(import.meta.url)));
 const first = "a".repeat(40);
@@ -226,4 +226,35 @@ test("a release whose package.json differs only in the bundle's pi entry still c
   installRuntime({ ...f.options, ref: second }, f.hooks);
   assert.equal(f.calls.filter(call => call.command === "npm").length, 2);
   assert.equal(f.calls.filter(call => call.command === "cp").length, 2);
+});
+
+// 11-30: on us-metal02's ext4 each release copied 1.2 GB, node_modules included, because cp --reflink=auto fell back to a full copy.
+test("a release hard-links the files and dependencies the active release already holds and stores only what changed", { skip: process.platform === "darwin" && "the Mac clones node_modules on APFS" }, t => {
+  const f = fixture(t);
+  f.write(join(f.repo, "skills/unslop/SKILL.md"), "same\n");
+  const initial = installRuntime(f.options, f.hooks);
+  f.write(join(f.repo, "packages/sieun-rules/src/index.ts"), "// changed\n");
+  const next = installRuntime({ ...f.options, ref: second }, f.hooks);
+  const inode = (release, name) => statSync(join(release, name)).ino;
+  for (const name of ["skills/unslop/SKILL.md", "install-manifest.json", "node_modules/runtime-fixture/index.js", "legacy/prime/user-history/node_modules/runtime-fixture/index.js"]) {
+    assert.equal(inode(next.release, name), inode(initial.release, name), name);
+  }
+  assert.notEqual(inode(next.release, "packages/sieun-rules/src/index.ts"), inode(initial.release, "packages/sieun-rules/src/index.ts"));
+  assert.equal(readFileSync(join(next.release, "packages/sieun-rules/src/index.ts"), "utf8"), "// changed\n");
+  assert.equal(readFileSync(join(initial.release, "packages/sieun-rules/src/index.ts"), "utf8"), "// fixture\n");
+  assert.notEqual(inode(next.release, "release.json"), inode(initial.release, "release.json"));
+});
+
+test("linkUnchanged keeps its own copy of a file whose bytes or owner execute bit differ", t => {
+  const f = fixture(t);
+  const [old, fresh] = [join(f.base, "old"), join(f.base, "fresh")];
+  for (const [name, a, b] of [["same.txt", "x", "x"], ["bytes.txt", "x", "y"], ["mode.sh", "x", "x"]]) {
+    f.write(join(old, "d", name), a);
+    f.write(join(fresh, "d", name), b);
+  }
+  chmodSync(join(fresh, "d/mode.sh"), 0o755);
+  assert.deepEqual(linkUnchanged(old, fresh), { files: 1, bytes: 1 });
+  assert.equal(statSync(join(fresh, "d/same.txt")).ino, statSync(join(old, "d/same.txt")).ino);
+  assert.notEqual(statSync(join(fresh, "d/bytes.txt")).ino, statSync(join(old, "d/bytes.txt")).ino);
+  assert.notEqual(statSync(join(fresh, "d/mode.sh")).ino, statSync(join(old, "d/mode.sh")).ino);
 });

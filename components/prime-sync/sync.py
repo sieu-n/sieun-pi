@@ -3,7 +3,7 @@
 
 1. The sieun-pi checkout on main moves to GitHub main, with its unpushed commits replayed on top and its live edits carried onto the new bytes.
    First each shared index entry that holds an older committed version of its path goes back to HEAD's, with its file when the file holds it too.
-2. An installed runtime moves to origin/main when main changed config/, skills/ or install-manifest.json, and releases nothing can read go.
+2. An installed runtime moves to origin/main when main changed a path its install-manifest.json carries, and releases nothing can read go.
 3. Every home link in install-manifest.json points at the installed runtime when present, otherwise the checkout.
    This keeps Prime's extensions and dependencies outside macOS-protected source folders.
    When Prime loads user-history from the checkout, its one-file bundle is built again whenever the source changed.
@@ -420,7 +420,12 @@ def _ancestor(repo: Path, older: str, newer: str) -> bool:
 # 2. The installed runtime
 
 
-RUNTIME_SOURCES = ("config", "skills", "install-manifest.json")
+def runtime_paths(checkout: Path, ref: str) -> list[str]:
+    """The paths whose change makes a new runtime: install-manifest.json, each manifest entry's source and the manifest's `carries`, which
+    names what those sources import or run from outside themselves (tests/test_runtime_carries.py fails on a missing one). Until 12-01 only
+    config/, skills/ and the manifest counted, so on 11-30 ten extension commits, the context-pin fix among them, waited about 4 h."""
+    manifest = json.loads(git(checkout, "show", f"{ref}:install-manifest.json"))
+    return sorted({"install-manifest.json", *manifest.get("carries", []), *(entry["source"] for entry in manifest["entries"] if entry.get("source"))})
 NOT_A_HOST = re.compile(r"--daemon-socket \S*/daemon\.sock\b| --version$")
 INSTALLING = "runtime installation"
 
@@ -479,7 +484,7 @@ def held_lock(runtime: Path, cleared: list[str] | None = None) -> dict | None:
 
 
 def follow_runtime(checkout: Path, home: Path, agent_dir: Path, installer: list[str] | None) -> list[str]:
-    """Install origin/main as the runtime when it changed the rules, skills or manifest since the installed commit, then prune releases.
+    """Install origin/main as the runtime when it changed a path the runtime carries (runtime_paths) since the installed commit, then prune releases.
 
     A box with no installed runtime links into the checkout and has nothing to do. A runtime on a commit that origin/main does not
     hold stays where the coordinator put it. On 10-20 the Mac kept the old ~/.prime/agent/AGENTS.md until two hand installs."""
@@ -494,12 +499,12 @@ def follow_runtime(checkout: Path, home: Path, agent_dir: Path, installer: list[
         return changes
     remote = rev(checkout, "origin/main")
     if remote and remote != installed and _ancestor(checkout, installed, remote) \
-            and git(checkout, "diff", "--name-only", installed, remote, "--", *RUNTIME_SOURCES):
+            and git(checkout, "diff", "--name-only", installed, remote, "--", *runtime_paths(checkout, remote)):
         env = dict(os.environ)
         if not installer:
             node = shutil.which("node", path=os.pathsep.join([env.get("PATH", ""), str(home / ".local/bin")]))
             if not node:
-                raise Alert("origin/main changed the runtime's rules or skills, and no node is on PATH or in ~/.local/bin to install it")
+                raise Alert("origin/main changed a path the runtime carries, and no node is on PATH or in ~/.local/bin to install it")
             env["PATH"] = os.pathsep.join([str(Path(node).parent), env.get("PATH", "")])
             installer = [node, str(checkout / "scripts/install-runtime.mjs")]
         done = subprocess.run([*installer, "--repo", str(checkout), "--home", str(home), "--ref", remote], capture_output=True, text=True, env=env)
@@ -538,7 +543,7 @@ def processes() -> list[tuple[float, str]]:
 
 
 def prune_releases(runtime: Path, agent_dir: Path) -> list[str]:
-    """Delete a release nothing can still read: it is not current, no link in the agent folder, kernel .pth pin or process command
+    """Delete a release nothing can still read: it is neither current nor the one before it, no link in the agent folder, kernel .pth pin or process command
     line names it, and every Prime process that hosts sessions started after it was retired, since a session that loaded an
     extension from a release spawns helpers from that release's path later. The Prime supervisor and a `--version` probe host no session."""
     releases = runtime / "releases"
@@ -554,10 +559,11 @@ def prune_releases(runtime: Path, agent_dir: Path) -> list[str]:
             held.append(os.readlink(path))
     held += [pth.read_text(errors="replace") for pth in agent_dir.glob("kernel-venv/lib/python*/site-packages/*.pth")]
     names = "\n".join(held)
+    previous = max(((at, sha) for sha, at in retired.items() if sha), default=(0.0, None))[1]
     removed = []
     for release in sorted(releases.iterdir()):
         at = retired.get(release.name, retired.get(None))
-        if release == current or at is None or str(release) in names or any(start <= at for start in hosts):
+        if release == current or release.name == previous or at is None or str(release) in names or any(start <= at for start in hosts):
             continue
         shutil.rmtree(release)
         removed.append(f"removed release {release.name[:7]}")

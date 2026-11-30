@@ -117,8 +117,14 @@ export const CALL_TIMEOUT_MS = 60_000;
  * systemd timer's journal on us-metal02 and reported prime-sync dead while the Komodo job ran each minute; the p1729 brief set 10 min.
  */
 export const PRIME_SYNC_STALE_MS = 10 * 60_000;
-/** The paths whose change makes prime-sync install main as the runtime (RUNTIME_SOURCES in components/prime-sync/sync.py). */
-export const RUNTIME_SOURCES = ["config", "skills", "install-manifest.json"] as const;
+/**
+ * The paths whose change makes prime-sync install main as the runtime, read from main's install-manifest.json the way runtime_paths in
+ * components/prime-sync/sync.py reads them: the manifest itself, each entry's source and `carries`.
+ */
+export function runtimePaths(manifest: string): string[] {
+  const parsed = JSON.parse(manifest) as { carries?: string[]; entries: { source?: string }[] };
+  return [...new Set(["install-manifest.json", ...(parsed.carries ?? []), ...parsed.entries.flatMap(entry => entry.source ? [entry.source] : [])])].sort();
+}
 /** A fixed 4x4 red PNG for the attach-image check. */
 const PNG_4X4 = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR42mP4z8AARwzEcQCukw/xOF6MEQAAAABJRU5ErkJggg==";
 const PASS = (detail: string): Outcome => ({ status: "pass", detail });
@@ -718,10 +724,13 @@ export const CHECKS: readonly Check[] = [
     const git = (...args: string[]) => deps.exec("git", ["-C", checkout, ...args], { timeoutMs: CALL_TIMEOUT_MS });
     if ((await git("merge-base", "--is-ancestor", installed, "origin/main")).code !== 0)
       return FAIL("agent", `the runtime is at ${installed.slice(0, 9)}, which origin/main does not hold, so prime-sync leaves it there`, `install main with \`node scripts/install-runtime.mjs --ref origin/main\` in ${checkout}`);
-    const missed = (await git("log", "--format=%h %ct", `${installed}..origin/main`, "--", ...RUNTIME_SOURCES)).stdout.split("\n").filter(Boolean)
+    const manifest = await git("show", "origin/main:install-manifest.json");
+    if (manifest.code !== 0) return FAIL("agent", `git show origin/main:install-manifest.json failed in ${checkout}: ${manifest.stderr.trim()}`, fix);
+    const paths = runtimePaths(manifest.stdout);
+    const missed = (await git("log", "--format=%h %ct", `${installed}..origin/main`, "--", ...paths)).stdout.split("\n").filter(Boolean)
       .map(line => line.split(" ")).filter(([, at]) => deps.now() - Number(at) * 1000 > PRIME_SYNC_STALE_MS);
-    if (missed.length) return FAIL("agent", `the runtime at ${installed.slice(0, 9)} lacks ${missed.length} commits of main's ${RUNTIME_SOURCES.join(", ")} older than ${PRIME_SYNC_STALE_MS / 60_000} min, oldest ${missed.at(-1)![0]}`, fix);
-    return PASS(`ran ${ago} min ago; the runtime at ${installed.slice(0, 9)} has main's rules and skills`);
+    if (missed.length) return FAIL("agent", `the runtime at ${installed.slice(0, 9)} lacks ${missed.length} commits of main that change one of the ${paths.length} paths install-manifest.json carries, older than ${PRIME_SYNC_STALE_MS / 60_000} min, oldest ${missed.at(-1)![0]}`, fix);
+    return PASS(`ran ${ago} min ago; the runtime at ${installed.slice(0, 9)} has main's ${paths.length} runtime paths`);
   } },
   { id: "edit_cli", group: "prime skills", tool: "edit skill", run: async deps => {
     const file = join(deps.scratchDir, `skills-duty-edit-${process.pid}.txt`);

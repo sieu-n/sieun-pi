@@ -178,25 +178,49 @@ with open(runtime / "history.jsonl", "a") as log:
         subprocess.run(["python3", "-B", str(installer), "--repo", str(checkout), "--home", str(box), "--ref", git("-C", str(checkout), "rev-parse", "HEAD")], check=True)
         return box / ".local/share/sieun-pi-runtime"
 
-    def test_installed_runtime_follows_main_when_rules_or_skills_change(self):
+    def test_installed_runtime_follows_main_when_a_path_it_carries_changes(self):
         # 10-20: the Mac read ~/.prime/agent/AGENTS.md from a runtime pinned to an old commit until two hand installs.
+        # 11-30: us-metal02 loaded ten extension commits, the context-pin fix among them, about 4 h late, because only config/ and skills/ counted.
+        (self.seed / "packages/sieun-rules/src").mkdir(parents=True)
+        (self.seed / "packages/sieun-rules/src/index.ts").write_text("guard v1\n")
+        (self.seed / "components/prime-relay").mkdir(parents=True)
+        (self.seed / "components/prime-relay/host-stats.ts").write_text("stats v1\n")
+        manifest = json.loads((self.seed / "install-manifest.json").read_text())
+        manifest["carries"] = ["components/prime-relay"]
+        manifest["entries"].append({"id": "global-rules", "kind": "link", "source": "packages/sieun-rules/src/index.ts", "scope": "home",
+                                    "target": ".prime/agent/extensions/global-rules.ts"})
+        (self.seed / "install-manifest.json").write_text(json.dumps(manifest))
+        self.commit(self.seed, "guards")
         box = self.box("mac", [], [])
         runtime = self.install_runtime(box)
         first = (runtime / "current").resolve()
         self.sync(box)
         skill, rules = box / ".prime/agent/skills/unslop", box / ".prime/agent/AGENTS.md"
         self.assertEqual(skill.resolve(), first / "skills/unslop")
-        (self.seed / "components").mkdir()
-        (self.seed / "components/extension.ts").write_text("code\n")
-        self.commit(self.seed, "code only")
+        (self.seed / "docs").mkdir()
+        (self.seed / "docs/notes.md").write_text("notes\n")
+        self.commit(self.seed, "docs only")
         self.assertEqual(self.sync(box)["runtime"], [])
         self.assertEqual((runtime / "current").resolve(), first)
+
+        def installs(path, text):
+            (self.seed / path).write_text(text)
+            self.commit(self.seed, path)
+            main = git("-C", str(self.seed), "rev-parse", "HEAD")
+            before = (runtime / "current").resolve().name
+            self.assertIn(f"installed {main[:7]} over {before[:7]}", self.sync(box)["runtime"])
+            self.assertEqual((runtime / "current").resolve(), runtime / "releases" / main)
+            return main
+
+        guard = installs("packages/sieun-rules/src/index.ts", "guard v2\n")
+        self.assertEqual((box / ".prime/agent/extensions/global-rules.ts").read_text(), "guard v2\n")
+        self.assertEqual(Path(os.readlink(box / ".prime/agent/extensions/global-rules.ts")), runtime / "releases" / guard / "packages/sieun-rules/src/index.ts")
+        installs("components/prime-relay/host-stats.ts", "stats v2\n")
         (self.seed / "config/AGENTS.md").write_text("new rules\n")
         (self.seed / "skills/unslop/SKILL.md").write_text("v2\n")
         self.commit(self.seed, "rules")
         main = git("-C", str(self.seed), "rev-parse", "HEAD")
-        report = self.sync(box)
-        self.assertIn(f"installed {main[:7]} over {first.name[:7]}", report["runtime"])
+        self.assertIn(f"installed {main[:7]}", self.sync(box)["runtime"][0])
         self.assertEqual(rules.read_text(), "new rules\n")
         self.assertEqual((skill / "SKILL.md").read_text(), "v2\n")
         self.assertEqual(skill.resolve(), runtime / "releases" / main / "skills/unslop")
@@ -206,11 +230,11 @@ with open(runtime / "history.jsonl", "a") as log:
         box = self.box("mac", [], [])
         runtime = self.install_runtime(box)
         releases = runtime / "releases"
-        for name in ("pinned", "argv", "old"):
+        for name in ("pinned", "argv", "old", "previous"):
             (releases / name).mkdir()
         history = runtime / "history.jsonl"
         current = (runtime / "current").resolve().name
-        history.write_text(json.dumps({"sha": "old", "at": "2001-01-01T00:00:00Z"}) + "\n" + json.dumps({"sha": current, "at": "2001-01-02T00:00:00Z"}) + "\n")
+        history.write_text("".join(json.dumps({"sha": sha, "at": f"2001-01-0{day}T00:00:00Z"}) + "\n" for day, sha in ((1, "old"), (2, "previous"), (3, current))))
         site = box / ".prime/agent/kernel-venv/lib/python3.12/site-packages"
         site.mkdir(parents=True)
         (site / "skills.pth").write_text(str(releases / "pinned/skills/board/src") + "\n")
@@ -218,7 +242,7 @@ with open(runtime / "history.jsonl", "a") as log:
         self.addCleanup(lambda: (holder.kill(), holder.wait()))
         report = self.sync(box)
         self.assertEqual(report["runtime"], ["removed release old"])
-        self.assertEqual(sorted(path.name for path in releases.iterdir()), sorted(["argv", "pinned", current]))
+        self.assertEqual(sorted(path.name for path in releases.iterdir()), sorted(["argv", "pinned", "previous", current]))
         later = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 5))
         session = subprocess.Popen([str(self.root / "bin/prime-agent"), "-c", "import time; time.sleep(60)"], executable=sys.executable)
         self.addCleanup(lambda: (session.kill(), session.wait()))

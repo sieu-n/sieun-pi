@@ -4,6 +4,24 @@
     "name": "prime-agent",
     "version": "0.9.8"
   },
+  "carries": [
+    "config",
+    "skills",
+    "package.json",
+    "package-lock.json",
+    "packages/sieun-rules",
+    "packages/pi-claude-rules",
+    "packages/pi-history",
+    "packages/pi-host/src/durable",
+    "packages/pi-rlm/src/core/bus",
+    "components/prime-relay",
+    "apps/chat/web/src/lib/api",
+    "apps/chat/scripts/duties/light.ts",
+    "apps/chat/server/usage-store.ts",
+    "apps/wiki/src/lib",
+    "apps/wiki/scripts/read-cap.mjs",
+    "scripts/git-hooks/no-headless.mjs"
+  ],
   "entries": [
     {
       "id": "skill:architect",

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, uptime } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,9 +91,42 @@ export function bundleExtension(dir, execute = run) {
   return true;
 }
 
+/**
+ * Gives `target` the files of `source`: an APFS clone on the Mac, hard links elsewhere. On us-metal02's ext4 `cp --reflink=auto` fell back to a
+ * full copy, so each release carried its own 1.15 GB of node_modules and took 20 s to build (11-30).
+ */
 function cloneTree(source, target, execute) {
-  const args = process.platform === "darwin" ? ["-c", "-R", realpathSync(source), target] : ["-a", "--reflink=auto", realpathSync(source), target];
+  const args = process.platform === "darwin" ? ["-c", "-R", realpathSync(source), target] : ["-a", "-l", realpathSync(source), target];
   execute("cp", args, dirname(target));
+}
+
+/**
+ * Swaps each regular file in `staging` for a hard link to the file at the same path in `previous` when both hold the same bytes and owner execute bit, so
+ * a release stores only the files its commit changed. Both trees stay read-only after their install, and a file that differs keeps its own
+ * copy. Returns how many files it linked and the bytes that saved.
+ */
+export function linkUnchanged(previous, staging) {
+  let files = 0, bytes = 0;
+  const visit = rel => {
+    for (const entry of readdirSync(join(staging, rel), { withFileTypes: true })) {
+      const name = join(rel, entry.name);
+      if (entry.isDirectory()) { visit(name); continue; }
+      if (!entry.isFile()) continue;
+      const fresh = join(staging, name), old = join(previous, name);
+      let before;
+      try { before = lstatSync(old); } catch { continue; }
+      const after = lstatSync(fresh);
+      if (!before.isFile() || before.size !== after.size || (before.mode & 0o100) !== (after.mode & 0o100)) continue;
+      if (!readFileSync(old).equals(readFileSync(fresh))) continue;
+      const temporary = `${fresh}.link-${process.pid}`;
+      try { linkSync(old, temporary); } catch { continue; }
+      renameSync(temporary, fresh);
+      files += 1;
+      bytes += after.size;
+    }
+  };
+  visit("");
+  return { files, bytes };
 }
 
 function exportCommit(repo, sha, directory, execute) {
@@ -194,6 +227,8 @@ export function installRuntime({ repo = checkout, home = homedir(), ref = "HEAD"
       const staging = join(scratch, "release");
       mkdirSync(staging);
       archive(repo, sha, staging, execute);
+      const previous = join(root, "current");
+      if (existsSync(previous)) linkUnchanged(realpathSync(previous), staging);
       for (const directory of packageDirs) {
         const installed = join(root, "current", directory);
         if (sameDependencies(installed, join(staging, directory))) cloneTree(join(installed, "node_modules"), join(staging, directory, "node_modules"), execute);

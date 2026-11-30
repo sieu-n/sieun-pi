@@ -748,7 +748,7 @@ test("prime_daemon passes a current daemon on the installed release", async () =
 });
 
 // 11-30: a job read the retired prime-sync systemd timer on us-metal02 and reported the runner dead and the runtime 21 commits behind.
-test("prime_sync fails a stale run and a runtime that lacks main's old rules or skills commits", async () => {
+test("prime_sync fails a stale run and a runtime that lacks main's old commits to a path the manifest carries", async () => {
   const check = CHECKS.find(item => item.id === "prime_sync")!;
   const now = Date.parse("2026-11-30T15:40:00Z");
   const files: Record<string, string> = {
@@ -756,9 +756,15 @@ test("prime_sync fails a stale run and a runtime that lacks main's old rules or 
     "/home/sieun/.local/share/sieun-pi-runtime/current/release.json": JSON.stringify({ sha: "ecf082dda6da75fc9be716f535848ff0a7a5587c" }),
     "/home/sieun/.config/prime-sync/sync.json": JSON.stringify({ checkout: "/home/sieun/src/sieun-pi" }),
   };
+  const manifest = JSON.stringify({ version: 1, carries: ["config", "skills", "components/prime-relay"],
+    entries: [{ source: "packages/sieun-rules/src/index.ts" }, { source: "legacy/prime/user-history" }, { kind: "remove" }] });
+  const logged: string[][] = [];
   const run = (log: string, patch: Record<string, string> = {}, ancestor = 0) => check.run({ ...deps(), now: () => now,
     readFile: async path => ({ ...files, ...patch })[path] ?? Promise.reject(new Error(`ENOENT ${path}`)),
-    exec: async (_file, args) => ({ code: args.includes("merge-base") ? ancestor : 0, stdout: args.includes("log") ? log : "", stderr: "", ms: 0 }) });
+    exec: async (_file, args) => {
+      if (args.includes("log")) logged.push(args.slice(args.indexOf("--") + 1));
+      return { code: args.includes("merge-base") ? ancestor : 0, stdout: args.includes("log") ? log : args.includes("show") ? manifest : "", stderr: "", ms: 0 };
+    } });
   const fresh = `620ddb4a5 ${now / 1000 - 60}\n`;
   assert.equal((await run(fresh)).status, "pass");
   const stale = await run("", { "/home/sieun/.local/share/prime-sync/status.json": JSON.stringify({ at: "2026-11-22T00:18:00+00:00" }) });
@@ -767,4 +773,6 @@ test("prime_sync fails a stale run and a runtime that lacks main's old rules or 
   assert.ok(behind.status === "fail" && /lacks 1 commits .* oldest 5a1dc486c/.test(behind.detail), JSON.stringify(behind));
   const off = await run("", {}, 1);
   assert.ok(off.status === "fail" && /origin\/main does not hold/.test(off.detail), JSON.stringify(off));
+  // 11-30: ten extension commits, the context-pin fix among them, reached us-metal02's runtime about 4 h late, and this check counted only config/ and skills/.
+  assert.deepEqual(logged.at(-1), ["components/prime-relay", "config", "install-manifest.json", "legacy/prime/user-history", "packages/sieun-rules/src/index.ts", "skills"]);
 });
