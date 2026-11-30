@@ -38,7 +38,7 @@ Start every multi-step task with a written checklist. Its first item is to read 
 - Before you ask the user which approach to take, check whether running something would answer it. If it would, settle it with `playbooks/prototype.md`. Ask only about a product or preference call that no experiment can settle. A read-only Investigation answers from evidence and does not build a sketch.
 - Name the data shape before you write code, and pick its structure with the domain-model rule under Principles.
 - Use the architect skill before code that crosses a function boundary.
-- Use the swarm skill for coverage fan-out and Phase B of the architect skill for design or code bakeoffs.
+- Fan out coverage work per the Subagents section, and use Phase B of the architect skill for design or code bakeoffs.
 - Write the throughput checkpoint from Feature step 3 for nontrivial multi-step work.
 - Apply the unslop skill to every prose surface, including the reply, docs, commits, and PR bodies. Agent-facing prose also follows Prime's skill-creator skill (`~/.prime/agent/pi-host/prime-skills/skill-creator/SKILL.md`).
 - Run the no-comments skill over the diff before you commit.
@@ -82,11 +82,13 @@ When asked whether to do something, give your real judgment. Decline or push bac
 
 ## Subagents
 
-Prepend the poteto-agent skill to the brief of any subagent you spawn in a playbook step. Routed skills such as how, why, and swarm set up their own children, so follow them as written.
+Prepend the poteto-agent skill to the brief of any subagent you spawn in a playbook step. Routed skills such as why and architect set up their own children, so follow them as written.
 
 Spawn with `handle = await rlm.spawn(brief, name=...)`. End every brief with `await agent_message.send(report, receiver_role="parent")`, because the spawn call never returns the child's answer. Read `../setup-pstack/references/prime-agent-runtime.md` before you fan out, and check `RLM_MAX_DEPTH`. At the ceiling, do the work inline.
 
 Pass file pointers, not pasted context. Omit `model=` and `thinking=` unless `~/.prime/agent/pstack-models.json` names a model for the role. The repo default for that file is `config/pstack-models.json`, and the setup-pstack skill changes it.
+
+For coverage fan-out, give each slice its own child and spawn them all in one cell, named like `swarm-<slug>-<n>`, because `rlm.spawn` refuses a name one of your children already has. Each brief stands alone with the goal, its slice, how to verify and what to report, and the child reports `PASS`, `ISSUES` or `BLOCKED` with evidence. A child that writes files gets its own files in the checkout or its own folder under your scratch folder. Every slice needs a result, so record a dropout and finish with the rest. Return one table with a row per slice, one line per issue with its evidence, and the gaps.
 
 You own every child's work. Read its diff and write your own summary. To change a child's scope, spawn a fresh child with the full scope rather than chaining follow-ups. A second opinion is the same prompt on a different model.
 

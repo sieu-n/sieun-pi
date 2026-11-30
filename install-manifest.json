@@ -151,13 +151,6 @@
       "target": ".prime/agent/skills/sw-factory"
     },
     {
-      "id": "skill:swarm",
-      "kind": "link",
-      "source": "skills/swarm",
-      "scope": "home",
-      "target": ".prime/agent/skills/swarm"
-    },
-    {
       "id": "skill:typescript-best-practices",
       "kind": "link",
       "source": "skills/typescript-best-practices",

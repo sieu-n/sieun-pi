@@ -600,7 +600,9 @@
       "upstream_path": "pstack/skills/swarm/SKILL.md",
       "upstream_sha256": "d578d877c3b8b9de7163f52579c4683337a940acc0fbe4496a498f5d3b27df30",
       "import_sha256": "e4a7873334c08488fc50895bca6d5a0b40971a415a98f21220b22f54f1409186",
-      "unchanged_at_comparison": false
+      "unchanged_at_comparison": false,
+      "merged_into": "skills/poteto-mode/SKILL.md",
+      "merged_on": "2026-11-30"
     },
     {
       "path": "skills/typescript-best-practices/SKILL.md",

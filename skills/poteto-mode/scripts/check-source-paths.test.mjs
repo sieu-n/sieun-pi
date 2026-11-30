@@ -56,7 +56,6 @@ test("documented source paths exist in the packaged layout", () => {
     "scripts/orch/orch.ts",
     "scripts/worktree-audit.sh",
     "../setup-pstack/references/prime-agent-runtime.md",
-    "../swarm/SKILL.md",
     "../why/SKILL.md",
     "references/decision-log.md",
     "scripts/log.sh",

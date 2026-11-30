@@ -57,7 +57,7 @@ Run the workflow inline, or ask the parent session to fan out.
 
 ## Invocation
 
-A skill loads when the task matches its description. `/skill:<name>` forces it, so `/swarm` becomes `/skill:swarm`.
+A skill loads when the task matches its description. `/skill:<name>` forces it, so `/why` becomes `/skill:why`.
 
 ## Tools that do not exist here
 

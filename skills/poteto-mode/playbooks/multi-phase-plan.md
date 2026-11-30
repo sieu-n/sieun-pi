@@ -10,7 +10,7 @@ For work that spans phases or several PRs. The plan is the deliverable, so do no
 6. Set the source variables from `SKILL.md`, then run `node "$POTETO_MODE_DIR/scripts/check-plan.mjs" <plan.md>` through Prime's `bash(...)`. Fix every line it prints. It checks the skeleton, the verification rule in each verification block, and punctuation.
 7. Post the plan path and the script output, then stop. Execution starts on the operator's explicit go.
 
-Every verification block opens with the rule that the skeleton repeats. The live block is required, with ten lanes at the PR head that drive the real surface per the swarm skill. Each lane names a scenario, the screenshot it saves, and its pass condition. The perf block names the metric, the probe, the trunk baseline measured first, and the failing threshold. A PR that changes an interaction waits for the operator's review with screenshots and a video. A PR that changes none writes `**Review gate.** None. <PR id> is not review-gated.` with no boxes under it.
+Every verification block opens with the rule that the skeleton repeats. The live block is required, with ten lanes at the PR head that drive the real surface, fanned out per the Subagents section of poteto-mode. Each lane names a scenario, the screenshot it saves, and its pass condition. The perf block names the metric, the probe, the trunk baseline measured first, and the failing threshold. A PR that changes an interaction waits for the operator's review with screenshots and a video. A PR that changes none writes `**Review gate.** None. <PR id> is not review-gated.` with no boxes under it.
 
 Pick the control surface per PR. Use the aside-browser skill for anything in a browser and Prime's `bash(...)` for CLIs and TUIs. A PR that touches two surfaces gets lanes on both. A surface with no way to drive it is a risk in Appendix C.
 
@@ -37,7 +37,6 @@ Tests alone are not sufficient verification. A PR is verified only when its unit
 - [ ] On that go, arm a `/goal` through the goal skill with this exact text. "<The plan path, the PR ids in order, the verification rule, who merges, and the done condition.>"
 - [ ] Read these active skill sources at program start. Re-read them at every tick.
   - [ ] `cat "$POTETO_MODE_DIR/playbooks/<execution playbook>.md"`
-  - [ ] `cat "$POTETO_SKILLS_DIR/swarm/SKILL.md"`
   - [ ] `cat "<absolute control skill SKILL.md path from Prime's skill listing>"`
   - [ ] `cat "$POTETO_MODE_DIR/playbooks/opening-a-pr.md"`
   - [ ] `cat "$POTETO_SKILLS_DIR/<each other bundled leaf skill>/SKILL.md"`
@@ -64,8 +63,8 @@ Tests alone are not sufficient verification. A PR is verified only when its unit
 
 ### Verdict and merge, for every PR
 
-- [ ] At the merge-ready head SHA, run the swarm per `$POTETO_SKILLS_DIR/swarm/SKILL.md`. One gates lane. The ten live lanes from the PR's **Verify, live** block. The perf lane from its **Verify, perf** block. One audit lane that reads the diff and the receipts and distrusts the PR body.
-- [ ] Clean only when every lane is `PASS`. Findings go back to the owner. A new head gets a fresh swarm and a fresh verdict.
+- [ ] At the merge-ready head SHA, fan out one child per lane per the Subagents section of `$POTETO_MODE_DIR/SKILL.md`. One gates lane. The ten live lanes from the PR's **Verify, live** block. The perf lane from its **Verify, perf** block. One audit lane that reads the diff and the receipts and distrusts the PR body.
+- [ ] Clean only when every lane is `PASS`. Findings go back to the owner. A new head gets a fresh fan-out and a fresh verdict.
 - [ ] After any rebase, compare `git patch-id` at the verdict SHA with the new head. Re-verify if it changed.
 - [ ] <The merge rule from the execution playbook.>
 

@@ -144,15 +144,6 @@
   ]
  },
  {
-  "id": "skill-swarm",
-  "tool": "skill swarm",
-  "probes": [
-   {
-    "path": "~/.prime/agent/skills/swarm/SKILL.md"
-   }
-  ]
- },
- {
   "id": "skill-typescript-best-practices",
   "tool": "skill typescript-best-practices",
   "probes": [
