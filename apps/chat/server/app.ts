@@ -46,6 +46,7 @@ import { Outbox, type OutboxRow } from "./outbox.ts";
 import { DbOutboxLog, JsonOutboxLog, OUTBOX } from "./outbox-db.ts";
 import { boxCwd, projectCwd, projectList, usualProject } from "./projects.ts";
 import { agentPost, react, ReactionError, reactionInput, reactionList, reactionsOf, reactionText } from "./reactions.ts";
+import { memberRefusal, sendRefusal } from "./test-reach.ts";
 import { doneInput, markDone, threadRootOf } from "./thread-done.ts";
 import { markPin, pinInput, pinnedPosts } from "./pins.ts";
 import { forwardInput, forwardOf } from "./forward.ts";
@@ -1218,7 +1219,8 @@ export class App {
   /**
    * A pi-host root's agent_message.send to a thread its own pi-host does not run (pi-host rlm.ts `sendAcross`): `to` is the thread's id or
    * its exact name, and the submit goes to the box that runs it, through that box's relay as a room post does. NotFound when no thread has
-   * that id or name, so pi-host answers "No sibling matches"; HostAway (503) when the box is away, and nothing is queued then.
+   * that id or name, so pi-host answers "No sibling matches"; HostAway (503) when the box is away, and nothing is queued then. A walk's test
+   * agent's thread reaches only a test agent's thread (test-reach.ts).
    */
   async agentMessageAsAgent(from: string, input: { to?: unknown; text?: unknown; requestId?: unknown; whenBusy?: unknown }): Promise<{ thread: string; name: string; box: string; submission: number }> {
     const to = typeof input.to === "string" ? input.to.trim() : "";
@@ -1230,6 +1232,7 @@ export class App {
     const where = (row: (typeof rows)[number]) => `${row.name} (${row.id}) on ${row.box ?? this.config.box}`;
     if (found.length > 1) throw new ReactionError(400, `${JSON.stringify(to)} names ${found.length} threads: ${found.map(where).join(", ")}; send to one full id.`);
     const target = found[0]!;
+    if (this.testAgentThread(from) && !this.testAgentThread(target.id)) throw new ReactionError(400, sendRefusal(where(target)));
     const box = target.box ?? this.config.box;
     try {
       const { submission } = await this.host.submit(target.id, {
@@ -1396,9 +1399,14 @@ export class App {
     return result;
   }
 
+  /** Whether `thread` is a work thread, comm thread or filed job of a walk's test agent, a dropped one's too. */
+  private testAgentThread(thread: string): boolean {
+    return this.agents.record(thread)?.test === true || this.agentStore.droppedThreads.has(thread);
+  }
+
   /**
    * An agent's set_room_member: adds `agent`, an agent id or name, to `room`, a channel or Solo room by id or `#name`, or takes it out.
-   * The answer's `text` is the tool's result line.
+   * The answer's `text` is the tool's result line. A walk's test agent changes only test agents in test rooms (test-reach.ts).
    */
   async memberAsAgent(thread: string, input: { room?: unknown; agent?: unknown; member?: unknown }): Promise<{ room: RoomId; agent: AgentId; member: boolean; text: string }> {
     const record = this.agents.ofComm(thread)?.record ?? this.agents.ofWorkThread(thread);
@@ -1411,6 +1419,8 @@ export class App {
     const target = this.threads.registered(input.agent.trim());
     if (!target) throw new ReactionError(404, `No agent ${input.agent}; name a registered agent by its id, such as ag_vent, or its name.`);
     const where = roomLabel(row);
+    if (record.test && !row.test) throw new ReactionError(400, memberRefusal(`${where} is not a test room.`));
+    if (record.test && !target.test) throw new ReactionError(400, memberRefusal(`${target.name} is not a test agent.`));
     if (input.member) {
       const { added } = this.addMembers(row.id, [target.id], undefined, record.id);
       const text = added.length ? `Added ${target.name} to ${where}; it hears every post there from now on.` : `${target.name} is already in ${where}; nothing changed.`;

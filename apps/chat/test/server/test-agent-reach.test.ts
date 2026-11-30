@@ -1,0 +1,127 @@
+/**
+ * A walk's test agent reaches only test agents and test rooms from its own threads (test-reach.ts), on the fixture host:
+ * 1. POST /api/threads/:id/agent-message from its work thread, its comm thread or a job filed under it is refused for a real agent's thread
+ *    and a thread no agent holds, with nothing submitted there, and reaches another test agent's thread and its own; a real agent's send
+ *    reaches a test agent's thread as before.
+ * 2. POST /api/threads/:id/members (set_room_member) from its thread adds no real agent to its test room, adds itself to no real channel
+ *    and removes nobody from one, and adds and removes a test agent in a test room; the owner's route still puts a real agent in a test
+ *    room and a test agent in a real one, and a real agent's call is unchanged.
+ * From 11-20 to 11-28 five test agents' DM comm threads sent an owner ask to the real "agent factory · DM" with agent_message.send.
+ * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none --test-timeout=120000 test/server/test-agent-reach.test.ts
+ */
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import type { AgentSummary, Room } from "../../web/src/lib/api/types.ts";
+import { FIXTURE_AGENTS as agents, FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
+import type { FixtureHost } from "../../server/host/fixture.ts";
+import { memberRefusal, sendRefusal } from "../../server/test-reach.ts";
+import { start, until, type Running } from "./helpers.ts";
+
+type Made = AgentSummary & { thread: string; room: string };
+
+describe("a walk's test agent reaches only test agents and test rooms", () => {
+  let s: Running;
+  let host: FixtureHost;
+  let walk: Made;
+  let other: Made;
+  let walkComm: string;
+  let walkJob: string;
+  let plain: string;
+  let testRoom: Room;
+  let realRoom: Room;
+
+  before(async () => {
+    s = await start({ wordMs: 0 });
+    host = s.host as FixtureHost;
+    walk = (await s.send<Made>("POST", "/api/agents", { name: "reach walk", test: true })).body;
+    other = (await s.send<Made>("POST", "/api/agents", { name: "reach other walk", test: true })).body;
+    walkComm = (await until(async () => s.app.agents.record(walk.id)?.comm?.[walk.room], Boolean))!;
+    walkJob = (await s.app.host.create({ name: "reach walk job" })).id;
+    s.app.agents.fileJob(walkJob, s.app.agents.record(walk.id)!);
+    plain = (await s.app.host.create({ name: "reach plain chat" })).id;
+    testRoom = (await s.send<Room>("POST", "/api/rooms", { kind: "channel", name: "reach-test-room", members: [walk.id], test: true })).body;
+    realRoom = (await s.send<Room>("POST", "/api/rooms", { kind: "channel", name: "reach-real-room", members: [agents.vent] })).body;
+    await s.app.threads.refresh();
+  });
+  after(async () => {
+    await s.close();
+  });
+
+  const message = (from: string, to: string, text: string) => s.send("POST", `/api/threads/${from}/agent-message`, { to, text });
+  /** The agent messages a thread got from `from`, as its entries hold them. */
+  const heard = (thread: string, from: string): number =>
+    host.threadsById.get(thread)!.entries.filter(entry => entry.kind === "agent.message" && (entry.data as { from?: string } | undefined)?.from === from).length;
+  const nameOf = (thread: string): string => s.app.threads.thread(thread)!.name;
+  const members = (room: string): string[] => s.app.groups.row(room)!.members.map(m => m.agent);
+
+  test("its agent message is refused for a real agent's thread and a plain thread, and reaches a test agent's thread", async () => {
+    for (const from of [walk.thread, walkComm, walkJob]) {
+      for (const real of [ids.vent, plain]) {
+        const sent = await message(from, real, "leak");
+        assert.equal(sent.status, 400, JSON.stringify(sent.body));
+        assert.equal(sent.body.error, sendRefusal(`${nameOf(real)} (${real}) on test-box`));
+        assert.equal(heard(real, from), 0, "nothing was submitted to the real thread");
+      }
+    }
+    const byName = await message(walkComm, nameOf(ids.vent), "leak by name");
+    assert.equal(byName.status, 400, JSON.stringify(byName.body));
+    assert.equal(byName.body.error, sendRefusal(`${nameOf(ids.vent)} (${ids.vent}) on test-box`));
+
+    const toWalk = await message(walkComm, other.thread, "walk to walk");
+    assert.equal(toWalk.status, 200, JSON.stringify(toWalk.body));
+    assert.equal(toWalk.body.thread, other.thread);
+    assert.equal(heard(other.thread, walkComm), 1);
+    assert.equal((await message(walkJob, walk.thread, "job to its work thread")).status, 200);
+    assert.equal(heard(walk.thread, walkJob), 1);
+    assert.equal((await message(walk.thread, walkComm, "work to its comm thread")).status, 200);
+  });
+
+  test("a real agent's agent message reaches a test agent's thread, a real one and a plain one as before", async () => {
+    for (const to of [walk.thread, ids.crawler, plain]) {
+      const sent = await message(ids.vent, to, "from a real agent");
+      assert.equal(sent.status, 200, JSON.stringify(sent.body));
+      assert.equal(heard(to, ids.vent), 1);
+    }
+    assert.equal((await message(plain, ids.vent, "from a plain chat")).status, 200);
+  });
+
+  test("its set_room_member adds no real agent to a test room, changes no real room, and adds and removes a test agent in a test room", async () => {
+    const as = (thread: string, body: unknown) => s.send("POST", `/api/threads/${thread}/members`, body);
+    for (const from of [walk.thread, walkComm]) {
+      const pull = await as(from, { room: testRoom.id, agent: agents.vent, member: true });
+      assert.equal(pull.status, 400, JSON.stringify(pull.body));
+      assert.equal(pull.body.error, memberRefusal("Vent is not a test agent."));
+      const join = await as(from, { room: "#reach-real-room", agent: walk.id, member: true });
+      assert.equal(join.status, 400, JSON.stringify(join.body));
+      assert.equal(join.body.error, memberRefusal("#reach-real-room is not a test room."));
+      const kick = await as(from, { room: realRoom.id, agent: agents.vent, member: false });
+      assert.equal(kick.status, 400, JSON.stringify(kick.body));
+    }
+    assert.deepEqual(members(testRoom.id), [walk.id]);
+    assert.deepEqual(members(realRoom.id), [agents.vent]);
+
+    const add = await as(walkComm, { room: testRoom.id, agent: other.id, member: true });
+    assert.equal(add.status, 200, JSON.stringify(add.body));
+    assert.equal(add.body.text, "Added reach other walk to #reach-test-room; it hears every post there from now on.");
+    assert.deepEqual(members(testRoom.id), [walk.id, other.id]);
+    const remove = await as(walk.thread, { room: testRoom.id, agent: other.id, member: false });
+    assert.equal(remove.status, 200, JSON.stringify(remove.body));
+    assert.deepEqual(members(testRoom.id), [walk.id]);
+  });
+
+  test("the owner's route and a real agent's set_room_member cross test and real as before", async () => {
+    const toTest = await s.send<Room>("POST", `/api/rooms/${testRoom.id}/members`, { agents: [agents.vent] });
+    assert.equal(toTest.status, 200, JSON.stringify(toTest.body));
+    assert.deepEqual(members(testRoom.id), [walk.id, agents.vent]);
+    const toReal = await s.send<Room>("POST", `/api/rooms/${realRoom.id}/members`, { agents: [walk.id] });
+    assert.equal(toReal.status, 200, JSON.stringify(toReal.body));
+    assert.deepEqual(members(realRoom.id), [agents.vent, walk.id]);
+
+    const byVent = await s.send("POST", `/api/threads/${ids.vent}/members`, { room: realRoom.id, agent: other.id, member: true });
+    assert.equal(byVent.status, 200, JSON.stringify(byVent.body));
+    assert.deepEqual(members(realRoom.id), [agents.vent, walk.id, other.id]);
+    const out = await s.send("POST", `/api/threads/${ids.vent}/members`, { room: testRoom.id, agent: walk.id, member: false });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.deepEqual(members(testRoom.id), [agents.vent]);
+  });
+});
