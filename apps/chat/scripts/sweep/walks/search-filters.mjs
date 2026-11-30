@@ -111,7 +111,14 @@ async function one(browser, ctx, shot) {
     };
     await page.screenshot({ path: `${shot}-1-row.png` });
 
-    // The In dropdown: its rows and headings, then the popup behind Show all.
+    // The In dropdown: its rows and headings, then the popup behind Show all. A frame counter starts first.
+    await page.evaluate(() => {
+      window.__walkFrames = 0;
+      const tick = () => { window.__walkFrames += 1; requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+    });
+    await page.waitForTimeout(500);
+    steps.framesIdle = await page.evaluate(() => window.__walkFrames);
     await bar.getByRole("button", { name: "In", exact: true }).click();
     const dropdown = page.getByRole("dialog", { name: "In", exact: true });
     await dropdown.waitFor();
@@ -120,13 +127,19 @@ async function one(browser, ctx, shot) {
       const box = node.getBoundingClientRect();
       const style = getComputedStyle(node);
       const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-      return { box: [Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)], opacity: style.opacity, transform: style.transform, visibility: style.visibility, onTop: node.contains(top) };
+      // The enter animation's own clock and the page's frame count say whether a list that stays at opacity 0 waits for a frame.
+      const enter = node.getAnimations()[0];
+      return {
+        box: [Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)], opacity: style.opacity, transform: style.transform, visibility: style.visibility, onTop: node.contains(top),
+        frames: window.__walkFrames, hidden: document.hidden, enter: enter ? { state: enter.playState, at: enter.currentTime === null ? null : Math.round(Number(enter.currentTime)), pending: enter.pending } : null,
+      };
     });
     const opening = [];
     for (const from = Date.now(); Date.now() - from < 600;) {
       opening.push([Date.now() - from, await drawn()]);
       await page.waitForTimeout(100);
     }
+    steps.inOpening = opening.map(([ms, one]) => [ms, one.opacity, one.frames, one.enter]);
     steps.in = {
       opening: [opening[0], opening.at(-1)],
       placeholder: await dropdown.locator("input").first().getAttribute("placeholder").catch(() => null),
@@ -171,7 +184,11 @@ async function one(browser, ctx, shot) {
     await last.click();
     const menu = page.getByRole("menu").last();
     await menu.waitFor();
-    await page.waitForTimeout(400);
+    steps.moreOpening = [];
+    for (const from = Date.now(); Date.now() - from < 400;) {
+      steps.moreOpening.push([Date.now() - from, await menu.evaluate(node => getComputedStyle(node).opacity), await page.evaluate(() => window.__walkFrames)]);
+      await page.waitForTimeout(100);
+    }
     steps.more.entries = await menu.locator("[data-menu-row]").evaluateAll(list => list.map(row => ({ text: row.textContent.trim().replace(/\s+/g, " "), role: row.getAttribute("role"), checked: row.getAttribute("aria-checked") })));
     await page.screenshot({ path: `${shot}-5-more.png` });
     await menu.getByRole("menuitemcheckbox", { name: /^Tool calls/ }).click();
