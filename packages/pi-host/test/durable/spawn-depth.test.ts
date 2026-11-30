@@ -144,7 +144,7 @@ test("a thread an agent's thread starts with rlm.create_session reads as that ag
     assert.match(prompt, /Recursive agent depth: 0\n/);
     const state = await (await threads.thread(job)).harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT) as AgentState;
     assert.deepEqual(state.tools, { remove: [...JOB_REMOVED_TOOLS] }, "and a job's tools filter, set before its first input");
-    assert.match(seen.get(work)!, /This session is a chat/, "the work thread that started it reads as before");
+    assert.match(seen.get(work)!, /The owner is the CTO and your agent is the VP for its area\./, "the work thread that started it reads its work brief as before");
   } finally {
     await threads.shutdown();
   }
