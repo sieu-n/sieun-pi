@@ -61,6 +61,8 @@ export interface TextRead { own: string; full: string; tag: string; cls: string;
   control: boolean;
   /** Inside a table row or a list item: a row of data, never a caption. */
   row: boolean;
+  /** Inside a radio or checkbox choice: the choice's own line on what it gets, which the owner asked for (p160 mx2cv9nr). */
+  choice?: boolean;
   /** Right after an input or a title (the element or one of its two parents follows one). */
   under: boolean;
   heading: boolean;
@@ -177,7 +179,7 @@ export function classify(read: PageRead, page: string, state: State, shot?: stri
     if (URL_TEXT.test(t.own) && !t.data) add("url_text", t.full || t.own);
     const price = t.control || PER_UNIT.test(t.full) || PRICE_BADGE.test(t.full);
     if (MONEY_DECIMALS.test(t.own) && (!price || PADDED_MONEY.test(t.own))) add("money_decimals", t.full || t.own);
-    if (t.under && !t.control && !t.row && !t.heading && t.size <= 14 && isMuted(t.color, t.cls) && words(t.full) > CAPTION_WORDS) add("explainer_caption", t.full);
+    if (t.under && !t.control && !t.row && !t.choice && !t.heading && t.size <= 14 && isMuted(t.color, t.cls) && words(t.full) > CAPTION_WORDS) add("explainer_caption", t.full);
     if (!t.control && !METHOD_BADGE.test(t.own) && isRedPink(t.color) && hsl(t.color)[2] < 0.7) add("red_box", `red text: ${t.full || t.own}`);
     const note = words(t.full) <= NOTE_WORDS ? t.full || t.own : t.own;
     if (!t.data && POLICY_NOTE.some(re => re.test(note))) add("policy_note", note);
@@ -284,7 +286,7 @@ export const EXTRACT = `() => {
     const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ').replace(/\\s+/g, ' ').trim();
     const inCode = !!el.closest(CODE);
     const control = !!el.closest('button, [role=button], a');
-    if (own && !inCode) out.texts.push({ own: own.slice(0, 300), full: text(el), tag: el.tagName.toLowerCase(), cls: String(el.className).slice(0, 200), color: rgba(s.color), size: parseFloat(s.fontSize), control, row: !!el.closest('table, [role=table], [role=row], li, [role=listitem]'), under: under(el), heading: /^H[1-6]$/.test(el.tagName) || el.getAttribute('role') === 'heading', data: inResult(el) });
+    if (own && !inCode) out.texts.push({ own: own.slice(0, 300), full: text(el), tag: el.tagName.toLowerCase(), cls: String(el.className).slice(0, 200), color: rgba(s.color), size: parseFloat(s.fontSize), control, row: !!el.closest('table, [role=table], [role=row], li, [role=listitem]'), choice: !!el.closest('label:has(input[type=radio], input[type=checkbox]), [role=radio], [role=menuitemradio]'), under: under(el), heading: /^H[1-6]$/.test(el.tagName) || el.getAttribute('role') === 'heading', data: inResult(el) });
     const bg = rgba(s.backgroundColor), border = rgba(s.borderTopColor), bw = parseFloat(s.borderTopWidth) || 0;
     const hue = (c) => { const [r, g, b, a] = c; return a > 0.04 && Math.max(r, g, b) - Math.min(r, g, b) > 12; };
     if (!inCode && !el.matches('button, [role=button], a') && (hue(bg) || (bw >= 1 && hue(border)))) { const t = text(el); if (t) out.boxes.push({ text: t, tag: el.tagName.toLowerCase(), cls: String(el.className).slice(0, 200), bg, border, borderWidth: bw }); }

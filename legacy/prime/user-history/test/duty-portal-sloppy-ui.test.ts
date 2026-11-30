@@ -64,6 +64,11 @@ test("a caption counts only when it is muted, under an input or title and over 8
   assert.deepEqual(kinds(read({ texts: [text(long, { color: MUTED, under: true, row: true })] })), [], "a row of data");
 });
 
+test("the explorer's Creator and Post radio rows keep their line on what each gets (owner p160 mx2cv9nr), so it is no caption", () => {
+  const post = "One post or reel's caption, likes and views, its comments and the accounts that liked it.";
+  assert.deepEqual(kinds(read({ texts: [text(post, { tag: "span", color: MUTED, size: 12, under: true, choice: true })] })), []);
+});
+
 test("a shared button, a toggle and a ghost link pass; a filled button no shared part drew counts, and so does a bordered card without data-card", () => {
   const spots = kinds(read({
     buttons: [
