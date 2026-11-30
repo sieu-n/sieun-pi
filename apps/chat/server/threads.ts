@@ -9,7 +9,7 @@ import type {
 import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
 import { statusOf, type AgentEvent, type CreateOptions, type DurableEvent, type DurableThread, type EntriesQuery, type EntryRecord, type Host, type ThreadStatus, type TreeNode } from "./host/types.ts";
-import type { Store } from "./store.ts";
+import type { Changed, Store } from "./store.ts";
 import type { AgentRecord } from "./agent-store.ts";
 import { agentSummary, hostFields, isAgentId, isRoomId, rootRetrying, type AgentRows, type Agents } from "./agents.ts";
 import { TailCache } from "./tail-cache.ts";
@@ -149,22 +149,28 @@ export class Threads {
   private names?: Map<string, AgentId>;
   /** `rootChats` under the store versions it read; a change to the list drops it. */
   private roots?: { key: string; threads: string[] };
-  /** Each thread's summaries (`agentsOf`) with the row they were built from, under `summariesKey`, the store versions they read. */
+  /** Each thread's summaries (`agentsOf`) with the row they were built from. */
   private readonly summaries = new Map<string, { row: DurableThread; out: AgentSummary[] }>();
-  private summariesKey = "";
-  /** The agent records' and the state's save counts and the box links `summariesKey` was made of. */
-  private keyRecords = -1;
-  private keyState = -1;
-  private keyHosts = "\u0000";
+  /**
+   * The threads whose summaries read each fact outside their own row and tree, so a change of one fact drops those alone: by `rows`
+   * another thread's row (an agent's summary carries its job and comm threads' rows), by `names` another thread's name (a job names its
+   * agent and its parent by their threads' names), and by `records` an agent id or a thread id the build asked the agent records about.
+   * A thread list read names the rows and names that changed (`forget`), and a save names the ids it changed (`saved`).
+   */
+  private readonly readers: Record<"rows" | "names" | "records", Map<string, Set<string>>> = { rows: new Map(), names: new Map(), records: new Map() };
+  /** The thread whose summaries `buildAgentsOf` builds now, which each such read is kept for (`reads`). */
+  private building?: string;
+  /** The box links the summaries were built under (`hostStates`); none before the first build. */
+  private keyLinks?: ReadonlyMap<string, string>;
   /** The agent records' store's save count at the last look for a room change (`forgetRooms`), and each agent's rooms as its summary read them. */
   private keyRooms = -1;
   private readonly roomSigs = new Map<string, string>();
   /** Whether a summary was dropped or built since the last thread list read compared the summaries; a read with none compares nothing. */
   private summariesMoved = true;
-  /** Each thread's conversation rows (`rowConversations`), kept while its summaries and the store versions they read stay the same. */
-  private readonly convRows = new Map<string, { out: AgentSummary[]; key: string; rows: ConversationSummary[] }>();
-  /** The link of each box that holds a thread or an agent, read at each thread list read; a change builds every summary again (`hostStates`). */
-  private hostKey = "";
+  /** Each thread's conversation rows (`rowConversations`), kept while its summaries stay the same object. */
+  private readonly convRows = new Map<string, { out: AgentSummary[]; rows: ConversationSummary[] }>();
+  /** The link state of each box that holds a thread or an agent, read at each thread list read, the same object while no link changes (`hostStates`). */
+  private hostLinks: ReadonlyMap<string, string> = new Map();
   /**
    * What changed since the list cache was last saved (`saveListCache`): "threads" for a thread made, gone, renamed or archived or a tree
    * changed, which a list read saves at once, and "rows" for any other field, which only the stop saves. Saving the whole list at each read
@@ -176,7 +182,7 @@ export class Threads {
   /** Each job's time and the run status, name and retry note it was taken at, by conversation id (`jobTime`). */
   private readonly jobTimes = new Map<ConversationId, { seen: string; at: number }>();
   private readonly convCache = new Map<string, Map<ConversationId, string>>();
-  /** The threads whose summaries `agentsOf` built since the last thread list read compared them, or all of them (`rebuiltAll`). */
+  /** The threads whose summaries were dropped (`drop`) or built (`agentsOf`) since the last thread list read compared them, or all of them (`rebuiltAll`). */
   private readonly rebuilt = new Set<string>();
   private rebuiltAll = true;
   private readonly live = new Map<ConversationId, LiveConversation>();
@@ -204,8 +210,15 @@ export class Threads {
   onDoc: (thread: string, name: string, value: unknown) => void = () => {};
   /** Runs after each thread list read, so the DM rooms read the work threads that changed. */
   onRefresh: () => void = () => {};
-  /** The agent records (agents.ts), set once the app has made them. */
-  agentRecords?: Agents;
+  /** The agent records (agents.ts), set once the app has made them; each save of theirs names what it changed (`saved`). */
+  get agentRecords(): Agents | undefined {
+    return this.records;
+  }
+  set agentRecords(agents: Agents | undefined) {
+    this.records = agents;
+    if (agents) agents.store.onAgents = changed => this.saved("records", changed);
+  }
+  private records?: Agents;
   /** The `<thread>--<conversation>` of each board.wake that has not gone out (Boards), read once per thread list read. */
   pendingWakes: () => readonly string[] = () => [];
   /** The conversations with a pending board.wake as of the last thread list read; a job of one that is idle reads sleeping (`jobStatus`). */
@@ -219,6 +232,7 @@ export class Threads {
   private creating = 0;
 
   constructor(readonly host: Host, readonly store: Store, readonly events: ThreadEvents, readonly box: string, private readonly log: (line: string) => void = () => {}) {
+    store.onState = changed => this.saved("state", changed);
     const cache = store.cache<ThreadsCache>(THREADS_CACHE, { threads: [], trees: [] });
     this.list = new Map(cache.threads.map(t => [t.id, t]));
     this.trees = new Map(cache.trees);
@@ -343,7 +357,7 @@ export class Threads {
     const before = this.list.get(row.id);
     this.fresh.set(row.id, row);
     this.list.set(row.id, row);
-    this.forget(new Set([row.id]), before !== undefined && before.name !== row.name);
+    this.forget(new Set([row.id]), before !== undefined && before.name !== row.name ? [row.id] : []);
     this.listChanged = "threads";
     this.agentRecords?.follow(this.list);
     void this.poll();
@@ -381,7 +395,7 @@ export class Threads {
   /** Reads the thread list, and the tree of every thread whose file changed, and sends what changed. */
   async refresh(): Promise<void> {
     // A box link that went up or down reads in the summaries before the list does.
-    this.hostKey = this.hostStates();
+    this.hostLinks = this.hostStates();
     // A job whose board.wake went out or came reads another status (`jobStatus`).
     const waking = new Set(this.pendingWakes());
     const changed = new Set([...waking].filter(w => !this.waking.has(w)).concat([...this.waking].filter(w => !waking.has(w))).map(w => wakeTarget(w).thread));
@@ -416,7 +430,7 @@ export class Threads {
     }
     // A row `put` while this read ran is newer than the read's, so it stays, as does a change the host has not answered yet.
     // A row with the same fields as the listed one stays the same object, so its thread's summaries and conversation rows stay (`agentsOf`).
-    let renamed = false;
+    const renamed: string[] = [];
     const threads = listed.map(t => {
       const kept = this.fresh.get(t.id);
       let row = t;
@@ -428,7 +442,7 @@ export class Threads {
       const before = this.list.get(row.id);
       if (before && (before === row || sameRow(before, row))) return before;
       changed.add(row.id);
-      if (before && before.name !== row.name) renamed = true;
+      if (before && before.name !== row.name) renamed.push(row.id);
       if (!before || before.name !== row.name || before.archived !== row.archived) this.listChanged = "threads";
       return row;
     });
@@ -518,7 +532,7 @@ export class Threads {
     if (archived === (all[id] !== undefined)) return;
     if (archived) all[id] = Date.now();
     else delete all[id];
-    this.store.saveState();
+    this.store.saveState([thread]);
   }
 
   /** Whether the chat server has no link to the box that holds the thread, so the row and tree it lists are that box's last answer. */
@@ -621,7 +635,33 @@ export class Threads {
    */
   private commRows(record: AgentRecord): NonNullable<AgentRows["comm"]> {
     const shown = ([room]: [string, string]): boolean => record.test === true || !this.agentRecords?.store.isTest(room);
-    return Object.entries(record.comm ?? {}).filter(shown).map(([room, thread]) => ({ room, thread, ...(this.list.has(thread) ? { row: this.list.get(thread)! } : {}) }));
+    return Object.entries(record.comm ?? {}).filter(shown).map(([room, thread]) => {
+      this.reads("rows", thread);
+      return { room, thread, ...(this.list.has(thread) ? { row: this.list.get(thread)! } : {}) };
+    });
+  }
+
+  /** Keeps that the summaries being built read `key`: another thread's row or name, or what the records say of an agent or thread id. */
+  private reads(kind: "rows" | "names" | "records", key: string): void {
+    const thread = this.building;
+    if (thread === undefined || thread === key) return;
+    const readers = this.readers[kind].get(key);
+    if (readers) readers.add(thread);
+    else this.readers[kind].set(key, new Set([thread]));
+  }
+
+  /** The name of the agent `record`: its work thread's, read as that thread's name, else the record's. */
+  private nameOf(record: AgentRecord): string {
+    this.reads("names", record.workThread);
+    return this.list.get(record.workThread)?.name || record.name;
+  }
+
+  /** The record an agent id or a thread id names, read as that id's record and, when found, as the agent's. */
+  private recordOf(id: string): AgentRecord | undefined {
+    this.reads("records", id);
+    const record = this.agentRecords?.record(id);
+    if (record) this.reads("records", record.id);
+    return record;
   }
 
   /** Whether the thread is an agent's comm thread, which no list shows (phase 4). */
@@ -636,31 +676,34 @@ export class Threads {
   private ownerOf(row: DurableThread): AgentRecord | undefined {
     const records = this.agentRecords;
     if (!records) return undefined;
-    const direct = records.ofWorkThread(row.id) ?? records.record(row.id);
+    const direct = records.ofWorkThread(row.id) ?? this.recordOf(row.id);
     if (direct) return direct;
     const meta = this.meta(row.id);
     if (meta.kind !== "job" || !meta.parent) return undefined;
-    return records.record(meta.parent) ?? records.record(parseConversationId(meta.parent).thread);
+    return this.recordOf(meta.parent) ?? this.recordOf(parseConversationId(meta.parent).thread);
   }
 
   /** The agent a root job thread belongs to, from its kind's parent, through the agent's aliases. */
   private parentOf(meta: { parent?: AgentId }): { id: AgentId; name: string } | null {
     if (!meta.parent) return null;
-    const record = this.agentRecords?.record(meta.parent) ?? this.agentRecords?.record(parseConversationId(meta.parent).thread);
-    if (record) return { id: record.id, name: this.list.get(record.workThread)?.name || record.name };
-    return { id: meta.parent, name: this.list.get(parseConversationId(meta.parent).thread)?.name ?? meta.parent };
+    const thread = parseConversationId(meta.parent).thread;
+    const record = this.recordOf(meta.parent) ?? this.recordOf(thread);
+    if (record) return { id: record.id, name: this.nameOf(record) };
+    this.reads("names", thread);
+    return { id: meta.parent, name: this.list.get(thread)?.name ?? meta.parent };
   }
 
   /**
-   * What the summaries cost since the start: how often a save of the agent records, a save of the thread kinds or a box link's change dropped
-   * them all, how many thread rows were built and the ms spent on them. main.ts logs it a minute after the listen, where late server lines
+   * What the summaries cost since the start: how often a save of the agent records or of the thread kinds that named nothing, or a box
+   * link's change, dropped them all, how many thread rows were built and the ms spent on them. main.ts logs it a minute after the listen, where late server lines
    * of 11-29 named the room and agent summaries for 93 s of loop stalls between 19:00 and 02:00 KST, most within a minute of a start.
    */
   readonly summaryWork = { records: 0, state: 0, hosts: 0, built: 0, ms: 0 };
 
   /**
-   * A thread's summaries, built once until its row, its tree or its pending wakes change, a row they read changes (`forget`), the agent records,
-   * the rooms or the thread kinds are saved, or a box's link changes. On 11-03 the 2 s thread list read, each board, duty and For you read and
+   * A thread's summaries, built once until its row, its tree or its pending wakes change, a row or a name they read changes (`forget`), a save
+   * of the agent records or the thread kinds names an id they read (`saved`), the rooms they read change (`forgetRooms`), or a box's link
+   * changes. On 11-03 the 2 s thread list read, each board, duty and For you read and
    * the step owners' tick built every thread's summaries again, up to once per chat, and held the event loop for 250 to 310 ms at a time. Until
    * p276 each thread list read built every summary again, about 140 ms of CPU every 2 s on 11-24 with 2,300 threads.
    */
@@ -671,7 +714,13 @@ export class Threads {
     this.rebuilt.add(row.id);
     this.summariesMoved = true;
     const began = performance.now();
-    const out = this.buildAgentsOf(row);
+    this.building = row.id;
+    let out: AgentSummary[];
+    try {
+      out = this.buildAgentsOf(row);
+    } finally {
+      this.building = undefined;
+    }
     this.summaryWork.ms += performance.now() - began;
     this.summaryWork.built += 1;
     this.summaries.set(row.id, { row, out });
@@ -681,27 +730,20 @@ export class Threads {
   }
 
   /**
-   * Drops the summaries a save since the last look made old: all of them after a save of the agent records or the thread kinds or a
-   * change of a box's link, and after a save of the rooms alone those of the agents whose rooms changed (`forgetRooms`).
+   * Drops the summaries a change since the last look made old: all of them after a change of a box's link, and after a save of the rooms
+   * those of the agents whose rooms changed (`forgetRooms`). A save of the agent records or the thread kinds drops its own at once (`saved`).
    */
   private summariesFresh(): void {
     const store = this.agentRecords?.store;
-    const records = store?.agentsVersion ?? 0;
-    if (records !== this.keyRecords || this.store.version !== this.keyState || this.hostKey !== this.keyHosts) {
-      if (records !== this.keyRecords) this.summaryWork.records += 1;
-      if (this.store.version !== this.keyState) this.summaryWork.state += 1;
-      if (this.hostKey !== this.keyHosts) this.summaryWork.hosts += 1;
-      this.keyRecords = records;
-      this.keyState = this.store.version;
-      this.keyHosts = this.hostKey;
+    const boxes = this.linksMoved();
+    if (boxes === "all") {
+      this.summaryWork.hosts += 1;
       this.keyRooms = store?.version ?? 0;
-      const key = `${records}:${this.store.version}:${this.hostKey}`;
-      this.summaries.clear();
-      this.roomSigs.clear();
-      this.summariesKey = key;
-      this.rebuiltAll = true;
-      this.summariesMoved = true;
-    } else if (store && store.version !== this.keyRooms) {
+      this.dropAll();
+      return;
+    }
+    if (boxes.size) for (const record of this.agentRecords?.list() ?? []) if (boxes.has(record.host)) this.drop(record.workThread);
+    if (store && store.version !== this.keyRooms) {
       this.keyRooms = store.version;
       // An agent whose work thread is not listed has a summary built at each ask, which reads its rooms too.
       this.summariesMoved = true;
@@ -729,43 +771,108 @@ export class Threads {
     for (const [thread, sig] of this.roomSigs) {
       const record = records.ofWorkThread(thread);
       if (record && this.roomSig(record) === sig) continue;
-      this.roomSigs.delete(thread);
-      this.summaries.delete(thread);
-      this.summariesMoved = true;
+      this.drop(thread);
+    }
+  }
+
+  /** Drops one thread's summaries, which the next thread list read compares with the rows it sent. */
+  private drop(thread: string): void {
+    this.summaries.delete(thread);
+    this.roomSigs.delete(thread);
+    this.convRows.delete(thread);
+    this.rebuilt.add(thread);
+    this.summariesMoved = true;
+  }
+
+  /** Drops the summaries of each thread that read `key` (`readers`). A thread reads its keys again when its summaries are built again. */
+  private dropReaders(kind: "rows" | "names" | "records", key: string): void {
+    const readers = this.readers[kind].get(key);
+    if (!readers) return;
+    this.readers[kind].delete(key);
+    for (const thread of readers) this.drop(thread);
+  }
+
+  private dropAll(): void {
+    this.summaries.clear();
+    this.roomSigs.clear();
+    this.convRows.clear();
+    for (const readers of Object.values(this.readers)) readers.clear();
+    this.rebuiltAll = true;
+    this.summariesMoved = true;
+  }
+
+  /**
+   * A save of the agent records or of the state: drops the summaries of each thread it names and of each thread that read an id it names
+   * (`readers`), and every summary for a save that names nothing. Until 11-30 every such save dropped them all. On the live box between
+   * 17:30Z and 18:55Z on 11-29 that was 44 new test agents, 62 comm threads, 45 archives and 1 duty job, about 107 saves an hour,
+   * each followed by 6,040 threads' summaries built and compared again: 60 to 130 ms of the loop at a time on a copy of that data, and
+   * the request lines named the summaries for 36 of 123 seconds with a line over 100 ms late (~/work/d2-steady-holds/summary.md).
+   */
+  private saved(kind: "records" | "state", changed: Changed): void {
+    this.names = undefined;
+    if (changed === "all") {
+      this.summaryWork[kind] += 1;
+      this.dropAll();
+      return;
+    }
+    for (const id of changed) {
+      if (this.list.has(id)) this.drop(id);
+      this.dropReaders("records", id);
     }
   }
 
   /**
-   * Drops the summaries a change of the threads `ids` makes old: their own, and those of each agent whose root job threads or comm threads
-   * they are, which carry those rows. A renamed thread drops every summary, since a job names its agent and its parent by their threads' names.
+   * Drops the summaries a change of the threads `ids` makes old: their own, and those that read their rows, which are each agent's whose
+   * root job threads or comm threads they are. A thread in `renamed` drops those that read its name too: its agent's jobs and the jobs
+   * under it. Until 11-30 a renamed thread dropped every summary.
    */
-  private forget(ids: ReadonlySet<string>, renamed: boolean): void {
+  private forget(ids: ReadonlySet<string>, renamed: readonly string[]): void {
     if (!ids.size) return;
     this.names = undefined;
     this.roots = undefined;
     if (this.listChanged === "no") this.listChanged = "rows";
-    this.summariesMoved = true;
-    if (renamed) {
-      this.summaries.clear();
-      this.rebuiltAll = true;
-      return;
+    for (const id of ids) {
+      this.drop(id);
+      this.dropReaders("rows", id);
     }
-    for (const id of ids) this.summaries.delete(id);
-    const records = this.agentRecords;
-    for (const record of records?.list() ?? []) {
-      if (records!.jobThreads(record).some(thread => ids.has(thread)) || Object.values(record.comm ?? {}).some(thread => ids.has(thread))) {
-        this.summaries.delete(record.workThread);
-      }
-    }
+    for (const id of renamed) this.dropReaders("names", id);
   }
 
   /** Each box that holds an agent or a listed thread with its link state, which their summaries and statuses carry. */
-  private hostStates(): string {
+  private hostStates(): ReadonlyMap<string, string> {
     const records = this.agentRecords;
-    if (!records) return "";
-    const boxes = new Set(records.list().map(record => record.host));
-    for (const row of this.list.values()) boxes.add(row.box ?? this.box);
-    return [...boxes].map(box => `${box}=${records.link(box)?.state ?? ""}`).join(",");
+    if (!records) return this.hostLinks;
+    const links = new Map<string, string>();
+    for (const record of records.list()) links.set(record.host, records.link(record.host)?.state ?? "");
+    for (const row of this.list.values()) {
+      const box = row.box ?? this.box;
+      if (!links.has(box)) links.set(box, records.link(box)?.state ?? "");
+    }
+    const same = links.size === this.hostLinks.size && [...links].every(([box, state]) => this.hostLinks.get(box) === state);
+    return same ? this.hostLinks : links;
+  }
+
+  /**
+   * The boxes whose link changed since the summaries were built under them (`keyLinks`), or "all" before the first build and when a box went
+   * away or came back. Only a box away changes a thread's status and fields (`away`); a link that goes from none to up, as each box's does
+   * at a start, changes the `hostState` of its agents' own summaries alone (`hostFields`). Until 12-01 each such change dropped every summary,
+   * one whole rebuild of about 5,300 threads per start (p461).
+   */
+  private linksMoved(): "all" | ReadonlySet<string> {
+    const before = this.keyLinks;
+    const after = this.hostLinks;
+    if (before === after) return new Set();
+    this.keyLinks = after;
+    if (!before) return "all";
+    const moved = new Set<string>();
+    for (const box of new Set([...before.keys(), ...after.keys()])) {
+      const was = before.get(box) ?? "";
+      const now = after.get(box) ?? "";
+      if (was === now) continue;
+      if ((was === "away") !== (now === "away")) return "all";
+      moved.add(box);
+    }
+    return moved;
   }
 
   /**
@@ -787,13 +894,17 @@ export class Threads {
     const meta = this.meta(row.id);
     const rootModel = modelRef(`${row.provider}/${row.modelId}`);
     const record = this.agentRecords?.ofWorkThread(row.id);
+    if (record) this.reads("records", record.id);
     const host = row.box ?? this.box;
     // A job and a thread no agent holds name their box's link only while it is away, which the pages read to ask that box for nothing.
     const gone = this.away(row) ? hostFields(this.agentRecords?.link(host)) : {};
     const root: AgentSummary = record
       ? agentSummary(record, {
         row, tree: this.tree(row.id),
-        jobs: this.agentRecords!.jobThreads(record).flatMap(id => (this.list.has(id) ? [this.list.get(id)!] : [])),
+        jobs: this.agentRecords!.jobThreads(record).flatMap(id => {
+          this.reads("rows", id);
+          return this.list.has(id) ? [this.list.get(id)!] : [];
+        }),
         comm: this.commRows(record), away: thread => this.away(thread),
       }, { model: rootModel, rooms: this.roomsOf(record.id), link: this.agentRecords!.link(record.host) })
       : {
@@ -805,7 +916,7 @@ export class Threads {
         ...(rootRetrying({ row, tree: this.tree(row.id) }) ? { retrying: rootRetrying({ row, tree: this.tree(row.id) })! } : {}),
       };
     const owner = this.ownerOf(row);
-    const worksFor = owner ? { id: owner.id, name: this.list.get(owner.workThread)?.name || owner.name } : undefined;
+    const worksFor = owner ? { id: owner.id, name: this.nameOf(owner) } : undefined;
     if (worksFor && !record) root.agent = worksFor;
     const out = [root];
     const nodes = this.tree(row.id);
@@ -942,9 +1053,9 @@ export class Threads {
   private rowConversations(row: DurableThread): ConversationSummary[] {
     const agents = this.agentsOf(row);
     const kept = this.convRows.get(row.id);
-    if (kept?.out === agents && kept.key === this.summariesKey) return kept.rows;
+    if (kept?.out === agents) return kept.rows;
     const rows = [this.rootConversation(row, agents), ...agents.slice(1).map(Threads.jobConversation)];
-    this.convRows.set(row.id, { out: agents, key: this.summariesKey, rows });
+    this.convRows.set(row.id, { out: agents, rows });
     return rows;
   }
 

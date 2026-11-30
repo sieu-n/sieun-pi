@@ -56,7 +56,7 @@ test("a thread that becomes a test agent's leaves the next search, and comes bac
   assert.ok(!filters.at(-1)!.includes(walk.row.id), "the filter still names the thread after its documents were marked");
 
   delete s.app.agentStore.agents.aliases[walk.row.id];
-  s.app.agentStore.saveAgents();
+  s.app.agentStore.saveAgents("all");
   assert.equal((await find(word)).total, 3, "the thread that is no longer hidden is still left out");
 });
 

@@ -56,8 +56,49 @@ test("a new agent, a thread kind and a thread list read each show at once", asyn
 
   const work = record.workThread;
   s.app.agents.store.agents.agents = s.app.agents.store.agents.agents.filter(r => r.id !== record.id);
-  s.app.agents.store.saveAgents();
+  s.app.agents.store.saveAgents("all");
   s.app.store.state.threads[work] = { kind: "job" };
-  s.app.store.saveState();
+  s.app.store.saveState([work]);
   assert.equal(s.app.threads.agent(work)?.kind, "job", "a thread kind saved reads at once");
+});
+
+/** Runs `change`, then reads every thread's summaries, and returns how many were built for both. */
+async function builtAfter(change: () => unknown = () => {}): Promise<number> {
+  builds = 0;
+  await change();
+  s.app.threads.allSummaries({ archived: true });
+  return builds;
+}
+
+test("a save of one agent's record builds that agent's summaries again, not every thread's", async () => {
+  await s.app.threads.refresh();
+  const all = await builtAfter(() => s.app.agents.store.saveAgents("all"));
+  assert.ok(all > 5, `the fixture builds ${all} threads' summaries`);
+  assert.equal(await builtAfter(), 0, "a second read builds none");
+  const record = s.app.agents.list().find(r => !r.archived)!;
+  const built = await builtAfter(() => s.app.agents.homeSet(record, `${record.home ?? "/tmp"}/moved`));
+  assert.equal(s.app.threads.agent(record.id)?.home, record.home, "the saved home reads at once");
+  assert.ok(built < all / 2, `${built} of ${all} threads' summaries built again after one agent's save`);
+});
+
+test("a box link that comes up builds only its agents' summaries again, and one that goes away builds every one", async () => {
+  await s.app.threads.refresh();
+  const all = await builtAfter(() => s.app.agents.store.saveAgents("all"));
+  const agents = s.app.agents.list().length;
+  const link = s.app.agents.link;
+  let state: "up" | "away" = "up";
+  s.app.agents.link = () => ({ state, since: 0 });
+  try {
+    const up = await builtAfter(() => s.app.threads.refresh());
+    assert.ok(s.app.agents.list().every(r => s.app.threads.agent(r.id)?.hostState === "up"), "each agent reads its box up");
+    assert.ok(up <= agents && up < all, `${up} of ${all} threads' summaries built again for ${agents} agents after their box came up`);
+
+    state = "away";
+    const away = await builtAfter(() => s.app.threads.refresh());
+    assert.ok(s.app.agents.list().every(r => s.app.threads.agent(r.id)?.hostState === "away"), "each agent reads its box away");
+    assert.equal(away, all, "a box that went away builds every summary again");
+  } finally {
+    s.app.agents.link = link;
+    await s.app.threads.refresh();
+  }
 });

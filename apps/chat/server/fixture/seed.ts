@@ -262,7 +262,7 @@ export function seedFixture(host: FixtureHost, dataDir: string, now = Date.now()
   agent(crawler, "crawler-vp", join(dataDir, "work", "crawler"), [{ input: crawlerAsk, answer: crawlerRich }, { input: crawlerMove }]);
   agent(frontend, "frontend-bro", join(dataDir, "home"), [{ input: frontendAsk, answer: frontendAnswer }]);
   agent(archived, "old-relay-probe", join(dataDir, "work", "vent"), [{ input: archivedAsk, answer: archivedAnswer }]);
-  store.saveAgents();
+  store.saveAgents("all");
   store.saveRooms();
   writeJson(join(dataDir, "state.json"), state);
   // Channels and Solo rooms (group-rooms.ts): rows in rooms.json and posts in rooms/<id>.jsonl, members by agent id. The channels keep the
@@ -288,7 +288,7 @@ export function seedFixture(host: FixtureHost, dataDir: string, now = Date.now()
   crawlerRecord.comm = { [ids.cutoverChannel]: crawlerComm.row.id };
   const crawlerInput = crawlerComm.entries.at(-1)!.id;
   store.rooms.commFeed = { [crawlerComm.row.id]: { thread: crawlerComm.row.id, entry: crawlerInput, open: {}, turn: { input: crawlerInput, channel: false, post: "p5", hops: 0 } } };
-  store.saveAgents();
+  store.saveAgents("all");
   store.saveRooms();
   type Seeded = { author: string; text: string; when: number; hops: number; mentions?: string[]; threadRoot?: string; to?: string[]; why?: string; thread?: string };
   const seed = (room: string, posts: Seeded[]) => {

@@ -1015,7 +1015,7 @@ export class App {
       whenBusy: request.whenBusy ?? "steer",
     });
     this.store.state.reads[id] = { at: Date.now() };
-    this.store.saveState();
+    this.store.saveState([thread]);
     await this.outbox.written();
     return { item, deliveries: item.kind === "message" ? item.deliveries : [] };
   }
@@ -1817,7 +1817,7 @@ export class App {
     }, thread => {
       if (input.kind === "job" || input.parent) {
         this.store.state.threads[thread.id] = { kind: "job", ...(input.parent ? { parent: this.agents.record(input.parent)?.id ?? input.parent } : {}) };
-        this.store.saveState();
+        this.store.saveState([thread.id]);
         if (input.parent) this.agents.alias(thread.id, input.parent);
         return;
       }
@@ -1938,7 +1938,7 @@ export class App {
       return;
     }
     this.store.state.reads[id] = { at: Date.now() };
-    this.store.saveState();
+    this.store.saveState([parseConversationId(id).thread]);
     void this.threads.refresh();
   }
 

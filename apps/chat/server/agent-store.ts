@@ -5,7 +5,7 @@
  */
 import { join } from "node:path";
 import type { AgentId, ForwardedPost, ImageRef, Ms } from "../web/src/lib/api/types.ts";
-import { writeJson } from "./store.ts";
+import { writeJson, type Changed } from "./store.ts";
 import { ChatRecords, type Doc } from "./chat-records.ts";
 import { AGENTS, ROOMS } from "./record-kinds.ts";
 import { JsonPostLog, PostLog, POSTS, type Posts } from "./post-log.ts";
@@ -283,11 +283,18 @@ export class AgentStore {
     this.roomsDoc.value = value;
   }
 
-  /** Off the main thread, as rooms are: a sync write of agents.json took up to 11 ms of each POST /api/agents on 11-23. */
-  saveAgents(): void {
+  /** Hears each save of agents.json with what it changed; the thread list drops the summaries that read it (`Threads.saved`). */
+  onAgents: (changed: Changed) => void = () => {};
+
+  /**
+   * Saves agents.json and names what the change is about (`Changed`), so the thread list builds only those threads' summaries again.
+   * Off the main thread, as rooms are: a sync write of agents.json took up to 11 ms of each POST /api/agents on 11-23.
+   */
+  saveAgents(changed: Changed): void {
     this.version += 1;
     this.agentsVersion += 1;
     this.agentsDoc.save();
+    this.onAgents(changed);
   }
   saveRooms(): void {
     this.version += 1;

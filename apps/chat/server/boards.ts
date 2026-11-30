@@ -1024,7 +1024,7 @@ export class Boards {
         // The job runs on its chat's model, so a Fable advisor's sweep judges on Fable and every Opus agent's duty stays on Opus.
         const made = await this.threads.create({ name: start.name, ...threadModel(this.threads.thread(this.threadOf(chat))), ...(start.cwd ? { cwd: start.cwd } : {}) }, made => {
           this.store.state.threads[made.id] = { kind: "job", parent: chat };
-          this.store.saveState();
+          this.store.saveState([made.id]);
           this.agents.alias(made.id, chat);
           const file = this.file(chat);
           const pending = file.pending?.[duty.id];
@@ -1257,7 +1257,7 @@ export class Boards {
       if (!job) {
         job = await this.threads.create({ name, ...threadModel(work), ...(work?.cwd ? { cwd: work.cwd } : {}) }, made => {
           this.store.state.threads[made.id] = { kind: "job", parent: chat };
-          this.store.saveState();
+          this.store.saveState([made.id]);
           this.agents.alias(made.id, chat);
         });
         await this.threads.refresh().catch(() => undefined);

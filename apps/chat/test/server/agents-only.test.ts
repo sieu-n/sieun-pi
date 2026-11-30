@@ -225,7 +225,7 @@ describe("registration", () => {
     // The composer's "new chat" made this one through POST /api/agents with no name, as ag_new-thread-4 on the live server was.
     record("new-thread-3", made, false);
     store.agents.aliases[job] = "ag_new-thread";
-    store.saveAgents();
+    store.saveAgents("all");
     store.saveRooms();
     let server = await start({ dataDir: dir, host: fresh });
     try {

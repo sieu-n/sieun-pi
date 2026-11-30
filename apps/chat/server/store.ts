@@ -77,6 +77,13 @@ export function readJson<T>(path: string, fallback: T): T {
   }
 }
 
+/**
+ * What a save of the agent records or of the state changed, for the thread list (`Threads.saved`): the id of each agent whose record
+ * changed in a field every thread of the agent reads (its name, its archive, its test flag), and the id of each thread whose own alias,
+ * kind, comm map, job list, job archive or read mark changed. "all" is for a save that can name none, such as a migration's.
+ */
+export type Changed = readonly string[] | "all";
+
 export class Store {
   /** state.json, or its rows in chat.sqlite once the server keeps the state kind there (chat-records.ts); `state` is its value. */
   private readonly stateDoc: Doc<StateFile>;
@@ -115,10 +122,17 @@ export class Store {
 
   /** Counts the saves of state.json; what reads the thread kinds keys its caches on it. */
   version = 0;
+  /** Hears each counted save of state.json with what it changed; the thread list drops the summaries that read it (`Threads.saved`). */
+  onState: (changed: Changed) => void = () => {};
 
-  saveState(): void {
+  /**
+   * Saves state.json after a change a thread's summaries or rows read: a thread's kind, a job's archive or a thread's read mark. `changed`
+   * names each thread the change is about, so the thread list builds only their summaries again.
+   */
+  saveState(changed: Changed): void {
     this.version += 1;
     this.stateDoc.save();
+    this.onState(changed);
   }
 
   /**

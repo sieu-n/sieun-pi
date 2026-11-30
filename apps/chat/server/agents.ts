@@ -284,14 +284,14 @@ export class Agents {
     if (change.owner && change.model) record.modelSet = { by: "owner", at: change.at, model: change.model };
     else if (!change.owner && change.newModel && record.modelSet) delete record.modelSet;
     else return;
-    this.store.saveAgents();
+    this.store.saveAgents([record.workThread]);
   }
 
   /** Keeps the agent's home after its work thread moved to `cwd` (`App.patch`), so a comm thread made later starts there. */
   homeSet(record: AgentRecord, cwd: string): void {
     if (record.home === cwd) return;
     record.home = cwd;
-    this.store.saveAgents();
+    this.store.saveAgents([record.workThread]);
   }
 
   /**
@@ -303,7 +303,7 @@ export class Agents {
     if (record.test) return;
     record.test = true;
     if (record.archived) this.archivedTests.add(record);
-    this.store.saveAgents();
+    this.store.saveAgents([record.id]);
   }
 
   /**
@@ -359,7 +359,7 @@ export class Agents {
         // A comm thread runs on its agent's box.
         making = this.commCreate(record, room).then(create => this.createThread({ ...create, box: record.host }, created => {
           record.comm = { ...record.comm, [room]: created.id };
-          this.store.saveAgents();
+          this.store.saveAgents([record.workThread, created.id]);
         })).then(created => created.id).finally(() => this.making.delete(key));
         this.making.set(key, making);
       }
@@ -389,7 +389,7 @@ export class Agents {
     this.store.agents.aliases[thread.id] = record.id;
     this.store.rooms.rooms.push({ id: record.room, kind: "dm", agent: record.id, createdAt: record.createdAt, archived: record.archived, ...(test ? { test: true as const } : {}) });
     this.store.rooms.feed[record.id] = { entry: 0, open: {} };
-    this.store.saveAgents();
+    this.store.saveAgents([thread.id, record.id]);
     this.store.saveRooms();
     this.firstRef(thread.id, agentRef(this.agentsDirOf(record), record, "work"));
     return record;
@@ -399,8 +399,11 @@ export class Agents {
   alias(thread: string, parent: string): AgentId | undefined {
     const record = this.record(parent);
     if (!record) return undefined;
+    // The thread's own summaries name its agent, and the agent's summary carries the rows of its job threads, as did that of the agent
+    // the thread was aliased to before.
+    const before = this.store.agentOf(thread);
     this.store.agents.aliases[thread] = record.id;
-    this.store.saveAgents();
+    this.store.saveAgents([thread, record.workThread, ...(before && before !== record ? [before.workThread] : [])]);
     if (thread === record.workThread) this.firstRef(thread, agentRef(this.agentsDirOf(record), record, "work"));
     else {
       const box = this.threadBox(thread);
@@ -538,7 +541,7 @@ export class Agents {
    * rooms the test agent was in are archived with it once no member of theirs is left to answer (`archiveSpentRooms`).
    */
   follow(rows: ReadonlyMap<string, DurableThread>): boolean {
-    let changed = false;
+    const changed: string[] = [];
     for (const record of this.store.agents.agents) {
       const row = rows.get(record.workThread);
       if (!row) continue;
@@ -549,15 +552,15 @@ export class Agents {
         const room = this.store.rooms.rooms.find(r => r.id === record.room);
         if (room) room.archived = row.archived;
         if (record.test && row.archived) this.archiveSpentRooms(record);
-        changed = true;
+        changed.push(record.id);
       }
     }
     for (const record of this.archivedTests) this.dropTestFolder(record);
-    if (changed) {
-      this.store.saveAgents();
+    if (changed.length) {
+      this.store.saveAgents(changed);
       this.store.saveRooms();
     }
-    return changed;
+    return changed.length > 0;
   }
 
   /**
@@ -623,7 +626,7 @@ export class Agents {
     this.store.agents.agents = this.store.agents.agents.filter(r => !ids.has(r.id));
     for (const [thread, id] of Object.entries(this.store.agents.aliases)) if (ids.has(id)) delete this.store.agents.aliases[thread];
     for (const room of this.store.rooms.rooms) if (room.kind === "dm" && ids.has(room.agent)) room.archived = true;
-    this.store.saveAgents();
+    this.store.saveAgents("all");
     this.store.saveRooms();
     for (const record of dropped) this.log(`dropped ${record.id} (${record.name}): an untitled root chat the old migration made an agent; ${record.workThread} is a solo chat again`);
     return dropped;
@@ -661,7 +664,7 @@ export class Agents {
   /** Files a root thread under the agent as one of its jobs: its kind becomes a job with the agent as parent, and it is aliased to the agent. */
   fileJob(thread: string, record: AgentRecord): void {
     this.state.state.threads[thread] = { kind: "job", parent: record.id };
-    this.state.saveState();
+    this.state.saveState([thread]);
     this.alias(thread, record.id);
   }
 

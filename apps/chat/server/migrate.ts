@@ -113,7 +113,7 @@ export async function migrateAgents(host: Host, dataDir: string, opts: MigrateOp
   }
   if (opts.apply && Object.keys(report.aliases).length) {
     Object.assign(store.agents.aliases, report.aliases);
-    store.saveAgents();
+    store.saveAgents("all");
   }
 
   // A run with no server commits its rows before it returns, so the script's exit and the next read both see them.
@@ -157,7 +157,7 @@ function write(
     const seq = readSeqAt(store, record.room, [], readAt);
     if (live) {
       live.state.reads[record.room] = { at: readAt, seq };
-      live.saveState();
+      live.saveState("all");
     } else {
       // A fresh read of state.json just before the write, so a change the old server made meanwhile stays.
       const file = join(dataDir, "state.json");
@@ -173,7 +173,7 @@ function write(
     copyFileSync(join(dataDir, "boards", record.workThread, file), target);
   }
   store.agents.agents.push({ ...record, migrated: { at: now, posts: posts.length, since } });
-  store.saveAgents();
+  store.saveAgents("all");
 }
 
 function boardFiles(dataDir: string, thread: string): string[] {
