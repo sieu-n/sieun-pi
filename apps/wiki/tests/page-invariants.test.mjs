@@ -1,16 +1,15 @@
 /**
- * Page writes refuse a meta title apart from the first <h1> (422) and a retired page that a current hub links (409).
+ * Page writes refuse a meta title apart from the first <h1> (422) and a retired status while a current hub links the page
+ * (409). The refusal of a new hub link to a retired page is in retired-hub-link.test.mjs, over a content root it builds.
  * The target is a real curated page whose bytes the after hook restores; tests/wiki-base.mjs picks the server.
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { wikiBase } from './wiki-base.mjs';
 
-// The engine spec: a current curated page that the home page links by hand. RETIRED is a superseded page. The three are
-// the only content/ pages in test:content's turbo inputs (apps/llm-wiki/turbo.json), so a change to any of them reruns this.
+// The engine spec: a current curated page that the home page links by hand.
 const PAGE = 'apps/llm-wiki/index.html';
 const HUB = 'index.html';
-const RETIRED = 'apps/crawler-v2/index.html';
 
 let BASE = '';
 let original = null;
@@ -69,19 +68,6 @@ for (const status of ['archived', 'retired', 'superseded']) {
 		assert.equal(await raw(PAGE), original, 'a refused write changes no byte');
 	});
 }
-
-test('a write that makes a current hub link a retired page is refused, and the error names the page', async (t) => {
-	if (!BASE) return t.skip('llm-wiki dev server unreachable, SKIPPED, not passed');
-	const retired = RETIRED;
-	assert.equal(metaStatus(await raw(retired))?.[1], 'superseded', `${retired} must stay superseded, or name another superseded page here and in apps/llm-wiki/turbo.json`);
-	const h1 = `<h1>${firstH1(original)}</h1>`;
-	const link = `${h1}\n<p>The <a href="/page/${retired}">old page</a> holds the history.</p>`;
-	const res = await patch([{ old_string: h1, new_string: link }]);
-	assert.equal(res.status, 409, await res.clone().text());
-	const { error } = await res.json();
-	assert.ok(error.includes(retired), `the error must name the retired page: ${error}`);
-	assert.equal(await raw(PAGE), original, 'a refused write changes no byte');
-});
 
 // The page API runs the page gate rules 3 and 4 (apps/llm-wiki/scripts/page-gate.mjs) that commit.mjs runs.
 test('a write that adds a repo path git does not have is refused, and one that names a removed path passes the check', async (t) => {
