@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { DutyRow, DutySchedule } from "$lib/api/shared/duty";
+  import type { DutySchedule } from "$lib/api/shared/duty";
+  import type { DutyCardRow } from "$lib/api/shared/duty-card";
   import { Button, IconButton, IdChip, Menu, StatusDot, Switch, tooltip, type MenuEntry } from "$lib/ui";
   import { hrefFor } from "$lib/router.svelte";
   import { boardHref } from "./chips";
@@ -14,7 +15,7 @@
    */
   type Props = {
     chatId: string;
-    row: DutyRow;
+    row: DutyCardRow;
     now: number;
     open: boolean;
     ontoggle: (open: boolean) => void;

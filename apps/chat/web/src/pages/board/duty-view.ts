@@ -1,4 +1,5 @@
-import { CARD_LIGHTS, worst, type DutyRow, type DutyRun, type DutySchedule, type Light, type LightColor } from "../../lib/api/shared/duty.ts";
+import { CARD_LIGHTS, worst, type DutySchedule, type Light, type LightColor } from "../../lib/api/shared/duty.ts";
+import { RUNS_SHOWN, type CardRun, type DutyCardRow } from "../../lib/api/shared/duty-card.ts";
 
 /** A light's colour, or "none" where nothing was read: no run yet, a run with no such light, or a helper that failed. */
 export type Tone = LightColor | "none";
@@ -7,16 +8,13 @@ export type Tone = LightColor | "none";
 export const TONE_DOT = { green: "online", amber: "away", red: "busy", none: "offline" } as const satisfies Record<Tone, string>;
 export const TONE_WORDS: Record<Tone, string> = { green: "green", amber: "amber", red: "red", none: "no reading" };
 
-/** The Runs column draws one bar per run for the last 7 runs. */
-export const RUNS_SHOWN = 7;
-
-export const newest = (row: DutyRow): DutyRun | null => row.runs[0] ?? null;
+export const newest = (row: DutyCardRow): CardRun | null => row.runs[0] ?? null;
 
 /** The headline light: the first light of the newest run. */
-export const headline = (row: DutyRow): Light | null => newest(row)?.lights[0] ?? null;
+export const headline = (row: DutyCardRow): Light | null => newest(row)?.lights[0] ?? null;
 
 /** The card's dot: the worst light of the newest run. */
-export const cardTone = (row: DutyRow): Tone => worst(newest(row)?.lights ?? []) ?? "none";
+export const cardTone = (row: DutyCardRow): Tone => worst(newest(row)?.lights ?? []) ?? "none";
 
 /** "1,305" for a number and the helper's own words for a string such as "1,305 ms". */
 export const valueText = (value: Light["value"]): string => (typeof value === "number" ? value.toLocaleString("en-US", { maximumFractionDigits: 2 }) : value);
@@ -26,9 +24,10 @@ export interface LightRow { label: string; target: string; value: string; tone: 
 
 /**
  * The lights table: one row per light of the newest run, each with that label's reading in the last 7 runs, oldest first. A run that has no
- * light of that label, or whose helper failed, gives a bar with no colour.
+ * light of that label, or whose helper failed, gives a bar with no colour. The rows a page reads carry these runs and readings and no
+ * others (shared/duty-card.ts), so a field this reads of a run must be in `cardRow` too.
  */
-export function lightRows(row: DutyRow): LightRow[] {
+export function lightRows(row: DutyCardRow): LightRow[] {
   const run = newest(row);
   if (!run) return [];
   const history = row.runs.slice(0, RUNS_SHOWN).reverse();
@@ -45,7 +44,7 @@ export function lightRows(row: DutyRow): LightRow[] {
 }
 
 /** "1 duty", "3 duties, 1 red" or "3 duties, 1 red, 1 amber": how many cards show each colour that is not green. */
-export function dutiesCount(rows: readonly DutyRow[]): string {
+export function dutiesCount(rows: readonly DutyCardRow[]): string {
   if (!rows.length) return "";
   const count = (tone: LightColor) => rows.filter(row => cardTone(row) === tone).length;
   const parts = (["red", "amber"] as const).flatMap(tone => (count(tone) ? [`${count(tone)} ${tone}`] : []));

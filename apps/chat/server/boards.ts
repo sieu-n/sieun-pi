@@ -15,6 +15,7 @@ import { snoozed, waitingAsks } from "../web/src/lib/api/shared/snooze.ts";
 import { newestAskFirst } from "../web/src/lib/api/shared/board-lists.ts";
 import { boardDelta, boardKey, boardStep } from "../web/src/lib/api/shared/board-delta.ts";
 import { CHECK_IN_DUTY_ID, KEPT_RUNS, due, morningTime, nextRun, nextRunAt, upsertDuty, worst, type Duty, type DutyRecords, type DutyRow, type DutyRun } from "../web/src/lib/api/shared/duty.ts";
+import { cardRow, type DutyCardRow } from "../web/src/lib/api/shared/duty-card.ts";
 import { clearHelper, dutyBrief, dutyJobName, helperRun, isDutyJobName, lightsMessage, runStamp, type HelperLaunch } from "./duty-run.ts";
 import { fromOldFile, type OldDuty, type OldRun } from "./duty-convert.ts";
 import type { ChatAgent } from "../web/src/lib/api/shared/types.ts";
@@ -129,8 +130,8 @@ export interface BoardEvents {
   forYou(count: number): void;
   /** Open For you asks whose Remind me came due, which the page notifies about (notices.ts). */
   asksDue?(items: ForYouItem[], at: number): void;
-  /** A chat's duty rows after a run starts or ends or a duty changes, so an open Duties card shows the new run without a reload. */
-  duties(chatId: string, duties: DutyRow[]): void;
+  /** A chat's duty rows as their cards draw them, after a run starts or ends or a duty changes, so an open Duties card shows the new run without a reload. */
+  duties(chatId: string, duties: DutyCardRow[]): void;
 }
 
 function walk(plan: readonly PlanItem[], visit: (item: PlanItem) => void): void {
@@ -710,10 +711,11 @@ export class Boards {
 
   /**
    * Sends a chat's duty rows when they differ from the rows sent last. Every write of the duties file and each run's start and end come
-   * here, so the page's kept answer stays the server's and the next open of the Duties tab changes nothing.
+   * here, so the page's kept answer stays the server's and the next open of the Duties tab changes nothing. The rows are the page's own
+   * (`cardRow`, the answer of its `?view=card` read), so a change to a field no card draws sends nothing.
    */
   private dutiesChanged(chat: string): void {
-    const duties = this.duties(chat);
+    const duties = this.duties(chat).map(cardRow);
     const text = JSON.stringify(duties);
     if ((this.sentDuties.get(chat) ?? "[]") === text) return;
     this.sentDuties.set(chat, text);
@@ -758,6 +760,7 @@ export class Boards {
     return home ? hostFolder(home) : undefined;
   }
 
+  /** A chat's duties with every run kept and every field, for a script or an agent; a page reads them through `cardRow` (GET .../duties?view=card). */
   duties(id: string): DutyRow[] {
     const chat = this.chatId(id);
     const file = this.peek(chat) ?? { duties: [], runs: {} };

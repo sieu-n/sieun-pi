@@ -3,7 +3,8 @@
  * apps/chat/API.md describes each endpoint and event in words.
  */
 import type { BoardOp, ChatBoard, CheckInPause, CheckInView, ChatAgent, OwnerTodo, PlanStatus, AccountsView, MachineView } from "./shared/types.ts";
-import type { DutyInput, DutyRow, DutySchedule, LightColor } from "./shared/duty.ts";
+import type { DutyInput, DutySchedule, LightColor } from "./shared/duty.ts";
+import type { DutyCardRow } from "./shared/duty-card.ts";
 import type { BoardDelta } from "./shared/board-delta.ts";
 import type { SkillScan } from "./shared/skills.ts";
 import type { ReviewEvent } from "./shared/skills-review.ts";
@@ -14,6 +15,7 @@ import type { JobFilter } from "./shared/agent-jobs.ts";
 
 export type { BoardOp, ChatBoard, CheckInPause, CheckInView, ChatAgent, OwnerTodo, PlanItem, PlanStatus, AccountsView, MachineView } from "./shared/types.ts";
 export type { DutyRow } from "./shared/duty.ts";
+export type { DutyCardRow } from "./shared/duty-card.ts";
 
 /** Epoch milliseconds. */
 export type Ms = number;
@@ -1171,8 +1173,8 @@ export type LiveEvent =
   /** A chat's row in All boards changed with no board change, such as a check-in's next time or a duty's colour. */
   | { type: "board_row"; chatId: string; row: BoardRow }
   | { type: "for_you"; count: number }
-  /** A chat's duty rows, sent when a run starts or ends and when a duty is paused, resumed or rescheduled. */
-  | { type: "duties"; chatId: string; duties: DutyRow[] }
+  /** A chat's duty rows as their cards draw them, sent when a run starts or ends and when a duty is paused, resumed or rescheduled. */
+  | { type: "duties"; chatId: string; duties: DutyCardRow[] }
   | { type: "room"; room: Room }
   /**
    * A principal's Later list changed (server/later.ts): `by` is owner or an agent id, `open` its In progress count, and `row` the item after

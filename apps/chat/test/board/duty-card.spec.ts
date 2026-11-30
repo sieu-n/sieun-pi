@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { DutyRow, DutyRun, Light } from "../../web/src/lib/api/shared/duty.ts";
+import { cardRow } from "../../web/src/lib/api/shared/duty-card.ts";
 import { HARNESS, expect, test } from "./helpers";
 
 /**
@@ -58,10 +59,10 @@ async function open(page: Page, rows: DutyRow[]) {
     await page.emulateMedia({ colorScheme: "dark" });
     await page.setViewportSize({ width: 460, height: 900 });
   }
-  // With no live socket the card gets only these rows; a duties event would bring the server's own.
+  // With no live socket the card gets only these rows, as the server answers the page's read (`cardRow`); a duties event would bring the server's own.
   await page.routeWebSocket(/\/api\/live/, () => {});
-  await page.route(/\/api\/(agents|threads)\/[^/]+\/duties$/, route =>
-    route.request().method() === "GET" ? route.fulfill({ contentType: "application/json", body: JSON.stringify({ duties: rows }) }) : route.fallback());
+  await page.route(/\/api\/(agents|threads)\/[^/]+\/duties\?view=card$/, route =>
+    route.request().method() === "GET" ? route.fulfill({ contentType: "application/json", body: JSON.stringify({ duties: rows.map(cardRow) }) }) : route.fallback());
   await page.goto(`/#/board/${HARNESS}`);
   const duties = page.getByRole("region", { name: "Duties" });
   await expect(duties.locator("li.duty")).toHaveCount(rows.length, { timeout: 30_000 });
@@ -156,7 +157,7 @@ test("Edit sends the whole duty with its id, so a rename keeps the duty, and a n
   const bridged: DutyRow = { ...SNAPPY, duty: { ...SNAPPY.duty, firingCall: "node scripts/fault.mjs <key>" } };
   const sent: unknown[] = [];
   const duties = await open(page, [bridged]);
-  await page.route(/\/api\/(agents|threads)\/[^/]+\/duties$/, route => {
+  await page.route(/\/api\/(agents|threads)\/[^/]+\/duties\?view=card$/, route => {
     if (route.request().method() !== "POST") return route.fallback();
     const body = route.request().postDataJSON() as { duty: { id?: string; name: string; text: string } };
     sent.push(body);

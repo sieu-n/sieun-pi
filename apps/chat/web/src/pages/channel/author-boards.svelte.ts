@@ -1,5 +1,5 @@
 import { SvelteMap } from "svelte/reactivity";
-import { BoardStore, kept, reads, type Kept, type DutyRow } from "$lib/api";
+import { BoardStore, kept, reads, type Kept, type DutyCardRow } from "$lib/api";
 import type { AuthorContext } from "$lib/ui/markdown";
 import { boardTitles, rememberTitles } from "$pages/board/chips";
 
@@ -9,7 +9,7 @@ import { boardTitles, rememberTitles } from "$pages/board/chips";
  * Each board is the same kept answer the side panel reads, plus the agent's duty names for d-ids.
  */
 export class AuthorBoards {
-  #open = new SvelteMap<string, { board: BoardStore; duties: Kept<{ duties: DutyRow[] }>; leave: () => void }>();
+  #open = new SvelteMap<string, { board: BoardStore; duties: Kept<{ duties: DutyCardRow[] }>; leave: () => void }>();
 
   /** Keep a board open for each of `ids` and close the rest. */
   sync(ids: readonly string[]): void {

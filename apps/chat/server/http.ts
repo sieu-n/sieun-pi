@@ -11,6 +11,7 @@ import { networkInterfaces } from "node:os";
 import { extname, join, normalize } from "node:path";
 import type { AgentId, ConversationPatch, DutyAction, LaterPatch, MemoryInput, ReadPoint, RoomAfterRemove, RoomInput, RoomPatch, SendRequest } from "../web/src/lib/api/types.ts";
 import { parseDutyInput, parseSchedule } from "../web/src/lib/api/shared/duty.ts";
+import { VIEW_CARD, cardAnswer } from "../web/src/lib/api/shared/duty-card.ts";
 import { NOTES_OPEN, finishedNote, finishedNotes, openNotesAnswer } from "../web/src/lib/api/shared/board-notes.ts";
 import { agentConfig, agentJobList, agentRecordOf } from "./agent-config.ts";
 import { agentPromptAnswer, agentPromptOutlineAnswer } from "./agent-prompt.ts";
@@ -577,19 +578,25 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
         return q.get("notes") === NOTES_OPEN ? openNotesAnswer(answer) : answer;
       }),
       route("GET", `/api/${scope}/:id/agents`, async (_r, p) => ({ agents: app.boards.chatAgents(p.id!) })),
-      route("GET", `/api/${scope}/:id/duties`, async (_r, p) => ({ duties: app.boards.duties(p.id!) })),
+      // A page reads and changes the duties with `view=card` and gets each row as its card draws it (shared/duty-card.ts). A script or an
+      // agent names no `view` and gets every run and field.
+      route("GET", `/api/${scope}/:id/duties`, async (_r, p, q) => {
+        const answer = { duties: app.boards.duties(p.id!) };
+        return q.get("view") === VIEW_CARD ? cardAnswer(answer) : answer;
+      }),
       route("GET", `/api/${scope}/:id/duties/:duty`, async (_r, p) => {
         const duty = app.boards.duty(p.id!, p.duty!);
         if (!duty) throw new NotFound(`No duty ${p.duty} on ${p.id}; GET /api/${scope}/${p.id}/duties lists its duties.`);
         return { duty };
       }),
-      route("POST", `/api/${scope}/:id/duties`, async (_r, p, _q, body) => {
+      route("POST", `/api/${scope}/:id/duties`, async (_r, p, q, body) => {
         const action = dutyAction(await body());
         if (!app.boards.has(p.id!)) throw new NotFound(`No agent or thread ${p.id}.`);
         // A duty definition upsertDuty refuses, or a duty id the board lacks, is the caller's error.
-        return app.boards.dutyAction(p.id!, action).catch(error => {
+        const answer = await app.boards.dutyAction(p.id!, action).catch(error => {
           throw new BadRequest(error instanceof Error ? error.message : String(error));
         });
+        return q.get("view") === VIEW_CARD ? cardAnswer(answer) : answer;
       }),
       route("GET", `/api/${scope}/:id/check-in`, async (_r, p) => app.boards.checkIn(p.id!)),
       route("GET", `/api/${scope}/:id/steps`, async (_r, p) => app.boards.steps(p.id!)),

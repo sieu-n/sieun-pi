@@ -81,13 +81,15 @@ test("a run shows as running, and its start and end reach the page as duties eve
   const ended = await live.waitFor(event => isDuties(event) && !event.duties[0]!.running && event.duties[0]!.runs.length === 4);
   assert.ok(isDuties(ended));
   live.close();
+  // The event's rows are the page's, as its cards draw them (duties-card.test.ts); the run's trigger is in the whole rows a script reads.
   const [row] = ended.duties;
-  assert.equal(row!.runs[0]!.trigger, "hand");
   assert.ok(row!.runs[0]!.at >= now);
   assert.match(row!.runs[0]!.job!.name, /^Vent gateway duty \d{6}-\d{6}$/);
   assert.deepEqual(row!.runs.slice(1).map(run => run.at), [now - HOUR, now - 6 * 24 * HOUR, now - 10 * 24 * HOUR]);
   assert.equal(row!.nextAt, nextRun({ kind: "daily", at: "07:04" }, row!.runs[0]!.at));
-  assert.deepEqual((await duties())[0]!.runs.map(run => run.at), row!.runs.map(run => run.at));
+  const whole = (await duties())[0]!;
+  assert.equal(whole.runs[0]!.trigger, "hand");
+  assert.deepEqual(whole.runs.map(run => run.at), row!.runs.map(run => run.at));
 });
 
 test("an import run again keeps the runs this server recorded", async () => {

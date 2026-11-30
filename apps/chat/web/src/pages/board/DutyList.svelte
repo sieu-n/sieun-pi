@@ -1,12 +1,13 @@
 <script lang="ts">
   import { api } from "$lib/api";
-  import type { DutyRow, DutySchedule } from "$lib/api/shared/duty";
+  import type { DutySchedule } from "$lib/api/shared/duty";
+  import type { DutyCardRow } from "$lib/api/shared/duty-card";
   import { Button, EmptyState, Icon, ShowAllList, toast } from "$lib/ui";
   import DutyCard from "./DutyCard.svelte";
   import DutyDialog from "./DutyDialog.svelte";
 
   /** A chat's duties, on its board and on its agent page: one DutyCard each, Remove with Undo, and Add duty. */
-  let { chatId, duties, onchange, now, focus = null }: { chatId: string; duties: DutyRow[]; onchange: (duties: DutyRow[]) => void; now: number; focus?: string | null } = $props();
+  let { chatId, duties, onchange, now, focus = null }: { chatId: string; duties: DutyCardRow[]; onchange: (duties: DutyCardRow[]) => void; now: number; focus?: string | null } = $props();
 
   /** A long list shows 10 rows and then a Show all control (owner rule c123). */
   const ROWS_SHOWN = 10;
@@ -18,7 +19,7 @@
   let opened = $state<string | null>(null);
   let allDuties = $state(false);
   let removed = $state<ReadonlySet<string>>(new Set());
-  let editing = $state<DutyRow | null>(null);
+  let editing = $state<DutyCardRow | null>(null);
   let dialogOpen = $state(false);
 
   const shown = $derived(duties.filter(duty => !removed.has(duty.duty.id)));
@@ -30,7 +31,7 @@
     if (at >= ROWS_SHOWN) allDuties = true;
   });
 
-  async function act(duty: DutyRow, change: Change) {
+  async function act(duty: DutyCardRow, change: Change) {
     busy = { id: duty.duty.id, action: change.action };
     try {
       onchange((await api.dutyAction(chatId, { duty: duty.duty.id, ...change })).duties);
@@ -45,7 +46,7 @@
   const without = (set: ReadonlySet<string>, id: string) => new Set([...set].filter(entry => entry !== id));
 
   /** Hides the duty at once and deletes it, runs and all, once the toast's Undo has gone unused. */
-  function remove(duty: DutyRow) {
+  function remove(duty: DutyCardRow) {
     const id = duty.duty.id;
     let undone = false;
     removed = new Set([...removed, id]);
@@ -62,7 +63,7 @@
     }, UNDO_MS);
   }
 
-  function edit(duty: DutyRow | null) {
+  function edit(duty: DutyCardRow | null) {
     editing = duty;
     dialogOpen = true;
   }
@@ -71,7 +72,7 @@
 {#if shown.length}
   <div class="duties">
     <ShowAllList items={shown} key={duty => duty.duty.id} noun="duties" limit={ROWS_SHOWN} bind:open={allDuties}>
-      {#snippet row(duty: DutyRow)}
+      {#snippet row(duty: DutyCardRow)}
         {@const id = duty.duty.id}
         <li class="duty" data-board-id={id}>
           <DutyCard {chatId} row={duty} {now} open={opened === id} busy={busy?.id === id ? busy.action : null}

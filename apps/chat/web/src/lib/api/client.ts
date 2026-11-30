@@ -4,7 +4,7 @@
  */
 import type {
   AgentConfig, AgentFolder, AgentHostList, AgentMemoryFolder, AgentJobList, AgentPrompt, AgentPromptOutline, AgentId, AgentSummary, BoardOp, BoardRow, BoardView, BoardWrite, CheckInPatch, CheckInView, ChatAgent, ConversationHeader, ConversationId,
-  AboutReport, ConversationPatch, ConversationSummary, DutyAction, DutyRow, ForMeItem, ForMeList, ForMeStatus, ForYouItem, HarnessEntryView, HostsReport, HostThreadFilter, ImageRef, Item, JobNode, Me, Member, MemoryInput, MemoryPage, ModelCatalog, OpenedPage, ProjectList, SearchQuery, SearchResult, SendRequest, WikiPages,
+  AboutReport, ConversationPatch, ConversationSummary, DutyAction, ForMeItem, ForMeList, ForMeStatus, ForYouItem, HarnessEntryView, HostsReport, HostThreadFilter, ImageRef, Item, JobNode, Me, Member, MemoryInput, MemoryPage, ModelCatalog, OpenedPage, ProjectList, SearchQuery, SearchResult, SendRequest, WikiPages,
   LaterItem, LaterList, LaterPatch, LaterRequest, LaterState, ReactionRequest, ReadAllRequest, ReadPoint, Room, RoomAfterRemove, RoomInput, RoomPatch, SendResult, Sidebar, StepOutputRef, ThinkingLevel, ThreadDoneRequest, TimelinePage, UsageBucket, UsageRange, UsageReport, UsageSplit, AccountsView,
 } from "./types.ts";
 import type {
@@ -13,6 +13,7 @@ import type {
 } from "./shared/skills.ts";
 import { NOTES_OPEN, type NoteCut } from "./shared/board-notes.ts";
 import type { ConsolesReport } from "./shared/consoles.ts";
+import { VIEW_CARD, type DutyCardRow } from "./shared/duty-card.ts";
 import { EVENTS_HEADER, olderMark } from "./shared/event-marks.ts";
 import type { OwnerSettings, SavedSettings } from "./shared/owner-settings.ts";
 import type { ReviewDecideBody, ReviewItem, ReviewReport, ReviewResult, ReviewUndoBody } from "./shared/skills-review.ts";
@@ -45,6 +46,8 @@ export const isSoloRoom = (id: ConversationId): boolean => id.startsWith("so_");
 const boardBase = (chat: string): string => (chat.startsWith("ag_") ? `/api/agents/${enc(chat)}` : `/api/threads/${enc(chat)}`);
 /** The board as a page reads and writes it: without its finished steps' notes (shared/board-notes.ts). */
 const boardPath = (chat: string): string => `${boardBase(chat)}/board?notes=${NOTES_OPEN}`;
+/** A chat's duties as a page reads and changes them: each row as its card draws it (shared/duty-card.ts). */
+const dutiesPath = (chat: string): string => `${boardBase(chat)}/duties?view=${VIEW_CARD}`;
 
 /**
  * How long the page waited for each call, posted in batches to POST /api/timings for the daily speed duty (server/request-log.ts). It holds
@@ -795,7 +798,8 @@ export const reads = {
   board: (chat: string): Read<BoardView> => ({ path: boardPath(chat), live: true, fed: ["board"] }),
   /** Each finished step's note as its row shows it, its first sentence, by step id; the Board page reads it when a Done fold opens. */
   boardNotes: (chat: string) => read<{ notes: Record<string, NoteCut> }>(`${boardBase(chat)}/board/notes`),
-  duties: (chat: string): Read<{ duties: DutyRow[] }> => ({ path: `${boardBase(chat)}/duties`, live: true, fed: ["duties"] }),
+  /** A chat's duties as their cards draw them, which a room also reads for the names of its d-id chips (shared/duty-card.ts). */
+  duties: (chat: string): Read<{ duties: DutyCardRow[] }> => ({ path: dutiesPath(chat), live: true, fed: ["duties"] }),
   checkIn: (chat: string) => read<CheckInView>(`${boardBase(chat)}/check-in`),
   /**
    * A chat's jobs as its board shows them, on a step's owner chip. The page keeps only that part: a job thread's time moves while it
@@ -957,7 +961,7 @@ export const api = {
     call<{ board: boolean; duties: number; runs: number; checkInMs: number | null }>("POST", `/api/threads/${enc(chat)}/import-prime`, { prime }),
   /** `result` says what a set or remove did, such as "added d3", "updated d1", "unchanged d1" or "removed d2". */
   dutyAction: (chat: string, action: DutyAction) =>
-    call<{ duties: DutyRow[]; result?: string }>("POST", `${boardBase(chat)}/duties`, action, undefined, undefined, action.action !== "run" && action.action !== "set"),
+    call<{ duties: DutyCardRow[]; result?: string }>("POST", dutiesPath(chat), action, undefined, undefined, action.action !== "run" && action.action !== "set"),
   setCheckIn: (chat: string, patch: CheckInPatch) => twice<CheckInView>("POST", `${boardBase(chat)}/check-in`, patch),
   /** Hides a board from All boards and the Board sidebar, or shows it again. */
   setBoardHidden: (chat: string, hidden: boolean) => twice<{ hidden: boolean }>("POST", `${boardBase(chat)}/board/hidden`, { hidden }),

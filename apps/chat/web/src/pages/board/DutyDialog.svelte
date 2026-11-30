@@ -1,12 +1,13 @@
 <script lang="ts">
   import { api } from "$lib/api";
-  import type { DutyInput, DutyRow } from "$lib/api/shared/duty";
+  import type { DutyInput } from "$lib/api/shared/duty";
+  import type { DutyCardRow } from "$lib/api/shared/duty-card";
   import { Button, Dialog, Field, Input, TextArea, toast } from "$lib/ui";
   import { fieldsSchedule, fieldsValid, sameSchedule, scheduleFields } from "./duty-view";
   import ScheduleEditor from "./ScheduleEditor.svelte";
 
   /** Add a duty or edit one: its name, its text, its schedule and its helper command. */
-  type Props = { open: boolean; chatId: string; duty: DutyRow | null; onchange: (duties: DutyRow[]) => void };
+  type Props = { open: boolean; chatId: string; duty: DutyCardRow | null; onchange: (duties: DutyCardRow[]) => void };
   let { open = $bindable(), chatId, duty, onchange }: Props = $props();
 
   let name = $state("");
