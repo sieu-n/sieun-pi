@@ -17,6 +17,12 @@
  * renders it in "# Project Context" and an edit reaches the next request; and the local harness store is the agent's, not the thread's.
  * A comm thread's root conversation also goes without the parts that guide coding (`commRoot`), and the root of an agent's job thread, such
  * as a duty or check-in job, reads a job's lines and corrections block in place of the chat's (`rootJobGuideline`).
+ *
+ * A new context differs from Prime's layout in one more way (`ownLast`): the lines of the base prompt that name the thread and its home, and
+ * the agent's brief, leave `preamble` and `context` and render as the `thread` and `agent-brief` sections, and the corrections lines a job's
+ * task picked leave its block for `corrections-task`. Every other section then reads the same in each thread at the home, and the request
+ * sends those first, before a cache breakpoint (`cache-shape.ts` BOX_SECTIONS, HOME_SECTIONS). A context that began with Prime's layout
+ * keeps it until its next compaction.
  */
 import { existsSync, opendirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -29,6 +35,7 @@ import { commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, parseLedger, type Ledg
 import { SessionRules } from "../../../pi-claude-rules/src/core/rules.ts";
 import { COMM_BRIEF } from "./room-post.ts";
 import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, harnessSessionOf, threadAgent, type AgentRef } from "./agent-profile.ts";
+import { BRIEF_SECTION, TASK_CORRECTIONS_SECTION, THREAD_SECTION } from "./cache-shape.ts";
 import { withFolderFiles, type ContextFile } from "./context-files.ts";
 import { goalObjective } from "./goal.ts";
 import { harnessDelivery, harnessDigest } from "./digest-worker.ts";
@@ -54,7 +61,14 @@ export const TOOLS: Record<PromptTools, { root: string[]; child: string[] }> = {
 /** Section keys in the order they render. `preamble` stays first and keeps its old key, so a thread from before keeps its order. */
 export const PRIME_SECTIONS = ["preamble", "delegation", "mcp", "guidance", "context", "skills"] as const;
 export const EXTRA_SECTIONS = ["repo-skills", "rules", "harness", "corrections", "writing"] as const;
-export type PromptKey = (typeof PRIME_SECTIONS)[number] | (typeof EXTRA_SECTIONS)[number];
+/**
+ * The sections a context laid out shared first holds beside Prime's (`ownLast`), registered after the others so a context's stored order
+ * holds them last of this extension's: the corrections lines a job's task picked, the agent's brief and the thread's lines.
+ */
+export { TASK_CORRECTIONS_SECTION };
+export const TASK_CORRECTIONS_LEAD = "[corrections] The owner's corrections this job's task calls for, which bind it like the block above.";
+export const OWN_SECTIONS = [TASK_CORRECTIONS_SECTION, BRIEF_SECTION, THREAD_SECTION] as const;
+export type PromptKey = (typeof PRIME_SECTIONS)[number] | (typeof EXTRA_SECTIONS)[number] | (typeof OWN_SECTIONS)[number];
 /**
  * Sections that keep the text a conversation first got, as Prime pins them: the chat brief (`pinnedBrief`), the corrections block and the
  * harness digest go in once per context. The others follow their files at each request: `context`, `skills`, `repo-skills`, `rules` and
@@ -113,6 +127,11 @@ export interface PrimePromptInput {
   agentBrief?: ContextFile;
   /** Leave out the parts Prime sends as messages: claude-rules, the harness digest and the corrections block. */
   primeOnly?: boolean;
+  /**
+   * Cut what differs between two threads at one home out of the shared parts and return it as parts of its own, after the others: the
+   * lines that name the thread and its home, the agent's brief (`ownLast`) and the corrections lines a job's task picked (`extraParts`).
+   */
+  ownLast?: boolean;
   /** The root conversation of a comm thread, which gets the lean parts `commParts` names. */
   comm?: boolean;
   /** Extra parts not to build, such as pinned ones a conversation already shows. */
@@ -340,9 +359,13 @@ export async function primePromptParts(input: PrimePromptInput): Promise<PromptP
     genericMcpServers: resources.mcpServers,
   };
   const full = prime.buildSystemPrompt(options);
-  const parts = splitParts(prime, options, full, tools);
-  if (input.primeOnly) return parts;
-  return [...parts, ...await extraParts(input, tools, resources, prime)];
+  const split = splitParts(prime, options, full, tools);
+  const other = { ...options, cwd: NO_THREAD, messagesPath: NO_THREAD, ...(input.depth > 0 ? { rlmParentAgent: NO_THREAD } : {}), contextFiles: input.agentBrief ? options.contextFiles.slice(0, -1) : options.contextFiles };
+  const { shared, own } = input.ownLast ? ownLast(split, splitParts(prime, other, prime.buildSystemPrompt(other), tools)) : { shared: split, own: [] };
+  if (input.primeOnly) return [...shared, ...own];
+  const extra = await extraParts(input, tools, resources, prime);
+  const isOwn = (part: PromptPart): boolean => (OWN_SECTIONS as readonly string[]).includes(part.key);
+  return [...shared, ...extra.filter(part => !isOwn(part)), ...extra.filter(isOwn), ...own];
 }
 
 /**
@@ -387,6 +410,37 @@ function splitParts(prime: PrimeModules, options: Record<string, unknown> & { sk
   return parts.map(part => part.text).join("\n\n") === full ? parts : whole;
 }
 
+/** A folder, thread file and thread name no thread has, for the second build `ownLast` reads. */
+const NO_THREAD = "<no thread>";
+
+/**
+ * `parts` for a context laid out shared sections first (`cache-shape.ts` sharedFirst), as the parts every thread at the home gets and the
+ * thread's own: the lines of `preamble` that name the thread and its home, and the agent's brief at the end of `context`, are cut out and
+ * come back as the THREAD_SECTION and BRIEF_SECTION parts. `other` is the same build for another thread in another folder with no agent
+ * brief: the lines where the two preambles differ are the thread's, and what `context` holds past the other's is the brief. So no text of
+ * Prime's is retyped here, and each cut text goes out whole. A part that does not cut this way stays as it is. Both own parts are always
+ * returned, empty when nothing was cut, so their keys hold their place in the context from its first request and a brief written later
+ * changes one section.
+ */
+function ownLast(parts: PromptPart[], other: PromptPart[]): { shared: PromptPart[]; own: PromptPart[] } {
+  const textOf = (list: PromptPart[], key: PromptKey): string => list.find(part => part.key === key)?.text ?? "";
+  const lines = textOf(parts, "preamble").split("\n");
+  const others = textOf(other, "preamble").split("\n");
+  const named = lines.length === others.length ? lines.filter((line, at) => line !== others[at]) : [];
+  const context = textOf(parts, "context");
+  const shared = textOf(other, "context");
+  const brief = context.startsWith(shared) ? context.slice(shared.length) : "";
+  const kept = parts.flatMap((part): PromptPart[] => {
+    if (part.key === "preamble" && named.length > 0) return [{ ...part, text: lines.filter((line, at) => line === others[at]).join("\n") }];
+    if (part.key === "context" && brief) return shared ? [{ ...part, text: shared }] : [];
+    return [part];
+  });
+  return { shared: kept, own: [
+    { key: BRIEF_SECTION, text: brief, source: "the agent's brief.md as Prime's builder renders a context file, cut off the end of Project Context (Prime: inside it)" },
+    { key: THREAD_SECTION, text: named.join("\n"), source: "the lines of prime-agent buildRlmPrompt that name the working directory, the thread's file and a job's parent (Prime: inside the base prompt)" },
+  ] };
+}
+
 /**
  * claude-rules for every thread, made at the first prompt so its user rules come from the HOME of that moment. Since 5ae38e2c the
  * constructor takes the home that holds the user rules; without it `startup` threw and every thread lost its rules section until 11-20.
@@ -420,8 +474,16 @@ async function extraParts(input: PrimePromptInput, tools: readonly string[], { s
   }
   // The legacy chat's corrections block, which its context hook puts in once per context.
   const ledger = input.skip?.has("corrections") ? undefined : readLedger(input.ledgerDir ?? chatDataDir(input.agentDir));
-  const corrections = ledger === undefined ? undefined : input.comm ? commLedgerPrompt(ledger) : input.depth === 0 && !input.rootJob ? ledger && ledgerPrompt(ledger, BRIEF_CORRECTIONS) : jobLedgerPrompt(ledger, input.task ?? "");
+  const whole = ledger === undefined ? undefined : input.comm ? commLedgerPrompt(ledger) : input.depth === 0 && !input.rootJob ? ledger && ledgerPrompt(ledger, BRIEF_CORRECTIONS) : jobLedgerPrompt(ledger, input.task ?? "");
+  // A job's block ends with the lines its task picked (`jobLedgerPrompt`), so the block differed between two jobs of one agent: in the 3 hours
+  // from 16:40Z on 11-29, 92 of 195 job starts wrote the whole shared block again for them (~/work/p467-prompt-slop/job/REPORT.md). In a
+  // context laid out shared first the block keeps the lines every job gets, and the picked ones follow in their own section, after the shared ones.
+  // Whether the block is a job's is read off the block, so the root of a job that runs in its own thread is cut the same way once it reads one.
+  const common = ledger !== undefined && input.ownLast && !input.comm ? jobLedgerPrompt(ledger) : undefined;
+  const picked = common === undefined || !whole ? undefined : whole === common ? "" : whole.startsWith(`${common}\n`) ? whole.slice(common.length + 1) : undefined;
+  const corrections = picked === undefined ? whole : common;
   if (corrections) out.push({ key: "corrections", text: corrections, source: "chat-corrections.ts ledgerPrompt or jobLedgerPrompt (Prime: [corrections] message)" });
+  if (picked !== undefined) out.push({ key: TASK_CORRECTIONS_SECTION, text: picked && `${TASK_CORRECTIONS_LEAD}\n${picked}`, source: "chat-corrections.ts jobLedgerPrompt: the lines the job's task picked (Prime: inside the [corrections] message)" });
   if (writing && !input.skip?.has("writing")) out.push({ key: "writing", text: writingSection(writing), source: "the unslop skill's SKILL.md without its frontmatter (Prime: only its name and description in the skills list)" });
   return out;
 }
@@ -563,6 +625,8 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     ...(at.task ? { task: at.task } : {}),
     ...(brief ? { agentBrief: brief } : {}),
     depth,
+    // A context whose base prompt still names the thread keeps Prime's layout, so its sections stay the bytes the cache holds for it.
+    ownLast: !(typeof shown.preamble === "string" && shown[THREAD_SECTION] === undefined && (!at.thread || shown.preamble.includes(at.thread.file))),
     ...(comm ? { comm, brief: COMM_BRIEF } : {}),
     ...(rootJob ? { rootJob } : {}),
     ...(depth >= (options.maxDepth ?? spawnDepthLimit()) ? { spawns: false } : {}),
@@ -652,13 +716,19 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     const asJob = !root || (firstLine(held) !== firstLine(chat) && (await threadAgent(input.read, context))?.role === "job");
     return newCorrectionsText(held, asJob ? jobLedgerPrompt(ledger) : chat);
   };
+  /** A section of OWN_SECTIONS: the lines a job's task picked stay as the context first got them, like the block they come from, and the others follow the build. */
+  const renderOwn = (key: (typeof OWN_SECTIONS)[number]) => async (input: PromptInput, context: Context): Promise<string | undefined> =>
+    key === TASK_CORRECTIONS_SECTION && input.shown[key] !== undefined ? input.shown[key] : render(key)(input, context);
   return defineExtension({
     name: "prime-prompt",
     sections: [...PRIME_SECTIONS, ...EXTRA_SECTIONS].flatMap(key => [
       section(key, render(key), { tag: false }),
       ...(UPDATED_SECTIONS.has(key) ? [section(updateSection(key), renderUpdate(key), { tag: false })] : []),
       ...(key === "corrections" ? [section(NEW_CORRECTIONS_SECTION, newCorrections, { tag: false })] : []),
-    ]),
+    ]).concat(OWN_SECTIONS.flatMap(key => [
+      section(key, renderOwn(key), { tag: false }),
+      ...(UPDATED_SECTIONS.has(key) ? [section(updateSection(key), renderUpdate(key), { tag: false })] : []),
+    ])),
     hooks: [hook(GenerationTask, {
       beforeRequest: async ({ messages }, api, context) => {
         const harness = options.thread?.harness?.();

@@ -133,9 +133,12 @@ test("a thread sends Prime's prompt, keeps it across turns, and sends only a cha
   };
 
   await ask("first");
-  const parts = await primePromptParts({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: file, depth: 0, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir });
-  assert.equal(prompts[0], parts.filter(part => part.key !== "harness").map(part => part.text).join("\n\n"), "the model gets every section but the digest, joined as pi-ai joins them");
-  assert.ok(prompts[0]!.startsWith(await primeSystemPrompt({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: file, depth: 0, bundledSkillsDir: f.bundled })));
+  // A new context is laid out shared sections first: the lines that name the thread leave Prime's base prompt for the `thread` section (shared-first.test.ts).
+  const parts = await primePromptParts({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: file, depth: 0, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir, ownLast: true });
+  assert.equal(prompts[0], parts.filter(part => part.key !== "harness" && part.text).map(part => part.text).join("\n\n"), "the model gets every section but the digest, joined as pi-ai joins them");
+  const sent = new Set(prompts[0]!.split("\n"));
+  const primeLines = (await primeSystemPrompt({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: file, depth: 0, bundledSkillsDir: f.bundled })).split("\n");
+  assert.deepEqual(primeLines.filter(line => !sent.has(line)), [], "every line of Prime's prompt reaches the model");
 
   // Unchanged files: the second turn writes no new system entry, so the cached prefix holds.
   let entries = await ask("second");
@@ -247,7 +250,7 @@ test("pi-host's threads run with it: the thread file is the conversation log, an
     const thread = await threads.create({ name: "deploy chat" });
     const { submission } = await threads.submit(thread.id, { text: "how do staging deploys run?" });
     assert.equal((await threads.wait(thread.id, submission)).status, "done");
-    assert.match(prompt, new RegExp(`Conversation log: ${threads.fileOf(thread.id)}\n`));
+    assert.match(prompt, new RegExp(`\nConversation log: ${threads.fileOf(thread.id)}(\n|$)`));
     assert.doesNotMatch(prompt, /\[harness-digest\]/);
     const users = sent.filter(message => message.role === "user").map(message => textOf(message.content));
     assert.equal(users.length, 2);
@@ -310,9 +313,9 @@ test("a thread moved to a new cwd runs its next request there: its tools, its Wo
     let entries = await all(thread.id);
     let systems = systemEntries(entries);
     assert.equal(systems.length, 2, "one patch entry, so the cached prefix up to the changed sections stays");
-    // Prime's preamble names the cwd in its "Working directory:" line, so it changes with the context section and nothing else does.
-    assert.deepEqual(Object.keys(systems[1]!).sort(), ["context", "preamble"]);
-    assert.equal(systems[1]!.preamble, before.preamble!.replace(`Working directory: ${home}\n`, `Working directory: ${project}\n`));
+    // The thread section holds Prime's "Working directory:" line, so it changes with the context section and nothing else does.
+    assert.deepEqual(Object.keys(systems[1]!).sort(), ["context", "thread"]);
+    assert.equal(systems[1]!.thread, before.thread!.replace(`Working directory: ${home}\n`, `Working directory: ${project}\n`));
     assert.equal(systems[1]!.context, `${before.context}## ${join(project, "AGENTS.md")}\n\n# Project rules\n\nCommit only your own files.\n\n\n`);
     const pwd = entries.map(entry => entry.model?.[0]).find(message => message?.role === "toolResult");
     assert.equal(textOf(pwd!.content).trim(), project, "the bash tool runs in the new cwd");
@@ -326,7 +329,7 @@ test("a thread moved to a new cwd runs its next request there: its tools, its Wo
     assert.match(prompt, /Run npm test before a commit\./);
     assert.match(prompt, /Always name the file you changed\./);
     assert.equal(systems.length, 3, "one more patch entry");
-    assert.deepEqual(Object.keys(systems[2]!).sort(), ["context", "preamble", "rules-new"]);
+    assert.deepEqual(Object.keys(systems[2]!).sort(), ["context", "rules-new", "thread"]);
     assert.match(systems[2]!["rules-new"]!, /^\[rules update\] This part, the project rules, was added to your prompt after it was sent\.\n\n[\s\S]*Always name the file you changed\./);
   } finally {
     await threads.shutdown();

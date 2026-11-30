@@ -16,6 +16,9 @@
  * 5. Encode. The payload the SDK encodes holds no frozen array, which would push V8's JSON.stringify off its fast path (`thawArrays`).
  * 6. Stable first. The sections that differ between two conversations of one agent go last, after a breakpoint of their own, so a new job
  *    reads the rest of its system prompt from an earlier job's cache (`stableFirst`, `splitSystem`).
+ * 7. Shared first. A context that holds the `thread` section sends what every thread of its kind on the box gets, then what every thread
+ *    at its home gets, each before a breakpoint, then the agent's sections and the thread's. So a new thread reads the first two from
+ *    another thread's cache, whichever agent it belongs to (`BOX_SECTIONS`, `HOME_SECTIONS`, `sharedFirst`).
  */
 import { getCurrentSystemMessage, getSystemMessageText, type Message, type Provider } from "@earendil-works/pi-ai";
 
@@ -265,22 +268,81 @@ export function thawArrays<T>(value: T): T {
  */
 export const PER_CONVERSATION_SECTIONS: ReadonlySet<string> = new Set(["guidance", "harness", "working"]);
 
-type SystemMessage = Extract<Message, { role: "system" }>;
+/**
+ * The section with the lines of Prime's base prompt that name the thread and its home: the working directory, the thread's file after
+ * "Conversation log:", and for a job the name of the thread that started it. `prime-prompt.ts` cuts them out of `preamble` for a new
+ * context and renders them here, and a leading system message that holds this key is laid out shared sections first (`sharedFirst`).
+ * A context from before keeps the lines in `preamble` and has no such key, so its requests keep the order and the bytes the cache holds
+ * for it.
+ *
+ * The lines sat at about character 2,300 of the system prompt, so no two threads shared a cached prompt past the tools: of 832 duty and
+ * check-in jobs in the 14 days to 11-29, each its own thread file, 0 read more than the tools block at their first request, and two runs
+ * of API portal's d4 started 49 s apart with every section equal but that line each wrote 60.3k tokens
+ * (~/work/p467-prompt-slop/duty-job/NOTES.md).
+ */
+export const THREAD_SECTION = "thread";
+/** The section with the agent's `brief.md`, which `prime-prompt.ts` cuts off the end of `context` for the same contexts. */
+export const BRIEF_SECTION = "agent-brief";
 
 /**
- * `messages` with the leading system message's PER_CONVERSATION_SECTIONS moved after its other sections, each text unchanged, and `stable`,
- * the prompt text of the sections before them; the same array and no `stable` when the message has none of those sections or nothing before them.
+ * The sections that read the same in every thread of one kind on the box, whatever its home or agent, and change only with a release or
+ * an edit of the unslop skill: Prime's text without the thread's lines, the chat brief of a root and the writing standard. They go
+ * first, and their breakpoint replaces the one on the tools: two requests with the same tools send the same text here, so the block is
+ * read wherever the tools were, and the tools are 9.3k tokens of it. In the 14 days to 11-30, 4,174 of 9,266 context starts read the
+ * tools from the cache and nothing after them, and for 3,633 of those another context with the same tools and this text had run on the
+ * same account within the hour (~/work/p467-thread-line/REPORT.md).
  */
-export function stableFirst(messages: readonly Message[]): { messages: readonly Message[]; stable?: string } {
+export const BOX_SECTIONS: readonly string[] = ["preamble", "delegation", "mcp", "guidance", "writing"];
+/**
+ * The sections that read the same in every thread at one home, whichever agent the thread belongs to, and follow files that change
+ * during a day: the AGENTS.md and CLAUDE.md files, the skills lists, the repo's rules and the owner's corrections. A section neither
+ * list names goes after their breakpoint, so a new section is taken as a thread's own until it is added to one.
+ */
+export const HOME_SECTIONS: readonly string[] = ["context", "skills", "repo-skills", "rules", "corrections"];
+/**
+ * The section with the corrections lines a job's task picked, which `prime-prompt.ts` cuts off the end of a job's corrections block for
+ * the same contexts, empty when the task picked none. Only a conversation that reads a job's block holds the key.
+ */
+export const TASK_CORRECTIONS_SECTION = "corrections-task";
+/**
+ * The box section that follows the task in a job's conversation: its brief lines name its own scratch folder. A job's conversation is
+ * one that holds TASK_CORRECTIONS_SECTION or its digest as the `harness` section; a chat's root has neither.
+ */
+const JOB_OWN: ReadonlySet<string> = new Set(["guidance"]);
+/** The order of the sections after the shared ones: the agent's, then the thread's, then every other in the order the context holds it. */
+const OWN_FIRST: readonly string[] = [BRIEF_SECTION, "instructions", "working", THREAD_SECTION];
+
+type Section = [key: string, text: string | null];
+type SystemMessage = Extract<Message, { role: "system" }>;
+const textOf = (head: SystemMessage, sections: Section[]): string => getSystemMessageText({ ...head, sections: Object.fromEntries(sections) } as SystemMessage);
+
+/** The sections of a context that holds THREAD_SECTION in the order they go out: the box's, the home's, the agent's, the thread's, the rest. */
+function sharedFirst(entries: Section[]): { box: Section[]; home: Section[]; own: Section[] } {
+  const job = entries.some(([key, text]) => (key === "harness" || key === TASK_CORRECTIONS_SECTION) && text !== null);
+  const pick = (keys: readonly string[]): Section[] => keys.flatMap(key => entries.filter(entry => entry[0] === key && !(job && JOB_OWN.has(key))));
+  const [box, home] = [pick(BOX_SECTIONS), pick(HOME_SECTIONS)];
+  const rest = entries.filter(entry => !box.includes(entry) && !home.includes(entry));
+  return { box, home, own: [...pick(OWN_FIRST), ...rest.filter(([key]) => !OWN_FIRST.includes(key))] };
+}
+
+/**
+ * `messages` with the leading system message's own sections moved after its shared ones, each text unchanged, and `stable`, the prompt text
+ * of the shared ones; the same array and no `stable` when the message has no own section or nothing before them. In a context from before
+ * THREAD_SECTION the shared ones are every section but PER_CONVERSATION_SECTIONS, in the order the context holds them. In a context that
+ * holds it they are BOX_SECTIONS, then HOME_SECTIONS, and `box` is the prompt text of the first, which `stable` starts with.
+ */
+export function stableFirst(messages: readonly Message[]): { messages: readonly Message[]; stable?: string; box?: string } {
   const head = messages[0];
   if (head?.role !== "system" || !head.sections) return { messages };
-  const entries = Object.entries(head.sections);
-  const own = entries.filter(([key]) => PER_CONVERSATION_SECTIONS.has(key));
-  const shared = entries.filter(([key]) => !PER_CONVERSATION_SECTIONS.has(key));
-  const stable = getSystemMessageText({ ...head, sections: Object.fromEntries(shared) } as SystemMessage);
+  const entries: Section[] = Object.entries(head.sections);
+  const laidOut = THREAD_SECTION in head.sections ? sharedFirst(entries) : undefined;
+  const shared = laidOut ? [...laidOut.box, ...laidOut.home] : entries.filter(([key]) => !PER_CONVERSATION_SECTIONS.has(key));
+  const own = laidOut ? laidOut.own : entries.filter(([key]) => PER_CONVERSATION_SECTIONS.has(key));
+  const stable = textOf(head, shared);
   if (!own.some(([, text]) => text !== null) || stable.length === 0) return { messages };
   const lead = { ...head, sections: Object.fromEntries([...shared, ...own]) } as SystemMessage;
-  return { messages: [lead, ...messages.slice(1)], stable };
+  const box = laidOut && textOf(head, laidOut.box);
+  return { messages: [lead, ...messages.slice(1)], stable, ...(box && stable.startsWith(`${box}\n\n`) ? { box } : {}) };
 }
 
 type TextBlock = { type?: string; text?: unknown; cache_control?: unknown };
@@ -288,16 +350,22 @@ type TextBlock = { type?: string; text?: unknown; cache_control?: unknown };
 /**
  * Splits an Anthropic request's system prompt block, the last `system` block, into `stable` and the rest, and puts a copy of its breakpoint on
  * `stable`. The breakpoint on pi-ai's OAuth identity line goes, since the one on `stable` caches the same prefix and more, so the request keeps
- * Anthropic's limit of 4 breakpoints: tools, `stable`, the rest and the last message. Returns the payload, changed in place, or undefined when
- * the block does not start with `stable` or has no breakpoint.
+ * Anthropic's limit of 4 breakpoints: tools, `stable`, the rest and the last message. With `box`, which `stable` starts with, `stable` goes out
+ * as two blocks, `box` and what follows it, each with the breakpoint, and the breakpoint on the tools goes, since the one on `box` caches the
+ * tools and more: `box`, `stable`, the rest and the last message. Returns the payload, changed in place, or undefined when the block does not
+ * start with `stable` or has no breakpoint.
  */
-export function splitSystem(payload: unknown, stable: string): unknown {
+export function splitSystem(payload: unknown, stable: string, box?: string): unknown {
   const system = (payload as { system?: unknown } | undefined)?.system;
   if (!Array.isArray(system) || system.length === 0) return undefined;
   const last = system.at(-1) as TextBlock;
   if (last?.type !== "text" || !last.cache_control || typeof last.text !== "string" || !last.text.startsWith(`${stable}\n\n`)) return undefined;
   for (const block of system.slice(0, -1) as TextBlock[]) delete block.cache_control;
-  system.splice(-1, 1, { type: "text", text: stable, cache_control: { ...last.cache_control } }, { ...last, text: last.text.slice(stable.length + 2) });
+  const mark = (text: string): TextBlock => ({ type: "text", text, cache_control: { ...(last.cache_control as object) } });
+  const tools = (payload as { tools?: unknown }).tools;
+  const split = box !== undefined && stable.startsWith(`${box}\n\n`);
+  if (split && Array.isArray(tools)) for (const tool of tools as { cache_control?: unknown }[]) delete tool.cache_control;
+  system.splice(-1, 1, ...(split ? [mark(box), mark(stable.slice(box.length + 2))] : [mark(stable)]), { ...last, text: last.text.slice(stable.length + 2) });
   return payload;
 }
 
@@ -309,13 +377,13 @@ type StreamOptions = { onPayload?: (payload: unknown, model: never) => unknown }
  */
 export function withCacheShape(inner: Provider, now: () => number = Date.now): Provider {
   const shape = <O extends StreamOptions>(context: { messages: Message[] }, options: O): [{ messages: Message[] }, O] => {
-    const { messages, stable } = stableFirst(foldSystem(viewableImages(context.messages), now()));
+    const { messages, stable, box } = stableFirst(foldSystem(viewableImages(context.messages), now()));
     const own = options?.onPayload;
     const onPayload = async (payload: unknown, model: never): Promise<unknown> => {
       const next = (await own?.(payload, model)) ?? undefined;
       const base = next ?? payload;
       const moved = cacheableBreakpoints(base);
-      const split = stable === undefined ? undefined : splitSystem(base, stable);
+      const split = stable === undefined ? undefined : splitSystem(base, stable, box);
       const shaped = moved ?? split ?? next;
       const sent = shaped ?? payload;
       const thawed = thawArrays(sent);

@@ -366,7 +366,8 @@ test("an agent thread gets Prime's preamble first, the brief after the AGENTS.md
     const prompt = getCurrentSystemPrompt(roots[0]!);
     assert.ok(prompt.startsWith(`${PRIME_BASE_PROMPT}\n\n`), "Prime's preamble opens the prompt");
     const brief = join(f.folder, "brief.md");
-    const [context] = (await systems(thread.id)).map(sections => sections.context);
+    // A new context holds the brief as its own section, cut off the end of Project Context, so the rest reads the same for every agent at the home.
+    const [context] = (await systems(thread.id)).map(sections => `${sections.context}${sections["agent-brief"]}`);
     assert.equal(context, `# Project Context\n\nProject-specific instructions and guidelines:\n\n## ${join(f.agentDir, "AGENTS.md")}\n\n# Rules for every fixture session\n\n1. Read the unslop skill before your first prose.\n\n\n` +
       `## ${join(f.cwd, "AGENTS.md")}\n\n# Repo rules\n\nRun npm test before a commit.\n\n\n## ${brief}\n\n# Vent\n\nYou own the vent crawler and its daily report.\n\n\n`);
 
@@ -378,7 +379,9 @@ test("an agent thread gets Prime's preamble first, the brief after the AGENTS.md
       selectedTools: ["ipython", "search_history", "chat_board", "tell_owner", "correction_add", "poteto_mode"], promptGuidelines: [...CHAT_BRIEF, `Work in poteto-mode: read ${join(f.agentDir, "skills/poteto-mode/SKILL.md")} before your first step.`],
       allowRecursion: true, rlmDepth: 0, genericMcpServers: ["aside"] });
     assert.equal(parts.map(part => part.text).join("\n\n"), built);
-    assert.ok(prompt.startsWith(built), "the thread sends Prime's builder's string, then the rules and corrections");
+    const sent = new Set(prompt.split("\n"));
+    assert.deepEqual(built.split("\n").filter(line => !sent.has(line)), [], "the thread sends every line of Prime's builder's string");
+    assert.ok(prompt.indexOf("Run npm test before a commit.") < prompt.indexOf("You own the vent crawler and its daily report."), "the brief comes after the AGENTS.md files");
 
     const [digest, input] = userTexts(roots[0]!);
     assert.match(digest!, /^\[harness-digest\]\n/);
@@ -392,25 +395,28 @@ test("an agent thread gets Prime's preamble first, the brief after the AGENTS.md
   }
 });
 
-test("a brief edit sends only the changed lines, in the context section's update, an unchanged brief sends nothing, and a child gets the brief and the agent's store", async () => {
+test("a brief edit sends only the changed lines, in the brief section's update, an unchanged brief sends nothing, and a child gets the brief and the agent's store", async () => {
   const f = fixture("edit");
   const { threads, roots, children, ask, systems } = threadsOn(f, "edit");
   try {
     const thread = await threads.create({ name: "vent" });
     await threads.docPut(thread.id, "agent.ref", f.ref);
+    // A brief of a real one's length: an update as long as the section it follows sends the section again.
+    const duties = `\n## Duties\n\n${Array.from({ length: 12 }, (_, n) => `- Duty ${n + 1}: read the crawler's report of the day and file what it shows.`).join("\n")}\n`;
+    writeFileSync(join(f.folder, "brief.md"), `# Vent\n\nYou own the vent crawler and its daily report.\n${duties}`);
     await ask(thread.id, "first");
     await ask(thread.id, "second");
     let entries = await systems(thread.id);
     assert.equal(entries.length, 1, "an unchanged brief writes no new system entry");
     assert.equal(getCurrentSystemPrompt(roots[1]!), getCurrentSystemPrompt(roots[0]!));
 
-    writeFileSync(join(f.folder, "brief.md"), "# Vent\n\nYou own the vent crawler, its daily report and its alerts.\n");
+    writeFileSync(join(f.folder, "brief.md"), `# Vent\n\nYou own the vent crawler, its daily report and its alerts.\n${duties}`);
     await ask(thread.id, "third");
     entries = await systems(thread.id);
     assert.equal(entries.length, 2);
-    assert.deepEqual(Object.keys(entries[1]!), ["context-new"], "only the context section's update changes");
-    assert.ok(entries[1]!["context-new"]!.includes(`In ${join(f.folder, "brief.md")}, under "Vent", in place of the lines that began "`), "the update names the brief and what the new lines replace");
-    assert.match(entries[1]!["context-new"]!, /":\n\nYou own the vent crawler, its daily report and its alerts\.$/);
+    assert.deepEqual(Object.keys(entries[1]!), ["agent-brief-new"], "only the brief section's update changes");
+    assert.ok(entries[1]!["agent-brief-new"]!.includes(`In ${join(f.folder, "brief.md")}, under "Vent", in place of the lines that began "`), "the update names the brief and what the new lines replace");
+    assert.match(entries[1]!["agent-brief-new"]!, /":\n\nYou own the vent crawler, its daily report and its alerts\.$/);
     const first = (messages: Message[]) => getSystemMessageText(messages[0] as Parameters<typeof getSystemMessageText>[0]);
     assert.equal(first(roots[2]!), first(roots[0]!), "the first system message, the cached prefix, is unchanged");
 
@@ -439,8 +445,8 @@ test("a thread with no agent.ref, or a bad one, keeps its own store and Prime's 
       writeFileSync(join(local, "harness_state.json"), JSON.stringify({ schema: 1, entries: { prompt: {}, memory: { own_note: { id: "own_note", kind: "memory", title: "Own note", content: "This thread's own store.", path: "general", scope: "local", version: 1, created_at: "2026-10-29T00:00:00+00:00", updated_at: "2026-10-29T00:00:00+00:00" } }, skill: {}, subagent: {} }, refinements: [] }));
       const at = roots.length;
       await ask(thread.id, "first");
-      const parts = await primePromptParts({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: threads.fileOf(thread.id), depth: 0, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir, skip: new Set(["harness"]) });
-      assert.equal(getCurrentSystemPrompt(roots[at]!), parts.map(part => part.text).join("\n\n"), "the prompt is the one a thread had before agents");
+      const parts = await primePromptParts({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: threads.fileOf(thread.id), depth: 0, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir, skip: new Set(["harness"]), ownLast: true });
+      assert.equal(getCurrentSystemPrompt(roots[at]!), parts.filter(part => part.text).map(part => part.text).join("\n\n"), "the prompt is the one a thread had before agents");
       assert.doesNotMatch(getCurrentSystemPrompt(roots[at]!), /vent crawler/);
       const [digest] = userTexts(roots[at]!);
       assert.match(digest!, /- \[local:own_note\] Own note/);

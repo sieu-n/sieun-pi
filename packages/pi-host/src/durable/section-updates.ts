@@ -199,6 +199,8 @@ const UPDATES: Readonly<Record<string, Update>> = {
   "repo-skills": skills("repo-skills", "repo skills list"),
   rules: text("rules", { name: "project rules", file: /^Contents of (\S+) \(/ }),
   writing: text("writing", { name: "writing standard" }),
+  // The agent's brief.md, which a context laid out shared first holds apart from Project Context (`cache-shape.ts` BRIEF_SECTION).
+  "agent-brief": text("agent-brief", { name: "agent brief", file: /^## (\/.+)$/ }),
 };
 export const UPDATED_SECTIONS: ReadonlySet<string> = new Set(Object.keys(UPDATES));
 
