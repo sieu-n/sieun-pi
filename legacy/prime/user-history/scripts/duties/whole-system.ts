@@ -1100,10 +1100,17 @@ export function readSmoothness(lines: readonly string[], heads: ReadonlySet<stri
   // ended. A line with no room field, an unparked line with no account, or a latest line over ROOM_FRESH_MS before `other` ended keeps the
   // old reading: an account can open to the park after a refusal, and on 10-24 01a1692f entered claude12 at 01:06:46Z, which 01a11af8's room
   // had not named at its last refusal at 00:59:54Z.
+  // An older line still settles it when the park's next refusal after `other` ended leaves the account out too, since pi-pool shut it to
+  // the park on both sides. A tree with no live model record keeps the Fable cap (registry.session_models), so on 11-30 01a2291c, waiting
+  // since 11-29, asked at 19:46:13Z and 19:50:07Z with room [] while the Opus tree pi-durable:499bf349 entered claude-virev14, whose Fable
+  // window read 100%, at 19:50:04Z, and d7 read it as passed for 59.9 min.
+  const shut = (step: (typeof ended)[number]["rooms"][number] | undefined, account: string): boolean =>
+    step?.room !== undefined && account !== step.account && !step.room.includes(account);
   const inRoom = (park: (typeof ended)[number], other: (typeof ended)[number]) => {
     const step = park.rooms.findLast(line => line.at <= other.end);
-    return step?.room === undefined || other.account === undefined || other.end - step.at > ROOM_FRESH_MS || other.account === step.account ||
-      step.room.includes(other.account);
+    if (step?.room === undefined || other.account === undefined) return true;
+    if (other.end - step.at <= ROOM_FRESH_MS) return !shut(step, other.account);
+    return !(shut(step, other.account) && shut(park.rooms.find(line => line.at > other.end), other.account));
   };
   const overtaken = ended.filter(park => park.end >= from && park.end < to).map(park => {
     if (park.served) return { session: park.session, minutes: 0, end: park.end };
