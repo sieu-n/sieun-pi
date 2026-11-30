@@ -24,7 +24,7 @@ import {
   HARNESS_DIGEST_DELTA_SUFFIX, HARNESS_DIGEST_PREFIX, HARNESS_DIGEST_SUFFIX, harnessDigestFingerprint, harnessDigestQueryTerms, harnessEntryMalformation,
   loadHarnessState, mergeHarnessStates, scoreHarnessEntries, type HarnessEntry, type HarnessQueryTerms, type HarnessState, type RefinementKind,
 } from "./vendor/prime-harness.ts";
-import { changedMemory, countMemory, getMemory, listMemory, memoryRevision, recentMemory, searchMemory } from "../../../pi-harness/src/core/memory-store.ts";
+import { countMemory, getMemory, listMemory, memoryRevision, memoryTerms, recentMemory, searchMemory } from "../../../pi-harness/src/core/memory-store.ts";
 
 /** One digest the conversation got: Prime's digest message content (`text`) and details, and the entry it was sent after. */
 export type DigestDelivery = {
@@ -126,8 +126,9 @@ export function digestQueryTerms(input: readonly string[], recent: readonly stri
  * Prime's `_nextHarnessDigestMessage`: the full digest for a context with none, nothing when the newest one has the state's fingerprint,
  * else an update with the change (or the full digest when the change has no line). `delivered` are the deliveries in context, oldest first.
  *
- * In an agent's thread (`memory` set) each later input also brings up to `TURN_RECALL_ENTRIES` memory entries that match it and that no
- * delivery in the context holds yet, and every shown entry changed since the last delivery, in an update of their own lines.
+ * In an agent's thread (`memory` set) each later input also brings the memory entries that match its own words (`turnRecall`), in an update
+ * of their own lines, and an input that matches none brings no update. Such an update leaves out Prime's refinement log and totals line
+ * (`storeDelta`), so a store change that shows no entry line sends nothing.
  */
 export function nextDelivery(input: {
   state: HarnessState; flags: DigestFlags; input: readonly string[]; recent: readonly string[]; delivered: readonly DigestDelivery[]; after: number; now: number;
@@ -141,29 +142,33 @@ export function nextDelivery(input: {
   const stateFingerprint = harnessDigestFingerprint(input.state, input.flags);
   const latest = input.delivered.at(-1);
   const memory = input.agent && input.memoryDir ? { dir: input.memoryDir, query: memoryQuery(input.input, input.recent, input.goal) } : undefined;
-  const recall = memory && latest ? turnRecall(memory, input.delivered) : [];
+  const recall = memory && latest ? turnRecall(memory.dir, input.input, input.delivered) : [];
   // Ranking a large store takes most of a second, so a fresh context skips it; Prime renders first and compares after, with the same result.
   if (latest?.stateFingerprint === stateFingerprint && !recall.length) return undefined;
+  const deliveredTexts = input.delivered.map(delivery => delivery.text);
+  const delta = !latest || latest.stateFingerprint === stateFingerprint ? undefined
+    : memory ? storeDelta(input.state, deliveredTexts, latest.at, memory.dir) : formatHarnessDigestDelta(input.state, deliveredTexts, latest.at);
+  if (delta === "" && !recall.length) return undefined;
   const digest = formatDigest(input.state, { ...input.flags, queryTerms: digestQueryTerms(input.input, input.recent, input.goal) }, input.agent, memory);
   const full = HARNESS_DIGEST_PREFIX + digest + HARNESS_DIGEST_SUFFIX;
   if (!latest) return { after: input.after, at: input.now, text: full, digest, stateFingerprint };
-  const deliveredTexts = input.delivered.map(delivery => delivery.text);
-  const delta = latest.stateFingerprint === stateFingerprint ? undefined
-    : memory ? storeDelta(input.state, deliveredTexts, latest.at, memory.dir) : formatHarnessDigestDelta(input.state, deliveredTexts, latest.at);
   if (delta === undefined && latest.stateFingerprint !== stateFingerprint) return { after: input.after, at: input.now, text: full, digest, stateFingerprint, stacked: true };
   const recallText = recall.length ? [`Agent ${input.agent}'s memory entries that match this input:`, ...recall.map(agentLine)].join("\n") : "";
   const text = HARNESS_DIGEST_DELTA_PREFIX + [recallText, delta ?? ""].filter(Boolean).join("\n\n") + HARNESS_DIGEST_DELTA_SUFFIX;
   return { after: input.after, at: input.now, text, digest, stateFingerprint, stacked: true };
 }
 
-const AGENT_LINE_ID = /^- \[agent:([^\]]+)\] /gm;
+const AGENT_LINE = /^- \[agent:([^\]]+)\] .*$/gm;
 const LOCAL_LINE_ID = /^- \[local:([^\]]+)\] /gm;
 
 /**
  * Prime's delta for an agent's thread, whose local memory lives in `memory.sqlite` and not in the state. A `[local:<id>]` line an earlier
- * digest showed, from before the store moved, reads its entry from the store, so a moved entry is not listed as removed, and the totals
- * count the store's memory. On 11-26 the move on metal listed about 50 moved entries as "removed ... Stop following it" and read memory 751
- * where agent factory's store held 926 more.
+ * digest showed, from before the store moved, reads its entry from the store, so a moved entry is not listed as removed. On 11-26 the
+ * move on metal listed about 50 moved entries as "removed ... Stop following it".
+ *
+ * The delta keeps Prime's "Added or changed" and "Removed" lists and drops its "New refinements" log and "Totals now" line: they name no
+ * entry the thread can use, and a refine run by any thread of the agent put them before the next input of every one of its threads (8 of
+ * 49 updates of three work threads on 11-30, ~/work/p467-prompt-slop/work/precision/precision.json). Empty when only those changed.
  */
 function storeDelta(state: HarnessState, delivered: readonly string[], since: number, dir: string): string | undefined {
   const memory = { ...state.entries.memory };
@@ -174,17 +179,43 @@ function storeDelta(state: HarnessState, delivered: readonly string[], since: nu
     if (entry) memory[memory[id] ? `local:${id}` : id] = { ...entry, scope: "local" } as unknown as HarnessEntry;
   }
   const delta = formatHarnessDigestDelta({ ...state, entries: { ...state.entries, memory } }, delivered, since);
-  const total = Object.values(state.entries.memory).filter(entry => entry.scope !== "local").length + countMemory(dir);
-  return delta?.replace(/^(Totals now: .*\bmemory )\d+/m, `$1${total}`);
+  return delta?.split("\n\n").filter(block => !block.startsWith("New refinements:") && !block.startsWith("Totals now:")).join("\n\n");
 }
 
-/** The memory entries the next input should bring: the best matches no delivery shows yet, then shown entries changed since the last one. */
-function turnRecall(memory: AgentMemory, delivered: readonly DigestDelivery[]): HarnessEntry[] {
-  const shown = new Set(delivered.flatMap(delivery => [...delivery.text.matchAll(AGENT_LINE_ID)].map(match => match[1]!)));
-  const since = new Date(delivered.at(-1)!.at).toISOString();
-  const fresh = rankMemory(memory.dir, memory.query, TURN_RECALL_ENTRIES + shown.size).filter(entry => !shown.has(entry.id)).slice(0, TURN_RECALL_ENTRIES);
-  const changed = changedMemory(memory.dir, since).filter(entry => shown.has(entry.id));
-  return [...fresh, ...changed];
+/** The sections apps/chat puts under a room post (group-rooms.ts `envelope`, pins.ts), and an input's header line with the notes under it. */
+const CONTEXT_HEAD = /\n\((?:thread so far|channel before this post|pinned in this room)\)\n/u;
+const ENVELOPE_HEAD = /^\[[^\n]*\]\n(?:\([^\n]*\)\n)*/u;
+
+/**
+ * An input's own words: without its header line, such as `[agent-message from sibling:vent]` or `[#room · post 4 from You (owner) · hops 0]`,
+ * and without the earlier posts of the thread and the pins under a room post. Those words are in most inputs, so they matched entries on
+ * how to send an agent message or on the sender, whatever the message said.
+ */
+export function ownWords(text: string): string {
+  return text.split(CONTEXT_HEAD)[0]!.replace(ENVELOPE_HEAD, "");
+}
+
+/**
+ * The memory entries the next input brings: at most `TURN_RECALL_ENTRIES`, best first, that match the input's own words at or above
+ * `RECALL_FLOOR`, hold two of its terms, and whose line the context does not hold as it reads now. An entry a delivery already showed
+ * comes again only when its text changed since and a later input matches it. Before 11-30 every input brought the 8 best matches not
+ * yet shown, ranked with the last four messages and with no floor, and every shown entry whose `updated_at` moved: vent's work thread
+ * got `mocks_live_only_in_vent` five times in 58 minutes, once with the same text.
+ */
+function turnRecall(dir: string, input: readonly string[], delivered: readonly DigestDelivery[]): HarnessEntry[] {
+  const text = ownWords(input.join("\n"));
+  const terms = new Set(memoryTerms(text));
+  if (terms.size < 2) return [];
+  const held = new Map(delivered.flatMap(delivery => [...delivery.text.matchAll(AGENT_LINE)].map(match => [match[1]!, match[0]] as const)));
+  // One shared word is no match: "sure" brought three owner rules and "status?" five entries on page status from agent factory's store.
+  const sharesTwo = (entry: HarnessEntry): boolean =>
+    [...new Set(memoryTerms(`${entry.id.replaceAll("_", " ")} ${entry.title} ${entry.content}`))].filter(term => terms.has(term)).length >= 2;
+  const floor = RECALL_FLOOR * Math.sqrt(terms.size) * Math.log(1 + countMemory(dir));
+  return searchMemory(dir, text, TURN_RECALL_ENTRIES + held.size)
+    .filter(hit => -hit.score >= floor)
+    .map(hit => hit.entry)
+    .filter(entry => held.get(entry.id) !== agentLine(entry) && sharesTwo(entry))
+    .slice(0, TURN_RECALL_ENTRIES);
 }
 
 /**
@@ -212,8 +243,17 @@ export function agentScopeLines(agent: string): [string, string] {
  * ~/work/agent-memory-scale (11-26), the right entry was in the top 40 for 25 of 30 at 10,000 entries and 23 of 30 at 50,000.
  */
 const AGENT_BLOCK_ENTRIES = 40;
-/** Each later input adds up to this many entries that match it and that the context has not shown yet (`nextDelivery`). */
+/** Each later input adds at most this many entries (`turnRecall`). */
 const TURN_RECALL_ENTRIES = 8;
+/**
+ * The least match an entry needs to ride on an input: its BM25 score against the input's own words (`searchMemory`), divided by the square
+ * root of the count of the input's distinct terms, since a longer input scores every entry higher, and by the log of the store's size,
+ * since BM25 weighs a rare word by it. Set from a hand read of 30 real inputs of six agents on 11-30 (stores of 92 to 1,055 entries;
+ * ~/work/p467-prompt-slop/memory-match/labels.json). The 65 entries on the input's topic scored a median of 0.81 (middle half 0.58 to
+ * 0.98), and 440 of the 448 off topic scored under 0.8. At 0.8, 43 entries pass and 33 are on topic (77%); at 0.7, 66 pass and 43 are
+ * (65%); at 0.9, 27 pass and 24 are (89%). With no floor 13 of the 242 entries sent were (5%).
+ */
+const RECALL_FLOOR = 0.8;
 const AGENT_BLOCK_CONTENT = 600;
 const AGENT_KINDS: readonly RefinementKind[] = ["prompt", "memory", "skill", "subagent"];
 

@@ -23,7 +23,7 @@ import { roomIdNote } from "../../src/durable/room-post.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { HARNESS_DIGEST_DELTA_PREFIX, HARNESS_DIGEST_DELTA_SUFFIX, HARNESS_DIGEST_PREFIX, HARNESS_DIGEST_SUFFIX } from "../../src/durable/vendor/prime-harness.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
-import { countMemory, deleteMemory, getMemory } from "../../../pi-harness/src/core/memory-store.ts";
+import { countMemory, deleteMemory, getMemory, putMemory } from "../../../pi-harness/src/core/memory-store.ts";
 import { migrateMemory } from "../../../pi-harness/src/core/store.ts";
 
 const fixture = join(import.meta.dirname, "../fixtures/prime-harness");
@@ -70,7 +70,7 @@ test("an agent's auto-refine review gets its local entries nearest the conversat
   assert.ok(!nearestLocal(state, ["release"], 10).includes("memory:release_global"));
 });
 
-test("after an agent's memory moves into memory.sqlite, an update lists no moved entry as removed and its totals count the store", async () => {
+test("after an agent's memory moves into memory.sqlite, an update lists no moved entry as removed, and it carries no refinement log or totals", async () => {
   const s = stores("moved");
   const flags = digestFlags(PRIME_TOOLS, [{ name: "refine" }]);
   // The digest an older pi-host sent, with the agent's memory still in its harness_state.json.
@@ -91,7 +91,8 @@ test("after an agent's memory moves into memory.sqlite, an update lists no moved
   assert.doesNotMatch(update.text, /removed \[local:/, "a moved entry is not removed");
   assert.ok(update.text.startsWith(HARNESS_DIGEST_DELTA_PREFIX), update.text);
   assert.match(update.text, /- removed \[global:staging_deploys\]/, "a global entry that went is still removed");
-  assert.equal(/Totals now: .*\bmemory (\d+)/.exec(update.text)?.[1], String(globals + 2), "the global memories and the store's two");
+  assert.ok(globals >= 1);
+  assert.doesNotMatch(update.text, /New refinements:|Totals now:/, "an agent's update names entries only");
 
   // An entry deleted from the store after the move is still reported removed.
   deleteMemory(s.local, [shown.find(id => getMemory(s.local, id!))!]);
@@ -100,6 +101,91 @@ test("after an agent's memory moves into memory.sqlite, an update lists no moved
     agent: "test agent", memoryDir: s.local,
   });
   assert.match(after2?.text ?? "", /removed \[local:/);
+});
+
+/**
+ * An agent's store of 60 entries on unrelated subjects and three the cases ask about, and the digest a context of that agent starts with.
+ * FTS5's BM25 gives a word a weight by how few entries hold it, so a store of three entries scores every match near zero.
+ */
+function agentStore(name: string) {
+  const local = join(dir, name, "harness");
+  const at = "2026-11-29T00:00:00.000Z";
+  const entry = (id: string, title: string, content: string, updated_at = at) => ({
+    id, kind: "memory" as const, title, content, path: "general", scope: "local" as const, reference: {}, arguments: {}, metadata: {}, source: "test", created_at: at, updated_at, version: 1,
+  });
+  const subjects = ["harbor", "orchard", "quarry", "lantern", "meadow", "glacier", "violin", "saddle", "anchor", "kettle", "pepper", "ribbon"];
+  putMemory(local, [
+    ...Array.from({ length: 60 }, (_, i) => entry(`filler_${i}`, `The ${subjects[i % 12]} ledger number ${i}`,
+      `The ${subjects[i % 12]} ${subjects[(i + 5) % 12]} report is filed on the agent message board for the owner post each week, batch ${i}.`)),
+    entry("geonode_terms", "GeoNode plan terms: 250 GB a month, top-up 50 GB for $38.50", "The GeoNode proxy plan holds 250 GB a month. A top-up buys 50 GB for $38.50, and past 0 GB the proxy answers 466."),
+    entry("sibling_send", "agent_message.send to a sibling needs its exact session name", "A message from a sibling agent is answered with agent_message.send and receiver_role sibling."),
+    entry("release_chat", "Release apps chat with the release script", "Run node scripts/release-apps-chat.mjs with the sha, detached."),
+  ]);
+  const state = { schema: 1, entries: { prompt: {}, memory: {}, skill: {}, subagent: {} }, refinements: [] as { id: string; trigger: string; changes: string[]; evidence: string; outcome: string; created_at: string }[] };
+  const flags = digestFlags(PRIME_TOOLS, [{ name: "refine" }]);
+  const next = (input: string, delivered: DigestDelivery[], from = state) =>
+    nextDelivery({ state: from, flags, input: [input], recent: ["the harbor ledger and the orchard report"], delivered, after: 5, now: Date.parse(at) + 60_000, agent: "test agent", memoryDir: local });
+  const first = nextDelivery({ state, flags, input: ["hello"], recent: [], delivered: [], after: 0, now: Date.parse(at), agent: "test agent", memoryDir: local });
+  assert.ok(first);
+  assert.ok(first.text.startsWith(HARNESS_DIGEST_PREFIX));
+  const sent = (update: DigestDelivery | undefined) => [...(update?.text ?? "").matchAll(/^- \[agent:([^\]]+)\] /gm)].map(match => match[1]);
+  return { local, state, entry, next, first, sent };
+}
+
+test("an input brings only the agent's memory entries that match its own words, and none when nothing matches", () => {
+  const s = agentStore("match");
+  assert.ok(!s.first.text.includes("[agent:geonode_terms]"), "the first digest shows 40 of the 63 entries, not this one");
+
+  const update = s.next("Turn on the GeoNode top-up so reads go on past 250 GB? It buys 50 GB for $38.50.", [s.first]);
+  assert.deepEqual(s.sent(update), ["geonode_terms"], "the one entry on the input's subject, with no fill up to a count");
+  assert.ok(update);
+  assert.ok(update.text.startsWith(`${HARNESS_DIGEST_DELTA_PREFIX}Agent test agent's memory entries that match this input:\n- [agent:geonode_terms] `));
+  assert.doesNotMatch(update.text, /New refinements:|Totals now:/);
+
+  // A context that holds no entry line, so only the match decides. One shared word is no match, however rare the word.
+  const bare = [{ ...s.first, text: "[harness-digest]" }];
+  assert.deepEqual(s.sent(s.next("Is the release script for apps chat detached?", bare)), ["release_chat"]);
+  assert.equal(s.next("release?", bare), undefined, "a one-word input");
+  assert.equal(s.next("release umbrella", bare), undefined, "an entry that holds one of the input's two words");
+  assert.equal(s.next("sure", bare), undefined);
+  assert.equal(s.next("The violet umbrella arrived yesterday afternoon.", [s.first]), undefined, "words no entry holds");
+  assert.equal(s.next("What is filed for the owner each week?", [s.first]), undefined, "words most entries hold score under the floor");
+
+  // The header of an agent message and the earlier posts under a room post are not the input's own words.
+  const header = "[agent-message from sibling:release bot (01a1164b, a Prime session); answer with agent_message.send(text, receiver_role=\"sibling\")]\n\n";
+  assert.equal(s.next(`${header}The violet umbrella arrived yesterday afternoon.`, [s.first]), undefined, "the header's words match the sibling entry, and it is not sent");
+  const post = "[#cost · post 9 from You (owner) · hops 0]\n(a reply in the thread of post 4; your answer goes in that thread)\n\nlooks fine to me\n\n(thread so far)\n4 You: GeoNode top-up 50 GB for $38.50 past 250 GB?\n\n(pinned in this room)\n2 You: GeoNode plan 250 GB";
+  assert.equal(s.next(post, [s.first]), undefined, "the thread's earlier posts and the pins bring nothing");
+  assert.deepEqual(s.sent(s.next(`${header}GeoNode top-up: 50 GB for $38.50 once the 250 GB plan runs out.`, [s.first])), ["geonode_terms"]);
+});
+
+test("an entry the context holds is not sent again until its text changes and an input matches it", () => {
+  const s = agentStore("held");
+  const ask = "Turn on the GeoNode top-up so reads go on past 250 GB? It buys 50 GB for $38.50.";
+  const update = s.next(ask, [s.first]);
+  assert.deepEqual(s.sent(update), ["geonode_terms"]);
+  assert.equal(s.next(ask, [s.first, update!]), undefined, "the context holds the line");
+
+  // A write that moves updated_at and leaves the line as it reads sends nothing; the old code sent every such entry again.
+  putMemory(s.local, [{ ...getMemory(s.local, "geonode_terms")!, updated_at: "2026-11-30T00:00:00.000Z" }]);
+  assert.equal(s.next(ask, [s.first, update!]), undefined);
+
+  putMemory(s.local, [s.entry("geonode_terms", "GeoNode plan terms: 500 GB a month since 12-01, top-up 50 GB for $38.50", "The GeoNode proxy plan holds 500 GB a month. A top-up buys 50 GB for $38.50.", "2026-11-30T01:00:00.000Z")]);
+  assert.equal(s.next("The violet umbrella arrived yesterday afternoon.", [s.first, update!]), undefined, "a changed entry waits for an input on its subject");
+  const again = s.next(ask, [s.first, update!]);
+  assert.deepEqual(s.sent(again), ["geonode_terms"]);
+  assert.match(again!.text, /500 GB a month since 12-01/);
+  assert.equal(s.next(ask, [s.first, update!, again!]), undefined, "the newest line the context holds is the one compared");
+});
+
+test("a refine run alone puts no update before an agent's next input", () => {
+  const s = agentStore("refined");
+  const refined = { ...s.state, refinements: [{ id: "refine_1", trigger: "Add one memory", changes: ["create memory:geonode_terms"], evidence: "test", outcome: "Kept", created_at: "2026-11-29T00:00:30.000Z" }] };
+  assert.equal(s.next("The violet umbrella arrived yesterday afternoon.", [s.first], refined), undefined, "only the refinement log and the totals changed");
+  const update = s.next("Turn on the GeoNode top-up so reads go on past 250 GB? It buys 50 GB for $38.50.", [s.first], refined);
+  assert.deepEqual(s.sent(update), ["geonode_terms"]);
+  assert.doesNotMatch(update!.text, /New refinements:|Totals now:|refine_1/);
+  assert.ok(update!.text.endsWith(HARNESS_DIGEST_DELTA_SUFFIX));
 });
 
 test("the digest and its update are Prime's own bytes for the same global and local entries", () => {
