@@ -730,13 +730,17 @@ export const CHECKS: readonly Check[] = [
     }
     // `-path` turns a skill off and `!glob` hides a pattern, so either one naming a folder that is gone changes nothing today and keeps the owner's
     // choice if the folder comes back (10-15: nine `-` entries for poteto skills the pack had removed). Only a `+path` or plain path must exist.
+    // Prime resolves a relative plain or `+` entry against ~/.prime/agent (docs/settings.md, Resources), so sieun-pi config/settings.shared.json's
+    // `../../Documents/Github/auto-sns-agent/...` entries load on both hosts; read against the release skills folder they failed on 11-29 and 11-30.
     const settings = JSON.parse(await deps.readFile(paths(deps).settings)) as { skills?: string[] };
+    const agentDir = dirname(paths(deps).settings);
     const stale: string[] = [];
     let offForGone = 0;
     for (const raw of settings.skills ?? []) {
       if (raw.startsWith("!")) continue;
       const entry = raw.replace(/^[-+]/, "");
-      const full = entry.startsWith("/") ? entry : entry.startsWith("~/") ? join(deps.home, entry.slice(2)) : join(releaseSkills, entry);
+      const base = raw.startsWith("-") ? releaseSkills : agentDir;
+      const full = entry.startsWith("/") ? entry : entry.startsWith("~/") ? join(deps.home, entry.slice(2)) : join(base, entry);
       if (await deps.exists(full)) continue;
       if (raw.startsWith("-")) offForGone++;
       else stale.push(raw);

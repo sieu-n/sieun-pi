@@ -54,6 +54,17 @@ test("aside_tabs is off, with no fix, when the owner's Aside has no open window"
   }
 });
 
+// 11-30 d1: the shared settings' `../../Documents/Github/...` skill entries load from ~/.prime/agent, but the check read them from the release folder.
+test("skill_files resolves a relative settings skill entry against ~/.prime/agent, as Prime does", async () => {
+  const entry = "../../Documents/Github/auto-sns-agent/.agents/skills/workflows/virev-design";
+  const outcome = await CHECKS.find(check => check.id === "skill_files")!.run({
+    ...deps("linux"),
+    readFile: async () => JSON.stringify({ skills: [entry, "-gone-skill"] }),
+    exists: async path => path === "/home/sieun/Documents/Github/auto-sns-agent/.agents/skills/workflows/virev-design",
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+});
+
 const modelPolicy = CHECKS.find(check => check.id === "model_policy")!;
 const MODEL_LIST = "provider      model                       context  max-out  thinking  images\nanthropic     claude-fable-5              500K     128K     yes       yes\n";
 const policyDeps = (answer: ExecResult, calls: { args: readonly string[]; timeoutMs: number }[]): Deps => ({
