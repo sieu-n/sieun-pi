@@ -255,6 +255,14 @@ def explain(message: str, sent: str | None = None) -> str | None:
             f"`{m.group(1)}` was declared by an earlier unwrapped call. Use run(code) with the default wrap=True, "
             "or a new name. Keep values across calls with `globalThis.name = value`."
         )
+    if "intercepts pointer events" in message or ("Timeout" in message and "element is not visible" in message):
+        return (
+            "Playwright found the element but could not reach it: another layer covers it, such as an app rail that "
+            "opened over the page, or it has no box. Click it in the page with "
+            "`await page.evaluate(() => document.querySelector(sel).click())`, or move the pointer off the cover "
+            "and use `page.mouse.move(x, y)` at the center of its `boundingBox()` for a hover. Pass a short "
+            "`{ timeout: 5000 }` so a retry costs seconds, not the default 30 s."
+        )
     return None
 
 

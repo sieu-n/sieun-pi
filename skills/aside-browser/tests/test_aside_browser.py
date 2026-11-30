@@ -158,6 +158,17 @@ class ExplainTests(unittest.TestCase):
     def test_redeclared(self):
         self.assertIn("globalThis", ab.explain(LIVE_REDECLARED))
 
+    def test_covered_element_points_at_an_in_page_click(self):
+        covered = (
+            "locator.hover: Timeout 30000ms exceeded.\n  - <nav aria-label=\"API\"> from <aside data-testid=\"app-sidebar\"> "
+            "subtree intercepts pointer events"
+        )
+        hidden = "page.click: Timeout 30000ms exceeded.\n    2 × waiting for element to be visible, enabled and stable\n      - element is not visible"
+        for message in (covered, hidden):
+            hint = ab.explain(message)
+            self.assertIn("page.evaluate", hint)
+            self.assertIn("page.mouse.move", hint)
+
     def test_name_from_an_earlier_call_points_to_global_this(self):
         hint = ab.explain("Error: ReferenceError: 'p' is not defined\n    at <anonymous> (repl.js:1:30)\n")
         self.assertIn("globalThis.p = value", hint)
