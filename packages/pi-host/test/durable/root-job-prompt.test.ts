@@ -232,4 +232,14 @@ test("a child conversation is told its depth, and one at the depth where the ker
   assert.deepEqual([running.depth, running.spawns], [1, undefined]);
   const later = conversationPromptInput(options, { conversationId: 9 as never, cwd: f.cwd, thread, shown: { preamble: grandText.preamble } });
   assert.deepEqual([later.depth, later.spawns], [2, false], "a later request reads the depth from the prompt it shows");
+
+  // The "spawned by" line names the job that spawned a job of a job, and a context keeps the name its base prompt gives.
+  const whole = (parts: Record<string, string>) => Object.values(parts).join("\n");
+  assert.match(whole(grandText), /You are a child agent spawned by keeper\. /, "with no job named, the thread");
+  const named = conversationPromptInput(options, { conversationId: 9 as never, cwd: f.cwd, thread, depth: 2, spawnedBy: "census" });
+  assert.match(whole(await text(named)), /You are a child agent spawned by census\. /);
+  assert.equal((await text(named)).guidance, grandText.guidance, "the job lines still name the thread, the chat it works for");
+  const stated = "You are a child agent spawned by keeper. Task prompts are labeled `[task from parent]`.";
+  assert.equal(conversationPromptInput(options, { conversationId: 9 as never, cwd: f.cwd, thread, spawnedBy: "census", shown: { preamble: `Recursive agent depth: 2\n${stated}` } }).spawnedBy, "keeper");
+  assert.equal(conversationPromptInput(options, { conversationId: 9 as never, cwd: f.cwd, thread, shown: { preamble: "Recursive agent depth: 2", thread: "You are a child agent spawned by census. Task prompts are labeled `[task from parent]`." } }).spawnedBy, "census");
 });

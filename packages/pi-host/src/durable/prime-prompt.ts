@@ -39,6 +39,7 @@ import { BRIEF_SECTION, TASK_CORRECTIONS_SECTION, THREAD_SECTION } from "./cache
 import { withFolderFiles, type ContextFile } from "./context-files.ts";
 import { goalObjective } from "./goal.ts";
 import { harnessDelivery, harnessDigest } from "./digest-worker.ts";
+import { RlmChildDoc } from "./children.ts";
 import { contextSummary } from "./context-summary.ts";
 import { digestFlags, HarnessDigestDoc, keptDeliveries, queryText, withDigests } from "./prime-harness.ts";
 import { follower, UPDATED_SECTIONS, updateSection } from "./section-updates.ts";
@@ -110,6 +111,8 @@ export interface PrimePromptInput {
   rootJob?: boolean;
   /** The chat's name: a child's "spawned by" line and its job_reply guideline. */
   parentName?: string;
+  /** The conversation that spawned a child, for its "spawned by" line where that is a job and not the thread: a job of a job names the job. */
+  spawnedBy?: string;
   /** The session a child's job_reply guideline names for its scratch folder. */
   session?: string;
   tools?: PromptTools;
@@ -355,7 +358,7 @@ export async function primePromptParts(input: PrimePromptInput): Promise<PromptP
     promptGuidelines: guidelines(input),
     allowRecursion: input.spawns ?? true,
     rlmDepth: input.depth,
-    ...(input.depth > 0 ? { rlmParentAgent: input.parentName || undefined } : {}),
+    ...(input.depth > 0 ? { rlmParentAgent: input.spawnedBy || input.parentName || undefined } : {}),
     genericMcpServers: resources.mcpServers,
   };
   const full = prime.buildSystemPrompt(options);
@@ -572,13 +575,28 @@ function statedDepth(preamble: unknown): number | undefined {
   return stated === undefined ? undefined : Number(stated);
 }
 
-/** How deep a conversation sits under its thread's root, counted over each conversation's owner as the kernel counts it (`rlm.ts` depthOf). */
-async function conversationDepth(harness: Harness, conversationId: ConversationId, context: Context): Promise<number> {
-  return harness.commit(async tx => {
-    let depth = 0;
-    for (let at: ConversationId | undefined = conversationId; at !== undefined && at !== ROOT_CONVERSATION_ID && depth < 64; at = (await tx.conversation(at))?.owner?.conversationId) depth++;
-    return depth;
+/** The name a base prompt gives in Prime's "spawned by" line, in `preamble` or, in a context laid out shared sections first, in `thread`. */
+function statedSpawner(shown: Partial<Record<string, unknown>>): string | undefined {
+  for (const text of [shown.preamble, shown.thread]) {
+    const stated = typeof text === "string" ? /^You are a child agent spawned by (.+)\. Task prompts are labeled /m.exec(text)?.[1] : undefined;
+    if (stated !== undefined) return stated;
+  }
+  return undefined;
+}
+
+/**
+ * Where a child conversation sits under its thread's root: how deep, counted over each conversation's owner as the kernel counts it
+ * (`rlm.ts` depthOf), and the name of the job that spawned it, undefined for a job of the root, which the thread spawned.
+ */
+async function conversationPlace(harness: Harness, conversationId: ConversationId, context: Context): Promise<{ depth: number; spawnedBy?: string }> {
+  const { depth, owner } = await harness.commit(async tx => {
+    const owner = (await tx.conversation(conversationId))?.owner?.conversationId;
+    let depth = 1;
+    for (let at = owner; at !== undefined && at !== ROOT_CONVERSATION_ID && depth < 64; at = (await tx.conversation(at))?.owner?.conversationId) depth++;
+    return { depth, owner };
   }, context);
+  const spawnedBy = owner === undefined || owner === ROOT_CONVERSATION_ID ? undefined : (await harness.snapshot(RlmChildDoc, owner, context))?.name;
+  return { depth, ...(spawnedBy ? { spawnedBy } : {}) };
 }
 
 /** Where one conversation of a thread sits: what `conversationPromptInput` reads to build its prompt. */
@@ -593,8 +611,10 @@ export interface PromptAt {
   query?: string;
   /** A job's task, which picks the brief-dependent lines of its corrections block. */
   task?: string;
-  /** How deep a child conversation sits under the root (`conversationDepth`); default 1, a job of the root. */
+  /** How deep a child conversation sits under the root (`conversationPlace`); default 1, a job of the root. */
   depth?: number;
+  /** The job that spawned a child conversation, when the root did not (`conversationPlace`). */
+  spawnedBy?: string;
   /** The sections the conversation already shows; a pinned one keeps that text and is not built. */
   shown?: Partial<Record<string, unknown>>;
   /** Build the harness digest of a root conversation too, which a thread sends as a message before each turn's input rather than as a section. */
@@ -612,6 +632,8 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
   const depth = at.conversationId === ROOT_CONVERSATION_ID ? 0 : statedDepth(at.shown?.preamble) ?? at.depth ?? 1;
   const comm = depth === 0 && at.agent?.role === "comm";
   const rootJob = depth === 0 && at.agent?.role === "job";
+  // Like the depth, the name a context's base prompt already gives stays.
+  const spawnedBy = depth === 0 ? undefined : statedSpawner(at.shown ?? {}) ?? at.spawnedBy;
   const brief = at.agent && briefFile(at.agent);
   const harnessDir = at.thread ? conversationHarnessDir(at.thread, at.conversationId, at.agent) : at.agent && agentHarnessDir(at.agent);
   const shown = at.shown ?? {};
@@ -629,6 +651,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     ownLast: !(typeof shown.preamble === "string" && shown[THREAD_SECTION] === undefined && (!at.thread || shown.preamble.includes(at.thread.file))),
     ...(comm ? { comm, brief: COMM_BRIEF } : {}),
     ...(rootJob ? { rootJob } : {}),
+    ...(spawnedBy ? { spawnedBy } : {}),
     ...(depth >= (options.maxDepth ?? spawnDepthLimit()) ? { spawns: false } : {}),
     tools: options.tools ?? "prime",
     skip: new Set([...PINNED_SECTIONS].filter(key => (shown[key] !== undefined && !(comm && COMM_REBUILT.has(key))) || (key === "harness" && depth === 0 && !at.rootDigest))),
@@ -658,9 +681,9 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     const pending = input.conversationId !== ROOT_CONVERSATION_ID ? input.shown.harness === undefined || input.shown.corrections === undefined
       : agent?.role === "job" && input.shown.corrections === undefined;
     const task = pending ? await firstInput(thread?.harness?.(), input.conversationId, context) : undefined;
-    // Read once per context: a later request takes the depth from the base prompt the context shows (`conversationPromptInput`).
+    // Read once per context: a later request takes both from the base prompt the context shows (`conversationPromptInput`).
     const harness = input.conversationId !== ROOT_CONVERSATION_ID && typeof input.shown.preamble !== "string" ? thread?.harness?.() : undefined;
-    const depth = harness && await conversationDepth(harness, input.conversationId, context);
+    const place = harness && await conversationPlace(harness, input.conversationId, context);
     const query = input.shown.harness === undefined ? task : undefined;
     const built = await primePromptParts(conversationPromptInput(options, {
       conversationId: input.conversationId,
@@ -669,7 +692,7 @@ export function primePrompt(options: PrimePromptOptions): Extension {
       ...(agent ? { agent } : {}),
       ...(query ? { query } : {}),
       ...(task ? { task } : {}),
-      ...(depth !== undefined ? { depth } : {}),
+      ...place,
       shown: input.shown,
     }));
     return new Map(built.map(part => [part.key, part.text]));

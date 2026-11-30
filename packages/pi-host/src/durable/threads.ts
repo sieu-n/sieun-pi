@@ -614,6 +614,12 @@ export class DurableThreads {
           ...(input.name ? { name: input.name } : {}), ...(input.model ? { model: input.model } : {}), cwd: input.cwd,
           ...(input.thinking ? { thinkingLevel: input.thinking as ModelThinkingLevel } : {}),
         });
+        // A thread an agent's thread starts is that agent's job. Its ref goes in before its first input, so its first request reads as a
+        // job's (`prime-prompt.ts` rootJobGuideline, `agent-profile.ts` JOB_REMOVED_TOOLS). apps/chat files the thread under the agent at its
+        // next poll and writes the same ref (apps/chat/server/agents.ts `fileSpawned`), which came after the first request for 5 of 5 such
+        // threads on 11-29 and 11-30, so each began with the chat's brief and corrections block.
+        const starter = await threadAgent((await this.thread(id)).harness, context);
+        if (starter) await this.docPut(created.id, AGENT_REF_DOC, { agent: starter.agent, dir: starter.dir, ...(starter.test ? { test: true } : {}), role: "job" });
         await this.submit(created.id, { text: input.prompt, entry: { kind: "agent.message", data: { from: id, via: "rlm.create_session" } } });
         return { id: created.id, name: created.name, file: this.fileOf(created.id), model: `${created.provider}/${created.modelId}` };
       },
