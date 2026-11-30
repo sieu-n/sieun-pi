@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -392,6 +393,82 @@ with open(runtime / "history.jsonl", "a") as log:
         self.assertEqual(self.sync(box)["pending"], ["carried lib.ts onto HEAD"])
         self.assertEqual((checkout / "lib.ts").read_text(), "a\nmain b\nc\nd\ne\nf\nlive g\n")
         self.assertEqual(self.sync(box)["pending"], [])
+
+    def live_edits_and_main_change(self):
+        box = self.box("box", [], [])
+        checkout = box / "src/sieun-pi"
+        for rel in ("lib.ts", "other.ts"):
+            (self.seed / rel).write_text("a\nb\nc\nd\ne\nf\n")
+        self.commit(self.seed, "add lib.ts and other.ts")
+        self.sync(box)
+        for rel in ("lib.ts", "other.ts"):
+            (checkout / rel).write_text("live a\nb\nc\nd\ne\nf\n")
+            (self.seed / rel).write_text("a\nb\nc\nd\ne\nmain f\n")
+        self.commit(self.seed, "main changes both")
+        git("-C", str(checkout), "fetch", "-q", "origin", "main")
+        return box, checkout
+
+    def load_sync(self, box):
+        spec = importlib.util.spec_from_file_location(f"prime_sync_{id(self)}", SYNC)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.SHARE, module.GIT_ENV = box / ".local/share/prime-sync", dict(ENV)
+        return module
+
+    def test_an_error_before_the_worktree_moves_puts_every_live_edit_back(self):
+        # 11-30 15:55:36Z: update-index hit a held index.lock after main's bytes were written, and 7 files lost other sessions' hunks.
+        box, checkout = self.live_edits_and_main_change()
+        head = git("-C", str(checkout), "rev-parse", "HEAD")
+        sync = self.load_sync(box)
+
+        def locked(*_args):
+            raise RuntimeError("git update-index: fatal: Unable to create '.git/index.lock': File exists.")
+
+        sync.set_index = locked
+        with self.assertRaises(RuntimeError):
+            sync.move_checkout(checkout, head, git("-C", str(checkout), "rev-parse", "origin/main"))
+        self.assertEqual(git("-C", str(checkout), "rev-parse", "HEAD"), head)
+        for rel in ("lib.ts", "other.ts"):
+            self.assertEqual((checkout / rel).read_text(), "live a\nb\nc\nd\ne\nf\n")
+        self.assertIn("carried lib.ts, other.ts", self.sync(box)["code"])
+        for rel in ("lib.ts", "other.ts"):
+            self.assertEqual((checkout / rel).read_text(), "live a\nb\nc\nd\ne\nmain f\n")
+
+    def test_a_failed_merged_write_after_the_move_keeps_the_live_edit_for_retry_pending(self):
+        box, checkout = self.live_edits_and_main_change()
+        sync = self.load_sync(box)
+        write_file, failed = sync.write_file, []
+
+        def full_disk(path, mode, data):
+            if path.name == "lib.ts" and b"live a" in data and b"main f" in data and not failed:
+                failed.append(path)
+                raise OSError(28, "No space left on device")
+            write_file(path, mode, data)
+
+        sync.write_file = full_disk
+        target = git("-C", str(checkout), "rev-parse", "origin/main")
+        note = sync.move_checkout(checkout, git("-C", str(checkout), "rev-parse", "HEAD"), target)
+        self.assertIn("left lib.ts as they were", note)
+        self.assertEqual(git("-C", str(checkout), "rev-parse", "HEAD"), target)
+        self.assertEqual((checkout / "lib.ts").read_text(), "live a\nb\nc\nd\ne\nf\n")
+        self.assertEqual((checkout / "other.ts").read_text(), "live a\nb\nc\nd\ne\nmain f\n")
+        self.assertEqual(self.sync(box)["pending"], ["carried lib.ts onto HEAD"])
+        self.assertEqual((checkout / "lib.ts").read_text(), "live a\nb\nc\nd\ne\nmain f\n")
+
+    def test_a_held_index_lock_skips_the_run_before_it_writes(self):
+        box, checkout = self.live_edits_and_main_change()
+        head = git("-C", str(checkout), "rev-parse", "HEAD")
+        lock = checkout / ".git/index.lock"
+        lock.write_text("")
+        report = self.sync(box)
+        self.assertIn("skipped: another git command holds", report["code"])
+        self.assertIn("skipped: another git command holds", report["index"])
+        self.assertEqual(git("-C", str(checkout), "rev-parse", "HEAD"), head)
+        for rel in ("lib.ts", "other.ts"):
+            self.assertEqual((checkout / rel).read_text(), "live a\nb\nc\nd\ne\nf\n")
+        self.assertFalse((box / ".local/share/prime-sync/carried").exists())
+        lock.unlink()
+        self.assertIn("carried lib.ts, other.ts", self.sync(box)["code"])
 
     def test_a_dirty_file_the_pull_changes_rides_along(self):
         box = self.box("box", [], [])

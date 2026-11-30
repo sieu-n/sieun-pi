@@ -200,7 +200,8 @@ def move_checkout(checkout: Path, head: str, target: str) -> str:
     pending.json keeps the base it was edited from, so retry_pending merges it on a later run. Until 11-30 a clash took the target's bytes
     when the file was older than the commit that changed it, and at 10:10Z that dropped another job's 9 live hunks in
     packages/pi-host/src/durable/prime-prompt.ts on us-metal02.
-    Only a staged edit that differs from both the disk and the target, or a folder in a file's place, holds the move, and it is named."""
+    Only a staged edit that differs from both the disk and the target, or a folder in a file's place, holds the move, and it is named.
+    A held .git/index.lock skips the move before it writes, and any error before the worktree moves puts each carried file's old bytes back."""
     dirty, preset, carried, kept = [], [], [], []
     pending = read_pending()
     live = set(_paths(checkout, "diff", "--name-only", "-z", "--no-renames", "HEAD"))
@@ -222,48 +223,84 @@ def move_checkout(checkout: Path, head: str, target: str) -> str:
             kept.append((rel, base))
     if dirty:
         raise Skip(f"staged changes or folders on {', '.join(dirty[:10])} differ from what the move writes", dirty)
+    check_index_lock(checkout)
     saved = SHARE / "carried" / f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{head[:9]}-{target[:9]}"
     for rel, _old, _new, disk, _merged in carried:
         if disk_state(checkout, rel) != disk:
             raise Skip(f"{rel} changed while the run read it", [rel])
         (saved / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(checkout / rel, saved / rel, follow_symlinks=False)
-    for rel, old, new, _disk, _merged in carried:
-        write_file(checkout / rel, new[0], blob(checkout, new[1]))
-        preset.append((rel, old, new))
-
-    def undo(moved: bool) -> None:
-        if moved:
-            git(checkout, "update-ref", "-m", "prime-sync: undo move", "refs/heads/main", head, target)
-        for rel, old, _new in preset:
-            set_index(checkout, rel, old)
-        for rel, _old, _new, disk, _merged in carried:
-            write_file(checkout / rel, disk[0], (saved / rel).read_bytes())
-
-    for rel, _old, new in preset:
-        set_index(checkout, rel, new)
-    if subprocess.run(["git", "-C", str(checkout), "update-ref", "-m", "prime-sync: move to origin/main", "refs/heads/main", target, head],
-                      capture_output=True, env=GIT_ENV).returncode != 0:
-        undo(False)
-        raise Skip("main moved during the run")
-    switched = subprocess.run(["git", "-C", str(checkout), "read-tree", "-m", "-u", head, target], capture_output=True, env=GIT_ENV, timeout=120)
-    if switched.returncode != 0:
-        undo(True)
-        reason = switched.stderr.decode(errors="replace").strip()
-        raise Skip(f"the worktree could not move: {reason[:300]}", re.findall(r"^\t(\S.*)$", reason, re.M))
-    for rel, _old, new, _disk, merged in carried:
-        write_file(checkout / rel, new[0], merged)
-        pending.pop(rel, None)
+    moved = False
+    try:
+        for rel, old, new, _disk, _merged in carried:
+            write_file(checkout / rel, new[0], blob(checkout, new[1]))
+            preset.append((rel, old, new))
+        for rel, _old, new in preset:
+            set_index(checkout, rel, new)
+        if subprocess.run(["git", "-C", str(checkout), "update-ref", "-m", "prime-sync: move to origin/main", "refs/heads/main", target, head],
+                          capture_output=True, env=GIT_ENV).returncode != 0:
+            raise Skip("main moved during the run")
+        moved = True
+        switched = subprocess.run(["git", "-C", str(checkout), "read-tree", "-m", "-u", head, target], capture_output=True, env=GIT_ENV, timeout=120)
+        if switched.returncode != 0:
+            reason = switched.stderr.decode(errors="replace").strip()
+            raise Skip(f"the worktree could not move: {reason[:300]}", re.findall(r"^\t(\S.*)$", reason, re.M))
+    except BaseException:
+        undo_move(checkout, head, target, moved, preset, carried, saved)
+        raise
+    lost = []
+    for rel, old, new, disk, merged in carried:
+        try:
+            write_file(checkout / rel, new[0], merged)
+            pending.pop(rel, None)
+        except OSError:
+            try:
+                write_file(checkout / rel, disk[0], (saved / rel).read_bytes())
+                kept.append((rel, tuple(pending[rel]["base"]) if rel in pending else old))
+            except OSError:
+                lost.append(rel)
     for rel, base in kept:
         if base is not None:
             pending.setdefault(rel, {"base": list(base), "since": time.time()})
     write_pending(pending)
+    if lost:
+        raise RuntimeError(f"moved to {target[:9]}, but could not write the live edits of {', '.join(lost)} back; they are in {saved}")
     clashed, local = [rel for rel, base in kept if base is not None], [rel for rel, base in kept if base is None]
     notes = [f"carried {', '.join(c[0] for c in carried)}; old bytes in {saved}" if carried else "",
              f"left {', '.join(clashed)} as they were, because their live edits clash with main; retry_pending tries again each run" if clashed else "",
              f"kept local {', '.join(local)}" if local else ""]
     notes = [note for note in notes if note]
     return f"; {'; '.join(notes)}" if notes else ""
+
+
+def check_index_lock(checkout: Path) -> None:
+    """Skip the run before it writes a file when another git command holds the index; the next run tries again.
+    On 11-30 at 15:55:36Z a move wrote main's bytes over 8 files with live edits, its update-index then hit `Unable to create
+    .git/index.lock: File exists`, and other sessions' hunks were gone from 7 of them until a job merged them back at 16:00Z."""
+    lock = checkout / git(checkout, "rev-parse", "--git-path", "index.lock")
+    if lock.exists():
+        raise Skip(f"another git command holds {lock}, so this run writes nothing")
+
+
+def undo_move(checkout: Path, head: str, target: str, moved: bool, preset: list, carried: list, saved: Path) -> None:
+    """Put each carried file's pre-run bytes back first, because they need no lock, then main and the index entries as far as git allows.
+    Before 12-01 an exception between the write of main's bytes and the write of the merged text left main's bytes, and the next run saw
+    nothing to carry."""
+    errors = []
+    for rel, _old, _new, disk, _merged in carried:
+        try:
+            write_file(checkout / rel, disk[0], (saved / rel).read_bytes())
+        except OSError as error:
+            errors.append(f"{rel}: {error}")
+    try:
+        if moved:
+            git(checkout, "update-ref", "-m", "prime-sync: undo move", "refs/heads/main", head, target)
+        for rel, old, _new in preset:
+            set_index(checkout, rel, old)
+    except RuntimeError as error:
+        errors.append(str(error))
+    if errors:
+        print(f"prime-sync: the undo of the move to {target[:9]} left {'; '.join(errors)[:600]}", file=sys.stderr)
 
 
 PENDING = "pending.json"
@@ -286,6 +323,8 @@ def retry_pending(checkout: Path, host: str) -> list[str]:
     A file that now matches HEAD, or whose path HEAD dropped, leaves the list. After BLOCK_ALERT_S the session that wrote it hears once,
     because until the merge its bytes undo main's change, and a commit of the file as it stands would undo it on GitHub too."""
     pending = read_pending()
+    if pending:
+        check_index_lock(checkout)
     notes = []
     for rel, item in list(pending.items()):
         row = git(checkout, "ls-tree", "HEAD", "--", rel)
@@ -322,6 +361,7 @@ def heal_index(checkout: Path) -> list[str]:
     takes HEAD's bytes too. A staged or unstaged live edit, bytes no commit of the path has, stays as it is."""
     if rev(checkout, "HEAD") is None:
         return []
+    check_index_lock(checkout)
     raw = git(checkout, "diff-index", "--cached", "-z", "--no-renames", "HEAD").split("\0")
     healed = []
     for meta, rel in zip(raw[0::2], raw[1::2]):
