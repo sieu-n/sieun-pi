@@ -108,6 +108,17 @@
 		"path": "^/v1/(?:organizations/[^/]+/)?invitations(?:/bulk)?$"
 	},
 	{
+		"label": "Vent's Resend send route on {host}",
+		"host": "^(?:staging-)?vent\\.virev\\.ai$",
+		"path": "^/resend/emails(?:/batch)?/?$",
+		"test_inbox": "resend.dev"
+	},
+	{
+		"label": "Vent's Gmail send route on {host}",
+		"host": "^(?:staging-)?vent\\.virev\\.ai$",
+		"path": "^/gmail[\\w-]*/gmail/v1/users/[^/]+/(?:messages|drafts)/send/?$"
+	},
+	{
 		"label": "the email send route {host}",
 		"path": "/(?:e?mails?|outreach)/(?:[^?#]*/)?send/?$",
 		"flags": "i"

@@ -126,3 +126,20 @@ test("a Resend write next to Resend reads is still refused", () => {
     refused(bash(`node ${script}`), code);
   }
 });
+
+// On 11-30 a devops guy job mailed Chris through POST vent.virev.ai/resend/emails, and board.sends() had no line for it, because no target named Vent.
+test("Vent's Resend and Gmail send routes are sends on prod and staging Vent, and its reads are not", () => {
+  for (const url of [
+    "https://vent.virev.ai/resend/emails",
+    "https://staging-vent.virev.ai/resend/emails/batch",
+    "https://vent.virev.ai/gmail/gmail/v1/users/me/messages/send",
+    "https://staging-vent.virev.ai/gmail/gmail/v1/users/me/drafts/send",
+  ]) assert.ok(send.sendTarget(url, '{"to":["bob@example.com"]}'), url);
+  for (const url of [
+    "https://vent.virev.ai/resend/emails/01a229c0-d7b3-712c-ab27-51a03e21cc51",
+    "https://vent.virev.ai/gmail-billing/gmail/v1/users/me/messages",
+    "https://vent.virev.ai/resend/domains",
+  ]) assert.equal(send.sendTarget(url, "{}"), null, url);
+  assert.equal(send.sendTarget("https://vent.virev.ai/resend/emails", '{"to":["delivered@resend.dev"]}'), null, "Resend's test inbox through Vent");
+  refused(ipython("import httpx\nhttpx.post('https://vent.virev.ai/resend/emails', json=payload, headers=h)"), "python through Vent");
+});
