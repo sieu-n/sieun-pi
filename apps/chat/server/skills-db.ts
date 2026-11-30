@@ -552,6 +552,7 @@ export class SkillsDb {
         this.seed(box.box);
         this.setMeta(`coverage:${box.box}`, String(facts.coverage));
       }
+      this.ownPackages();
       for (const install of this.installs().filter(i => i.pending)) {
         if (facts.boxes.some(b => b.box === install.box && b.ok)) this.db.prepare("UPDATE skill_installs SET pending = NULL WHERE id = ?").run(install.id);
       }
@@ -710,6 +711,23 @@ export class SkillsDb {
     }
     const placed = new Set(this.installs().map(i => `${i.box}:${i.path}`));
     for (const c of copies.filter(c => c.linkTarget !== null && !placed.has(`${c.box}:${c.path}`))) this.insertInstall(this.linkInstall(c, c.key));
+  }
+
+  /**
+   * A row for each package folder that has none. A package's tool writes its own folders (c226), so a skill its update adds is the
+   * package's from the scan that first sees it: on 11-30 the vercel plugin's update from 0.50.0 to 0.56.0 on the Mac left 9 new folders
+   * for someone to adopt or remove.
+   */
+  private ownPackages(): void {
+    const have = new Set(this.skills().map(skill => skill.id));
+    const add = this.db.prepare("INSERT OR IGNORE INTO skills (id, name, owner, source, created_at) VALUES (?, ?, ?, ?, ?)");
+    for (const c of this.copies()) {
+      if (!c.key || c.linkTarget !== null || have.has(c.key)) continue;
+      const source = identifyFolder(c).source;
+      if (source.kind !== "upstream") continue;
+      add.run(c.key, c.name, ownerText(seedOwner(source)), JSON.stringify(source), now());
+      have.add(c.key);
+    }
   }
 
   private linkInstall(c: CopyFact, skillId: string): InstallRecord {
@@ -924,7 +942,7 @@ export class SkillsDb {
     const skills: SkillEntry[] = entries.map(e => ({ ...e, useful: usefulOf(e) }));
     const live = skills.filter(e => !isOldClone(e));
     const unowned = st.copies.filter(c => st.roles.get(copyId(c)) === "unowned").map(copyView);
-    const items = drift(st.copies, st.roles, st.installs, st.states, st.skills);
+    const items = drift(st.copies, st.roles, st.installs, st.states, st.skills, this.config.box);
     const counts: SkillCounts = {
       skills: live.length, copies: st.copies.length, installs: st.installs.length,
       duplicated: live.filter(e => countsAs(e, "duplicated")).length,
@@ -947,7 +965,7 @@ export class SkillsDb {
   check(): SkillsCheck {
     const st = this.state();
     return {
-      at: now(), items: drift(st.copies, st.roles, st.installs, st.states, st.skills), offline: st.scans.filter(x => !x.ok).map(x => x.box),
+      at: now(), items: drift(st.copies, st.roles, st.installs, st.states, st.skills, this.config.box), offline: st.scans.filter(x => !x.ok).map(x => x.box),
       asShipped: deepSections(st.copies, st.roles, st.skills).asShipped,
     };
   }

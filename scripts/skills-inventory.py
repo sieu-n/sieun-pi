@@ -157,6 +157,20 @@ def fetched_at(top: str, common: str | None) -> str | None:
         return None
 
 
+def own_branch(out) -> dict:
+    """The checkout against its own branch: `linked` says it is a linked worktree (its git dir is not the common one), and `ownBehind` and
+    `ownUpstreamAt` are the commits it lacks from its branch's own upstream and that upstream's last commit time, None with no upstream.
+    `behind` counts against origin's default branch, so a main clone parked on a pushed feature branch read 579 behind while level with
+    its own branch."""
+    git_dir, common = out("rev-parse", "--absolute-git-dir"), out("rev-parse", "--path-format=absolute", "--git-common-dir")
+    behind = out("rev-list", "--count", "HEAD..@{u}")
+    return {
+        "linked": bool(git_dir and common and os.path.realpath(git_dir) != os.path.realpath(common)),
+        "ownBehind": int(behind) if behind and behind.isdigit() else None,
+        "ownUpstreamAt": out("log", "-1", "--format=%cI", "@{u}") if behind is not None else None,
+    }
+
+
 def local_work(top: str) -> dict:
     """What a checkout holds that no remote has: `dirty` counts `git status` entries other than a deleted tracked file, which git keeps, and
     `unpushed` counts the commits on HEAD that no remote ref holds. Either is None when git did not answer, which the skills DB reads as
@@ -183,7 +197,7 @@ def checkout_of(path: Path) -> dict | None:
         _checkouts[top] = {
             "info": {"root": top, "remote": out("remote", "get-url", "origin"), "branch": out("branch", "--show-current"), "headAt": out("log", "-1", "--format=%cI"),
                      "upstreamAt": out("log", "-1", "--format=%cI", origin_head(out)), "behind": int(out("rev-list", "--count", f"HEAD..{origin_head(out)}") or 0),
-                     "fetchedAt": fetched_at(top, out("rev-parse", "--git-common-dir")), **local_work(top)},
+                     "fetchedAt": fetched_at(top, out("rev-parse", "--git-common-dir")), **own_branch(out), **local_work(top)},
             "files": set(files.stdout.decode(errors="replace").split("\0")) if files.returncode == 0 else set(),
         }
     known = _checkouts[top]

@@ -158,3 +158,47 @@ test("after a scan the server drops the row of a skill its repo's main dropped o
   assert.equal(db.view(IDLE).skills.some(s => s.id === id), false);
   assert.deepEqual(db.check().items, []);
 });
+
+test("a box's own clone parked on a pushed branch is no old clone, one behind its own upstream is, and a second clone of the repo still is", t => {
+  const db = open(t);
+  const old = "2026-09-01T00:00:00Z";
+  const k = (root: string, over: Record<string, unknown>) => ({
+    root, remote: "https://github.com/o/app", branch: "feature/x", tracked: true, dirty: 0, unpushed: 0, headAt: old, upstreamAt: now, fetchedAt: now, behind: 579,
+    linked: false, ownBehind: 0, ownUpstreamAt: old, ...over,
+  });
+  const at = (box: string, root: string, name: string, over: Record<string, unknown> = {}) =>
+    copy(box, `${root}/skills/${name}`, name, body(`${name} at ${root}`), { source: "repo:app", root: `${root}/skills`, checkout: k(root, over) });
+  const copies = [
+    at(BOX, `${HOME}/src/app`, "keep", { branch: "main", headAt: now, behind: 0, ownUpstreamAt: now }),
+    at("mac", "/Users/y/src/app", "keep"),
+    at("mac", "/Users/y/code/app-second", "keep", { fetchedAt: "2026-06-01T00:00:00Z" }),
+    at("mac", "/Users/y/wt/app-linked", "keep", { linked: true }),
+    at("mac", "/Users/y/src/other", "pull-me", { remote: "https://github.com/o/other", branch: "main", ownBehind: 40, ownUpstreamAt: now }),
+  ];
+  const boxes = [{ box: BOX, scannedAt: now, ok: true }, { box: "mac", scannedAt: now, ok: true }];
+  db.ingest({ generatedAt: now, usageCounted: false, usage: {}, boxes, copies });
+  // The branch gains a folder main never had, or still holds one main dropped: no row covers it.
+  db.ingest({ generatedAt: now, usageCounted: false, usage: {}, boxes, copies: [...copies, at("mac", "/Users/y/src/app", "dropped-on-main")] });
+  const view = db.view(IDLE);
+  const staleAt = (path: string) => [...view.skills.flatMap(s => s.copies), ...view.unowned].find(c => c.path === path)!.checkout!.stale;
+  assert.equal(staleAt("/Users/y/src/app/skills/keep"), false, "level with its own branch, however far main moved on");
+  assert.equal(staleAt("/Users/y/code/app-second/skills/keep"), true, "a second clone of the repo on the box");
+  assert.equal(staleAt("/Users/y/wt/app-linked/skills/keep"), true, "a linked worktree");
+  assert.equal(staleAt("/Users/y/src/other/skills/pull-me"), true, "the box's own clone, 40 commits behind its own upstream for over a week");
+  assert.deepEqual(rulesOf(db, "git:app/skills/keep").filter(r => r.startsWith("outdated")), []);
+  assert.deepEqual(db.check().items, [], "a tracked folder on another box's branch is no drift");
+});
+
+test("a package's new folder gets its row at the scan that first sees it, and a new folder of ours waits for an adopt", t => {
+  const db = open(t);
+  const plugin = (version: string, name: string) => {
+    const path = `/Users/y/.claude/plugins/cache/official/vercel/${version}/skills/${name}`;
+    return copy("mac", path, name, body(`${name} ${version}`), { source: "claude-plugin", root: dirname(path), runtimes: ["claude"] });
+  };
+  const scan = (at: string, copies: unknown[]) => db.ingest({ generatedAt: at, usageCounted: false, usage: {}, boxes: [{ box: BOX, scannedAt: at, ok: true }, { box: "mac", scannedAt: at, ok: true }], copies });
+  scan("2026-11-29T00:00:00Z", [plugin("0.50.0", "deploy")]);
+  const mine = copy(BOX, `${HOME}/.claude/skills/notes`, "notes", body("notes"), { runtimes: ["claude"] });
+  scan("2026-11-30T00:00:00Z", [plugin("0.50.0", "deploy"), plugin("0.56.0", "deploy"), plugin("0.56.0", "botid"), mine]);
+  assert.ok(db.view(IDLE).skills.some(s => s.id === "upstream:claude-plugin:vercel@official/botid"));
+  assert.deepEqual(db.check().items.map(i => [i.kind, i.kind === "unowned" && i.path]), [["unowned", mine.path]]);
+});

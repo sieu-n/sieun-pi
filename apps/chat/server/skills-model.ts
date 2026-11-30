@@ -38,6 +38,11 @@ export type FactCopy = {
     root: string; remote: string | null; branch: string | null; headAt: string | null; upstreamAt: string | null; behind: number; fetchedAt: string | null; tracked: boolean;
     /** `git status` entries other than a deleted tracked file, and commits on HEAD no remote holds; null when the scanner did not say. */
     dirty: number | null; unpushed: number | null;
+    /**
+     * The checkout against its own branch (scripts/skills-inventory.py `own_branch`): whether it is a linked worktree, and the commits it
+     * lacks from its branch's own upstream with that upstream's last commit time, null with no upstream. A row from an older scanner has none.
+     */
+    linked?: boolean | null; ownBehind?: number | null; ownUpstreamAt?: string | null;
   } | null;
   dmi: boolean;
   pythonImport: string | null;
@@ -119,6 +124,7 @@ function parseCopy(raw: Json): FactCopy | null {
       root: String(raw.checkout.root), remote: str(raw.checkout.remote), branch: str(raw.checkout.branch), headAt: str(raw.checkout.headAt),
       upstreamAt: str(raw.checkout.upstreamAt), behind: num(raw.checkout.behind) ?? 0, fetchedAt: str(raw.checkout.fetchedAt), tracked: raw.checkout.tracked === true,
       dirty: num(raw.checkout.dirty), unpushed: num(raw.checkout.unpushed),
+      linked: typeof raw.checkout.linked === "boolean" ? raw.checkout.linked : null, ownBehind: num(raw.checkout.ownBehind), ownUpstreamAt: str(raw.checkout.ownUpstreamAt),
     }
     : null;
   return {
@@ -323,8 +329,29 @@ export const NEAR_DUPLICATE = 0.8;
 export const STALE_CHECKOUT_DAYS = 7;
 
 /**
- * Marks each copy whose checkout is stale. A checkout that tracks an upstream and fetched within the window is judged only against its own
- * origin head (`git rev-list HEAD..origin/HEAD`, else its upstream, and that head's time), so another box's newer clone never makes it stale. A checkout with no
+ * The checkout each box works in for each repo: a clone of its own (no linked worktree) of a remote URL, and where a box has several of
+ * one repo, the one that fetched last. Every other checkout of that repo on the box is a second copy.
+ */
+export function primaryCheckouts(copies: readonly FactCopy[]): Set<string> {
+  const time = (iso: string | null | undefined) => Date.parse(iso ?? "") || 0;
+  const best = new Map<string, NonNullable<FactCopy["checkout"]>>();
+  for (const c of copies) {
+    const k = c.checkout;
+    if (!k || k.linked !== false || !k.remote || !/^(?:[a-z+]+:\/\/|[\w.-]+@[\w.-]+:)/i.test(k.remote)) continue;
+    const key = `${c.box}\u0000${repoName(k)}`;
+    const cur = best.get(key);
+    if (!cur || time(k.fetchedAt) > time(cur.fetchedAt) || (time(k.fetchedAt) === time(cur.fetchedAt) && time(k.headAt) > time(cur.headAt))) best.set(key, k);
+  }
+  return new Set([...best].map(([key, k]) => `${key.split("\u0000")[0]}:${k.root}`));
+}
+
+/**
+ * Marks each copy whose checkout is stale. A box's own checkout of a repo (`primaryCheckouts`) whose branch has an upstream is judged
+ * against that upstream alone: it is stale when it lacks commits from it and the upstream's head is more than the window newer, which a
+ * pull fixes, and never for how far the repo's default branch moved on. On 11-30 the Mac's one clone of slack-green sat on a pushed
+ * feature branch, level with it and 579 commits behind main, and read as an old clone with the owner's uncommitted files in it.
+ * Any other checkout that tracks an upstream and fetched within the window is judged against its origin head (`git rev-list
+ * HEAD..origin/HEAD`, else its upstream, and that head's time), so another box's newer clone never makes it stale. A checkout with no
  * upstream, or one that has not fetched in the window, knows no current origin head, so it is judged against the newest commit any checkout
  * of the same repo knows: the Mac's ~/code clones have either no upstream or one last fetched in June.
  */
@@ -332,6 +359,7 @@ export function staleCheckouts(copies: readonly FactCopy[], now = Date.now()): S
   const window = STALE_CHECKOUT_DAYS * 86_400_000;
   const time = (iso: string | null | undefined) => Date.parse(iso ?? "") || 0;
   const fresh = (c: NonNullable<FactCopy["checkout"]>) => c.upstreamAt !== null && now - time(c.fetchedAt) <= window;
+  const primary = primaryCheckouts(copies);
   const newest = new Map<string, number>();
   for (const c of copies) {
     if (!c.checkout) continue;
@@ -341,8 +369,10 @@ export function staleCheckouts(copies: readonly FactCopy[], now = Date.now()): S
   const out = new Set<FactCopy>();
   for (const c of copies) {
     if (!c.checkout?.headAt) continue;
-    const head = time(c.checkout.headAt);
-    const against = fresh(c.checkout) ? (c.checkout.behind > 0 ? time(c.checkout.upstreamAt) : head) : newest.get(repoName(c.checkout)) ?? head;
+    const k = c.checkout;
+    const head = time(k.headAt);
+    const own = primary.has(`${c.box}:${k.root}`) && typeof k.ownBehind === "number";
+    const against = own ? (k.ownBehind! > 0 ? time(k.ownUpstreamAt) : head) : fresh(k) ? (k.behind > 0 ? time(k.upstreamAt) : head) : newest.get(repoName(k)) ?? head;
     if (against - head > window) out.add(c);
   }
   return out;
@@ -489,11 +519,14 @@ export function deepSections(copies: readonly CopyFact[], roles: ReadonlyMap<str
  * What `sw skills check` lists: folders with no row, rows whose git source is gone, installs the disk does not match, and our skills with a
  * deep section their first part never names.
  */
-export function drift(copies: readonly CopyFact[], roles: ReadonlyMap<string, CopyRole>, installs: readonly InstallRecord[], states: ReadonlyMap<string, InstallState>, skills: readonly SkillRecord[]): DriftItem[] {
+export function drift(copies: readonly CopyFact[], roles: ReadonlyMap<string, CopyRole>, installs: readonly InstallRecord[], states: ReadonlyMap<string, InstallState>, skills: readonly SkillRecord[], localBox: string | null = null): DriftItem[] {
   const items: DriftItem[] = [];
   for (const c of copies) {
     // A folder in a stale checkout is an old clone no runtime loads, so a skill its repo dropped leaves no drift behind in it.
-    if (roles.get(copyId(c)) === "unowned" && !c.stale) items.push({ kind: "unowned", copyId: copyId(c), box: c.box, path: c.path, name: c.name, fix: ["adopt", "remove"] });
+    // A path git tracks in another box's checkout is that checkout's branch: a skill gets its row from the server's box, and a branch that
+    // still holds a skill main dropped, as the Mac's slack-green held 18 on 11-30, loses it at its next merge.
+    const branchOwn = localBox !== null && c.box !== localBox && c.checkout?.tracked === true;
+    if (roles.get(copyId(c)) === "unowned" && !c.stale && !branchOwn) items.push({ kind: "unowned", copyId: copyId(c), box: c.box, path: c.path, name: c.name, fix: ["adopt", "remove"] });
   }
   const gone = goneSkills(skills, copies);
   for (const skill of gone) items.push({ kind: "gone", skillId: skill.id, name: skill.name, fix: ["remove"] });

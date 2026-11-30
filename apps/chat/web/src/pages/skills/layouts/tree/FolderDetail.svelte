@@ -32,7 +32,8 @@
   });
 
   const driftOf = (row: FolderSkill): string | null => rowDrift(row.skill, row.copies);
-  const problemsOf = (row: FolderSkill): Problem[] => [...new Set(row.copies.flatMap(c => skillProblems(row.skill, c.id)))];
+  // A copy in an old clone carries no problem badge, as the folder lines and the headline counts leave it out.
+  const problemsOf = (row: FolderSkill): Problem[] => [...new Set(row.copies.filter(c => c.checkout?.stale !== true).flatMap(c => skillProblems(row.skill, c.id)))];
 </script>
 
 <section class="folder" data-testid="tree-folder">
