@@ -249,6 +249,18 @@ Phase 3 is built this way. The agent folder lives on the agent's host, at `~/.pi
 
 The agent record stays in the chat server's chat.sqlite, table `agents_agents`. An `agent.json` on the box waits for phase 6, when the relay needs it there.
 
+### A thread on another box reads a copy of the folder
+
+A thread reads the folder on its own box, and some threads of an agent run on another box than the agent's: every duty and check-in job is made on the chat server's box, and a root job can name any box. For such a thread the chat server keeps a copy of the folder on that box, at that box's `<agents dir>/<slug>/`, and writes the copy's path into the thread's `agent.ref` (`server/folder-copy.ts`, `Agents.jobRef`).
+
+| Item | In the copy | How the two sides stay equal |
+|---|---|---|
+| `brief.md`, `working-memory.md` | The same file | A round once a minute compares each file on both sides with the state they last agreed on, and the side that changed writes the other. |
+| `harness/memory.sqlite` | The same entries, by id | The same round, per entry: a job's new entry, edit or delete in the copy goes to the agent's box, and the agent's go to the copy. When both changed one entry the later edit is kept and the other goes into `folder-copy-conflicts.jsonl`. |
+| `harness/harness_state.json`, `shots-opened.log` | Not copied | Each box keeps its own. |
+
+The agent's folder on its own box stays the one store. While that box is away, a job on the other box reads the copy as it last matched, its memory writes wait in the copy, and the folder routes (`GET /api/agents/:id/folder`, the brief, working memory and memory writes) read and write the copy. The first round after the box's relay says hello carries everything over, each entry by its id, so a write lands once. `GET /api/agents/:id/folder-copy` lists what waits.
+
 ### Memory is Prime's harness store, not a second system
 
 Prime merges two stores into its harness digest: the global one in `~/.prime/agent/harness`, and a local one. Commit 76c5ceda gave each pi-host thread conversation its own local store, at `session-artifacts/<thread>[-<conversation>]/harness`, because in Prime a session is the unit.

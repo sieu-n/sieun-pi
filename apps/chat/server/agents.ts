@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AgentId, AgentSummary, RunStatus, ThinkingLevel } from "../web/src/lib/api/types.ts";
-import { AGENT_REF_DOC, agentRef, commRef, sameRef, type AgentRef } from "./agent-folder.ts";
+import { AGENT_REF_DOC, agentFolderDir, agentRef, commRef, sameRef, type AgentRef } from "./agent-folder.ts";
 import { freeSlug, isGroupRoom, isUntitled, type AgentRecord, type AgentStore, type RoomId } from "./agent-store.ts";
 import { DEFAULT_MODEL, DEFAULT_THINKING, type Config } from "./config.ts";
 import type { LinkState } from "./host/relay-host.ts";
@@ -164,6 +164,12 @@ export class Agents {
   };
   /** The server's link to a box; undefined on a server with one box. The App sets it over its `MultiHost`. */
   link: (box: string) => LinkState | undefined = () => undefined;
+  /** The box that holds a thread; undefined on a server with one box. The App sets it over its `MultiHost`. */
+  threadBox: (thread: string) => string | undefined = () => undefined;
+  /** The agent's copy folder on a box other than its own (folder-copy.ts), or undefined where none can live. The App sets it. */
+  copyDir: (record: AgentRecord, box: string) => string | undefined = () => undefined;
+  /** Ends once the agent's copy folder on `box` took one more round, which a new thread there waits for before its first input. The App sets it. */
+  copyReady: (record: AgentRecord, box: string) => Promise<unknown> = () => Promise.resolve();
   /** The `from` of each unrecorded root's first input as `fileSpawned` read it, or null for an owner input, so a run reads each root once. */
   private readonly starters = new Map<string, string | null>();
   private filing?: Promise<string[]>;
@@ -238,6 +244,21 @@ export class Agents {
   /** Where the agent's folder lives on its box: the record's own `agentsDir` for an agent on another box, else this box's. */
   agentsDirOf(record: AgentRecord): string {
     return record.agentsDir ?? this.config.agentsDir;
+  }
+
+  /**
+   * The `agent.ref` of a root job thread of the agent. pi-host reads the brief, the working memory and the memory store from the ref's dir
+   * on the thread's own box, so a job on another box than the agent's gets that box's copy of the agent's folder (folder-copy.ts). Until
+   * 11-30 it got the path on the agent's box: 5180 designer's 12 job threads on us-metal02 read no brief and wrote a second memory store.
+   */
+  jobRef(record: AgentRecord, thread: string): AgentRef {
+    return { ...agentRef(this.agentsDirOf(record), record, "job"), dir: this.folderDirOn(record, this.threadBox(thread) ?? record.host) };
+  }
+
+  /** The agent's folder as a thread on `box` reads it: its own on the agent's box, and elsewhere that box's copy, when one can live there. */
+  folderDirOn(record: AgentRecord, box: string = this.config.box): string {
+    const copy = box === record.host ? undefined : this.copyDir(record, box);
+    return copy ?? agentFolderDir(this.agentsDirOf(record), record);
   }
 
   /** The agent an agent id, a DM room id or one of its thread ids belongs to. */
@@ -380,16 +401,22 @@ export class Agents {
     if (!record) return undefined;
     this.store.agents.aliases[thread] = record.id;
     this.store.saveAgents();
-    this.firstRef(thread, agentRef(this.agentsDirOf(record), record, thread === record.workThread ? "work" : "job"));
+    if (thread === record.workThread) this.firstRef(thread, agentRef(this.agentsDirOf(record), record, "work"));
+    else {
+      const box = this.threadBox(thread);
+      this.firstRef(thread, this.jobRef(record, thread), box !== undefined && box !== record.host ? this.copyReady(record, box) : undefined);
+    }
     return record.id;
   }
 
   /**
    * Writes a new thread's first agent.ref, which `refWritten` answers until it lands: a send right after POST /api/agents could otherwise start
-   * a turn before pi-host reads the thread's role, so the outbox waits on it before it hands the send to pi-host.
+   * a turn before pi-host reads the thread's role, so the outbox waits on it before it hands the send to pi-host. `ready` is awaited too, and
+   * a failure of it holds nothing: a job on another box than its agent's starts once that box's copy of the folder took a round.
    */
-  private firstRef(thread: string, ref: AgentRef): void {
-    const writing: Promise<boolean> = this.putRef(thread, ref).finally(() => {
+  private firstRef(thread: string, ref: AgentRef, ready?: Promise<unknown>): void {
+    const put = () => this.putRef(thread, ref);
+    const writing: Promise<boolean> = (ready ? ready.then(put, put) : put()).finally(() => {
       if (this.writingRefs.get(thread) === writing) this.writingRefs.delete(thread);
     });
     this.writingRefs.set(thread, writing);
@@ -414,13 +441,18 @@ export class Agents {
     for (const record of this.list()) {
       const dir = this.agentsDirOf(record);
       out.set(record.workThread, agentRef(dir, record, "work"));
-      for (const thread of this.jobThreads(record)) out.set(thread, agentRef(dir, record, "job"));
+      for (const thread of this.jobThreads(record)) out.set(thread, this.jobRef(record, thread));
       for (const [room, thread] of Object.entries(record.comm ?? {})) out.set(thread, commRef(dir, record, room));
     }
     this.wanted = { shape, agentsDir: this.config.agentsDir, refs: out };
     return out;
   }
   private wanted?: { shape: object; agentsDir: string; refs: ReadonlyMap<string, AgentRef> };
+
+  /** Builds the wanted refs again at the next sweep: a box said where its agent folders live, so a job there can get its copy's dir. */
+  forgetWanted(): void {
+    this.wanted = undefined;
+  }
 
   /**
    * Writes `agent.ref` into every thread of every agent that pi-host lists (`listed`) and does not hold it yet, one sweep at a time. A

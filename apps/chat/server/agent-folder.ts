@@ -298,7 +298,7 @@ export function readAgentMemory(agentsDir: string, agent: AgentRecord, query: st
   return { count: found.count, entries: found.entries.slice(offset) };
 }
 
-/** File access on an agent's box: its relay's `file_get` and `file_put`. */
+/** File access on an agent's box: its relay's `file_get` and `file_put`, or this box's disk (`diskFiles`). */
 export interface BoxFiles {
   get(path: string): Promise<FolderFile>;
   /** Writes the file, or removes it with `text` null. */
@@ -316,25 +316,53 @@ function memoryEntry(id: string, input: MemoryInput, source: string, kept?: Harn
 }
 
 /**
+ * Where an agent's folder is read and written: `files` answers the relay of the agent's box, or is absent for a folder on this box's disk
+ * under `agentsDir`. `standIn` names the agent's box while it is away and this box's copy of the folder answers for it (folder-copy.ts).
+ */
+export interface FolderPlace { agentsDir: string; files?: BoxFiles; standIn?: { box: string; since: number } }
+
+/** The folder view of this box's copy while the agent's box is away, with each row's note saying so. */
+function stoodIn(folder: AgentFolder, standIn: { box: string; since: number }): AgentFolder {
+  const note = `${standIn.box} is away since ${new Date(standIn.since).toISOString()}, so this is this box's copy of the folder. A change made here goes to ${standIn.box} when it is back.`;
+  const noted = <T extends { note?: string }>(row: T): T => ({ ...row, note: `${row.note ?? ""} ${note}`.trim() });
+  return { ...folder, brief: noted(folder.brief), workingMemory: noted(folder.workingMemory), memory: noted(folder.memory) };
+}
+
+/**
  * An agent's folder wherever it lives: on this box through the disk, and on another box through that box's relay (`files` answers the
  * relay for the agent's box, or undefined for this box). A write on another box reads the store, changes one entry and writes the whole
- * file back, as Prime's writer does here.
+ * file back, as Prime's writer does here. After each write `wrote` runs, which brings the folder's copies on other boxes up to date
+ * before the write answers.
  */
 export class AgentFolders {
-  private readonly where: (agent: AgentRecord) => { agentsDir: string; files?: BoxFiles };
+  private readonly where: (agent: AgentRecord) => FolderPlace;
+  private readonly wrote: (agent: AgentRecord) => Promise<unknown>;
 
-  constructor(where: (agent: AgentRecord) => { agentsDir: string; files?: BoxFiles }) {
+  constructor(where: (agent: AgentRecord) => FolderPlace, wrote: (agent: AgentRecord) => Promise<unknown> = () => Promise.resolve()) {
     this.where = where;
+    this.wrote = wrote;
   }
 
+  private async changed<R>(agent: AgentRecord, write: Promise<R>): Promise<R> {
+    const result = await write;
+    await this.wrote(agent);
+    return result;
+  }
+
+  writeBrief = (agent: AgentRecord, text: string): Promise<void> => this.changed(agent, this.putBrief(agent, text));
+  writeWorkingMemory = (agent: AgentRecord, text: string): Promise<void> => this.changed(agent, this.putWorkingMemory(agent, text));
+  create = (agent: AgentRecord, kind: HarnessKind, input: MemoryInput, source = "owner"): Promise<string> => this.changed(agent, this.createIn(agent, kind, input, source));
+  update = (agent: AgentRecord, kind: HarnessKind, id: string, input: MemoryInput, source = "owner"): Promise<void> => this.changed(agent, this.updateIn(agent, kind, id, input, source));
+  delete = (agent: AgentRecord, kind: HarnessKind, id: string): Promise<void> => this.changed(agent, this.deleteIn(agent, kind, id));
+
   async read(agent: AgentRecord): Promise<AgentFolder> {
-    const { agentsDir, files } = this.where(agent);
-    if (!files) return readAgentFolder(agentsDir, agent);
+    const { agentsDir, files, standIn } = this.where(agent);
+    if (!files) return standIn ? stoodIn(readAgentFolder(agentsDir, agent), standIn) : readAgentFolder(agentsDir, agent);
     const dir = agentFolderDir(agentsDir, agent);
     const [brief, working, store, page] = await Promise.all([
       files.get(briefPath(dir)), files.get(workingPath(dir)), files.get(harnessPath(dir)),
       // A relay older than the memory op keeps memory in the file, which folderView lists whole; an away box reads as an empty page.
-      this.boxMemory(files, dirname(harnessPath(dir)), { action: "page", limit: MEMORY_PAGE }, true).catch(() => ({ count: 0, entries: [] })),
+      AgentFolders.boxMemory(files, dirname(harnessPath(dir)), { action: "page", limit: MEMORY_PAGE }, true).catch(() => ({ count: 0, entries: [] })),
     ]);
     const byPath = new Map([[briefPath(dir), brief], [workingPath(dir), working]]);
     return folderView(agent, dir, brief, working, parseStore(store.text), page, (label, path, opts) => remoteInfo(label, path, byPath.get(path) ?? store, opts));
@@ -350,8 +378,8 @@ export class AgentFolders {
     }
     const dir = dirname(harnessPath(agentFolderDir(agentsDir, agent)));
     const found = query.trim()
-      ? await this.boxMemory(files, dir, { action: "search", query, limit: limit + offset }).then(answer => ({ ...answer, entries: answer.entries.slice(offset) }))
-      : await this.boxMemory(files, dir, { action: "page", limit, offset });
+      ? await AgentFolders.boxMemory(files, dir, { action: "search", query, limit: limit + offset }).then(answer => ({ ...answer, entries: answer.entries.slice(offset) }))
+      : await AgentFolders.boxMemory(files, dir, { action: "page", limit, offset });
     return { count: found.count, entries: memoryViews(found.entries) };
   }
 
@@ -359,8 +387,9 @@ export class AgentFolders {
    * A memory request on another box. A box whose relay and pi-host predate `memory.sqlite` (the Mac on release-8ceff51, 11-26) answers
    * "unknown op memory", and its memory stays in `harness_state.json`, so the request runs on that file through `file_get` and `file_put`
    * and nothing moves out of it. `pageOnly` answers such a box with an empty page, because folderView lists the file's entries itself.
+   * A folder copy's round sends its requests through here too (folder-copy.ts).
    */
-  private async boxMemory(files: BoxFiles, dir: string, request: MemoryRequest, pageOnly = false): Promise<MemoryAnswer> {
+  static async boxMemory(files: BoxFiles, dir: string, request: MemoryRequest, pageOnly = false): Promise<MemoryAnswer> {
     try {
       return await files.memory(dir, request);
     } catch (error) {
@@ -398,31 +427,31 @@ export class AgentFolders {
   private async keptMemory(files: BoxFiles, dir: string, id: string): Promise<{ entry?: HarnessEntry; inFile: boolean; state: HarnessState }> {
     const path = join(dir, "harness_state.json");
     const state = stateOf((await files.get(path)).text);
-    const stored = (await this.boxMemory(files, dir, { action: "get", id })).entries[0];
+    const stored = (await AgentFolders.boxMemory(files, dir, { action: "get", id })).entries[0];
     const filed = state.entries.memory[id];
     return { entry: stored && (!filed || stored.updated_at >= filed.updated_at) ? stored : filed, inFile: !!filed, state };
   }
 
-  async writeBrief(agent: AgentRecord, text: string): Promise<void> {
+  private async putBrief(agent: AgentRecord, text: string): Promise<void> {
     const { agentsDir, files } = this.where(agent);
     if (!files) return writeBrief(agentsDir, agent, text);
     await files.put(briefPath(agentFolderDir(agentsDir, agent)), text.trim() ? text : null);
   }
 
-  async writeWorkingMemory(agent: AgentRecord, text: string): Promise<void> {
+  private async putWorkingMemory(agent: AgentRecord, text: string): Promise<void> {
     const { agentsDir, files } = this.where(agent);
     if (!files) return writeWorkingMemory(agentsDir, agent, text);
     await files.put(workingPath(agentFolderDir(agentsDir, agent)), text.trim() ? text : null);
   }
 
-  async create(agent: AgentRecord, kind: HarnessKind, input: MemoryInput, source = "owner"): Promise<string> {
+  private async createIn(agent: AgentRecord, kind: HarnessKind, input: MemoryInput, source: string): Promise<string> {
     const { agentsDir, files } = this.where(agent);
     if (!files) return createEntry(agentsDir, agent, kind, input, source);
     const path = harnessPath(agentFolderDir(agentsDir, agent));
     if (kind === "memory") {
       const id = harnessSlug(input.title, kind);
       if ((await this.keptMemory(files, dirname(path), id)).entry) throw new EntryExists(`${kind} entry '${id}' already exists`);
-      await this.boxMemory(files, dirname(path), { action: "put", entries: [memoryEntry(id, input, source)] });
+      await AgentFolders.boxMemory(files, dirname(path), { action: "put", entries: [memoryEntry(id, input, source)] });
       return id;
     }
     const state = stateOf((await files.get(path)).text);
@@ -431,14 +460,14 @@ export class AgentFolders {
     return id;
   }
 
-  async update(agent: AgentRecord, kind: HarnessKind, id: string, input: MemoryInput, source = "owner"): Promise<void> {
+  private async updateIn(agent: AgentRecord, kind: HarnessKind, id: string, input: MemoryInput, source: string): Promise<void> {
     const { agentsDir, files } = this.where(agent);
     if (!files) return updateEntry(agentsDir, agent, kind, id, input, source);
     const path = harnessPath(agentFolderDir(agentsDir, agent));
     if (kind === "memory") {
       const { entry } = await this.keptMemory(files, dirname(path), id);
       if (!entry) throw new EntryMissing(`${kind} entry '${id}' does not exist`);
-      await this.boxMemory(files, dirname(path), { action: "put", entries: [memoryEntry(id, input, source, entry)] });
+      await AgentFolders.boxMemory(files, dirname(path), { action: "put", entries: [memoryEntry(id, input, source, entry)] });
       return;
     }
     const state = stateOf((await files.get(path)).text);
@@ -446,14 +475,14 @@ export class AgentFolders {
     await files.put(path, stateText(state));
   }
 
-  async delete(agent: AgentRecord, kind: HarnessKind, id: string): Promise<void> {
+  private async deleteIn(agent: AgentRecord, kind: HarnessKind, id: string): Promise<void> {
     const { agentsDir, files } = this.where(agent);
     if (!files) return deleteEntry(agentsDir, agent, kind, id);
     const path = harnessPath(agentFolderDir(agentsDir, agent));
     if (kind === "memory") {
       const { entry, inFile, state } = await this.keptMemory(files, dirname(path), id);
       if (!entry) throw new EntryMissing(`${kind} entry '${id}' does not exist`);
-      await this.boxMemory(files, dirname(path), { action: "delete", ids: [id] });
+      await AgentFolders.boxMemory(files, dirname(path), { action: "delete", ids: [id] });
       if (inFile) {
         delete state.entries.memory[id];
         await files.put(path, stateText(state));
@@ -464,6 +493,18 @@ export class AgentFolders {
     dropEntry(state, kind, id);
     await files.put(path, stateText(state));
   }
+}
+
+/** `BoxFiles` on this box's disk, for the side of a folder copy's round that lives here (folder-copy.ts). */
+export function diskFiles(): BoxFiles {
+  return {
+    get: async path => readLocalFile(path),
+    put: async (path, text) => writeFolderFile(path, text ?? ""),
+    memory: async (dir, request) => {
+      await migrateMemory(dir);
+      return memoryRequest(dir, request);
+    },
+  };
 }
 
 /** Writes `brief.md`; empty text deletes it, since a missing or empty brief is no brief. */

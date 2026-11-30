@@ -362,6 +362,10 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       const folder = await app.folders.read(folderAgent(p.id!));
       return q.get("part") === "memory" ? memoryPart(folder) : folder;
     }),
+    // The copies of the agent's folder on other boxes than its own (folder-copy.ts): where each is, when it last matched the agent's box
+    // and what waits in it to go there. POST runs a round of each now and answers with what moved.
+    route("GET", "/api/agents/:id/folder-copy", async (_r, p) => ({ copies: await app.copies.status(folderAgent(p.id!)) })),
+    route("POST", "/api/agents/:id/folder-copy", async (_r, p) => ({ rounds: await app.copies.syncAgent(folderAgent(p.id!)) })),
     route("PUT", "/api/agents/:id/brief", async (_r, p, _q, body) => {
       const agent = folderAgent(p.id!);
       const { text } = ((await body()) ?? {}) as { text?: unknown };

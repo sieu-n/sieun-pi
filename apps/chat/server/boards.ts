@@ -20,7 +20,6 @@ import { clearHelper, dutyBrief, dutyJobName, helperRun, isDutyJobName, lightsMe
 import { fromOldFile, type OldDuty, type OldRun } from "./duty-convert.ts";
 import type { ChatAgent } from "../web/src/lib/api/shared/types.ts";
 import { threadModel, type Agents } from "./agents.ts";
-import { agentFolderDir } from "./agent-folder.ts";
 import { BOARD_PUSH_EVERY_MS, hostFolder, liveAppDir } from "./common-duties.ts";
 import { checkInDetail, checkInIdle, checkInJobBrief, checkInLights, checkInJobName, checkInPrecheck, checkInPrompt, datedName, planEveryMs, planHasOpenStep } from "./check-in-job.ts";
 import { isHostAway, type DurableThread, type Host } from "./host/types.ts";
@@ -1230,9 +1229,10 @@ export class Boards {
     }
     const board = await this.board(chat);
     const record = this.agents.record(chat);
-    const briefFile = record ? join(agentFolderDir(this.agents.agentsDirOf(record), record), "brief.md") : undefined;
-    // An agent on another box keeps its brief there, where its job reads it; one here counts only when the file holds text.
-    const brief = briefFile && (record?.agentsDir !== undefined || readFileSafe(briefFile).trim()) ? briefFile : undefined;
+    // The check-in job runs on this box, so it is pointed at the brief this box holds: the agent's own, or for an agent of another box
+    // this box's copy of its folder (folder-copy.ts). It counts only when the file holds text.
+    const briefFile = record ? join(this.agents.folderDirOn(record), "brief.md") : undefined;
+    const brief = briefFile && readFileSafe(briefFile).trim() ? briefFile : undefined;
     const precheck = checkInPrecheck(board, this.chatAgents(chat), working, new Set((await this.owners.stuck(chat)).map(item => item.id)));
     const lights = checkInLights(precheck);
     const runOf = (extra: Partial<DutyRun> = {}): DutyRun => ({ at, trigger: "schedule", ms: Date.now() - began, lights, ...extra });

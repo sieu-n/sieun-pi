@@ -17,7 +17,8 @@ import type {
 } from "../web/src/lib/api/types.ts";
 import type { AllowedModel } from "../../../config/allowed-models.ts";
 import type { FeedRow } from "../../../components/prime-relay/agents/protocol.ts";
-import { AgentFolders, type BoxFiles } from "./agent-folder.ts";
+import { AgentFolders, diskFiles, type BoxFiles } from "./agent-folder.ts";
+import { COPY_STATE_FILE, FolderCopies } from "./folder-copy.ts";
 import { AgentStore, type AgentRecord, type MemberChange, type RoomDelivery, type RoomId, type RoomPost, type WakeOn } from "./agent-store.ts";
 import { Agents, isGroupRoomId, isRoomId } from "./agents.ts";
 import { Boards } from "./boards.ts";
@@ -171,6 +172,8 @@ export class App {
   readonly routing?: MultiHost;
   /** Each agent's folder, on this box's disk or through its box's relay. */
   readonly folders: AgentFolders;
+  /** The copies of agents' folders on other boxes than their own, and the rounds that keep them equal (folder-copy.ts). */
+  readonly copies: FolderCopies;
   /** Each agent's For list and its completed marks (for-me.ts). */
   readonly forMe: ForMe;
   /** Save for later: each principal's saved room posts (later.ts). */
@@ -250,7 +253,29 @@ export class App {
       routing.dropped = thread => this.agentStore.droppedThreads.has(thread);
       this.agents.link = box => routing.link(box);
     }
-    this.folders = new AgentFolders(record => ({ agentsDir: this.agents.agentsDirOf(record), ...(routing && record.host !== config.box ? { files: this.boxFiles(record.host) } : {}) }));
+    const disk = diskFiles();
+    this.copies = new FolderCopies({
+      agentsDir: box => (box === config.box ? config.agentsDir : routing?.info(box)?.agentsDir),
+      homeAgentsDir: record => this.agents.agentsDirOf(record),
+      files: box => (box === config.box ? disk : this.boxFiles(box)),
+      up: box => box === config.box || routing?.link(box).state === "up",
+      agents: () => (routing ? this.agents.list() : []),
+      boxes: record => this.copyBoxes(record),
+      log,
+    });
+    this.folders = new AgentFolders(record => {
+      if (!routing || record.host === config.box) return { agentsDir: this.agents.agentsDirOf(record) };
+      // While the agent's box is away, this box's copy of its folder answers reads and takes writes, once a round has matched it with the
+      // agent's box. The first round after the box is back carries the writes over. Until 11-30 every folder route answered "mac is offline".
+      const link = routing.link(record.host);
+      if (link.state === "away" && existsSync(join(config.agentsDir, record.slug, COPY_STATE_FILE))) return { agentsDir: config.agentsDir, standIn: { box: record.host, since: link.since } };
+      return { agentsDir: this.agents.agentsDirOf(record), files: this.boxFiles(record.host) };
+    }, record => this.copies.syncAgent(record));
+    if (routing) {
+      this.agents.threadBox = thread => routing.boxOf(thread);
+      this.agents.copyDir = (record, box) => this.copies.dir(record, box);
+      this.agents.copyReady = (record, box) => this.copies.sync(record, box);
+    }
     this.forMe = new ForMe({ store: this.agentStore, item: (row, post) => (row.kind === "dm" ? this.rooms.item(post) : this.groups.item(row, post)) });
     const wakeDir = join(config.dataDir, "wakes");
     const wakes = config.dbKinds?.includes(WAKES.kind) ? new WakeRows(this.chatDb, this.move(WAKES), wakeDir, log) : new FolderWakes(wakeDir);
@@ -440,6 +465,11 @@ export class App {
         });
       };
       routing.onLink((box, link) => {
+        // A box that is back takes the folder writes that waited for it in the copies, without waiting for the minute's round.
+        if (link.state === "up") {
+          this.agents.forgetWanted();
+          void this.copies.all(box);
+        }
         // The agents' hostState follows on the thread list read; deliveries that waited for the box go once it is back.
         // The box's thread list is read first, so an agent archived there meanwhile reads as archived before its waiting posts go.
         const refreshed = this.threads.refresh().catch(error => this.log(`thread refresh after ${box} went ${link.state} failed: ${String(error)}`));
@@ -530,6 +560,7 @@ export class App {
     this.storeUsage?.start();
     this.spentTests.start();
     this.usageAnswers.start();
+    if (this.routing) this.copies.start();
     if (this.routing) this.aboutStop ??= watchAbout(this.routing, this.config.dataDir);
     if (this.config.meili) void this.searchEngine.refresh().catch(error => this.log(`search: ${String(error)}`));
     return Math.round(performance.now() - began);
@@ -559,6 +590,7 @@ export class App {
     this.outbox.stop();
     this.laterDue.stop();
     this.spentTests.stop();
+    this.copies.stop();
     this.queues.stop();
     clearTimeout(this.sidebarTimer);
     this.aboutStop?.();
@@ -1681,6 +1713,19 @@ export class App {
     if (comm && isGroupRoomId(comm.room)) return this.groups.feed(row.thread);
     const record = this.agents.ofWorkThread(row.thread) ?? comm?.record;
     if (record) await this.rooms.feed(record);
+  }
+
+  /**
+   * The boxes other than the agent's own that keep a copy of its folder (folder-copy.ts): this server's box for an agent of another box,
+   * since every duty and check-in job is made here (`boards.ts` `startDutyJob`), and the box of each root job thread of the agent.
+   */
+  private copyBoxes(record: AgentRecord): string[] {
+    const routing = this.routing;
+    if (!routing) return [];
+    const boxes = new Set<string>(record.host === this.config.box ? [] : [this.config.box]);
+    for (const thread of this.agents.jobThreads(record)) boxes.add(routing.boxOf(thread));
+    boxes.delete(record.host);
+    return [...boxes].filter(box => this.copies.dir(record, box) !== undefined);
   }
 
   /** Files on another box, through its relay. */
