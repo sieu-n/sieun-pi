@@ -15,7 +15,6 @@ const SHAPE = 1;
 export interface KeptPage { cache: string; key: string; at: number; value: unknown }
 
 let opened: Promise<IDBDatabase> | undefined;
-let writes = 0;
 
 function open(): Promise<IDBDatabase> {
   return (opened ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -53,6 +52,70 @@ const isKept = (value: unknown): value is KeptPage => {
 const cachePages = (cache: string): Promise<unknown[]> =>
   run<unknown[]>("readonly", store => store.getAll(IDBKeyRange.bound([cache], [cache, []]))).catch(() => []);
 
+/** One write IndexedDB has not taken yet: a page to put, stamped when it was kept, or a key to delete. */
+type Write = { cache: string; key: string } & ({ kind: "put"; at: number; value: unknown } | { kind: "drop" });
+
+/**
+ * The writes that wait for the transaction in flight to end, by cache and key. A newer write of a key replaces the one that waits, so the
+ * page holds each kept page at most twice, the one in flight and the newest, however slowly IndexedDB takes them, and a page a newer one
+ * replaced before its turn is never written.
+ * Before, each write went out at once in a transaction of its own, and every one IndexedDB had not ended held its whole page: a followed
+ * thread's page is kept again on each of the socket's events for it (stores.svelte.ts `keepArrived`), 8,188 writes in an hour of the
+ * owner's 11-29 opens replayed on 11-30, and at its end the newest 673 had not ended, 81 to 88 pages of each of seven work threads, with
+ * 147 copies of one 141 KB text among them (~/work/p466-mac-memory/pending-pages/pending-puts-hour.txt).
+ * test/channel/page-db.test.ts counts the transactions and the values held.
+ */
+const waiting = new Map<string, Write>();
+/** The last transaction asked for: the one in flight, or the one that takes what waits once that one ended. */
+let flight: Promise<void> = Promise.resolve();
+/** The transaction that takes what waits now, until it starts. */
+let next: Promise<void> | undefined;
+/** The name the queued writes hold a reload by. */
+const QUEUE = "pages";
+
+/**
+ * Queues `writes`, each in place of what waits for its key. The promise ends when the transaction that took them did, landed or refused.
+ * Everything that waits goes in one transaction, which starts as the one in flight ends, or in the task that asked when none is, with no
+ * timer in between. A reload for a newer build is held until nothing waits, since a write started as the page goes away never lands: on
+ * 11-23 a reload as his thread reply landed brought back the room without the root's new thread pill, and its open waited a round trip
+ * (work/p278-thread-open).
+ */
+function write(writes: readonly Write[]): Promise<void> {
+  for (const one of writes) waiting.set(`${one.cache}\u0000${one.key}`, one);
+  if (next) return next;
+  holdReload(QUEUE);
+  const mine = flight.then(() => {
+    next = undefined;
+    const batch = [...waiting.values()];
+    waiting.clear();
+    return writeAll(batch);
+  }).catch(() => undefined);
+  flight = next = mine;
+  // A write asked while this transaction is in flight made a later one the last (`flight`), which lets the reload go at its own end.
+  void mine.then(() => void (flight === mine && releaseReload(QUEUE)));
+  return mine;
+}
+
+/** Puts and deletes `batch` in one transaction. */
+async function writeAll(batch: readonly Write[]): Promise<void> {
+  if (!batch.length) return;
+  const db = await open();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, "readwrite");
+    const store = tx.objectStore(STORE);
+    for (const one of batch) {
+      const { cache, key } = one;
+      // A value the browser can not copy fails its own put, and the others of the batch still go.
+      try {
+        if (one.kind === "put") store.put({ cache, key, at: one.at, value: one.value } satisfies KeptPage);
+        else store.delete([cache, key]);
+      } catch { /* this record stays as it was */ }
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("IndexedDB refused the call"));
+  });
+}
+
 export const pageDb = {
   /**
    * Every kept page of `caches`, the oldest first. Each cache is read in its own transaction, so the browser takes each one's records in a
@@ -61,30 +124,13 @@ export const pageDb = {
    */
   all: (caches: readonly string[]): Promise<KeptPage[]> =>
     Promise.all(caches.map(cachePages)).then(lists => lists.flat().filter(isKept).sort((a, b) => a.at - b.at)),
-  /**
-   * A write holds a reload for a newer build until it lands, since a write started as the page goes away never does: on 11-23 a reload as
-   * his thread reply landed brought back the room without the root's new thread pill, and its open waited a round trip (work/p278-thread-open).
-   */
-  put: (cache: string, key: string, value: unknown): Promise<void> => {
-    const write = `page:${++writes}`;
-    holdReload(write);
-    return run("readwrite", store => store.put({ cache, key, at: Date.now(), value } satisfies KeptPage))
-      .then(() => undefined, () => undefined).finally(() => releaseReload(write));
-  },
-  /** Puts several pages of one cache in one transaction, holding a reload the same way. */
+  /** Keeps `value` as the page of `key`; only the newest value of a key waits for IndexedDB (`waiting`). */
+  put: (cache: string, key: string, value: unknown): Promise<void> => write([{ kind: "put", cache, key, at: Date.now(), value }]),
+  /** Keeps several pages of one cache, through the same queue, so a drop or put of one of their keys asked before or after lands in its order. */
   putMany: (cache: string, pages: readonly { key: string; value: unknown }[]): Promise<void> => {
-    const write = `page:${++writes}`;
-    holdReload(write);
-    return open()
-      .then(db => new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE, "readwrite");
-        const store = tx.objectStore(STORE);
-        const at = Date.now();
-        for (const { key, value } of pages) store.put({ cache, key, at, value } satisfies KeptPage);
-        tx.oncomplete = () => resolve();
-        tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("IndexedDB refused the call"));
-      }))
-      .then(() => undefined, () => undefined).finally(() => releaseReload(write));
+    const at = Date.now();
+    return write(pages.map(({ key, value }): Write => ({ kind: "put", cache, key, at, value })));
   },
-  drop: (cache: string, key: string): Promise<void> => run("readwrite", store => store.delete([cache, key])).then(() => undefined, () => undefined),
+  /** Deletes the page of `key`; a put of that key that still waits never goes out, and a put asked after this one writes. */
+  drop: (cache: string, key: string): Promise<void> => write([{ kind: "drop", cache, key }]),
 };
