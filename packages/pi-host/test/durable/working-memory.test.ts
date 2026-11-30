@@ -1,8 +1,9 @@
 /**
  * An agent's working memory (`working-memory.ts`): every thread of the agent, and a job inside one, reads `working-memory.md` in full as
- * the last section of its prompt; a rewrite reaches the next request as that one section, after the cached prefix; a missing or blank file
- * and a thread with no agent show none. The work thread's role text names the file and tells it to rewrite it, and a comm thread answers a
- * status question from it before it reads the work thread.
+ * the last section of its prompt; a rewrite reaches a comm thread's next request as that one section, after the cached prefix, while the
+ * work thread, which wrote it, and a job keep the text their context began with; a missing or blank file and a thread with no agent show
+ * none. The work thread's role text names the file and tells it to rewrite it, and a comm thread answers a status question from it before
+ * it reads the work thread.
  *
  * Run: cd packages/pi-host && node --import tsx --test --test-force-exit --test-isolation=none test/durable/working-memory.test.ts
  */
@@ -133,46 +134,64 @@ test("a thread with no agent shows no working memory, and a missing or blank fil
 
     writeFileSync(f.file, "  \n");
     assert.equal(readWorkingMemory({ dir: f.folder }), undefined);
-    const work = await threads.create({ name: "vent" });
-    await threads.docPut(work.id, "agent.ref", { agent: "ag_vent", dir: f.folder, role: "work" });
-    await ask(work.id, "hi");
-    const blank = (await systems(work.id))[0]!.working!;
+    const comm = await threads.create({ name: "vent · DM" });
+    await threads.docPut(comm.id, "agent.ref", { agent: "ag_vent", dir: f.folder, role: "comm", room: "dm_vent", work: "w-1" });
+    await ask(comm.id, "hi");
+    const blank = (await systems(comm.id))[0]!.working!;
     assert.equal(blank, `# Working memory\n\nAgent vent has no working memory yet. Its work thread writes it to ${f.file} after its turns.`);
 
     writeFileSync(f.file, "# Working on\n\n- The relay page.\n");
-    await ask(work.id, "again");
-    let entries = await systems(work.id);
+    await ask(comm.id, "again");
+    let entries = await systems(comm.id);
     assert.deepEqual(Object.keys(entries.at(-1)!), ["working"], "a file written later changes the section's text alone");
     assert.match(entries.at(-1)!.working!, /The relay page/);
     rmSync(f.file);
-    await ask(work.id, "gone");
-    entries = await systems(work.id);
+    await ask(comm.id, "gone");
+    entries = await systems(comm.id);
     assert.deepEqual(entries.at(-1), { working: blank }, "a removed file goes back to the line");
   } finally {
     await threads.shutdown();
   }
 });
 
-test("a root job keeps the text it got at its start, while the work thread gets the rewrite", async () => {
+test("the work thread, which writes the file, and a root job keep the text their context began with, while a comm thread gets the rewrite", async () => {
   const f = fixture("pin");
   writeFileSync(f.file, "# Working on\n\n- The relay page.\n");
-  const { threads, ask, systems } = threadsOn(f);
+  const { threads, roots, ask, systems } = threadsOn(f);
   try {
     const job = await threads.create({ name: "vent job" });
     await threads.docPut(job.id, "agent.ref", { agent: "ag_vent", dir: f.folder, role: "job" });
+    const comm = await threads.create({ name: "vent · DM" });
+    await threads.docPut(comm.id, "agent.ref", { agent: "ag_vent", dir: f.folder, role: "comm", room: "dm_vent", work: "w-1" });
     const work = await threads.create({ name: "vent" });
-    await threads.docPut(work.id, "agent.ref", { agent: "ag_vent", dir: f.folder, role: "work" });
+    await threads.docPut(work.id, "agent.ref", { agent: "ag_vent", dir: f.folder, role: "work", comm: comm.id });
     await ask(job.id, "first");
+    await ask(comm.id, "first");
     await ask(work.id, "first");
+    const before = roots.at(-1)!;
+    const workBefore = await threads.entries(work.id, { after: 0, limit: 500 });
+    assert.match((await systems(work.id))[0]!.working!, /You alone write it\. This is its text as this context began/, "the writer's copy says it is from the context's start");
+    assert.doesNotMatch((await systems(comm.id))[0]!.working!, /You alone write it/);
+
     writeFileSync(f.file, "# Working on\n\n- The uptime query.\n");
     await ask(job.id, "second");
+    await ask(comm.id, "second");
     await ask(work.id, "second");
     const jobEntries = (await systems(job.id)).filter(sections => "working" in sections);
     assert.equal(jobEntries.length, 1, "the job got one copy");
     assert.match(jobEntries[0]!.working!, /The relay page/);
-    const workEntries = (await systems(work.id)).filter(sections => "working" in sections);
-    assert.equal(workEntries.length, 2, "the work thread got the rewrite");
-    assert.match(workEntries[1]!.working!, /The uptime query/);
+    const commEntries = (await systems(comm.id)).filter(sections => "working" in sections);
+    assert.equal(commEntries.length, 2, "the comm thread got the rewrite");
+    assert.match(commEntries[1]!.working!, /The uptime query/);
+
+    // The rewrite changes nothing in the work thread's next request: no new system entry, and the request is the one before it plus the new turn.
+    assert.equal((await systems(work.id)).length, 1, "the work thread got no copy of the rewrite");
+    const after = roots.at(-1)!;
+    assert.deepEqual(after.slice(0, before.length), before, "its next request starts with the messages of the request before");
+    assert.deepEqual(after.slice(before.length).map(message => message.role), ["assistant", "user"]);
+    assert.match(getCurrentSystemPrompt(after), /The relay page/);
+    const workAfter = await threads.entries(work.id, { after: 0, limit: 500 });
+    assert.deepEqual(workAfter.entries.slice(workBefore.entries.length).map(entry => entry.kind).filter(kind => kind === "pi.system"), []);
   } finally {
     await threads.shutdown();
   }

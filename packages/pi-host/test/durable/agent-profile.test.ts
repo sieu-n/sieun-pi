@@ -392,7 +392,7 @@ test("an agent thread gets Prime's preamble first, the brief after the AGENTS.md
   }
 });
 
-test("a brief edit sends only a new context section, an unchanged brief sends nothing, and a child gets the brief and the agent's store", async () => {
+test("a brief edit sends only the changed lines, in the context section's update, an unchanged brief sends nothing, and a child gets the brief and the agent's store", async () => {
   const f = fixture("edit");
   const { threads, roots, children, ask, systems } = threadsOn(f, "edit");
   try {
@@ -408,8 +408,9 @@ test("a brief edit sends only a new context section, an unchanged brief sends no
     await ask(thread.id, "third");
     entries = await systems(thread.id);
     assert.equal(entries.length, 2);
-    assert.deepEqual(Object.keys(entries[1]!), ["context"], "only the context section changes");
-    assert.match(entries[1]!.context!, /You own the vent crawler, its daily report and its alerts\.\n\n\n$/);
+    assert.deepEqual(Object.keys(entries[1]!), ["context-new"], "only the context section's update changes");
+    assert.ok(entries[1]!["context-new"]!.includes(`In ${join(f.folder, "brief.md")}, under "Vent", in place of the lines that began "`), "the update names the brief and what the new lines replace");
+    assert.match(entries[1]!["context-new"]!, /":\n\nYou own the vent crawler, its daily report and its alerts\.$/);
     const first = (messages: Message[]) => getSystemMessageText(messages[0] as Parameters<typeof getSystemMessageText>[0]);
     assert.equal(first(roots[2]!), first(roots[0]!), "the first system message, the cached prefix, is unchanged");
 

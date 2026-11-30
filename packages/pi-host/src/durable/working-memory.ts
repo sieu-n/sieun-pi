@@ -4,14 +4,15 @@
  * says (`workInstructions`), and every thread of the agent reads it in full: the work thread, each comm thread, each root job, and each job
  * inside one of them.
  *
- * It is the `working` section, rendered from the file at each request. pi-durable writes a changed section as a new `pi.system` entry at the
- * end of the context, so a rewrite reaches the work thread and each comm thread at its next request as that one section, and the cached
- * prefix before it holds. A job keeps the text it got at its start (`followsRewrites`).
+ * It is the `working` section. pi-durable writes a changed section as a new `pi.system` entry at the end of the context, so a rewrite
+ * reaches each comm thread at its next request as that one section, and the cached prefix before it holds. The work thread, which wrote
+ * the rewrite, and a job keep the text their context began with (`followsRewrites`).
  * The extension installs last, so the section comes after the other extensions' sections and before pi-durable's `instructions`.
  */
 import { readFileSync, statSync } from "node:fs";
 import { defineExtension, ROOT_CONVERSATION_ID, section, type Extension } from "@earendil-works/pi-durable";
 import { agentName, threadAgent, workingMemoryPath, type AgentRef } from "./agent-profile.ts";
+import { freshContext } from "./section-updates.ts";
 
 export { workingMemoryPath };
 
@@ -44,13 +45,16 @@ const minute = (ms: number): string => `${new Date(ms).toISOString().slice(0, 16
  * A missing file still gets the section, so writing the file later changes its text and never adds a section before `instructions`, which
  * would have pi-durable send every section again.
  */
-export function workingMemoryText(agent: string, path: string, file: WorkingFile | undefined): string {
+export function workingMemoryText(agent: string, path: string, file: WorkingFile | undefined, writer = false): string {
   if (!file) return `# Working memory\n\nAgent ${agent} has no working memory yet. Its work thread writes it to ${path} after its turns.`;
   return [
     "# Working memory",
     "",
     `Agent ${agent}'s working memory, ${file.path}, last written ${minute(file.modifiedAt)}. It says what the agent knows now across its rooms. ` +
-      "Its work thread rewrites it after each of its turns, and no other thread writes it, so send the work thread what changed instead. Step status lives on the board.",
+      (writer
+        ? "You alone write it. This is its text as this context began: a rewrite you make reaches the file and your comm threads, and this copy stays as it is until your next context. "
+        : "Its work thread rewrites it after each of its turns, and no other thread writes it, so send the work thread what changed instead. ") +
+      "Step status lives on the board.",
     "",
     "<working_memory>",
     file.text.trimEnd(),
@@ -58,12 +62,20 @@ export function workingMemoryText(agent: string, path: string, file: WorkingFile
   ].join("\n");
 }
 
+/** The root of the agent's work thread, the one conversation that writes the file. */
+const writes = (ref: AgentRef, conversation: number): boolean => conversation === ROOT_CONVERSATION_ID && ref.role === "work";
+
 /**
- * Whether a conversation gets each rewrite: only the root of the work thread and of a comm thread. A job, a root job or a conversation inside
- * any thread, keeps the text it got at its start, as Prime pins a job's digest. On 11-23, in the first 28 min after the install, one job of
- * agent factory got 9 copies, 28 KB, while its work thread rewrote the file after each turn (~/work/working-memory/measure-2150.json).
+ * Whether a conversation gets each rewrite: only the root of a comm thread, which answers what the agent works on from it. Every other
+ * conversation keeps the text its context began with and reads the file again at its next context, after a compaction.
+ * - The work thread's root wrote the rewrite, so the copy told it nothing: in 14 days to 11-29 the 18 work threads got 1,153 copies of
+ *   their own file, 2.1M tokens, and fable auditor's got 37 in 24 h, 8 of them in 10 minutes (~/work/p467-prompt-slop/fleet/resends.json
+ *   `working_resends`, ~/work/fable-injected-prompt/b.md).
+ * - A job, a root job or a conversation inside any thread, as Prime pins a job's digest. On 11-23, in the first 28 min after the install,
+ *   one job of agent factory got 9 copies, 28 KB, while its work thread rewrote the file after each turn
+ *   (~/work/working-memory/measure-2150.json).
  */
-const followsRewrites = (ref: AgentRef, conversation: number): boolean => conversation === ROOT_CONVERSATION_ID && (ref.role === "work" || ref.role === "comm");
+const followsRewrites = (ref: AgentRef, conversation: number): boolean => conversation === ROOT_CONVERSATION_ID && ref.role === "comm";
 
 /** The extension with the `working` section, for a thread whose root conversation names an agent. */
 export function workingMemory(): Extension {
@@ -72,8 +84,8 @@ export function workingMemory(): Extension {
     sections: [section("working", async (input, context) => {
       const ref = await threadAgent(input.read, context);
       if (!ref) return undefined;
-      if (input.shown.working !== undefined && !followsRewrites(ref, input.conversationId)) return input.shown.working;
-      return workingMemoryText(agentName(ref), workingMemoryPath(ref), readWorkingMemory(ref));
+      if (input.shown.working !== undefined && !freshContext(input.shown) && !followsRewrites(ref, input.conversationId)) return input.shown.working;
+      return workingMemoryText(agentName(ref), workingMemoryPath(ref), readWorkingMemory(ref), writes(ref, input.conversationId));
     }, { tag: false })],
   });
 }

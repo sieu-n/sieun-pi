@@ -317,14 +317,17 @@ test("a thread moved to a new cwd runs its next request there: its tools, its Wo
     const pwd = entries.map(entry => entry.model?.[0]).find(message => message?.role === "toolResult");
     assert.equal(textOf(pwd!.content).trim(), project, "the bash tool runs in the new cwd");
 
-    // A folder with .claude rules adds the rules section before the corrections, which pi-durable sends as one full baseline; the pinned brief keeps its text.
+    // A folder with .claude rules has a rules section, which this context began without. It arrives in the update section after its place,
+    // so the order holds and pi-durable sends one patch, not every section again.
     await threads.set(thread.id, { cwd: f.cwd });
     await ask(thread.id, "third");
     entries = await all(thread.id);
     systems = systemEntries(entries);
     assert.match(prompt, /Run npm test before a commit\./);
     assert.match(prompt, /Always name the file you changed\./);
-    assert.equal(systems.at(-1)!.guidance, before.guidance);
+    assert.equal(systems.length, 3, "one more patch entry");
+    assert.deepEqual(Object.keys(systems[2]!).sort(), ["context", "preamble", "rules-new"]);
+    assert.match(systems[2]!["rules-new"]!, /^\[rules update\] This part, the project rules, was added to your prompt after it was sent\.\n\n[\s\S]*Always name the file you changed\./);
   } finally {
     await threads.shutdown();
   }

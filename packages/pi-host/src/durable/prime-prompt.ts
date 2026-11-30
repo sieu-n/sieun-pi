@@ -32,6 +32,7 @@ import { goalObjective } from "./goal.ts";
 import { harnessDelivery, harnessDigest } from "./digest-worker.ts";
 import { contextSummary } from "./context-summary.ts";
 import { digestFlags, HarnessDigestDoc, keptDeliveries, queryText, withDigests } from "./prime-harness.ts";
+import { follower, UPDATED_SECTIONS, updateSection } from "./section-updates.ts";
 import { HARNESS_DIGEST_PREFIX, HARNESS_DIGEST_SUFFIX } from "./vendor/prime-harness.ts";
 
 /**
@@ -54,7 +55,8 @@ export const EXTRA_SECTIONS = ["repo-skills", "rules", "harness", "corrections",
 export type PromptKey = (typeof PRIME_SECTIONS)[number] | (typeof EXTRA_SECTIONS)[number];
 /**
  * Sections that keep the text a conversation first got, as Prime pins them: the chat brief (`pinnedBrief`), the corrections block and the
- * harness digest go in once per context. The others follow their files at each request.
+ * harness digest go in once per context. The others follow their files at each request: `context`, `skills`, `repo-skills`, `rules` and
+ * `writing` send only what changed, in the update section after each (`section-updates.ts`), and the rest go again whole.
  */
 export const PINNED_SECTIONS: ReadonlySet<PromptKey> = new Set(["guidance", "harness", "corrections"]);
 /**
@@ -534,8 +536,9 @@ export function promptTools(env: NodeJS.ProcessEnv = process.env): PromptTools {
 
 /**
  * The pi-durable extension that renders Prime's prompt as sections. All sections of one request share one build. A pinned section keeps
- * the text the conversation already shows; every other section is rebuilt, and pi-durable sends only a changed section again. The root
- * conversation gets no `harness` section: its `beforeRequest` hook puts each digest `deliverHarnessDigest` recorded before its input.
+ * the text the conversation already shows; every other section is rebuilt, and pi-durable sends only a changed section again, or for a
+ * section in UPDATED_SECTIONS only its update section. The root conversation gets no `harness` section: its `beforeRequest` hook puts
+ * each digest `deliverHarnessDigest` recorded before its input.
  */
 export function primePrompt(options: PrimePromptOptions): Extension {
   const builds = new WeakMap<object, Promise<Map<PromptKey, string>>>();
@@ -567,11 +570,15 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     }
     return pending;
   };
+  const followed = follower();
   const render = (key: PromptKey) => async (input: PromptInput, context: Context): Promise<string | undefined> => {
     if (key === "harness" && input.conversationId === ROOT_CONVERSATION_ID) return undefined;
     if (PINNED_SECTIONS.has(key) && input.shown[key] !== undefined && !(COMM_REBUILT.has(key) && await commRoot(input, context))) return input.shown[key];
-    return (await build(input, context)).get(key);
+    const current = (await build(input, context)).get(key);
+    return UPDATED_SECTIONS.has(key) ? followed(key, input.shown, current).section : current;
   };
+  const renderUpdate = (key: PromptKey) => async (input: PromptInput, context: Context): Promise<string | undefined> =>
+    followed(key, input.shown, (await build(input, context)).get(key)).update;
   /**
    * The `corrections-new` section of a conversation whose corrections block is pinned. Three cases keep it out or empty.
    * 1. A comm thread's root rebuilds its short block at each request, so it needs none.
@@ -596,6 +603,7 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     name: "prime-prompt",
     sections: [...PRIME_SECTIONS, ...EXTRA_SECTIONS].flatMap(key => [
       section(key, render(key), { tag: false }),
+      ...(UPDATED_SECTIONS.has(key) ? [section(updateSection(key), renderUpdate(key), { tag: false })] : []),
       ...(key === "corrections" ? [section(NEW_CORRECTIONS_SECTION, newCorrections, { tag: false })] : []),
     ]),
     hooks: [hook(GenerationTask, {
