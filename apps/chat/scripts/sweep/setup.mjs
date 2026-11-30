@@ -33,6 +33,8 @@ writeFileSync(join(dir, "allow.json"), JSON.stringify([
   `^POST /api/uploads(\\?|$)`,
   `^POST /api/skills/scan(\\?|$)`,
   { re: "^POST /api/later(\\?|$)", body: `"(room|conversation)":"(${ids})"` },
+  // Mark as read on the test room's row or its New messages bar, which reads the room with its threads.
+  { re: "^POST /api/read$", body: `^\\{"rooms":\\["(${ids})"\\]\\}$` },
   { re: "^POST /api/agents$", body: '"test":true' },
   { re: "^POST /api/rooms$", body: '"test":true' },
   { re: "^PUT /api/sidebar/layout$", body: '^\\{"sections":' },
