@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from "$lib/api";
-  import { isNeverUsed, type BoxName, type SkillCopy, type SkillEntry, type SkillsView } from "$lib/api/shared/skills";
+  import { isBehind, isNeverUsed, type BoxName, type SkillCopy, type SkillEntry, type SkillsView } from "$lib/api/shared/skills";
   import { ageLabel, Badge, Button, Picker, type PickerItem } from "$lib/ui";
   import { act, type ChangeWords } from "./actions";
   import InstallDialog from "./InstallDialog.svelte";
@@ -108,7 +108,7 @@
             </div>
             <dl>
               {#if copy.link !== null}<dt>Points at</dt><dd><code>{tilde(copy.link)}</code></dd>{/if}
-              <dt>Drift</dt><dd class:warn={(copy.changedLines ?? 0) > 0}>{driftText(copy)}</dd>
+              <dt>Drift</dt><dd class:warn={(copy.changedLines ?? 0) > 0 && isBehind(skill, copy)}>{driftText(copy, isBehind(skill, copy))}</dd>
               {#if copy.bytes !== null && copy.link === null}<dt>Size</dt><dd class:warn={isBloated(copy.bytes, t)}>{copy.lines ?? "?"} lines, {kb(copy.bytes)}, {sizeText(copy.bytes, t)}{copy.folderBytes !== null && copy.folderBytes > copy.bytes ? `, folder ${kb(copy.folderBytes)}` : ""}</dd>{/if}
               <dt>Loaded by</dt>
               {#if copy.loadedBy.length}<dd>{copy.loadedBy.map(runtimeLabel).join(", ")}</dd>

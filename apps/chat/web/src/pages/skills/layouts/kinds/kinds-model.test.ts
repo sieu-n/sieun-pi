@@ -91,6 +91,10 @@ test("a cell says how the kind sees the skill, with the reason for hidden", () =
 
 test("drift reads the install state first, then the line diff and the clone age", () => {
   assert.equal(driftOf(copy({ role: "checkout", changedLines: 12 }), null).label, "12 lines differ");
+  assert.deepEqual(
+    [driftOf(copy({ role: "checkout", changedLines: 12, checkout: { root: "/c", branch: "dev/mac", headAt: null, stale: false } }), null, false)].map(d => [d.label, d.tone]),
+    [["branch dev/mac, 12 lines apart", "muted"]], "a copy on another branch is not behind",
+  );
   assert.equal(driftOf(copy({ role: "checkout", changedLines: 0, checkout: { root: "/c", branch: null, headAt: "2026-04-21T00:00:00Z", stale: true } }), null).label, "old clone, same text");
   assert.equal(driftOf(copy({ exists: false, link: "/gone" }), null).label, "broken link");
   const install = { id: "i1", box: "mac", path: "/p", mode: "copy" as const, runtimes: [], agent: null, state: { kind: "behind" as const, changedLines: 74 } };

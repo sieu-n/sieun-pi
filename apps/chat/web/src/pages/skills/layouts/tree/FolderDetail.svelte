@@ -3,7 +3,7 @@
   import { Badge, Button, Disclosure } from "$lib/ui";
   import InstallDialog from "./InstallDialog.svelte";
   import {
-    boxLabel, folderLine, folderSkills, isBloated, sizeText, skillProblems, sourceText, tilde, usesText, type CopyRef, type Folder, type FolderSkill, type Problem,
+    boxLabel, folderLine, folderSkills, isBloated, rowDrift, sizeText, skillProblems, sourceText, tilde, usesText, type CopyRef, type Folder, type FolderSkill, type Problem,
   } from "./model";
 
   type Props = {
@@ -31,11 +31,7 @@
     neverOpen = lists.never.length <= OPEN_NEVER_UP_TO;
   });
 
-  function driftOf(row: FolderSkill): string | null {
-    const most = Math.max(0, ...row.copies.map(c => c.changedLines ?? 0));
-    if (most > 0) return `${most} ${most === 1 ? "line differs" : "lines differ"}`;
-    return row.copies.some(c => c.checkout?.stale) ? "in an old clone" : null;
-  }
+  const driftOf = (row: FolderSkill): string | null => rowDrift(row.skill, row.copies);
   const problemsOf = (row: FolderSkill): Problem[] => [...new Set(row.copies.flatMap(c => skillProblems(row.skill, c.id)))];
 </script>
 

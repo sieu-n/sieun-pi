@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { isNeverUsed, type SkillEntry, type SkillThresholds } from "$lib/api/shared/skills";
+  import { isBehind, isNeverUsed, type SkillEntry, type SkillThresholds } from "$lib/api/shared/skills";
   import { Badge, Button, Icon, ageLabel, tooltip } from "$lib/ui";
   import {
     GROUP_TEXT, ROLE_TEXT, count, extraNote, drift, headline, mergeInto, copyNotes, orderedCopies, problemsOf, kindsText, openedByPath, shape, sight, sizeText, sourceText, splitPath, tilde, topKinds,
@@ -83,7 +83,7 @@
         </div>
         {#each copies as copy (copy.id)}
           {@const where = splitPath(tilde(copy.path))}
-          {@const d = drift(copy)}
+          {@const d = drift(copy, isBehind(skill, copy))}
           {@const s = sizeText(copy.bytes, limits)}
           {@const into = mergeInto(skill, copy)}
           {@const notes = copyNotes(skill, copy)}

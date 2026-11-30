@@ -71,6 +71,9 @@ test("healthy skills list most used first and never used last, and only our unus
 test("a copy row says its drift, its size against the median and keeps the folder name when the path is cut", () => {
   assert.deepEqual(drift(copy({ role: "checkout", changedLines: 74 })), { text: "74 lines changed", changed: true });
   assert.deepEqual(drift(copy({ role: "install", changedLines: 0 })), { text: "same as source", changed: false });
+  const onBranch = copy({ role: "checkout", changedLines: 23, checkout: { root: "/r", branch: "dev/mac", headAt: null, stale: false } });
+  assert.deepEqual(drift(onBranch, false), { text: "23 lines apart on dev/mac", changed: false }, "a copy on another branch is no change to bring over");
+  assert.deepEqual(drift(copy({ role: "checkout", changedLines: 67 }), false), { text: "67 lines apart, another version", changed: false });
   assert.equal(drift(copy({ role: "source" })).text, "source");
   assert.deepEqual(sizeText(94583, limits), { text: "95 KB, 23.6x median", ratio: 94583 / 4000, bloated: true });
   assert.deepEqual(splitPath("/home/sieun/src/sieun-pi/skills/board"), { head: "/home/sieun/src/sieun-pi/skills/", tail: "board" });

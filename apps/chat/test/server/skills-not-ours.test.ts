@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { SkillsDb } from "../../server/skills-db.ts";
+import { listedTogether, listings } from "../../server/skills-model.ts";
+import type { SkillScan } from "../../web/src/lib/api/shared/skills.ts";
+
+/**
+ * The rules that keep the Skills page from calling a problem what nobody of us can fix (p475, 11-30): a vendor's folder at another version,
+ * a tracked copy on another branch, a vendor's dead path, and two skills of one name that no thread lists together.
+ */
+const BOX = "us-metal02";
+const HOME = "/home/x";
+const IDLE: SkillScan = { running: false, startedAt: null, endedAt: null, error: null };
+const now = new Date().toISOString();
+const body = (topic: string) => Array.from({ length: 30 }, (_, i) => `${i + 1}. ${topic} step ${i + 1} of ${topic}.`).join("\n");
+
+function open(t: { after: (fn: () => void) => void }): SkillsDb {
+  const dir = mkdtempSync(join(tmpdir(), "skills-not-ours-"));
+  const db = new SkillsDb({ file: join(dir, "chat.sqlite"), box: BOX, home: HOME, piHostPrompt: null }, { run: async () => [], undo: async () => [] });
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return db;
+}
+
+const copy = (box: string, path: string, name: string, text: string, extra: Record<string, unknown> = {}) => ({
+  box, path, realPath: path, linkTarget: null, exists: true, name, source: "user-dir", root: dirname(path), runtimes: [],
+  hash: `h-${text.length}-${text.slice(0, 16)}-${text.slice(-16)}`, text, mtime: now, ...extra,
+});
+const checkout = (root: string, branch: string, behind = 0) => ({
+  root, remote: "git@github.com:o/app.git", branch, tracked: true, dirty: 0, unpushed: 0, headAt: now, upstreamAt: now, fetchedAt: now, behind,
+});
+const rulesOf = (db: SkillsDb, id: string) => db.view(IDLE).skills.find(s => s.id === id)!.verdicts.map(v => `${v.rule}:${v.copyId ?? ""}`);
+
+test("a package's folder at another version on another box is not outdated, and its dead path is no broken note", t => {
+  const db = open(t);
+  const metal = `${HOME}/.codex/skills/.system/imagegen`;
+  const mac = "/Users/y/.codex/skills/.system/imagegen";
+  db.ingest({
+    generatedAt: now, usageCounted: false, usage: {},
+    boxes: [{ box: BOX, scannedAt: now, ok: true }, { box: "mac", scannedAt: now, ok: true }],
+    copies: [
+      copy(BOX, metal, "imagegen", body("imagegen 2"), { source: "codex", runtimes: ["codex"], deadRefs: ["references/api_docs.md"] }),
+      copy("mac", mac, "imagegen", body("imagegen 1"), { source: "codex", runtimes: ["codex"] }),
+    ],
+  });
+  const view = db.view(IDLE);
+  const skill = view.skills.find(s => s.id === "upstream:codex-system/imagegen")!;
+  assert.equal(skill.copies.length, 2);
+  assert.ok((skill.copies.find(c => c.box === "mac")!.changedLines ?? 0) > 0, "the two versions do differ");
+  assert.deepEqual(skill.verdicts.filter(v => v.rule === "outdated" || v.rule === "broken"), []);
+  assert.equal(view.counts.outdated, 0);
+});
+
+test("a tracked copy on another branch is not outdated, and one whose checkout is behind its upstream is", t => {
+  const db = open(t);
+  const rel = ".agents/skills/repo/deploy";
+  const inRepo = (box: string, root: string, branch: string, text: string, behind = 0) =>
+    copy(box, `${root}/${rel}`, "deploy", text, { source: "repo:app", root: `${root}/.agents/skills`, checkout: checkout(root, branch, behind) });
+  db.ingest({
+    generatedAt: now, usageCounted: false, usage: {},
+    boxes: [{ box: BOX, scannedAt: now, ok: true }, { box: "mac", scannedAt: now, ok: true }],
+    copies: [
+      inRepo(BOX, `${HOME}/src/app`, "dev/metal", body("deploy")),
+      inRepo("mac", "/Users/y/src/app", "dev/mac", body("deploy on the mac branch")),
+      inRepo("mac", "/Users/y/src/app-behind", "dev/metal", body("deploy before the last push"), 3),
+      copy(BOX, `${HOME}/.claude/skills/deploy`, "deploy", body("deploy copied by hand long ago"), { runtimes: ["claude"] }),
+    ],
+  });
+  const id = "git:app/.agents/skills/repo/deploy";
+  assert.deepEqual(rulesOf(db, id).filter(r => r.startsWith("outdated")), [`outdated:mac:/Users/y/src/app-behind/${rel}`]);
+  const loose = db.view(IDLE).skills.find(s => s.copies.some(c => c.path === `${HOME}/.claude/skills/deploy`))!;
+  assert.notEqual(loose.id, id, "a hand copy with other text is a skill of its own until someone adopts it");
+});
+
+test("two skills of one name clash only where one thread can list both", t => {
+  const db = open(t);
+  db.ingest({
+    generatedAt: now, usageCounted: false, usage: {},
+    boxes: [{ box: BOX, scannedAt: now, ok: true }],
+    copies: [
+      copy(BOX, `${HOME}/.claude/skills/synced/a_b/pdf`, "pdf", body("claude pdf"), { source: "claude-user", root: `${HOME}/.claude/skills`, runtimes: ["claude"] }),
+      copy(BOX, `${HOME}/.codex/skills/.system/pdf`, "pdf", body("codex pdf"), { source: "codex", root: `${HOME}/.codex/skills`, runtimes: ["codex"] }),
+      copy(BOX, `${HOME}/.codex/skills/notes`, "notes", body("codex notes"), { source: "codex", root: `${HOME}/.codex/skills`, runtimes: ["codex"] }),
+      copy(BOX, `${HOME}/.agents/skills/notes`, "notes", body("shared notes"), { source: "user-dir", root: `${HOME}/.agents/skills`, runtimes: ["codex", "prime"] }),
+    ],
+  });
+  const view = db.view(IDLE);
+  const clash = (path: string) => view.skills.find(s => s.copies.some(c => c.path === path))!.verdicts.filter(v => v.rule === "name-clash").length;
+  assert.equal(clash(`${HOME}/.claude/skills/synced/a_b/pdf`), 0, "Claude Code lists one pdf and Codex the other");
+  assert.equal(clash(`${HOME}/.codex/skills/.system/pdf`), 0);
+  assert.equal(clash(`${HOME}/.codex/skills/notes`), 1, "Codex lists both notes");
+  assert.equal(clash(`${HOME}/.agents/skills/notes`), 1);
+});
+
+test("listings: a hidden row lists nowhere, a cwd row only in its repo, and a home listing meets every repo of its kind", () => {
+  const home = listings([{ kind: "codex", how: "listed", copyId: "a" }, { kind: "claude", how: "hidden", why: "off" }]);
+  const inApp = listings([{ kind: "codex", how: "cwd", repo: "app", copyId: "b" }]);
+  const inOther = listings([{ kind: "codex", how: "cwd", repo: "other", copyId: "c" }]);
+  assert.deepEqual(home, [{ kind: "codex", repo: null }]);
+  assert.equal(listedTogether(home, inApp), true);
+  assert.equal(listedTogether(inApp, inOther), false);
+  assert.equal(listedTogether(inApp, []), false);
+  assert.equal(listedTogether(listings([{ kind: "claude", how: "listed", copyId: "d" }]), home), false);
+});
+
+test("after a scan the server removes a folder in a clean old clone that no skill row covers", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "skills-orphans-"));
+  const steps: { kind: string; box: string; path: string }[] = [];
+  const db = new SkillsDb({ file: join(dir, "chat.sqlite"), box: BOX, home: HOME, piHostPrompt: null }, {
+    run: async (_item, list) => list.map(step => (steps.push(step), { box: step.box, path: step.path, state: "applied" as const, note: null })),
+    undo: async () => [],
+  });
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const old = (root: string, dirty: number) => ({ root, remote: "git@github.com:o/app.git", branch: "fix/x", tracked: true, dirty, unpushed: 0, headAt: "2026-09-01T00:00:00Z", upstreamAt: null, fetchedAt: null, behind: 0 });
+  const live = copy(BOX, `${HOME}/src/app/skills/keep`, "keep", body("keep"), { source: "repo:app", checkout: checkout(`${HOME}/src/app`, "main") });
+  const scan = (at: string, copies: unknown[]) => db.ingest({ generatedAt: at, usageCounted: false, usage: {}, boxes: [{ box: BOX, scannedAt: at, ok: true }], copies });
+  scan("2026-11-29T00:00:00Z", [live]);
+  await db.autoAct();
+  const clean = copy(BOX, `${HOME}/src/wt-old/skills/dropped`, "dropped", body("dropped"), { source: "repo:app", checkout: old(`${HOME}/src/wt-old`, 0) });
+  const dirty = copy(BOX, `${HOME}/src/wt-wip/skills/dropped`, "dropped", body("dropped"), { source: "repo:app", checkout: old(`${HOME}/src/wt-wip`, 2) });
+  scan("2026-11-30T00:00:00Z", [live, clean, dirty]);
+  assert.deepEqual(db.view(IDLE).unowned.map(c => c.path).sort(), [clean.path, dirty.path], "a folder first seen after the seed has no row");
+  const change = await db.autoAct();
+  assert.ok(change);
+  assert.deepEqual(steps.map(s => [s.kind, s.path]), [["delete", clean.path]], "the clone with uncommitted work keeps its folder");
+  assert.deepEqual(db.view(IDLE).unowned.map(c => c.path), [dirty.path]);
+});

@@ -372,6 +372,13 @@ export function countsAs(skill: Judged, problem: CountedProblem): boolean {
   return skill.verdicts.some(v => rules.includes(v.rule) && !(v.copyId !== null && stale.has(v.copyId)));
 }
 
+/**
+ * Whether a copy fell behind its source: an `outdated` verdict names it, or it sits in an old clone. A copy whose text differs without
+ * either holds another branch of its repo or another version of its package, which no layout marks as drift.
+ */
+export const isBehind = (skill: Pick<SkillEntry, "verdicts">, copy: Pick<SkillCopy, "id" | "checkout">): boolean =>
+  copy.checkout?.stale === true || skill.verdicts.some(v => v.rule === "outdated" && v.copyId === copy.id);
+
 /** No old clone, and carries the `unused` verdict: no session used its name in 30 days on any copy or box. Harness entries never do. */
 export const isNeverUsed = (skill: Judged): boolean => !isOldClone(skill) && skill.verdicts.some(v => v.rule === "unused");
 

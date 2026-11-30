@@ -21,7 +21,7 @@ import {
   type SkillScan, type SkillSource, type SkillsChange, type SkillsCheck, type SkillsView, type SkillThresholds, type ThreadKind, type SkillVerdictRow, type UndoBody, skillTexts, toWire,
 } from "../web/src/lib/api/shared/skills.ts";
 import {
-  canonical, changedLines, copyId, deepSections, drift, extraCopies, goneSkills, identifyFolder, installState, lineSet, skillBody, ownerText, parseFacts, parseOwner, plan, roleOf, sameLink, seedOwner, sees, staleCheckouts, sumUse,
+  canonical, changedLines, copyId, deepSections, drift, extraCopies, goneSkills, identifyFolder, installState, lineSet, listings, skillBody, ownerText, parseFacts, parseOwner, plan, roleOf, sameLink, seedOwner, sees, staleCheckouts, staleOrphans, sumUse,
   thresholds, tree, verdicts, type BoxScan, type CopyFact, type FactCopy, type Facts, type FactUse, type InstallRecord, type PathUse, type SkillRecord,
 } from "./skills-model.ts";
 
@@ -764,7 +764,12 @@ export class SkillsDb {
     });
     const limits = thresholds(ours);
     const installed = new Set(this.installs().map(i => i.skillId));
-    const found = verdicts({ skills, copies, canon, texts: this.texts([...canon.values()]), usage, usageCounted, limits, installed });
+    const here = new Map<string, CopyFact[]>();
+    for (const c of copies) if (c.box === this.config.box) here.set(c.key, [...(here.get(c.key) ?? []), c]);
+    const settings = this.scans().find(x => x.box === this.config.box)?.settings ?? null;
+    const inlined = this.inlined();
+    const listed = new Map(skills.map(skill => [skill.id, listings(sees(skill.name, here.get(skill.id) ?? [], settings, inlined))]));
+    const found = verdicts({ skills, copies, canon, texts: this.texts([...canon.values()]), usage, usageCounted, limits, installed, listed });
     this.db.exec("DELETE FROM skill_verdicts");
     const add = this.db.prepare("INSERT INTO skill_verdicts (skill_id, rule, action, detail, copy_id, other, auto) VALUES (?, ?, ?, ?, ?, ?, ?)");
     for (const [skill, rows] of found) for (const v of rows) add.run(skill, v.rule, v.action, v.detail, v.copyId, v.other, v.auto ? 1 : 0);
@@ -1219,8 +1224,8 @@ export class SkillsDb {
 
   /**
    * Carries out the verdicts the rules mark `auto` (skills-model.ts `verdicts`) once per ingested scan, as one `remove` move that `sw skills
-   * undo` reverses whole: dead links, same-text second folders, copies in stale clones with no unpushed work, clear merges and unused skills
-   * no runtime reads. A target on a box whose last scan failed waits for its next good scan. Answers null when nothing was due.
+   * undo` reverses whole: dead links, same-text second folders, copies in stale clones with no unpushed work (with or without a skill row),
+   * clear merges and unused skills no runtime reads. A target on a box whose last scan failed waits for its next good scan. Answers null when nothing was due.
    */
   async autoAct(): Promise<SkillsChange | null> {
     const scanned = this.meta("ingested");
@@ -1236,6 +1241,7 @@ export class SkillsDb {
         if (!boxes.some(box => offline.has(box))) targets.set(target, v.rule);
       }
     }
+    for (const c of staleOrphans(st.copies, st.roles)) if (!offline.has(c.box)) targets.set(copyId(c), "stale-clone");
     const done = () => this.write(() => this.setMeta("autoActed", scanned));
     if (!targets.size) {
       await done();

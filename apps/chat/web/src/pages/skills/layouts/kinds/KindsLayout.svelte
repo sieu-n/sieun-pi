@@ -2,7 +2,7 @@
   import { tick } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { agents, api } from "$lib/api";
-  import { SKILL_RUNTIMES, THREAD_KINDS, type SkillEntry, type SkillRuntime, type SkillsChange, type SkillsView } from "$lib/api/shared/skills";
+  import { SKILL_RUNTIMES, THREAD_KINDS, isBehind, type SkillEntry, type SkillRuntime, type SkillsChange, type SkillsView } from "$lib/api/shared/skills";
   import { Badge, Button, Disclosure, EmptyState, Icon, IconButton, Input, Picker, SearchField, Select, toast, tooltip } from "$lib/ui";
   import type { PickerItem } from "$lib/ui/types";
   import { scanLine } from "../../box-line";
@@ -303,7 +303,7 @@
                       <tbody>
                         {#each entry.copies as copy (copy.id)}
                           {@const install = entry.installs.find(i => i.id === copy.installId) ?? null}
-                          {@const drift = driftOf(copy, install)}
+                          {@const drift = driftOf(copy, install, isBehind(entry, copy))}
                           {@const copySize = sizeOf(copy.bytes, copy.lines, view.thresholds, copy.folderBytes)}
                           <tr data-copy={copy.id}>
                             <td>{copy.box}</td>

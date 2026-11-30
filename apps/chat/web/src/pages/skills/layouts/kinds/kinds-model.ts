@@ -216,7 +216,8 @@ export const ROLE_LABEL: Record<SkillCopy["role"], string> = { source: "source",
 
 export type Drift = { label: string; tone: "ok" | "warn" | "bad" | "muted"; title: string };
 
-export function driftOf(copy: SkillCopy, install: SkillInstall | null): Drift {
+/** `behind` is `isBehind` of the copy; a copy that differs on its own branch or version reads muted, since nothing brings it to the source. */
+export function driftOf(copy: SkillCopy, install: SkillInstall | null, behind = true): Drift {
   if (!copy.exists) return { label: "broken link", tone: "bad", title: `The link points at ${copy.link ?? "a folder"} that is gone` };
   if (install) {
     const state = installStateDrift(install.state);
@@ -228,6 +229,10 @@ export function driftOf(copy: SkillCopy, install: SkillInstall | null): Drift {
   if (copy.changedLines === null) return { label: stale ? "old clone" : "not compared", tone: stale ? "warn" : "muted", title: stale ? `In ${stale.root}${age}` : "One of the two texts did not read" };
   if (copy.changedLines === 0) {
     return stale ? { label: "old clone, same text", tone: "warn", title: `In ${stale.root}${age}` } : { label: "same as source", tone: "ok", title: "Same text as the source" };
+  }
+  if (!behind) {
+    const where = copy.checkout?.branch ? `branch ${copy.checkout.branch}` : "another version";
+    return { label: `${where}, ${copy.changedLines} ${copy.changedLines === 1 ? "line" : "lines"} apart`, tone: "muted", title: "Its text differs from the source, and it is not behind: a merge or the package's own update moves it" };
   }
   const lines = `${copy.changedLines} ${copy.changedLines === 1 ? "line differs" : "lines differ"}`;
   return { label: stale ? `old clone, ${lines}` : lines, tone: "warn", title: stale ? `In ${stale.root}${age}` : "Lines added plus lines removed against the source" };

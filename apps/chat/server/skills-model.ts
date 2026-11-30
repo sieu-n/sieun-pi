@@ -519,6 +519,8 @@ export type VerdictInput = {
   limits: SkillThresholds;
   /** The skills with an install row, which some runtime reads. */
   installed: ReadonlySet<string>;
+  /** Where each skill is listed on the box the threads run on (`listings` of its `sees`); without it every same-name pair counts as listed together. */
+  listed?: ReadonlyMap<string, readonly Listing[]>;
 };
 
 /** Package copies the owner installed stay untouched (c226), so a rule only notes them and never proposes a removal or a merge. */
@@ -546,6 +548,38 @@ export function heldWork(c: CopyFact): string | null {
 }
 
 /**
+ * The folders in stale checkouts that no skill row covers and that hold no work (`heldWork`), which the server removes after a scan as it
+ * does a stale-clone verdict's copy. A verdict hangs on a skill row, so such a folder got none: on 11-30 a sieun-pi worktree of 10-18 still
+ * held 12 skills that main had deleted on 11-23, five days after the server took the worktree's other 21 folders.
+ */
+export function staleOrphans(copies: readonly CopyFact[], roles: ReadonlyMap<string, CopyRole>): CopyFact[] {
+  return copies.filter(c => c.stale && c.linkTarget === null && roles.get(copyId(c)) === "unowned" && heldWork(c) === null);
+}
+
+/**
+ * A folder git tracks in a checkout that is not stale and not behind its own upstream holds what its branch holds, so a text that differs
+ * from the source is a branch difference that a merge or a land moves, and no copy fell behind: on 11-30 the Mac's app repo on
+ * dev/sieun-mac differed from us-metal02's dev/sieun in 8 skills by 2 to 25 lines, each a commit one branch had not merged yet. Such a
+ * checkout that stops moving turns stale after `STALE_CHECKOUT_DAYS`, and one behind its upstream is outdated until it pulls.
+ */
+export function onItsBranch(c: CopyFact): boolean {
+  return c.checkout?.tracked === true && !c.stale && c.checkout.behind === 0;
+}
+
+/** Where a thread kind lists a skill: everywhere (`repo` null), or only in threads whose folder is `repo`. */
+export type Listing = { kind: ThreadKind; repo: string | null };
+
+/** The listings of a skill from its `sees` rows; a hidden row lists it nowhere. */
+export function listings(sights: readonly SkillSight[]): Listing[] {
+  return sights.flatMap(s => (s.how === "hidden" ? [] : [{ kind: s.kind, repo: s.how === "cwd" ? s.repo : null }]));
+}
+
+/** Whether one thread can list both skills: the same kind lists each, in every folder or in the same repo. */
+export function listedTogether(a: readonly Listing[], b: readonly Listing[]): boolean {
+  return a.some(x => b.some(y => x.kind === y.kind && (x.repo === null || y.repo === null || x.repo === y.repo)));
+}
+
+/**
  * The rule verdicts of every skill, by skill id. A verdict with `auto` is one the server carries out itself after each scan
  * (`SkillsDb.autoAct`) through the `sw skills remove` path, since the owner approved removing obvious slop and duplicates without asking
  * (ch_5d452546 p6, msg mwqw0mfo). Those are:
@@ -557,8 +591,9 @@ export function heldWork(c: CopyFact): string | null {
  * Each also needs every folder it removes to be `trashable`. Package skills the owner installed are never removed (c226).
  *
  * An unclear merge, near-same text where each side has lines the other lacks, stays a `merge` proposal for the skills review, with the skill
- * the rule keeps as its pick. A copy behind its source or in an old clone is outdated, and a source over the bloat bytes is bloated, both
- * notes. A skill no session used in 30 days that some runtime reads gets "weak description, review", never a removal, since the owner said
+ * the rule keeps as its pick. A copy of our own skill outside git whose text differs from its source is outdated, as is a tracked one whose
+ * checkout is behind its upstream (`onItsBranch` says which tracked copies are not); a package's folder at another version on another box
+ * is the vendor's to update (c226) and gets no verdict. A source over the bloat bytes is bloated. Both are notes. A skill no session used in 30 days that some runtime reads gets "weak description, review", never a removal, since the owner said
  * on 11-22 a skill may go unused because its description is weak (msg mwqw0mfo).
  */
 export function verdicts(input: VerdictInput): Map<string, SkillVerdictRow[]> {
@@ -577,7 +612,9 @@ export function verdicts(input: VerdictInput): Map<string, SkillVerdictRow[]> {
       const skill = byId.has(c.key) ? c.key : null;
       if (skill) add(skill, { rule: "broken", action: "remove", detail: `The link points at ${c.linkTarget}, which is gone.`, copyId: copyId(c), other: null }, canTrash(c));
     }
-    if (c.deadRefs.length && byId.has(c.key) && input.canon.get(c.key) === c) {
+    // A package's skill that names a path its package never shipped is the vendor's text (c226): on 11-30 nine of the twelve dead-path
+    // notes were on posthog, vercel and superpowers plugin folders and Codex's own skill-creator, which nobody of us edits.
+    if (c.deadRefs.length && byId.has(c.key) && input.canon.get(c.key) === c && !isUpstream(byId.get(c.key)!.source)) {
       add(c.key, { rule: "broken", action: "note", detail: `Names ${c.deadRefs.length} missing paths, such as ${c.deadRefs[0]}.`, copyId: copyId(c), other: null });
     }
   }
@@ -598,7 +635,7 @@ export function verdicts(input: VerdictInput): Map<string, SkillVerdictRow[]> {
         const other = c === canon ? null : canon ? copyId(canon) : null;
         if (held === null) add(skill.id, { rule: "stale-clone", action: "remove", detail: `${where}. Nothing there is uncommitted or unpushed, so the server removes it.`, copyId: copyId(c), other }, true);
         else add(skill.id, { rule: "stale-clone", action: "note", detail: `${where}. It stays, because ${held}.`, copyId: copyId(c), other });
-      } else if (c !== canon && canon && c.hash && canon.hash && c.hash !== canon.hash) {
+      } else if (c !== canon && canon && c.hash && canon.hash && c.hash !== canon.hash && !isUpstream(skill.source) && !onItsBranch(c)) {
         add(skill.id, { rule: "outdated", action: "note", detail: `${c.changedLines ?? "Some"} lines differ from the source ${copyId(canon)}.`, copyId: copyId(c), other: copyId(canon) });
       }
     }
@@ -674,7 +711,10 @@ export function verdicts(input: VerdictInput): Map<string, SkillVerdictRow[]> {
           rule, action: "merge", copyId: copyId(extra.copy), other: keep.skill.id,
           detail: `${detail} Pick: keep ${keep.skill.id} and fold in the ${adds.length} ${adds.length === 1 ? "line" : "lines"} only this one has, such as "${adds[0]!.slice(0, 80)}".`,
         });
-      } else if (sameName) {
+      } else if (sameName && (!input.listed || listedTogether(input.listed.get(a.skill.id) ?? [], input.listed.get(b.skill.id) ?? []))) {
+        // Two skills of one name clash only where one thread can list both, since that is when a loader drops one. On 11-30 all 19 skills
+        // with this verdict were pairs no thread lists together: claude.ai's pdf and Codex's, a test repo's stubs and the app repo's
+        // skills, and sieun-pi's websearch with Prime's bundled one, which the bundledSkills setting turns off.
         for (const [x, y] of pair) add(x.skill.id, { rule: "name-clash", action: "note", detail: `${y.skill.id} has the same name and different text (${Math.round(score * 100)}% of lines match).`, copyId: null, other: y.skill.id });
       }
     }

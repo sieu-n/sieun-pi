@@ -1,7 +1,7 @@
 import type {
   BoxName, CopyRole, SkillBoxState, SkillCopy, SkillEntry, SkillRuntime, SkillThresholds, SkillTreeNode, SkillVerdictRow, SkillsView,
 } from "$lib/api/shared/skills";
-import { COUNT_RULES, isNeverUsed } from "../../../../lib/api/shared/skills.ts";
+import { COUNT_RULES, isBehind, isNeverUsed } from "../../../../lib/api/shared/skills.ts";
 
 export type Problem = keyof typeof COUNT_RULES;
 export const PROBLEM_IDS = Object.keys(COUNT_RULES) as Problem[];
@@ -186,12 +186,23 @@ export const isBloated = (bytes: number | null, thresholds: SkillThresholds): bo
 
 export const kb = (bytes: number): string => (bytes < 1000 ? `${bytes} B` : `${(bytes / 1000).toFixed(bytes < 10_000 ? 1 : 0)} kB`);
 
-export function driftText(copy: SkillCopy): string {
+/** A copy's drift in words. A copy that differs without being behind (`isBehind`) reads as its branch or as another version. */
+export function driftText(copy: SkillCopy, behind = true): string {
   if (copy.role === "source") return "the source";
   if (!copy.exists) return "broken link";
   if (copy.changedLines === null) return "not compared";
   if (copy.changedLines === 0) return "same as source";
-  return `${copy.changedLines} ${copy.changedLines === 1 ? "line differs" : "lines differ"} from source`;
+  const lines = `${copy.changedLines} ${copy.changedLines === 1 ? "line" : "lines"}`;
+  if (behind) return `${copy.changedLines} ${copy.changedLines === 1 ? "line differs" : "lines differ"} from source`;
+  return copy.checkout?.branch ? `branch ${copy.checkout.branch}, ${lines} apart from source` : `another version, ${lines} apart from source`;
+}
+
+/** A folder row's drift: the most lines a copy behind its source differs by, else that a copy sits in an old clone, else null. */
+export function rowDrift(skill: SkillEntry, copies: readonly SkillCopy[]): string | null {
+  const behind = copies.filter(c => isBehind(skill, c));
+  const most = Math.max(0, ...behind.map(c => c.changedLines ?? 0));
+  if (most > 0) return `${most} ${most === 1 ? "line differs" : "lines differ"}`;
+  return behind.some(c => c.checkout?.stale) ? "in an old clone" : null;
 }
 
 export const usesText = (n: number): string => `${n.toLocaleString("en-US")} ${n === 1 ? "use" : "uses"}`;

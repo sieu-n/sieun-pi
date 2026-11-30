@@ -113,10 +113,12 @@ export function shape(copy: SkillCopy): string {
   return copy.exists ? `link to ${tilde(copy.link)}` : `broken link to ${tilde(copy.link)}`;
 }
 
-export function drift(copy: SkillCopy): { text: string; changed: boolean } {
+/** A copy's drift cell. `behind` is `isBehind` of the copy: one that differs on its own branch or version is no change to bring over. */
+export function drift(copy: SkillCopy, behind = true): { text: string; changed: boolean } {
   if (copy.role === "source") return { text: "source", changed: false };
   if (copy.changedLines === null) return { text: "not compared", changed: false };
   if (copy.changedLines === 0) return { text: "same as source", changed: false };
+  if (!behind) return { text: copy.checkout?.branch ? `${count(copy.changedLines, "line")} apart on ${copy.checkout.branch}` : `${count(copy.changedLines, "line")} apart, another version`, changed: false };
   return { text: `${count(copy.changedLines, "line")} changed`, changed: true };
 }
 
