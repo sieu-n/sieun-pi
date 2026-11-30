@@ -82,7 +82,7 @@ export const FIXTURE_ABOUT = {
     unit("prime-agent-watchdog.service", { Description: "watchdog, one cycle", ActiveState: "inactive", UnitFileState: "static", ExecMainExitTimestamp: "@1795971144" }),
     unit("box-chat-heal.timer", { Description: "Run box-chat-heal every 30 s", LastTriggerUSec: "@1795971285" }),
     unit("box-chat-heal.service", { Description: "box-chat-heal", ActiveState: "failed", UnitFileState: "static", Result: "exit-code", ExecMainExitTimestamp: "@1795971286" }),
-    unit("xvfb.service", { Description: "Virtual X display :99", ActiveState: "inactive", UnitFileState: "disabled" }),
+    unit("metal-watch.service", { Description: "Watch the prod box", ActiveState: "inactive", UnitFileState: "disabled" }),
     unit("nightly-scan.service", { Description: "Scans the box each night", ExecMainStartTimestamp: "@1795900000" }),
     "container\tbox-sieun-pi/wiki\trunning\t2026-11-28T23:16:58.911273348Z\t2026-11-28T23:16:58.833122173Z\t0\tvirev-box:1\t/etc/komodo/compose.sieun-pi.yml",
     "container\tbox-sieun-pi/usage-feed\texited\t2026-11-25T14:10:47.935251863Z\t2026-11-29T10:00:00.000000000Z\t1\tvirev-box:1\t/etc/komodo/compose.sieun-pi.yml",

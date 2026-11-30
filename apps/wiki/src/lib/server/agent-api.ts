@@ -201,8 +201,8 @@ const distinctFromLine = (rows: HeldRow[]) =>
  * The checks a page write passes before it is saved, in order. The prose lint refuses a write that adds errors (old
  * debt stays editable). The secret scan refuses a write that the wiki host's commit would refuse, because commit.mjs
  * runs the same scan (scripts/repo/agent/wiki-secrets.mjs, one betterleaks spawn, a median 163 ms on us-metal02). The
- * duplicate check refuses a write that starts a held pair, because wiki-box-commit.mjs never commits a held page and
- * writers do not read a held note on a 200; a write that only keeps a pair from before saves with the held note.
+ * duplicate check refuses a write that starts a held pair, because writers do not read a held note on a 200; a write
+ * that only keeps a pair from before saves with the held note.
  * A write the prose lint lets through carries its leftover findings in `lint` (savedLintAnswer).
  */
 type Checked = { held: Record<string, unknown>; lint: ReturnType<typeof savedLintAnswer> };

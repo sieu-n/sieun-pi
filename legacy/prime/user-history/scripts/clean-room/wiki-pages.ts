@@ -1,12 +1,10 @@
 /**
  * The curated wiki pages a clean-room chat made, which teardown marks as test output. On 10-18 the archived test chats "Reddit index gaps"
  * and "Bluesky index gaps" left pages that said "measured daily" while nothing measured them, and the IG, YouTube, Facebook, Xiaohongshu,
- * Douyin and TikTok Shop pages from earlier runs read the same way. The wiki API has no delete, and wiki-box-commit carries only new and
- * changed files to sieun/dev, so a page is archived in place through PATCH api/agent/page: status archived hides it from hub lists, and
- * the first line of its body says a test chat wrote it. The page keeps its own description, which hubs and search show. Until 10-19 the
+ * Douyin and TikTok Shop pages from earlier runs read the same way. The wiki API has no delete, so a page is archived in place
+ * through PATCH api/agent/page: status archived hides it from hub lists, and the first line of its body says a test chat wrote it. The page keeps its own description, which hubs and search show. Until 10-19 the
  * teardown put TEST_DESCRIPTION in the description instead, so on 10-18 x-fields and youtube/fields carried the same description as
- * linkedin/fields, the wiki's dup gate scored them 1.2 and 0.81, and wiki-box-commit left both out of git for over 2 hours. Session logs
- * under sessions/ stay as they are.
+ * linkedin/fields, and the wiki's dup gate scored them 1.2 and 0.81. Session logs under sessions/ stay as they are.
  */
 
 export const TEST_DESCRIPTION = "A test chat wrote this page, and that chat is archived now, so nothing measures these numbers again. " +

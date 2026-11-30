@@ -1,7 +1,6 @@
 """One run history for every experiment component, read by the wiki.
 
-Each run is one JSON file at content/experiments/runs/<component>/<run_id>.json. The file is the record:
-git tracks it, wiki-box-commit commits it on the wiki host, and the origin remote is its backup.
+Each run is one JSON file at content/experiments/runs/<component>/<run_id>.json. The file is the record.
 content/.wiki/run-history.duckdb is built from those files and is never written any other way, so
 deleting it loses nothing. Each build writes a new file and renames it over the old one, so a reader
 never meets a lock or a half-written store.

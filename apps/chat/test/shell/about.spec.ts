@@ -60,7 +60,7 @@ test("the fixture's boxes list their parts under headings, with only the faults 
   await expect(row("box-sieun-pi/usage-feed")).toContainText(/Down since /);
   await expect(row("job/session-archive")).toContainText("No run recorded");
   await expect(row("nightly-scan")).toContainText("Scans the box each night");
-  await expect(row("xvfb")).toContainText("Switched off");
+  await expect(row("metal-watch")).toContainText("Switched off");
   await expect(metal.locator("[data-wrong]")).toHaveCount(2);
 
   const mac = page.getByTestId("about-host-mac");

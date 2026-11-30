@@ -105,11 +105,6 @@ const CATALOG: readonly Named[] = [
   { name: "Orphan clear", purpose: "Resets stray edits in the product checkout", group: "Dev box helpers", runs: ["ai.virev.mac-orphan-clear"] },
   { name: "TablePlus connections", purpose: "Builds the owner's database connection list", group: "Dev box helpers", runs: ["ai.virev.mac-tableplus"] },
   { name: "Focus stats upload", purpose: "Uploads the owner's focus stats", group: "Dev box helpers", runs: ["ai.virev.drifty-focus-upload"] },
-
-  { name: "Old wiki commit job", purpose: "Committed wiki pages before the wiki moved", group: "Switched off", runs: ["wiki-box-commit"] },
-  { name: "Computer-use driver", purpose: "Lets agents click on a virtual screen", group: "Switched off", runs: ["cua-driver"] },
-  { name: "Virtual screen", purpose: "The screen the computer-use driver draws on", group: "Switched off", runs: ["xvfb"] },
-  { name: "Reboot resume", purpose: "Restarted sessions once, after the 11-08 reboot", group: "Switched off", runs: ["metal02-reboot-resume"] },
 ];
 
 /** The repo folders no runner names: what each is, and what loads it. A folder absent here and unused by every runner reads as dead. */

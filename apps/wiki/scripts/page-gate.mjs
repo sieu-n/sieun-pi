@@ -36,8 +36,7 @@
  *   node apps/llm-wiki/scripts/page-gate.mjs <rev> <changed page>...
  *
  * "Before" is every curated page and the home page at <rev>, and "after" is the same set with the changed pages read
- * from disk. commit.mjs runs it through `prose-lint.mjs --ratchet-git <head> <pages>`, and wiki-box-commit.mjs leaves a
- * refused page out of the wiki host's batch. land-object.mjs runs pageStackRefusal, which judges each landed commit
+ * from disk. commit.mjs runs it through `prose-lint.mjs --ratchet-git <head> <pages>`. land-object.mjs runs pageStackRefusal, which judges each landed commit
  * against its own parent from blobs. Exit 0 with no new finding, 1 with the refusal text, 2 when git fails.
  *
  * Why: on 2026-10-19 wiki-health counted 47 curated pages behind their code, and 37 of them had no `last_verified` and
@@ -60,11 +59,10 @@ import { pathToFileURL } from 'node:url';
 import { commitPages, isCuratedPath, landedCommits } from './dup-gate.mjs';
 import { curatedOnDisk } from './dup-held.mjs';
 import { wikiConfig } from '../src/lib/wiki-config.mjs';
-import { codeText } from '../src/lib/code-text.mjs';
 import { definitionCode, definitionText, symbolRef } from '../src/lib/definitions.mjs';
 import { siblingRef, siblingRepos } from '../src/lib/sibling-repos.mjs';
-import { citedWords, dayStart, under, verifiedAt, words } from '../src/lib/stale-rules.mjs';
-import { citedRefs, SETTLED_STATUS, hrefsOf, landedClaims, missingCodeRefs, notLandedLines, parseMeta, resolveHref, stagingLands } from './wiki-health.mjs';
+import { dayStart, under, verifiedAt } from '../src/lib/stale-rules.mjs';
+import { citedRefs, hrefsOf, landedClaims, missingCodeRefs, notLandedLines, parseMeta, resolveHref, stagingLands } from './wiki-health.mjs';
 import { checkedAt, commitsBehind } from './behind-commits.mjs';
 
 const CONTENT = 'apps/llm-wiki/content/';
@@ -650,104 +648,14 @@ function lackingRefs(root, rev, rows) {
 	return lacks;
 }
 
-const isHistory = (page) =>
-	page.meta.kind === 'experiment' ||
-	page.path.startsWith('experiments/') ||
-	SETTLED_STATUS.has(String(page.meta.status).toLowerCase());
-
 function blobText(root, rev, file) {
 	const run = spawnSync('git', ['-C', root, 'cat-file', 'blob', `${rev}:${file}`], { maxBuffer: Infinity });
 	return run.status === 0 ? String(run.stdout) : null;
 }
 
 /**
- * The refs of each `{ page, had }` row whose file differs between `rev` and the checkout while the edit names what only one
- * side holds in its code, read without comments (code-text.mjs): a distinctive `<code>` word (stale-rules.mjs citedWords) the edit adds that the checkout's text has and `rev`'s
- * lacks, or one it drops that `rev`'s text has and the checkout's lacks. The text of a `path::name` ref is that definition
- * when both sides hold it, else the whole file. A page reads its `source_refs` and, unless it is an experiment or settled
- * page, its `<code>` paths too. The result maps each content path to its refs.
- *
- * Why: at 02:11Z on 2026-10-31 a crawler job edited experiments/2026-10-29-profile-entity-resolution/index.html to say
- * `rules-graph-v19` and `RuntimeProfile.parent_evidence` while that code sat uncommitted in
- * apps/crawler-v3/src/catalog/resolve/policy.py, and batch a79df72960 landed the page at 02:53Z with the tip at v18,
- * because lackingRefs reads only refs an edit adds. Every dirty file the edit names nothing of stays out of it: at 02:58Z
- * on 2026-10-31, 44 code files sat uncommitted and 84 curated pages cited one of them, through a folder ref for most.
- */
-function uncommittedRefs(root, rev, rows) {
-	const named = rows
-		.map(({ page, had }) => {
-			const now = citedWords(page.html).tokens;
-			const old = had.map((html) => citedWords(html).tokens);
-			const added = [...now].filter((word) => !old.some((set) => set.has(word)));
-			const dropped = old.length ? [...old[0]].filter((word) => !now.has(word) && old.every((set) => set.has(word))) : [];
-			const sources = Array.isArray(page.meta.source_refs) ? page.meta.source_refs : [];
-			const refs = [...citedRefs(page)]
-				.filter(([ref]) => !isHistory(page) || sources.includes(ref))
-				.map(([ref, paths]) => [ref, paths.filter((at) => at && !at.includes(':') && !at.startsWith(CONTENT))]);
-			return { page, added, dropped, refs };
-		})
-		.filter((row) => (row.added.length || row.dropped.length) && row.refs.length);
-	const found = new Map();
-	if (!named.length) return found;
-	const pathspecs = new Set(named.flatMap((row) => row.refs.flatMap(([, paths]) => paths)));
-	const dirty = String(git(root, ['diff', '--name-only', '-z', rev, '--', ...[...pathspecs].map((at) => `:(literal)${at}`)]))
-		.split('\0')
-		// A page is prose, and a folder ref such as apps/llm-wiki/ holds the page's own edit, so wiki content never counts.
-		.filter((file) => file && !file.startsWith(CONTENT));
-	if (!dirty.length) return found;
-	const texts = new Map();
-	const sides = (file) => {
-		if (!texts.has(file)) {
-			const disk = path.join(root, file);
-			texts.set(file, [existsSync(disk) ? readFileSync(disk, 'utf8') : '', blobText(root, rev, file) ?? '']);
-		}
-		return texts.get(file);
-	};
-	for (const { page, added, dropped, refs } of named)
-		for (const [ref, paths] of refs) {
-			const files = dirty.filter((file) => paths.some((at) => under(at, file)));
-			if (files.some((file) => namesChange(file, ...sides(file), symbolRef(ref)?.name, added, dropped)))
-				found.set(page.path, [...(found.get(page.path) ?? []), ref]);
-		}
-	return found;
-}
-
-/** Whether `added` holds a code word of the checkout's `disk` text of `file` (or of its definition `name`) that the tip's lacks, or `dropped` the reverse. */
-function namesChange(file, disk, tip, name, added, dropped) {
-	const part = (text) => (name === undefined ? null : definitionText(text, name));
-	const [now, was] = part(disk) !== null && part(tip) !== null ? [part(disk), part(tip)] : [disk, tip];
-	const nowWords = new Set(words(codeText(now, file)));
-	const wasWords = new Set(words(codeText(was, file)));
-	return (
-		added.some((word) => nowWords.has(word) && !wasWords.has(word)) ||
-		dropped.some((word) => wasWords.has(word) && !nowWords.has(word))
-	);
-}
-
-/**
- * One `{ path, reason }` row per page that cites code the tip does not hold as the page describes it: a ref `rev` lacks
- * (lackingRefs), or a ref whose uncommitted change the edit describes (uncommittedRefs). `pages` holds `{ path, html, had }`
- * rows: the repo path, the page on disk and the copies it was edited from.
- * wiki-box-commit.mjs holds such a page out of the wiki host's batch, so it reaches git only with the code commit that
- * makes it true. pageGateRows passes it, because commit.mjs commits a page beside its code from the checkout.
- */
-export function aheadOfTipRows(root, rev, pages) {
-	const rows = pages
-		.filter((row) => isCuratedPath(row.path))
-		.map((row) => ({ page: pageOf(row.path.slice(CONTENT.length), row.html), had: row.had }));
-	if (!rows.length) return [];
-	const lacks = lackingRefs(root, rev, rows);
-	for (const [page, refs] of uncommittedRefs(root, rev, rows))
-		lacks.set(page, [...new Set([...(lacks.get(page) ?? []), ...refs])]);
-	return [...lacks].map(([page, refs]) => ({
-		path: `${CONTENT}${page}`,
-		reason: `it cites ${refs.join(', ')}, which the tip does not have yet; the page reaches git with the code commit that adds it`,
-	}));
-}
-
-/**
- * The findings `files` (paths from the cwd) add against `rev`, as rows `{ path, reason }` with `path` from the repo root,
- * so a batch can leave out every refused `path` and commit the rest. A changed page reads from disk; a deleted one drops out.
+ * The findings `files` (paths from the cwd) add against `rev`, as rows `{ path, reason }` with `path` from the repo root.
+ * A changed page reads from disk; a deleted one drops out.
  * A cited repo path passes when `rev` has it or the checkout holds it, because commit.mjs commits the page beside its code.
  */
 export function pageGateRows(rev, files) {
@@ -861,21 +769,6 @@ export function pageGateRefusal(rev, files) {
 	return `${REFUSAL}\n${rows
 		.map((row) => `  ${row.path}: ${row.reason}`)
 		.join('\n')}\nFix each page, then commit again.`;
-}
-
-/**
- * The `{ path, reason }` rows of the pageGateRefusal text in `output`, such as a refused commit.mjs run's, or [] when it
- * holds none. wiki-box-commit.mjs leaves those pages out when commit.mjs refuses a batch its own page gate run passed.
- */
-export function refusalRows(output) {
-	const lines = String(output).split('\n');
-	const rows = [];
-	for (let at = lines.indexOf(REFUSAL) + 1; at > 0 && at < lines.length; at++) {
-		const row = /^ {2}(\S+): (.+)$/.exec(lines[at]);
-		if (!row) break;
-		rows.push({ path: row[1], reason: row[2] });
-	}
-	return rows;
 }
 
 /**

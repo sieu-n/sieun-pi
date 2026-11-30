@@ -51,14 +51,14 @@ test("a listing folds a unit's timer and socket into one runner and reads each s
   const listing = parseListing(METAL);
   const runner = (id: string) => listing.runners.find(one => one.id === id);
   assert.deepEqual(listing.runners.map(one => one.id), [
-    "pi-host", "sieun-pi-apps-chat", "prime-relay", "prime-agent-daemon", "prime-agent-watchdog", "box-chat-heal", "xvfb", "nightly-scan",
+    "pi-host", "sieun-pi-apps-chat", "prime-relay", "prime-agent-daemon", "prime-agent-watchdog", "box-chat-heal", "metal-watch", "nightly-scan",
     "box-sieun-pi/wiki", "box-sieun-pi/usage-feed", "obs/alloy", "job/prime-sync", "job/session-archive",
   ]);
   assert.deepEqual(runner("pi-host"), { id: "pi-host", state: "up", since: 1_795_970_434_000, lastRun: null, wrong: null, about: "pi-host, the Pi session host" });
   assert.deepEqual(runner("sieun-pi-apps-chat")?.since, 1_795_945_567_000);
   assert.deepEqual(runner("prime-agent-watchdog"), { id: "prime-agent-watchdog", state: "waiting", since: null, lastRun: { at: 1_795_971_144_000, ok: true }, wrong: null, about: "watchdog, one cycle" });
   assert.deepEqual([runner("box-chat-heal")?.lastRun, runner("box-chat-heal")?.wrong], [{ at: 1_795_971_286_000, ok: false }, "Last run failed"]);
-  assert.equal(runner("xvfb")?.state, "off");
+  assert.equal(runner("metal-watch")?.state, "off");
   assert.deepEqual([runner("box-sieun-pi/usage-feed")?.state, runner("box-sieun-pi/usage-feed")?.since, runner("box-sieun-pi/usage-feed")?.wrong], ["down", Date.parse("2026-11-29T10:00:00Z"), "Container exited"]);
   assert.deepEqual(runner("job/prime-sync")?.lastRun, { at: 1_795_971_270_000, ok: true });
   assert.equal(runner("job/session-archive")?.lastRun, null);
@@ -104,13 +104,13 @@ test("each runner becomes one row under its heading, with what is wrong and what
     ["Observability", ["Alloy"]],
     ["Box base", ["Node"]],
     ["Not named yet", ["nightly-scan"]],
-    ["Switched off", ["Virtual screen"]],
+    ["Switched off", ["Prod box watch"]],
   ]);
   assert.deepEqual(named(parts, "pi-host").version, { label: "8ceff51", sha: "8ceff51020b9667bdf0361adeb19a80083ed0f33", behind: 0, installedAt: Date.parse("2026-11-25T20:31:22.299Z"), newer: null });
   assert.deepEqual(named(parts, "Pi").version, { label: "1.4.0", sha: null, behind: null, installedAt: null, newer: "1.6.1" });
   assert.equal(named(parts, "Prime relay").version?.behind, 25);
   assert.deepEqual([named(parts, "Alloy").version?.label, named(parts, "Node").version?.label, named(parts, "Node").state], ["1.20.1", "26.12.1", null]);
-  assert.deepEqual([named(parts, "nightly-scan").purpose, named(parts, "Virtual screen").version], ["Scans the box each night", null]);
+  assert.deepEqual([named(parts, "nightly-scan").purpose, named(parts, "Prod box watch").version], ["Scans the box each night", null]);
   assert.equal(named(partsOf(parseListing(METAL), "1.4.0", noBehind), "Pi").version?.newer, null);
 
   const now = new Date(2026, 10, 30, 12, 0).getTime();

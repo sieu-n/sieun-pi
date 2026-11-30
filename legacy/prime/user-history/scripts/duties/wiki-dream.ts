@@ -19,8 +19,7 @@ import type { DutyRunRecord, FlaggedSlice, PrecheckOutput } from "../../src/shar
  *   revisions in the content root's .wiki/wiki.db say which wiki pages it edited twice, since the pages left git in b767305544 (2026-11-03);
  * - wiki-health's stale list says which pages are behind their code, both sides dated on the first-parent history of auto-sns-agent's HEAD.
  * wiki-health judges a copy of the pages on disk, where the page API writes. Until 2026-11-03 it judged the pages as committed at HEAD of
- * auto-sns-agent, and this precheck also read the wiki host batch's journal (wiki-box-commit) for pages the batch left out of git; the pages
- * left that repo for the content root, so no batch decides what counts.
+ * auto-sns-agent.
  * The headline `wiki_problems` adds up the sync problems the owner asked to keep at 0; the run detail file keeps every other number.
  * An input it cannot read counts in `source_errors` and writes 999999 for the metrics that input feeds, so the run misses and says why.
  */

@@ -134,18 +134,15 @@ function pairsOver(root, rev, pages) {
 	return { pairs: newPairs(rows(before), rows(after), short), short };
 }
 
-/**
- * The new pairs `files` make against `rev`, with each changed page read from disk, or from `drafts` (repo path to html)
- * for a page the page API has not saved yet.
- */
-function gatePairs(rev, files, drafts = new Map()) {
+/** The new pairs `files` make against `rev`, with each changed page read from disk. */
+function gatePairs(rev, files) {
 	const root = String(git(['rev-parse', '--show-toplevel'])).trim();
 	const pages = new Map();
 	for (const file of files) {
 		const rel = path.relative(root, path.resolve(file)).split(path.sep).join('/');
 		if (!isCuratedPath(rel)) continue;
 		const disk = path.join(root, rel);
-		pages.set(rel, drafts.has(rel) ? drafts.get(rel) : existsSync(disk) ? readFileSync(disk, 'utf8') : null);
+		pages.set(rel, existsSync(disk) ? readFileSync(disk, 'utf8') : null);
 	}
 	return pairsOver(root, rev, pages);
 }
@@ -217,26 +214,6 @@ export function gateRefusal(rev, files) {
 	return pairs.length ? refusal(pairs, short) : null;
 }
 
-/**
- * One row per new pair `files` make against `rev`, so a batch committer can leave the refused pages out:
- * `path` is the changed page from the repo root, `other` the content-relative page it looks like, `score` the
- * dupPairs score and `reason` the line the refusal prints. A page that looks like two pages gives two rows.
- * Empty when nothing is refused; throws when git cannot read `rev`. wiki-box-commit.mjs on the wiki host uses it, and
- * the page API passes the page it is about to save in `drafts` (repo path to html).
- */
-export function refusedPages(rev, files, drafts) {
-	const { pairs, short } = gatePairs(rev, files, drafts);
-	const touched = new Set(short);
-	return pairs.map((p) => {
-		const [page, other] = touched.has(p.a) ? [p.a, p.b] : [p.b, p.a];
-		return {
-			path: `${CONTENT}${page}`,
-			other,
-			score: p.score,
-			reason: `${page} looks like ${other} (score ${p.score}, the bar is 0.35)`,
-		};
-	});
-}
 
 function main() {
 	const [rev, ...files] = process.argv.slice(2);

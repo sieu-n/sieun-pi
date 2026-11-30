@@ -187,8 +187,8 @@ export function staleBase(run, head, p, own, tipCopy, writtenAt, { anyTime = fal
 /**
  * The older committed copy a full write of `content` to p was made from, when it drops lines that landed after that
  * copy: { entry, tip, since } with since the commits that changed p after it, newest first; null when the write reads
- * as an edit of HEAD's version or p is not in `head`. The page API refuses such a write, because the wiki host
- * commits a page the API wrote as meant (wiki-box-commit.mjs pageApiWrote), so it would undo those commits silently.
+ * as an edit of HEAD's version or p is not in `head`. The page API refuses such a write, because saving it would undo
+ * those commits silently.
  */
 export function staleWrite(run, head, p, content) {
   const ls = run(['--literal-pathspecs', 'ls-tree', '--full-tree', head, '--', p]);
