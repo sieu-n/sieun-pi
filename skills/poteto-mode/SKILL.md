@@ -40,7 +40,7 @@ Start every multi-step task with a written checklist. Its first item is to read 
 - Use the architect skill before code that crosses a function boundary.
 - Use the swarm skill for coverage fan-out and Phase B of the architect skill for design or code bakeoffs.
 - Write the throughput checkpoint from Feature step 3 for nontrivial multi-step work.
-- Apply the unslop skill to every prose surface, including the reply, docs, commits, and PR bodies. Agent-facing prose also follows Prime's skill-creator skill.
+- Apply the unslop skill to every prose surface, including the reply, docs, commits, and PR bodies. Agent-facing prose also follows Prime's skill-creator skill (`~/.prime/agent/pi-host/prime-skills/skill-creator/SKILL.md`).
 - Run the no-comments skill over the diff before you commit.
 - Drive the real surface yourself. Use the aside-browser skill for anything in a browser and `bash(...)` for CLIs and TUIs.
 - Fix a broken skill in its own commit when you hit it, and keep going.

@@ -72,11 +72,11 @@ A skill goes bad as later edits add to it, so hold every edit to these lines.
 ## Adding or removing a skill
 
 The text of a skill lives in git, and its row, owner and installs live in the skills DB, so a new or deleted skill takes a commit and a `sw skills` command.
-Prime's skill-creator skill gives the frontmatter and layout rules, but its locations do not apply here: a folder under `~/.prime/agent/skills` or `~/.claude/skills` that no row owns shows as `unowned` drift.
+Prime's skill-creator skill (`~/.prime/agent/pi-host/prime-skills/skill-creator/SKILL.md`) has the frontmatter and layout rules, but not our locations: a folder under `~/.prime/agent/skills` or `~/.claude/skills` that no row owns shows as `unowned` drift.
 Nobody writes a skill's verdict by hand, because the chat server's hourly scan runs the rules in `apps/chat/server/skills-model.ts`, which mark each skill duplicated, outdated, bloated or never used (p146).
 
 1. To add a skill, write `skills/<name>/SKILL.md` in `/home/sieun/src/sieun-pi`, add `<name>` to `install-manifest.json` and `package.json`'s skill list, commit only those files and push to `main`.
-2. Wait a minute for prime-sync to link it on each box, then run `sw skills scan --wait` and `sw skills adopt us-metal02:/home/sieun/src/sieun-pi/skills/<name>`. The adopt makes the skill's row and takes the links that already point at it.
+2. Wait a minute for prime-sync to link it on each box, then run `sw skills scan --wait` and `sw skills adopt us-metal02:/home/sieun/src/sieun-pi/skills/<name>`. The adopt makes the skill's row and takes the links that point at it.
 3. Set the owner with `sw skills own git:sieun-pi/skills/<name> <agent id>` when the skill is not agent factory's.
 4. To remove a skill, delete its folder and its two manifest entries in one commit and push it. After the next scan, `sw skills check` lists the skill as `gone`, and `sw skills remove git:sieun-pi/skills/<name>` drops its row and installs and leaves old clones alone.
 5. To install a skill for another runtime, such as Claude Code, run `sw skills install <name> --box <box> --runtime claude`, never a hand-made link or copy.

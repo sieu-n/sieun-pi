@@ -1,6 +1,6 @@
 ### Authoring or modifying a skill
 
-1. Follow Prime's skill-creator skill.
+1. Follow Prime's skill-creator skill (`~/.prime/agent/pi-host/prime-skills/skill-creator/SKILL.md`).
 2. Check that the frontmatter has `name` and `description`, that referenced files exist, and that links to other skills resolve.
 3. Write test cases if the change is structural. Skip them if it is a matter of taste.
 4. Run `playbooks/opening-a-pr.md`.
