@@ -1,9 +1,9 @@
 /**
  * `search_messages`: an agent's search of sw factory, the same search the owner's Cmd K runs, through apps/chat's `GET /api/search`
  * (apps/chat/server/search.ts). It finds room, Solo and DM posts, the replies in their threads, and what agents did inside their work
- * threads and jobs, with the owner's filters and their meaning: `from` (who wrote it), `place` (the Cmd K pills: channels, DMs, Solo, threads,
- * jobs, tool calls; owner p125 and p126, contract ~/work/search-in-category/contract.md), `in` (which room), `after` and `before` (owner p115,
- * msg mwomrz5y).
+ * threads and jobs, with the owner's filters and their meaning: `from` (who wrote it), `place` (channels, DMs and Solo rooms, each with the
+ * replies in its threads, then replies alone, jobs and tool calls; contract ~/work/p474-search-filters/contract.md), `in` (which room),
+ * `after` and `before` (owner p115, msg mwomrz5y).
  *
  * Each hit prints as one line that says where it sits, who wrote it, its words and the id other room tools take, with the link that opens it.
  * The room-tools extension lists it beside `set_emoji` (`room-tools.ts`). Searching only reads, so a rerun after a crash is safe.
@@ -19,13 +19,14 @@ export const SEARCH_MESSAGES_DESCRIPTION =
   "Search sw factory the way the owner's Cmd K search does: posts in channels, Solo rooms and DMs, the replies in their threads, and what " +
   "agents and their jobs said or did inside their work, such as a job's report, a command or its output. When the ask is about " +
   "something a job or an agent did, found or said while working and you don't know which job, search with place: [\"jobs\", \"tools\"]: " +
-  "jobs holds what agents and jobs wrote, and tools holds commands and their output. Use place threads for an answer given as a reply, and " +
-  "channels, dms or solo for a top-level post. Use in when you know the one room or job, from when you know who wrote it, and after or " +
+  "jobs holds what agents and jobs wrote, and tools holds commands and their output. Use place channels, dms or solo for what was said in " +
+  "that kind of room, its posts and the replies in their threads, and place threads for only the replies, such as an answer given under " +
+  "a post. Use in when you know the one room or job, from when you know who wrote it, and after or " +
   "before for dates. With in, query \"*\" lists every post of that room. The total is the exact count for the filters. Each hit says where it sits, such as reply in thread p85 or tool output " +
   "bash in job <name>, and ends with its id and link; a post's id works in set_emoji, edit_message and save_message. To read more of a " +
   "hit, such as a tool's whole output, search again narrowly with full: true. For a Prime chat on :5182 or thinking, use search_history.";
 
-/** The Cmd K place pills, in their row order; `GET /api/search` takes them as `place` (contract ~/work/search-in-category/contract.md). */
+/** The places `GET /api/search` takes as `place` (apps/chat/server/search.ts SEARCH_PLACES, contract ~/work/p474-search-filters/contract.md). */
 export const SEARCH_PLACES = ["channels", "dms", "solo", "threads", "jobs", "tools"] as const;
 export type SearchPlace = typeof SEARCH_PLACES[number];
 
@@ -103,9 +104,10 @@ export function searchTools(app: ChatApp) {
       from: Type.Optional(strings("Who wrote it: owner, agents for any agent, or an agent's name or id such as vent. Use it when you know who " +
         "said or did it. Several values match any of them.")),
       place: Type.Optional(Type.Union([Type.Array(Type.Union(SEARCH_PLACES.map(p => Type.Literal(p)))), Type.String()], {
-        description: "What kind of place, as the owner's Cmd K pills: channels (top-level posts in channels), dms (top-level posts in DMs), " +
-          "solo (top-level posts in Solo rooms and the owner's own chats), threads (replies inside a post's thread), jobs (what agents said " +
-          "or did inside their work threads and jobs, other than tool output) and tools (tool calls and their output anywhere). Pass " +
+        description: "What kind of place: channels (posts in channels and the replies in their threads), dms (posts in DMs and the replies " +
+          "in their threads), solo (posts in Solo rooms with the replies in their threads, and the owner's own chats), threads (only the " +
+          "replies inside a post's thread, in any room), jobs (what agents said or did inside their work threads and jobs, other than " +
+          "tool output) and tools (tool calls and their output anywhere). Pass " +
           "[\"jobs\", \"tools\"] when a job or an agent did, found or said it while working and you can't name the job. An array or a " +
           "comma list; several values match any of them, and none searches every place.",
       })),
