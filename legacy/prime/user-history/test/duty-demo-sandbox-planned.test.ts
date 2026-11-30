@@ -38,3 +38,11 @@ test("a PIN move restart that vite asks for is planned, as on 11-17", () => {
   assert.equal(events.length, 0);
   assert.equal(config.length, 1);
 });
+
+test("a FOLLOW move restart is planned too, since auto-sns-agent's vite/pin-move-restarts.ts exits the same way for both files", () => {
+  const log = "2026-10-19T10:58:43: PM2 log: App [virev-demo:3] exited with code [0] via signal [SIGINT]";
+  const out = "2026-10-19T10:58:43: 10:58:43 AM [vite] FOLLOW changed, exiting so pm2 starts a fresh dev server that materializes it";
+  const { events, config } = restarts(log, out, RUN_AT, "Etc/UTC");
+  assert.equal(events.length, 0);
+  assert.equal(config.length, 1);
+});
