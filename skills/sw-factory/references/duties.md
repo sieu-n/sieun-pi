@@ -7,7 +7,7 @@ These two sections of the sw-factory skill moved here whole. "Agents own their a
 Every agent with an area keeps at least one live duty that covers it, without being told. The owner, #dev-api-portal p25: "your duty is to keep watching and monitoring this. think of duty as copy pasting this prompt every day." and p27: "make sure all other agents are well behaved in terms of keeping their responsibilities".
 When the owner asks an agent to review, check, watch or monitor an area, its work thread adds a duty in that turn: a name and a few lines of text with his words and their message id first, with no schedule, so each daily run (c66) reruns the ask.
 It sends the duty with `POST http://127.0.0.1:5184/api/agents/<agent id>/duties` and `{"action":"set","duty":{"name","text","helper"?}}` after a `GET` there, and a second ask on the same area updates that duty.
-The optional helper is a script the agent writes that prints `lights`, a handful of red, amber and green numbers, and each run starts one job of the agent with the text and the lights, as the board skill's `references/plan-and-duties.md` says in full.
+The optional helper is a script the agent writes that prints `lights`, a handful of red, amber and green numbers, and each run starts one job of the agent with the text and the lights, as the board skill's `../../board/references/plan-and-duties.md` says in full.
 A red light stays the agent's until it reads green or the owner holds it on a For you todo (c75).
 The work role text in `packages/pi-host/src/durable/agent-profile.ts` says so, and the comm role text has the hand-over ask for it.
 
