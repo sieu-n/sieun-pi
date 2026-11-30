@@ -4,6 +4,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
+import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
 import { pathToFileURL } from "node:url";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { loadHosts, roleUrl } from "../../src/hosts.ts";
@@ -16,7 +18,7 @@ import { hostViews, RIG_GROUPS, swapFellAt } from "./whole-system.ts";
 import { macSilent } from "./mac-reach.ts";
 
 /**
- * The local dev uptime duty's precheck (`node --import tsx scripts/duties/local-dev-uptime.ts`): how many of the 5 dev services gave no
+ * The helper of the duty "Local dev servers" (`node --import tsx scripts/duties/local-dev-uptime.ts`): how many of the 5 dev services gave no
  * 200 within 5 s, the wiki's real memory against its cap, and restarts of the wiki and search since the last run. Each service's answer and time
  * goes into the flagged items as run detail. No model call. The wiki is the one server at the wiki host of hosts.json. On us-metal02 it runs as
  * the container box-sieun-pi-wiki-1 of the Komodo Stack box-sieun-pi since 11-21 (sieun-pi-wiki.service under systemd before, llm-wiki.service
@@ -32,6 +34,10 @@ import { macSilent } from "./mac-reach.ts";
  * by), and mac_unreachable is 1 when ssh cannot reach it (asleep), which fails no check.
  * store_box_swap_used_mb reads the M2 Air store box that hosts local Convex and the dev stores over ssh, with its memory pressure level and
  * its three biggest processes as run detail, and store_box_vm_io_full_pct reads the IO stall of the Docker VM that runs local Convex there.
+ * Local Convex schema evals start to pass their 1 s limit over 6,000 MB of swap there (measured 10-13 to 10-27), which is that light's target.
+ * The output's `lights` (`uptimeLights`) are the four numbers the card shows. A number the run could not read is amber "not measured":
+ * the Mac's servers while it sleeps, its unusable minutes when the watch holds no Mac minute, the store box's swap when ssh fails.
+ * local-dev-uptime.duty.json holds the duty's name, text and helper line.
  */
 
 const REPO = process.env.LLM_WIKI_REPO || join(homedir(), "Documents/Github/auto-sns-agent");
@@ -522,6 +528,17 @@ export async function devServerCause(deps: Pick<UptimeDeps, "read" | "exec" | "p
   return `${line}; importer ${status ? `has uncommitted work (git status '${status.slice(0, 2)}')` : "matches HEAD"}`;
 }
 
+/** The card's lights, headline first. A number the run left out, or read over 0 things, is amber "not measured". */
+export function uptimeLights({ metrics, n }: PrecheckOutput): Light[] {
+  const count = (key: string): number | undefined => typeof n === "object" ? (n as Record<string, number>)[key] : undefined;
+  return [
+    light("local servers not answering", metrics.servers_not_answering, "<=", 0, "", count("servers_not_answering")),
+    light("minutes his Mac was unusable, 24 h", metrics.mac_unusable_min, "<=", 0, " min", count("mac_unusable_min")),
+    light("Mac dev servers not answering", metrics.mac_servers_not_answering, "<=", 0, "", count("mac_servers_not_answering")),
+    light("swap used on the M2 Air store box", metrics.store_box_swap_used_mb, "<=", 6000, " MB", count("store_box_swap_used_mb")),
+  ];
+}
+
 export async function measureUptime(deps: UptimeDeps, previous: UptimeState | undefined): Promise<{ output: PrecheckOutput; state?: UptimeState }> {
   const flagged: FlaggedSlice[] = [];
   const metrics: Record<string, number> & { servers_not_answering: number; restarts: number } = { servers_not_answering: 0, restarts: 0 };
@@ -648,7 +665,7 @@ async function main(): Promise<void> {
   const watch = () => readWatch(chatDataDir(), Date.now() - MAC_WINDOW_MS, Date.now());
   const result = await measureUptime({ fetch, exec, read: path => readFile(path, "utf8"), platform: process.platform, now: Date.now, watch, wait: ms => delay(ms), macAway: (what, at) => macSilent(MAC_HOST, what, at), env, wiki, pm2: { bin: join(REPO, "node_modules/.bin/pm2"), home: join(REPO, ".cache/pm2-dev") } },
     previous?.restarts ? previous : undefined);
-  await writeFile(output, JSON.stringify(result.output, null, 2) + "\n");
+  await writeFile(output, JSON.stringify({ lights: uptimeLights(result.output), ...result.output }, null, 2) + "\n");
   if (stateFile && result.state) await writeFile(stateFile, JSON.stringify(result.state) + "\n");
 }
 

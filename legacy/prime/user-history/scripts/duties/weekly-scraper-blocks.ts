@@ -2,13 +2,15 @@ import { realpathSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
+import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { DAY, type DsQuery, grafanaClient, readGrafanaAuth, REPO, sqlRows } from "./estate-reads.ts";
 import { type Asn, asnOf, isHosting } from "./ip-asn.ts";
 import { classify, ENGINES, PREVIEW_UA, ROUTES, type Row, typicalChrome, uaFamily, type Verify, verifier } from "./public-page-scrapers.ts";
 
 /**
- * The precheck of ops guy's weekly duty "Scraper blocks" (`node --import tsx scripts/duties/weekly-scraper-blocks.ts`). The owner on 11-03 KST:
+ * The helper of devops guy's weekly duty "Scraper blocks" (`node --import tsx scripts/duties/weekly-scraper-blocks.ts`). The owner on 11-03 KST:
  * "그냥 계속 수동으로 막는것도 해. as a weekly job. even 1%", then "크롤링으로 보이는 ip/user profile/...는 계속 차단하고, anti-crawling system 계속
  * 관리해. any sort of crawling, block" and "any sort of crawling for data extraction". It reads 7 days of prod calls to the logged-out database
  * pages and their APIs (the routes of public-page-scrapers.ts) from otel.otel_logs through Grafana in one aggregate query, and lists every
@@ -29,6 +31,11 @@ import { classify, ENGINES, PREVIEW_UA, ROUTES, type Row, typicalChrome, uaFamil
  * through scraper-block.py. A second read lists signed-in accounts over ACCOUNT_VIEWS_MAX profile views in a UTC day from the `profile_view`
  * lines of apps/search.
  * Set WEEKLY_SCRAPERS_END to an ISO time to read the 7 days before it. Prints to OUTPUT_FILE, or stdout. No model call, nothing sent outside.
+ * The output's `lights` (`blockLights`) are the crawler clients still getting through in the last 24 h, the accounts over ACCOUNT_VIEWS_MAX
+ * profile views in a UTC day (the busiest real app user opened 7 profile pages and 16 record reads a day in the week to 11-03), and
+ * direct_to_google_ratio against 8x, the calm-months typical week the owner set on t60 (11-03; 10-27 to 11-02 read 30.77). A number whose
+ * read failed, or that read 0 things (n), is amber "not measured". weekly-scraper-blocks.duty.json holds the duty's name, text, schedule
+ * and helper line.
  */
 
 const CLICKHOUSE = "grafana_clickhouse";
@@ -410,6 +417,16 @@ export async function measure(query: DsQuery, end: number, signal: AbortSignal):
   return weeklyClients({ rows, forged, asns, accounts, judge, errors, end, replay });
 }
 
+/** The card's lights, headline first. A number its read left out, or read over 0 things, is amber "not measured". */
+export function blockLights({ metrics, n }: PrecheckOutput): Light[] {
+  const count = (key: string): number | undefined => typeof n === "object" ? (n as Record<string, number>)[key] : n;
+  return [
+    light("crawler clients past the firewall, 24 h", metrics.unblocked_crawlers, "<=", 0, "", count("unblocked_crawlers")),
+    light("accounts over 50 profile views in a day, 7 d", metrics.heavy_view_accounts, "<=", 0, "", count("heavy_view_accounts")),
+    light("direct visits per Google visit, 7 d", metrics.direct_to_google_ratio, "<=", 8, "x", count("direct_to_google_ratio")),
+  ];
+}
+
 /**
  * Adds direct_to_google_ratio: virev.ai pageviews with PostHog $referring_domain $direct over those from Google, last 7 full UTC days, read by
  * auto-sns-agent scripts/duties/search/direct-to-google.mjs. The owner on 11-03: "normal behaviour is  these two being essentially similar."
@@ -441,7 +458,7 @@ async function main(): Promise<void> {
     output = { metrics: {}, n: NOTHING_READ, flagged: [{ at: Date.now(), kind: "source_error", excerpt: `prod ClickHouse: ${error instanceof Error ? error.message : String(error)}`.slice(0, 600) }] };
   }
   output = await withDirectRatio(output, Date.now());
-  const text = JSON.stringify(output, null, 2) + "\n";
+  const text = JSON.stringify({ lights: blockLights(output), ...output }, null, 2) + "\n";
   if (process.env.OUTPUT_FILE) await writeFile(process.env.OUTPUT_FILE, text);
   else process.stdout.write(text);
 }

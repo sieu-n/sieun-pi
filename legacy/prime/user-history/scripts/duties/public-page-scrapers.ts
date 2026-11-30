@@ -3,12 +3,14 @@ import { realpathSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { BlockList, isIPv4, isIPv6 } from "node:net";
 import { pathToFileURL } from "node:url";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
+import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { DAY, type DsQuery, grafanaClient, readGrafanaAuth, SOURCE_DEADLINE_MS, sqlRows } from "./estate-reads.ts";
 import { type Asn, asnOf, isHosting } from "./ip-asn.ts";
 
 /**
- * The precheck of ops guy's duty "Public page scrapers" (`node --import tsx scripts/duties/public-page-scrapers.ts`). It reads 24 h of prod
+ * The helper of devops guy's duty "Public page scrapers" (`node --import tsx scripts/duties/public-page-scrapers.ts`). It reads 24 h of prod
  * traffic to the logged-out pages of virev.ai that read our database or crawler, and the images they load, from ClickHouse otel.otel_logs
  * through Grafana's grafana_clickhouse source (a read-only login, so no root ssh to us-metal01, c146):
  * - `scraper_share_pct`: the share of origin calls (not a CDN hit, not denied by the Vercel Firewall) to those routes that came from
@@ -23,6 +25,11 @@ import { type Asn, asnOf, isHosting } from "./ip-asn.ts";
  * (~/work/img-scraper/traffic/NOTES.md). The routes come from ~/work/public-page-scrapers/scope.md.
  * Set PUBLIC_SCRAPERS_END to an ISO time to read the 24 h before it instead of before now, for a before and after number.
  * Prints the output to OUTPUT_FILE, or to stdout when OUTPUT_FILE is unset. No model call, nothing sent outside.
+ * The output's `lights` (`scraperLights`) are the four numbers above, the scraper share first. Their targets come from quiet days: 10-27, the
+ * quietest day from 10-22 to 10-29, read a 14.5% scraper share (10-29 read 75%); 10-28 06:00Z to 10-29 06:00Z read 3 shed minutes (10-29
+ * read 33); real users' images read 99.6% on 10-27 and 99.4% on 10-28 (98.1% on 10-29); a replay of 10-30 to 11-27 flagged 11 route group
+ * days, all real surges. A number whose read failed, or that read 0 calls (n), is amber "not measured".
+ * public-page-scrapers.duty.json holds the duty's name, text and helper line.
  */
 
 const CLICKHOUSE = "grafana_clickhouse";
@@ -171,6 +178,17 @@ export interface Inputs { rows: readonly Row[] | Error; shed: readonly { minute:
   days?: readonly DayCalls[] | Error;
   /** The network of each IP whose calls classify() reads as human; a browser UA from a hosting network counts as automated. */
   asns?: ReadonlyMap<string, Asn> }
+
+/** The card's lights, headline first. A number its read left out, or read over 0 calls, is amber "not measured". */
+export function scraperLights({ metrics, n }: PrecheckOutput): Light[] {
+  const count = (key: string): number | undefined => typeof n === "object" ? (n as Record<string, number>)[key] : n;
+  return [
+    light("scraper share of public page calls, 24 h", metrics.scraper_share_pct, "<=", 14.5, "%", count("scraper_share_pct")),
+    light("minutes the crawler shed public media, 24 h", metrics.crawler_shed_min, "<=", 3, " min", count("crawler_shed_min")),
+    light("real users' image calls answered, 24 h", metrics.real_user_image_ok_pct, ">=", 99.4, "%", count("real_user_image_ok_pct")),
+    light("route groups with a jump in calls, 24 h", metrics.route_jump_groups, "<=", 0, "", count("route_jump_groups")),
+  ];
+}
 
 /** The three numbers and the rows a duty run reads to find and block the next scraper pattern. */
 export function scrapers(input: Inputs): PrecheckOutput {
@@ -434,7 +452,7 @@ async function main(): Promise<void> {
   } catch (error) {
     output = { metrics: {}, n: 0, flagged: [{ at: Date.now(), kind: "source_error", excerpt: `prod ClickHouse: ${error instanceof Error ? error.message : String(error)}`.slice(0, 600) }] };
   }
-  const text = JSON.stringify(output, null, 2) + "\n";
+  const text = JSON.stringify({ lights: scraperLights(output), ...output }, null, 2) + "\n";
   if (process.env.OUTPUT_FILE) await writeFile(process.env.OUTPUT_FILE, text);
   else process.stdout.write(text);
 }

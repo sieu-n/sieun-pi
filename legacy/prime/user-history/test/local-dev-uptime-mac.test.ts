@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WatchLine } from "../src/mac-usable-watch.ts";
 import { hostAwayOf, judge, type DutyMetric, type FlaggedSlice } from "../src/shared/chat-duties.ts";
-import { convexCommand, convexPushStale, crawlerHeld, LOCAL_CONVEX_COMMAND, MAC_COMMAND, measureLocalConvex, MAC_RETRY_MS, MAC_WINDOW_MS, MAC_PORTS, macDown, macRedHolders, macUnusableMinutes, measureMac, measureStoreBox, parseConvexReading, parseMacReading, parseStoreBox, STORE_BOX, STORE_COMMAND, STORE_VM_IO_FULL_PCT } from "../scripts/duties/local-dev-uptime.ts";
+import { convexCommand, convexPushStale, crawlerHeld, LOCAL_CONVEX_COMMAND, MAC_COMMAND, measureLocalConvex, MAC_RETRY_MS, MAC_WINDOW_MS, MAC_PORTS, macDown, macRedHolders, macUnusableMinutes, measureMac, measureStoreBox, parseConvexReading, parseMacReading, parseStoreBox, STORE_BOX, STORE_COMMAND, STORE_VM_IO_FULL_PCT, uptimeLights } from "../scripts/duties/local-dev-uptime.ts";
 
 const push = (outcome: string, at: string, lastGoodAt: string | null) =>
   `convex-push {  "count": 1,  "watchers": [],  "push": {    "outcome": "${outcome}",    "at": "${at}",    "reason": ${outcome === "failed" ? '"schema eval timed out (1s)"' : "null"},    "lastGoodAt": ${lastGoodAt ? `"${lastGoodAt}"` : "null"}  }}\n`;
@@ -264,4 +264,18 @@ test("a crawler API whose store box container was stopped on purpose is no miss,
     assert.ok(!down.flagged.some(item => item.kind === "crawler_stopped"), line);
   }
   assert.equal(crawlerHeld("502", stopped.crawler), false);
+});
+
+test("the lights read a sleeping Mac's servers and an unread store box as not measured, and the rest as numbers", () => {
+  const awake = uptimeLights({ metrics: { servers_not_answering: 1, mac_unusable_min: 0, mac_servers_not_answering: 0, store_box_swap_used_mb: 2910 },
+    n: { servers_not_answering: 4, mac_unusable_min: 1440, mac_servers_not_answering: 5, store_box_swap_used_mb: 1 }, flagged: [] });
+  assert.deepEqual(awake.map(one => [one.label, one.value, one.color]), [
+    ["local servers not answering", 1, "red"],
+    ["minutes his Mac was unusable, 24 h", "0 min", "green"],
+    ["Mac dev servers not answering", 0, "green"],
+    ["swap used on the M2 Air store box", "2,910 MB", "green"],
+  ]);
+  const asleep = uptimeLights({ metrics: { servers_not_answering: 0, mac_unusable_min: 0, mac_unreachable: 1 },
+    n: { servers_not_answering: 4, mac_unusable_min: 600, mac_servers_not_answering: 0, store_box_swap_used_mb: 0 }, flagged: [] });
+  assert.deepEqual(asleep.map(one => [one.value, one.color]), [[0, "green"], ["0 min", "green"], ["not measured", "amber"], ["not measured", "amber"]]);
 });

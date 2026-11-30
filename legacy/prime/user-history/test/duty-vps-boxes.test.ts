@@ -2,9 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FiringAlert } from "../src/alert-bridge.ts";
-import { readFile } from "node:fs/promises";
 import { claudeUsableSql } from "../scripts/duties/cache-ratio.ts";
-import { AIR_RUNNERS_QUERY, DUTY_FILE, SAMPLE_KEYS, airRunners, OOM_KILLS_QUERY, OOM_LAST_QUERY, OOM_WINDOW_MS, cliproxyForwards, countRisks, oomSinceQuery, oomKills24h, parseAlertingSets, parseExplained, parseRisks, splitByRuleState, splitOomLines } from "../scripts/duties/vps-boxes.ts";
+import { AIR_RUNNERS_QUERY, EXPLAINED_KILLS, SAMPLE_KEYS, airRunners, boxLights, OOM_KILLS_QUERY, OOM_LAST_QUERY, OOM_WINDOW_MS, cliproxyForwards, countRisks, oomSinceQuery, oomKills24h, parseAlertingSets, parseExplained, parseRisks, splitByRuleState, splitOomLines } from "../scripts/duties/vps-boxes.ts";
 
 const alert = (uid: string, startsAt: string): FiringAlert =>
   ({ fingerprint: `${uid}-${startsAt}`, startsAt, alertname: uid, labels: { __alert_rule_uid__: uid }, summary: "", url: "" });
@@ -107,12 +106,12 @@ test("a kill inside a heavy scope counts as heavy_scope_kills, one per kernel oo
 // Guards p468 (10-20): p456 fixed the us-metal02 kills up to 16:52Z on 10-19, yet they held oom_kills_24h at 41 for a whole day and the duty
 // asked for a new job each run, so the kills a fix step explains count apart as oom_kills_explained.
 test("oom_kills_24h leaves out the kills up to the newest until a fix step explains, names that step, and counts a newer kill outside", () => {
-  const explained = parseExplained({ explainedKills: [{ box: "us-metal02", until: "2026-10-19T10:00:00Z", step: "p400" },
-    { box: "us-metal02", until: "2026-10-19T16:52:00Z", step: "p456" }] });
+  const explained = parseExplained([{ box: "us-metal02", until: "2026-10-19T10:00:00Z", step: "p400" },
+    { box: "us-metal02", until: "2026-10-19T16:52:00Z", step: "p456" }]);
   const by = explained.get("us-metal02")!;
   assert.deepEqual(by, { box: "us-metal02", until: Date.parse("2026-10-19T16:52:00Z"), step: "p456" });
-  assert.throws(() => parseExplained({ explainedKills: [{ box: "us-metal02", until: "soon", step: "p456" }] }), /explainedKills 0 needs/);
-  assert.equal(parseExplained({}).size, 0);
+  assert.throws(() => parseExplained([{ box: "us-metal02", until: "soon", step: "p456" }]), /explainedKills 0 needs/);
+  assert.equal(parseExplained([]).size, 0);
   const held = oomKills24h([{ box: "us-metal01", kills: 0 }, { box: "us-metal02", kills: 46, explained: 41, heavy: 5, by }], 0);
   assert.deepEqual([held.kills, held.heavy, held.explained], [0, 5, 41]);
   assert.deepEqual(held.flagged.map(slice => slice.excerpt), ["us-metal02: no OOM kill outside heavy scopes (5 inside) since 16:52Z on 10-19; p456 explains the 41 kills up to 16:52Z on 10-19"]);
@@ -122,11 +121,8 @@ test("oom_kills_24h leaves out the kills up to the newest until a fix step expla
   assert.match(newer.flagged[0]!.excerpt, /^us-metal02: 2 OOM kills outside heavy scopes since 16:52Z on 10-19; the kernel log names sf-bill-q.service; p456 explains the 41 kills/);
 });
 
-test("the checked-in duty file's explainedKills parse with a step and a time for both boxes, and oom_kills_24h keeps its day window", async () => {
-  const file = JSON.parse(await readFile(DUTY_FILE, "utf8")) as { metrics: { key: string; windowMs?: number }[] };
-  const explained = parseExplained(file);
-  assert.deepEqual([...explained.keys()].sort(), ["us-metal01", "us-metal02"]);
-  assert.equal(file.metrics.find(metric => metric.key === "oom_kills_24h")?.windowMs, OOM_WINDOW_MS);
+test("the checked-in explained kills parse with a step and a time for both boxes", () => {
+  assert.deepEqual([...parseExplained(EXPLAINED_KILLS).keys()].sort(), ["us-metal01", "us-metal02"]);
 });
 
 // Guards d9's 09:30Z flag on 10-28: the 16:50 KST run read 1 kill on us-metal01, dated it to the run itself and gave no window, so d9 read d2 as
@@ -137,7 +133,7 @@ test("oom_kills_24h reports its day window with a red count, and the us-metal01 
   const kill = Date.parse("2026-10-28T02:32:00Z");
   const red = oomKills24h([{ box: "us-metal01", kills: 1, lastAt: kill }, { box: "us-metal02", kills: 1, heavy: 1 }], at);
   assert.deepEqual([red.kills, red.lastEventAt, red.windowMs], [1, kill, 86_400_000]);
-  const by = parseExplained({ explainedKills: [{ box: "us-metal01", until: "2026-10-28T02:31:24Z", step: "p1054 (3ebcc037b5)" }] }).get("us-metal01")!;
+  const by = parseExplained([{ box: "us-metal01", until: "2026-10-28T02:31:24Z", step: "p1054 (3ebcc037b5)" }]).get("us-metal01")!;
   const fixed = oomKills24h([{ box: "us-metal01", kills: 1, explained: 1, lastAt: kill, by }, { box: "us-metal02", kills: 1, heavy: 1 }], at);
   assert.deepEqual([fixed.kills, fixed.explained, fixed.lastEventAt, fixed.windowMs], [0, 1, undefined, 86_400_000]);
   assert.equal(fixed.flagged[0]!.excerpt, "us-metal01: no OOM kill outside heavy scopes since 02:31Z on 10-28; p1054 (3ebcc037b5) explains the 1 kill up to 02:31Z on 10-28");
@@ -170,9 +166,17 @@ test("every gauge read skips OTel staleness points", () => {
 });
 
 // Guards c249's sample size: agent factory's duty check flags a precheck whose output has no top-level n.
-test("n has one sample size per duty metric, and the runner read counts its series and fails with no row", async () => {
-  const duty = JSON.parse(await readFile(DUTY_FILE, "utf8")) as { metrics: { key: string }[] };
-  assert.deepEqual([...SAMPLE_KEYS].sort(), duty.metrics.map(metric => metric.key).sort());
+test("each light reads its sample size, and the runner read counts its series and fails with no row", () => {
+  const metrics = { risks_firing: 0, air_runners_online: 8, oom_kills_24h: 0, orphan_processes: 2 };
+  const n = { risks_firing: 14, air_runners_online: 9, oom_kills_24h: 0, orphan_processes: 61, cliproxy_forwards: 2 };
+  assert.deepEqual(Object.keys(n).sort(), [...SAMPLE_KEYS].sort());
+  assert.deepEqual(boxLights({ metrics, n, flagged: [] }).map(one => [one.label, one.value, one.color]), [
+    ["infra risks with an alert firing", 0, "green"],
+    ["M1 Air CI runners online", 8, "red"],
+    ["OOM kills on the two metal boxes, 24 h", "not measured", "amber"],
+    ["processes left by ended sessions on us-metal02", 2, "red"],
+  ]);
+  assert.equal(boxLights({ metrics: {}, n, flagged: [] }).every(one => one.color === "amber"), true);
   assert.match(AIR_RUNNERS_QUERY, /count\(\)\) AS series/);
   assert.deepEqual(airRunners({ value: 8, series: 9 }), { online: 8, series: 9 });
   assert.throws(() => airRunners(undefined), /no sample/);

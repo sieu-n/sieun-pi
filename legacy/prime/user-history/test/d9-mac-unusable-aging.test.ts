@@ -2,7 +2,6 @@
 // (p568, cbef1e9c) left every later minute usable, and d9 counted d1 as a stuck duty with no live fix, because the d1 precheck gave no
 // lastEventAt or windowMs for that count. The runs here are d1's own: the 06:23Z push run as it was recorded, and a run with today's precheck.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { measureMac } from "../scripts/duties/local-dev-uptime.ts";
 import { agingSince, agingUntil } from "../scripts/duties/chat-system.ts";
@@ -18,7 +17,14 @@ const line = (time: number, kernelTaskPct: number): WatchLine => ({ host: "us-me
   hosts: [{ name: "mac", usable: { pressureLevel: 1, swapoutsPerS: 0, kernelTaskPct }, workers: 0, workerGb: 0, top: [] }] } as unknown as WatchLine);
 const red = Array.from({ length: 14 }, (_, i) => line(at("03:00:30") + i * 60_000, 120));
 const usable = Array.from({ length: 250 }, (_, i) => line(at("03:14:30") + i * 60_000, 30));
-const metrics = (JSON.parse(readFileSync(new URL("../scripts/duties/local-dev-uptime.duty.json", import.meta.url), "utf8")) as { metrics: DutyMetric[] }).metrics;
+// The metrics ops guy's d1 was judged by in Prime's runner on 10-28.
+const metrics: DutyMetric[] = [
+  { key: "servers_not_answering", label: "Local servers not answering", op: "<=", target: 0, headline: true },
+  { key: "mac_unusable_min", label: "Minutes in the last 24 h the owner's Mac read unusable", op: "<=", target: 0 },
+  { key: "mac_servers_not_answering", label: "The owner's Mac dev servers not answering 200 within 5 s", op: "<=", target: 0 },
+  { key: "store_box_swap_used_mb", label: "Swap used on the M2 Air store box that hosts local Convex and the dev stores", op: "<=", target: 6000 },
+  { key: "store_box_vm_io_full_pct", label: "IO pressure full avg60 in the store box's Docker VM, where local Convex runs", op: "<=", target: 40 },
+];
 const port = (n: number) => `port ${n} 200\n`;
 const macReading = `{ 3.10 3.00 3.00 }\nSystem-wide memory free percentage: 40%\n${[5174, 5180, 8791, 8787, 3210].map(port).join("")}`;
 

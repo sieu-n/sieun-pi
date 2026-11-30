@@ -3,7 +3,9 @@ import { readFile, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
+import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
+import { pathToFileURL } from "node:url";
 import { type FiringAlert, readGrafanaAlerts, readOwnersFor, setKey } from "../../src/alert-bridge.ts";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { BRIDGE_FILE, alertsFiring } from "./prod-alerts.ts";
@@ -12,7 +14,7 @@ import { loadHosts, selfHost } from "../../src/hosts.ts";
 import { type Reading, defaultContext, describe, hostMatcher, liveStopSource, missedByReaper, readOrphans, stopGroups } from "../../src/orphan-reaper.ts";
 
 /**
- * The precheck of the duty "VPS and dev boxes" (`node --import tsx scripts/duties/vps-boxes.ts <owner>`), where <owner> is the duty owner's
+ * The helper of the duty "VPS and dev boxes" (`node --import tsx scripts/duties/vps-boxes.ts <owner>`), where <owner> is the duty owner's
  * name in auto-sns-agent ops/alert-relay/owners.json, such as "devops guy". The risk list infra-risks.json, written with the wiki risk page,
  * sits in the duty folder the runner keeps LAST_RUNS_FILE in, and names each standing risk of the boxes with the Grafana alert rules that check it.
  * risks_firing counts the risks with a rule in Grafana's firing list, read like the alert bridge does (grafana-alerts.json, a Viewer token),
@@ -26,7 +28,7 @@ import { type Reading, defaultContext, describe, hostMatcher, liveStopSource, mi
  * 10-14 boot, 40 of them from 13:14Z to 16:52Z on 10-19. It leaves out heavy_scope_kills, the kills on this box inside a scope of the `heavy`
  * wrapper (deploy/linux/memory/heavy), which hit the MemoryMax that job chose, not box pressure: two 8G scopes died at 17:26Z and 17:27Z on 10-19
  * with memory pressure full at 0.00. The kernel log's oom-kill lines name the cgroup of each killed process, one line per kill, so a kill
- * whose cgroup is a heavy scope counts as heavy and any other kill counts as outside. The duty file's explainedKills list names, per box, the fix step that explains its kills up to a time, and
+ * whose cgroup is a heavy scope counts as heavy and any other kill counts as outside. EXPLAINED_KILLS names, per box, the fix step that explains its kills up to a time, and
  * oom_kills_24h counts only the kills after the newest such time inside the 24 h window, so a fixed cause stops holding the number over 0 for a
  * day (p468: p456's 41 kills up to 16:52Z on 10-19 kept it at 41 until 16:52Z on 10-20). oom_kills_explained counts the kills left out.
  * orphan_processes counts the processes on us-metal02 whose owning Prime session ended over 1 h ago, read before this run stops them
@@ -37,6 +39,8 @@ import { type Reading, defaultContext, describe, hostMatcher, liveStopSource, mi
  * line per group, and never stops (p664).
  * cliproxy_forwards counts the processes on us-metal02 and the Mac that forward a local port to a prod or staging CLIProxy (cliproxyForwards).
  * The owner, 10-18: standing risks live on a risk page that a duty checks, not on the plan.
+ * The output's `lights` (`boxLights`) are the four numbers the card shows, risks_firing first; a number whose read failed, or that read 0
+ * things (n), is amber "not measured". vps-boxes.duty.json holds the duty's name, text and helper line.
  */
 
 const DATA_DIR = join(homedir(), ".prime/agent/browser-chat");
@@ -69,7 +73,16 @@ export const OOM_WINDOW_MS = 86_400_000;
 export const OOM_LAST_QUERY = `SELECT box, max(arrayMax(arrayMap(p -> p.1, arrayFilter((p, d) -> d > 0, points, steps)))) AS value
   FROM (${series("node_vmstat_oom_kill", BOXES, 86_400)}) GROUP BY box HAVING value > 0`;
 export const oomSinceQuery = (box: string, seconds: number): string => oomRiseQuery([box], seconds);
-export const DUTY_FILE = join(dirname(fileURLToPath(import.meta.url)), "vps-boxes.duty.json");
+/** Per box, the fix step that explains its OOM kills up to `until`; add a line when a fix step explains a box's kills. */
+export const EXPLAINED_KILLS = [
+  { box: "us-metal02", until: "2026-10-19T16:52:00Z", step: "p456" },
+  { box: "us-metal01", until: "2026-10-21T22:10:00Z", step: "p490" },
+  { box: "us-metal02", until: "2026-10-26T03:55:00Z", step: "p542" },
+  { box: "us-metal02", until: "2026-10-27T15:14:52Z", step: "p557" },
+  { box: "us-metal01", until: "2026-10-28T02:31:24Z", step: "p1054 (3ebcc037b5)" },
+  { box: "us-metal01", until: "2026-11-16T18:09:00Z", step: "p819" },
+  { box: "us-metal01", until: "2026-11-17T11:12:00Z", step: "p822" },
+] as const;
 /** The M1 Air's runners up: each runner's newest devbox_runner_up of the last 5 min summed; no row in that time is no sample. */
 export const AIR_RUNNERS_QUERY = `SELECT toFloat64(sum(up)) AS value, toFloat64(count()) AS series FROM (
   SELECT argMax(Value, TimeUnix) AS up FROM otel.otel_metrics_gauge
@@ -156,9 +169,8 @@ async function grafana(path: string, init?: RequestInit): Promise<unknown> {
 export interface Explained { box: string; until: number; step: string }
 export interface OomKills { box: string; kills: number; lastAt?: number; sinceBootAt?: number; heavy?: number; units?: string[]; outsideAt?: number; explained?: number; by?: Explained }
 
-/** The newest entry per box of the duty file's explainedKills list: the fix step that explains the box's OOM kills up to `until`. */
-export function parseExplained(value: unknown): Map<string, Explained> {
-  const list = (value as { explainedKills?: unknown } | null)?.explainedKills ?? [];
+/** The newest entry per box of an explained kills list (EXPLAINED_KILLS): the fix step that explains the box's OOM kills up to `until`. */
+export function parseExplained(list: unknown): Map<string, Explained> {
   if (!Array.isArray(list)) throw new Error("explainedKills needs to be a list");
   const newest = new Map<string, Explained>();
   list.forEach((item: unknown, index) => {
@@ -276,6 +288,17 @@ export function airRunners(row: Record<string, unknown> | undefined): { online: 
   return { online: row.value, series: row.series };
 }
 
+/** The card's lights, headline first. A number its section could not read, or read over 0 things, is amber "not measured". */
+export function boxLights({ metrics, n }: PrecheckOutput): Light[] {
+  const count = (key: string): number | undefined => typeof n === "object" ? (n as Record<string, number>)[key] : undefined;
+  return [
+    light("infra risks with an alert firing", metrics.risks_firing, "<=", 0, "", count("risks_firing")),
+    light("M1 Air CI runners online", metrics.air_runners_online, ">=", 9, "", count("air_runners_online")),
+    light("OOM kills on the two metal boxes, 24 h", metrics.oom_kills_24h, "<=", 0, "", count("oom_kills_24h")),
+    light("processes left by ended sessions on us-metal02", metrics.orphan_processes, "<=", 0, "", count("orphan_processes")),
+  ];
+}
+
 /** n, the sample size of each duty metric: risks read, runner series seen, boxes with an OOM reading, process groups scanned. A failed read stays 0. */
 export const SAMPLE_KEYS = ["risks_firing", "air_runners_online", "oom_kills_24h", "orphan_processes", "cliproxy_forwards"] as const;
 
@@ -308,7 +331,7 @@ async function explain(boxes: OomKills[], explained: Map<string, Explained>, at:
 /** The kernel lines match _TRANSPORT=kernel, because `journalctl -k` reads only the current boot: after us-metal02's reboot at 11:31Z on 11-08 the
  * 23:48Z heavy scope kill of 11-07 read as outside heavy scopes. */
 async function oomBoxes(at: number): Promise<OomKills[]> {
-  const [kills, last, explained] = await Promise.all([byBox(OOM_KILLS_QUERY), byBox(OOM_LAST_QUERY), readFile(DUTY_FILE, "utf8").then(text => parseExplained(JSON.parse(text)))]);
+  const [kills, last, explained] = await Promise.all([byBox(OOM_KILLS_QUERY), byBox(OOM_LAST_QUERY), parseExplained(EXPLAINED_KILLS)]);
   const boxes: OomKills[] = [...kills].map(([box, count]) => ({ box, kills: count, ...last.has(box) ? { lastAt: last.get(box)! } : {} }));
   await explain(boxes, explained, at);
   const here = hostname().split(".")[0]!;
@@ -415,7 +438,7 @@ async function main(): Promise<void> {
     }),
   ]);
   result.flagged!.push(...sections.flat());
-  await writeFile(output, JSON.stringify(result, null, 2) + "\n");
+  await writeFile(output, JSON.stringify({ lights: boxLights(result), ...result }, null, 2) + "\n");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();

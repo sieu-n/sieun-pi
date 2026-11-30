@@ -2,16 +2,13 @@
 // https://virev.ai/, so the prod crawler shed public media with 503 and real users lost images. The owner made watching and blocking such
 // scrapers a duty (msg mvtth6bs). These cases pin how the Public page scrapers precheck sorts calls and turns them into its three numbers.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { classify, daysSql, ENGINES, humanIps, JUMP_FLOOR, JUMP_RATIO, inRanges, rangeList, requestsSql, ROUTES, routeOf, type Row, scrapers, SHED_MIN_503, typicalChrome, type Verify, verifier } from "../scripts/duties/public-page-scrapers.ts";
-import { type DutyMetric, judge } from "../src/shared/chat-duties.ts";
+import { classify, daysSql, ENGINES, humanIps, JUMP_FLOOR, JUMP_RATIO, inRanges, rangeList, requestsSql, ROUTES, routeOf, type Row, scraperLights, scrapers, SHED_MIN_503, typicalChrome, type Verify, verifier } from "../scripts/duties/public-page-scrapers.ts";
 import { DAY } from "../scripts/duties/estate-reads.ts";
 import { type Asn, isHosting, parseCymru } from "../scripts/duties/ip-asn.ts";
 import { accountsSql, ACCOUNT_VIEWS_MAX, type Acts, type FirewallCondition, type FirewallFile, FLEET_MIN_IPS, fleetKeys, FORGED, parseFirewall, replayer, type WeekRow,
-  weeklyClients, weeklySql } from "../scripts/duties/weekly-scraper-blocks.ts";
+  blockLights, weeklyClients, weeklySql } from "../scripts/duties/weekly-scraper-blocks.ts";
 
-const duty = JSON.parse(readFileSync(new URL("../scripts/duties/public-page-scrapers.duty.json", import.meta.url), "utf8")) as { metrics: DutyMetric[] };
 const WIN = (major: number | string) => `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}${typeof major === "number" ? ".0.0.0" : ""} Safari/537.36`;
 const MAC = (major: number) => `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
 const GOOGLEBOT = "Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
@@ -96,10 +93,11 @@ test("the 10-29 readings miss every target and a 10-27 day meets them", () => {
   assert.deepEqual(scraped.n, { scraper_share_pct: 400, real_user_image_ok_pct: 100, crawler_shed_min: 1440 });
   assert.match(scraped.flagged!.find(slice => slice.item === "scraper_share_pct" && slice.kind === "reading")!.excerpt, /denied 50 more before origin \(img 50\)/);
   assert.match(scraped.flagged!.find(slice => slice.kind === "scraper_pattern")!.excerpt, /bare origin .*: 300 origin calls from 1 IPs/);
-  assert.equal(judge(duty.metrics, scraped).verdict, "missed");
+  assert.deepEqual(scraperLights(scraped).map(one => [one.value, one.color]), [["75%", "red"], ["5 min", "red"], ["90%", "red"], ["not measured", "amber"]]);
   const quiet = scrapers({ end: 1, errors: [], verify: googleOnly, shed: [{ minute: 60_000, s503: 37 }], days: [0, 1, 2, 3, 4, 5, 6, 7].map(day => ({ route: "img", day, calls: 1000 })),
     rows: [row({ calls: 996 }), row({ calls: 4, status: 503 }), row({ refk: "bare_self", ref: "https://virev.ai/", ua: WIN(133), calls: 100 })] });
-  assert.equal(judge(duty.metrics, quiet).verdict, "met");
+  assert.deepEqual(scraperLights(quiet).map(one => one.color), ["green", "green", "green", "green"]);
+  assert.equal(scraperLights({ metrics: {}, n: 0, flagged: [] }).every(one => one.value === "not measured" && one.color === "amber"), true);
 });
 
 test("a source that fails leaves its numbers out with a source error", () => {
@@ -256,8 +254,19 @@ test("a route group whose origin calls jump past its 7-day median is flagged wit
   assert.ok(18 - 3 < JUMP_FLOOR);
   assert.match(output.flagged!.find(slice => slice.kind === "route_jump")!.excerpt, /^creator_list: 8600 origin calls .* median of 2000 .*our own box UA virev-sitemap-warm \(\+https:\/\/virev\.ai\) 8600 calls from 1 IPs \(most 155\.254\.27\.166\)/);
   assert.match(output.flagged!.find(slice => slice.item === "route_jump_groups" && slice.kind === "reading")!.excerpt, /Bytes per route group are not measured/);
-  assert.equal(judge(duty.metrics, output).verdict, "missed");
+  assert.deepEqual(scraperLights(output).at(-1), { label: "route groups with a jump in calls, 24 h", value: 1, target: "at most 0", color: "red" });
   assert.equal(scrapers({ end: 8 * DAY, errors: [], verify: googleOnly, shed: [], rows: [], days: [{ route: "img", day: 0, calls: 900 }] }).metrics.route_jump_groups, undefined,
     "with no day before the 24 h there is no median, so the metric stays unmeasured");
   assert.match(daysSql(8 * DAY), /intDiv\(691200000 - ts, 86400000\) AS day/);
+});
+
+test("the weekly lights read a failed PostHog read as not measured and the ratio against 8x", () => {
+  const read = blockLights({ metrics: { unblocked_crawlers: 2, heavy_view_accounts: 0, direct_to_google_ratio: 2.36 }, n: { unblocked_crawlers: 185, heavy_view_accounts: 31, direct_to_google_ratio: 4100 }, flagged: [] });
+  assert.deepEqual(read.map(one => [one.label, one.value, one.target, one.color]), [
+    ["crawler clients past the firewall, 24 h", 2, "at most 0", "red"],
+    ["accounts over 50 profile views in a day, 7 d", 0, "at most 0", "green"],
+    ["direct visits per Google visit, 7 d", "2.36x", "at most 8x", "green"],
+  ]);
+  const failed = blockLights({ metrics: { unblocked_crawlers: 0 }, n: { unblocked_crawlers: 185, heavy_view_accounts: 0, direct_to_google_ratio: 0 }, flagged: [] });
+  assert.deepEqual(failed.map(one => one.color), ["green", "amber", "amber"]);
 });
