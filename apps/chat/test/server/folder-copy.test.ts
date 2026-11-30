@@ -4,7 +4,7 @@
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/folder-copy.test.ts
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,6 +44,41 @@ test("decide: a side that differs from the base changed, an edit beats a delete,
   assert.deepEqual(decide("b", "c", "a", later(true)), { move: "toCopy", conflict: true });
   assert.deepEqual(decide("b", "c", "a", later(false)), { move: "toHome", conflict: true });
   assert.deepEqual(decide("b", "c", undefined, later(false)), { move: "toHome", conflict: true }, "two different entries under one id and no base");
+});
+
+test("a brief rewritten on both boxes since the agreed one: the later file goes to the other box, also to the agent's own, and the earlier is kept in the conflicts file", async () => {
+  // 5180 designer on 12-01: the copy's base named the brief read at 10:27 KST, the Mac got a new one at 20:12 KST and then slept, and the
+  // work thread wrote a newer one into us-metal02's copy at 00:56 KST.
+  const root = mkdtempSync(join(tmpdir(), "apps-chat-folder-copy-brief-"));
+  const mac = join(root, "mac", "designer");
+  const metal = join(root, "metal", "designer");
+  const agent = { id: "ag_designer", slug: "designer", name: "designer", room: "dm_designer", workThread: "W", host: "mac", home: "/Users/test/app", createdAt: 1, archived: false } as AgentRecord;
+  const disk = diskFiles();
+  const put = (dir: string, text: string, at: string) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "brief.md"), text);
+    utimesSync(join(dir, "brief.md"), new Date(at), new Date(at));
+  };
+  try {
+    put(mac, "The brief of 11-27.\n", "2026-11-26T21:58:17Z");
+    put(metal, "The brief of 11-27.\n", "2026-11-26T21:58:17Z");
+    const copies = new FolderCopies({
+      agentsDir: box => (box === "metal" ? join(root, "metal") : undefined), homeAgentsDir: () => join(root, "mac"), files: () => disk, up: () => true,
+      agents: () => [agent], boxes: () => ["metal"], log: () => {},
+    });
+    assert.deepEqual((await copies.sync(agent, "metal")).conflicts, []);
+    put(mac, "The designer brief of 20:12 KST.\n", "2026-11-30T11:12:00Z");
+    put(metal, "The designer brief of 00:56 KST, two lines longer.\n", "2026-11-30T15:56:21Z");
+    const round = await copies.sync(agent, "metal");
+    assert.deepEqual([round.ok, round.toHome, round.toCopy, round.conflicts], [true, ["brief.md"], [], ["brief.md"]]);
+    assert.equal(readFileSync(join(mac, "brief.md"), "utf8"), "The designer brief of 00:56 KST, two lines longer.\n");
+    assert.equal(readFileSync(join(metal, "brief.md"), "utf8"), "The designer brief of 00:56 KST, two lines longer.\n");
+    const lost = JSON.parse(readFileSync(join(metal, COPY_CONFLICTS_FILE), "utf8").trim()) as { item: string; kept: string; lost: string };
+    assert.deepEqual([lost.item, lost.kept, lost.lost], ["brief.md", "metal", "The designer brief of 20:12 KST.\n"]);
+    assert.deepEqual((await copies.sync(agent, "metal")).toHome, [], "the next round sends nothing");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 describe("a round between two folders on disk", () => {
