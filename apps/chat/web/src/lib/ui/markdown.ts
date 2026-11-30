@@ -93,10 +93,10 @@ export function imageSource(href: string, cwd = ""): string | null {
 }
 
 /**
- * The widest a post draws an image and a thumb in css px (prose.css `.md-image`), and MessageRow's attached images (`.slack .image img`).
- * The server sends a copy of the image at that width (server/image-rendition.ts).
+ * The widest a post draws an image and a thumb in css px (prose.css `.md-image`), MessageRow's attached images (`.slack .image img`) and
+ * a forwarded post's images (ForwardCard `.images img`). The server sends a copy of the image at that width (server/image-rendition.ts).
  */
-export const IMAGE_WIDTH = { image: 480, thumb: 160, attached: 360 } as const;
+export const IMAGE_WIDTH = { image: 480, thumb: 160, attached: 360, forwarded: 240 } as const;
 
 /**
  * A box image or an upload as a copy at `width` css px and at twice that for a 2x screen, so a thread's screenshots move about a tenth of

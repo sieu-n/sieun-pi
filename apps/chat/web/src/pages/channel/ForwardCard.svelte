@@ -3,13 +3,14 @@
   import Avatar from "$lib/ui/Avatar.svelte";
   import Markdown from "$lib/ui/Markdown.svelte";
   import { dayLabel, stampLabel } from "$lib/ui/datetime";
-  import type { MarkdownContext } from "$lib/ui/markdown";
+  import { IMAGE_WIDTH, sizedImage, type MarkdownContext } from "$lib/ui/markdown";
   import { conversationHref } from "$lib/router.svelte";
   import { avatarKind, avatarOf } from "./present";
 
   /**
    * A forwarded post as Slack draws it under a forward: a bar at the left, its author, its text and images, and a line with where it was
-   * posted, its day and View message, which opens it in its room.
+   * posted, its day and View message, which opens it in its room. An image loads as the copy at the width the card draws it
+   * (markdown.ts `sizedImage`), as a post's own attached image does, never as the upload itself.
    */
   type Props = {
     forward: ForwardedPost;
@@ -34,10 +35,11 @@
   {#if images.length}
     <div class="images">
       {#each images as image, index (image.url + index)}
+        {@const sized = sizedImage(image.url, IMAGE_WIDTH.forwarded)}
         {#if image.width && image.height}
-          <img src={image.url} alt="Forwarded image {index + 1}" loading="lazy" width={image.width} height={image.height} style:--w={image.width} style:--h={image.height} />
+          <img src={sized?.src ?? image.url} srcset={sized?.srcset} alt="Forwarded image {index + 1}" loading="lazy" width={image.width} height={image.height} style:--w={image.width} style:--h={image.height} />
         {:else}
-          <img class="unsized" src={image.url} alt="Forwarded image {index + 1}" loading="lazy" />
+          <img class="unsized" src={sized?.src ?? image.url} srcset={sized?.srcset} alt="Forwarded image {index + 1}" loading="lazy" />
         {/if}
       {/each}
     </div>

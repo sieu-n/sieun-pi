@@ -44,3 +44,22 @@ test("a post's screenshot and upload load as sized WebP copies, and the lightbox
   expect((await (await full).body()).length, "the lightbox opens the file itself").toBe(bytes.length);
   await request.patch(`/api/rooms/${room}`, { data: { archived: true } });
 });
+
+/** A forward's quote card (ForwardCard.svelte) draws the post's upload at most 240 px wide; until 11-30 it loaded the upload itself. */
+test("a forwarded post's image loads as a sized copy, no larger than twice the box the card draws it in", async ({ page, request }) => {
+  const bytes = await sharp({ create: { width: 1600, height: 1000, channels: 3, background: "#808080", noise: { type: "gaussian", mean: 128, sigma: 40 } } }).png().toBuffer();
+  const ref = await (await request.post("/api/uploads?name=upload.png", { data: bytes, headers: { "content-type": "image/png" } })).json();
+  const room = ((await (await request.post("/api/rooms", { data: { kind: "channel", name: `sized-fwd-${tag()}`, members: [], test: true } })).json()) as { id: string }).id;
+  const sent = await request.post(`/api/c/${room}/send`, { data: { text: `source ${tag()}`, images: [ref], requestId: `sized-${tag()}` } });
+  const post = ((await sent.json()) as { item: { id: string } }).item.id;
+  await request.post(`/api/c/${room}/send`, { data: { text: "", forward: { room, post }, requestId: `sized-${tag()}` } });
+
+  await open(page, `#/c/${room}`);
+  const image = conversation(page).locator(`[data-forward="${room}:${post}"] .images img`);
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), { timeout: 15_000 }).toBeGreaterThan(0);
+  const drawn = await image.evaluate((img: HTMLImageElement) => ({ src: img.currentSrc, natural: [img.naturalWidth, img.naturalHeight], box: [img.clientWidth, img.clientHeight] }));
+  expect(drawn.src, "the card loads a sized copy").toMatch(/\/api\/uploads\/[^?]+\?w=\d+$/);
+  expect(drawn.box).toEqual([240, 150]);
+  expect(drawn.natural[0], `${drawn.natural.join(" x ")} decoded for a ${drawn.box.join(" x ")} box`).toBeLessThanOrEqual(drawn.box[0]! * 2);
+  await request.patch(`/api/rooms/${room}`, { data: { archived: true } });
+});
