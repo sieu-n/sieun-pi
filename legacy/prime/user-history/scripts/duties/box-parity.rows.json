@@ -99,15 +99,6 @@
   ]
  },
  {
-  "id": "skill-principle-model-the-domain",
-  "tool": "skill principle-model-the-domain",
-  "probes": [
-   {
-    "path": "~/.prime/agent/skills/principle-model-the-domain/SKILL.md"
-   }
-  ]
- },
- {
   "id": "skill-principle-prove-it-works",
   "tool": "skill principle-prove-it-works",
   "probes": [

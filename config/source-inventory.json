@@ -62,11 +62,6 @@
       "sha256": "e4a7873334c08488fc50895bca6d5a0b40971a415a98f21220b22f54f1409186"
     },
     {
-      "path": "skills/principle-model-the-domain/SKILL.md",
-      "origin": "~/.prime/agent/skills/principle-model-the-domain/SKILL.md",
-      "sha256": "6b359783c5c9be87860d0999321e864940ff17729b9f9a27f38abae449640022"
-    },
-    {
       "path": "skills/principle-fix-root-causes/SKILL.md",
       "origin": "~/.prime/agent/skills/principle-fix-root-causes/SKILL.md",
       "sha256": "cfae13b5a3e27bc88d069092cae97b3e95246879d5bf14f0e9a4db719c781952"

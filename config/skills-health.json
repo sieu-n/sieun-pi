@@ -36,7 +36,6 @@
   "principle-fix-root-causes": "poteto principles",
   "principle-laziness-protocol": "poteto principles",
   "principle-make-operations-idempotent": "poteto principles",
-  "principle-model-the-domain": "poteto principles",
   "principle-prove-it-works": "poteto principles",
   "principle-sequence-verifiable-units": "poteto principles",
   "sw-factory": "board and jobs",
@@ -312,10 +311,6 @@
   "principle-minimize-reader-load": {
    "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/principle-minimize-reader-load",
    "sha256": "42551c5dc74cd578163c148da552db3ff67d29b78600ef216bfd311fb828fe69"
-  },
-  "principle-model-the-domain": {
-   "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/principle-model-the-domain",
-   "sha256": "bbadbb9a723fac3f76e782ae45665eb94058ec10993e4bae36d4dc6b0e4eac07"
   },
   "principle-prove-it-works": {
    "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/principle-prove-it-works",

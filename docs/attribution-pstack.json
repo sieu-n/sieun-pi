@@ -534,7 +534,9 @@
       "upstream_path": "pstack/skills/principle-model-the-domain/SKILL.md",
       "upstream_sha256": "bbadbb9a723fac3f76e782ae45665eb94058ec10993e4bae36d4dc6b0e4eac07",
       "import_sha256": "6b359783c5c9be87860d0999321e864940ff17729b9f9a27f38abae449640022",
-      "unchanged_at_comparison": false
+      "unchanged_at_comparison": false,
+      "merged_into": "skills/poteto-mode/SKILL.md",
+      "merged_on": "2026-12-01"
     },
     {
       "path": "skills/principle-prove-it-works/SKILL.md",

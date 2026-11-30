@@ -109,13 +109,6 @@
       "target": ".prime/agent/skills/principle-laziness-protocol"
     },
     {
-      "id": "skill:principle-model-the-domain",
-      "kind": "link",
-      "source": "skills/principle-model-the-domain",
-      "scope": "home",
-      "target": ".prime/agent/skills/principle-model-the-domain"
-    },
-    {
       "id": "skill:principle-prove-it-works",
       "kind": "link",
       "source": "skills/principle-prove-it-works",
