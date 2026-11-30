@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { cssImports } from "../../scripts/spec-clean/css-imports.mjs";
 import { overlayHooks } from "../../scripts/spec-clean/overlay.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "spec-clean-"));
@@ -64,4 +65,27 @@ test("register.mjs swaps a release file under tsx, keeps an unnamed one, and loa
   });
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(run.stdout), ["overlay", "release kept", "added 1"]);
+});
+
+test("a CSS file's @import of a swapped CSS file points at the overlay's source, and a swapped CSS file no step read is named", () => {
+  // vite inlines an @import by reading the file from disk, so on 11-30 a build with prose.css in the overlay held the release's prose.css.
+  const web = join(release, "web/src");
+  const sources = new Map([["/o/prose.css", ".prose .mermaid-view { color: red; }\n"], ["/o/base.css", "body { margin: 0; }\n"], ["/o/lost.css", "p { margin: 0; }\n"]]);
+  const swapped = new Map([[join(web, "lib/ui/prose.css"), "/o/prose.css"], [join(web, "styles/base.css"), "/o/base.css"], [join(web, "lib/ui/lost.css"), "/o/lost.css"], [join(web, "App.svelte"), "/o/App.svelte"]]);
+  const css = cssImports(swapped, path => sources.get(path)!);
+  const index = '@import "@fontsource/inter/index.css";\n@import "./tokens.css";\n@import url("./base.css");\n@import "../lib/ui/prose.css";\n';
+  assert.equal(css.rewrite(index, join(web, "styles/index.css")), '@import "@fontsource/inter/index.css";\n@import "./tokens.css";\n@import url("/o/base.css");\n@import "/o/prose.css";\n');
+  assert.deepEqual(css.unread(), [join(web, "lib/ui/lost.css")], "the file no importer and no load reached, and no file that is not CSS");
+  css.loaded(join(web, "lib/ui/lost.css"));
+  assert.deepEqual(css.unread(), []);
+});
+
+test("a swapped CSS file that an @import reaches and that has a relative @import or url() of its own is refused by name", () => {
+  const target = join(release, "web/src/lib/ui/prose.css");
+  for (const own of ['@import "./chips.css";', "a { background: url(./dot.png); }", 'a { background: url("../img/dot.png"); }']) {
+    const css = cssImports(new Map([[target, "/o/prose.css"]]), () => own);
+    assert.throws(() => css.rewrite('@import "../lib/ui/prose.css";', join(release, "web/src/styles/index.css")), new RegExp(`cannot swap ${target.replaceAll(".", "\\.")}: .*index\\.css brings it in with @import`), own);
+  }
+  const data = cssImports(new Map([[target, "/o/prose.css"]]), () => 'a { background: url("data:image/svg+xml;utf8,x"); }');
+  assert.equal(data.rewrite('@import "../lib/ui/prose.css";', join(release, "web/src/styles/index.css")), '@import "/o/prose.css";');
 });
