@@ -97,7 +97,7 @@ test("the 10-18 throttle steps are F1, the deep backfill stop is F21, and the ow
   assert.equal(fault(["throttle.crawl_per_minute.instagram", "throttle.deep_crawl_per_minute.tiktok"], "c100 (owner 10-18 02:14Z: push GeoNode to 150 MB/s) supersedes the 09-11 spend pause"), "F1");
   assert.equal(fault(["deep_backfill.enabled"], "p625 stopgap (alerts-b-feeder, crawler prod alerts job, parent go): prod 43490e7e9f sweep_deep_backfill fills crawl_profile"), "F21");
   assert.equal(fault(["pause.enrich", "pause.enrich.owner", "pause.enrich.expires_at"], "pause.enrich owner decided: the owner's order of 2026-10-13: 'can we not enrich for now?' (For you todo t32)"), "exempt");
-  assert.equal(fault(["pause.enrich"], "pause.enrich: the owner's order, as I read it"), "undesigned");
+  assert.equal(fault(["pause.enrich"], "pause.enrich: the owner's order, as I read it"), "F42");
 });
 
 // Guards the d3 read of 10-27 01:30Z: three owner answers on For you todos (audits 16761, 16768, 16777) read as F14 and F1 repeats.
