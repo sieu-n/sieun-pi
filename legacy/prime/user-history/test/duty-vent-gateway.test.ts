@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { boxLocations, convexEnvNames, inScope, providerKey, removedProviderRefs, STORE_NAMES, TEST_SENDS_SQL, TIP, UNMEASURED, VENT_SHARE, ventMetrics, webhookVerdicts, type ShareResult, type VentReads } from "../scripts/duties/vent-gateway.ts";
+import { boxLocations, convexEnvNames, metalLocations, inScope, providerKey, removedProviderRefs, STORE_NAMES, TEST_SENDS_SQL, TIP, UNMEASURED, VENT_SHARE, ventMetrics, webhookVerdicts, type ShareResult, type VentReads } from "../scripts/duties/vent-gateway.ts";
 
 const site = (row: number, status: string, extra: object = {}) => ({ row, app: "convex", provider: "Stripe", runs_in: "Convex staging, prod", status, ...extra });
 const TABLES = 'INTEGRATIONS: dict[str, Integration] = {\n    "zernio": Integration(ZERNIO, "ZERNIO_API_KEY"),\n    "cliproxy-openai": Integration(OPENAI, "CLIPROXY_API_KEY"),\n}\n';
@@ -579,7 +579,7 @@ test("the helper prints four lights, the headline first, and test sends that rea
 });
 
 test("a light whose store could not be listed, or whose read judged nothing, is amber and not measured, never green", () => {
-  const keys = { locations: { "convex production befitting-sparrow-356": ["VENT_KEY"] }, unreadable: { "us-metal01 box reader": "ssh: connect timed out" } };
+  const keys = { locations: { "convex production befitting-sparrow-356": ["VENT_KEY"] }, unreadable: { "us-metal01 box read": "prod ClickHouse read failed: HTTP 502" } };
   const { lights } = ventMetrics(reads({ keys, removed: { error: "git grep: bad ref" }, testSends: [], testSendsRead: 0 }), 0);
   assert.deepEqual(lights.map(light => [light.value, light.color]), [["100%", "green"], ["not measured", "amber"], ["not measured", "amber"], ["not measured", "amber"]]);
 });
@@ -604,4 +604,19 @@ test("n names each metric's sample size, and a failed read counts 0, so a met ru
   const unread = ventMetrics(reads({ share: { error: "exit 1" }, testSends: { error: "HTTP 502" } }), 0).n;
   assert.equal(unread.through_vent_pct, 0);
   assert.equal(unread.test_calls_real_24h, 0);
+});
+
+// Owner rule c146 (11-30, agent factory): no duty opens root ssh to the production box, so d1 reads us-metal01 from the points its
+// Komodo Procedure m01-env-names publishes, and an unread or stale box is a source error, never a skipped place.
+test("d1 reads us-metal01 from its published read with no ssh, and an unread box is a source error", async () => {
+  const locations: Record<string, string[]> = {};
+  const unreadable: Record<string, string> = {};
+  await metalLocations(async () => ({ files: { "/srv/obs/secrets/obs.env": ["SLACK_BOT_TOKEN_DEV"] }, docker: { "virev-prod-copy-oneoff": ["OPENAI_API_KEY"] }, units: {} }), locations, unreadable);
+  assert.deepEqual([locations, unreadable], [{ "box /srv/obs/secrets/obs.env": ["SLACK_BOT_TOKEN_DEV"], "container virev-prod-copy-oneoff": ["OPENAI_API_KEY"] }, {}]);
+  await metalLocations(async () => new Error("us-metal01: the newest box-env-names read is 31 h old (Komodo Procedure m01-env-names)"), locations, unreadable);
+  const { metrics, flagged } = ventMetrics(reads({ keys: { locations, unreadable } }), 0);
+  assert.equal(metrics.provider_keys_outside_vent, UNMEASURED);
+  assert.ok(flagged!.some(f => f.kind === "source_error" && /31 h old/.test(f.excerpt)));
+  const source = await readFile(new URL("../scripts/duties/vent-gateway.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /run\(\s*"ssh"|metal-ssh|root@us-metal01|us-metal01\.tail0c093d/);
 });

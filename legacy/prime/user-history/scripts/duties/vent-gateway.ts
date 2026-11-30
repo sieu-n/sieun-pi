@@ -24,7 +24,9 @@ import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty
  *   convex/http.ts no longer routes the provider's own path and convex/webhooks/vent.ts takes the source.
  * - provider_keys_outside_vent: (location, key name) pairs where a provider key, or a copy of one under another name (providerKey), still
  *   sits in a deployment other than Vent, read with the cutover's env-name listers (sessions/2026/10/18/1610-vent-cutover-all-callers/data)
- *   plus Convex env lists, the tier files at origin/main and the dev/sieun tip, and us-metal01's env files, containers and units.
+ *   plus Convex env lists, the tier files at origin/main and the dev/sieun tip, and us-metal01's env files, containers and units, read from
+ *   the names-only points its Komodo Procedure m01-env-names writes to prod ClickHouse, never over root ssh (c146); a read older than 26 h
+ *   is a source error.
  * - no_prod_traffic_sites, shown with no target: of the through sites that run in prod (not CODE_ONLY_ROWS), how many prod Vent logged no
  *   successful vent.call for in the share script's last 7 days. It proves use, so it swings with demand (c67); the duty JSON lists no metric
  *   for it, so it never misses (10-22: it read 3 for Notion, Telegram and the Slack incoming webhook, which no customer had connected yet).
@@ -109,7 +111,7 @@ export const ALARM_SLACK = /^SLACK_(BOT_TOKEN_DEV|ALERT_WEBHOOK_(GRAFANA|WATCH))
 
 /** Vercel and Railway tokens count on the box, where the host services exporter (virev-services) calls those APIs at runtime: until 10-24
  *  from /srv/obs/secrets/services.env, since 1b0fa0fd17 from the prod infra tier copy /usr/local/lib/virev-services/infra.env, which the key
- *  scan's BOX_READER reads. In tier files and GitHub, Vercel or Railway stores they are deploy credentials. */
+ *  box reader (env_names.py) reads. In tier files and GitHub, Vercel or Railway stores they are deploy credentials. */
 export const BOX_PLATFORM = /^(VERCEL|RAILWAY)_([A-Z0-9]+_)*TOKEN$/;
 const onBox = (location: string) => /^(box|container|unit) /.test(location);
 
@@ -551,7 +553,7 @@ async function webhooks(): Promise<WebhookVerdict[]> {
   return webhookVerdicts({ http, ventRoute, registry: { names, paths, routed: /path:\s*source\.path/.test(receive ?? "") } });
 }
 
-/** What BOX_READER of auto-sns-agent scripts/ci/vent-key-scan.mjs prints: env files, containers (stopped ones too) and host systemd units, names only. */
+/** What the box reader of auto-sns-agent apps/infra/metal/lib/env_names.py prints: env files, containers (stopped ones too) and host systemd units, names only. */
 export interface BoxReaderOut {
   files: Record<string, string[]>; docker: Record<string, string[]>; units?: Record<string, string[]>; errors?: string[];
 }
@@ -570,7 +572,17 @@ export async function convexEnvNames(tier: ConvexTier, fetcher: typeof fetch = f
   return { instance: backend.instance, names: vars.map(variable => variable.name) };
 }
 
-/** Every location's env names: the cutover listers, both Convex deployments, the tier files at main and the tip and us-metal01 through the key scan's BOX_READER. Values never leave this function. */
+/** vent-key-scan.mjs metalOut: us-metal01's newest names-only read, which the Komodo Procedure m01-env-names publishes to prod ClickHouse, or why it is unread (none, older than 26 h, or a failed read). */
+export type MetalOut = () => Promise<BoxReaderOut | Error>;
+
+/** Adds us-metal01's read to `locations`, or a source error to `unreadable` when the box is unread. It opens no ssh to the box (c146). */
+export async function metalLocations(metalOut: MetalOut, locations: Record<string, string[]>, unreadable: Record<string, string>): Promise<void> {
+  const out = await metalOut();
+  if (out instanceof Error) unreadable[`${BOX} box read`] = out.message;
+  else boxLocations(out, locations);
+}
+
+/** Every location's env names: the cutover listers, both Convex deployments, the tier files at main and the tip and us-metal01 from the read its Komodo Procedure publishes. Values never leave this function. */
 async function keyListing(): Promise<KeyListing> {
   const locations: Record<string, string[]> = {};
   const unreadable: Record<string, string> = {};
@@ -601,10 +613,9 @@ async function keyListing(): Promise<KeyListing> {
     const ventNames = scan.ventSecretNames(await ventTablesAt(TIP));
     classOf = name => scan.classifyName(name, ventNames).class;
   })().catch((error: unknown) => { unreadable["vent-key-scan.mjs key classes"] = errorText(error); }));
-  tasks.push(run("node", ["--input-type=module", "-e", `import(${JSON.stringify(join(REPO, "scripts/ci/vent-key-scan.mjs"))}).then(m => process.stdout.write(m.BOX_READER))`])
-    .then(reader => run("ssh", ["-o", "BatchMode=yes", BOX, "python3", "-"], { input: reader }))
-    .then(stdout => { boxLocations(JSON.parse(stdout.trim().split("\n").pop()!) as BoxReaderOut, locations); },
-      (error: unknown) => { unreadable[`${BOX} box reader`] = errorText(error); }));
+  tasks.push((import(pathToFileURL(join(REPO, "scripts/ci/vent-key-scan.mjs")).href) as Promise<{ metalOut: MetalOut }>)
+    .then(scan => metalLocations(scan.metalOut, locations, unreadable))
+    .catch((error: unknown) => { unreadable[`${BOX} box read`] = errorText(error); }));
   await Promise.all(tasks);
   return { locations, unreadable, ...classOf ? { classOf } : {} };
 }
