@@ -111,6 +111,14 @@ export const CHECK_TIMEOUT_MS = 90_000;
  * (/home/sieun/work/box-parity-flakes/findings.md). 60 s gives that worst case more than twice its time, and a call that hangs still fails.
  */
 export const CALL_TIMEOUT_MS = 60_000;
+/**
+ * prime-sync runs each minute on every box (sieun-pi components/prime-sync), so a run older than this means its runner stopped, and a
+ * rules or skills commit older than this that the runtime lacks means its install step did not fire. On 11-30 a job read the retired
+ * systemd timer's journal on us-metal02 and reported prime-sync dead while the Komodo job ran each minute; the p1729 brief set 10 min.
+ */
+export const PRIME_SYNC_STALE_MS = 10 * 60_000;
+/** The paths whose change makes prime-sync install main as the runtime (RUNTIME_SOURCES in components/prime-sync/sync.py). */
+export const RUNTIME_SOURCES = ["config", "skills", "install-manifest.json"] as const;
 /** A fixed 4x4 red PNG for the attach-image check. */
 const PNG_4X4 = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR42mP4z8AARwzEcQCukw/xOF6MEQAAAABJRU5ErkJggg==";
 const PASS = (detail: string): Outcome => ({ status: "pass", detail });
@@ -693,6 +701,27 @@ export const CHECKS: readonly Check[] = [
     const release = releaseVersion(basename(dirname(await deps.realpath(paths(deps).prime))));
     if (release && daemon.version !== release) return FAIL("owner", `the daemon runs ${daemon.version} and the installed release is ${release}`, "restart Prime Agent when no work is running");
     return PASS(`daemon ${daemon.version} pid ${daemon.pid}`);
+  } },
+  { id: "prime_sync", group: "prime skills", tool: "prime-sync (skills, rules and the sieun-pi runtime follow main)", run: async deps => {
+    const share = join(deps.home, ".local/share/prime-sync");
+    const fix = "find the runner (launchd com.sieun.prime-sync on the Mac, the Komodo Procedure m02-prime-sync on us-metal02), read the last lines of "
+      + `${share}/sync.log and sync.err, fix the cause in sieun-pi components/prime-sync, then run its install.py --ref <main>`;
+    let ranAt = NaN;
+    try { ranAt = Date.parse((JSON.parse(await deps.readFile(join(share, "status.json"))) as { at?: string }).at ?? ""); } catch { /* reported below */ }
+    if (Number.isNaN(ranAt)) return FAIL("agent", `no readable run time in ${share}/status.json`, fix);
+    const ago = Math.round((deps.now() - ranAt) / 60_000);
+    if (deps.now() - ranAt > PRIME_SYNC_STALE_MS) return FAIL("agent", `prime-sync last ran ${ago} min ago (${share}/status.json)`, fix);
+    const runtime = join(deps.home, ".local/share/sieun-pi-runtime/current");
+    if (!await deps.exists(runtime)) return PASS(`ran ${ago} min ago; skills link into the checkout`);
+    const installed = (JSON.parse(await deps.readFile(join(runtime, "release.json"))) as { sha: string }).sha;
+    const checkout = (JSON.parse(await deps.readFile(join(deps.home, ".config/prime-sync/sync.json"))) as { checkout: string }).checkout;
+    const git = (...args: string[]) => deps.exec("git", ["-C", checkout, ...args], { timeoutMs: CALL_TIMEOUT_MS });
+    if ((await git("merge-base", "--is-ancestor", installed, "origin/main")).code !== 0)
+      return FAIL("agent", `the runtime is at ${installed.slice(0, 9)}, which origin/main does not hold, so prime-sync leaves it there`, `install main with \`node scripts/install-runtime.mjs --ref origin/main\` in ${checkout}`);
+    const missed = (await git("log", "--format=%h %ct", `${installed}..origin/main`, "--", ...RUNTIME_SOURCES)).stdout.split("\n").filter(Boolean)
+      .map(line => line.split(" ")).filter(([, at]) => deps.now() - Number(at) * 1000 > PRIME_SYNC_STALE_MS);
+    if (missed.length) return FAIL("agent", `the runtime at ${installed.slice(0, 9)} lacks ${missed.length} commits of main's ${RUNTIME_SOURCES.join(", ")} older than ${PRIME_SYNC_STALE_MS / 60_000} min, oldest ${missed.at(-1)![0]}`, fix);
+    return PASS(`ran ${ago} min ago; the runtime at ${installed.slice(0, 9)} has main's rules and skills`);
   } },
   { id: "edit_cli", group: "prime skills", tool: "edit skill", run: async deps => {
     const file = join(deps.scratchDir, `skills-duty-edit-${process.pid}.txt`);

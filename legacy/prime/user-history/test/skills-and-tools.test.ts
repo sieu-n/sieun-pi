@@ -746,3 +746,25 @@ test("prime_daemon passes a current daemon on the installed release", async () =
   const outcome = await primeDaemon.run(daemonDeps([{ pid: 3562417, status: "current", isDefault: true, version: RELEASE }], listed([])));
   assert.deepEqual(outcome, { status: "pass", detail: `daemon ${RELEASE} pid 3562417` });
 });
+
+// 11-30: a job read the retired prime-sync systemd timer on us-metal02 and reported the runner dead and the runtime 21 commits behind.
+test("prime_sync fails a stale run and a runtime that lacks main's old rules or skills commits", async () => {
+  const check = CHECKS.find(item => item.id === "prime_sync")!;
+  const now = Date.parse("2026-11-30T15:40:00Z");
+  const files: Record<string, string> = {
+    "/home/sieun/.local/share/prime-sync/status.json": JSON.stringify({ at: "2026-11-30T15:39:31+00:00" }),
+    "/home/sieun/.local/share/sieun-pi-runtime/current/release.json": JSON.stringify({ sha: "ecf082dda6da75fc9be716f535848ff0a7a5587c" }),
+    "/home/sieun/.config/prime-sync/sync.json": JSON.stringify({ checkout: "/home/sieun/src/sieun-pi" }),
+  };
+  const run = (log: string, patch: Record<string, string> = {}, ancestor = 0) => check.run({ ...deps(), now: () => now,
+    readFile: async path => ({ ...files, ...patch })[path] ?? Promise.reject(new Error(`ENOENT ${path}`)),
+    exec: async (_file, args) => ({ code: args.includes("merge-base") ? ancestor : 0, stdout: args.includes("log") ? log : "", stderr: "", ms: 0 }) });
+  const fresh = `620ddb4a5 ${now / 1000 - 60}\n`;
+  assert.equal((await run(fresh)).status, "pass");
+  const stale = await run("", { "/home/sieun/.local/share/prime-sync/status.json": JSON.stringify({ at: "2026-11-22T00:18:00+00:00" }) });
+  assert.ok(stale.status === "fail" && /last ran \d+ min ago/.test(stale.detail), JSON.stringify(stale));
+  const behind = await run(`${fresh}5a1dc486c ${now / 1000 - 3600}\n`);
+  assert.ok(behind.status === "fail" && /lacks 1 commits .* oldest 5a1dc486c/.test(behind.detail), JSON.stringify(behind));
+  const off = await run("", {}, 1);
+  assert.ok(off.status === "fail" && /origin\/main does not hold/.test(off.detail), JSON.stringify(off));
+});
