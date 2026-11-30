@@ -15,6 +15,13 @@
 //                      socket's events dropped, each fresh, after 40 opens and after 10 minutes left on his busiest room.
 //   <label>-hour       fresh page, then the opens of his busiest hour at their real times for 60 minutes, and beside it a page left
 //                      on his busiest room and one left on Agents for 20 minutes each with nothing clicked. About 65 minutes.
+//   <label>-ab         two builds of the web client side by side on the same live data, one session a build in each engine: first the
+//                      real-time hour with its opens at the same seconds, then the replay read at the same moments, 10 minutes left
+//                      alone after it, and the reload. <sweep data>/p466/ab.json names the builds, { "<arm>": "<folder>" }, each a
+//                      built web/dist under <sweep data>/clients/, which the rig's proxy serves to the session that carries the
+//                      cookie sweep-client (proxy.mjs). About 100 minutes. <label>-ab-smoke tries the same plan in about 10.
+//   <label>-toast      the first build of ab.json left to call itself stale, as a page does after a release: read with the "A new
+//                      version" toast showing and again after its Dismiss, for the layers and the MB an open toast costs.
 // Memory is read from /proc/<pid>/smaps_rollup of each process of the browser (in WebKit the web process is WebKitWebProcess), before
 // and after a forced collection (page.requestGC in WebKit, HeapProfiler.collectGarbage in Chromium). Chromium also gives the JS heap,
 // DOM node and listener counts (Performance.getMetrics, Memory.getDOMCounters), a heap snapshot fresh and at the end, and the sampled
@@ -118,8 +125,15 @@ function mappings(pid) {
 }
 
 /** Runs in the page before its own code: counts the sockets, timers, workers and blob URLs the page holds, and the socket's events. */
-function counters(without = "") {
+function counters({ without = "", own = false } = {}) {
   Object.assign(window, { __TAURI_INTERNALS__: {} });
+  // A session with a build of its own runs another entry script than the server names in `me.web`, so the page would call itself stale,
+  // show the "A new version" toast for good and reload once out of focus. lib/api/stale.ts finds its entry script with this selector,
+  // and with none found it says nothing. A release in the middle of a run then changes neither build.
+  if (own) {
+    const find = Document.prototype.querySelector;
+    Document.prototype.querySelector = function (selector) { return selector === 'script[type="module"][src]' ? null : find.call(this, selector); };
+  }
   // Controls, to see what a part of the page's work costs: "idb" makes every IndexedDB write a count (the page keeps nothing on disk and
   // reads nothing back), and "events" hands the page only the socket's hello, its answers to reads and frames under 200 bytes (pongs),
   // so no room, list or board event reaches its stores.
@@ -187,6 +201,8 @@ async function probe(deep) {
   const resources = performance.getEntriesByType("resource");
   const out = {
     hash: location.hash,
+    entry: [...document.scripts].find(script => script.type === "module" && script.src)?.getAttribute("src"),
+    toasts: document.querySelectorAll(".toaster .toast").length,
     elements: document.querySelectorAll("*").length,
     images: { n: images.length, all: document.images.length, blob: images.filter(img => img.src.startsWith("blob:")).length, data: images.filter(img => img.src.startsWith("data:")).length, dataMB: mb(images.filter(img => img.src.startsWith("data:")).reduce((sum, img) => sum + img.src.length, 0)), decodedMB: mb(images.reduce((sum, img) => sum + decoded(img), 0)), neededMB: mb(images.reduce((sum, img) => sum + needed(img), 0)), biggest: images.sort((a, b) => decoded(b) - decoded(a)).slice(0, 5).map(img => ({ src: img.src.slice(0, 120), natural: `${img.naturalWidth}x${img.naturalHeight}`, shown: `${img.clientWidth}x${img.clientHeight}`, decodedMB: mb(decoded(img)) })) },
     diagrams: { blocks: document.querySelectorAll('[data-diagram="mermaid"]').length, svgs: diagrams.length, nodes: diagrams.reduce((sum, svg) => sum + svg.querySelectorAll("*").length, 0) },
@@ -237,6 +253,57 @@ async function probe(deep) {
   return out;
 }
 
+/** Runs in the page with `this` the node of a compositing layer: its tag, classes and the styles that can give it a layer of its own. */
+function layerNode() {
+  if (this.nodeType === 9) return "#document";
+  const el = this.nodeType === 1 ? this : this.parentElement ?? document.documentElement;
+  const style = getComputedStyle(el);
+  const names = (typeof el.className === "string" ? el.className : el.className?.baseVal ?? "").split(/\s+/).filter(name => name && !/^(svelte|s)-/.test(name)).slice(0, 4);
+  const why = [];
+  if (style.position === "sticky" || style.position === "fixed") why.push(style.position);
+  try { if (el.matches(":popover-open")) why.push("open popover"); } catch { /* an engine without popovers */ }
+  if (style.willChange !== "auto") why.push(`will-change ${style.willChange}`);
+  if (style.backdropFilter && style.backdropFilter !== "none") why.push("backdrop-filter");
+  if (style.filter !== "none") why.push("filter");
+  if (style.transform !== "none") why.push("transform");
+  if (style.animationName !== "none") why.push(`animation ${style.animationName.replace(/svelte-\w+-/g, "")}`);
+  if (style.opacity !== "1") why.push(`opacity ${style.opacity}`);
+  const under = el.closest("[data-testid]")?.getAttribute("data-testid");
+  const text = el.querySelectorAll("*").length < 40 ? el.textContent.trim().replace(/\s+/g, " ").slice(0, 40) : "";
+  return `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ""}${names.length ? `.${names.join(".")}` : ""}${why.length ? ` (${why.join(", ")})` : ""}${under ? ` in ${under}` : ""}${text ? ` "${text}"` : ""}`;
+}
+
+/**
+ * The sessions of one engine in an -ab run, one a build. Each waits at a named point until the others reached it, so two builds make
+ * their opens and are read at the same moments on the same live data. A session that ended is waited for no more.
+ */
+class Together {
+  members = new Set();
+  points = new Map();
+  shared = new Map();
+  join(name) { this.members.add(name); }
+  leave(name) {
+    this.members.delete(name);
+    for (const key of [...this.points.keys()]) this.check(key);
+  }
+  at(name, key) {
+    return new Promise((resolve) => {
+      const point = this.points.get(key) ?? this.points.set(key, new Map()).get(key);
+      point.set(name, resolve);
+      this.check(key);
+    });
+  }
+  check(key) {
+    const point = this.points.get(key);
+    if (!point || [...this.members].some(name => !point.has(name))) return;
+    this.points.delete(key);
+    const now = Date.now();
+    for (const resolve of point.values()) resolve(now);
+  }
+  /** One value for every session, such as the pages a tour opens: the first session to ask makes it. */
+  same(key, make) { return this.shared.get(key) ?? this.shared.set(key, make()).get(key); }
+}
+
 /** One browser with one page of the chat, and the readings it appends to its file. */
 class Session {
   navs = 0;
@@ -259,10 +326,18 @@ class Session {
       this.refused.set(key, (this.refused.get(key) ?? 0) + 1);
       return route.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true}' });
     });
-    await this.context.addInitScript(counters, this.window.without ?? "");
+    if (this.window.client) await this.context.addCookies([{ name: "sweep-client", value: this.window.client, url: this.ctx.base }]);
+    await this.context.addInitScript(counters, { without: this.window.without ?? "", own: !!this.window.client && !this.window.stale });
     this.page = await this.context.newPage();
     this.errors = [];
     this.page.on("pageerror", error => this.errors.length < 30 && this.errors.push(String(error).slice(0, 200)));
+    // What the page wrote to the console as an error, by its text with ids cut, and how often.
+    this.console = new Map();
+    this.page.on("console", (message) => {
+      if (message.type() !== "error") return;
+      const text = `${this.route ?? ""}: ${message.text().replace(/(ch|dm|ag)_[\w-]+|[0-9a-f-]{36}(:\d+)?/g, ":id").slice(0, 240)}`;
+      if (this.console.has(text) || this.console.size < 60) this.console.set(text, (this.console.get(text) ?? 0) + 1);
+    });
     if (this.engine === chromium) {
       this.cdp = await this.context.newCDPSession(this.page);
       await this.cdp.send("Performance.enable");
@@ -285,8 +360,17 @@ class Session {
     }
   }
 
-  /** WebKit only: the inspector's memory categories and the compositing layers with WebKit's own estimate of their pixels at 1 px a px. */
-  async webkitCounts(deep) {
+  /** Waits until the other sessions of this one's pair reached the same point, and gives the moment they all had. */
+  meet(key) { return this.window.together ? this.window.together.at(this.name, key) : Promise.resolve(Date.now()); }
+
+  /** The value every session of the pair uses for `key`, made by the first to ask. */
+  same(key, make) { return this.window.together ? this.window.together.same(key, make) : make(); }
+
+  /**
+   * WebKit only: the inspector's memory categories and the compositing layers with WebKit's own estimate of their pixels at 1 px a px.
+   * With `detail` the eight biggest layers come with WebKit's bytes, its reasons for the layer and the node it belongs to.
+   */
+  async webkitCounts(deep, detail = deep) {
     if (!this.wk) return undefined;
     const out = { memory: this.wkMemory };
     try {
@@ -294,7 +378,22 @@ class Session {
       const { layers } = await this.wk.send("LayerTree.layersForNode", { nodeId: root.nodeId });
       const area = layer => layer.compositedBounds.width * layer.compositedBounds.height;
       out.layers = { n: layers.length, estimateMB: Math.round(layers.reduce((sum, layer) => sum + (layer.memory ?? 0), 0) / 104857.6) / 10, pixelsMB: Math.round(layers.reduce((sum, layer) => sum + area(layer) * 4 * this.window.scale ** 2, 0) / 104857.6) / 10 };
-      if (deep) out.layers.biggest = layers.sort((a, b) => area(b) - area(a)).slice(0, 8).map(layer => `${layer.compositedBounds.width}x${layer.compositedBounds.height}`);
+      if (detail) {
+        out.layers.biggest = [];
+        for (const layer of layers.sort((a, b) => area(b) - area(a)).slice(0, 8)) {
+          const one = { size: `${layer.compositedBounds.width}x${layer.compositedBounds.height}`, mb: Math.round((layer.memory ?? 0) / 104857.6) / 10, paints: layer.paintCount };
+          try {
+            const { compositingReasons } = await this.wk.send("LayerTree.reasonsForCompositingLayer", { layerId: layer.layerId });
+            one.reasons = Object.entries(compositingReasons).filter(([, on]) => on).map(([reason]) => reason).join(" ");
+          } catch { /* the layer left */ }
+          try {
+            const { object } = await this.wk.send("DOM.resolveNode", { nodeId: layer.nodeId });
+            one.node = (await this.wk.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: layerNode.toString(), returnByValue: true })).result.value;
+            if (layer.isGeneratedContent) one.node += `::${layer.pseudoElement ?? "pseudo"}`;
+          } catch { /* the node left */ }
+          out.layers.biggest.push(one);
+        }
+      }
     } catch (error) {
       out.layersError = String(error).slice(0, 120);
     }
@@ -397,8 +496,11 @@ class Session {
     return { heapMB: Math.round(pick("JSHeapUsedSize") / 104857.6) / 10, heapTotalMB: Math.round(pick("JSHeapTotalSize") / 104857.6) / 10, nodes: pick("Nodes"), listeners: pick("JSEventListeners"), documents: pick("Documents"), frames: pick("Frames"), domNodes: dom.nodes, domDocuments: dom.documents, domListeners: dom.jsEventListeners };
   }
 
-  /** One reading. With `gc` it reads before and after a forced collection; `deep` also walks IndexedDB. */
-  async read(tag, { gc = false, deep = false } = {}) {
+  /**
+   * One reading. With `gc` it reads before and after a forced collection; `deep` also walks IndexedDB. `full` is what a `gc` reading
+   * has beside the collection: the process by mapping, WebKit's layers with their reasons and the server's version.
+   */
+  async read(tag, { gc = false, deep = false, full = gc } = {}) {
     const line = { tag, at: Date.now(), navs: this.navs, route: this.route };
     try {
       if (gc) {
@@ -410,17 +512,17 @@ class Session {
       line.proc = proc.byKind;
       if (deep) line.biggest = proc.biggest;
       line.engine = await this.engineCounts();
-      if (gc) {
+      if (full) {
         const main = proc.all.filter(one => one.kind === "web" || one.kind === "renderer").sort((a, b) => b.pss - a.pss)[0];
         if (main) line.mappings = mappings(main.pid);
       }
-      if (gc || this.navs % 5 === 0) line.webkit = await this.webkitCounts(deep);
+      if (full || this.navs % 5 === 0) line.webkit = await this.webkitCounts(deep, full);
       line.page = await this.page.evaluate(probe, deep);
       if (deep && this.cdp) {
         line.uaMemory = await this.page.evaluate(() => (performance.measureUserAgentSpecificMemory ? Promise.race([performance.measureUserAgentSpecificMemory(), new Promise(resolve => setTimeout(() => resolve("no answer in 20 s"), 20_000))]) : "not available")).catch(error => String(error).slice(0, 120));
       }
-      if (gc) line.release = await fetch(`${this.ctx.base}/api/me`).then(answer => answer.json()).then(me => me.version ?? me.web ?? null, () => null);
-      if (deep) { line.refused = Object.fromEntries(this.refused); line.errors = this.errors; line.networkOff = this.quieted ?? 0; }
+      if (full) line.release = await fetch(`${this.ctx.base}/api/me`).then(answer => answer.json()).then(me => me.version ?? me.web ?? null, () => null);
+      if (deep) { line.refused = Object.fromEntries(this.refused); line.errors = this.errors; line.console = Object.fromEntries(this.console); line.networkOff = this.quieted ?? 0; }
     } catch (error) {
       line.error = String(error?.stack ?? error).split("\n").slice(0, 3).join(" | ");
     }
@@ -461,38 +563,55 @@ class Session {
   }
 }
 
-/** Fresh, every open of his day, a tour of every view the page links, then the first opens again. */
-async function replay(session, nav) {
+/**
+ * Fresh, every open of his day, a tour of every view the page links, then the first opens again. With `idle` the page is then left
+ * on his busiest room for that many minutes, read every 2. `most` cuts each tour and the repeats to that many opens.
+ */
+async function replay(session, nav, { idle = 0, most = Infinity } = {}) {
   await session.load(nav.busyRoom);
   await session.read("fresh", { gc: true, deep: true });
   await session.snapshot("fresh");
   await session.sample();
+  await session.meet("start");
   for (const [index, route] of nav.compressed.entries()) {
     await session.go(route);
+    if (index % 20 === 19) await session.meet(`open ${index}`);
     await session.read("open", { gc: index % 20 === 19 });
   }
   await session.settle(3000, 30_000);
+  await session.meet("after-replay");
   await session.read("after-replay", { gc: true, deep: true });
   await session.sampled("after-replay");
   await session.snapshot("after-replay");
 
-  const tour = async (tag, routes) => {
-    for (const route of routes) { await session.go(route); await session.read("open"); }
+  // Two builds tour the same pages: the links of the first session of a pair to get here.
+  const tour = async (tag, links) => {
+    const routes = await session.same(`tour-${tag}`, links);
+    for (const route of routes.slice(0, most)) { await session.go(route); await session.read("open"); }
+    await session.meet(`tour-${tag}`);
     await session.read(`tour-${tag}`, { gc: true, deep: true });
   };
   await session.go("agents");
-  await tour("agents", (await session.links("agents/")).slice(0, 40));
+  await tour("agents", async () => (await session.links("agents/")).slice(0, 40));
   await session.go("board");
-  await tour("boards", (await session.links("board/")).slice(0, 40));
-  await tour("settings", ["settings/usage", "settings/hosts", "settings/accounts", "settings/skills", "settings/about", "settings/preferences", "settings/notifications", "settings/keyboard"]);
+  await tour("boards", async () => (await session.links("board/")).slice(0, 40));
+  await tour("settings", () => ["settings/usage", "settings/hosts", "settings/accounts", "settings/skills", "settings/about", "settings/preferences", "settings/notifications", "settings/keyboard"]);
   await session.go(nav.busyRoom);
-  await tour("rooms", (await session.links("c/")).filter(route => /^c\/(ch|dm)_/.test(route)).slice(0, 80));
-  for (const route of nav.compressed.slice(0, 60)) { await session.go(route); await session.read("open"); }
+  await tour("rooms", async () => (await session.links("c/")).filter(route => /^c\/(ch|dm)_/.test(route)).slice(0, 80));
+  for (const route of nav.compressed.slice(0, Math.min(60, most))) { await session.go(route); await session.read("open"); }
   await session.go(nav.busyRoom);
   await session.settle(3000, 30_000);
+  await session.meet("after-repeat");
   await session.read("after-repeat", { gc: true, deep: true });
   await session.sampled("end");
   await session.snapshot("end");
+  if (idle) {
+    const from = await session.meet("idle");
+    for (let minute = 2; minute <= idle; minute += 2) {
+      await sleep(Math.max(0, from + minute * MINUTE - Date.now()));
+      await session.read("idle", { gc: true, deep: minute + 2 > idle });
+    }
+  }
   // His own fresh page: a reload on the profile that holds what the last page kept.
   await session.page.reload();
   await session.load(nav.busyRoom);
@@ -543,7 +662,7 @@ async function stay(session, start, minutes, opens = []) {
   await session.read("fresh", { gc: true, deep: true });
   await session.snapshot("fresh");
   await session.sample();
-  const from = Date.now();
+  const from = await session.meet("start");
   const queue = [...opens];
   for (let nextRead = 2 * MINUTE, reads = 0; Date.now() - from < minutes * MINUTE;) {
     const now = Date.now() - from;
@@ -551,7 +670,7 @@ async function stay(session, start, minutes, opens = []) {
       await session.go(queue.shift().route, false).catch(error => session.errors.push(`open: ${String(error).slice(0, 120)}`));
     } else if (now >= nextRead) {
       reads++;
-      await session.read("stay", { gc: reads % 3 === 0 });
+      await session.read("stay", { gc: reads % 3 === 0, full: true });
       nextRead += 2 * MINUTE;
     } else {
       await sleep(500);
@@ -562,13 +681,50 @@ async function stay(session, start, minutes, opens = []) {
   await session.snapshot("end");
 }
 
+/** A build that calls itself stale: read with the "A new version" toast showing, after its Dismiss, and with it back after a reload. */
+async function toast(session, nav) {
+  await session.load(nav.busyRoom);
+  for (let round = 0; round < 3; round++) {
+    await session.read("toast", { gc: true, deep: true });
+    await session.page.locator(".toaster button.close").first().click();
+    await sleep(3000);
+    await session.read("dismissed", { gc: true, deep: true });
+    await session.page.reload();
+    await session.load(nav.busyRoom);
+  }
+}
+
+/**
+ * The -ab plan: for each engine one session a build of `clients`, in two phases, the real-time hour and then the replay. `short` makes
+ * each phase a few minutes long, to try the plan.
+ */
+function abPhases(nav, clients, short) {
+  const hour = short ? nav.hour.filter(open => open.t < 3 * MINUTE) : nav.hour;
+  const day = short ? { ...nav, compressed: nav.compressed.slice(0, 25) } : nav;
+  const phase = (kind, script) => [webkit, chromium].flatMap((engine) => {
+    const together = new Together();
+    return Object.entries(clients).map(([arm, client]) => {
+      const name = `${engine.name()}-${kind}-${arm}`;
+      together.join(name);
+      return [engine, name, script, { client, together }];
+    });
+  });
+  return [
+    phase("hour", session => stay(session, nav.busyRoom, short ? 4 : 60, hour)),
+    phase("replay", session => replay(session, day, { idle: short ? 2 : 10, most: short ? 2 : Infinity })),
+  ];
+}
+
 export default async function run(ctx) {
   const outFile = process.argv[4];
   const out = dirname(outFile);
   if (outFile.endsWith("kept-walk.json")) return ctx.mark("page-memory: nothing in the kept pass");
   const label = basename(out);
   const nav = JSON.parse(readFileSync(join(dirname(dirname(out)), "p466", "nav.json"), "utf8"));
-  const plan = /-controls/.test(label)
+  const clients = /-(ab|ab-smoke|toast)$/.test(label) ? JSON.parse(readFileSync(join(dirname(dirname(out)), "p466", "ab.json"), "utf8")) : {};
+  const phases = /-ab(-smoke)?$/.test(label) ? abPhases(nav, clients, label.endsWith("-smoke")) : [/-toast$/.test(label)
+    ? [[webkit, "webkit-toast", session => toast(session, nav), { client: Object.values(clients)[0], stale: true }]]
+    : /-controls/.test(label)
     ? [
         [webkit, "webkit-blank", session => floor(session, nav)],
         [chromium, "chromium-blank", session => floor(session, nav)],
@@ -599,29 +755,34 @@ export default async function run(ctx) {
     : [
         [webkit, "webkit-replay", session => replay(session, nav)],
         [chromium, "chromium-replay", session => replay(session, nav)],
-      ];
+      ]];
   const results = [];
-  const save = () => writeFileSync(join(out, "page-memory.json"), JSON.stringify({ label, nav: { source: nav.source, opens: nav.compressed.length, hour: nav.hour.length, hourFrom: nav.hourFrom, busyRoom: nav.busyRoom }, results }, null, 1));
-  const running = [];
-  // Each browser starts alone, so its first process is the one new child of this process; the sessions then run side by side.
-  for (const [engine, name, script, window] of plan) {
-    const session = new Session(engine, name, ctx, out, window);
-    const result = { name };
-    results.push(result);
-    try {
-      await session.open();
-      result.engine = session.version;
-    } catch (error) {
-      result.error = String(error?.stack ?? error).split("\n").slice(0, 4).join(" | ");
-      continue;
+  const save = () => writeFileSync(join(out, "page-memory.json"), JSON.stringify({ label, clients, nav: { source: nav.source, opens: nav.compressed.length, hour: nav.hour.length, hourFrom: nav.hourFrom, busyRoom: nav.busyRoom }, results }, null, 1));
+  // The sessions of a phase run side by side, and a phase starts when the one before it closed its browsers.
+  for (const plan of phases) {
+    const running = [];
+    // Each browser starts alone, so its first process is the one new child of this process.
+    for (const [engine, name, script, window] of plan) {
+      const session = new Session(engine, name, ctx, out, window);
+      const result = { name, client: window?.client };
+      results.push(result);
+      try {
+        await session.open();
+        result.engine = session.version;
+      } catch (error) {
+        result.error = String(error?.stack ?? error).split("\n").slice(0, 4).join(" | ");
+        window?.together?.leave(name);
+        continue;
+      }
+      running.push(script(session).catch((error) => { result.error = String(error?.stack ?? error).split("\n").slice(0, 4).join(" | "); }).then(async () => {
+        window?.together?.leave(name);
+        Object.assign(result, { navs: session.navs, last: session.last, errors: session.errors, console: Object.fromEntries(session.console), refused: Object.fromEntries(session.refused) });
+        await session.close();
+        save();
+        ctx.mark(`page-memory:${name}:done${result.error ? ` ${result.error}` : ""}`);
+      }));
     }
-    running.push(script(session).catch((error) => { result.error = String(error?.stack ?? error).split("\n").slice(0, 4).join(" | "); }).then(async () => {
-      Object.assign(result, { navs: session.navs, last: session.last, errors: session.errors, refused: Object.fromEntries(session.refused) });
-      await session.close();
-      save();
-      ctx.mark(`page-memory:${name}:done${result.error ? ` ${result.error}` : ""}`);
-    }));
+    await Promise.all(running);
   }
-  await Promise.all(running);
   save();
 }

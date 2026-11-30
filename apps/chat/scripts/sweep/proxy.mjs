@@ -21,13 +21,35 @@ import http2 from "node:http2";
 import http from "node:http";
 import net from "node:net";
 import { appendFile, appendFileSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, extname, join, normalize, sep } from "node:path";
 const [listen, socketPath, key, cert, timingsFile, allowFile] = process.argv.slice(2);
 const allow = JSON.parse(readFileSync(allowFile, "utf8")).map(e => (typeof e === "string" ? { re: new RegExp(e) } : { re: new RegExp(e.re), body: new RegExp(e.body) }));
 const ownLater = new Set();
 const allowed = (line, body) => allow.some(a => a.re.test(line) && (!a.body || a.body.test(body))) || [...ownLater].some(id => decodeURIComponent(line.split("?")[0]).endsWith(`/api/later/${id}`) && /^(PATCH|PUT|DELETE) /.test(line));
 const agent = new http.Agent({ keepAlive: true, maxSockets: Infinity });
 const hop = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-connection", "http2-settings", "te", "host"]);
+
+// A walk that compares two builds of the web client on the same live data sets the cookie sweep-client=<name> in one browser
+// (walks/page-memory.mjs, a label with -ab). That browser gets its document and /assets/* from <sweep data>/clients/<name>/, a built
+// web/dist folder, with the chat server's cache headers, and its /api calls and its socket go to the server as any other browser's.
+// The walk can not serve the files itself: it switches the inspector's Network domain off, and a Playwright route sees no request then.
+// A file the folder lacks is a 404, never the server's own build. Each file served is a line of proxy-clients.jsonl: { at, name, p, s }.
+const clientsDir = join(dirname(allowFile), "clients");
+const clientsFile = join(dirname(timingsFile), "proxy-clients.jsonl");
+const FILE_TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json", ".woff": "font/woff", ".woff2": "font/woff2" };
+function serveClient(req, path, res) {
+  const name = /(?:^|;\s*)sweep-client=(\w[\w.-]*)/.exec(req.headers.cookie ?? "")?.[1];
+  if (!name || req.method !== "GET" || (path !== "/" && !path.startsWith("/assets/"))) return false;
+  const root = join(clientsDir, name);
+  const file = normalize(join(root, path === "/" ? "index.html" : path));
+  let body;
+  try { if (file.startsWith(root + sep)) body = readFileSync(file); } catch { /* the folder has no such file */ }
+  appendFile(clientsFile, JSON.stringify({ at: Date.now(), name, p: path, s: body ? 200 : 404 }) + "\n", () => {});
+  if (body) res.writeHead(200, { "content-type": FILE_TYPES[extname(file)] ?? "application/octet-stream", "cache-control": path === "/" ? "no-cache" : "private, max-age=31536000, immutable" });
+  else res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+  res.end(body ?? `sweep: the client ${name} has no ${path}`);
+  return true;
+}
 
 const now = () => Math.round((performance.timeOrigin + performance.now()) * 10) / 10;
 const requestsFile = join(dirname(timingsFile), "proxy-requests.jsonl");
@@ -58,6 +80,7 @@ const server = http2.createSecureServer({ key: readFileSync(key), cert: readFile
   const url = req.url ?? "/";
   const path = url.split("?")[0];
   const tIn = now();
+  if (serveClient(req, path, res)) return;
   if (path === "/api/timings" && req.method === "POST") {
     const chunks = [];
     req.on("data", c => chunks.push(c));
