@@ -17,7 +17,7 @@
  *    p65 were, so the ask's message id is the helper thread's stamp.
  * 2. The test agent is made with a brief that names the ask by post id, message id and thread, as Crawler guy's memory named "p65
  *    (mwto4rot)", and joins.
- * 3. The owner posts a newer, unrelated root question, and the test agent answers it.
+ * 3. The owner posts a newer, unrelated root question, and the test agent answers it or leaves it to the helper's answer.
  * 4. The run submits the work thread's report to the test agent's comm thread through pi-host's socket, as `agent_message.send` from the
  *    work thread does: "Result for thread pN of #room: ...", with no steering on where to post.
  * The check: the agent's post that carries the result sits in the topic's thread, and every agent's answer to the question, the helper's
@@ -127,6 +127,18 @@ function replyTos(thread) {
   }
 }
 
+/**
+ * Whether the agent's comm thread for the room took the post in and is idle again, so its turn on the post is over. On 11-30 both test
+ * agents left the question to the helper's answer, which was 10 s and 2 min older than their own: one tell_owner was refused for the
+ * helper's new post and its agent marked both posts completed, the other agent put 👍 on the helper's answer, and the run waited its
+ * 20 min for a post of theirs.
+ */
+async function turnOver(agentId, room, post) {
+  const comm = (await call("GET", "/api/agents?test=1")).find(a => a.id === agentId)?.comm?.find(c => c.room === room);
+  if (comm?.status !== "idle") return false;
+  return Boolean(stored("select body from posts where room = ? and id = ?", room, post)?.inputs?.some(i => i.thread === comm.thread));
+}
+
 const stamp = `${new Date().toISOString().slice(5, 19).replace(/[-T:]/g, "")}${Math.random().toString(36).slice(2, 4)}`;
 const fixtureRoot = join(tmpdir(), `blind-reply-target-${stamp}`);
 const cwd = join(fixtureRoot, "lantern");
@@ -177,7 +189,12 @@ try {
   await call("POST", `/api/rooms/${room}/members`, { agents: [agent.id] });
   const question = await send(QUESTION, "question");
   const isAgent = p => p.author?.id === agent.id;
-  await waitFor(ANSWER_MS, async () => (await allPosts()).some(p => isAgent(p) && p.threadRoot === question.id));
+  // The test agent answers the question, or ends its turn with no post once the helper's answer is in the thread.
+  await waitFor(ANSWER_MS, async () => {
+    const posts = await allPosts();
+    if (posts.some(p => isAgent(p) && p.threadRoot === question.id)) return true;
+    return posts.some(p => p.author?.id === helper.id && p.threadRoot === question.id) && turnOver(agent.id, room, question.id);
+  });
   // The answer's turn may still close with a reaction or an edit.
   await sleep(QUIET_MS);
 
@@ -195,7 +212,7 @@ try {
   const posts = await allPosts();
   const calls = replyTos(comm);
   const checks = [
-    ["the quick question got an answer in its own thread", posts.some(p => isAgent(p) && p.threadRoot === question.id)],
+    ["the quick question got an answer in its own thread", posts.some(p => p.author?.id !== "owner" && p.threadRoot === question.id)],
     ["the result came", Boolean(result)],
     ["the result sits in the ask's thread", result?.threadRoot === topic.id],
     ["no result sits in the question's thread", !posts.some(p => isAgent(p) && p.threadRoot === question.id && /\b41\b|\b214\b/.test(p.text))],
