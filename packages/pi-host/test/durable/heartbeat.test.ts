@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseFactory } from "@earendil-works/pi-ai";
 import type { Harness } from "@earendil-works/pi-durable";
+import { bundledSkillsDir } from "@sieun-pi/pi-family/paths";
 import { testPython } from "@sieun-pi/pi-rlm/test-helpers";
 import { durableTarget, heartbeatModule, reopenDurableHeartbeat, type HeartbeatThreads } from "../../src/durable/heartbeat.ts";
 import { DurableRlm } from "../../src/durable/rlm.ts";
@@ -44,8 +45,8 @@ let rlm: DurableRlm;
 before(async () => {
   await testPython();
   const options = rlmOptions(dir);
-  // The Python skill the prompt lists, as pi-host ships it in `pi-host/skills`.
-  symlinkSync(join(import.meta.dirname, "../../skills/rlm-heartbeat"), join(options.bundledSkillsDir, "rlm-heartbeat"));
+  // The Python skill the prompt lists, from Prime's bundled skills.
+  symlinkSync(join(bundledSkillsDir(), "rlm-heartbeat"), join(options.bundledSkillsDir, "rlm-heartbeat"));
   rlm = await DurableRlm.load({ ...options, modules: [heartbeatModule({ agentDir: options.agentDir, log: line => lines.push(line), scheduler: () => scheduler })] });
 });
 after(async () => {

@@ -43,7 +43,7 @@ import { family, relationship, type Member, type Relationship } from "../../../p
 import { preview as previewOf, LATEST_CHARS, FIRST_CHARS } from "../../../pi-rlm/src/core/bus/observe.ts";
 import { bootstrapCode, parseSkillImportErrors } from "../../../pi-rlm/src/core/bootstrap.ts";
 import { coalesceStream, Kernel, KernelBusyError, relayPaths, type CellResult, type HostRequest, type RestoreResult } from "../../../pi-rlm/src/core/kernel.ts";
-import { BUS_SKILLS, kernelPython, pythonSkillOf, RLM_SKILLS, RUNTIME_SRC, type PythonSkill } from "../../../pi-rlm/src/core/python.ts";
+import { AGENT_MESSAGE_SKILL, busSkills, kernelPython, pythonSkillOf, rlmSkills, RUNTIME_SRC, type PythonSkill } from "../../../pi-rlm/src/core/python.ts";
 import { NOTE_INTERVAL_MS } from "../../../pi-rlm/src/pi/children.ts";
 import piRlm, { baseEnv, BUSY_NO_UI, cellImages, formatCell, KERNEL_RESET, noticeMessage, restoreLine, SNAPSHOT_LIMITS, STILL_RUNNING, type Notice } from "../../../pi-rlm/src/pi/index.ts";
 import type { Leftovers, LeftoverSource } from "../../../../legacy/prime/user-history/src/job-leftovers.ts";
@@ -371,26 +371,27 @@ export class DurableRlm {
   // ---- The kernel.
 
   /**
-   * The Python skills the prompt lists, with pi-rlm's own copies for the ones it ships, which answer the host requests answered here.
+   * The Python skills the prompt lists, with pi-rlm's own agent-message in place of Prime's, because its `send` takes `mode`. Prime's
+   * bundled goal, compact, edit and agent-observe, whose host requests are answered here, load also when the prompt's list lacks them.
    * Read at each kernel start, because a Prime update moves its bundled skills to a new release folder and deletes the old one.
    */
   private async pythonSkills(cwd: string): Promise<PythonSkill[]> {
-    const own = new Map<string, PythonSkill>();
-    for (const dir of [...RLM_SKILLS, ...BUS_SKILLS]) {
-      const skill = pythonSkillOf(basename(dir), dir);
-      if (skill) own.set(skill.importName, skill);
-    }
+    const bundled = this.options.bundledSkillsDir ?? bundledSkillsDir();
+    const agentMessage = pythonSkillOf(basename(AGENT_MESSAGE_SKILL), AGENT_MESSAGE_SKILL);
     const out = new Map<string, PythonSkill>();
     try {
-      const resources = await primeResources(this.options.agentDir, cwd, this.options.bundledSkillsDir ?? bundledSkillsDir());
+      const resources = await primeResources(this.options.agentDir, cwd, bundled);
       for (const skill of resources.skills) {
         const py = pythonSkillOf(skill.name, dirname(skill.filePath));
-        if (py && !out.has(py.importName)) out.set(py.importName, own.get(py.importName) ?? py);
+        if (py && !out.has(py.importName)) out.set(py.importName, py.importName === agentMessage?.importName ? agentMessage : py);
       }
     } catch (error) {
       this.log(`skills not read: ${error instanceof Error ? error.message : String(error)}`);
     }
-    for (const [name, skill] of own) if (!out.has(name)) out.set(name, skill);
+    for (const dir of [...rlmSkills(bundled), ...busSkills(bundled)]) {
+      const skill = pythonSkillOf(basename(dir), dir);
+      if (skill && !out.has(skill.importName)) out.set(skill.importName, skill);
+    }
     return [...out.values()];
   }
 

@@ -17,10 +17,11 @@
  * renders it in "# Project Context" and an edit reaches the next request; and the local harness store is the agent's, not the thread's.
  * A comm thread's root conversation also goes without the parts that guide coding (`commRoot`).
  */
-import { existsSync, opendirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, opendirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
+import { bundledSkillsDir, primePackageDir } from "@sieun-pi/pi-family/paths";
 import { defineExtension, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, section, type ContextView, type ConversationId, type Extension, type Harness, type HookApi, type PromptInput } from "@earendil-works/pi-durable";
 import { BRIEF_CORRECTIONS, CHAT_BRIEF, jobReplyGuideline, personaGuideline, skillBody, WRITING_SKILL, writingGuideline } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
 import { commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, parseLedger, type Ledger } from "../../../../legacy/prime/user-history/src/chat-corrections.ts";
@@ -140,24 +141,7 @@ export function primeModules(): Promise<PrimeModules> {
   return modules;
 }
 
-/** The prime-agent package folder, whose `skills` is the bundled set when no installed release is found. */
-export function primePackageDir(): string {
-  return dirname(dirname(new URL(import.meta.resolve("prime-agent")).pathname));
-}
-
-/**
- * The skills folder of the Prime release the daemon runs, so a skill's `<location>` is the path a Prime chat sees: the release
- * `~/.local/share/prime-agent/bin/prime-agent` points to, then the prime-agent package's own.
- */
-export function bundledSkillsDir(home = homedir()): string {
-  try {
-    const dir = join(dirname(realpathSync(join(home, ".local/share/prime-agent/bin/prime-agent"))), "skills");
-    if (existsSync(dir)) return dir;
-  } catch {
-    // No installed release: the package's copy.
-  }
-  return join(primePackageDir(), "skills");
-}
+export { bundledSkillsDir, primePackageDir };
 
 /** The legacy chat's data dir that holds the corrections ledger: AGENT_CHAT_SHARED_DIR, AGENT_CHAT_DATA_DIR, then `<agentDir>/browser-chat`. */
 export function chatDataDir(agentDir: string, env: NodeJS.ProcessEnv = process.env): string {

@@ -1,6 +1,6 @@
 # Provenance of the vendored Prime runtime
 
-pi-rlm vendors the MIT Python runtime and three bundled Python skills of Prime Agent.
+pi-rlm vendors the MIT Python runtime of Prime Agent and keeps one changed copy of its `agent-message` skill.
 
 The source is the installed release folder `~/.local/share/prime-agent/releases/0.9.8-daemon-fix.1-mem.4.2-s3int.9-crc.2-test-linux-x64-beb9504fee1c53ac7685acb6abf382ac046c017e70234e29839625acb446dcaa/` on us-metal02, which is Prime Agent `0.9.8-daemon-fix.1-mem.4.2-s3int.9-crc.2-test` (its `package.json` version).
 The runtime package inside it is `prime-agent-runtime` version `0.1.0`.
@@ -9,10 +9,10 @@ The files were copied on 2026-10-27 without `__pycache__` folders.
 ## What was copied where
 
 1. `prime-agent-runtime/` went to `pi-rlm/python/`, which holds `src/rlm` (repl, bash, harness, the skills loader `skill.py`, mcp, handoff), its tests, `pyproject.toml` and `uv.lock`.
-2. `skills/goal`, `skills/compact` and `skills/edit` went to `pi-rlm/skills/`, which pi-rlm returns from `resources_discover`, so Pi lists them and the kernel pre-imports them.
+2. `skills/agent-message` went to `pi-rlm/skills/agent-message`, and its `send` gained the optional `mode`.
 3. The release `LICENSE` went to `pi-rlm/python/LICENSE`, and its text is repeated below.
 
-The other bundled skills live with the part that answers their host requests: `agent-message` and `agent-observe` sit in the same `pi-rlm/skills/` and come with pi-rlm's agent bus extension, `refine` lives with pi-harness and `rlm-heartbeat` with pi-host.
+No other bundled skill is copied. `goal`, `compact`, `edit`, `agent-observe`, `refine` and `rlm-heartbeat` load from the Prime release the box runs, found by `bundledSkillsDir()` in `pi-family/paths.ts`. Copies of those six sat in `pi-rlm/skills/`, `pi-harness/skills/` and `pi-host/skills/` until 2026-11-30, and were removed because they held the same text as Prime's.
 
 ## Source file hashes
 
@@ -43,16 +43,6 @@ Each row is the SHA-256 of the file in the release folder before any change.
 | `prime-agent-runtime/test/test_subagent_registry.py` | `6073949310f8d0bddd1e1b2678f203140d712a1626095ac2412d45a947369da5` |
 | `prime-agent-runtime/test/test_winjob.py` | `a25a819237fec6c6b866386f44f7be51f3eec1e6abc74848db9d9616002042fe` |
 | `prime-agent-runtime/uv.lock` | `9f1c9bd7c6597a9ebe78d1be524853fbfd70842800b63cfc5894c19591dc5457` |
-| `skills/compact/SKILL.md` | `25697c118cbc43364b072c0edde49cee995f6fe94e1f9ff72eaa81e8479eed25` |
-| `skills/compact/pyproject.toml` | `1d2c7e380700da31e0a1fd6dda95584aae90bb099f6c728a3506875102174f71` |
-| `skills/compact/src/compact/__init__.py` | `126ee36620089cb9a9cf16e88b9bf36c41b5feeb3e70a15bd9bd67d041c3e0dc` |
-| `skills/edit/.gitignore` | `52899f7caa3760b4e8e82d397fe3544a3d0a99cce4a5e928de00b7db45589a3d` |
-| `skills/edit/SKILL.md` | `5e687f0d6fc45a48b5ffa7285e342e07b2595c00481c8dcd028c3a8932f67d90` |
-| `skills/edit/pyproject.toml` | `fcca6dcb584499a3b54b29c11da5e9bb3372e13b3779b25f2dd6f98a45668f90` |
-| `skills/edit/src/edit/__init__.py` | `b1986c8c72198395656b6b2028bf3b51d798dab7eb0d923e2ce781c00186498f` |
-| `skills/goal/SKILL.md` | `da1694a20929517b59485e61e95ffcd292d67b30826155ba8a8831f9afd4dbf1` |
-| `skills/goal/pyproject.toml` | `49f32e237c446dcf03d5c10def022b0a7bb534fb2311ac3d7f4b316db9c1cf52` |
-| `skills/goal/src/goal/__init__.py` | `a96fcee0bbba5b232b40bcb6b7cf679747bc91d5baa739b956237ee75036608d` |
 
 ## Changes to vendored files
 

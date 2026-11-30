@@ -25,7 +25,7 @@ import { createSession } from "../core/host-client.ts";
 import { hostApi, HOST_SOCKET_ENV } from "@sieun-pi/pi-family/host-api";
 import { coalesceStream, Kernel, KernelBusyError, relayPaths, type CellResult, type HostRequest, type KernelOptions, type RestoreResult } from "../core/kernel.ts";
 import { BASE_PROMPT, childSection, rlmSection, skillsSection } from "../core/prompt.ts";
-import { kernelPython, pythonSkillOf, RLM_SKILLS, RUNTIME_SRC, type PythonSkill } from "../core/python.ts";
+import { kernelPython, pythonSkillOf, rlmSkills, RUNTIME_SRC, type PythonSkill } from "../core/python.ts";
 
 export { setChildLoaderOptions } from "./children.ts";
 
@@ -511,7 +511,7 @@ export default function piRlm(pi: ExtensionAPI): void {
     return s;
   };
 
-  pi.on("resources_discover", () => ({ skillPaths: RLM_SKILLS }));
+  pi.on("resources_discover", () => ({ skillPaths: rlmSkills() }));
 
   pi.on("session_start", async (_event, ctx) => {
     listenToHost();

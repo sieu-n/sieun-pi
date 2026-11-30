@@ -1,5 +1,28 @@
+import { existsSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+
+/** The prime-agent package folder, whose `skills` is the bundled set when no installed release is found. */
+export function primePackageDir(): string {
+  return dirname(dirname(new URL(import.meta.resolve("prime-agent")).pathname));
+}
+
+/**
+ * The skills folder of the Prime release the daemon runs, so a skill's `<location>` is the path a Prime chat sees: the release
+ * `~/.local/share/prime-agent/bin/prime-agent` points to, then the prime-agent package's own. It is the one source of Prime's bundled
+ * skills (`goal`, `compact`, `edit`, `agent-observe`, `refine`, `rlm-heartbeat`) for every sieun-pi package. Read it at each use, because
+ * a Prime update moves the bundled skills to a new release folder and deletes the old one.
+ */
+export function bundledSkillsDir(home = homedir()): string {
+  try {
+    const dir = join(dirname(realpathSync(join(home, ".local/share/prime-agent/bin/prime-agent"))), "skills");
+    if (existsSync(dir)) return dir;
+  } catch {
+    // No installed release: the package's copy.
+  }
+  return join(primePackageDir(), "skills");
+}
 
 /**
  * The artifact dir of one session, which holds its kernel snapshot, harness store and children, in Prime's layout.

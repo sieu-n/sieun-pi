@@ -42,7 +42,6 @@ The chat reaches them through the `durable_*` commands on the same socket.
 | `src/schedule.ts` | Prime's schedule grammar, job record, `/heartbeat` arguments and deferral rule. |
 | `src/scheduler.ts` | `Scheduler`: the jobs file, the clock, claims and delivery. |
 | `src/scheduler-extension.ts` | The per-session side: the scheduler handle, `rlm_heartbeat.*`, `/heartbeat` and the skill path. |
-| `skills/rlm-heartbeat` | Prime's `rlm_heartbeat` Python skill, unchanged. |
 | `probes/scale.ts` | Opens copies of real sessions in one host, streams several against `probes/mock-openai.mjs`, and records RSS and event-loop delay. |
 
 ## Rules it keeps
@@ -64,5 +63,5 @@ Each job has Prime's `AgentCronJob` fields, so `cron_list`, `heartbeats_list`, `
 5. A heartbeat skips its tick while the session compacts, retries or holds queued input, and a `follow_up` heartbeat also skips while the session streams.
 6. `kill` cancels the session's jobs and its children's, as Prime's does, while idle unload and shutdown keep them.
 
-`src/scheduler-extension.ts` loads into every session and every pi-rlm child. It attaches the session to the scheduler, answers the kernel's `rlm_heartbeat.*` requests, registers `/heartbeat` and lists the `rlm-heartbeat` skill from `skills/`.
+`src/scheduler-extension.ts` loads into every session and every pi-rlm child. It attaches the session to the scheduler, answers the kernel's `rlm_heartbeat.*` requests, registers `/heartbeat` and lists the `rlm-heartbeat` skill from Prime's bundled skills.
 `src/schedule.ts` holds the schedule grammar, ported from Prime's MIT `cron-jobs.js` as `PROVENANCE.md` records.

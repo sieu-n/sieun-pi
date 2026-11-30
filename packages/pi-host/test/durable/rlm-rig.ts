@@ -6,8 +6,9 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type FauxRe
 import { createModels } from "@earendil-works/pi-ai/models";
 import { Harness, type EntryRecord } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, symlinkSync } from "node:fs";
+import { basename, join } from "node:path";
+import { busSkills, rlmSkills } from "../../../pi-rlm/src/core/python.ts";
 import { threadRegistry } from "../../src/durable/registry.ts";
 import { DurableRlm, type RlmThread } from "../../src/durable/rlm.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
@@ -26,10 +27,11 @@ export const lastText = (messages: readonly Message[]): string => {
 };
 export const firstUser = (messages: readonly Message[]): string => textOf((messages.find(m => m.role === "user")?.content ?? "") as never);
 
-/** The agent dir the tests share: the fixture Prime agent dir, with an empty bundled skills folder. */
+/** The agent dir the tests share: the fixture Prime agent dir, with a bundled skills folder that holds only the skills `rlm.ts` answers. */
 export function rlmOptions(dir: string) {
   const bundled = join(dir, "bundled-skills");
   mkdirSync(bundled, { recursive: true });
+  for (const skill of [...rlmSkills(), ...busSkills().slice(1)]) if (!existsSync(join(bundled, basename(skill)))) symlinkSync(skill, join(bundled, basename(skill)));
   return { agentDir: join(dir, "agent"), bundledSkillsDir: bundled, venvRoot: join(dir, "venv"), idleMs: 60_000 };
 }
 

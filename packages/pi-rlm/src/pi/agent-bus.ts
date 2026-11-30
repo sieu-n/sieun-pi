@@ -18,7 +18,7 @@ import { getAgent, listAgents, messageText, messagesOf, recentMessages } from ".
 import { send } from "../core/bus/route.ts";
 import { keepUnlanded, landedIds, record, records } from "../core/bus/inbox.ts";
 import { state, type Activity, type LiveSession } from "../core/bus/state.ts";
-import { BUS_SKILLS } from "../core/python.ts";
+import { busSkills } from "../core/python.ts";
 
 function senderMember(bus: BusMessage): Member | undefined {
   const known = registry.get(bus.from.id);
@@ -45,7 +45,7 @@ export default function agentBus(pi: ExtensionAPI): void {
     ctx = undefined;
   }
 
-  pi.on("resources_discover", () => ({ skillPaths: BUS_SKILLS }));
+  pi.on("resources_discover", () => ({ skillPaths: busSkills() }));
 
   pi.on("session_start", (event, startCtx) => {
     shutdown();

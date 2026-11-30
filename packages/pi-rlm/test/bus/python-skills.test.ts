@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { SKILLS_DIR } from "../../src/core/python.ts";
+import { busSkills } from "../../src/core/python.ts";
 
 const STUB = `
 calls = []
@@ -35,11 +35,11 @@ async def main():
 asyncio.run(main())
 `;
 
-test("the Python skills keep Prime's names and payloads and add only the optional mode", () => {
+test("pi-rlm's agent-message and Prime's agent-observe keep Prime's names and payloads and add only the optional mode", () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-bus-py-"));
   try {
     writeFileSync(join(dir, "rlm.py"), STUB);
-    const path = [dir, join(SKILLS_DIR, "agent-message", "src"), join(SKILLS_DIR, "agent-observe", "src")].join(":");
+    const path = [dir, ...busSkills().map(skill => join(skill, "src"))].join(":");
     const out = JSON.parse(execFileSync("python3", ["-c", SCRIPT], { env: { ...process.env, PYTHONPATH: path }, encoding: "utf8" }));
     assert.deepEqual(out.calls, [
       ["agent_message.send", { message: "hi", receiver_role: "parent", receiver_name: null }],

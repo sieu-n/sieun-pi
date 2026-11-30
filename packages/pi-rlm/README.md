@@ -35,7 +35,7 @@ The same run with `pi -e ./packages/pi-rlm` and no install gave the same result.
 | `src/pi/agent-bus.ts` | The messaging extension: registry entry, `deliver`, and the kernel's `agent_message.*` and `agent_observe.*` answers. |
 | `src/core/` | The kernel process and its relay client (`kernel.ts`), the venv build and skill lookup (`python.ts`), the kernel bootstrap, the prompt sections and the pi-host session client. |
 | `src/core/bus/` | The bus's reach rule, routing, durable inbox, limits, roster and message shapes. |
-| `skills/` | The Python skills `goal`, `compact` and `edit` from Prime, and `agent-message` and `agent-observe` for the bus. |
+| `skills/agent-message` | Prime's `agent_message` Python skill with the optional `mode`. Every other Python skill loads from Prime's bundled skills. |
 | `python/` | The vendored MIT Prime Python runtime (`rlm.repl` and friends) and its tests, listed in `PROVENANCE.md`. |
 | `relay/` | `kernel_relay.py`, which keeps a kernel alive across a pi-host restart. |
 | `rig/` | Real-provider checks. |
@@ -85,7 +85,7 @@ pi-host lists it in `extensions.json` next to the kernel extension.
 2. `deliver` queues Prime's custom message, `customType: "agent_message"`, with the content `[agent-message from <relationship>:<name>]`, a blank line and the text, and `details` holding `id`, `message`, `from`, `fromRelationship` and `target`.
 3. An idle target starts a turn, a busy one gets a steer for `auto` and `steer`, and `follow_up` waits until the run ends.
 4. It answers the kernel's `agent_message.send`, `agent_observe.list`, `agent_observe.get` and `agent_observe.recent` through `pi-family/kernel-bridge.ts`, so pi-rlm's kernel reaches it.
-5. The Python skills `agent_message` and `agent_observe` ship under `skills/`, copied from Prime 0.9.8 (MIT). The only change adds an optional `mode="auto" | "steer" | "follow_up"` to `agent_message.send`. The bus extension returns those two skill folders from `resources_discover`.
+5. The Python skill `agent_message` ships under `skills/agent-message`, copied from Prime 0.9.8 (MIT). The only change adds an optional `mode="auto" | "steer" | "follow_up"` to `agent_message.send`. The bus extension returns that folder and Prime's bundled `agent-observe` from `resources_discover`.
 
 ### Routing
 

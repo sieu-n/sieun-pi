@@ -22,7 +22,6 @@ Without pi-rlm the digest and `/refine` work the same, and the kernel's `refine.
 |---|---|
 | `src/pi/index.ts` | The stock Pi extension: the digest hooks, `/refine`, auto-refine and the kernel's `refine.*` handlers. |
 | `src/core/` | The store, digest, refine planner and review, conversation fitting and file lock, with no extension API in them. |
-| `skills/refine/` | Prime's kernel skill, returned from `resources_discover`. |
 | `test/` | The package tests, with pi-rlm and pi-testkit as dev dependencies. |
 
 ## What it does
@@ -36,7 +35,7 @@ Without pi-rlm the digest and `/refine` work the same, and the kernel's `refine.
 7. The kernel's `await refine.run(...)` and `await refine.status()` reach pi-harness through `pi-family/kernel-bridge.ts`, and the self refine runs after the run settles and resumes the agent with the notice.
 8. A root session runs auto-refine after 25 assistant turns or a compaction, with a 20-minute cooldown, as Prime's review gate and then the planner, read from the `autoRefine` settings keys Prime uses.
 9. A global refine appends its record to `<global dir>/refinements.jsonl`, and every refine saves a `prime-agent.refinement` custom entry, which `/refine rollback` reads.
-10. `skills/refine` is Prime's kernel skill, returned from `resources_discover` so pi-rlm imports it.
+10. It returns Prime's bundled `refine` skill folder from `resources_discover`, so pi-rlm imports it.
 
 ## Digest route
 

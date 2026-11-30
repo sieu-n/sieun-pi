@@ -1,11 +1,10 @@
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { buildSessionContext, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { identityOf } from "@sieun-pi/pi-family/registry";
 import { registerKernelHandler } from "@sieun-pi/pi-family/kernel-bridge";
-import { sessionArtifactDir } from "@sieun-pi/pi-family/paths";
+import { bundledSkillsDir, sessionArtifactDir } from "@sieun-pi/pi-family/paths";
 import {
   appendRefinementLog,
   filesIdentity,
@@ -130,7 +129,8 @@ export interface HarnessExtensionOptions {
   complete?: (model: Model<Api>, systemPrompt: string, prompt: string, maxTokens: number, signal?: AbortSignal) => Promise<string>;
 }
 
-const skillsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "skills");
+/** Prime's bundled `refine` skill, the kernel side of the `refine.run` request this extension answers. */
+const refineSkill = (): string => join(bundledSkillsDir(), "refine");
 
 function textOf(message: AgentMessage): string {
   const content = (message as { content?: unknown }).content;
@@ -358,7 +358,7 @@ export function createHarnessExtension(options: HarnessExtensionOptions = {}) {
         .catch(() => undefined);
     };
 
-    pi.on("resources_discover", () => ({ skillPaths: [skillsDir] }));
+    pi.on("resources_discover", () => ({ skillPaths: [refineSkill()] }));
 
     pi.on("session_start", (_event, ctx) => {
       const id = ctx.sessionManager.getSessionId();

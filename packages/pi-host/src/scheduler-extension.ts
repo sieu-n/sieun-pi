@@ -3,19 +3,21 @@
  *
  * At `session_start` it attaches a `SessionHandle` to the host's scheduler, so a due heartbeat reaches the session while it is loaded, and it
  * answers the kernel's `rlm_heartbeat.*` host requests through `pi-family/kernel-bridge.ts`. It registers `/heartbeat` and lists the
- * `rlm-heartbeat` Python skill from `pi-host/skills`. In a plain `pi` CLI there is no host, so the requests fail with a message that says so.
+ * `rlm-heartbeat` Python skill from Prime's bundled skills. In a plain `pi` CLI there is no host, so the requests fail with a message that says so.
  */
 
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { registerKernelHandler, type KernelPayload } from "@sieun-pi/pi-family/kernel-bridge";
+import { bundledSkillsDir } from "@sieun-pi/pi-family/paths";
 import * as registry from "@sieun-pi/pi-family/registry";
 import { hostApi } from "./api.ts";
 import { parseDeliveryMode, parseHeartbeatCommand, rlmHeartbeatView, type Job } from "./schedule.ts";
 import type { ScheduledMessage, Scheduler, SendMode } from "./scheduler.ts";
 
-export const HOST_SKILLS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "skills");
+/** Prime's bundled `rlm-heartbeat` skill, the kernel side of the `rlm_heartbeat.*` requests this extension answers. */
+const heartbeatSkill = (): string => join(bundledSkillsDir(), "rlm-heartbeat");
 const RLM_HEARTBEAT_METHODS = ["rlm_heartbeat.list", "rlm_heartbeat.create", "rlm_heartbeat.update", "rlm_heartbeat.delete"] as const;
 
 const optionalString = (payload: KernelPayload, key: string): string | undefined => {
@@ -78,7 +80,7 @@ function describe(job: Job | undefined): string {
 const schedulerExtension: ExtensionFactory = (pi: ExtensionAPI) => {
   const detach = new Map<string, () => void>();
 
-  pi.on("resources_discover", () => ({ skillPaths: [HOST_SKILLS_DIR] }));
+  pi.on("resources_discover", () => ({ skillPaths: [heartbeatSkill()] }));
 
   pi.on("session_start", (_event, ctx: ExtensionContext) => {
     const sessionId = ctx.sessionManager.getSessionId();
