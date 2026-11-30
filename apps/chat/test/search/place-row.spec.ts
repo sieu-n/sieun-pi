@@ -108,6 +108,9 @@ test("the chip at the row's end holds Solo, Jobs and Tool calls, none checked, a
   await menu.getByRole("menuitemcheckbox", { name: /^Jobs/ }).click();
   await sent;
   await expect(more(page)).toHaveText("Jobs +1");
+  // The lit chip is wider than "More", and whatever wraps, From stays on the pills' line.
+  const tops = await Promise.all([pills(page).first(), bar(page).getByRole("button", { name: "From", exact: true })].map(async one => (await one.boundingBox())!.y));
+  expect(Math.abs(tops[0]! - tops[1]!)).toBeLessThan(8);
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await expect(palette(page)).toBeVisible();

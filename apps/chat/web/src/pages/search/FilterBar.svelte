@@ -260,22 +260,24 @@
     gap: 8px;
     min-width: 0;
   }
-  /* The place pills and the chips are two groups, a little further apart than their members, and each wraps inside itself when narrow. */
+  /* The place pills stay together, a little apart from the chips, and each chip wraps on its own: a lit chip that makes the row longer
+     than the dialog drops to the next line alone and leaves the others beside the pills. */
   .chips {
     display: flex;
     flex: 1;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 12px;
-    min-width: 0;
-  }
-  .places,
-  .pickers {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
     gap: 6px 8px;
     min-width: 0;
+  }
+  .places {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-right: 4px;
+  }
+  .pickers {
+    display: contents;
   }
   .value {
     max-width: 16rem;
