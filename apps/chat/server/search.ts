@@ -23,7 +23,7 @@ import { and, eq, isIn, not, or, type BoxIndexState, type Cond, type EngineAnswe
 export const OWNER_ZONE_OFFSET_MS = 9 * 3600_000;
 
 /**
- * `from` holds `owner`, `agents`, agent ids and agent names, and `place` the six places of SEARCH_PLACES (all six when empty); many values
+ * `from` holds `owner`, `agents`, agent ids and agent names, and `place` the places of SEARCH_PLACES (every place when empty); many values
  * of one filter are OR-ed, and filters are AND-ed. `in` is a conversation id, a channel or Solo room name, or an agent name for its DM.
  */
 export interface SearchParams {
@@ -58,10 +58,10 @@ const TOOL_KINDS = ["pi.tool-result"];
 export const POST_KINDS = { root: "room.post", reply: "room.reply" } as const;
 
 /**
- * The places every hit sits in exactly one of, in the order the search page's pills show them (owner, #sw-factory-build p126: "Where하고 이
- * 카테고리하고 합쳐서,dropdown 말고 그냥 아이템들 list되어있는 pill들로"). `channels`, `dms` and `solo` are top-level posts of their rooms, and
- * `solo` also a root chat's own words; `threads` are replies in any room; `jobs` are the entries of agents' work and of root chats' jobs, and
- * `tools` tool output anywhere.
+ * The places `place` takes. `channels`, `dms` and `solo` are the posts of their rooms and the replies in those posts' threads (owner,
+ * #sw-factory-build p284: "also dont separate Channel and thread why the fuck would you"), and `solo` also a root chat's own words.
+ * `threads` are the replies alone, in any room, so it holds no hit the first three lack. `jobs` are the entries of agents' work and of root
+ * chats' jobs, and `tools` tool output anywhere. Every hit sits in exactly one of `channels`, `dms`, `solo`, `jobs` and `tools`.
  */
 export const SEARCH_PLACES: readonly SearchPlace[] = ["channels", "dms", "solo", "threads", "jobs", "tools"];
 
@@ -149,7 +149,7 @@ export function wholeNames(values: readonly string[], resolves: (value: string) 
   return out;
 }
 
-/** The places a search keeps: the `place` values, all six when none is given. An unknown value is refused by name. */
+/** The places a search keeps: the `place` values, every place when none is given. An unknown value is refused by name. */
 export function parsePlace(values: readonly string[] | undefined): Set<SearchPlace> {
   const named = new Set<SearchPlace>();
   for (const value of values ?? []) {
@@ -161,13 +161,12 @@ export function parsePlace(values: readonly string[] | undefined): Set<SearchPla
 }
 
 /**
- * The post filter for rooms whose top-level posts and whose replies a search keeps, or undefined when it keeps none. `replies` is either
- * empty or every room `tops` is drawn from, so equal lengths mean one room list with no kind filter.
+ * The post filter for some rooms, or undefined when a search keeps none of their posts. A room in `whole` is named by its own place, so it
+ * keeps its posts and their replies with no kind filter; a room in `replies` is reached only through `threads`, so it keeps replies alone.
  */
-function postRooms(tops: readonly string[], replies: readonly string[]): Cond | undefined {
-  if (tops.length && tops.length === replies.length) return isIn("room", tops);
+function postRooms(whole: readonly string[], replies: readonly string[]): Cond | undefined {
   const conds = [
-    ...(tops.length ? [and(not(eq("kind", POST_KINDS.reply)), isIn("room", tops))] : []),
+    ...(whole.length ? [isIn("room", whole)] : []),
     ...(replies.length ? [and(eq("kind", POST_KINDS.reply), isIn("room", replies))] : []),
   ];
   return conds.length ? (conds.length === 1 ? conds[0] : or(...conds)) : undefined;
@@ -311,8 +310,13 @@ export class Search {
     const channels = groupRows ? groupRows.filter(row => row.kind === "channel").map(row => row.id) : rooms.channels;
     const solos = groupRows ? groupRows.filter(row => row.kind === "solo").map(row => row.id) : rooms.solos;
     const dms = inRoom ? [inRoom.room] : rooms.dms;
-    const groupPosts = postRooms([...(places.has("channels") ? channels : []), ...(places.has("solo") ? solos : [])], places.has("threads") ? [...channels, ...solos] : []);
-    const dmPosts = postRooms(places.has("dms") ? dms : [], places.has("threads") ? dms : []);
+    // Each kind of room with the place that names it: a room whose place is asked keeps every post, any other room only `threads`' replies.
+    const postsIn = (...byPlace: readonly (readonly [SearchPlace, readonly string[]])[]): Cond | undefined => {
+      const pick = (named: boolean) => byPlace.flatMap(([place, ids]) => (places.has(place) === named ? ids : []));
+      return postRooms(pick(true), places.has("threads") ? pick(false) : []);
+    };
+    const groupPosts = postsIn(["channels", channels], ["solo", solos]);
+    const dmPosts = postsIn(["dms", dms]);
     const anyOf = (conds: Cond[]): Cond[] => (from.length ? [or(...conds)] : []);
     // Only room posts carry marks, so a `has` search keeps no thread entry.
     const marked: Cond[] = [...has].map(one => (one === "saved" ? isIn("id", this.saved()) : eq("has", one)));

@@ -20,15 +20,42 @@ suite("search filters", () => {
   after(() => s.close());
   const search = (query: string) => s.get<SearchResult>(`/api/search?q=relay&limit=100&${query}`);
 
-  test("each hit's where is root, thread or tool, and the places of each add up", async () => {
+  test("each hit's where is root, thread or tool: rooms hold root and thread, threads only thread, and jobs and tools only tool", async () => {
     const all = await search("");
-    const [root, thread, tool] = await Promise.all([search("place=channels,dms,solo"), search("place=threads"), search("place=jobs,tools")]);
-    assert.ok(root.total > 0 && thread.total > 0 && tool.total > 0);
-    assert.equal(root.total + thread.total + tool.total, all.total);
-    for (const [where, result] of [["root", root], ["thread", thread], ["tool", tool]] as const) assert.ok(result.hits.every(hit => hit.where === where), where);
+    const [rooms, thread, tool] = await Promise.all([search("place=channels,dms,solo"), search("place=threads"), search("place=jobs,tools")]);
+    assert.ok(rooms.total > 0 && thread.total > 0 && tool.total > 0);
+    assert.equal(rooms.total + tool.total, all.total);
+    assert.ok(rooms.hits.every(hit => hit.where === "root" || hit.where === "thread"), "rooms");
+    assert.ok(rooms.hits.some(hit => hit.where === "root") && rooms.hits.some(hit => hit.where === "thread"), "rooms hold posts and replies");
+    for (const [where, result] of [["thread", thread], ["tool", tool]] as const) assert.ok(result.hits.every(hit => hit.where === where), where);
+    assert.deepEqual(ids_(thread), rooms.hits.filter(hit => hit.where === "thread").map(hit => hit.id).sort(), "threads is the replies among the rooms' hits");
     assert.ok(all.hits.filter(hit => hit.kind === "tool").every(hit => hit.where === "tool"));
-    const people = await search("place=channels,dms,solo,threads");
-    assert.equal(people.total, root.total + thread.total);
+    assert.deepEqual(ids_(await search("place=channels,dms,solo,threads")), ids_(rooms), "threads adds no hit to the rooms that hold it");
+  });
+
+  test("a room's place finds the replies in its threads, and no reply of another kind of room", async () => {
+    // Owner, #sw-factory-build p284: "i usually only want to search from either DM or Channel (also dont separate Channel and thread why the fuck would you)".
+    const send = async (room: string, text: string, requestId: string, threadRoot?: string) => {
+      const sent = await s.send("POST", `/api/c/${room}/send`, { text, requestId, ...(threadRoot ? { threadRoot } : {}) });
+      assert.equal(sent.status, 200, JSON.stringify(sent.body));
+      return s.app.agentStore.postsOf(room).find(post => post.requestId === requestId)!;
+    };
+    // "quiet" keeps the fixture's agents from answering with the words of the post.
+    await send(ids.cutoverChannel, "quiet: numbat in a channel's thread", "place-reply-channel", "p1");
+    const dmRoot = await send("dm_vent", "quiet: the numbat thread starts in the DM", "place-root-dm");
+    await send("dm_vent", "quiet: numbat in a DM's thread", "place-reply-dm", dmRoot.id);
+    const found = async (place: string) => (await s.get<SearchResult>(`/api/search?q=numbat&limit=100&from=owner&place=${place}`)).hits.map(hit => `${hit.conversation.id}/${hit.messageId} ${hit.where}`).sort();
+    const channelReply = `${ids.cutoverChannel}/${s.app.agentStore.postsOf(ids.cutoverChannel).find(post => post.requestId === "place-reply-channel")!.id} thread`;
+    const dmPosts = s.app.agentStore.postsOf("dm_vent");
+    const dmReply = `dm_vent/${dmPosts.find(post => post.requestId === "place-reply-dm")!.id} thread`;
+    assert.deepEqual(await found("channels"), [channelReply]);
+    assert.deepEqual(await found("dms"), [dmReply, `dm_vent/${dmRoot.id} root`].sort());
+    assert.deepEqual(await found("threads"), [channelReply, dmReply].sort());
+    assert.deepEqual(await found("solo"), []);
+    assert.deepEqual(await found("solo,threads"), [channelReply, dmReply].sort(), "threads reaches the rooms no place names, for their replies alone");
+    assert.deepEqual(await found("channels,dms"), [channelReply, dmReply, `dm_vent/${dmRoot.id} root`].sort());
+    const [channels, dms, both] = await Promise.all(["channels", "dms", "channels,dms"].map(place => s.get<SearchResult>(`/api/search?q=numbat&place=${place}`)));
+    assert.equal(both!.total, channels!.total + dms!.total, "the total is the exact count of the two places together");
   });
 
   test("a root chat's own words are root, and its jobs and every work thread are tool", async () => {
@@ -43,16 +70,17 @@ suite("search filters", () => {
     assert.ok(!root.hits.some(hit => hit.conversation.kind === "job"));
   });
 
-  test("place splits every hit into six places, OR-ed within, AND-ed with in and from", async () => {
+  test("channels, dms, solo, jobs and tools split every hit, threads is the replies of the first three, OR-ed within, AND-ed with in and from", async () => {
     // "quiet" keeps Vent from answering: its two answers landed 260 to 700 ms after the send, in the middle of this test on a loaded box.
     const dm = await s.send("POST", "/api/c/dm_vent/send", { text: "quiet: is the relay up in the DM too", requestId: "filters-place-dm" });
     assert.equal(dm.status, 200, JSON.stringify(dm.body));
     const all = await search("");
     const by = Object.fromEntries(await Promise.all(SEARCH_PLACES.map(async place => [place, await search(`place=${place}`)] as const)));
+    const inRoom = (hit: SearchHit) => hit.where === "root" || hit.where === "thread";
     const fits: Record<SearchPlace, (hit: SearchHit) => boolean> = {
-      channels: hit => hit.where === "root" && hit.conversation.kind === "channel",
-      dms: hit => hit.where === "root" && hit.conversation.kind === "dm",
-      solo: hit => hit.where === "root" && hit.conversation.kind === "solo",
+      channels: hit => inRoom(hit) && hit.conversation.kind === "channel",
+      dms: hit => inRoom(hit) && hit.conversation.kind === "dm",
+      solo: hit => inRoom(hit) && hit.conversation.kind === "solo",
       threads: hit => hit.where === "thread",
       jobs: hit => hit.where === "tool" && hit.kind !== "tool",
       tools: hit => hit.kind === "tool",
@@ -61,12 +89,18 @@ suite("search filters", () => {
       assert.ok(by[place]!.total > 0, place);
       assert.ok(by[place]!.hits.every(fits[place]), place);
     }
-    assert.equal(SEARCH_PLACES.reduce((sum, place) => sum + by[place]!.total, 0), all.total);
+    const disjoint = SEARCH_PLACES.filter(place => place !== "threads");
+    assert.equal(disjoint.reduce((sum, place) => sum + by[place]!.total, 0), all.total);
+    assert.deepEqual(disjoint.flatMap(place => by[place]!.hits.map(hit => hit.id)).sort(), ids_(all), "each hit sits in one of the five");
+    const replies = (["channels", "dms", "solo"] as const).flatMap(place => by[place]!.hits.filter(hit => hit.where === "thread").map(hit => hit.id)).sort();
+    assert.deepEqual(ids_(by.threads!), replies, "threads is the replies among channels, dms and solo");
+    assert.ok(by.channels!.hits.some(hit => hit.where === "thread") && by.channels!.hits.some(hit => hit.where === "root"), "a channel's posts and its replies");
     assert.ok(by.solo!.hits.some(hit => hit.conversation.id === ids.soloRoom), "a Solo room's posts");
     const words = await s.get<SearchResult>("/api/search?q=clock&place=solo&limit=100");
     assert.deepEqual(ids_(words), ids_(await s.get<SearchResult>("/api/search?q=clock&place=channels,dms,solo&limit=100")), "a root chat's words");
     const mix = await search("place=jobs,threads");
     assert.equal(mix.total, by.jobs!.total + by.threads!.total);
+    assert.equal((await search("place=channels,threads")).total, by.channels!.total + by.threads!.total - by.channels!.hits.filter(hit => hit.where === "thread").length, "a reply named by two places counts once");
     assert.deepEqual(ids_(await search("place=jobs&place=threads")), ids_(mix));
     assert.deepEqual(ids_(await search("place=Job,THREAD")), ids_(mix));
     assert.deepEqual(ids_(await s.get<SearchResult>("/api/search?q=relay%20place:jobs%20place:threads&limit=100")), ids_(mix));
@@ -151,7 +185,8 @@ suite("search filters", () => {
     const thread = await s.get<SearchResult>("/api/search?q=zanzibar&place=threads");
     assert.equal(thread.total, 1);
     assert.deepEqual([thread.hits[0]!.where, thread.hits[0]!.thread?.root], ["thread", "p1"]);
-    assert.equal((await s.get<SearchResult>("/api/search?q=zanzibar&place=channels,dms,solo")).total, 0);
+    assert.deepEqual(ids_(await s.get<SearchResult>("/api/search?q=zanzibar&place=channels")), ids_(thread), "its channel's place finds it too");
+    assert.equal((await s.get<SearchResult>("/api/search?q=zanzibar&place=dms,solo")).total, 0);
   });
 
   test("a filter with no words lists every message it keeps, newest first, and no filter and no words list nothing", async () => {
