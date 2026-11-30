@@ -1040,7 +1040,7 @@ test("after a failed scoped test the log names it, and the next waiter retries o
   const failing = { SCOPED_TEST_FAIL: "1", SCOPED_TEST_FAIL_NAME: "the shell came while the service thread was still importing" };
   const failed = f.release([flaky], failing);
   assert.equal(failed.status, 1, failed.stderr);
-  assert.match(failed.stderr, /npm run --silent test:one -- --test-concurrency=20 --test-isolation=none test\/flaky\.test\.ts failed \(1\); failing tests: test\/flaky\.test\.ts: the shell came while the service thread was still importing\n/);
+  assert.match(failed.stderr, /npm run --silent test:one -- --test-concurrency=20 test\/flaky\.test\.ts failed \(1\); failing tests: test\/flaky\.test\.ts: the shell came while the service thread was still importing\n/);
   assert.equal(JSON.parse(readFileSync(path.join(f.home, "build.failed"), "utf8")).sha, flaky);
   assert.equal(existsSync(path.join(f.home, id(flaky))), false);
   // The flake passes on the retry, whose build of the tip reads that release's controls.

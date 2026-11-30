@@ -8,6 +8,6 @@ import { test } from "node:test";
 test("every node --test script passes --test-force-exit, so a file that leaks a handle cannot hold the run open", () => {
   const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { scripts: Record<string, string> };
   const runs = Object.entries(scripts).filter(([, command]) => /\bnode\b.*--test\b/.test(command));
-  assert.ok(runs.length >= 2, "the test and test:one scripts run node --test");
+  assert.ok(runs.length >= 2, "the test and test:live scripts run node --test");
   for (const [name, command] of runs) assert.match(command, /--test-force-exit/, `${name} runs node --test without --test-force-exit`);
 });

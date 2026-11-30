@@ -308,8 +308,8 @@ function scope(repo, from, to) {
  */
 async function testScoped(app, plan, env) {
   if (!plan?.tests.length) return;
-  // One file runs with --test-isolation=none: under --test-force-exit the default isolation drops trailing cases (nodejs/node#64857, AGENTS.md rule 6).
-  await runNamingFailures("npm", ["run", "--silent", "test:one", "--", "--test-concurrency=20", ...(plan.tests.length === 1 ? ["--test-isolation=none"] : []), ...plan.tests], app, env);
+  // test:one runs scripts/test-one.ts, which adds --test-isolation=none when it runs one file (nodejs/node#64857, AGENTS.md rule 6).
+  await runNamingFailures("npm", ["run", "--silent", "test:one", "--", "--test-concurrency=20", ...plan.tests], app, env);
 }
 
 /**
