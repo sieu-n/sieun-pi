@@ -6,13 +6,13 @@
  * Run: cd apps/chat && node --test --test-force-exit --test-isolation=none test/server/web-checks.test.ts
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { OWN_CHECKS, runAreaReview } from "../../scripts/duties/area-review.ts";
-import { findOnPath, parseFlakeHistory, parseSpecReport, parseSvelteCheck, parseTestReds, readFlakeHistory, readTestReds, runWebChecks, testRedsReview, webCheckReview, type WebChecks } from "../../scripts/duties/web-checks.ts";
+import { CHAT_APP, findOnPath, liveTestsReview, parseFlakeHistory, parseSpecReport, parseSvelteCheck, parseTestReds, PI_HOST, readFlakeHistory, readTestReds, runWebChecks, testRedsReview, webCheckReview, type TestedRelease, type WebChecks } from "../../scripts/duties/web-checks.ts";
 
 const CLEAN = `1795960922446 START "/release/apps/chat/web"\n1795960922454 COMPLETED 991 FILES 0 ERRORS 0 WARNINGS 0 FILES_WITH_PROBLEMS\n`;
 const PLANTED = `1795961048459 START "/copy/apps/chat/web"
@@ -117,10 +117,11 @@ test("a missing release folder is not measured for both checks, and nothing runs
 const reds = (failedAlone: unknown[], extra: Record<string, unknown> = {}): string => JSON.stringify({
   sha: "abc1234", base: "edb042f", range: "edb042f..abc1234", at: "2026-11-29T19:10:00Z", ran: 14, failedAlone, passedAlone: ["apps/chat/test/server/z.test.ts"], done: true, ...extra,
 });
-const RED_LABEL = "test files red on the live release";
+const RED_LABEL = "test files red on the live chat app release";
+const PI_HOST_LABEL = "test files red on the live pi-host release";
 
 test("two test files this release broke read red as 2, and each item names the file, its failing test and the commit", () => {
-  const review = testRedsReview("ag_agent-factory", parseTestReds(reds([
+  const review = testRedsReview("ag_agent-factory", CHAT_APP, parseTestReds(reds([
     { file: "apps/chat/test/server/x.test.ts", test: "a send lands once", commit: "1a2b3c4", subject: "feat(apps/chat): sends", since: "range" },
     { file: "apps/chat/test/server/y.test.ts", test: "a room opens", commit: null, subject: null },
     { file: "apps/chat/test/server/x.test.ts", test: "a retry lands once", commit: "1a2b3c4", subject: "feat(apps/chat): sends", since: "before" },
@@ -133,16 +134,16 @@ test("two test files this release broke read red as 2, and each item names the f
     ["test_file_red", "ag_agent-factory:test_file_red:abc1234:apps/chat/test/server/y.test.ts"],
     ["test_file_red_before", "ag_agent-factory:test_file_red:abc1234:apps/chat/test/server/old.test.ts"],
   ]);
-  assert.equal(review.flagged[0]!.excerpt, 'apps/chat/test/server/x.test.ts fails when it runs alone on the live release abc1234, and it passes on edb042f, the release before. ' +
+  assert.equal(review.flagged[0]!.excerpt, 'apps/chat/test/server/x.test.ts fails when it runs alone on the live chat app release abc1234, and it passes on edb042f, the release before. ' +
     'Its failing tests: "a send lands once", "a retry lands once". The last commit of edb042f..abc1234 that changed the file is 1a2b3c4 "feat(apps/chat): sends".');
-  assert.equal(review.flagged[1]!.excerpt, 'apps/chat/test/server/y.test.ts fails when it runs alone on the live release abc1234. Its failing test: "a room opens". No commit of edb042f..abc1234 changed the file itself.');
-  assert.match(review.flagged[2]!.excerpt, /^apps\/chat\/test\/server\/old\.test\.ts fails when it runs alone on the live release abc1234, and it was red before this release, on edb042f\. /);
+  assert.equal(review.flagged[1]!.excerpt, 'apps/chat/test/server/y.test.ts fails when it runs alone on the live chat app release abc1234. Its failing test: "a room opens". No commit of edb042f..abc1234 changed the file itself.');
+  assert.match(review.flagged[2]!.excerpt, /^apps\/chat\/test\/server\/old\.test\.ts fails when it runs alone on the live chat app release abc1234, and it was red before this release, on edb042f\. /);
 });
 
 test("no red test file reads green as 0, and a file red before this release moves no count", () => {
-  assert.deepEqual(testRedsReview("ag_agent-factory", parseTestReds(reds([]), "/r/test-reds.json")),
+  assert.deepEqual(testRedsReview("ag_agent-factory", CHAT_APP, parseTestReds(reds([]), "/r/test-reds.json")),
     { metrics: { test_files_red: 0, test_files_red_before: 0, test_files_flaked: 0, test_files_run: 14 }, lights: [{ label: RED_LABEL, value: 0, target: "at most 0", color: "green" }], flagged: [] });
-  const old = testRedsReview("ag_agent-factory", parseTestReds(reds([{ file: "apps/chat/test/server/old.test.ts", test: "an old case", commit: null, subject: null, since: "before" }]), "/r/test-reds.json"));
+  const old = testRedsReview("ag_agent-factory", CHAT_APP, parseTestReds(reds([{ file: "apps/chat/test/server/old.test.ts", test: "an old case", commit: null, subject: null, since: "before" }]), "/r/test-reds.json"));
   assert.equal(old.lights[0]!.color, "green");
   assert.deepEqual(old.flagged.map(flag => flag.kind), ["test_file_red_before"]);
 });
@@ -150,7 +151,7 @@ test("no red test file reads green as 0, and a file red before this release move
 test("tests that have not ended, a missing file and a file of another shape read not measured, amber, and never green", () => {
   const amber = { label: RED_LABEL, value: "not measured", target: "at most 0", color: "amber" };
   const unread = (reason: string) => ({ metrics: {}, lights: [amber], flagged: [{ kind: "source_error", sig: "ag_agent-factory:test_files_red:not_measured", excerpt: `test_files_red was not measured: ${reason}` }] });
-  const review = (text: string) => testRedsReview("ag_agent-factory", parseTestReds(text, "/r/test-reds.json"));
+  const review = (text: string) => testRedsReview("ag_agent-factory", CHAT_APP, parseTestReds(text, "/r/test-reds.json"));
   assert.deepEqual(review(reds([], { done: false, ran: 0, passedAlone: [] })), unread("the tests of this release have not ended: /r/test-reds.json says done is false"));
   assert.deepEqual(review("{"), unread("/r/test-reds.json is no JSON"));
   assert.deepEqual(review(JSON.stringify({ sha: "abc1234", failedAlone: [] })), unread("/r/test-reds.json has no done flag or no failedAlone list"));
@@ -158,10 +159,10 @@ test("tests that have not ended, a missing file and a file of another shape read
   assert.deepEqual(review(reds([{ file: "apps/chat/test/server/x.test.ts" }])), unread("/r/test-reds.json: failedAlone[0] has no file or no test"));
 
   const release = mkdtempSync(join(tmpdir(), "test-reds-"));
-  assert.deepEqual(testRedsReview("ag_agent-factory", readTestReds(release)), unread(`${join(realpathSync(release), "test-reds.json")} is missing`));
-  assert.deepEqual(testRedsReview("ag_agent-factory", readTestReds(join(release, "none"))), unread(`no apps/chat release at ${join(release, "none")}`));
+  assert.deepEqual(testRedsReview("ag_agent-factory", CHAT_APP, readTestReds(CHAT_APP, release)), unread(`${join(realpathSync(release), "test-reds.json")} is missing`));
+  assert.deepEqual(testRedsReview("ag_agent-factory", CHAT_APP, readTestReds(CHAT_APP, join(release, "none"))), unread(`no chat app release at ${join(release, "none")}`));
   writeFileSync(join(release, "test-reds.json"), reds([{ file: "apps/chat/test/server/x.test.ts", test: "a send lands once", commit: "1a2b3c4", subject: "feat(apps/chat): sends", since: "range" }]));
-  assert.deepEqual(testRedsReview("ag_agent-factory", readTestReds(release)).lights, [{ label: RED_LABEL, value: 1, target: "at most 0", color: "red" }]);
+  assert.deepEqual(testRedsReview("ag_agent-factory", CHAT_APP, readTestReds(CHAT_APP, release)).lights, [{ label: RED_LABEL, value: 1, target: "at most 0", color: "red" }]);
 });
 
 const WAKES = "apps/chat/test/server/wakes.test.ts";
@@ -170,16 +171,16 @@ const flake = (file = WAKES, load: unknown = [530, 390]) => ({ file, test: "a ch
 test("a file that flaked on the live release is a number and an item after the reds with the load at both runs, and moves no colour", () => {
   const text = reds([{ file: "apps/chat/test/server/old.test.ts", test: "an old case", commit: null, subject: null, since: "before", load: [577] }],
     { flaked: [flake(), flake("apps/chat/test/server/drain.test.ts", [null])] });
-  const review = testRedsReview("ag_agent-factory", parseTestReds(text, "/r/test-reds.json"));
+  const review = testRedsReview("ag_agent-factory", CHAT_APP, parseTestReds(text, "/r/test-reds.json"));
   assert.deepEqual(review.lights, [{ label: RED_LABEL, value: 0, target: "at most 0", color: "green" }]);
   assert.deepEqual(review.metrics, { test_files_red: 0, test_files_red_before: 1, test_files_flaked: 2, test_files_run: 14 });
   assert.deepEqual(review.flagged.map(flag => flag.kind), ["test_file_red_before", "test_file_flaked", "test_file_flaked"]);
   assert.equal(review.flagged[1]!.sig, `ag_agent-factory:test_file_flaked:abc1234:${WAKES}`);
-  assert.equal(review.flagged[1]!.excerpt, `${WAKES} flaked on the live release abc1234: "a check that never passes wakes the conversation at its deadline with its last output" ` +
+  assert.equal(review.flagged[1]!.excerpt, `${WAKES} flaked on the live chat app release abc1234: "a check that never passes wakes the conversation at its deadline with its last output" ` +
     "failed when the file ran alone at box load 530, and the file passed its second alone run at box load 390.");
   assert.match(review.flagged[2]!.excerpt, /ran alone at box load unknown, and the file passed its second alone run at box load unknown\.$/);
 
-  const bad = (flaked: unknown) => testRedsReview("ag_agent-factory", parseTestReds(reds([], { flaked }), "/r/test-reds.json"));
+  const bad = (flaked: unknown) => testRedsReview("ag_agent-factory", CHAT_APP, parseTestReds(reds([], { flaked }), "/r/test-reds.json"));
   assert.equal(bad("none").flagged[0]!.excerpt, "test_files_red was not measured: /r/test-reds.json: flaked is no list");
   assert.equal(bad([{ file: WAKES }]).flagged[0]!.excerpt, "test_files_red was not measured: /r/test-reds.json: flaked[0] has no file or no test");
   assert.equal(bad([{ file: WAKES }]).lights[0]!.color, "amber");
@@ -198,16 +199,16 @@ test("the release journal gives each file's flake count over the releases it hol
   const history = parseFlakeHistory(`${journal}\n`, "/w/last.jsonl");
   assert.deepEqual(history, { releases: 4, unread: 2, files: [{ file: WAKES, count: 3 }, { file: SEARCH, count: 1 }] });
 
-  const review = testRedsReview("ag_agent-factory", parseTestReds(reds([], { flaked: [flake()] }), "/r/test-reds.json"), history);
+  const review = testRedsReview("ag_agent-factory", CHAT_APP, parseTestReds(reds([], { flaked: [flake()] }), "/r/test-reds.json"), history);
   assert.equal(review.lights[0]!.color, "green");
   assert.deepEqual(review.metrics, { test_files_red: 0, test_files_red_before: 0, test_files_flaked: 1, test_files_run: 14, test_files_flaked_recent: 2, test_releases_read: 4, test_release_lines_unread: 2 });
   assert.deepEqual(review.flagged.slice(1), [
-    { kind: "test_file_flaky", sig: `ag_agent-factory:test_file_flaky:${WAKES}`, count: 3, of: 4, excerpt: `${WAKES} flaked in 3 of the last 4 releases: it failed alone once and passed its second alone run.` },
-    { kind: "test_file_flaky", sig: `ag_agent-factory:test_file_flaky:${SEARCH}`, count: 1, of: 4, excerpt: `${SEARCH} flaked in 1 of the last 4 releases: it failed alone once and passed its second alone run.` },
+    { kind: "test_file_flaky", sig: `ag_agent-factory:test_file_flaky:${WAKES}`, count: 3, of: 4, excerpt: `${WAKES} flaked in 3 of the last 4 chat app releases: it failed alone once and passed its second alone run.` },
+    { kind: "test_file_flaky", sig: `ag_agent-factory:test_file_flaky:${SEARCH}`, count: 1, of: 4, excerpt: `${SEARCH} flaked in 1 of the last 4 chat app releases: it failed alone once and passed its second alone run.` },
   ]);
   assert.deepEqual(parseFlakeHistory(reds([]), "/w/last.jsonl"), { releases: 1, unread: 0, files: [] });
 
-  const unread = testRedsReview("ag_agent-factory", { notMeasured: "/r/test-reds.json is missing" }, history);
+  const unread = testRedsReview("ag_agent-factory", CHAT_APP, { notMeasured: "/r/test-reds.json is missing" }, history);
   assert.equal(unread.lights[0]!.color, "amber");
   assert.deepEqual(unread.flagged.map(flag => flag.kind), ["source_error", "test_file_flaky", "test_file_flaky"]);
   assert.deepEqual(unread.metrics, { test_files_flaked_recent: 2, test_releases_read: 4, test_release_lines_unread: 2 });
@@ -215,14 +216,131 @@ test("the release journal gives each file's flake count over the releases it hol
 
 test("a missing or empty release journal reads not measured, with one item that says why", () => {
   const dir = mkdtempSync(join(tmpdir(), "flake-journal-"));
-  const none = testRedsReview("ag_agent-factory", parseTestReds(reds([]), "/r/test-reds.json"), readFlakeHistory(join(dir, "last.jsonl")));
+  const none = testRedsReview("ag_agent-factory", CHAT_APP, parseTestReds(reds([]), "/r/test-reds.json"), readFlakeHistory(CHAT_APP, join(dir, "last.jsonl")));
   assert.deepEqual(none.metrics, { test_files_red: 0, test_files_red_before: 0, test_files_flaked: 0, test_files_run: 14 });
   assert.deepEqual(none.flagged, [{ kind: "source_error", sig: "ag_agent-factory:test_files_flaked_recent:not_measured", excerpt: `test_files_flaked_recent was not measured: ${join(dir, "last.jsonl")} is missing` }]);
   assert.equal(none.lights[0]!.color, "green");
   writeFileSync(join(dir, "last.jsonl"), `${reds([], { done: false })}\n`);
-  assert.deepEqual(readFlakeHistory(join(dir, "last.jsonl")), { notMeasured: `${join(dir, "last.jsonl")} holds no line of a release whose tests ended` });
+  assert.deepEqual(readFlakeHistory(CHAT_APP, join(dir, "last.jsonl")), { notMeasured: `${join(dir, "last.jsonl")} holds no line of a release whose tests ended` });
   writeFileSync(join(dir, "last.jsonl"), `${reds([], { flaked: [flake()] })}\n`);
-  assert.deepEqual(readFlakeHistory(join(dir, "last.jsonl")), { releases: 1, unread: 0, files: [{ file: WAKES, count: 1 }] });
+  assert.deepEqual(readFlakeHistory(CHAT_APP, join(dir, "last.jsonl")), { releases: 1, unread: 0, files: [{ file: WAKES, count: 1 }] });
+});
+
+const CONTEXT_READS = "packages/pi-host/test/durable/context-reads.test.ts";
+const DIGEST = "packages/pi-host/test/durable/digest-off-loop.test.ts";
+/** What scripts/pi-host-release-tests.mjs wrote into release-e6e30a5 on 11-30, with the commit ids cut to 7 characters. */
+const PI_HOST_E6E30A5 = JSON.stringify({
+  sha: "e6e30a5", base: "41ce503", range: "41ce503..e6e30a5", at: "2026-11-30T05:43:56.488Z", ran: 15,
+  failedAlone: [{ file: CONTEXT_READS, test: "a context read of 72 MB gives the loop a turn between small reads, and every page is the page one read gives", commit: null, subject: null, since: "before", load: [194] }],
+  passedAlone: [], passedAloneRuns: {}, flaked: [], done: true,
+});
+const piHostReds = (failedAlone: unknown[], extra: Record<string, unknown> = {}): string => JSON.stringify({ ...JSON.parse(PI_HOST_E6E30A5), failedAlone, ...extra });
+const broken = { file: DIGEST, test: "a digest of 400 entries leaves the loop free", commit: "9f8e7d6", subject: "perf(pi-host): digest", since: "range", load: [212, 180] };
+
+test("pi-host's test-reds.json reads through the same reader into its own light and keys, and each item names pi-host, the file, the test and the commit", () => {
+  const live = testRedsReview("ag_agent-factory", PI_HOST, parseTestReds(PI_HOST_E6E30A5, "/p/test-reds.json"));
+  assert.deepEqual(live.lights, [{ label: PI_HOST_LABEL, value: 0, target: "at most 0", color: "green" }]);
+  assert.deepEqual(live.metrics, { pi_host_test_files_red: 0, pi_host_test_files_red_before: 1, pi_host_test_files_flaked: 0, pi_host_test_files_run: 15 });
+  assert.deepEqual(live.flagged, [{
+    kind: "test_file_red_before", sig: `ag_agent-factory:pi_host_test_file_red:e6e30a5:${CONTEXT_READS}`,
+    excerpt: `${CONTEXT_READS} fails when it runs alone on the live pi-host release e6e30a5, and it was red before this release, on 41ce503. ` +
+      'Its failing test: "a context read of 72 MB gives the loop a turn between small reads, and every page is the page one read gives". No commit of 41ce503..e6e30a5 changed the file itself.',
+  }]);
+
+  const text = piHostReds([broken, JSON.parse(PI_HOST_E6E30A5).failedAlone[0]], { flaked: [{ file: "packages/pi-host/test/durable/wake.test.ts", test: "a wake fires once", load: [240, 150], before: "failed" }] });
+  const history = parseFlakeHistory([piHostReds([], { flaked: [{ file: DIGEST, test: "a digest", load: [300, 90], before: "passed" }] }), PI_HOST_E6E30A5, piHostReds([], { done: false })].join("\n"), "/w/last.jsonl");
+  const review = testRedsReview("ag_agent-factory", PI_HOST, parseTestReds(text, "/p/test-reds.json"), history);
+  assert.deepEqual(review.lights, [{ label: PI_HOST_LABEL, value: 1, target: "at most 0", color: "red" }]);
+  assert.deepEqual(review.metrics, {
+    pi_host_test_files_red: 1, pi_host_test_files_red_before: 1, pi_host_test_files_flaked: 1, pi_host_test_files_run: 15,
+    pi_host_test_files_flaked_recent: 1, pi_host_test_releases_read: 2, pi_host_test_release_lines_unread: 1,
+  });
+  assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [
+    ["test_file_red", `ag_agent-factory:pi_host_test_file_red:e6e30a5:${DIGEST}`],
+    ["test_file_red_before", `ag_agent-factory:pi_host_test_file_red:e6e30a5:${CONTEXT_READS}`],
+    ["test_file_flaked", "ag_agent-factory:pi_host_test_file_flaked:e6e30a5:packages/pi-host/test/durable/wake.test.ts"],
+    ["test_file_flaky", `ag_agent-factory:pi_host_test_file_flaky:${DIGEST}`],
+  ]);
+  assert.equal(review.flagged[0]!.excerpt, `${DIGEST} fails when it runs alone on the live pi-host release e6e30a5, and it passes on 41ce503, the release before. ` +
+    'Its failing test: "a digest of 400 entries leaves the loop free". The last commit of 41ce503..e6e30a5 that changed the file is 9f8e7d6 "perf(pi-host): digest".');
+  assert.equal(review.flagged[2]!.excerpt, 'packages/pi-host/test/durable/wake.test.ts flaked on the live pi-host release e6e30a5: "a wake fires once" failed when the file ran alone at box load 240, and the file passed its second alone run at box load 150.');
+  assert.equal(review.flagged[3]!.excerpt, `${DIGEST} flaked in 1 of the last 2 pi-host releases: it failed alone once and passed its second alone run.`);
+});
+
+/** A home folder with a live release of `release` that holds `testReds`, and its journal with the lines `journal`; each part is left out when undefined. */
+function liveUnder(home: string, release: TestedRelease, testReds: string | undefined, journal?: string): void {
+  const folder = join(home, release.current, "..", "release-abc1234");
+  mkdirSync(folder, { recursive: true });
+  symlinkSync(folder, join(home, release.current));
+  if (testReds !== undefined) writeFileSync(join(folder, "test-reds.json"), testReds);
+  if (journal === undefined) return;
+  mkdirSync(join(home, release.journal, ".."), { recursive: true });
+  writeFileSync(join(home, release.journal), `${journal}\n`);
+}
+const X_BROKEN = { file: "apps/chat/test/server/x.test.ts", test: "a send lands once", commit: "1a2b3c4", subject: "feat(apps/chat): sends", since: "range" };
+
+test("the live review reads both releases under one home: one light each, the chat app's first, and the two share no key and no sig", () => {
+  const home = mkdtempSync(join(tmpdir(), "tested-releases-"));
+  liveUnder(home, CHAT_APP, reds([X_BROKEN], { flaked: [flake()] }), reds([], { flaked: [flake()] }));
+  liveUnder(home, PI_HOST, piHostReds([broken]), piHostReds([], { flaked: [{ file: DIGEST, test: "a digest", load: [300, 90] }] }));
+  const review = liveTestsReview("ag_agent-factory", home);
+  assert.deepEqual(review.lights, [
+    { label: RED_LABEL, value: 1, target: "at most 0", color: "red" },
+    { label: PI_HOST_LABEL, value: 1, target: "at most 0", color: "red" },
+  ]);
+  assert.deepEqual(review.metrics, {
+    test_files_red: 1, test_files_red_before: 0, test_files_flaked: 1, test_files_run: 14, test_files_flaked_recent: 1, test_releases_read: 1, test_release_lines_unread: 0,
+    pi_host_test_files_red: 1, pi_host_test_files_red_before: 0, pi_host_test_files_flaked: 0, pi_host_test_files_run: 15,
+    pi_host_test_files_flaked_recent: 1, pi_host_test_releases_read: 1, pi_host_test_release_lines_unread: 0,
+  });
+  assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [
+    ["test_file_red", "ag_agent-factory:test_file_red:abc1234:apps/chat/test/server/x.test.ts"],
+    ["test_file_flaked", `ag_agent-factory:test_file_flaked:abc1234:${WAKES}`],
+    ["test_file_flaky", `ag_agent-factory:test_file_flaky:${WAKES}`],
+    ["test_file_red", `ag_agent-factory:pi_host_test_file_red:e6e30a5:${DIGEST}`],
+    ["test_file_flaky", `ag_agent-factory:pi_host_test_file_flaky:${DIGEST}`],
+  ]);
+  assert.deepEqual(review.flagged.map(flag => / on the live (chat app|pi-host) release | of the last 1 (chat app|pi-host) release:/.exec(flag.excerpt)?.slice(1).find(Boolean)), ["chat app", "chat app", "chat app", "pi-host", "pi-host"]);
+
+  const same = mkdtempSync(join(tmpdir(), "tested-releases-"));
+  for (const release of [CHAT_APP, PI_HOST]) liveUnder(same, release, reds([X_BROKEN], { flaked: [flake()] }), reds([], { flaked: [flake()] }));
+  const both = liveTestsReview("ag_agent-factory", same);
+  assert.equal(Object.keys(both.metrics).length, 14, "the same file in both releases still gives each release its own 7 numbers");
+  assert.equal(new Set(both.flagged.map(flag => flag.sig)).size, both.flagged.length);
+});
+
+test("a pi-host release with no link, no file or tests not ended reads not measured, amber, beside the chat app's count, and never green", () => {
+  const amber = { label: PI_HOST_LABEL, value: "not measured", target: "at most 0", color: "amber" };
+  const chatRed = { label: RED_LABEL, value: 1, target: "at most 0", color: "red" };
+  const under = (piHost?: (home: string) => void) => {
+    const home = mkdtempSync(join(tmpdir(), "tested-releases-"));
+    liveUnder(home, CHAT_APP, reds([X_BROKEN]), reds([]));
+    piHost?.(home);
+    return { home, review: liveTestsReview("ag_agent-factory", home) };
+  };
+  const reasons = (review: ReturnType<typeof liveTestsReview>) => review.flagged.filter(flag => flag.kind === "source_error").map(flag => [flag.sig, flag.excerpt]);
+
+  const none = under();
+  assert.deepEqual(none.review.lights, [chatRed, amber]);
+  assert.deepEqual(reasons(none.review), [
+    ["ag_agent-factory:pi_host_test_files_red:not_measured", `pi_host_test_files_red was not measured: no pi-host release at ${join(none.home, PI_HOST.current)}`],
+    ["ag_agent-factory:pi_host_test_files_flaked_recent:not_measured", `pi_host_test_files_flaked_recent was not measured: ${join(none.home, PI_HOST.journal)} is missing`],
+  ]);
+  assert.deepEqual(Object.keys(none.review.metrics).filter(key => key.startsWith("pi_host_")), []);
+  assert.equal(none.review.metrics.test_files_red, 1);
+
+  const noFile = under(home => liveUnder(home, PI_HOST, undefined, PI_HOST_E6E30A5));
+  assert.deepEqual(noFile.review.lights, [chatRed, amber]);
+  assert.deepEqual(reasons(noFile.review), [["ag_agent-factory:pi_host_test_files_red:not_measured", `pi_host_test_files_red was not measured: ${join(realpathSync(join(noFile.home, PI_HOST.current)), "test-reds.json")} is missing`]]);
+  assert.deepEqual(Object.keys(noFile.review.metrics).filter(key => key.startsWith("pi_host_")), ["pi_host_test_files_flaked_recent", "pi_host_test_releases_read", "pi_host_test_release_lines_unread"]);
+
+  const running = under(home => liveUnder(home, PI_HOST, piHostReds([], { done: false }), PI_HOST_E6E30A5));
+  assert.deepEqual(running.review.lights, [chatRed, amber]);
+  assert.match(reasons(running.review)[0]![1]!, /^pi_host_test_files_red was not measured: the tests of this release have not ended: .+\/test-reds\.json says done is false$/);
+
+  const piHostOnly = mkdtempSync(join(tmpdir(), "tested-releases-"));
+  liveUnder(piHostOnly, PI_HOST, piHostReds([broken]), PI_HOST_E6E30A5);
+  assert.deepEqual(liveTestsReview("ag_agent-factory", piHostOnly).lights, [{ label: RED_LABEL, value: "not measured", target: "at most 0", color: "amber" }, { label: PI_HOST_LABEL, value: 1, target: "at most 0", color: "red" }]);
 });
 
 test("heavy is found in a PATH folder, then at its fallback, else not at all", () => {
@@ -245,7 +363,7 @@ test("only an agent in the table gets the web numbers, and another agent's revie
   const table: typeof OWN_CHECKS = { ag_owner: async agentId => {
     ran.push(agentId);
     return { ...webCheckReview(agentId, { ...clean, types: { errors: 1, warnings: 0, lines: ["src/App.svelte:3 Type 'string' is not assignable to type 'number'."] }, specs: { notMeasured: "the spec run wrote no report (exit 1)" } }),
-      lights: testRedsReview(agentId, { notMeasured: "/r/test-reds.json is missing" }).lights };
+      lights: testRedsReview(agentId, CHAT_APP, { notMeasured: "/r/test-reds.json is missing" }).lights };
   } };
 
   // The live table names agent factory alone, so this read of another agent starts no check.
