@@ -46,7 +46,10 @@ before(async () => {
   await relay.listening;
   const thread = relay.host.addThread({ name: "Mac quokka job", createdAt: Date.now() - 60_000 });
   thread.entries.push(said(1, "the quokka census starts on the Mac", Date.now() - 50_000), said(2, "count every quokka twice", Date.now() - 40_000));
-  remote = new RelayHost({ box: "mac", url: relay.url, token: TOKEN, dataDir, redialWait: () => 20, livenessMs: 100 });
+  // The link keeps RelayHost's own ping pace. With livenessMs 100 a pong read over 100 ms late dropped the link: on 11-29 at 19:45Z, at a
+  // load of 250 to 280, a search then named the Mac as offline, found 0 of its rows or counted the redial's `check` call. Nothing here
+  // waits on a ping, since `relay.drop` closes the socket and the link reads away on that close.
+  remote = new RelayHost({ box: "mac", url: relay.url, token: TOKEN, dataDir, redialWait: () => 20 });
   const host = new MultiHost("test-box", [{ box: "test-box", label: "metal", host: local }, { box: "mac", label: "Mac", host: remote }], dataDir,
     { box: "test-box", platform: "linux", home: config.home, projects: config.projects, agentsDir: config.agentsDir });
   app = new App(config, host, () => {});
