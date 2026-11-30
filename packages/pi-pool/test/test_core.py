@@ -866,6 +866,41 @@ class ModelOfAnEndedSession(unittest.TestCase):
         with open(state_path) as f:
             return json.load(f)["sessions"][KEY.key]["models"]["anthropic"]["s1"]
 
+    def test_a_tree_whose_worker_ended_while_it_waits_keeps_its_model(self):
+        # 11-30 19:46Z to 20:48Z on us-metal02: five Opus trees waited in Prime's credential wait with no worker, their
+        # entries cleared at session_shutdown, and each ask read as an unknown model under the Fable cap with room [].
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        state_path = os.path.join(tmp, "state.json")
+        with open(state_path, "w") as f:
+            json.dump(state_v2(current="o"), f)
+        worker = dead_pid()
+        with unittest.mock.patch.object(base, "STATE", state_path), \
+                unittest.mock.patch.object(base, "LOCK", os.path.join(tmp, "lock")), \
+                unittest.mock.patch.object(registry, "session_key", lambda: KEY), \
+                unittest.mock.patch.dict(os.environ, {}), \
+                unittest.mock.patch.object(os, "getppid", lambda: worker):
+            os.environ.pop("PI_POOL_SESSION_KEY", None)
+            session_cmds.cmd_model(["claude-opus-5-5", "--provider", "anthropic", "--source", KEY.uuid])
+            session_cmds.cmd_model(["--clear", "--source", KEY.uuid])
+            state = registry.load_state()
+        self.assertEqual(state["sessions"][KEY.key]["models"], {})
+        self.assertEqual(registry.session_models(state, KEY, "anthropic", CFG, time.time()), ["claude-opus-5-5"])
+        accounts = registry.with_models([self.FABLE_SPENT, self.OWN], registry.session_models(state, KEY, "anthropic", CFG, time.time()), CFG)
+        d = sched.decide(sched.tree_for(state, KEY, "anthropic"), accounts, sched.book_for(state, "anthropic", KEY, CFG, NOW), {}, CFG, NOW)
+        self.assertIsInstance(d, sched.Admit)
+        self.assertEqual(d.account.id, "f")
+
+    def test_a_tree_with_only_ended_entries_is_judged_by_the_latest(self):
+        state = state_v2()
+        state["sessions"][KEY.key]["models"] = {"anthropic": {
+            "root": {"model": "claude-opus-5-5", "at": NOW - 60, "pid": dead_pid()},
+            "child": {"model": "claude-fable-5-2", "at": NOW - 3600, "pid": dead_pid()}}}
+        self.assertEqual(registry.session_models(state, KEY, "anthropic", CFG, NOW), ["claude-opus-5-5"])
+        state["sessions"][KEY.key]["last_model"] = {"anthropic": {"model": "claude-fable-5-2", "at": NOW - 1}}
+        self.assertEqual(registry.session_models(state, KEY, "anthropic", CFG, NOW), ["claude-fable-5-2"])
+        self.assertEqual(registry.session_models(state, KEY, "anthropic", CFG, NOW + CFG["pin_ttl_sec"] + 2), [])
+
     def test_pi_pool_model_files_the_worker_that_runs_the_session(self):
         self.assertEqual(self.run_model({}).get("pid"), 4242)
 

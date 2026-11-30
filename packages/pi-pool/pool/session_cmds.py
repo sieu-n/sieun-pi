@@ -107,6 +107,8 @@ def cmd_model(rest):
             if not os.environ.get(remote.KEY_ENV):
                 entry["pid"] = os.getppid()
             recs[0]["models"].setdefault(f["provider"], {})[source] = entry
+            # The clear at session_shutdown leaves this, so a tree whose run waits with no worker keeps its model.
+            recs[0].setdefault("last_model", {})[f["provider"]] = {"model": model, "at": now}
         for rec in recs:
             models = rec["models"]
             for provider in [p for p, entries in models.items() if not entries]:

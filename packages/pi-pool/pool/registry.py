@@ -133,11 +133,23 @@ def session_models(state, key, provider, cfg, now):
     in a new worker. On 11-16 from 22:10Z to 23:00Z 01a1164b, 01a11af8 and 01a189ec,
     which ran Opus, parked 40 to 48 min for claude21 while claude22, whose Fable cap
     read 100%, took later trees, since each tree still listed claude-fable-5-2 for
-    two subagents that recorded it on 11-10 in a worker long gone."""
-    entries = [e for rec in tree_records(state, key)
-               for e in (((rec.get("models") or {}).get(provider)) or {}).values()]
-    return [e.get("model") for e in entries if now - (e.get("at") or 0) <= cfg["pin_ttl_sec"]
-            and (e.get("pid") is None or pid_alive(e["pid"]))]
+    two subagents that recorded it on 11-10 in a worker long gone.
+
+    A tree with no live entry is judged by the model its sessions recorded last: a
+    tree whose run waits in Prime's credential wait has no worker, and its worker's
+    session_shutdown cleared its entries. On 11-30 from 19:46Z to 20:48Z 01a2291c,
+    01a2291e, 01a22caa, 01a22c4e and 01a22cc1, which ran Opus, asked with room [] and
+    waited 38 to 60 min under the Fable cap while claude-virev5, 14 and 15 had room
+    for Opus, until a new worker recorded the model again."""
+    recs = tree_records(state, key)
+    entries = [e for rec in recs for e in (((rec.get("models") or {}).get(provider)) or {}).values()
+               if now - (e.get("at") or 0) <= cfg["pin_ttl_sec"]]
+    live = [e.get("model") for e in entries if e.get("pid") is None or pid_alive(e["pid"])]
+    if live:
+        return live
+    known = entries + [rec["last_model"][provider] for rec in recs if provider in (rec.get("last_model") or {})]
+    last = max(known, key=lambda e: e.get("at") or 0, default=None)
+    return [last["model"]] if last and now - (last.get("at") or 0) <= cfg["pin_ttl_sec"] else []
 
 
 def fmt_dur(sec):
