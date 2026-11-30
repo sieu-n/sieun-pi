@@ -1208,6 +1208,18 @@ export class App {
     return { posts: namedImages({ text: typeof input.text === "string" ? input.text : "", ids, thread }, rooms, pathOf).map(post => ({ ...post, ...box })) };
   }
 
+  /**
+   * One upload's bytes as base64, by the file name a `postImagesAsAgent` path ends in. pi-host on another box, such as the owner's Mac,
+   * copies the file to its own disk from it and names the copy in its line, since a thread there cannot open a path of this box. It is
+   * JSON because that box reaches this server through the agent relay's chat proxy, which carries a body as text (`relay-host.ts` `chatHttp`).
+   */
+  postImageAsAgent(_thread: string, file: string | null): { file: string; data: string } {
+    const name = (file ?? "").replace(/[^\w.-]/g, "");
+    const path = name ? this.store.imagePath(name) : "";
+    if (!path || !existsSync(path) || !statSync(path).isFile()) throw new NotFound(`No uploaded file ${file ?? ""}.`);
+    return { file: name, data: readFileSync(path).toString("base64") };
+  }
+
   /** An agent's list_saved_messages (later-agents.ts `listText`). */
   laterListAsAgent(thread: string, state: string | null): { text: string } {
     // A read, so a root job filed under the agent, such as its duty job, lists the agent's saves too (`agentTarget`).

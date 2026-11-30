@@ -7,11 +7,15 @@
  *    when apps/chat answers an error.
  * 3. A job's brief that names a post with images gets the line, a brief that names none gets nothing, and neither sends a message id.
  * 4. A work thread's report to its comm thread asks apps/chat nothing.
+ * 5. The first input of a thread that `rlm.create_session` starts gets the line as a job's brief does.
+ * 6. Where the files sit on another box than the thread, as for an agent on the owner's Mac, the line names a copy on this box that holds
+ *    the image's bytes, one file per image however many texts name it, and never the other box's path or name. A file whose copy fails
+ *    gets no path.
  * Of 47 owner asks with an image that a comm thread handed on in the 14 days to 11-30, 0 hand-overs held the file's path and a work thread
  * or job opened the file in 3 (~/work/p454-ask-definition/C.md; owner c259 and c260, #1128-api-portal-v2-dev p66 and p67).
  */
 import { strict as assert } from "node:assert";
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +24,7 @@ import { fauxProvider, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { testPython } from "@sieun-pi/pi-rlm/test-helpers";
-import { imageLine, withImageLines, type PostImages } from "../../src/durable/post-images.ts";
+import { copiesDir, imageLine, onThisBox, withImageLines, type PostImages } from "../../src/durable/post-images.ts";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
@@ -42,15 +46,24 @@ const A = "/data/chat/images/a.png";
 const B = "/data/chat/images/b.png";
 const SHOT: PostImages = { room: "ch_1a2b3c4d", post: "p12", where: "#dev", paths: [A, B] };
 const LINE = `Images of his post p12 in #dev: ${A}, ${B} (open each with \`await attach_image(path)\` before you judge or build from it)`;
+/** A post whose files sit on the chat server's box while the thread runs on another: apps/chat answers its own paths and its box's name. */
+const AWAY: PostImages = { room: "ch_5e6f7a8b", post: "p3", where: "#mac", paths: ["/home/sieun/.pi/agent/chat/images/c.png", "/home/sieun/.pi/agent/chat/images/gone.png"], box: "us-metal02" };
 
 /** What the stand-in for apps/chat was asked, and what it answers: a run's own post by its message id, or a post the text names. */
 const asked: { thread: string; text: string; ids: string[] }[] = [];
+/** The files the stand-in was asked the bytes of (`GET /api/threads/:id/post-image`); it has `c.png` and answers 404 for any other. */
+const fetched: string[] = [];
 let chat: Server;
 let rlm: DurableRlm;
 before(async () => {
   await testPython();
   chat = createServer((req, res) => {
     const reply = (status: number, body: unknown) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(body)); };
+    const file = req.method === "GET" ? /^\/api\/threads\/[^/]+\/post-image\?file=([\w.-]+)$/.exec(req.url ?? "")?.[1] : undefined;
+    if (file) {
+      fetched.push(file);
+      return file === "c.png" ? reply(200, { file, data: PNG }) : reply(404, { error: `No uploaded file ${file}.` });
+    }
     const route = /^\/api\/threads\/([^/]+)\/post-images$/.exec(req.url ?? "");
     if (req.method !== "POST" || !route) return reply(404, { error: `No endpoint ${req.method} ${req.url}.` });
     let raw = "";
@@ -60,7 +73,7 @@ before(async () => {
       asked.push({ thread: decodeURIComponent(route[1]!), text: body.text, ids: body.ids });
       if (body.text.includes("the chat server is down")) return reply(500, { error: "The chat server answered 500." });
       const own = body.ids.length > 0 && !body.text.includes("no image");
-      reply(200, { posts: own || body.text.includes("#dev p12") ? [SHOT] : [] });
+      reply(200, { posts: [...(own || body.text.includes("#dev p12") ? [SHOT] : []), ...(body.text.includes("#mac p3") ? [AWAY] : [])] });
     });
   });
   await new Promise<void>(resolve => chat.listen(0, "127.0.0.1", resolve));
@@ -72,10 +85,10 @@ after(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("a line names each post once with its paths, leaves out a path the text holds, and says when the files sit on another box", () => {
+test("a line names each post once with its paths and leaves out a path the text holds", () => {
   assert.equal(imageLine(SHOT), LINE);
-  assert.equal(imageLine({ ...SHOT, where: "dm_vent", post: "p7", paths: [A], box: "us-metal02" }),
-    `Image of his post p7 in dm_vent, saved on us-metal02: ${A} (open it with \`await attach_image(path)\` before you judge or build from it)`);
+  assert.equal(imageLine({ ...SHOT, where: "dm_vent", post: "p7", paths: [A] }),
+    `Image of his post p7 in dm_vent: ${A} (open it with \`await attach_image(path)\` before you judge or build from it)`);
   assert.equal(withImageLines("fix the header", [SHOT]), `fix the header\n\n${LINE}`);
   assert.equal(withImageLines("fix the header", []), "fix the header");
   assert.equal(withImageLines(`fix the header as in ${A} and ${B}`, [SHOT]), `fix the header as in ${A} and ${B}`);
@@ -83,6 +96,28 @@ test("a line names each post once with its paths, leaves out a path the text hol
     `fix the header as in ${A}\n\nImage of his post p12 in #dev: ${B} (open it with \`await attach_image(path)\` before you judge or build from it)`);
   const once = withImageLines("fix the header", [SHOT]);
   assert.equal(withImageLines(once, [SHOT]), once, "a text that went through once gets no second line");
+});
+
+test("files on another box become copies on this box, fetched once, and a file whose copy fails gets no path", async () => {
+  const copies = join(dir, "copies");
+  const calls: string[] = [];
+  const logged: string[] = [];
+  const bytes = async (file: string) => {
+    calls.push(file);
+    if (file !== "c.png") throw new Error(`No uploaded file ${file}.`);
+    return Buffer.from(PNG, "base64");
+  };
+  const rows = await onThisBox([SHOT, AWAY], copies, bytes, line => logged.push(line));
+  assert.deepEqual(rows, [SHOT, { room: AWAY.room, post: "p3", where: "#mac", paths: [join(copies, "c.png")] }], "a row of this box stays as it is, and a row of another box loses its box and its paths there");
+  assert.deepEqual(readFileSync(join(copies, "c.png")), Buffer.from(PNG, "base64"));
+  assert.deepEqual(readdirSync(copies), ["c.png"], "no part file is left");
+  assert.deepEqual(calls, ["c.png", "gone.png"]);
+  assert.deepEqual(logged, ["the image gone.png of #mac p3 on us-metal02 was not copied to this box: No uploaded file gone.png."]);
+  assert.deepEqual((await onThisBox([AWAY], copies, bytes, () => {}))[0]!.paths, [join(copies, "c.png")]);
+  assert.deepEqual(calls, ["c.png", "gone.png", "gone.png"], "a copy that exists is not fetched again");
+  const line = withImageLines("fix the header", rows.slice(1));
+  assert.equal(line, `fix the header\n\nImage of his post p3 in #mac: ${join(copies, "c.png")} (open it with \`await attach_image(path)\` before you judge or build from it)`);
+  assert.equal(withImageLines("fix the header", await onThisBox([{ ...AWAY, paths: [AWAY.paths[1]!] }], copies, bytes, () => {})), "fix the header", "a post with no copy gets no line");
 });
 
 const ids = { work: "", comm: "" };
@@ -111,6 +146,10 @@ function workModel(messages: Message[]): ReturnType<typeof say> {
   const { text, answered } = turn(messages);
   if (text.includes("start the header job")) return answered ? say("job started") : cell(`await rlm.spawn("Owner's words, #dev p12 (mx22aaaa): \\"what is wrong with this screen?\\" Fix the header.", name="header")`);
   if (text.includes("start the census job")) return answered ? say("job started") : cell(`await rlm.spawn("Price the move of the census table.", name="census")`);
+  if (text.includes("start the root job")) return answered ? say("thread started") : cell(`await rlm.create_session("Owner's words, #dev p12 (mx22aaaa): \\"what is wrong with this screen?\\" Fix the header.", name="root header")`);
+  if (text.includes("start the plain root job")) return answered ? say("thread started") : cell(`await rlm.create_session("Price the move of the census table.", name="root census")`);
+  if (text.includes("start the mac job")) return answered ? say("job started") : cell(`await rlm.spawn("Owner's words, #mac p3: \\"match this mock\\" Build the page.", name="mock")`);
+  if (text.includes("start the mac root job")) return answered ? say("thread started") : cell(`await rlm.create_session("Owner's words, #mac p3: \\"match this mock\\" Review the page.", name="root mock")`);
   if (text.includes("report on #dev p12")) return answered ? say("reported") : send("The header in #dev p12 is fixed.", () => ids.comm);
   return say("ok");
 }
@@ -180,6 +219,51 @@ test("a comm thread's hand-over carries the paths of the images of the owner pos
     assert.deepEqual(asked.map(a => [a.thread, a.ids.length, a.text.slice(0, 13)]), [[ids.work, 0, "Owner's words"], [ids.work, 0, "Price the mov"]]);
     const report = await until("the report", async () => inputs(await rootEntries(threads, ids.comm)).find(input => input.data?.from === ids.work && input.text.includes("is fixed")));
     assert.ok(report.text.endsWith("The header in #dev p12 is fixed."), report.text);
+  } finally {
+    await threads.shutdown();
+  }
+});
+
+test("a thread rlm.create_session starts gets the line in its first input, and a thread on another box than the files gets a copy on its own box", async () => {
+  const threads = threadsIn("roots");
+  try {
+    ids.work = (await threads.create({ name: "designer" })).id;
+    ids.comm = "";
+    await threads.docPut(ids.work, "agent.ref", { agent: "ag_designer", dir: folder, role: "work" });
+    asked.length = 0;
+    fetched.length = 0;
+    for (const text of ["start the root job", "start the plain root job", "start the mac job", "start the mac root job"]) {
+      const { submission } = await threads.submit(ids.work, { text });
+      assert.equal((await threads.wait(ids.work, submission)).status, "done");
+    }
+    const first = async (name: string) => {
+      const row = await until(`the thread ${name}`, async () => threads.list().find(t => t.name === name));
+      return until(`the first input of ${name}`, async () => inputs(await rootEntries(threads, row.id))[0]);
+    };
+
+    // A root job: its first input is the brief with the line, sent by the thread that started it, and a brief that names no post goes as written.
+    const root = await first("root header");
+    assert.equal(root.text, `Owner's words, #dev p12 (mx22aaaa): "what is wrong with this screen?" Fix the header.\n\n${LINE}`);
+    assert.deepEqual(root.data, { from: ids.work, via: "rlm.create_session" });
+    assert.equal((await first("root census")).text, "Price the move of the census table.");
+
+    // A thread on another box than the files: the line names a copy beside this box's thread files, with the image's bytes.
+    const copy = join(copiesDir(threads.fileOf(ids.work)), "c.png");
+    const away = `Image of his post p3 in #mac: ${copy} (open it with \`await attach_image(path)\` before you judge or build from it)`;
+    const spawned = results(await rootEntries(threads, ids.work)).flatMap(r => (r.details as { conversationId?: number } | undefined)?.conversationId ?? []);
+    assert.equal(spawned.length, 1);
+    const brief = inputs(await until("the job's brief", async () => {
+      const entries = await rootEntries(threads, ids.work, spawned[0]!);
+      return entries.length ? entries : undefined;
+    }))[0]!.text;
+    assert.equal(brief, `[task from parent]\n\nOwner's words, #mac p3: "match this mock" Build the page.\n\n${away}`);
+    assert.equal((await first("root mock")).text, `Owner's words, #mac p3: "match this mock" Review the page.\n\n${away}`);
+    assert.ok(existsSync(copy), `${copy} is a file on this box`);
+    assert.deepEqual(readFileSync(copy), Buffer.from(PNG, "base64"));
+    for (const text of [brief, (await first("root mock")).text]) assert.ok(!text.includes("us-metal02") && !text.includes("/home/sieun/.pi/agent/chat/images"), text);
+    // The second text that names the post reads the copy the first made, and the file apps/chat has no bytes for is asked for each time.
+    assert.deepEqual(fetched, ["c.png", "gone.png", "gone.png"]);
+    assert.deepEqual(asked.map(a => [a.thread, a.ids.length]), [[ids.work, 0], [ids.work, 0], [ids.work, 0], [ids.work, 0]]);
   } finally {
     await threads.shutdown();
   }

@@ -1,10 +1,12 @@
 /**
  * The owner posts with images that a hand-over or a job brief names, with their files' paths (server/post-images.ts and
- * POST /api/threads/:id/post-images), which pi-host adds to the text as one line per post.
+ * POST /api/threads/:id/post-images), which pi-host adds to the text as one line per post, and one such file's bytes as base64
+ * (GET /api/threads/:id/post-image), which pi-host on another box copies to its own disk.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/post-images.test.ts
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { ImageRef } from "../../web/src/lib/api/types.ts";
 import type { RoomPost } from "../../server/agent-store.ts";
@@ -109,6 +111,13 @@ describe("POST /api/threads/:id/post-images", () => {
     const fromRun = await ask(comm, { text: "He asks what is wrong with a screen.", ids: [id(shot!)] });
     assert.deepEqual(fromRun.map(row => [row.room, row.post, row.where, row.paths.length, row.box]), [["dm_vent", shot!.id, "dm_vent", 1, undefined]]);
     assert.deepEqual(readFileSync(fromRun[0]!.paths[0]!), PNG, "the path is the uploaded file on this box");
+
+    // A thread on another box reads the file's bytes by the name its path ends in, as JSON the relay's chat proxy carries.
+    const file = basename(fromRun[0]!.paths[0]!);
+    const bytes = await s.send<{ file: string; data: string }>("GET", `/api/threads/${comm}/post-image?file=${file}`);
+    assert.deepEqual([bytes.status, bytes.body.file, Buffer.from(bytes.body.data, "base64")], [200, file, PNG]);
+    assert.equal((await s.send("GET", `/api/threads/${comm}/post-image?file=no-such.png`)).status, 404);
+    assert.equal((await s.send("GET", `/api/threads/${comm}/post-image?file=../chat.sqlite`)).status, 404, "only a file of the uploads folder");
 
     assert.deepEqual(await ask(comm, { text: "He asks about the footer.", ids: [id(bare!)] }), [], "a post with no image");
     assert.deepEqual((await ask(record.workThread, { text: `Owner's words, dm_vent/${shot!.id} (${id(shot!)}): "what is wrong with this screen?"`, ids: [] })).map(row => row.paths), [fromRun[0]!.paths]);

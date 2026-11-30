@@ -12,18 +12,68 @@
  * job get those of each post the text names. apps/chat finds the posts and their files (`POST /api/threads/:id/post-images`, apps/chat
  * `post-images.ts`). The line passes data and stops there: nothing checks that the file was opened, and a text goes out unchanged when
  * apps/chat gives no answer.
+ *
+ * The files sit on the chat server's box. A thread on another box, such as 5180 designer on the owner's Mac, cannot open that path, so
+ * pi-host there copies each file to its own disk first (`onThisBox`, `GET /api/threads/:id/post-image`) and the line names the copy. The
+ * bytes come as base64 in JSON, because that box reaches apps/chat through the agent relay's chat proxy, which carries a body as text
+ * (components/prime-relay/agents/chat-proxy.ts). Every thread of a box shares one folder of copies, `post-images` beside the thread files,
+ * so a post that a hand-over and a later job brief both name is one file with one path.
  */
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import type { ConversationId, Cursor, Harness } from "@earendil-works/pi-durable";
 
-/** One owner post with images, as apps/chat answers it: `where` reads `#<channel name>` or the room's id, and `box` is set when the files sit on another box than the thread. */
+/**
+ * One owner post with images, as apps/chat answers it: `where` reads `#<channel name>` or the room's id, and `box` is set when the paths
+ * are files on the chat server's box and the thread runs on another, so `onThisBox` copies them before a line names them.
+ */
 export interface PostImages { room: string; post: string; where: string; paths: string[]; box?: string }
 
-/** The line for one post's images. */
+/** Where a box keeps its copies of the owner's images from the chat server's box: `post-images` beside the thread files. */
+export const copiesDir = (threadFile: string): string => join(dirname(dirname(threadFile)), "post-images");
+
+/**
+ * The rows with each file of another box copied into `dir`: a path becomes `<dir>/<its file name>`, read with `bytes` unless that copy
+ * exists, since an upload's name is a fresh id and its bytes never change, and the row loses its `box`. A file whose copy fails drops out
+ * of its row with one `log` line, so no line ever names a path of another box.
+ */
+export async function onThisBox(rows: readonly PostImages[], dir: string, bytes: (file: string) => Promise<Buffer>, log: (line: string) => void): Promise<PostImages[]> {
+  const out: PostImages[] = [];
+  for (const { box, ...row } of rows) {
+    if (!box) {
+      out.push(row);
+      continue;
+    }
+    const paths: string[] = [];
+    for (const path of row.paths) {
+      const file = basename(path);
+      const copy = join(dir, file);
+      try {
+        if (!existsSync(copy)) {
+          const data = await bytes(file);
+          mkdirSync(dir, { recursive: true });
+          // Two threads can copy one file at once, so each writes its own part and renames it into place.
+          const part = `${copy}.${randomBytes(4).toString("hex")}.part`;
+          writeFileSync(part, data);
+          renameSync(part, copy);
+        }
+        paths.push(copy);
+      } catch (error) {
+        log(`the image ${file} of ${row.where} ${row.post} on ${box} was not copied to this box: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    out.push({ ...row, paths });
+  }
+  return out;
+}
+
+/** The line for one post's images, whose paths are files on the thread's box. */
 export function imageLine(row: PostImages): string {
   const one = row.paths.length === 1;
-  return `${one ? "Image" : "Images"} of his post ${row.post} in ${row.where}${row.box ? `, saved on ${row.box}` : ""}: ${row.paths.join(", ")} ` +
+  return `${one ? "Image" : "Images"} of his post ${row.post} in ${row.where}: ${row.paths.join(", ")} ` +
     `(open ${one ? "it" : "each"} with \`await attach_image(path)\` before you judge or build from it)`;
 }
 

@@ -57,7 +57,7 @@ import { childTitle } from "./job-title.ts";
 import { durableTool, loadPiExtension, type PiTool, type PiToolResult } from "./pi-extensions.ts";
 import { stopThreadUnits } from "./thread-units.ts";
 import { attachedPaths, noteOpened } from "./shots-opened.ts";
-import { turnInputs, withImageLines } from "./post-images.ts";
+import { copiesDir, onThisBox, turnInputs, withImageLines } from "./post-images.ts";
 import { piThreadHeader } from "./prime-roots.ts";
 import { bundledSkillsDir, primeResources } from "./prime-prompt.ts";
 import { CHILD_DROPS } from "./subagent.ts";
@@ -205,6 +205,18 @@ function described(known: Known): string {
   const where = known.root?.kind === "prime" ? `, a Prime session on ${known.root.box}` : known.root?.kind === "pi" ? ", a pi-host thread" : "";
   return `${known.member.name} (${known.member.id}${where})`;
 }
+
+/**
+ * What a walk's test agent (`AgentRef.test`) reads when its agent message names a root that is no test agent's thread; nothing is sent, and
+ * the error stays in its transcript. `threads.ts` refuses the send (`sendRoot`, `submitRoot`). In the 14 days to 11-30, 5 of the 1,427
+ * sends from test agents' threads on us-metal02 went to a real agent's thread, each from a test DM comm thread that handed its owner ask to
+ * "agent factory · DM", which answered (~/work/p477-common-designer/reach/count-14d.txt).
+ */
+export const testReach = (target: string): string =>
+  `Not sent: you are a walk's test agent, and a test agent's agent_message reaches only its own threads and other test agents' threads. ${target} is not a test agent's thread.`;
+
+/** The row a test agent's broadcast gets for the roots it left out. */
+export const TEST_BROADCAST = "Not sent to other threads: you are a walk's test agent, and a test agent's broadcast stays in its own thread. Name a thread of your own agent or of another test agent to reach it.";
 
 interface Start { kernel: Kernel; restarted: boolean; restore?: RestoreResult; skillErrors?: Record<string, string> }
 
@@ -1127,7 +1139,7 @@ export class DurableRlm {
     const kwargs = (payload.kwargs ?? {}) as Record<string, unknown>;
     const [provider, ...rest] = typeof kwargs.model === "string" ? kwargs.model.split("/") : [];
     const created = await slot.thread.createSession({
-      prompt: String(payload.prompt ?? ""), ...(typeof kwargs.name === "string" ? { name: kwargs.name } : {}),
+      prompt: await this.withPostImages(slot, String(payload.prompt ?? ""), "brief"), ...(typeof kwargs.name === "string" ? { name: kwargs.name } : {}),
       ...(provider && rest.length ? { model: { provider, modelId: rest.join("/") } } : {}),
       ...(typeof kwargs.thinking === "string" ? { thinking: kwargs.thinking } : {}),
       cwd: typeof kwargs.cwd === "string" ? kwargs.cwd : slot.thread.cwd,
@@ -1147,9 +1159,14 @@ export class DurableRlm {
       if (payload.target !== "all") throw new Error("positional agent_message.send targets are not supported; use receiver_role and receiver_name");
       if (payload.receiver_role != null || payload.receiver_name != null) throw new Error("agent_message.send broadcast cannot be combined with receiver_role/receiver_name");
       // A broadcast stays among pi-host's own agents, as a Prime root's reaches only the roots its own daemon runs.
-      const local = members.filter(m => m.item.root?.kind !== "prime");
+      const here = members.filter(m => m.item.root?.kind !== "prime");
+      // A test agent's broadcast stays in its own thread. Whose thread another root is stands only in that thread's file, us-metal02 listed
+      // 3,155 open threads on 11-30, and none of the 1,427 sends from test agents' threads in the 14 days before was a broadcast.
+      const walk = members.some(m => m.item.root) && (await threadAgent(this.harnessOf(slot.thread), context))?.test === true;
+      const local = walk ? here.filter(m => !m.item.root) : here;
       const settled = await Promise.allSettled(local.map(m => this.deliver(slot, self, m.relationship, m.item, text, mode)));
-      return { receipts: settled.map((r, i) => (r.status === "fulfilled" ? r.value : { target: local[i]!.item.member.id, error: r.reason instanceof Error ? r.reason.message : String(r.reason) })) };
+      const receipts = settled.map((r, i) => (r.status === "fulfilled" ? r.value : { target: local[i]!.item.member.id, error: r.reason instanceof Error ? r.reason.message : String(r.reason) }));
+      return { receipts: walk ? [...receipts, { target: "other threads", error: TEST_BROADCAST }] : receipts };
     }
     const role = payload.receiver_role;
     if (role !== "parent" && role !== "sibling" && role !== "child") throw new Error('agent_message.send receiver_role must be "parent", "sibling", or "child"');
@@ -1198,9 +1215,11 @@ export class DurableRlm {
   }
 
   /**
-   * `text` on its way down with the paths of the owner's images (`post-images.ts`): a job's brief or a message to a job (`brief`) gets a
-   * line for each owner post with images that it names, and a comm thread's message to another thread (`hand`) also gets one for each owner
-   * post that started its run. Any other sender's `hand` and a text apps/chat gives no post for go out as they are, as does one whose read failed.
+   * `text` on its way down with the paths of the owner's images (`post-images.ts`): a job's brief, the first input of a thread that
+   * `rlm.create_session` starts or a message to a job (`brief`) gets a line for each owner post with images that it names, and a comm
+   * thread's message to another thread (`hand`) also gets one for each owner post that started its run. Each path is a file on this box,
+   * because where the chat server runs on another box the files are copied here first. Any other sender's `hand` and a text apps/chat
+   * gives no post for go out as they are, as does one whose read failed.
    */
   private async withPostImages(slot: Slot, text: string, way: "brief" | "hand"): Promise<string> {
     try {
@@ -1209,7 +1228,8 @@ export class DurableRlm {
       if (way === "hand" && !comm) return text;
       const ids = comm ? await turnInputs(harness, ROOT_CONVERSATION_ID as ConversationId, context) : [];
       const chat = new ChatApp(this.options.chatUrl ?? process.env[CHAT_URL_ENV] ?? DEFAULT_CHAT_URL);
-      return withImageLines(text, await chat.postImages(slot.thread.id, { text, ids }));
+      const posts = await chat.postImages(slot.thread.id, { text, ids });
+      return withImageLines(text, await onThisBox(posts, copiesDir(slot.thread.file), file => chat.postImage(slot.thread.id, file), line => this.log(`${slot.session}: ${line}`)));
     } catch (error) {
       this.log(`${slot.session} sent a text without its posts' image paths: ${error instanceof Error ? error.message : String(error)}`);
       return text;

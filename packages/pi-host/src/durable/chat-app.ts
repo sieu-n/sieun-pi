@@ -150,6 +150,16 @@ export class ChatApp {
     return Array.isArray(body?.posts) ? body.posts as PostImages[] : [];
   }
 
+  /**
+   * The bytes of one image file a `postImages` path names, by its file name (`GET /api/threads/:id/post-image`), for the copy a thread on
+   * another box than the chat server opens (`post-images.ts` `onThisBox`).
+   */
+  async postImage(thread: string, file: string, signal?: AbortSignal): Promise<Buffer> {
+    const body = await this.call<{ data?: unknown }>("GET", this.thread(thread, `post-image?file=${encodeURIComponent(file)}`), undefined, signal);
+    if (typeof body?.data !== "string" || !body.data) throw new Error(`The chat server gave no bytes for ${file}.`);
+    return Buffer.from(body.data, "base64");
+  }
+
   /** This thread's agent's Later list with `state`, written as the agent reads it (`GET /api/threads/:id/later`). */
   async laterList(thread: string, state: "open" | "done", signal?: AbortSignal): Promise<{ text: string }> {
     const body = await this.call<{ text?: unknown }>("GET", this.thread(thread, `later?state=${state}`), undefined, signal);
