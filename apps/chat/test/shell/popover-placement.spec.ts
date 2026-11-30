@@ -122,13 +122,14 @@ for (const size of WINDOWS) {
 
 /**
  * A popover scales up from 0.97 where it sits. Until 11-30 its position was a `transform: translate()`, which the `scale` property shrinks
- * too, so each one also slid in from the window's top left by 3% of its offset, 30 px at x 900 (Popover.svelte). The enter animation runs
- * 180 ms, so the test slows it to 3 s and reads the box inside it and at its end.
+ * too, so each one also slid in from the window's top left by 3% of its offset, 30 px at x 900 (Popover.svelte). The test holds the enter animation
+ * at its first frame, reads the box there, ends the animation itself and reads the box again, so no read depends on the clock: with the
+ * animation slowed to 3 s, the first read came 2.9 s into it at box load 212 on 11-30 (~/work/p445-agents-reds/shell/popover-placement-2.log).
  */
 test("a menu and a picker near the window's right edge scale up in place", async ({ page }) => {
   const { room, post: id } = await channel(page);
   await open(page, 1, `/#/c/${room}`);
-  await page.addStyleTag({ content: ".popover.measured { animation-duration: 3s !important; }" });
+  await page.addStyleTag({ content: ".popover.measured { animation-play-state: paused !important; }" });
   const entered = async (inPopover: Locator) => {
     const popover = page.locator(".popover.measured").filter({ has: inPopover }).or(page.locator(".popover.measured").and(inPopover)).first();
     await expect(popover).toBeVisible();
@@ -138,10 +139,10 @@ test("a menu and a picker near the window's right edge scale up in place", async
         return { x: box.x + box.width / 2, y: box.y + box.height / 2, width: box.width };
       };
       const during = read();
-      await Promise.all(el.getAnimations().map((a) => a.finished));
+      for (const animation of el.getAnimations()) animation.finish();
       return { during, after: read() };
     });
-    expect(during.width, "the first box is read inside the animation").toBeLessThan(after.width - 1);
+    expect(during.width, "the first box is the animation's first frame").toBeLessThan(after.width - 1);
     expect(Math.abs(during.x - after.x)).toBeLessThan(2);
     expect(Math.abs(during.y - after.y)).toBeLessThan(2);
     return after;
