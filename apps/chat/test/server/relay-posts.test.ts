@@ -6,12 +6,12 @@
  */
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { firstModelAnswer, relayPosts, silentPosts } from "../../scripts/duties/relay-posts.ts";
+import { accountWait, firstModelAnswer, NO_ACCOUNT_ERRORS, relayPosts, silentPosts, SLOT_HANDLE_ID } from "../../scripts/duties/relay-posts.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "apps-chat-relay-posts-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -167,7 +167,7 @@ test("the first model answer after a delivery's input is read from the thread fi
   assert.equal(firstModelAnswer(join(quiet, "c-away.sqlite"), 1), undefined);
 });
 
-test("the helper counts the silent posts as no_first_reply_3min_24h, flags each, and counts the waits with no flag", () => {
+test("the helper counts the silent posts as no_first_reply_3min_24h, flags each, and flags no post whose model answered late", () => {
   const threads = join(quiet, "threads");
   mkdirSync(threads);
   const db = new DatabaseSync(join(threads, "c-vent.sqlite"));
@@ -179,10 +179,88 @@ test("the helper counts the silent posts as no_first_reply_3min_24h, flags each,
   db.close();
   const out = join(quiet, "out.json");
   execFileSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../../scripts/duties/relay-posts.ts"), "--data-dir", quiet, "--threads-dir", threads, "--hours", "1000000"], { env: { ...process.env, OUTPUT_FILE: out } });
-  const output = JSON.parse(readFileSync(out, "utf8")) as { metrics: Record<string, number>; flagged: { kind: string; sig: string; excerpt: string }[] };
+  const output = JSON.parse(readFileSync(out, "utf8")) as { metrics: Record<string, number>; lights: { label: string; value: unknown; color: string }[]; flagged: { kind: string; sig: string; excerpt: string }[] };
   const mine = output.flagged.filter(f => f.kind === "no_first_reply");
   assert.ok(mine.some(f => f.sig === "ch_quiet:p3:reply" && /first agent post 14\.0 min after his post, the agent's first model answer 0\.4 min after it/.test(f.excerpt)), JSON.stringify(mine));
   assert.ok(!mine.some(f => f.sig === "ch_quiet:p5:reply"), "a post that waited for the model is no finding");
   assert.equal(output.metrics.no_first_reply_3min_24h, mine.length);
-  assert.ok(output.metrics.waited_for_model_24h! >= 1 && output.metrics.owner_posts_24h! >= mine.length);
+  assert.ok(output.metrics.owner_posts_24h! >= mine.length);
+  assert.deepEqual([output.lights.at(-1)!.value, output.lights.at(-1)!.color], ["not measured", "amber"], "a thread file with no tasks to read gives no account wait, and none read is not measured");
+});
+
+/**
+ * Waits for a model account: on 11-30 his #1128-api-portal-v2-dev p151 got its first model answer after 52 min, all but 3 s of them a sleep
+ * of API portal's comm thread on pi-pool's account slot, and his p152 to p163 queued behind that sleep.
+ */
+const waits = mkdtempSync(join(tmpdir(), "apps-chat-account-wait-"));
+after(() => rmSync(waits, { recursive: true, force: true }));
+const SLOT_OPEN = "pi-pool: the account slot is open; the service is temporarily unavailable until the retry sends the request";
+const TURN_OPEN = "pi-pool: the working slot is open; the service is temporarily unavailable until the retry sends the request";
+const NO_TOKEN = "pi-pool: the token hook gave no token (lock_wait_timeout); the service is temporarily unavailable and the retry runs the hook again.";
+const START = NOW - 3 * HOUR;
+mkdirSync(join(waits, "threads"));
+const WAIT_THREAD = join(waits, "threads", "c-wait.sqlite");
+{
+  const db = new DatabaseSync(WAIT_THREAD);
+  db.exec(["entries", "submissions", "tasks"].map(table => `CREATE TABLE ${table} (id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL, record TEXT NOT NULL)`).join("; "));
+  const put = (table: string, id: number, record: unknown) => db.prepare(`INSERT INTO ${table} (id, conversation_id, record) VALUES (?, 1, ?)`).run(id, JSON.stringify(record));
+  /** One turn as pi-host records it: the input entry, its submission, one generation task, the error entries of that task and its answer. */
+  const turn = (id: number, at: number, errors: [afterMs: number, message: string][], answerAfterMs?: number, open?: Record<string, unknown>) => {
+    put("entries", id, { kind: "pi.user", model: [{ role: "user", timestamp: at }] });
+    put("submissions", id + 1, { type: "input", status: answerAfterMs === undefined ? "placed" : "done", entry: id });
+    put("tasks", id + 2, { kind: "pi.generation", startedAt: at + 1_000, ...(answerAfterMs === undefined ? {} : { endedAt: at + answerAfterMs + 2_000 }), state: open ?? { status: "terminal" } });
+    errors.forEach(([afterMs, message], index) => put("entries", id + 3 + index, { kind: "pi.assistant", byTaskId: id + 2, model: [{ role: "assistant", timestamp: at + afterMs, stopReason: "error", errorMessage: message }] }));
+    if (answerAfterMs !== undefined) put("entries", id + 3 + errors.length, { kind: "pi.assistant", byTaskId: id + 2, model: [{ role: "assistant", timestamp: at + answerAfterMs, stopReason: "toolUse" }] });
+  };
+  // Slept 20 min on the account slot, then answered.
+  turn(10, START, [[1_000 + 20 * MIN, SLOT_OPEN]], 20 * MIN + 3_000);
+  // Answered in 30 s.
+  turn(20, START + 30 * MIN, [], 30_000);
+  // Waited 5 min for a working slot of the box's turn queue, which is no account wait.
+  turn(30, START + 40 * MIN, [[1_000 + 5 * MIN, TURN_OPEN]], 5 * MIN + 3_000);
+  // The token hook gave no token 14 min into the sleep, and the slot opened 4 min later.
+  turn(40, START + 60 * MIN, [[1_000 + 14 * MIN, NO_TOKEN], [1_000 + 18 * MIN, SLOT_OPEN]], 18 * MIN + 3_000);
+  // Still asleep on the account slot, and a second post queued behind it 10 min ago.
+  turn(50, NOW - 25 * MIN, [], undefined, { status: "sleeping", checkpoint: { phase: "poll", handle: { id: SLOT_HANDLE_ID, data: { message: "waiting for an account slot" } } } });
+  put("submissions", 61, { type: "input", status: "queued" });
+  db.close();
+}
+
+test("a delivery's account wait is the time its conversation slept on pi-pool's account slot between his post and the first model answer", () => {
+  assert.deepEqual(accountWait(WAIT_THREAD, 11, START, NOW), { ms: 20 * MIN, waiting: false });
+  assert.deepEqual(accountWait(WAIT_THREAD, 21, START + 30 * MIN, NOW), { ms: 0, waiting: false }, "the turn that answered in 30 s, and the sleep that ended before his post");
+  assert.deepEqual(accountWait(WAIT_THREAD, 31, START + 40 * MIN, NOW), { ms: 0, waiting: false }, "a wait for a working slot");
+  assert.deepEqual(accountWait(WAIT_THREAD, 41, START + 60 * MIN, NOW), { ms: 18 * MIN, waiting: false }, "a token hook failure inside the sleep is the same wait");
+  assert.deepEqual(accountWait(WAIT_THREAD, 51, NOW - 25 * MIN, NOW), { ms: 25 * MIN - 1_000, waiting: true });
+  assert.deepEqual(accountWait(WAIT_THREAD, 61, NOW - 10 * MIN, NOW), { ms: 10 * MIN, waiting: true }, "a post queued behind a sleeping turn waits with it");
+  assert.equal(accountWait(WAIT_THREAD, 99, START, NOW), undefined);
+  assert.equal(accountWait(join(waits, "threads", "c-away.sqlite"), 11, START, NOW), undefined);
+});
+
+test("the helper counts his posts that waited over a minute for a model account, names the longest in one item, and counts none of a test room", () => {
+  mkdirSync(join(waits, "rooms"));
+  writeFileSync(join(waits, "agents.json"), readFileSync(join(dir, "agents.json")));
+  writeFileSync(join(waits, "rooms.json"), JSON.stringify({ v: 1, feed: {}, rooms: [room("ch_wait"), room("ch_walk", { test: true })] }));
+  const sent = (roomId: string, seq: number, at: number, submission: number) =>
+    said(roomId, seq, "owner", at, { deliveries: [{ target: "ag_vent", state: "delivered", attempts: 1, at, requestId: `d:${roomId}:p${seq}:ag_vent`, submission, thread: "c-wait" }] });
+  writeFileSync(join(waits, "rooms", "ch_wait.jsonl"), sent("ch_wait", 1, START, 11) + sent("ch_wait", 2, START + 30 * MIN, 21));
+  writeFileSync(join(waits, "rooms", "ch_walk.jsonl"), sent("ch_walk", 1, START, 11));
+  const out = join(waits, "out.json");
+  execFileSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../../scripts/duties/relay-posts.ts"), "--data-dir", waits, "--threads-dir", join(waits, "threads"), "--now", new Date(NOW).toISOString()],
+    { env: { ...process.env, OUTPUT_FILE: out } });
+  const output = JSON.parse(readFileSync(out, "utf8")) as { n: Record<string, number>; metrics: Record<string, number>; lights: { label: string; value: unknown; target: string; color: string }[]; flagged: { kind: string; room?: string; post?: string; excerpt: string }[] };
+  assert.equal(output.metrics.waited_for_account_1min_24h, 1, "the 20 min wait counts, the turn that answered in 30 s and the test room's post do not");
+  assert.equal(output.n.waited_for_account_1min_24h, 2);
+  assert.deepEqual(output.lights.at(-1), { label: "his posts that waited over a minute for a model account, 24 h", value: "1, longest 20.0 min", target: "at most 0", color: "red" });
+  const items = output.flagged.filter(f => f.kind === "account_wait");
+  assert.deepEqual(items.map(f => [f.room, f.post]), [["ch_wait", "p1"]]);
+  assert.match(items[0]!.excerpt, /^1 of his 2 posts waited over a minute for a model account\. The longest is #ch_wait p1 to vent, 20\.0 min: post 1\. .*tell devops guy/);
+  assert.equal(output.metrics.waited_for_model_24h, undefined);
+});
+
+const POOL_PROVIDER = join(import.meta.dirname, "../../../../packages/pi-pool/src/durable/pool-provider.ts");
+test("the helper's marks of an account wait are the texts pi-pool's provider writes", { skip: !existsSync(POOL_PROVIDER) && "a release folder holds no packages/pi-pool" }, () => {
+  const source = readFileSync(POOL_PROVIDER, "utf8");
+  assert.ok(source.includes(`SLOT_HANDLE_ID = "${SLOT_HANDLE_ID}"`), `pool-provider.ts no longer names the slot handle ${SLOT_HANDLE_ID}`);
+  for (const text of NO_ACCOUNT_ERRORS) assert.ok(source.includes(text), `pool-provider.ts no longer writes an error that starts "${text}"`);
 });
