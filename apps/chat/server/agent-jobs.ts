@@ -43,10 +43,17 @@ function treesOf(app: App): (thread: string) => { nodes: TreeNode[]; byId: Map<n
   };
 }
 
+/**
+ * A row as the server works it out: with the job it runs under and how deep it sits, which give its `under`. The list sends neither.
+ * No view reads them, and on 11-30 they were 368 KB of the 1.50 MB the 19 agents' lists came to, which the page keeps
+ * (~/work/p466-mac-memory/p466-fix-kept-answers/audit/agent-jobs.md).
+ */
+type JobRow = AgentJob & { parent: AgentId | null; depth: number };
+
 /** The rows of a registered agent: a root job thread under the agent or under the job it is filed under, and each job inside a thread at its depth there. */
-function agentRows(app: App, agent: AgentSummary, jobs: readonly AgentSummary[], dutyJobs: DutyJobs): AgentJob[] {
+function agentRows(app: App, agent: AgentSummary, jobs: readonly AgentSummary[], dutyJobs: DutyJobs): JobRow[] {
   const treeOf = treesOf(app);
-  return jobs.map((job): AgentJob => {
+  return jobs.map((job): JobRow => {
     const base = { id: job.id, name: job.name, status: job.status, createdAt: job.createdAt, archived: job.archived };
     if (job.conversation === 1) {
       const parent = job.parent?.id ?? agent.id;
@@ -60,13 +67,13 @@ function agentRows(app: App, agent: AgentSummary, jobs: readonly AgentSummary[],
 }
 
 /** A job's own rows: the conversations under it in its thread file, and the root job threads filed under it. */
-function jobRows(app: App, agent: AgentSummary, dutyJobs: DutyJobs): AgentJob[] {
+function jobRows(app: App, agent: AgentSummary, dutyJobs: DutyJobs): JobRow[] {
   const { id, thread, conversation } = agent;
   const nodes = app.threads.tree(thread);
   const below = (conv: number): number[] => nodes.filter(n => n.parent === conv).flatMap(n => [n.id, ...below(n.id)]);
   const children = new Set(below(conversation));
   const own = nodes.find(n => n.id === conversation)?.depth ?? 0;
-  const jobs: AgentJob[] = nodes.filter(n => children.has(n.id)).map(n => ({
+  const jobs: JobRow[] = nodes.filter(n => children.has(n.id)).map(n => ({
     id: conversationIdOf(thread, n.id), name: n.name, kind: "job" as const, status: app.threads.statusOfConversation(thread, n.id), createdAt: n.createdAt,
     parent: n.parent === null ? null : conversationIdOf(thread, n.parent), depth: n.depth - own, archived: app.threads.jobArchived(thread, n.id),
   }));
@@ -88,11 +95,11 @@ function jobRows(app: App, agent: AgentSummary, dutyJobs: DutyJobs): AgentJob[] 
 export interface AgentSwarm { list: AgentJobList; first: AgentJobsFirst; names: ReadonlyMap<AgentId, string>; threads: readonly string[] }
 
 /** The rows newest first, each below the first level with the name of the job it runs under, tagged by a hash of them all. */
-function swarmOf(rows: AgentJob[]): AgentSwarm {
+function swarmOf(rows: JobRow[]): AgentSwarm {
   rows.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
   const names = new Map<AgentId, string>(rows.map(job => [job.id, job.name]));
-  const jobs = rows.map(job => {
-    const under = job.depth > 1 && job.parent ? names.get(job.parent) : undefined;
+  const jobs = rows.map(({ parent, depth, ...job }): AgentJob => {
+    const under = depth > 1 && parent ? names.get(parent) : undefined;
     return under === undefined ? job : { ...job, under };
   });
   const list = { tag: createHash("sha1").update(JSON.stringify(jobs)).digest("hex").slice(0, 16), jobs };

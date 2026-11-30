@@ -50,8 +50,8 @@ test("an agent's Jobs tab, profile card and Agents card count the jobs /api/jobs
   }
   const harness = (await s.get<AgentJobList>(`/api/agents/${encodeURIComponent(agents.harness)}/jobs`)).jobs;
   const job = (name: string) => harness.find(j => j.name === name);
-  assert.deepEqual([job("relay move list")?.parent, job("relay move list")?.depth, job("relay move list")?.kind], [ids.cutover, 2, "job"], "a job inside a root job sits under it");
-  assert.deepEqual([job("relay port check")?.depth, job("relay port check")?.status, job("relay port check")?.under], [3, "working", "relay move list"]);
+  assert.deepEqual([job("relay move list")?.under, job("relay move list")?.kind], [harness.find(j => j.id === ids.cutover)?.name, "job"], "a job inside a root job sits under it");
+  assert.deepEqual([job("relay port check")?.status, job("relay port check")?.under], ["working", "relay move list"]);
   assert.equal(job("old pool notes")?.archived, true);
   assert.equal(job("pi cutover prep")?.kind, "root job");
 });

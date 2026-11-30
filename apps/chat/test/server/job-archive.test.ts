@@ -25,7 +25,7 @@ test("a job inside a thread archives and comes back, with the jobs under it", as
   const job = before.find(j => j.kind === "job" && j.id.startsWith(`${ids.harness}:`));
   assert.ok(job, "the fixture's harness thread has a job inside it");
   assert.equal(job.archived, false);
-  const under = before.filter(j => j.parent === job.id).map(j => j.id);
+  const under = before.filter(j => j.under === job.name).map(j => j.id);
 
   const res = await s.send("PATCH", `/api/c/${encodeURIComponent(job.id)}`, { archived: true });
   assert.equal(res.status, 200, JSON.stringify(res.body));

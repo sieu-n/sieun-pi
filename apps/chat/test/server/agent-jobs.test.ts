@@ -62,8 +62,13 @@ test("the list route lists the jobs /api/jobs lists for the agent, newest first,
   assert.deepEqual(jobs.map(job => job.id).sort(), all.map(job => job.id).sort());
   assert.deepEqual(jobs.map(job => job.createdAt), [...jobs.map(job => job.createdAt)].sort((a, b) => (b ?? 0) - (a ?? 0)));
   const byName = new Map(jobs.map(job => [job.name, job]));
-  assert.deepEqual([byName.get("sweep job 9")?.depth, byName.get("sweep job 9")?.under], [2, "sweep job 8"]);
-  assert.deepEqual([byName.get("sweep job 8")?.depth, byName.get("sweep job 8")?.under], [1, undefined]);
+  assert.equal(byName.get("sweep job 9")?.under, "sweep job 8");
+  assert.equal(byName.get("sweep job 8")?.under, undefined, "a job at the first level names no job above it");
+  // The page keeps every list it read, and no view reads a field beside these. `parent` and `depth` were 368 KB of the 1.50 MB the 19
+  // agents' lists came to on 11-30 (~/work/p466-mac-memory/p466-fix-kept-answers/audit/agent-jobs.md). If this fails, a row in
+  // server/agent-jobs.ts `swarmOf` gained a field: add it here only with the view that reads it.
+  const READ = new Set(["id", "name", "kind", "status", "createdAt", "archived", "under"]);
+  assert.deepEqual([...new Set(jobs.flatMap(job => Object.keys(job)))].filter(key => !READ.has(key)), []);
   assert.equal(byName.get("sweep job 100")?.status, "working");
 });
 

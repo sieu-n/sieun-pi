@@ -980,11 +980,11 @@ export type AgentPromptOutline = Omit<AgentPrompt, "kinds" | "texts"> & {
 };
 
 /**
- * One row of an agent's Jobs list. A root job thread sits at depth 1 under the agent, or under the job it is filed under; a job inside the
- * work thread sits at its depth there, and a job inside a root job thread one deeper, under that root job.
+ * One row of an agent's Jobs list. A root job thread sits at the first level under the agent, or under the job it is filed under; a job
+ * inside the work thread sits at its depth there, and a job inside a root job thread one deeper, under that root job.
  */
 export interface AgentJob {
-  id: AgentId; name: string; kind: "job" | "duty" | "root job"; status: RunStatus; createdAt: Ms | null; parent: AgentId | null; depth: number; archived: boolean;
+  id: AgentId; name: string; kind: "job" | "duty" | "root job"; status: RunStatus; createdAt: Ms | null; archived: boolean;
   /** For a job below the first level: the name of the job it runs under, which its row shows. */
   under?: string;
 }

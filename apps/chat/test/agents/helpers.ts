@@ -29,7 +29,7 @@ export async function listJobs(request: APIRequestContext): Promise<Agent[]> {
 }
 
 /** A row of an agent's Jobs list; the full type is `AgentJob` in web/src/lib/api/types.ts. */
-export interface JobRow { id: string; name: string; kind: "job" | "duty" | "root job"; status: Agent["status"]; createdAt: number | null; parent: string | null; depth: number; archived: boolean; under?: string }
+export interface JobRow { id: string; name: string; kind: "job" | "duty" | "root job"; status: Agent["status"]; createdAt: number | null; archived: boolean; under?: string }
 
 /** Every row of an agent's Jobs list, archived ones too, as its page reads them; its config carries only the list's first screen. */
 export async function jobsOf(request: APIRequestContext, agent: string): Promise<JobRow[]> {
