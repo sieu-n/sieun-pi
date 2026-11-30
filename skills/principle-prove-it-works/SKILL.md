@@ -27,4 +27,4 @@ Inspect the artifact the delegate produced, such as the git diff, the file conte
 
 ## Script the check
 
-Prefer a script that runs the same comparison again over a one-time look. Run it and keep its output where a reviewer can run it again. For a large port or migration that needs an audit trail, commit the artifact with the `show-me-your-work` skill. For other work, keep it visible and do not commit it.
+Prefer a script that runs the same comparison again over a one-time look. Run it and keep its output where a reviewer can run it again. For a large port or migration that needs an audit trail, commit the artifact with the decision log in `../poteto-mode/references/decision-log.md`. For other work, keep it visible and do not commit it.

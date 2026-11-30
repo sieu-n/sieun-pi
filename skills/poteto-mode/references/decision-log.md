@@ -1,9 +1,3 @@
----
-name: show-me-your-work
-description: "Keep a decision trail a reviewer can check after long, unattended, or multi-phase work. The trail is a TSV log with one row per decision: what, why, evidence, and result. Use for `show-me-your-work`, autonomous or multi-phase runs, or work a human reviews after stepping away."
-disable-model-invocation: true
----
-
 # Show me your work
 
 Keep one TSV decision log per run, so a reviewer can see what you decided, why, and on what evidence without reading the transcript.
@@ -29,7 +23,7 @@ ts	phase	decision	why	evidence	result
 
 ## Logging a row
 
-Append rows with `scripts/log.sh <logfile> <phase> <decision> <why> <evidence> <result>`. The script stamps `ts`, writes the header on first use, replaces tabs and newlines with spaces, and puts a single quote before any cell that starts with `=`, `+`, `-`, or `@` so a spreadsheet does not run it as a formula. If you append with `printf` instead, clean the same bytes yourself.
+Append rows with `bash "$POTETO_MODE_DIR/scripts/log.sh" <logfile> <phase> <decision> <why> <evidence> <result>`. The script stamps `ts`, writes the header on first use, replaces tabs and newlines with spaces, and puts a single quote before any cell that starts with `=`, `+`, `-`, or `@` so a spreadsheet does not run it as a formula. If you append with `printf` instead, clean the same bytes yourself.
 
 Write each row the way you would tell a teammate what you did, and follow the `unslop` skill. Log decision points and checkpoints: a fork chosen, a unit finished with its verification result, a pivot or revert with its trigger, a blocker, a gate fixed. In a loop, log one row per iteration. Skip trivial steps.
 
@@ -37,7 +31,7 @@ Write each row the way you would tell a teammate what you did, and follow the `u
 
 - One row holds one decision, and a decision that does not fit on one line is not clear yet.
 - The log is append-only, so a wrong call gets a new row that replaces it.
-- Evidence from committed scripts beats one-off checks, because a reviewer can run it again (see `../principle-encode-lessons-in-structure/SKILL.md`).
+- Evidence from committed scripts beats one-off checks, because a reviewer can run it again (see `$POTETO_SKILLS_DIR/principle-encode-lessons-in-structure/SKILL.md`).
 
 ## Where it lives
 

@@ -126,15 +126,6 @@
   ]
  },
  {
-  "id": "skill-principle-separate-before-serializing-shared-state",
-  "tool": "skill principle-separate-before-serializing-shared-state",
-  "probes": [
-   {
-    "path": "~/.prime/agent/skills/principle-separate-before-serializing-shared-state/SKILL.md"
-   }
-  ]
- },
- {
   "id": "skill-principle-sequence-verifiable-units",
   "tool": "skill principle-sequence-verifiable-units",
   "probes": [
@@ -158,15 +149,6 @@
   "probes": [
    {
     "path": "~/.prime/agent/skills/setup-pstack/SKILL.md"
-   }
-  ]
- },
- {
-  "id": "skill-show-me-your-work",
-  "tool": "skill show-me-your-work",
-  "probes": [
-   {
-    "path": "~/.prime/agent/skills/show-me-your-work/SKILL.md"
    }
   ]
  },

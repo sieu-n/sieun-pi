@@ -142,21 +142,6 @@
       "sha256": "a522488c9d4481e8bfcbe35cbf3838169c8e3801ee0738ae2859067684144579"
     },
     {
-      "path": "skills/show-me-your-work/SKILL.md",
-      "origin": "~/.prime/agent/skills/show-me-your-work/SKILL.md",
-      "sha256": "6842f635a626265577e86f1b563afb5c7f3bedaafd80f82d7c4f1ca730210c44"
-    },
-    {
-      "path": "skills/show-me-your-work/references/decision-log-template.tsv",
-      "origin": "~/.prime/agent/skills/show-me-your-work/references/decision-log-template.tsv",
-      "sha256": "6779378006a2f5225e8c06deb84f1d913fb532041ebbb6e50d94600bfe3f4b76"
-    },
-    {
-      "path": "skills/show-me-your-work/scripts/log.sh",
-      "origin": "~/.prime/agent/skills/show-me-your-work/scripts/log.sh",
-      "sha256": "1601bc18f9aba0af3f5d6375e4f2d5dc6102334d1bca935026c0e3547cdadbbf"
-    },
-    {
       "path": "skills/principle-build-the-lever/SKILL.md",
       "origin": "~/.prime/agent/skills/principle-build-the-lever/SKILL.md",
       "sha256": "3a0b02b1b890538810f27d00c525b2e677bb5d931f602fd7a774d5cd13b61c93"

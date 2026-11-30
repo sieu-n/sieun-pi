@@ -104,13 +104,6 @@
       "target": ".prime/agent/skills/principle-prove-it-works"
     },
     {
-      "id": "skill:principle-separate-before-serializing-shared-state",
-      "kind": "link",
-      "source": "skills/principle-separate-before-serializing-shared-state",
-      "scope": "home",
-      "target": ".prime/agent/skills/principle-separate-before-serializing-shared-state"
-    },
-    {
       "id": "skill:principle-sequence-verifiable-units",
       "kind": "link",
       "source": "skills/principle-sequence-verifiable-units",
@@ -130,13 +123,6 @@
       "source": "skills/setup-pstack",
       "scope": "home",
       "target": ".prime/agent/skills/setup-pstack"
-    },
-    {
-      "id": "skill:show-me-your-work",
-      "kind": "link",
-      "source": "skills/show-me-your-work",
-      "scope": "home",
-      "target": ".prime/agent/skills/show-me-your-work"
     },
     {
       "id": "skill:refine-harness",

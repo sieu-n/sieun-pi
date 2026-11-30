@@ -44,7 +44,7 @@ Start every multi-step task with a written checklist. Its first item is to read 
 - Run the no-comments skill over the diff before you commit.
 - Drive the real surface yourself. Use the aside-browser skill for anything in a browser and `bash(...)` for CLIs and TUIs.
 - Fix a broken skill in its own commit when you hit it, and keep going.
-- Keep a decision trail with the show-me-your-work skill for long, autonomous, or multi-phase work, or work the user will review later.
+- Keep a decision trail per `references/decision-log.md` for long, autonomous, or multi-phase work, or work the user will review later.
 
 ## Principles
 
@@ -56,7 +56,6 @@ Read the leaf skill in full for any principle you apply.
 | principle-model-the-domain | Logic holds state or branches a lot. Encode it in a state machine, typed model, table, or reducer. |
 | principle-boundary-discipline | You wire validation, errors, or adapters. Guard at system edges and trust internal types. |
 | typescript-best-practices | You design types or a signature in any typed language. Make illegal states unrepresentable and parse external data at edges. |
-| principle-separate-before-serializing-shared-state | Concurrent actors may write the same file, branch, or key. Remove the sharing first. |
 | principle-prove-it-works | You are about to call a task done. Check the real artifact, not a proxy. |
 | principle-fix-root-causes | You debug. Reproduce first and trace each symptom to its cause. |
 | principle-sequence-verifiable-units | Work has many steps. Cut it into small units that each end in a check. |
@@ -64,6 +63,7 @@ Read the leaf skill in full for any principle you apply.
 
 These rules have no leaf skill, because one line holds each of them.
 
+- When two actors may write the same file, branch, key or state object, give each actor its own file, key, branch or state directory and merge the results only where they are read. Two workers that each write their own field into one `state.json` still share it. Serialize with a lockfile, sequential phases, a single-writer actor or a compare-and-swap only when one shared target is a real requirement, and treat "we need a lock" as a sign to recheck the design.
 - When a command, lifecycle step or loop can crash, restart or retry, make it reach the same end state however often it runs. On start, reconcile what a prior run left: adopt live work, judge a lock stale by whether its PID still lives, and compare artifacts by content, not creation order. Ask what a second run in a row does and what a rerun does after a crash at each point, and add a reconcile step wherever the answer depends on leftover state.
 - When a new requirement lands on an old design, build what you would have built had it been there from day one, and carry the change through every type, doc and example.
 - When you weigh product, UX or scope, pick what the user sees over what is easy to build, and ship a few polished features before many rough ones.

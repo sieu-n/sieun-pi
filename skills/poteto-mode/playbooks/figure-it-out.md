@@ -20,7 +20,7 @@ Split the work into units that can each land alone. Put the riskiest unknown fir
 
 - Build the verification harness before the work, and capture the baseline from the pre-change state.
 - Run the architect skill for one-way-door design decisions, and skip it for mechanical work whose shape is already clear.
-- Fan out only across real seams, and give each worker its own branch or directory, per principle-separate-before-serializing-shared-state.
+- Fan out only across real seams, and give each worker its own branch or directory, per the shared-state rule in poteto-mode's Principles.
 - Write the phase list down, because it is what the human reviews.
 
 Add the designed steps to the checklist after Phase C and before Phase D. Run each step under the Phase C loop. Add a Phase D log row as each step lands.
@@ -37,7 +37,7 @@ Treat each unit as an experiment. State the hypothesis, make the smallest change
 
 #### Phase D: Keep the audit trail
 
-Log the run with the show-me-your-work skill. Commit the trail when the reviewer needs to see the evidence in the PR. Produce evidence with committed scripts so a reviewer can rerun them.
+Log the run in a decision log per `../references/decision-log.md`. Commit the trail when the reviewer needs to see the evidence in the PR. Produce evidence with committed scripts so a reviewer can rerun them.
 
 #### Phase E: Verify and hand back
 

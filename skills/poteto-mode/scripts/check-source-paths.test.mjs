@@ -58,7 +58,8 @@ test("documented source paths exist in the packaged layout", () => {
     "../setup-pstack/references/prime-agent-runtime.md",
     "../swarm/SKILL.md",
     "../why/SKILL.md",
-    "../show-me-your-work/SKILL.md",
+    "references/decision-log.md",
+    "scripts/log.sh",
   ]) {
     assert.ok(checked.has(resolve(skillDir, source)), `uncovered source: ${source}`);
   }

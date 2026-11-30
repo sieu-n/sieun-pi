@@ -27,7 +27,6 @@
   "poteto-agent": "poteto workflow",
   "architect": "poteto workflow",
   "swarm": "poteto workflow",
-  "show-me-your-work": "poteto workflow",
   "why": "poteto workflow",
   "setup-pstack": "poteto workflow",
   "typescript-best-practices": "poteto workflow",
@@ -39,7 +38,6 @@
   "principle-make-operations-idempotent": "poteto principles",
   "principle-model-the-domain": "poteto principles",
   "principle-prove-it-works": "poteto principles",
-  "principle-separate-before-serializing-shared-state": "poteto principles",
   "principle-sequence-verifiable-units": "poteto principles",
   "sw-factory": "board and jobs",
   "refine-harness": "board and jobs"
@@ -323,10 +321,6 @@
    "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/principle-prove-it-works",
    "sha256": "ae13d287984a5864312b6286899d4ee2b60f8272b5e5e8fcc586a7c3ea51020b"
   },
-  "principle-separate-before-serializing-shared-state": {
-   "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/principle-separate-before-serializing-shared-state",
-   "sha256": "05294b40448e927c5da1c7b6f5c6b9fed3744637e3833d2d948b9154a9dd00bb"
-  },
   "principle-sequence-verifiable-units": {
    "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/principle-sequence-verifiable-units",
    "sha256": "761390804ee36c32f5338d8db47ec54463d40ff96dbb296dfafabcd5f2593eec"
@@ -334,10 +328,6 @@
   "setup-pstack": {
    "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/setup-pstack",
    "sha256": "5acdc3db4f15f3e9b81fb56eab7f17cdccde1a11a40053ed7743f7467729c8a9"
-  },
-  "show-me-your-work": {
-   "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/show-me-your-work",
-   "sha256": "831e85ba3f84f38bf338cd03e6af050fea357752e25a825e334c99f59d7f2077"
   },
   "swarm": {
    "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/swarm",

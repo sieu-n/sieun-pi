@@ -55,7 +55,7 @@ bash -n worktree-audit.sh
 
 `bun run typecheck` covers `bootstrap.ts`, `orch`, and `watch-pr`, including compile-time assertions.
 The tests use temporary stores and Git repositories. Their GitHub and Graphite inputs are local fixtures.
-`bash -n skills/show-me-your-work/scripts/log.sh` checks the remaining shell script from the repository root.
+`bash -n skills/poteto-mode/scripts/log.sh` checks the remaining shell script from the repository root.
 
 `node_modules`, `.venv`, `dist`, and Python bytecode are gitignored.
 The Bun lockfile stays in source. Bun and uv caches can stay inside `.work` through `BUN_INSTALL_CACHE_DIR` and `UV_CACHE_DIR`.

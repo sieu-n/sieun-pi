@@ -548,7 +548,9 @@
       "upstream_path": "pstack/skills/principle-separate-before-serializing-shared-state/SKILL.md",
       "upstream_sha256": "05294b40448e927c5da1c7b6f5c6b9fed3744637e3833d2d948b9154a9dd00bb",
       "import_sha256": "5b14fd656441580061f760968c828f3f4ba034242d8fa06b544763efb25e89ee",
-      "unchanged_at_comparison": false
+      "unchanged_at_comparison": false,
+      "merged_into": "skills/poteto-mode/SKILL.md",
+      "merged_on": "2026-11-30"
     },
     {
       "path": "skills/principle-sequence-verifiable-units/SKILL.md",
@@ -569,21 +571,27 @@
       "upstream_path": "pstack/skills/show-me-your-work/SKILL.md",
       "upstream_sha256": "831e85ba3f84f38bf338cd03e6af050fea357752e25a825e334c99f59d7f2077",
       "import_sha256": "6842f635a626265577e86f1b563afb5c7f3bedaafd80f82d7c4f1ca730210c44",
-      "unchanged_at_comparison": false
+      "unchanged_at_comparison": false,
+      "merged_into": "skills/poteto-mode/references/decision-log.md",
+      "merged_on": "2026-11-30"
     },
     {
       "path": "skills/show-me-your-work/references/decision-log-template.tsv",
       "upstream_path": "pstack/skills/show-me-your-work/references/decision-log-template.tsv",
       "upstream_sha256": "6779378006a2f5225e8c06deb84f1d913fb532041ebbb6e50d94600bfe3f4b76",
       "import_sha256": "6779378006a2f5225e8c06deb84f1d913fb532041ebbb6e50d94600bfe3f4b76",
-      "unchanged_at_comparison": true
+      "unchanged_at_comparison": true,
+      "merged_into": "skills/poteto-mode/references/decision-log-template.tsv",
+      "merged_on": "2026-11-30"
     },
     {
       "path": "skills/show-me-your-work/scripts/log.sh",
       "upstream_path": "pstack/skills/show-me-your-work/scripts/log.sh",
       "upstream_sha256": "1601bc18f9aba0af3f5d6375e4f2d5dc6102334d1bca935026c0e3547cdadbbf",
       "import_sha256": "1601bc18f9aba0af3f5d6375e4f2d5dc6102334d1bca935026c0e3547cdadbbf",
-      "unchanged_at_comparison": true
+      "unchanged_at_comparison": true,
+      "merged_into": "skills/poteto-mode/scripts/log.sh",
+      "merged_on": "2026-11-30"
     },
     {
       "path": "skills/swarm/SKILL.md",
