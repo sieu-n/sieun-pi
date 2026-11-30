@@ -22,6 +22,7 @@ const OUTSIDE: Array<[route: string, file: string, marker: string]> = [
   ["GET /api/local-image", "server/http.ts", 'path === "/api/local-image" && req.method === "GET"'],
   ["GET /api/images/<thread>/<entry>/<index>", "server/http.ts", 'path.startsWith("/api/images/")'],
   ["GET /api/uploads/<file>", "server/http.ts", 'path.startsWith("/api/uploads/")'],
+  ["GET /api/unfurl/image", "server/http.ts", 'path === LINK_IMAGE_ROUTE && req.method === "GET"'],
   ["GET /api/c/:id/workspace", "server/wiki/workspaces.ts", 'req.method === "GET" && !verb'],
   ["POST /api/c/:id/workspace", "server/wiki/workspaces.ts", "WORKSPACE_ROUTE = /^\\/api\\/c\\/([^/]+)\\/workspace(?:\\/(events|close))?$/"],
   ["POST /api/c/:id/workspace/events", "server/wiki/workspaces.ts", "(events|close)"],
