@@ -257,12 +257,19 @@ export class Threads {
   }
 
   /**
-   * Whether the list leaves a thread out: one of a walk's test agent that is archived, with no change in `SPENT_TEST_MS`. The agent's
-   * record, rooms and posts stay, so its ids still read as a test agent's, and a page or walk that opens it reads the thread from pi-host.
+   * Whether the list leaves a thread out: one of a walk's test agent that is archived, with no change in `SPENT_TEST_MS`, or one of a test
+   * agent the chat dropped (spent-tests.ts), whatever its age. A page or walk that opens it reads the thread from pi-host. Each spent thread
+   * of an agent that still has its record goes in `spentThreads`, which the drop reads.
    */
   private spent(row: DurableThread): boolean {
-    return Date.now() - row.updatedAt > SPENT_TEST_MS && this.agentRecords?.store.spentTest(row.id) === true;
+    const store = this.agentRecords?.store;
+    if (store?.droppedThreads.has(row.id)) return true;
+    if (Date.now() - row.updatedAt <= SPENT_TEST_MS || store?.spentTest(row.id) !== true) return false;
+    this.spentThreads.add(row.id);
+    return true;
   }
+  /** The threads `spent` left out whose agent the chat has not dropped yet. */
+  readonly spentThreads = new Set<string>();
 
   /** One refresh at a time: while pi-host restarts, a read waits up to 30 s, and the 2 s poll must not stack more behind it. */
   poll(): Promise<void> {

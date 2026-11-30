@@ -17,7 +17,7 @@ const events = new Proxy({}, { get: () => () => {} }) as ThreadEvents;
 
 /** Agent records whose only answer is which threads belong to an archived test agent; every other call answers an empty list or nothing. */
 function records(spent: Set<string>): Threads["agentRecords"] {
-  const store = new Proxy({ spentTest: (thread: string) => spent.has(thread) }, {
+  const store = new Proxy({ spentTest: (thread: string) => spent.has(thread), droppedThreads: new Set<string>() }, {
     get: (target, name) => (name in target ? target[name as keyof typeof target] : () => undefined),
   });
   return new Proxy({ store }, { get: (target, name) => (name === "store" ? target.store : () => []) }) as unknown as Threads["agentRecords"];

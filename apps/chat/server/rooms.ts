@@ -25,7 +25,7 @@ import { namedPost, reactionsOf, repliedPost } from "./reactions.ts";
 import { doneOf, reopens } from "./thread-done.ts";
 import { pinnedSection, pinOf } from "./pins.ts";
 import { forwardPart, withForward } from "./forward.ts";
-import type { ForwardedPost } from "../web/src/lib/api/types.ts";
+import type { AgentId, ForwardedPost } from "../web/src/lib/api/types.ts";
 import { localImageSizes } from "./image-size.ts";
 import { readMark, type Store } from "./store.ts";
 import { OWNER, type Threads } from "./threads.ts";
@@ -419,6 +419,15 @@ export class Rooms {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     keepSeen(this.deps.state, "feed-seen-dm", this.seen, this.reading, this.again);
+  }
+
+  /** Forgets the feed marks of dropped test agents and the statuses of their DM rooms (spent-tests.ts). */
+  forgetDropped(agents: ReadonlySet<AgentId>, rooms: ReadonlySet<RoomId>): void {
+    for (const id of agents) this.seen.delete(id);
+    for (const room of rooms) {
+      this.statuses.delete(room);
+      this.commStatuses.delete(room);
+    }
   }
 
   /** After each thread list read: status changes go out, and each agent whose feed thread changed gets a feed read. */

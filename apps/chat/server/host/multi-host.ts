@@ -58,6 +58,8 @@ export class MultiHost implements Host {
   private readonly pages = new Map<string, BoxRows>();
   /** The box of the agent record that holds a thread, which the App sets once it has its records. */
   agentHost: (thread: string) => string | undefined = () => undefined;
+  /** Whether a thread is one of a dropped walk test agent's (spent-tests.ts), which the rows leave out; the App sets it with the records. */
+  dropped: (thread: string) => boolean = () => false;
 
   constructor(readonly self: string, boxes: Box[], dataDir: string, readonly selfInfo: BoxInfo, private readonly log: (line: string) => void = () => {}) {
     for (const box of boxes) this.boxes.set(box.box, box);
@@ -72,6 +74,21 @@ export class MultiHost implements Host {
   keep(kept: Kept): void {
     this.kept = kept;
     this.routes = (kept.read(ROUTES_FILE) as RoutesFile | undefined) ?? this.routes;
+  }
+
+  /** Forgets the routes and the kept rows of dropped walk test agents' threads (spent-tests.ts), and saves the routes. */
+  forget(threads: ReadonlySet<string>): void {
+    for (const thread of threads) delete this.routes.threads[thread];
+    for (const kept of this.pages.values()) {
+      let gone = false;
+      for (const thread of threads) if (kept.byId.delete(thread)) gone = true;
+      if (gone) kept.rows = kept.rows.filter(row => !threads.has(row.id));
+    }
+    for (const lists of Object.values(this.routes.rows)) {
+      if (lists.live?.some(row => threads.has(row.id))) lists.live = lists.live.filter(row => !threads.has(row.id));
+      if (lists.all?.some(row => threads.has(row.id))) lists.all = lists.all.filter(row => !threads.has(row.id));
+    }
+    this.save();
   }
 
   /** Every box, the chat's own first. */
@@ -180,7 +197,7 @@ export class MultiHost implements Host {
    * box does not know, such as one from before its pi-host restarted, gets every row with `full`, and so does a pi-host from before 11-24.
    */
   private async boxThreads(b: Box, opts: { archived?: boolean }): Promise<{ rows: DurableThread[]; touched: DurableThread[] }> {
-    const tag = (rows: DurableThread[]) => rows.map(row => ({ ...row, box: b.box }));
+    const tag = (rows: DurableThread[]) => rows.flatMap(row => (this.dropped(row.id) ? [] : [{ ...row, box: b.box }]));
     if (opts.archived !== undefined || !b.host.threadPage) {
       const rows = tag(await b.host.threads(opts));
       return { rows, touched: rows };

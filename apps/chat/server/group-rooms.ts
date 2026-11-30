@@ -178,6 +178,12 @@ export class GroupRooms {
     keepSeen(this.deps.state, "feed-seen-group", this.seen, this.reading, this.again);
   }
 
+  /** Forgets the feed marks of dropped test agents' comm threads and the statuses of dropped test rooms (spent-tests.ts). */
+  forgetDropped(rooms: ReadonlySet<RoomId>, threads: ReadonlySet<string>): void {
+    for (const thread of threads) this.seen.delete(thread);
+    for (const room of rooms) this.statuses.delete(room);
+  }
+
   // Rooms
 
   rows(): GroupRoom[] {

@@ -254,6 +254,13 @@ export class AgentStore {
   onPost: (post: RoomPost) => void = () => {};
   /** Hears each new post once, after `onPost`; the owner's notices read it (notices.ts). */
   onAppend: (post: RoomPost) => void = () => {};
+  /**
+   * The thread ids, and the agent and room ids, of the walk test agents the chat dropped (spent-tests.ts), read at the start. Each still
+   * reads as a test id (`isTest`, `hiddenThreads`), so nothing of a dropped agent shows in a list, a search or the sidebar while pi-host
+   * keeps its threads, and no new agent gets a dropped agent's id (`takenSlugs`).
+   */
+  droppedThreads = new Set<string>();
+  droppedIds = new Set<string>();
 
   constructor(readonly dir: string, readonly records: ChatRecords = ChatRecords.standalone(dir)) {
     this.agentsDoc = records.doc(AGENTS);
@@ -297,6 +304,39 @@ export class AgentStore {
   /** `test-sends.json`: the work-thread inputs that were a job's test send, which pi-history's search reads as the job's too. */
   saveTestSends(entries: { thread: string; entry: number; by: string; reason: string }[]): void {
     writeJson(join(this.dir, "test-sends.json"), { v: 1, entries });
+  }
+
+  /**
+   * Drops walk test agents for good (spent-tests.ts): the records `agents` with their aliases and DM feed cursors, the rooms `rooms` with
+   * their posts, and the comm feed cursors of `threads`, and keeps each id as dropped. It counts as a change of the rooms (`version`), not
+   * of the records (`agentsVersion`): no thread the list holds reads a dropped record, so no thread's summaries are built again. The
+   * records and rooms are saved once after the last drop of a run (`saveDrops`), since each save compares every record and room left.
+   */
+  drop(agents: ReadonlySet<AgentId>, rooms: ReadonlySet<RoomId>, threads: ReadonlySet<string>): void {
+    const file = this.agents;
+    file.agents = file.agents.filter(record => !agents.has(record.id));
+    for (const [thread, id] of Object.entries(file.aliases)) if (agents.has(id)) delete file.aliases[thread];
+    const roomsFile = this.rooms;
+    roomsFile.rooms = roomsFile.rooms.filter(row => !rooms.has(row.id));
+    for (const id of agents) delete roomsFile.feed[id];
+    if (roomsFile.commFeed) for (const thread of threads) delete roomsFile.commFeed[thread];
+    this.posts.drop([...rooms]);
+    for (const thread of threads) this.droppedThreads.add(thread);
+    for (const id of [...agents, ...rooms]) this.droppedIds.add(id);
+    this.version += 1;
+  }
+
+  /** Saves the records and rooms after the last drop of a run. */
+  saveDrops(): void {
+    this.agentsDoc.save();
+    this.saveRooms();
+  }
+
+  /** Every slug an agent has or a dropped agent had, so a new agent never gets a dropped agent's id, which reads as a test id. */
+  takenSlugs(): Set<string> {
+    const taken = new Set(this.agents.agents.map(record => record.slug));
+    for (const id of this.droppedIds) if (id.startsWith("ag_")) taken.add(id.slice("ag_".length));
+    return taken;
   }
 
   /** The agent a thread id or agent id belongs to: its work thread, a root job thread aliased to it, or one of its comm threads. */
@@ -409,26 +449,30 @@ export class AgentStore {
 
   /**
    * Whether an id belongs to a walk's test agent or test room: an agent id, any thread id of a test agent (work, job or comm thread, or a
-   * conversation `<thread>:<n>` in one), any agent's comm thread in a test room, a test agent's DM room, or a test channel or Solo room.
+   * conversation `<thread>:<n>` in one), any agent's comm thread in a test room, a test agent's DM room, or a test channel or Solo room,
+   * dropped ones too.
    */
   isTest(id: string): boolean {
     const { testRooms } = this.lookup();
     if (testRooms.has(id)) return true;
     const thread = /^(.*):\d+$/.exec(id)?.[1] ?? id;
+    if (this.droppedIds.has(id) || this.droppedThreads.has(thread)) return true;
     const comm = this.commOwner(thread);
     if (comm && testRooms.has(comm.room)) return true;
     return !!(this.agentOf(thread)?.test || this.agentByRoom(id)?.test);
   }
 
   /**
-   * The threads search leaves out unless it is scoped to one: every comm thread and every thread aliased to a walk's test agent. Built once
-   * per lookup: on 11-23 each search built it again, 1,012 threads and an `isTest` per alias, 1.3 ms of its handler.
+   * The threads search leaves out unless it is scoped to one: every comm thread, every thread aliased to a walk's test agent and every
+   * thread of a dropped one. Built once per lookup: on 11-23 each search built it again, 1,012 threads and an `isTest` per alias, 1.3 ms of
+   * its handler.
    */
   hiddenThreads(): readonly string[] {
     const index = this.lookup();
     return index.hidden ??= [
       ...index.agents.flatMap(record => Object.values(record.comm ?? {})),
       ...Object.keys(index.aliases).filter(thread => this.isTest(thread)),
+      ...this.droppedThreads,
     ];
   }
 

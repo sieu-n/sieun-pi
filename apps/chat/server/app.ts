@@ -86,6 +86,7 @@ import { isImage, isModelImage, uploadExtension, withFileNotes } from "./files.t
 import { namedImages, type PostImages } from "./post-images.ts";
 import { fileImageSize, imageSize, withSize } from "./image-size.ts";
 import { askNoticeOf, noticeOf, noticeReason } from "./notices.ts";
+import { readDropped, SpentTests } from "./spent-tests.ts";
 
 /** An image as a page from before 11-03 15:01Z sends it: its base64 bytes inline (see `App.uploaded`). */
 type LegacyImage = { data: string; mimeType: string };
@@ -147,6 +148,8 @@ export class App {
   readonly threads: Threads;
   /** Channels and Solo rooms. */
   readonly groups: GroupRooms;
+  /** Drops the walk test agents archived over `SPENT_TEST_MS` ago, a minute after the loops start and then hourly. */
+  readonly spentTests: SpentTests;
   readonly boards: Boards;
   readonly search: Search;
   readonly queues: QueueWatch;
@@ -230,6 +233,7 @@ export class App {
     this.ownerSettings = new OwnerSettingsStore(this.store, settings => this.broadcast({ type: "owner_settings", settings }));
     mkdirSync(this.store.imagePath(""), { recursive: true });
     this.agentStore = new AgentStore(config.dataDir, this.records);
+    readDropped(this.store, this.agentStore);
     part("agents and rooms");
     this.agents = new Agents(this.agentStore, this.store, host, config, log);
     part("agent records");
@@ -239,6 +243,7 @@ export class App {
       if (config.dbKinds?.includes(HOST_ROUTES_KIND.kind)) routing.keep(new KeptJson(this.chatDb, HOST_ROUTES_KIND, kind => this.move(kind)));
       for (const relay of routing.relays()) if (this.store.caches) relay.kept = this.store.caches;
       routing.agentHost = thread => this.agents.record(thread)?.host;
+      routing.dropped = thread => this.agentStore.droppedThreads.has(thread);
       this.agents.link = box => routing.link(box);
     }
     this.folders = new AgentFolders(record => ({ agentsDir: this.agents.agentsDirOf(record), ...(routing && record.host !== config.box ? { files: this.boxFiles(record.host) } : {}) }));
@@ -367,6 +372,17 @@ export class App {
     this.threads.groupSummaries = () => this.groups.summaries(row => !this.agentStore.isTest(row.id));
     this.threads.roomsOf = agent => this.groups.memberRooms(agent).map(row => row.id);
     this.threads.pendingWakes = () => wakes.list().map(({ wake }) => wake.session);
+    this.spentTests = new SpentTests({
+      store: this.agentStore, state: this.store, threads: this.threads, log,
+      forget: [
+        drop => this.agents.forgetDropped(drop.records, drop.threads),
+        drop => this.routing?.forget(drop.threads),
+        drop => {
+          this.rooms.forgetDropped(drop.agents, drop.rooms);
+          this.groups.forgetDropped(drop.rooms, drop.threads);
+        },
+      ],
+    });
     part("rooms, later and wakes");
     const inDb = (kind: JsonKind) => config.dbKinds?.includes(kind.kind) === true;
     this.boards = new Boards(host, this.store, this.threads, this.agents, {
@@ -501,6 +517,7 @@ export class App {
     this.outbox.start();
     this.laterDue.arm();
     this.storeUsage?.start();
+    this.spentTests.start();
     this.usageAnswers.start();
     if (this.routing) this.aboutStop ??= watchAbout(this.routing, this.config.dataDir);
     if (this.config.meili) void this.searchEngine.refresh().catch(error => this.log(`search: ${String(error)}`));
@@ -530,6 +547,7 @@ export class App {
     this.boards.stop();
     this.outbox.stop();
     this.laterDue.stop();
+    this.spentTests.stop();
     this.queues.stop();
     clearTimeout(this.sidebarTimer);
     this.aboutStop?.();

@@ -353,7 +353,7 @@ export class Agents {
   add(thread: DurableThread, agentsDir?: string, test = false): AgentRecord {
     const known = this.ofWorkThread(thread.id);
     if (known) return known;
-    const slug = freeSlug(thread.name || "agent", new Set(this.store.agents.agents.map(a => a.slug)));
+    const slug = freeSlug(thread.name || "agent", this.store.takenSlugs());
     const record: AgentRecord = {
       id: `ag_${slug}`, slug, name: thread.name || slug, room: `dm_${slug}`, workThread: thread.id, host: thread.box ?? this.config.box,
       ...(thread.box && thread.box !== this.config.box && agentsDir ? { agentsDir } : {}), home: thread.cwd, createdAt: thread.createdAt, archived: thread.archived, ...(test ? { test: true as const } : {}),
@@ -542,7 +542,22 @@ export class Agents {
    */
   private readonly archivedTests = new Set<AgentRecord>();
 
+  /**
+   * Forgets dropped test agents (spent-tests.ts) and saves the agent refs once. Each thread list read removed their folders already
+   * (`follow`), so none is looked for again: an existsSync per record took 10 to 30 ms per 200 records on a copy of the live data.
+   */
+  forgetDropped(records: readonly AgentRecord[], threads: ReadonlySet<string>): void {
+    for (const record of records) this.archivedTests.delete(record);
+    for (const thread of threads) {
+      if (this.refs.delete(thread)) this.refsChanged = true;
+      this.starters.delete(thread);
+      for (const failing of this.refFailures.values()) failing.delete(thread);
+    }
+    this.keepRefs();
+  }
+
   /** Removes a test agent's folder under this box's agents dir, where the wiki mount reads it. */
+
   private dropTestFolder(record: AgentRecord): void {
     const dir = join(this.config.agentsDir, record.slug);
     if (!record.slug || dirname(dir) !== this.config.agentsDir || !existsSync(dir)) return;

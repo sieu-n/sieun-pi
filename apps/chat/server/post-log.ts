@@ -16,7 +16,7 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { ImageRef } from "../web/src/lib/api/types.ts";
 import type { RoomId, RoomPost } from "./agent-store.ts";
 import type { ChatDb } from "./chat-db.ts";
-import { appendLater, readLatest, written } from "./disk.ts";
+import { appendLater, readLatest, replaceLater, written } from "./disk.ts";
 import { fileImageSize, withSize } from "./image-size.ts";
 import type { JsonKind, JsonMove } from "./json-move.ts";
 
@@ -101,6 +101,8 @@ export interface Posts {
   save(post: RoomPost, patch: Partial<RoomPost>): void;
   /** Settles once every post and change of the room written so far is stored. */
   written(room: RoomId): Promise<void>;
+  /** Deletes the posts of each room, for dropped test rooms (spent-tests.ts). */
+  drop(rooms: readonly RoomId[]): void;
 }
 
 /** The size of an upload a post names, from its file's header, for a post from before its upload's size was kept. */
@@ -142,6 +144,13 @@ export class JsonPostLog implements Posts {
 
   written(room: RoomId): Promise<void> {
     return written(this.logFile(room));
+  }
+
+  drop(rooms: readonly RoomId[]): void {
+    for (const room of rooms) {
+      this.rooms.delete(room);
+      replaceLater(this.logFile(room), "");
+    }
   }
 
   private logFile(room: RoomId): string {
@@ -202,6 +211,22 @@ export class PostLog implements Posts {
   /** Settles once every post and change of the room written so far is committed. */
   written(room: RoomId): Promise<void> {
     return this.last.get(logName(room)) ?? Promise.resolve();
+  }
+
+  /**
+   * Deletes the rooms' rows in one write. The week of JSON exports keeps their logs: an export of 3,300 dropped rooms at once would hold the
+   * loop, and only a rollback to a release from before the move reads them.
+   */
+  drop(rooms: readonly RoomId[]): void {
+    if (!rooms.length) return;
+    const names = rooms.map(logName);
+    for (const name of names) this.rooms.delete(name);
+    const done = this.chat.write(names.map(name => ({ sql: "DELETE FROM posts WHERE room = ?", params: [name] })), "room drop");
+    if (this.options.sync) this.chat.flushSync();
+    for (const name of names) this.last.set(name, done);
+    void done.then(() => {
+      for (const name of names) if (this.last.get(name) === done) this.last.delete(name);
+    });
   }
 
   private write(name: string, stmt: { sql: string; params: (string | number)[] }, label: string): void {
