@@ -4,7 +4,7 @@ import { autoSnsAgentDir, readLedger, repoCites } from "../src/correction-cites.
 
 /**
  * `node --import tsx scripts/correction-cites.ts`: counts the correction ids sieun-pi and auto-sns-agent cite, and prints each cite whose id
- * resolves to no record in the ledger (CORRECTIONS_LEDGER, default the chat's corrections.json). test/correction-cites.test.ts fails on any.
+ * resolves to no record in the ledger (CORRECTIONS_LEDGER, default the chat's corrections.json). test-live/corrections-ledger.test.ts fails on any.
  */
 const ledger = readLedger();
 const top = Math.max(...ledger.corrections.map(entry => Number(entry.id.slice(1))));

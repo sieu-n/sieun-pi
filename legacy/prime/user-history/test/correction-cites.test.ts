@@ -1,12 +1,10 @@
 // p467 (the owner's p268, "is there any slop?") planned a merge of 58 corrections into 34 kept ones. A merge deleted the folded record, so
 // 438 cites in sieun-pi and 544 in auto-sns-agent, such as "(c47)" in the global rules file, would have named no record. A folded id now
-// resolves to its kept record through mergedFrom, and the live check fails on any cite that resolves to nothing.
+// resolves to its kept record through mergedFrom, and test-live/corrections-ledger.test.ts fails on any cite that resolves to nothing.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
 import { test } from "node:test";
-import { applyCorrection, commLedgerPrompt, correctionNumber, jobLedgerPrompt, ledgerTop, parseCorrectionCall, resolveCorrection, type Correction, type Ledger } from "../src/chat-corrections.ts";
-import { autoSnsAgentDir, citesInLine, ledgerPath, readLedger, repoCites } from "../src/correction-cites.ts";
+import { applyCorrection, commLedgerPrompt, jobLedgerPrompt, parseCorrectionCall, resolveCorrection, type Correction, type Ledger } from "../src/chat-corrections.ts";
+import { citesInLine } from "../src/correction-cites.ts";
 
 const CHAT = { id: "chat", name: "chat" };
 const AT = "2026-11-30T10:00:00.000Z";
@@ -31,17 +29,4 @@ test("a folded id resolves to its kept record, and a fix or a job's block that n
   assert.equal(resolveCorrection(ledger, "c900")?.rule, "Rule c900, reworded.");
   assert.match(jobLedgerPrompt(ledger), /^- c900 Rule c900, reworded\.$/m, "c47 is a job rule, so its kept record prints in a job's block");
   assert.match(commLedgerPrompt(ledger), /^- c900 /m);
-});
-
-test("every correction id cited in sieun-pi and auto-sns-agent resolves to a record of the live ledger", () => {
-  const path = ledgerPath();
-  assert.ok(existsSync(path), `No ledger at ${path}. prime-sync writes it from sieu-n/prime-shared-state each minute; set CORRECTIONS_LEDGER to another copy.`);
-  const ledger = readLedger(path);
-  const top = ledgerTop(ledger);
-  for (const dir of [resolve(import.meta.dirname, "../../../.."), autoSnsAgentDir()]) {
-    assert.ok(existsSync(dir), `No checkout at ${dir}; set AUTO_SNS_AGENT_DIR.`);
-    // Ids above the newest record are test fixtures such as c900, which no text cites as a rule.
-    const dead = repoCites(dir).filter(cite => correctionNumber(cite.id) <= top && !resolveCorrection(ledger, cite.id));
-    assert.deepEqual(dead.map(cite => `${cite.file}:${cite.line} ${cite.id}`), [], `cites in ${dir} that resolve to no record in ${path}`);
-  }
 });

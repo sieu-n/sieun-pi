@@ -3,9 +3,10 @@ import { commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, resolveCorrection, the
 
 /**
  * What a thread reads of the ledger, so a merge or a retire cannot drop a rule it reads with nobody told: the ids each block prints, and for
- * each one the key words of its theme. test/printed-corrections.test.ts holds the list printed on 11-30 in fixtures/printed-corrections.json
- * and checks that each record in it still prints, or that the kept record it was folded into prints in the same block and holds at least
- * half of its key words in its rule or theme. Regenerate the list with `node --import tsx scripts/printed-corrections.ts --write` when the owner retires a rule.
+ * each one the key words of its theme. test-live/corrections-ledger.test.ts reads the list printed on 11-30 from
+ * test/fixtures/printed-corrections.json and checks that each record in it still prints, or that the kept record it was folded into prints
+ * in the same block and holds at least half of its key words in its rule or theme. When the owner retires a rule, regenerate the list with
+ * `node --import tsx scripts/printed-corrections.ts --write`.
  */
 export const BLOCKS = ["work", "comm", "job"] as const;
 export type Block = (typeof BLOCKS)[number];

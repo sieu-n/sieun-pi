@@ -58,6 +58,8 @@ try {
   if (existsSync(primeBin) && existsSync(join(process.env.HOME ?? "", ".prime/agent/extensions"))) run(process.execPath, ["scripts/check-extension-tools.mjs"]);
   else console.log("\nSkipped scripts/check-extension-tools.mjs: this box has no prime-agent binary or ~/.prime/agent/extensions.");
   run("npm", ["test"], join(root, "legacy/prime/user-history"));
+  // The live corrections ledger and auto-sns-agent checkout of this box; a chat release runs test/ only, with neither (test-live/).
+  run("npm", ["run", "test:live"], join(root, "legacy/prime/user-history"));
   run("npm", ["run", "typecheck"], join(root, "legacy/prime/user-history"));
   const poteto = join(root, "skills/poteto-mode/scripts");
   run(process.execPath, ["--test", "check-source-paths.test.mjs"], poteto);

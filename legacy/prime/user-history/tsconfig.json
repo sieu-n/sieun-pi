@@ -24,6 +24,7 @@
     "src/**/*.svelte",
     "extension/**/*.ts",
     "test/**/*.ts",
+    "test-live/**/*.ts",
     "scripts/**/*.ts"
   ]
 }
