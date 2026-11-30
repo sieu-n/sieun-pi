@@ -52,6 +52,8 @@ describe("RelayHost", () => {
     client.onLink(link => links.push(link.state));
     client.start();
     await until(async () => client.state().state, state => state === "up");
+    // The link reads up as soon as the client wrote its welcome, and the relay reads that frame a loop turn later.
+    await until(async () => relay.welcomes, sent => sent.length > 0);
     assert.deepEqual(relay.welcomes, [7]);
     assert.deepEqual(links, ["up"]);
     assert.equal(client.info?.home, "/Users/test");
@@ -480,6 +482,8 @@ describe("agents on another box", () => {
       assert.equal(waits.mock.callCount(), 1, "one failed try, then a wait for the link instead of a try each tick");
       s.relay.down = false;
       await until(async () => inputs(s.relay.host, agent.thread).filter(e => textOf(e).includes("[check-in] ")).length, n => n === 1);
+      // The Mac holds the report before the submit's answer is back on this side, and only then is the job marked.
+      await until(async () => (boards.dutyFile(agent.id).checkIn!.job as { reported?: boolean }).reported, reported => reported === true);
       assert.equal((boards.dutyFile(agent.id).checkIn!.job as { reported?: boolean }).reported, true);
     } finally {
       waits.mock.restore();
