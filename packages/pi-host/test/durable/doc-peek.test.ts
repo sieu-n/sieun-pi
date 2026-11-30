@@ -8,12 +8,12 @@ import { strict as assert } from "node:assert";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fauxProvider } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { DurableThreads } from "../../src/durable/threads.ts";
+import { loopHold } from "../loop-hold.ts";
 import { MODEL } from "./crash-scenario.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "pi-host-doc-peek-"));
@@ -71,23 +71,15 @@ test("a doc read of a closed thread waits for another connection's write lock of
     await threads.closeThread(id, "test");
     const holder = new DatabaseSync(threads.fileOf(id));
     holder.exec("BEGIN IMMEDIATE");
-    let longest = 0;
-    let last = performance.now();
-    const probe = setInterval(() => {
-      const now = performance.now();
-      longest = Math.max(longest, now - last);
-      last = now;
-    }, 10);
     const release = setTimeout(() => holder.exec("ROLLBACK"), 1000);
     try {
-      assert.deepEqual(await threads.docGet(id, "agent.ref"), ref("ag_locked"));
+      const { value, heldMs, lateMs } = await loopHold(() => threads.docGet(id, "agent.ref"));
+      assert.deepEqual(value, ref("ag_locked"));
+      assert.ok(heldMs < 240, `the read held the loop ${Math.round(heldMs)} ms (a 10 ms timer ran ${Math.round(lateMs)} ms late)`);
     } finally {
-      clearInterval(probe);
       clearTimeout(release);
       holder.close();
     }
-    // On the loop the read stood until the lock went, 1 s; the 250 ms bound leaves room for a test run that loads the box.
-    assert.ok(longest < 250, `the loop stood ${Math.round(longest)} ms behind the read`);
     assert.equal(await threads.observe(id), undefined);
   } finally {
     await threads.shutdown();
