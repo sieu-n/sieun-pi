@@ -40,7 +40,7 @@ import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty
  *   24 h before the allowlist shipped held 1,335 such prod calls and 13,453 on staging, claude-opus-5 and gpt-6-sol most of them. Until 10-28
  *   this slot was vent_model_refused_callers, which counted only callers Vent refused, so a refused call reads here as one of these calls.
  *   A name built from an allowed model with more words after it, such as the gpt-6-luna-nope of a knob test on 11-08, names no model and
- *   does not count.
+ *   does not count. The light also counts each model staging CLIProxy's /v1/models lists as a newer version of an allowed tier (newerModels).
  * - vent_console_slow_reads_24h: how many of the 17 reads the prod Vent console runs cost 1 core-second or more on prod ClickHouse. vent-console-cost.py
  *   beside this file builds them with vent.telemetry.read and vent.console.health from apps/vent/src at origin/main, the build prod runs, runs each once
  *   through Grafana with a log_comment tag and reads its CPU from otel.query_cost. Until release 21 (10-25) prod's console decoded the whole
@@ -104,8 +104,8 @@ export interface VersionSpan { env: string; first: number; last: number }
 export interface KeyRefusal { source: string; calls: number; last: number; integrations: string[] }
 /** LLM calls on one Vent tier in 24 h for one caller, operation and model, and how many of them Vent refused as vent_model_not_allowed. */
 export interface ModelCalls { env: string; caller: string; operation: string; model: string; calls: number; refused: number; last: number }
-/** The models Vent allows (ALLOWED_MODELS in Vent's tables) and the LLM calls of both tiers in 24 h. */
-export interface ModelReads { allowed: readonly string[]; rows: ModelCalls[] }
+/** The models Vent allows (ALLOWED_MODELS in Vent's tables), the models staging CLIProxy lists and the LLM calls of both tiers in 24 h. */
+export interface ModelReads { allowed: readonly string[]; listed: readonly string[]; rows: ModelCalls[] }
 /** One read the prod Vent console runs and what one run of it cost on prod ClickHouse, null when otel.query_cost had no row for it. */
 export interface ConsoleRead { name: string; cpu_s: number | null; read_rows: number | null }
 /** One prod caller and integration pair: its calls in the last 24 h and in each of the 7 windows of 24 h before it, newest first. */
@@ -163,6 +163,32 @@ export function oldModelCalls(reads: ModelReads): ModelCalls[] {
     .filter(row => row.calls > 0);
 }
 
+/** A model id's tier and version: gpt-6.1-sol is tier gpt-sol at 6.1, claude-fable-5-2 is claude-fable at 5.2, and a dated or other id is null. */
+export function tierModel(model: string): { tier: string; version: [number, number] } | null {
+  const gpt = /^(gpt(?:-image)?)-(\d+)(?:\.(\d+))?-([a-z]+)$/.exec(model);
+  if (gpt) return { tier: `${gpt[1]}-${gpt[4]}`, version: [Number(gpt[2]), Number(gpt[3] ?? 0)] };
+  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/.exec(model);
+  if (claude) return { tier: `claude-${claude[1]}`, version: [Number(claude[2]), Number(claude[3] ?? 0)] };
+  return null;
+}
+
+const newerVersion = (a: [number, number], b: [number, number]) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+
+/** The listed models that are a newer version of an allowed model's tier, each with the allowed model it beats. A tier with no allowed model is left out. */
+export function newerModels(allowed: readonly string[], listed: readonly string[]): { model: string; allowed: string }[] {
+  const newest = new Map<string, { model: string; version: [number, number] }>();
+  for (const model of allowed) {
+    const parsed = tierModel(model);
+    const held = parsed && newest.get(parsed.tier);
+    if (parsed && (!held || newerVersion(parsed.version, held.version))) newest.set(parsed.tier, { model, version: parsed.version });
+  }
+  return [...new Set(listed)].sort().flatMap(model => {
+    const parsed = tierModel(model);
+    const held = parsed && newest.get(parsed.tier);
+    return parsed && held && newerVersion(parsed.version, held.version) ? [{ model, allowed: held.model }] : [];
+  });
+}
+
 const median = (values: number[]) => {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
@@ -212,7 +238,7 @@ export function integrationLights(metrics: Record<string, number>, n: Record<str
   return [
     light("prod call success, 24 h", read("vent_success_24h_pct"), ">=", SUCCESS_TARGET_PCT, "%", n.vent_success_24h_pct),
     light("integration lights on the prod console", read("red_integrations_prod"), "<=", 0, " red", n.red_integrations_prod),
-    light("calls on an older model, 24 h", read("old_model_calls_24h"), "<=", 0, " calls", n.old_model_calls_24h),
+    light("calls on an older model and newer models Vent refuses, 24 h", read("old_model_calls_24h"), "<=", 0, "", n.old_model_calls_24h),
     light("caller pairs at 5x their usual calls, 24 h", read("vent_call_jumps"), "<=", 0, " pairs", n.vent_call_jumps),
   ];
 }
@@ -274,11 +300,17 @@ export function integrationMetrics(reads: IntegrationReads, at: number): VentInt
     metrics.old_model_calls_24h = UNMEASURED;
   } else {
     const old = oldModelCalls(reads.models).sort((a, b) => b.calls - a.calls);
-    metrics.old_model_calls_24h = old.reduce((sum, row) => sum + row.calls, 0);
-    n.old_model_calls_24h = reads.models.rows.reduce((sum, row) => sum + row.calls, 0);
+    const newer = newerModels(reads.models.allowed, reads.models.listed);
+    metrics.newer_models_not_allowed = newer.length;
+    metrics.old_model_calls_24h = old.reduce((sum, row) => sum + row.calls, 0) + newer.length;
+    n.old_model_calls_24h = reads.models.rows.reduce((sum, row) => sum + row.calls, 0) + reads.models.listed.length;
     for (const env of ["production", "staging"]) metrics[`old_model_calls_${env === "production" ? "prod" : env}_24h`] = old.filter(row => row.env === env).reduce((sum, row) => sum + row.calls, 0);
-    if (old.length) lastEventAt.old_model_calls_24h = Math.max(...old.map(row => row.last));
-    for (const row of old.slice(0, ITEMS)) {
+    if (newer.length) lastEventAt.old_model_calls_24h = at;
+    else if (old.length) lastEventAt.old_model_calls_24h = Math.max(...old.map(row => row.last));
+    for (const row of newer.slice(0, ITEMS)) {
+      flagged.push({ at, kind: "newer_model", item: row.model, excerpt: `newer: ${row.model} > allowed ${row.allowed}, listed by staging CLIProxy /v1/models while Vent's ALLOWED_MODELS refuses it` });
+    }
+    for (const row of old.slice(0, Math.max(0, ITEMS - newer.length))) {
       const refused = row.refused ? `, ${row.refused} refused by Vent` : ", all let through";
       flagged.push({ at, kind: "old_model", item: `${row.env} ${row.caller} ${row.operation} ${row.model}`, excerpt: `${row.env} ${row.caller}: ${row.calls} Vent calls on ${row.operation || "no operation"} named ${row.model || "no model"}, outside the newest model of each tier, in 24 h${refused}, last at ${iso(row.last)}`.slice(0, 300) });
     }
@@ -339,12 +371,22 @@ const errorText = (error: unknown) => {
   return code ? `${error.message} (${code})` : error.message;
 };
 
-/** The grafana-read Vent key from apps/infra/.env. */
-async function grafanaToken(): Promise<string> {
-  const token = (await new Promise<string>((resolve, reject) => execFile("npx", ["--no-install", "dotenvx", "get", "GRAFANA_READ_VENT_KEY", "-f", ".env", "--strict"],
-    { cwd: join(REPO, "apps/infra"), encoding: "utf8" }, (error, stdout) => error ? reject(error) : resolve(stdout)))).trim();
-  if (!token || token.startsWith("encrypted:")) throw new Error("GRAFANA_READ_VENT_KEY is missing or encrypted in apps/infra/.env");
+async function envKey(app: string, file: string, name: string): Promise<string> {
+  const token = (await new Promise<string>((resolve, reject) => execFile("npx", ["--no-install", "dotenvx", "get", name, "-f", file, "--strict"],
+    { cwd: join(REPO, app), encoding: "utf8" }, (error, stdout) => error ? reject(error) : resolve(stdout)))).trim();
+  if (!token || token.startsWith("encrypted:")) throw new Error(`${name} is missing or encrypted in ${app}/${file}`);
   return token;
+}
+
+const grafanaToken = () => envKey("apps/infra", ".env", "GRAFANA_READ_VENT_KEY");
+
+async function listedModels(): Promise<string[]> {
+  const key = await envKey("apps/research-agent-be", ".env.staging", "VENT_KEY");
+  const response = await fetch(`${HOSTS.staging}/llm/openai/v1/models`, { headers: { authorization: `Bearer ${key}`, "x-vent-operation": "search_asset_images" } });
+  const body = await response.json().catch(() => null) as { data?: { id?: unknown }[] } | null;
+  const ids = Array.isArray(body?.data) ? body.data.map(model => model.id).filter((id): id is string => typeof id === "string") : [];
+  if (!response.ok || !ids.length) throw new Error(`staging CLIProxy /v1/models through staging Vent gave HTTP ${response.status} with ${ids.length} models`);
+  return ids;
 }
 
 async function host(url: string): Promise<HostRead> {
@@ -444,7 +486,7 @@ async function pairVolumes(token: string): Promise<PairVolume[]> {
 
 /** LLM calls on prod and staging Vent in 24 h per tier, caller, operation and model, as vent_models_query.py reads them, and the allowed set at HEALTH_REF. */
 async function modelCalls(token: string): Promise<ModelReads> {
-  const allowed = allowedModels(await ventTablesAt(HEALTH_REF));
+  const [allowed, listed] = await Promise.all([ventTablesAt(HEALTH_REF).then(allowedModels), listedModels()]);
   const sql = "SELECT ResourceAttributes['deployment.environment.name'] AS env, `vent.caller` AS caller, `vent.operation` AS operation, " +
     "`gen_ai.request.model` AS model, toFloat64(count()) AS calls, " +
     "toFloat64(countIf(`vent.outcome` = 'refused' AND `vent.error_code` = 'vent_model_not_allowed')) AS refused, " +
@@ -455,6 +497,7 @@ async function modelCalls(token: string): Promise<ModelReads> {
   const { rows, column } = await clickhouse(token, sql);
   return {
     allowed,
+    listed,
     rows: Array.from({ length: rows }, (_, index) => ({
       env: String(column("env")[index]), caller: String(column("caller")[index]) || "no caller", operation: String(column("operation")[index] ?? ""),
       model: String(column("model")[index] ?? ""), calls: Number(column("calls")[index]), refused: Number(column("refused")[index]), last: Number(column("last")[index]),

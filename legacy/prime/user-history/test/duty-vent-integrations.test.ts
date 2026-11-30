@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { allowedModels, behindHours, integrationMetrics, UNMEASURED, type PairVolume, type ConsoleRead, type IntegrationLight, type IntegrationReads, type KeyRefusal, type ModelReads } from "../scripts/duties/vent-integrations.ts";
+import { allowedModels, behindHours, integrationMetrics, newerModels, tierModel, UNMEASURED, type PairVolume, type ConsoleRead, type IntegrationLight, type IntegrationReads, type KeyRefusal, type ModelReads } from "../scripts/duties/vent-integrations.ts";
 
 const HOUR = 3_600_000;
 const light = (name: string, value: IntegrationLight["light"], success: number, failures: number, top: IntegrationLight["topFailure24h"] = null): IntegrationLight =>
@@ -11,7 +11,7 @@ const light = (name: string, value: IntegrationLight["light"], success: number, 
 /** The prod console's 24 h reads on 10-25 after release 21, all under 1 core-s. */
 const CHEAP: ConsoleRead[] = [{ name: "usage.totals 24h", cpu_s: 0.507, read_rows: 770024 }, { name: "health.top", cpu_s: 0.035, read_rows: 94237 }];
 const ALLOWED = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-image-2.5-sunburst"];
-const NO_MODELS: ModelReads = { allowed: ALLOWED, rows: [] };
+const NO_MODELS: ModelReads = { allowed: ALLOWED, listed: [], rows: [] };
 const hosts = (production = "a478d04d0afa", staging = "a478d04d0afa", status = 200): IntegrationReads["hosts"] => ({
   production: { url: "https://vent.virev.ai", status, version: production },
   staging: { url: "https://staging-vent.virev.ai", status: 200, version: staging },
@@ -120,7 +120,7 @@ test("console reads at 1 core-s or more count as slow with at most 3 items, and 
 test("calls that name an older model count on both tiers whether Vent let them through or refused them, and a failed read is unmeasured", () => {
   const last = Date.UTC(2026, 9, 28, 3, 0);
   const row = (env: string, caller: string, model: string, calls: number, refused = 0, at = last) => ({ env, caller, operation: "search_email_draft", model, calls, refused, last: at });
-  const models: ModelReads = { allowed: ALLOWED, rows: [
+  const models: ModelReads = { allowed: ALLOWED, listed: [], rows: [
     row("production", "infra-triage", "claude-opus-5", 437, 0, last - HOUR), row("staging", "convex", "gpt-6-sol", 4196),
     row("staging", "research-agent-be", "claude-opus-5(high)", 86, 2), row("production", "crawler-v3", "gpt-6-luna", 4698),
     row("production", "cliproxy-probe", "claude-opus-5-5(high)", 288), row("staging", "convex", "", 4, 3), row("production", "convex", "", 1),
@@ -133,7 +133,7 @@ test("calls that name an older model count on both tiers whether Vent let them t
   assert.deepEqual(rows.map(flag => flag.item), ["staging convex search_email_draft gpt-6-sol", "production infra-triage search_email_draft claude-opus-5", "staging research-agent-be search_email_draft claude-opus-5(high)"]);
   assert.equal(rows[2]!.excerpt, "staging research-agent-be: 86 Vent calls on search_email_draft named claude-opus-5(high), outside the newest model of each tier, in 24 h, 2 refused by Vent, last at 2026-10-28T03:00Z");
   assert.equal(output.lastEventAt?.old_model_calls_24h, last);
-  const none = integrationMetrics({ lights: [], hosts: hosts(), spans: null, refusals: [], models: { allowed: ALLOWED, rows: [row("production", "crawler-v3", "gpt-6-luna(low)", 9)] }, consoleReads: CHEAP, volumes: [] }, last);
+  const none = integrationMetrics({ lights: [], hosts: hosts(), spans: null, refusals: [], models: { allowed: ALLOWED, listed: [], rows: [row("production", "crawler-v3", "gpt-6-luna(low)", 9)] }, consoleReads: CHEAP, volumes: [] }, last);
   assert.equal(none.metrics.old_model_calls_24h, 0);
   assert.equal(none.lastEventAt, undefined);
   const unread = integrationMetrics({ lights: [], hosts: hosts(), spans: null, refusals: [], models: { error: "HTTP 502" }, consoleReads: CHEAP, volumes: [] }, last);
@@ -146,7 +146,7 @@ test("calls that name an older model count on both tiers whether Vent let them t
 test("a model outside the allowed set's families counts only its refused calls", () => {
   const last = Date.UTC(2026, 10, 5, 0, 0);
   const row = (env: string, caller: string, model: string, calls: number, refused = 0) => ({ env, caller, operation: "", model, calls, refused, last });
-  const models: ModelReads = { allowed: ALLOWED, rows: [
+  const models: ModelReads = { allowed: ALLOWED, listed: [], rows: [
     row("staging", "convex", "jev-1.13.0", 25), row("staging", "crawler-v3", "jev-1.13.0", 8), row("production", "convex", "gemini-3-pro", 5, 5),
     row("staging", "convex", "gpt-6-sol", 2),
   ] };
@@ -160,16 +160,44 @@ test("a model outside the allowed set's families counts only its refused calls",
 test("a made-up name built on an allowed model does not count, and a real older model still does", () => {
   const last = Date.UTC(2026, 10, 8, 9, 39);
   const row = (env: string, model: string, calls: number, refused = 0) => ({ env, caller: "crawler-v3", operation: "crawler_enrichment", model, calls, refused, last });
-  const models: ModelReads = { allowed: ALLOWED, rows: [
+  const models: ModelReads = { allowed: ALLOWED, listed: [], rows: [
     row("staging", "gpt-6-luna-nope", 1, 1), row("staging", "claude-opus-5-5-nope(high)", 2, 2),
     row("production", "claude-opus-5", 3), row("staging", "gpt-6-sol", 4, 4), row("staging", "claude-opus-5-5(1024)", 5, 5),
   ] };
   const output = integrationMetrics({ lights: [], hosts: hosts(), spans: null, refusals: [], models, consoleReads: CHEAP, volumes: [] }, last);
   assert.equal(output.metrics.old_model_calls_24h, 3 + 4 + 5);
   assert.deepEqual(output.flagged!.filter(flag => flag.kind === "old_model").map(flag => flag.item?.split(" ").pop()), ["claude-opus-5-5(1024)", "gpt-6-sol", "claude-opus-5"]);
-  const probe = integrationMetrics({ lights: [], hosts: hosts(), spans: null, refusals: [], models: { allowed: ALLOWED, rows: [row("staging", "gpt-6-luna-nope", 1, 1)] }, consoleReads: CHEAP, volumes: [] }, last);
+  const probe = integrationMetrics({ lights: [], hosts: hosts(), spans: null, refusals: [], models: { allowed: ALLOWED, listed: [], rows: [row("staging", "gpt-6-luna-nope", 1, 1)] }, consoleReads: CHEAP, volumes: [] }, last);
   assert.equal(probe.metrics.old_model_calls_24h, 0);
   assert.equal(probe.lastEventAt, undefined);
+});
+
+test("a model id parses to its tier and version, and a dated or tierless id parses to nothing", () => {
+  assert.deepEqual(tierModel("gpt-6.1-sol"), { tier: "gpt-sol", version: [6, 1] });
+  assert.deepEqual(tierModel("gpt-6-luna"), { tier: "gpt-luna", version: [6, 0] });
+  assert.deepEqual(tierModel("gpt-image-2.5-sunburst"), { tier: "gpt-image-sunburst", version: [2, 5] });
+  assert.deepEqual(tierModel("claude-fable-5-2"), { tier: "claude-fable", version: [5, 2] });
+  assert.deepEqual(tierModel("claude-opus-6"), { tier: "claude-opus", version: [6, 0] });
+  for (const id of ["claude-opus-4-5-20251101", "claude-sonnet-4-20250514", "claude-3-5-haiku-20241022", "gpt-6-chat-thinking", "gpt-image-2.5", "codex-auto-review", "jev-1.13.0"]) assert.equal(tierModel(id), null, id);
+});
+
+// Owner rule c261 (#vent-dev p49, 11-30). CLIProxy listed gpt-6.2-sol and claude-fable-5-2 for days while Vent allowed only gpt-6.1-sol and
+// claude-fable-5-1, staging Vent refused 9 company-universe calls on gpt-6.2-sol on 11-30, and d2 stayed green on it.
+test("a listed model newer than an allowed model of its tier counts and is named, and a tier with no allowed model does not", () => {
+  const listed = ["claude-fable-5", "claude-fable-5-1", "claude-fable-5-2", "claude-haiku-5-5", "claude-opus-4-8", "claude-opus-5-5", "claude-opus-4-5-20251101",
+    "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst"];
+  assert.deepEqual(newerModels(ALLOWED, listed), [{ model: "claude-fable-5-2", allowed: "claude-fable-5-1" }, { model: "gpt-6.2-sol", allowed: "gpt-6.1-sol" }]);
+  assert.deepEqual(newerModels(ALLOWED, ["gpt-6.2-luna", "claude-opus-6", "gpt-5.6-luna"]), [{ model: "claude-opus-6", allowed: "claude-opus-5-5" }, { model: "gpt-6.2-luna", allowed: "gpt-6-luna" }]);
+  assert.deepEqual(newerModels([...ALLOWED, "gpt-6.2-sol", "claude-fable-5-2"], listed), []);
+  const at = Date.UTC(2026, 11, 1, 0, 0);
+  const row = { env: "staging", caller: "company-universe", operation: "company_universe_label", model: "gpt-6.2-sol", calls: 9, refused: 9, last: at - HOUR };
+  const output = integrationMetrics({ lights: [], hosts: hosts(), spans: null, refusals: [], models: { allowed: ALLOWED, listed, rows: [row] }, consoleReads: CHEAP, volumes: [] }, at);
+  assert.equal(output.metrics.old_model_calls_24h, 9 + 2);
+  assert.equal(output.metrics.newer_models_not_allowed, 2);
+  assert.equal(output.n.old_model_calls_24h, 9 + listed.length);
+  assert.equal(output.lastEventAt?.old_model_calls_24h, at);
+  assert.deepEqual(output.flagged!.filter(flag => flag.kind === "newer_model" || flag.kind === "old_model").map(flag => flag.excerpt.split(",")[0]), [
+    "newer: claude-fable-5-2 > allowed claude-fable-5-1", "newer: gpt-6.2-sol > allowed gpt-6.1-sol", "staging company-universe: 9 Vent calls on company_universe_label named gpt-6.2-sol"]);
 });
 
 test("the allowed set is ALLOWED_MODELS as tables.py writes it, and a tables.py without it throws", () => {
@@ -182,13 +210,13 @@ test("the allowed set is ALLOWED_MODELS as tables.py writes it, and a tables.py 
 // success headline, the red lights of the prod console (the owner, dm_vent p37: "have a green light thing"), calls on an older model (c185)
 // and call jumps (11-28). Refused key sources, slow console reads, hosts down and prod behind staging stay in `metrics` for the duty's job.
 test("the helper prints four lights, the headline first, each with its value and its target in words", () => {
-  const models: ModelReads = { allowed: ALLOWED, rows: [{ env: "production", caller: "convex", operation: "chat", model: "claude-opus-5", calls: 12, refused: 0, last: 0 }] };
+  const models: ModelReads = { allowed: ALLOWED, listed: [], rows: [{ env: "production", caller: "convex", operation: "chat", model: "claude-opus-5", calls: 12, refused: 0, last: 0 }] };
   const volumes: PairVolume[] = [{ caller: "api-portal", integration: "otlp", last24h: 17438, before: [0, 0, 0, 0, 0, 0, 0] }];
   const { lights } = integrationMetrics({ lights: [light("resend", "red", 0, 1), light("b2", "green", 9985, 14)], hosts: hosts(), spans: null, refusals: [], refusalsRead: 100, models, consoleReads: CHEAP, volumes }, 0);
   assert.deepEqual(lights, [
     { label: "prod call success, 24 h", value: "99.85%", target: "at least 99%", color: "green" },
     { label: "integration lights on the prod console", value: "1 red", target: "at most 0 red", color: "red" },
-    { label: "calls on an older model, 24 h", value: "12 calls", target: "at most 0 calls", color: "red" },
+    { label: "calls on an older model and newer models Vent refuses, 24 h", value: 12, target: "at most 0", color: "red" },
     { label: "caller pairs at 5x their usual calls, 24 h", value: "1 pairs", target: "at most 0 pairs", color: "red" },
   ]);
   const duty = JSON.parse(readFileSync(new URL("../scripts/duties/vent-integrations.duty.json", import.meta.url), "utf8")) as Record<string, unknown>;
@@ -204,7 +232,7 @@ test("a light whose read failed or read over nothing is amber and not measured, 
 });
 
 test("n names each metric's sample size, and a failed read counts 0, so a met run on no input reads as unmeasured (owner c249, 11-26)", () => {
-  const models: ModelReads = { allowed: ALLOWED, rows: [{ env: "production", caller: "convex", operation: "chat", model: "claude-opus-5-5", calls: 310, refused: 0, last: 0 }] };
+  const models: ModelReads = { allowed: ALLOWED, listed: [], rows: [{ env: "production", caller: "convex", operation: "chat", model: "claude-opus-5-5", calls: 310, refused: 0, last: 0 }] };
   const { n } = integrationMetrics({ lights: [light("b2", "green", 4257, 3)], hosts: hosts(), spans: null, refusals: [], refusalsRead: 52000, models, consoleReads: CHEAP, volumes: [] }, 0);
   assert.deepEqual(n, { vent_success_24h_pct: 4260, red_integrations_prod: 1, vent_key_refused_sources: 52000, vent_console_slow_reads_24h: 2, old_model_calls_24h: 310, vent_call_jumps: 0 });
   const unread = integrationMetrics({ lights: { error: "HTTP 401" }, hosts: hosts(), spans: null, refusals: { error: "HTTP 502" }, models: { error: "HTTP 502" }, consoleReads: { error: "HTTP 502" }, volumes: { error: "HTTP 502" } }, 0).n;
