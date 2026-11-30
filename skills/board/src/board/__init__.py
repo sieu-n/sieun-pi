@@ -367,23 +367,44 @@ def corrections(id: str | None = None) -> str:  # noqa: A002
         return _Text(f"No corrections ledger at {path}.")
     if id is None:
         live = [entry for entry in entries if entry.get("status") != "retired"]
-        lines = [f"  {entry['id']}{' (reopened)' if entry.get('status') == 'reopened' else ''} {entry['rule']}" for entry in live]
+        lines = [f"  {entry['id']}{' (reopened)' if entry.get('status') == 'reopened' else ''}{_took_in(entry)} {entry['rule']}" for entry in live]
         return _Text("\n".join([f"Corrections in force ({len(live)}):"] + (lines or ["  (none)"])))
+    entry, kept_from = _resolve_correction(entries, id)
+    if entry is None:
+        return _Text(f"No correction {id} in {path}.")
+    handoff = entry.get("handoff")
+    lines = ([f"{id} was merged into {entry['id']}, which holds its rule and the owner's words:"] if kept_from else []) + [
+        f"{entry['id']} [{entry.get('status')}]{_took_in(entry)} {entry['rule']}",
+        f"  enforced by {entry.get('enforcedBy')}: {entry.get('ref', '')}",
+        f"  theme: {' '.join(entry.get('theme', []))}",
+        f"  owner's words ({entry.get('at', '?')}): {entry.get('words', '')}"]
+    if handoff:
+        scope = "".join([f" naming {', '.join(handoff['with'])}" if handoff.get("with") else "",
+                         f" in {' or '.join(handoff['env'])}" if handoff.get("env") else ""])
+        lines.append(f"  steps on {', '.join(handoff.get('topics', []))}{scope} belong to {handoff.get('to')}")
+    lines += [f"  repeated {repeat.get('at', '?')}: {repeat.get('words', '')}" for repeat in entry.get("repeats", [])]
+    return _Text("\n".join(lines))
+
+
+def _merged_ids(entry: dict) -> list[str]:
+    """The ids a merge folded into this record (chat-corrections.ts `mergedFrom`)."""
+    return [item["id"] for item in entry.get("mergedFrom", []) if isinstance(item, dict) and isinstance(item.get("id"), str)]
+
+
+def _took_in(entry: dict) -> str:
+    merged = _merged_ids(entry)
+    return f" (took in {', '.join(merged)})" if merged else ""
+
+
+def _resolve_correction(entries: list[dict], id: str) -> tuple[dict | None, bool]:  # noqa: A002
+    """The record an id names: its own, or the kept record a merge folded it into (True), as chat-corrections.ts `resolveCorrection` does."""
     for entry in entries:
-        if entry.get("id") != id:
-            continue
-        handoff = entry.get("handoff")
-        lines = [f"{entry['id']} [{entry.get('status')}] {entry['rule']}",
-                 f"  enforced by {entry.get('enforcedBy')}: {entry.get('ref', '')}",
-                 f"  theme: {' '.join(entry.get('theme', []))}",
-                 f"  owner's words ({entry.get('at', '?')}): {entry.get('words', '')}"]
-        if handoff:
-            scope = "".join([f" naming {', '.join(handoff['with'])}" if handoff.get("with") else "",
-                             f" in {' or '.join(handoff['env'])}" if handoff.get("env") else ""])
-            lines.append(f"  steps on {', '.join(handoff.get('topics', []))}{scope} belong to {handoff.get('to')}")
-        lines += [f"  repeated {repeat.get('at', '?')}: {repeat.get('words', '')}" for repeat in entry.get("repeats", [])]
-        return _Text("\n".join(lines))
-    return _Text(f"No correction {id} in {path}.")
+        if entry.get("id") == id:
+            return entry, False
+    for entry in entries:
+        if id in _merged_ids(entry):
+            return entry, True
+    return None, False
 
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")

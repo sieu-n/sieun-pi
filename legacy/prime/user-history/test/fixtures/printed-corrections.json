@@ -1,0 +1,1706 @@
+{
+ "work": [
+  {
+   "id": "c206",
+   "terms": [
+    "ops",
+    "vendor",
+    "cost"
+   ]
+  },
+  {
+   "id": "c229",
+   "terms": [
+    "crawler",
+    "egress"
+   ]
+  },
+  {
+   "id": "c207",
+   "terms": [
+    "factory",
+    "room",
+    "post"
+   ]
+  },
+  {
+   "id": "c210",
+   "terms": [
+    "factory",
+    "room",
+    "post"
+   ]
+  },
+  {
+   "id": "c160",
+   "terms": [
+    "coordination"
+   ]
+  },
+  {
+   "id": "c92",
+   "terms": [
+    "harness",
+    "resource",
+    "ram",
+    "idle",
+    "session",
+    "duty"
+   ]
+  },
+  {
+   "id": "c88",
+   "terms": [
+    "ram",
+    "gate",
+    "queue",
+    "limit",
+    "remove"
+   ]
+  },
+  {
+   "id": "c37",
+   "terms": [
+    "email",
+    "vendor",
+    "outside",
+    "send"
+   ]
+  },
+  {
+   "id": "c271",
+   "terms": [
+    "job",
+    "prod",
+    "action"
+   ]
+  },
+  {
+   "id": "c270",
+   "terms": [
+    "login"
+   ]
+  },
+  {
+   "id": "c268",
+   "terms": [
+    "post"
+   ]
+  },
+  {
+   "id": "c267",
+   "terms": [
+    "seo"
+   ]
+  },
+  {
+   "id": "c266",
+   "terms": [
+    "scope",
+    "forwarded",
+    "ask"
+   ]
+  },
+  {
+   "id": "c264",
+   "terms": [
+    "mock"
+   ]
+  },
+  {
+   "id": "c262",
+   "terms": [
+    "deploy",
+    "local",
+    "redesign",
+    "leak",
+    "prod"
+   ]
+  },
+  {
+   "id": "c261",
+   "terms": [
+    "skill"
+   ]
+  },
+  {
+   "id": "c259",
+   "terms": [
+    "skill"
+   ]
+  },
+  {
+   "id": "c257",
+   "terms": [
+    "proactive",
+    "root",
+    "cause",
+    "anomaly",
+    "vendor",
+    "429",
+    "account",
+    "fix"
+   ]
+  },
+  {
+   "id": "c256",
+   "terms": [
+    "design"
+   ]
+  },
+  {
+   "id": "c255",
+   "terms": [
+    "fable",
+    "auditor",
+    "duty"
+   ]
+  },
+  {
+   "id": "c254",
+   "terms": [
+    "proactive",
+    "audit"
+   ]
+  },
+  {
+   "id": "c253",
+   "terms": [
+    "agent",
+    "memory"
+   ]
+  },
+  {
+   "id": "c251",
+   "terms": [
+    "ask"
+   ]
+  },
+  {
+   "id": "c250",
+   "terms": [
+    "simplicity"
+   ]
+  },
+  {
+   "id": "c249",
+   "terms": [
+    "duty"
+   ]
+  },
+  {
+   "id": "c248",
+   "terms": [
+    "writing"
+   ]
+  },
+  {
+   "id": "c247",
+   "terms": [
+    "writing"
+   ]
+  },
+  {
+   "id": "c246",
+   "terms": [
+    "duty"
+   ]
+  },
+  {
+   "id": "c245",
+   "terms": [
+    "doc"
+   ]
+  },
+  {
+   "id": "c244",
+   "terms": [
+    "design"
+   ]
+  },
+  {
+   "id": "c241",
+   "terms": [
+    "fable",
+    "auditor",
+    "sweep",
+    "report",
+    "important",
+    "sensitivity"
+   ]
+  },
+  {
+   "id": "c240",
+   "terms": [
+    "crawler",
+    "budget"
+   ]
+  },
+  {
+   "id": "c239",
+   "terms": [
+    "limit"
+   ]
+  },
+  {
+   "id": "c238",
+   "terms": [
+    "removing",
+    "feature"
+   ]
+  },
+  {
+   "id": "c237",
+   "terms": [
+    "mac"
+   ]
+  },
+  {
+   "id": "c234",
+   "terms": [
+    "room",
+    "post",
+    "shape"
+   ]
+  },
+  {
+   "id": "c233",
+   "terms": [
+    "reply"
+   ]
+  },
+  {
+   "id": "c232",
+   "terms": [
+    "reply"
+   ]
+  },
+  {
+   "id": "c231",
+   "terms": [
+    "slack",
+    "green",
+    "end",
+    "connect",
+    "test",
+    "before",
+    "shipping"
+   ]
+  },
+  {
+   "id": "c228",
+   "terms": [
+    "factory",
+    "agent",
+    "memory"
+   ]
+  },
+  {
+   "id": "c227",
+   "terms": [
+    "outside",
+    "send"
+   ]
+  },
+  {
+   "id": "c226",
+   "terms": [
+    "install",
+    "exactly",
+    "was",
+    "asked"
+   ]
+  },
+  {
+   "id": "c225",
+   "terms": [
+    "answer",
+    "show",
+    "real",
+    "state"
+   ]
+  },
+  {
+   "id": "c224",
+   "terms": [
+    "room",
+    "acknowledge",
+    "post"
+   ]
+  },
+  {
+   "id": "c223",
+   "terms": [
+    "builder"
+   ]
+  },
+  {
+   "id": "c222",
+   "terms": [
+    "slack",
+    "green",
+    "experiment"
+   ]
+  },
+  {
+   "id": "c220",
+   "terms": [
+    "empty",
+    "state"
+   ]
+  },
+  {
+   "id": "c219",
+   "terms": [
+    "alert"
+   ]
+  },
+  {
+   "id": "c218",
+   "terms": [
+    "vent"
+   ]
+  },
+  {
+   "id": "c217",
+   "terms": [
+    "billing"
+   ]
+  },
+  {
+   "id": "c216",
+   "terms": [
+    "host"
+   ]
+  },
+  {
+   "id": "c213",
+   "terms": [
+    "outside",
+    "send"
+   ]
+  },
+  {
+   "id": "c212",
+   "terms": [
+    "crawl",
+    "priority"
+   ]
+  },
+  {
+   "id": "c211",
+   "terms": [
+    "reuse"
+   ]
+  },
+  {
+   "id": "c209",
+   "terms": [
+    "product",
+    "understanding"
+   ]
+  },
+  {
+   "id": "c208",
+   "terms": [
+    "ask"
+   ]
+  },
+  {
+   "id": "c205",
+   "terms": [
+    "release"
+   ]
+  },
+  {
+   "id": "c204",
+   "terms": [
+    "ask"
+   ]
+  },
+  {
+   "id": "c203",
+   "terms": [
+    "model",
+    "routing"
+   ]
+  },
+  {
+   "id": "c202",
+   "terms": [
+    "document"
+   ]
+  },
+  {
+   "id": "c201",
+   "terms": [
+    "document"
+   ]
+  },
+  {
+   "id": "c200",
+   "terms": [
+    "deploy",
+    "vercel"
+   ]
+  },
+  {
+   "id": "c179",
+   "terms": [
+    "scope",
+    "ownership"
+   ]
+  },
+  {
+   "id": "c199",
+   "terms": [
+    "data",
+    "model"
+   ]
+  },
+  {
+   "id": "c198",
+   "terms": [
+    "code",
+    "cut",
+    "proposal"
+   ]
+  },
+  {
+   "id": "c197",
+   "terms": [
+    "verification"
+   ]
+  },
+  {
+   "id": "c196",
+   "terms": [
+    "verification"
+   ]
+  },
+  {
+   "id": "c195",
+   "terms": [
+    "layout"
+   ]
+  },
+  {
+   "id": "c194",
+   "terms": [
+    "job"
+   ]
+  },
+  {
+   "id": "c193",
+   "terms": [
+    "test",
+    "tooling"
+   ]
+  },
+  {
+   "id": "c192",
+   "terms": [
+    "list"
+   ]
+  },
+  {
+   "id": "c191",
+   "terms": [
+    "product",
+    "correctness"
+   ]
+  },
+  {
+   "id": "c189",
+   "terms": [
+    "pace"
+   ]
+  },
+  {
+   "id": "c188",
+   "terms": [
+    "reporting",
+    "load",
+    "backlog"
+   ]
+  },
+  {
+   "id": "c187",
+   "terms": [
+    "crawler",
+    "storage",
+    "priority"
+   ]
+  },
+  {
+   "id": "c186",
+   "terms": [
+    "product",
+    "scale"
+   ]
+  },
+  {
+   "id": "c184",
+   "terms": [
+    "crawler",
+    "code"
+   ]
+  },
+  {
+   "id": "c183",
+   "terms": [
+    "simplicity"
+   ]
+  },
+  {
+   "id": "c182",
+   "terms": [
+    "reply"
+   ]
+  },
+  {
+   "id": "c181",
+   "terms": [
+    "vent",
+    "scope"
+   ]
+  },
+  {
+   "id": "c180",
+   "terms": [
+    "placement"
+   ]
+  },
+  {
+   "id": "c178",
+   "terms": [
+    "question"
+   ]
+  },
+  {
+   "id": "c176",
+   "terms": [
+    "ask"
+   ]
+  },
+  {
+   "id": "c175",
+   "terms": [
+    "code",
+    "cut"
+   ]
+  },
+  {
+   "id": "c173",
+   "terms": [
+    "harness",
+    "fixe"
+   ]
+  },
+  {
+   "id": "c171",
+   "terms": [
+    "asking"
+   ]
+  },
+  {
+   "id": "c170",
+   "terms": [
+    "crawl",
+    "lane",
+    "limit"
+   ]
+  },
+  {
+   "id": "c169",
+   "terms": [
+    "login"
+   ]
+  },
+  {
+   "id": "c168",
+   "terms": [
+    "feature",
+    "desired",
+    "outcome",
+    "prompt",
+    "variant",
+    "bolted"
+   ]
+  },
+  {
+   "id": "c167",
+   "terms": [
+    "ask",
+    "about",
+    "clunky",
+    "setup",
+    "work",
+    "where",
+    "run"
+   ]
+  },
+  {
+   "id": "c166",
+   "terms": [
+    "security"
+   ]
+  },
+  {
+   "id": "c165",
+   "terms": [
+    "crawler"
+   ]
+  },
+  {
+   "id": "c164",
+   "terms": [
+    "pragmatic",
+    "cleanup",
+    "wipe",
+    "unused",
+    "table",
+    "paying",
+    "app",
+    "user"
+   ]
+  },
+  {
+   "id": "c163",
+   "terms": [
+    "testing",
+    "core",
+    "feature",
+    "plain",
+    "client",
+    "model",
+    "login"
+   ]
+  },
+  {
+   "id": "c161",
+   "terms": [
+    "crawler"
+   ]
+  },
+  {
+   "id": "c159",
+   "terms": [
+    "reply"
+   ]
+  },
+  {
+   "id": "c69",
+   "terms": [
+    "mac",
+    "usable",
+    "ownership"
+   ]
+  },
+  {
+   "id": "c158",
+   "terms": [
+    "implementor",
+    "scope",
+    "example",
+    "subagent",
+    "research",
+    "high",
+    "bar"
+   ]
+  },
+  {
+   "id": "c156",
+   "terms": [
+    "implementor",
+    "thread",
+    "ownership",
+    "subtask",
+    "duty",
+    "separation"
+   ]
+  },
+  {
+   "id": "c149",
+   "terms": [
+    "messaging"
+   ]
+  },
+  {
+   "id": "c146",
+   "terms": [
+    "host"
+   ]
+  },
+  {
+   "id": "c144",
+   "terms": [
+    "check",
+    "ins"
+   ]
+  },
+  {
+   "id": "c143",
+   "terms": [
+    "scope"
+   ]
+  },
+  {
+   "id": "c142",
+   "terms": [
+    "push",
+    "directly",
+    "confirm",
+    "delivery"
+   ]
+  },
+  {
+   "id": "c141",
+   "terms": []
+  },
+  {
+   "id": "c140",
+   "terms": []
+  },
+  {
+   "id": "c139",
+   "terms": [
+    "writing"
+   ]
+  },
+  {
+   "id": "c137",
+   "terms": [
+    "writing",
+    "post"
+   ]
+  },
+  {
+   "id": "c136",
+   "terms": [
+    "git"
+   ]
+  },
+  {
+   "id": "c133",
+   "terms": [
+    "duty"
+   ]
+  },
+  {
+   "id": "c130",
+   "terms": [
+    "skill",
+    "default",
+    "instead",
+    "reminder"
+   ]
+  },
+  {
+   "id": "c127",
+   "terms": [
+    "proxy"
+   ]
+  },
+  {
+   "id": "c126",
+   "terms": [
+    "board",
+    "structure"
+   ]
+  },
+  {
+   "id": "c125",
+   "terms": [
+    "realism"
+   ]
+  },
+  {
+   "id": "c123",
+   "terms": [
+    "list"
+   ]
+  },
+  {
+   "id": "c122",
+   "terms": [
+    "form"
+   ]
+  },
+  {
+   "id": "c121",
+   "terms": [
+    "motion"
+   ]
+  },
+  {
+   "id": "c120",
+   "terms": [
+    "realism"
+   ]
+  },
+  {
+   "id": "c116",
+   "terms": [
+    "current",
+    "behavior",
+    "explanation",
+    "read",
+    "scope"
+   ]
+  },
+  {
+   "id": "c114",
+   "terms": [
+    "red",
+    "tip"
+   ]
+  },
+  {
+   "id": "c112",
+   "terms": [
+    "infrastructure",
+    "map",
+    "scope",
+    "whole",
+    "system"
+   ]
+  },
+  {
+   "id": "c111",
+   "terms": [
+    "console",
+    "key",
+    "environment",
+    "verification"
+   ]
+  },
+  {
+   "id": "c109",
+   "terms": [
+    "ask"
+   ]
+  },
+  {
+   "id": "c108",
+   "terms": [
+    "block",
+    "work"
+   ]
+  },
+  {
+   "id": "c107",
+   "terms": [
+    "gate"
+   ]
+  },
+  {
+   "id": "c106",
+   "terms": [
+    "live",
+    "service",
+    "debugger",
+    "profile",
+    "crash"
+   ]
+  },
+  {
+   "id": "c105",
+   "terms": [
+    "demo",
+    "workflow"
+   ]
+  },
+  {
+   "id": "c103",
+   "terms": [
+    "screen",
+    "window",
+    "focu",
+    "mac"
+   ]
+  },
+  {
+   "id": "c101",
+   "terms": [
+    "asking",
+    "after",
+    "approval",
+    "ship"
+   ]
+  },
+  {
+   "id": "c100",
+   "terms": [
+    "throughput"
+   ]
+  },
+  {
+   "id": "c148",
+   "terms": [
+    "pool",
+    "limit",
+    "switching",
+    "precision",
+    "hard"
+   ]
+  },
+  {
+   "id": "c99",
+   "terms": [
+    "skill",
+    "bloat",
+    "one",
+    "rule"
+   ]
+  },
+  {
+   "id": "c95",
+   "terms": [
+    "color"
+   ]
+  },
+  {
+   "id": "c94",
+   "terms": [
+    "pattern"
+   ]
+  },
+  {
+   "id": "c93",
+   "terms": [
+    "architecture",
+    "one",
+    "way",
+    "dependency",
+    "pool",
+    "server"
+   ]
+  },
+  {
+   "id": "c91",
+   "terms": [
+    "job",
+    "report",
+    "stalled",
+    "push",
+    "blind",
+    "test"
+   ]
+  },
+  {
+   "id": "c90",
+   "terms": [
+    "check",
+    "brief",
+    "simple",
+    "sentence"
+   ]
+  },
+  {
+   "id": "c89",
+   "terms": [
+    "board",
+    "plan",
+    "visible",
+    "goal",
+    "hidden",
+    "closed"
+   ]
+  },
+  {
+   "id": "c86",
+   "terms": [
+    "correction",
+    "refine",
+    "harness",
+    "record"
+   ]
+  },
+  {
+   "id": "c84",
+   "terms": [
+    "clean",
+    "room",
+    "verify",
+    "pass",
+    "harness",
+    "change"
+   ]
+  },
+  {
+   "id": "c82",
+   "terms": [
+    "browser"
+   ]
+  },
+  {
+   "id": "c81",
+   "terms": [
+    "enforced",
+    "meaning",
+    "code",
+    "gate",
+    "refusal"
+   ]
+  },
+  {
+   "id": "c80",
+   "terms": [
+    "check",
+    "prompt",
+    "flagged",
+    "list",
+    "noise"
+   ]
+  },
+  {
+   "id": "c61",
+   "terms": [
+    "board",
+    "title",
+    "plain",
+    "readable"
+   ]
+  },
+  {
+   "id": "c77",
+   "terms": [
+    "capacity",
+    "claim",
+    "measured",
+    "bottleneck",
+    "before",
+    "hardware"
+   ]
+  },
+  {
+   "id": "c75",
+   "terms": [
+    "duty",
+    "off",
+    "target",
+    "green",
+    "persistent",
+    "fix"
+   ]
+  },
+  {
+   "id": "c73",
+   "terms": [
+    "proxy",
+    "failure",
+    "normal"
+   ]
+  },
+  {
+   "id": "c71",
+   "terms": [
+    "geonode",
+    "country"
+   ]
+  },
+  {
+   "id": "c70",
+   "terms": [
+    "secret"
+   ]
+  },
+  {
+   "id": "c68",
+   "terms": [
+    "reporting"
+   ]
+  },
+  {
+   "id": "c67",
+   "terms": [
+    "duty",
+    "metric",
+    "match",
+    "word"
+   ]
+  },
+  {
+   "id": "c66",
+   "terms": [
+    "duty",
+    "cadence",
+    "daily",
+    "default"
+   ]
+  },
+  {
+   "id": "c65",
+   "terms": [
+    "crawl",
+    "judgement"
+   ]
+  },
+  {
+   "id": "c64",
+   "terms": [
+    "system",
+    "kpi",
+    "convergence"
+   ]
+  },
+  {
+   "id": "c63",
+   "terms": [
+    "durable",
+    "self",
+    "healing",
+    "design"
+   ]
+  },
+  {
+   "id": "c4",
+   "terms": [
+    "cli",
+    "login",
+    "aside",
+    "oauth",
+    "browser"
+   ]
+  },
+  {
+   "id": "c58",
+   "terms": [
+    "delegation",
+    "parallelism"
+   ]
+  },
+  {
+   "id": "c56",
+   "terms": [
+    "product",
+    "direction"
+   ]
+  },
+  {
+   "id": "c54",
+   "terms": [
+    "design",
+    "job"
+   ]
+  },
+  {
+   "id": "c53",
+   "terms": [
+    "unblock",
+    "hourly",
+    "duty"
+   ]
+  },
+  {
+   "id": "c41",
+   "terms": [
+    "cache",
+    "read",
+    "ratio",
+    "prompt",
+    "caching",
+    "regression"
+   ]
+  },
+  {
+   "id": "c40",
+   "terms": [
+    "5180",
+    "mock",
+    "port",
+    "staging",
+    "production"
+   ]
+  },
+  {
+   "id": "c36",
+   "terms": [
+    "local",
+    "health",
+    "check",
+    "ops",
+    "guy"
+   ]
+  },
+  {
+   "id": "c27",
+   "terms": [
+    "frontend",
+    "time",
+    "split",
+    "score",
+    "loop",
+    "cross",
+    "model",
+    "review"
+   ]
+  },
+  {
+   "id": "c26",
+   "terms": [
+    "5180",
+    "staging",
+    "version",
+    "fork",
+    "accepted",
+    "variant",
+    "edit",
+    "place"
+   ]
+  },
+  {
+   "id": "c25",
+   "terms": [
+    "demo",
+    "mock",
+    "review",
+    "depth",
+    "mobile",
+    "accessibility",
+    "nitpick"
+   ]
+  },
+  {
+   "id": "c13",
+   "terms": [
+    "throughput",
+    "ownership",
+    "proactive",
+    "devop"
+   ]
+  },
+  {
+   "id": "c8",
+   "terms": [
+    "handoff",
+    "step",
+    "remove",
+    "plan",
+    "thread"
+   ]
+  },
+  {
+   "id": "c3",
+   "terms": [
+    "variant",
+    "pick",
+    "screenshot",
+    "inline"
+   ]
+  }
+ ],
+ "comm": [
+  {
+   "id": "c207",
+   "terms": [
+    "factory",
+    "room",
+    "post"
+   ]
+  },
+  {
+   "id": "c210",
+   "terms": [
+    "factory",
+    "room",
+    "post"
+   ]
+  },
+  {
+   "id": "c37",
+   "terms": [
+    "email",
+    "vendor",
+    "outside",
+    "send"
+   ]
+  },
+  {
+   "id": "c268",
+   "terms": [
+    "post"
+   ]
+  },
+  {
+   "id": "c261",
+   "terms": [
+    "skill"
+   ]
+  },
+  {
+   "id": "c257",
+   "terms": [
+    "proactive",
+    "root",
+    "cause",
+    "anomaly",
+    "vendor",
+    "429",
+    "account",
+    "fix"
+   ]
+  },
+  {
+   "id": "c104",
+   "terms": [
+    "style",
+    "short",
+    "reply",
+    "one",
+    "point"
+   ]
+  },
+  {
+   "id": "c234",
+   "terms": [
+    "room",
+    "post",
+    "shape"
+   ]
+  },
+  {
+   "id": "c233",
+   "terms": [
+    "reply"
+   ]
+  },
+  {
+   "id": "c232",
+   "terms": [
+    "reply"
+   ]
+  },
+  {
+   "id": "c224",
+   "terms": [
+    "room",
+    "acknowledge",
+    "post"
+   ]
+  },
+  {
+   "id": "c62",
+   "terms": [
+    "speed",
+    "over",
+    "gate"
+   ]
+  },
+  {
+   "id": "c117",
+   "terms": [
+    "message",
+    "noise",
+    "check",
+    "tell",
+    "precision",
+    "recall",
+    "post"
+   ]
+  },
+  {
+   "id": "c182",
+   "terms": [
+    "reply"
+   ]
+  },
+  {
+   "id": "c72",
+   "terms": [
+    "overly",
+    "safe",
+    "default"
+   ]
+  },
+  {
+   "id": "c18",
+   "terms": [
+    "unslop",
+    "plain",
+    "short",
+    "reply",
+    "slop"
+   ]
+  },
+  {
+   "id": "c159",
+   "terms": [
+    "reply"
+   ]
+  },
+  {
+   "id": "c132",
+   "terms": [
+    "explain",
+    "example",
+    "description",
+    "post"
+   ]
+  },
+  {
+   "id": "c138",
+   "terms": [
+    "writing",
+    "post"
+   ]
+  },
+  {
+   "id": "c137",
+   "terms": [
+    "writing",
+    "post"
+   ]
+  },
+  {
+   "id": "c135",
+   "terms": [
+    "reply"
+   ]
+  },
+  {
+   "id": "c30",
+   "terms": [
+    "model",
+    "fallback",
+    "explicit",
+    "choice",
+    "stop"
+   ]
+  },
+  {
+   "id": "c79",
+   "terms": [
+    "vendor",
+    "support",
+    "ticket"
+   ]
+  },
+  {
+   "id": "c97",
+   "terms": [
+    "tell",
+    "length",
+    "diagram",
+    "multiple",
+    "message",
+    "post"
+   ]
+  },
+  {
+   "id": "c47",
+   "terms": [
+    "invented",
+    "waiting",
+    "rule",
+    "overly",
+    "careful",
+    "gate"
+   ]
+  },
+  {
+   "id": "c50",
+   "terms": [
+    "staging",
+    "deploy",
+    "confirmation",
+    "ask",
+    "merge"
+   ]
+  },
+  {
+   "id": "c35",
+   "terms": [
+    "direct",
+    "convex",
+    "query",
+    "instead",
+    "browser"
+   ]
+  },
+  {
+   "id": "c31",
+   "terms": [
+    "model",
+    "pin",
+    "opu",
+    "prompt",
+    "job"
+   ]
+  },
+  {
+   "id": "c20",
+   "terms": [
+    "llm",
+    "wiki",
+    "article",
+    "readable",
+    "blog",
+    "bullet",
+    "subagent"
+   ]
+  },
+  {
+   "id": "c1",
+   "terms": [
+    "reply",
+    "text",
+    "message",
+    "plain",
+    "casual",
+    "formatting"
+   ]
+  }
+ ],
+ "job": [
+  {
+   "id": "c37",
+   "terms": [
+    "email",
+    "vendor",
+    "outside",
+    "send"
+   ]
+  },
+  {
+   "id": "c261",
+   "terms": [
+    "skill"
+   ]
+  },
+  {
+   "id": "c257",
+   "terms": [
+    "proactive",
+    "root",
+    "cause",
+    "anomaly",
+    "vendor",
+    "429",
+    "account",
+    "fix"
+   ]
+  },
+  {
+   "id": "c230",
+   "terms": [
+    "crawler",
+    "egress"
+   ]
+  },
+  {
+   "id": "c62",
+   "terms": [
+    "speed",
+    "over",
+    "gate"
+   ]
+  },
+  {
+   "id": "c193",
+   "terms": [
+    "test",
+    "tooling"
+   ]
+  },
+  {
+   "id": "c72",
+   "terms": [
+    "overly",
+    "safe",
+    "default"
+   ]
+  },
+  {
+   "id": "c18",
+   "terms": [
+    "unslop",
+    "plain",
+    "short",
+    "reply",
+    "slop"
+   ]
+  },
+  {
+   "id": "c30",
+   "terms": [
+    "model",
+    "fallback",
+    "explicit",
+    "choice",
+    "stop"
+   ]
+  },
+  {
+   "id": "c79",
+   "terms": [
+    "vendor",
+    "support",
+    "ticket"
+   ]
+  },
+  {
+   "id": "c103",
+   "terms": [
+    "screen",
+    "window",
+    "focu",
+    "mac"
+   ]
+  },
+  {
+   "id": "c47",
+   "terms": [
+    "invented",
+    "waiting",
+    "rule",
+    "overly",
+    "careful",
+    "gate"
+   ]
+  },
+  {
+   "id": "c50",
+   "terms": [
+    "staging",
+    "deploy",
+    "confirmation",
+    "ask",
+    "merge"
+   ]
+  },
+  {
+   "id": "c35",
+   "terms": [
+    "direct",
+    "convex",
+    "query",
+    "instead",
+    "browser"
+   ]
+  },
+  {
+   "id": "c31",
+   "terms": [
+    "model",
+    "pin",
+    "opu",
+    "prompt",
+    "job"
+   ]
+  },
+  {
+   "id": "c20",
+   "terms": [
+    "llm",
+    "wiki",
+    "article",
+    "readable",
+    "blog",
+    "bullet",
+    "subagent"
+   ]
+  }
+ ]
+}

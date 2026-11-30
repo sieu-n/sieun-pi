@@ -158,7 +158,7 @@ const nextId = (ledger: Ledger): string => `c${1 + Math.max(0, ...ledger.correct
 export function applyCorrection(ledger: Ledger, call: CorrectionCall, chat: ChatRef, at: string): CorrectionOutcome {
   if (call.kind === "merge") return mergeCorrection(ledger, call.id, call.into, call.words);
   if (call.kind === "fix") {
-    const entry = ledger.corrections.find(item => item.id === call.fix.id);
+    const entry = resolveCorrection(ledger, call.fix.id);
     if (!entry) throw new Error(`No correction ${call.fix.id}`);
     if (call.fix.rule) entry.rule = call.fix.rule;
     if (call.fix.theme) entry.theme = call.fix.theme;
@@ -207,7 +207,7 @@ export function applyCorrection(ledger: Ledger, call: CorrectionCall, chat: Chat
  */
 function mergeCorrection(ledger: Ledger, id: string, into: string, words?: string): CorrectionOutcome {
   const from = ledger.corrections.find(entry => entry.id === id);
-  const target = ledger.corrections.find(entry => entry.id === into);
+  const target = resolveCorrection(ledger, into);
   if (!from) throw new Error(`No correction ${id}`);
   if (words !== undefined && !sameWords(from.words, words) && !from.repeats.some(repeat => sameWords(repeat.words, words))) {
     throw new Error(`${id} holds other words ("${from.words.replace(/\s+/g, " ").slice(0, 160)}"), so it was not merged. To record the owner's ` +
@@ -374,6 +374,16 @@ const liveRules = (ledger: Ledger): Correction[] => ledger.corrections.filter(en
   .sort((a, b) => Number(b.status === "reopened") - Number(a.status === "reopened") || lastAt(b).localeCompare(lastAt(a)));
 /** A rule's line: its id and the first sentence of its rule. board.corrections("c12") reads the whole entry. */
 const shortLine = (entry: Correction): string => `- ${entry.id} ${entry.rule.split(/(?<=[.!?])\s+(?=[A-Z`"])/)[0]!.trim()}`;
+/**
+ * The record a correction id names: its own, or the kept record a merge folded it into (`mergedFrom`). On 11-30 (p467) a planned merge of 58
+ * records would have left 65 cites in the global rules file, chat-brief.ts, agent-profile.ts and 9 briefs pointing at no record.
+ */
+export const resolveCorrection = (ledger: Ledger, id: string): Correction | undefined =>
+  ledger.corrections.find(entry => entry.id === id) ?? ledger.corrections.find(entry => (entry.mergedFrom ?? []).some(record => record.id === id));
+/** The ids a record answers to: its own and each one a merge folded into it. */
+const ruleIds = (entry: Pick<Correction, "id" | "mergedFrom">): string[] => [entry.id, ...(entry.mergedFrom ?? []).map(record => record.id)];
+/** Whether a list of ids (`JOB_RULES`) names the record, by its own id or one folded into it. */
+export const namesRule = (ids: ReadonlySet<string>, entry: Pick<Correction, "id" | "mergedFrom">): boolean => ruleIds(entry).some(id => ids.has(id));
 /** The correction ids a brief names, like "(c47)": the rules it holds in full. */
 export const briefCorrections = (lines: readonly string[]): ReadonlySet<string> => new Set(lines.join("\n").match(/\bc\d+\b/g) ?? []);
 /** Code or a test holds the rule: it names one and no fix is pending. */
@@ -427,7 +437,7 @@ export const JOB_RULES: ReadonlySet<string> = new Set(["c18", "c20", "c30", "c31
 export function jobLedgerPrompt(ledger: Ledger | null, brief: string = ""): string {
   const lines = [chatWebRuleLine(brief), tokenCostRuleLine(brief), heavyComputeRuleLine(brief)].filter((line): line is string => line !== null);
   return [`[corrections] The owner's corrections that bind jobs, live from the ledger; every other correction holds in this job too. ${OUTSIDE_ACTION_RULE} ${READ_RULE}`,
-    ...(ledger ? liveRules(ledger).filter(entry => JOB_RULES.has(entry.id)).map(shortLine) : []), ...lines].join("\n");
+    ...(ledger ? liveRules(ledger).filter(entry => namesRule(JOB_RULES, entry)).map(shortLine) : []), ...lines].join("\n");
 }
 
 /**
@@ -438,7 +448,8 @@ export function jobLedgerPrompt(ledger: Ledger | null, brief: string = ""): stri
  */
 export const COMM_THEMES: ReadonlySet<string> = new Set(["post", "reply"]);
 /** Whether a comm thread's block holds the rule's line: one of a job's rules other than `WORK_RULES`, or a rule with a `COMM_THEMES` word. */
-export const forComm = (entry: Pick<Correction, "id" | "theme">): boolean => (JOB_RULES.has(entry.id) && !WORK_RULES.has(entry.id)) || entry.theme.some(word => COMM_THEMES.has(word));
+export const forComm = (entry: Pick<Correction, "id" | "theme" | "mergedFrom">): boolean => ruleIds(entry).some(id => JOB_RULES.has(id) && !WORK_RULES.has(id)) ||
+  entry.theme.some(word => COMM_THEMES.has(word));
 /**
  * The rules a sw factory comm thread reads as short lines: a job's rules plus the ones about how a reply to the owner reads and when it goes
  * out (`forComm`), since a comm thread writes in rooms and hands all other work to its work thread (pi-host `prime-prompt.ts` `commRoot`).
