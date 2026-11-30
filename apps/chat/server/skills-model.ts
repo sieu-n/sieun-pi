@@ -42,7 +42,7 @@ export type FactCopy = {
      * The checkout against its own branch (scripts/skills-inventory.py `own_branch`): whether it is a linked worktree, and the commits it
      * lacks from its branch's own upstream with that upstream's last commit time, null with no upstream. A row from an older scanner has none.
      */
-    linked?: boolean | null; ownBehind?: number | null; ownUpstreamAt?: string | null;
+    linked?: boolean | null; mainRoot?: string | null; ownBehind?: number | null; ownUpstreamAt?: string | null;
   } | null;
   dmi: boolean;
   pythonImport: string | null;
@@ -124,7 +124,7 @@ function parseCopy(raw: Json): FactCopy | null {
       root: String(raw.checkout.root), remote: str(raw.checkout.remote), branch: str(raw.checkout.branch), headAt: str(raw.checkout.headAt),
       upstreamAt: str(raw.checkout.upstreamAt), behind: num(raw.checkout.behind) ?? 0, fetchedAt: str(raw.checkout.fetchedAt), tracked: raw.checkout.tracked === true,
       dirty: num(raw.checkout.dirty), unpushed: num(raw.checkout.unpushed),
-      linked: typeof raw.checkout.linked === "boolean" ? raw.checkout.linked : null, ownBehind: num(raw.checkout.ownBehind), ownUpstreamAt: str(raw.checkout.ownUpstreamAt),
+      linked: typeof raw.checkout.linked === "boolean" ? raw.checkout.linked : null, mainRoot: str(raw.checkout.mainRoot), ownBehind: num(raw.checkout.ownBehind), ownUpstreamAt: str(raw.checkout.ownUpstreamAt),
     }
     : null;
   return {
@@ -329,10 +329,13 @@ export const NEAR_DUPLICATE = 0.8;
 export const STALE_CHECKOUT_DAYS = 7;
 
 /**
- * The checkout each box works in for each repo: a clone of its own (no linked worktree) of a remote URL, and where a box has several of
- * one repo, the one that fetched last. Every other checkout of that repo on the box is a second copy.
+ * The working copies of each box, as `box:root`: for each repo, the box's own clone of a remote URL (where it has several, the one that
+ * fetched last), and each linked worktree of that clone that sits in the same folder as it, as the Mac's ~/Documents/Github/auto-sns-demo
+ * sits beside auto-sns-agent. Every other checkout of the repo on the box is a second copy somebody made: the repo copy guard refuses an
+ * agent's `git worktree add` and local clone since 10-29, and the clones agents made before it sat under ~/code, ~/.sieun-pi-clones and
+ * asa-wt.
  */
-export function primaryCheckouts(copies: readonly FactCopy[]): Set<string> {
+export function workingCopies(copies: readonly FactCopy[]): Set<string> {
   const time = (iso: string | null | undefined) => Date.parse(iso ?? "") || 0;
   const best = new Map<string, NonNullable<FactCopy["checkout"]>>();
   for (const c of copies) {
@@ -342,14 +345,21 @@ export function primaryCheckouts(copies: readonly FactCopy[]): Set<string> {
     const cur = best.get(key);
     if (!cur || time(k.fetchedAt) > time(cur.fetchedAt) || (time(k.fetchedAt) === time(cur.fetchedAt) && time(k.headAt) > time(cur.headAt))) best.set(key, k);
   }
-  return new Set([...best].map(([key, k]) => `${key.split("\u0000")[0]}:${k.root}`));
+  const out = new Set([...best].map(([key, k]) => `${key.split("\u0000")[0]}:${k.root}`));
+  const folder = (root: string) => root.slice(0, root.lastIndexOf("/"));
+  for (const c of copies) {
+    const k = c.checkout;
+    if (k?.linked === true && k.mainRoot && out.has(`${c.box}:${k.mainRoot}`) && folder(k.root) === folder(k.mainRoot)) out.add(`${c.box}:${k.root}`);
+  }
+  return out;
 }
 
 /**
- * Marks each copy whose checkout is stale. A box's own checkout of a repo (`primaryCheckouts`) whose branch has an upstream is judged
- * against that upstream alone: it is stale when it lacks commits from it and the upstream's head is more than the window newer, which a
- * pull fixes, and never for how far the repo's default branch moved on. On 11-30 the Mac's one clone of slack-green sat on a pushed
- * feature branch, level with it and 579 commits behind main, and read as an old clone with the owner's uncommitted files in it.
+ * Marks each copy whose checkout is stale, which the page calls an old clone. A working copy (`workingCopies`) that fetched within the
+ * window is judged against its own branch alone: it is stale when it lacks commits from its branch's upstream and that upstream's head
+ * is more than the window newer, which a pull fixes, and never for how far the repo's default branch moved on or for a branch nobody
+ * pushed. On 11-30 the Mac's one clone of slack-green sat on a pushed feature branch, level with it and 579 commits behind main, and its
+ * auto-sns-demo worktree sat on a local branch of April, and both read as old clones with the owner's uncommitted files in them.
  * Any other checkout that tracks an upstream and fetched within the window is judged against its origin head (`git rev-list
  * HEAD..origin/HEAD`, else its upstream, and that head's time), so another box's newer clone never makes it stale. A checkout with no
  * upstream, or one that has not fetched in the window, knows no current origin head, so it is judged against the newest commit any checkout
@@ -358,8 +368,9 @@ export function primaryCheckouts(copies: readonly FactCopy[]): Set<string> {
 export function staleCheckouts(copies: readonly FactCopy[], now = Date.now()): Set<FactCopy> {
   const window = STALE_CHECKOUT_DAYS * 86_400_000;
   const time = (iso: string | null | undefined) => Date.parse(iso ?? "") || 0;
-  const fresh = (c: NonNullable<FactCopy["checkout"]>) => c.upstreamAt !== null && now - time(c.fetchedAt) <= window;
-  const primary = primaryCheckouts(copies);
+  const fetched = (c: NonNullable<FactCopy["checkout"]>) => now - time(c.fetchedAt) <= window;
+  const fresh = (c: NonNullable<FactCopy["checkout"]>) => c.upstreamAt !== null && fetched(c);
+  const working = workingCopies(copies);
   const newest = new Map<string, number>();
   for (const c of copies) {
     if (!c.checkout) continue;
@@ -371,8 +382,8 @@ export function staleCheckouts(copies: readonly FactCopy[], now = Date.now()): S
     if (!c.checkout?.headAt) continue;
     const k = c.checkout;
     const head = time(k.headAt);
-    const own = primary.has(`${c.box}:${k.root}`) && typeof k.ownBehind === "number";
-    const against = own ? (k.ownBehind! > 0 ? time(k.ownUpstreamAt) : head) : fresh(k) ? (k.behind > 0 ? time(k.upstreamAt) : head) : newest.get(repoName(k)) ?? head;
+    const own = working.has(`${c.box}:${k.root}`) && fetched(k);
+    const against = own ? ((k.ownBehind ?? 0) > 0 ? time(k.ownUpstreamAt) : head) : fresh(k) ? (k.behind > 0 ? time(k.upstreamAt) : head) : newest.get(repoName(k)) ?? head;
     if (against - head > window) out.add(c);
   }
   return out;

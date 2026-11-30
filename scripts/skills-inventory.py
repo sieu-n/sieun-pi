@@ -158,14 +158,17 @@ def fetched_at(top: str, common: str | None) -> str | None:
 
 
 def own_branch(out) -> dict:
-    """The checkout against its own branch: `linked` says it is a linked worktree (its git dir is not the common one), and `ownBehind` and
+    """The checkout against its own branch: `linked` says it is a linked worktree (its git dir is not the common one), `mainRoot` is then
+    the folder of the clone it belongs to, and `ownBehind` and
     `ownUpstreamAt` are the commits it lacks from its branch's own upstream and that upstream's last commit time, None with no upstream.
     `behind` counts against origin's default branch, so a main clone parked on a pushed feature branch read 579 behind while level with
     its own branch."""
     git_dir, common = out("rev-parse", "--absolute-git-dir"), out("rev-parse", "--path-format=absolute", "--git-common-dir")
     behind = out("rev-list", "--count", "HEAD..@{u}")
+    linked = bool(git_dir and common and os.path.realpath(git_dir) != os.path.realpath(common))
     return {
-        "linked": bool(git_dir and common and os.path.realpath(git_dir) != os.path.realpath(common)),
+        "linked": linked,
+        "mainRoot": os.path.dirname(os.path.realpath(common)) if linked and os.path.basename(common) == ".git" else None,
         "ownBehind": int(behind) if behind and behind.isdigit() else None,
         "ownUpstreamAt": out("log", "-1", "--format=%cI", "@{u}") if behind is not None else None,
     }

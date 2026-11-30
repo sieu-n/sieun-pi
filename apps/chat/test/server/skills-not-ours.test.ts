@@ -159,7 +159,7 @@ test("after a scan the server drops the row of a skill its repo's main dropped o
   assert.deepEqual(db.check().items, []);
 });
 
-test("a box's own clone parked on a pushed branch is no old clone, one behind its own upstream is, and a second clone of the repo still is", t => {
+test("a box's working copies are no old clones while level with their own branch, and a second clone, a far worktree and an unfetched clone still are", t => {
   const db = open(t);
   const old = "2026-09-01T00:00:00Z";
   const k = (root: string, over: Record<string, unknown>) => ({
@@ -172,7 +172,10 @@ test("a box's own clone parked on a pushed branch is no old clone, one behind it
     at(BOX, `${HOME}/src/app`, "keep", { branch: "main", headAt: now, behind: 0, ownUpstreamAt: now }),
     at("mac", "/Users/y/src/app", "keep"),
     at("mac", "/Users/y/code/app-second", "keep", { fetchedAt: "2026-06-01T00:00:00Z" }),
-    at("mac", "/Users/y/wt/app-linked", "keep", { linked: true }),
+    at("mac", "/Users/y/wt/app-linked", "keep", { linked: true, mainRoot: "/Users/y/src/app" }),
+    at("mac", "/Users/y/src/app-demo", "keep", { linked: true, mainRoot: "/Users/y/src/app", branch: "demo", ownBehind: null, ownUpstreamAt: null, dirty: 3, unpushed: 1 }),
+    at("mac", "/Users/y/old/lone", "keep", { remote: "https://github.com/o/lone", fetchedAt: "2026-06-01T00:00:00Z" }),
+    at(BOX, `${HOME}/src/lone`, "keep", { remote: "https://github.com/o/lone", branch: "main", headAt: now, behind: 0, ownUpstreamAt: now }),
     at("mac", "/Users/y/src/other", "pull-me", { remote: "https://github.com/o/other", branch: "main", ownBehind: 40, ownUpstreamAt: now }),
   ];
   const boxes = [{ box: BOX, scannedAt: now, ok: true }, { box: "mac", scannedAt: now, ok: true }];
@@ -183,7 +186,9 @@ test("a box's own clone parked on a pushed branch is no old clone, one behind it
   const staleAt = (path: string) => [...view.skills.flatMap(s => s.copies), ...view.unowned].find(c => c.path === path)!.checkout!.stale;
   assert.equal(staleAt("/Users/y/src/app/skills/keep"), false, "level with its own branch, however far main moved on");
   assert.equal(staleAt("/Users/y/code/app-second/skills/keep"), true, "a second clone of the repo on the box");
-  assert.equal(staleAt("/Users/y/wt/app-linked/skills/keep"), true, "a linked worktree");
+  assert.equal(staleAt("/Users/y/wt/app-linked/skills/keep"), true, "a linked worktree in a folder of its own");
+  assert.equal(staleAt("/Users/y/src/app-demo/skills/keep"), false, "a linked worktree beside its clone, on a branch nobody pushed");
+  assert.equal(staleAt("/Users/y/old/lone/skills/keep"), true, "the box's one clone of a repo, last fetched in June");
   assert.equal(staleAt("/Users/y/src/other/skills/pull-me"), true, "the box's own clone, 40 commits behind its own upstream for over a week");
   assert.deepEqual(rulesOf(db, "git:app/skills/keep").filter(r => r.startsWith("outdated")), []);
   assert.deepEqual(db.check().items, [], "a tracked folder on another box's branch is no drift");
