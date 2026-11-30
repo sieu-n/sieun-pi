@@ -15,7 +15,8 @@
  * A thread that belongs to an agent (an `agent.ref` doc in its root conversation, `agent-profile.ts`) differs in two ways, in every one of its
  * conversations: the agent's `brief.md` is one more Prime context file after the AGENTS.md files Prime's loader found, so Prime's builder
  * renders it in "# Project Context" and an edit reaches the next request; and the local harness store is the agent's, not the thread's.
- * A comm thread's root conversation also goes without the parts that guide coding (`commRoot`).
+ * A comm thread's root conversation also goes without the parts that guide coding (`commRoot`), and the root of an agent's job thread, such
+ * as a duty or check-in job, reads a job's lines and corrections block in place of the chat's (`rootJobGuideline`).
  */
 import { existsSync, opendirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -23,11 +24,11 @@ import { dirname, join, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { bundledSkillsDir, primePackageDir } from "@sieun-pi/pi-family/paths";
 import { defineExtension, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, section, type ContextView, type ConversationId, type Extension, type Harness, type HookApi, type PromptInput } from "@earendil-works/pi-durable";
-import { BRIEF_CORRECTIONS, CHAT_BRIEF, jobReplyGuideline, personaGuideline, skillBody, WRITING_SKILL, writingGuideline } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
+import { BRIEF_CORRECTIONS, CHAT_BRIEF, jobReplyGuideline, jobWorkLines, personaGuideline, skillBody, WRITING_SKILL, writingGuideline } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
 import { commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, parseLedger, type Ledger } from "../../../../legacy/prime/user-history/src/chat-corrections.ts";
 import { SessionRules } from "../../../pi-claude-rules/src/core/rules.ts";
 import { COMM_BRIEF } from "./room-post.ts";
-import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, threadAgent, type AgentRef } from "./agent-profile.ts";
+import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, harnessSessionOf, threadAgent, type AgentRef } from "./agent-profile.ts";
 import { withFolderFiles, type ContextFile } from "./context-files.ts";
 import { goalObjective } from "./goal.ts";
 import { harnessDelivery, harnessDigest } from "./digest-worker.ts";
@@ -87,8 +88,12 @@ export interface PrimePromptInput {
   cwd: string;
   /** Prime's "Conversation log:" line: the session file, here the thread's SQLite file. */
   messagesPath?: string;
-  /** 0 for a thread's root conversation (a chat), 1 for a subagent's child conversation (a chat's job). */
+  /** How deep the conversation sits under its thread's root: 0 for the root (a chat), 1 for its job, 2 for a job of that job. */
   depth: number;
+  /** Whether the kernel lets the conversation call rlm.spawn (`spawnDepthLimit`); default yes. Without it Prime's builder leaves the spawn guide out. */
+  spawns?: boolean;
+  /** The root conversation of an agent's job that runs in its own thread, such as a duty or check-in job: a root that reads a job's lines and corrections block (`rootJobGuideline`). */
+  rootJob?: boolean;
   /** The chat's name: a child's "spawned by" line and its job_reply guideline. */
   parentName?: string;
   /** The session a child's job_reply guideline names for its scratch folder. */
@@ -283,9 +288,29 @@ function mcpServers(agentDir: string): string[] {
 // ---------------------------------------------------------------------------------------------------------------------------
 // The parts.
 
-/** Prime's promptGuidelines for the session: a chat's board brief and poteto-mode line, or a chat job's job_reply and poteto-mode lines. */
-export function guidelines(input: Pick<PrimePromptInput, "agentDir" | "depth" | "parentName" | "session" | "brief">): string[] {
+/**
+ * The guideline of an agent's job that runs in its own thread: how it reports, then the lines every job gets (`jobWorkLines`). It is a root
+ * conversation, so a chat job's line, which sends the report to `receiver_role="parent"`, names a parent it does not have. apps/chat starts
+ * a duty or check-in job with a brief that asks for send_message and passes what the job sent to the agent's work thread when its turn
+ * ends (apps/chat/server/boards.ts `deliverReport`, `sendCheckInReport`). A thread that starts a job with rlm.create_session is its sibling.
+ */
+export function rootJobGuideline(agent: string, session: string): string {
+  return `You are a job of the agent${agent ? ` ${agent}` : ""}, in a thread of your own. No conversation is your parent, so \`receiver_role="parent"\` reaches nobody. ` +
+    "When you finish, fail or get blocked, report the way your brief says, and lead the report with the answer. " +
+    "A duty or check-in brief asks for send_message: the chat server passes what you send with it to the agent's work thread when your turn ends. " +
+    "A job that another thread started with rlm.create_session reports to the thread its brief names, with " +
+    "`await agent_message.send(report, receiver_role=\"sibling\", receiver_name=<that thread's name>)`. " +
+    "Do not message the owner from this job: put what needs him in your report or on a For you todo. " +
+    jobWorkLines(session);
+}
+
+/**
+ * Prime's promptGuidelines for the session: a chat's board brief and poteto-mode line, or a job's report line and poteto-mode line, a chat
+ * job's (`jobReplyGuideline`) for a child and `rootJobGuideline` for an agent's job in its own thread.
+ */
+export function guidelines(input: Pick<PrimePromptInput, "agentDir" | "depth" | "parentName" | "session" | "brief" | "rootJob" | "agent">): string[] {
   const persona = personaGuideline(join(input.agentDir, "skills", "poteto-mode", "SKILL.md"));
+  if (input.rootJob) return [rootJobGuideline(input.agent ?? "", input.session ?? ""), ...persona ? [persona] : []];
   if (input.depth === 0) return [...input.brief ?? CHAT_BRIEF, ...persona ? [persona] : []];
   return [jobReplyGuideline({ chat: input.parentName ?? "", root: false }, input.session ?? ""), ...persona ? [persona] : []];
 }
@@ -309,7 +334,7 @@ export async function primePromptParts(input: PrimePromptInput): Promise<PromptP
     contextFiles: [...input.comm ? resources.contextFiles.filter(file => !CLAUDE_MD.test(file.path)) : resources.contextFiles, ...input.agentBrief ? [input.agentBrief] : []],
     selectedTools: tools,
     promptGuidelines: guidelines(input),
-    allowRecursion: true,
+    allowRecursion: input.spawns ?? true,
     rlmDepth: input.depth,
     ...(input.depth > 0 ? { rlmParentAgent: input.parentName || undefined } : {}),
     genericMcpServers: resources.mcpServers,
@@ -395,7 +420,7 @@ async function extraParts(input: PrimePromptInput, tools: readonly string[], { s
   }
   // The legacy chat's corrections block, which its context hook puts in once per context.
   const ledger = input.skip?.has("corrections") ? undefined : readLedger(input.ledgerDir ?? chatDataDir(input.agentDir));
-  const corrections = ledger === undefined ? undefined : input.comm ? commLedgerPrompt(ledger) : input.depth === 0 ? ledger && ledgerPrompt(ledger, BRIEF_CORRECTIONS) : jobLedgerPrompt(ledger, input.task ?? "");
+  const corrections = ledger === undefined ? undefined : input.comm ? commLedgerPrompt(ledger) : input.depth === 0 && !input.rootJob ? ledger && ledgerPrompt(ledger, BRIEF_CORRECTIONS) : jobLedgerPrompt(ledger, input.task ?? "");
   if (corrections) out.push({ key: "corrections", text: corrections, source: "chat-corrections.ts ledgerPrompt or jobLedgerPrompt (Prime: [corrections] message)" });
   if (writing && !input.skip?.has("writing")) out.push({ key: "writing", text: writingSection(writing), source: "the unslop skill's SKILL.md without its frontmatter (Prime: only its name and description in the skills list)" });
   return out;
@@ -462,9 +487,36 @@ export interface PrimePromptOptions {
   tools?: PromptTools;
   bundledSkillsDir?: string;
   ledgerDir?: string;
+  /** The depth from which the thread's kernel refuses rlm.spawn; default `spawnDepthLimit()`. */
+  maxDepth?: number;
   /** The thread the registry serves: its file for "Conversation log:", its name for a child's lines, its cwd when a conversation has none. */
   thread?: { id: string; file: string; name: () => string; cwd: string; harness?: () => Harness | undefined };
   log?: (line: string) => void;
+}
+
+/**
+ * The depth from which the kernel refuses rlm.spawn: RLM_MAX_DEPTH, else 2, read as `rlm.ts` DurableRlm reads it. A conversation at that
+ * depth gets a prompt without the spawn guide. In the 14 days to 11-30, 1,857 of 3,203 jobs were jobs of jobs whose prompt said depth 1
+ * and carried the guide, and 61 of them tried a spawn the kernel refused (~/work/p467-prompt-slop/job/REPORT.md).
+ */
+export function spawnDepthLimit(env: NodeJS.ProcessEnv = process.env): number {
+  const limit = Number(env.RLM_MAX_DEPTH ?? "2");
+  return Number.isInteger(limit) && limit >= 0 ? limit : 2;
+}
+
+/** The depth a base prompt states in Prime's "Recursive agent depth:" line; undefined for a conversation that shows no base prompt yet. */
+function statedDepth(preamble: unknown): number | undefined {
+  const stated = typeof preamble === "string" ? /^Recursive agent depth: (\d+)$/m.exec(preamble)?.[1] : undefined;
+  return stated === undefined ? undefined : Number(stated);
+}
+
+/** How deep a conversation sits under its thread's root, counted over each conversation's owner as the kernel counts it (`rlm.ts` depthOf). */
+async function conversationDepth(harness: Harness, conversationId: ConversationId, context: Context): Promise<number> {
+  return harness.commit(async tx => {
+    let depth = 0;
+    for (let at: ConversationId | undefined = conversationId; at !== undefined && at !== ROOT_CONVERSATION_ID && depth < 64; at = (await tx.conversation(at))?.owner?.conversationId) depth++;
+    return depth;
+  }, context);
 }
 
 /** Where one conversation of a thread sits: what `conversationPromptInput` reads to build its prompt. */
@@ -479,6 +531,8 @@ export interface PromptAt {
   query?: string;
   /** A job's task, which picks the brief-dependent lines of its corrections block. */
   task?: string;
+  /** How deep a child conversation sits under the root (`conversationDepth`); default 1, a job of the root. */
+  depth?: number;
   /** The sections the conversation already shows; a pinned one keeps that text and is not built. */
   shown?: Partial<Record<string, unknown>>;
   /** Build the harness digest of a root conversation too, which a thread sends as a message before each turn's input rather than as a section. */
@@ -486,20 +540,23 @@ export interface PromptAt {
 }
 
 /**
- * The builder's input for one conversation: a root conversation is a chat (depth 0) and a child is a chat's job (depth 1); a comm thread's root
- * gets the lean parts (`commRoot`) and `COMM_BRIEF`; an agent's thread adds its brief and reads the agent's harness store. `primePrompt` builds
+ * The builder's input for one conversation: a root conversation is a chat (depth 0) and a child is a job at its depth under the root; a comm
+ * thread's root gets the lean parts (`commRoot`) and `COMM_BRIEF`; the root of an agent's job thread (an `agent.ref` of role `job`) reads a
+ * job's lines and corrections block; an agent's thread adds its brief and reads the agent's harness store. `primePrompt` builds
  * every request from it, and apps/chat's Prompt tab (`apps/chat/server/agent-prompt.ts`) shows an agent's prompts from it.
  */
-export function conversationPromptInput(options: Pick<PrimePromptOptions, "agentDir" | "tools" | "bundledSkillsDir" | "ledgerDir">, at: PromptAt): PrimePromptInput {
-  const depth = at.conversationId === ROOT_CONVERSATION_ID ? 0 : 1;
+export function conversationPromptInput(options: Pick<PrimePromptOptions, "agentDir" | "tools" | "bundledSkillsDir" | "ledgerDir" | "maxDepth">, at: PromptAt): PrimePromptInput {
+  // A context that shows its base prompt keeps the depth that prompt states, so a job of a job that began as depth 1 keeps the bytes its cache holds.
+  const depth = at.conversationId === ROOT_CONVERSATION_ID ? 0 : statedDepth(at.shown?.preamble) ?? at.depth ?? 1;
   const comm = depth === 0 && at.agent?.role === "comm";
+  const rootJob = depth === 0 && at.agent?.role === "job";
   const brief = at.agent && briefFile(at.agent);
   const harnessDir = at.thread ? conversationHarnessDir(at.thread, at.conversationId, at.agent) : at.agent && agentHarnessDir(at.agent);
   const shown = at.shown ?? {};
   return {
     agentDir: options.agentDir,
     cwd: at.cwd,
-    ...(at.thread ? { messagesPath: at.thread.file, parentName: at.thread.name, session: `${at.thread.id}-${at.conversationId}` } : {}),
+    ...(at.thread ? { messagesPath: at.thread.file, parentName: at.thread.name, session: harnessSessionOf(at.thread.id, at.conversationId) } : {}),
     ...(harnessDir ? { harnessDir } : {}),
     ...(at.agent ? { agent: agentName(at.agent) } : {}),
     ...(at.query ? { query: at.query } : {}),
@@ -507,6 +564,8 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     ...(brief ? { agentBrief: brief } : {}),
     depth,
     ...(comm ? { comm, brief: COMM_BRIEF } : {}),
+    ...(rootJob ? { rootJob } : {}),
+    ...(depth >= (options.maxDepth ?? spawnDepthLimit()) ? { spawns: false } : {}),
     tools: options.tools ?? "prime",
     skip: new Set([...PINNED_SECTIONS].filter(key => (shown[key] !== undefined && !(comm && COMM_REBUILT.has(key))) || (key === "harness" && depth === 0 && !at.rootDigest))),
     ...(options.bundledSkillsDir ? { bundledSkillsDir: options.bundledSkillsDir } : {}),
@@ -531,8 +590,13 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     const agent = await threadAgent(input.read, context);
     // A job's digest is ranked by its task, the first input of its conversation, as Prime ranks a session's first digest by its first input,
     // and its corrections block takes the lines that task calls for, as Prime's does (`correction-delivery.ts` firstPrompt).
-    const pending = input.conversationId !== ROOT_CONVERSATION_ID && (input.shown.harness === undefined || input.shown.corrections === undefined);
+    // The root of an agent's job thread gets its digest as a message, so its task is read only for the corrections block.
+    const pending = input.conversationId !== ROOT_CONVERSATION_ID ? input.shown.harness === undefined || input.shown.corrections === undefined
+      : agent?.role === "job" && input.shown.corrections === undefined;
     const task = pending ? await firstInput(thread?.harness?.(), input.conversationId, context) : undefined;
+    // Read once per context: a later request takes the depth from the base prompt the context shows (`conversationPromptInput`).
+    const harness = input.conversationId !== ROOT_CONVERSATION_ID && typeof input.shown.preamble !== "string" ? thread?.harness?.() : undefined;
+    const depth = harness && await conversationDepth(harness, input.conversationId, context);
     const query = input.shown.harness === undefined ? task : undefined;
     const built = await primePromptParts(conversationPromptInput(options, {
       conversationId: input.conversationId,
@@ -541,6 +605,7 @@ export function primePrompt(options: PrimePromptOptions): Extension {
       ...(agent ? { agent } : {}),
       ...(query ? { query } : {}),
       ...(task ? { task } : {}),
+      ...(depth !== undefined ? { depth } : {}),
       shown: input.shown,
     }));
     return new Map(built.map(part => [part.key, part.text]));
@@ -572,6 +637,7 @@ export function primePrompt(options: PrimePromptOptions): Extension {
    *    appears in the middle of the order (`planSections`), which is the whole prompt again, 150 KB for a job on 11-30.
    * A job's lines are compared without its task: the brief-dependent lines sit in its block already and no ledger change adds one.
    */
+  const firstLine = (text: string): string => text.split("\n", 1)[0]!;
   const newCorrections = async (input: PromptInput, context: Context): Promise<string | undefined> => {
     if (await commRoot(input, context)) return undefined;
     const held = input.shown.corrections;
@@ -580,8 +646,11 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     if (shown === undefined) return undefined;
     const ledger = ledgerNow(options.ledgerDir ?? chatDataDir(options.agentDir));
     if (!ledger) return shown;
-    const current = input.conversationId === ROOT_CONVERSATION_ID ? ledgerPrompt(ledger, BRIEF_CORRECTIONS) : jobLedgerPrompt(ledger);
-    return newCorrectionsText(held, current ?? "");
+    const root = input.conversationId === ROOT_CONVERSATION_ID;
+    const chat = root ? ledgerPrompt(ledger, BRIEF_CORRECTIONS) ?? "" : "";
+    // The root of an agent's job thread holds a job's block. One that began before it read as a job holds the chat's, and is compared with that.
+    const asJob = !root || (firstLine(held) !== firstLine(chat) && (await threadAgent(input.read, context))?.role === "job");
+    return newCorrectionsText(held, asJob ? jobLedgerPrompt(ledger) : chat);
   };
   return defineExtension({
     name: "prime-prompt",

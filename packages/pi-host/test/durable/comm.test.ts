@@ -21,7 +21,7 @@ import { fauxProvider, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { AgentDoc, ROOT_CONVERSATION_ID, type CommitPublication, type EntryRecord } from "@earendil-works/pi-durable";
 import { testPython } from "@sieun-pi/pi-rlm/test-helpers";
-import { AgentRoleDoc, commInstructions, parseAgentRef, STOP_WORK_TOOL, workInstructions } from "../../src/durable/agent-profile.ts";
+import { AgentRoleDoc, commInstructions, JOB_REMOVED_TOOLS, parseAgentRef, STOP_WORK_TOOL, workInstructions } from "../../src/durable/agent-profile.ts";
 import { CommHandedDoc, HAND_TASK } from "../../src/durable/comm.ts";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
@@ -221,8 +221,8 @@ test("an agent.ref sets the root's tools and instructions for its role in its co
     assert.deepEqual(kept.tools, { remove: ["write", "edit", "bash", "subagent"] });
     await threads.docPut(thread.id, "agent.ref", { agent: "ag_vent", dir: folder, role: "job" });
     const job = await state();
-    assert.deepEqual([job.tools, job.modelTools, job.instructions], [undefined, undefined, "the owner's own words"]);
-    assert.deepEqual({ ...(await open.harness.snapshot(AgentRoleDoc, ROOT_CONVERSATION_ID, context)) }, { tools: null, modelTools: null, instructions: null });
+    assert.deepEqual([job.tools, job.modelTools, job.instructions], [{ remove: [...JOB_REMOVED_TOOLS] }, undefined, "the owner's own words"], "a job's filter replaces the comm thread's, which pi-host wrote");
+    assert.deepEqual({ ...(await open.harness.snapshot(AgentRoleDoc, ROOT_CONVERSATION_ID, context)) }, { tools: { remove: [...JOB_REMOVED_TOOLS] }, modelTools: null, instructions: null });
   } finally {
     await threads.shutdown();
   }

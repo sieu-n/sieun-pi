@@ -183,9 +183,18 @@ export function jobFolders(session: string, home: string, disk = RIG_DISK): stri
 
 export function jobReplyGuideline(job: ChatJobOf, session: string): string {
   const send = job.root ? `await agent_message.send(report, receiver_role="sibling", receiver_name="${job.chat}")` : `await agent_message.send(report, receiver_role="parent")`;
-  const scratch = jobScratch(session);
   return `You are a job of the chat${job.chat ? ` ${job.chat}` : ""}. When you finish, fail or get blocked, send your report first with \`${send}\`, ` +
-    `and lead it with the answer. ${MERGE_RULE_SHORT} Put every scratch tree, rig and data copy you or your subagents make to throw away ` +
+    `and lead it with the answer. ${jobWorkLines(session)}`;
+}
+
+/**
+ * The lines of a job's guideline that hold however it reports: no ask for a merge or push go, its scratch and rig folders, no repo copy
+ * (c193), what to record with board.own, no unbacked cap, and English (c159). `jobReplyGuideline` puts them after a chat job's report line,
+ * and pi-host puts them after the report line of an agent's job that runs in its own thread (prime-prompt.ts `rootJobGuideline`).
+ */
+export function jobWorkLines(session: string): string {
+  const scratch = jobScratch(session);
+  return `${MERGE_RULE_SHORT} Put every scratch tree, rig and data copy you or your subagents make to throw away ` +
     `under ${scratch}/, your own folder, which your end deletes once no process ` +
     "uses it; never put one in a wiki session folder or under ~/.prime/agent/session-artifacts. " +
     (existsSync(RIG_DISK) ? `Put a database rig's data folder (ClickHouse, Postgres, Kafka) and a data copy under ${jobRigScratch(session)}/ instead, ` +

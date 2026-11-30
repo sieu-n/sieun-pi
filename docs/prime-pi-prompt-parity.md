@@ -262,7 +262,10 @@ Nothing writes a thread's local store yet: pi-harness (`packages/pi-harness/src/
 | `packages/pi-host/test/durable/prime-prompt.test.ts`, `test/fixtures/prime-agent/` | The tests below. |
 
 The root conversation of a thread is a Prime chat root (depth 0, the chat brief).
-A subagent's child conversation is a chat's job: depth 1, "You are a child agent spawned by <thread name>", `jobReplyGuideline` and the poteto line, no brief and no progress-update paragraph, and `jobLedgerPrompt` for corrections.
+The root of an agent's job thread, such as a duty or check-in job, is the exception: its `agent.ref` says role `job`, so it stays depth 0 for Prime's builder and reads a job's lines, `rootJobGuideline` in place of the chat brief and `jobLedgerPrompt` with its first input as the task, and its tool list lacks the eight tools of `JOB_REMOVED_TOOLS` (`agent-profile.ts`).
+A job thread whose ref arrives after its first request, as one started with `rlm.create_session` gets it from apps/chat's poll, began as a chat and keeps that prompt and its tools until its next context.
+A subagent's child conversation is a chat's job at its depth under the root: "Recursive agent depth: 1", or 2 for a job of a job, "You are a child agent spawned by <thread name>", `jobReplyGuideline` and the poteto line, no brief and no progress-update paragraph, and `jobLedgerPrompt` for corrections.
+A conversation at the depth where the kernel refuses `rlm.spawn` (`spawnDepthLimit`, RLM_MAX_DEPTH or 2) gets no spawn guide and no "# Delegating to sub-agents" section.
 Its corrections block reads the job's task, the first input of its conversation (`firstInput` in `prime-prompt.ts`), as Prime's reads a job's first prompt (`correction-delivery.ts`), so a task that reads as chat web UI work, token cost work or model compute gets the `chatWebRuleLine`, `tokenCostRuleLine` or `heavyComputeRuleLine` line. A task for UI work on an auto-sns-agent app gets no line: its design skills are in every session's skill list through `config/settings.shared.json`.
 
 Three details keep the bytes equal:
@@ -306,7 +309,7 @@ Its brief is the chat brief with the shape rules of the tell_owner line left out
 |---|---|
 | A pi thread offers `read`, `write`, `edit`, `bash`, `subagent` and `send_message` beside Prime's tools. | Drop them once durable `ipython` has run in production, so the tool list is Prime's. |
 | `goal.*`, `refine.*` and `rlm_heartbeat.*` fail in a durable kernel. | Map goals to pi-durable's `onYield`, refine to pi-harness, heartbeats to apps/chat's clock. |
-| A depth-2 child's prompt says depth 1 and names the thread as its parent. | Compute the depth from the conversation's owners in `prime-prompt.ts`. |
+| A depth-2 child's prompt names the thread as its parent. | Pass the name of the conversation that spawned it. |
 | `send_message` beside `tell_owner`. | Move apps/chat's channel and duty texts to `tell_owner`, teach the guard a channel turn, then drop the alias. |
 | No `[correction check]` after an owner message that reads as a correction. | Port the legacy server's `correctionStep` to apps/chat. |
 | Prime sends `rules`, the digest and corrections as messages; pi puts them in the system prompt. | Keep it: the text is the same, and a system section keeps the cache when it changes. |

@@ -10,7 +10,8 @@
  *
  * The ref's role also sets the root conversation's tools and instructions (`applyAgentRole`), in the commit that writes the ref and again
  * each time pi-host opens the thread, so a release that changes a role's text reaches every thread of that role: a comm thread loses the
- * coding tools that change files and gets `stop_work` (`comm.ts`), and a work thread loses `tell_owner`, also before its comm thread exists.
+ * coding tools that change files and gets `stop_work` (`comm.ts`), a work thread loses `tell_owner`, also before its comm thread exists,
+ * and a job thread that has no input yet loses the tools that speak to the owner or act on a room's posts (`JOB_REMOVED_TOOLS`).
  * pi-host keeps what it wrote in the `agent.role` document, so it changes or clears only a value it set itself.
  */
 import type { Context } from "@earendil-works/chord/context";
@@ -505,10 +506,20 @@ type RoleFields = Pick<AgentState, "tools" | "modelTools" | "instructions">;
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 const ROLE_FIELDS = ["tools", "modelTools", "instructions"] as const;
 
-/** The tools filter, offered tools and instructions a ref's role gives the root conversation; none for a job. */
+/**
+ * The tools the root of an agent's job thread goes without: the ones that speak to the owner or act on a room's posts, which a job has no
+ * use for. In the 14 days to 11-29 the 832 duty and check-in jobs on us-metal02 called tell_owner once, poteto_mode once and the other six
+ * never, no live duty text or duty brief asks for one of them, and the eight were 3,316 of the 9,322 tokens of tool definitions in each
+ * request (~/work/p467-prompt-slop/duty-job/sections.json). With no tell_owner the job also gets no `[not from the owner]` note after its
+ * brief (`prime-chat.ts` wakeNote). It keeps send_message for its report, chat_board for steps and For you todos, and the read tools.
+ */
+export const JOB_REMOVED_TOOLS = ["tell_owner", "correction_add", "poteto_mode", "set_emoji", "set_room_member", "save_message", "remind_me", "list_saved_messages"] as const;
+
+/** The tools filter, offered tools and instructions a ref's role gives the root conversation; a job gets the filter alone. */
 export function roleFields(ref: AgentRef | undefined): RoleFields {
   if (ref?.role === "comm") return { tools: { remove: [...COMM_REMOVED_TOOLS] }, modelTools: { add: [STOP_WORK_TOOL] }, instructions: commInstructions(ref) };
   if (ref?.role === "work") return { tools: { remove: ["tell_owner"] }, instructions: workInstructions(ref) };
+  if (ref?.role === "job") return { tools: { remove: [...JOB_REMOVED_TOOLS] } };
   return {};
 }
 
@@ -528,11 +539,16 @@ export const AgentRoleDoc = defineDoc<AppliedRole>({
  * Brings the root conversation's agent to what `ref`'s role asks, inside the caller's commit. A field is pi-host's to change only while it is
  * unset or still holds the value pi-host wrote; a value something else set stays as it is. Writes nothing when the agent already matches,
  * so a repeated ref changes nothing.
+ *
+ * A job gets its tools filter only before its first input, which is when apps/chat writes the ref of a duty or check-in job
+ * (apps/chat/server/boards.ts `startDutyJob`). A job thread that already holds entries with no filter keeps its tools: it began with the
+ * chat's brief, which tells it to use them, such as a job from before this filter or one whose ref came after its first request.
  */
 export async function applyAgentRole(tx: Tx, ref: AgentRef | undefined): Promise<void> {
   const want = roleFields(ref);
   const state = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID) as AgentState;
   const applied = await tx.doc(AgentRoleDoc, ROOT_CONVERSATION_ID) as AppliedRole;
+  if (ref?.role === "job" && applied.tools === null && state.tools === undefined && await tx.latestEntryId(ROOT_CONVERSATION_ID) !== undefined) delete want.tools;
   for (const field of ROLE_FIELDS) {
     const current = state[field] as JsonValue | undefined;
     const mine = applied[field];
