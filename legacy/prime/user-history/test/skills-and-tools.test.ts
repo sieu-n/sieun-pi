@@ -759,10 +759,14 @@ test("prime_sync fails a stale run and a runtime that lacks main's old commits t
   const manifest = JSON.stringify({ version: 1, carries: ["config", "skills", "components/prime-relay"],
     entries: [{ source: "packages/sieun-rules/src/index.ts" }, { source: "legacy/prime/user-history" }, { kind: "remove" }] });
   const logged: string[][] = [];
+  let syncBlob = "main-blob";
   const run = (log: string, patch: Record<string, string> = {}, ancestor = 0) => check.run({ ...deps(), now: () => now,
     readFile: async path => ({ ...files, ...patch })[path] ?? Promise.reject(new Error(`ENOENT ${path}`)),
     exec: async (_file, args) => {
       if (args.includes("log")) logged.push(args.slice(args.indexOf("--") + 1));
+      if (args.includes("hash-object")) return { code: 0, stdout: `${syncBlob}\n`, stderr: "", ms: 0 };
+      if (args.includes("rev-parse")) return { code: 0, stdout: "main-blob\n", stderr: "", ms: 0 };
+      if (args.includes("components/prime-sync/sync.py")) return { code: 0, stdout: `${now / 1000 - 3600}\n`, stderr: "", ms: 0 };
       return { code: args.includes("merge-base") ? ancestor : 0, stdout: args.includes("log") ? log : args.includes("show") ? manifest : "", stderr: "", ms: 0 };
     } });
   const fresh = `620ddb4a5 ${now / 1000 - 60}\n`;
@@ -774,5 +778,9 @@ test("prime_sync fails a stale run and a runtime that lacks main's old commits t
   const off = await run("", {}, 1);
   assert.ok(off.status === "fail" && /origin\/main does not hold/.test(off.detail), JSON.stringify(off));
   // 11-30: ten extension commits, the context-pin fix among them, reached us-metal02's runtime about 4 h late, and this check counted only config/ and skills/.
-  assert.deepEqual(logged.at(-1), ["components/prime-relay", "config", "install-manifest.json", "legacy/prime/user-history", "packages/sieun-rules/src/index.ts", "skills"]);
+  syncBlob = "copied-at-10-54";
+  const lagging = await run(fresh);
+  assert.ok(lagging.status === "fail" && /sync\.py differs from origin\/main's components\/prime-sync\/sync\.py, changed 60 min ago/.test(lagging.detail), JSON.stringify(lagging));
+  syncBlob = "main-blob";
+  assert.deepEqual(logged.filter(args => !args.includes("components/prime-sync/sync.py")).at(-1), ["components/prime-relay", "config", "install-manifest.json", "legacy/prime/user-history", "packages/sieun-rules/src/index.ts", "skills"]);
 });

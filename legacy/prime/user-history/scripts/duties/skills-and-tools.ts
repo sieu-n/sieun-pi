@@ -717,11 +717,18 @@ export const CHECKS: readonly Check[] = [
     if (Number.isNaN(ranAt)) return FAIL("agent", `no readable run time in ${share}/status.json`, fix);
     const ago = Math.round((deps.now() - ranAt) / 60_000);
     if (deps.now() - ranAt > PRIME_SYNC_STALE_MS) return FAIL("agent", `prime-sync last ran ${ago} min ago (${share}/status.json)`, fix);
+    const checkout = (JSON.parse(await deps.readFile(join(deps.home, ".config/prime-sync/sync.json"))) as { checkout: string }).checkout;
+    const git = (...args: string[]) => deps.exec("git", ["-C", checkout, ...args], { timeoutMs: CALL_TIMEOUT_MS });
+    // 11-30: the box ran a sync.py copied at 10:54Z, so the runtime_paths change of 15:49Z did nothing there until a hand install.py at 16:15Z.
+    const [ran, main] = await Promise.all([git("hash-object", join(share, "sync.py")), git("rev-parse", "origin/main:components/prime-sync/sync.py")]);
+    if (ran.code === 0 && main.code === 0 && ran.stdout.trim() !== main.stdout.trim()) {
+      const changed = Number((await git("log", "-1", "--format=%ct", "origin/main", "--", "components/prime-sync/sync.py")).stdout.trim()) * 1000;
+      if (deps.now() - changed > PRIME_SYNC_STALE_MS) return FAIL("agent", `${share}/sync.py differs from origin/main's components/prime-sync/sync.py, changed ${Math.round((deps.now() - changed) / 60_000)} min ago`,
+        `run \`python3 -B components/prime-sync/install.py --ref origin/main\` in ${checkout}`);
+    }
     const runtime = join(deps.home, ".local/share/sieun-pi-runtime/current");
     if (!await deps.exists(runtime)) return PASS(`ran ${ago} min ago; skills link into the checkout`);
     const installed = (JSON.parse(await deps.readFile(join(runtime, "release.json"))) as { sha: string }).sha;
-    const checkout = (JSON.parse(await deps.readFile(join(deps.home, ".config/prime-sync/sync.json"))) as { checkout: string }).checkout;
-    const git = (...args: string[]) => deps.exec("git", ["-C", checkout, ...args], { timeoutMs: CALL_TIMEOUT_MS });
     if ((await git("merge-base", "--is-ancestor", installed, "origin/main")).code !== 0)
       return FAIL("agent", `the runtime is at ${installed.slice(0, 9)}, which origin/main does not hold, so prime-sync leaves it there`, `install main with \`node scripts/install-runtime.mjs --ref origin/main\` in ${checkout}`);
     const manifest = await git("show", "origin/main:install-manifest.json");
