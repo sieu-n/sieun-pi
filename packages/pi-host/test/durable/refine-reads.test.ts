@@ -64,8 +64,8 @@ test("six overlapping reviews read each store and the log once, and a store writ
   const prompts: string[] = [];
   let release!: () => void;
   let released = new Promise<void>(resolve => (release = resolve));
-  const planner: PlannerCall = async (_call, _system, conversation, build) => {
-    prompts.push(build(conversation));
+  const planner: PlannerCall = async (_call, request, conversation) => {
+    prompts.push(request.own(conversation));
     await released;
     return JSON.stringify({ shouldRefine: false, rationale: "nothing new" });
   };

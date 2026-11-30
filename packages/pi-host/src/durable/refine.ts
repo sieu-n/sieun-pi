@@ -28,17 +28,18 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { clampThinkingLevel } from "@earendil-works/pi-ai/models";
 import { defineDoc, ROOT_CONVERSATION_ID, type ConversationId, type JsonObject } from "@earendil-works/pi-durable";
-import { conversationText, fitPrompt } from "../../../pi-harness/src/core/conversation.ts";
+import { conversationText } from "../../../pi-harness/src/core/conversation.ts";
 import { readMemoryRow } from "../../../pi-harness/src/core/memory-row.ts";
 import {
-  applyProposal, autoRefineInstructions, mergeHistory, newRefineId, noticeContent, outcomeContent, parseProposal, parseReview, plannerPrompt, PLANNER_PROMPT,
-  REVIEW_PROMPT, reviewPrompt, skillRouteContent, type AutoReason, type RefineResult,
+  applyProposal, autoRefineInstructions, mergeHistory, newRefineId, noticeContent, outcomeContent, parseProposal, parseReview, plannerRequest, reviewRequest,
+  skillRouteContent, type AutoReason, type RefineRequest, type RefineResult,
 } from "../../../pi-harness/src/core/refine.ts";
 import { appendRefinementLog, filesIdentity, mergeStates, readRefinementLog, readState, REFINEMENT_LOG, stateFile, updateState, type HarnessState, type Scope } from "../../../pi-harness/src/core/store.ts";
 import { assistantsAfter, contextSummary } from "./context-summary.ts";
 import type { HostCall, HostModule, HostModuleOptions } from "./host-modules.ts";
 import { track } from "../loop-stall.ts";
 import { harnessNearest } from "./digest-worker.ts";
+import { sendRefine } from "./refine-cache.ts";
 import { getGlobalHarnessStateDir } from "./vendor/prime-harness.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -95,8 +96,8 @@ export const RefineDoc = defineDoc<{ pending: Pending | null; records: JsonObjec
   checkpointWhen: () => true,
 });
 
-/** The planner call, which a test replaces; default the conversation's model through `call.models`. */
-export type PlannerCall = (call: HostCall, systemPrompt: string, conversation: string, build: (conversation: string) => string, signal: AbortSignal, noThinkingCap?: number) => Promise<string>;
+/** The planner call for one request and conversation text, which a test replaces; default the conversation's model through `call.models`. */
+export type PlannerCall = (call: HostCall, request: RefineRequest, conversation: string, signal: AbortSignal, noThinkingCap?: number) => Promise<string>;
 
 export interface RefineModuleOptions extends HostModuleOptions {
   /** The global store; default `<agentDir>/harness`, the one the digest reads (`prime-harness.ts` `mergedHarnessState`). */
@@ -134,22 +135,15 @@ function recordCall(call: HostCall, reply: AssistantMessage): void {
   });
 }
 
-/** The conversation's model reply to one planner prompt, with Prime's auxiliary reasoning level (`getAuxiliaryThinkingLevel`). */
-const modelPlanner: PlannerCall = async (call, systemPrompt, conversation, build, signal, noThinkingCap = NO_THINKING_PLANNER_TOKENS) => {
+/** The conversation's model reply to one review or plan request, with Prime's auxiliary reasoning level (`getAuxiliaryThinkingLevel`). */
+const modelPlanner: PlannerCall = async (call, request, conversation, signal, noThinkingCap = NO_THINKING_PLANNER_TOKENS) => {
   const agent = await (await call.harness.conversation(call.conversation as ConversationId, context))?.agent(context);
   if (!agent?.model) throw new Error("No model selected.");
   const model = call.models?.getModel(agent.model.provider, agent.model.modelId);
   if (!call.models || !model) throw new Error(`model ${agent.model.provider}/${agent.model.modelId} is not in the thread's catalog`);
   const thinking = agent.thinkingLevel ?? "low";
   const reasoning = clampThinkingLevel(model, thinking === "off" || thinking === "minimal" ? thinking : "low");
-  const fit = fitPrompt(model, systemPrompt, conversation, build, reasoning === "off" ? noThinkingCap : model.maxTokens);
-  const maxTokens = reasoning === "off" ? Math.min(fit.maxTokens, noThinkingCap) : fit.maxTokens;
-  const reply: AssistantMessage = await call.models.completeSimple(
-    model,
-    { systemPrompt, messages: [{ role: "user", content: [{ type: "text", text: fit.prompt }], timestamp: Date.now() }] },
-    // Each review and plan prompt goes out once, so a cache write of it (1 h at PI_CACHE_RETENTION=long) is never read back.
-    { ...(reasoning === "off" ? {} : { reasoning }), maxTokens, signal, sessionId: call.session, cacheRetention: "none" },
-  );
+  const reply = await sendRefine(call.models, model, request, conversation, noThinkingCap, { ...(reasoning === "off" ? {} : { reasoning }), signal, sessionId: call.session });
   recordCall(call, reply);
   if (reply.stopReason === "error") throw new Error(reply.errorMessage || "Unknown error");
   if (reply.stopReason === "aborted") throw new Error("aborted");
@@ -226,7 +220,7 @@ export function refineModule(options: RefineModuleOptions): HostModule {
         global: scope === "global", routes: !call.test, ...(ask.instructions ? { instructions: ask.instructions } : {}), ...(scope === "local" && call.agent ? { agent: call.agent } : {}),
         ...(localShown ? { localShown } : {}), ...(row.length ? { row } : {}),
       };
-      const reply = await planner(call, PLANNER_PROMPT, text, c => plannerPrompt(scope === "global" ? global : mergeStates(global, local), records, c, args), signal);
+      const reply = await planner(call, plannerRequest(scope === "global" ? global : mergeStates(global, local), records, args), text, signal);
       const proposal = parseProposal(reply);
       if (signal.aborted) throw new Error("Refinement cancelled.");
       const id = newRefineId();
@@ -271,7 +265,7 @@ export function refineModule(options: RefineModuleOptions): HostModule {
       ? await harnessNearest({ agentDir: options.agentDir, localDir: call.harnessDir, agent: call.agent, flags: NO_DIGEST_FLAGS, recent: messages.slice(-4).map(textOfMessage), limit: REVIEW_LOCAL_ENTRIES }, call.log)
       : undefined;
     const trigger = { reason: due.reason, turnsSinceLastReview: due.turns, ...(call.agent ? { agent: call.agent } : {}), ...(localShown ? { localShown } : {}) };
-    return parseReview(await planner(call, REVIEW_PROMPT, text, c => reviewPrompt(state, records, c, trigger), signal, NO_THINKING_REVIEW_TOKENS));
+    return parseReview(await planner(call, reviewRequest(state, records, trigger), text, signal, NO_THINKING_REVIEW_TOKENS));
   };
 
   /**

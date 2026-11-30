@@ -1,5 +1,5 @@
 import { KINDS, type HarnessEntry, type HarnessState, type Kind, type Scope } from "./store.ts";
-import { plannerOverview, truncate, malformedEntry, MAX_CONTENT } from "./digest.ts";
+import { GLOBAL_STATE_TAG, overviewParts, plannerOverview, truncate, malformedEntry, MAX_CONTENT } from "./digest.ts";
 import { PLANNER_PROMPT, REVIEW_PROMPT } from "./prompts.ts";
 import type { MemoryRowEntry } from "./memory-row.ts";
 
@@ -463,25 +463,43 @@ export function memoryRowText(agent: string, row: readonly MemoryRowEntry[]): st
   ].join("\n");
 }
 
-/**
- * The planner's user prompt for one conversation text; `agent` names the sw factory agent whose memory the local store is, `routes` adds
- * `ROUTE_POLICY`, and `row` is that agent's memory row.
- */
-export function plannerPrompt(
-  state: HarnessState, history: RefineResult[], conversation: string,
-  args: { global: boolean; instructions?: string; agent?: string; routes?: boolean; localShown?: readonly string[]; row?: readonly MemoryRowEntry[] },
-): string {
+type PlannerArgs = { global: boolean; instructions?: string; agent?: string; routes?: boolean; localShown?: readonly string[]; row?: readonly MemoryRowEntry[] };
+type ReviewTrigger = { reason: AutoReason; turnsSinceLastReview: number; agent?: string; localShown?: readonly string[] };
+
+const policyText = (args: PlannerArgs): string => {
   const policy = `${args.global ? GLOBAL_POLICY : args.agent ? agentPolicy(args.agent) : LOCAL_POLICY}\n${KEEP_POLICY}`;
-  const shown = args.localShown ? { localShown: args.localShown } : {};
+  return `<scope_policy>\n${args.routes ? `${policy}\n${ROUTE_POLICY}` : policy}\n</scope_policy>`;
+};
+const rowBlock = (args: PlannerArgs): string => (args.agent && args.row?.length ? `<memory_row>\n${memoryRowText(args.agent, args.row)}\n</memory_row>` : "");
+const instructionsBlock = (args: PlannerArgs): string => (args.instructions ? `<user_refine_instructions>\n${args.instructions}\n</user_refine_instructions>` : "");
+const historyBlock = (history: RefineResult[]): string => `<refinement_history>\n${historyText(history)}\n</refinement_history>`;
+const plannerOptions = (args: PlannerArgs) => {
   const whole: Scope = args.global ? "global" : "local";
+  return { localFirst: !args.global && args.agent !== undefined, whole, ...(args.localShown ? { localShown: args.localShown } : {}) };
+};
+const reviewOptions = (trigger: ReviewTrigger) => ({ localFirst: trigger.agent !== undefined, ...(trigger.localShown ? { localShown: trigger.localShown } : {}) });
+const triggerBlock = (trigger: ReviewTrigger): string => `<trigger>\n${trigger.reason}; ${trigger.turnsSinceLastReview} assistant turns since last auto-refine review\n</trigger>`;
+const RETURN_EDITS = "Return only JSON edits. If no useful edit is justified, return an empty edits array with a rationale.";
+const reviewAsk = (agent: string | undefined): string =>
+  agent
+    ? `Return shouldRefine=true when the trajectory holds a fact agent ${agent} will need again in a later thread and its memory lacks or states wrongly: an owner rule or correction, a console URL or sign-in, a release or deploy command, how one of its systems works, or a lesson from a failure. ` +
+      "Also return true for a general standard the owner gave, such as a coding standard or how every agent writes, that no skill holds yet, since refine routes it to a skill edit. " +
+      "Return false for progress, step status and session coordination, which the agent's board holds."
+    : "Return shouldRefine=true when the trajectory contains evidence useful to this session's future turns. Prefer local harness edits for current task progress, temporary blockers, and current-run coordination. Ask for global refinement only for durable cross-session lessons or explicitly project-qualified facts likely to be reused in future sessions.";
+
+/**
+ * The planner's user prompt for one conversation text, in Prime's order; `agent` names the sw factory agent whose memory the local store
+ * is, `routes` adds `ROUTE_POLICY`, and `row` is that agent's memory row. pi-host sends `plannerRequest`, the same words in cache order.
+ */
+export function plannerPrompt(state: HarnessState, history: RefineResult[], conversation: string, args: PlannerArgs): string {
   return [
-    `<current_harness_state>\n${plannerOverview(state, { localFirst: !args.global && args.agent !== undefined, whole, ...shown })}\n</current_harness_state>`,
-    args.agent && args.row?.length ? `<memory_row>\n${memoryRowText(args.agent, args.row)}\n</memory_row>` : "",
-    `<refinement_history>\n${historyText(history)}\n</refinement_history>`,
+    `<current_harness_state>\n${plannerOverview(state, plannerOptions(args))}\n</current_harness_state>`,
+    rowBlock(args),
+    historyBlock(history),
     `<conversation>\n${conversation}\n</conversation>`,
-    `<scope_policy>\n${args.routes ? `${policy}\n${ROUTE_POLICY}` : policy}\n</scope_policy>`,
-    args.instructions ? `<user_refine_instructions>\n${args.instructions}\n</user_refine_instructions>` : "",
-    "Return only JSON edits. If no useful edit is justified, return an empty edits array with a rationale.",
+    policyText(args),
+    instructionsBlock(args),
+    RETURN_EDITS,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -489,23 +507,54 @@ export function plannerPrompt(
 
 export type AutoReason = "turn_interval" | "compact";
 
-/** The review gate's user prompt for one conversation text. */
-export function reviewPrompt(
-  state: HarnessState, history: RefineResult[], conversation: string,
-  trigger: { reason: AutoReason; turnsSinceLastReview: number; agent?: string; localShown?: readonly string[] },
-): string {
-  const shown = trigger.localShown ? { localShown: trigger.localShown } : {};
+/** The review gate's user prompt for one conversation text, in Prime's order. pi-host sends `reviewRequest`, the same words in cache order. */
+export function reviewPrompt(state: HarnessState, history: RefineResult[], conversation: string, trigger: ReviewTrigger): string {
   return [
-    `<trigger>\n${trigger.reason}; ${trigger.turnsSinceLastReview} assistant turns since last auto-refine review\n</trigger>`,
-    `<current_harness_state>\n${plannerOverview(state, { localFirst: trigger.agent !== undefined, ...shown })}\n</current_harness_state>`,
-    `<refinement_history>\n${historyText(history)}\n</refinement_history>`,
+    triggerBlock(trigger),
+    `<current_harness_state>\n${plannerOverview(state, reviewOptions(trigger))}\n</current_harness_state>`,
+    historyBlock(history),
     `<conversation>\n${conversation}\n</conversation>`,
-    trigger.agent
-      ? `Return shouldRefine=true when the trajectory holds a fact agent ${trigger.agent} will need again in a later thread and its memory lacks or states wrongly: an owner rule or correction, a console URL or sign-in, a release or deploy command, how one of its systems works, or a lesson from a failure. ` +
-        "Also return true for a general standard the owner gave, such as a coding standard or how every agent writes, that no skill holds yet, since refine routes it to a skill edit. " +
-        "Return false for progress, step status and session coordination, which the agent's board holds."
-      : "Return shouldRefine=true when the trajectory contains evidence useful to this session's future turns. Prefer local harness edits for current task progress, temporary blockers, and current-run coordination. Ask for global refinement only for durable cross-session lessons or explicitly project-qualified facts likely to be reused in future sessions.",
+    reviewAsk(trigger.agent),
   ].join("\n\n");
+}
+
+/**
+ * A review or plan request in the order Anthropic's prompt cache reads it, each part's words those of `reviewPrompt` or `plannerPrompt`.
+ * The cache holds a request's start up to a breakpoint, and only for a next request that starts with the same bytes. In Prime's order the
+ * role's prompt came first, then a review's turn count and each kind's count, so no call shared more than its role's prompt with
+ * another: of 2,576 review and plan calls in the 6.4 days to 11-30, at a median of 49k fresh input tokens, none read from the cache
+ * (~/work/p467-prompt-slop/refine-cache/REPORT.md). Here the system prompt is `shared`, `history` and the role's prompt, in that order,
+ * so a plan reads the first two from the cache its review wrote, and any call reads `shared` from another's.
+ */
+export interface RefineRequest {
+  /** The system prompt: `shared`, `history` and the role's prompt, a blank line between them; without `shared` when it is empty. */
+  system: string;
+  /** The global entries block, which every review and plan call of every conversation starts with while the entries it shows hold. */
+  shared: string;
+  /** The refinement history block, the same in a review and in the plan that follows it within the minute. */
+  history: string;
+  /** The user prompt for one conversation text: what this call alone holds. */
+  own(conversation: string): string;
+}
+
+const request = (state: HarnessState, options: Parameters<typeof overviewParts>[1], role: string, records: RefineResult[], own: (overview: string, conversation: string) => string): RefineRequest => {
+  const parts = overviewParts(state, options);
+  const shared = parts.shared ? `<${GLOBAL_STATE_TAG}>\n${parts.shared}\n</${GLOBAL_STATE_TAG}>` : "";
+  const history = historyBlock(records);
+  const overview = `<current_harness_state>\n${parts.own}\n</current_harness_state>`;
+  return { system: [shared, history, role].filter(Boolean).join("\n\n"), shared, history, own: conversation => own(overview, conversation) };
+};
+
+/** The planner's request: `plannerPrompt`'s words, with the global entries and the history ahead of `PLANNER_PROMPT`. */
+export function plannerRequest(state: HarnessState, history: RefineResult[], args: PlannerArgs): RefineRequest {
+  return request(state, plannerOptions(args), PLANNER_PROMPT, history, (overview, conversation) =>
+    [overview, rowBlock(args), `<conversation>\n${conversation}\n</conversation>`, policyText(args), instructionsBlock(args), RETURN_EDITS].filter(Boolean).join("\n\n"));
+}
+
+/** The review gate's request: `reviewPrompt`'s words, with the global entries and the history ahead of `REVIEW_PROMPT`. */
+export function reviewRequest(state: HarnessState, history: RefineResult[], trigger: ReviewTrigger): RefineRequest {
+  return request(state, reviewOptions(trigger), REVIEW_PROMPT, history, (overview, conversation) =>
+    [triggerBlock(trigger), overview, `<conversation>\n${conversation}\n</conversation>`, reviewAsk(trigger.agent)].join("\n\n"));
 }
 
 /** Prime's `gmt`: the planner instructions after the review gate said yes. */

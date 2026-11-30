@@ -344,7 +344,7 @@ test("a job of an agent's thread gets no auto-refine review, as Prime reviews on
   const module = refineModule({
     agentDir: join(dir, "agent"), log: () => {},
     autoRefine: () => ({ enabled: true, turnInterval: 1, compact: true, cooldownMs: 0 }),
-    planner: async (_call, system) => { asked.push(system); return "{}"; },
+    planner: async (_call, request) => { asked.push(request.system); return "{}"; },
   });
   const job = {
     thread: { id: "t" }, conversation: 2, session: "t:2", agent: "vent", harnessDir: join(dir, "nowhere"), running: async () => false,

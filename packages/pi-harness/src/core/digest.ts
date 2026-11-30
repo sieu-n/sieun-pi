@@ -287,6 +287,40 @@ export function buildDelta(state: HarnessState, delivered: string[], since: numb
   return out.join("\n");
 }
 
+type OverviewOptions = { localFirst?: boolean; localShown?: readonly string[]; whole?: Scope };
+/** One line of the overview; `global` marks a global entry's line, which reads the same in every conversation's overview. */
+type OverviewLine = { text: string; global?: true };
+
+function overviewKinds(state: HarnessState, options: OverviewOptions): { kind: string; lines: OverviewLine[] }[] {
+  const order = options.localShown ? new Map(options.localShown.map((key, index) => [key, index])) : undefined;
+  return (Object.keys(state.entries) as (keyof HarnessState["entries"])[]).map(kind => {
+    const lines: OverviewLine[] = [];
+    const entries = Object.values(state.entries[kind]);
+    const allLocal = options.localFirst ? entries.filter(e => e.scope === "local") : [];
+    const local = order
+      ? allLocal.filter(e => order.has(`${kind}:${e.id}`)).sort((a, b) => order.get(`${kind}:${a.id}`)! - order.get(`${kind}:${b.id}`)!)
+      : allLocal;
+    const rest = options.localFirst ? entries.filter(e => e.scope !== "local") : entries;
+    lines.push({ text: `${kind}: ${entries.length}` });
+    if (local.length < allLocal.length) lines.push({ text: `- ${local.length} of ${allLocal.length} local ${kind} entries, the ones nearest the conversation` });
+    for (const e of [...local, ...rest.slice(0, 40)]) {
+      const global = (e.scope ?? "global") === "global" ? { global: true as const } : {};
+      const bad = malformedEntry(e);
+      if (bad) {
+        lines.push({ text: `- harness: skipped malformed entry ${e.id} (${bad})`, ...global });
+        continue;
+      }
+      const flat = e.content.replace(/\s+/g, " ");
+      const content = (e.scope ?? "global") === options.whole ? flat : flat.slice(0, 240);
+      const args = e.kind === "skill" && Object.keys(e.arguments).length > 0 ? ` args=${JSON.stringify(e.arguments).slice(0, 240)}` : "";
+      const ref = e.kind === "skill" && Object.keys(e.reference).length > 0 ? ` ref=${JSON.stringify(e.reference).slice(0, 240)}` : "";
+      lines.push({ text: `- [${e.scope ?? "global"}:${e.id}] ${e.title} (${e.path}, v${e.version})${ref}${args}: ${content}`, ...global });
+    }
+    if (rest.length > 40) lines.push({ text: `- +${rest.length - 40} more ${kind} entries` });
+    return { kind, lines };
+  });
+}
+
 /**
  * Prime's `VFn`: the state as the planner and the review gate see it, 40 entries per kind and 240 characters each. With `localFirst`, for a
  * sw factory agent's refine, every local entry (the agent's memory) comes first and only the global entries share the 40: with the global
@@ -298,33 +332,38 @@ export function buildDelta(state: HarnessState, delivered: string[], since: numb
  * rewrote a 614-character entry from "...the portal playground route and the landing con", wrote "the landing content." and dropped the
  * three ownership lines after the cut, with the words its memory row needs.
  */
-export function plannerOverview(state: HarnessState, options: { localFirst?: boolean; localShown?: readonly string[]; whole?: Scope } = {}): string {
-  const lines: string[] = [];
-  const order = options.localShown ? new Map(options.localShown.map((key, index) => [key, index])) : undefined;
-  for (const kind of Object.keys(state.entries) as (keyof HarnessState["entries"])[]) {
-    const entries = Object.values(state.entries[kind]);
-    const allLocal = options.localFirst ? entries.filter(e => e.scope === "local") : [];
-    const local = order
-      ? allLocal.filter(e => order.has(`${kind}:${e.id}`)).sort((a, b) => order.get(`${kind}:${a.id}`)! - order.get(`${kind}:${b.id}`)!)
-      : allLocal;
-    const rest = options.localFirst ? entries.filter(e => e.scope !== "local") : entries;
-    lines.push(`${kind}: ${entries.length}`);
-    if (local.length < allLocal.length) lines.push(`- ${local.length} of ${allLocal.length} local ${kind} entries, the ones nearest the conversation`);
-    for (const e of [...local, ...rest.slice(0, 40)]) {
-      const bad = malformedEntry(e);
-      if (bad) {
-        lines.push(`- harness: skipped malformed entry ${e.id} (${bad})`);
-        continue;
+export function plannerOverview(state: HarnessState, options: OverviewOptions = {}): string {
+  return overviewKinds(state, options).flatMap(kind => kind.lines.map(line => line.text)).join("\n");
+}
+
+/** The tag of the block that holds `overviewParts`' `shared` text in a refine request (`refine.ts` `reviewRequest`, `plannerRequest`). */
+export const GLOBAL_STATE_TAG = "global_harness_state";
+
+/**
+ * `plannerOverview` as two texts, for a request whose first part every review and plan call can read from the prompt cache. `shared` holds
+ * the global entries' lines under their kind, with no count, so it is the same bytes for every conversation of every agent until one of
+ * the 40 global entries shown per kind changes. `own` holds every other line in its order: each kind's count, the local entries and the
+ * "+N more" line, with one line in place of the global ones that says where they are. Each line of `plannerOverview` is in one of the two.
+ * In the 6.4 days to 11-30 the 80 global lines were 36.6k of a review prompt's 110k characters, at the 3rd line of a prompt that began
+ * with the turn count and each kind's count, and 2,576 review and plan calls read nothing from the cache
+ * (~/work/p467-prompt-slop/refine-cache/REPORT.md).
+ */
+export function overviewParts(state: HarnessState, options: OverviewOptions = {}): { shared: string; own: string } {
+  const shared: string[] = [];
+  const own: string[] = [];
+  for (const { kind, lines } of overviewKinds(state, options)) {
+    const global = lines.filter(line => line.global);
+    if (global.length) shared.push(`${kind}:`, ...global.map(line => line.text));
+    let pointed = false;
+    for (const line of lines) {
+      if (!line.global) own.push(line.text);
+      else if (!pointed) {
+        own.push(`- ${global.length} global ${kind} entries are in <${GLOBAL_STATE_TAG}> above`);
+        pointed = true;
       }
-      const flat = e.content.replace(/\s+/g, " ");
-      const content = (e.scope ?? "global") === options.whole ? flat : flat.slice(0, 240);
-      const args = e.kind === "skill" && Object.keys(e.arguments).length > 0 ? ` args=${JSON.stringify(e.arguments).slice(0, 240)}` : "";
-      const ref = e.kind === "skill" && Object.keys(e.reference).length > 0 ? ` ref=${JSON.stringify(e.reference).slice(0, 240)}` : "";
-      lines.push(`- [${e.scope ?? "global"}:${e.id}] ${e.title} (${e.path}, v${e.version})${ref}${args}: ${content}`);
     }
-    if (rest.length > 40) lines.push(`- +${rest.length - 40} more ${kind} entries`);
   }
-  return lines.join("\n");
+  return { shared: shared.join("\n"), own: own.join("\n") };
 }
 
 export const digestMessageContent = (digest: string) => DIGEST_HEADER + digest + DIGEST_FOOTER;
