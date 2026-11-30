@@ -1,6 +1,6 @@
 {
  "name": "Portal billing",
- "text": "\"이런 느낌으로 푸쉬해줘. 모든 쓰레드에서 user intent를 분석하고, 꾸준히 발생했던 문제는 duties로 묶어야 돼.\" (owner, 10-19, Prime chat, his push that turned recurring problems into duties, no message id stored)\nEvery call to api.virev.ai costs what its answer is worth: a 2xx with data is charged its price, and an empty, not found or failed answer costs $0.\nHe would check by calling a known-empty and a known-good input and reading what the ledger charged, and by matching each org's balance to its credits minus its charges.",
+ "text": "\"이런 느낌으로 푸쉬해줘. 모든 쓰레드에서 user intent를 분석하고, 꾸준히 발생했던 문제는 duties로 묶어야 돼.\" (owner, 10-19, Prime chat, his push that turned recurring problems into duties, no message id stored)\nEvery call to api.virev.ai costs what its answer is worth: a 2xx with data is charged its price, and an empty, not found or failed answer costs $0.\nHe would check by calling a known-empty and a known-good input and reading what the ledger charged, by looking for prod reads of priced operations that have no charge row, and by matching each org's balance to its credits minus its charges.",
  "schedule": {
   "kind": "daily",
   "at": "06:25"

@@ -78,14 +78,15 @@ test("API status board: endpoint counts over 0 calls and a failed day read are a
 });
 
 test("Portal billing: a failed source and an unjudged probe never read green", () => {
-  const n = { billing_mismatches_24h: 21042, uncounted_calls_24h: 21042, empty_charged_probe: 4, balance_mismatch_orgs: 28 };
-  const clean = { billing_mismatches_24h: 0, uncounted_calls_24h: 0, empty_charged_probe: 0, balance_mismatch_orgs: 0 };
+  const n = { billing_mismatches_24h: 21042, unbilled_reads_24h: 1290, empty_charged_probe: 4, balance_mismatch_orgs: 28 };
+  const clean = { billing_mismatches_24h: 0, unbilled_reads_24h: 0, empty_charged_probe: 0, balance_mismatch_orgs: 0 };
   assert.deepEqual(colors(billingLights({ metrics: clean, n: { ...n, empty_charged_probe: 8 } })), ["green", "green", "green", "green"]);
   const half = billingLights({ metrics: clean, n, flagged: Array.from({ length: 4 }, () => ({ kind: "probe_unjudged", excerpt: "staging openapi has no x-dashboard-cost" })) });
   assert.deepEqual(half[2], { label: "probe calls charged wrong", value: "0 of 4 judged, 4 not judged", target: "at most 0", color: "amber" });
-  const broken = billingLights({ metrics: { ...clean, billing_mismatches_24h: UNMEASURED, uncounted_calls_24h: 3 }, n });
+  const broken = billingLights({ metrics: { ...clean, billing_mismatches_24h: UNMEASURED, unbilled_reads_24h: 3 }, n });
   assert.deepEqual(values(broken), ["not measured", 3, 0, 0]);
   assert.deepEqual(colors(broken), ["amber", "red", "green", "green"]);
+  assert.equal(broken[1]!.label, "prod reads served with no charge row, last 24 h");
 });
 
 test("Portal UI stays clean: the label names the portal, and a 0 with a page not read is amber", () => {

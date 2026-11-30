@@ -25,20 +25,24 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  *    with no row is a call served free; a priced row that pairs only with a non-2xx answer is a charge for an error. Operations come from
  *    apps/api-portal/src/lib/server/operations.ts at the commit prod runs (newest READY api-portal production deployment). 202 job answers
  *    are left out, since their charge is the crawlJob row written when the job ends.
- * 2. uncounted_calls_24h: prod calls that logged `[gateway] rate_check_failed` or `[gateway] deduct_failed` and still answered 2xx, joined on
- *    vercel.requestId. Prod's gateway at a8f85b4206 lets a call through when the rate check fails (failMode open); 0982ee03ca answers 503.
+ * 2. unbilled_reads_24h: prod crawler reads the gateway served (crawl_read rows, surface machine:api, status < 400) of an operation priced in
+ *    prod's catalog whose charge_id has no data_api_call row. The crawler writes a crawl_read row for every call it serves, and since the billing
+ *    split (owner, #dev-api-portal p73) the gateway posts the charge row itself after the answer, so a call whose post failed shows only here.
+ *    On 11-29 prod served 11,225 such reads with no charge row: 11,222 of the free jobs.results and 3 priced youtube.channel_shorts.
  * 3. empty_charged_probe: one call each to a missing Hacker News user, a zero-hit Hacker News search and a missing Instagram profile, which
  *    must cost $0, and to Hacker News user pg, which must cost its operations.ts price at the commit that env serves (prod's deployment, staging's /health revision) when it answers 2xx and $0 when it
  *    does not, on staging-api.virev.ai (a seeded test org) and api.virev.ai (VIREV_API_KEY_PROD). The charge is the sum of that env's
  *    ledger rows for the answer's request_id, so it reads the ledger, never the answer's own meta.cost.
  * 4. balance_mismatch_orgs: prod orgs whose Convex API balance is not their completed credits minus the net Data API charges in the ledger,
- *    to the micro. Convex keeps no charge rows (chargeKeys lives 31 min), so a charge the outbox lost or sent twice shows only here. House
- *    orgs (convex/org/houseOrgs.json) and orgs with no balance row are left out. The balances are read first, then the ledger once the outbox sent every row written
- *    before the read; a charge that lands during the read can still split across it, so an org counts only when a second read agrees.
+ *    to the micro. The balance is what Convex `apiPortal/adminOrg:rosterFacts` answers per org: the sum of its apiPortalBalances rows before the
+ *    billing split, deposited minus its apiPortalSpend row after it. House orgs (convex/org/houseOrgs.json) are left out. The balances are read
+ *    first, then the ledger once the outbox sent every row written before the read (crawl job and dataset charges still go through it); a charge
+ *    that lands during the read can still split across it, so an org counts only when a second read agrees.
  *    On 11-28 all 11 such orgs matched over 74,817 charges and 6 refunds (p60, reconcile.py).
  * The ledger is the ClickHouse table product.usage_events on both tiers (estate_ch_prod, estate_ch_stg), since promote 74 moved prod's
  * usage database into product on 2026-11-25.
- * Convex writes a Data API charge there through its ledgerOutbox (convex/ledger/outbox.ts) and stopped writing apiPortalUsage on 11-07.
+ * A gateway call's charge row comes from api-portal (producer api-portal) and a crawl job or dataset charge from Convex's ledgerOutbox
+ * (producer convex), so a Data API charge is any `action = 'data_api_call'` row.
  *
  * The targets (METRICS) are all <= 0, because a mismatch is money the customer should not pay or a call the portal gave away, and the
  * gateway's own rule since 10-18 is that both never happen.
@@ -46,14 +50,14 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  * The card's lights (`billingLights`) are the four counts in the order above, each at 0. A count whose source failed (missValue) or that
  * read 0 calls, probes or orgs reads amber "not measured", and a probe count of 0 with a probe the run could not judge is amber too. The duty's definition is portal-billing.duty.json beside this file.
  * Both 24 h counts give `lastEventAt`, the epoch ms of the newest call they count (a served-free call's start, a charge-on-error row's
- * creation, an uncounted call's newest failure line), and none when the count is 0. On 10-20 uncounted_calls_24h still read prod's
- * fail-open rate check calls after the fix, so a count no new call raised now reads quiet and a fresh one reads live.
+ * creation, an unbilled read's time), and none when the count is 0. On 10-20 a 24 h count still read prod's fail-open rate check calls
+ * after the fix, so a count no new call raised now reads quiet and a fresh one reads live.
  */
 
 /** The numbers the run judges, each with its target. */
 export const METRICS: readonly DutyMetric[] = [
   { key: "billing_mismatches_24h", label: "Prod calls served free or charged on an error in 24 h", op: "<=", target: 0 },
-  { key: "uncounted_calls_24h", label: "Prod calls answered 2xx after the rate count or the charge failed in 24 h", op: "<=", target: 0 },
+  { key: "unbilled_reads_24h", label: "Prod reads of priced operations served with no charge row in 24 h", op: "<=", target: 0 },
   { key: "empty_charged_probe", label: "Probe calls charged another amount than their answer is worth", op: "<=", target: 0 },
   { key: "balance_mismatch_orgs", label: "Prod orgs whose balance is not their credits minus their ledger charges", op: "<=", target: 0 },
 ];
@@ -103,26 +107,26 @@ export const PROBES: readonly Probe[] = [
   { name: "hn user pg", path: "/v1/crawl/hackernews/profile", query: { id: "pg" }, empty: false },
 ];
 
-export type Source = "prod catalog" | "prod requests" | "prod ledger" | "gateway failures" | "staging probes" | "prod probes" | "prod balances";
+export type Source = "prod catalog" | "prod requests" | "prod ledger" | "prod reads" | "staging probes" | "prod probes" | "prod balances";
 export const FEEDS: Readonly<Record<Source, readonly string[]>> = {
-  "prod catalog": ["billing_mismatches_24h"],
+  "prod catalog": ["billing_mismatches_24h", "unbilled_reads_24h"],
   "prod requests": ["billing_mismatches_24h"],
   "prod ledger": ["billing_mismatches_24h"],
-  "gateway failures": ["uncounted_calls_24h"],
+  "prod reads": ["unbilled_reads_24h"],
   "staging probes": ["empty_charged_probe"],
   "prod probes": ["empty_charged_probe"],
   "prod balances": ["balance_mismatch_orgs"],
 };
 
-/** One gateway failure group: `lastAt` is the epoch ms of its newest failure line. */
-export interface Uncounted { kind: string; status: string; path: string; calls: number; lastAt: number }
+/** The prod crawl reads of one operation in the window: how many, how many had no charge row, the newest of those and up to 3 of their charge ids. */
+export interface ReadGroup { operation: string; reads: number; unbilled: number; lastAt: number; examples: string[] }
 export interface BillingData {
   now: number;
   sha?: string;
   operations?: Operation[];
   requests?: RequestLine[];
   ledger?: UsageRow[];
-  uncounted?: Uncounted[];
+  reads?: ReadGroup[];
   probes: ProbeResult[];
   balances?: BalanceCheck;
   errors: { source: Source; message: string }[];
@@ -196,6 +200,13 @@ export function reconcile(operations: readonly Operation[], requests: readonly R
   return result;
 }
 
+/** The read groups of operations priced above 0 in `operations`: the reads judged, and the groups with an unbilled read. */
+export function unbilledReads(groups: readonly ReadGroup[], operations: readonly Operation[]): { judged: number; unbilled: ReadGroup[] } {
+  const priced = new Set(operations.filter(op => op.costMicros > 0).map(op => op.id));
+  const judged = groups.filter(group => priced.has(group.operation));
+  return { judged: judged.reduce((sum, group) => sum + group.reads, 0), unbilled: judged.filter(group => group.unbilled > 0).sort((a, b) => b.unbilled - a.unbilled) };
+}
+
 /** A ClickHouse Decimal sum such as "-12.345678000" as integer micros, exact. */
 export const usdMicros = (usd: string): number => {
   const match = /^(-?)(\d+)(?:\.(\d*))?$/.exec(usd.trim());
@@ -204,8 +215,8 @@ export const usdMicros = (usd: string): number => {
   return match[1] ? -micros : micros;
 };
 
-/** Each non-house org's balance against its completed credits minus its net ledger charges (reconcile.py of p60). An org with
- *  no balance row is left out: a test org's cleanup deletes its Convex rows and the ledger keeps its charges, as for
+/** Each non-house org's balance against its completed credits minus its net ledger charges (reconcile.py of p60). Only orgs
+ *  rosterFacts lists are judged: a test org's cleanup deletes its Convex rows and the ledger keeps its charges, as for
  *  org_test_promote77_1795649166874 and org_test_funnel_proof_11251507 on 11-28. */
 export function reconcileBalances(balances: readonly { orgId: string; balanceMicros: number }[], credits: readonly { orgId: string; status: string; amountMicros: number }[],
   charged: ReadonlyMap<string, number>, house: HouseOrgs): BalanceCheck {
@@ -271,16 +282,12 @@ export function report(data: BillingData, dutyMetrics: readonly DutyMetric[]): P
     }
   }
 
-  if (data.uncounted) {
-    const served = data.uncounted.filter(row => row.status.startsWith("2"));
-    metrics.uncounted_calls_24h = served.reduce((sum, row) => sum + row.calls, 0);
-    if (metrics.uncounted_calls_24h) lastEventAt.uncounted_calls_24h = Math.max(...served.filter(row => row.calls > 0).map(row => row.lastAt));
-    if (served.length) {
-      const byKind = new Map<string, number>();
-      for (const row of served) byKind.set(row.kind, (byKind.get(row.kind) ?? 0) + row.calls);
-      const paths = [...served].sort((a, b) => b.calls - a.calls).slice(0, 4).map(row => `${row.path} x${row.calls}`).join(", ");
-      flagged.push({ at, kind: "uncounted", excerpt: `${metrics.uncounted_calls_24h} prod calls answered 2xx after the gateway failed to count or charge them in 24 h at prod's ${data.sha?.slice(0, 10) ?? "deployed commit"}: ${[...byKind].map(([kind, n]) => `${kind} x${n}`).join(", ")}; top ${paths}`.slice(0, 300) });
-    }
+  const reads = data.reads && data.operations ? unbilledReads(data.reads, data.operations) : undefined;
+  if (reads) {
+    metrics.unbilled_reads_24h = reads.unbilled.reduce((sum, group) => sum + group.unbilled, 0);
+    if (metrics.unbilled_reads_24h) lastEventAt.unbilled_reads_24h = Math.max(...reads.unbilled.map(group => group.lastAt));
+    if (reads.unbilled.length)
+      flagged.push({ at, kind: "unbilled_read", excerpt: `${metrics.unbilled_reads_24h} prod reads of priced operations were served with no data_api_call row at prod's ${data.sha?.slice(0, 10) ?? "deployed commit"}: ${reads.unbilled.map(group => `${group.operation} x${group.unbilled}`).join(", ")}; e.g. ${reads.unbilled.flatMap(group => group.examples).slice(0, 3).join(", ")}`.slice(0, 300) });
   }
 
   const judged = data.probes.filter(result => result.charged !== undefined);
@@ -301,7 +308,7 @@ export function report(data: BillingData, dutyMetrics: readonly DutyMetric[]): P
   for (const key of unmeasured) delete lastEventAt[key];
   const n: Record<string, number> = {};
   if ("billing_mismatches_24h" in metrics) n.billing_mismatches_24h = data.requests?.length ?? 0;
-  if ("uncounted_calls_24h" in metrics) n.uncounted_calls_24h = data.requests?.length ?? data.uncounted?.length ?? 0;
+  if ("unbilled_reads_24h" in metrics) n.unbilled_reads_24h = reads?.judged ?? 0;
   if ("empty_charged_probe" in metrics) n.empty_charged_probe = judged.length;
   if ("balance_mismatch_orgs" in metrics) n.balance_mismatch_orgs = data.balances?.orgs ?? 0;
   return { metrics, flagged, n, ...Object.keys(lastEventAt).length ? { lastEventAt } : {} };
@@ -316,7 +323,7 @@ export function billingLights({ metrics, n = {}, flagged = [] }: PrecheckOutput)
   const unjudged = flagged.filter(flag => flag.kind === "probe_unjudged").length;
   return [
     one("prod calls charged wrong, last 24 h", "billing_mismatches_24h"),
-    one("prod calls served uncounted, last 24 h", "uncounted_calls_24h"),
+    one("prod reads served with no charge row, last 24 h", "unbilled_reads_24h"),
     probes.color === "green" && unjudged ? { ...probes, value: `0 of ${counts.empty_charged_probe} judged, ${unjudged} not judged`, color: "amber" as const } : probes,
     one("prod orgs with a wrong balance", "balance_mismatch_orgs"),
   ];
@@ -341,7 +348,7 @@ export type SqlRead = (sql: string) => Promise<Record<string, unknown>[]>;
 export const ledgerOf = (env: Env, query: DsQuery): SqlRead => sql => sqlRows(query, LEDGER_DS[env], sql);
 
 const LEDGER_TABLE = "product.usage_events";
-const CALLS = "producer = 'convex' AND action = 'data_api_call'";
+const CALLS = "action = 'data_api_call'";
 const quote = (value: string) => `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 /** Data API charges at or after `since`, one row per charge_id and row kind (a multi-part charge has event ids `<requestId>|<unitKind>`). */
 export const CHARGES_SQL = (since: number) => `SELECT charge_id, any(route) AS operation, toInt64(sum(charge_usd) * 1000000) AS micros,
@@ -390,12 +397,16 @@ async function tableRows<T>(query: AdminRead, table: string): Promise<T[]> {
   }
 }
 
-/** One read of prod balances and credits, then the ledger's charges written before the read ended, once the outbox sent them. */
+/**
+ * One read of prod balances and credits, then the ledger's charges written before the read ended, once the outbox sent them. The balance
+ * comes from rosterFacts, because after the billing split the balanceMicros of apiPortalBalances rows is no longer kept.
+ */
 async function balanceRead(query: AdminRead, ledger: SqlRead, house: HouseOrgs, signal: AbortSignal): Promise<BalanceCheck> {
-  const [balances, credits] = await Promise.all([
-    tableRows<{ orgId: string; balanceMicros: number }>(query, "apiPortalBalances"),
+  const [roster, credits] = await Promise.all([
+    query("apiPortal/adminOrg:rosterFacts", {}) as Promise<{ orgs: { orgId: string; balanceMicros: number }[] }>,
     tableRows<{ orgId: string; status: string; amountMicros: number }>(query, "apiPortalCredits"),
   ]);
+  const balances = roster.orgs;
   const readAt = Date.now();
   await outboxSent(query, readAt, signal);
   const charged = new Map((await ledger(NET_BY_ORG_SQL(readAt))).map(row => [String(row.org_id), usdMicros(String(row.net))]));
@@ -467,17 +478,21 @@ export const REQUESTS_SQL = (now: number) => `SELECT LogAttributes['vercel.reque
 FROM otel_logs WHERE Timestamp >= fromUnixTimestamp64Milli(${now - DAY - EDGE_MS}) AND ${PROD_LOGS}
  AND LogAttributes['vercel.source'] = 'lambda' AND LogAttributes['vercel.type'] = 'stdout' AND Body LIKE 'START RequestId%' AND LogAttributes['vercel.path'] LIKE '/v1/%'
 GROUP BY rid`;
-/** Prod calls of the last 24 h with a gateway count or charge failure line, by failure, the answer's status and route. */
-export const UNCOUNTED_SQL = (now: number) => `SELECT f.kind AS kind, r.status AS status, r.path AS path, count() AS calls, max(f.at) AS last FROM
-(SELECT LogAttributes['vercel.requestId'] AS rid, if(Body LIKE '[gateway] rate_check_failed%', 'rate_check_failed', 'deduct_failed') AS kind,
- toUnixTimestamp64Milli(max(Timestamp)) AS at FROM otel_logs
- WHERE Timestamp >= fromUnixTimestamp64Milli(${now - DAY}) AND ${PROD_LOGS} AND LogAttributes['vercel.type'] = 'stderr'
- AND (Body LIKE '[gateway] rate_check_failed%' OR Body LIKE '[gateway] deduct_failed%') GROUP BY rid, kind) AS f
-LEFT JOIN
-(SELECT LogAttributes['vercel.requestId'] AS rid, any(LogAttributes['vercel.statusCode']) AS status, any(LogAttributes['vercel.path']) AS path FROM otel_logs
- WHERE Timestamp >= fromUnixTimestamp64Milli(${now - DAY - EDGE_MS}) AND ${PROD_LOGS} AND LogAttributes['vercel.source'] = 'lambda'
- AND LogAttributes['vercel.type'] = 'stdout' AND Body LIKE 'START RequestId%' GROUP BY rid) AS r
-ON f.rid = r.rid GROUP BY kind, status, path`;
+/**
+ * Prod crawl reads the gateway served in [now - DAY + EDGE_MS, now - EDGE_MS], grouped by operation, each marked unbilled when its charge_id
+ * has no data_api_call row in [now - DAY - 2 * EDGE_MS, now]. The gateway posts the charge after the answer, so the wider charge window holds it.
+ */
+export const UNBILLED_SQL = (now: number) => `SELECT operation, count() AS reads, countIf(free) AS unbilled, toUnixTimestamp64Milli(maxIf(ts, free)) AS last,
+ arrayStringConcat(groupArrayIf(3)(charge_id, free), ' ') AS examples FROM
+(SELECT operation, ts, charge_id, charge_id NOT IN (SELECT charge_id FROM ${LEDGER_TABLE} WHERE ${CALLS} AND env = 'production'
+  AND ts >= fromUnixTimestamp64Milli(${now - DAY - 2 * EDGE_MS}) AND ts <= fromUnixTimestamp64Milli(${now})) AS free
+ FROM ${LEDGER_TABLE} WHERE action = 'crawl_read' AND env = 'production' AND surface = 'machine:api' AND http_status < 400 AND charge_id != ''
+ AND ts >= fromUnixTimestamp64Milli(${now - DAY + EDGE_MS}) AND ts <= fromUnixTimestamp64Milli(${now - EDGE_MS}))
+GROUP BY operation`;
+
+export const readGroup = (row: Record<string, unknown>): ReadGroup => ({
+  operation: String(row.operation), reads: Number(row.reads), unbilled: Number(row.unbilled), lastAt: Number(row.last), examples: String(row.examples ?? "").split(" ").filter(Boolean),
+});
 
 /**
  * Calls the probes on one env and reads that env's ledger for each answer's request_id, once the env's outbox sent every charge they wrote.
@@ -556,15 +571,13 @@ async function measure(now: number, signal: AbortSignal): Promise<BillingData> {
   const stagingCatalog = catalogOf(stagingSha(signal));
   // Each catalog is awaited by a source that reports its failure, but a staging seed that fails first never awaits stagingCatalog.
   for (const catalog of [prodCatalog, stagingCatalog]) catalog.catch(() => undefined);
-  const [operations, requests, ledger, uncounted, staging, prod, balances] = await Promise.all([
+  const [operations, requests, ledger, reads, staging, prod, balances] = await Promise.all([
     step("prod catalog", async () => (await prodCatalog).operations),
     clickhouse.then(read => read && step("prod requests", async () => (await read(REQUESTS_SQL(now))).map((row): RequestLine => ({
       rid: String(row.rid), method: String(row.method), path: String(row.path), status: Number(row.status), start: Number(row.start), durationMs: Number(row.duration) || 0,
     })).filter(line => Number.isFinite(line.start) && line.status > 0))),
     step("prod ledger", async () => chargesSince(await prodLedger, now - DAY - EDGE_MS)),
-    clickhouse.then(read => read ? step("gateway failures", async () => (await read(UNCOUNTED_SQL(now))).map((row): Uncounted => ({
-      kind: String(row.kind), status: String(row.status ?? ""), path: String(row.path ?? ""), calls: Number(row.calls), lastAt: Number(row.last),
-    }))) : (data.errors.push({ source: "gateway failures", message: "no ClickHouse read" }), undefined)),
+    step("prod reads", async () => (await (await prodLedger)(UNBILLED_SQL(now))).map(readGroup)),
     step("staging probes", async () => stagingProbes(ledgerOf("staging", await grafana), stagingCatalog, signal)),
     step("prod probes", async () => prodProbes(await prodLedger, prodCatalog, signal)),
     step("prod balances", async () => prodBalances(await prodLedger, signal)),
@@ -576,7 +589,7 @@ async function measure(now: number, signal: AbortSignal): Promise<BillingData> {
     else data.requests = requests;
   }
   if (ledger) data.ledger = ledger;
-  if (uncounted) data.uncounted = uncounted;
+  if (reads) data.reads = reads;
   data.probes = [...staging ?? [], ...prod ?? []];
   return data;
 }

@@ -1,10 +1,10 @@
-// Guards the Portal billing duty (d4 of the api portal vp chat). On 2026-10-18 prod's intelligence.profile served bundles with no charge
-// (0982ee03ca), 2,702 prod calls answered 200 after rate_check_failed in the 24 h to 2026-10-19 15:50Z at a8f85b4206, and prod charged
-// $0.0005 for a missing Hacker News user and a zero-hit search (a07e3b3337). The duty counts all three.
+// Guards the Portal billing duty (d8 of API portal). On 2026-10-18 prod's intelligence.profile served bundles with no charge (0982ee03ca),
+// and prod charged $0.0005 for a missing Hacker News user and a zero-hit search (a07e3b3337). Since the billing split (owner,
+// #dev-api-portal p73) the gateway posts each charge row after the answer, so a read served with no charge row is counted too.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DutyMetric } from "../src/shared/chat-duties.ts";
-import { type BillingData, convexAdmin, type Operation, type RequestLine, type UsageRow, expectedCharge, offInBoth, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, usdMicros } from "../scripts/duties/portal-billing.ts";
+import { type BillingData, convexAdmin, type Operation, type ReadGroup, type RequestLine, type UsageRow, expectedCharge, offInBoth, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, usdMicros } from "../scripts/duties/portal-billing.ts";
 
 const NOW = Date.parse("2026-10-19T16:00:00Z");
 const AT = NOW - 6 * 3_600_000;
@@ -15,10 +15,12 @@ const OPERATIONS: Operation[] = [
 ];
 const METRICS: DutyMetric[] = [
   { key: "billing_mismatches_24h", label: "", op: "<=", target: 0, headline: true },
-  { key: "uncounted_calls_24h", label: "", op: "<=", target: 0 },
+  { key: "unbilled_reads_24h", label: "", op: "<=", target: 0 },
   { key: "empty_charged_probe", label: "", op: "<=", target: 0 },
 ];
 const line = (rid: string, path: string, status: number, start: number, durationMs = 3_000): RequestLine => ({ rid, method: "GET", path, status, start, durationMs });
+const reads = (operation: string, count: number, unbilled: number, lastAt = 0): ReadGroup =>
+  ({ operation, reads: count, unbilled, lastAt, examples: Array.from({ length: Math.min(unbilled, 3) }, (_, i) => `req_${operation}_${i}`) });
 const row = (requestId: string, operation: string, createdAt: number, costMicros = 500, kind: UsageRow["kind"] = "call"): UsageRow => ({ requestId, operation, createdAt, costMicros, kind });
 
 test("a priced 2xx with no ledger row is served free, and a free route or a 202 job answer is not", () => {
@@ -66,7 +68,7 @@ test("a probe is priced from its tier's operations.ts rows, a /v2/raw path as it
   assert.throws(() => probePrice(catalog, "/v1/crawl/hackernews/search"), /operations\.ts at 1d6d036d68 has no GET \/v1\/crawl\/hackernews\/search row/);
 });
 
-test("the report counts uncounted 2xx calls and probe charges, and a failed source never reads green", () => {
+test("the report counts unbilled priced reads and probe charges, and a failed source never reads green", () => {
   const empty = PROBES.find(probe => probe.empty)!;
   const good = PROBES.find(probe => !probe.empty)!;
   assert.equal(expectedCharge(empty, 200, 500), 0);
@@ -74,42 +76,47 @@ test("the report counts uncounted 2xx calls and probe charges, and a failed sour
   assert.equal(expectedCharge(good, 502, 500), 0);
   const data: BillingData = {
     now: NOW, operations: OPERATIONS, requests: [line("a", "/v1/intelligence/profile", 200, AT)], ledger: [row("r", "intelligence.profile", AT + 1_000, 50_000)],
-    uncounted: [{ kind: "rate_check_failed", status: "200", path: "/v1/tiktok/live/mentions", calls: 2_702, lastAt: AT }, { kind: "deduct_failed", status: "", path: "", calls: 4, lastAt: AT + 5_000 }],
+    reads: [reads("intelligence.profile", 40, 2, AT), reads("jobs.status", 6_059, 6_059, AT + 5_000)],
     probes: [
       { env: "prod", probe: "hn missing user", status: 200, requestId: "q1", expected: 0, charged: 500 },
       { env: "staging", probe: "hn missing user", status: 200, requestId: "q2", expected: 0, charged: 0 },
     ],
     errors: [],
   };
-  assert.deepEqual(report(data, METRICS).metrics, { billing_mismatches_24h: 0, uncounted_calls_24h: 2_702, empty_charged_probe: 1 });
+  const out = report(data, METRICS);
+  assert.deepEqual(out.metrics, { billing_mismatches_24h: 0, unbilled_reads_24h: 2, empty_charged_probe: 1 });
+  assert.equal((out.n as Record<string, number>).unbilled_reads_24h, 40);
+  assert.ok(out.flagged!.some(slice => slice.kind === "unbilled_read" && slice.excerpt.includes("intelligence.profile x2") && !slice.excerpt.includes("jobs.status")));
   const broken = report({ ...data, errors: [{ source: "prod ledger", message: "HTTP 500" }] }, METRICS);
   assert.ok(broken.metrics.billing_mismatches_24h! > 0);
   assert.ok(broken.flagged!.some(slice => slice.kind === "source_error"));
 });
 
-test("each 24 h count gives the time of its newest counted call, and a zero count gives none (10-20 d9: uncounted calls stayed red after the fix)", () => {
+test("each 24 h count gives the time of its newest counted call, and a zero count gives none (10-20 d9: a fixed count stayed red)", () => {
   const data: BillingData = {
     now: NOW, operations: OPERATIONS,
     requests: [line("a", "/v1/intelligence/profile", 200, AT), line("b", "/v1/intelligence/profile", 200, AT + 60_000), line("x", "/v1/youtube/live/channel/shorts", 404, AT + 120_000),
       ...Array.from({ length: 20 }, (_, i) => line(`ok${i}`, "/v1/intelligence/profile", 200, AT - 3_600_000 + i * 60_000))],
     ledger: [row("r1", "live.youtube.channel_shorts", AT + 121_000), ...Array.from({ length: 20 }, (_, i) => row(`ok${i}`, "intelligence.profile", AT - 3_599_000 + i * 60_000, 50_000))],
-    uncounted: [
-      { kind: "rate_check_failed", status: "200", path: "/v1/tiktok/live/mentions", calls: 2_702, lastAt: AT - 7_200_000 },
-      { kind: "rate_check_failed", status: "200", path: "/v1/youtube/live/channel/shorts", calls: 3, lastAt: AT - 3_600_000 },
-      { kind: "deduct_failed", status: "503", path: "/v1/x", calls: 9, lastAt: AT },
-    ],
+    reads: [reads("live.youtube.channel_shorts", 9, 1, AT - 7_200_000), reads("intelligence.profile", 30, 3, AT - 3_600_000), reads("jobs.status", 500, 500, AT)],
     probes: [], errors: [],
   };
   const live = report(data, METRICS);
   assert.equal(live.metrics.billing_mismatches_24h, 3);
-  assert.deepEqual(live.lastEventAt, { billing_mismatches_24h: AT + 121_000, uncounted_calls_24h: AT - 3_600_000 });
-  const quiet = report({ ...data, requests: [line("a", "/v1/intelligence/profile", 200, AT)], ledger: [row("r", "intelligence.profile", AT + 1_000, 50_000)], uncounted: [] }, METRICS);
+  assert.equal(live.metrics.unbilled_reads_24h, 4);
+  assert.deepEqual(live.lastEventAt, { billing_mismatches_24h: AT + 121_000, unbilled_reads_24h: AT - 3_600_000 });
+  const quiet = report({ ...data, requests: [line("a", "/v1/intelligence/profile", 200, AT)], ledger: [row("r", "intelligence.profile", AT + 1_000, 50_000)],
+    reads: [reads("intelligence.profile", 30, 0), reads("jobs.status", 500, 500, AT)] }, METRICS);
   assert.equal(quiet.metrics.billing_mismatches_24h, 0);
-  assert.equal(quiet.metrics.uncounted_calls_24h, 0);
+  assert.equal(quiet.metrics.unbilled_reads_24h, 0);
+  assert.equal((quiet.n as Record<string, number>).unbilled_reads_24h, 30);
   assert.equal(quiet.lastEventAt, undefined);
-  const { uncounted: _, ...unread } = data;
-  const broken = report({ ...unread, errors: [{ source: "gateway failures", message: "HTTP 500" }] }, METRICS);
-  assert.equal(broken.lastEventAt?.uncounted_calls_24h, undefined);
+  const { reads: _, ...unread } = data;
+  for (const source of ["prod reads", "prod catalog"] as const) {
+    const broken = report({ ...unread, ...source === "prod catalog" ? { reads: data.reads } : {}, errors: [{ source, message: "HTTP 500" }] }, METRICS);
+    assert.ok(broken.metrics.unbilled_reads_24h! > 0);
+    assert.equal(broken.lastEventAt?.unbilled_reads_24h, undefined);
+  }
 });
 
 test("the prod Convex admin client reads the backend the prod VITE_CONVEX_URL row names, with that instance's admin key (prod cutover 11-04)", async () => {
