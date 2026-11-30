@@ -481,14 +481,21 @@ GROUP BY rid`;
 /**
  * Prod crawl reads the gateway served in [now - DAY + EDGE_MS, now - EDGE_MS], grouped by operation, each marked unbilled when its charge_id
  * has no data_api_call row in [now - DAY - 2 * EDGE_MS, now]. The gateway posts the charge after the answer, so the wider charge window holds it.
+ * A read whose caller hung up first is not unbilled: the gateway wrote its 499 client_closed row and sent no data, so $0 is right. On 11-30
+ * req_12a4ab2e8c41d41add34a3db54a2a5fe (youtube.channel_shorts) closed at 11:33:51Z and its read ended 200 at 11:34:02Z. In the 7 days to
+ * 11-30, client_closed was the only gateway row on a 2xx read with no charge (13 reads).
  */
-export const UNBILLED_SQL = (now: number) => `SELECT operation, count() AS reads, countIf(free) AS unbilled, toUnixTimestamp64Milli(maxIf(ts, free)) AS last,
+export const UNBILLED_SQL = (now: number) => {
+  const chargeWindow = `env = 'production' AND ts >= fromUnixTimestamp64Milli(${now - DAY - 2 * EDGE_MS}) AND ts <= fromUnixTimestamp64Milli(${now})`;
+  return `SELECT operation, count() AS reads, countIf(free) AS unbilled, toUnixTimestamp64Milli(maxIf(ts, free)) AS last,
  arrayStringConcat(groupArrayIf(3)(charge_id, free), ' ') AS examples FROM
-(SELECT operation, ts, charge_id, charge_id NOT IN (SELECT charge_id FROM ${LEDGER_TABLE} WHERE ${CALLS} AND env = 'production'
-  AND ts >= fromUnixTimestamp64Milli(${now - DAY - 2 * EDGE_MS}) AND ts <= fromUnixTimestamp64Milli(${now})) AS free
+(SELECT operation, ts, charge_id, charge_id NOT IN (SELECT charge_id FROM ${LEDGER_TABLE} WHERE ${CALLS} AND ${chargeWindow})
+  AND charge_id NOT IN (SELECT charge_id FROM ${LEDGER_TABLE} WHERE producer = 'api-portal' AND action = 'data_api_request'
+  AND error_code = 'client_closed' AND ${chargeWindow}) AS free
  FROM ${LEDGER_TABLE} WHERE action = 'crawl_read' AND env = 'production' AND surface = 'machine:api' AND http_status < 400 AND charge_id != ''
  AND ts >= fromUnixTimestamp64Milli(${now - DAY + EDGE_MS}) AND ts <= fromUnixTimestamp64Milli(${now - EDGE_MS}))
 GROUP BY operation`;
+};
 
 export const readGroup = (row: Record<string, unknown>): ReadGroup => ({
   operation: String(row.operation), reads: Number(row.reads), unbilled: Number(row.unbilled), lastAt: Number(row.last), examples: String(row.examples ?? "").split(" ").filter(Boolean),
