@@ -174,10 +174,10 @@ test("the helper counts the open asks as asks_unanswered_30d, names room, post a
 
   const output = await run("judged", ["--verdicts", join(dir, "run-verdicts.json"), "--server", `http://127.0.0.1:${(server.address() as AddressInfo).port}`]);
   assert.equal(output.metrics.asks_unanswered_30d, 1);
-  assert.deepEqual(output.lights.map(l => [l.value, l.target, l.color]), [[0, "at most 0", "green"], [4, "at most 0", "red"], [1, "at most 0", "red"], [0, "at most 0", "green"]]);
+  assert.deepEqual(output.lights.map(l => [l.value, l.target, l.color]), [[0, "at most 0", "green"], [4, "at most 0", "red"], [1, "at most 0", "red"], [0, "at most 0", "green"], ["not measured", "at most 0", "amber"]]);
   assert.equal(output.lights[3]!.label, "his asks answered in another thread, 48 h");
   assert.equal(output.n.answers_elsewhere_48h, 3, "the asks of the window that name their answering post");
-  assert.deepEqual(blind.lights.at(-1)!.value, "not measured");
+  assert.deepEqual(blind.lights[3]!.value, "not measured");
   assert.deepEqual(blind.lights[2], { label: "His asks of 30 days, over 12 h old, with no answer in their room", value: "not measured", target: "at most 0", color: "amber" });
   assert.equal(output.n.asks_unanswered_30d, 5);
   assert.equal(output.metrics.asks_unsorted, 0);
