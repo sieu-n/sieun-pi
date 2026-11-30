@@ -12,10 +12,11 @@
  * folder under os.tmpdir(), removed when the run ends. A check that could not run gives its reason and no number (`Measured`).
  *
  * A third reading starts nothing: `readTestReds` reads test-reds.json of the live release, which the release writes once the tests of its
- * changed files have ended, and `testRedsReview` makes the light "test files red on the live release" from it.
+ * changed files have ended, and `testRedsReview` makes the light "test files red on the live release" from it. It also lists the files
+ * that flaked on that release, and from the release journal (`readFlakeHistory`) in how many of the last releases each file flaked.
  *
  * Usage: node <apps/chat>/scripts/duties/web-checks.ts [--release <release folder>] [--tests]
- * `--tests` prints only the test files light with its items, and starts no check. Without it the script prints both readings in full, every svelte-check line and every failed test, which the review's items cut to the first few. It runs with
+ * `--tests` prints only the test files light with its items and the flake counts, and starts no check. Without it the script prints both readings in full, every svelte-check line and every failed test, which the review's items cut to the first few. It runs with
  * plain node (type stripping) and imports only node: modules and files beside it, as area-review.ts does.
  */
 import { spawn, type ChildProcess } from "node:child_process";
@@ -35,7 +36,8 @@ export interface SpecFailures { ran: number; failed: { file: string; tests: stri
 /** A check's result, or why it could not run. A reason never becomes a number: the review leaves the metric's key out, so it reads not measured. */
 export type Measured<T> = T | { notMeasured: string };
 export interface WebChecks { release: string; types: Measured<TypeErrors>; specs: Measured<SpecFailures> }
-interface Flag { kind: string; sig: string; excerpt: string }
+/** `count` and `of` are on a `test_file_flaky` item: the releases the file flaked in, of the releases read. */
+interface Flag { kind: string; sig: string; excerpt: string; count?: number; of?: number }
 
 const LIVE_RELEASE = (): string => join(homedir(), ".local/share/sieun-pi-apps-chat/current");
 /** How many lines of a reading its item quotes; the item names the command that prints the rest. */
@@ -145,15 +147,18 @@ export function webCheckReview(agentId: string, checks: WebChecks, command = `no
  * range that changed the test file, null when none did.
  */
 export interface RedFile { file: string; tests: string[]; since: "range" | "before" | "unknown"; commit: string | null; subject: string | null }
-/** A release's test-reds.json once its tests have ended: the released sha, the release before it, the test files run and the red ones. */
-export interface TestReds { sha: string; base: string; range: string; ran: number; red: RedFile[] }
+/** A test file that failed alone once on a release and passed its second alone run, with the box's 1-minute load at both runs, null where unread. */
+export interface Flake { file: string; test: string; load: (number | null)[] }
+/** A release's test-reds.json once its tests have ended: the released sha, the release before it, the test files run, the red ones and the flakes. */
+export interface TestReds { sha: string; base: string; range: string; ran: number; red: RedFile[]; flaked: Flake[] }
 
 const SINCE_ORDER = ["before", "unknown", "range"] as const;
 
 /**
- * Reads the text of a release's test-reds.json, `{ sha, base, range, ran, failedAlone: [{ file, test, commit, subject, since? }], done }`.
- * The release writes it with `done: false` and empty lists when its tests start, so that state and any other shape is not measured. A
- * file with several failing tests is one red file: "range" when one of its entries says so, else "unknown" when one names no `since`.
+ * Reads the text of a release's test-reds.json, `{ sha, base, range, ran, failedAlone: [{ file, test, commit, subject, since? }],
+ * flaked?: [{ file, test, load }], done }` (scripts/release-checks.mjs `recordTestReds`). The release writes it with `done: false` and
+ * empty lists when its tests start, so that state and any other shape is not measured. A file with several failing tests is one red
+ * file: "range" when one of its entries says so, else "unknown" when one names no `since`. A file with no `flaked` list has no flake.
  */
 export function parseTestReds(text: string, file: string): Measured<TestReds> {
   let data: unknown;
@@ -162,7 +167,7 @@ export function parseTestReds(text: string, file: string): Measured<TestReds> {
   } catch {
     return { notMeasured: `${file} is no JSON` };
   }
-  const { sha, base, range, ran, done, failedAlone } = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
+  const { sha, base, range, ran, done, failedAlone, flaked = [] } = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
   if (typeof done !== "boolean" || !Array.isArray(failedAlone)) return { notMeasured: `${file} has no done flag or no failedAlone list` };
   if (!done) return { notMeasured: `the tests of this release have not ended: ${file} says done is false` };
   if (typeof sha !== "string" || typeof base !== "string" || typeof range !== "string" || typeof ran !== "number") return { notMeasured: `${file} lacks sha, base, range or ran` };
@@ -178,7 +183,13 @@ export function parseTestReds(text: string, file: string): Measured<TestReds> {
       subject: seen?.subject ?? (typeof entry.subject === "string" ? entry.subject : null),
     });
   }
-  return { sha, base, range, ran, red: [...red.values()] };
+  if (!Array.isArray(flaked)) return { notMeasured: `${file}: flaked is no list` };
+  const flakes: Flake[] = [];
+  for (const [index, entry] of (flaked as (Record<string, unknown> | null)[]).entries()) {
+    if (typeof entry?.file !== "string" || typeof entry.test !== "string") return { notMeasured: `${file}: flaked[${index}] has no file or no test` };
+    flakes.push({ file: entry.file, test: entry.test, load: Array.isArray(entry.load) ? entry.load.map(each => (typeof each === "number" ? each : null)) : [] });
+  }
+  return { sha, base, range, ran, red: [...red.values()], flaked: flakes };
 }
 
 /** test-reds.json of the release `folder` points at, the live one by default. A missing release or file is not measured. */
@@ -188,19 +199,67 @@ export function readTestReds(folder = LIVE_RELEASE()): Measured<TestReds> {
   return existsSync(file) ? parseTestReds(readFileSync(file, "utf8"), file) : { notMeasured: `${file} is missing` };
 }
 
+/** Per test file, in how many of the releases read it flaked, highest first. `unread` counts the journal lines that are no ended test run. */
+export interface FlakeHistory { releases: number; unread: number; files: { file: string; count: number }[] }
+
+const JOURNAL = (): string => join(homedir(), "work/apps-chat-release-tests/last.jsonl");
+
+/**
+ * The flakes of the releases in the text of the release journal, one test-reds.json per line, oldest first. The journal keeps 20 lines
+ * (scripts/release-checks.mjs `recordTestReds`), and this reads every line it holds. A file counts once per release.
+ */
+export function parseFlakeHistory(text: string, file: string): Measured<FlakeHistory> {
+  const counts = new Map<string, number>();
+  let releases = 0;
+  let unread = 0;
+  for (const line of text.split("\n").filter(Boolean)) {
+    const reds = parseTestReds(line, file);
+    if ("notMeasured" in reds) { unread += 1; continue; }
+    releases += 1;
+    for (const name of new Set(reds.flaked.map(flake => flake.file))) counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  if (!releases) return { notMeasured: `${file} holds no line of a release whose tests ended` };
+  return { releases, unread, files: [...counts].map(([name, count]) => ({ file: name, count })).sort((a, b) => b.count - a.count || a.file.localeCompare(b.file)) };
+}
+
+/** The flake history of the release journal, ~/work/apps-chat-release-tests/last.jsonl by default. A missing journal is not measured. */
+export function readFlakeHistory(file = JOURNAL()): Measured<FlakeHistory> {
+  return existsSync(file) ? parseFlakeHistory(readFileSync(file, "utf8"), file) : { notMeasured: `${file} is missing` };
+}
+
+/** The numbers and items of a flake history: one `test_file_flaky` item per file that flaked, highest count first. They move no light. */
+function flakeHistoryReview(agentId: string, history: Measured<FlakeHistory> | undefined): { metrics: Record<string, number>; flagged: Flag[] } {
+  if (!history) return { metrics: {}, flagged: [] };
+  if ("notMeasured" in history) return { metrics: {}, flagged: [{ kind: "source_error", sig: `${agentId}:test_files_flaked_recent:not_measured`, excerpt: cut(`test_files_flaked_recent was not measured: ${history.notMeasured}`, 600) }] };
+  return {
+    metrics: { test_files_flaked_recent: history.files.length, test_releases_read: history.releases, test_release_lines_unread: history.unread },
+    flagged: history.files.map(({ file, count }) => ({
+      kind: "test_file_flaky", sig: `${agentId}:test_file_flaky:${file}`, count, of: history.releases,
+      excerpt: `${file} flaked in ${count} of the last ${some(history.releases, "release")}: it failed alone once and passed its second alone run.`,
+    })),
+  };
+}
+
 /**
  * The light "test files red on the live release" with its numbers and items. It counts the files this release broke and the files that
  * do not say since when they are red. A file red before this release is listed after them and moves no count. A reading that is not
- * measured gives an amber light, no number and one `source_error` item with the reason.
+ * measured gives an amber light, no number and one `source_error` item with the reason. The files that flaked on this release and the
+ * flake counts of `history` follow as numbers and items, and move no light.
  */
-export function testRedsReview(agentId: string, reds: Measured<TestReds>): { metrics: Record<string, number>; flagged: Flag[]; lights: Light[] } {
+export function testRedsReview(agentId: string, reds: Measured<TestReds>, history?: Measured<FlakeHistory>): { metrics: Record<string, number>; flagged: Flag[]; lights: Light[] } {
   const label = "test files red on the live release";
+  const past = flakeHistoryReview(agentId, history);
   if ("notMeasured" in reds) {
     return {
-      metrics: {}, lights: [light(label, undefined, "<=", 0)],
-      flagged: [{ kind: "source_error", sig: `${agentId}:test_files_red:not_measured`, excerpt: cut(`test_files_red was not measured: ${reds.notMeasured}`, 600) }],
+      metrics: past.metrics, lights: [light(label, undefined, "<=", 0)],
+      flagged: [{ kind: "source_error", sig: `${agentId}:test_files_red:not_measured`, excerpt: cut(`test_files_red was not measured: ${reds.notMeasured}`, 600) }, ...past.flagged],
     };
   }
+  const loadAt = (flake: Flake, run: number): string => `box load ${flake.load[run] ?? "unknown"}`;
+  const flakes = reds.flaked.map((flake): Flag => ({
+    kind: "test_file_flaked", sig: `${agentId}:test_file_flaked:${reds.sha}:${flake.file}`,
+    excerpt: cut(`${flake.file} flaked on the live release ${reds.sha}: "${cut(flake.test, 200)}" failed when the file ran alone at ${loadAt(flake, 0)}, and the file passed its second alone run at ${loadAt(flake, 1)}.`, 900),
+  }));
   const counted = reds.red.filter(red => red.since !== "before");
   const before = reds.red.filter(red => red.since === "before");
   const item = (red: RedFile): Flag => ({
@@ -211,9 +270,9 @@ export function testRedsReview(agentId: string, reds: Measured<TestReds>): { met
       (red.commit ? `The last commit of ${reds.range} that changed the file is ${red.commit}${red.subject ? ` "${cut(red.subject, 160)}"` : ""}.` : `No commit of ${reds.range} changed the file itself.`), 900),
   });
   return {
-    metrics: { test_files_red: counted.length, test_files_red_before: before.length, test_files_run: reds.ran },
+    metrics: { test_files_red: counted.length, test_files_red_before: before.length, test_files_flaked: flakes.length, test_files_run: reds.ran, ...past.metrics },
     lights: [light(label, counted.length, "<=", 0)],
-    flagged: [...counted, ...before].map(item),
+    flagged: [...[...counted, ...before].map(item), ...flakes, ...past.flagged],
   };
 }
 
@@ -338,5 +397,5 @@ export async function runWebChecks(folder = LIVE_RELEASE()): Promise<WebChecks> 
 if (isMain(import.meta.url)) {
   const { values } = parseArgs({ options: { release: { type: "string" }, tests: { type: "boolean" } } });
   const tests = readTestReds(values.release);
-  process.stdout.write(`${JSON.stringify(values.tests ? testRedsReview("ag_agent-factory", tests) : { ...await runWebChecks(values.release), tests }, null, 1)}\n`);
+  process.stdout.write(`${JSON.stringify(values.tests ? testRedsReview("ag_agent-factory", tests, readFlakeHistory()) : { ...await runWebChecks(values.release), tests }, null, 1)}\n`);
 }

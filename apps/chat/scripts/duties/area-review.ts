@@ -24,6 +24,7 @@
  *     that could not run leaves its key out, so it reads not measured, with one item that names the reason.
  *   test_files_red, for agent factory only, with a light of its own after the headline: the test files that fail alone on the live
  *     release, from the test-reds.json the release writes (web-checks.ts `testRedsReview`). Amber while that file is missing or not done.
+ *     test_files_flaked and one item per file say what flaked on that release and in how many of the last releases; they move no light.
  *   kernel_starts_failed_24h and kernel_starts_slow_24h, for agent factory only: the Python kernel starts pi-host's log says failed, and the
  *     sessions whose start passed 30 s, in the last 24 h on this box (kernel-starts.ts). On 11-29 at least 6 sessions got no kernel and
  *     only two jobs' reports named it. A count above 0 is one flagged item with the first lines.
@@ -46,7 +47,7 @@ import type { Light } from "../../web/src/lib/api/shared/duty.ts";
 import { kernelStartReview, readKernelStarts } from "./kernel-starts.ts";
 import { light } from "./light.ts";
 import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
-import { readTestReds, runWebChecks, testRedsReview, webCheckReview } from "./web-checks.ts";
+import { readFlakeHistory, readTestReds, runWebChecks, testRedsReview, webCheckReview } from "./web-checks.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -236,7 +237,7 @@ export const OWN_CHECKS: OwnChecks = {
   "ag_agent-factory": async agentId => {
     const web = webCheckReview(agentId, await runWebChecks());
     const kernels = kernelStartReview(agentId, readKernelStarts());
-    const tests = testRedsReview(agentId, readTestReds());
+    const tests = testRedsReview(agentId, readTestReds(), readFlakeHistory());
     return { metrics: { ...web.metrics, ...kernels.metrics, ...tests.metrics }, flagged: [...web.flagged, ...kernels.flagged, ...tests.flagged], lights: tests.lights };
   },
 };
