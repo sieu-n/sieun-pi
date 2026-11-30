@@ -8,10 +8,11 @@ import { fileURLToPath } from "node:url";
 import { AUTO_SNS } from "../scripts/duties/harness-health.ts";
 import { missingPaths } from "../scripts/duties/skill-smoke.ts";
 
-const skills = fileURLToPath(new URL("../../../../skills/", import.meta.url));
+const root = fileURLToPath(new URL("../../../../", import.meta.url));
+const skills = join(root, "skills");
 
 test("every repo skill names only paths that exist", async () => {
   const dirs = readdirSync(skills, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(skills, entry.name));
-  const missing = (await Promise.all(dirs.map(async dir => (await missingPaths(dir, [AUTO_SNS])).map(line => `${dir}: ${line}`)))).flat();
+  const missing = (await Promise.all(dirs.map(async dir => (await missingPaths(dir, [AUTO_SNS], root)).map(line => `${dir}: ${line}`)))).flat();
   assert.deepEqual(missing, []);
 });

@@ -74,12 +74,19 @@ test("the idle-root sweep asks the daemon whether a root works only after idle u
   threads.archive = async (id: string) => { order.push(`archive ${id}`); };
   let endStop = (_stopped: boolean): void => {};
   const stop = new Promise<boolean>(resolve => { endStop = resolve; });
+  let sawStop = (): void => {};
+  const reachedStop = new Promise<void>(resolve => { sawStop = resolve; });
   const chats = new Chats(index, threads, async () => ({ lifecycle: "live", sessionFile }), "b1", loadRecord(join(dir, "extension-loads.json")), {
     ...source(dir, {}, () => now, () => rows), waking: async () => false,
-    unloading: session => session === "r1" && killing ? stop : undefined,
+    unloading: session => {
+      if (session !== "r1" || !killing) return undefined;
+      sawStop();
+      return stop;
+    },
     resumes: { store: jobResumes(join(dir, "job-resumes")), applyBoard: async () => {} },
   }, line => lines.push(line));
   const tick = chats.tick();
+  await reachedStop;
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.deepEqual([...order], [], "the sweep asked the daemon about the root while idle unload's kill of it was still under way");
   order.push("unloaded r1");

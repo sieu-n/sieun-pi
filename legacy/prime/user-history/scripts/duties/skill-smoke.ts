@@ -82,8 +82,8 @@ export function namedPaths(markdown: string): { path: string; strict: boolean; l
  * the root of each of `repos` whose folder name the same line names, as in "auto-sns-agent's `scripts/repo/release.mjs`". A path on a line
  * that names a repo with no checkout here is left out, as in the release check's private HOME.
  */
-export async function missingPaths(dir: string, repos: readonly string[] = []): Promise<string[]> {
-  const repo = await gitRoot(dir);
+export async function missingPaths(dir: string, repos: readonly string[] = [], root?: string): Promise<string[]> {
+  const repo = root ?? await gitRoot(dir);
   const missing: string[] = [];
   for (const file of await markdownFiles(dir)) {
     const seen = new Set<string>();
