@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { markReads, measureHarness, READS_VERSION, transcriptReads, type ReadState, type Skill, type SkillRoot } from "../scripts/duties/harness-health.ts";
+import { markReads, measureHarness, OVERLAP_MIN, overlaps, READS_VERSION, transcriptReads, type ReadState, type Skill, type SkillRoot } from "../scripts/duties/harness-health.ts";
 
 const roots: SkillRoot[] = [{ name: "prime", dir: "/skills", transcripts: true }];
 const skill = (name: string): Skill => ({ id: `prime:${name}`, root: "prime", dir: `/skills/${name}`, description: "" });
@@ -72,4 +72,13 @@ test("a never-read skill added within 14 days stays out of unread_14d and is lis
   assert.deepEqual(output.flagged!.filter(slice => slice.kind === "unread_14d").map(slice => slice.excerpt.split(" ")[0]), ["prime:old", "prime:unknown"]);
   assert.deepEqual(output.flagged!.filter(slice => slice.kind === "unread_young").map(slice => slice.excerpt),
     ["prime:young has no read yet, but its SKILL.md was added 2026-11-20, so unread_14d counts it from 2026-12-04"]);
+});
+
+test("auto-sns-agent's routing line makes no two skills overlap (d5, 11-30)", () => {
+  const described = (id: string, description: string): Skill => ({ ...repoSkill(id), description });
+  const pairs = overlaps([
+    described("stack/convex", "Use when you plan, change, review or debug anything under convex/, and load it at plan time, before you read the code: the schema, tables and indexes, queries, mutations, actions, crons, auth, storage, and frontend wiring to Convex data."),
+    described("stack/sveltekit", "Use when you plan, write, review or debug SvelteKit or Svelte 5 code, and load it at plan time, before you read the code: .svelte files, runes, .svelte.ts modules, routes, load functions, hooks, actions, SSR, forms, svelte.config.js and Tailwind 4."),
+  ], OVERLAP_MIN);
+  assert.deepEqual(pairs, []);
 });

@@ -117,7 +117,10 @@ export async function readSkills(roots: readonly SkillRoot[]): Promise<Skill[]> 
 
 const STOP = new Set(("when use used using with from into that this these those your their them they what which while where only also each every any " +
   "for the and not are was but its it's all can has have had via per own one two more most than then such other any about after before over under " +
-  "skill skills owns covers work working changing change changes adding add repo agent agents").split(" "));
+  "skill skills owns covers work working changing change changes adding add repo agent agents " +
+  // auto-sns-agent's routing line ("Use when you plan, write, review or debug ..., and load it at plan time, before you read the code") shares
+  // these words between skills of unrelated areas: on 11-30 they made stack/convex and stack/sveltekit 26% alike and apps/api-portal and stack/convex 20%.
+  "you plan write build review debug load time read code anything").split(" "));
 const tokens = (text: string): Set<string> => new Set((text.toLowerCase().match(/[a-z0-9][a-z0-9-]{2,}/g) ?? []).filter(word => !STOP.has(word)));
 
 /** Pairs of skills whose descriptions share the most words (Jaccard over content words), most overlap first. */
