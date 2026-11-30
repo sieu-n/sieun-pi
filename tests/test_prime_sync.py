@@ -10,7 +10,9 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 SYNC = REPO / "components/prime-sync/sync.py"
-ENV = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+# sync.py runs from a timer with no Prime session. A run from an agent kernel inherits RLM_SESSION_DIR, which turns on the sieun-rules
+# transcript guard in every Python child, and with HOME set to a test box the guard refused sync.py's read of the box's own transcripts.
+ENV = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key != "RLM_SESSION_DIR"}
 
 
 def git(*args, cwd=None):
