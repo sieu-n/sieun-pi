@@ -409,7 +409,8 @@ export class App {
       later: this.later, wakes, postsOf: room => this.agentStore.postsOf(room), principal: id => this.threads.principal(id),
       label: (record, room) => {
         const row = this.groups.row(room);
-        return row ? roomLabel(row) : room === record.room ? "DM" : room;
+        const other = row || room === record.room ? undefined : this.agents.record(room);
+        return row ? roomLabel(row) : room === record.room ? "DM" : other?.room === room ? `${other.name}'s DM` : room;
       },
       thread: (record, room) => (room === record.room ? this.agents.roomThread(record) : this.groups.row(room) ? record.comm?.[room] : undefined),
       record: id => this.agents.record(id), log,
@@ -1042,8 +1043,9 @@ export class App {
   /**
    * The agent, room and post id `message` names, with the thread the agent reads that room's posts through. A read-only tool (`read`) also
    * takes a root job filed under the agent, such as its duty job, which reads the agent's rooms as its work thread does: on 11-26 fable
-   * auditor's first Area review job failed 6 read_post calls here. A tool that writes, such as edit_message or set_emoji, still takes only
-   * the agent's own threads.
+   * auditor's first Area review job failed 6 read_post calls here. A read also opens a post in any room `search_messages` reaches, which is
+   * every channel, Solo room and agent's DM (search.ts `run`, where `in` names any of them), so the agent need not be in the room. A tool
+   * that writes, such as edit_message or set_emoji, still takes only the agent's own threads and the rooms the agent is in.
    */
   private agentTarget(thread: string, message: unknown, tool: string, read = false): { record: AgentRecord; room: RoomId; via: string; id: string } {
     const comm = this.agents.ofComm(thread);
@@ -1057,13 +1059,12 @@ export class App {
     const room = (slash < 0 ? comm?.room ?? record.room : message.slice(0, slash).trim()) as RoomId;
     const roomThread = room === record.room ? this.agents.roomThread(record) : this.groups.row(room) ? record.comm?.[room] : undefined;
     if (!roomThread) {
-      // A read names the cause and the read that works. read_post opens a post through the agent's own comm thread for the room, which only
-      // a member has, while search_messages reads the index of every room's posts, as the owner's Cmd K does. On 11-30 three blind jobs made
-      // 7 read_post calls on a channel their agent was not in, each answered "is not in room" (~/work/p454-ask-definition/p454-job-history-tools/after).
-      const row = this.groups.row(room);
-      if (read && row && !row.members.some(m => m.agent === record.id)) {
-        throw new ReactionError(404, `${record.name} is not a member of #${row.name}, so ${tool} cannot open ${message}: it reads only the agent's DM ${record.room} and the rooms the agent is in. ` +
-          `search_messages with in: "${room}" reaches that room's posts, query "*" lists them all, and full: true prints the text a snippet cuts off.`);
+      // A read shows nothing the search does not. On 11-30 the jobs of three blind runs made 16 read_post calls on a channel their agent
+      // was not in, each refused, and then read the same posts with search_messages (~/work/p454-ask-definition/p454-job-history-tools).
+      if (read && (this.groups.row(room) || this.agents.record(room)?.room === room)) return { record, room, via: thread, id: message.slice(slash + 1) };
+      if (read) {
+        throw new ReactionError(404, `No channel, Solo room or DM has the id ${room}; ${tool} reads a post in one of those, such as ch_1a2b3c4d/p12 or dm_vent/p7. ` +
+          `A search hit inside a job or thread, with an id that ends in /e and a number, is read with search_messages, in: that job and full: true.`);
       }
       throw new ReactionError(404, `${record.name} is not in room ${room}; name a post in its DM ${record.room} or in a channel it is in, such as ${record.room}/p12.`);
     }
@@ -1168,15 +1169,19 @@ export class App {
     return { text: this.agentLater.set(record, room, post, input) };
   }
 
-  /** An agent's read_post (later-agents.ts `read`): the post `message` names, as set_emoji names it, and its thread. The feed is read first, so a post its turn made a moment ago is there. */
+  /**
+   * An agent's read_post (later-agents.ts `read`): the post `message` names, as set_emoji names it, and its thread. In a room the agent is
+   * in, the feed is read first, so a post its turn made a moment ago is there. A room it is not in has no thread of the agent to read, so
+   * its posts are read as stored, which is what a search shows of them.
+   */
   async readAsAgent(thread: string, message: unknown): Promise<{ room: string; post: string; text: string }> {
     const { record, room } = this.agentTarget(thread, message, "read_post", true);
-    await (this.groups.row(room) ? this.groups.feed(record.comm?.[room] ?? "") : this.rooms.feed(record));
+    const group = this.groups.row(room);
+    const comm = group ? record.comm?.[room] : room === record.room ? this.agents.roomThread(record) : undefined;
+    if (comm) await (group ? this.groups.feed(comm) : this.rooms.feed(record));
     const { post } = this.agentMessage(thread, message, "read_post", true);
     const { text, shown } = this.agentLater.read(record, room, post);
     // The posts a comm thread read count as read, as a hold's do (`movedSinceRead`), so its send right after is not held for them.
-    const group = this.groups.row(room);
-    const comm = group ? record.comm?.[room] : this.agents.roomThread(record);
     const cursor = group ? this.agentStore.rooms.commFeed?.[comm ?? ""] : this.agentStore.rooms.feed[record.id];
     if (comm === thread && cursor?.read && !cursor.read.ended) {
       cursor.read = readMoved(cursor.read, shown.map(p => ({ post: p, edited: false })), Date.now());
