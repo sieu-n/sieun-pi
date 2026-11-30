@@ -18,7 +18,7 @@ import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { lastMeasured } from "../../scripts/duties/agent-memory.ts";
-import { askCount, askLines, blindCommand, blindCount, blindDueAt, clearedChecks, errorLine, ownerPosts, REACTIONS_SET, roleText, shared, STYLE_WORDS, styleLights, unansweredAsk, type AskLine, type BlindRow, type Note } from "../../scripts/duties/owner-style.ts";
+import { askCount, askLines, blindCommand, blindCount, blindDueAt, clearedChecks, errorLine, ownerPosts, REACTIONS_SET, readsLight, roleText, shared, STYLE_WORDS, styleLights, unansweredAsk, type AskLine, type BlindRow, type Note } from "../../scripts/duties/owner-style.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "owner-style-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -306,4 +306,26 @@ test("the lights are the three numbers on the card, counts where a day can hold 
   assert.deepEqual(carried[1], { label: "blind replies follow his style notes", value: "100%, read 2026-11-27", target: "at least 100%", color: "amber" });
   const { blind_follow_pct: _blind, ...noBlind } = metrics;
   assert.deepEqual(styleLights({ ...noBlind, style_posts_not_shared: 0 }, 0).map(one => [one.color, one.value]), [["green", 0], ["amber", "not measured"], ["amber", "not measured"]]);
+});
+
+test("the light of his asks' reads is the first light ask-reads.ts wrote, with the unsure asks left out in words, and not measured when it wrote none", async () => {
+  const scripts = join(dir, "reads-scripts");
+  mkdirSync(join(scripts, "duties"), { recursive: true });
+  const first = { label: "his asks with every named read made before the answer", value: "40%", target: "at least 100%", color: "red" };
+  writeFileSync(join(scripts, "duties/ask-reads.ts"), `import { writeFileSync } from "node:fs";
+if (process.env.NO_OUTPUT) { console.error("Error: no definition"); process.exit(1); }
+writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ lights: [${JSON.stringify(first)}, { label: "a kind", value: 1, target: "", color: "green" }],
+  metrics: { asks_checked: 5, asks_missing_reads: 3, asks_unsure: 2, asks_unmeasured: 4 } }));`);
+  const read = await readsLight(scripts, join(dir, "reads-out.json"), "http://127.0.0.1:1");
+  assert.deepEqual(read.light, first);
+  assert.equal(read.missing, 3);
+  assert.match(read.words, /^2 of 5 asks of the last day got every read their kind names, with 2 of an unsure kind and 4 not measured left out$/);
+  process.env.NO_OUTPUT = "1";
+  try {
+    const none = await readsLight(scripts, join(dir, "reads-none.json"), "http://127.0.0.1:1");
+    assert.deepEqual([none.light.color, none.light.value, none.missing], ["amber", "not measured", 0]);
+    assert.match(none.words, /not measured: .*no definition/);
+  } finally {
+    delete process.env.NO_OUTPUT;
+  }
 });

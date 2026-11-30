@@ -39,7 +39,9 @@
  * natural set 28 min, and on 11-26 the promise set's one research ask took 60 min of a 120 min run.
  * The duty's definition is owner-style.duty.json beside this file: its name, text and helper line. From apps/chat, this sets the live duty to it:
  *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat scripts/duties/owner-style.duty.json)}" http://127.0.0.1:5184/api/agents/ag_agent-factory/duties
- * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/owner-style.ts [--no-blind] [--notes <file>] [--skill <file>] [--profile <file>]
+ * A run on the live rooms adds one light from ask-reads.ts beside this file (`readsLight`): his asks of the last day whose answering sessions
+ * made every read their kind names, of the asks checked (c260). `--no-reads` leaves it out.
+ * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/owner-style.ts [--no-blind] [--no-reads] [--notes <file>] [--skill <file>] [--profile <file>]
  *   [--data-dir <dir>] [--server http://127.0.0.1:5184] [--runs <dir>]
  * Defaults: ~/work/owner-style/notes.json, ~/.prime/agent/skills/sw-factory/SKILL.md (what agents load), the live pi-host release's
  * agent-profile.ts, APPS_CHAT_DATA_DIR else ~/.pi/agent/chat, APPS_CHAT_URL else http://127.0.0.1:5184, ~/work/owner-style/runs.
@@ -52,6 +54,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { lastMeasured } from "./agent-memory.ts";
+import { READS_LABEL } from "./ask-reads.ts";
 import { carriedLight, light } from "./light.ts";
 import { holds } from "./memory-ideal.ts";
 import { AgentStore } from "../../server/agent-store.ts";
@@ -213,6 +216,30 @@ export function blindCommand(scripts: string, set: string, out: string, server: 
     : [join(scripts, "blind-replies.mjs"), "--set", set, "--no-reaction", "--out", out, "--server", server];
 }
 
+/**
+ * The headline light of `ask-reads.ts` beside this file: his asks of the last day whose answering sessions made every read their kind
+ * names (owner's words, #1128-api-portal-v2-dev p67, 11-30, c260: "HAVE A CLEAR DEFININTION OF WHICH SKILLS, WHICH TOOL CALLS (like history
+ * read) should be read for each query, and check whether that actually happens."). The helper runs as its own process and keeps its
+ * tables per kind, agent and read in its own run file. An ask of an unsure kind is left out of the share, and a run that wrote no light
+ * reads as not measured, with the reason.
+ */
+export function readsLight(scripts: string, out: string, server: string): Promise<{ light: Light; words: string; missing: number }> {
+  return new Promise(done => {
+    const none = (why: string): void => done({ light: light(READS_LABEL, undefined, ">=", 100, "%"), words: `his asks' reads were not measured: ${why}`, missing: 0 });
+    const child = spawn(process.execPath, ["--import", "tsx", join(scripts, "duties/ask-reads.ts"), "--server", server], { env: { ...process.env, OUTPUT_FILE: out }, stdio: ["ignore", "ignore", "pipe"] });
+    let err = "";
+    child.stderr.on("data", chunk => { err = (err + String(chunk)).slice(-4000); });
+    child.on("error", error => none(`the helper did not start: ${error.message}`.slice(0, 240)));
+    child.on("close", () => {
+      if (!existsSync(out)) return none(errorLine(err) || "ask-reads.ts wrote no output");
+      const { lights, metrics } = JSON.parse(readFileSync(out, "utf8")) as { lights: Light[]; metrics: Record<string, number> };
+      const checked = metrics.asks_checked ?? 0;
+      const missing = metrics.asks_missing_reads ?? 0;
+      done({ light: lights[0]!, missing, words: `${checked - missing} of ${checked} asks of the last day got every read their kind names, with ${metrics.asks_unsure ?? 0} of an unsure kind and ${metrics.asks_unmeasured ?? 0} not measured left out` });
+    });
+  });
+}
+
 /** Whether a note's blind set reruns in a run at `now`: a daily set always, any other in the note's first 7 days. */
 export function blindDueAt(note: Note, now: number): boolean {
   return !!note.blind && "set" in note.blind && (!!note.blind.daily || Date.parse(note.at) >= now - BLIND_DAYS * DAY_MS);
@@ -247,7 +274,7 @@ async function archiveAgent(server: string, id: string): Promise<void> {
 if (isMain(import.meta.url)) {
   const { values } = parseArgs({ options: {
     notes: { type: "string" }, skill: { type: "string" }, profile: { type: "string" }, "data-dir": { type: "string" }, server: { type: "string" },
-    runs: { type: "string" }, "no-blind": { type: "boolean" },
+    runs: { type: "string" }, "no-blind": { type: "boolean" }, "no-reads": { type: "boolean" },
   } });
   const notesFile = resolve(values.notes ?? join(homedir(), "work/owner-style/notes.json"));
   const skillFile = resolve(values.skill ?? join(homedir(), ".prime/agent/skills/sw-factory/SKILL.md"));
@@ -344,13 +371,19 @@ if (isMain(import.meta.url)) {
     ? `${blind.passed} of ${blind.measured} blind runs pass${left ? `, and ${leftWords}, which ${left === 1 ? "is" : "are"} not measured` : ""}`
     : `blind follow not measured, since ${leftWords}` +
       (carried ? `, so blind_follow_pct keeps the ${carried.pct}% measured at ${new Date(carried.at).toISOString().slice(0, 16)}Z` : ", and no earlier run measured it");
+  // A data dir of its own, such as a test's, has no sessions to read, so only a run on the live rooms checks his asks' reads.
+  const liveRooms = !values["data-dir"] && !process.env.APPS_CHAT_DATA_DIR;
+  const readsOut = join(runs, "ask-reads.json");
+  if (liveRooms && !values["no-reads"]) mkdirSync(runs, { recursive: true });
+  const reads = liveRooms && !values["no-reads"] ? await readsLight(join(dirname(fileURLToPath(import.meta.url)), ".."), readsOut, server) : undefined;
+  if (reads?.missing) flagged.push({ kind: "asks_missing_reads", excerpt: `${reads.words}; each miss with its room, post, agent and the missing read is in ${readsOut}, and the kinds and their reads are in scripts/duties/ask-reads.md`, sig: "reads:missing" });
   const output = {
-    lights: styleLights(metrics, rows.length),
+    lights: [...styleLights(metrics, rows.length), ...(reads ? [reads.light] : [])],
     n: rows.length + unsorted.length,
     metrics,
     flagged: [{ kind: "summary", excerpt: `${recentShared} of ${recent.length + unsorted.length} style notes of the last day are in the shared text (${unsorted.length} unsorted); ` +
       `${sharedAll} of ${rows.length} notes in all; ` +
-      `${values["no-blind"] ? "no blind run" : blindWords}`, sig: "summary" }, ...flagged],
+      `${values["no-blind"] ? "no blind run" : blindWords}${reads ? `; ${reads.words}` : ""}`, sig: "summary" }, ...flagged],
     notesFile, skillFile, profile,
     notes: rows.map(({ note, held, recent }) => ({ id: note.id, posts: note.posts, recent, skill: held.skill, role: held.role, ...(note.owner ? { owner: note.owner } : {}) })),
     blind: blindRows,

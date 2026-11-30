@@ -51,6 +51,8 @@ import { ASK_JUDGE_MS, ASK_PARALLEL, serverAskJudge } from "./relay-posts.ts";
 export const DEFINITION_FILE = join(dirname(fileURLToPath(import.meta.url)), "ask-reads.md");
 export const KINDS_FILE = join(homedir(), "work/ask-reads/kinds.json");
 const RUNS_DIR = join(homedir(), "work/ask-reads/runs");
+/** The label of the headline light, which duty d4's helper `owner-style.ts` shows on its card. */
+export const READS_LABEL = "his asks with every named read made before the answer";
 const SHOTS_DIR = join(homedir(), "work/p444-shots-opened");
 const LIVE_DATA_DIR = join(homedir(), ".pi/agent/chat");
 
@@ -1037,7 +1039,7 @@ if (isMain(import.meta.url)) {
       skill_lists_lacking: gaps.lacking,
     },
     lights: [
-      light("his asks with every named read made before the answer", pct(checked.filter(done).length, checked.length), ">=", 100, "%", checked.length),
+      light(READS_LABEL, pct(checked.filter(done).length, checked.length), ">=", 100, "%", checked.length),
       ...perKind.filter(({ kind }) => kind.parts.length > 0).map(({ kind, of, done: n }) => light(`${kind.name}: asks with every read made (${n} of ${of})`, pct(n, of), ">=", 100, "%", of)),
       ...perAgent.map(({ name, of, done: n }) => light(`${name}: asks with every read made (${n} of ${of})`, pct(n, of), ">=", 100, "%", of)),
       light("linked conversations whose skill list lacks a skill the definition names", gaps.lacking, "<=", 0, "", gaps.read),
