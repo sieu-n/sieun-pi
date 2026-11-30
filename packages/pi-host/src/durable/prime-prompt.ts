@@ -32,9 +32,10 @@ import type { Context } from "@earendil-works/chord/context";
 import { bundledSkillsDir, primePackageDir } from "@sieun-pi/pi-family/paths";
 import { defineExtension, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, section, type ContextView, type ConversationId, type Extension, type Harness, type HookApi, type PromptInput } from "@earendil-works/pi-durable";
 import { BRIEF_CORRECTIONS, CHAT_BRIEF, jobReplyGuideline, jobWorkLines, personaGuideline, skillBody, WRITING_SKILL, writingGuideline } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
-import { commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, parseLedger, type Ledger } from "../../../../legacy/prime/user-history/src/chat-corrections.ts";
+import { briefCorrections, commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, parseLedger, type Ledger } from "../../../../legacy/prime/user-history/src/chat-corrections.ts";
 import { SessionRules } from "../../../pi-claude-rules/src/core/rules.ts";
 import { COMM_BRIEF } from "./room-post.ts";
+import { WORK_BRIEF } from "./work-brief.ts";
 import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, harnessSessionOf, threadAgent, type AgentRef } from "./agent-profile.ts";
 import { BRIEF_SECTION, TASK_CORRECTIONS_SECTION, THREAD_SECTION } from "./cache-shape.ts";
 import { skillsListText } from "./skill-lists.ts";
@@ -120,7 +121,7 @@ export interface PrimePromptInput {
   tools?: PromptTools;
   /** Prime's bundled skills folder; default `bundledSkillsDir()`. */
   bundledSkillsDir?: string;
-  /** The chat brief bullets; default the legacy chat's CHAT_BRIEF. */
+  /** The brief bullets; default the legacy chat's CHAT_BRIEF. A root's corrections block leaves out the rules these cite (`ledgerPrompt`). */
   brief?: readonly string[];
   /** The folder of the corrections ledger (`corrections.json`); default `chatDataDir(agentDir)`. */
   ledgerDir?: string;
@@ -483,7 +484,7 @@ async function extraParts(input: PrimePromptInput, tools: readonly string[], { s
   }
   // The legacy chat's corrections block, which its context hook puts in once per context.
   const ledger = input.skip?.has("corrections") ? undefined : readLedger(input.ledgerDir ?? chatDataDir(input.agentDir));
-  const whole = ledger === undefined ? undefined : input.comm ? commLedgerPrompt(ledger) : input.depth === 0 && !input.rootJob ? ledger && ledgerPrompt(ledger, BRIEF_CORRECTIONS) : jobLedgerPrompt(ledger, input.task ?? "");
+  const whole = ledger === undefined ? undefined : input.comm ? commLedgerPrompt(ledger) : input.depth === 0 && !input.rootJob ? ledger && ledgerPrompt(ledger, input.brief ? briefCorrections(input.brief) : BRIEF_CORRECTIONS) : jobLedgerPrompt(ledger, input.task ?? "");
   // A job's block ends with the lines its task picked (`jobLedgerPrompt`), so the block differed between two jobs of one agent: in the 3 hours
   // from 16:40Z on 11-29, 92 of 195 job starts wrote the whole shared block again for them (~/work/p467-prompt-slop/job/REPORT.md). In a
   // context laid out shared first the block keeps the lines every job gets, and the picked ones follow in their own section, after the shared ones.
@@ -629,7 +630,7 @@ export interface PromptAt {
 
 /**
  * The builder's input for one conversation: a root conversation is a chat (depth 0) and a child is a job at its depth under the root; a comm
- * thread's root gets the lean parts (`commRoot`) and `COMM_BRIEF`; the root of an agent's job thread (an `agent.ref` of role `job`) reads a
+ * thread's root gets the lean parts (`commRoot`) and `COMM_BRIEF`; a work thread's root gets `WORK_BRIEF`; the root of an agent's job thread (an `agent.ref` of role `job`) reads a
  * job's lines and corrections block; an agent's thread adds its brief and reads the agent's harness store. `primePrompt` builds
  * every request from it, and apps/chat's Prompt tab (`apps/chat/server/agent-prompt.ts`) shows an agent's prompts from it.
  */
@@ -656,6 +657,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     // A context whose base prompt still names the thread keeps Prime's layout, so its sections stay the bytes the cache holds for it.
     ownLast: !(typeof shown.preamble === "string" && shown[THREAD_SECTION] === undefined && (!at.thread || shown.preamble.includes(at.thread.file))),
     ...(comm ? { comm, brief: COMM_BRIEF } : {}),
+    ...(depth === 0 && at.agent?.role === "work" ? { brief: WORK_BRIEF } : {}),
     ...(rootJob ? { rootJob } : {}),
     ...(spawnedBy ? { spawnedBy } : {}),
     ...(depth >= (options.maxDepth ?? spawnDepthLimit()) ? { spawns: false } : {}),
@@ -740,7 +742,11 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     const ledger = ledgerNow(options.ledgerDir ?? chatDataDir(options.agentDir));
     if (!ledger) return shown;
     const root = input.conversationId === ROOT_CONVERSATION_ID;
-    const chat = root ? ledgerPrompt(ledger, BRIEF_CORRECTIONS) ?? "" : "";
+    // The block hides the rules the context's own brief cites. That brief is pinned too, so the ids are read off the guidance the context
+    // shows: a work thread that began with the chat brief keeps the chat's set until its next compaction, and gets no line for a rule
+    // its brief still holds in full.
+    const brief = typeof input.shown.guidance === "string" ? briefCorrections([input.shown.guidance]) : BRIEF_CORRECTIONS;
+    const chat = root ? ledgerPrompt(ledger, brief) ?? "" : "";
     // The root of an agent's job thread holds a job's block. One that began before it read as a job holds the chat's, and is compared with that.
     const asJob = !root || (firstLine(held) !== firstLine(chat) && (await threadAgent(input.read, context))?.role === "job");
     return newCorrectionsText(held, asJob ? jobLedgerPrompt(ledger) : chat);

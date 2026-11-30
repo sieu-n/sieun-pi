@@ -23,7 +23,7 @@ import { fauxAssistantMessage, fauxProvider, type Message } from "@earendil-work
 import { createModels } from "@earendil-works/pi-ai/models";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
 import { AgentDoc, ROOT_CONVERSATION_ID, type AgentState } from "@earendil-works/pi-durable";
-import { CHAT_BRIEF, jobReplyGuideline, jobWorkLines, PERSONA_TOOL } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
+import { jobReplyGuideline, jobWorkLines, PERSONA_TOOL } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
 import { CORRECTION_TOOL } from "../../../../legacy/prime/user-history/src/chat-corrections.ts";
 import { AgentRoleDoc, JOB_REMOVED_TOOLS, roleFields, type AgentRef } from "../../src/durable/agent-profile.ts";
 import { LIST_SAVED_TOOL, REMIND_ME_TOOL, SAVE_MESSAGE_TOOL } from "../../src/durable/later.ts";
@@ -33,6 +33,7 @@ import { COMM_BRIEF } from "../../src/durable/room-post.ts";
 import { SET_ROOM_MEMBER_TOOL } from "../../src/durable/room-members.ts";
 import { SET_EMOJI_TOOL } from "../../src/durable/room-tools.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
+import { WORK_BRIEF } from "../../src/durable/work-brief.ts";
 import { MODEL } from "./crash-scenario.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -100,11 +101,11 @@ test("the root of an agent's job thread is built as a job, and a work root and a
   assert.match(jobWorkLines("t1"), /under ~\/scratch\/t1\/, your own folder/);
   assert.doesNotMatch(line, /job of the chat|send your report first with/);
 
-  // A work root and a comm root: the input a root got before, so their parts are the same bytes.
+  // A work root and a comm root: the input a root got before, each with the brief of its kind (work-brief.test.ts, room-post.test.ts).
   const work = conversationPromptInput(options, at({ agent: "ag_vent", dir: f.folder, role: "work" }));
   assert.ok(!("rootJob" in work) && !("spawns" in work));
   const workText = await text(work);
-  assert.equal(workText.guidance, guidance([...CHAT_BRIEF, persona(f.agentDir)]));
+  assert.equal(workText.guidance, guidance([...WORK_BRIEF, persona(f.agentDir)]));
   assert.equal(workText.corrections, `${CHAT_BLOCK}\n- c900 Fixture rule nobody holds yet.`);
   const comm = conversationPromptInput(options, at({ agent: "ag_vent", dir: f.folder, role: "comm", room: "dm_vent", work: "w1" }));
   assert.ok(!("rootJob" in comm) && !("spawns" in comm));
