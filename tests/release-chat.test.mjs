@@ -208,7 +208,7 @@ function fixture(t) {
     writeFileSync(path.join(dir, "controls", `${id(args[0])}.json`), JSON.stringify(control));
     const rest = Object.fromEntries(Object.entries(extra).filter(([key]) => !BUILD_CONTROL.test(key)));
     return { ...cleanEnv, SIEUN_PI_HOSTS: path.join(dir, "no-hosts.json"), SIEUN_PI_CHAT_HOME: home, SIEUN_PI_CHAT_LAUNCHCTL: launchctl, SIEUN_PI_CHAT_SYSTEMCTL: launchctl, SIEUN_PI_CHAT_SERVICE_MANAGER: "launchd",
-      SIEUN_PI_CHAT_URL: `http://127.0.0.1:${port}/`, SIEUN_PI_CHAT_HOLD_MS: "300", ...rest };
+      SIEUN_PI_CHAT_UNIT_DIR: path.join(dir, "units"), SIEUN_PI_CHAT_URL: `http://127.0.0.1:${port}/`, SIEUN_PI_CHAT_HOLD_MS: "300", ...rest };
   };
   const release = (args, extra) => spawnSync(process.execPath, [script, ...args, "--repo", repo], { encoding: "utf8", env: env(args, extra) });
   const spawnRelease = (args, extra, helper = script) => {
@@ -722,6 +722,19 @@ test("a stopped service is not applied even when started.json names current, so 
     assert.match(f.release([sha], extra).stderr, /already live in/);
     assert.equal(f.kicked().length, before + 2);
   }
+});
+
+test("a release in this fixture reads no unit from the home folder's .config/systemd/user, so a hand-over unit installed there brings no reload", (t) => {
+  const f = fixture(t);
+  const installed = path.join(f.dir, "box-home/.config/systemd/user");
+  mkdirSync(installed, { recursive: true });
+  writeFileSync(path.join(installed, "sieun-pi-chat.service"), "[Service]\nType=notify\nExecReload=/bin/kill -HUP $MAINPID\n");
+  const extra = { HOME: path.join(f.dir, "box-home"), SIEUN_PI_CHAT_SERVICE_MANAGER: "systemd", SIEUN_PI_CHAT_HANDOFF_MS: "500" };
+  for (const sha of [f.c1, f.c2]) {
+    const result = f.release([sha], extra);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  assert.deepEqual(f.kicked(), ["--user restart sieun-pi-chat.service", "--user restart sieun-pi-chat.service"]);
 });
 
 test("a release that finds its commit live once it takes the lock still makes the restart it owes, with the live release's units", { timeout: 120000 }, async (t) => {
