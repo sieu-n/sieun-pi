@@ -1,43 +1,103 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { archiveAgent, uniqueName } from "./helpers.ts";
 
 /**
- * The For <agent> tab on Vent's page: a new DM post shows on its Pending list over the live socket, the owner marks it completed and back,
- * and the row links to the post in its room. Each test reads only its own post, so parallel specs that post to Vent do not move it.
+ * The For <agent> tab on an agent's page: a new DM post shows on its Pending list over the live socket, the owner marks it completed and
+ * back, and the row links to the post in its room.
+ *
+ * Each test makes a test agent and posts to it with "quiet", which a fixture agent does not answer. A fixture agent answers any other post
+ * 0.9 to 1.0 s later, and an agent's answer completes its For item (server/for-me.ts), so a row a test still works on left Pending: on
+ * Vent's DM this failed in 2 of 3 folder runs at load 118 to 162 (~/work/p445-agents-reds/cfg92/runs/fm-forced-head.log).
  */
 test.describe.configure({ retries: 1 });
 
 const forTab = (page: Page) => page.getByTestId("agent-for-me");
 const row = (page: Page, id: string) => forTab(page).locator(`[data-item-id="${id}"]`);
 
-test("a DM post lands on Vent's Pending list live, marks completed and back, and opens at the post", async ({ page, request }) => {
-  await page.goto("/#/agents/ag_vent?section=for");
-  await expect(page.getByTestId("agent-config").getByRole("tab", { name: "For Vent" })).toHaveAttribute("aria-selected", "true", { timeout: 20_000 });
-  await expect(forTab(page).getByRole("tab", { name: /^Pending/ })).toHaveAttribute("aria-selected", "true");
-
-  const text = uniqueName("Check the relay logs");
-  const sent = await request.post("/api/c/dm_vent/send", { data: { text, requestId: uniqueName("for-me") } });
+type Made = { id: string; name: string; room: string };
+async function makeAgent(request: APIRequestContext, prefix: string): Promise<Made> {
+  const created = await request.post("/api/agents", { data: { name: uniqueName(prefix), test: true } });
+  expect(created.ok()).toBeTruthy();
+  const agent = (await created.json()) as { id: string; name: string; room?: string };
+  return { id: agent.id, name: agent.name, room: agent.room ?? `dm_${agent.id.slice(3)}` };
+}
+/** Posts to the agent's DM as the owner and answers the post's id and its For item's. */
+async function ask(request: APIRequestContext, agent: Made, text: string): Promise<{ post: string; id: string }> {
+  const sent = await request.post(`/api/c/${agent.room}/send`, { data: { text, requestId: uniqueName("for-me") } });
   expect(sent.ok()).toBeTruthy();
   const post = ((await sent.json()) as { item: { id: string } }).item.id;
-  const id = `dm_vent/${post}`;
+  return { post, id: `${agent.room}/${post}` };
+}
 
-  await expect(row(page, id)).toContainText(text);
-  await expect(row(page, id).locator("a[data-for-me-open]")).toHaveAttribute("href", `#/c/dm_vent?m=${post}`);
+test("a DM post lands on an agent's Pending list live, marks completed and back, and opens at the post", async ({ page, request }) => {
+  const agent = await makeAgent(request, "for live");
+  try {
+    await page.goto(`/#/agents/${agent.id}?section=for`);
+    await expect(page.getByTestId("agent-config").getByRole("tab", { name: `For ${agent.name}` })).toHaveAttribute("aria-selected", "true", { timeout: 20_000 });
+    await expect(forTab(page).getByRole("tab", { name: /^Pending/ })).toHaveAttribute("aria-selected", "true");
 
-  await row(page, id).getByRole("button", { name: "Mark completed" }).click();
-  await expect(row(page, id)).toHaveCount(0);
-  const marked = (await (await request.get("/api/agents/ag_vent/for-me?status=completed")).json()) as { items: { id: string }[] };
-  expect(marked.items.map((item) => item.id)).toContain(id);
+    const text = uniqueName("quiet: check the relay logs");
+    const { post, id } = await ask(request, agent, text);
 
-  await forTab(page).getByRole("tab", { name: /^Completed/ }).click();
-  await expect(row(page, id)).toHaveAttribute("data-status", "completed");
-  await row(page, id).getByRole("button", { name: "Mark pending again" }).click();
-  await expect(row(page, id)).toHaveCount(0);
+    await expect(row(page, id)).toContainText(text);
+    await expect(row(page, id).locator("a[data-for-me-open]")).toHaveAttribute("href", `#/c/${agent.room}?m=${post}`);
 
-  await forTab(page).getByRole("tab", { name: /^Pending/ }).click();
-  await row(page, id).locator("a[data-for-me-open]").click();
-  await expect(page).toHaveURL(new RegExp(`#/c/dm_vent\\?m=${post}$`));
-  await expect(page.locator(`[data-message-id="${post}"]`)).toBeVisible();
+    await row(page, id).getByRole("button", { name: "Mark completed" }).click();
+    await expect(row(page, id)).toHaveCount(0);
+    const marked = (await (await request.get(`/api/agents/${agent.id}/for-me?status=completed`)).json()) as { items: { id: string }[] };
+    expect(marked.items.map((item) => item.id)).toContain(id);
+
+    await forTab(page).getByRole("tab", { name: /^Completed/ }).click();
+    await expect(row(page, id)).toHaveAttribute("data-status", "completed");
+    await row(page, id).getByRole("button", { name: "Mark pending again" }).click();
+    await expect(row(page, id)).toHaveCount(0);
+
+    await forTab(page).getByRole("tab", { name: /^Pending/ }).click();
+    await row(page, id).locator("a[data-for-me-open]").click();
+    await expect(page).toHaveURL(new RegExp(`#/c/${agent.room}\\?m=${post}$`));
+    await expect(page.locator(`[data-message-id="${post}"]`)).toBeVisible();
+  } finally {
+    await archiveAgent(request, agent.id);
+  }
+});
+
+/**
+ * A read of the list that is on its way when a post's for_me event comes may have left the server before the post, so the event's refresh
+ * reads the list again (kept.svelte.ts `fetch`, `since`). Until 11-30 the refresh took the read on its way as its answer, and the post
+ * stayed off the list until some later read (~/work/p445-agents-reds/cfg92/runs/fm-race-old.log).
+ */
+test("a post whose event comes while an older read of the list is on its way shows on Pending", async ({ page, request }) => {
+  const agent = await makeAgent(request, "for race");
+  try {
+    await page.goto(`/#/agents/${agent.id}?section=for`);
+    const first = await ask(request, agent, uniqueName("quiet: first ask"));
+    await expect(row(page, first.id)).toBeVisible({ timeout: 20_000 });
+
+    // The next read of the Pending list gets the server's answer at once, and the spec holds it in the browser.
+    let armed = true;
+    let fetched = () => {};
+    const left = new Promise<void>((resolve) => (fetched = resolve));
+    let land = () => {};
+    const gate = new Promise<void>((resolve) => (land = resolve));
+    await page.route((url) => url.pathname === `/api/agents/${agent.id}/for-me` && url.searchParams.get("status") === "pending", async (route) => {
+      if (!armed) return route.continue();
+      armed = false;
+      const response = await route.fetch();
+      fetched();
+      await gate;
+      await route.fulfill({ response });
+    });
+    // Another client's Mark completed changes the list, which makes the page read it: that read is the held one.
+    expect((await request.post(`/api/agents/${agent.id}/for-me`, { data: { messageId: first.id, completed: true } })).ok()).toBeTruthy();
+    await left;
+    const second = await ask(request, agent, uniqueName("quiet: second ask"));
+    await expect(row(page, second.id)).toBeVisible();
+    land();
+    await expect(row(page, first.id)).toHaveCount(0);
+    await expect(row(page, second.id)).toBeVisible();
+  } finally {
+    await archiveAgent(request, agent.id);
+  }
 });
 
 test("Mark all completed clears a test agent's Pending list with an Undo, and j, k and e work the rows from the keyboard", async ({ page, request }) => {

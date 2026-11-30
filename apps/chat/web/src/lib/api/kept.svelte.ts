@@ -71,8 +71,8 @@ export class Kept<T> {
    * Reads the answer for a panel that shows this one. A read ahead that is on its way serves it too, and from then on counts as what the
    * panel waits on, or as a refresh behind it when the panel already shows an answer.
    */
-  read(): Promise<void> {
-    return this.fetch(this.value === null ? undefined : "shown");
+  read(since?: number): Promise<void> {
+    return this.fetch(this.value === null ? undefined : "shown", since);
   }
 
   /**
@@ -89,9 +89,15 @@ export class Kept<T> {
     return hold > 0 ? Promise.resolve(hold) : this.fetch("ahead").then(() => 0);
   }
 
-  private fetch(background: Wait["background"]): Promise<void> {
+  /**
+   * `since` is when a live event that brought no answer of its own, such as for_me, said this one changed (`performance.now()`). A read
+   * that left the page before then may carry the answer from before the event, so the refresh reads again. Until 11-30 it took that read:
+   * with a Pending list read held in the browser while a DM post came, the post stayed off the list with no later read
+   * (~/work/p445-agents-reds/cfg92/runs/fm-race-old.log).
+   */
+  private fetch(background: Wait["background"], since = -Infinity): Promise<void> {
     // A refresh asked as his write answered reads again, since a read on its way since before may carry the answer from before the write.
-    if (this.flight && !(background !== "ahead" && afterWrite(this.flight.wait))) {
+    if (this.flight && !(background !== "ahead" && (afterWrite(this.flight.wait) || (this.flight.wait.sent ?? Infinity) < since))) {
       if (background !== "ahead") takeOver(this.flight.wait, background);
       return this.flight.read;
     }
@@ -387,7 +393,7 @@ export function kept<T>(of: Read<T>): Kept<T> {
  * In a component: the kept answer of `of()`, shown from the first frame when the page holds it and read again behind. It follows `of()`
  * to another read, and `null` shows nothing.
  */
-export function view<T>(of: () => Read<T> | null): { readonly value: T | null; readonly error: string | null; readonly loading: boolean; set(value: T): void; refresh(): Promise<void> } {
+export function view<T>(of: () => Read<T> | null): { readonly value: T | null; readonly error: string | null; readonly loading: boolean; set(value: T): void; refresh(since?: number): Promise<void> } {
   const entry = $derived.by(() => {
     const read = of();
     return read ? kept(read) : null;
@@ -407,6 +413,6 @@ export function view<T>(of: () => Read<T> | null): { readonly value: T | null; r
       return entry?.loading ?? false;
     },
     set: value => entry?.set(value),
-    refresh: () => entry?.read() ?? Promise.resolve(),
+    refresh: since => entry?.read(since) ?? Promise.resolve(),
   };
 }

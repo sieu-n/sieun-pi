@@ -35,8 +35,10 @@
     const unwatch = live.watch(`for:${id}`);
     const off = live.on((event) => {
       if ((event.type === "for_me" && event.agent === id) || event.type === "hello") {
+        // A list read that left before the event came may hold the list from before it, so the refresh names when it came.
+        const came = performance.now();
         clearTimeout(timer);
-        timer = setTimeout(() => void load(), 100);
+        timer = setTimeout(() => void answer.refresh(came), 100);
       }
     });
     return () => {
