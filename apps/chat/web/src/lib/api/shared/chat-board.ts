@@ -924,7 +924,8 @@ const PUSH = new RegExp([
 ].join("|"), "i");
 /**
  * The merge rule as every brief says it: the chat brief, the job reply guideline and the duty job brief. While the owner's standing go is on
- * (`releaseGo`, c74), merges, pushes to main and promotes go ahead with no todo; without it, each needs his go on a For you todo (c49).
+ * (`releaseGo`, c74), merges and pushes to main in our own tooling go ahead with no todo, and the text names the prod releases of the product
+ * that wait for his go (c269); without it, each needs his go on a For you todo (c49).
  */
 export const MERGE_RULE = releaseGo.preapproval
   ? "Never ask the owner to confirm a staging land, merge or deploy: do it on your own (owner 10-12). " + preApprovalText(releaseGo.preapproval) +
@@ -938,7 +939,7 @@ export const MERGE_RULE = releaseGo.preapproval
 const RULE_TEXT = /\bwithout\s+(?:the\s+owner['\u2019]?s|your|his|an?)\s+(?:explicit\s+)?(?:go|approval|ok)\b|\b(?:refuses?|blocks?)\s+(?:gh\s+pr\s+merge|auto-?merges?|merges?|pushes)\b/i;
 /** MERGE_RULE in one sentence, for the short job reply guideline. */
 export const MERGE_RULE_SHORT = releaseGo.preapproval
-  ? "Never ask the owner to confirm a staging land, a staging deploy, a merge or a push to main or master. " + preApprovalText(releaseGo.preapproval)
+  ? "Never ask the owner to confirm a staging land or a staging deploy. " + preApprovalText(releaseGo.preapproval)
   : "Never ask the owner to confirm a staging land or deploy; never merge a PR into production, push to main or master, or " +
     "promote to production without his go on a For you todo that names that PR or push (c49).";
 /** Whether a step's text says it merges a PR or a branch, turns on auto-merge, lands code or pushes to main or master. */
@@ -1078,7 +1079,7 @@ export function stepGoWait(item: Pick<PlanItem, "text" | "waitFor">): GoWait | n
 export const GO_WAIT_FIX = "Staging, dev/sieun, dev/sieun-mac, ci/ and other GitHub pushes and staging lands need nobody's go or word (c47, c50; the owner 10-12: " +
   "\"NEVER wait for something, or ask for my permission to push to Github etc.\"). Do the next action now: push or land it yourself, and if a land " +
   "is busy, push to a ci/ ref and go on. " + (releaseGo.preapproval
-    ? `Production merges, pushes to main and promotes need no go either: ${preApprovalText(releaseGo.preapproval)}`
+    ? `Only a prod release of the product keeps his go. ${preApprovalText(releaseGo.preapproval)}`
     : "Only production (prod, promote, main, master, a PR merge) keeps the owner's go (c49).");
 export const goWaitText = (wait: GoWait): string =>
   `waits for ${wait.kind === "owner" ? "the owner's ok on a push or a staging land" : "another thread's go, word or slot"} (${quote(wait.phrase)})`;
@@ -1097,7 +1098,8 @@ export const leaveAsk = (todo: Pick<OwnerTodo, "text" | "choices">): boolean =>
 export const LEAVE_ASK_FLAG = `This todo asks the owner for leave on a non-production move. ${GO_WAIT_FIX} Do it, remove the todo with todo_remove, and tell the owner what shipped in a chat message.`;
 /**
  * Whether the owner's standing go (`releaseGo`, c74) covers a text: it merges, pushes to main or master, promotes or names another production
- * target, and it names no outside send or public release (c37), which keep their todo.
+ * target, and it names no outside send or public release (c37), which keep their todo. A step's text does not say whose main it moves, so
+ * this still covers a promote of the product: the brief text carries c269's wait for his go (`narrowedBy` in release-go.ts), and no code here does.
  */
 export const preApproved = (text: string, preapproval: PreApproval | null = releaseGo.preapproval): boolean =>
   !!preapproval && !KEEPS_OWNER_OK.test(text) && (mergeStep(text) || PRODUCTION.test(text) || PR_MERGE(text));

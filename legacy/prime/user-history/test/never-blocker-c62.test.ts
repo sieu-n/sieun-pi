@@ -10,14 +10,14 @@ import { jobLedgerPrompt, type Correction } from "../src/chat-corrections.ts";
 const chat = { id: "c", name: "chat" };
 const entry = (id: string, rule: string): Correction => ({ id, at: "2026-10-14T00:20:53.172Z", chat, words: "w", rule, enforcedBy: "brief", ref: "r", status: "active", theme: [], repeats: [] });
 
-test("chat brief: an owner-asked move starts at once and waits only on an outside send or a walked prod promote (c62)", () => {
+test("chat brief: an owner-asked move starts at once and waits only on an outside send or a prod release of the product (c62, c269)", () => {
   const line = CHAT_BRIEF.find(text => text.startsWith("Never be the blocker (c62)")) ?? "";
   assert.match(line, /start every part that can move now in that turn/);
   assert.match(line, /reviews and checks beside it instead of as gates/);
   assert.match(line, /retry a failed attempt as soon as its fix is ready/);
   assert.match(line, /his or a peer's ok, a review, an unrelated release or promote, or a For you question you can answer yourself/);
   assert.match(line, /when your pick spends no new money and sends nothing outside, take it/);
-  assert.match(line, /Only an outside send \(c37\) and a prod promote the release owner walks with him \(c154\) wait, and then only that piece waits/);
+  assert.match(line, /Only an outside send \(c37\) and a prod release of the product, which ships only on his go \(c269\), wait, and then only that piece waits/);
   const c42 = CHAT_BRIEF.find(text => text.includes("(c42)")) ?? "";
   assert.match(c42, /unless it is a move he already asked for, where you take your pick and go \(c62\)/);
 });
@@ -33,5 +33,5 @@ test("the todo rules and the global rules carry c62", () => {
   assert.match(owner, /A move the owner already asked for gets no todo about how to do it \(c62\)/);
   const rules = readFileSync(new URL("../../../../config/AGENTS.md", import.meta.url), "utf8");
   assert.match(rules, /start it at once and never be its blocker \(c62\)/);
-  assert.match(rules, /Only an outside send \(c37\) and a prod promote walked with him \(c154\) wait/);
+  assert.match(rules, /Only an outside send \(c37\) and a prod release of the product, which ships only on his go \(c269\), wait/);
 });

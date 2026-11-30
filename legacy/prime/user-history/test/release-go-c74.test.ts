@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { gateFindings } from "../src/checkin-findings.ts";
 import { applyBoardOp, BoardError, emptyBoard, needsGo, nextIds, parseBoardOps, preApproved, renderOpenPlan } from "../src/shared/chat-board.ts";
-import { C74, releaseGo } from "../src/shared/release-go.ts";
+import { C74, preApprovalText, releaseGo } from "../src/shared/release-go.ts";
 import type { BoardActor, BoardOp, ChatBoard, PlanItem } from "../src/shared/types.ts";
 
-// Owner rule c74 (2026-10-15): "Until the proper launch, the owner pre-approves every prod promote, merge or push to main. Never put a promote,
-// merge or push go on For you and never wait for one." The case is slack green guy's p71 on 10-15: the board refused it to doing with no
-// answered For you todo, so todo t21 stayed up as the only path the gate took.
+// Owner rule c74 (2026-10-15) pre-approved every prod promote, merge or push to main until the proper launch. The case is slack green guy's p71
+// on 10-15: the board refused it to doing with no answered For you todo, so todo t21 stayed up as the only path the gate took. Owner rule c269
+// (2026-11-29) ended c74 for the product: where c74 and c154 disagreed he picked "The 10-22 rule: nothing reaches prod until I say go". The
+// board gate is unchanged, and the brief text says which prod releases wait for him.
 const T0 = "2026-10-15T00:00:00.000Z";
 const T1 = "2026-10-15T00:01:00.000Z";
 const P71 = "Ship: merge #225, #250, #252, #253, #254 and #255 after the owner's go on t21, then turn the reminder on in production and check one real Add to Chrome return for #250";
@@ -43,7 +44,17 @@ test("c74: the switch holds the rule's words and date and is on", () => {
   assert.equal(releaseGo.preapproval, C74);
   assert.equal(C74.rule, "c74");
   assert.equal(C74.date, "2026-10-15");
-  assert.match(C74.words, /^Until the proper launch, the owner pre-approves every prod promote, merge or push to main\. Never put a promote, merge or push go on For you/);
+  assert.equal(C74.words, "Until the proper launch, a merge or push to main in our own tooling, such as sieun-pi, needs no go and no todo.");
+});
+
+test("c269: the standing go's text leads with the owner's words, pre-approves no prod release of the product and keeps c154's exceptions", () => {
+  const text = preApprovalText(C74);
+  assert.ok(text.startsWith('Owner rule c269 (2026-11-29): "The 10-22 rule: nothing reaches prod until I say go". No prod release of the product ships until he answers its For you todo with a go'));
+  assert.match(text, /a promote, a prod deploy, or a merge or push to auto-sns-agent's main/);
+  assert.match(text, /the release owner asks him before each promote \(c154\)/);
+  assert.match(text, /Only crawler, observability dashboard and demo\.virev\.ai deploys ship to prod without him, and Slack Green PRs merge once checks pass \(c214\)/);
+  assert.ok(text.endsWith(`Owner rule c74 (2026-10-15): ${C74.words}`));
+  assert.doesNotMatch(text, /pre-approves every prod promote|promotes as soon as staging checks out|never wait for one/);
 });
 
 test("c74: slack green guy's merge step naming six PRs moves to doing and done with no For you todo", () => {

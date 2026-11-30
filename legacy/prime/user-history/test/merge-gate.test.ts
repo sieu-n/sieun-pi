@@ -163,7 +163,7 @@ test("merge gate: the check-in lists a merge step done without the owner's go as
 test("merge gate: while the c74 standing go is on, the brief, the job reply guideline and the duty job brief carry it, and git.md holds the rule word for word", async () => {
   assert.equal(releaseGo.preapproval, null, "this file turned the switch off after the briefs were built from it");
   assert.ok(MERGE_RULE.startsWith("Never ask the owner to confirm a staging land, merge or deploy: do it on your own (owner 10-12)."));
-  assert.ok(MERGE_RULE.includes(preApprovalText(C74)), "the c74 words and date");
+  assert.ok(MERGE_RULE.includes(preApprovalText(C74)), "the c269 and c74 words and dates");
   assert.ok(MERGE_RULE.includes("An outside send (an email, a ticket or support reply, a customer message, a post) still needs the owner's ok on a For you todo first (c37)."));
   assert.ok(!/OWNER_OK=<chat id>|\(c49\)/.test(MERGE_RULE), "no merge go to ask for while c74 is on");
   assert.ok(CHAT_BRIEF.some(line => line === `Staging lands and deploys never need the owner's ok (c50). ${preApprovalText(C74)}`), "chat brief: c50 and c74 in one line");
@@ -172,7 +172,7 @@ test("merge gate: while the c74 standing go is on, the brief, the job reply guid
   assert.ok(git.includes("`releaseGo.preapproval`") && !git.includes("(c49)"), "git.md names the switch and holds no c49 rule while c74 is on");
   assert.ok(CHAT_BRIEF.some(line => line.includes("references/git.md before a sieun-pi commit, release, merge or push")));
   assert.ok(jobReplyGuideline({ chat: "slack green guy", root: false }, "01a14210-4e7d-72c3-aa67-e3d476f4e728").includes(MERGE_RULE_SHORT), "job reply guideline");
-  assert.equal(MERGE_RULE_SHORT, `Never ask the owner to confirm a staging land, a staging deploy, a merge or a push to main or master. ${preApprovalText(C74)}`);
+  assert.equal(MERGE_RULE_SHORT, `Never ask the owner to confirm a staging land or a staging deploy. ${preApprovalText(C74)}`);
   const duty = dutyJobBrief({ duty: { ...CHECK_IN_DUTY }, chat: { id: "c1", name: "slack green guy", board: "/b/c1.json" }, job: "check-in slack green guy 14:00", at: 0, measure: "m", findings: "f" });
   assert.ok(duty.includes("(a step whose only target is staging never needs one)"), "duty job brief: staging needs no go");
   assert.ok(duty.includes(MERGE_RULE), "duty job brief");
