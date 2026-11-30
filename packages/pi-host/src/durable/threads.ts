@@ -20,7 +20,8 @@ import {
   type ConversationId, type ConversationRecord, type EntryDraft, type EntryId, type EntryRecord, type HarnessSettings, type ModelRef, type Report, type SettledSubmissionRecord,
   type Storage, type SubmissionId, type SubmissionRecord, type Wake,
 } from "@earendil-works/pi-durable";
-import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { OwnerMark, TurnTicket } from "@sieun-pi/pi-pool/durable";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, statSync } from "node:fs";
@@ -535,7 +536,8 @@ export class DurableThreads {
     let openHarness: Harness | undefined;
     try {
       // Entry scans read a few entries per loop turn: one read of a long context held the loop 100 to 300 ms on 11-23 (chunked-scan.ts).
-      const storage = chunkScans(await openNodeSqliteStorage(file));
+      const db = await openNodeSqliteDatabase(file);
+      const storage = chunkScans(await SqliteStorage.open(db), db);
       const name = () => this.index.get(id)?.name ?? row.name;
       // The row's cwd at each read, so a `set` cwd reaches the open file's tools, prompt, chat extension and kernels from the next call on.
       const cwd = () => this.index.get(id)?.cwd ?? row.cwd;
