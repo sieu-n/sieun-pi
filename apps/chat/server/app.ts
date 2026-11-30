@@ -58,6 +58,7 @@ import { eventMark, type EventsSent } from "../web/src/lib/api/shared/event-mark
 import { PARTIAL_LISTS, type PartialList } from "../web/src/lib/api/shared/hello-buckets.ts";
 import type { HeapSampler } from "./heap-report.ts";
 import { helloLists, type HelloBase, type HelloLists } from "./hello-lists.ts";
+import { PageEvents } from "./page-events.ts";
 import { boardDelta, boardKey, boardStep, parseBoardsParam } from "../web/src/lib/api/shared/board-delta.ts";
 import { openNotes, openNotesDelta } from "../web/src/lib/api/shared/board-notes.ts";
 import type { ChatBoard } from "../web/src/lib/api/shared/types.ts";
@@ -1864,6 +1865,8 @@ export class App {
   helloPartChars = HELLO_PART_CHARS;
   /** The events this server has sent, counted, with the count at the last one of each type (shared/event-marks.ts). */
   private readonly sent: EventsSent & { count: number } = { boot: randomUUID().slice(0, 8), count: 0, last: {} };
+  /** The events that went to every page, a page that watches no room too, and their JSON text (`GET /api/debug/events`). */
+  readonly toEveryPage = new PageEvents();
 
   /** The count of sent events now, which an /api answer begun now names: it holds every event sent so far. */
   eventMark(): string {
@@ -1987,6 +1990,7 @@ export class App {
     this.counted(event.type);
     if (this.aboutTest(event)) return;
     const json = JSON.stringify(event);
+    this.toEveryPage.sent(event.type, json.length);
     for (const client of this.clients) if (client.socket.readyState === WebSocket.OPEN) client.socket.send(json);
   }
 
@@ -2010,6 +2014,8 @@ export class App {
       client.socket.send(deltaJson && client.boards.get(chatId) === base ? deltaJson : (wholeJson ??= JSON.stringify(whole)));
       client.boards.set(chatId, key);
     }
+    // What a page that held the board got: the change, or the whole board when the change has no short form. No page open counts no text.
+    this.toEveryPage.sent(whole.type, (deltaJson ?? wholeJson)?.length ?? 0);
   }
 
   private aboutTest(event: LiveEvent): boolean {

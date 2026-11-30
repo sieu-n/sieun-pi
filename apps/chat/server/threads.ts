@@ -86,6 +86,8 @@ interface LiveConversation {
   /** Set while the list reads the conversation away, so its run reads from the list again once its box is back. */
   away?: true;
   runningTools: Set<string>;
+  /** The last status sent for the conversation (`sendStatus`): none before its first one, and none after a watch answer that differs from it. */
+  sent?: RunStatus;
   stop?: () => Promise<void>;
   watchers: number;
   ready: Promise<void>;
@@ -101,6 +103,7 @@ export interface ThreadEvents {
   jobList(changed: AgentSummary[], removed: AgentId[]): void;
   conversations(changed: ConversationSummary[]): void;
   items(conversation: ConversationId, items: Item[]): void;
+  /** A watched conversation's own run status, each time it differs from the last one sent for it (`Threads.sendStatus`). */
   status(conversation: ConversationId, status: RunStatus): void;
 }
 
@@ -477,7 +480,7 @@ export class Threads {
       if (away !== !!live.away || ((status === "working") !== live.running && !live.recent.length)) {
         live.away = away || undefined;
         live.running = status === "working";
-        this.events.status(conversationIdOf(live.thread, live.conversation), status);
+        this.sendStatus(conversationIdOf(live.thread, live.conversation), live, status);
       }
     }
     await yieldLoop();
@@ -1239,7 +1242,10 @@ export class Threads {
     }
     live.watchers += 1;
     await live.ready;
-    return { items: buildItems(live.recent, this.context(live.thread, live.conversation, live)), status: live.running ? "working" : this.statusOfConversation(live.thread, live.conversation) };
+    const status = live.running ? "working" : this.statusOfConversation(live.thread, live.conversation);
+    // The page that asked holds this status. When it is not the last one sent, the pages differ, so the next status goes to all of them.
+    if (live.sent !== status) live.sent = undefined;
+    return { items: buildItems(live.recent, this.context(live.thread, live.conversation, live)), status };
   }
 
   async unwatch(id: ConversationId): Promise<void> {
@@ -1265,6 +1271,19 @@ export class Threads {
     live.stop = await this.host.watch(live.thread, { conversation: live.conversation, ...(newest === undefined ? {} : { fromEntry: newest }) }, event => this.onEvent(id, live, event));
   }
 
+  /**
+   * Sends a watched conversation's status when it differs from the last one sent for it. pi-host sends a thread's watchers a status at each
+   * wake it sets, a job's wake too, and each one went to every page: on 11-30 a page that watched nothing got 7,103 status events in a
+   * minute from 16 threads, and 3,027 of 3,048 in a 25 s window said the status the page held, 22 a second for agent factory's work thread
+   * (~/work/p466-mac-memory/socket-events/before-kinds-1.txt, before-dupes-1.txt). Each of them also had the app settle the thread's room
+   * and build the sidebar. A run's start sends working and its end sends another status, so no start or end is dropped.
+   */
+  private sendStatus(id: ConversationId, live: LiveConversation, status: RunStatus): void {
+    if (live.sent === status) return;
+    live.sent = status;
+    this.events.status(id, status);
+  }
+
   private onEvent(id: ConversationId, live: LiveConversation, event: DurableEvent): void {
     if (this.stopped) return;
     if (event.type === "doc") {
@@ -1282,7 +1301,7 @@ export class Threads {
           live.running = running;
           this.emitItems(id, live);
         }
-        this.events.status(id, status);
+        this.sendStatus(id, live, status);
       }
       return;
     }
@@ -1300,14 +1319,14 @@ export class Threads {
           if (!live.running) {
             live.running = true;
             changed = true;
-            this.events.status(id, "working");
+            this.sendStatus(id, live, "working");
           }
           break;
         case "run_end":
           live.running = false;
           live.runningTools.clear();
           changed = true;
-          this.events.status(id, this.runStatus(live.thread, live.conversation) === "sleeping" ? "sleeping" : "idle");
+          this.sendStatus(id, live, this.runStatus(live.thread, live.conversation) === "sleeping" ? "sleeping" : "idle");
           break;
         case "message_end":
         case "entry_appended":

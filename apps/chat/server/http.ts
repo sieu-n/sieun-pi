@@ -662,6 +662,8 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       const holders = seconds ? await app.heapSampler.allocated(seconds, top) : await app.heapSampler.top(top);
       return { box: app.config.box, upMin: Math.round(process.uptime() / 60), memory: memoryNow(), ...holders };
     }),
+    // The events and JSON text that went to every open page, a page that watches no room too (page-events.ts).
+    route("GET", "/api/debug/events", async () => app.toEveryPage.report()),
     route("GET", "/api/consoles", async () => consolesReport(app.config.consoles)),
     route("GET", "/api/skills", async (_r, _p, q) => viewAnswer(db, q.get("since"))),
     route("GET", "/api/skills/text", async (_r, _p, q) => textAnswer(db, q.get("since"))),

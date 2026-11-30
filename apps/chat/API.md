@@ -38,6 +38,7 @@ Pages call the server through `web/src/lib/api` (`import { api, timeline, agents
 | none (`scripts/release-apps-chat.mjs` waits for it) | `GET /api/ready` | `{ready: true, pid}` once the server holds its port. |
 | `api.me()` | `GET /api/me` | `Me`: the owner, the box, fixture mode, the wiki base URL, the running release's `version`, and `web`, the entry script of the web build the server serves, which tells a page loaded from an older build that it is stale (`lib/api/stale.ts`). |
 | none (a caller on this box, such as `curl`) | `GET /api/debug/heap?top=&allocated=&traceGc=` | `{box, upMin, memory, ...}`: the server's RSS and heap spaces in MB now (`memoryNow` in `server/heap-report.ts`) and its live heap by allocating frame, the `top` frames (30 by default, 1 to 200). With `allocated=<seconds>` (120 at most) it answers what that window allocated, alive or not, and `traceGc=<seconds>` (900 at most) has V8 log each GC with its reason for that long. A call over the tailnet, or a server with no heap sampler, gets 404. |
+| none (a caller such as `curl`, and the duty helper `scripts/duties/api-speed.ts`) | `GET /api/debug/events` | `{total, recent, byType}`: the events the server sent to every open page, a page that watches no room too, and their JSON text (`server/page-events.ts`). `total` is since the start and `recent` the last 10 minutes at most, each as `{minutes, events, kb, eventsPerMin, kbPerMin}` with `kb` in thousands of characters; `byType` lists each event type's `events` and `kb` since the start, the most text first. |
 
 ## Conversations and the sidebar
 
@@ -362,7 +363,7 @@ The page's wiki pickers read the engine through two routes of their own (`server
 | `job` | every tab | A row of the `GET /api/jobs` list changed. |
 | `job_removed` | every tab | A job left that list. |
 | `conversation` | every tab | A conversation's summary row changed. |
-| `status` | every tab | A thread started or stopped working. A DM's `status` follows its agent, so the page draws typing dots while the agent works. |
+| `status` | every tab | A watched thread's or a room's run status changed; a status the server already sent for it does not go out again. A DM's `status` follows its agent, so the page draws typing dots while the agent works. A tab gets a conversation's status now in the answer to its `watch`. |
 | `board` | every tab | A board changed, with its row in All boards and its asks in For you. A tab that holds the board before the change, as its `boards=`, its `boards` command or the last `board` event left it, gets what changed in `delta` (`shared/board-delta.ts`); any other tab gets the whole `board`. Both come without the notes of done and dropped steps, as `notes=open` reads the board. |
 | `board_row` | every tab | A board's row changed with no board change, such as a check-in's next time or a duty's last verdict. |
 | `for_you` | every tab | The open For you count changed. |
