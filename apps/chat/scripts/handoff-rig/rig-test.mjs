@@ -305,14 +305,16 @@ const handOver = async () => {
 };
 // How long `replaced` waits for a new server: the unit's WatchdogSec=60 (copy.service.template), RestartSec=2 and a start, with 30 s to spare.
 const REPLACE_MS = 100_000;
-const replaced = async (victim, signal) => {
+// `stopped` is an old server that stopped in a hand-over: it answers reads in its window until it exits (server/http.ts `Window`), which is no
+// new server.
+const replaced = async (victim, signal, stopped = 0) => {
   process.kill(victim, signal);
   const at = Date.now();
   for (const end = at + REPLACE_MS; Date.now() < end; await sleep(100)) {
     try {
       const answer = await call("GET", "/api/ready");
       const pid = JSON.parse(answer.text).pid;
-      if (pid !== victim) return { signal, victim, by: pid, backMs: Date.now() - at };
+      if (pid !== victim && pid !== stopped) return { signal, victim, by: pid, backMs: Date.now() - at };
     } catch {}
   }
   return { signal, victim, by: null, backMs: null };
@@ -361,7 +363,7 @@ for (const signal of ["SIGKILL", "SIGSTOP"]) {
     const loaded = /handoff: (\d+) loaded in/.exec(lines);
     if (loaded) victim = Number(loaded[1]);
   }
-  const result = victim ? await replaced(victim, "SIGSTOP") : { signal: "SIGSTOP", victim: null, by: null, backMs: null };
+  const result = victim ? await replaced(victim, "SIGSTOP", before) : { signal: "SIGSTOP", victim: null, by: null, backMs: null };
   result.when = "during the hand-over";
   if (victim) try { process.kill(victim, "SIGKILL"); } catch {}
   await sleep(3000);
@@ -384,7 +386,7 @@ for (const signal of ["SIGKILL", "SIGSTOP"]) {
     const loaded = /handoff: (\d+) loaded in [^\n]*this process stopped in/.exec(lines);
     if (loaded) victim = Number(loaded[1]);
   }
-  const result = victim ? await replaced(victim, "SIGKILL") : { signal: "SIGKILL", victim: null, by: null, backMs: null };
+  const result = victim ? await replaced(victim, "SIGKILL", before) : { signal: "SIGKILL", victim: null, by: null, backMs: null };
   result.when = "after the old server stopped";
   if (victim) try { process.kill(victim, "SIGKILL"); } catch {}
   await sleep(3000);
