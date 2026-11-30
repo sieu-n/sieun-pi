@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { codeSpans, factLights, listCuratedPages, measureFacts, readFacts, runNoShell } from "../scripts/duties/wiki-skill-facts.ts";
+import { codeSpans, factLights, listCuratedPages, measureFacts, readFacts, runNoShell, type Run } from "../scripts/duties/wiki-skill-facts.ts";
 
 function world(extra: Record<string, string> = {}, later: Record<string, string> = {}): { repo: string; piRepo: string; content: string; done: () => void } {
   const root = mkdtempSync(join(tmpdir(), "wiki-skill-facts-"));
@@ -150,6 +150,29 @@ test("a name an uncommitted delete hides from the checkout still counts as prese
   try {
     rmSync(join(repo, "scripts/keep.mjs"));
     const result = await measureFacts({ run: runNoShell, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")), listPages: async () => [] });
+    assert.equal(result.metrics.source_errors, 0, JSON.stringify(result.flagged));
+    assert.equal(result.info.rules_with_stale_facts, 0, JSON.stringify(result.flagged));
+  } finally { done(); }
+});
+
+test("a commit that lands mid-run counts nothing, because every read names the HEAD the run started at", async () => {
+  // 2026-11-30: a commit landed during a d1 run, and AGENTS.md counted for one run because its text came from one HEAD and the judge read the next.
+  const { repo, piRepo, content, done } = world({ "scripts/keep.mjs": "export {};\n", "AGENTS.md": "Commit with `scripts/keep.mjs`.\n" });
+  try {
+    let landed = false;
+    const run: Run = (file, args, options) => {
+      if (!landed && options.cwd === repo && args.includes("cat-file") && args.includes("--batch-check")) {
+        landed = true;
+        const at = "2026-11-06T00:00:00Z";
+        const git = (...rest: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...rest], { cwd: repo, env: { ...process.env, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at }, stdio: "ignore" });
+        rmSync(join(repo, "scripts/keep.mjs"));
+        writeFileSync(join(repo, "AGENTS.md"), "Commit with `scripts/tool.mjs`.\n");
+        git("add", "-A"); git("commit", "-q", "-m", "three");
+      }
+      return runNoShell(file, args, options);
+    };
+    const result = await measureFacts({ run, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")), listPages: async () => [] });
+    assert.ok(landed, "the commit landed between the run's reads");
     assert.equal(result.metrics.source_errors, 0, JSON.stringify(result.flagged));
     assert.equal(result.info.rules_with_stale_facts, 0, JSON.stringify(result.flagged));
   } finally { done(); }

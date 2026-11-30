@@ -246,15 +246,18 @@ export async function judgeDocs(docs: readonly Doc[], revOf: (doc: Doc) => strin
   contents: (names: readonly string[]) => Promise<Map<string, string | null>>;
   namesAtHead: ReadonlySet<string>;
   namesAt: (asks: ReadonlyMap<string, readonly string[]>) => Promise<Map<string, Set<string>>>;
+  /** The commit that stands for HEAD in every read, resolved once per run; "HEAD" when left out. */
+  head?: string;
 }): Promise<{ drifts: Map<Doc, Drift[]>; changed: Set<Doc> }> {
+  const HEAD = io.head ?? "HEAD";
   const asks = new Set<string>(); const reads = new Set<string>();
   for (const doc of docs) {
     const rev = revOf(doc);
     if (!rev) continue;
     for (const fact of doc.facts) {
-      if (fact.kind === "path") for (const path of candidates(doc, fact.ref)) { asks.add(`${rev}:${path}`); asks.add(`HEAD:${path}`); }
-      if (fact.kind === "symbol" || fact.kind === "flag") for (const path of candidates(doc, fact.file)) { reads.add(`${rev}:${path}`); reads.add(`HEAD:${path}`); }
-      if (fact.kind === "script") for (const dir of new Set(["", fact.dir])) { const file = dir ? `${dir}/package.json` : "package.json"; reads.add(`${rev}:${file}`); reads.add(`HEAD:${file}`); }
+      if (fact.kind === "path") for (const path of candidates(doc, fact.ref)) { asks.add(`${rev}:${path}`); asks.add(`${HEAD}:${path}`); }
+      if (fact.kind === "symbol" || fact.kind === "flag") for (const path of candidates(doc, fact.file)) { reads.add(`${rev}:${path}`); reads.add(`${HEAD}:${path}`); }
+      if (fact.kind === "script") for (const dir of new Set(["", fact.dir])) { const file = dir ? `${dir}/package.json` : "package.json"; reads.add(`${rev}:${file}`); reads.add(`${HEAD}:${file}`); }
     }
   }
   const objects = await io.objects([...asks]);
@@ -278,19 +281,19 @@ export async function judgeDocs(docs: readonly Doc[], revOf: (doc: Doc) => strin
       if (fact.kind === "path") {
         const paths = candidates(doc, fact.ref);
         const then = paths.filter(path => objects.get(`${rev}:${path}`));
-        const now = paths.filter(path => objects.get(`HEAD:${path}`));
+        const now = paths.filter(path => objects.get(`${HEAD}:${path}`));
         if (then.length && !now.length) found.push({ fact, detail: `${fact.ref} is gone ${since}` });
-        if (now.some(path => blobIds.has(`HEAD:${path}`) && blobIds.has(`${rev}:${path}`) && blobIds.get(`HEAD:${path}`) !== blobIds.get(`${rev}:${path}`))) changed.add(doc);
+        if (now.some(path => blobIds.has(`${HEAD}:${path}`) && blobIds.has(`${rev}:${path}`) && blobIds.get(`${HEAD}:${path}`) !== blobIds.get(`${rev}:${path}`))) changed.add(doc);
       } else if (fact.kind === "symbol" || fact.kind === "flag") {
         const token = fact.kind === "symbol" ? fact.name : fact.flag;
         const paths = candidates(doc, fact.file);
         const then = paths.some(path => word(text.get(`${rev}:${path}`) ?? "", token));
-        const nowFiles = paths.map(path => text.get(`HEAD:${path}`)).filter((body): body is string => typeof body === "string");
+        const nowFiles = paths.map(path => text.get(`${HEAD}:${path}`)).filter((body): body is string => typeof body === "string");
         if (then && nowFiles.length && !nowFiles.some(body => word(body, token))) found.push({ fact, detail: `${fact.file} has no ${token} ${since}` });
       } else if (fact.kind === "script") {
         const files = [...new Set(["", fact.dir])].map(dir => dir ? `${dir}/package.json` : "package.json");
         const then = files.some(file => scriptNames(text.get(`${rev}:${file}`)).has(fact.name));
-        const now = files.some(file => scriptNames(text.get(`HEAD:${file}`)).has(fact.name));
+        const now = files.some(file => scriptNames(text.get(`${HEAD}:${file}`)).has(fact.name));
         if (then && !now) found.push({ fact, detail: `${fact.ref} is no package.json script ${since}` });
       } else if (!io.namesAtHead.has(fact.ref) && namesThen.get(rev)?.has(fact.ref)) {
         found.push({ fact, detail: `${fact.ref} is in no code at HEAD ${since}` });
@@ -391,21 +394,29 @@ export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { 
       const lines = out.toString("utf8").split("\n");
       return new Map(names.map((name, index) => [name, /^[0-9a-f]+$/.test(lines[index] ?? "") ? lines[index]! : null]));
     };
-    return { repo, label, git, catFile, docs: [] as Doc[], revs: new Map<Doc, string>(), broken: false };
+    return { repo, label, git, catFile, head: "HEAD", docs: [] as Doc[], revs: new Map<Doc, string>(), broken: false };
   };
   type Source = ReturnType<typeof source>;
+  /**
+   * Resolves the checkout's HEAD once, and every later read of that source names this commit. On 2026-11-30 a commit that landed mid-run made
+   * d1 count auto-sns-agent's AGENTS.md for one run: its text and date came from one HEAD, and the judge read the next.
+   */
+  const pin = async (from: Source): Promise<void> => {
+    const sha = await from.git(["rev-parse", "--verify", "HEAD^{commit}"]).then(out => out.toString("utf8").trim()).catch(error => fail(`${from.label} git rev-parse HEAD`, error));
+    if (sha) from.head = sha; else from.broken = true;
+  };
 
   const readSkills = async (from: Source, kind: Exclude<DocKind, "page">, roots: string[], keep: (path: string) => boolean): Promise<void> => {
-    const paths = await from.git(["ls-tree", "-r", "--name-only", "HEAD", "--", ...roots])
+    const paths = await from.git(["ls-tree", "-r", "--name-only", from.head, "--", ...roots])
       .then(out => out.toString("utf8").split("\n").filter(keep)).catch(error => fail(`${from.label} git ls-tree skills`, error));
-    const texts = paths && await from.catFile(paths.map(path => `HEAD:${path}`), "--batch").catch(error => fail(`${from.label} git cat-file skills`, error));
+    const texts = paths && await from.catFile(paths.map(path => `${from.head}:${path}`), "--batch").catch(error => fail(`${from.label} git cat-file skills`, error));
     if (!paths || !texts) { from.broken = true; return; }
-    const vendor = vendorSkillDirs(new Map(paths.map(path => [path, texts.get(`HEAD:${path}`) ?? ""])));
+    const vendor = vendorSkillDirs(new Map(paths.map(path => [path, texts.get(`${from.head}:${path}`) ?? ""])));
     for (const path of paths) {
-      const text = texts.get(`HEAD:${path}`);
+      const text = texts.get(`${from.head}:${path}`);
       if (!text) continue;
       if (vendor.some(dir => path.startsWith(dir))) { skipped += 1; continue; }
-      const last = await from.git(["log", "-1", "--first-parent", "--format=%H %ct", "HEAD", "--", path]).then(out => parseCommits(out.toString("utf8"))[0])
+      const last = await from.git(["log", "-1", "--first-parent", "--format=%H %ct", from.head, "--", path]).then(out => parseCommits(out.toString("utf8"))[0])
         .catch(error => fail(`${from.label} git log ${path}`, error));
       if (!last) continue;
       const doc: Doc = { kind, path, at: last.at, apps: docApps(kind, path), facts: readFacts(kind, text) };
@@ -414,7 +425,8 @@ export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { 
   };
 
   const auto = source(deps.repo, "auto-sns-agent"), pi = source(deps.piRepo, "sieun-pi");
-  const commits = await auto.git(["log", "--first-parent", "--format=%H %ct", "HEAD"]).then(out => parseCommits(out.toString("utf8"))).catch(error => fail("auto-sns-agent git log", error));
+  await pin(auto); await pin(pi);
+  const commits = await auto.git(["log", "--first-parent", "--format=%H %ct", auto.head]).then(out => parseCommits(out.toString("utf8"))).catch(error => fail("auto-sns-agent git log", error));
   if (!commits) auto.broken = true;
   await readSkills(auto, "skill", [".agents/skills"], isSkillFile);
   await readSkills(auto, "rule", [".claude/rules", "CLAUDE.md", "AGENTS.md"], isRuleFile);
@@ -475,7 +487,7 @@ export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { 
       .then(out => new Set(out.toString("utf8").split("\n").filter(Boolean))).catch(error => fail(`${from.label} rg names`, error)) : new Set<string>();
     if (!onDisk) return undefined;
     const missing = names.filter(name => !onDisk.has(name));
-    const inHead = missing.length ? await namesAtRevs(from, new Map([["HEAD", missing]])).then(had => had.get("HEAD") ?? new Set<string>())
+    const inHead = missing.length ? await namesAtRevs(from, new Map([[from.head, missing]])).then(had => had.get(from.head) ?? new Set<string>())
       .catch(error => fail(`${from.label} git grep HEAD names`, error)) : new Set<string>();
     if (!inHead) return undefined;
     const namesAtHead = new Set([...onDisk, ...inHead]);
@@ -485,6 +497,7 @@ export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { 
       contents: list => from.catFile(list, "--batch"),
       namesAtHead,
       namesAt: asks => namesAtRevs(from, asks),
+      head: from.head,
     }).catch(error => fail(`${from.label} judge`, error));
   };
   /**
@@ -497,11 +510,11 @@ export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { 
     const timeOf = new Map(commits.map(commit => [commit.sha, commit.at]));
     const samples = [...new Set(pages.flatMap(doc => [commitAt(commits, doc.at), commitAt(commits, doc.at + DAY_MS)]).filter((sha): sha is string => !!sha))]
       .sort((a, b) => timeOf.get(a)! - timeOf.get(b)!);
-    const headDirs = (await from.git(["ls-tree", "-d", "-r", "--name-only", "HEAD", "--", "apps"])).toString("utf8").split("\n");
+    const headDirs = (await from.git(["ls-tree", "-d", "-r", "--name-only", from.head, "--", "apps"])).toString("utf8").split("\n");
     const roots = dataRoots(headDirs);
     const treeOf = async (rev: string): Promise<TreeEntry[]> => (await from.git(["ls-tree", "-r", "-z", rev, "--", ...roots])).toString("utf8").split("\0")
       .flatMap(entry => { const match = /^(?:100644|100755) blob ([0-9a-f]+)\t(.*)$/s.exec(entry); return match ? [{ blob: match[1]!, path: match[2]! }] : []; });
-    const revs = [...samples, "HEAD"]; const trees = new Map<string, TreeEntry[]>();
+    const revs = [...new Set([...samples, from.head])]; const trees = new Map<string, TreeEntry[]>();
     // measured: 40 sample ls-trees took 4.6 s one at a time and 0.9 s eight at a time on us-metal02 at load 135 on 2026-11-26.
     for (let index = 0; index < revs.length; index += 8) {
       const batch = revs.slice(index, index + 8);
@@ -517,7 +530,7 @@ export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { 
       for (const id of batch) { const text = texts.get(id); if (text) blobs.set(id, blobDefs(pathOf.get(id)!, text)); }
     }
     const defsAt = new Map(revs.map(rev => [rev, revDefs(trees.get(rev)!, blobs)]));
-    const head = defsAt.get("HEAD")!;
+    const head = defsAt.get(from.head)!;
     const history = unionDefs(samples.map(rev => defsAt.get(rev)!));
     const tokens = new Map<string, [DataKind, string]>();
     for (const doc of pages) for (const [kind, token] of doc.data!) tokens.set(`${kind}\x1f${token}`, [kind, token]);
@@ -525,14 +538,14 @@ export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { 
     const words = [...new Set(gone.filter(([kind]) => kind !== "route").map(([, token]) => token))];
     const routes = [...new Set(gone.filter(([kind]) => kind === "route").map(([, token]) => token.split(/\/(?:\{|\[|<|:|\$\{)/)[0]!))];
     const grep = async (args: string[], patterns: string[]): Promise<string[]> => patterns.length
-      ? (await from.git(["grep", "-I", ...args, ...patterns.flatMap(pattern => ["-e", pattern]), "HEAD", "--", ".", ":!*.md", ":!apps/llm-wiki/content"], undefined, [1]))
+      ? (await from.git(["grep", "-I", ...args, ...patterns.flatMap(pattern => ["-e", pattern]), from.head, "--", ".", ":!*.md", ":!apps/llm-wiki/content"], undefined, [1]))
         .toString("utf8").split("\n") : [];
-    const lines = [...await grep(["-w", "-F"], words), ...await grep(["-F"], routes)].map(line => line.replace(/^HEAD:[^:]*:/, ""));
+    const lines = [...await grep(["-w", "-F"], words), ...await grep(["-F"], routes)].map(line => line.startsWith(`${from.head}:`) ? line.slice(from.head.length + 1).replace(/^[^:]*:/, "") : line);
     const stale = new Map<string, { kind: DataKind; name: string; current?: string }>(); const diffs = new Map<string, string>();
     for (const [kind, token] of gone) {
       if (lines.some(line => line.includes(kind === "route" ? token.split(/\/(?:\{|\[|<|:|\$\{)/)[0]! : token) && usesAsData(line, kind, token))) continue;
       const last = samples.findLastIndex(rev => defines(defsAt.get(rev)!, kind, token));
-      const a = samples[last]!, b = samples[last + 1] ?? "HEAD", pair = `${a} ${b}`;
+      const a = samples[last]!, b = samples[last + 1] ?? from.head, pair = `${a} ${b}`;
       let diff = diffs.get(pair);
       if (diff === undefined) {
         const body = (await from.git(["diff", "-U0", "--no-renames", a, b, "--", ...roots])).toString("utf8");
