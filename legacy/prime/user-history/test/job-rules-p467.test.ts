@@ -1,0 +1,54 @@
+// p467 (the owner's p268, "is there any slop?") found three gaps in what a job, a comm thread and a work thread read from the ledger.
+// A job and a comm thread met c257 and c261 only in global rules 11 and 12, and a job read the paid proxy rule (c230), the no repo copy
+// rule (c193) and the Mac rule (c103) in no list. Every job read c49, which c214, c74 and c269 replaced. And a merge folds a record the
+// work block printed into a kept record the chat brief names or code holds, so the work block lost that line: 11 lines across 8 kept
+// records in the planned merge of ledger-merge.md part 1.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { applyCorrection, commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, parseCorrectionCall, parseLedger, type Correction, type Ledger } from "../src/chat-corrections.ts";
+
+const CHAT = { id: "chat", name: "chat" };
+const AT = "2026-11-30T10:00:00.000Z";
+const rule = (id: string, fields: Partial<Correction> = {}): Correction =>
+  ({ id, at: AT, chat: CHAT, words: `words ${id}`, rule: `Rule ${id}.`, enforcedBy: "brief", ref: "brief", status: "active", theme: ["other"], repeats: [], ...fields });
+const shown = (block: string | null): string[] => (block ?? "").split("\n").slice(1).map(line => line.split(" ")[1]!).sort();
+
+test("a job's block holds c257, c261, c230, c193 and c103 and no longer c49", () => {
+  const ledger: Ledger = { corrections: ["c49", "c257", "c261", "c230", "c193", "c103", "c61"].map(id => rule(id)) };
+  assert.deepEqual(shown(jobLedgerPrompt(ledger)), ["c103", "c193", "c230", "c257", "c261"]);
+});
+
+test("a comm thread's block holds c257 and c261 with no post theme, and not c49 or the three rules about work it hands on", () => {
+  const ledger: Ledger = { corrections: ["c49", "c257", "c261", "c230", "c193", "c103", "c61"].map(id => rule(id)) };
+  assert.deepEqual(shown(commLedgerPrompt(ledger)), ["c257", "c261"]);
+});
+
+test("a work block prints a kept record the brief names once it took in a record the block printed", () => {
+  const ledger: Ledger = { corrections: [rule("c72"), rule("c71"), rule("c43", { enforcedBy: "code", ref: "sieun-pi abc" })] };
+  const brief = new Set(["c72"]);
+  assert.deepEqual(shown(ledgerPrompt(ledger, brief)), ["c71"]);
+  applyCorrection(ledger, parseCorrectionCall({ id: "c71", mergeInto: "c72" }), CHAT, AT);
+  applyCorrection(ledger, parseCorrectionCall({ id: "c72", status: "active" }), CHAT, AT);
+  assert.deepEqual(shown(ledgerPrompt(ledger, brief)), ["c72"]);
+  assert.deepEqual(ledger.corrections.find(entry => entry.id === "c72")!.mergedFrom?.map(folded => folded.id), ["c71"]);
+});
+
+test("a kept record stays out of the work block when each record it took in was out of it too", () => {
+  const ledger: Ledger = { corrections: [rule("c72", { enforcedBy: "code", ref: "sieun-pi abc" }), rule("c43", { enforcedBy: "code", ref: "sieun-pi def" }), rule("c47")] };
+  const brief = new Set(["c47"]);
+  for (const id of ["c43", "c47"]) applyCorrection(ledger, parseCorrectionCall({ id, mergeInto: "c72" }), CHAT, AT);
+  applyCorrection(ledger, parseCorrectionCall({ id: "c72", status: "active" }), CHAT, AT);
+  assert.equal(ledgerPrompt(ledger, brief), null);
+});
+
+test("a merge carries the folded record's own merged ids, and the ledger file keeps them", () => {
+  const ledger: Ledger = { corrections: [rule("c20"), rule("c247"), rule("c248", { enforcedBy: "test", ref: "sieun-pi 123" })] };
+  applyCorrection(ledger, parseCorrectionCall({ id: "c248", mergeInto: "c247" }), CHAT, AT);
+  applyCorrection(ledger, parseCorrectionCall({ id: "c247", mergeInto: "c20" }), CHAT, AT);
+  const kept = parseLedger(JSON.parse(JSON.stringify(ledger))).corrections;
+  assert.deepEqual(kept.map(entry => entry.id), ["c20"]);
+  assert.deepEqual(kept[0]!.mergedFrom, [
+    { id: "c247", status: "reopened", enforcedBy: "brief", ref: "brief" },
+    { id: "c248", status: "active", enforcedBy: "test", ref: "sieun-pi 123" },
+  ]);
+});

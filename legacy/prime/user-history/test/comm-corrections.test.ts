@@ -4,7 +4,7 @@
 // says it is about posts, and the tool's answer says whether comm threads read a rule.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyCorrection, COMM_THEMES, commLedgerPrompt, correctionResult, JOB_RULES, parseCorrectionCall, type Correction, type Ledger } from "../src/chat-corrections.ts";
+import { applyCorrection, COMM_THEMES, commLedgerPrompt, correctionResult, JOB_RULES, parseCorrectionCall, WORK_RULES, type Correction, type Ledger } from "../src/chat-corrections.ts";
 
 const AT = "2026-11-29T19:50:00.000Z";
 const CHAT = { id: "chat", name: "chat" };
@@ -27,9 +27,9 @@ test("a comm thread's block holds every rule in force whose theme says it is abo
   assert.match(commLedgerPrompt(ledger).split("\n")[0]!, /^\[corrections\] The owner's corrections that bind your posts and hand-overs/);
 });
 
-test("a comm thread's block holds each of a job's rules, with or without a post theme", () => {
+test("a comm thread's block holds each of a job's rules but the work rules, with or without a post theme", () => {
   const ledger: Ledger = { corrections: [...JOB_RULES].map(id => rule(id, `Rule ${id}.`, ["vendor"])) };
-  assert.deepEqual(ids(ledger), [...JOB_RULES].sort());
+  assert.deepEqual(ids(ledger), [...JOB_RULES].filter(id => !WORK_RULES.has(id)).sort());
 });
 
 test("the tool's answer to a new rule says whether comm threads read it, and a fix call with a theme puts it into their block", () => {

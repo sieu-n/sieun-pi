@@ -33,9 +33,12 @@ export interface Correction {
   /** Key words a later correction on the same thing shares. */
   theme: string[];
   repeats: CorrectionRepeat[];
+  /** Each record a merge folded into this one, oldest first, with the status and enforcement it had then (`ledgerPrompt`). */
+  mergedFrom?: MergedRecord[];
   /** The thread that owns this work: a step on its topics in any other chat is handed off to it (`handoffSteps`, the check-in's scope line). */
   handoff?: Handoff;
 }
+export type MergedRecord = Pick<Correction, "id" | "status" | "enforcedBy" | "ref">;
 /** A ref a fix call replaced and when (`until`). On 10-22 at 09:41Z a fix set c18's ref to a prompt-note text and dropped 06aa1dfb, so d10 read its repeats as having no landed fix. */
 export interface PastRef { ref: string; until: string }
 /** Every ref an entry has had, current first, one per line: what d10 reads for the fixes that landed (repeat-split.ts `fixMarks`). */
@@ -213,6 +216,7 @@ function mergeCorrection(ledger: Ledger, id: string, into: string, words?: strin
   if (!target || target === from) throw new Error(`No other correction ${into} to merge ${id} into`);
   const repeat = { at: from.at, chat: from.chat, words: from.words };
   target.repeats.push(repeat, ...from.repeats);
+  target.mergedFrom = [...(target.mergedFrom ?? []), { id: from.id, status: from.status, enforcedBy: from.enforcedBy, ref: from.ref }, ...(from.mergedFrom ?? [])];
   target.status = "reopened";
   ledger.corrections.splice(ledger.corrections.indexOf(from), 1);
   return { kind: "repeat", entry: target, repeat };
@@ -314,6 +318,15 @@ const pastRefsField = (value: unknown): { pastRefs?: PastRef[] } => {
     typeof (item as PastRef).until === "string" ? [{ ref: (item as PastRef).ref, until: (item as PastRef).until }] : []) : [];
   return list.length ? { pastRefs: list } : {};
 };
+/** The stored merged records, each kept only with an id, a status, an enforcement and a ref. */
+const mergedFromField = (value: unknown): { mergedFrom?: MergedRecord[] } => {
+  const list = Array.isArray(value) ? value.flatMap(item => {
+    const record = typeof item === "object" && item !== null ? item as Record<string, unknown> : {};
+    return typeof record.id === "string" && CORRECTION_STATUSES.includes(record.status as CorrectionStatus) && ENFORCEMENTS.includes(record.enforcedBy as Enforcement) &&
+      typeof record.ref === "string" ? [{ id: record.id, status: record.status as CorrectionStatus, enforcedBy: record.enforcedBy as Enforcement, ref: record.ref }] : [];
+  }) : [];
+  return list.length ? { mergedFrom: list } : {};
+};
 /** A stored handoff, dropped (not the entry) when it is bad. */
 const handoffField = (value: unknown): { handoff?: Handoff } => {
   if (value === undefined) return {};
@@ -335,7 +348,7 @@ export function parseLedger(value: unknown): Ledger {
       repeats: Array.isArray(entry.repeats) ? entry.repeats.flatMap(repeat => typeof repeat === "object" && repeat !== null &&
         typeof (repeat as CorrectionRepeat).at === "string" && typeof (repeat as CorrectionRepeat).words === "string"
         ? [{ at: (repeat as CorrectionRepeat).at, chat: ref((repeat as CorrectionRepeat).chat), words: (repeat as CorrectionRepeat).words }] : []) : [],
-      ...handoffField(entry.handoff) });
+      ...handoffField(entry.handoff), ...mergedFromField(entry.mergedFrom) });
   }
   return { corrections };
 }
@@ -364,16 +377,18 @@ const shortLine = (entry: Correction): string => `- ${entry.id} ${entry.rule.spl
 /** The correction ids a brief names, like "(c47)": the rules it holds in full. */
 export const briefCorrections = (lines: readonly string[]): ReadonlySet<string> => new Set(lines.join("\n").match(/\bc\d+\b/g) ?? []);
 /** Code or a test holds the rule: it names one and no fix is pending. */
-const landed = (entry: Correction): boolean => entry.enforcedBy !== "brief" && !/^pending\b/i.test(entry.ref);
+const landed = (entry: Pick<Correction, "enforcedBy" | "ref">): boolean => entry.enforcedBy !== "brief" && !/^pending\b/i.test(entry.ref);
 export const READ_RULE = "Read one in full with board.corrections(\"c12\") in Python, or all with board.corrections().";
 
 /**
  * A chat's rules, reopened first then newest: each one that neither its brief names nor landed code or a test holds, one short line each
- * (`shortLine`), with no count cut (owner 10-18: every arbitrary limit is a soft cap). A reopened rule always shows.
- * Null with none.
+ * (`shortLine`), with no count cut (owner 10-18: every arbitrary limit is a soft cap). A reopened rule always shows, and so does a rule
+ * that took in a record this block would show: in p467's planned merge, c72 takes in c71 and c100, so without this a work thread would
+ * lose 11 lines across 8 kept records that the brief names or code holds. Null with none.
  */
 export function ledgerPrompt(ledger: Ledger, brief: ReadonlySet<string>): string | null {
-  const shown = liveRules(ledger).filter(entry => entry.status === "reopened" || !(brief.has(entry.id) || landed(entry)));
+  const shows = (record: Pick<Correction, "id" | "status" | "enforcedBy" | "ref">): boolean => record.status === "reopened" || !(brief.has(record.id) || landed(record));
+  const shown = liveRules(ledger).filter(entry => shows(entry) || (entry.mergedFrom ?? []).some(shows));
   if (!shown.length) return null;
   return [`[corrections] The owner's corrections in force, live from the ledger. ${READ_RULE}`, ...shown.map(shortLine)].join("\n");
 }
@@ -394,15 +409,21 @@ export function newRulesPrompt(ledger: Ledger, held: { after: number; since: str
   return rules.length ? [`${NEW_RULES_HEADER} ${READ_RULE}`, ...rules.map(shortLine)].join("\n") : null;
 }
 
+/**
+ * The rules about work a comm thread hands to its work thread, so only a job reads them: no crawl without the paid proxy (c230), no repo copy
+ * for a test (c193) and nothing on the owner's Mac (c103). On 11-30 (p467) a job read them in no list.
+ */
+export const WORK_RULES: ReadonlySet<string> = new Set(["c230", "c193", "c103"]);
 export const OUTSIDE_ACTION_RULE = "Before any outside action (an email, a ticket or support reply, a customer message, a post) check these rules; " +
   "c37: nothing goes out without the owner's ok on a For you todo; c79: never ask a vendor's support for help, and never ask the owner to approve that.";
 /**
  * The rules a job reads as short lines: outside sends, vendor support, acting directly, never being the blocker, dropping cautious settings,
- * the model and no model fallback, writing, Convex, merges and staging. c62 joined on 11-09: on 11-08 the owner repeated it in ops guy after
- * its job held the staging Convex move behind a prod promote, while JOB_RULES left c62 out. c31 is the model rule again since the owner
- * retired c221 on 2026-11-13.
+ * the model and no model fallback, writing, Convex, staging, finding the real cause (c257) and one checked path for a fact (c261). c62 joined
+ * on 11-09: on 11-08 the owner repeated it in ops guy after its job held the staging Convex move behind a prod promote, while JOB_RULES left
+ * c62 out. c31 is the model rule again since the owner retired c221 on 2026-11-13. On 11-30 (p467) c49 left, since c214, c74 and c269
+ * replaced it, and c257 and c261 joined, which a job read only in global rules 11 and 12.
  */
-export const JOB_RULES: ReadonlySet<string> = new Set(["c18", "c20", "c30", "c31", "c35", "c37", "c47", "c49", "c50", "c62", "c72", "c79"]);
+export const JOB_RULES: ReadonlySet<string> = new Set(["c18", "c20", "c30", "c31", "c35", "c37", "c47", "c50", "c62", "c72", "c79", "c257", "c261", ...WORK_RULES]);
 export function jobLedgerPrompt(ledger: Ledger | null, brief: string = ""): string {
   const lines = [chatWebRuleLine(brief), tokenCostRuleLine(brief), heavyComputeRuleLine(brief)].filter((line): line is string => line !== null);
   return [`[corrections] The owner's corrections that bind jobs, live from the ledger; every other correction holds in this job too. ${OUTSIDE_ACTION_RULE} ${READ_RULE}`,
@@ -416,8 +437,8 @@ export function jobLedgerPrompt(ledger: Ledger | null, brief: string = ""): stri
  * check as if he knew it) was in 0 of 212 comm threads a day after he gave it, and c232, c233 and c234 never were.
  */
 export const COMM_THEMES: ReadonlySet<string> = new Set(["post", "reply"]);
-/** Whether a comm thread's block holds the rule's line: one of a job's rules, or a rule with a `COMM_THEMES` word. */
-export const forComm = (entry: Pick<Correction, "id" | "theme">): boolean => JOB_RULES.has(entry.id) || entry.theme.some(word => COMM_THEMES.has(word));
+/** Whether a comm thread's block holds the rule's line: one of a job's rules other than `WORK_RULES`, or a rule with a `COMM_THEMES` word. */
+export const forComm = (entry: Pick<Correction, "id" | "theme">): boolean => (JOB_RULES.has(entry.id) && !WORK_RULES.has(entry.id)) || entry.theme.some(word => COMM_THEMES.has(word));
 /**
  * The rules a sw factory comm thread reads as short lines: a job's rules plus the ones about how a reply to the owner reads and when it goes
  * out (`forComm`), since a comm thread writes in rooms and hands all other work to its work thread (pi-host `prime-prompt.ts` `commRoot`).
