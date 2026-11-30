@@ -91,7 +91,7 @@ The duties hold the upkeep in his words.
 7. A goal whose open steps were all upkeep or risk closes, with a note naming the duty and the page that now hold it.
 8. Give each kept goal a done line, and give a goal with a number a `target` too.
 9. Give each open step a live owner, which is a job at work or asleep on a `board.wake`, or block it only on an open For you todo that links it. Start a job for each step that has neither, in the same turn.
-10. A step that waits on another thread stays only while more of this chat's work comes after it (Upkeep 6 and 7 in SKILL.md). Send that thread the ask once with the step's words, and check the real state at the next wake.
+10. A step that waits on another thread stays only while more of this chat's work comes after it (Upkeep 6 and 7 in [plan-shape-and-upkeep](plan-shape-and-upkeep.md)). Send that thread the ask once with the step's words, and check the real state at the next wake.
 
 ## Owner blockers
 
