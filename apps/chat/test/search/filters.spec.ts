@@ -2,9 +2,9 @@ import { expect, test, type Page } from "@playwright/test";
 
 /**
  * The filters under the Cmd K field (owner p115, msg mwomrz5y: "search에서 filter 직관적으로 할수 있어야됨 ... 일단 큰 소스 (by which
- * agent/user), in root message, in thread, diggen in some internal tool call"; p126, msg mwqfy6v3: "Where하고 이 카테고리하고 합쳐서,dropdown
- * 말고 그냥 아이템들 list되어있는 pill들로"): the place pills, From, In and Date work by keyboard and pointer, each change asks the server with
- * the filters, and the count is the server's exact total for them.
+ * agent/user), in root message, in thread, diggen in some internal tool call"): the place pills, From, In and Date work by keyboard and
+ * pointer, each change asks the server with the filters, and the count is the server's exact total for them. place-row.spec.ts holds
+ * where a search looks.
  */
 const mod = process.platform === "darwin" ? "Meta" : "Control";
 
@@ -36,31 +36,31 @@ test.beforeEach(async ({ page }) => {
   await page.goto("/#/c/ch_general");
   await expect(page.getByTestId("nav-capsule")).toBeVisible();
   await page.keyboard.press(`${mod}+k`);
-  const sent = asked(page, params => params.get("q") === "relay" && [...params.keys()].every(key => ["q", "sort", "limit", "brief"].includes(key)));
+  const sent = asked(page, params => params.get("q") === "relay" && [...params.keys()].every(key => ["q", "sort", "limit", "brief", "place"].includes(key)));
   await field(page).fill("relay");
   first = (await sent).total;
   await expect(count(page)).toHaveText(messages(first));
 });
 
-test("Jobs, then Threads, then two people in From, by keyboard: the request carries them all and the count follows", async ({ page }) => {
+test("DMs, then Channels, then two people in From, by keyboard: the request carries them all and the count follows", async ({ page }) => {
   // Tab leaves the field for the filter row, which is one stop that starts at the first place pill.
   await page.keyboard.press("Tab");
   const pill = (name: string) => bar(page).locator("[data-search-places]").getByRole("button", { name, exact: true });
   await expect(pill("Channels")).toBeFocused();
-  for (let i = 0; i < 4; i += 1) await page.keyboard.press("ArrowRight");
-  await expect(pill("Jobs")).toBeFocused();
-  let sent = asked(page, params => params.get("place") === "jobs");
+  await page.keyboard.press("ArrowRight");
+  await expect(pill("DMs")).toBeFocused();
+  let sent = asked(page, params => params.get("place") === "dms");
   await page.keyboard.press("Space");
-  await expect(pill("Jobs")).toHaveAttribute("aria-pressed", "true");
+  await expect(pill("DMs")).toHaveAttribute("aria-pressed", "true");
   await expect(count(page)).toHaveText(messages((await sent).total));
   await page.keyboard.press("ArrowLeft");
-  sent = asked(page, params => params.get("place") === "threads,jobs");
+  // Both pills lit ask for what neither lit asks for, which this opening's first answer holds, so the page sends nothing.
   await page.keyboard.press("Enter");
-  await expect(pill("Threads")).toHaveAttribute("aria-pressed", "true");
-  await expect(count(page)).toHaveText(messages((await sent).total));
+  await expect(pill("Channels")).toHaveAttribute("aria-pressed", "true");
+  await expect(count(page)).toHaveText(messages(first));
 
   // The arrows go on past the last pill to From.
-  for (let i = 0; i < 3; i += 1) await page.keyboard.press("ArrowRight");
+  for (let i = 0; i < 2; i += 1) await page.keyboard.press("ArrowRight");
   const from = bar(page).getByRole("button", { name: "From", exact: true });
   await expect(from).toBeFocused();
   await expect(from).toHaveAttribute("aria-haspopup", "dialog");
@@ -68,12 +68,12 @@ test("Jobs, then Threads, then two people in From, by keyboard: the request carr
   const picker = page.getByRole("dialog", { name: "From" });
   await expect(picker).toBeVisible();
   await page.keyboard.type("vent");
-  sent = asked(page, params => params.get("from") === "ag_vent" && params.get("place") === "threads,jobs");
+  sent = asked(page, params => params.get("from") === "ag_vent" && params.get("place") === "channels,dms");
   await page.keyboard.press("Enter");
   await sent;
   await page.keyboard.press(`${mod}+a`);
   await page.keyboard.type("me");
-  sent = asked(page, params => params.get("from") === "ag_vent,owner" && params.get("place") === "threads,jobs");
+  sent = asked(page, params => params.get("from") === "ag_vent,owner" && params.get("place") === "channels,dms");
   await page.keyboard.press("Enter");
   const both = await sent;
   // A pick clears the search for the next name, as Slack's add dialog does, so the whole list shows again with both picks checked.
@@ -86,10 +86,10 @@ test("Jobs, then Threads, then two people in From, by keyboard: the request carr
   const fromChip = bar(page).locator("[data-chip=from]");
   await expect(fromChip).toHaveText("From: Vent, You");
   await expect(count(page)).toHaveText(messages(both.total));
-  // Every row sits in a thread or inside a job.
+  // Every row is a post or a reply in a channel or a DM, and none sits inside a job.
   const places = palette(page).locator("[role=group][aria-label='Messages'] [data-search-result] [data-hit-place]");
   await expect(places.first()).toBeVisible();
-  for (const where of await places.evaluateAll(list => list.map(place => place.getAttribute("data-where")))) expect(["thread", "tool"]).toContain(where);
+  for (const where of await places.evaluateAll(list => list.map(place => place.getAttribute("data-where")))) expect(["root", "thread"]).toContain(where);
 });
 
 test("a chip's x removes its filter, and a date preset narrows the count", async ({ page }) => {

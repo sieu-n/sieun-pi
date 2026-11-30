@@ -624,8 +624,9 @@ export interface ProjectList { projects: ProjectFolder[]; default: string | null
 export type SearchWhere = "root" | "thread" | "tool";
 
 /**
- * The six places a search hit sits in exactly one of (server/search.ts SEARCH_PLACES): top-level posts of channels, DMs and Solo rooms
- * (`solo` also holds a root chat's own words), replies in any room's threads, the entries of agents' jobs and work threads, and tool output.
+ * The places GET /api/search's `place` takes (server/search.ts SEARCH_PLACES): the posts of channels, DMs and Solo rooms with the replies
+ * in their threads (`solo` also holds a root chat's own words), the replies alone in any room's threads, the entries of agents' jobs and
+ * work threads, and tool output. Every hit sits in exactly one of them, `threads` aside.
  */
 export type SearchPlace = "channels" | "dms" | "solo" | "threads" | "jobs" | "tools";
 /** What GET /api/search's `has` keeps, as Slack's `has:link`, `has:reaction`, `has:pin` and `is:saved` do. */

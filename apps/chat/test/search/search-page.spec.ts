@@ -17,10 +17,26 @@ const count = (page: Page) => page.getByTestId("results-count");
 const filters = (page: Page) => page.locator("[data-search-filters]");
 const results = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "result" : "results"}`;
 
+const EVERY_PLACE = "channels,dms,solo,jobs,tools";
+
+/** A search as the page asks it: in channels and DMs unless a place or a conversation is named (filters.ts `searchPlaces`). */
 async function search(page: Page, params: Record<string, string>): Promise<Result> {
-  const response = await page.request.get(`/api/search?${new URLSearchParams({ limit: "100", ...params })}`);
+  const asked = params.place || params.in ? params : { ...params, place: "channels,dms" };
+  const response = await page.request.get(`/api/search?${new URLSearchParams({ limit: "100", ...asked })}`);
   expect(response.ok()).toBe(true);
   return (await response.json()) as Result;
+}
+
+/** Lights every place of the Cmd K filter row: the two pills, then the three in the menu of the row's last chip. */
+async function lightEveryPlace(page: Page): Promise<void> {
+  const bar = palette(page).locator("[data-search-filters]");
+  for (const pill of await bar.locator("[data-search-places]").getByRole("button").all()) await pill.click();
+  await bar.locator("[data-chip=more]").click();
+  const menu = page.getByRole("menu", { name: "More places" });
+  for (const box of await menu.getByRole("menuitemcheckbox").all()) await box.click();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(bar.locator("[data-chip=more]")).toHaveText("Solo +2");
 }
 
 /**
@@ -35,7 +51,7 @@ async function ownWord(page: Page, posts: number): Promise<string> {
   await page.request.post(`/api/c/${agent.thread}/send`, { data: { text: `quiet spawn ${word}`, requestId: crypto.randomUUID() } });
   const room = (await (await page.request.post("/api/rooms", { data: { kind: "channel", name: `search-${word}`, members: [] } })).json()) as { id: string };
   await Promise.all(Array.from({ length: posts }, (_, n) => page.request.post(`/api/c/${room.id}/send`, { data: { text: `${word} post ${n + 1}`, requestId: crypto.randomUUID() } })));
-  await expect.poll(async () => (await search(page, { q: word })).hits.some(hit => hit.kind === "tool")).toBe(true);
+  await expect.poll(async () => (await search(page, { q: word, place: "tools" })).hits.some(hit => hit.kind === "tool")).toBe(true);
   return word;
 }
 
@@ -45,9 +61,11 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("Cmd K message rows show the author, an AGENT badge, the place and what kind of text matched", async ({ page }) => {
-  const { hits } = await search(page, { q: "ECONNREFUSED" });
+  // The word sits in agents' work and tool output, which a search reaches once those places are lit.
+  const { hits } = await search(page, { q: "ECONNREFUSED", place: EVERY_PLACE });
   await page.keyboard.press(`${mod}+k`);
   await field(page).fill("ECONNREFUSED");
+  await lightEveryPlace(page);
   const rows = palette(page).locator("[role=group][aria-label='Messages'] [data-search-result]");
   await expect(rows).toHaveCount(hits.length);
   for (const hit of hits) {
@@ -69,6 +87,9 @@ test("Enter on the query opens the full results page with the exact count and on
   const word = await ownWord(page, 45);
   await page.keyboard.press(`${mod}+k`);
   await field(page).fill(word);
+  // Every place lit, so the job's tool output is among the hits.
+  await lightEveryPlace(page);
+  await field(page).focus();
   await expect(palette(page).getByTestId("search-count")).toBeVisible();
   await expect(palette(page).locator("[aria-selected=true]")).toContainText(`See all results for “${word}”`);
   const answer = page.waitForResponse(r => {
@@ -79,7 +100,7 @@ test("Enter on the query opens the full results page with the exact count and on
   const { total, hits } = (await (await answer).json()) as Result;
   expect(total).toBeGreaterThan(40);
   await expect(palette(page)).toBeHidden();
-  await expect(page).toHaveURL(new RegExp(`#/search\\?q=${word}$`));
+  await expect(page).toHaveURL(new RegExp(`#/search\\?q=${word}&place=${EVERY_PLACE.replaceAll(",", "(,|%2C)")}$`));
   await expect(page.getByRole("heading", { name: `Results for: ${word}` })).toBeVisible();
   await expect(count(page)).toHaveText(results(total));
   await expect(cards(page).first()).toBeVisible();
@@ -110,17 +131,22 @@ test("the same filter chips as Cmd K narrow the results through the address, and
   await page.keyboard.press("Escape");
   const mine = await search(page, { q: word, from: "owner" });
   await expect(count(page)).toHaveText(results(mine.total));
-  expect(mine.total).toBeLessThan(all.total);
+  expect(mine.total).toBe(3);
   await expect(cards(page)).toHaveCount(mine.total);
   for (const name of await cards(page).locator("[data-hit-author]").allInnerTexts()) expect(name).toBe("You");
 
   await filters(page).getByRole("button", { name: "Remove the From filter" }).click();
   await expect(page).not.toHaveURL(/from=/);
-  const jobsPill = filters(page).locator("[data-search-places]").getByRole("button", { name: "Jobs" });
-  await expect(jobsPill).toHaveAttribute("aria-pressed", "false");
-  await jobsPill.click();
+  // Jobs sits in the menu of the row's last chip, unchecked until he asks for it.
+  const moreChip = filters(page).locator("[data-chip=more]");
+  await moreChip.click();
+  const jobsBox = page.getByRole("menu", { name: "More places" }).getByRole("menuitemcheckbox", { name: /^Jobs/ });
+  await expect(jobsBox).toHaveAttribute("aria-checked", "false");
+  await jobsBox.click();
   await expect(page).toHaveURL(/place=jobs/);
-  await expect(jobsPill).toHaveAttribute("aria-pressed", "true");
+  await expect(jobsBox).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("Escape");
+  await expect(moreChip).toHaveText("Jobs");
   const jobs = await search(page, { q: word, place: "jobs" });
   expect(jobs.total).toBeGreaterThan(0);
   await expect(count(page)).toHaveText(results(jobs.total));
@@ -136,8 +162,8 @@ test("the same filter chips as Cmd K narrow the results through the address, and
 });
 
 test("a card shows the messages around it and opens its message in the conversation", async ({ page }) => {
-  await page.goto("/#/search?q=canary%20relay%20drop");
-  const { hits } = await search(page, { q: "canary relay drop" });
+  await page.goto("/#/search?q=canary%20relay%20drop&place=jobs");
+  const { hits } = await search(page, { q: "canary relay drop", place: "jobs" });
   // The owner's ask sits in Vent's work thread, which is a registered agent's, so it is no solo chat.
   const ask = hits.find(hit => hit.author.kind === "owner" && hit.conversation.name === "Vent")!;
   const card = page.locator(`[data-result-card][data-hit-id="${ask.id}"]`);
@@ -163,8 +189,8 @@ test("a card shows the messages around it and opens its message in the conversat
 });
 
 test("arrow keys move between cards, the focused card shows its context, and Enter opens it", async ({ page }) => {
-  await page.goto("/#/search?q=canary%20relay%20drop");
-  const { hits } = await search(page, { q: "canary relay drop" });
+  await page.goto("/#/search?q=canary%20relay%20drop&place=jobs");
+  const { hits } = await search(page, { q: "canary relay drop", place: "jobs" });
   await expect(cards(page)).toHaveCount(hits.length);
   await page.locator("body").press("ArrowDown");
   const second = cards(page).nth(1);

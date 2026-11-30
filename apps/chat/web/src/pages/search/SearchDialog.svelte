@@ -35,7 +35,7 @@
   let { open, scope, query, onclose }: Props = $props();
 
   const PAGE = 20;
-  const icons: Record<Icon, string> = { chat: "chat", channel: "hash", calendar: "clock", search: "search", more: "more", page: "file", recent: "clock", link: "link", smile: "smile", pin: "pin", bookmark: "bookmark", thread: "thread", filter: "filter" };
+  const icons: Record<Icon, string> = { chat: "chat", channel: "hash", calendar: "clock", search: "search", more: "more", page: "file", recent: "clock", link: "link", smile: "smile", pin: "pin", bookmark: "bookmark", filter: "filter" };
 
   let text = $state("");
   /** The one filter state: the chips under the field set it, and so do typed operators such as `from:vent` (operators.ts `absorb`). */
@@ -235,8 +235,8 @@
   /** A search with no words is newest first whatever the sort says, so the sort control and the group name say so too. */
   const shownSort = $derived<Sort>(searchText(text) ? sort : "recent");
   const messageLabel = $derived(messageGroupLabel(shownSort, !!filters.in));
-  /** Shift Cmd 1 to 9 pick the conversations and messages, past "See all results" and the search-here row. */
-  const numbered = $derived(rows.filter(row => row.key !== SEE_ALL && row.action.type !== "scope" && row.action.type !== "recall"));
+  /** Shift Cmd 1 to 9 pick the conversations and messages, past "See all results", the ways to widen a search with no hits and the search-here row. */
+  const numbered = $derived(rows.filter(row => row.key !== SEE_ALL && row.action.type !== "scope" && row.action.type !== "recall" && row.action.type !== "filters"));
   const hasQuery = $derived(!!text.trim() || hasFilters(filters));
 
   $effect(() => {

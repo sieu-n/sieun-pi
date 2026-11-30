@@ -118,12 +118,19 @@ test("a search with no hits leads with the ways to widen it, and says what to ch
     { type: "filters", filters: { ...NO_FILTERS, in: "c-cut" } },
   ]);
   assert.equal(scoped.at(-1)!.empty, NO_HITS);
-  assert.deepEqual(buildGroups({ ...base, text: "zz", messages: none }).flatMap(group => group.rows.map(row => row.key)), [], "nothing to widen");
+  // With no place lit the search looked in channels and DMs, so the first way out is the places it left out.
+  const everyPlace = { type: "filters", filters: { ...NO_FILTERS, place: ["channels", "dms", "solo", "jobs", "tools"] } };
+  assert.deepEqual(buildGroups({ ...base, text: "zz", messages: none })[0]!.rows.map(row => [row.label, row.action]), [["Search in Solo, Jobs and Tool calls too", everyPlace]]);
+  const mine = buildGroups({ ...base, text: "zz", filters: { ...NO_FILTERS, from: ["owner"] }, messages: none })[0]!.rows;
+  assert.deepEqual(mine.map(row => row.label), ["Search in Solo, Jobs and Tool calls too", "Remove filters"]);
+  assert.deepEqual(mine[0]!.action, { type: "filters", filters: { ...everyPlace.filters, from: ["owner"] } });
+  assert.deepEqual(buildGroups({ ...base, text: "zz", filters: { ...NO_FILTERS, place: ["tools"] }, messages: none })[0]!.rows.map(row => row.label), ["Remove filters"]);
 });
 
 test("has:, is:, during: and to: prompt their choices, and in: and from: list archived ones last", () => {
   assert.deepEqual(buildGroups({ ...base, text: "x has:" })[0]!.rows.map(row => row.label), ["has:link", "has:reaction", "has:pin"]);
   assert.deepEqual(buildGroups({ ...base, text: "is:s" })[0]!.rows.map(row => row.action), [{ type: "operator", operator: { kind: "has", has: "saved" } }]);
+  assert.deepEqual(buildGroups({ ...base, text: "is:" })[0]!.rows.map(row => row.label), ["is:saved"]);
   assert.deepEqual(buildGroups({ ...base, text: "during:nov" })[0]!.rows.map(row => row.label), ["Nov"]);
   assert.equal(buildGroups({ ...base, text: "during:" })[0]!.rows[0]!.label, "Today");
   const archived = { ...base, conversations: [...base.conversations, { id: "c-old", kind: "channel" as const, name: "#old-cut", archived: true }] };
@@ -235,14 +242,14 @@ test("the rows of a page of hits read their days with kept formatters, never one
 
 test("an empty field lists up to 5 recent searches, with their filters in words, between the search-here row and recent activity", () => {
   const recent: RecentSearch[] = [
-    { q: "relay", filters: { from: ["c-vent"], place: ["threads"], in: "c-cut", has: [] } },
+    { q: "relay", filters: { from: ["c-vent"], place: ["dms", "tools"], in: "c-cut", has: [] } },
     { q: "", filters: { from: ["owner"], place: [], has: ["link"] } },
     ...["a", "b", "c", "d"].map(q => ({ q, filters: NO_FILTERS })),
   ];
   const groups = buildGroups({ ...base, current: "c-cut", recent });
   assert.deepEqual(groups.map(group => group.label), ["This conversation", RECENT_SEARCHES, "Recent activity"]);
   const rows = groups[1]!.rows;
-  assert.deepEqual(rows.map(row => [row.label, row.detail]), [["relay", "from Vent · in #pi-cutover · Threads"], ["from you · Has a link", undefined], ["a", undefined], ["b", undefined], ["c", undefined]]);
+  assert.deepEqual(rows.map(row => [row.label, row.detail]), [["relay", "from Vent · in #pi-cutover · DMs · Tool calls"], ["from you · Has a link", undefined], ["a", undefined], ["b", undefined], ["c", undefined]]);
   assert.deepEqual(rows[0]!.action, { type: "recall", search: recent[0] });
   assert.equal(recentKey({ q: " Relay ", filters: NO_FILTERS }), recentKey({ q: "relay", filters: NO_FILTERS }));
   assert.deepEqual(labels({ recent: [] }).map(line => line.split(":")[0]), ["Recent activity"]);

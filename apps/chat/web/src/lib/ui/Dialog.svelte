@@ -11,7 +11,7 @@
     description?: string;
     /** Accessible name when there is no visible title. */
     label?: string;
-    /** center: a 28 px radius card in the middle. search: a 640 px palette anchored 128 px from the top. sheet: a reader up to 1200 px wide that fills the window under its top bar, with an unpadded body. */
+    /** center: a 28 px radius card in the middle. search: a 720 px palette anchored 128 px from the top. sheet: a reader up to 1200 px wide that fills the window under its top bar, with an unpadded body. */
     presentation?: "center" | "search" | "sheet";
     width?: number;
     /** Esc and an outside click close the dialog. With `dirty`, an outside click is ignored so typed input is never lost. */
@@ -172,8 +172,9 @@
     background: var(--bg-scrim);
     animation: fade var(--duration-base) var(--ease-standard);
   }
+  /* 720 px holds the search filters and the sort on one line (pages/search/FilterBar.svelte). */
   .dialog.search {
-    width: 640px;
+    width: 720px;
     margin-top: 128px;
     max-height: calc(100% - 128px - 48px);
     padding: 0 12px;

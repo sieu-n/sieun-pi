@@ -2,8 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 
 /**
  * Filters alone search, as Slack's do: `from:@vent` with no words lists every message from Vent, newest first. has:, is:, on: and during:
- * become chips instead of words, a search with no hits offers to search everywhere or drop the filters, and the results page has Channels
- * and People tabs beside Messages.
+ * become chips instead of words, a search with no hits offers to search everywhere, then the places it left out, then to drop the filters,
+ * and the results page has Channels and People tabs beside Messages.
  */
 const mod = process.platform === "darwin" ? "Meta" : "Control";
 
@@ -13,8 +13,11 @@ const bar = (page: Page) => palette(page).locator("[data-search-filters]");
 const count = (page: Page) => palette(page).getByTestId("search-count");
 const messages = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "message" : "messages"}`;
 
+/** The params the page sends for a test's words and filters: channels and DMs unless a place or a conversation is named (filters.ts `searchPlaces`). */
+const asPage = (params: Record<string, string>): Record<string, string> => (params.place || params.in ? params : { ...params, place: "channels,dms" });
+
 async function total(page: Page, params: Record<string, string>): Promise<number> {
-  const response = await page.request.get(`/api/search?${new URLSearchParams({ limit: "1", ...params })}`);
+  const response = await page.request.get(`/api/search?${new URLSearchParams({ limit: "1", ...asPage(params) })}`);
   expect(response.ok()).toBe(true);
   return ((await response.json()) as { total: number }).total;
 }
@@ -68,7 +71,7 @@ test("has:, is:, on: and during: become chips, and has: prompts its choices", as
   await expect(menu.getByRole("menuitemcheckbox", { name: /^Saved/ })).toHaveAttribute("aria-checked", "true");
 });
 
-test("a search with no hits offers to search everywhere, then to drop the filters", async ({ page }) => {
+test("a search with no hits offers to search everywhere, then in the other places, then to drop the filters", async ({ page }) => {
   await page.goto("/#/c/ch_cutover");
   await page.getByRole("button", { name: "Channel actions" }).click();
   await page.getByRole("menuitem", { name: "Search in this conversation" }).click();
@@ -80,9 +83,16 @@ test("a search with no hits offers to search everywhere, then to drop the filter
   await page.keyboard.press("Enter");
   await wide;
   await expect(bar(page).locator("[data-chip=in]")).toHaveText("In");
+  // With no conversation named and no place lit the search looked in channels and DMs, so the next way out is the places it left out.
+  await expect(palette(page).getByRole("option").first()).toContainText("Search in Solo, Jobs and Tool calls too");
+  const everyPlace = asked(page, params => params.get("q") === "zzqqxxnothing" && params.get("place") === "channels,dms,solo,jobs,tools" && params.get("from") === "owner");
+  await page.keyboard.press("Enter");
+  await everyPlace;
+  await expect(bar(page).locator("[data-chip=more]")).toHaveText("Solo +2");
   await expect(palette(page).getByRole("option").first()).toContainText("Remove filters");
   await page.keyboard.press("Enter");
   await expect(bar(page).locator("[data-chip=from]")).toHaveText("From");
+  await expect(bar(page).locator("[data-chip=more]")).toHaveText("More");
 });
 
 test("the results page's empty card drops the filters, and its tabs list channels and agents by name", async ({ page }) => {

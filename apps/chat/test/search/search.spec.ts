@@ -12,8 +12,11 @@ const groupNames = (page: Page) => palette(page).locator("[role=group]:not([data
 const count = (page: Page) => palette(page).getByTestId("search-count");
 const chips = (page: Page) => palette(page).locator("[data-search-filters]");
 
+/** The params the page sends for a test's words and filters: channels and DMs unless a place or a conversation is named (filters.ts `searchPlaces`). */
+const asPage = (params: Record<string, string>): Record<string, string> => (params.place || params.in ? params : { ...params, place: "channels,dms" });
+
 async function total(page: Page, params: Record<string, string>): Promise<number> {
-  const response = await page.request.get(`/api/search?${new URLSearchParams({ limit: "1", ...params })}`);
+  const response = await page.request.get(`/api/search?${new URLSearchParams({ limit: "1", ...asPage(params) })}`);
   expect(response.ok()).toBe(true);
   return ((await response.json()) as { total: number }).total;
 }
@@ -32,7 +35,7 @@ const answers = new WeakMap<Page, Map<string, number>>();
  */
 async function showsAnswer(page: Page, params: Record<string, string>): Promise<number> {
   const totals = answers.get(page)!;
-  const key = searchKey(new URLSearchParams(params));
+  const key = searchKey(new URLSearchParams(asPage(params)));
   await expect
     .poll(async () => {
       const answer = totals.get(key);
@@ -151,7 +154,7 @@ test("arrow keys move the highlight, Enter opens the hit at its message", async 
   const index = rows - (await hits.count());
   for (let i = 0; i < index; i += 1) await page.keyboard.press("ArrowDown");
   await expect(field(page)).toHaveAttribute("aria-activedescendant", (await hits.first().getAttribute("id"))!);
-  const response = await page.request.get(`/api/search?q=migration&limit=1`);
+  const response = await page.request.get(`/api/search?q=migration&place=channels,dms&limit=1`);
   const hit = ((await response.json()) as { hits: { conversation: { id: string }; messageId: string }[] }).hits[0]!;
   await page.keyboard.press("Enter");
   await expect(palette(page)).toBeHidden();

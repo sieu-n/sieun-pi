@@ -93,14 +93,17 @@ test("with filters set, the keystroke rows keep only hits the page can tell pass
     agent({ id: "old", at: day(18, 9) }),
   );
   const ids = (filters: Partial<Filters>) => localHits([], feed, { q: "relay", filters: { ...NO_FILTERS, ...filters }, sort: "recent", limit: 20 }).map(h => h.id);
-  assert.deepEqual(ids({}), ["root", "reply", "tool", "old"]);
+  // With no place lit the rows are the ones in channels and DMs, a reply in a channel's thread among them, as the request asks.
+  assert.deepEqual(ids({}), ["root", "reply", "old"]);
   assert.deepEqual(ids({ place: ["tools"] }), ["tool"]);
-  assert.deepEqual(ids({ place: ["channels", "threads"] }), ["root", "reply", "old"]);
+  assert.deepEqual(ids({ place: ["channels"] }), ["root", "reply", "old"]);
+  assert.deepEqual(ids({ place: ["channels", "tools"] }), ["root", "reply", "tool", "old"]);
   assert.deepEqual(ids({ place: ["jobs", "dms"] }), []);
   assert.deepEqual(ids({ from: ["owner"] }), ["root"]);
-  assert.deepEqual(ids({ from: ["agents"] }), ["reply", "tool", "old"]);
+  assert.deepEqual(ids({ from: ["agents"] }), ["reply", "old"]);
+  assert.deepEqual(ids({ from: ["agents"], place: ["channels", "tools"] }), ["reply", "tool", "old"]);
   assert.deepEqual(ids({ from: ["ag_vent"] }), []);
   // after and before are KST days: the reply at 23:00 KST on 11-19 is in 11-19, whatever the box's zone.
   assert.deepEqual(ids({ after: "2026-11-19" }), ["root", "reply"]);
-  assert.deepEqual(ids({ before: "2026-11-20" }), ["reply", "tool", "old"]);
+  assert.deepEqual(ids({ before: "2026-11-20" }), ["reply", "old"]);
 });

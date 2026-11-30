@@ -11,19 +11,21 @@
   import Popover from "$lib/ui/Popover.svelte";
   import type { MenuEntry } from "$lib/ui/menu";
   import type { PickerItem } from "$lib/ui/types";
-  import { dateLabel, dateRanges, MARKS, PLACES, toggleFrom, toggleMark, togglePlace, type Filters } from "./filters";
+  import { dateLabel, dateRanges, MARKS, MENU_PLACES, ROW_PLACES, toggleFrom, toggleMark, togglePlace, withoutMenuPlaces, type Filters } from "./filters";
   import { channelName, IN_ROWS, inChannels } from "./in-channels";
 
   /**
-   * The search filters under the Cmd K field and on the full results page, so both filter the same way: one toggle pill per place, always
-   * shown and lit together as the owner likes (p126, msg mwqfy6v3), then the From, In and Date chips with their dropdowns. The row is one
-   * toolbar stop: Tab enters it, arrows move between pills and chips, Enter or Space toggles a pill or opens a chip's dropdown, and Esc
-   * closes the dropdown and leaves the dialog open (the dropdown's Popover takes the key first).
+   * The search filters under the Cmd K field and on the full results page, so both filter the same way: a toggle pill for Channels and one
+   * for DMs, the two places a search looks in unless he says otherwise (owner p284, msg mx28sns5: "i usually only want to search from
+   * either DM or Channel"), then the From, In, Date and Has chips with their dropdowns, then one chip whose menu holds the other places,
+   * as the "More filters" control at the end of Slack's row holds its rarer ones. The row is one toolbar stop: Tab enters it, arrows move
+   * between pills and chips, Enter or Space toggles a pill or opens a chip's dropdown, and Esc closes the dropdown and leaves the dialog
+   * open (the dropdown's Popover takes the key first).
    */
   type Props = { filters: Filters; onchange: (next: Filters) => void; now: Date; trailing?: Snippet };
   let { filters, onchange, now, trailing }: Props = $props();
 
-  type Open = "from" | "in" | "date" | "range" | "has" | undefined;
+  type Open = "from" | "in" | "date" | "range" | "has" | "more" | undefined;
   let open = $state<Open>();
   let fromChip = $state<HTMLSpanElement>();
   let inChip = $state<HTMLSpanElement>();
@@ -75,6 +77,15 @@
   const hasItems = $derived<MenuEntry[]>(
     MARKS.map(mark => ({ type: "checkbox" as const, id: mark.id, label: mark.label, detail: mark.typed, checked: filters.has.includes(mark.id), onselect: () => onchange(toggleMark(filters, mark.id)) })),
   );
+
+  /** The places with no pill of their own, as checkboxes in the menu of the row's last chip; the chip names the ones that are lit. */
+  let moreChip = $state<HTMLSpanElement>();
+  const others = $derived(MENU_PLACES.filter(place => filters.place.includes(place.id)));
+  const moreLabel = $derived(others.length ? `${others[0]!.label}${others.length > 1 ? ` +${others.length - 1}` : ""}` : "More");
+  const moreItems = $derived<MenuEntry[]>([
+    { type: "label", label: "Search in" },
+    ...MENU_PLACES.map(place => ({ type: "checkbox" as const, id: place.id, label: place.label, detail: place.detail, checked: filters.place.includes(place.id), onselect: () => onchange(togglePlace(filters, place.id)) })),
+  ]);
 
   const ranges = $derived(dateRanges(now));
   const dateText = $derived(dateLabel(filters, now));
@@ -137,7 +148,7 @@
 <div class="bar" role="toolbar" tabindex="-1" aria-label="Search filters" aria-orientation="horizontal" data-search-filters bind:this={bar} {onfocusin} {onkeydown}>
   <div class="chips">
     <span class="places" role="group" aria-label="Places" data-search-places>
-      {#each PLACES as place (place.id)}
+      {#each ROW_PLACES as place (place.id)}
         <Chip icon={place.icon} label={place.label} selected={filters.place.includes(place.id)} onclick={() => onchange(togglePlace(filters, place.id))} />
       {/each}
     </span>
@@ -189,6 +200,16 @@
       >
         <span class="value" data-chip="has">{hasLabel}</span>
       </Chip>
+      <Chip
+        bind:element={moreChip}
+        selected={!!others.length}
+        popup={{ kind: "menu", open: open === "more" }}
+        onclick={() => toggle("more")}
+        onremove={others.length ? () => onchange(withoutMenuPlaces(filters)) : undefined}
+        removeLabel="Remove the More filter"
+      >
+        <span class="value" data-chip="more">{moreLabel}</span>
+      </Chip>
     </span>
   </div>
   {#if trailing}<div class="trailing">{@render trailing()}</div>{/if}
@@ -218,6 +239,7 @@
 />
 <Menu bind:open={() => open === "date", on => set("date", on)} anchor={dateChip} items={dateItems} label="Date" />
 <Menu bind:open={() => open === "has", on => set("has", on)} anchor={hasChip} items={hasItems} label="Has" />
+<Menu bind:open={() => open === "more", on => set("more", on)} anchor={moreChip} items={moreItems} label="More places" />
 <Popover bind:open={() => open === "range", on => set("range", on)} anchor={dateChip} surface="solid" width={280} padding={12} label="Custom date range">
   <form class="range" onsubmit={applyRange}>
     <Field label="On or after" id="search-range-after"><Input id="search-range-after" type="date" size="sm" bind:value={rangeAfter} max={rangeBefore || undefined} data-autofocus /></Field>
@@ -238,12 +260,13 @@
     gap: 8px;
     min-width: 0;
   }
+  /* The place pills and the chips are two groups, a little further apart than their members, and each wraps inside itself when narrow. */
   .chips {
     display: flex;
     flex: 1;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: 6px 12px;
     min-width: 0;
   }
   .places,
@@ -251,7 +274,7 @@
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 14px;
+    gap: 6px 8px;
     min-width: 0;
   }
   .value {

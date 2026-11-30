@@ -5,7 +5,7 @@
 import { avatarOf } from "../channel/present.ts";
 import { author, locationText, shortDay, what, type Hit } from "./hit-view.ts";
 import { leadIn, matchName, snippetPieces, type Piece } from "./match.ts";
-import { dateLabel, hasFilters, MARKS, NO_FILTERS, PLACES, type Filters } from "./filters.ts";
+import { dateLabel, hasFilters, MARKS, MENU_PLACES, NO_FILTERS, PLACES, type Filters } from "./filters.ts";
 import { channelName, IN_ROWS, inChannels } from "./in-channels.ts";
 import { datePresets, DURING_CHOICES, duringRange, MARK_CHOICES, markOperator, prompt, searchText, type Operator } from "./operators.ts";
 import { pagePlace } from "../wiki/wiki-pages.ts";
@@ -72,7 +72,7 @@ export type Action =
   /** Opens the full results page for what is typed. */
   | { type: "page" };
 
-export type Icon = "chat" | "channel" | "calendar" | "search" | "more" | "page" | "recent" | "link" | "smile" | "pin" | "bookmark" | "thread" | "filter";
+export type Icon = "chat" | "channel" | "calendar" | "search" | "more" | "page" | "recent" | "link" | "smile" | "pin" | "bookmark" | "filter";
 export type Row = {
   key: string;
   label: string;
@@ -245,12 +245,19 @@ function seeAll(input: SearchInput): Group {
   };
 }
 
-/** What a search with no hits can drop: the conversation it is in, and the other filters. */
+/**
+ * What a search with no hits can drop or add: the conversation it is in, the places it did not look in when it looked only in channels and
+ * DMs because no place was lit (filters.ts `searchPlaces`), and the other filters.
+ */
 export function widenRows(filters: Filters): Row[] {
   const { in: scope, ...rest } = filters;
   const others = hasFilters({ ...rest, in: undefined });
+  const menu = MENU_PLACES.map(place => place.label);
   return [
     ...(scope ? [{ key: "widen:in", label: "Search everywhere", detail: "Every conversation, with the other filters kept", icon: "search" as const, action: { type: "filters" as const, filters: { ...filters, in: undefined } } }] : []),
+    ...(!scope && !filters.place.length
+      ? [{ key: "widen:places", label: `Search in ${menu.slice(0, -1).join(", ")} and ${menu.at(-1)} too`, detail: "Every place, with the other filters kept", icon: "search" as const, action: { type: "filters" as const, filters: { ...filters, place: PLACES.map(place => place.id) } } }]
+      : []),
     ...(others ? [{ key: "widen:filters", label: "Remove filters", detail: scope ? "Keep only this conversation" : "Search with no filters", icon: "filter" as const, action: { type: "filters" as const, filters: { ...NO_FILTERS, in: scope } } }] : []),
   ];
 }
@@ -321,7 +328,7 @@ export function buildGroups(input: SearchInput): Group[] {
   if (open?.kind === "has" || open?.kind === "is") {
     const kind = open.kind;
     const choices = MARK_CHOICES[kind].filter(choice => choice.value.startsWith(open.needle.toLowerCase()));
-    const icon = (value: string): Icon => (value === "link" ? "link" : value === "reaction" ? "smile" : value === "pin" ? "pin" : value === "saved" ? "bookmark" : "thread");
+    const icon = (value: string): Icon => (value === "link" ? "link" : value === "reaction" ? "smile" : value === "pin" ? "pin" : "bookmark");
     return [{
       label: "Filters",
       rows: choices.flatMap(choice => {

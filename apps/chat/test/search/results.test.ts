@@ -39,19 +39,21 @@ test("times read like Slack's: Today at, Yesterday at, Oct 12th at, and short ag
 });
 
 test("the results address keeps only set filters and reads back the same search", () => {
-  const results = { q: "relay", sort: "relevance" as const, filters: { ...NO_FILTERS, from: ["owner", "ag_vent"], place: ["channels" as const, "threads" as const] } };
+  const results = { q: "relay", sort: "relevance" as const, filters: { ...NO_FILTERS, from: ["owner", "ag_vent"], place: ["channels" as const, "jobs" as const] } };
   const params = resultParams(results);
-  assert.deepEqual(Object.fromEntries(Object.entries(params).filter(([, v]) => v)), { q: "relay", from: "owner,ag_vent", place: "channels,threads" });
+  assert.deepEqual(Object.fromEntries(Object.entries(params).filter(([, v]) => v)), { q: "relay", from: "owner,ag_vent", place: "channels,jobs" });
   assert.deepEqual(readResults({ ...params, q: " relay " } as Record<string, string>), results);
   const read = readResults({ q: "relay", from: "agents", sort: "recent", after: "2026-10-22", before: "bad", place: "x" });
   assert.deepEqual(read, { q: "relay", sort: "recent", filters: { from: ["agents"], place: [], has: [], after: "2026-10-22" } });
-  assert.deepEqual(searchParams(readResults({ from: "ag_vent", sort: "relevance" })), { q: "", sort: "recent", from: ["ag_vent"] }, "filters with no words list newest first");
+  assert.deepEqual(searchParams(readResults({ from: "ag_vent", sort: "relevance" })), { q: "", sort: "recent", from: ["ag_vent"], place: ["channels", "dms"] }, "filters with no words list newest first");
+  assert.deepEqual(resultParams(readResults({ q: "ddd" })), { q: "ddd", sort: undefined, tab: undefined }, "a plain search's address names no place");
+  assert.deepEqual(searchParams(readResults({ q: "ddd" })), { q: "ddd", sort: "relevance", place: ["channels", "dms"] }, "and it asks for channels and DMs");
   assert.equal(searchable(readResults({ has: "link" })), true);
   assert.equal(searchable(readResults({})), false);
   assert.deepEqual([readResults({ q: "x", tab: "people" }).tab, resultParams({ ...read, tab: "channels" }).tab, readResults({ tab: "files" }).tab], ["people", "channels", undefined]);
   assert.deepEqual(readResults({ q: "relay", where: "thread,root,tool" }).filters.place, []);
   assert.deepEqual(searchParams(readResults({ q: "relay", place: "tools,jobs" })), { q: "relay", sort: "relevance", place: ["jobs", "tools"] });
-  assert.deepEqual(searchParams(read), { q: "relay", sort: "recent", from: ["agents"], after: "2026-10-22" });
+  assert.deepEqual(searchParams(read), { q: "relay", sort: "recent", from: ["agents"], place: ["channels", "dms"], after: "2026-10-22" });
   assert.equal(resultCount(1), "1 result");
   assert.equal(resultCount(6391), "6,391 results");
 });

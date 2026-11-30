@@ -38,7 +38,7 @@ test("has:, is:, on:, during:, to: and with: filter instead of matching as words
   const now = new Date(2026, 10, 20, 15);
   const read = (text: string) => absorb(text, NO_FILTERS, resolve, now);
   assert.deepEqual(read("relay has:link is:saved has:reaction "), { text: "relay ", filters: { ...NO_FILTERS, has: ["link", "reaction", "saved"] } });
-  assert.deepEqual(read("is:thread relay").filters.place, ["threads"]);
+  assert.deepEqual(read("is:thread relay"), { text: "is:thread relay", filters: NO_FILTERS }, "the page has no threads place, so the words go to the server as typed");
   assert.deepEqual(read("has:file relay"), { text: "has:file relay", filters: NO_FILTERS });
   assert.deepEqual(read("on:2026-11-20 x").filters, { ...NO_FILTERS, after: "2026-11-20", before: "2026-11-21" });
   assert.deepEqual(read("on:yesterday x").filters, { ...NO_FILTERS, after: "2026-11-19", before: "2026-11-20" });

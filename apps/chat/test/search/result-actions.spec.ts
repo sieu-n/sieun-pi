@@ -10,8 +10,9 @@ type Hit = { id: string; conversation: { id: string; kind: string }; messageId: 
 const cards = (page: Page) => page.locator("[data-result-card]");
 const cardOf = (page: Page, hit: Hit) => page.locator(`[data-result-card][data-hit-id="${hit.id}"]`);
 
-async function hitsFor(page: Page, q: string): Promise<Hit[]> {
-  const response = await page.request.get(`/api/search?${new URLSearchParams({ q, limit: "100" })}`);
+/** The hits of a search in `place`; the page looks in channels and DMs when its address names no place (filters.ts `searchPlaces`). */
+async function hitsFor(page: Page, q: string, place = "channels,dms"): Promise<Hit[]> {
+  const response = await page.request.get(`/api/search?${new URLSearchParams({ q, place, limit: "100" })}`);
   expect(response.ok()).toBe(true);
   return ((await response.json()) as { hits: Hit[] }).hits;
 }
@@ -57,7 +58,10 @@ test("a right-click on a result opens every action at the pointer, and a job's r
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
 
-  const job = cardOf(page, hits.find(hit => !/^(dm|ch|so)_/.test(hit.conversation.id))!);
+  // Agents' work is no place a plain search looks in, so the job's result comes from a search with Jobs lit, where every card is one.
+  await page.goto("/#/search?q=relay&place=jobs");
+  const job = cards(page).first();
+  await expect(job).toHaveAttribute("data-hit-id", /^(?!(dm|ch|so)_)/);
   await job.scrollIntoViewIfNeeded();
   await job.hover();
   await expect(job.getByRole("toolbar", { name: "Message actions" }).getByRole("button")).toHaveCount(1);
@@ -66,7 +70,8 @@ test("a right-click on a result opens every action at the pointer, and a job's r
 
 test("Back from the 9th result returns to that card and the same scroll spot without a new search", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 600 });
-  await page.goto("/#/search?q=relay");
+  // Agents' work is lit too, so the fixture has more than 9 results for the word.
+  await page.goto("/#/search?q=relay&place=channels,dms,jobs");
   await expect(cards(page).nth(8)).toBeVisible();
   for (let i = 0; i < 8; i += 1) await page.keyboard.press("j");
   const ninth = cards(page).nth(8);
@@ -84,7 +89,7 @@ test("Back from the 9th result returns to that card and the same scroll spot wit
     if (new URL(request.url()).pathname === "/api/search") searched += 1;
   });
   await page.goBack();
-  await expect(page).toHaveURL(/#\/search\?q=relay$/);
+  await expect(page).toHaveURL(/#\/search\?q=relay&place=channels(,|%2C)dms(,|%2C)jobs$/);
   const card = page.locator(`[data-result-card][data-hit-id="${id}"]`);
   await expect(card).toHaveAttribute("aria-current", "true");
   await expect(card.locator("[data-result-open]")).toBeFocused();

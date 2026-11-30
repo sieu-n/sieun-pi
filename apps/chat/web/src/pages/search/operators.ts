@@ -11,11 +11,12 @@ export type DateOperator = { kind: "after" | "before" | "on"; date: string };
 export type RangeOperator = { kind: "during"; after: string; before: string };
 /** `to:` and `with:` name an agent by its DM's id: `with:` is its DM, `to:` what you wrote there. */
 export type NamedOperator = { kind: "from" | "in" | "to" | "with"; id: string };
-/** `has:link`, `has:reaction`, `has:pin` and `is:saved` are marks; `is:thread` is the Threads place. */
-export type MarkOperator = { kind: "has"; has: SearchHas } | { kind: "is"; is: "thread" };
+/** `has:link`, `has:reaction`, `has:pin`, `is:pinned` and `is:saved` are the Has chip's marks. */
+export type MarkOperator = { kind: "has"; has: SearchHas };
 /** One typed filter, which lands in the one filter state that the chips show (filters.ts). */
 export type Operator = DateOperator | RangeOperator | NamedOperator | MarkOperator;
-export type OperatorKind = Operator["kind"];
+/** The words an operator is typed with; `is:` reads a mark, as `has:` does. */
+export type OperatorKind = Operator["kind"] | "is";
 
 /** The operator token being typed at the end of the text, such as `from:an`. */
 export type Prompt = { kind: OperatorKind; needle: string; start: number };
@@ -41,8 +42,8 @@ export function isDate(value: string): boolean {
 const addOne = <T>(list: readonly T[], one: T): readonly T[] => (list.includes(one) ? list : [...list, one]);
 
 /**
- * Applies a typed operator: `from:` and `has:` add to the ones already picked, `to:` adds you as the author, and `in:`, `with:`, the
- * dates and `is:thread` replace their value.
+ * Applies a typed operator: `from:` and `has:` add to the ones already picked, `to:` adds you as the author, and `in:`, `with:` and the
+ * dates replace their value.
  */
 export function withOperator(filters: Filters, operator: Operator): Filters {
   switch (operator.kind) {
@@ -62,18 +63,15 @@ export function withOperator(filters: Filters, operator: Operator): Filters {
       return { ...filters, after: operator.after, before: operator.before };
     case "has":
       return { ...filters, has: (["link", "reaction", "pin", "saved"] as const).filter(one => one === operator.has || filters.has.includes(one)) };
-    case "is":
-      return { ...filters, place: ["threads"] };
   }
 }
 
-/** The values `has:` and `is:` read, plural forms included; `is:thread` is a place and the rest are marks. */
+/** The values `has:` and `is:` read, plural forms included. */
 const MARK_WORDS: Readonly<Record<string, MarkOperator>> = {
   "has:link": { kind: "has", has: "link" }, "has:links": { kind: "has", has: "link" },
   "has:reaction": { kind: "has", has: "reaction" }, "has:reactions": { kind: "has", has: "reaction" },
   "has:pin": { kind: "has", has: "pin" }, "has:pins": { kind: "has", has: "pin" }, "is:pinned": { kind: "has", has: "pin" },
   "is:saved": { kind: "has", has: "saved" }, "has:saved": { kind: "has", has: "saved" },
-  "is:thread": { kind: "is", is: "thread" },
 };
 
 /** The choices a `has:` or `is:` prompt lists, as the value typed and what it keeps. */
@@ -84,7 +82,6 @@ export const MARK_CHOICES: Readonly<Record<"has" | "is", readonly { value: strin
     { value: "pin", detail: "Pinned messages" },
   ],
   is: [
-    { value: "thread", detail: "Replies in threads" },
     { value: "saved", detail: "Saved messages" },
   ],
 };
