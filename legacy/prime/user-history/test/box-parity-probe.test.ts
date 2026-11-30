@@ -1,7 +1,7 @@
 // Owner 10-18 (goal p1): the Box tools parity probe keeps each commit's patch-id by hash on the box, so its tip row stops timing out under load.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -158,4 +158,6 @@ exit 1
   assert.equal(crashed.port, "fail: nothing answers on 127.0.0.1:1");
   state("crawler-v3", "restarting 0 0001-01-01T00:00:00Z");
   assert.equal(read("box").port, "fail: nothing answers on 127.0.0.1:1", "a restarting container stays a fail");
+  rmSync(join(states, "crawler-v3"));
+  assert.deepEqual(heldOf(read("box").port).stopped, { "crawler-v3": "removed" }, "a stopped container someone removed stays held (11-29 cleanup)");
 });

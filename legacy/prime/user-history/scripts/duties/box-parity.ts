@@ -22,7 +22,8 @@ import { CHECKS, type Outcome, realDeps, runChecks } from "./skills-and-tools.ts
  *   and a Mac commit the Mac never pushed to origin (`mac_unpushed`) are listed and never counted. Rows with a `panel` probe run that Skills and tools check (skills-and-tools.ts) here, without its fixes; a fail
  *   whose detail the probe's `shared` regex matches comes from a service both hosts use, such as Google on Virev or an account in the box's
  *   pi-pool, which the Mac reads through ~/.config/pi-pool/remote.json, so it is no box gap. A box probe that fails only because compose services
- *   its `held` names exited with code 0, as the crawler did when a job stopped it under owner rule c230 on 11-20, is a `held` item and never counted.
+ *   its `held` names exited with code 0, as the crawler did when a job stopped it under owner rule c230 on 11-20, or have no container left, as after
+ *   a cleanup removed those stopped containers on 11-29, is a `held` item and never counted.
  * - `resource_limits_set`: memory, CPU, IO, task and priority settings on the box's systemd units, Docker containers and systemd manager files that
  *   no vendor file ships (owner rule c107: "remove all the bullshit i didn't explicitly asked for"), one per setting and unit name with its numbers
  *   folded, plus services whose main process runs at a nice level its unit does not set. A limit at or above the box's RAM limits nothing.
@@ -199,7 +200,8 @@ export function heldNote(mac: string | undefined, box: string | undefined): stri
   const { value, stopped } = JSON.parse(box.slice(5)) as Held;
   const why = shortfall(mac, value);
   if (!why) return "";
-  return `${why}, because ${Object.entries(stopped).map(([service, at]) => `${service} was stopped on purpose (exited 0 at ${at})`).join(" and ")}, so it is not counted`;
+  const stop = ([service, at]: [string, string]) => at === "removed" ? `${service} was stopped on purpose and its container removed` : `${service} was stopped on purpose (exited 0 at ${at})`;
+  return `${why}, because ${Object.entries(stopped).map(stop).join(" and ")}, so it is not counted`;
 }
 
 /** Each row's verdict from both hosts' probe values and the box's Skills and tools outcomes. */

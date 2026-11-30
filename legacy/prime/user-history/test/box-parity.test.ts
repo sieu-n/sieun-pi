@@ -108,6 +108,7 @@ test("judgeRows lists a box probe held by a compose service stopped on purpose (
   assert.equal(result.matched, 2);
   assert.equal(heldNote("absent", box.values.devstack![0]), "", "a Mac that lacks the tool asks nothing of the box");
   assert.equal(heldNote("ok", "fail: exit 1"), undefined);
+  assert.match(heldNote("ok", held("fail: exit 1: error: no such object", { "tiktok-signer": "removed" }))!, /tiktok-signer was stopped on purpose and its container removed/);
 });
 
 test("judgeRows takes a panel fail that the probe's shared regex matches as a match, and still counts any other fail", () => {

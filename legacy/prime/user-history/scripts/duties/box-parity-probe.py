@@ -484,11 +484,16 @@ def blobs(path, host):
 
 def compose_stopped(service):
     """The finish time of a compose service whose every container exited with code 0, which `docker compose stop` gives and a crash does not,
-    or None when it has no container, one runs, restarts or exited nonzero, or docker cannot be read."""
+    "removed" when it has no container left, or None when one runs, restarts or exited nonzero, or docker cannot be read.
+
+    A crash leaves its container, so only a `docker rm` or `compose rm` leaves none: on 11-29 at 11:33Z a cleanup on us-metal02 removed the
+    tiktok-signer, crawler-v3 and crawler-worker containers stopped under c230, and the next box parity run counted the signer row off."""
     done, text = run(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.service=" + service])
-    ids = text.split() if done is not None and done.returncode == 0 else []
-    if not ids:
+    if done is None or done.returncode != 0:
         return None
+    ids = text.split()
+    if not ids:
+        return "removed"
     done, text = run(["docker", "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.State.FinishedAt}}"] + ids)
     if done is None or done.returncode != 0:
         return None
@@ -502,7 +507,7 @@ def held(spec, value, text):
     """A box probe's failing value as "held:<json>" when only compose services someone stopped on purpose fail it, else the value unchanged.
 
     `held` names the compose services the probe depends on, and `down` is a regex whose first group names each service the probe's output
-    reads as down. Every such service, or every `held` service when `down` is unset, must be in `held` and exited with code 0. On 11-20 at
+    reads as down. Every such service, or every `held` service when `down` is unset, must be in `held` and exited with code 0 or removed. On 11-20 at
     11:31Z a job ran `docker compose stop tiktok-signer crawler-v3 crawler-worker` on us-metal02 under owner rule c230 ("NEVER EVER FUCKING
     RUN WITHOUT PROXY JUST STOP FOR NOW"), and every box parity run after it counted the crawler rows off.
     """
