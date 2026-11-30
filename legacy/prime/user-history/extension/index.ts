@@ -29,6 +29,7 @@ import { withMessageCheck } from "../src/message-limit-check.ts";
 import { movedReason, movedTo } from "../src/moved-copy.ts";
 import { endLoadWait, loadWaitNote } from "../src/load-wait.ts";
 import { recordPrompt } from "../src/prompt-capture.ts";
+import { shortCache, withShortCache } from "../src/cache-ttl.ts";
 import { onUpstreamPi } from "../src/pi-runtime.ts";
 import { SHARED_LEDGER_REFUSAL, sharedDataDir, sharedLedgerOnly } from "../src/shared-data-dir.ts";
 import { REQUIREMENT_STATUSES, type ChatAgent, type ThreadMessage } from "../src/shared/types.ts";
@@ -204,6 +205,10 @@ export default function historyExtension(pi: ExtensionAPI): void {
       const pinned = withPinnedFiles(payload, ctx.sessionManager.getBranch());
       if (pinned) payload = pinned;
     } catch { /* the files as Prime read them */ }
+    if (fiveMinuteCache && !piHarness) try {
+      const short = withShortCache(payload);
+      if (short) payload = short;
+    } catch { /* the TTL Prime set */ }
     try {
       void recordPrompt(dataDir(), { capturedAt: new Date().toISOString(), sessionId: ctx.sessionManager.getSessionId(),
         sessionFile: ctx.sessionManager.getSessionFile() ?? null, provider: ctx.model?.provider ?? "", model: ctx.model?.id ?? "", payload });
@@ -296,6 +301,8 @@ export default function historyExtension(pi: ExtensionAPI): void {
   let dutyJob = false;
   // A subagent at any depth whose top session is a chat or a root a chat started: it reads the corrections ledger like a job.
   let underChat = false;
+  // Set by findJob before the first request: this session's breakpoints go out with the 5 min TTL (src/cache-ttl.ts).
+  let fiveMinuteCache = false;
   /** The session id of the chat a root this session creates is filed under: the chat's own, or for a duty job the one its own entry holds. */
   const rootChatId = async (ctx: ExtensionContext): Promise<string | undefined> =>
     marked ? ctx.sessionManager.getSessionId() : dutyJob ? await jobs().chatIdOf(ctx.sessionManager.getSessionId()).catch(() => undefined) : undefined;
@@ -305,7 +312,8 @@ export default function historyExtension(pi: ExtensionAPI): void {
     const depth = depthOf(header);
     if (depth === 0 && pi.getFlag(OWNER_THREAD_FLAG) === true) return;
     const top = depth > 0 && header?.parentSession ? await topSession(header.parentSession) : null;
-    if (top) underChat = top.chat || await jobs().chatOf(top.id) !== undefined || (top.name !== "" && await jobs().chatOf(top.name) !== undefined);
+    const topDuty = top !== null && !top.chat && await jobs().chatOf(top.id) !== undefined;
+    if (top) underChat = top.chat || topDuty || (top.name !== "" && await jobs().chatOf(top.name) !== undefined);
     const parentChat = depth === 1 && top?.chat ? top.name : null;
     const root = depth === 0 && !marked;
     const name = root ? ctx.sessionManager.getSessionName()?.trim() : undefined;
@@ -314,6 +322,7 @@ export default function historyExtension(pi: ExtensionAPI): void {
     const registered = byId ?? (root && name ? await jobs().chatOf(name) : undefined);
     job = jobOf({ depth, marked, parentChat, registered });
     dutyJob = job !== null && byId !== undefined;
+    fiveMinuteCache = shortCache({ depth, dutyJob, top: top === null ? null : top.chat ? "chat" : topDuty ? "duty" : "other" });
     if (!job) return;
     const guideline = jobReplyGuideline(job, ctx.sessionManager.getSessionId());
     pi.registerTool({
