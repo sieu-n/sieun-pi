@@ -306,6 +306,9 @@ def discover(box: str, installs: list[str] | None = None) -> list[dict]:
     for plugins, runtime_name, label, source in ((HOME / ".claude/plugins/cache", "claude", "Claude Code plugin", "claude-plugin"),
                                                  (HOME / ".codex/plugins/cache", "codex", "Codex plugin", "codex-plugin")):
         for skills in sorted(plugins.glob("*/*/*/skills")) if plugins.is_dir() else []:
+            # A version folder that is a link, such as Codex's chrome/latest, is the folder it points at, not a second copy.
+            if skills.parent.is_symlink():
+                continue
             add(skills, find_skill_dirs(skills, depth=6), f"{label} {skills.parent.parent.name}", [runtime_name], source)
     for rel, runtime_name, how in USER_SKILL_DIRS:
         add(HOME / rel, find_skill_dirs(HOME / rel), how, [runtime_name], "user-dir")
