@@ -938,9 +938,10 @@ export type PromptKind = "work" | "comm" | "job";
 
 /**
  * One section of a prompt, as pi-host's builder names it (`PromptKey` in packages/pi-host/src/durable/prime-prompt.ts, plus `instructions`,
- * the role text). `message` marks the harness digest of a root conversation, which goes in as a message before each turn's input.
+ * the role text). `text` is the place of its text in the answer's `texts`. `message` marks the harness digest of a root conversation, which
+ * goes in as a message before each turn's input.
  */
-export interface PromptSection { key: string; text: string; source: string; message?: true }
+export interface PromptSection { key: string; text: number; source: string; message?: true }
 
 /**
  * `GET /api/agents/:id/prompt`: the prompt each kind of the agent's threads runs with, built by the pi-host code that runs them
@@ -953,6 +954,8 @@ export interface AgentPrompt {
   /** When the server first built this text; every call builds again, and one that made the same text answers with this time. */
   builtAt: Ms;
   kinds: { kind: PromptKind; thread: string; conversation: number; sections: PromptSection[] }[];
+  /** Each distinct section text once, since the kinds share most of their sections (agent-prompt.ts `sharedTexts`). */
+  texts: string[];
   skills: { name: string; description: string; path: string }[];
   away?: string;
 }
@@ -963,7 +966,7 @@ export type PromptSectionOutline = Omit<PromptSection, "text"> & { chars: number
  * `GET /api/agents/:id/prompt/outline`: the prompt answer without the sections' text, which the Prompt tab draws first and the Knowledge
  * tab reads for the skills. On 11-24 it was 3.9 KB as brotli for agent factory, against 63 KB for the whole answer.
  */
-export type AgentPromptOutline = Omit<AgentPrompt, "kinds"> & {
+export type AgentPromptOutline = Omit<AgentPrompt, "kinds" | "texts"> & {
   kinds: (Omit<AgentPrompt["kinds"][number], "sections"> & { sections: PromptSectionOutline[] })[];
   /** The answer an earlier build stored, sent while the builder starts; `?wait=1` brings the build it started. */
   pending?: true;

@@ -782,7 +782,11 @@ export const reads = {
   /** An agent's folder: its brief and every entry of its memory, which its config counts but does not send (API.md, Agent folder). */
   agentFolder: (id: AgentId) => read<AgentFolder>(`/api/agents/${enc(id)}/folder`),
   /** The prompt each kind of the agent's threads runs with and the skills it lists, built by the pi-host code that runs them (API.md, Agent prompt). */
-  agentPrompt: (id: AgentId) => read<AgentPrompt>(`/api/agents/${enc(id)}/prompt`),
+  agentPrompt: (id: AgentId): Read<AgentPrompt> => ({
+    path: `/api/agents/${enc(id)}/prompt`,
+    // Until 11-30 each section carried its own text, which a page load of that week may still keep.
+    fits: kept => Array.isArray((kept as AgentPrompt).texts),
+  }),
   /** The same without the sections' text, which the Prompt tab draws first and the Knowledge tab reads for the skills (API.md, Agent prompt). */
   agentPromptOutline: (id: AgentId): Read<AgentPromptOutline> => ({ path: `/api/agents/${enc(id)}/prompt/outline`, fed: [] }),
   /** An agent's For list, newest activity first; the counts cover the whole list whatever `status` picks (API.md, For <agent>). */

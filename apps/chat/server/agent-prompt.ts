@@ -176,12 +176,32 @@ const textOf = (answer: AgentPrompt): string => JSON.stringify({ ...answer, buil
 /** The store cache that keeps an agent's newest answer for the next server (store.ts `cache`). */
 const cacheName = (id: AgentId): string => `prompt-${id}`;
 
+/** A kind as the builder gives it, each section with its own text. */
+type BuiltKind = Omit<AgentPrompt["kinds"][number], "sections"> & { sections: (Omit<PromptSection, "text"> & { text: string })[] };
+
+/**
+ * The kinds with each distinct text once, in `texts`, and each section naming its place there. The kinds of one agent share most of
+ * their sections: on 11-30 the 19 agents' answers held 10.7 MB of section text, 5.7 MB of it distinct within its answer, and the CRM
+ * developer VP's was 669 KB, its 77 KB of repo rules twice and its 42 KB of context and 40 KB digest three times
+ * (~/work/p466-mac-memory/p466-fix-kept-answers/report.md). The page keeps every answer it read, in memory and in IndexedDB.
+ */
+export function sharedTexts(kinds: readonly BuiltKind[]): Pick<AgentPrompt, "kinds" | "texts"> {
+  const texts: string[] = [];
+  const places = new Map<string, number>();
+  const place = (text: string): number => places.get(text) ?? (places.set(text, texts.push(text) - 1), texts.length - 1);
+  return { kinds: kinds.map(kind => ({ ...kind, sections: kind.sections.map(section => ({ ...section, text: place(section.text) })) })), texts };
+}
+
 /** The agent's newest answer, from this server's builds or else the one an earlier server stored. */
 function storedPrompt(app: App, id: AgentId): AgentPrompt | undefined {
   let kept = newest.get(id);
   if (!kept) {
-    const answer = app.store.cache<AgentPrompt | null>(cacheName(id), null);
-    if (answer && Array.isArray(answer.kinds)) newest.set(id, (kept = { text: textOf(answer), answer }));
+    const stored = app.store.cache<AgentPrompt | (Omit<AgentPrompt, "kinds" | "texts"> & { kinds: BuiltKind[]; texts?: undefined }) | null>(cacheName(id), null);
+    if (stored && Array.isArray(stored.kinds)) {
+      // A server before 11-30 stored each section with its own text.
+      const answer: AgentPrompt = stored.texts ? stored : { ...stored, ...sharedTexts(stored.kinds) };
+      newest.set(id, (kept = { text: textOf(answer), answer }));
+    }
   }
   return kept?.answer;
 }
@@ -245,9 +265,9 @@ export async function agentPromptAnswer(app: App, id: AgentId): Promise<KeptJson
 }
 
 /** The answer without the sections' text (`AgentPromptOutline`), which fits one round trip where the whole answer took four or five. */
-export const promptOutline = (answer: AgentPrompt): AgentPromptOutline => ({
+export const promptOutline = ({ texts, ...answer }: AgentPrompt): AgentPromptOutline => ({
   ...answer,
-  kinds: answer.kinds.map(kind => ({ ...kind, sections: kind.sections.map(({ text, ...section }) => ({ ...section, chars: text.length })) })),
+  kinds: answer.kinds.map(kind => ({ ...kind, sections: kind.sections.map(({ text, ...section }) => ({ ...section, chars: texts[text]!.length })) })),
 });
 
 /**
@@ -278,7 +298,7 @@ async function build(app: App, id: AgentId): Promise<AgentPrompt> {
   const builtAt = Date.now();
   const box = app.routing?.boxOf(agent.thread);
   if (box && box !== app.config.box) {
-    return { agent: agent.id, builtBy: "", builtAt, kinds: [], skills: [], away: `Its threads run on ${box}, and this page builds prompts only for threads on ${app.config.box}.` };
+    return { agent: agent.id, builtBy: "", builtAt, kinds: [], texts: [], skills: [], away: `Its threads run on ${box}, and this page builds prompts only for threads on ${app.config.box}.` };
   }
   const durableDir = !app.config.fixture && app.config.durableIndex ? dirname(app.config.durableIndex) : join(app.config.dataDir, "durable");
   const at = (kind: PromptKind, thread: string, conversationId: number, ref: AgentRef | undefined): PromptChildRequest["conversations"][number] => {
@@ -309,10 +329,10 @@ async function build(app: App, id: AgentId): Promise<AgentPrompt> {
   const answer = await builderFor(tree).build({ agentDir: primeAgentDir(app), conversations });
   return {
     agent: agent.id, builtBy: tree, builtAt, skills: answer.skills,
-    kinds: answer.kinds.map((kind, index) => {
+    ...sharedTexts(answer.kinds.map((kind, index) => {
       const conversation = conversations[index]!;
-      const sections: PromptSection[] = kind.parts.map(part => (part.key === "harness" && conversation.conversationId === 1 ? { ...part, message: true as const } : part));
+      const sections = kind.parts.map(part => (part.key === "harness" && conversation.conversationId === 1 ? { ...part, message: true as const } : part));
       return { kind: kind.kind, thread: conversation.thread.id, conversation: conversation.conversationId, sections };
-    }),
+    })),
   };
 }

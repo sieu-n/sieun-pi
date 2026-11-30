@@ -8,7 +8,7 @@
    * one block per kind with its size and a copy button, and one folded row per section. It draws from the outline (GET .../prompt/outline,
    * 3.9 KB as brotli) and takes each section's text from the whole answer (63 to 94 KB), read behind it, or at once when he opens a row or
    * copies before it came. Both are kept (kept.svelte.ts), so an open draws the last build with its time at once, and the build the open
-   * asks for, 50 to 80 ms on the server, replaces it when its text changed.
+   * asks for, 50 to 80 ms on the server, replaces it when its text changed. The whole answer holds a text the kinds share once (`texts`).
    */
   /**
    * Only the agent's id, so the tab draws before the agent's config came: on a new server after a hand-over that read took 1.6 to 3.4 s on
@@ -21,10 +21,13 @@
   type Section = { key: string; source: string; chars: number; message?: true; text?: string };
   type Shown = Omit<AgentPromptOutline, "kinds"> & { kinds: (Omit<AgentPromptOutline["kinds"][number], "sections"> & { sections: Section[] })[] };
   /** The whole answer when it is of the outline's build or no outline came yet, else the outline. */
+  /** A kind's sections with their text, from the texts of the answer they came in. */
+  const withText = (sections: AgentPrompt["kinds"][number]["sections"], all: readonly string[]) => sections.map(section => ({ ...section, text: all[section.text] ?? "" }));
   const shown = $derived.by((): Shown | null => {
     const whole: AgentPrompt | null = texts.value, first = outline.value;
     if (whole && (!first || whole.builtAt === first.builtAt)) {
-      return { ...whole, kinds: whole.kinds.map(kind => ({ ...kind, sections: kind.sections.map(section => ({ ...section, chars: section.text.length })) })) };
+      const { texts: all, ...rest } = whole;
+      return { ...rest, kinds: whole.kinds.map(kind => ({ ...kind, sections: withText(kind.sections, all).map(section => ({ ...section, chars: section.text.length })) })) };
     }
     return first;
   });
@@ -41,10 +44,11 @@
     }, () => undefined);
   });
   /** The sections of a kind with their text, the whole answer read now when the one of the outline's build has not come. */
-  async function sectionsOf(kind: PromptKind): Promise<AgentPrompt["kinds"][number]["sections"] | undefined> {
+  async function sectionsOf(kind: PromptKind): Promise<ReturnType<typeof withText> | undefined> {
     const first = outline.value;
     if (!texts.value || (first && texts.value.builtAt !== first.builtAt)) await texts.read();
-    return texts.value?.kinds.find(k => k.kind === kind)?.sections;
+    const whole = texts.value, sections = whole?.kinds.find(k => k.kind === kind)?.sections;
+    return whole && sections ? withText(sections, whole.texts) : undefined;
   }
 
   const KINDS: Record<PromptKind, { title: string; note: string }> = {

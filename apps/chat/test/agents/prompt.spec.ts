@@ -6,7 +6,8 @@ interface Outline {
   kinds: { kind: "work" | "comm" | "job"; sections: { key: string; chars: number; message?: true }[] }[];
 }
 interface Prompt {
-  kinds: { kind: "work" | "comm" | "job"; sections: { key: string; text: string }[] }[];
+  kinds: { kind: "work" | "comm" | "job"; sections: { key: string; text: number }[] }[];
+  texts: string[];
 }
 
 /**
@@ -57,7 +58,7 @@ test("the Prompt tab shows each thread kind's whole prompt with its size, folded
   await work.locator(`li.section[data-key="${first.key}"]`).getByRole("button", { expanded: false }).click();
   // The whole answer is the newest build's, read with no new build (agent-prompt.ts `agentPromptAnswer`), so it holds the text the page reads.
   const texts = (await (await request.get(path)).json()) as Prompt;
-  await expect(work.locator(`li.section[data-key="${first.key}"] pre`)).toContainText(texts.kinds[0]!.sections[0]!.text.slice(0, 60));
+  await expect(work.locator(`li.section[data-key="${first.key}"] pre`)).toContainText(texts.texts[texts.kinds[0]!.sections[0]!.text]!.slice(0, 60));
   const digest = outline.kinds[0]!.sections.find((s) => s.key === "harness");
   if (digest?.message) {
     await expect(work.locator('p[data-group="turn"]')).toHaveText("Sent as a message before each turn's input");
