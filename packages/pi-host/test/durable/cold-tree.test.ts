@@ -2,13 +2,12 @@
  * A cold `durable_tree`: the first tree read of a thread file that is not open, which opens it (`backfill`) and builds a node per
  * conversation. On 11-23 a cold open plus tree of 72ba1ed2's 445 conversations held pi-host's loop 369 ms and then 424 ms in one go, because
  * both read each conversation's first entries and so its 88 KB `pi.system` prompt (~/work/pi-host-stalls/e-cold-tree/report.md). The read
- * must give the loop a turn between conversations, so a 10 ms timer never runs 100 ms late, and keep every node and field.
+ * must give the loop a turn between conversations, so it never holds the loop 100 ms, and keep every node and field.
  */
 import { strict as assert } from "node:assert";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
-import { performance } from "node:perf_hooks";
 import { after, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxProvider } from "@earendil-works/pi-ai";
@@ -17,7 +16,7 @@ import { ROOT_CONVERSATION_ID, type ConversationId, type EntryId, type Harness }
 import { DeliverTask, RlmChildDoc } from "../../src/durable/children.ts";
 import { jobTitle } from "../../src/durable/job-title.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
-import type { TreeNode } from "../../src/durable/index.ts";
+import { loopHold } from "../loop-hold.ts";
 import { MODEL } from "./crash-scenario.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "pi-host-cold-tree-"));
@@ -26,7 +25,7 @@ process.env.PI_OFFLINE = "1";
 process.env.PI_TELEMETRY = "0";
 
 const JOBS = 450;
-/** The bound the stall goal sets for a cheap command during a read is 300 ms; a 10 ms timer here may run at most 100 ms late. */
+/** The bound the stall goal sets for a cheap command during a read is 300 ms; a 10 ms timer here may run at most 100 ms late, the thread's wait for a CPU left out. */
 const LATE_MS = 100;
 /** A job's system prompt, as long as the 88 KB `pi.system` entry of every job on 11-23. */
 const SYSTEM = { kind: "pi.system", model: [{ role: "system", content: "You are a job. ".repeat(6_000) }] } as never;
@@ -73,36 +72,17 @@ async function addJobs(harness: Harness, thread: string): Promise<{ id: number; 
   return [...jobs, { id: fork.id, name: jobTitle(task(0)), createdAt: at(0) }];
 }
 
-/** A tree read with how late a 10 ms timer ran while it went. */
-async function timedTree(thread: string): Promise<{ nodes: TreeNode[]; lateMs: number; ms: number }> {
-  let lateMs = 0;
-  let last = performance.now();
-  const timer = setInterval(() => {
-    const now = performance.now();
-    lateMs = Math.max(lateMs, now - last - 10);
-    last = now;
-  }, 10);
-  const start = performance.now();
-  try {
-    const nodes = await threads.tree(thread);
-    lateMs = Math.max(lateMs, performance.now() - last - 10);
-    return { nodes, lateMs, ms: performance.now() - start };
-  } finally {
-    clearInterval(timer);
-  }
-}
-
 test("a cold tree of 450 jobs opens the file and builds every node, and never holds the loop 100 ms", { timeout: 300_000 }, async () => {
   const work = await threads.create({ name: "work" });
   const jobs = await addJobs(await harnessOf(work.id), work.id);
   const warm = await threads.tree(work.id);
   await threads.closeThread(work.id, "test");
 
-  const cold = await timedTree(work.id);
-  console.log(`cold tree: ${cold.nodes.length} nodes in ${Math.round(cold.ms)} ms, the timer ran at most ${Math.round(cold.lateMs)} ms late`);
-  assert.deepEqual(cold.nodes, warm, "a cold read gives the tree an open file gave");
-  assert.equal(cold.nodes.length, JOBS + 2);
-  const byId = new Map(cold.nodes.map(node => [node.id, node]));
+  const { value: nodes, heldMs, lateMs, ms } = await loopHold(() => threads.tree(work.id));
+  console.log(`cold tree: ${nodes.length} nodes in ${Math.round(ms)} ms; it held the loop at most ${Math.round(heldMs)} ms, and a 10 ms timer ran at most ${Math.round(lateMs)} ms late at load ${loadavg()[0]!.toFixed(0)}`);
+  assert.deepEqual(nodes, warm, "a cold read gives the tree an open file gave");
+  assert.equal(nodes.length, JOBS + 2);
+  const byId = new Map(nodes.map(node => [node.id, node]));
   assert.equal(byId.get(ROOT_CONVERSATION_ID)?.name, "work");
   for (const job of jobs) {
     const node = byId.get(job.id);
@@ -111,5 +91,5 @@ test("a cold tree of 450 jobs opens the file and builds every node, and never ho
     assert.equal(node.createdAt, job.createdAt, `job ${job.id}'s time`);
     assert.equal(node.status, "idle");
   }
-  assert.ok(cold.lateMs < LATE_MS, `a 10 ms timer ran ${Math.round(cold.lateMs)} ms late while a cold tree built ${cold.nodes.length} nodes`);
+  assert.ok(heldMs < LATE_MS, `a cold tree of ${nodes.length} nodes held the loop ${Math.round(heldMs)} ms (a 10 ms timer ran ${Math.round(lateMs)} ms late)`);
 });
