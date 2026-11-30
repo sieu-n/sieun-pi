@@ -256,6 +256,27 @@ test("the helper reads each metric from the owner's lines, falls back to the ser
   assert.match(out.flagged[4]!.excerpt, /from browsers on the box, such as job walks.*no line carries the network time yet/);
 });
 
+test("the idle page light reads the server's count of what it sent every page, red over its target and amber while the server is new or did not answer", () => {
+  const dir = tempDir();
+  mkdirSync(join(dir, "requests"));
+  const now = Date.UTC(2026, 10, 30, 6);
+  const rate = (minutes: number, kbPerMin: number) => ({ minutes, events: minutes * 900, kb: minutes * kbPerMin, eventsPerMin: 900, kbPerMin });
+  const report = (minutes: number, kbPerMin: number) => ({ total: rate(minutes, kbPerMin), recent: rate(Math.min(minutes, 10), kbPerMin), byType: [{ type: "jobs", events: 18 * minutes, kb: 1720 * minutes }, { type: "status", events: 7103 * minutes, kb: 639 * minutes }] });
+  const lightOf = (pageEvents?: ReturnType<typeof report> | null) => apiSpeed(dir, now, 3600_000, [], [], pageEvents).lights.find(l => l.label === "idle page KB a minute");
+
+  assert.equal(lightOf(), undefined, "a replay of a stored run reads no live server");
+  assert.deepEqual(lightOf(report(60, 1000)), { label: "idle page KB a minute", value: "1,000 KB", target: "at most 1,600 KB", color: "green" });
+  assert.deepEqual(lightOf(report(4, 9000)), { label: "idle page KB a minute", value: "not measured", target: "at most 1,600 KB", color: "amber" }, "a server's first minutes send each page its rows again");
+  assert.deepEqual(lightOf(null), { label: "idle page KB a minute", value: "not measured", target: "at most 1,600 KB", color: "amber" });
+
+  const out = apiSpeed(dir, now, 3600_000, [], [], report(60, 3350));
+  assert.deepEqual(out.lights.at(-1), { label: "idle page KB a minute", value: "3,350 KB", target: "at most 1,600 KB", color: "red" });
+  assert.equal(out.metrics.idle_page_events_per_min, 900);
+  assert.equal(out.flagged.find(row => row.kind === "idle_page_events")?.excerpt,
+    "the server sent every open page 3350 KB and 900 events a minute over its 60 minutes, a page that watches no room too; by type since the start: jobs 103200 KB in 1080 events, status 38340 KB in 426180 events");
+  assert.equal(apiSpeed(dir, now, 3600_000, [], [], report(60, 1000)).flagged.some(row => row.kind === "idle_page_events"), false);
+});
+
 test("a read ahead of any view counts in no speed, and a refresh behind a page the screen already showed counts as a 0 ms wait", async () => {
   const dir = tempDir();
   mkdirSync(join(dir, "requests"));

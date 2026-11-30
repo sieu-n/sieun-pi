@@ -22,6 +22,8 @@
  * a 3.9 s search made a concurrent replies call take 2.17 s while its handler took 0.01 s. `metricSources` in the output names each
  * number's lines, their count and their first and last time. Sends have no light of their own, since the headline holds them; send_p90_ms
  * stays in the output, and on 11-05 the server's send p90 was 14.9 ms over 525 sends in 24 h.
+ * The helper also reads GET /api/debug/events, the server's count of the events and JSON text it sent every open page since its start
+ * (server/page-events.ts), as the light "idle page KB a minute": what a page that watches no room gets and must parse.
  * The duty's definition is api-speed.duty.json beside this file: its name, text and helper line. From apps/chat, this sets the live duty to it:
  *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat scripts/duties/api-speed.duty.json)}" http://127.0.0.1:5184/api/agents/ag_agent-factory/duties
  * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/api-speed.ts [--data-dir <dir>] [--hours 24] [--server http://127.0.0.1:5184] [--now <ISO time>]
@@ -35,6 +37,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import type { PageEventsReport } from "../../server/page-events.ts";
 import type { RequestTiming } from "../../server/request-log.ts";
 import { parseStarts, RESTART_WINDOW_MS, restartHits } from "../restart-walk-hits.ts";
 import type { Item } from "../../web/src/lib/api/types.ts";
@@ -429,8 +432,11 @@ const SLOW_CALL_ROWS = 5;
  * Important Limits). He chose to keep the full ⌘K results at about 235 ms from Korea ("Keep about 235 ms, since first matches already show
  * at once", 11-20, msg mwodh95a), and 260 ms is the top of the 228 to 260 ms measured at 200 ms latency. 200 ms for a thread open is the
  * agent factory brief's of 11-03, and no call of his may fail.
+ * A page that watched nothing got 3,350 KB of events a minute on live :5184 at 04:50 KST 11-30, 1,720 KB of it `jobs` events no page read
+ * and 630 KB a status it held; with the `jobs` event gone it got 1,543 KB a minute at 14:50 KST, 30 KB of it such statuses
+ * (~/work/p466-mac-memory/socket-events/before-kinds-1.txt, estimate.jsonl). 1,600 KB is that, so either of the two coming back reads red.
  */
-export const TARGETS = { slowestMs: 1000, searchMs: 260, threadOpenMs: 200, failedSends: 0 };
+export const TARGETS = { slowestMs: 1000, searchMs: 260, threadOpenMs: 200, failedSends: 0, idlePageKbPerMin: 1600 };
 
 /**
  * The owner's own waits of SLOW_CALL_MS or more in the window that the p90 of their route does not show: the slowest of each route, with
@@ -449,6 +455,22 @@ export function slowCalls(timings: readonly RequestTiming[], p90Of: (route: stri
 }
 
 /**
+ * The server's count of what it sent every open page, or null when the read failed. Each of the helper's own reads of the server is one
+ * call on the box.
+ */
+export async function readPageEvents(base: string): Promise<PageEventsReport | null> {
+  try {
+    const res = await fetch(new URL("/api/debug/events", base));
+    return res.ok ? await res.json() as PageEventsReport : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The fewest minutes a server has run for its count to say a rate: a new server sends each page its rows again in its first minute. */
+const PAGE_EVENTS_MINUTES = 10;
+
+/**
  * `restarts` are the service's restart and hand-over times (readRestarts). The owner's tailnet calls that failed within 20 s of one count in
  * failed_sends_24h beside his Not delivered sends, each as a restart_hit row: on 11-22 his page logged 152 failed calls within 20 s of a
  * restart, across 32 of 94 restarts, mostly GET /api/later ('TypeError: Load failed'), and no metric counted them.
@@ -456,8 +478,10 @@ export function slowCalls(timings: readonly RequestTiming[], p90Of: (route: stri
 /**
  * The helper's output; `n` is the count of request log lines it read in the window. The lights are his slowest route's p90 (the headline),
  * the ⌘K search p90, the thread open p90 and his failed calls; a speed with no call, estimate or probe to read is amber.
+ * With `pageEvents`, the answer of GET /api/debug/events or null when it did not read, a fifth light gives the JSON text a minute the
+ * server sent every open page since its start, amber while the server is under PAGE_EVENTS_MINUTES old; a replay passes none.
  */
-export function apiSpeed(dir: string, now: number, windowMs: number, probes: readonly Probe[] = [], restarts: readonly number[] = []) {
+export function apiSpeed(dir: string, now: number, windowMs: number, probes: readonly Probe[] = [], restarts: readonly number[] = [], pageEvents?: PageEventsReport | null) {
   const all = readTimings(dir, now, Math.max(windowMs, LOOKBACK_MS));
   const timings = all.filter(t => t.at >= now - windowMs);
   const before = ownBefore(all, now - windowMs);
@@ -485,6 +509,11 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
   if (messages || replies) metrics.thread_open_p90_ms = Math.max(messages?.p90 ?? 0, replies?.p90 ?? 0);
   if (send) metrics.send_p90_ms = send.p90;
   metrics.failed_sends_24h = owners.length + hits.length;
+  const sent = pageEvents?.total;
+  if (sent) {
+    metrics.idle_page_kb_per_min = sent.kbPerMin;
+    metrics.idle_page_events_per_min = sent.eventsPerMin;
+  }
   const late = timings.filter(t => t.src === "server" && (t.late ?? 0) > 0);
   /** The server line the route's slowest wait of the owner's began behind, when a loop stall explains at least half of it. */
   const frozenOn = (route: string): RequestTiming | undefined => {
@@ -498,6 +527,7 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
       light("⌘K search p90", metrics.search_p90_ms, "<=", TARGETS.searchMs, " ms"),
       light("thread open p90", metrics.thread_open_p90_ms, "<=", TARGETS.threadOpenMs, " ms"),
       light("failed sends", metrics.failed_sends_24h, "<=", TARGETS.failedSends),
+      ...(pageEvents === undefined ? [] : [light("idle page KB a minute", metrics.idle_page_kb_per_min, "<=", TARGETS.idlePageKbPerMin, " KB", sent && sent.minutes >= PAGE_EVENTS_MINUTES ? sent.events : 0)]),
     ],
     n: timings.length,
     metrics,
@@ -514,6 +544,11 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
         kind: "restart_hit", sig: `restart:${t.m} ${t.r}:${t.s}`,
         excerpt: `${new Date(t.at).toISOString()} ${t.m} ${t.p} ${t.s ? `answered ${t.s}` : "never reached the server"} on the owner's page, logged ${Math.round((t.at - restart) / 100) / 10} s after the apps/chat restart or hand-over at ${new Date(restart).toISOString()}: ${t.err ?? "no reason logged"}`,
       })),
+      ...(pageEvents && sent && sent.minutes >= PAGE_EVENTS_MINUTES && sent.kbPerMin > TARGETS.idlePageKbPerMin ? [{
+        kind: "idle_page_events", sig: "idle_page_events",
+        excerpt: `the server sent every open page ${sent.kbPerMin} KB and ${sent.eventsPerMin} events a minute over its ${sent.minutes} minutes, a page that watches no room too; by type since the start: ${
+          pageEvents.byType.slice(0, 5).map(row => `${row.type} ${row.kb} KB in ${row.events} events`).join(", ")}`,
+      }] : []),
       ...probes.flatMap(p => ("error" in p ? [{ kind: "probe_failed", sig: `probe:${p.route}`, excerpt: `${p.route} has no value: a probe from the box at ${new Date(p.at).toISOString()} failed: ${p.error}` }] : [])),
       ...slowest.map(o => ({ kind: "slow_api", sig: `${o.speed.src}:${o.route}`, excerpt: slowExcerpt(o, frozenOn(o.route)) })),
       ...slowCalls(timings, route => speedOf(route)?.p90).map(({ line: t, count }) => ({ line: t, count, frozen: frozenBehind(t, late) })).map(({ line: t, count, frozen }) => ({
@@ -542,7 +577,8 @@ if (isMain(import.meta.url)) {
   const all = readTimings(dir, now, Math.max(windowMs, LOOKBACK_MS));
   const timings = all.filter(t => t.at >= now - windowMs);
   const probes = values.now ? [] : await probeRoutes(base, unmeasured(routeSpeeds(timings), ownBefore(all, now - windowMs)), timings);
-  const json = JSON.stringify(apiSpeed(dir, now, windowMs, probes, readRestarts(now - windowMs - RESTART_WINDOW_MS)), null, 1);
+  const pageEvents = values.now ? undefined : await readPageEvents(base);
+  const json = JSON.stringify(apiSpeed(dir, now, windowMs, probes, readRestarts(now - windowMs - RESTART_WINDOW_MS), pageEvents), null, 1);
   if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
   else process.stdout.write(`${json}\n`);
 }
