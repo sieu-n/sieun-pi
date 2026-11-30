@@ -36,6 +36,7 @@
  */
 import type { Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
+import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import {
   defineExtension, GenerationTask, hook, ROOT_CONVERSATION_ID, ToolTask, type ContextView, type ConversationId, type EntryRecord, type Extension, type Harness, type ToolExecutionApi,
   type ToolRegistration,
@@ -169,17 +170,54 @@ function fromPrime(message: { role: string; customType?: unknown }): Message {
 }
 
 /**
- * The model's view with Prime's turn wrappers: `[message id: ...]` after each owner message (`withMessageIds`, with the id alone as a room
- * reads it, `roomIdNote`) and the `[not from the owner: ...]` note after each wake (`withWakeNotes`), the order Prime's context hook applies
- * them in. Each note depends only on its own message, so the cached prefix holds. Without a view of the entries, every user message counts
- * as the owner's.
+ * The line after an input the owner did not send, in a thread whose tool list has tell_owner. It names the four `why` values tell_owner's own
+ * text defines and its guard asks for there. Prime's note (`WAKE_NOTE`, 119 words) was written for the Prime chat page, and two of its lines
+ * are wrong in a room: "or a few words on what you changed", where the role text ends every turn with no text, and "His page shows only your
+ * first sentence", a page no room has.
+ *
+ * In the 14 days to 20:30Z 11-29, 1,446 turns of 89 comm threads started with such an input. 166 of them called tell_owner, 273 of the 274 calls set
+ * one of the four values with `about`, and 9 calls broke a rule of the note (an update, no why, news he had, work still going), each stopped
+ * by the guard. 77% of those turns ended with text, against 73% of the owner's turns, which get no note. Counts:
+ * `python3 ~/work/p467-wrappers/measure_comm.py`.
+ */
+export const ROOM_WAKE_NOTE = "[not from the owner: call tell_owner only with why done, answer, decision or blocker, and about set. End the turn with no text.]";
+
+/**
+ * An input stamped before this time keeps Prime's note in every thread, so a context that was sent before this code ran keeps its bytes and
+ * its cached prefix (c41). The notes are added at each request, so a new text on stored inputs would make the next request of every warm
+ * thread write its context again from the first such input: 2.34 M tokens and $19.43 over the 24 threads warm on us-metal02 at 00:46Z 11-30
+ * (`python3 ~/work/p467-wrappers/cutover_cost.py`). An earlier input leaves with its context's next compaction. Delete this constant and
+ * the branch that reads it once no thread's context holds an input from before it.
+ */
+export const ROOM_WAKE_NOTE_FROM = Date.UTC(2026, 10, 30, 3, 0);
+
+type Shaped = { role: string; content?: unknown; timestamp?: unknown };
+
+/**
+ * A wake's note in a durable thread. `plain` is the message before Prime's `withWakeNotes` and `noted` after it, which is the same object
+ * unless the message is a wake. A wake from before `ROOM_WAKE_NOTE_FROM` keeps Prime's note. A later one gets `ROOM_WAKE_NOTE` when the
+ * thread can call tell_owner and no note when it cannot, such as a work thread's root.
+ */
+function wakeNote<M extends Shaped>(plain: M, noted: M, speaks: boolean): M {
+  if (noted === plain || (typeof plain.timestamp === "number" && plain.timestamp < ROOM_WAKE_NOTE_FROM)) return noted;
+  if (!speaks) return plain;
+  const note = { type: "text", text: ROOM_WAKE_NOTE };
+  return { ...plain, content: typeof plain.content === "string" ? [{ type: "text", text: plain.content }, note] : [...plain.content as unknown[], note] };
+}
+
+/**
+ * The model's view with the turn wrappers: `[message id: ...]` after each owner message (Prime's `withMessageIds`, with the id alone as a room
+ * reads it, `roomIdNote`) and a `[not from the owner: ...]` note after each wake Prime's `withWakeNotes` finds (`wakeNote`), the order Prime's
+ * context hook applies them in. Whether the thread can call tell_owner is read from the tool list the messages carry. Each note depends only on
+ * its own message and that list, so the cached prefix holds. Without a view of the entries, every user message counts as the owner's.
  */
 export function withTurnWrappers(messages: readonly Message[], view: ContextView | undefined): Message[] {
   const by = view ? origins(view) : new Map<string, Origin>();
-  const shaped = messages.map(message => toPrime(message, by.get(keyOf(message))));
-  let out = withMessageIds(shaped as never[]) ?? shaped;
-  out = withWakeNotes(out as never[]) ?? out;
-  return (out as { role: string }[]).map(fromPrime).map(roomIds);
+  const shaped: Shaped[] = messages.map(message => toPrime(message, by.get(keyOf(message))));
+  const owned: Shaped[] = withMessageIds(shaped) ?? shaped;
+  const speaks = getCurrentTools(messages as never).some(tool => tool.name === TELL_OWNER_TOOL);
+  const woken = (withWakeNotes(owned) ?? owned).map((noted, index) => wakeNote(owned[index]!, noted, speaks));
+  return woken.map(fromPrime).map(roomIds);
 }
 
 /** A user message with each Prime message id note as a room's (`roomIdNote`). */

@@ -161,13 +161,15 @@ A host without the chat extension (`PI_HOST_PRIME_CHAT=0`, or a failed load, whi
 ### Turn wrappers
 
 The extension's context hook runs as a pi-durable `beforeRequest` hook of the root conversation, with Prime's own `withMessageIds` and `withWakeNotes`, in that order.
-The hook reads the conversation's entries to tell who sent each input: a `pi.user` entry and an `agent.message` from `owner` are the owner's and get `[message id: <id>]`, Prime's note without its rule on when to set reply_to, which the room role text gives (`roomIdNote` in `room-post.ts`); any other `agent.message` (a check-in, a wake, a duty report, another agent, a channel post by an agent) is Prime's `agent_message` and gets the `[not from the owner: ...]` note.
-The notes go only into the request; the entries keep the raw text, and each note depends only on its message, so the cached prefix holds.
+The hook reads the conversation's entries to tell who sent each input: a `pi.user` entry and an `agent.message` from `owner` are the owner's and get `[message id: <id>]`, Prime's note without its rule on when to set reply_to, which the room role text gives (`roomIdNote` in `room-post.ts`); any other `agent.message` (a check-in, a wake, a duty report, another agent, a channel post by an agent) is Prime's `agent_message`, a wake.
+A wake gets the one-line `ROOM_WAKE_NOTE` of `prime-chat.ts` when the thread's tool list has tell_owner, and no note when it has none, as in a work thread's root.
+A wake stamped before `ROOM_WAKE_NOTE_FROM` (03:00Z 11-30) keeps Prime's 119-word note in every thread, so a context sent before the change keeps its bytes.
+The notes go only into the request; the entries keep the raw text, and each note depends only on its message and the tool list, so the cached prefix holds.
 
 | Wrapper | Source | pi now |
 |---|---|---|
 | `[message id: ...]` | `withMessageIds` (chat-guard.ts) | identical, on each owner input |
-| `[not from the owner: ...]` | `withWakeNotes` (chat-guard.ts) | identical, on each input from anyone else |
+| `[not from the owner: ...]` | `withWakeNotes` (chat-guard.ts) finds the wakes | one line of 23 words for a room (`ROOM_WAKE_NOTE`), only where the thread has tell_owner; Prime's text on inputs from before 03:00Z 11-30 |
 | `[corrections]` | `deliverCorrections` (correction-delivery.ts) | not added again: `prime-prompt.ts` sends the same `ledgerPrompt` text as the pinned `corrections` section |
 | `[correction check]` | the legacy chat server (`chats.ts` `correctionStep`), not the extension | missing; apps/chat would have to send it |
 
@@ -321,7 +323,7 @@ Its brief is the chat brief with the shape rules of the tell_owner line left out
 
 1. The extension registers a Prime chat's five tools, and their promptGuidelines are the lines `prime-prompt.ts` renders as `guidance`.
 2. A thread offers them after `read, write, edit, bash, subagent, send_message`, each equal to the definition the extension registered.
-3. An owner input reaches the model with `messageIdNote(<its time>)` and a check-in with `WAKE_NOTE`, while the entries keep the raw text.
+3. An owner input reaches the model with its `[message id: <id>]` and a check-in with the wake note of its time and tool list, while the entries keep the raw text.
 4. `tell_owner` answers `told the owner` on the owner's turn, refuses a call with no `why` on a check-in, and holds an `update` there.
 5. `chat_board` posts the ops to apps/chat as the agent and returns Prime's summary and open-plan lines.
 6. `correction_add` writes `corrections.json` in the shared dir with the thread as the chat.

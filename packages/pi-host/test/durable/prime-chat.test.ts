@@ -1,7 +1,8 @@
 /**
  * Prime's chat extension in a durable thread (`prime-chat.ts` through `pi-extensions.ts`): the root conversation offers `tell_owner`,
  * `chat_board`, `correction_add`, `search_history` and `poteto_mode` with the definitions the user-history extension itself registers,
- * an owner input reaches the model with Prime's `[message id: ...]` and another sender's with Prime's `[not from the owner: ...]` while the
+ * an owner input reaches the model with its `[message id: ...]` and another sender's with a one-line `[not from the owner: ...]` only where
+ * the thread's tool list has tell_owner, an input from before the cut-over keeps Prime's note byte for byte, while the
  * stored entries keep the raw text, tell_owner's guard holds a message on a turn the owner did not start, chat_board reads and writes the
  * new chat's board through its HTTP API, correction_add writes the shared ledger, and a job's child conversation gets only the read-only
  * history tools of `thread-reads.ts` (`search_history`, `read_post`, `search_messages`), with the root's definitions. In a
@@ -25,7 +26,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { TELL_OWNER_DESCRIPTION, TELL_OWNER_PARAMETERS, WAKE_NOTE } from "../../../../legacy/prime/user-history/src/chat-guard.ts";
 import { messageIdNote, TELL_OWNER_HELD } from "../../../../legacy/prime/user-history/src/shared/chat-feed.ts";
 import type { ThreadMessage } from "../../../../legacy/prime/user-history/src/shared/types.ts";
-import { AGENT_REF_DOC } from "../../src/durable/agent-profile.ts";
+import { AGENT_REF_DOC, applyAgentRole } from "../../src/durable/agent-profile.ts";
 import { ChatApp } from "../../src/durable/chat-app.ts";
 import { CommHandedDoc } from "../../src/durable/comm.ts";
 import { UNPOSTED_REPLY, unpostedReply, unpostedReplyNote, unpostedReplyRequest } from "../../src/durable/comm-reply.ts";
@@ -36,7 +37,7 @@ import { LIST_FOR_ME_TOOL, MARK_MESSAGE_TOOL } from "../../src/durable/for-me.ts
 import { LIST_SAVED_TOOL, REMIND_ME_TOOL, SAVE_MESSAGE_TOOL } from "../../src/durable/later.ts";
 import { READ_POST_TOOL } from "../../src/durable/read-post.ts";
 import { SEARCH_MESSAGES_TOOL } from "../../src/durable/search-messages.ts";
-import { loadPrimeChat, PRIME_CHAT_TOOLS, withTurnWrappers, type ChatThread, type PrimeChat } from "../../src/durable/prime-chat.ts";
+import { loadPrimeChat, PRIME_CHAT_TOOLS, ROOM_WAKE_NOTE, ROOM_WAKE_NOTE_FROM, withTurnWrappers, type ChatThread, type PrimeChat } from "../../src/durable/prime-chat.ts";
 import { guidelines, WRITING_SKILL } from "../../src/durable/prime-prompt.ts";
 import { ChatDoc } from "../../src/durable/chat-doc.ts";
 import { threadRegistry } from "../../src/durable/registry.ts";
@@ -166,7 +167,7 @@ test("a durable chat thread offers the extension's tools with its exact definiti
   }
 });
 
-test("an owner input reaches the model with Prime's message id, another sender's with the wake note, and the entries keep the raw text", async () => {
+test("an owner input reaches the model with its message id, another sender's with a note where the thread has tell_owner, and the entries keep the raw text", async () => {
   const seen: Message[] = [];
   const { harness, root } = await open("wrappers", ({ messages }) => {
     seen.push(lastUser(messages)!);
@@ -180,13 +181,15 @@ test("an owner input reaches the model with Prime's message id, another sender's
   assert.equal(textOf(owner.content), "How is the relay?");
   assert.deepEqual((seen[0]!.content as { text: string }[]).map(part => part.text), ["How is the relay?", roomIdNote(messageIdNote(owner.timestamp))]);
   assert.match(roomIdNote(messageIdNote(owner.timestamp)), /^\[message id: [0-9a-z]+\]$/, "a room's id note is the id alone, with no rule on when to reply_to it");
-  assert.deepEqual((seen[1]!.content as { text: string }[]).map(part => part.text), ["Check-in: read the board.", WAKE_NOTE]);
+  // This thread's tool list has tell_owner. The input is stamped by the clock, so it reads Prime's note until the cut-over and the room's after.
+  const stamped = (seen[1] as Message & { timestamp: number }).timestamp;
+  assert.deepEqual((seen[1]!.content as { text: string }[]).map(part => part.text), ["Check-in: read the board.", stamped < ROOM_WAKE_NOTE_FROM ? WAKE_NOTE : ROOM_WAKE_NOTE]);
   assert.equal(seen[1]!.role, "user");
   const stored = entries.find(entry => entry.kind === "agent.message")!.model![0] as Message;
   assert.equal(textOf(stored.content), "Check-in: read the board.");
 });
 
-test("an imported Prime message keeps its custom type, so only Prime's wake types get the note, and a summary gets no message id", () => {
+test("an imported Prime message keeps its custom type, so only Prime's wake types get the note, Prime's own before the cut-over, and a summary gets no message id", () => {
   const user = (text: string, at: number) => ({ role: "user" as const, content: [{ type: "text" as const, text }], timestamp: at });
   const rows: [string, unknown, ReturnType<typeof user>][] = [
     ["prime.custom", { customType: "heartbeat_prompt", display: true }, user("Heartbeat: check the relay.", 1)],
@@ -198,6 +201,94 @@ test("an imported Prime message keeps its custom type, so only Prime's wake type
     messages: rows.map(([, , message]) => message) } as unknown as ContextView;
   const out = withTurnWrappers(view.messages, view).map(message => (message.content as { text: string }[]).map(part => part.text));
   assert.deepEqual(out, [["Heartbeat: check the relay.", WAKE_NOTE], ["Your task: count to three."], ["The conversation history before this point was compacted."], ["And now?", roomIdNote(messageIdNote(4))]]);
+});
+
+type Row = readonly [kind: string, data: unknown, message: Message];
+const userAt = (text: string, at: number): Message => ({ role: "user", content: [{ type: "text", text }], timestamp: at });
+const withPart = (message: Message, text: string): Message => ({ ...message, content: [...message.content as { type: "text"; text: string }[], { type: "text", text }] } as Message);
+/** A context view over hand-made rows, as `withTurnWrappers` reads one. */
+const viewOf = (rows: readonly Row[]): ContextView => ({ head: undefined, entries: rows.map(([kind, data], index) => ({ id: index + 1, conversationId: 1, kind, data })),
+  contributions: rows.map(([, , message]) => [message]), messages: rows.map(([, , message]) => message) }) as unknown as ContextView;
+const partsOf = (messages: readonly Message[]) => messages.filter(message => message.role === "user").map(message => (message.content as { text: string }[]).map(part => part.text));
+/** A leading system message that lists `names` as the thread's tools. */
+const toolList = (...names: string[]): Message => ({ role: "system", content: "", timestamp: 0,
+  toolsAdded: names.map(name => ({ name, description: name, parameters: { type: "object", properties: {} } })) }) as unknown as Message;
+
+test("the room's note is one line that names tell_owner's four why values and holds neither of the two lines that were wrong in a room", () => {
+  assert.ok(ROOM_WAKE_NOTE.startsWith("[not from the owner: ") && ROOM_WAKE_NOTE.endsWith("]") && !ROOM_WAKE_NOTE.includes("\n"));
+  assert.match(ROOM_WAKE_NOTE, /tell_owner only with why done, answer, decision or blocker, and about set\. End the turn with no text\./);
+  // Prime's note allowed "a few words on what you changed", where the role text ends every turn with no text, and described the Prime chat page.
+  assert.match(WAKE_NOTE, /or a few words on what you changed[\s\S]*His page shows only your first sentence/);
+  assert.doesNotMatch(ROOM_WAKE_NOTE, /a few words|His page|first sentence|base prompt/);
+  const words = (text: string) => text.split(/\s+/).length;
+  assert.equal(words(WAKE_NOTE), 119);
+  assert.equal(words(ROOM_WAKE_NOTE), 23);
+});
+
+test("after the cut-over, another sender's input gets no note in a thread with no tell_owner, a work thread's root, and the one-line note in a thread with it", async () => {
+  // The system messages of a real request carry the thread's tool list: a work thread's role takes tell_owner away, a comm thread's and a plain thread's keep it.
+  const systemOf = async (name: string, ref?: Parameters<typeof applyAgentRole>[1]) => {
+    let system: Message[] = [];
+    const { harness, root } = await open(name, ({ messages }) => {
+      system = messages.filter(message => message.role === "system");
+      return fauxAssistantMessage("ok");
+    });
+    if (ref) await harness.commit(tx => applyAgentRole(tx, ref), context);
+    await (await root.submit({ type: "input", content: "hi" }, context)).wait(context);
+    await harness.close(context);
+    return system;
+  };
+  const work = await systemOf("note-work", { agent: "ag_vent", dir: agentDir, role: "work" });
+  const comm = await systemOf("note-comm", { agent: "ag_vent", dir: agentDir, role: "comm", room: "ch_1a2b3c4d", work: "w-1" });
+  const plain = await systemOf("note-plain");
+  assert.deepEqual([work, comm, plain].map(system => offered(system).some(tool => tool.name === "tell_owner")), [false, true, true]);
+
+  const at = ROOM_WAKE_NOTE_FROM;
+  const report = "[agent-message from child:fix the relay]\n\nThe relay is up again, and its test passes.";
+  const rows: Row[] = [
+    ["agent.message", { from: "w-1", via: "agent_message" }, userAt(report, at)],
+    ["prime.custom", { customType: "heartbeat_prompt", display: true }, userAt("Heartbeat: check the relay.", at + 1)],
+    ["pi.user", undefined, userAt("And now?", at + 2)],
+  ];
+  const wrapped = (system: readonly Message[]) => partsOf(withTurnWrappers([...system, ...viewOf(rows).messages], viewOf(rows)));
+  const id = roomIdNote(messageIdNote(at + 2));
+  assert.deepEqual(wrapped(work), [[report], ["Heartbeat: check the relay."], ["And now?", id]]);
+  for (const system of [comm, plain]) assert.deepEqual(wrapped(system), [[report, ROOM_WAKE_NOTE], ["Heartbeat: check the relay.", ROOM_WAKE_NOTE], ["And now?", id]]);
+  // The tool decides, whatever the thread is called: the same inputs with a hand-made list.
+  assert.deepEqual(wrapped([toolList("read", "chat_board")]), wrapped(work));
+  assert.deepEqual(wrapped([toolList("read", "tell_owner")]), wrapped(comm));
+  assert.deepEqual(wrapped([toolList("tell_owner"), { role: "system", content: "", timestamp: 1, toolsRemoved: [{ name: "tell_owner" }] } as unknown as Message]), wrapped(work), "a tool taken away later counts as absent");
+});
+
+test("an input from before the cut-over keeps Prime's note byte for byte with or without tell_owner, so a context sent before it keeps its cached prefix (c41)", () => {
+  const old = ROOM_WAKE_NOTE_FROM - 3 * 60_000;
+  const rows: Row[] = [
+    ["pi.user", undefined, userAt("Is the relay up?", old)],
+    ["agent.message", { from: "w-1", via: "agent_message" }, userAt("[agent-message from child:fix the relay]\n\nThe relay is up again.", old + 1)],
+    ["prime.custom", { customType: "heartbeat_prompt", display: true }, userAt("Heartbeat: check the relay.", old + 2)],
+    ["agent.message", { from: "board", via: "check-in" }, userAt("Check-in: read the board.", ROOM_WAKE_NOTE_FROM - 1)],
+  ];
+  // What the code before the cut-over sent for these inputs, built from Prime's own texts.
+  const sent = [withPart(rows[0]![2], roomIdNote(messageIdNote(old))), ...rows.slice(1).map(([, , message]) => withPart(message, WAKE_NOTE))];
+  const later: Row[] = [
+    ["agent.message", { from: "w-1", via: "agent_message" }, userAt("[agent-message from child:fix the relay]\n\nIts test passes too.", ROOM_WAKE_NOTE_FROM)],
+    ["agent.message", { from: "board", via: "check-in" }, userAt("Check-in: read the board.", ROOM_WAKE_NOTE_FROM + 60_000)],
+  ];
+  for (const system of [toolList("read", "chat_board"), toolList("read", "tell_owner")]) {
+    const speaks = offered([system]).some(tool => tool.name === "tell_owner");
+    const request = (count: number) => {
+      const view = viewOf([...rows, ...later.slice(0, count)]);
+      return withTurnWrappers([system, ...view.messages], view);
+    };
+    const first = request(0);
+    assert.equal(JSON.stringify(first), JSON.stringify([system, ...sent]), `tell_owner ${speaks}: the old context's bytes`);
+    // Each later request holds the earlier one as its prefix, so the cache reads all of it.
+    const second = request(1);
+    const third = request(2);
+    assert.equal(JSON.stringify(second.slice(0, first.length)), JSON.stringify(first), `tell_owner ${speaks}: the first input after the cut-over changes nothing before it`);
+    assert.equal(JSON.stringify(third.slice(0, second.length)), JSON.stringify(second), `tell_owner ${speaks}: nor does the next`);
+    assert.deepEqual(partsOf(third.slice(first.length)).map(parts => parts.slice(1)), speaks ? [[ROOM_WAKE_NOTE], [ROOM_WAKE_NOTE]] : [[], []]);
+  }
 });
 
 test("tell_owner sends on the owner's turn, refuses a call with no why on a check-in and holds an update there, as Prime's guard does", async () => {
