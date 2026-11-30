@@ -195,10 +195,11 @@ export class RelayHost implements Host {
     return { state: this.link.state, since: this.link.since ?? this.load().lastContactAt ?? this.started };
   }
 
-  /** Until when a call before the link's first hello waits for it (`holdCalls`); 0 once the hello came or the wait ran out. */
-  private holdUntil = 0;
+  /** Set while a call before the link's first hello waits for it (`holdCalls`); the hello or `holdTimer` ends it. */
+  private held = false;
+  private holdTimer?: NodeJS.Timeout;
   private holding(): boolean {
-    return !this.ready && this.holdUntil > Date.now();
+    return !this.ready && this.held;
   }
 
   /**
@@ -206,13 +207,17 @@ export class RelayHost implements Host {
    * The chat server's start used to await its own box's hello before it listened: 45 to 643 ms of each hand-over on 11-29, while the
    * owner's calls waited in the socket's queue. Now it listens at once, a call that needs the box waits here for the hello, and the
    * rest answer from the stores. When no hello comes in `ms`, the waiting calls fail as away and the link reads away from then.
+   *
+   * The one timer ends the hold for `state()`, the waiting calls and the listeners alike. Until 11-30 each compared Date with a saved end,
+   * and a timer can fire while Date still reads under that end: of 60 holds with no hello, 3 calls failed as away while `state()` read
+   * up, and in 4 the hold's timer returned early and told no listener (~/work/p457-loud-checks/tail/p457-t1b-relay-host-tick/hold-early.txt).
    */
   holdCalls(ms: number): void {
     if (this.ready) return;
-    this.holdUntil = Date.now() + ms;
-    setTimeout(() => {
-      if (this.ready || this.holdUntil > Date.now()) return;
-      this.holdUntil = 0;
+    this.held = true;
+    clearTimeout(this.holdTimer);
+    this.holdTimer = setTimeout(() => {
+      this.held = false;
       this.log(`relay ${this.name}: no hello in ${ms / 1000} s, its calls fail as away until it comes`);
       for (const listener of this.listeners) {
         try {
@@ -221,7 +226,8 @@ export class RelayHost implements Host {
           this.log(`relay ${this.name}: link listener failed: ${String(error)}`);
         }
       }
-    }, ms).unref?.();
+    }, ms);
+    this.holdTimer.unref?.();
   }
 
   /** Resolves true once the link is up, or false after `timeoutMs`. */
@@ -354,7 +360,8 @@ export class RelayHost implements Host {
         this.hello = frame;
         this.send({ type: "welcome", protocol: AGENT_RELAY_PROTOCOL, feedAfter: this.cursor() });
         this.ready = true;
-        this.holdUntil = 0;
+        this.held = false;
+        clearTimeout(this.holdTimer);
         this.attempt = 0;
         this.feedHalted = false;
         this.feedChain = Promise.resolve();
@@ -489,7 +496,13 @@ export class RelayHost implements Host {
   call(op: ServerOp, args: Record<string, unknown> = {}, timeoutMs = COMMAND_TIMEOUT_MS): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error(`relay client for ${this.name} is closed; ${op} not sent`));
     if (this.holding()) {
-      return this.whenUp(this.holdUntil - Date.now()).then(up => (up ? this.call(op, args, timeoutMs) : Promise.reject(new HostAway(this.name, this.state().since))));
+      return new Promise(resolve => {
+        const off = this.onLink(() => {
+          if (this.holding()) return;
+          off();
+          resolve(this.call(op, args, timeoutMs));
+        });
+      });
     }
     if (!this.ready) return Promise.reject(new HostAway(this.name, this.state().since));
     return new Promise((resolve, reject) => {

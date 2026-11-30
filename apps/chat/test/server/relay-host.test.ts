@@ -597,13 +597,26 @@ test("a call made before a starting relay's first hello waits for it, and fails 
     late.down = false;
     assert.ok(Array.isArray(await read), "the call went out once the hello came");
     late.down = true;
+    // The hold's 200 ms pass on a clock the test moves 10 ms a step until the call fails, so the wait below is a count of steps.
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    const told: string[] = [];
+    none.onLink(link => told.push(link.state));
     none.holdCalls(200);
     none.start();
     const began = Date.now();
-    await assert.rejects(none.threads(), HostAway);
+    let failed = false;
+    const refused = assert.rejects(none.threads(), HostAway).finally(() => (failed = true));
+    for (let step = 0; !failed && step < 100; step++) {
+      mock.timers.tick(10);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.ok(failed, "the call failed within 1 s of the hold's clock");
+    await refused;
     assert.ok(Date.now() - began >= 150, "the call waited for the hold before it failed");
     assert.equal(none.state().state, "away");
+    assert.deepEqual(told, ["away"], "the hold's end tells the link's listeners once");
   } finally {
+    mock.timers.reset();
     await client.close();
     await none.close();
     await late.close();
