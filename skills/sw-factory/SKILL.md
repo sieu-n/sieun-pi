@@ -402,6 +402,7 @@ Put behavior in code defaults and the tools' own text first, and never in a remi
 | Comm thread role text, DM and group | `packages/pi-host/src/durable/agent-profile.ts`, `slackPostStep` and `richPostStep` |
 | Refusals and notes on a comm post | `packages/pi-host/src/durable/comm-guard.ts`, run from `prime-chat.ts` |
 | The look before a screenshot is posted | `shotLine` in `packages/pi-host/src/durable/agent-profile.ts` for the work and comm roles, with the log of opens in `packages/pi-host/src/durable/shots-opened.ts` |
+| The owner's image as a file path on a comm thread's hand-over and on a job brief that names his post | `withPostImages` in `packages/pi-host/src/durable/rlm.ts` with `post-images.ts`, which asks apps/chat's `POST /api/threads/:id/post-images` (`apps/chat/server/post-images.ts`); it adds one line and checks nothing |
 | When a post runs long | `longReply` in `legacy/prime/user-history/src/shared/reply-lint.ts`, loaded from the live :5182 release (`release-chat.mjs`), which counts words without list markers, with a room's cap of 120 from `ROOM_LONG` in `packages/pi-host/src/durable/room-post.ts` |
 | How a post is stored and which owner post it answers | `apps/chat/server/group-rooms.ts` and `rooms.ts`, `RoomPost.answers`, set from the call's `reply_to`, else the post its round's closing calls name, else the turn's post |
 | When 👀 comes off | `packages/pi-host/src/durable/agent-profile.ts`, `workSteps` |
