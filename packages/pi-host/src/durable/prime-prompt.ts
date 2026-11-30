@@ -5,8 +5,9 @@
  * claude-rules' start-up rules (`packages/pi-claude-rules`) and Prime's harness digest code (`vendor/prime-harness.ts`). Nothing here retypes Prime's text,
  * so the two cannot drift; `docs/prime-pi-prompt-parity.md` maps every part and its gaps.
  *
- * The parts render as pi-durable sections in Prime's order. pi-ai joins sections with a blank line, so `preamble` through `skills`
- * join to the exact string Prime's builder returns for the same inputs (`primeSystemPrompt`); `rules` and `corrections` follow them, where
+ * The parts render as pi-durable sections in Prime's order. pi-ai joins sections with a blank line, so `preamble` through `context`
+ * join to the start of the string Prime's builder returns for the same inputs, and `skills` is Prime's list cut to what the thread's
+ * kind lists (`skill-lists.ts`); `rules` and `corrections` follow them, where
  * Prime sends the same texts as messages, and then `writing`, the unslop skill's text, which a Prime chat carries as the last guideline of its
  * poteto_mode tool, so `guidelines` leaves it out here to keep one copy (`writingStandard`).
  * A thread's root conversation gets the harness digest where Prime puts it, as a message before the turn's input (`prime-harness.ts`); a child
@@ -36,6 +37,7 @@ import { SessionRules } from "../../../pi-claude-rules/src/core/rules.ts";
 import { COMM_BRIEF } from "./room-post.ts";
 import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, harnessSessionOf, threadAgent, type AgentRef } from "./agent-profile.ts";
 import { BRIEF_SECTION, TASK_CORRECTIONS_SECTION, THREAD_SECTION } from "./cache-shape.ts";
+import { skillsListText } from "./skill-lists.ts";
 import { withFolderFiles, type ContextFile } from "./context-files.ts";
 import { goalObjective } from "./goal.ts";
 import { harnessDelivery, harnessDigest } from "./digest-worker.ts";
@@ -341,8 +343,8 @@ const SPLIT_ERROR = "Prime's prompt layout changed; sent as one section";
 
 /**
  * Prime's system prompt for the input, cut into its parts. Each part after the first is the text Prime appends after a blank line,
- * so `parts.map(p => p.text).join("\n\n")` is the builder's string. Should Prime's layout ever not cut this way, the whole prompt is one
- * `preamble` part, still exact.
+ * so `parts.map(p => p.text).join("\n\n")` is the builder's string but for the `skills` part, which lists what the thread's kind lists.
+ * Should Prime's layout ever not cut this way, the whole prompt is one `preamble` part, still exact.
  */
 export async function primePromptParts(input: PrimePromptInput): Promise<PromptPart[]> {
   const prime = await primeModules();
@@ -362,7 +364,11 @@ export async function primePromptParts(input: PrimePromptInput): Promise<PromptP
     genericMcpServers: resources.mcpServers,
   };
   const full = prime.buildSystemPrompt(options);
-  const split = splitParts(prime, options, full, tools);
+  // Prime's text is built from every loaded skill, so the base prompt names each Python import the kernel has. The `skills` part then
+  // lists what the thread's kind lists (`skill-lists.ts`): one list for a comm root, one for a work root, a job and a duty job.
+  const listed = skillsListText(prime.formatSkillsForPrompt, resources.skills, { kind: input.comm ? "comm" : "work", agentDir: input.agentDir, bundled });
+  const split = splitParts(prime, options, full, tools).flatMap((part): PromptPart[] =>
+    part.key !== "skills" ? [part] : listed ? [{ ...part, text: listed, source: "prime-agent formatSkillsForPrompt over the loaded skills the thread's kind lists (skill-lists.ts)" }] : []);
   const other = { ...options, cwd: NO_THREAD, messagesPath: NO_THREAD, ...(input.depth > 0 ? { rlmParentAgent: NO_THREAD } : {}), contextFiles: input.agentBrief ? options.contextFiles.slice(0, -1) : options.contextFiles };
   const { shared, own } = input.ownLast ? ownLast(split, splitParts(prime, other, prime.buildSystemPrompt(other), tools)) : { shared: split, own: [] };
   if (input.primeOnly) return [...shared, ...own];
@@ -539,7 +545,7 @@ function ledgerNow(dir: string): Ledger | null {
   return ledger;
 }
 
-/** The string Prime's builder returns for the input: the Prime parts joined as pi-ai joins sections. */
+/** The Prime parts joined as pi-ai joins sections: the string Prime's builder returns for the input, with the skills list of the thread's kind. */
 export async function primeSystemPrompt(input: Omit<PrimePromptInput, "primeOnly">): Promise<string> {
   return (await primePromptParts({ ...input, primeOnly: true })).map(part => part.text).join("\n\n");
 }

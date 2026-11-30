@@ -103,8 +103,11 @@ const parts = await builder.primePromptParts(input);
 const WRITING_HEADING = "# Writing standard\n\n";
 const writingText = parts.find(part => part.key === "writing")?.text;
 const writingLine = writingText?.startsWith(WRITING_HEADING) ? writingText.slice(WRITING_HEADING.length) : undefined;
+// A pi thread lists fewer skills than a Prime chat, by its kind, and names a bundled skill through a link (skill-lists.ts; section 6 of the
+// doc). The joined text takes Prime's formatter over every loaded skill in its place, so the comparison shows any other difference.
+const wholeList = (await builder.primeModules()).formatSkillsForPrompt((await builder.primeResources(agentDir, cwd, bundledSkillsDir)).skills).slice(2);
 const primeJoined = parts.filter(part => builder.PRIME_SECTIONS.includes(part.key))
-  .map(part => part.key === "guidance" && writingLine ? `${part.text}\n- ${writingLine}` : part.text).join("\n\n");
+  .map(part => part.key === "guidance" && writingLine ? `${part.text}\n- ${writingLine}` : part.key === "skills" ? wholeList : part.text).join("\n\n");
 for (const part of parts) write(`builder/${part.key}.txt`, part.text);
 write("builder/system.txt", parts.map(part => part.text).join("\n\n"));
 

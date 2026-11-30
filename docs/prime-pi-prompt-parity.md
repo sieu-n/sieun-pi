@@ -37,7 +37,7 @@ Bytes are from Prime chat `01a1180e` (VP of CI) at 18:05 UTC on 2026-10-28, cwd 
 | 3 | `mcp` | `formatGenericMcpGuidance`, `settings.json` `mcpServers` | system prompt | 382 | no | identical |
 | 4 | `guidance` | "# Additional Guidance": the `chat_board` tool's promptGuidelines (`CHAT_BRIEF` in `legacy/prime/user-history/src/chat-brief.ts`) and the `poteto_mode` tool's two lines, the poteto line (`personaGuideline`) and the unslop skill's text (`writingGuideline`); for a job, `jobReplyGuideline` and the same two | system prompt | 14,711 | no | identical, except that pi sends the unslop text as section 10 |
 | 5 | `context` | "# Project Context": `~/.prime/agent/AGENTS.md` (from `config/AGENTS.md`), then AGENTS.md or CLAUDE.md of the cwd and each folder above it (Prime's `loadProjectContextFiles`) | system prompt | 13,298 | no | identical, except that pi adds the CLAUDE.md beside an AGENTS.md (`context-files.ts`) |
-| 6 | `skills` | `formatSkillsForPrompt` over Prime's loaded skills: `~/.prime/agent/skills/*` (from `skills/`) and the release's bundled skills, filtered by `settings.json` | system prompt | 10,388 | no | identical |
+| 6 | `skills` | `formatSkillsForPrompt` over Prime's loaded skills: `~/.prime/agent/skills/*` (from `skills/`) and the release's bundled skills, filtered by `settings.json` | system prompt | 10,388 | no | a wanted difference since 11-30: the same formatter over fewer skills, by the thread's kind (`skill-lists.ts`). A comm root lists 8 and a work root, a job and a duty job list every loaded skill but 7, and a bundled skill's `<location>` goes through the link `~/.prime/agent/pi-host/prime-skills` (14,442 characters for 26 entries before; 4,732 and 9,917 after, `~/work/p467-prompt-slop/skills-per-kind/replay.json`) |
 | 6b | `repo-skills` | none: a Prime session in a repo whose `.prime/agent/settings.json` hides its `.agents/skills` lists none of them (auto-sns-agent, since 2fc6257458 on 10-15) | absent | 0 (pi: 8,382 for auto-sns-agent's 19 skills on 11-30) | no | pi only, a wanted difference: prime-agent's `loadSkillsFromDir` over each `.agents/skills` from the cwd up to its git root, less the skills section 6 holds, in `formatSkillsForPrompt`'s list form (`repoSkillsSection`) |
 | 7 | `rules` | claude-rules (`packages/pi-claude-rules`): the cwd repo's unscoped `.claude/rules/*.md` | first user message of every request | 52,028 | no | identical text, in the system prompt |
 | 8 | `harness` | Prime's harness digest (`formatHarnessStateForPrompt` of the running release) over `~/.prime/agent/harness` merged with the session's local store | `[harness-digest]` message before a turn's input, then `[harness-digest update]` messages | 10,616 (pi before: 9,898, global only) | no | identical bytes, as a message before the turn's input, see [Harness digest](#harness-digest) |
@@ -47,7 +47,8 @@ Bytes are from Prime chat `01a1180e` (VP of CI) at 18:05 UTC on 2026-10-28, cwd 
 | 10b | `context-new`, `skills-new`, `repo-skills-new`, `rules-new`, `writing-new` | a Prime chat or job keeps the Project Context and skills list its context began with, and a changed AGENTS.md, CLAUDE.md or skill entry arrives as one `[context update]` or `[skills update]` message after the newest message (`context-pin.ts` in user-history); until 11-30 each reload or worker start put the new files into the system prompt and wrote the whole prompt cache again | a message after the newest one | 0 while the files are as the context first read them (pi: 2,222 for two changed repo skill entries of an 8,395 character list on 11-30) | no | the same diff in both (`textUpdate`, `skillsUpdate`); pi-host keeps `rules` and `writing` apart and sends its update as a system entry at the tail: each section stays as the context first got it, and the update section after it holds only the changed skill entries or the changed lines under their file and headings, sent alone as a system entry at the tail (`section-updates.ts`); before 11-30 the whole section went again at each change |
 | 10c | `thread`, `agent-brief`, `corrections-task` | the same text, inside sections 1, 5 and 9: the "Working directory:" and "Conversation log:" lines and a job's "You are a child agent spawned by" line, the agent's `brief.md` at the end of "# Project Context", and the lines a job's task picked at the end of its corrections block | system prompt and `[corrections]` message | 0 more | no | every line the same, in another place: a new context holds the three as sections of their own, and each request sends them after the sections every thread at the home gets, which end at a cache breakpoint (`cache-shape.ts` `BOX_SECTIONS`, `HOME_SECTIONS`). A context that began before keeps Prime's layout until its next compaction (`shared-first.test.ts`) |
 
-Sections 1 to 6 joined with a blank line are the exact string Prime's `buildSystemPrompt` returns, less the unslop guideline that pi moves to section 10.
+Sections 1 to 5 joined with a blank line are the start of the exact string Prime's `buildSystemPrompt` returns, less the unslop guideline that pi moves to section 10, and section 6 is Prime's list cut to what the thread's kind lists.
+Prime's text is still built from every loaded skill, so section 1 names each Python import the kernel has, and a thread reads the API of an import with no entry with `help(<module>)`, as that line says.
 Section 6b follows them only in a thread or job whose cwd repo hides its skills from Prime's list, and never in a comm thread's root, which opens no file.
 The owner asked on 11-30 why API portal designs badly (#1128-api-portal-v2-dev p48): 0 of its 51 UI job prompts listed a repo skill, and in the p432 blind runs 0 of 3 fresh agents at home in auto-sns-agent opened one on a plan ask.
 A Prime chat in that repo still lists none, and dropping the `skills` line from that repo's `.prime/agent/settings.json` would give both the same list in section 6.
@@ -272,7 +273,7 @@ Its corrections block reads the job's task, the first input of its conversation 
 Three details keep the bytes equal:
 
 1. Prime runs as a Bun binary, whose readdir keeps directory order, while Node sorts names. The builder walks each skills folder with `opendir` and puts the skills back in directory order.
-2. Bundled skills come from the release `~/.local/share/prime-agent/bin/prime-agent` points to, so `<location>` names the same paths. A running Prime chat keeps the release it started on, so right after a Prime update the two differ in that path until the chat reloads.
+2. Bundled skills come from the release `~/.local/share/prime-agent/bin/prime-agent` points to. A Prime chat's `<location>` names that release folder, whose name was 150 characters on 11-30, and a pi thread's names the same files through `~/.prime/agent/pi-host/prime-skills`, a link pi-host points at the running release when it builds a prompt (`primeSkillsLink` in `skill-lists.ts`). So a Prime update changes no line of a pi thread's list.
 3. The `prime` tools profile tells Prime's builder a chat's tools (`ipython`, `chat_board`, `tell_owner` and so on), because the builder gates text on them.
 
 ## Caching and what changes when a file changes
@@ -287,7 +288,7 @@ A model without that support gets the whole system prompt rebuilt, which is one 
 | A global or repo AGENTS.md or CLAUDE.md | `context` | read at session start and on reload |
 | A skill added, removed or its description changed | `skills`, and `preamble` when a Python skill's import name list changes | read at session start and on reload |
 | `settings.json` (`mcpServers`, `skills`, `bundledSkills`) | `mcp`, `skills`, `preamble` | at session start |
-| A Prime release update | `skills` (bundled paths) | after the session reloads |
+| A Prime release update | none: the list names bundled skills through the `prime-skills` link (before 11-30: `skills`, 150 whole-list resends in 14 days) | after the session reloads |
 | The cwd | `preamble`, `context`, `rules` | |
 | A thread rename | a child conversation's `preamble` (its `guidance` is pinned) | |
 | The chat brief, the poteto line, the corrections ledger | none: these are pinned to the text the conversation first got | pinned until compaction |
@@ -359,6 +360,12 @@ Its brief is the chat brief with the shape rules of the tell_owner line left out
 2. The Prime sections are byte for byte what prime-agent's `buildSystemPrompt` returns for the same skills, AGENTS.md files and guidelines, for a chat, a job and the `pi` profile.
 3. A thread keeps its prompt across turns with no new `pi.system` entry; a changed AGENTS.md sends only `context`, the first system message stays the same, and the pinned corrections stay; the root's system prompt holds no digest; a child conversation gets a job's prompt.
 4. `DurableThreads` with `prompt` names the thread file as the conversation log, and the digest message before the owner's words is ranked by them.
+
+`packages/pi-host/test/durable/skill-lists.test.ts` covers the skills list per kind:
+
+1. A comm root lists its eight skills, and a work root, a job and a duty job at one home list every loaded skill but the seven cut ones, byte for byte the same, while each base prompt still names every Python import.
+2. A bundled skill is listed through the `prime-skills` link, and a new Prime release folder sends the same list.
+3. A running context that holds the whole list gets the change as an update shorter than the list.
 
 `packages/pi-host/test/durable/job-brief-lines.test.ts` covers the job's task and the repo's skills:
 

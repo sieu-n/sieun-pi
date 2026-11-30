@@ -45,7 +45,10 @@ test("a chat, a job and a comm root each get the unslop skill's text without its
     const parts = await primePromptParts({ agentDir: f.agentDir, cwd: f.cwd, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir, ...input });
     assert.equal(parts.at(-1)!.key, "writing");
     assert.equal(parts.at(-1)!.text, section(f.skill));
-    assert.match(parts.find(part => part.key === "skills")!.text, /<name>unslop<\/name>/, "the skills list still names it");
+    const skills = parts.find(part => part.key === "skills")?.text ?? "";
+    // A comm root's list leaves the entry out, since this section holds the skill's whole text (skill-lists.ts).
+    if ("comm" in input) assert.doesNotMatch(skills, /<name>unslop<\/name>/);
+    else assert.match(skills, /<name>unslop<\/name>/, "the skills list still names it");
   }
   rmSync(join(f.agentDir, "skills", WRITING_SKILL), { recursive: true });
   const without = await primePromptParts({ agentDir: f.agentDir, cwd: f.cwd, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir, depth: 0 });
