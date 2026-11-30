@@ -2,13 +2,12 @@
  * The harness digest ranks every entry of the global and local stores against the turn's words. With agent factory's 1,583 entries on 11-23
  * that held pi-host's loop 134 ms to load the stores and 675 ms to rank them in a fresh process, and 140 to 210 ms warm, in one turn, at each
  * root input after a store change and at each job's first request (~/work/pi-host-stalls/g-live-lines/report.md). The ranking runs on a
- * worker thread (`digest-worker.ts`), so a 10 ms timer never runs 100 ms late while it goes, and the text is the one the loop would make.
+ * worker thread (`digest-worker.ts`), so the loop never stands 100 ms while it goes, and the text is the one the loop would make.
  */
 import { strict as assert } from "node:assert";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { performance } from "node:perf_hooks";
 import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxProvider, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -18,6 +17,7 @@ import { digestFlags, digestQueryTerms, formatDigest, HarnessDigestDoc, mergedHa
 import { primeModules, primePromptParts } from "../../src/durable/prime-prompt.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { HARNESS_DIGEST_PREFIX, HARNESS_DIGEST_SUFFIX } from "../../src/durable/vendor/prime-harness.ts";
+import { loopHold } from "../loop-hold.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-digest-off-loop-"));
@@ -27,7 +27,7 @@ mkdirSync(process.env.HOME);
 process.env.PI_OFFLINE = "1";
 process.env.PI_TELEMETRY = "0";
 
-/** The bound the stall goal sets for a cheap command is 300 ms; a 10 ms timer here may run at most 100 ms late. */
+/** The bound the stall goal sets for a cheap command is 300 ms; the loop here may stand at most 100 ms between two runs of a 10 ms timer. */
 const LATE_MS = 100;
 const PRIME_TOOLS = ["ipython", "search_history", "chat_board", "tell_owner", "correction_add", "poteto_mode"];
 const JOB_TOOLS = ["ipython", "job_reply", "poteto_mode"];
@@ -50,24 +50,6 @@ function writeStore(folder: string, scope: "global" | "local", count: number): v
   }
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "harness_state.json"), JSON.stringify({ schema: 1, entries: { prompt: {}, memory, skill: {}, subagent: {} }, refinements: [] }));
-}
-
-/** Runs `work` with how late a 10 ms timer ran while it went. */
-async function timed<T>(work: () => Promise<T>): Promise<{ value: T; lateMs: number }> {
-  let lateMs = 0;
-  let last = performance.now();
-  const timer = setInterval(() => {
-    const now = performance.now();
-    lateMs = Math.max(lateMs, now - last - 10);
-    last = now;
-  }, 10);
-  try {
-    const value = await work();
-    lateMs = Math.max(lateMs, performance.now() - last - 10);
-    return { value, lateMs };
-  } finally {
-    clearInterval(timer);
-  }
 }
 
 test("a root input's digest of 2,300 entries never holds the loop 100 ms and is the text the loop would rank", { timeout: 300_000 }, async () => {
@@ -99,8 +81,9 @@ test("a root input's digest of 2,300 entries never holds the loop 100 ms and is 
     const local = threadHarnessDir(threads.fileOf(thread.id), thread.id);
     writeStore(local, "local", 700);
     const text = `the owner asks about ${words(300)}`;
-    const { value: submitted, lateMs } = await timed(() => threads.submit(thread.id, { text }));
-    console.log(`root digest: the timer ran at most ${Math.round(lateMs)} ms late`);
+    const { value: submitted, heldMs, lateMs } = await loopHold(() => threads.submit(thread.id, { text }));
+    const measured = `held the loop ${Math.round(heldMs)} ms (a 10 ms timer ran ${Math.round(lateMs)} ms late)`;
+    console.log(`root digest: ${measured}`);
     assert.equal((await threads.wait(thread.id, submitted.submission)).status, "done");
 
     const sent = requests[1]!.map(message => textOf(message.content));
@@ -116,7 +99,7 @@ test("a root input's digest of 2,300 entries never holds the loop 100 ms and is 
     assert.deepEqual(made, expected, "the worker's update is the one the loop would make");
     assert.equal(update, made.text);
     assert.match(update, /local_\d+/, "the update names the new local entries");
-    assert.ok(lateMs < LATE_MS, `a 10 ms timer ran ${Math.round(lateMs)} ms late while a root input's digest ranked 2,300 entries`);
+    assert.ok(heldMs < LATE_MS, `a root input's digest of 2,300 entries ${measured}`);
   } finally {
     await threads.shutdown();
   }
@@ -133,10 +116,11 @@ test("a job prompt's harness section of 2,300 entries never holds the loop 100 m
   // Prime's modules, its loader and claude-rules load at the first prompt; a live pi-host has built many by now.
   await primePromptParts(input);
   const query = `[task from parent] ${words(300)}`;
-  const { value: parts, lateMs } = await timed(() => primePromptParts({ ...input, query, skip: new Set() }));
-  console.log(`job harness section: the timer ran at most ${Math.round(lateMs)} ms late`);
+  const { value: parts, heldMs, lateMs } = await loopHold(() => primePromptParts({ ...input, query, skip: new Set() }));
+  const measured = `held the loop ${Math.round(heldMs)} ms (a 10 ms timer ran ${Math.round(lateMs)} ms late)`;
+  console.log(`job harness section: ${measured}`);
   const section = parts.find(part => part.key === "harness")?.text;
   const expected = formatDigest(mergedHarnessState(agentDir, harnessDir), { ...digestFlags(JOB_TOOLS, []), queryTerms: digestQueryTerms([query], []) }, undefined, undefined, true);
   assert.equal(section, HARNESS_DIGEST_PREFIX + expected + HARNESS_DIGEST_SUFFIX, "the worker's section is the loop's");
-  assert.ok(lateMs < LATE_MS, `a 10 ms timer ran ${Math.round(lateMs)} ms late while a job's harness section ranked 2,300 entries`);
+  assert.ok(heldMs < LATE_MS, `a job's harness section of 2,300 entries ${measured}`);
 });
