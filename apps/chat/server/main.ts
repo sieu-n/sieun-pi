@@ -14,7 +14,7 @@ import { PiHost } from "./host/pi-host.ts";
 import { RelayHost } from "./host/relay-host.ts";
 import type { Host } from "./host/types.ts";
 import { projectList } from "./projects.ts";
-import { drain, lingerForwarding, serve, skillsParts, windDown, WRITE_WAIT_MS } from "./http.ts";
+import { drain, lingerForwarding, passOn, serve, skillsParts, windDown, WRITE_WAIT_MS } from "./http.ts";
 import { seedFixture } from "./fixture/seed.ts";
 import { warmPrompts } from "./agent-prompt.ts";
 import { HeapSampler } from "./heap-report.ts";
@@ -109,6 +109,9 @@ const waitedAt = performance.now();
 if (port.predecessor) {
   if ((await port.predecessor.stopped()) === "gone") log("handoff: the running server ended before its stop; this process takes the data dir");
   takeLock();
+  // A fixture successor can start this much later, so a spec has time to call the old server in the window (test/server/handoff.test.ts).
+  const late = config.fixture ? Number(process.env.APPS_CHAT_FIXTURE_START_MS ?? 0) : 0;
+  if (late > 0) await new Promise(resolve => setTimeout(resolve, late));
 }
 const waitedMs = Math.round(performance.now() - waitedAt);
 /**
@@ -164,6 +167,11 @@ if (!port.predecessor) {
   }
 }
 const quiet = startWatchdog(log);
-port.predecessor?.taken();
+// A live socket the old server held in its window comes here with the request it read, which this server's parser reads again.
+port.predecessor?.taken((raw, socket) => {
+  socket.unshift(raw);
+  http.emit("connection", socket);
+  socket.resume();
+});
 process.off("SIGHUP", earlyHangup);
-if (fd !== null) handOverOnHangup({ fd, server: http, drain: server => drain(server, WRITE_WAIT_MS, "forward"), linger: () => lingerForwarding(http), windDown: on => windDown(http, on), stop: handOverStop, unlock: () => lock.release(), quiet, log, exit: code => process.exit(code), reclaim: () => reclaimMain(log) });
+if (fd !== null) handOverOnHangup({ fd, server: http, drain: server => drain(server, WRITE_WAIT_MS, "forward"), passOn: () => passOn(http), linger: () => lingerForwarding(http), windDown: on => windDown(http, on), stop: handOverStop, unlock: () => lock.release(), quiet, log, exit: code => process.exit(code), reclaim: () => reclaimMain(log) });

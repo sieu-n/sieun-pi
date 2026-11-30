@@ -6,7 +6,7 @@ import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { Server as NetServer, type AddressInfo, type Socket } from "node:net";
+import { Server as NetServer, Socket, type AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import { extname, join, normalize } from "node:path";
 import type { AgentId, ConversationPatch, DutyAction, LaterPatch, MemoryInput, ReadPoint, RoomAfterRemove, RoomInput, RoomPatch, SendRequest } from "../web/src/lib/api/types.ts";
@@ -740,6 +740,12 @@ export function serve(app: App, parts: SkillsParts = skillsParts(app.config, app
   const memory = app.config.fixture ? undefined : new MemoryLog(join(app.config.dataDir, "requests"), app.log);
   if (memory) void memory.write();
   const server = createServer((req, res) => {
+    const window = windows.get(server);
+    if (window && !passThrough(req)) {
+      held.add(req);
+      res.setHeader("x-apps-chat-forwarded", "held");
+      return void window.writes.push([req, res]);
+    }
     const target = forwarding.get(server);
     if (target) {
       forwarded.set(server, (forwarded.get(server) ?? 0) + 1);
@@ -776,6 +782,8 @@ export function serve(app: App, parts: SkillsParts = skillsParts(app.config, app
   server.keepAliveTimeout = KEEP_ALIVE_MS;
   server.headersTimeout = KEEP_ALIVE_MS + 1000;
   server.on("upgrade", (req, socket, head) => {
+    const window = windows.get(server);
+    if (window && socket instanceof Socket) return void window.upgrades.push({ raw: rawRequest(req, head), socket: socket.pause() });
     // A live socket asked for on a kept connection after a hand-over reconnects on a new connection, which reaches the successor.
     if (forwarding.has(server)) return void socket.destroy();
     const url = new URL(req.url ?? "/", "http://x");
@@ -807,14 +815,6 @@ const winding = new WeakSet<Server>();
  */
 const oneShot = (req: IncomingMessage): boolean => req.headers["user-agent"] === "node" && !req.headers["tailscale-user-login"];
 
-/**
- * How long a hand-over's drain waits for the first call on a connection the old server accepted but has no call from yet (`forwardDrain`).
- * A soft wait: a connection still silent after it goes to the forwarder. In the hand-over rig on 11-22 (8 fetch lanes, 5 hand-overs), 1 to 3
- * connections a hand-over were silent at the stop and all 8 of their calls went through the forwarder with the wait off; with 100 ms, the
- * one silent connection sent its call 7 ms in and 0 calls were forwarded. APPS_CHAT_FIRST_MS=0 turns it off, for that before-and-after.
- */
-const FIRST_MS = Number(process.env.APPS_CHAT_FIRST_MS ?? 100);
-
 /** When each server's wind-down began, and how many calls it forwarded after its drain, which the hand-over's log lines report. */
 const windAt = new WeakMap<Server, number>();
 const forwarded = new WeakMap<Server, number>();
@@ -841,7 +841,7 @@ function track(server: Server): void {
   });
   server.on("request", (req: IncomingMessage, res: ServerResponse) => {
     const conn = open.get(req.socket as Socket);
-    if (!conn || forwarding.has(server)) return;
+    if (!conn || forwarding.has(server) || held.has(req)) return;
     conn.asked = true;
     conn.busy.set(req, res);
     if (draining.has(server) || winding.has(server) || oneShot(req)) res.shouldKeepAlive = false;
@@ -873,9 +873,9 @@ function track(server: Server): void {
  */
 export async function drain(server: Server, maxMs = 2000, mode: "end" | "forward" = "end"): Promise<string> {
   const address = server.address();
-  netClose.call(server);
   draining.add(server);
   if (mode === "forward" && address && typeof address === "object") return forwardDrain(server, address, maxMs);
+  netClose.call(server);
   const open = conns.get(server) ?? new Map<Socket, Conn>();
   const began = Date.now();
   const end = began + maxMs;
@@ -911,26 +911,40 @@ export async function drain(server: Server, maxMs = 2000, mode: "end" | "forward
 /** Where a server that handed its port over sends the calls that come on its kept connections: the port it listened on. */
 const forwarding = new WeakMap<Server, AddressInfo>();
 
+/** A live socket asked for in a hand-over's window: the request as it came on the wire and its connection, which the successor takes over. */
+export type HeldUpgrade = { raw: Buffer; socket: Socket };
+
 /**
- * A hand-over's drain. The old server keeps every connection it holds and sends each call that comes on one from now on to the successor
- * through the port they share, where it waits in the socket's queue until the successor listens. The answer carries `Connection: close`,
- * so the client opens its next call on a new connection, which reaches the successor. Ending an idle connection instead races a call its
- * client sends on it at that moment: in after-walk 5 on 11-22 such a call got no answer, which tailscale serve answers with a bare 502 and
- * does not retry when the call is not idempotent. The old server then closes no connection itself (`lingerForwarding`).
- * Resolves once the App's own calls in flight answered, or after `maxMs` with the rest cut.
+ * A hand-over's window, from the old server's drain until its successor listens. The old server keeps taking connections and answers each
+ * read (`passThrough`) from its App, whose state no longer changes once it stopped, so no call waits in the socket's queue while the
+ * successor reads its state and starts: at 05:02Z on 11-30 the successor took the port 1,539 ms after the old server's stop. Each write is
+ * held, because a write here would be dropped (disk.ts `seal`), and passed to the successor once it listens (`passOn`), and so is each live
+ * socket asked for meanwhile.
+ */
+type Window = { address: AddressInfo; writes: [IncomingMessage, ServerResponse][]; upgrades: HeldUpgrade[] };
+const windows = new WeakMap<Server, Window>();
+/** The writes a window holds, which `track` leaves out of the calls the drain waits for. */
+const held = new WeakSet<IncomingMessage>();
+
+/** The request line and headers of an upgrade as the client sent them, and the bytes that came after them. */
+function rawRequest(req: IncomingMessage, head: Buffer): Buffer {
+  const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
+  for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+  return Buffer.concat([Buffer.from(`${lines.join("\r\n")}\r\n\r\n`, "latin1"), head]);
+}
+
+/**
+ * A hand-over's drain. The old server opens its window (`Window`): it answers reads, holds new writes, and keeps every connection it holds.
+ * Every answer from now on carries `Connection: close`, so a client opens its next call on a new connection, which reaches the successor
+ * once it listens. Ending an idle connection instead races a call its client sends on it at that moment: in after-walk 5 on 11-22 such a
+ * call got no answer, which tailscale serve answers with a bare 502 and does not retry when the call is not idempotent. The old server then
+ * closes no connection itself (`lingerForwarding`).
+ * Resolves once the App's own writes in flight answered, or after `maxMs` with the rest cut.
  */
 async function forwardDrain(server: Server, address: AddressInfo, maxMs: number): Promise<string> {
   const open = conns.get(server) ?? new Map<Socket, Conn>();
   const began = Date.now();
-  // A connection accepted before the stop whose first call has not arrived yet is answered here, by the still-running App with
-  // Connection: close, if that call comes within FIRST_MS; only one still silent after it goes to the forwarder. At 11:58:47Z on 11-22, 44
-  // such connections from a burst of pi-host's fetches carried their first calls through the forwarder.
-  const silent = () => [...open.values()].filter(conn => !conn.asked).length;
-  const waiting = silent();
-  while (silent() && Date.now() - began < FIRST_MS) await new Promise(resolve => setTimeout(resolve, 2));
-  const firstWait = Date.now() - began;
-  const asked = waiting - silent();
-  forwarding.set(server, address);
+  windows.set(server, { address, writes: [], upgrades: [] });
   for (const conn of open.values()) for (const res of conn.busy.values()) if (!res.headersSent) res.shouldKeepAlive = false;
   const holding = () => [...open.values()].flatMap(conn => [...conn.busy.keys()].filter(req => !passThrough(req)));
   while (holding().length && Date.now() - began < maxMs) await new Promise(resolve => setTimeout(resolve, 10));
@@ -943,9 +957,24 @@ async function forwardDrain(server: Server, address: AddressInfo, maxMs: number)
   const left = [...open.values()].flatMap(conn => [...conn.busy.keys()].filter(passThrough)).length;
   const since = windAt.get(server);
   const inWindow = since === undefined ? 0 : [...open.values()].filter(conn => conn.lastAt >= since).length;
-  return `drained in ${Date.now() - began} ms (${waiting} connections had sent no call; ${asked} sent one within ${firstWait} ms and were answered here), keeping ${open.size} connections (${[...open.values()].filter(conn => !conn.served).length} never used, ` +
-    `${inWindow} answered a call since the successor started) and sending their calls to ${address.address}:${address.port}` +
-    (left ? `, leaving ${left} reads and wiki calls to finish here` : "") + (cut.length ? `, cut ${cut.length} calls at ${maxMs} ms: ${cut.slice(0, 5).join(", ")}` : "");
+  return `drained in ${Date.now() - began} ms, keeping ${open.size} connections (${[...open.values()].filter(conn => !conn.served).length} never used, ` +
+    `${inWindow} answered a call since the successor started); reads answer here and writes wait for the successor` +
+    (left ? `, ${left} reads and wiki calls still running here` : "") + (cut.length ? `, cut ${cut.length} calls at ${maxMs} ms: ${cut.slice(0, 5).join(", ")}` : "");
+}
+
+/**
+ * Ends a hand-over's window once the successor listens: this server stops taking connections, sends each held write to the successor, and
+ * from now on sends every call on a kept connection there too (`forward`). Returns the held live sockets, which the successor takes over,
+ * and a line for the log.
+ */
+export function passOn(server: Server): { upgrades: HeldUpgrade[]; line: string } {
+  netClose.call(server);
+  const window = windows.get(server);
+  if (!window) return { upgrades: [], line: "no window was open" };
+  windows.delete(server);
+  forwarding.set(server, window.address);
+  for (const [req, res] of window.writes) forward(window.address, req, res);
+  return { upgrades: window.upgrades, line: `passed ${window.writes.length} held writes and ${window.upgrades.length} live sockets on` };
 }
 
 /**

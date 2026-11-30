@@ -76,12 +76,20 @@ if (!roomId) throw new Error(`no room id in ${JSON.stringify(room)}`);
 const failures = [];
 const sent = [];
 let calls = 0, slowest = 0, loading = true, round = 0;
+/** Reads that took 200 ms or more, with when they ended and the box's 1-minute load then, and the count of calls of any kind over 2 s. */
+const slowGets = [];
+let over2s = 0;
+const timed = (ms, what) => {
+  slowest = Math.max(slowest, ms);
+  if (ms > 2000) over2s += 1;
+  if (what && ms >= 200) slowGets.push({ what, ms: Math.round(ms), at: new Date().toISOString(), load: Number(readFileSync("/proc/loadavg", "utf8").split(" ")[0]) });
+};
 const readLoop = async path => {
   while (loading) {
     try {
       const answer = await call("GET", path);
       calls += 1;
-      slowest = Math.max(slowest, answer.ms);
+      timed(answer.ms, `GET ${path}`);
       if (answer.status !== 200) failures.push(`${new Date().toISOString()} GET ${path} ${answer.status}`);
     } catch (error) { failures.push(`${new Date().toISOString()} GET ${path} ${error.code ?? error.message}`); }
     await sleep(5);
@@ -94,7 +102,7 @@ const sends = async lane => {
     try {
       const answer = await call("POST", `/api/c/${roomId}/send`, { text, requestId });
       calls += 1;
-      slowest = Math.max(slowest, answer.ms);
+      timed(answer.ms);
       if (answer.status === 200) sent.push(text);
       else failures.push(`${new Date().toISOString()} send ${answer.status} ${answer.text.slice(0, 120)}`);
     } catch (error) { failures.push(`${new Date().toISOString()} send ${error.code ?? error.message}`); }
@@ -125,7 +133,7 @@ const reactLoop = async (lane, postId) => {
       req.end(data);
     });
     reactions += 1;
-    slowest = Math.max(slowest, performance.now() - started);
+    timed(performance.now() - started);
     if (outcome) failures.push(`${new Date().toISOString()} reaction lane ${lane}: ${outcome} (a proxy answers this with a bare 502)`);
     on = !on;
   }
@@ -175,8 +183,10 @@ const fetchLoop = async () => {
   while (loading) {
     await sleep(Math.random() * 300);
     try {
+      const started = performance.now();
       const answer = await fetch(`http://127.0.0.1:${port}/api/ready`);
       await answer.text();
+      timed(performance.now() - started, "GET /api/ready (fetch)");
       fetches += 1;
       if (answer.headers.get("x-apps-chat-forwarded") === "fresh") freshForwarded += 1;
       if (answer.headers.get("x-apps-chat-forwarded") === "reused") failures.push(`${new Date().toISOString()} a fetch reached the old process on a kept connection`);
@@ -440,5 +450,5 @@ const doubledRooms = names.length - new Set(names).size;
 if (doubledRooms) failures.push(`${doubledRooms} rooms made twice`);
 if (madeRooms.length !== roomsMade) failures.push(`${roomsMade} rooms answered 200 but ${madeRooms.length} exist`);
 console.log(JSON.stringify({ unit, port, dataDir, rounds, room: roomId, calls, reactions, roomsMade, fetches, freshForwarded, slowWrite, doubledRooms, forwarders: forwarderLives, sends: sent.length, posts: posts.length, duplicateSeqs, missing: missing.length,
-  restarts, slowestCallMs: Math.round(slowest), pass: failures.length === 0, results, crashes, failures: failures.slice(0, 40) }, null, 1));
+  restarts, slowestCallMs: Math.round(slowest), over2s, slowestGet: slowGets.reduce((top, each) => (each.ms > (top?.ms ?? 0) ? each : top), null), slowGets: slowGets.sort((a, b) => b.ms - a.ms).slice(0, 300), pass: failures.length === 0, results, crashes, failures: failures.slice(0, 40) }, null, 1));
 process.exit(failures.length ? 1 : 0);

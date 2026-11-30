@@ -6,11 +6,12 @@
  * 1. The successor loads its modules, which is most of a start (1.2 to 2.9 s of the 3.2 s median start on 11-22, server/main.ts), tells
  *    systemd MAINPID= and waits until cpu-protect.py moved it into the unit's core scope (`boostBeforeStop`), and says `loaded`, all
  *    while the running server still answers every call.
- * 2. The running server stops taking connections, lets its calls in flight answer (`drain`), stops its loops and writes its queued files
- *    (`App.stop`), and says `stopped`. Calls that arrive from now on wait in the socket's queue.
- *    It releases the data dir's lock (`DataLock`).
+ * 2. The running server opens its window (http.ts `drain`): it answers each read from its memory and holds each new write. It lets its
+ *    writes in flight answer, stops its loops and writes its queued files (`App.stop`), and says `stopped`. Its state no longer changes
+ *    from here, so its reads stay true. It releases the data dir's lock (`DataLock`).
  * 3. The successor takes the lock and reads the state files only now, so no write of the running server lands after it read them. It
- *    starts, takes the fd and says `taken`; only then does the running server exit. systemd took the successor as the main process in
+ *    starts, takes the fd and says `taken`. The running server stops taking connections, passes its held writes and live sockets to it
+ *    (http.ts `passOn`), and exits once its kept connections closed. systemd took the successor as the main process in
  *    step 1, so it never reads that exit as the unit's end.
  *
  * A successor that ends between its MAINPID= and the stop leaves the running server serving, and the running server tells systemd
@@ -27,8 +28,10 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Server } from "node:http";
+import { Socket } from "node:net";
 import { promisify } from "node:util";
 import { takeListenFd } from "../../../legacy/prime/user-history/src/listen-fd.ts";
+import type { HeldUpgrade } from "./http.ts";
 
 /** Set in a successor's environment by the running server that started it with the port's fd as its fd 3 and an IPC channel. */
 export const HANDOFF_ENV = "APPS_CHAT_HANDOFF";
@@ -39,7 +42,8 @@ export const HANDOFF_ENV = "APPS_CHAT_HANDOFF";
 export const CURRENT_ENV = "APPS_CHAT_CURRENT";
 
 type ToOld = { kind: "loaded" } | { kind: "taken" };
-type ToNew = { kind: "stopped" };
+/** `upgrade` comes with a live socket's connection as its handle, and `raw` holds the request the old server read from it, in base64. */
+type ToNew = { kind: "stopped" } | { kind: "upgrade"; raw: string };
 const kindOf = (value: unknown): string | undefined =>
   typeof value === "object" && value !== null && typeof (value as { kind?: unknown }).kind === "string" ? (value as { kind: string }).kind : undefined;
 
@@ -82,8 +86,17 @@ export class Predecessor {
     return done;
   }
 
-  /** Says this process serves the port, so the running server exits. */
-  taken(): void {
+  /**
+   * Says this process serves the port, so the running server stops taking connections, and hands each live socket it held in its window to
+   * `upgraded` with the request it read from it.
+   */
+  taken(upgraded: (raw: Buffer, socket: Socket) => void = () => {}): void {
+    const on = (message: unknown, handle: unknown) => {
+      if (kindOf(message) !== "upgrade" || !(handle instanceof Socket)) return;
+      upgraded(Buffer.from(String((message as { raw?: unknown }).raw ?? ""), "base64"), handle);
+    };
+    this.channel.on("message", on);
+    this.channel.on("disconnect", () => this.channel.off("message", on));
     this.send({ kind: "taken" });
   }
 
@@ -386,8 +399,10 @@ export interface Running {
   stop(): Promise<string | void>;
   /** Releases the data dir's lock, once the app stopped, so the successor can take it. */
   unlock(): void;
-  /** Closes the server and waits for its calls in flight (http.ts `drain`). */
+  /** Opens the window in which this server answers reads and holds writes, and waits for its writes in flight (http.ts `drain`). */
   drain(server: Server): Promise<string | void>;
+  /** Ends the window once the successor listens: stops taking connections and passes the held writes on (http.ts `passOn`). */
+  passOn?(): { upgrades: HeldUpgrade[]; line: string };
   log(line: string): void;
   /**
    * Stops this process's watchdog pings (`startWatchdog`) once its App stopped. A successor that hangs after systemd took it as the main
@@ -446,7 +461,8 @@ export async function handOver(side: Running, args: string[] = serveArgs(), cwd 
           side.quiet?.();
           side.unlock();
           stoppedAt = Date.now();
-          side.log(`handoff: ${child.pid} loaded in ${loadedAt - began} ms; this process stopped in ${Date.now() - loadedAt} ms${drained ? ` (${drained})` : ""}${steps ? ` (app stop: ${steps})` : ""}, and calls wait in the socket's queue until ${child.pid} takes it`);
+          side.log(`handoff: ${child.pid} loaded in ${loadedAt - began} ms; this process stopped in ${Date.now() - loadedAt} ms${drained ? ` (${drained})` : ""}${steps ? ` (app stop: ${steps})` : ""}, ` +
+            `and ${side.passOn ? "answers reads and holds writes" : "calls wait in the socket's queue"} until ${child.pid} takes the port`);
           child.send({ kind: "stopped" } satisfies ToNew);
           // A successor that hangs after the stop is ended here; systemd then reads the end of its main process and starts the unit again.
           setTimeout(() => {
@@ -460,7 +476,9 @@ export async function handOver(side: Running, args: string[] = serveArgs(), cwd 
         });
       } else if (kind === "taken") {
         taken = true;
-        side.log(`handoff: ${child.pid} took the port ${Date.now() - stoppedAt} ms after this process stopped, ${Date.now() - began} ms after the reload; this process ${side.linger ? "passes late calls on its kept connections to it, then exits" : "exits"}`);
+        const passed = side.passOn?.();
+        for (const { raw, socket } of passed?.upgrades ?? []) child.send({ kind: "upgrade", raw: raw.toString("base64") } satisfies ToNew, socket);
+        side.log(`handoff: ${child.pid} took the port ${Date.now() - stoppedAt} ms after this process stopped, ${Date.now() - began} ms after the reload; this process ${passed ? `${passed.line}, ` : ""}${side.linger ? "passes late calls on its kept connections to it, then exits" : "exits"}`);
         child.disconnect();
         child.unref();
         resolve();

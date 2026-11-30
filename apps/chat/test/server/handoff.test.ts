@@ -167,6 +167,82 @@ test("three reloads in a row hand the port over with no refused, reset or slow c
   }
 });
 
+/** One call with a JSON body on a connection of its own; answers its status, body, time and the x-apps-chat-forwarded header. */
+const send = (port: number, method: string, path: string, value: unknown) => new Promise<{ status: number; body: string; ms: number; forwarded?: string }>((resolve, reject) => {
+  const data = Buffer.from(JSON.stringify(value));
+  const started = performance.now();
+  const req = request({ host: "127.0.0.1", port, path, method, agent: false, timeout: 30_000, headers: { "content-type": "application/json", "content-length": data.length } }, res => {
+    let body = "";
+    res.setEncoding("utf8");
+    res.on("data", chunk => (body += chunk));
+    res.on("end", () => resolve({ status: res.statusCode ?? 0, body, ms: performance.now() - started, forwarded: res.headers["x-apps-chat-forwarded"] as string | undefined }));
+    res.on("error", reject);
+  });
+  req.on("timeout", () => req.destroy(new Error("no answer in 30 s")));
+  req.on("error", reject);
+  req.end(data);
+});
+
+test("in a hand-over's window the old server answers reads at once and passes each write and live socket to its successor once", { timeout: 120_000 }, async t => {
+  const port = await freePort();
+  const data = mkdtempSync(join(tmpdir(), "apps-chat-window-"));
+  // The successor waits 3 s after the old server's stop before it reads its state, so the window is long enough to call into on any load.
+  const server = spawn("python3", ["-c", SOCKET_UNIT, String(port), process.execPath, "--import", "tsx", "server/main.ts", "--fixture", "--data-dir", data, "--port", String(port)],
+    { cwd: APP, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NOTIFY_SOCKET: "", APPS_CHAT_FIXTURE_START_MS: "3000" } });
+  let out = "";
+  server.stdout.on("data", chunk => (out += chunk));
+  server.stderr.on("data", chunk => (out += chunk));
+  const old = server.pid!;
+  let pid = old;
+  try {
+    for (let at = Date.now(); ; await sleep(100)) {
+      try { if ((await get(port, "/api/ready")).status === 200) break; } catch { /* not up yet */ }
+      assert.ok(Date.now() - at < 60_000, `the server did not answer in 60 s:\n${out}`);
+    }
+    const room = JSON.parse((await send(port, "POST", "/api/rooms", { kind: "channel", name: `window-${Date.now()}`, members: [], test: true })).body) as { id?: string; room?: { id: string } };
+    const roomId = room.id ?? room.room?.id;
+    assert.ok(roomId, "the room create answered no id");
+    process.kill(old, "SIGHUP");
+    for (let at = Date.now(); !out.includes("this process stopped in"); await sleep(5)) assert.ok(Date.now() - at < 60_000, `the old server did not stop in 60 s:\n${out}`);
+    const testWait = runQueueMs(process.pid) ?? 0, oldWait = runQueueMs(old) ?? 0;
+    const read = await get(port, "/api/ready");
+    // The time this test and the old server waited for a CPU is the box's, not the window's (see the first test).
+    const cpu = (runQueueMs(process.pid) ?? testWait) - testWait + (runQueueMs(old) ?? oldWait) - oldWait;
+    const text = `window write ${Date.now()}`;
+    const write = send(port, "POST", `/api/c/${roomId}/send`, { text, requestId: `window-${Date.now()}` });
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/api/live`);
+    const greeted = new Promise<boolean>((resolve, reject) => {
+      socket.on("message", message => { if (String(message).startsWith('{"type":"hello"')) resolve(true); });
+      socket.once("error", reject);
+      socket.once("close", () => resolve(false));
+    });
+    assert.equal(read.status, 200);
+    assert.equal((await get(port, "/api/sidebar")).status, 200, "the old server's App did not answer a state read in the window");
+    assert.equal((JSON.parse(read.body) as { pid: number }).pid, old, "the read in the window was not answered by the old server");
+    assert.ok(read.ms - cpu < 100, `the read in the window took ${Math.round(read.ms)} ms, ${Math.round(cpu)} ms of it waiting for a CPU:\n${out}`);
+    assert.ok(!out.includes("took the port"), `the successor took the port before the read in the window answered:\n${out}`);
+    const written = await write;
+    assert.equal(written.status, 200, written.body);
+    assert.equal(written.forwarded, "held", "the write in the window was not held for the successor");
+    assert.ok(await Promise.race([greeted, sleep(10_000, false)]), "the live socket asked for in the window got no hello in 10 s");
+    socket.close();
+    for (let at = Date.now(); pid === old; await sleep(50)) {
+      pid = await pidOf(port);
+      assert.ok(Date.now() - at < 60_000, `the hand-over did not end in 60 s:\n${out}`);
+    }
+    for (let at = Date.now(); alive(old); await sleep(50)) assert.ok(Date.now() - at < 10_000, `the old server ${old} did not exit`);
+    const items = (await get(port, `/api/c/${roomId}/items`)).body;
+    assert.equal(items.split(JSON.stringify(text)).length - 1, 1, `the successor holds the write in the window ${items.split(JSON.stringify(text)).length - 1} times: ${items.slice(0, 600)}`);
+    assert.match(out, /passed 1 held writes and 1 live sockets on/);
+    for (const line of out.split("\n").filter(each => each.includes("handoff:"))) t.diagnostic(line);
+    t.diagnostic(`the read in the window took ${Math.round(read.ms)} ms (${Math.round(cpu)} ms CPU wait); the write took ${Math.round(written.ms)} ms`);
+  } finally {
+    for (const each of new Set([pid, old])) { try { process.kill(each, "SIGTERM"); } catch { /* gone */ } }
+    for (let at = Date.now(); alive(pid) && Date.now() - at < 10_000; ) await sleep(50);
+    rmSync(data, { recursive: true, force: true, maxRetries: 10 });
+  }
+});
+
 test("a second server on the same data dir finds the lock held and exits", { timeout: 120_000 }, async () => {
   const data = mkdtempSync(join(tmpdir(), "apps-chat-lock-"));
   const [first, second] = [await freePort(), await freePort()];
