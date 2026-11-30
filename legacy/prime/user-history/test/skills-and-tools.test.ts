@@ -654,14 +654,22 @@ test("the grant renewal signs in live accounts due within RENEW_LEAD_MS, soonest
     { id: "d", email: "claude1@slack.green", tier: "max", disabled: true },
     { id: "e", email: "claude7@slack.green", tier: "max 20x", cooldown_reason: NO_SEAT },
     { id: "f", email: "claude8@slack.green", tier: "max 20x", reason: "needs-reauth" },
-    { id: "g", email: "claude-virev10@slack.green", tier: "team 5x", reason: "needs-reauth" },
     { id: "h", email: "claude-virev1@slack.green", tier: "team 5x", cooldown_reason: NO_SEAT },
     { id: "i", email: "claude22@slack.green", tier: "max 20x", reason: "needs-reauth" },
   ];
   const ends = new Map([["a", now + 2 * day], ["b", now + day], ["c", now + 5 * day], ["d", now], ["e", now], ["f", now - day]]);
-  const orgs = new Map([["g", "virev"], ["h", "virev"]]);
-  const due = dueAccounts(rows, ends, orgs, new Set(["claude8@slack.green"]), now);
+  const due = dueAccounts(rows, ends, new Set(["claude8@slack.green"]), now);
   assert.deepEqual(due.map(account => account.email), ["claude22@slack.green", "claude16@slack.green", "claude19@slack.green"]);
+});
+
+// 11-30: virev18 to 20 sat signed out while 11 of the Virev team's 12 Claude Code seats served, and the renewal never signed them in.
+test("the grant renewal signs in a signed-out team member while another member of its team has no seat", () => {
+  const rows = [
+    { id: "g", email: "claude-virev18@slack.green", tier: "team 5x", reason: "needs-reauth" },
+    { id: "h", email: "claude-virev1@slack.green", tier: "team 5x", cooldown_reason: NO_SEAT },
+  ];
+  const due = dueAccounts(rows, new Map(), new Set(), Date.parse("2026-11-30T00:00:00Z"));
+  assert.deepEqual(due.map(account => account.email), ["claude-virev18@slack.green"]);
 });
 
 // 11-23 19:33Z: claude.ai ignored each Authorize press as "Too soon", and the renewal failed both due accounts with "Authorize gave no code".

@@ -295,12 +295,6 @@ async function main(): Promise<void> {
   const rows = (JSON.parse(listed.out) as { rows?: PoolRow[] }).rows ?? [];
   const ends = new Map<string, number>();
   for (const row of rows) { const end = row.id ? await poolGrant(row.id) : undefined; if (end !== undefined) ends.set(row.id!, end); }
-  const orgs = new Map<string, string>();
-  try {
-    for (const account of (JSON.parse(await readFile(join(poolDir(), "accounts/anthropic.json"), "utf8")) as { accounts?: { id?: string; oauthAccount?: { organizationUuid?: string } }[] }).accounts ?? []) {
-      if (account.id && account.oauthAccount?.organizationUuid) orgs.set(account.id, account.oauthAccount.organizationUuid);
-    }
-  } catch { /* no index */ }
   const promptsPath = signInPromptsFile(HOME);
   let prompts = parsePrompts(await readFile(promptsPath, "utf8").catch(() => undefined));
   const prompted = new Set(prompts.filter(row => row.provider === "anthropic").map(row => row.account.toLowerCase()));
@@ -308,7 +302,7 @@ async function main(): Promise<void> {
   type Job = { key: string; email: string; why: string; run: (repl: AsideRepl) => Promise<number> };
   const jobs: Job[] = (only && only !== CLI_KEY
     ? rows.filter(row => row.email?.toLowerCase() === only && row.id).map(row => ({ id: row.id!, email: row.email!, why: "named with --only", ...(ends.has(row.id!) ? { end: ends.get(row.id!)! } : {}) }))
-    : only ? [] : dueAccounts(rows, ends, orgs, prompted, now))
+    : only ? [] : dueAccounts(rows, ends, prompted, now))
     .map(account => ({ key: account.email.toLowerCase(), email: account.email, why: account.why, run: (repl: AsideRepl) => renewPool(repl, account.id, account.email, account.end) }));
   if (!only || only === CLI_KEY) {
     const status = await exec("claude", ["auth", "status"]);

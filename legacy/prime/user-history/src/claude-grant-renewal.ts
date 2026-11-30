@@ -89,16 +89,15 @@ export interface DueAccount { id: string; email: string; end?: number; why: stri
 
 /**
  * The pool accounts the renewal signs in this run, soonest grant end first: each live account that needs a sign-in or whose grant ends within
- * RENEW_LEAD_MS. It skips what pool_claude leaves to the owner: an account that is off, one whose organization refuses OAuth, a revoked team
- * member whose team already refuses a member for having no seat, and one whose last sign-in reached a recorded password, 2FA, passkey or
- * payment prompt (`prompted`, lowercased emails).
+ * RENEW_LEAD_MS. It skips an account that is off, one whose organization refuses OAuth, and one whose last sign-in reached a recorded
+ * password, 2FA, passkey or payment prompt (`prompted`, lowercased emails). A signed-out team member is signed in even when its team refuses
+ * another member for having no seat, because the Team admin moves seats between members: on 11-30 virev18 to 20 sat signed out while only
+ * 11 of the Virev team's 12 Claude Code seats served, and a member signed in with no seat only takes pi-pool's no-seat cooldown.
  */
-export function dueAccounts(rows: readonly PoolRow[], ends: ReadonlyMap<string, number>, orgs: ReadonlyMap<string, string>, prompted: ReadonlySet<string>, now: number): DueAccount[] {
+export function dueAccounts(rows: readonly PoolRow[], ends: ReadonlyMap<string, number>, prompted: ReadonlySet<string>, now: number): DueAccount[] {
   const live = rows.filter(row => row.disabled !== true && row.id && row.email);
-  const seatless = new Set(live.filter(row => row.tier?.startsWith("team") && row.cooldown_reason === NO_SEAT).flatMap(row => orgs.get(row.id!) ?? []));
   return live.flatMap(row => {
     if (row.cooldown_reason === NO_SEAT || prompted.has(row.email!.toLowerCase())) return [];
-    if (row.reason === "needs-reauth" && row.tier?.startsWith("team") && seatless.has(orgs.get(row.id!) ?? "")) return [];
     const end = ends.get(row.id!);
     if (row.reason === "needs-reauth") return [{ id: row.id!, email: row.email!, ...(end === undefined ? {} : { end }), why: "needs a sign-in" }];
     return end !== undefined && end - now <= RENEW_LEAD_MS ? [{ id: row.id!, email: row.email!, end, why: `grant ends ${minute(end)}` }] : [];
