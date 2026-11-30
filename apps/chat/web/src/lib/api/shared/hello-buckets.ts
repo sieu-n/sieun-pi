@@ -26,7 +26,7 @@ export type Timed<T> = T | (Omit<T, "updatedAt" | "lastActivityAt"> & { "@t": 1 
 /** Each thread's time, by thread id. */
 export type ThreadTimes = Record<string, number>;
 
-const TIME_FIELD: Record<PartialList, "updatedAt" | "lastActivityAt"> = { jobs: "updatedAt", conversations: "lastActivityAt" };
+export const TIME_FIELD: Record<PartialList, "updatedAt" | "lastActivityAt"> = { jobs: "updatedAt", conversations: "lastActivityAt" };
 /** The thread of a job (`thread`) or of a conversation, whose id is the thread's or `<thread>:<conversation>`. */
 export const threadOf = (item: Keyed & { thread?: string }): string => item.thread ?? item.id.split(":")[0]!;
 

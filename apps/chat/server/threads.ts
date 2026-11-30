@@ -1518,7 +1518,7 @@ function sameNodes(a: readonly TreeNode[], b: readonly TreeNode[]): boolean {
 
 /** A summary's JSON, kept with the summary object: a thread list read sends what changed and writes JSON only for the summaries it built again. */
 const jsonKept = new WeakMap<object, string>();
-function jsonOf(value: object): string {
+export function jsonOf(value: object): string {
   let text = jsonKept.get(value);
   if (text === undefined) jsonKept.set(value, text = JSON.stringify(value));
   return text;

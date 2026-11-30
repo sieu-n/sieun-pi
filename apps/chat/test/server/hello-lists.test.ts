@@ -1,12 +1,14 @@
 /**
  * `helloLists` (server/hello-lists.ts) keeps each item's JSON and bucket from the hello before and builds only the items that changed.
  * The first test counts the items a second hello reads; the second compares each hello with one built whole, as every hello was built
- * while one changed item rebuilt all of them (app.ts until 11-29).
+ * while one changed item rebuilt all of them (app.ts until 11-29). The third and fourth count the items a hello reads after a new entry of
+ * a thread with many jobs, which until 12-01 read every job of that thread again.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/hello-lists.test.ts
  */
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { helloLists, type HelloBase } from "../../server/hello-lists.ts";
+import * as threadsModule from "../../server/threads.ts";
 import { bucketOf, changedBuckets, digests, threadTimes, timed, PARTIAL_LISTS, type PartialList } from "../../web/src/lib/api/shared/hello-buckets.ts";
 import type { AgentSummary, ConversationSummary } from "../../web/src/lib/api/types.ts";
 
@@ -104,4 +106,50 @@ test("each hello of a run of changing lists equals one built whole, for a page t
       };
     }
   }
+});
+
+/** The idle jobs of a thread, each named through a getter that counts its reads, and its running job, which carries the thread's time. */
+function busyThread(counter: { reads: number }) {
+  const named = (item: AgentSummary): AgentSummary => {
+    const name = item.name;
+    return Object.defineProperty(item, "name", { enumerable: true, get: () => (counter.reads++, name) });
+  };
+  const idle = (at: number): AgentSummary => named(job(`big:${at}`, "big", 100 + at));
+  const running = (time: number): AgentSummary => named(job("big:run", "big", time));
+  return { idle, running };
+}
+
+test("a new entry of a thread with 1,000 jobs reads its running job alone, where it read all 1,001 when the thread's time moved", () => {
+  const counter = { reads: 0 };
+  const { idle, running } = busyThread(counter);
+  const jobs = [running(5000), ...Array.from({ length: 1000 }, (_, at) => idle(at))];
+  const kept: { base?: HelloBase } = {};
+  helloLists(new URLSearchParams(), { jobs, conversations: [] }, kept);
+  // The running job's run wrote an entry: its row and the thread's time moved, and every other job is the object it was.
+  const next = [running(5001), ...jobs.slice(1)];
+  counter.reads = 0;
+  const lists = helloLists(new URLSearchParams(), { jobs: next, conversations: [] }, kept);
+  assert.ok(counter.reads <= 2, `the hello read ${counter.reads} job names`);
+  const { digests: _digests, ...want } = whole(new URLSearchParams(), { jobs: next, conversations: [] });
+  assert.deepEqual(lists, want);
+});
+
+test("a hello after a thread's rows were built again with the same fields reads only the one that changed", () => {
+  const { jsonOf } = threadsModule as { jsonOf?: (value: object) => string };
+  assert.equal(typeof jsonOf, "function", "threads.ts exports jsonOf, the JSON the thread list read keeps for each row");
+  const counter = { reads: 0 };
+  const { idle, running } = busyThread(counter);
+  const jobs = [running(5000), ...Array.from({ length: 1000 }, (_, at) => idle(at))];
+  const kept: { base?: HelloBase } = {};
+  for (const item of jobs) jsonOf!(item);
+  helloLists(new URLSearchParams(), { jobs, conversations: [] }, kept);
+  // The thread list read builds every row of the thread anew and writes each one's JSON to compare it with the row it sent (threads.ts).
+  const rebuilt = [running(5001), ...Array.from({ length: 1000 }, (_, at) => idle(at))];
+  rebuilt[500] = job("big:500", "big", 600, "renamed");
+  for (const item of rebuilt) jsonOf!(item);
+  counter.reads = 0;
+  const lists = helloLists(new URLSearchParams(), { jobs: rebuilt, conversations: [] }, kept);
+  assert.ok(counter.reads <= 1, `the hello read ${counter.reads} job names`);
+  const { digests: _digests, ...want } = whole(new URLSearchParams(), { jobs: rebuilt, conversations: [] });
+  assert.deepEqual(lists, want);
 });
