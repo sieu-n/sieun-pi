@@ -3,13 +3,13 @@
    * An agent's memory: the entries of the harness store in its folder, which every thread of the agent reads as its local store. The owner
    * finds entries by search and sort, adds and edits them in a dialog, and deletes them here; a job's card lists them without editing.
    */
-  import { api, type AgentFolder, type HarnessEntryView } from "$lib/api";
+  import { api, type AgentFolder, type AgentMemoryFolder, type HarnessEntryView } from "$lib/api";
   import { Button, Chip, Dialog, EmptyState, Input, SearchField, Select, ShowAllList, TextArea, stampLabel, toast } from "$lib/ui";
   import { SvelteSet } from "svelte/reactivity";
   import { MEMORY_SORTS, memoryMatches, shortPath, sortMemories, type MemorySort } from "./agents-model";
 
   type Props = {
-    folder: AgentFolder;
+    folder: AgentMemoryFolder;
     name: string;
     readonly?: boolean;
     onsaved: (folder: AgentFolder) => void;
@@ -35,7 +35,7 @@
   const memoryCount = $derived(folder.memory.memoryCount ?? folder.memory.entries.filter((entry) => entry.kind === "memory").length);
   /** Older memory pages read by Show older, kept while the folder they continue stays the one shown. */
   // Raw, so `older.folder` stays the very folder object the prop holds and `older.folder === folder` compares them.
-  let older = $state.raw<{ folder: AgentFolder | null; entries: HarnessEntryView[] }>({ folder: null, entries: [] });
+  let older = $state.raw<{ folder: AgentMemoryFolder | null; entries: HarnessEntryView[] }>({ folder: null, entries: [] });
   let loadingOlder = $state(false);
   const listed = $derived.by(() => {
     const seen = new Set(folder.memory.entries.map(keyOf));

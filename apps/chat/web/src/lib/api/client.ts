@@ -3,7 +3,7 @@
  * message. Paths are relative, so the page works behind Vite's proxy on :5185 and from the server on :5184 alike.
  */
 import type {
-  AgentConfig, AgentFolder, AgentHostList, AgentJobList, AgentPrompt, AgentPromptOutline, AgentId, AgentSummary, BoardOp, BoardRow, BoardView, BoardWrite, CheckInPatch, CheckInView, ChatAgent, ConversationHeader, ConversationId,
+  AgentConfig, AgentFolder, AgentHostList, AgentMemoryFolder, AgentJobList, AgentPrompt, AgentPromptOutline, AgentId, AgentSummary, BoardOp, BoardRow, BoardView, BoardWrite, CheckInPatch, CheckInView, ChatAgent, ConversationHeader, ConversationId,
   AboutReport, ConversationPatch, ConversationSummary, DutyAction, DutyRow, ForMeItem, ForMeList, ForMeStatus, ForYouItem, HarnessEntryView, HostsReport, HostThreadFilter, ImageRef, Item, JobNode, Me, Member, MemoryInput, MemoryPage, ModelCatalog, OpenedPage, ProjectList, SearchQuery, SearchResult, SendRequest, WikiPages,
   LaterItem, LaterList, LaterPatch, LaterRequest, LaterState, ReactionRequest, ReadAllRequest, ReadPoint, Room, RoomAfterRemove, RoomInput, RoomPatch, SendResult, Sidebar, StepOutputRef, ThinkingLevel, ThreadDoneRequest, TimelinePage, UsageBucket, UsageRange, UsageReport, UsageSplit, AccountsView,
 } from "./types.ts";
@@ -779,8 +779,8 @@ export const reads = {
   }),
   /** Every row of an agent's Jobs list, whose first screen its config carries (shared/agent-jobs.ts). */
   agentJobs: (id: AgentId) => read<AgentJobList>(`/api/agents/${enc(id)}/jobs`),
-  /** An agent's folder: its brief and every entry of its memory, which its config counts but does not send (API.md, Agent folder). */
-  agentFolder: (id: AgentId) => read<AgentFolder>(`/api/agents/${enc(id)}/folder`),
+  /** The memory store of an agent's folder with its newest entries, which its config counts but does not send (API.md, Agent folder). */
+  agentMemoryFolder: (id: AgentId) => read<AgentMemoryFolder>(`/api/agents/${enc(id)}/folder?part=memory`),
   /** The prompt each kind of the agent's threads runs with and the skills it lists, built by the pi-host code that runs them (API.md, Agent prompt). */
   agentPrompt: (id: AgentId): Read<AgentPrompt> => ({
     path: `/api/agents/${enc(id)}/prompt`,
@@ -848,8 +848,6 @@ export const api = {
     call<AgentSummary & { opened?: OpenedPage }>("POST", "/api/agents", input),
   /** The boxes that run pi-host and can hold an agent, the chat's own box marked `self`, each up or away (agent-model.md phase 6). */
   agentHosts: () => call<AgentHostList>("GET", "/api/agent-hosts"),
-  /** The agent folder: its brief and its memory, which every thread of the agent loads (API.md, Agent folder). */
-  agentFolder: (id: AgentId) => call<AgentFolder>("GET", `/api/agents/${enc(id)}/folder`),
   setBrief: (id: AgentId, text: string) => twice<AgentFolder>("PUT", `/api/agents/${enc(id)}/brief`, { text }),
   setWorkingMemory: (id: AgentId, text: string) => twice<AgentFolder>("PUT", `/api/agents/${enc(id)}/working-memory`, { text }),
   /** Memory entries of the agent's whole store: the best matches of `q`, or the newest after `offset` when `q` is blank. */

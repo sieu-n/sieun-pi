@@ -15,13 +15,13 @@
 
   const folder = $derived(config.folder);
   const owner = $derived(folderOwner(config, agent, agentId));
-  /** The folder with its newest memory page, read while the tab shows and kept for its next open. */
-  const memoryFolder = view(() => (folder ? reads.agentFolder(folder.agent) : null));
+  /** The folder's memory store with its newest page, read while the tab shows and kept for its next open. */
+  const memoryFolder = view(() => (folder ? reads.agentMemoryFolder(folder.agent) : null));
   const stores = $derived(config.memory.related.filter((file) => file.loaded !== false));
 
   function setFolder(next: AgentFolder) {
     onconfig(withFolder(config, next));
-    if (memoryFolder.value?.agent === next.agent) memoryFolder.set(next);
+    if (memoryFolder.value?.agent === next.agent) memoryFolder.set({ agent: next.agent, memory: next.memory });
   }
 </script>
 

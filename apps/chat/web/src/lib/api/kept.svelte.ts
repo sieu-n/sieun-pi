@@ -268,8 +268,9 @@ let listening = false;
 /** Takes the answers the last page load kept (page-db.ts), the newest `KEEP`, before the first view mounts. */
 export function restoreKept(pages: readonly KeptPage[]): void {
   const stored = pages.filter(page => page.cache === STORED);
-  const mine = stored.filter(page => !WHOLE_BOARD_PATH.test(page.key));
-  for (const page of stored) if (WHOLE_BOARD_PATH.test(page.key)) void pageDb.drop(STORED, page.key);
+  const gone = (key: string): boolean => GONE_PATHS.some(path => path.test(key));
+  const mine = stored.filter(page => !gone(page.key));
+  for (const page of stored) if (gone(page.key)) void pageDb.drop(STORED, page.key);
   const extra = Math.max(0, mine.length - KEEP);
   for (const page of mine.slice(0, extra)) void pageDb.drop(STORED, page.key);
   for (const page of mine.slice(extra)) if (!entries.has(page.key)) restored.set(page.key, page.value);
@@ -321,6 +322,10 @@ function boardView(view: BoardView, event: Extract<LiveEvent, { type: "board" }>
 const BOARD_PATH = /^\/api\/(?:agents|threads)\/([^/]+)\/board\?notes=open$/;
 /** The board read's path until 11-29, when it brought every note; a page load of that week may still keep one, 409 KB for agent factory's. */
 const WHOLE_BOARD_PATH = /^\/api\/(?:agents|threads)\/[^/]+\/board$/;
+/** The Memory tab's read until 11-30, the whole folder with the brief and working memory the config answer also holds, 48 KB an agent. */
+const WHOLE_FOLDER_PATH = /^\/api\/agents\/[^/]+\/folder$/;
+/** The paths of reads the page no longer makes; an answer a page load of an older build kept under one is dropped. */
+const GONE_PATHS = [WHOLE_BOARD_PATH, WHOLE_FOLDER_PATH];
 
 /**
  * The `boardKey` of each board the page keeps, by chat, also one the last page load kept that no view opened yet. The socket names them

@@ -12,7 +12,7 @@
  */
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import type { AgentFolder, AgentId, ConfigFile, HarnessEntryView, MemoryInput } from "../web/src/lib/api/types.ts";
+import type { AgentFolder, AgentId, AgentMemoryFolder, ConfigFile, HarnessEntryView, MemoryInput } from "../web/src/lib/api/types.ts";
 import { folderContextFiles } from "../../../packages/pi-host/src/durable/context-files.ts";
 import { memoryDbPath, memoryRequest, memoryTerms, type MemoryAnswer, type MemoryRequest } from "../../../packages/pi-harness/src/core/memory-store.ts";
 import { migrateMemory, parseState, updateState, type HarnessEntry, type HarnessState } from "../../../packages/pi-harness/src/core/store.ts";
@@ -226,6 +226,13 @@ const MEMORY_NOTE = "Its memory, which holds tens of thousands of entries. Each 
  * Memory tab reads the rest by page and search (GET /api/agents/:id/memory, `AgentFolders.memory`).
  */
 export const MEMORY_PAGE = 50;
+
+/**
+ * The folder as the Memory tab reads it (GET /api/agents/:id/folder?part=memory): its memory store alone. The page keeps every answer
+ * it read, and the whole folder repeats the brief and the working memory its config answer holds: 173 KB of the 868 KB the 18 agents'
+ * folders were on 11-30 (~/work/p466-mac-memory/p466-fix-kept-answers/audit/agent-folder.md). The duty scripts read the whole folder.
+ */
+export const memoryPart = ({ agent, memory }: AgentFolder): AgentMemoryFolder => ({ agent, memory });
 
 const memoryViews = (entries: readonly HarnessEntry[]): HarnessEntryView[] => entries.flatMap(entry => entryView("memory", entry.id, entry as unknown as RawEntry) ?? []);
 

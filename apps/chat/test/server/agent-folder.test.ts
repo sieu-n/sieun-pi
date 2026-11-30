@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { AgentConfig, AgentFolder, AgentSummary, ConversationSummary } from "../../web/src/lib/api/types.ts";
+import type { AgentConfig, AgentFolder, AgentMemoryFolder, AgentSummary, ConversationSummary } from "../../web/src/lib/api/types.ts";
 import { getMemory } from "../../../../packages/pi-harness/src/core/memory-store.ts";
 import { readState } from "../../../../packages/pi-harness/src/core/store.ts";
 import { AGENT_REF_DOC, harnessSlug } from "../../server/agent-folder.ts";
@@ -232,6 +232,30 @@ test("a folder reads by agent id, DM room, work thread and a job inside it, and 
   assert.equal((await s.send("PUT", `/api/agents/${agents.vent}/brief`, { text: 3 })).status, 400);
   assert.equal((await s.send("GET", "/api/agents/ag_nobody/folder")).status, 404);
   assert.equal((await s.send("PUT", "/api/agents/ag_nobody/brief", { text: "x" })).status, 404);
+});
+
+/**
+ * The page keeps each answer it read, and the Memory tab reads only the folder's memory store; the brief and the working memory are in
+ * the agent's config, which the page keeps too. On 11-30 they were 173 KB of the 868 KB the 18 agents' folders came to
+ * (~/work/p466-mac-memory/p466-fix-kept-answers/audit/agent-folder.md). If this fails, `memoryPart` in server/agent-folder.ts sends more
+ * than the tab reads, or the whole folder lost a field a duty script reads (scripts/duties/agent-boards.ts, area-review.ts).
+ */
+test("the Memory tab's read of a folder answers its memory store alone, and the whole folder keeps the brief and dir the duty scripts read", async () => {
+  const text = "Keep the proxy bill under budget, and say what the Memory tab does not read. ".repeat(20);
+  await s.send("PUT", `/api/agents/${agents.vent}/brief`, { text });
+  try {
+    const whole = await folder(agents.vent);
+    const part = await s.get<AgentMemoryFolder>(`/api/agents/${encodeURIComponent(agents.vent)}/folder?part=memory`);
+    assert.deepEqual(Object.keys(part).sort(), ["agent", "memory"]);
+    assert.equal(part.agent, agents.vent);
+    assert.deepEqual(part.memory, whole.memory);
+    assert.equal(JSON.stringify(part).includes(text.slice(0, 60)), false, "the memory part holds no brief text");
+    assert.equal(whole.brief.text, text);
+    assert.equal(whole.dir, ventDir());
+    assert.equal(typeof whole.workingMemory.text, "string");
+  } finally {
+    await s.send("PUT", `/api/agents/${agents.vent}/brief`, { text: "" });
+  }
 });
 
 test("the working memory reads as empty with no file, round-trips through its PUT, shows in the config, and deletes with empty text", async () => {

@@ -15,7 +15,7 @@ import { NOTES_OPEN, finishedNote, finishedNotes, openNotesAnswer } from "../web
 import { agentConfig, agentJobList, agentRecordOf } from "./agent-config.ts";
 import { agentPromptAnswer, agentPromptOutlineAnswer } from "./agent-prompt.ts";
 import type { Config } from "./config.ts";
-import { EntryExists, EntryMissing, HARNESS_KINDS, type HarnessKind } from "./agent-folder.ts";
+import { EntryExists, EntryMissing, HARNESS_KINDS, memoryPart, type HarnessKind } from "./agent-folder.ts";
 import type { AgentRecord, WakeOn } from "./agent-store.ts";
 import { App, MODELS, NotFound } from "./app.ts";
 import { uploadHeaders } from "./files.ts";
@@ -357,7 +357,10 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       if (typeof completed !== "boolean") throw new BadRequest("A mark's completed is true to mark the item completed or false to make it pending again.");
       return app.markForMe(p.id!, messageId, completed);
     }),
-    route("GET", "/api/agents/:id/folder", async (_r, p) => app.folders.read(folderAgent(p.id!))),
+    route("GET", "/api/agents/:id/folder", async (_r, p, q) => {
+      const folder = await app.folders.read(folderAgent(p.id!));
+      return q.get("part") === "memory" ? memoryPart(folder) : folder;
+    }),
     route("PUT", "/api/agents/:id/brief", async (_r, p, _q, body) => {
       const agent = folderAgent(p.id!);
       const { text } = ((await body()) ?? {}) as { text?: unknown };

@@ -923,6 +923,12 @@ export interface AgentFolder {
   memory: ConfigFile & { count: number; memoryCount: number; entries: HarnessEntryView[] };
 }
 
+/**
+ * `GET /api/agents/:id/folder?part=memory`: the folder's memory store alone, which is all the Memory tab reads of it. The Brief tab
+ * reads the brief and the working memory from the agent's config, and the page keeps both answers.
+ */
+export type AgentMemoryFolder = Pick<AgentFolder, "agent" | "memory">;
+
 /** GET /api/agents/:id/memory: memory entries by page (newest first) or by search (best match first), and the store's memory count. */
 export interface MemoryPage { count: number; entries: HarnessEntryView[] }
 
