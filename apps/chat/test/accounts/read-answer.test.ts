@@ -39,7 +39,7 @@ test("a 429 leads the row with the provider's retry time, and the old numbers' a
 
 test("a refused token reads as signed out and a 403 keeps Anthropic's own message", () => {
   const out = row({ read_failed_at: S(NOW - 60_000), read_error: "signed out: Anthropic refused the token (401)" });
-  assert.deepEqual(failedReadTag(out, NOW), { label: `Signed out ${clockText(NOW - 60_000, NOW)}`, tone: "danger" });
+  assert.deepEqual(failedReadTag(out, NOW), { label: "Signed out", tone: "danger" });
   assert.equal(failedReadNote(out, NOW), `Usage read at ${clockText(NOW - 60_000, NOW)} failed. Signed out: Anthropic refused the token (401).`);
   const org = row({ read_failed_at: S(NOW - 60_000), read_error: OAUTH });
   assert.deepEqual(failedReadTag(org, NOW), { label: `403 at ${clockText(NOW - 60_000, NOW)}`, tone: "danger" });
@@ -90,7 +90,12 @@ test("a click's answer next to the button: Updated, the age of the read that sta
   const cleared = "claude1@slack.green's store was cleared after a failed refresh (needs reauth)";
   const off = row({ reason: "disabled", usable: false, disabled: true, read_failed_at: S(NOW - 60_000), read_error: cleared });
   assert.equal(readAnswer(read("failed", { reason: cleared }), NOW, off)!.label, "Checked");
-  assert.equal(failedReadTag(off, NOW)!.label, `Signed out ${clockText(NOW - 60_000, NOW)}`, "an Off row whose sign-in ended says so");
+  assert.equal(failedReadTag(off, NOW)!.label, "Signed out", "an Off row whose sign-in ended says so");
+  // 11-30 00:00 UTC: "Signed out Nov 29 19:43" was cut at the status cell's edge, so a tag from before today carries the day alone.
+  const DAY = 24 * 3_600_000;
+  const day = new Date(NOW - DAY).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  assert.equal(failedReadTag(row({ read_failed_at: S(NOW - DAY), read_error: "usage endpoint answered 500" }), NOW)!.label, `500 at ${day}`);
+  assert.equal(failedReadTag(row({ read_failed_at: S(NOW - DAY), read_error: "Anthropic rate limited usage reads (429)" }), NOW)!.label, `Not read ${day}`);
   assert.equal(readAnswer(undefined, NOW, healthy), null);
   assert.equal(readAnswer({ ...read("read"), state: "reading" }, NOW, healthy), null);
 });

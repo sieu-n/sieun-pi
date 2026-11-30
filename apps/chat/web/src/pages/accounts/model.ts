@@ -93,6 +93,15 @@ export function clockText(ms: number, now = Date.now()): string {
   return at.toDateString() === new Date(now).toDateString() ? time : `${at.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${time}`;
 }
 
+/**
+ * A time short enough for a status tag: the clock time today, and the day alone before today. On 11-30 00:00 UTC a tag with both,
+ * "Signed out Nov 29 19:43", was cut at the cell's edge on 4 live rows and took the Plan column's last letter on all 32.
+ */
+export function tagTime(ms: number, now = Date.now()): string {
+  const at = new Date(ms);
+  return at.toDateString() === new Date(now).toDateString() ? clockText(ms, now) : at.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
 /** The thread's sentence: the account the pool holds it for and when it comes back, else the account it uses and why. */
 export function resolutionSentence(provider: PoolProvider, now = Date.now()): string {
   const label = PROVIDER_LABEL[provider.provider];
@@ -170,7 +179,7 @@ export function failedReadNote(row: PoolAccount, now = Date.now()): string | nul
 }
 
 /**
- * The short status-cell tag for a row whose last read failed, which fits beside a state badge: "Signed out 19:17", "403 at 19:17",
+ * The short status-cell tag for a row whose last read failed, which fits beside a state badge: "Signed out", "403 at 19:17",
  * and for the provider's lock on usage reads "Usage locked" with `until`, "until 19:25", on its own line. The tooltip leads with
  * the full sentence. A row that names why Anthropic refuses the plan, or whose state is Needs login, has none: that read failed for
  * the reason the row gives already.
@@ -178,8 +187,9 @@ export function failedReadNote(row: PoolAccount, now = Date.now()): string | nul
 export function failedReadTag(row: PoolAccount, now = Date.now()): { label: string; tone: Tone; until?: string } | null {
   const failed = failedRead(row);
   if (!failed || planState(row) || accountState(row) === "needs-login") return null;
-  const at = clockText(failed.at, now);
-  if (SIGNED_OUT.test(failed.reason)) return { label: `Signed out ${at}`, tone: "danger" };
+  // A sign-out carries no time: the read's time is when the pool last tried, not when the sign-in ended.
+  if (SIGNED_OUT.test(failed.reason)) return { label: "Signed out", tone: "danger" };
+  const at = tagTime(failed.at, now);
   if (/rate limited/i.test(failed.reason))
     return failed.retryAt && failed.retryAt > now ? { label: "Usage locked", tone: "warning", until: `until ${clockText(failed.retryAt, now)}` } : { label: `Not read ${at}`, tone: "warning" };
   const code = /answered (\d{3})/.exec(failed.reason)?.[1];
