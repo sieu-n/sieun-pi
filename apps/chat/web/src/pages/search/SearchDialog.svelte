@@ -20,6 +20,7 @@
   import Highlight from "./Highlight.svelte";
   import HitAvatar from "./HitAvatar.svelte";
   import HitMeta from "./HitMeta.svelte";
+  import { namedChannel } from "./in-channels";
   import { missingLine, shortAge } from "./hit-view";
   import { localHits } from "./local-index";
   import { pieces } from "./match";
@@ -144,8 +145,7 @@
       const found = people.filter(person => person.kind === "agent" && person.conversationId && (person.id.toLowerCase() === needle || person.name.toLowerCase() === needle));
       return found.length === 1 ? found[0]!.conversationId : undefined;
     }
-    const found = conversations.list.filter(c => c.id.toLowerCase() === needle || c.name.replace(/^#/, "").toLowerCase() === needle);
-    return found.length === 1 ? found[0]!.id : undefined;
+    return namedChannel(conversations.list, value);
   }
 
   function setText(value: string) {

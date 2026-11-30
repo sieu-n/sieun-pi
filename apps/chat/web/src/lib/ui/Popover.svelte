@@ -90,16 +90,22 @@
         (target ?? element).focus({ preventScroll: true });
       }
     });
+    // A modal dialog opened over the popover, such as a picker's Show all popup, takes its own presses and its own Esc.
+    const underModal = (): boolean => {
+      const top = [...document.querySelectorAll("dialog:modal")].at(-1);
+      return !!top && !!element && !top.contains(element);
+    };
     const onPointer = (e: PointerEvent) => {
       const t = e.target as Node;
       if (element?.contains(t)) return;
+      if (underModal()) return;
       if (anchor instanceof HTMLElement && anchor.contains(t)) return;
       const above = t instanceof Element ? t.closest<HTMLElement>(".popover[data-layer]") : null;
       if (above && Number(above.dataset.layer) > z) return;
       close();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !underModal()) {
         e.preventDefault();
         e.stopPropagation();
         close();

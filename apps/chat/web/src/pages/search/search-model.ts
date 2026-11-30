@@ -6,6 +6,7 @@ import { avatarOf } from "../channel/present.ts";
 import { author, locationText, shortDay, what, type Hit } from "./hit-view.ts";
 import { leadIn, matchName, snippetPieces, type Piece } from "./match.ts";
 import { dateLabel, hasFilters, MARKS, NO_FILTERS, PLACES, type Filters } from "./filters.ts";
+import { channelName, IN_ROWS, inChannels } from "./in-channels.ts";
 import { datePresets, DURING_CHOICES, duringRange, MARK_CHOICES, markOperator, prompt, searchText, type Operator } from "./operators.ts";
 import { pagePlace } from "../wiki/wiki-pages.ts";
 import type { WikiPageRow } from "../../lib/api/types.ts";
@@ -308,15 +309,13 @@ export function buildGroups(input: SearchInput): Group[] {
     ];
   }
   if (open?.kind === "in") {
-    const byActivity = (list: readonly Conversation[]) =>
-      needle ? ranked(list, conversation => conversation.name, needle, (a, b) => activity(b) - activity(a)) : [...list].sort((a, b) => activity(b) - activity(a));
+    // The In chip's channels and its row count (in-channels.ts): live before archived, by activity, and by how well the name matches once one is typed.
+    const channels = inChannels(input.conversations);
+    const listed = (needle ? liveFirst(ranked(channels, channelName, needle, (a, b) => activity(b) - activity(a))) : channels).slice(0, IN_ROWS);
     const row = (conversation: Conversation): Row => ({ ...conversationRow(conversation, needle), action: { type: "operator", operator: { kind: "in", id: conversation.id } } });
-    const live = byActivity(input.conversations.filter(conversation => !conversation.archived)).slice(0, 12);
-    // Archived conversations stay searchable, as Slack's archived channels do, so they list after the live ones.
-    const archived = byActivity(input.conversations.filter(conversation => conversation.archived)).slice(0, needle ? 6 : 3);
     return [
-      { label: "Conversations", rows: live.map(row), empty: live.length || archived.length ? undefined : "No matching conversations." },
-      ...nonEmpty({ label: "Archived", rows: archived.map(row) }),
+      { label: "Channels", rows: listed.filter(conversation => !conversation.archived).map(row), empty: listed.length ? undefined : "No matching channels." },
+      ...nonEmpty({ label: "Archived channels", rows: listed.filter(conversation => conversation.archived).map(row) }),
     ];
   }
   if (open?.kind === "has" || open?.kind === "is") {

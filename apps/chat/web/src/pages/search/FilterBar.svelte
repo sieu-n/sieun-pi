@@ -12,6 +12,7 @@
   import type { MenuEntry } from "$lib/ui/menu";
   import type { PickerItem } from "$lib/ui/types";
   import { dateLabel, dateRanges, MARKS, PLACES, toggleFrom, toggleMark, togglePlace, type Filters } from "./filters";
+  import { channelName, IN_ROWS, inChannels } from "./in-channels";
 
   /**
    * The search filters under the Cmd K field and on the full results page, so both filter the same way: one toggle pill per place, always
@@ -56,16 +57,16 @@
 
   const inConversation = $derived(filters.in ? conversations.byId(filters.in) : undefined);
   const inName = $derived(inConversation ? (inConversation.kind === "channel" ? `#${inConversation.name.replace(/^#/, "")}` : inConversation.name) : filters.in);
+  /** Channels only (owner p285: "In should be channels only"), each as its sidebar row reads: the hash or the channel's emoji, then the name. */
   const inItems = $derived<PickerItem[]>([
-    { id: "", label: "Anywhere", icon: "search" },
-    ...[...conversations.list]
-      .sort((a, b) => Number(!!a.archived) - Number(!!b.archived) || b.lastActivityAt - a.lastActivityAt)
-      .map(c => ({
-        id: c.id,
-        label: c.kind === "channel" ? `#${c.name.replace(/^#/, "")}` : c.name,
-        group: c.archived ? "Archived" : c.kind === "channel" ? "Channels" : c.kind === "job" ? "Jobs" : "Conversations",
-        icon: c.archived ? "archive" : c.kind === "channel" ? "hash" : c.kind === "job" ? "robot" : "chat",
-      })),
+    { id: "", label: "Anywhere", icon: "search", pinned: true },
+    ...inChannels(conversations.list).map(c => ({
+      id: c.id,
+      label: channelName(c),
+      group: c.archived ? "Archived channels" : "Channels",
+      ...(c.emoji ? { glyph: c.emoji } : { icon: "hash" }),
+      keywords: [`#${channelName(c)}`],
+    })),
   ]);
 
   let hasChip = $state<HTMLSpanElement>();
@@ -211,7 +212,8 @@
   value={filters.in ?? ""}
   searchable
   label="In"
-  placeholder="Find a conversation"
+  placeholder="Find a channel"
+  showAll={{ noun: "channels", limit: IN_ROWS }}
   onselect={id => onchange({ ...filters, in: id || undefined })}
 />
 <Menu bind:open={() => open === "date", on => set("date", on)} anchor={dateChip} items={dateItems} label="Date" />

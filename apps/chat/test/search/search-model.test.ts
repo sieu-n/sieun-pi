@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { snippetPieces } from "../../web/src/pages/search/match.ts";
 import { NO_FILTERS } from "../../web/src/pages/search/filters.ts";
 import { shortAge } from "../../web/src/pages/search/hit-view.ts";
+import { inChannels, namedChannel } from "../../web/src/pages/search/in-channels.ts";
 import { channelMatches, NO_HITS, peopleMatches } from "../../web/src/pages/search/search-model.ts";
 import { answered, buildGroups, RECENT_SEARCHES, recentKey, SEE_ALL, type Conversation, type Hit, type Person, type RecentSearch, type SearchInput } from "../../web/src/pages/search/search-model.ts";
 
@@ -126,7 +127,22 @@ test("has:, is:, during: and to: prompt their choices, and in: and from: list ar
   assert.deepEqual(buildGroups({ ...base, text: "during:nov" })[0]!.rows.map(row => row.label), ["Nov"]);
   assert.equal(buildGroups({ ...base, text: "during:" })[0]!.rows[0]!.label, "Today");
   const archived = { ...base, conversations: [...base.conversations, { id: "c-old", kind: "channel" as const, name: "#old-cut", archived: true }] };
-  assert.deepEqual(buildGroups({ ...archived, text: "in:cut" }).map(group => [group.label, group.rows.map(row => row.label)]), [["Conversations", ["pi-cutover"]], ["Archived", ["old-cut"]]]);
+  assert.deepEqual(buildGroups({ ...archived, text: "in:cut" }).map(group => [group.label, group.rows.map(row => row.label)]), [["Channels", ["pi-cutover"]], ["Archived channels", ["old-cut"]]]);
+});
+
+test("in: lists channels only, the 10 with the newest activity, and names no DM, Solo room or job", () => {
+  const listed = (input: Partial<SearchInput>) => buildGroups({ ...base, ...input }).map(group => [group.label, group.rows.map(row => row.label), group.empty]);
+  // The base list also holds a Solo room, an archived Solo room, a DM and a job.
+  assert.deepEqual(listed({ text: "in:" }), [["Channels", ["pi-cutover"], undefined]]);
+  assert.deepEqual(listed({ text: "in:ven" }), [["Channels", [], "No matching channels."]], "Vent and Venue notes are Solo rooms");
+  assert.deepEqual(listed({ text: "in:relay" }), [["Channels", [], "No matching channels."]], "hosts relay job is a job");
+  const many = [...base.conversations, ...Array.from({ length: 12 }, (_, n) => ({ id: `ch-${n}`, kind: "channel" as const, name: `team-${n}`, lastActivityAt: 20 + n }))];
+  assert.deepEqual(listed({ text: "in:", conversations: many })[0]![1], ["team-11", "team-10", "team-9", "team-8", "team-7", "team-6", "team-5", "team-4", "team-3", "team-2"]);
+  assert.deepEqual(buildGroups({ ...base, text: "in:team-1", conversations: many })[0]!.rows[0]!.action, { type: "operator", operator: { kind: "in", id: "ch-1" } }, "an exact name leads");
+  assert.deepEqual(namedChannel(base.conversations, "pi-cutover"), "c-cut");
+  assert.deepEqual(namedChannel(base.conversations, "#PI-cutover"), "c-cut");
+  assert.deepEqual(namedChannel(base.conversations, "frontend bro"), undefined, "a DM is reached with the DMs pill and From");
+  assert.deepEqual(inChannels([...many, { id: "ch-old", kind: "channel", name: "#old", lastActivityAt: 99, archived: true }]).map(room => room.id).slice(-3), ["ch-0", "c-cut", "ch-old"], "archived channels come last");
 });
 
 test("the results page's Channels and People tabs list name matches, live before archived", () => {

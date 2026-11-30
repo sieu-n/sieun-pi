@@ -28,6 +28,8 @@ export type PickerItem = {
   /** Extra words the filter matches. */
   keywords?: string[];
   disabled?: boolean;
+  /** A row a `showAll` picker always lists and leaves out of its count and its popup, such as "Anywhere". */
+  pinned?: boolean;
 };
 
 export type ModelOption = { id: string; label: string; family: string; detail?: string };
