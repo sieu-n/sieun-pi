@@ -36,8 +36,10 @@ const MAX_REDIAL_MS = 10_000;
 /**
  * A sleeping Mac keeps no TCP state, so its half-open link answers nothing and never closes. The client pings at this pace and drops a link
  * that missed a whole interval's pong, and a dial that has not upgraded in one interval gives up, so a sleep reads as away within 30 s.
+ * No option shortens it: a test fires each tick itself on a mocked setInterval (`mock.timers.tick(LIVENESS_MS)`). Tests that ran a real
+ * 100 ms pace dropped their links at a box load over 250 on 11-29, when the test process got no CPU for longer than that.
  */
-const LIVENESS_MS = 15_000;
+export const LIVENESS_MS = 15_000;
 /** How often an up link saves its last contact, so a server that crashes keeps it to within this much. */
 const CONTACT_SAVE_MS = 60_000;
 
@@ -64,8 +66,6 @@ export interface RelayHostOptions {
   log?: (line: string) => void;
   /** The wait before redial `attempt` (1, 2, ...); a test shortens it. */
   redialWait?: (attempt: number) => number;
-  /** The ping pace and dial limit, LIVENESS_MS by default; a test shortens it. */
-  livenessMs?: number;
 }
 
 type Pending = {
@@ -161,9 +161,6 @@ export class RelayHost implements Host {
   private attempt = 0;
   private redialTimer?: NodeJS.Timeout;
   private livenessTimer?: NodeJS.Timeout;
-  private get liveness(): number {
-    return this.options.livenessMs ?? LIVENESS_MS;
-  }
   private feedChain: Promise<void> = Promise.resolve();
   /** Set when a feed row's handler failed: later rows wait for the next `welcome`, which replays from the saved cursor. */
   private feedHalted = false;
@@ -290,7 +287,7 @@ export class RelayHost implements Host {
 
   private dial(): void {
     if (this.closed) return;
-    const socket = new WebSocket(this.options.url, { headers: { authorization: `Bearer ${this.options.token}` }, handshakeTimeout: this.liveness });
+    const socket = new WebSocket(this.options.url, { headers: { authorization: `Bearer ${this.options.token}` }, handshakeTimeout: LIVENESS_MS });
     this.socket = socket;
     let alive = true;
     socket.on("pong", () => {
@@ -303,13 +300,13 @@ export class RelayHost implements Host {
       this.livenessTimer = setInterval(() => {
         if (socket !== this.socket) return;
         if (!alive) {
-          this.log(`relay ${this.name}: no pong in ${this.liveness / 1000} s, dropping the link`);
+          this.log(`relay ${this.name}: no pong in ${LIVENESS_MS / 1000} s, dropping the link`);
           socket.terminate();
           return;
         }
         alive = false;
         socket.ping();
-      }, this.liveness);
+      }, LIVENESS_MS);
     });
     socket.on("message", data => this.onMessage(socket, String(data)));
     socket.on("close", () => this.onClose(socket));

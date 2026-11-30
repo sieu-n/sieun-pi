@@ -15,7 +15,7 @@ import { drained } from "../../server/disk.ts";
 import { fixtureFolders, readConfig } from "../../server/config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { MultiHost } from "../../server/host/multi-host.ts";
-import { RelayHost } from "../../server/host/relay-host.ts";
+import { LIVENESS_MS, RelayHost } from "../../server/host/relay-host.ts";
 import { HostAway, type EntryRecord } from "../../server/host/types.ts";
 import { serve } from "../../server/http.ts";
 import { seedFixture } from "../../server/fixture/seed.ts";
@@ -24,6 +24,21 @@ import { until } from "./helpers.ts";
 
 const TOKEN = "test-token";
 const fast = () => 20;
+/** `until` on real timers alone, for a test that moves Date by hand: `until` reads Date for its 20 s end, which a held Date never reaches. */
+const untilOnTimers = async <T>(read: () => T, ok: (value: T) => boolean, timeoutMs = 20_000): Promise<T> => {
+  let late = false;
+  const timer = setTimeout(() => (late = true), timeoutMs);
+  try {
+    for (;;) {
+      const value = read();
+      if (ok(value)) return value;
+      if (late) throw new Error(`condition not met in ${timeoutMs} ms: ${JSON.stringify(value)}`);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+};
 const tmp = (name: string) => mkdtempSync(join(tmpdir(), `apps-chat-relay-${name}-`));
 const inputs = (host: FixtureHost, thread: string): EntryRecord[] =>
   host.threadsById.get(thread)?.entries.filter(e => e.conversationId === 1 && (e.kind === "pi.user" || e.kind === "agent.message")) ?? [];
@@ -71,7 +86,8 @@ describe("RelayHost", () => {
   test("a link that stops answering pings reads as away, as a Mac that went to sleep, and comes back up after it wakes", async () => {
     const sleepy = new FakeRelay("sleepy", TOKEN);
     await sleepy.listening;
-    const sleeper = new RelayHost({ box: "sleepy", url: sleepy.url, token: TOKEN, dataDir: dir, redialWait: fast, livenessMs: 100 });
+    mock.timers.enable({ apis: ["setInterval"] });
+    const sleeper = new RelayHost({ box: "sleepy", url: sleepy.url, token: TOKEN, dataDir: dir, redialWait: fast });
     try {
       const links: string[] = [];
       sleeper.onLink(link => links.push(link.state));
@@ -79,6 +95,8 @@ describe("RelayHost", () => {
       await until(async () => sleeper.state().state, state => state === "up");
       sleepy.down = true;
       sleepy.freeze();
+      mock.timers.tick(LIVENESS_MS);
+      mock.timers.tick(LIVENESS_MS);
       await until(async () => sleeper.state().state, state => state === "away");
       await assert.rejects(sleeper.threads(), HostAway);
       assert.equal(await sleeper.whenUp(50), false);
@@ -86,6 +104,7 @@ describe("RelayHost", () => {
       assert.equal(await sleeper.whenUp(5000), true);
       assert.deepEqual(links, ["up", "away", "up"]);
     } finally {
+      mock.timers.reset();
       await sleeper.close();
       await sleepy.close();
     }
@@ -94,22 +113,27 @@ describe("RelayHost", () => {
   test("an away link reads as away since the box last answered, and a new client on the same data dir keeps that time", async () => {
     const quiet = new FakeRelay("quiet", TOKEN);
     await quiet.listening;
-    const first = new RelayHost({ box: "quiet", url: quiet.url, token: TOKEN, dataDir: dir, redialWait: fast, livenessMs: 100 });
+    // Date moves only with a tick here, so each time below is a tick count: the hello at 0, the pong one tick later, the drop at the third.
+    mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+    const first = new RelayHost({ box: "quiet", url: quiet.url, token: TOKEN, dataDir: dir, redialWait: fast });
     try {
       first.start();
-      await until(async () => first.state().state, state => state === "up");
-      await new Promise(resolve => setTimeout(resolve, 250));
+      await untilOnTimers(() => first.state().state, state => state === "up");
+      mock.timers.tick(LIVENESS_MS);
+      await untilOnTimers(() => first.lastPongAt, at => at !== undefined);
       quiet.down = true;
       quiet.freeze();
       const froze = Date.now();
-      await until(async () => first.state().state, state => state === "away");
+      mock.timers.tick(LIVENESS_MS);
+      mock.timers.tick(LIVENESS_MS);
+      await untilOnTimers(() => first.state().state, state => state === "away");
       const since = first.state().since;
       assert.ok(since <= froze && since > froze - 150, `away since the last pong (${froze - since} ms before the freeze), not since the drop was seen`);
       assert.equal(first.lastPongAt !== undefined && first.lastPongAt <= since, true);
       await first.close();
       await drained();
       assert.equal(JSON.parse(readFileSync(join(dir, "relay", "quiet.json"), "utf8")).lastContactAt, since);
-      const second = new RelayHost({ box: "quiet", url: quiet.url, token: TOKEN, dataDir: dir, redialWait: fast, livenessMs: 100 });
+      const second = new RelayHost({ box: "quiet", url: quiet.url, token: TOKEN, dataDir: dir, redialWait: fast });
       second.start();
       await new Promise(resolve => setTimeout(resolve, 150));
       assert.deepEqual(second.state(), { state: "away", since }, "a restarted server reads the box as away since its last contact, not since its own start");
@@ -117,6 +141,7 @@ describe("RelayHost", () => {
       assert.match((await second.ping() as { error: string }).error, new RegExp(`offline since ${new Date(since).toISOString()}`));
       await second.close();
     } finally {
+      mock.timers.reset();
       await first.close();
       await quiet.close();
     }
