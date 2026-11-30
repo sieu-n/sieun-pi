@@ -66,7 +66,6 @@ const CATALOG: readonly Named[] = [
   { name: "CI cache mirror", purpose: "Copies the CI run cache from us-metal02", group: "Sync and upkeep", runs: ["ai.virev.ci-cache-mirror"] },
   { name: "sshd reaper", purpose: "Ends ssh sessions whose other side is gone", group: "Sync and upkeep", runs: ["ai.virev.sshd-reap"] },
   { name: "Aside start", purpose: "Starts the Aside browser hidden at login", group: "Sync and upkeep", runs: ["ai.virev.aside-start"] },
-  { name: "Night copy of wiki pages", purpose: "Old nightly copy of wiki pages to us-metal02", group: "Sync and upkeep", runs: ["com.sieun.box-takeover-night-copy"] },
 
   { name: "Harness feed", purpose: "Sends agent health numbers to prod", group: "Observability", runs: ["box-sieun-pi/harness-feed", "com.sieun.harness-feed"], folder: "components/harness-feed", release: "harness-feed" },
   { name: "Alloy", purpose: "Forwards this box's metrics to prod", group: "Observability", runs: ["obs/alloy", "ai.virev.devbox-alloy"] },
