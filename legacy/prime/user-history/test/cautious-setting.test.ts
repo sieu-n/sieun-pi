@@ -83,3 +83,18 @@ test("a job brief that keeps a hold, holds a lane until a land, avoids logins or
   assert.ok(!briefFlags("Delete the opening hold entirely: BOOTSTRAP_OPENING_HOLD_SECONDS, its callers, its tests and its docs. Add one test that a deploy's schema bootstrap leaves openings open."));
   assert.ok(!briefFlags("Raise census from 128 to 256 slots now and read good reads per minute over 15 minutes."));
 });
+
+test("a prod release of the product held for the owner's go (c269) passes, while a plain held push, a staging hold or a crawler hold still carries the c72 flag", async () => {
+  await passes(note("The promote waits for the owner's go (c269)."));
+  await passes(note("The prod deploy waits for his go."));
+  await passes(note("Hold the prod promote until the owner says go."));
+  await passes(note("Hold the promote for the owner's go."));
+  sent("The prod release stays held until the owner says go.");
+  sent("Hold the merge to auto-sns-agent's main until he says go.");
+  assert.ok(!briefFlags("Land on staging now, and hold the promote for the owner's go."));
+  await flagged(note("Hold the push until the land."));
+  await flagged(note("Hold the push until CI is green."));
+  await flagged(note("Hold the staging deploy until the owner says go."));
+  await flagged(note("Hold the crawler deploy to prod for his go."));
+  refused("Hold the push to main until he says go.");
+});

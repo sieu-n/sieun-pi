@@ -1172,7 +1172,7 @@ export const LEAVE_ASK_FLAG = `This todo asks the owner for leave on a non-produ
  */
 const PROMOTE_ACTION = /^\s*(?:[\w ]{1,20}:\s*)?promote\s+(?:\d+\b(?!['\u2019])|[0-9a-f]{7,40}\b|(?:staging|land|the|it|this|that|to)\b)|\bpnpm\s+release\s+--promote-only\b|\b(?:runs?|dispatch(?:es)?|starts?)\s+promote\.yml\b|\bgh\s+workflow\s+run\s+promote\.yml\b/i;
 const TO_PROD = /\b(?:to|into|onto|then)\s+(?:the\s+)?(?:prod(?:uction)?\b|real\s+(?:[\w-]+\s+){0,2}app\b|live\s+(?:site|app)\b)|\bauto-sns-agent(?:['\u2019]s)?\s+(?:main|master)\b/i;
-const SHIPS_WITHOUT_HIM = /\bcrawlers?\b|\bobs(?:ervability)?\b|\bgrafana\b|\balert\s+rules?\b|\bdemo\.virev\.ai\b|\bvirev-demo\b|\bslack[\s.-]?green\b/i;
+export const SHIPS_WITHOUT_HIM = /\bcrawlers?\b|\bobs(?:ervability)?\b|\bgrafana\b|\balert\s+rules?\b|\bdemo\.virev\.ai\b|\bvirev-demo\b|\bslack[\s.-]?green\b/i;
 /** Whether a text names a prod release of the product, which ships only on the owner's go (c269). */
 export const productRelease = (text: string): boolean =>
   PROMOTE_ACTION.test(text) || (TO_PROD.test(text) && !SHIPS_WITHOUT_HIM.test(text) && !(mergeStep(text) && mergedPrs(text).length > 0));

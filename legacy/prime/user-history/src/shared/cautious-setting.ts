@@ -1,3 +1,4 @@
+import { SHIPS_WITHOUT_HIM } from "./chat-board.ts";
 import { holdAsks } from "./hold-ask.ts";
 import { laneHolds } from "./lane-hold.ts";
 import type { BoardOp } from "./types.ts";
@@ -44,6 +45,14 @@ const STOP_LINE = /\b(?:(?:stop|pressure|safety|io|iops|disk|write)\s+lines?|saf
 const STOP_LINE_HOLDS = /\b(?:stays?|stayed|sits?|sat|holds?|held|caps?|capped|pauses?|paused|waits?|under|keeps?|kept|blocks?|blocked|blockered)\b/iu;
 const HELD_UNTIL = /\b(?:stays?|stayed|remains?|remained|is|are|kept|keep|keeps|held|hold|holds|left|leave)\s+(?:\w+\s+)?(?:off|paused|stopped|on\s+hold|parked|frozen|held|disabled|shut)\s+(?:until|till|pending|before)\b/iu;
 const HELD_PUSH = /\b(?:hold|holding|held)\s+(?:off\s+(?:\S+\s+){0,4}?|(?:back\s+)?(?:the|this|that|my|our)\s+(?:[\w-]+\s+)?)(?:push|promote|merge|release|deploy|ship)(?:es|s|ed|ing)?\b|\b(?:push|promote|merge|release|deploy)(?:es|s)?\s+(?:stays?|is|are)\s+(?:on\s+)?held\b|\b(?:wait|hold)\s+(?:\S+\s+){0,2}?(?:to|before\s+(?:we\s+)?)(?:push|promote|merge|ship)\b/iu;
+/**
+ * A prod release of the product held for the owner's go, which c269 requires (owner 2026-11-29: "The 10-22 rule: nothing reaches prod until
+ * I say go"): a promote, a prod deploy or release, or a merge or push to auto-sns-agent's main, waiting on his go or ok. A staging deploy, a
+ * plain push to main and a crawler, observability or demo deploy (c154, `SHIPS_WITHOUT_HIM`) are no such release, so holding them stays c72.
+ */
+const PROD_RELEASE = /\bpromot(?:e|es|ed|ing|ion)\b|\bprod(?:uction)?\s+(?:[\w-]+\s+)?(?:deploy|release|push|merge)\w*|\b(?:deploy|release|ship|push|merge)\w*\s+(?:\S+\s+){0,3}?(?:to|into|onto)\s+(?:the\s+)?prod(?:uction)?\b|\bauto-sns-agent(?:['\u2019]s)?\s+(?:main|master)\b/iu;
+const OWNERS_GO = /\b(?:the\s+owner(?:['\u2019]s)?|his)\s+(?:go|ok(?:ay)?|say-?so)\b|\b(?:the\s+owner|he)\s+(?:says?|said|gives?|gave)\s+(?:\w+\s+)?(?:go|ok(?:ay)?)\b/iu;
+const ownersRelease = (sentence: string): boolean => PROD_RELEASE.test(sentence) && OWNERS_GO.test(sentence) && !SHIPS_WITHOUT_HIM.test(sentence);
 const ACCOUNTS = String.raw`(?:accounts?|profiles?|cookies)`;
 const IDLE = new RegExp(String.raw`\b(?:keep(?:s|ing)?|kept|leav(?:e|es|ing)|left|stay(?:s|ed)?|park(?:s|ed)?|hold(?:s|ing)?|held|reserv(?:e|es|ed))\b(?:\s+\S+){0,6}?\s+(?:idle|unused|spares?|in\s+reserve|as\s+(?:a\s+)?(?:reserve|backups?|spares?)|logged[\s-]?out|signed[\s-]?out|offline)\b`, "iu");
 const ACCOUNT_WORD = new RegExp(String.raw`\b${ACCOUNTS}\b`, "iu");
@@ -83,9 +92,10 @@ function verbNearSetting(sentence: string, verbs: RegExp, forward = false): bool
 function statedCase(sentence: string, asking = false): CautiousKind | null {
   if (COUNTRY.test(sentence) && PROXY.test(sentence) && !NO_COUNTRY.test(sentence)) return "country";
   if (STOP_LINE.test(sentence) && STOP_LINE_HOLDS.test(sentence.replace(STOP_LINE, " ")) && !REMOVES.test(sentence)) return "stop-line";
-  if (HELD_UNTIL.test(sentence)) return "held-until";
-  if (laneHolds([{ op: "plan_add", text: sentence }]).length) return "held-until";
-  if (HELD_PUSH.test(sentence) && !NEGATED_BEFORE.test(sentence.slice(0, HELD_PUSH.exec(sentence)!.index))) return "held-push";
+  const held = !ownersRelease(sentence);
+  if (held && HELD_UNTIL.test(sentence)) return "held-until";
+  if (held && laneHolds([{ op: "plan_add", text: sentence }]).length) return "held-until";
+  if (held && HELD_PUSH.test(sentence) && !NEGATED_BEFORE.test(sentence.slice(0, HELD_PUSH.exec(sentence)!.index))) return "held-push";
   if (ACCOUNT_WORD.test(sentence) && IDLE.test(sentence) && !NEGATED_BEFORE.test(sentence.slice(0, IDLE.exec(sentence)!.index))) return "idle-account";
   if (ACCOUNT_WORD.test(sentence) && AVOIDED_LOGIN.test(sentence)) return "avoided-login";
   if (CAUTION_ONLY.test(sentence) && SETTING_WORD.test(sentence) && !REMOVES.test(sentence)) return "caution-only";
