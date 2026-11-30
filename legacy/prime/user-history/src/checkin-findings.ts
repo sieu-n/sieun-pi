@@ -2,7 +2,8 @@ import type { Environment, HandoffRule } from "./chat-corrections.ts";
 import { type DoneReason, pathLike, type PrState } from "./checkin-done.ts";
 import { CHECK_IN_DUTY_ID, type Duty, type DutyRunRecord } from "./shared/chat-duties.ts";
 import { areaWords, BOARD_LIMITS, buildGoal, coversStep, goalBelow, isBuildStep, mergedPrs, mergeStep, namesPr, needsGo, openGoals, openTops, planJob, prNumbers,
-  requirementGaps, stepGo, targetMet, walkItems } from "./shared/chat-board.ts";
+  releaseStep, requirementGaps, stepGo, targetMet, walkItems } from "./shared/chat-board.ts";
+import { C269_AT } from "./shared/release-go.ts";
 import type { BoardOp, ChatBoard, OwnerTodo, PlanItem, SessionRow } from "./shared/types.ts";
 import { stepIds } from "./shared/step-ids.ts";
 import { upkeepWords } from "./shared/upkeep-title.ts";
@@ -945,20 +946,23 @@ export const blockedLine = ({ view, on }: BlockedStep, now: number): string => {
  * todo that asks for it, if any); `go_missing` a go-needed step at work (doing, or its job working) with no owner go; `requirements_missing` a
  * goal with a Build step doing whose requirements check fails (`reason`); `merges_without_go` a merge or default-branch push step done with no
  * owner go that names its PR or push (c49), a repo rule breach. The board refuses these moves for the agent; an older board, a go flag set on a step already at work, or an owner
- * answer that later took the go back can still hold them. The board is the record: no GitHub call.
+ * answer that later took the go back can still hold them. The board is the record: no GitHub call. A prod release of the product done with
+ * no owner go (`releaseStep`, c269) counts as `merges_without_go` too, once `doneAt` says the check-in saw it turn done after c269; three
+ * promote steps on the live boards of 11-30 were done in October under c74 and are no breach.
  */
 export type GateFinding =
   | { kind: "go_waiting"; item: PlanItem; todo?: OwnerTodo }
   | { kind: "go_missing"; item: PlanItem }
   | { kind: "requirements_missing"; item: PlanItem; step: PlanItem; reason: string }
   | { kind: "merges_without_go"; item: PlanItem };
-export function gateFindings(board: ChatBoard | null, facts: readonly JobFact[], active?: ReadonlySet<string>): GateFinding[] {
+export function gateFindings(board: ChatBoard | null, facts: readonly JobFact[], active?: ReadonlySet<string>, doneAt?: (item: PlanItem) => number | undefined): GateFinding[] {
   if (!board) return [];
   const found: GateFinding[] = [];
   const failing = new Set<string>();
+  const shipped = (item: PlanItem): boolean => mergeStep(item.text) || (releaseStep(item.text) && (!doneAt || (doneAt(item) ?? 0) >= C269_AT));
   const visit = (items: readonly PlanItem[], above: PlanItem[]) => {
     for (const item of items) {
-      if (item.status === "done" && mergeStep(item.text) && needsGo(item) && !stepGo(board, item)) found.push({ kind: "merges_without_go", item });
+      if (item.status === "done" && shipped(item) && needsGo(item) && !stepGo(board, item)) found.push({ kind: "merges_without_go", item });
       if (needsGo(item) && OPEN.has(item.status) && !stepGo(board, item)) {
         if (item.status === "doing" || ownerOf(item, facts)?.state === "working") found.push({ kind: "go_missing", item });
         else if (parkedBy(item, active) === undefined) {
@@ -986,7 +990,7 @@ export function gateLine(gate: GateFinding): string {
     case "requirements_missing": return `${head} has Build step ${gate.step.id} doing and ${gate.reason}: have the plan or design job ` +
       "quote each line of the owner's request and check it against the design";
     case "merges_without_go": {
-      const prs = mergedPrs(gate.item.text).map(pr => `PR #${pr}`).join(" and ") || "the merge or push";
+      const prs = mergedPrs(gate.item.text).map(pr => `PR #${pr}`).join(" and ") || (releaseStep(gate.item.text) ? "the prod release" : "the merge or push");
       return `${head} is done, and the board shows no owner go that names ${prs}: a repo rule breach. Tell the owner in this run, and add one ` +
         `For you todo with step "${gate.item.id}" naming ${prs}, choices like "Yes, keep it" and "No, revert it"`;
     }

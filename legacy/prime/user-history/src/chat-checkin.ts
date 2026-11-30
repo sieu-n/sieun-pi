@@ -154,7 +154,7 @@ export function checkInPrecheck(previous: CheckInMemory | undefined, facts: read
   };
   if (!context.boardError) for (const item of board?.plan ?? []) visit(item);
   if (context.boardError) notes.push(`the board cannot be read: ${clip(context.boardError, 160)}`);
-  const gates = context.boardError ? [] : gateFindings(board, facts, active);
+  const gates = context.boardError ? [] : gateFindings(board, facts, active, item => steps[item.id]?.doneAt);
   const held = new Set(gates.map(gate => gate.item.id));
   if (!context.boardError) {
     for (const step of readySteps(board)) if (!held.has(step.id)) notes.push(`${step.id} ${quote(step.text)} can start: the steps before it are done and it has no job`);

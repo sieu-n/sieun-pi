@@ -18,6 +18,9 @@ export const C74: PreApproval = {
 
 export const releaseGo: { preapproval: PreApproval | null } = { preapproval: C74 };
 
+/** When the owner gave c269. A promote step done before it was done under c74's pre-approval, so the check-in counts no breach for it. */
+export const C269_AT = Date.parse("2026-11-29T20:03:02.842Z");
+
 /**
  * The later rule that narrows the standing go, then the standing go in the words of its rule with its id and date. The narrowing rule comes
  * first because a missed one ships prod: on 10-25 the Vent gateway duty told its chat to close the owner's prod deploy todo t15 and ship prod

@@ -1161,19 +1161,40 @@ export const leaveAsk = (todo: Pick<OwnerTodo, "text" | "choices">): boolean =>
   todo.text.split(/(?<=[.!?;])\s+|\n+/).some(sentence => sentence.trim().endsWith("?") && LEAVE_ASK.test(sentence) && !namesProduction(sentence) &&
     (LEAVE_MOVE.test(sentence) || THREAD_GO.test(sentence)));
 export const LEAVE_ASK_FLAG = `This todo asks the owner for leave on a non-production move. ${GO_WAIT_FIX} Do it, remove the todo with todo_remove, and tell the owner what shipped in a chat message.`;
+/*
+ * A prod release of the product (c269, owner 2026-11-29: "The 10-22 rule: nothing reaches prod until I say go"). A text names one by its
+ * action, not by the word prod: it opens with "promote 114", "promote staging" or the like, runs `pnpm release --promote-only` or
+ * promote.yml, or moves something to prod, to production, into the real app or the live site, or to auto-sns-agent's main. "Fix: prod reads
+ * fell to 17/s; land the root fix" names prod as the place of a problem and is none. Two kinds of text move something to prod and are none:
+ * a deploy of the crawler, the observability stack or demo.virev.ai, which agents ship themselves (c154), and a merge of numbered PRs, which
+ * is how Slack Green ships (c214) and how no auto-sns-agent change does. A promote is never one of the two. A step's text does not say whose
+ * main a plain "push to main" moves, so that push stays with c74.
+ */
+const PROMOTE_ACTION = /^\s*(?:[\w ]{1,20}:\s*)?promote\s+(?:\d+\b(?!['\u2019])|[0-9a-f]{7,40}\b|(?:staging|land|the|it|this|that|to)\b)|\bpnpm\s+release\s+--promote-only\b|\b(?:runs?|dispatch(?:es)?|starts?)\s+promote\.yml\b|\bgh\s+workflow\s+run\s+promote\.yml\b/i;
+const TO_PROD = /\b(?:to|into|onto|then)\s+(?:the\s+)?(?:prod(?:uction)?\b|real\s+(?:[\w-]+\s+){0,2}app\b|live\s+(?:site|app)\b)|\bauto-sns-agent(?:['\u2019]s)?\s+(?:main|master)\b/i;
+const SHIPS_WITHOUT_HIM = /\bcrawlers?\b|\bobs(?:ervability)?\b|\bgrafana\b|\balert\s+rules?\b|\bdemo\.virev\.ai\b|\bvirev-demo\b|\bslack[\s.-]?green\b/i;
+/** Whether a text names a prod release of the product, which ships only on the owner's go (c269). */
+export const productRelease = (text: string): boolean =>
+  PROMOTE_ACTION.test(text) || (TO_PROD.test(text) && !SHIPS_WITHOUT_HIM.test(text) && !(mergeStep(text) && mergedPrs(text).length > 0));
 /**
- * Whether the owner's standing go (`releaseGo`, c74) covers a text: it merges, pushes to main or master, promotes or names another production
- * target, and it names no outside send or public release (c37), which keep their todo. A step's text does not say whose main it moves, so
- * this still covers a promote of the product: the brief text carries c269's wait for his go (`narrowedBy` in release-go.ts), and no code here does.
+ * A step whose own action is a prod release of the product, so it needs his go even when the chat did not mark it: a promote, or a text
+ * that opens with deploy, ship or release and moves something to prod. An unmarked step that names prod some other way is none: of the
+ * 8,350 steps on the 31 live boards on 11-30, wider words also caught "Stop side deploys from dropping containers into prod's project".
+ */
+const SHIPS_TO_PROD = /^\s*(?:[\w ]{1,20}:\s*)?(?:deploy|ship|release)\s+(?:[\w.'#/-]+\s+){0,6}?(?:to|into|onto)\s+(?:the\s+)?prod(?:uction)?\b/i;
+export const releaseStep = (text: string): boolean => PROMOTE_ACTION.test(text) || (SHIPS_TO_PROD.test(text) && !SHIPS_WITHOUT_HIM.test(text));
+/**
+ * Whether the owner's standing go (`releaseGo`, c74) covers a text: it merges, pushes to main or master or names a production target, and it
+ * names no outside send or public release (c37) and no prod release of the product (`productRelease`, c269), which keep their todo.
  */
 export const preApproved = (text: string, preapproval: PreApproval | null = releaseGo.preapproval): boolean =>
-  !!preapproval && !KEEPS_OWNER_OK.test(text) && (mergeStep(text) || PRODUCTION.test(text) || PR_MERGE(text));
+  !!preapproval && !KEEPS_OWNER_OK.test(text) && !productRelease(text) && !releaseStep(text) && (mergeStep(text) || PRODUCTION.test(text) || PR_MERGE(text));
 /**
- * Whether a step needs the owner's go: the chat marked it, or it is a merge step, its target is not staging only, and the owner's standing go
- * (`preApproved`, c74) does not cover it.
+ * Whether a step needs the owner's go: the chat marked it, or it is a merge step or a prod release of the product (`releaseStep`), its target
+ * is not staging only, and the owner's standing go (`preApproved`, c74) does not cover it.
  */
 export const needsGo = (item: Pick<PlanItem, "go" | "text">, preapproval: PreApproval | null = releaseGo.preapproval): boolean =>
-  (item.go === "needed" || mergeStep(item.text)) && !stagingOnly(item.text) && !preApproved(item.text, preapproval);
+  (item.go === "needed" || mergeStep(item.text) || releaseStep(item.text)) && !stagingOnly(item.text) && !preApproved(item.text, preapproval);
 /** The PRs a merge step merges: the ones its text names, less one it names as replaced ("#236, replaces #207"). */
 export const mergedPrs = (text: string): string[] =>
   prNumbers(text).filter(pr => !new RegExp(String.raw`\b(?:replac|supersed)\w*\s+(?:PR\s*)?#?${pr}(?!\d)|\binstead\s+of\s+(?:PR\s*)?#?${pr}(?!\d)`, "i").test(text));

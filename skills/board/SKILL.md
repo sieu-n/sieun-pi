@@ -99,7 +99,7 @@ A step keeps its agent's thread id in `sessionId`, so the link survives when the
 ## Gates and waits
 
 1. `go: "needed"` marks a step that ships, ports, deploys, merges into a shared app, or moves work from a demo or preview to a real app or production. It moves to doing or done only after the owner answers a todo linked to it with a go.
-2. No prod release of the product ships until the owner says go (c269). A promote, a prod deploy, or a merge or push to auto-sns-agent's main waits for his answer on a For you todo, and the board does not keep that wait for you.
+2. No prod release of the product ships until the owner says go (c269). A promote, a prod deploy, or a merge or push to auto-sns-agent's main waits for his answer on a For you todo. The board shows a step that promotes or ships something to prod as needing his go, marked or not, and the check-in counts one done without it as a breach.
 3. A merge or push to main in our own tooling, such as sieun-pi, needs no go and no todo (c74), and neither does a step whose only target is staging.
 4. A step that sends something outside or publishes to a web store needs the owner's answer on its todo (c37).
 5. `kind: "build"` marks a Build step. Start it only when its goal's `requirements` are all met with evidence, or carry a note (c28).
