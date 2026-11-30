@@ -31,7 +31,6 @@
   "setup-pstack": "poteto workflow",
   "typescript-best-practices": "poteto workflow",
   "typescript": "poteto workflow",
-  "principle-encode-lessons-in-structure": "poteto principles",
   "principle-fix-root-causes": "poteto principles",
   "principle-laziness-protocol": "poteto principles",
   "principle-make-operations-idempotent": "poteto principles",
@@ -286,10 +285,6 @@
   "principle-build-the-lever": {
    "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/principle-build-the-lever",
    "sha256": "458b269eab8e95a1573276955312f7d2a13ae8599879a9efc748248f6bc34b56"
-  },
-  "principle-encode-lessons-in-structure": {
-   "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/principle-encode-lessons-in-structure",
-   "sha256": "77044c83a9ac6df78fc643887ea5f1f11f082adaf14b717c060cdaed03cce863"
   },
   "principle-fix-root-causes": {
    "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/principle-fix-root-causes",

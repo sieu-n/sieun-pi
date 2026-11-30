@@ -490,15 +490,17 @@
       "upstream_sha256": "458b269eab8e95a1573276955312f7d2a13ae8599879a9efc748248f6bc34b56",
       "import_sha256": "3a0b02b1b890538810f27d00c525b2e677bb5d931f602fd7a774d5cd13b61c93",
       "unchanged_at_comparison": false,
-      "merged_into": "skills/principle-encode-lessons-in-structure/SKILL.md",
-      "merged_on": "2026-11-16"
+      "merged_into": "skills/poteto-mode/SKILL.md",
+      "merged_on": "2026-11-30"
     },
     {
       "path": "skills/principle-encode-lessons-in-structure/SKILL.md",
       "upstream_path": "pstack/skills/principle-encode-lessons-in-structure/SKILL.md",
       "upstream_sha256": "77044c83a9ac6df78fc643887ea5f1f11f082adaf14b717c060cdaed03cce863",
       "import_sha256": "4acdb3f466efd0a433899aafce3e0f100566228b63ccff43f363a83e80624d81",
-      "unchanged_at_comparison": false
+      "unchanged_at_comparison": false,
+      "merged_into": "skills/poteto-mode/SKILL.md",
+      "merged_on": "2026-11-30"
     },
     {
       "path": "skills/principle-fix-root-causes/SKILL.md",

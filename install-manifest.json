@@ -81,13 +81,6 @@
       "target": ".prime/agent/skills/poteto-mode"
     },
     {
-      "id": "skill:principle-encode-lessons-in-structure",
-      "kind": "link",
-      "source": "skills/principle-encode-lessons-in-structure",
-      "scope": "home",
-      "target": ".prime/agent/skills/principle-encode-lessons-in-structure"
-    },
-    {
       "id": "skill:principle-fix-root-causes",
       "kind": "link",
       "source": "skills/principle-fix-root-causes",

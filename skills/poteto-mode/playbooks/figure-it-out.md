@@ -41,6 +41,6 @@ Log the run in a decision log per `../references/decision-log.md`. Commit the tr
 
 #### Phase E: Verify and hand back
 
-Check the whole result against the Phase A predicate on the real product. Turn each repeated correction into a gate, lint rule, check, or script, per principle-encode-lessons-in-structure.
+Check the whole result against the Phase A predicate on the real product. Turn each repeated correction into a gate, lint rule, check, or script, per the build-a-tool rule in poteto-mode's Principles.
 
 Reply with the playbook you designed, the rigor level and the reason for it, the decision-trail path, what passed against the predicate, and what is still open.

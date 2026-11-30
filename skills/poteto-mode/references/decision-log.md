@@ -31,7 +31,7 @@ Write each row the way you would tell a teammate what you did, and follow the `u
 
 - One row holds one decision, and a decision that does not fit on one line is not clear yet.
 - The log is append-only, so a wrong call gets a new row that replaces it.
-- Evidence from committed scripts beats one-off checks, because a reviewer can run it again (see `$POTETO_SKILLS_DIR/principle-encode-lessons-in-structure/SKILL.md`).
+- Evidence from committed scripts beats one-off checks, because a reviewer can run it again (see the build-a-tool rule in poteto-mode's Principles).
 
 ## Where it lives
 

@@ -36,15 +36,6 @@
   ]
  },
  {
-  "id": "skill-principle-encode-lessons-in-structure",
-  "tool": "skill principle-encode-lessons-in-structure",
-  "probes": [
-   {
-    "path": "~/.prime/agent/skills/principle-encode-lessons-in-structure/SKILL.md"
-   }
-  ]
- },
- {
   "id": "skill-principle-experience-first",
   "tool": "skill principle-experience-first",
   "probes": [

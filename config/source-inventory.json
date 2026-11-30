@@ -82,11 +82,6 @@
       "sha256": "8c14aa382f0de40829b2668d43e3f54814480bb93a486c9282ada4003f6b9dbd"
     },
     {
-      "path": "skills/principle-encode-lessons-in-structure/SKILL.md",
-      "origin": "~/.prime/agent/skills/principle-encode-lessons-in-structure/SKILL.md",
-      "sha256": "4acdb3f466efd0a433899aafce3e0f100566228b63ccff43f363a83e80624d81"
-    },
-    {
       "path": "skills/how/SKILL.md",
       "origin": "~/.prime/agent/skills/how/SKILL.md",
       "sha256": "9cda65989c3afb2a7d1697c8c54e23969d6bc771ffdd7af5fd1285912e0227b3"
