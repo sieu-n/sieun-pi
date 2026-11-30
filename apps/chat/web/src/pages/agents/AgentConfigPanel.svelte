@@ -52,13 +52,21 @@
   const load = () => answer.refresh();
   /** A rename, archive or unarchive reads the page again, since an archived agent's card is not in the live list that updates the header. */
   $effect(() => onAgentsChanged(() => void load()));
-  // A new status or model on the live card reads the config again, so jobs, board and usage follow the run. Sleeping counts as working,
-  // since a busy run flips between the two at every model call (read-ahead.ts `atRest`).
-  let seen = "";
+  /** What of a card the config follows. Sleeping counts as working, since a busy run flips between the two at every model call (read-ahead.ts `atRest`). */
+  const cardKey = (card: AgentSummary): string => `${card.status === "sleeping" ? "working" : card.status}|${card.model?.id ?? ""}|${card.thinkingLevel ?? ""}`;
+  // A status or model on the live card that the config in hand was not built with reads the config again, once per such card, so jobs,
+  // board and usage follow the run. The config names the card it was built with (`agent`), so the first live card counts too: a run that
+  // started between the config's answer and the socket's join reads again. Until 11-30 the first socket's open read every open agent's
+  // config again for that, 25 ms after its HTTP read left on a box page (~/work/p445-agents-reds/prompt/probe7.log).
+  let asked = "";
   $effect(() => {
-    const key = liveAgent ? `${liveAgent.status === "sleeping" ? "working" : liveAgent.status}|${liveAgent.model?.id ?? ""}|${liveAgent.thinkingLevel ?? ""}` : "";
-    if (seen && key && key !== seen) void load();
-    seen = key;
+    if (!liveAgent || !config || config.agent.id !== liveAgent.id) return;
+    const key = `${liveAgent.id}|${cardKey(liveAgent)}`;
+    if (cardKey(config.agent) === cardKey(liveAgent)) asked = "";
+    else if (asked !== key) {
+      asked = key;
+      void load();
+    }
   });
 
   const agent = $derived(liveAgent ?? config?.agent ?? null);

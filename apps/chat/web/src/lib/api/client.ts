@@ -767,9 +767,13 @@ export const reads = {
     path: "/api/for-you", pick: (answer: { items: ForYouItem[] }) => answer.items,
     deadline: { ms: FOR_YOU_DEADLINE_MS, error: `For you did not answer in ${FOR_YOU_DEADLINE_MS / 1000} s.` },
   }),
-  /** One agent as a role: purpose, where it runs, its board, memory, instructions and swarm (API.md, Agents). */
+  /**
+   * One agent as a role: purpose, where it runs, its board, memory, instructions and swarm (API.md, Agents). No event changes the kept
+   * answer: its page reads it again when the live card differs from the card the answer names (AgentConfigPanel.svelte).
+   */
   agentConfig: (id: AgentId): Read<AgentConfig> => ({
     path: `/api/agents/${enc(id)}/config`,
+    fed: [],
     // Until 11-29 its `swarm.jobs` was the array of every job, which a page load of that week may still keep.
     fits: kept => !Array.isArray((kept as AgentConfig).swarm.jobs),
   }),
@@ -780,7 +784,7 @@ export const reads = {
   /** The prompt each kind of the agent's threads runs with and the skills it lists, built by the pi-host code that runs them (API.md, Agent prompt). */
   agentPrompt: (id: AgentId) => read<AgentPrompt>(`/api/agents/${enc(id)}/prompt`),
   /** The same without the sections' text, which the Prompt tab draws first and the Knowledge tab reads for the skills (API.md, Agent prompt). */
-  agentPromptOutline: (id: AgentId) => read<AgentPromptOutline>(`/api/agents/${enc(id)}/prompt/outline`),
+  agentPromptOutline: (id: AgentId): Read<AgentPromptOutline> => ({ path: `/api/agents/${enc(id)}/prompt/outline`, fed: [] }),
   /** An agent's For list, newest activity first; the counts cover the whole list whatever `status` picks (API.md, For <agent>). */
   forMe: (agent: AgentId, status: ForMeStatus | "all" = "pending") => read<ForMeList>(`/api/agents/${enc(agent)}/for-me${query({ status })}`),
   /** A chat's board without its finished steps' notes, which a Done fold reads apart (shared/board-notes.ts). */
