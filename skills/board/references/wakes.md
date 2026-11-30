@@ -32,7 +32,7 @@ A wait inside a turn holds the kernel, the worker and a pool slot. So the kernel
 
 The same holds for any `bash()` handle that outlives its turn, such as a 3 h sampler. Run that command detached, with no `nice` in front, and set `board.wake(at=<its end>)`.
 
-1. On a Linux box, run `systemd-run --user --unit=<name> --collect --same-dir -E PATH sh -c '<command> > <file> 2>&1'`. After the wake, `systemctl --user status <name>` shows a run still going, and a finished run's unit is gone, so read the file. Pass any other variable the command needs with another `-E <NAME>`.
+1. On a Linux box, run `systemd-run --user --unit=<name> --collect --same-dir -E PATH sh -c '<command> > <file> 2>&1; echo exit=$? >> <file>'`. After the wake, `systemctl --user status <name>` shows a run still going, and a finished run's unit is gone with its status (`--collect`), so read the file, whose last line holds the exit code. Pass any other variable the command needs with another `-E <NAME>`.
 2. Never start it there with `nohup` from `bash()`. On 10-18 on us-metal02, r3f's clean-room collect, started with `(nohup node ... &)` at 07:33Z, died with no output when its session ended its turn on a `board.wake`, and a release chat's run started the same way died too.
 3. On the Mac, run `nohup <command> > <file> 2>&1 &`.
 
