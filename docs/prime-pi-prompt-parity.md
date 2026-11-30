@@ -303,7 +303,8 @@ The first request after the 1 h cache lapsed writes its whole prefix anyway, so 
 pi-ai puts the conversation's breakpoint on the last block of the last message, and Anthropic writes no cache on a `tool_addition` or `tool_removal` block, so on 11-21 each of 24 tool updates in comm threads sent the whole history as fresh input; `cache-shape.ts` moves that breakpoint to the block before it.
 Once the cache lapsed, a comm thread's earlier turns also lose their thinking, and their tool texts over 1,500 characters are cut (`leanHistory` in `cache-shape.ts`, run from prime-chat's `beforeRequest`), since the request that trims them writes its prefix anyway. Of those earlier turns, a cold request keeps only the newest that fit about 60,000 characters, with a note on where to read the rest (`keepRecent`).
 A comm thread's root conversation goes without the parts that guide coding, its repo's claude-rules and each CLAUDE.md, and gets a short corrections block of a job's rules and the rules on how its posts read in place of the chat's (`commRoot` in `prime-prompt.ts`, `commLedgerPrompt`).
-Its brief is the chat brief with the shape rules of the tell_owner line left out (`COMM_BRIEF` in `room-post.ts`), so its role text is the one place for how a post looks.
+Its brief is its own short list, the rules of the chat brief a comm thread acts on that its role text, its tools' text and its corrections block do not already say (`COMM_BRIEF` in `room-post.ts`), with no poteto-mode line.
+It also gets no "# Delegating to sub-agents" section, no `rlm.spawn` lines in the base prompt and no "# Generic MCP Connections" section, since it hands every task to its work thread, and its tool list leaves out `list_saved_messages` and `poteto_mode` (`COMM_REMOVED_TOOLS` in `agent-profile.ts`).
 
 ## Remaining gaps and decisions
 

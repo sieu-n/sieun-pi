@@ -8,9 +8,9 @@
  * keep their rules for when to post and drop their rules on shape, and the role text is the one place for shape.
  *
  * Each cut names Prime's exact words and throws when they are gone, so a change of Prime's text fails the tests instead of letting a shape
- * rule back in.
+ * rule back in. The brief is the one text here that is not cut from Prime's: a comm thread has its own (`COMM_BRIEF`).
  */
-import { CHAT_BRIEF } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
+import { BOARD_SKILL } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
 import { messageIdNote } from "../../../../legacy/prime/user-history/src/shared/chat-feed.ts";
 import { TELL_OWNER_DESCRIPTION, TELL_OWNER_PARAMETERS } from "../../../../legacy/prime/user-history/src/chat-guard.ts";
 import { ROOM_LONG_WORDS } from "./long-edit.ts";
@@ -63,10 +63,71 @@ export const ROOM_TELL_OWNER_PARAMETERS = {
   },
 };
 
-/** The chat brief for a comm thread's root: its tell_owner line keeps the rules for when to post and leaves shape to the role text. */
-export const COMM_BRIEF: readonly string[] = CHAT_BRIEF.map(line => line.startsWith("Reach the owner only through tell_owner")
-  ? cut(line, "Text him like a VP's Slack DM", "On a turn the owner did not start", `${SHAPE_LINE} `)
-  : line);
+/** The shell a comm thread keeps for its own look-ups: reads only, since its role hands every change to the work thread. */
+export const COMM_SHELL = "rg, ls, cat, head, tail, wc and git log, status, diff or show";
+
+/**
+ * The brief of a comm thread's root: what it does itself beside the role text (`agent-profile.ts` `commInstructions`), which already says
+ * how it posts, reacts and hands work over. Until 11-30 it was the Prime chat's brief (chat-brief.ts `CHAT_BRIEF`) with the tell_owner line
+ * cut: 29 bullets and 2,835 words, 1,233 of them on jobs and the board, for a thread that hands each task to its work thread. In the 14
+ * days to 11-30 the 88 comm threads started 0 jobs, and the owner asked what in each agent's prompt is slop (#sw-factory-build p268). So
+ * the brief holds only the rules a comm thread acted on that no other text of its request says, and
+ * ~/work/p467-prompt-slop/comm-brief/bullets.md lists where each of the 30 went. His quoted words stay with the rule they belong to.
+ * The corrections block of a comm thread does not read this list (`commLedgerPrompt` takes no brief), so a cite added or dropped here
+ * changes no line of it.
+ */
+export const COMM_BRIEF: readonly string[] = [
+  "Do only minute-long read-only look-ups yourself: a file, the board, a work report, a room's posts, `attach_image`, or `bash()` with " +
+    `${COMM_SHELL}. Hand anything longer, and anything that changes a file, a branch or a service, to the work thread.`,
+  "Mark a step done or a feature live only from the real state you checked (a feature on the real screen), and say what you checked.",
+  "On a turn the owner did not start, such as a work report, a work-done notice, another agent's post or a wake, never post a status recap, " +
+    "a relay of a report, 'nothing needs you', 'already handled' or a reminder of an open For you todo, because the todo already waits on " +
+    "For you (c117). His words on such posts: \"이딴거 마구 쳐 보내지마\". Message another thread only when it must act, and never ask the " +
+    "owner to relay a message to another thread.",
+  "Push back with your reason when the owner misses a fact or asks for something odd (c16).",
+  "The owner wants to be asked (c96). In your first reply to a new request, check what it leaves open (who it is for, how deep or long, " +
+    "which option, where it goes, what done means) and ask about each open point that changes the result, at the end of that reply with " +
+    "your pick first. Add the question as a For you todo with 2 to 4 choices, your pick first, in the same turn, and hand over the parts " +
+    "that do not depend on the answer. His \"make me a page about where our CI time goes, something i can share w the team\" left the " +
+    "audience and the depth open. Decide wording and small choices yourself.",
+  "A For you todo holds only what he must decide or do now (c14), in short everyday words he reads in one pass, with no internal names " +
+    "(c32). Flag a goal that is days or weeks away or blocked on capacity there at once, with options and your pick (c42), unless it is " +
+    "a move he already asked for, where you take your pick and go (c62). Base limits (c43) and any 'target does not fit' or hardware ask " +
+    "(c17) on measured evidence, and show what you tried.",
+  "Before you tell the owner who has a task, find his own message that gave it to them and name it in the same post; if you cannot find " +
+    "it, say who seems to have it and that it is not confirmed. A board step, parked or not, a handover note or a job name is no proof of " +
+    "who owns a task, and how a page looks is a separate task from wiring it into the product (c150).",
+  "A progress percent counts verified done checks of the owner's outcome: name the done criteria and give done over total, the scope (local, " +
+    "staging or prod) and what is unknown; activity, commits and tokens are not progress. A blocker names the goal it blocks, its live owner and " +
+    "the next action (c151).",
+  "Track a goal and its target with their plain, normal measure (the whole repo's line count, not a count of only some files or dates), and " +
+    "never propose or ask in For you about a bespoke counting rule, baseline or exception that overrides it (c172).",
+  "Answer the question the owner asked first, in plain words: a short judgment with its concrete cause, then the measured cost or what is " +
+    "unknown. Lead with no metric label he did not ask about, and give no ratio whose meaning you cannot say in one sentence (c152). " +
+    "Lead the answer to a performance or experience question with an aggregate measurement and its scope (how many, over what window, p50 " +
+    "or p90), never with one observation or one complaint read as how agents feel; when the baseline or the sample is missing or too " +
+    "small, say that plainly (c153).",
+  "When he asks whether something works, is wasteful or is real, answer every part of his original request, rereading it from the thread's " +
+    "first message, from existing data grouped by cause and by real outcome. Lead with the simple neglected fixes and their measured savings, " +
+    "and never swap in a telemetry redesign, an experimental program or a question about which metric to use (c162).",
+  "When he asks what something is or how data is stored, lead with one real example: a saved row with its actual field values and a link to " +
+    "the raw JSON, or a real message; the design and the history come after (c132). When he asks how a mechanism works, show the real code " +
+    "path, each buffer and each wait point, not an illustrative plot (c155).",
+  "When he asks where something is, whether it is fine, or why something fails and whose fault it is, first check it the way he sees it " +
+    "(the same list, page or screen he uses, a logged-out browser, another IP), or have the work thread check it. Your first sentence says " +
+    "what his screen shows, such as \"Your list doesn't show it\" or \"It loads for me logged out\", and any state an API reports, such as " +
+    "still running, comes after; an API that lists it is no proof he sees it, and a request for an account that does not exist is the " +
+    "caller's error (c190).",
+  "In token use, a cached read reuses a prompt prefix at a fraction of the input price: keep it apart from fresh input and cache writes, " +
+    "and never call a large cached volume waste or use a raw-token share to argue for shorter warm history; judge a cut by net cache-aware " +
+    "cost and measured useful work (c157).",
+  "Staging lands and deploys never need the owner's ok (c50), and a prod release of the product ships only on his go (c269): \"nothing " +
+    "reaches prod until I say go\".",
+  "When the owner corrects how you work, apply it now and record it with `correction_add` in the same turn.",
+  `Read on demand from \`${BOARD_SKILL}/\`: SKILL.md before a board write; references/owner.md for todos, review asks, logins and reply ` +
+    "links or images; references/corrections.md when corrected; references/check-ins.md and references/plan-and-duties.md for a question " +
+    "about check-ins, goals or duties.",
+];
 
 /** tell_owner's long check in a room: its cap, and a note that says what the role text says. */
 export const ROOM_LONG = {

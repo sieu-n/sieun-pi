@@ -331,12 +331,13 @@ export function rootJobGuideline(agent: string, session: string): string {
 
 /**
  * Prime's promptGuidelines for the session: a chat's board brief and poteto-mode line, or a job's report line and poteto-mode line, a chat
- * job's (`jobReplyGuideline`) for a child and `rootJobGuideline` for an agent's job in its own thread.
+ * job's (`jobReplyGuideline`) for a child and `rootJobGuideline` for an agent's job in its own thread. A comm thread's root gets its brief
+ * with no poteto-mode line, since that skill is a playbook for code work (`commRoot`).
  */
-export function guidelines(input: Pick<PrimePromptInput, "agentDir" | "depth" | "parentName" | "session" | "brief" | "rootJob" | "agent">): string[] {
+export function guidelines(input: Pick<PrimePromptInput, "agentDir" | "depth" | "parentName" | "session" | "brief" | "rootJob" | "agent" | "comm">): string[] {
   const persona = personaGuideline(join(input.agentDir, "skills", "poteto-mode", "SKILL.md"));
   if (input.rootJob) return [rootJobGuideline(input.agent ?? "", input.session ?? ""), ...persona ? [persona] : []];
-  if (input.depth === 0) return [...input.brief ?? CHAT_BRIEF, ...persona ? [persona] : []];
+  if (input.depth === 0) return [...input.brief ?? CHAT_BRIEF, ...persona && !input.comm ? [persona] : []];
   return [jobReplyGuideline({ chat: input.parentName ?? "", root: false }, input.session ?? ""), ...persona ? [persona] : []];
 }
 
@@ -359,10 +360,11 @@ export async function primePromptParts(input: PrimePromptInput): Promise<PromptP
     contextFiles: [...input.comm ? resources.contextFiles.filter(file => !CLAUDE_MD.test(file.path)) : resources.contextFiles, ...input.agentBrief ? [input.agentBrief] : []],
     selectedTools: tools,
     promptGuidelines: guidelines(input),
-    allowRecursion: input.spawns ?? true,
+    // A comm thread's root gets no spawn guide and no MCP section (`commRoot`).
+    allowRecursion: !input.comm && (input.spawns ?? true),
     rlmDepth: input.depth,
     ...(input.depth > 0 ? { rlmParentAgent: input.spawnedBy || input.parentName || undefined } : {}),
-    genericMcpServers: resources.mcpServers,
+    genericMcpServers: input.comm ? [] : resources.mcpServers,
   };
   const full = prime.buildSystemPrompt(options);
   // Prime's text is built from every loaded skill, so the base prompt names each Python import the kernel has. The `skills` part then
@@ -794,14 +796,20 @@ const keepsContext = (api: HookApi): api is KeepsContext => typeof (api as { con
  * CLAUDE.md beside an AGENTS.md. In place of the chat's corrections block it gets a short one of a job's rules and the rules on how its posts
  * read (`commLedgerPrompt`), rebuilt at each request rather than pinned, so a thread that showed the long one moves to it. On 11-21 those three parts were 72k, 44k and 28k of the 238k
  * characters of prompt and tools that comm thread 5d50e997 sent with each request.
+ * It also goes without the parts that guide starting jobs, since its role hands every task to the work thread: Prime's "Delegating to
+ * sub-agents" section and the base prompt's `rlm.spawn` lines (the builder's `allowRecursion`), the "Generic MCP Connections" section and
+ * the poteto-mode line (`guidelines`). In the 14 days to 11-30 the 88 comm threads on us-metal02 ran 0 cells with `rlm.spawn` or an
+ * `mcp` call and called poteto_mode 4 times (`python3 ~/work/p467-prompt-slop/comm-brief/measure.py`). The kernel still has `rlm` and
+ * `mcp`; only the guide is gone. Prime's builder keeps the base prompt's `rlm.create_session` line and its harness call contract, which
+ * still name `rlm.spawn`.
  */
 async function commRoot(input: PromptInput, context: Context): Promise<boolean> {
   return input.conversationId === ROOT_CONVERSATION_ID && (await threadAgent(input.read, context))?.role === "comm";
 }
 const CLAUDE_MD = /(^|\/)CLAUDE\.md$/i;
 /**
- * The pinned sections a comm thread's root rebuilds at each request: its short corrections block, and its brief (`COMM_BRIEF`), whose
- * tell_owner line leaves how a post reads to the role text, so a thread that showed the chat's brief moves to it.
+ * The pinned sections a comm thread's root rebuilds at each request: its short corrections block, and its brief (`COMM_BRIEF`), so a
+ * thread that showed the chat's brief or an older comm brief moves to the one this release holds, as one changed section.
  */
 const COMM_REBUILT: ReadonlySet<PromptKey> = new Set(["corrections", "guidance"]);
 

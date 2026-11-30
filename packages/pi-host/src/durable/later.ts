@@ -93,7 +93,7 @@ export function laterTools(app: ChatApp, thread: string) {
           description: "saved (the default) keeps it on your list, done marks it done and stops its reminder, removed takes it off the list.",
         })),
         memo: Type.Optional(Type.String({
-          description: "Your own note on why you saved it or what to do with it, plain text, shown with it in list_saved_messages. A new memo " +
+          description: "Your own note on why you saved it or what to do with it, plain text, shown with it on your Saved list. A new memo " +
             "replaces the old one; leave it out to keep the old one.",
         })),
       }),

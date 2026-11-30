@@ -59,8 +59,13 @@ export function parseAgentRef(value: unknown): AgentRef | undefined {
 
 /** The deferred tool a comm thread is offered (`comm.ts`); no other thread loads it. */
 export const STOP_WORK_TOOL = "stop_work";
-/** The coding tools a comm thread does without: it reads files, and it hands any change to the work thread. */
-export const COMM_REMOVED_TOOLS = ["write", "edit", "bash", "subagent"] as const;
+/**
+ * The tools a comm thread does without. The coding tools: it reads files, and it hands any change to the work thread. And two tools no
+ * comm thread used: in the 14 days to 11-30 the 88 comm threads on us-metal02 called list_saved_messages 0 times and poteto_mode 4 times
+ * (`python3 ~/work/p467-prompt-slop/comm-brief/measure.py`), and no text a comm thread gets asks for either. It keeps save_message and
+ * remind_me, whose reminder wakes it, and `stop_work`, which its hand-over step names.
+ */
+export const COMM_REMOVED_TOOLS = ["write", "edit", "bash", "subagent", "list_saved_messages", "poteto_mode"] as const;
 
 /** Whether a room is a group room, a channel (`ch_`) or a Solo room (`so_`), whose posts the owner and other agents share. */
 const isGroupRoom = (room: string): boolean => room.startsWith("ch_") || room.startsWith("so_");

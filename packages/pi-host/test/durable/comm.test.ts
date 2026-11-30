@@ -21,7 +21,7 @@ import { fauxProvider, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { AgentDoc, ROOT_CONVERSATION_ID, type CommitPublication, type EntryRecord } from "@earendil-works/pi-durable";
 import { testPython } from "@sieun-pi/pi-rlm/test-helpers";
-import { AgentRoleDoc, commInstructions, JOB_REMOVED_TOOLS, parseAgentRef, STOP_WORK_TOOL, workInstructions } from "../../src/durable/agent-profile.ts";
+import { AgentRoleDoc, COMM_REMOVED_TOOLS, commInstructions, JOB_REMOVED_TOOLS, parseAgentRef, STOP_WORK_TOOL, workInstructions } from "../../src/durable/agent-profile.ts";
 import { CommHandedDoc, HAND_TASK } from "../../src/durable/comm.ts";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
@@ -159,12 +159,14 @@ test("an agent.ref sets the root's tools and instructions for its role in its co
     const comm = { agent: "ag_vent", dir: folder, role: "comm", room: "dm_vent", work: "w-1" } as const;
     await threads.docPut(thread.id, "agent.ref", comm);
     assert.deepEqual((({ tools, modelTools, instructions }) => ({ tools, modelTools, instructions }))(await state()), {
-      tools: { remove: ["write", "edit", "bash", "subagent"] }, modelTools: { add: [STOP_WORK_TOOL] }, instructions: commInstructions(comm),
+      tools: { remove: ["write", "edit", "bash", "subagent", "list_saved_messages", "poteto_mode"] }, modelTools: { add: [STOP_WORK_TOOL] }, instructions: commInstructions(comm),
     });
     assert.deepEqual(changes.sort(), ["agent.role", "chat.doc", "pi.agent"], "the ref, the agent and pi-host's record change in one commit");
     const tools = await offered();
-    for (const name of ["write", "edit", "bash", "subagent"]) assert.ok(!tools.includes(name), name);
+    for (const name of COMM_REMOVED_TOOLS) assert.ok(!tools.includes(name), name);
     assert.ok(tools.includes(STOP_WORK_TOOL) && tools.includes("read"), tools.join(", "));
+    // The role text names stop_work, so that tool stays, and it names neither tool the filter takes beside the coding tools.
+    for (const room of ["dm_vent", "ch_1a2b3c4d"]) assert.doesNotMatch(commInstructions({ ...comm, room }), /list_saved_messages|poteto_mode/, room);
     assert.match(commInstructions(comm), /comm thread in room dm_vent[\s\S]*receiver_name="w-1"[\s\S]*stop_work[\s\S]*c117[\s\S]*tell_owner/);
     for (const room of ["dm_vent", "so_1a2b3c4d", "ch_1a2b3c4d"]) {
       assert.match(commInstructions({ ...comm, room }), /When you hand a task over, name his post's \[message id\] in the task, and post nothing that only reports the hand-over[\s\S]*the one post for his ask: a question the work needs goes at its end[\s\S]*replaces the base prompt's progress updates/, room);
@@ -219,7 +221,7 @@ test("an agent.ref sets the root's tools and instructions for its role in its co
     await threads.docPut(thread.id, "agent.ref", comm);
     const kept = await state();
     assert.equal(kept.instructions, "the owner's own words", "an instruction pi-host did not write stays");
-    assert.deepEqual(kept.tools, { remove: ["write", "edit", "bash", "subagent"] });
+    assert.deepEqual(kept.tools, { remove: [...COMM_REMOVED_TOOLS] });
     await threads.docPut(thread.id, "agent.ref", { agent: "ag_vent", dir: folder, role: "job" });
     const job = await state();
     assert.deepEqual([job.tools, job.modelTools, job.instructions], [{ remove: [...JOB_REMOVED_TOOLS] }, undefined, "the owner's own words"], "a job's filter replaces the comm thread's, which pi-host wrote");

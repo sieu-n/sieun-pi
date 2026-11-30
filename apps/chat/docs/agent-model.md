@@ -224,12 +224,14 @@ Phase 4 built these calls from Prime's own tools, and the table at the end of ph
 | `stop_work` | yes | no | no | `durable/comm.ts`, a tool only comm threads load |
 | `chat_board` and `board.*` | read, and owner-asked edits | yes | yes | Prime's chat tool and the kernel's `board` module, through the chat server's board API |
 | `set_emoji`, `list_for_me_messages`, `mark_message` | yes | yes | yes | the room tools (`durable/room-tools.ts`) and Prime's chat tools |
-| `save_message`, `remind_me`, `list_saved_messages` | yes | yes | yes | `durable/later.ts`, listed in the room tools |
+| `save_message`, `remind_me` | yes | yes | yes | `durable/later.ts`, listed in the room tools |
+| `list_saved_messages` | no | yes | yes | `durable/later.ts`; a comm thread loses it (`COMM_REMOVED_TOOLS`) |
 | `search_messages` | yes | yes | no | `durable/search-messages.ts`, listed in the room tools; the owner's Cmd K search through `GET /api/search`, with his filters `from`, `place`, `in`, `after` and `before` |
 | `rlm.harness` and `refine.run()` | yes | yes | yes | Prime's kernel, with `RLM_HARNESS_STATE_DIR` at the agent's store (section 3) |
 | `rlm.spawn`, `rlm.create_session`, `board.wake` | no | yes | yes | pi-host `durable/rlm.ts` and the chat server's wakes (`server/wakes.ts`) |
 | `subagent`, `write`, `edit`, `bash` | no | yes | yes | pi-host `durable/subagent.ts` and pi-durable `CodingTools`; a comm thread loses them (`COMM_REMOVED_TOOLS` in `durable/agent-profile.ts`) |
-| `read`, `ipython`, `search_history`, `correction_add`, `poteto_mode` | yes | yes | yes | pi-durable `CodingTools`, `durable/rlm.ts` and Prime's chat tools |
+| `read`, `ipython`, `search_history`, `correction_add` | yes | yes | yes | pi-durable `CodingTools`, `durable/rlm.ts` and Prime's chat tools |
+| `poteto_mode` | no | yes | yes | Prime's chat tool; a comm thread loses it (`COMM_REMOVED_TOOLS`) |
 
 The comm thread stays thin because it cannot change files, its inputs are only its room's posts and work notices, and its role text tells it to answer from state and hand over anything over a minute (today's chat brief rule c52). Comm threads and duty jobs run on their agent's work thread's model, which is Opus 5.5 at high thinking unless the owner picked another model for that agent (owner rule c31).
 

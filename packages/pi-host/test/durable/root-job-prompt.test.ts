@@ -110,7 +110,7 @@ test("the root of an agent's job thread is built as a job, and a work root and a
   const comm = conversationPromptInput(options, at({ agent: "ag_vent", dir: f.folder, role: "comm", room: "dm_vent", work: "w1" }));
   assert.ok(!("rootJob" in comm) && !("spawns" in comm));
   const commText = await text(comm);
-  assert.equal(commText.guidance, guidance([...COMM_BRIEF, persona(f.agentDir)]));
+  assert.equal(commText.guidance, guidance([...COMM_BRIEF]));
   assert.match(commText.corrections!, /^\[corrections\] The owner's corrections that bind your posts and hand-overs/);
   // Apart from the brief and the block, the job root's sections are the work root's.
   for (const key of Object.keys(workText)) if (key !== "guidance" && key !== "corrections") assert.equal(jobText[key], workText[key], key);

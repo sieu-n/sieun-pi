@@ -100,6 +100,33 @@ test("the Prime sections are byte for byte what prime-agent's buildSystemPrompt 
   assert.doesNotMatch(piTools, /The `ipython` tool is a persistent Python REPL/);
 });
 
+test("a comm root gets its own brief with no poteto-mode line, no spawn guide and no MCP section, and a chat root keeps all three", async () => {
+  const f = fixture("comm-lean");
+  const base = { agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 0, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir };
+  const keyed = async (input: Parameters<typeof primePromptParts>[0]) => Object.fromEntries((await primePromptParts(input)).map(part => [part.key, part.text]));
+  const chat = await keyed(base);
+  const comm = await keyed({ ...base, comm: true, brief: COMM_BRIEF });
+  const SPAWN_GUIDE = /An `rlm` object is already in your global namespace|rlm\.list_subagents|rlm\.delete_subagent|rlm\.find_models/;
+  assert.ok(chat.delegation && chat.mcp);
+  assert.match(chat.preamble!, SPAWN_GUIDE);
+  assert.match(chat.guidance!, /Work in poteto-mode/);
+  assert.equal(comm.delegation, undefined);
+  assert.equal(comm.mcp, undefined);
+  assert.doesNotMatch(comm.preamble!, SPAWN_GUIDE);
+  assert.equal(comm.guidance, `# Additional Guidance\n\n${COMM_BRIEF.map(line => `- ${line}`).join("\n")}`);
+  // Prime's builder cuts nothing else: the comm root's base prompt is the chat's with the spawn guide's lines gone, in the same order.
+  const chatLines = chat.preamble!.split("\n");
+  let at = 0;
+  for (const line of comm.preamble!.split("\n")) {
+    at = chatLines.indexOf(line, at) + 1;
+    assert.ok(at > 0, `a line the chat's base prompt lacks: ${line.slice(0, 80)}`);
+  }
+  const gone = chatLines.filter(line => line && !comm.preamble!.includes(line));
+  assert.ok(gone.length > 0 && gone.every(line => /rlm\.spawn|\bchild|children/.test(line)), gone.map(line => line.slice(0, 60)).join(" | "));
+  // The builder has no switch for the lines below, so a comm root still reads them (docs/prime-pi-prompt-parity.md).
+  assert.match(comm.preamble!, /rlm\.create_session\('task', name='researcher'\)[\s\S]*Spawn a reusable delegation spec with `await rlm\.spawn/);
+});
+
 const systemEntries = (entries: readonly EntryRecord[]) => entries.filter(entry => entry.kind === "pi.system").map(entry => (entry.model?.[0] as { sections?: Record<string, string | null> }).sections ?? {});
 
 test("a thread sends Prime's prompt, keeps it across turns, and sends only a changed section again", async () => {
@@ -217,7 +244,9 @@ test("a comm thread's root goes without claude-rules, CLAUDE.md, the chat's long
     assert.match(comm, /\[corrections\] The owner's corrections that bind your posts and hand-overs/, "the comm thread gets the short block of its rules");
     assert.doesNotMatch(comm, /\[corrections\] The owner's corrections in force/);
     assert.doesNotMatch(comm, /Two points are two calls \(c97\)/, "the pinned brief moves to the comm brief, which leaves shape to the role text");
-    assert.match(comm, /Other text shows only in the fold he opens\. How a post reads, from one short line to a short list or a checklist you edit, is in your role steps\./);
+    assert.match(comm, /# Additional Guidance\n\n- Do only minute-long read-only look-ups yourself: a file, the board, a work report/);
+    assert.match(before, /# Delegating to sub-agents[\s\S]*# Generic MCP Connections[\s\S]*Start a job with `rlm\.spawn\([\s\S]*Work in poteto-mode/);
+    assert.doesNotMatch(comm, /# Delegating to sub-agents|# Generic MCP Connections|Start a job with|Work in poteto-mode/, "a thread that showed the chat's job guide drops it");
   } finally {
     await threads.shutdown();
   }
