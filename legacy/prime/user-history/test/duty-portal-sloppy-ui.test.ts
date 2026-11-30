@@ -3,7 +3,7 @@
 // "Checks linked sites, sibling accounts and a web search. Up to 30 s." under its input. The fixtures are that page's reads of 11-29.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classify, railPages, sloppyOutput, type PageRead, type Rgba, type TextRead } from "../scripts/duties/portal-sloppy-ui.ts";
+import { classify, EXTRACT, POINTER_REST, railPages, sloppyOutput, visitCode, type PageRead, type Rgba, type TextRead } from "../scripts/duties/portal-sloppy-ui.ts";
 
 const INK: Rgba = [17, 17, 20, 1];
 const MUTED: Rgba = [107, 107, 117, 1];
@@ -170,4 +170,13 @@ test("a form that stands in for an empty list is a spot (owner p111 mx26365u); a
   assert.deepEqual(page({ emptyForms: ["Message a creator on Instagram We send it from an Instagram account we run for you.", "New track"] }),
     ["empty_state_form: Message a creator on Instagram We send it from an Instagram account we run for you.", "empty_state_form: New track"]);
   assert.deepEqual(page({ emptyForms: [] }), []);
+});
+
+test("the pointer leaves the run button's spot before each read, so a list row's hover fill is no button (explorer Recent, 11-30)", () => {
+  const run = { page: "/dashboard/explorer?platform=instagram", label: /handle or profile link/i, fill: "natgeo", button: /^Run\b/ };
+  for (const code of [visitCode("https://x", "/dashboard/explorer?platform=instagram", "/tmp/s.png", run), visitCode("https://x", "/dashboard", "/tmp/s.png")]) {
+    const rest = code.indexOf(`p.mouse.move(${POINTER_REST.x}, ${POINTER_REST.y})`);
+    assert.ok(rest > code.lastIndexOf("button.click"), "the pointer moves after the run button's click");
+    assert.ok(rest < code.indexOf(EXTRACT), "the pointer moves before the page is read");
+  }
 });

@@ -363,8 +363,13 @@ if (!session) throw new Error("Clerk did not make the session with the org activ
 console.log(JSON.stringify({ session }));`;
 }
 
+/** Where the pointer rests while a page is read: the bottom-right corner of the 1280x800 viewport, away from the rail and
+ *  every control. The run button's click left it on the page, and on 11-30 the explorer's Recent rows slid under it, so
+ *  their hover fill read as an off-style button ("natgeo Creator now"). The 300 ms wait outlasts a 150 ms transition-colors. */
+export const POINTER_REST = { x: 1279, y: 799 };
+
 /** Open one page, optionally fill and press its run button, wait, read it and take a full-page screenshot. */
-function visitCode(base: string, page: string, shot: string, run?: RunSpec): string {
+export function visitCode(base: string, page: string, shot: string, run?: RunSpec): string {
   return `
 const p = globalThis.sloppyTab;
 ${PAGE_READY}
@@ -383,6 +388,8 @@ await button.click({ timeout: 8000 }).catch(() => {});
 await p.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
 await sleep(6000);
 if (!(await pageReady(p))) throw new Error("the page still showed a loading skeleton ${READY_MS / 1000} s after its run button");` : ""}
+await p.mouse.move(${POINTER_REST.x}, ${POINTER_REST.y});
+await sleep(300);
 const read = await p.evaluate(${EXTRACT});
 const tall = await p.evaluate(() => Math.max(document.documentElement.scrollHeight, ...[...document.querySelectorAll("main, main *")].filter((el) => /auto|scroll/.test(getComputedStyle(el).overflowY)).map((el) => el.scrollHeight + el.getBoundingClientRect().top)));
 await p.setViewportSize({ width: 1280, height: Math.min(Math.max(800, Math.ceil(tall) + 40), 6000) }).catch(() => {});
