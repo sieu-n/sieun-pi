@@ -11,6 +11,7 @@ import { heldBoards, kept, restoreKept, STORED as KEPT_CACHE, type Kept } from "
 import { agentStatusAfter } from "./agent-status.ts";
 import { heldImages } from "./held-images.ts";
 import { pageDb, type KeptPage } from "./page-db.ts";
+import { PageStore, patchCache, type Paged } from "./page-store.ts";
 import { heldSends, type HeldSend } from "./held-sends.ts";
 import { holdReload, releaseReload } from "./reload.ts";
 import { live, UNCHANGED } from "./live.svelte.ts";
@@ -700,8 +701,10 @@ export const connection = {
  * page goes away never lands: on 11-20 every release reload of #sw-factory-build, which came while the owner was away and agents posted,
  * showed the page kept when he last switched away, and its read waited 400 to 590 ms to bring the newer posts (requests/2026-11-20.jsonl).
  */
-class PageCache<Raw, Shown> {
+class PageCache<Raw, Shown extends Paged> {
   private readonly shown = new Map<string, Shown>();
+  /** What IndexedDB holds of each page, which writes a page only when it changed and then only what changed (page-store.ts). */
+  private readonly store: PageStore<Shown>;
   /** `listed` marks a read ahead of a row a list shows, which a newer list may drop (`drop`). */
   private readonly reads = new Map<string, { read: Promise<Raw>; at: number; wait?: Wait; listed?: boolean }>();
   private readonly views = new Map<string, number>();
@@ -712,16 +715,18 @@ class PageCache<Raw, Shown> {
    * `stored` gives a page as IndexedDB keeps it, and with none the pages live in memory only. A page `held` names stays when the cache is
    * full, and the oldest page it does not name goes instead.
    */
-  constructor(readonly name: string, readonly keep: number, private readonly stored?: (page: Shown) => Shown, private readonly held: (key: string) => boolean = () => false) {}
+  constructor(readonly name: string, readonly keep: number, private readonly stored?: (page: Shown) => Shown, private readonly held: (key: string) => boolean = () => false) {
+    this.store = new PageStore<Shown>(name, pageDb);
+  }
 
   /** Takes the pages a page before this one kept, the oldest first; a page this one already holds stays. */
   restore(pages: readonly KeptPage[]): void {
-    const mine = pages.filter(page => page.cache === this.name);
+    const mine = this.store.restore(pages);
     const extra = Math.max(0, mine.length - this.keep);
-    for (const page of mine.slice(0, extra)) void pageDb.drop(this.name, page.key);
+    for (const page of mine.slice(0, extra)) this.store.forget(page.key);
     const fresh = new Map(this.shown);
     this.shown.clear();
-    for (const page of mine.slice(extra)) if (!fresh.has(page.key)) this.shown.set(page.key, page.value as Shown);
+    for (const page of mine.slice(extra)) if (!fresh.has(page.key)) this.shown.set(page.key, page.value);
     for (const [key, value] of fresh) this.shown.set(key, value);
   }
 
@@ -818,12 +823,12 @@ class PageCache<Raw, Shown> {
   remember(key: string, value: Shown): void {
     this.shown.delete(key);
     this.shown.set(key, value);
-    if (this.stored) void pageDb.put(this.name, key, this.stored(value));
+    if (this.stored) this.store.save(key, this.stored(value));
     for (const oldest of this.shown.keys()) {
       if (this.shown.size <= this.keep) break;
       if (this.held(oldest)) continue;
       this.shown.delete(oldest);
-      if (this.stored) void pageDb.drop(this.name, oldest);
+      if (this.stored) this.store.forget(oldest);
     }
   }
 }
@@ -930,7 +935,7 @@ const repliesPages = new PageCache<RepliesRead, RepliesShown>("replies", 200, ({
  * listening, so its first hello names the kept pages and reaches them (live.svelte.ts `on`).
  */
 export async function restorePages(): Promise<void> {
-  const pages = await pageDb.all([timelinePages.name, repliesPages.name, KEPT_CACHE, HELLO_BUCKET_CACHE, OLD_RECORD]);
+  const pages = await pageDb.all([timelinePages.name, patchCache(timelinePages.name), repliesPages.name, patchCache(repliesPages.name), KEPT_CACHE, HELLO_BUCKET_CACHE, OLD_RECORD]);
   timelinePages.restore(pages);
   repliesPages.restore(pages);
   restoreKept(pages);

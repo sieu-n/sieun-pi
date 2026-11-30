@@ -302,7 +302,7 @@ function changeKept<T>(of: Read<T>, change: (value: T) => T | undefined): void {
   if (next === undefined) {
     restored.delete(of.path);
     void pageDb.drop(STORED, of.path);
-  } else {
+  } else if (!same(restored.get(of.path), next)) {
     restored.set(of.path, next);
     void pageDb.put(STORED, of.path, next);
   }
