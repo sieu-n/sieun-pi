@@ -32,11 +32,6 @@
       "sha256": "d2cea6cc308758201c6b8b82baf780947645f1ab752707ddf97fab374bf473f9"
     },
     {
-      "path": "skills/principle-boundary-discipline/SKILL.md",
-      "origin": "~/.prime/agent/skills/principle-boundary-discipline/SKILL.md",
-      "sha256": "ab3c690ce361542ca00446b8406f5afd47776f544b8ce06a9ef2eaa2338bde6d"
-    },
-    {
       "path": "skills/setup-pstack/SKILL.md",
       "origin": "~/.prime/agent/skills/setup-pstack/SKILL.md",
       "sha256": "f6a88edff16fa59a62c6a3b384cea93ef52d793546e41612302d360b21b0dab8"

@@ -36,15 +36,6 @@
   ]
  },
  {
-  "id": "skill-principle-boundary-discipline",
-  "tool": "skill principle-boundary-discipline",
-  "probes": [
-   {
-    "path": "~/.prime/agent/skills/principle-boundary-discipline/SKILL.md"
-   }
-  ]
- },
- {
   "id": "skill-principle-encode-lessons-in-structure",
   "tool": "skill principle-encode-lessons-in-structure",
   "probes": [

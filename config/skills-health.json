@@ -31,7 +31,6 @@
   "setup-pstack": "poteto workflow",
   "typescript-best-practices": "poteto workflow",
   "typescript": "poteto workflow",
-  "principle-boundary-discipline": "poteto principles",
   "principle-encode-lessons-in-structure": "poteto principles",
   "principle-fix-root-causes": "poteto principles",
   "principle-laziness-protocol": "poteto principles",
@@ -283,10 +282,6 @@
   "poteto-mode": {
    "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/poteto-mode",
    "sha256": "b3c505602b82fb3641a3983e9c46fb974881faa12ece1af804fae27afb7be532"
-  },
-  "principle-boundary-discipline": {
-   "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/principle-boundary-discipline",
-   "sha256": "62ac2862c2caa22dd14531f51c9c6bb445ceb198ca98a687e25b4d47c1f10a28"
   },
   "principle-build-the-lever": {
    "url": "https://github.com/cursor/plugins/tree/f5bdd6826fd0a0d9cbc4347134c3a74a200b9d9d/pstack/skills/principle-build-the-lever",

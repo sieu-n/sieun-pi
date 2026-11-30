@@ -12,7 +12,7 @@ The orchestrator compares candidates on these rules:
 - If two actors can write the same state, give each actor its own state and merge at the read boundary, per the shared-state rule in poteto-mode's Principles.
 - Use `not implemented` errors for bodies, `// TODO` pseudocode for tricky logic, and doc comments for intent and invariants, so a reader can trace data from input to output through types and signatures alone.
 - Encode invariants in types first, runtime checks second, and comments last, per `principle-encode-lessons-in-structure` and `typescript-best-practices`.
-- Validate at boundaries, trust types inside, and keep business logic in pure functions, per `principle-boundary-discipline`.
+- Validate at boundaries, trust types inside, and keep business logic in pure functions, per the boundary rule in poteto-mode's Principles.
 - Give each invariant one source of truth and derive the rest.
 - Make state transitions safe to run twice or to resume after a crash, per the idempotent operations rule in poteto-mode's Principles.
 - Flatten the design when tracing one flow takes more than three files.

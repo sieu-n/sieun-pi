@@ -12,7 +12,7 @@ Write this section before the type sketch. Show the README or quickstart the con
 
 ## Shape
 
-The recommended architecture. Give the data structures first, then how data flows through the signatures. Name the decisions the design depends on. State which invariants live in types, where validation lives, and what the system does not do. State what complexity the public interface hides, what stays exposed to callers, and why the interface is no larger. Cite the principle behind each decision by name, for example `per principle-boundary-discipline`, without restating it.
+The recommended architecture. Give the data structures first, then how data flows through the signatures. Name the decisions the design depends on. State which invariants live in types, where validation lives, and what the system does not do. State what complexity the public interface hides, what stays exposed to callers, and why the interface is no larger. Cite the principle behind each decision by name, for example `per principle-laziness-protocol`, without restating it.
 
 ## Synthesis decision
 

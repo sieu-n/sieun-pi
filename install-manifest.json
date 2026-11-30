@@ -81,13 +81,6 @@
       "target": ".prime/agent/skills/poteto-mode"
     },
     {
-      "id": "skill:principle-boundary-discipline",
-      "kind": "link",
-      "source": "skills/principle-boundary-discipline",
-      "scope": "home",
-      "target": ".prime/agent/skills/principle-boundary-discipline"
-    },
-    {
       "id": "skill:principle-encode-lessons-in-structure",
       "kind": "link",
       "source": "skills/principle-encode-lessons-in-structure",

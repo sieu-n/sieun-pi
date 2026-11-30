@@ -5,7 +5,7 @@ description: "Use when reading or editing .ts or .tsx files, or when you design 
 
 # TypeScript best practices
 
-Use the type checker to rule out impossible states, mixed-up primitives and unhandled variants at compile time. This skill gives the TypeScript syntax, and `principle-boundary-discipline` says where the parse goes. Examples are in `references/patterns.md`.
+Use the type checker to rule out impossible states, mixed-up primitives and unhandled variants at compile time. This skill gives the TypeScript syntax, and the parse goes at the system edge where data enters, so code inside trusts the parsed type. Examples are in `references/patterns.md`.
 
 | Rule | What to do |
 |------|------------|

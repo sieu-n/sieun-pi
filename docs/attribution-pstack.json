@@ -480,7 +480,9 @@
       "upstream_path": "pstack/skills/principle-boundary-discipline/SKILL.md",
       "upstream_sha256": "62ac2862c2caa22dd14531f51c9c6bb445ceb198ca98a687e25b4d47c1f10a28",
       "import_sha256": "ab3c690ce361542ca00446b8406f5afd47776f544b8ce06a9ef2eaa2338bde6d",
-      "unchanged_at_comparison": false
+      "unchanged_at_comparison": false,
+      "merged_into": "skills/poteto-mode/SKILL.md",
+      "merged_on": "2026-11-30"
     },
     {
       "path": "skills/principle-build-the-lever/SKILL.md",
