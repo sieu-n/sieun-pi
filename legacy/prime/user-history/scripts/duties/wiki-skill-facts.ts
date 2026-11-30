@@ -4,6 +4,8 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
+import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
 import { isSettledStatus } from "../../../../../apps/wiki/scripts/read-cap.mjs";
 import { wikiContentDir } from "../../src/chat-wiki.ts";
 import { piCheckout } from "./wiki-dream.ts";
@@ -12,8 +14,11 @@ import { blobDefs, currentFromDiff, DATA_HISTORY, dataRoots, SECTION_HISTORY, de
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 
 /**
- * The Wiki and skill facts duty's precheck (`node --import tsx scripts/duties/wiki-skill-facts.ts`), for the knowledge manager's ask "make llm-wiki
- * info and, skills always up to date" (2026-11-20). It lists each curated wiki page (apps/, domains/, projects/), each repo skill (auto-sns-agent
+ * The Wiki and skill facts duty's helper (`node --import tsx scripts/duties/wiki-skill-facts.ts`), for the knowledge manager's ask "make llm-wiki
+ * info and, skills always up to date" (2026-11-20). It prints three lights (`factLights`), each with the target 0 because he asked for
+ * "always up to date": the headline, pages and skills that cite something gone, then the wiki pages and the skill and rule files among them.
+ * The duty's definition is wiki-skill-facts.duty.json beside this file.
+ * It lists each curated wiki page (apps/, domains/, projects/), each repo skill (auto-sns-agent
  * `.agents/skills/**.md`) and each rule file (`.claude/rules/*.md`, root `CLAUDE.md` and `AGENTS.md`) that names a code fact which auto-sns-agent
  * commits took away after the doc's own date, and
  * each Prime agent skill whose source is in sieun-pi (`isPrimeSkillFile`) that names a code fact which sieun-pi commits took away after its own.
@@ -25,11 +30,16 @@ import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.
  * `rules_with_stale_facts` and `prime_skills_with_stale_facts`. A sentence that says a thing was removed, renamed or replaced is history and is not read, and so are
  * experiment, incident and postmortem pages and the skills a vendor wrote (`vendorSkillDirs`).
  * A page also counts for a data fact (wiki-data-facts.ts): a ClickHouse table, Postgres table, Convex table or route it cites that a sampled
- * commit defined and HEAD no longer has, and info splits those pages by kind with the current name where the move gave one.
+ * commit (the start and end of each page's day) defined and HEAD no longer has, and info splits those pages by kind with the current name where
+ * the move gave one. apps/search/pricing-billing.html named usage.events a day after it moved to product.usage_events on 2026-11-25.
  * The Wiki dream duty (wiki-dream.ts) already counts a page whose `<code>` path under apps, convex, packages, scripts or ops is missing, and every
  * `source_refs` change, so a page's path facts under those folders are left to it. A file that only changed counts in info `docs_with_changed_files`
  * and not in the headline: a changed file is a doc to reread, and its facts that broke are what the headline counts.
- * An input it cannot read counts in `source_errors` and writes 999999 for the headline, so the run reads error and says why.
+ * An input it cannot read counts in `source_errors` with a source_error row in `flagged`, and writes 999999 for the metrics it feeds. A light
+ * reads "not measured" in amber for a 999999, for a count over 0 docs (`n` names how many docs each metric read) and for a 0 from a run with a
+ * source error (`counted`). Every count stays in `metrics` and `info`, and each stale doc in `flagged`.
+ * The run took 76 s on us-metal02 on 2026-11-29, 179 s under load on 2026-11-20, and 515 s at load 165 to 272 on 2026-11-26, of which the
+ * data facts took 73 s.
  */
 
 export const UNMEASURED = 999_999;
@@ -359,7 +369,7 @@ export const isPrimeSkillFile = (path: string): boolean =>
   path.endsWith(".md") && /^(?:skills|legacy\/prime\/skills|packages\/[^/]+\/skills)\/[^/]+\//.test(path) && !/\/(?:tests?|fixtures)\//.test(path);
 
 /** Measures every page, repo skill and Prime skill and builds the precheck output; an input that fails adds a source_error item and 999999 for the headline. */
-export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { info: Record<string, number>; n: Record<string, number> }> {
+export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { lights: Light[]; info: Record<string, number>; n: Record<string, number> }> {
   const errors: FlaggedSlice[] = [];
   let inputsTried = 0;
   const given = deps;
@@ -586,7 +596,27 @@ export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { 
     kind: `stale_${doc.kind}`, item: doc.kind === "prime_skill" ? `sieun-pi:${doc.path}` : doc.path, handOff: true, sig: String(doc.at),
     excerpt: clip(`${label[doc.kind]} dated ${day(doc.at)}: ${list.map(drift => drift.detail).join("; ")}`, 600),
   }))];
-  return { metrics, flagged, info, n };
+  return { lights: factLights(metrics, n), metrics, flagged, info, n };
+}
+
+/** A count as a light reads it: undefined, so "not measured", for a 999999 and for a 0 from a run that could not read every input. */
+export const counted = (value: number | undefined, complete: boolean): number | undefined =>
+  value === undefined || value === UNMEASURED || (!complete && value === 0) ? undefined : value;
+
+/** A light for a count of `noun`s whose target is 0, over `n` things read. One reads "1 page", since `light` appends its unit as given. */
+export function countLight(label: string, value: number | undefined, noun: string, n: number | undefined): Light {
+  const one = light(label, value, "<=", 0, ` ${noun}s`, n);
+  return one.value === `1 ${noun}s` ? { ...one, value: `1 ${noun}` } : one;
+}
+
+/** The duty's lights, the headline first: the docs that cite something gone, then the wiki pages and the skill and rule files among them. */
+export function factLights(metrics: Readonly<Record<string, number>>, n: Readonly<Record<string, number>>): Light[] {
+  const read = (key: string): number | undefined => counted(metrics[key], metrics.source_errors === 0);
+  return [
+    countLight("pages and skills that cite something gone", read("docs_with_stale_facts"), "doc", n.docs_with_stale_facts),
+    countLight("wiki pages citing gone code, tables or routes", read("pages_with_stale_facts"), "page", n.pages_with_stale_facts),
+    countLight("skills and rule files citing gone code", read("skills_with_stale_facts"), "file", n.skills_with_stale_facts),
+  ];
 }
 
 export const runNoShell: Run = (file, args, options) => new Promise((done, failed) => {
@@ -612,11 +642,6 @@ async function main(): Promise<void> {
     readText: path => readFile(path, "utf8"), listPages: () => listCuratedPages(content),
   });
   await writeFile(output, JSON.stringify(result, null, 2) + "\n");
-  if (result.metrics.docs_with_stale_facts === UNMEASURED) {
-    const inputs = (result.flagged ?? []).filter(slice => slice.kind === "source_error").map(slice => slice.excerpt);
-    process.stderr.write(`wiki-skill-facts: could not measure: ${inputs.join("; ")}\n`);
-    process.exit(1);
-  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();

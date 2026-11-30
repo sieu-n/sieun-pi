@@ -2,13 +2,17 @@ import { realpathSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
 import { wikiContentDir } from "../../src/chat-wiki.ts";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
-import { listCuratedPages, pageHeader } from "./wiki-skill-facts.ts";
+import { counted, countLight, listCuratedPages, pageHeader } from "./wiki-skill-facts.ts";
 
 /**
- * The Wiki tidiness duty's precheck (`node --import tsx scripts/duties/wiki-tidiness.ts`), for the owner's #sw-factory-build p234 (msg mwwklmfk,
- * 2026-11-26): "llm-wiki, agent file update & stale 쳐내고", and his "slop slop slop slop blocks of text" on a curated page (#dev-api-portal p33).
+ * The Wiki tidiness duty's helper (`node --import tsx scripts/duties/wiki-tidiness.ts`), for the owner's #sw-factory-build p234 (msg mwwklmfk,
+ * 2026-11-26), "messy as fuck" over a shot of the wiki sidebar with four dated "Root free space" pages, then "llm-wiki, agent file update &
+ * stale 쳐내고", and his "slop slop slop slop blocks of text" on a curated page (#dev-api-portal p33).
+ * It prints three lights (`tidinessLights`), each with the target 0 pages because he asked to clear stale pages out every day: the headline,
+ * wiki pages to archive or rewrite, then its two parts. The duty's definition is wiki-tidiness.duty.json beside this file.
  * It reads the live pages under apps/ and domains/ on disk and counts two kinds of page a reader still sees there:
  *   retired_pages_shown: a page whose status is superseded, deprecated, archived or retired, or a one-off record (a title that carries a date,
  *     such as "Root free space 10-25", or kind incident or postmortem). `<wiki-children>` hides a retired page, but the sidebar tree
@@ -21,8 +25,9 @@ import { listCuratedPages, pageHeader } from "./wiki-skill-facts.ts";
  * core-length warning past 800 words, so a long page counts here only for an error; d1 (wiki-skill-facts.ts) counts stale code facts; and
  * Agent factory's d7 (apps/chat agent-boards.ts `wikiClutter`) counts dated-path pages no curated page links, so a dated path alone is not read.
  * The headline pages_needing_fix is their sum, and a retired page is not judged for shape, so no page counts twice.
- * An input it cannot read counts in source_errors, and a lint that does not load writes 999999 for the metrics it feeds. The output's `n`
- * names how many pages or inputs each metric measured.
+ * An input it cannot read counts in source_errors with a source_error row in `flagged`, and a lint that does not load writes 999999 for the
+ * metrics it feeds. A light reads "not measured" in amber for a 999999, for a count over 0 pages (`n` names how many pages each metric
+ * measured) and for a 0 from a run with a source error. Every count stays in `metrics` and `info`, and each flagged page in `flagged`.
  */
 
 export const UNMEASURED = 999_999;
@@ -115,7 +120,7 @@ export function judgePage(path: string, html: string, lint: Lint): PageVerdict |
 }
 
 /** Reads every live apps/ and domains/ page and builds the precheck output; `verdicts` keeps each flagged page with its kinds and reasons. */
-export async function measureTidiness(deps: TidyDeps): Promise<PrecheckOutput & { info: Record<string, number>; n: Record<string, number>; verdicts: PageVerdict[] }> {
+export async function measureTidiness(deps: TidyDeps): Promise<PrecheckOutput & { lights: Light[]; info: Record<string, number>; n: Record<string, number>; verdicts: PageVerdict[] }> {
   const errors: FlaggedSlice[] = [];
   const fail = (source: string, error: unknown): undefined => {
     errors.push({ kind: "source_error", item: source, excerpt: clip(`${source}: ${error instanceof Error ? error.message : String(error)}`, 240) });
@@ -160,7 +165,17 @@ export async function measureTidiness(deps: TidyDeps): Promise<PrecheckOutput & 
     kind: verdict.kinds.includes("off_shape") ? "off_shape" : "retired_page", item: verdict.page, handOff: true,
     sig: `${verdict.kinds.join("+")}:${verdict.reasons.join("|")}`, excerpt: clip(`${verdict.kinds.join(", ")}: ${verdict.reasons.join("; ")}`),
   }))];
-  return { metrics, flagged, info, n, verdicts: ordered };
+  return { lights: tidinessLights(metrics, n), metrics, flagged, info, n, verdicts: ordered };
+}
+
+/** The duty's lights, the headline first: the pages to archive or rewrite, then the retired pages still shown and the walls of text. */
+export function tidinessLights(metrics: Readonly<Record<string, number>>, n: Readonly<Record<string, number>>): Light[] {
+  const read = (key: string): number | undefined => counted(metrics[key], metrics.source_errors === 0);
+  return [
+    countLight("wiki pages to archive or rewrite", read("pages_needing_fix"), "page", n.pages_needing_fix),
+    countLight("retired or one-off pages still in the sidebar", read("retired_pages_shown"), "page", n.retired_pages_shown),
+    countLight("pages that read as a wall of text", read("pages_off_shape"), "page", n.pages_off_shape),
+  ];
 }
 
 async function main(): Promise<void> {
@@ -172,11 +187,6 @@ async function main(): Promise<void> {
     lint: async () => ((await import(LINT_URL)) as { lintHtml: Lint }).lintHtml,
   });
   await writeFile(output, JSON.stringify(result, null, 2) + "\n");
-  if (result.metrics.pages_needing_fix === UNMEASURED) {
-    const inputs = (result.flagged ?? []).filter(slice => slice.kind === "source_error").map(slice => slice.excerpt);
-    process.stderr.write(`wiki-tidiness: could not measure: ${inputs.join("; ")}\n`);
-    process.exit(1);
-  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();

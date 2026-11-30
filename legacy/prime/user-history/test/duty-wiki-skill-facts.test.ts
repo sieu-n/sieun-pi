@@ -6,10 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { judge, type DutyMetric } from "../src/shared/chat-duties.ts";
-import { codeSpans, listCuratedPages, measureFacts, readFacts, runNoShell } from "../scripts/duties/wiki-skill-facts.ts";
-
-const DUTY = JSON.parse(readFileSync(new URL("../scripts/duties/wiki-skill-facts.duty.json", import.meta.url), "utf8")) as { metrics: DutyMetric[] };
+import { codeSpans, factLights, listCuratedPages, measureFacts, readFacts, runNoShell } from "../scripts/duties/wiki-skill-facts.ts";
 
 function world(extra: Record<string, string> = {}, later: Record<string, string> = {}): { repo: string; piRepo: string; content: string; done: () => void } {
   const root = mkdtempSync(join(tmpdir(), "wiki-skill-facts-"));
@@ -72,8 +69,22 @@ test("a fact that held at the doc's date and is gone at HEAD counts its doc once
     assert.equal(page.item, "apps/tool/index.html");
     assert.match(page.excerpt, /OLD_LIMIT/);
     assert.doesNotMatch(page.excerpt, /ops\/gone\.sh/, "a page's <code> path under ops/ is the Wiki dream's to count");
-    assert.equal(judge(DUTY.metrics, result).verdict, "missed");
+    assert.deepEqual(result.lights.map(light => [light.value, light.target, light.color]),
+      [["3 docs", "at most 0 docs", "red"], ["1 page", "at most 0 pages", "red"], ["2 files", "at most 0 files", "red"]]);
   } finally { done(); }
+});
+
+test("a light is green only for a 0 over docs the run read, and a 0 beside a source error, a 999999 or 0 docs read is not measured", () => {
+  const n = { docs_with_stale_facts: 40, pages_with_stale_facts: 30, skills_with_stale_facts: 10 };
+  const lights = (metrics: Record<string, number>, read = n) => factLights(metrics, read).map(light => [light.value, light.color]);
+  assert.deepEqual(lights({ docs_with_stale_facts: 0, pages_with_stale_facts: 0, skills_with_stale_facts: 0, source_errors: 0 }),
+    [["0 docs", "green"], ["0 pages", "green"], ["0 files", "green"]]);
+  assert.deepEqual(lights({ docs_with_stale_facts: 2, pages_with_stale_facts: 2, skills_with_stale_facts: 0, source_errors: 1 }),
+    [["2 docs", "red"], ["2 pages", "red"], ["not measured", "amber"]]);
+  assert.deepEqual(lights({ docs_with_stale_facts: 999_999, pages_with_stale_facts: 0, skills_with_stale_facts: 999_999, source_errors: 1 }),
+    [["not measured", "amber"], ["not measured", "amber"], ["not measured", "amber"]]);
+  assert.deepEqual(lights({ docs_with_stale_facts: 0, pages_with_stale_facts: 0, skills_with_stale_facts: 0, source_errors: 0 }, { ...n, skills_with_stale_facts: 0 })[2],
+    ["not measured", "amber"]);
 });
 
 test("a code span in a sentence that tells a removal is not read, and a fence line always is", () => {

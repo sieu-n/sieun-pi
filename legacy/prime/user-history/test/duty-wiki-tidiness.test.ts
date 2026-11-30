@@ -4,11 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { judge, type DutyMetric } from "../src/shared/chat-duties.ts";
 import { listCuratedPages } from "../scripts/duties/wiki-skill-facts.ts";
 import { measureTidiness, type Lint } from "../scripts/duties/wiki-tidiness.ts";
 
-const DUTY = JSON.parse(readFileSync(new URL("../scripts/duties/wiki-tidiness.duty.json", import.meta.url), "utf8")) as { metrics: DutyMetric[] };
 const LINT_URL = new URL("../../../../apps/wiki/src/lib/prose-lint.mjs", import.meta.url).href;
 const lint = async (): Promise<Lint> => ((await import(LINT_URL)) as { lintHtml: Lint }).lintHtml;
 
@@ -59,7 +57,11 @@ test("a retired or dated page outside archive/ and a wall of text count once eac
     assert.equal(result.info.redirect_stubs, 1);
     // Agent factory d7 (11-26) reads n per metric, so a met run on no page never reads green.
     assert.deepEqual(result.n, { pages_needing_fix: 8, retired_pages_shown: 8, pages_off_shape: 5, source_errors: 11 });
-    assert.equal(judge(DUTY.metrics, result).verdict, "missed");
+    assert.deepEqual(result.lights.map(light => [light.label, light.value, light.target, light.color]), [
+      ["wiki pages to archive or rewrite", "5 pages", "at most 0 pages", "red"],
+      ["retired or one-off pages still in the sidebar", "3 pages", "at most 0 pages", "red"],
+      ["pages that read as a wall of text", "2 pages", "at most 0 pages", "red"],
+    ]);
   } finally { done(); }
 });
 
@@ -71,5 +73,6 @@ test("a lint that does not load writes 999999 for the page metrics and names the
     assert.equal(result.metrics.pages_needing_fix, 999_999);
     assert.equal(result.metrics.source_errors, 1);
     assert.match(result.flagged![0]!.excerpt, /prose-lint\.mjs: no module/);
+    assert.deepEqual(result.lights.map(light => [light.value, light.color]), [["not measured", "amber"], ["not measured", "amber"], ["not measured", "amber"]]);
   } finally { done(); }
 });
