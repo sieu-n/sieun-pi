@@ -4,7 +4,8 @@
  * #1128-api-portal-v2-dev got no reply for 55 to 75 minutes, and the page said nothing of it.
  * 1. A thread's file says its own turn waits while a foreground task of it sleeps on `pi-pool-slot`, since that task's start: no place in
  *    the turn queue, no retry's backoff and no finished task reads as one, and a file that cannot be read is never "no wait".
- * 2. A thread is read only while it sleeps, once per changed row, and a wait holds across the moment the turn asks the pool again.
+ * 2. A thread is read only while it sleeps, once per changed row, and a wait holds across the moment the turn asks the pool again. A
+ *    server starts with the waits the one before it knew, so a room keeps its line across a release's hand-over.
  * 3. A DM's and a channel's header name who waits and since when, the room's watchers hear each change, and it ends when the turn starts.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none --test-timeout=120000 test/server/turn-waits.test.ts
  */
@@ -16,7 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 import type { ConversationHeader, LiveEvent, WaitingAgent } from "../../web/src/lib/api/types.ts";
 import type { DurableThread } from "../../server/host/types.ts";
-import { threadFileWait, TurnWaits, type WaitRead } from "../../server/turn-waits.ts";
+import { threadFileWait, TurnWaits, type KeptWaits, type WaitRead } from "../../server/turn-waits.ts";
 import { start, until, type LiveClient, type Running } from "./helpers.ts";
 
 const SINCE = Date.parse("2026-11-29T20:08:00Z");
@@ -118,6 +119,23 @@ describe("a thread is read while it sleeps, once per changed row", () => {
     assert.equal(waits.of("a"), undefined);
   });
 
+  test("a server starts with the waits the one before it kept, and its first list read confirms or ends each (hand-over at 19:03:57Z on 11-30)", () => {
+    const saved: KeptWaits[] = [];
+    const first = new TurnWaits(() => wait, [], waits => saved.push(waits));
+    first.follow([row("a", "sleeping"), row("b", "sleeping")]);
+    assert.deepEqual(saved, [[["a", wait], ["b", wait]]], "each change is kept");
+    const reads: string[] = [];
+    const next = new TurnWaits(thread => (reads.push(thread), thread === "a" ? wait : null), saved.at(-1)!, waits => saved.push(waits));
+    assert.deepEqual(next.of("a"), wait, "known before the first list read");
+    assert.deepEqual(next.of("b"), wait);
+    // a still sleeps on the slot; b's turn started while no server looked, and its row reads idle by now.
+    assert.deepEqual(next.follow([row("a", "sleeping"), row("b", "idle")]), ["b"]);
+    assert.deepEqual(reads, ["a", "b"]);
+    assert.deepEqual(next.of("a"), wait);
+    assert.equal(next.of("b"), undefined);
+    assert.deepEqual(saved.at(-1), [["a", wait]]);
+  });
+
   test("a wait from before this server started is read at its first thread list read, with its own start", () => {
     const dir = mkdtempSync(join(tmpdir(), "turn-waits-"));
     try {
@@ -160,6 +178,8 @@ describe("a room names who waits for a model account", () => {
     assert.equal(waits[0]!.for, "account");
     assert.ok(Math.abs(sentAt - 12 * 60_000 - waits[0]!.since) < 5_000, `since 12 minutes before the send: ${sentAt - waits[0]!.since} ms`);
     await until(async () => heard(room.id), list => list.at(-1)!.waits.length === 1, 4_000);
+    const kept = await until(async () => s.app.store.cache<{ waits: KeptWaits }>("turn-waits", { waits: [] }).waits, list => list.length === 1, 4_000);
+    assert.equal(kept[0]![1].since, waits[0]!.since, "the server keeps the wait for the one that starts after it");
     // The fixture's wait ends after 4 s and the turn starts.
     await until(() => waitsOf(room.id), list => list.length === 0, 10_000);
     await until(async () => heard(room.id), list => list.at(-1)!.waits.length === 0, 4_000);

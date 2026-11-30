@@ -52,14 +52,25 @@ export function threadFileWait(threadsDir: string): WaitRead {
 
 const same = (a: TurnWait | undefined, b: TurnWait | undefined): boolean => a?.for === b?.for && a?.since === b?.since;
 
+/** The waits a server keeps for the next one, by thread. */
+export type KeptWaits = [thread: string, wait: TurnWait][];
+
 /** The waits of the threads a room shows a turn of: each agent's work thread and comm threads. */
 export class TurnWaits {
   private readonly read: WaitRead;
-  /** Each sleeping or waiting thread with the row it was read at. */
-  private readonly known = new Map<string, { row: DurableThread; wait?: TurnWait }>();
+  private readonly keep: (waits: KeptWaits) => void;
+  /** Each sleeping or waiting thread with the row it was read at; a wait kept from the server before has no row until its first read. */
+  private readonly known = new Map<string, { row?: DurableThread; wait?: TurnWait }>();
 
-  constructor(read: WaitRead) {
+  /**
+   * `kept` are the waits the server before this one knew, and `keep` saves them at each change. A server that starts on a saved thread
+   * list serves before its first list read ends, and without them it said for that moment that nobody waited: at the hand-over at
+   * 19:03:57Z on 11-30 the line of a turn 3 h 2 min into its wait left the page and came back (~/work/p155-sweep/runs/p480-wait-3).
+   */
+  constructor(read: WaitRead, kept: KeptWaits = [], keep: (waits: KeptWaits) => void = () => {}) {
     this.read = read;
+    this.keep = keep;
+    for (const [thread, wait] of kept) this.known.set(thread, { wait });
   }
 
   /** The wait of the thread's own turn as of the last `follow`. */
@@ -71,7 +82,7 @@ export class TurnWaits {
    * After a thread list read, with every row a room shows a turn of: reads each one that sleeps and whose row is new since its last read,
    * and answers the threads whose wait began, ended or moved. A waiting thread reads running for the moment of each ask and from the
    * moment its turn starts, and the row alone tells neither apart, so a known wait is read again at every call while its row reads
-   * running. A failed read keeps what the last one said.
+   * anything but sleeping. A failed read keeps what the last one said.
    */
   follow(rows: Iterable<DurableThread>): string[] {
     const changed: string[] = [];
@@ -79,13 +90,12 @@ export class TurnWaits {
     for (const row of rows) {
       listed.add(row.id);
       const known = this.known.get(row.id);
-      const waitsRunning = row.status === "running" && known?.wait !== undefined;
-      if (known?.row === row && !waitsRunning) continue;
-      const asks = row.status === "sleeping" || waitsRunning;
-      const read = asks ? this.read(row.id) : null;
+      const unsettled = known?.wait !== undefined && row.status !== "sleeping";
+      if (known?.row === row && !unsettled) continue;
+      const read = row.status === "sleeping" || unsettled ? this.read(row.id) : null;
       const wait = read === undefined ? known?.wait : read ?? undefined;
       if (!same(known?.wait, wait)) changed.push(row.id);
-      if (asks) this.known.set(row.id, { row, ...(wait ? { wait } : {}) });
+      if (row.status === "sleeping" || wait) this.known.set(row.id, { row, ...(wait ? { wait } : {}) });
       else this.known.delete(row.id);
     }
     for (const [thread, known] of this.known) {
@@ -93,6 +103,7 @@ export class TurnWaits {
       this.known.delete(thread);
       if (known.wait) changed.push(thread);
     }
+    if (changed.length) this.keep([...this.known].flatMap(([thread, known]): KeptWaits => (known.wait ? [[thread, known.wait]] : [])));
     return changed;
   }
 }

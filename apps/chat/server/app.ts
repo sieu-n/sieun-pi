@@ -83,7 +83,7 @@ import { AGENTS, CHANNELS, FOR_ME, ROOMS, STATE } from "./record-kinds.ts";
 import { POSTS } from "./post-log.ts";
 import { readJson, Store, threadMarks, writeJson } from "./store.ts";
 import { modelRef, OWNER, parseConversationId, Threads, type ItemsSplit } from "./threads.ts";
-import { threadFileWait, TurnWaits } from "./turn-waits.ts";
+import { threadFileWait, TurnWaits, type KeptWaits } from "./turn-waits.ts";
 import { QueueWatch, waitingPlace } from "./queue.ts";
 import { webEntry } from "./web-entry.ts";
 import { isImage, isModelImage, uploadExtension, withFileNotes } from "./files.ts";
@@ -117,6 +117,9 @@ const FOR_ME_WATCH = "for:";
 
 /** The watch of a page that shows walks' test-room posts in Saved, as `#/c/saved?test=1` does; it gets their `later` events. */
 const LATER_TEST_WATCH = "later:test";
+
+/** The cache of the model account waits a server knew, which the next one starts with (turn-waits.ts `KeptWaits`). */
+const TURN_WAITS_CACHE = "turn-waits";
 
 /** How long a call through this box's own relay waits for its first hello after a start, PiHost's wait for a pi-host restart (RESTART_WAIT_MS in host/pi-host.ts). */
 const OWN_RELAY_WAIT_MS = 30_000;
@@ -359,7 +362,10 @@ export class App {
     this.threads.agentRecords = this.agents;
     // A waiting turn is read from its thread's pi-durable file on this box, and from the fixture host in fixture mode.
     const fixtureWaits = (host as Partial<Pick<FixtureHost, "turnWait">>).turnWait ? (host as FixtureHost) : undefined;
-    this.turnWaits = new TurnWaits(fixtureWaits ? thread => fixtureWaits.turnWait(thread) : config.durableIndex ? threadFileWait(join(dirname(config.durableIndex), "threads")) : () => null);
+    this.turnWaits = new TurnWaits(
+      fixtureWaits ? thread => fixtureWaits.turnWait(thread) : config.durableIndex ? threadFileWait(join(dirname(config.durableIndex), "threads")) : () => null,
+      this.store.cache<{ waits: KeptWaits }>(TURN_WAITS_CACHE, { waits: [] }).waits, waits => this.store.saveCache(TURN_WAITS_CACHE, { waits }),
+    );
     part("threads");
     this.agents.createThread = (opts, claim) => this.threads.create(opts, claim);
     this.rooms = new Rooms({
