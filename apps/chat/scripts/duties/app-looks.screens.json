@@ -1,0 +1,186 @@
+{
+ "_about": "The screens the designer's duty \"Every app looks like Virev\" walks each morning (app-looks.ts). `reference` is virev.ai itself, as demo.virev.ai serves it with no login, plus the style pages that draw every shared part; the screen map of the virev-design skill names the same screens. `apps` are the other Virev apps a box browser reaches with no login. `expect` is words the rendered screen shows, in its title or its text. `signedOut` is what an app shows in place of a screen that needs a sign-in. `notWalked` says which apps the walk leaves out and why. `otherRooms` are the rooms whose UI posts are about sw factory's own client, which is agent factory's and no Virev app.",
+ "reference": {
+  "name": "virev.ai",
+  "folder": "apps/search",
+  "base": "https://demo.virev.ai",
+  "screens": [
+   {
+    "name": "Find",
+    "path": "/app/search",
+    "expect": "Find creators"
+   },
+   {
+    "name": "Campaigns",
+    "path": "/app/campaigns",
+    "expect": "Campaigns"
+   },
+   {
+    "name": "Outreach",
+    "path": "/app/outreach",
+    "expect": "Outreach"
+   },
+   {
+    "name": "Inbox",
+    "path": "/app/inbox",
+    "expect": "Inbox"
+   },
+   {
+    "name": "Connections",
+    "path": "/app/connections",
+    "expect": "Connections"
+   },
+   {
+    "name": "Settings",
+    "path": "/app/settings",
+    "expect": "Settings"
+   },
+   {
+    "name": "Dashboards",
+    "path": "/app/dashboards",
+    "expect": "Dashboard"
+   },
+   {
+    "name": "Watchlist",
+    "path": "/app/watchlist",
+    "expect": "Watchlist"
+   },
+   {
+    "name": "Chat",
+    "path": "/app/chat",
+    "expect": "Chat"
+   },
+   {
+    "name": "Landing",
+    "path": "/",
+    "expect": "virev.ai"
+   },
+   {
+    "name": "Style page, buttons",
+    "path": "/dev/design/buttons",
+    "expect": "Buttons"
+   },
+   {
+    "name": "Style page, inputs",
+    "path": "/dev/design/inputs",
+    "expect": "Inputs"
+   },
+   {
+    "name": "Style page, menus",
+    "path": "/dev/design/menus",
+    "expect": "Menus"
+   },
+   {
+    "name": "Style page, selection",
+    "path": "/dev/design/selection",
+    "expect": "Selection"
+   },
+   {
+    "name": "Style page, tags",
+    "path": "/dev/design/tags",
+    "expect": "Tags"
+   },
+   {
+    "name": "Style page, guidelines",
+    "path": "/dev/design/guidelines",
+    "expect": "Guidelines"
+   }
+  ]
+ },
+ "apps": [
+  {
+   "name": "API portal",
+   "folder": "apps/api-portal",
+   "base": "https://us-metal02-dev.tail0c093d.ts.net:15175",
+   "signedOut": "Sign in to see this",
+   "screens": [
+    {
+     "name": "Home",
+     "path": "/dashboard",
+     "expect": "Home"
+    },
+    {
+     "name": "API explorer",
+     "path": "/dashboard/explorer",
+     "expect": "API explorer"
+    },
+    {
+     "name": "API explorer, Instagram",
+     "path": "/dashboard/explorer?platform=instagram",
+     "expect": "Instagram"
+    },
+    {
+     "name": "Playground",
+     "path": "/playground",
+     "expect": "Playground"
+    },
+    {
+     "name": "Datasets",
+     "path": "/dashboard/datasets",
+     "expect": "Datasets"
+    },
+    {
+     "name": "MCP",
+     "path": "/dashboard/api/mcp",
+     "expect": "Connect an app"
+    },
+    {
+     "name": "Landing",
+     "path": "/",
+     "expect": "virev.ai"
+    },
+    {
+     "name": "Pricing",
+     "path": "/pricing",
+     "expect": "Pricing"
+    }
+   ]
+  },
+  {
+   "name": "Blog",
+   "folder": "apps/blog",
+   "base": "https://staging.virev.ai",
+   "screens": [
+    {
+     "name": "Home",
+     "path": "/blog",
+     "expect": "blog"
+    }
+   ]
+  }
+ ],
+ "notWalked": [
+  {
+   "app": "API portal, signed-in pages",
+   "folder": "apps/api-portal",
+   "why": "API keys, Usage and Billing show \"Sign in to see this\" with no login. API portal's duty d9 \"Portal UI stays clean\" walks them signed in each morning (portal-sloppy-ui.ts)."
+  },
+  {
+   "app": "API portal on staging and prod",
+   "folder": "apps/api-portal",
+   "why": "Both serve the old pages until the redesign switch PUBLIC_PORTAL_REDESIGN goes on there. On 11-30 the old staging landing drew 9 of 9 controls off Virev's shapes. Add the staging host here on the day the redesign lands on it."
+  },
+  {
+   "app": "Admin",
+   "folder": "apps/admin",
+   "why": "Every screen is behind the admin login, and its dev server on :15177 starts on demand."
+  },
+  {
+   "app": "Extension popup",
+   "folder": "apps/dm-extension",
+   "why": "It has no address a box browser opens."
+  },
+  {
+   "app": "5180",
+   "folder": "apps/virev-demo",
+   "why": "It runs on the Mac only. demo.virev.ai, the reference above, is its public copy."
+  }
+ ],
+ "otherRooms": [
+  {
+   "room": "ch_14ad7a70",
+   "name": "#sw-factory-build",
+   "why": "His UI posts there are about sw factory's own client (sieun-pi apps/chat/web)."
+  }
+ ]
+}

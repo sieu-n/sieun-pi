@@ -1,0 +1,9 @@
+{
+ "name": "Every app looks like Virev",
+ "text": "\"for the MCP connection UI you made, it’s absolute slop. have a look at Socialcrawl and actual virev.ai @agent factory why does he suck so bad at design? should we have a common designer agent instead?\" (owner, 11-30, #1128-api-portal-v2-dev p48, mx210zk0)\nEvery main screen of every Virev app looks like virev.ai, and each design note he gives in any room is in the virev-design skill the same day.\nHe would open each app's main screens beside the real Virev screen of the same kind, starting from the run's shots, and judge each by his four checks of p22: components off style, slop text, what is highlighted, and whether the next step is obvious.",
+ "schedule": {
+  "kind": "daily",
+  "at": "07:05"
+ },
+ "helper": "cd ~/.local/share/sieun-pi-apps-chat/current/apps/chat && node --import tsx scripts/duties/app-looks.ts"
+}
