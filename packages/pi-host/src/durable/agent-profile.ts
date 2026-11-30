@@ -165,7 +165,8 @@ Here's what's moving toward that:
  * mwqvt8s4, 11-21: "few shot example을 좀 넣어봐 이런것들은"). The bad ones are the shapes he called out: topic labels over empty boxes
  * (dm_agent-factory p51, his p54), a wall of sentences (p56, his p57), a plan of the agent's own steps (#sw-factory-build p158, his p159,
  * c234: "이런건 내부적으론 알아서 하고, 밖에서 보낼땐 slop slop slop fucking disgusting try again") and raw log lines pasted twice in blind
- * runs. Each post is cut to its first lines where the rest adds nothing. sw-factory SKILL.md shows the same pairs.
+ * runs. Each post is cut to its first lines where the rest adds nothing. The sw-factory skill shows the same pairs in its
+ * references/writing-in-rooms.md.
  */
 export const ROOM_EXAMPLES: readonly { case: string; bad: { at: string; text: string }; good: { at: string; text: string } }[] = [
   {

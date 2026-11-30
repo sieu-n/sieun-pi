@@ -18,7 +18,7 @@ import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { lastMeasured } from "../../scripts/duties/agent-memory.ts";
-import { askCount, askLines, blindCommand, blindCount, blindDueAt, clearedChecks, errorLine, ownerPosts, REACTIONS_SET, readsLight, roleText, shared, STYLE_WORDS, styleLights, unansweredAsk, type AskLine, type BlindRow, type Note } from "../../scripts/duties/owner-style.ts";
+import { askCount, askLines, blindCommand, blindCount, blindDueAt, clearedChecks, errorLine, ownerPosts, REACTIONS_SET, readsLight, roleText, shared, skillText, STYLE_WORDS, styleLights, unansweredAsk, type AskLine, type BlindRow, type Note } from "../../scripts/duties/owner-style.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "owner-style-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -56,6 +56,21 @@ test("a note is shared when the skill or the role text holds its words", () => {
   assert.deepEqual(shared(note, "explain the most interesting one", "nothing"), { skill: true, role: false });
   assert.deepEqual(shared(note, "nothing", "When you list options, pick"), { skill: false, role: true });
   assert.deepEqual(shared({ ...note, skill: [], role: undefined }, "most interesting one", "when you list options"), { skill: false, role: false });
+});
+
+test("the skill's text is its SKILL.md with each references/*.md beside it, where the rules on how agents write are kept", () => {
+  const folder = join(dir, "skill");
+  mkdirSync(join(folder, "references"), { recursive: true });
+  writeFileSync(join(folder, "SKILL.md"), "A room reads like Slack.");
+  writeFileSync(join(folder, "references", "writing-in-rooms.md"), "No post promises a result to come.");
+  writeFileSync(join(folder, "references", "notes.txt"), "not a skill file");
+  const note: Note = { id: "no-promise-lines", posts: [], at: "2026-11-25T00:00:00Z", words: "", rule: "", skill: ["no post promises a result to come"] };
+  assert.equal(shared(note, skillText(join(folder, "SKILL.md")), "").skill, true);
+  assert.equal(shared(note, readFileSync(join(folder, "SKILL.md"), "utf8"), "").skill, false);
+  assert.doesNotMatch(skillText(join(folder, "SKILL.md")), /not a skill file/);
+  const bare = join(dir, "bare.md");
+  writeFileSync(bare, "one file");
+  assert.equal(skillText(bare), "one file");
 });
 
 test("the role text is what pi-host renders, with the p97 options rule and the shared-text routing", async () => {

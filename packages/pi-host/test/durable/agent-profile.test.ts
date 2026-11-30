@@ -253,7 +253,7 @@ test("a room post answers first, breaks into lines and keeps the agent's process
 });
 
 test("the role text shows real bad and good posts for each case, and the sw-factory skill shows the same pairs (owner, dm_agent-factory msg mwqvt8s4, c234)", () => {
-  const skill = readFileSync(new URL("../../../../skills/sw-factory/SKILL.md", import.meta.url), "utf8");
+  const skill = readFileSync(new URL("../../../../skills/sw-factory/references/writing-in-rooms.md", import.meta.url), "utf8");
   const quoted = (text: string) => text.split("\n").map(line => `> ${line}`.trimEnd()).join("\n");
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
@@ -282,7 +282,7 @@ test("a bullet stops at two sentences, shown by a real pair from no blind ask (o
 });
 
 test("no post promises a result: a first reply says what the agent understood and any fact it holds, and every good example ends on a fact (owner, ch_30b50688/p4, c224; #1124-cost-management p21, msg mww1eid8, c104)", () => {
-  const skill = readFileSync(new URL("../../../../skills/sw-factory/SKILL.md", import.meta.url), "utf8");
+  const skill = readFileSync(new URL("../../../../skills/sw-factory/references/writing-in-rooms.md", import.meta.url), "utf8");
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
     // From 11-25 to 11-28 this line said to post nothing when the look found no fact, and 9 comm turns in 3 days then posted nothing (c224).
@@ -327,7 +327,7 @@ test("a post to him says what he would see, names no metric key or job name, and
 });
 
 test("a post answers each of his questions in his order before any fix or status, and the work thread's edit does too (owner, #dev-api-portal p52, 11-28)", () => {
-  const skill = readFileSync(new URL("../../../../skills/sw-factory/SKILL.md", import.meta.url), "utf8");
+  const skill = readFileSync(new URL("../../../../skills/sw-factory/references/writing-in-rooms.md", import.meta.url), "utf8");
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
     assert.match(text, /When his post asks several questions, answer each one in his order, starting with the first, and put a fix, a status or what you changed after those answers, never in their place\./);

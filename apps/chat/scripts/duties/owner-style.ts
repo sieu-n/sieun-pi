@@ -2,7 +2,7 @@
  * Duty helper: owner style reaches every agent (owner's words, #sw-factory-build, 11-20: p97 "이런거 말할떄는 가장 흥미로운거 하나는 제대로
  * 설명해야지^^", then p107 under it "at a meta level will these messages be conveyed to you and be fixed ?").
  * A correction of how agents write or behave holds for every agent, so it must reach the shared text every agent loads: the sw-factory skill
- * (skills/sw-factory/SKILL.md) and the comm role text pi-host renders (packages/pi-host/src/durable/agent-profile.ts). One agent's memory
+ * (skills/sw-factory/SKILL.md with its references/*.md) and the comm role text pi-host renders (packages/pi-host/src/durable/agent-profile.ts). One agent's memory
  * reaches only that agent. `~/work/owner-style/notes.json` lists each style note with the owner's words, the posts it came from, the words
  * the shared text must hold and the blind check that shows a fresh agent follows it; `not_style` lists owner posts that looked like style
  * feedback and are not.
@@ -43,12 +43,12 @@
  * made every read their kind names, of the asks checked (c260). `--no-reads` leaves it out.
  * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/owner-style.ts [--no-blind] [--no-reads] [--notes <file>] [--skill <file>] [--profile <file>]
  *   [--data-dir <dir>] [--server http://127.0.0.1:5184] [--runs <dir>]
- * Defaults: ~/work/owner-style/notes.json, ~/.prime/agent/skills/sw-factory/SKILL.md (what agents load), the live pi-host release's
+ * Defaults: ~/work/owner-style/notes.json, ~/.prime/agent/skills/sw-factory/SKILL.md (what agents load, read with its references/*.md), the live pi-host release's
  * agent-profile.ts, APPS_CHAT_DATA_DIR else ~/.pi/agent/chat, APPS_CHAT_URL else http://127.0.0.1:5184, ~/work/owner-style/runs.
  */
 import { spawn } from "node:child_process";
 import { isMain } from "./main-module.ts";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -107,6 +107,13 @@ export function ownerPosts(dataDir: string, since: number): Post[] {
     }
   }
   return posts;
+}
+
+/** The skill's text as agents load it: its SKILL.md and each references/*.md beside it, where the rules on how agents write are kept. */
+export function skillText(skillFile: string): string {
+  const refs = join(dirname(skillFile), "references");
+  const files = existsSync(refs) ? readdirSync(refs).filter(name => name.endsWith(".md")).sort().map(name => join(refs, name)) : [];
+  return [skillFile, ...files].map(file => readFileSync(file, "utf8")).join("\n");
 }
 
 /** Whether the shared text holds a note: the skill holds its skill words, or the role text its role words. */
@@ -287,7 +294,7 @@ if (isMain(import.meta.url)) {
   const runs = resolve(values.runs ?? join(homedir(), "work/owner-style/runs"), stamp);
 
   const file = JSON.parse(readFileSync(notesFile, "utf8")) as NotesFile;
-  const skill = readFileSync(skillFile, "utf8");
+  const skill = skillText(skillFile);
   const role = await roleText(profile);
   const flagged: { kind: string; excerpt: string; sig: string }[] = [];
 
