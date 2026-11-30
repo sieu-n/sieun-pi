@@ -55,7 +55,9 @@ export async function start(opts: { real?: boolean; wordMs?: number; url?: strin
   const config = {
     ...defaults, dataDir, port: 0, fixture: !opts.real, box: "test-box",
     wikiEngine: opts.wikiEngine ?? { ...defaults.wikiEngine, origin: "http://wiki-engine.invalid" },
-    ...(opts.real ? { agentsDir: join(dataDir, "agent-folders"), agentRefs: false } : fixtureFolders(dataDir)),
+    // A server on a real pi-host socket still keeps the fixture's skills inventory and its own review folder: with the box's live ones its
+    // skills DB, seeded as "test-box", ran the live scan's removals and wrote 18 failed lines into ~/work/skills-review/moves.jsonl by 11-29.
+    ...(opts.real ? { agentsDir: join(dataDir, "agent-folders"), agentRefs: false, skills: fixtureFolders(dataDir).skills, skillsReview: fixtureFolders(dataDir).skillsReview } : fixtureFolders(dataDir)),
   };
   const host = opts.host ?? (opts.real ? new PiHost(config.socket) : new FixtureHost());
   if (host instanceof FixtureHost && !opts.host) {

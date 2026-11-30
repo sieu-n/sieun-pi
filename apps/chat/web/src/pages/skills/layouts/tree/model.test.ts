@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isBehind, usefulOf, type SkillCopy, type SkillEntry } from "../../../../lib/api/shared/skills.ts";
-import { driftText, rowDrift } from "./model.ts";
+import { isBehind, usefulOf, type SkillBoxState, type SkillCopy, type SkillEntry, type SkillTreeNode } from "../../../../lib/api/shared/skills.ts";
+import { driftText, folders, rowDrift } from "./model.ts";
 
 const copy = (over: Partial<SkillCopy>): SkillCopy => ({
   id: "m:/a", box: "m", path: "/a", realPath: "/a", role: "checkout", installId: null, link: null, exists: true, hash: "h", lines: 10,
@@ -33,4 +33,17 @@ test("a folder row shows drift only for a copy the rules call behind: an outdate
   const withClone = skill({ copies: [onBranch, oldClone] });
   assert.equal(rowDrift(withClone, withClone.copies), "194 lines differ");
   assert.equal(rowDrift(withClone, [copy({ id: "mac:/old/same", checkout: oldClone.checkout })]), "in an old clone");
+});
+
+test("a folder's problem line leaves out a copy in an old clone, as the headline counts do", () => {
+  const stale = { root: "/h/old", branch: "x", headAt: null, stale: true };
+  const liveCopy = copy({ id: "m:/h/src/app/skills/big", path: "/h/src/app/skills/big", role: "source" });
+  const oldCopy = copy({ id: "m:/h/old/skills/huge", path: "/h/old/skills/huge", role: "source", checkout: stale });
+  const big = skill({ id: "git:app/skills/big", copies: [liveCopy], verdicts: [{ rule: "bloated", action: "note", detail: "", copyId: liveCopy.id, other: null }] });
+  const huge = skill({ id: "git:app/skills/huge", copies: [oldCopy], verdicts: [{ rule: "bloated", action: "note", detail: "", copyId: oldCopy.id, other: null }] });
+  const node = (path: string, children: SkillTreeNode[] = []): SkillTreeNode => ({ name: path.split("/").at(-1)!, path, copies: 1, links: 0, loadedBy: [], children });
+  const box: SkillBoxState = { box: "m", state: "ok", scannedAt: null, lastOkAt: null, since: null, seconds: null, error: null, tree: [{ ...node("/h", [node("/h/src"), node("/h/old")]), copies: 2 }] };
+  const [home] = folders(box, [{ skill: big, copy: liveCopy }, { skill: huge, copy: oldCopy }]);
+  assert.equal(home!.problems.bloated, 1);
+  assert.deepEqual(home!.clutter.map(f => [f.node.path, f.problems.bloated]), [["/h/old", 0]]);
 });

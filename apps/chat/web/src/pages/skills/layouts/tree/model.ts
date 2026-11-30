@@ -92,7 +92,9 @@ export function folders(box: SkillBoxState, refs: readonly CopyRef[]): Folder[] 
   const build = (node: SkillTreeNode, top: boolean): Folder => {
     const inside = copiesUnder(refs, node.path);
     const kids = node.children.map(child => build(child, false));
-    const problems = Object.fromEntries(PROBLEM_IDS.map(p => [p, new Set(inside.filter(r => hasProblem(r.skill, p, r.copy.id)).map(r => r.skill.id)).size])) as Record<Problem, number>;
+    // A copy in an old clone counts in the old clones group and in no problem, as the headline counts leave it out (`countsAs`).
+    const live = inside.filter(r => r.copy.checkout?.stale !== true);
+    const problems = Object.fromEntries(PROBLEM_IDS.map(p => [p, new Set(live.filter(r => hasProblem(r.skill, p, r.copy.id)).map(r => r.skill.id)).size])) as Record<Problem, number>;
     return {
       box: box.box,
       node,
