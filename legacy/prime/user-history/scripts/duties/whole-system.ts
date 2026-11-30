@@ -1718,14 +1718,29 @@ export function planCounts(input: PlanInputs): { stuck: StuckSteps[]; redDuties:
     if (liveFix(newest, duty.id, board, input.ownerActivity ?? new Map(), live, input.named?.get(chat.id))) return [];
     // A chat that runs on an offline box gets no duty job and no push until the box answers: from 00:30Z on 10-26 slack green guy's d1 read
     // red on the Mac's chat, every run's start read "the catalog does not list the chat", and d9 counted it as the one stuck duty. It waits for the box as a step whose job runs there does (`host_held`).
+    // A duty whose newest run since that reading could not measure because a box it reads is offline waits for that box too (`awayRunHold`).
     const box = input.hosts?.get(chat.id);
-    const hold = box === undefined ? undefined : input.holds?.get(box);
+    const hold = (box === undefined ? undefined : input.holds?.get(box)) ?? awayRunHold(own, input.holds);
     if (hold) { hostHeld.push({ chat, id: duty.id, host: hold.host, duty: duty.name }); return []; }
     const links = left.map(key => `${duty.id}/${key}`);
     return [{ chat: chat.id, duty: duty.id, keys: left, line: `${chat.name}: ${duty.name} read off target in ${missStreak(own) === 1 ? "its last run" : `its last ${missStreak(own)} runs`}, and no open step linked to it ` +
       `(duty field ${links.length ? links.join(" or ") : `${duty.id}/<metricKey>`}) has a live owner now${waits ? `, while ${waits}` : ""}` }];
   }));
   return { stuck, redDuties, lagging, hostHeld, ownerHeld };
+}
+
+/**
+ * The hold of a red duty whose newest non-skipped run, newer than its newest reading, recorded no measure because it reads a box Tailscale reads
+ * offline now (`DutyRunRecord.hostAway`, or its after-job measure's); undefined otherwise. Such a red waits on that box as a held step does, and
+ * counts as stuck again once the box answers. On 11-30 metal-management's d1 tool_rows_off read 1 at 10:45Z, the box's claude was fixed and its
+ * fix step p290 closed, and every d1 run from 13:00Z read `verdict: error` with hostAway mac, so the 21:40Z d9 run counted it as the one stuck duty.
+ */
+export function awayRunHold(runs: readonly DutyRunRecord[], holds: ReadonlyMap<string, HostHold> | undefined): HostHold | undefined {
+  const reading = newestReading(runs);
+  const readAt = reading ? reading.after?.at ?? reading.at : -Infinity;
+  const newest = runs.filter(run => run.verdict !== "skipped").reduce<DutyRunRecord | undefined>((best, run) => !best || run.at > best.at ? run : best, undefined);
+  const box = newest && newest.at > readAt ? newest.after?.hostAway ?? newest.hostAway : undefined;
+  return box === undefined ? undefined : holds?.get(box);
 }
 
 /**
