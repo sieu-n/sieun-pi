@@ -265,11 +265,11 @@ export class Threads {
     const store = this.agentRecords?.store;
     if (store?.droppedThreads.has(row.id)) return true;
     if (Date.now() - row.updatedAt <= SPENT_TEST_MS || store?.spentTest(row.id) !== true) return false;
-    this.spentThreads.add(row.id);
+    this.spentThreads.set(row.id, row.updatedAt);
     return true;
   }
-  /** The threads `spent` left out whose agent the chat has not dropped yet. */
-  readonly spentThreads = new Set<string>();
+  /** The threads `spent` left out whose agent the chat has not dropped yet, each with its last change, which the drop's 72 h reads. */
+  readonly spentThreads = new Map<string, number>();
 
   /** One refresh at a time: while pi-host restarts, a read waits up to 30 s, and the 2 s poll must not stack more behind it. */
   poll(): Promise<void> {

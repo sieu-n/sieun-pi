@@ -1,5 +1,5 @@
 /**
- * Drops for good each walk test agent that stayed archived with no change in `SPENT_TEST_MS` (threads.ts): its record, its aliases, its DM
+ * Drops for good each walk test agent that stayed archived with no change in `DROP_TEST_MS` (72 h): its record, its aliases, its DM
  * room and each archived test room whose members are all gone, their posts, feed cursors and feed marks, its threads' agent refs and host
  * routes, and the read marks of its threads and rooms. Owner rule c164: data only test accounts use gets wiped, not migrated.
  *
@@ -14,7 +14,14 @@
 import type { AgentId } from "../web/src/lib/api/types.ts";
 import type { AgentRecord, AgentStore, RoomId, RoomRow } from "./agent-store.ts";
 import type { StateFile, Store } from "./store.ts";
-import { parseConversationId, SPENT_TEST_MS, type Threads } from "./threads.ts";
+import { parseConversationId, type Threads } from "./threads.ts";
+
+/**
+ * How long a test agent's record, rooms and posts stay after its threads' last change: 72 h. Its threads leave the thread list at
+ * `SPENT_TEST_MS` (6 h), but agent factory's blind jobs grade a test agent's posts from chat.sqlite after its archive, and on 11-30 account
+ * waits put that grading 4 to 9 hours later (agent factory, 11-30).
+ */
+export const DROP_TEST_MS = 72 * 3_600_000;
 
 /** The cache row that keeps the dropped ids. */
 export const DROPPED_CACHE = "dropped-tests";
@@ -55,11 +62,11 @@ function threadsOf(store: AgentStore, record: AgentRecord): string[] {
   return [...new Set([record.workThread, ...store.aliasedTo(record.id), ...Object.values(record.comm ?? {})])];
 }
 
-/** An archived test room whose agent or members are all gone, or an archived test channel or Solo room with no member made over `SPENT_TEST_MS` ago. */
+/** An archived test room whose agent or members are all gone, or an archived test channel or Solo room with no member made over `DROP_TEST_MS` ago. */
 function spentRoom(row: RoomRow, gone: (id: AgentId) => boolean, now: number): boolean {
   if (!row.test || !row.archived) return false;
   if (row.kind === "dm") return gone(row.agent);
-  return row.members.length ? row.members.every(m => gone(m.agent)) : now - row.createdAt > SPENT_TEST_MS;
+  return row.members.length ? row.members.every(m => gone(m.agent)) : now - row.createdAt > DROP_TEST_MS;
 }
 
 /**
@@ -84,7 +91,8 @@ export async function pickSpent(store: AgentStore, threads: Pick<Threads, "spent
 
   function pickOne(record: AgentRecord): void {
     if (record.test !== true || !record.archived) return;
-    if (!threads.spentThreads.has(record.workThread) && !store.droppedThreads.has(record.workThread)) return;
+    const lastAt = threads.spentThreads.get(record.workThread);
+    if (!store.droppedThreads.has(record.workThread) && (lastAt === undefined || now - lastAt <= DROP_TEST_MS)) return;
     const own = threadsOf(store, record);
     if (own.every(thread => threads.thread(thread) === undefined)) owned.set(record, own);
   }

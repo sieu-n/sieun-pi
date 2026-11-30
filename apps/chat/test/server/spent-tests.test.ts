@@ -14,17 +14,19 @@ import type { AgentSummary, Room } from "../../web/src/lib/api/types.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { MultiHost } from "../../server/host/multi-host.ts";
 import type { DurableThread } from "../../server/host/types.ts";
+import { DROP_TEST_MS } from "../../server/spent-tests.ts";
 import { SPENT_TEST_MS } from "../../server/threads.ts";
 import { seedFixture } from "../../server/fixture/seed.ts";
 import { start, until, type Running } from "./helpers.ts";
 
 type Made = AgentSummary & { thread: string };
 
-/** Makes the host answer every thread in `aged` as last changed over 6 h ago. */
-function ageThreads(host: FixtureHost, aged: Set<string>): void {
+/** Makes the host answer every thread in `aged` as last changed over 72 h ago, and every thread in `younger` 7 h ago. */
+function ageThreads(host: FixtureHost, aged: Set<string>, younger: Set<string>): void {
   const read = host.threads.bind(host);
-  const old = Date.now() - SPENT_TEST_MS - 60_000;
-  host.threads = async opts => (await read(opts)).map(t => (aged.has(t.id) ? { ...t, updatedAt: old } : t));
+  const old = Date.now() - DROP_TEST_MS - 60_000;
+  const seven = Date.now() - SPENT_TEST_MS - 3_600_000;
+  host.threads = async opts => (await read(opts)).map(t => (aged.has(t.id) ? { ...t, updatedAt: old } : younger.has(t.id) ? { ...t, updatedAt: seven } : t));
 }
 
 /** Every agent and job id the agents list and the job list name, archived and test ones too. */
@@ -38,7 +40,8 @@ test("a spent test agent is dropped with its rooms, posts, marks and refs, stays
   host.wordMs = 0;
   seedFixture(host, dataDir);
   const aged = new Set<string>();
-  ageThreads(host, aged);
+  const younger = new Set<string>();
+  ageThreads(host, aged, younger);
   let s = await start({ dataDir, host });
   try {
     const make = async (name: string, testAgent: boolean) =>
@@ -46,6 +49,7 @@ test("a spent test agent is dropped with its rooms, posts, marks and refs, stays
     const spent = await make("spent probe", true);
     const fresh = await make("fresh probe", true);
     const real = await make("real probe", false);
+    const graded = await make("graded probe", true);
     const job = await s.app.threads.create({ name: "spent probe job" });
     s.app.agents.alias(job.id, spent.id);
     const channel = (await s.send<Room>("POST", "/api/rooms", { kind: "channel", name: "spent-probe-room", members: [spent.id], test: true })).body.id;
@@ -54,14 +58,16 @@ test("a spent test agent is dropped with its rooms, posts, marks and refs, stays
     const record = s.app.agents.record(spent.id)!;
     s.app.store.state.reads[record.room] = { at: Date.now(), seq: 0 };
     s.app.store.state.reads[channel] = { at: Date.now(), seq: 0 };
-    for (const made of [spent, fresh, real]) assert.equal((await s.send("PATCH", `/api/c/${made.thread}`, { archived: true })).status, 200);
+    for (const made of [spent, fresh, real, graded]) assert.equal((await s.send("PATCH", `/api/c/${made.thread}`, { archived: true })).status, 200);
     await until(async () => s.app.agents.record(fresh.id)?.archived && s.app.agents.record(spent.id)?.archived, Boolean);
     await s.app.ensureComms();
     for (const id of [spent.thread, job.id, real.thread, ...Object.values(s.app.agents.record(spent.id)!.comm ?? {})]) aged.add(id);
+    for (const id of [graded.thread, ...Object.values(s.app.agents.record(graded.id)!.comm ?? {})]) younger.add(id);
     // A read that began before the age change answers the poll it is in, so a second one reads the aged rows.
     await s.app.threads.poll();
     await s.app.threads.poll();
     assert.equal(s.app.threads.spentThreads.has(spent.thread), true, "the list read leaves the spent agent's work thread out");
+    assert.equal(s.app.threads.spentThreads.has(graded.thread), true, "a test agent archived 7 h ago leaves the thread list too");
     const refs = (s.app.agents as unknown as { refs: Map<string, unknown> }).refs;
     await until(async () => refs.has(spent.thread), Boolean);
 
@@ -94,6 +100,8 @@ test("a spent test agent is dropped with its rooms, posts, marks and refs, stays
       const hidden = new Set(s.app.agentStore.hiddenThreads());
       for (const id of [spent.thread, job.id, ...comm]) assert.equal(hidden.has(id), true, `${label}: search leaves ${id} out`);
       assert.ok(s.app.agents.record(fresh.id), `${label}: a test agent archived under 6 h ago stays`);
+      assert.ok(s.app.agents.record(graded.id), `${label}: a test agent archived 7 h ago keeps its record and rooms for a blind run's grading`);
+      assert.ok(s.app.agentStore.rooms.rooms.some(r => r.id === s.app.agents.record(graded.id)?.room), `${label}: its DM room stays`);
       assert.ok(s.app.agents.record(real.id), `${label}: an archived real agent stays`);
       assert.ok(s.app.threads.thread(real.thread), `${label}: an archived real agent's thread stays listed`);
       assert.ok(ids.has(fresh.id) && ids.has(real.id), `${label}: the agents list keeps the others`);
