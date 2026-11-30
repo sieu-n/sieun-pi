@@ -742,7 +742,10 @@ export class Threads {
       this.dropAll();
       return;
     }
-    if (boxes.size) for (const record of this.agentRecords?.list() ?? []) if (boxes.has(record.host)) this.drop(record.workThread);
+    if (boxes.away.size) {
+      for (const row of this.list.values()) if (boxes.away.has(row.box ?? this.box)) this.drop(row.id);
+      for (const record of this.agentRecords?.list() ?? []) this.drop(record.workThread);
+    } else if (boxes.moved.size) for (const record of this.agentRecords?.list() ?? []) if (boxes.moved.has(record.host)) this.drop(record.workThread);
     if (store && store.version !== this.keyRooms) {
       this.keyRooms = store.version;
       // An agent whose work thread is not listed has a summary built at each ask, which reads its rooms too.
@@ -853,26 +856,28 @@ export class Threads {
   }
 
   /**
-   * The boxes whose link changed since the summaries were built under them (`keyLinks`), or "all" before the first build and when a box went
-   * away or came back. Only a box away changes a thread's status and fields (`away`); a link that goes from none to up, as each box's does
-   * at a start, changes the `hostState` of its agents' own summaries alone (`hostFields`). Until 12-01 each such change dropped every summary,
-   * one whole rebuild of about 5,300 threads per start (p461).
+   * The boxes whose link changed since the summaries were built under them (`keyLinks`), or "all" before the first build. `away` holds each
+   * box that went away or came back, which changes the status and fields of each thread it holds (`away`) and of every agent, whose jobs and
+   * comm threads may run there. `moved` holds each box whose link went from none to up or back, as each box's does at a start, which changes
+   * the `hostState` of its agents' own summaries alone (`hostFields`). Until 12-01 each such change dropped every summary, one whole rebuild
+   * of about 5,300 threads, 2 to 4 times per start (p461), and again each time the Mac's box went away or came back.
    */
-  private linksMoved(): "all" | ReadonlySet<string> {
+  private linksMoved(): "all" | { moved: ReadonlySet<string>; away: ReadonlySet<string> } {
     const before = this.keyLinks;
     const after = this.hostLinks;
-    if (before === after) return new Set();
+    const moved = new Set<string>();
+    const away = new Set<string>();
+    if (before === after) return { moved, away };
     this.keyLinks = after;
     if (!before) return "all";
-    const moved = new Set<string>();
     for (const box of new Set([...before.keys(), ...after.keys()])) {
       const was = before.get(box) ?? "";
       const now = after.get(box) ?? "";
       if (was === now) continue;
-      if ((was === "away") !== (now === "away")) return "all";
-      moved.add(box);
+      if ((was === "away") !== (now === "away")) away.add(box);
+      else moved.add(box);
     }
-    return moved;
+    return { moved, away };
   }
 
   /**

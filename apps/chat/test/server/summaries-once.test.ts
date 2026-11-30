@@ -102,3 +102,28 @@ test("a box link that comes up builds only its agents' summaries again, and one 
     await s.app.threads.refresh();
   }
 });
+
+test("a box that goes away builds again the summaries of its threads and of the agents, not of threads on other boxes", async () => {
+  await s.app.threads.refresh();
+  const all = await builtAfter(() => s.app.agents.store.saveAgents("all"));
+  const records = s.app.agents.list();
+  const record = records.find(r => !r.archived)!;
+  const host = record.host;
+  const link = s.app.agents.link;
+  let state: "up" | "away" = "up";
+  record.host = "elsewhere";
+  s.app.agents.link = box => (box === "elsewhere" ? { state, since: 0 } : undefined);
+  try {
+    const up = await builtAfter(() => s.app.threads.refresh());
+    assert.equal(s.app.threads.agent(record.id)?.hostState, "up");
+    assert.ok(up <= 1, `${up} of ${all} threads' summaries built again after one agent's box came up`);
+    state = "away";
+    const away = await builtAfter(() => s.app.threads.refresh());
+    assert.equal(s.app.threads.agent(record.id)?.hostState, "away");
+    assert.ok(away <= records.length && away < all, `${away} of ${all} threads' summaries built again for ${records.length} agents after a box with none of them went away`);
+  } finally {
+    record.host = host;
+    s.app.agents.link = link;
+    await s.app.threads.refresh();
+  }
+});
