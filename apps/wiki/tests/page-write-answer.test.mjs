@@ -7,7 +7,8 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { wikiBase } from './wiki-base.mjs';
 
-const LONG = Array.from({ length: 40 }, (_, i) => `word${i}`).join(' ');
+// One 38-word sentence: past the 30-word long-sentence warning, while the paragraph stays under the 50-word doc-paragraph refusal.
+const LONG = Array.from({ length: 30 }, (_, i) => `word${i}`).join(' ');
 const PAGE =
 	'<!--wiki {"title":"Write answer fixture","description":"write answer fixture"} -->\n<h1>Write answer fixture</h1>\n<p>The page has one line.</p>\n';
 
@@ -39,7 +40,6 @@ after(async () => {
 });
 
 test('an identical POST and an identical PATCH keep the version and answer changed: false', async (t) => {
-	if (!BASE) return t.skip('wiki server unreachable, SKIPPED, not passed');
 	const path = `${folder}/same.html`;
 	const first = await send('POST', '/api/agent/page', { path, content: PAGE });
 	assert.equal(first.status, 201, await first.clone().text());
@@ -61,7 +61,6 @@ test('an identical POST and an identical PATCH keep the version and answer chang
 });
 
 test('a saved write lists the prose-lint warnings it kept', async (t) => {
-	if (!BASE) return t.skip('wiki server unreachable, SKIPPED, not passed');
 	const content = PAGE.replace('<p>The page has one line.</p>', `<p>The page has one line. It then goes on with ${LONG} at the end.</p>`);
 	const res = await send('POST', '/api/agent/page', { path: `${folder}/warned.html`, content });
 	assert.equal(res.status, 201, await res.clone().text());
@@ -74,7 +73,6 @@ test('a saved write lists the prose-lint warnings it kept', async (t) => {
 });
 
 test('a write the prose lint refuses names apps/wiki/scripts/prose-lint.mjs', async (t) => {
-	if (!BASE) return t.skip('wiki server unreachable, SKIPPED, not passed');
 	const content = PAGE.replace('one line.', 'one line \u2014 and a dash.');
 	const res = await send('POST', '/api/agent/page', { path: `${folder}/refused.html`, content });
 	assert.equal(res.status, 422, await res.clone().text());

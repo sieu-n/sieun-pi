@@ -100,8 +100,6 @@ after(async () => {
 });
 
 test('a 68,513-character page reads back whole, or fails with the cap named', async (t) => {
-	if (!serverUp) return t.skip('llm-wiki dev server unreachable — SKIPPED, not passed');
-
 	const stored = await raw(FIXTURE);
 	assert.equal(stored.length, 68_513, 'the write must store every character');
 
@@ -119,8 +117,6 @@ test('a 68,513-character page reads back whole, or fails with the cap named', as
 });
 
 test('a section and a line range past the cap are still readable', async (t) => {
-	if (!serverUp) return t.skip('llm-wiki dev server unreachable — SKIPPED, not passed');
-
 	const section = await getPage(`path=${encodeURIComponent(FIXTURE)}&section=closing`);
 	assert.ok(section.ok, `section read must succeed, got ${section.status}`);
 	const found = await section.json();
@@ -134,8 +130,6 @@ test('a section and a line range past the cap are still readable', async (t) => 
 });
 
 test('a strict-prefix write to an over-cap page is refused and leaves it intact; an ordinary edit passes', async (t) => {
-	if (!serverUp) return t.skip('llm-wiki dev server unreachable — SKIPPED, not passed');
-
 	const full = bigPage('tail marker that must survive');
 	assert.ok((await post({ path: GUARD, content: full })).ok, 'fixture should be creatable');
 
@@ -155,8 +149,6 @@ test('a strict-prefix write to an over-cap page is refused and leaves it intact;
 });
 
 test('a write that leaves a page past the read cap saves it and warns with the cap named', async (t) => {
-	if (!serverUp) return t.skip('llm-wiki dev server unreachable — SKIPPED, not passed');
-
 	const GROWN = `${sessionFolder}/read-cap-warning-fixture.html`;
 	const small = await post({ path: GROWN, content: bigPage('small').slice(0, 4_000) + '\n</pre>\n' });
 	assert.equal(small.status, 201, `a small page must save, got ${small.status}`);
@@ -175,8 +167,6 @@ test('a write that leaves a page past the read cap saves it and warns with the c
 });
 
 test('rejects a truncating write of a CJK page whose cap splits a multibyte char', async (t) => {
-	if (!serverUp) return t.skip('llm-wiki dev server unreachable — SKIPPED, not passed');
-
 	// Hangul filler: 3-byte chars, so the 64 KiB boundary lands mid-character unless
 	// the head happens to align. Nudge the head until the capped decode really ends
 	// in U+FFFD — the test must PROVE it exercises the split, not hope it does.
@@ -201,8 +191,6 @@ test('rejects a truncating write of a CJK page whose cap splits a multibyte char
 });
 
 test('allows a genuine tail-deletion when the caller opts in', async (t) => {
-	if (!serverUp) return t.skip('llm-wiki dev server unreachable — SKIPPED, not passed');
-
 	const full = bigPage('tail marker for opt-out');
 	assert.ok((await post({ path: GUARD, content: full })).ok);
 	const res = await post({ path: GUARD, content: full.slice(0, full.length - 120), allowTruncate: true });

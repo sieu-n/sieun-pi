@@ -12,7 +12,7 @@ A session opens under `sessions/YYYY/MM/DD/hhmm-<slug>/`. A job opens under `age
 
 ## Run, test and release
 
-1. Run the unit tests with `npm test`, and the HTTP tests against the live engine with `npm run test:content`.
+1. Run the unit tests with `npm test`, and the HTTP tests with `npm run test:content`, which starts the engine from the checkout over a temp content root.
 2. Run the type check with `heavy 8G -- npm run check` and the build with `heavy 8G -- npm run build`.
 3. Push the commit to main, then release it with `node scripts/release-wiki.mjs <sha>` from the repo root.
 

@@ -53,12 +53,10 @@ async function assertRefused(res) {
 }
 
 test('a POST whose content the secret scan flags answers 422 with the line and rule', async (t) => {
-	if (!BASE) return t.skip('llm-wiki dev server unreachable, SKIPPED, not passed');
 	await assertRefused(await send('POST', '/api/agent/page', { path: `${folder}/notes.html`, content: PAGE + LEAK }));
 });
 
 test('a PATCH that adds a flagged line answers 422 with the line and rule', async (t) => {
-	if (!BASE) return t.skip('llm-wiki dev server unreachable, SKIPPED, not passed');
 	const edits = [{ old_string: '</h1>\n', new_string: `</h1>\n${LEAK}` }];
 	await assertRefused(await send('PATCH', '/api/agent/page', { path: `${folder}/notes.html`, edits }));
 });

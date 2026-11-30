@@ -9,7 +9,6 @@ const mirrorPath = '@code/.agents/skills/repo/data-contracts/SKILL.md';
 // job 118281989421, and 22 CPU-seconds on 2 cores.
 test('context packs read mirrored code pages', async (t) => {
 	const base = await wikiBase();
-	if (!base) return t.skip('llm-wiki dev server unreachable, SKIPPED, not passed');
 	const query = new URLSearchParams({ q: '.agents/skills/repo/data-contracts/SKILL.md', budget: '5000' });
 	const res = await fetch(`${base}/api/agent/context-pack?${query}`);
 	assert.equal(res.status, 200);
