@@ -719,6 +719,14 @@ export interface ChatSystemFacts {
 export const fleetShares = (duties: readonly Pick<FleetDuty, "chat" | "green" | "pending">[], noPush: ReadonlySet<string>): { pct: number; primePct: number } =>
   ({ pct: greenPct(duties), primePct: greenPct(duties.filter(duty => !noPush.has(duty.chat))) });
 
+/**
+ * The red duties of a chat that a push follow-up still waits on: none red only on counts that age out, and none held on an offline box
+ * (`hostHeld`), which takes no push. The 11-30 21:50Z check run asked to steer metal-management again about d1, the duty it held on the Mac.
+ */
+export const followedReds = (red: readonly Pick<RedDuty, "chat" | "duty" | "agingSince">[], hostHeld: readonly { chat: string; id: string; duty?: string }[], chat: string): Set<string> =>
+  new Set(red.filter(duty => duty.chat === chat && duty.agingSince === undefined &&
+    !hostHeld.some(held => held.chat === chat && held.duty !== undefined && held.id === duty.duty)).map(duty => duty.duty));
+
 /** How many runs in a row a red duty missed, in words; a duty red on skipped runs' measures alone says so (`FleetDuty.skipped`). */
 export const missRuns = (duty: Pick<RedDuty, "misses" | "skipped">): string =>
   `${duty.misses} ${duty.skipped ? "skipped " : ""}${duty.misses === 1 ? "run" : "runs in a row"}`;
@@ -1144,7 +1152,7 @@ async function main(): Promise<void> {
     const reached = file ? pushReached(await tail(file.file, TRANSCRIPT_TAIL_BYTES), push.tag) : { delivered: false, read: false };
     const offline = file && away.some(host => host.name === file.host) ? { away: file.host } : {};
     followUps.push({ push, ...reached, jobStarted: (jobs.get(push.chat) ?? []).some(row => ms(row.created) > push.at), ...offline,
-      ...pushSettled(linked(push.chat), push.items, new Set(red.filter(duty => duty.chat === push.chat && duty.agingSince === undefined).map(duty => duty.duty))) ? { settled: true } : {} });
+      ...pushSettled(linked(push.chat), push.items, followedReds(red, hostHeld, push.chat)) ? { settled: true } : {} });
   }
   const tag = pushTag(now);
   const name = (chat: string): string => names.get(chat) ?? chat.slice(0, 8);

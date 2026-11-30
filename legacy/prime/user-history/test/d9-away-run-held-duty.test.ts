@@ -5,7 +5,7 @@
 // whose five reds then all have an owner, asks for no new fix job.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chatSystemOutput, type RedDuty } from "../scripts/duties/chat-system.ts";
+import { chatSystemOutput, followedReds, pushSettled, type RedDuty } from "../scripts/duties/chat-system.ts";
 import { PRIME_GREEN } from "../scripts/duties/duty-fleet.ts";
 import { awayRunHold, type PlanInputs, planCounts } from "../scripts/duties/whole-system.ts";
 import { missLine } from "../src/chat-duty-job.ts";
@@ -87,4 +87,11 @@ test("the replayed run reads stuck_duties 0 and asks for no new prime_duties_gre
   const streak = metricStreaks([{ duty: "d9", at: NOW, trigger: "schedule", ms: 1, verdict: judged.verdict, metrics: judged.metrics, summary: judged.summary }])
     .find(entry => entry.key === PRIME_GREEN)!;
   assert.match(missLine("d9", streak, GREEN.label, GREEN.unit, NOW), /Start no job and add no plan step for it/);
+});
+
+test("a push about a duty held on an offline box needs no follow-up", () => {
+  const hostHeld = [{ chat: METAL, id: "d1", host: "mac", duty: "Box tools parity" }];
+  assert.deepEqual([...followedReds(primeReds, hostHeld, METAL)], []);
+  assert.equal(pushSettled(board, ["d1"], followedReds(primeReds, hostHeld, METAL)), true);
+  assert.deepEqual([...followedReds(primeReds, [], METAL)], ["d1"], "with the Mac back, the push waits on d1 again");
 });
