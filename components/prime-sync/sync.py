@@ -139,9 +139,9 @@ def pull_checkout(checkout: Path) -> str:
         return f"ahead of origin/main {remote[:7]} at {head[:7]}"
     check_drop(checkout, head, remote)
     if _ancestor(checkout, head, remote):
-        return f"pulled {head[:7]}..{remote[:7]}" + move_checkout(checkout, head, remote, remote)
+        return f"pulled {head[:7]}..{remote[:7]}" + move_checkout(checkout, head, remote)
     target, count = replay(checkout, head, remote)
-    carried = move_checkout(checkout, head, target, remote)
+    carried = move_checkout(checkout, head, target)
     if not count:
         return f"pulled {head[:7]}..{remote[:7]}, whose local commits origin/main already holds" + carried
     return f"rebased {count} local commits from {head[:7]} onto origin/main {remote[:7]} as {target[:7]}" + carried
@@ -192,36 +192,34 @@ def replay(checkout: Path, head: str, remote: str) -> tuple[str, int]:
     return tip, count
 
 
-def move_checkout(checkout: Path, head: str, target: str, remote: str) -> str:
+def move_checkout(checkout: Path, head: str, target: str) -> str:
     """Point main at target and update the worktree like a branch switch, keeping every live edit on a path the move changes.
 
-    A live edit is merged onto the target's bytes with git merge-file. When the file was last written before the newest origin/main
-    commit that changed it, it is that commit's draft and takes the target's bytes. Otherwise a hunk both sides changed keeps the live
-    side, and a file that cannot be merged as text (binary, symlink, added or deleted on one side) keeps its bytes as a local edit.
-    The old bytes of every carried or superseded file are saved under carried/ first. asa-tip-sync moved the Mac's auto-sns-agent
-    checkout this way from 10-18 until the Mac got its own branch on 10-19, because a stash that refused any overlap held the Mac's checkout from 05:24Z until a chat stashed 15 files.
+    A live edit is merged onto the target's bytes with git merge-file, and the old bytes go under carried/ first. A file whose edit clashes
+    with the target, or that cannot be merged as text (binary, symlink, added or deleted on one side), keeps its bytes as they are, and
+    pending.json keeps the base it was edited from, so retry_pending merges it on a later run. Until 11-30 a clash took the target's bytes
+    when the file was older than the commit that changed it, and at 10:10Z that dropped another job's 9 live hunks in
+    packages/pi-host/src/durable/prime-prompt.ts on us-metal02.
     Only a staged edit that differs from both the disk and the target, or a folder in a file's place, holds the move, and it is named."""
     dirty, preset, carried, kept = [], [], [], []
+    pending = read_pending()
     live = set(_paths(checkout, "diff", "--name-only", "-z", "--no-renames", "HEAD"))
     for rel, old, new in changed_paths(checkout, head, target):
         if rel not in live and (old is not None or not os.path.lexists(checkout / rel)):
             continue
         disk, staged = disk_state(checkout, rel), index_entry(checkout, rel)
+        base = tuple(pending[rel]["base"]) if rel in pending else old
         if staged not in (old, new, disk) or (disk is not None and disk[0] == "dir"):
             dirty.append(rel)
         elif disk == old and staged == old:
             continue
         elif disk == new:
             preset.append((rel, old, new))
-        elif (merged := carry(checkout, rel, disk, old, new)) is not None:
-            carried.append((rel, old, new, disk, merged))
-        elif new is not None and disk is not None and disk[0] != "120000" and superseded(checkout, rel, head, remote):
-            carried.append((rel, old, new, disk, None))
-        elif (merged := carry(checkout, rel, disk, old, new, "--ours")) is not None:
+        elif (merged := carry(checkout, rel, disk, base, new)) is not None:
             carried.append((rel, old, new, disk, merged))
         else:
             preset.append((rel, old, new))
-            kept.append(rel)
+            kept.append((rel, base))
     if dirty:
         raise Skip(f"staged changes or folders on {', '.join(dirty[:10])} differ from what the move writes", dirty)
     saved = SHARE / "carried" / f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{head[:9]}-{target[:9]}"
@@ -254,13 +252,61 @@ def move_checkout(checkout: Path, head: str, target: str, remote: str) -> str:
         reason = switched.stderr.decode(errors="replace").strip()
         raise Skip(f"the worktree could not move: {reason[:300]}", re.findall(r"^\t(\S.*)$", reason, re.M))
     for rel, _old, new, _disk, merged in carried:
-        if merged is not None:
-            write_file(checkout / rel, new[0], merged)
-    notes = [f"carried {', '.join(c[0] for c in carried if c[4] is not None)}" if any(c[4] is not None for c in carried) else "",
-             f"took the tip for superseded {', '.join(c[0] for c in carried if c[4] is None)}" if any(c[4] is None for c in carried) else "",
-             f"kept local {', '.join(kept)}" if kept else ""]
+        write_file(checkout / rel, new[0], merged)
+        pending.pop(rel, None)
+    for rel, base in kept:
+        if base is not None:
+            pending.setdefault(rel, {"base": list(base), "since": time.time()})
+    write_pending(pending)
+    clashed, local = [rel for rel, base in kept if base is not None], [rel for rel, base in kept if base is None]
+    notes = [f"carried {', '.join(c[0] for c in carried)}; old bytes in {saved}" if carried else "",
+             f"left {', '.join(clashed)} as they were, because their live edits clash with main; retry_pending tries again each run" if clashed else "",
+             f"kept local {', '.join(local)}" if local else ""]
     notes = [note for note in notes if note]
-    return f"; {'; '.join(notes)}; old bytes in {saved}" if notes else ""
+    return f"; {'; '.join(notes)}" if notes else ""
+
+
+PENDING = "pending.json"
+
+
+def read_pending() -> dict:
+    try:
+        return json.loads((SHARE / PENDING).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write_pending(pending: dict) -> None:
+    if pending or (SHARE / PENDING).exists():
+        write_atomic(SHARE / PENDING, json.dumps(pending, indent=1).encode(), 0o644)
+
+
+def retry_pending(checkout: Path, host: str) -> list[str]:
+    """Merge each file a move left as it was onto HEAD's bytes, from the base its live edit started on, once the edit no longer clashes.
+    A file that now matches HEAD, or whose path HEAD dropped, leaves the list. After BLOCK_ALERT_S the session that wrote it hears once,
+    because until the merge its bytes undo main's change, and a commit of the file as it stands would undo it on GitHub too."""
+    pending = read_pending()
+    notes = []
+    for rel, item in list(pending.items()):
+        row = git(checkout, "ls-tree", "HEAD", "--", rel)
+        disk, head = disk_state(checkout, rel), (row.split()[0], row.split()[2]) if row else None
+        if disk is None or head is None or disk == head:
+            pending.pop(rel)
+            notes.append(f"{rel} no longer waits")
+            continue
+        merged = carry(checkout, rel, disk, tuple(item["base"]), head)
+        if merged is not None and disk_state(checkout, rel) == disk:
+            write_file(checkout / rel, head[0], merged)
+            pending.pop(rel)
+            notes.append(f"carried {rel} onto HEAD")
+        elif "told" not in item and time.time() - item["since"] >= BLOCK_ALERT_S:
+            found = writer(checkout, rel)
+            item["told"] = bool(found) and send(found[0], f"[prime-sync] {host}'s sieun-pi checkout {checkout} moved to GitHub main, but your live edit "
+                                                         f"of {rel} clashes with main's change to it, so the file still holds the old base plus your edit. "
+                                                         f"Merge main's change into it before you commit it, or the commit undoes main's change. Log: {SHARE / 'sync.log'}")
+            notes.append(f"{rel} still clashes with main" + (f"; told session {found[0][:8]}" if item["told"] else ""))
+    write_pending(pending)
+    return notes
 
 
 Entry = tuple[str, str]
@@ -353,8 +399,8 @@ def write_file(path: Path, mode: str, data: bytes) -> None:
     os.replace(temporary, path)
 
 
-def carry(checkout: Path, rel: str, disk: Entry | None, old: Entry | None, new: Entry | None, favor: str | None = None) -> bytes | None:
-    """The live edit on rel merged onto new's bytes, or None when it does not merge as text. favor="--ours" keeps the live side of a clash."""
+def carry(checkout: Path, rel: str, disk: Entry | None, old: Entry | None, new: Entry | None) -> bytes | None:
+    """The live edit on rel merged onto new's bytes, or None when it does not merge as text or a hunk clashes."""
     if disk is None or old is None or new is None or "120000" in (disk[0], old[0], new[0]) or disk[0] not in (old[0], new[0]):
         return None
     with tempfile.TemporaryDirectory(prefix="prime-sync-carry-") as folder:
@@ -362,15 +408,9 @@ def carry(checkout: Path, rel: str, disk: Entry | None, old: Entry | None, new: 
         mine.write_bytes((checkout / rel).read_bytes())
         base.write_bytes(blob(checkout, old[1]))
         theirs.write_bytes(blob(checkout, new[1]))
-        merged = subprocess.run(["git", "merge-file", "-p", *([favor] if favor else []), str(mine), str(base), str(theirs)],
+        merged = subprocess.run(["git", "merge-file", "-p", str(mine), str(base), str(theirs)],
                                 capture_output=True, env=GIT_ENV, timeout=120)
     return merged.stdout if merged.returncode == 0 else None
-
-
-def superseded(checkout: Path, rel: str, head: str, remote: str) -> bool:
-    """True when the file on disk is older than the newest commit in head..origin/main that changed it, so it is that commit's draft."""
-    stamp = git(checkout, "log", "-1", "--format=%ct", f"{head}..{remote}", "--", rel)
-    return bool(stamp) and os.lstat(checkout / rel).st_mtime < int(stamp)
 
 
 def _ancestor(repo: Path, older: str, newer: str) -> bool:
@@ -1044,6 +1084,7 @@ def run() -> dict:
             return report
         steps = [("index", lambda: heal_index(config["checkout"])),
                  ("code", lambda: pull_checkout(config["checkout"])),
+                 ("pending", lambda: retry_pending(config["checkout"], config["host"])),
                  ("runtime", lambda: follow_runtime(config["checkout"], HOME, config["agentDir"], config.get("runtimeInstaller"))),
                  ("links", lambda: link_manifest(config["checkout"], HOME, config["agentDir"])),
                  ("bundle", lambda: build_bundle(config["checkout"], config["agentDir"])),
@@ -1071,7 +1112,7 @@ def run() -> dict:
         before = {}
     again = str(report.get("links")).startswith("skipped: ") and report.get("links") == before.get("links")
     write_atomic(SHARE / "status.json", (json.dumps(report, indent=2) + "\n").encode(), 0o644)
-    if any(report.get(key) for key in ("index", "runtime", "links", "settings", "modes", "state") if not (key == "links" and again)) or str(report.get("code")).startswith(("pulled", "rebased", "skipped", "alert")) \
+    if any(report.get(key) for key in ("index", "pending", "runtime", "links", "settings", "modes", "state") if not (key == "links" and again)) or str(report.get("code")).startswith(("pulled", "rebased", "skipped", "alert")) \
             or str(report.get("bundle")).startswith("built") or "error" in json.dumps(report):
         with open(SHARE / "sync.log", "a") as log:
             log.write(json.dumps(report) + "\n")

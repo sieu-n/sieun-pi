@@ -318,12 +318,11 @@ with open(runtime / "history.jsonl", "a") as log:
         (checkout / "notes.txt").write_text("untracked\n")
         report = self.sync(box)
         self.assertTrue(report["code"].startswith("rebased 1 local commits"), report["code"])
-        self.assertIn("carried skills/unslop/SKILL.md", report["code"])
+        self.assertIn("left skills/unslop/SKILL.md as they were", report["code"])
         self.assertEqual(git("-C", str(checkout), "rev-parse", "HEAD^"), git("-C", str(self.seed), "rev-parse", "HEAD"))
         self.assertEqual((checkout / "config/AGENTS.md").read_text(), "rules\nlocal rule\n")
         self.assertEqual((checkout / "skills/unslop/SKILL.md").read_text(), "v1 dirty\n")
         self.assertEqual(git("-C", str(checkout), "show", "HEAD:skills/unslop/SKILL.md"), "v2\nmore")
-        self.assertEqual(self.saved(box, "skills/unslop/SKILL.md"), "v1 dirty\n")
         self.assertEqual((checkout / "notes.txt").read_text(), "untracked\n")
         self.assertEqual(git("-C", str(checkout), "status", "--porcelain"), "M  config/settings.shared.json\n M skills/unslop/SKILL.md\n?? notes.txt")
         self.assertEqual(git("-C", str(checkout), "stash", "list"), "")
@@ -335,20 +334,38 @@ with open(runtime / "history.jsonl", "a") as log:
         self.assertEqual(len(found), 1, found)
         return found[0].read_text()
 
-    def test_a_draft_older_than_the_commit_that_landed_it_takes_the_tip(self):
-        # 10-18: drafts written before their own commits landed held asa-mac-sync's box checkout from 08:13Z.
+    def test_a_live_edit_that_clashes_with_main_is_left_alone_and_merged_once_it_no_longer_clashes(self):
+        # 11-30 10:10Z: a clash on a file older than main's commit took main's bytes and dropped another job's 9 live hunks in prime-prompt.ts.
         box = self.box("box", [], [])
         checkout = box / "src/sieun-pi"
-        (checkout / "skills/unslop/SKILL.md").write_text("draft\n")
+        (self.seed / "lib.ts").write_text("a\nb\nc\nd\ne\nf\n")
+        (self.seed / "other.ts").write_text("a\nb\nc\nd\ne\nf\n")
+        self.commit(self.seed, "add lib.ts and other.ts")
+        self.sync(box)
+        (checkout / "lib.ts").write_text("a\nlive b\nc\nd\ne\nf\nlive g\n")
+        (checkout / "other.ts").write_text("live a\nb\nc\nd\ne\nf\n")
         old = time.time() - 600
-        os.utime(checkout / "skills/unslop/SKILL.md", (old, old))
-        (self.seed / "skills/unslop/SKILL.md").write_text("landed\n")
-        self.commit(self.seed, "land the draft")
+        for rel in ("lib.ts", "other.ts"):
+            os.utime(checkout / rel, (old, old))
+        (self.seed / "lib.ts").write_text("a\nmain b\nc\nd\ne\nf\n")
+        (self.seed / "other.ts").write_text("a\nb\nc\nd\ne\nmain f\n")
+        (self.seed / "skills/unslop/SKILL.md").write_text("v2\n")
+        self.commit(self.seed, "main changes all three")
         report = self.sync(box)
-        self.assertIn("took the tip for superseded skills/unslop/SKILL.md", report["code"])
-        self.assertEqual((checkout / "skills/unslop/SKILL.md").read_text(), "landed\n")
-        self.assertEqual(self.saved(box, "skills/unslop/SKILL.md"), "draft\n")
-        self.assertEqual(git("-C", str(checkout), "status", "--porcelain"), "")
+        self.assertIn("left lib.ts as they were", report["code"])
+        self.assertIn("carried other.ts", report["code"])
+        self.assertEqual(git("-C", str(checkout), "rev-parse", "HEAD"), git("-C", str(self.seed), "rev-parse", "HEAD"))
+        self.assertEqual((checkout / "lib.ts").read_text(), "a\nlive b\nc\nd\ne\nf\nlive g\n")
+        self.assertEqual((checkout / "other.ts").read_text(), "live a\nb\nc\nd\ne\nmain f\n")
+        self.assertEqual((checkout / "skills/unslop/SKILL.md").read_text(), "v2\n")
+        self.assertEqual(git("-C", str(checkout), "status", "--porcelain"), "M lib.ts\n M other.ts")
+        self.assertEqual(git("-C", str(checkout), "stash", "list"), "")
+        self.assertEqual(self.sync(box)["pending"], [])
+        self.assertEqual((checkout / "lib.ts").read_text(), "a\nlive b\nc\nd\ne\nf\nlive g\n")
+        (checkout / "lib.ts").write_text("a\nb\nc\nd\ne\nf\nlive g\n")
+        self.assertEqual(self.sync(box)["pending"], ["carried lib.ts onto HEAD"])
+        self.assertEqual((checkout / "lib.ts").read_text(), "a\nmain b\nc\nd\ne\nf\nlive g\n")
+        self.assertEqual(self.sync(box)["pending"], [])
 
     def test_a_dirty_file_the_pull_changes_rides_along(self):
         box = self.box("box", [], [])
@@ -417,7 +434,7 @@ with open(runtime / "history.jsonl", "a") as log:
         self.assertEqual(calls.read_text(), sent)
 
         git("-C", str(checkout), "reset", "-q", "--", "config/AGENTS.md")
-        self.assertIn("carried config/AGENTS.md", self.sync(box, env=env)["code"])
+        self.assertIn("left config/AGENTS.md as they were", self.sync(box, env=env)["code"])
         self.assertIn('"todo_update", "id": "t7", "done": true', calls.read_text())
         self.assertEqual(json.loads((box / ".local/share/prime-sync/blocked.json").read_text()), {})
 
