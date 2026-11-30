@@ -134,6 +134,29 @@ class UsageReadAnswer(unittest.TestCase):
             self.assertEqual((self.answers, out["ok"], self.row()["plan_block"]), ([], True, None), "a seat given back reads usage on the same click")
             self.assertEqual(saved.call_count, 1)
 
+    def test_a_click_on_a_member_whose_seat_is_back_reads_usage_and_frees_the_account_in_the_same_command(self):
+        """11-30: seven Team members had no seat (seats moved by hand in the Team admin), each under a 24 h cooldown
+        that every per-minute check renews. One click after the seat is back must leave the account serving."""
+        from vend.pool import commands, limited
+        profile = lambda seat: {"account": {"email": "a@x"}, "organization": {
+            "organization_type": "claude_team", "subscription_status": "active", "seat_tier": seat}}
+        self.answers = [(403, OAUTH_OFF, None), (200, profile("unassigned"), None)]
+        self.read()
+        with limited.pool_lock():
+            state = registry.load_state()
+            vending.HookWriter(state).set_cooldown("anthropic", "a", time.time() + 86400, base.OAUTH_OFF)
+            base.save_json(base.STATE, state)
+        self.assertEqual(usage.refused_by_org(["a"], time.time()), {"a"})
+        self.assertEqual(self.row()["plan_block"], base.PLAN_NO_SEAT)
+        # The click: profile (seat back), usage with its resets, then the check: profile again and one count_tokens probe.
+        self.answers = [(200, profile("team_tier_1"), None), (200, GOOD, None), (200, profile("team_tier_1"), None), (200, {"input_tokens": 1}, None)]
+        with unittest.mock.patch.object(limit_resets, "save_from_usage"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(commands.cmd_refresh(["a@x", "--provider", "anthropic", "--json"]), 0)
+        self.assertEqual(self.answers, [], "four requests, none left")
+        prov = registry.load_state()["providers"]["anthropic"]
+        self.assertEqual((prov["cooldowns"].get("a"), (prov.get("cooldown_reasons") or {}).get("a")), (None, None))
+        self.assertEqual((usage.refused_by_org(["a"], time.time()), self.row()["plan_block"]), (set(), None))
+
     def test_a_profile_that_does_not_answer_or_has_another_shape_names_no_reason(self):
         for answer in ((500, {}, None), (200, {"organization": {"name": "x"}}, None), (200, [], None)):
             with self.subTest(answer=answer):
