@@ -76,9 +76,11 @@ vips_source() {
   link_bins "$dest/bin" vips vipsthumbnail vipsheader vipsedit
 }
 
-# npm_global <package>: <package>@$V into the npm prefix of ~/.local/node, where the box keeps claude, codex, vercel and pnpm.
+# npm_global <package>: <package>@$V into the npm prefix of ~/.local/node, where the box keeps claude, codex, vercel and pnpm. npm runs on
+# ~/.local/node's own node, because its global prefix follows the node that runs it, and ~/.local/bin/node, first on PATH, is nvm's: on 11-30
+# `npm install -g @anthropic-ai/claude-code@2.1.332` reported success into nvm's v26.12.1 tree, and `claude` stayed 2.1.311.
 npm_global() {
-  "$HOME/.local/node/bin/npm" install -g --no-fund --no-audit "$1@$V"
+  "$HOME/.local/node/bin/node" "$HOME/.local/node/bin/npm" install -g --no-fund --no-audit "$1@$V"
 }
 
 # nvm_default: node $V through nvm as its default, with ~/.local/bin/node, npm and npx linked to it.

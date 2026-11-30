@@ -499,6 +499,21 @@ test("box-follow.sh release unpacks a version into its own ~/.local/opt folder, 
   assert.equal(execFileSync("readlink", [join(home, ".local/bin/tool")], { encoding: "utf8" }).trim(), join(home, ".local/opt/tool-1.2.3/bin/tool"));
 });
 
+test("box-follow.sh npm_global runs npm on ~/.local/node's node, whose prefix holds claude, and never on nvm's node first on PATH (11-30)", () => {
+  const home = mkdtempSync(join(tmpdir(), "box-follow-"));
+  const write = (path: string, text: string) => {
+    mkdirSync(join(home, path, ".."), { recursive: true });
+    writeFileSync(join(home, path), text, { mode: 0o755 });
+  };
+  write(".local/node/bin/node", `#!/bin/sh\necho "local-node $*" >> "${home}/npm.log"\n`);
+  write(".local/bin/node", `#!/bin/sh\necho "nvm-node $*" >> "${home}/npm.log"\n`);
+  write(".local/node/bin/npm", "#!/usr/bin/env node\n");
+  const script = join(import.meta.dirname, "../scripts/duties/box-follow.sh");
+  execFileSync("bash", [script, "2.1.332", "npm_global @anthropic-ai/claude-code"], { env: { ...process.env, HOME: home } });
+  assert.equal(readFileSync(join(home, "npm.log"), "utf8"),
+    `local-node ${home}/.local/node/bin/npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.332\n`);
+});
+
 test("box-follow.sh playwright_browsers installs each browser folder with the newest stable Playwright whose browsers.json gives its revision", () => {
   const home = mkdtempSync(join(tmpdir(), "box-follow-"));
   const bin = join(home, ".local/bin");
