@@ -196,7 +196,9 @@ async function archive(repo, sha, into) {
     "components/prime-relay",
     // server/wakes.ts imports today's chat's wake ticker, server/accounts.ts its pool code and server/step-owners.ts d9's step rules
     // (src/apps-step-owners.ts) as they are, so the release takes all of src; its package.json makes those files ES modules.
-    "legacy/prime/user-history/package.json", "legacy/prime/user-history/src"], { stdio: ["ignore", "pipe", "inherit"], env: gitEnv });
+    "legacy/prime/user-history/package.json", "legacy/prime/user-history/src",
+    // scripts/duties/app-looks.ts names the types of the box browser and of API portal's sloppy UI read, which the server typecheck resolves.
+    "legacy/prime/user-history/scripts/duties/box-browser.ts", "legacy/prime/user-history/scripts/duties/portal-sloppy-ui.ts"], { stdio: ["ignore", "pipe", "inherit"], env: gitEnv });
   source.stdout.pipe(tar.stdin);
   const codes = await Promise.all([source, tar].map(child => new Promise(done => child.on("close", done))));
   if (codes.some(code => code !== 0)) throw new Error(`git archive ${sha} | tar -x failed (${codes.join(", ")})`);
