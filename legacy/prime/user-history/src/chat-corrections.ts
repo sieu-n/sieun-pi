@@ -55,8 +55,8 @@ export interface Ledger { corrections: Correction[] }
 /** A new correction from the owner. */
 /** `notRepeatOf`: ids the calling chat says this is no repeat of; the match skips them. */
 export interface CorrectionInput { words: string; rule: string; theme: string[]; enforcedBy: Enforcement; ref: string; handoff?: Handoff; notRepeatOf?: string[] }
-/** A fix that landed, a retired rule or a reworded rule: the entry's rule, enforcement, ref, status or handoff change; an absent field stays as it is. */
-export interface CorrectionFix { id: string; rule?: string; enforcedBy?: Enforcement; ref?: string; status?: CorrectionStatus; handoff?: Handoff }
+/** A fix that landed, a retired rule or a reworded rule: the entry's rule, theme, enforcement, ref, status or handoff change; an absent field stays as it is. */
+export interface CorrectionFix { id: string; rule?: string; theme?: string[]; enforcedBy?: Enforcement; ref?: string; status?: CorrectionStatus; handoff?: Handoff }
 /** A merge folds entry `id` into `into` as a repeat: the chat's call when a rule it filed as new was the same rule after all. */
 /** `words`, when the call gives them, are the owner words the chat means entry `id` to hold; a merge of an entry with other words is refused. */
 export type CorrectionCall = { kind: "add"; input: CorrectionInput } | { kind: "fix"; fix: CorrectionFix } | { kind: "merge"; id: string; into: string; words?: string };
@@ -79,9 +79,10 @@ export function themeTokens(theme: string | readonly string[]): string[] {
 
 /**
  * Words that name the surfaces every kind of rule touches, so sharing one says nothing about meaning. On 10-15 ops guy filed a rule about
- * where each decision goes on the board with theme "board", and the ledger reopened c61 (plain board titles).
+ * where each decision goes on the board with theme "board", and the ledger reopened c61 (plain board titles). "post" marks every rule a
+ * comm thread reads (`COMM_THEMES`), so two rules that share it need not be one rule.
  */
-const GENERIC = new Set(["board", "plan", "title", "note", "step", "goal", "todo", "thread", "job", "rule", "agent", "ci", "repo", "code"]);
+const GENERIC = new Set(["board", "plan", "title", "note", "step", "goal", "todo", "thread", "job", "rule", "agent", "ci", "repo", "code", "post"]);
 const FILLER = new Set(["like", "use", "one", "you", "his", "him", "he", "they", "them", "their", "then", "than", "so", "but", "if", "all", "any", "also"]);
 const keyWords = (words: readonly string[]): string[] => words.filter(word => !GENERIC.has(word));
 const shared = (a: readonly string[], b: readonly string[]): number => { const other = new Set(b); return a.filter(word => other.has(word)).length; };
@@ -157,6 +158,7 @@ export function applyCorrection(ledger: Ledger, call: CorrectionCall, chat: Chat
     const entry = ledger.corrections.find(item => item.id === call.fix.id);
     if (!entry) throw new Error(`No correction ${call.fix.id}`);
     if (call.fix.rule) entry.rule = call.fix.rule;
+    if (call.fix.theme) entry.theme = call.fix.theme;
     if (call.fix.enforcedBy) entry.enforcedBy = call.fix.enforcedBy;
     if (call.fix.ref && call.fix.ref !== entry.ref) {
       if (entry.ref.trim()) entry.pastRefs = [...(entry.pastRefs ?? []), { ref: entry.ref, until: at }];
@@ -244,26 +246,30 @@ const correctionId = (value: unknown, field: string): string => {
   return id;
 };
 /**
- * The tool's arguments: `id` with `mergeInto` folds that entry into another as a repeat; `id` alone marks a fix (rule, enforcedBy, ref, status,
- * handoff); else a new correction (words, rule, theme, ref, an optional enforcedBy that defaults to brief (c81), an optional handoff, and an
+ * The tool's arguments: `id` with `mergeInto` folds that entry into another as a repeat; `id` alone marks a fix (rule, theme, enforcedBy, ref,
+ * status, handoff); else a new correction (words, rule, theme, ref, an optional enforcedBy that defaults to brief (c81), an optional handoff, and an
  * optional `notRepeatOf`, ids or a comma-separated string of them). A fix that names enforcedBy or ref and no status sets the entry active: the
  * fix landed.
  */
 export function parseCorrectionCall(value: unknown): CorrectionCall {
   const input = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
   const handoff = input.handoff === undefined ? {} : { handoff: parseHandoff(input.handoff) };
+  const themeOf = (): string[] => {
+    const theme = themeTokens(Array.isArray(input.theme) ? input.theme.filter((word): word is string => typeof word === "string") : text(input.theme, "theme"));
+    if (!theme.length) throw new Error("theme needs key words");
+    return theme;
+  };
   if (input.id !== undefined) {
     const id = correctionId(input.id, "id");
     if (input.mergeInto !== undefined) return { kind: "merge", id, into: correctionId(input.mergeInto, "mergeInto"), ...(input.words === undefined ? {} : { words: text(input.words, "words") }) };
     const landed = input.enforcedBy !== undefined || input.ref !== undefined;
     const status = input.status !== undefined ? oneOf(input.status, CORRECTION_STATUSES, "status") : landed ? "active" : undefined;
-    if (!status && !landed && input.handoff === undefined && input.rule === undefined) throw new Error("a fix gives rule, enforcedBy, ref, status or handoff");
+    if (!status && !landed && input.handoff === undefined && input.rule === undefined && input.theme === undefined) throw new Error("a fix gives rule, theme, enforcedBy, ref, status or handoff");
     return { kind: "fix", fix: { id, ...(status ? { status } : {}), ...(input.rule === undefined ? {} : { rule: text(input.rule, "rule").replace(/\s+/g, " ") }),
-      ...(input.enforcedBy === undefined ? {} : { enforcedBy: oneOf(input.enforcedBy, ENFORCEMENTS, "enforcedBy") }),
+      ...(input.theme === undefined ? {} : { theme: themeOf() }), ...(input.enforcedBy === undefined ? {} : { enforcedBy: oneOf(input.enforcedBy, ENFORCEMENTS, "enforcedBy") }),
       ...(input.ref === undefined ? {} : { ref: text(input.ref, "ref") }), ...handoff } };
   }
-  const theme = themeTokens(Array.isArray(input.theme) ? input.theme.filter((word): word is string => typeof word === "string") : text(input.theme, "theme"));
-  if (!theme.length) throw new Error("theme needs key words");
+  const theme = themeOf();
   const notRepeatOf = (Array.isArray(input.notRepeatOf) ? input.notRepeatOf : typeof input.notRepeatOf === "string" ? input.notRepeatOf.split(",").filter(id => id.trim()) : [])
     .map(id => correctionId(id, "notRepeatOf"));
   return { kind: "add", input: { words: text(input.words, "words"), rule: text(input.rule, "rule").replace(/\s+/g, " "), theme,
@@ -280,12 +286,15 @@ export const AUTO_REFINE = "When this turn ends the service refines the global h
 export function correctionResult(outcome: CorrectionOutcome): string {
   const { entry } = outcome;
   switch (outcome.kind) {
-    case "added": return `Recorded ${entry.id}: ${entry.rule} (enforced by ${entry.enforcedBy}: ${entry.ref}). Every chat reads it from its next model call. ${AUTO_REFINE}` +
+    case "added": return `Recorded ${entry.id}: ${entry.rule} (enforced by ${entry.enforcedBy}: ${entry.ref}). Every chat reads it from its next model call. ` +
+      (forComm(entry) ? "Every comm thread, the thread that posts in a room, reads it too. "
+        : `A comm thread, the thread that posts in a room, does not: if the rule is about what agents write to the owner or when, call ${CORRECTION_TOOL} with id "${entry.id}" and its theme with the word post added. `) + AUTO_REFINE +
       (outcome.closest ? ` The closest earlier rule is ${outcome.closest.id} "${outcome.closest.rule}". If the owner repeated that rule, call ${CORRECTION_TOOL} ` +
         `with id "${entry.id}" and mergeInto "${outcome.closest.id}".` : "");
     case "known": return `Already recorded as ${entry.id}: ${entry.rule}. Nothing changed.`;
     case "fixed": return `Updated ${entry.id}: enforced by ${entry.enforcedBy} (${entry.ref}), ${entry.status}` +
-      `${entry.handoff ? `; steps on ${entry.handoff.topics.join(", ")}${entry.handoff.env ? ` in ${entry.handoff.env.join(" or ")}` : ""} go to ${entry.handoff.to}` : ""}.`;
+      `${entry.handoff ? `; steps on ${entry.handoff.topics.join(", ")}${entry.handoff.env ? ` in ${entry.handoff.env.join(" or ")}` : ""} go to ${entry.handoff.to}` : ""}` +
+      `${forComm(entry) ? "; comm threads read it" : ""}.`;
     case "repeat": return `Repeat of ${entry.id} "${entry.rule}", first given ${entry.at.slice(0, 10)} in ${entry.chat.name || entry.chat.id}; ` +
       `the owner has now repeated it ${entry.repeats.length} time${entry.repeats.length === 1 ? "" : "s"}, so ${entry.id} is reopened. ${AUTO_REFINE} ` +
       `The earlier fix (${entry.enforcedBy}: ${entry.ref}) did not hold. Make the smallest change that gets agents to follow the rule: first a ` +
@@ -401,14 +410,23 @@ export function jobLedgerPrompt(ledger: Ledger | null, brief: string = ""): stri
 }
 
 /**
- * The rules a sw factory comm thread reads as short lines: a job's rules plus the ones about how a reply to the owner reads and when it goes
- * out, since a comm thread writes in rooms and hands all other work to its work thread (pi-host `prime-prompt.ts` `commRoot`). On 11-21 the
- * chat's full block was 28k characters, about 10.5k tokens, and a pass over its 135 lines found 26 to 37 about rooms or owner-facing posts.
+ * The theme words of a rule on what an agent writes to the owner or when: a rule in force that carries one is in every comm thread's block.
+ * `correction_add` takes `post` for such a rule, and the ledger's older reply rules carry `reply`. Until 11-30 the block took a list of ids
+ * kept here, so a new rule about posts reached no comm thread until someone edited that list: c268 (dm_fable-auditor p19, a post names no
+ * check as if he knew it) was in 0 of 212 comm threads a day after he gave it, and c232, c233 and c234 never were.
  */
-export const COMM_RULES: ReadonlySet<string> = new Set([...JOB_RULES, "c97", "c104", "c117", "c132", "c135", "c137", "c138", "c159", "c207", "c210", "c224", "c268"]);
+export const COMM_THEMES: ReadonlySet<string> = new Set(["post", "reply"]);
+/** Whether a comm thread's block holds the rule's line: one of a job's rules, or a rule with a `COMM_THEMES` word. */
+export const forComm = (entry: Pick<Correction, "id" | "theme">): boolean => JOB_RULES.has(entry.id) || entry.theme.some(word => COMM_THEMES.has(word));
+/**
+ * The rules a sw factory comm thread reads as short lines: a job's rules plus the ones about how a reply to the owner reads and when it goes
+ * out (`forComm`), since a comm thread writes in rooms and hands all other work to its work thread (pi-host `prime-prompt.ts` `commRoot`).
+ * On 11-21 the chat's full block was 28k characters, about 10.5k tokens, and a pass over its 135 lines found 26 to 37 about rooms or
+ * owner-facing posts.
+ */
 export function commLedgerPrompt(ledger: Ledger | null): string {
   return [`[corrections] The owner's corrections that bind your posts and hand-overs, live from the ledger; every other correction holds too. ${OUTSIDE_ACTION_RULE} ${READ_RULE}`,
-    ...(ledger ? liveRules(ledger).filter(entry => COMM_RULES.has(entry.id)).map(shortLine) : [])].join("\n");
+    ...(ledger ? liveRules(ledger).filter(forComm).map(shortLine) : [])].join("\n");
 }
 
 /** A brief that asks for what model calls cost: a cost, price or spend word near a model, token or LLM word. */

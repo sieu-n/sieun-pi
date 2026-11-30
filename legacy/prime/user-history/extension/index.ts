@@ -251,7 +251,8 @@ export default function historyExtension(pi: ExtensionAPI): void {
       parameters: {
         type: "object",
         properties: {
-          words: { type: "string", description: "His words, verbatim." }, rule: { type: "string" }, theme: { type: "string" },
+          words: { type: "string", description: "His words, verbatim." }, rule: { type: "string" },
+          theme: { type: "string", description: "3 to 6 key words. Add the word post when the rule is about what an agent writes to the owner or when, so every comm thread reads it." },
           enforcedBy: { type: "string", enum: [...ENFORCEMENTS] }, ref: { type: "string" }, id: { type: "string" },
           status: { type: "string", enum: ["active", "retired"] }, handoff: { type: "object" }, notRepeatOf: { type: "string" }, mergeInto: { type: "string" },
         },

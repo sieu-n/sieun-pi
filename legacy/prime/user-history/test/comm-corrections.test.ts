@@ -1,20 +1,56 @@
 // On 11-30 the owner could not tell which check two posts in fable auditor's DM were about (dm_fable-auditor p19, c268). c268 was filed
 // at once, and 0 of 212 comm threads got its line, because a comm thread's block took only a fixed list of ids that nobody had added it
-// to, while 74 of 102 work threads held it. A comm thread is the thread that posts.
+// to, while 74 of 102 work threads held it. A comm thread is the thread that posts, so its block now takes every rule in force whose theme
+// says it is about posts, and the tool's answer says whether comm threads read a rule.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commLedgerPrompt, type Correction, type Ledger } from "../src/chat-corrections.ts";
+import { applyCorrection, COMM_THEMES, commLedgerPrompt, correctionResult, JOB_RULES, parseCorrectionCall, type Correction, type Ledger } from "../src/chat-corrections.ts";
 
+const AT = "2026-11-29T19:50:00.000Z";
+const CHAT = { id: "chat", name: "chat" };
 const rule = (id: string, text: string, theme: string[] = [], status: Correction["status"] = "active"): Correction =>
-  ({ id, at: "2026-11-29T19:50:00.000Z", chat: { id: "chat", name: "chat" }, words: text, rule: text, enforcedBy: "brief", ref: "brief", status, theme, repeats: [] });
+  ({ id, at: AT, chat: CHAT, words: text, rule: text, enforcedBy: "brief", ref: "brief", status, theme, repeats: [] });
+const ids = (ledger: Ledger): string[] => commLedgerPrompt(ledger).split("\n").slice(1).map(line => line.split(" ")[1]!).sort();
 
-test("a comm thread's corrections block holds c268, the rule on naming a check in a post", () => {
+test("a comm thread's block holds every rule in force whose theme says it is about posts, whatever its id", () => {
   const ledger: Ledger = { corrections: [
-    rule("c37", "Nothing goes out without his ok."),
-    rule("c200", "A crawler rule no comm thread needs.", ["crawler"]),
+    rule("c200", "A crawler rule no comm thread needs.", ["crawler", "proxy"]),
+    rule("c84", "A clean-room check runs with no agent stepping in.", ["clean", "room", "verify"]),
     rule("c268", "A post to the owner never names a check, duty or metric as if he knows it.", ["post"]),
+    rule("c233", "A reply with more than one point never runs as one paragraph.", ["reply"]),
+    rule("c999", "A rule about posts filed next year.", ["room", "post", "shape"]),
+    rule("c998", "A retired rule about posts.", ["post"], "retired"),
+    rule("c997", "A reopened rule about posts.", ["post", "length"], "reopened"),
   ] };
-  const lines = commLedgerPrompt(ledger).split("\n");
-  assert.match(lines[0]!, /^\[corrections\] The owner's corrections that bind your posts and hand-overs/);
-  assert.deepEqual(lines.slice(1).sort(), ["- c268 A post to the owner never names a check, duty or metric as if he knows it.", "- c37 Nothing goes out without his ok."]);
+  assert.deepEqual(ids(ledger), ["c233", "c268", "c997", "c999"]);
+  for (const word of COMM_THEMES) assert.deepEqual(ids({ corrections: [rule("c500", "Some rule.", ["other", word])] }), ["c500"], `theme word ${word}`);
+  assert.match(commLedgerPrompt(ledger).split("\n")[0]!, /^\[corrections\] The owner's corrections that bind your posts and hand-overs/);
+});
+
+test("a comm thread's block holds each of a job's rules, with or without a post theme", () => {
+  const ledger: Ledger = { corrections: [...JOB_RULES].map(id => rule(id, `Rule ${id}.`, ["vendor"])) };
+  assert.deepEqual(ids(ledger), [...JOB_RULES].sort());
+});
+
+test("the tool's answer to a new rule says whether comm threads read it, and a fix call with a theme puts it into their block", () => {
+  const ledger: Ledger = { corrections: [] };
+  const add = (theme: string) => applyCorrection(ledger, parseCorrectionCall({ words: `words ${theme}`, rule: `Rule ${theme}.`, theme, ref: "brief" }), CHAT, AT);
+  const post = add("post check names");
+  assert.match(correctionResult(post), /Every comm thread, the thread that posts in a room, reads it too\./);
+  const other = add("sweep sensitivity important");
+  assert.match(correctionResult(other), new RegExp(`A comm thread, the thread that posts in a room, does not: .* call correction_add with id "${other.entry.id}" and its theme with the word post added\\.`));
+  assert.deepEqual(ids(ledger), [post.entry.id]);
+
+  const fixed = applyCorrection(ledger, parseCorrectionCall({ id: other.entry.id, theme: "sweep sensitivity important post" }), CHAT, AT);
+  assert.deepEqual(fixed.entry.theme, ["sweep", "sensitivity", "important", "post"]);
+  assert.equal(fixed.entry.status, "active", "a theme change leaves the status as it was");
+  assert.match(correctionResult(fixed), /; comm threads read it\.$/);
+  assert.deepEqual(ids(ledger), [post.entry.id, other.entry.id].sort());
+  assert.throws(() => parseCorrectionCall({ id: other.entry.id, theme: "the of" }), /theme needs key words/);
+});
+
+test("two rules that share only the word post and one more word are two rules, not a repeat", () => {
+  const ledger: Ledger = { corrections: [rule("c224", "In a room, reply to a request within about a minute.", ["room", "acknowledge", "post"])] };
+  const outcome = applyCorrection(ledger, parseCorrectionCall({ words: "no tables in a room post", rule: "A room post holds no table.", theme: "room post", ref: "brief" }), CHAT, AT);
+  assert.equal(outcome.kind, "added");
 });
