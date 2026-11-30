@@ -269,6 +269,13 @@ export class Search {
 
   async run(params: SearchParams, split?: SearchSplit): Promise<SearchResult> {
     const started = performance.now();
+    // Where `prep` went, part by part: on 11-29 one first search in five spent 10 to 30 ms there against 0.5 ms for the keystrokes after it.
+    let lapAt = started;
+    const lap = (key: string): void => {
+      const now = performance.now();
+      if (split) split[key] = now - lapAt;
+      lapAt = now;
+    };
     const query = parseQuery(params);
     const words = terms(query.q);
     const has = parseHas(query.has);
@@ -300,12 +307,16 @@ export class Search {
         return undefined;
       }
     }).map(value => this.resolveFrom(value));
+    lap("pParse");
     const tests = this.testSends();
     const testOf = new Map(tests.map(t => [`${t.thread}:${t.entry}`, t]));
+    lap("pTests");
     const scope = !inChannel && inId ? parseConversationId(this.threads.conversationOf(inId)) : undefined;
     const rooms = this.listedRooms();
+    lap("pRooms");
     const rootChats = this.rootChats();
     const entryWhere = Search.entryPlaces(places, rootChats);
+    lap("pRoots");
     const groupRows = inChannel ? [inChannel] : undefined;
     const channels = groupRows ? groupRows.filter(row => row.kind === "channel").map(row => row.id) : rooms.channels;
     const solos = groupRows ? groupRows.filter(row => row.kind === "solo").map(row => row.id) : rooms.solos;
@@ -342,6 +353,7 @@ export class Search {
       ));
     }
 
+    lap("pWhere");
     const asked = performance.now();
     if (split) split.prep = asked - started;
     const mine: EngineAnswer = parts.length ? await this.engine.search(words.length ? query.q : "", or(...parts), { sort, limit: offset + limit, since }, split) : { docs: [], total: 0 };
