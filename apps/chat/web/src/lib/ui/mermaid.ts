@@ -55,6 +55,36 @@ function themeVariables(dark: boolean): Record<string, string | boolean> {
   };
 }
 
+/** What a dynamic import that did not download rejects with, as Chrome, Firefox and WebKit word it. */
+const FETCH_FAILED = /dynamically imported module|Importing a module script failed/i;
+export const isFetchFailure = (e: unknown): boolean => e instanceof Error && FETCH_FAILED.test(e.message);
+
+/** Mermaid's code did not download, on the second try either, so nothing says the source is wrong. */
+export class DiagramLoadError extends Error {
+  constructor() {
+    super("Its drawing code did not download. Reload the page to try again.");
+  }
+}
+
+/**
+ * Runs `draw`, and once more when it failed because code did not download; a second such failure is a DiagramLoadError. `forget` drops
+ * what the caller kept of the failed download. Mermaid's code comes in chunks the page fetches at the first diagram, and that fetch failed
+ * in two spec runs at a box load near 300 on 11-30: the block said the diagram "did not parse", and `api` kept the failed import, so no
+ * later diagram of the page drew. A second import of the same chunk fetched it again in WebKit 27.2 and Chromium 156 and failed with no
+ * request in Chrome 155, which keeps a failed import for the page's life, so there only a reload helps, as the error says.
+ */
+export async function withFetchRetry<T>(draw: () => Promise<T>, forget: () => void): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await draw();
+    } catch (e) {
+      if (!isFetchFailure(e)) throw e;
+      forget();
+      if (tries === 2) throw new DiagramLoadError();
+    }
+  }
+}
+
 async function load(): Promise<MermaidApi> {
   api ??= import("mermaid").then((m) => m.default);
   const mermaid = await api;
@@ -90,7 +120,7 @@ export function readable(svg: string): string {
  * to the diagram's height. The box here is fixed and 0 px tall, so the page never grows.
  */
 export function drawMermaid(source: string): Promise<string> {
-  const run = queue.then(async () => {
+  const draw = async () => {
     const mermaid = await load();
     await mermaid.parse(source);
     const id = `mmd-${++seq}`;
@@ -104,7 +134,8 @@ export function drawMermaid(source: string): Promise<string> {
     } finally {
       stage.remove();
     }
-  });
+  };
+  const run = queue.then(() => withFetchRetry(draw, () => (api = null)));
   queue = run.catch(() => undefined);
   return run;
 }

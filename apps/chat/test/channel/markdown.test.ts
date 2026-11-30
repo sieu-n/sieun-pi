@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CODE_FOLD_LINES, columnClass, previewLinks, renderInline, renderMarkdown, sizedImage, wikiLinkPath, withAuthor } from "../../web/src/lib/ui/markdown.ts";
-import { readable } from "../../web/src/lib/ui/mermaid.ts";
+import { DiagramLoadError, isFetchFailure, readable, withFetchRetry } from "../../web/src/lib/ui/mermaid.ts";
 
 const board = { chatId: "vent", titles: new Map([["p2", "Watch the week"]]) };
 
@@ -242,4 +242,38 @@ test("previewLinks lists each linked wiki page once, with no images and no other
 test("a chat post keeps an agent's bold as text, and the owner's own post draws his bold", () => {
   assert.doesNotMatch(renderMarkdown("**Status:** shipped", { plain: true }), /<strong>/);
   assert.match(renderMarkdown("**ship it** today", { plain: true, bold: true }), /<strong>ship it<\/strong> today/);
+});
+
+test("a dynamic import that did not download reads as a fetch failure in each engine's words, and a parse error does not", () => {
+  for (const message of [
+    "Failed to fetch dynamically imported module: http://127.0.0.1:35593/assets/mermaid.core-RUcgBw9W.js",
+    "error loading dynamically imported module: http://127.0.0.1:5184/assets/flowDiagram-abc.js",
+    "Importing a module script failed.",
+  ]) assert.equal(isFetchFailure(new TypeError(message)), true, message);
+  assert.equal(isFetchFailure(new Error("Parse error on line 2:\n...a --> [unclosed")), false);
+  assert.equal(isFetchFailure("Failed to fetch dynamically imported module"), false, "only an Error");
+  assert.equal(new DiagramLoadError().message, "Its drawing code did not download. Reload the page to try again.");
+});
+
+test("a draw whose code did not download runs once more, a second such failure is a load error, and a parse error is not tried again", async () => {
+  const failed = () => new TypeError("Failed to fetch dynamically imported module: http://127.0.0.1:5184/assets/mermaid.core-RUcgBw9W.js");
+  const runs = (outcomes: (string | Error)[]) => {
+    const log = { draws: 0, forgot: 0 };
+    const draw = async () => {
+      const next = outcomes[log.draws++]!;
+      if (next instanceof Error) throw next;
+      return next;
+    };
+    return { log, result: withFetchRetry(draw, () => void log.forgot++) };
+  };
+  const second = runs([failed(), "<svg/>"]);
+  assert.equal(await second.result, "<svg/>");
+  assert.deepEqual(second.log, { draws: 2, forgot: 1 }, "the kept import is dropped before the second try");
+  const never = runs([failed(), failed(), "<svg/>"]);
+  await assert.rejects(never.result, DiagramLoadError);
+  assert.deepEqual(never.log, { draws: 2, forgot: 2 }, "no third try");
+  const parse = runs([new Error("Parse error on line 2:"), "<svg/>"]);
+  await assert.rejects(parse.result, /Parse error on line 2/);
+  assert.deepEqual(parse.log, { draws: 1, forgot: 0 });
+  assert.deepEqual(runs(["<svg/>"]).log.forgot, 0);
 });

@@ -1,11 +1,14 @@
 <script lang="ts">
-  import { drawMermaid } from "./mermaid";
+  import { DiagramLoadError, drawMermaid } from "./mermaid";
   import LoadingText from "./LoadingText.svelte";
 
   type Props = {
     source: string;
-    /** The source does not parse or draw. Without it the view shows the error and the source itself. */
-    onerror?: (message: string) => void;
+    /**
+     * The source does not parse or draw (`parse`), or mermaid's code did not download (`load`). Without it the view shows the error and the
+     * source itself.
+     */
+    onerror?: (message: string, kind: "parse" | "load") => void;
   };
   let { source, onerror }: Props = $props();
 
@@ -33,7 +36,7 @@
       (e: unknown) => {
         if (!live) return;
         error = firstLine(e);
-        onerror?.(error);
+        onerror?.(error, e instanceof DiagramLoadError ? "load" : "parse");
       },
     );
     return () => {

@@ -25,12 +25,15 @@
   let lightbox = $state<{ src: string; alt: string; svg?: string } | null>(null);
   const html = $derived(inline ? renderInline(text, context) : renderMarkdown(text, context));
 
-  /** A diagram that does not parse falls back to its code block, with mermaid's first error line above it. */
-  function showSource(block: HTMLElement, message: string) {
+  /**
+   * A diagram that does not parse falls back to its code block, with mermaid's first error line above it. One whose drawing code did not
+   * download falls back the same way and says that, since its source may be fine.
+   */
+  function showSource(block: HTMLElement, message: string, kind: "parse" | "load") {
     block.classList.add("diagram-failed");
     const note = block.querySelector<HTMLElement>(".diagram-error");
     if (note) {
-      note.textContent = `This diagram did not parse, so here is its source. ${message}`;
+      note.textContent = `This diagram did not ${kind}, so here is its source. ${message}`;
       note.hidden = false;
     }
     const pre = block.querySelector("pre");
@@ -56,7 +59,7 @@
       slots.push(slot);
       cancels.push(
         whenVisible(slot, () => {
-          mounted.push(mount(Mermaid, { target: slot, props: { source, onerror: (message: string) => showSource(block, message) } }));
+          mounted.push(mount(Mermaid, { target: slot, props: { source, onerror: (message: string, kind: "parse" | "load") => showSource(block, message, kind) } }));
         }),
       );
     }
