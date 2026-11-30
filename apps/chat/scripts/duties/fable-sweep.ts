@@ -44,14 +44,15 @@
  * boards, duty runs, jobs and thread files for exactly this, so the judging job reads one file and posts.
  *
  * An item is fresh when it is new since the last sweep or was last raised 24 h ago or more, so a problem that stays shows once a day (the
- * daily cadence c66 gives a duty) and not on every 3-hourly run. A sweep that finds things is the duty working, so the headline counts
- * findings nobody has passed on yet, never the findings themselves (c67).
+ * daily cadence c66 gives a duty) and not on every 3-hourly run. A sweep that finds things is the duty working, so the headline reads
+ * whether a report for his DM went unposted, never the findings themselves (c67).
  *
  * Lights:
- *   "last sweep's findings not passed on", the headline, target at most 0. Each sweep checks the sweep before it (`reportState`): its
- *     fresh count stands while the agent's DM holds no post of the agent's after it, unless the job that got its lights ended and sent no
- *     report, which is its answer that nothing was worth a post. The light is amber while that job still works. The fresh items of a
- *     sweep that was not passed on are fresh again in this one, so they are in the items file the job reads now.
+ *   "last sweep's report for his DM with no post", the headline, target at most 0 reports. Each sweep checks the sweep before it
+ *     (`reportState`): red, 1 report, when that sweep's job sent a report, which is the post for his DM, and the agent's DM holds no
+ *     post of the agent's after it. Green when the job sent none or "nothing to report", since nothing met his bar (c241), and when
+ *     the post is there. Amber while that job has sent nothing and still works, and "not measured" when what it sent could not be read.
+ *     The fresh items of a sweep that reads red or amber are fresh again in this one, so they are in the items file the job reads now.
  *   "minutes since the sweep before", target at most 195, the 180 min schedule plus 15 min.
  * This sweep's fresh count is no light: it is what the sweep found, which the agent does not control, and it has no target (c67). It is
  * the first number of the output's `summary` and `counts.items_fresh`, which the job reads.
@@ -463,21 +464,30 @@ export function unraised(state: SweepState): SweepState {
   return { ...state, raised: Object.fromEntries(Object.entries(state.raised ?? {}).filter(([sig]) => !sigs.has(sig))) };
 }
 
+/** A sweep job's answer that nothing met the owner's bar, the words its how-to gives for it. */
+const NOTHING_TO_REPORT = /^nothing to report\.?$/i;
+
 /**
- * Whether the sweep before this one passed its findings on. "posted": the agent's DM holds a post of the agent's after `since`. "nothing":
- * the job that got its lights ended and sent no report, which is its answer that nothing was worth a post. "waiting": that job still
- * works, sleeps or sits on a box that is away, and has sent no report, so a DM post after `since` is not this sweep's. "unposted": the
- * job's report reached the work thread and no DM post followed, the job failed, or the sweep has no job. On 11-30 the 07:34 KST sweep
- * read the 04:34 KST sweep as posted and its 22 items as raised, from the agent's 04:51 KST reply to the owner in the DM, while that
- * sweep's job had waited for a model account since 04:34 KST with no turn.
+ * Whether the sweep before this one passed its findings on. The sweep job's report is the post for the owner's DM, and it sends none, or
+ * "nothing to report", when no item meets his bar (c241), so `said`, what the job sent after `since`, says whether an item was at his bar.
+ * "nothing": the job sent no report or "nothing to report", so no post is owed, whatever the DM holds. "posted": the job sent a report
+ * and the agent's DM holds a post of the agent's after `since`. "unposted": the job sent a report and no DM post followed, the job
+ * failed, or the sweep has no job. "waiting": the job has sent nothing yet and still works, sleeps or sits on a box that is away.
+ * "unread": what the job sent could not be read (`said` is absent).
+ * On 11-30 the 04:34 KST sweep read red, 2 findings not passed on, while the 01:34 KST job had answered "nothing to report": the server
+ * marks a job `reported` once its first turn settles, whatever it said, and this function read that mark as a report with no post. The
+ * 07:34 KST sweep then read the 04:34 KST sweep as posted from the agent's 04:51 KST reply to the owner in the DM, while that sweep's
+ * job had waited for a model account with no turn.
  */
-export function reportState(input: { dm: readonly Post[]; agent: string; since: number; job?: { status?: string; reported?: boolean } }): "posted" | "nothing" | "waiting" | "unposted" {
+export function reportState(input: { dm: readonly Post[]; agent: string; since: number; job?: { status?: string; said?: readonly string[] } }): "posted" | "nothing" | "waiting" | "unposted" | "unread" {
   const { job } = input;
-  const live = job !== undefined && (job.status === "working" || job.status === "sleeping" || onAwayBox(job.status));
-  if (live && !job.reported) return "waiting";
-  if (input.dm.some(post => post.author.id === input.agent && post.at > input.since)) return "posted";
-  if (!job || job.reported || job.status === "failed") return "unposted";
-  return "nothing";
+  if (!job || job.status === "failed") return "unposted";
+  if (!job.said) return "unread";
+  if (job.said.some(text => text.trim() && !NOTHING_TO_REPORT.test(text.trim()))) {
+    return input.dm.some(post => post.author.id === input.agent && post.at > input.since) ? "posted" : "unposted";
+  }
+  const live = job.status === "working" || job.status === "sleeping" || onAwayBox(job.status);
+  return live && !job.said.length ? "waiting" : "nothing";
 }
 
 /**
@@ -599,10 +609,13 @@ if (isMain(import.meta.url)) {
     const dm = await get<{ items: Post[] }>(server, `/api/c/${self.room}/items?limit=20`);
     const job = previous?.job;
     const status = job && jobs.find(each => each.id === job.id)?.status;
-    report = reportState({ dm: dm.items, agent: self.id, since: last.at, ...(job ? { job: { ...(status ? { status } : {}), ...(job.reported ? { reported: true } : {}) } } : {}) });
+    // What the job sent for that sweep: its finished turns from after the sweep. A read that fails leaves `said` out.
+    const turns = job && await get<{ items: { kind: string; at?: number; live?: boolean; text?: string; sent?: string[] }[] }>(server, `/api/c/${job.id}/items?limit=50`).catch(() => undefined);
+    const said = turns && sentBy(turns.items.filter(item => (item.at ?? 0) > last.at));
+    report = reportState({ dm: dm.items, agent: self.id, since: last.at, ...(job ? { job: { ...(status ? { status } : {}), ...(said ? { said } : {}) } } : {}) });
   }
   // A peek judges the last sweep's own items, and a sweep after one that was not passed on lists that sweep's items again.
-  const { fresh, next } = worthALook(items, values.peek || report === "unposted" || report === "waiting" ? unraised(state) : state, now);
+  const { fresh, next } = worthALook(items, values.peek || report === "unposted" || report === "waiting" || report === "unread" ? unraised(state) : state, now);
   const freshSigs = new Set(fresh.map(item => item.sig));
   const stamp = new Date(now).toISOString().slice(0, 19).replace(/[-T:]/g, "");
   const itemsFile = process.env.OUTPUT_FILE ? process.env.OUTPUT_FILE.replace(/\.json$/, "") + ".items.md" : join(homedir(), "work/fable-sweep", `${stamp}.items.md`);
@@ -616,14 +629,12 @@ if (isMain(import.meta.url)) {
     "are red duties whose job still works on them. Links open on :5184.", ...sections].join("\n\n") + "\n");
 
   const counts = (list: readonly Item[]) => KINDS.map(kind => [kind, list.filter(item => item.kind === kind).length] as const).filter(([, n]) => n);
-  const unpostedLabel = "last sweep's findings not passed on";
+  const unpostedLabel = "last sweep's report for his DM with no post";
   const newest = lastRuns[0];
-  const some = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
-  const unposted = report === "unposted" ? last!.fresh : 0;
   const lights: Light[] = [
-    report === "waiting"
-      ? { label: unpostedLabel, value: `${some(last!.fresh, "finding")}, its job still works`, target: "at most 0 findings", color: "amber" }
-      : { ...light(unpostedLabel, unposted, "<=", 0, " findings"), value: some(unposted, "finding") },
+    report === "waiting" ? { label: unpostedLabel, value: "its job has sent nothing yet", target: "at most 0 reports", color: "amber" }
+      : report === "unread" ? light(unpostedLabel, undefined, "<=", 0, " reports")
+      : { ...light(unpostedLabel, report === "unposted" ? 1 : 0, "<=", 0, " reports"), value: report === "unposted" ? "1 report" : "0 reports" },
     ...newest ? [light("minutes since the sweep before", Math.round((now - newest.at) / MIN), "<=", 195, " min")] : [],
   ];
   const output = {

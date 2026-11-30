@@ -201,21 +201,31 @@ test("a sweep after one that was not passed on lists that sweep's items as fresh
   assert.deepEqual(unraised({ raised: { a: 1 } }).raised, { a: 1 }, "a state with no last sweep changes nothing");
 });
 
-test("the last sweep's findings are passed on once the DM has the agent's post, or its job ended and sent no report", () => {
+test("the last sweep is red only when its job sent a report for his DM and no post followed", () => {
   const since = now - 180 * MIN;
   const auditor = { id: "ag_fable-auditor", kind: "chat" };
-  const state = (dm: Post[], job?: { status?: string; reported?: boolean }) => reportState({ dm, agent: auditor.id, since, ...(job ? { job } : {}) });
-  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "idle", reported: true }), "posted");
-  assert.equal(state([reply("p1", 200, { author: auditor })], { status: "idle", reported: true }), "unposted", "a post before the sweep is an older sweep's, and the report reached no DM post");
-  assert.equal(state([post("p2", 10)], { status: "idle" }), "nothing", "the job ended and sent nothing: nothing was worth a post");
-  assert.equal(state([], {}), "nothing", "a job the list no longer holds has ended");
-  assert.equal(state([], { status: "working" }), "waiting");
-  assert.equal(state([], { status: "sleeping" }), "waiting");
-  assert.equal(state([], { status: "away" }), "waiting");
-  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "sleeping" }), "waiting", "a DM post while the sweep's job has sent no report is another post, such as a reply to the owner (11-30 07:34 KST)");
-  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "working", reported: true }), "posted", "the job reported, its post is in the DM, and it works on");
-  assert.equal(state([], { status: "failed" }), "unposted");
+  const state = (dm: Post[], job?: { status?: string; said?: string[] }) => reportState({ dm, agent: auditor.id, since, ...(job ? { job } : {}) });
+  const atBar = ["A paying customer gets 500 on every search since 02:10."];
+  assert.equal(state([], { status: "idle", said: atBar }), "unposted", "an item at his bar and no post");
+  assert.equal(state([reply("p1", 200, { author: auditor })], { status: "idle", said: atBar }), "unposted", "a post before the sweep is an older sweep's");
+  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "idle", said: atBar }), "posted");
+  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "working", said: atBar }), "posted", "the job reported, its post is in the DM, and it works on");
+  assert.equal(state([], { status: "failed", said: [] }), "unposted");
   assert.equal(state([]), "unposted", "a sweep that started no job passed nothing on");
+});
+
+test("a sweep whose job reported nothing at his bar owes no DM post", () => {
+  const since = now - 180 * MIN;
+  const auditor = { id: "ag_fable-auditor", kind: "chat" };
+  const state = (dm: Post[], job?: { status?: string; said?: string[] }) => reportState({ dm, agent: auditor.id, since, ...(job ? { job } : {}) });
+  assert.equal(state([], { status: "idle", said: ["nothing to report"] }), "nothing", "the 01:34 KST job of 11-30, which the 04:34 KST sweep read red");
+  assert.equal(state([], { status: "idle", said: ["Nothing to report."] }), "nothing");
+  assert.equal(state([post("p2", 10)], { status: "idle", said: [] }), "nothing", "the job ended and sent nothing");
+  assert.equal(state([], { said: [] }), "nothing", "a job the list no longer holds has ended");
+  assert.equal(state([], { status: "sleeping", said: ["nothing to report"] }), "nothing", "it answered, and now holds the next sweep's lights");
+  for (const status of ["working", "sleeping", "away"]) assert.equal(state([], { status, said: [] }), "waiting");
+  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "sleeping", said: [] }), "waiting", "a DM post while the sweep's job has sent nothing is another post, such as a reply to the owner (11-30 07:34 KST)");
+  assert.equal(state([], { status: "idle" }), "unread", "what the job sent could not be read");
 });
 
 test("what a job sent is the send_message texts of its finished turns, and the answer of a turn before its first send_message", () => {
@@ -503,12 +513,14 @@ test("a sweep reads whether the sweep before it reached the DM, lists red duties
       return JSON.parse(readFileSync(out, "utf8")) as { lights: Light[]; itemsFile: string; summary: string; lastSweep?: { fresh: number; report: string }; counts: Record<string, number>; read: Record<string, number>; items: (Item & { fresh: boolean })[] };
     };
 
-    // The last sweep's report is in the DM: the headline is green, and only what is new or a day old is fresh.
+    // The last sweep's job sent a report and the DM holds the post: the headline is green, and only what is new or a day old is fresh.
+    const said = (...sent: string[]) => ({ items: [{ kind: "message", at: sweepAt - 400, text: "the brief" }, { kind: "turn", at: sweepAt + 30 * MIN, text: "", sent }] });
+    routes["/api/c/j-sweep/items"] = said("2 things");
     writeFileSync(stateFile, JSON.stringify(lastSweep));
     const posted = await sweep();
     assert.deepEqual(Object.keys(posted).slice(0, 2), ["lights", "itemsFile"], "the lights come first, then the file the job reads");
     assert.deepEqual(parseLights(posted).map(each => [each.label, each.value, each.color]), [
-      ["last sweep's findings not passed on", "0 findings", "green"], ["minutes since the sweep before", "180 min", "green"],
+      ["last sweep's report for his DM with no post", "0 reports", "green"], ["minutes since the sweep before", "180 min", "green"],
     ]);
     assert.equal(posted.lastSweep?.report, "posted");
     assert.deepEqual(posted.items.map(i => [i.sig, i.fresh, i.passedOn]).sort(), [
@@ -527,20 +539,35 @@ test("a sweep reads whether the sweep before it reached the DM, lists red duties
     const kept = JSON.parse(readFileSync(stateFile, "utf8")) as typeof lastSweep;
     assert.deepEqual([kept.lastRun.fresh, kept.lastRun.sigs], [1, ["duty:ag_seo/d1"]]);
 
-    // The same sweep with no DM post after the last one: its report reached the work thread only, so its 2 items stand and are fresh again.
+    // An item at his bar and no post: the job's report reached the work thread only, so the headline is red and its 2 items are fresh again.
     writeFileSync(stateFile, JSON.stringify(lastSweep));
     routes["/api/c/dm_fable-auditor/items"] = { items: [] };
     const unposted = await sweep();
-    assert.deepEqual([unposted.lights[0]!.value, unposted.lights[0]!.color, unposted.counts.items_fresh], ["2 findings", "red", 3]);
+    assert.deepEqual([unposted.lights[0]!.value, unposted.lights[0]!.color, unposted.counts.items_fresh], ["1 report", "red", 3]);
     assert.equal(unposted.lastSweep?.report, "unposted");
     assert.deepEqual(unposted.items.filter(i => i.fresh).map(i => i.sig).sort(), ["duty:ag_crawler-guy/d2", "duty:ag_seo/d1", "duty:ag_seo/d2"]);
 
-    // While the job of the last sweep still works the headline is amber, and a peek writes no state.
+    // The job reported with nothing at his bar and the DM holds no post: green, and the last sweep's items stay raised (c241).
+    for (const sent of [["nothing to report"], []]) {
+      routes["/api/c/j-sweep/items"] = said(...sent);
+      writeFileSync(stateFile, JSON.stringify(lastSweep));
+      const quiet = await sweep();
+      assert.deepEqual([quiet.lights[0]!.value, quiet.lights[0]!.color, quiet.lastSweep?.report, quiet.counts.items_fresh], ["0 reports", "green", "nothing", 1]);
+    }
+
+    // What the job sent cannot be read: not measured, never green.
+    delete routes["/api/c/j-sweep/items"];
+    writeFileSync(stateFile, JSON.stringify(lastSweep));
+    const unread = await sweep();
+    assert.deepEqual([unread.lights[0]!.value, unread.lights[0]!.color, unread.lastSweep?.report], ["not measured", "amber", "unread"]);
+
+    // While the job of the last sweep has sent nothing and still works the headline is amber, and a peek writes no state.
+    routes["/api/c/j-sweep/items"] = { items: [{ kind: "message", at: sweepAt - 400, text: "the brief" }] };
     writeFileSync(stateFile, JSON.stringify(lastSweep));
     (routes["/api/jobs"] as unknown[]).push({ id: "j-sweep", name: "Everything at a glance duty", status: "working", thread: "j-sweep", conversation: 1, createdAt: sweepAt });
     writeFileSync(lastRuns, JSON.stringify([dutyRun(0, { at: sweepAt - 400, job: { id: "j-sweep", name: "Everything at a glance duty" } })]));
     const waiting = await sweep();
-    assert.deepEqual(waiting.lights[0], { label: "last sweep's findings not passed on", value: "2 findings, its job still works", target: "at most 0 findings", color: "amber" });
+    assert.deepEqual(waiting.lights[0], { label: "last sweep's report for his DM with no post", value: "its job has sent nothing yet", target: "at most 0 reports", color: "amber" });
     writeFileSync(stateFile, JSON.stringify(lastSweep));
     const peek = await sweep(["--peek"]);
     assert.deepEqual(peek.items.filter(i => i.fresh).map(i => i.sig).sort(), ["duty:ag_crawler-guy/d2", "duty:ag_seo/d1", "duty:ag_seo/d2"], "a peek judges the last sweep's own items");
