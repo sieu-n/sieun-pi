@@ -80,16 +80,22 @@ export function rootRetrying(rows: Pick<AgentRows, "row" | "tree">): string | un
 }
 
 /**
- * An agent works while its work thread, any conversation in it, or any of its root job threads runs. A comm thread's turn does not count,
+ * An agent works while its work thread, any job conversation in it, or any of its root job threads runs. A comm thread's turn does not count,
  * so the Work pill stays off while it answers; only the DM's own status counts it (rooms.ts). A failed work thread reads failed ahead of a
  * running job: on 11-23 agent factory read working all day while 11 of its own turns failed. Each run reads through `statusOf` with its
  * own thread's box, so an agent on an away box still works while a root job thread of its runs on a linked box, and reads away when
  * every run of its sits on the away box.
+ *
+ * The work thread's own conversation counts through the row alone, the status pi-host's status event gives the page. Its tree node says
+ * running from the run's start to its end, also while the run waits for a working slot or an account and the row says sleeping. With
+ * that node counted the page showed Waiting from the event, Working from the next card and Waiting again: 63 such cards in 952 s on
+ * live on 11-30, Vent's for 26.5 s, and at 6 of 6 of VP of GTM's the row said sleeping and only the root node ran
+ * (~/work/p445-agents-reds/flips/README.md).
  */
 export function agentStatus(rows: AgentRows): RunStatus {
   const row = rows.row;
   if (row?.status === "failed") return "failed";
-  const running = [...(row && (row.status === "running" || rows.tree.some(n => n.status === "running")) ? [row] : []), ...rows.jobs.filter(j => j.status === "running")];
+  const running = [...(row && (row.status === "running" || rows.tree.some(n => n.parent !== null && n.status === "running")) ? [row] : []), ...rows.jobs.filter(j => j.status === "running")];
   if (running.some(r => statusOf("running", rows.away?.(r) ?? false) === "working")) return "working";
   return running.length ? "away" : rowStatus(rows, row);
 }
