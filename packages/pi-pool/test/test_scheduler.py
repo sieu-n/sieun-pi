@@ -1098,7 +1098,7 @@ class NoModelRoom(unittest.TestCase):
         self.assertAlmostEqual(raised.slot_at, NOW + 3600, delta=CFG["admit_slot_sec"])
         rec = state["sessions"][self.TREE.key]
         self.assertEqual(rec["wait"][self.CODEX]["account"], "pro")
-        self.assertEqual(rec["models"][self.CODEX], {self.TREE.active_id: {"model": self.MODEL, "at": NOW}})
+        self.assertEqual(rec["models"][self.CODEX], {self.TREE.active_id: {"model": self.MODEL, "at": NOW, "seen": NOW}})
         self.assertEqual(registry.session_models(state, self.TREE, self.CODEX, CFG, NOW + CFG["pin_ttl_sec"] - 1), [self.MODEL])
 
     def test_fail_ends_the_turn_and_names_each_account(self):

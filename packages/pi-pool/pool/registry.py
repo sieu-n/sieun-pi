@@ -125,15 +125,47 @@ def tree_records(state, key):
     return recs
 
 
+def model_seen(entry):
+    """When a model entry's session last showed it ran: the last request that named it (`seen`), else its record time."""
+    return entry.get("seen") or entry.get("at") or 0
+
+
+def model_live(entry, cfg, now):
+    """Whether a model entry's session still runs. An entry with a worker pid lives while the worker does. An entry the
+    durable provider's requests keep (`seen`, vending.note_model) lives while its session asked within
+    active_session_sec, the window a vend counts as running. Any other entry lives until pin_ttl_sec."""
+    if entry.get("pid") is not None:
+        return pid_alive(entry["pid"])
+    if "seen" in entry:
+        return now - entry["seen"] <= cfg["active_session_sec"]
+    return True
+
+
+def prune_models(rec, cfg, now):
+    """Drop a record's model entries older than pin_ttl_sec. Returns whether anything changed."""
+    changed = False
+    models = rec.get("models") or {}
+    for provider in list(models):
+        entries = models[provider] or {}
+        for source in [s for s, e in entries.items() if now - model_seen(e) > cfg["pin_ttl_sec"]]:
+            del entries[source]
+            changed = True
+        if not entries:
+            del models[provider]
+            changed = True
+    return changed
+
+
 def session_models(state, key, provider, cfg, now):
-    """The models the sessions of one tree last selected on this provider, as
-    the /account extension recorded them (`pi-pool model`). An entry whose worker
-    process is gone no longer counts: its session ended without the clear that
-    session_shutdown sends, and the session records its model again when it runs
-    in a new worker. On 11-16 from 22:10Z to 23:00Z 01a1164b, 01a11af8 and 01a189ec,
-    which ran Opus, parked 40 to 48 min for claude21 while claude22, whose Fable cap
-    read 100%, took later trees, since each tree still listed claude-fable-5-2 for
-    two subagents that recorded it on 11-10 in a worker long gone.
+    """The models the live sessions of one tree run on this provider, as the
+    /account extension (`pi-pool model`) and the durable provider's requests
+    (vending.note_model) recorded them. An ended entry no longer counts. On 11-16
+    from 22:10Z to 23:00Z 01a1164b, 01a11af8 and 01a189ec, which ran Opus, parked
+    40 to 48 min for claude21 while claude22, whose Fable cap read 100%, took later
+    trees, since each tree still listed claude-fable-5-2 for two subagents that
+    recorded it on 11-10 in a worker long gone. On 11-30 pi-durable:72ba1ed2, high
+    and on Opus, waited for claude-virev2 from 21:40Z, since its record held 309
+    claude-fable-5-2 entries of ended sub-sessions, some 20 days old.
 
     A tree with no live entry is judged by the model its sessions recorded last: a
     tree whose run waits in Prime's credential wait has no worker, and its worker's
@@ -143,13 +175,13 @@ def session_models(state, key, provider, cfg, now):
     for Opus, until a new worker recorded the model again."""
     recs = tree_records(state, key)
     entries = [e for rec in recs for e in (((rec.get("models") or {}).get(provider)) or {}).values()
-               if now - (e.get("at") or 0) <= cfg["pin_ttl_sec"]]
-    live = [e.get("model") for e in entries if e.get("pid") is None or pid_alive(e["pid"])]
+               if now - model_seen(e) <= cfg["pin_ttl_sec"]]
+    live = [e.get("model") for e in entries if model_live(e, cfg, now)]
     if live:
         return live
     known = entries + [rec["last_model"][provider] for rec in recs if provider in (rec.get("last_model") or {})]
-    last = max(known, key=lambda e: e.get("at") or 0, default=None)
-    return [last["model"]] if last and now - (last.get("at") or 0) <= cfg["pin_ttl_sec"] else []
+    last = max(known, key=model_seen, default=None)
+    return [last["model"]] if last and now - model_seen(last) <= cfg["pin_ttl_sec"] else []
 
 
 def fmt_dur(sec):

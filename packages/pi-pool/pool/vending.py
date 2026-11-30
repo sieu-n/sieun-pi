@@ -686,21 +686,30 @@ def note_host(state, key):
 
 
 def note_model(state, key, provider, model, cfg, now):
-    """File the model one request of the tree runs, as `pi-pool model` does for a Prime session, unless the record names
-    it already. pi-host's durable provider names it in MODEL_ENV on each request: from 10-30 22:32Z to 11-01 12:00Z
+    """File the model one request of the tree runs, as `pi-pool model` does for a Prime session, with the time its session
+    last asked (`seen`), and drop the tree's entries past pin_ttl_sec. pi-host's durable provider names it in MODEL_ENV on each request: from 10-30 22:32Z to 11-01 12:00Z
     pi-durable:4a871e83 recorded no model and took ungsugoe5, whose plan lacks gpt-6.1-sol, and each turn failed in
     about 1 s. Returns whether state changed."""
     if key is None or not model:
         return False
     source = key.active_id or key.key
     rec = HookWriter(state)._rec(key, now)
+    changed = registry.prune_models(rec, cfg, now)
     models = rec.setdefault("models", {})
+    # An entry with no worker and no `seen` is from before 12-01 or from the extension at session_start; from here on,
+    # a request of its session keeps it live, so a sub-session that ended stops holding the tree's Fable cap.
+    for entries in models.values():
+        for e in entries.values():
+            if e.get("pid") is None and "seen" not in e:
+                e["seen"] = registry.model_seen(e)
+                changed = True
     entry = (models.get(provider) or {}).get(source) or {}
-    if entry.get("model") == model and now - (entry.get("at") or 0) <= cfg["pin_ttl_sec"]:
-        return False
+    # `seen` moves at most once per half active_session_sec, so a waiting session's asks rewrite no state.json between.
+    if entry.get("model") == model and now - entry.get("seen", 0) <= cfg["active_session_sec"] / 2:
+        return changed
     for entries in models.values():
         entries.pop(source, None)
-    models.setdefault(provider, {})[source] = {"model": model, "at": now}
+    models.setdefault(provider, {})[source] = {"model": model, "at": entry.get("at", now) if entry.get("model") == model else now, "seen": now}
     for p in [p for p, entries in models.items() if not entries]:
         del models[p]
     return True

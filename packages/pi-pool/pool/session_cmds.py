@@ -97,6 +97,7 @@ def cmd_model(rest):
         if not recs:
             recs = [state["sessions"].setdefault(key.key, {"uuid": key.uuid, "active_id": key.active_id, "last_seen": now, "pins": {}})]
         for rec in recs:
+            registry.prune_models(rec, base.config(), now)
             models = rec.setdefault("models", {})
             for provider in base.PROVIDERS:
                 (models.get(provider) or {}).pop(source, None)

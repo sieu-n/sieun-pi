@@ -908,6 +908,68 @@ class ModelOfAnEndedSession(unittest.TestCase):
         self.assertNotIn("pid", self.run_model({"PI_POOL_SESSION_KEY": json.dumps({"key": KEY.key})}))
 
 
+class DurableTreeModels(unittest.TestCase):
+    """pi-durable:72ba1ed2 on 11-30: an Opus tree whose record held 1,068 claude-opus-5-5 and 309 claude-fable-5-2 entries
+    of sub-sessions, filed by each request (vending.note_model) and never cleared, some 666 h old. The Fable entries kept
+    its Fable cap on, so the high tree waited for claude-virev2 while accounts whose Fable cap was spent had room for Opus."""
+    KEY = registry.SessionKey("pi-durable:72ba1ed2", "pi-durable:72ba1ed2", "01a22e41-604b")
+    FABLE_SPENT = account("f", "f@x", session_pct=36, weekly_pct=84, gated_pct=100)
+    OWN = account("o", "o@x", session_pct=100)
+
+    def state(self):
+        state = state_v2()
+        hour = 3600
+        entries = {f"opus-{i}": {"model": "claude-opus-5-5", "at": NOW - (1.05 + i % 600) * hour} for i in range(1068)}
+        entries.update({f"fable-{i}": {"model": "claude-fable-5-2", "at": NOW - (1.06 + i % 480) * hour} for i in range(309)})
+        state["sessions"][self.KEY.key] = {"uuid": self.KEY.uuid, "active_id": self.KEY.active_id, "pins": {}, "last_seen": NOW,
+                                           "priority": "high", "models": {"anthropic": entries}}
+        return state
+
+    def ask(self, state, model="claude-opus-5-5", source=None, now=NOW):
+        key = registry.SessionKey(self.KEY.key, self.KEY.uuid, source or self.KEY.active_id)
+        vending.note_model(state, key, "anthropic", model, CFG, now)
+        return registry.session_models(state, key, "anthropic", CFG, now)
+
+    def decide(self, state, models):
+        accounts = registry.with_models([self.FABLE_SPENT, self.OWN], models, CFG)
+        return sched.decide(sched.tree_for(state, self.KEY, "anthropic"), accounts, sched.book_for(state, "anthropic", self.KEY, CFG, NOW),
+                            {}, CFG, NOW)
+
+    def test_the_opus_tree_enters_an_account_whose_fable_cap_is_spent(self):
+        state = self.state()
+        models = self.ask(state)
+        self.assertEqual(models, ["claude-opus-5-5"])
+        d = self.decide(state, models)
+        self.assertIsInstance(d, sched.Admit)
+        self.assertEqual(d.account.id, "f")
+
+    def test_entries_past_the_ttl_are_dropped(self):
+        state = self.state()
+        self.ask(state)
+        entries = state["sessions"][self.KEY.key]["models"]["anthropic"]
+        self.assertTrue(all(NOW - registry.model_seen(e) <= CFG["pin_ttl_sec"] for e in entries.values()))
+        self.assertLess(len(entries), 1068 + 309)
+
+    def test_a_fable_sub_session_that_still_asks_keeps_the_cap(self):
+        state = self.state()
+        self.ask(state, "claude-fable-5-2", source="fable-child", now=NOW - 600)
+        self.assertEqual(sorted(self.ask(state)), ["claude-fable-5-2", "claude-opus-5-5"])
+        self.assertIsNone(self.decide(state, self.ask(state)))
+
+    def test_a_waiting_session_rewrites_its_entry_once_per_half_window(self):
+        state = self.state()
+        key = self.KEY
+        self.assertTrue(vending.note_model(state, key, "anthropic", "claude-opus-5-5", CFG, NOW))
+        self.assertFalse(vending.note_model(state, key, "anthropic", "claude-opus-5-5", CFG, NOW + 30))
+        self.assertTrue(vending.note_model(state, key, "anthropic", "claude-opus-5-5", CFG, NOW + CFG["active_session_sec"] / 2 + 1))
+
+    def test_a_tree_whose_sessions_all_stopped_is_judged_by_the_newest(self):
+        state = self.state()
+        self.ask(state)
+        later = NOW + CFG["active_session_sec"] + 1
+        self.assertEqual(registry.session_models(state, self.KEY, "anthropic", CFG, later), ["claude-opus-5-5"])
+
+
 class StoreLayout(unittest.TestCase):
     """The account store: one index per provider in the pool folder."""
 
