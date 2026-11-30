@@ -3,7 +3,7 @@
  * #1128-api-portal-v2-dev p48 (mx210zk0, 11-30): "for the MCP connection UI you made, it's absolute slop. have a look at Socialcrawl and
  * actual virev.ai @agent factory why does he suck so bad at design? should we have a common designer agent instead?", and on the board
  * (mx29u1ab) "5180 designer를 개조하자". The duty job looks at each app's main screens as he would. This helper gives it what a person would
- * open first: one screenshot per main screen, and three counts. No model call, no login, no write outside this box.
+ * open first: one screenshot per main screen, and three lights. No model call, no login, no write outside this box.
  *
  * The screens are in app-looks.screens.json beside this file: `reference` is virev.ai as demo.virev.ai serves it with no login, with the
  * style pages that draw every shared part, `apps` are the other Virev apps a box browser reaches with no login, and `notWalked` names the
@@ -11,38 +11,54 @@
  * API portal's helper legacy/prime/user-history/scripts/duties/portal-sloppy-ui.ts (`EXTRACT`, `classify`, `visitCode`), which this helper
  * widens from one signed-in app to every app's signed-out screens.
  *
- * Lights:
- *   his UI notes of the last day not in the virev-design skill, the headline (`unheldNotes`): his posts of the last 24 h in real rooms,
+ * Three lights (c133: one headline and at most three more; the rest is in the output for the job):
+ *   his UI notes of the last day not in the virev-design skill, the headline (`sortNotes`): his posts of the last 24 h in real rooms,
  *     outside the rooms of `otherRooms`, that are about a screen and that the skill does not hold. A post is about a screen when the kinds
  *     file of ask-reads.ts (~/work/ask-reads/kinds.json) labels it ui_build or ui_judge, or, with no label there, when it has one of
  *     DESIGN_WORDS. The skill holds a post when its files quote QUOTE_WORDS words of it in a row, when the notes file
  *     (~/work/designer/design-notes.json) lists the post under a note whose `match` words the skill holds, or when that file's
- *     `not_design` lists it with a reason. Target 0: "make sure i'll not give the same feedback" (owner, 10-12, the words of frontend
- *     bro's duty d6, which read only its own chat and counted 0 notes on 11-30 while he wrote 47 UI posts in #1128-api-portal-v2-dev).
- *   main screens that did not render (`notRendered`): the page answered 400 or more, landed on a sign-in page, or did not show the
- *     screen's `expect` words outside the app rail within WORDS_WAIT_MS of its load. Target 0. A screen that shows its app's `signedOut`
- *     words is counted apart as `needs_sign_in`.
+ *     `not_design` lists it with a reason. Target 0: the designer writes each note into the skill the same day.
+ *   his UI notes of the last day that repeat a rule he already gave (`repeatsOf`): the same posts, those the notes file does not sort,
+ *     that match a rule of app-looks.rules.json given before the post. Target 0: "make sure i'll not give the same feedback" (owner,
+ *     10-12, the words of frontend bro's Prime duty d6 "Staging design rules", which this light takes over). d6 read only frontend
+ *     bro's chat and counted 0 notes on 11-30, a day with 4 such repeats in #1128-api-portal-v2-dev. A repeat is no unheld note: the
+ *     skill holds its rule, and a screen broke it.
  *   control shapes virev.ai draws nowhere, outside virev.ai (`offShapes`): a shape is a corner radius, a height and a text size. It
  *     counts, per rendered screen of `apps`, each shape of a one-line button or link with a fill or a border that no control of the
  *     reference screens of the same run has. Target 0, his first check of p22: "buttons, container, .. components are off style, ugly".
- *     The hand run of 11-30 is in ~/work/p477-common-designer/brief/hand-run.md. The app rail is left out (`SHAPES`): every app draws it
+ *     On 12-01 04:02 KST the reference drew 32 shapes over 201 controls, and 7 shapes were off them: 4 on the blog's home, 2 on the
+ *     portal's landing, 1 on its pricing page and 0 on its 6 dashboard screens (~/work/p477-common-designer/brief/hand-run.md).
+ *     A 0 from a run in which a screen was not read is amber and says how many. The app rail is left out (`SHAPES`): every app draws it
  *     from one file, @virev/ui/rail/AppRail.svelte, and demo.virev.ai's pinned copy of it was 11 commits behind on 11-30, so the portal's
  *     rail rows read as off shape. The same lag holds for any shared part changed after the demo's pin, which d1's third light dates.
- *   boxed containers that are no shared Card, outside virev.ai: portal-sloppy-ui's `off_style_card` spots on the same screens. Target 0,
- *     p144: "이 존나 멍청한 container ui 없애 make it feel premium". The same count on the reference is in the output as `reference_boxes`.
  * A light with nothing behind it is amber "not measured": the chat database did not read, no screen rendered, or the reference drew no
- * control. The captions under a title or a field on each screen are listed per screen (`captions`) for the job's slop text check and
- * move no light, since virev.ai's own Settings shows such lines.
+ * control.
+ *
+ * In the output and no light:
+ *   screen_not_rendered items (`notRendered`): the page answered 400 or more, also when the browser then drew it, as the dev portal's API
+ *     explorer did after a 500 in the 11-30 20:12 KST run, landed on a sign-in page, or did not show the screen's `expect` words outside
+ *     the app rail within WORDS_WAIT_MS of its load. A screen that shows its app's `signedOut` words is a needs_sign_in item.
+ *   boxed_container items: portal-sloppy-ui's `off_style_card` spots on the app screens, for p144: "이 존나 멍청한 container ui 없애
+ *     make it feel premium". Four hand runs of 11-30 found 0 on every screen, the reference included.
+ *   design_rule_finding items (`strictFindings`): the failed tests of each rule's `searchTests`, run in apps/search of this box's checkout
+ *     with DESIGN_RULES_STRICT=1, which makes the rules still in warn-only mode strict. d6 ran the same over ssh and kept it in its run
+ *     detail. On 11-30 the 9 files ran 96 tests in 10 s at a peak of 0.7 GB, with 0 failed. CI runs the same files without the switch as
+ *     search#test:unit, and d6's virev-demo tests as virev-demo#test:unit, so this helper runs no test CI already fails a commit on.
+ *   rule_not_in_skill items: a rule he repeated in the window whose `skill` phrase the virev-design skill does not hold.
+ *   rule_counts: his UI notes per rule over the last RULE_COUNT_DAYS days, in every room read.
+ *   captions per screen: the lines under a title or a field, for the job's slop text check. virev.ai's own Settings shows such lines.
  *
  * Output: `{ lights, n, metrics, flagged, shotsDir, screens, notes }` to OUTPUT_FILE, else stdout. The shots are in
  * ~/work/designer/looks/<KST day-time>/<app>-<screen>.png, and the newest KEPT_RUNS folders stay.
  * The duty's definition is app-looks.duty.json beside this file. From apps/chat, this sets it on the designer:
  *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat scripts/duties/app-looks.duty.json)}" http://127.0.0.1:5184/api/agents/ag_5180-designer/duties
- * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/app-looks.ts [--screens <file>] [--notes <file>] [--kinds <file>]
- *   [--skill <virev-design folder>] [--db <chat.sqlite>] [--shots <dir>] [--no-walk] [--now <ISO time>]
+ * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/app-looks.ts [--screens <file>] [--rules <file>] [--notes <file>] [--kinds <file>]
+ *   [--skill <virev-design folder>] [--db <chat.sqlite>] [--ledger <corrections.json>] [--repo <auto-sns-agent checkout>] [--shots <dir>]
+ *   [--no-walk] [--no-tests] [--now <ISO time>]
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -62,6 +78,8 @@ const KEPT_RUNS = 7;
  * #sw-factory-build, the 7 the skill quotes share runs of 8 to 18 words with it and the other 44 share at most 3.
  */
 export const QUOTE_WORDS = 6;
+/** The days of his notes the rule_counts item counts, so the job sees which rule he repeats most this month. */
+const RULE_COUNT_DAYS = 30;
 
 export interface Screen { name: string; path: string; expect: string }
 export interface App { name: string; folder: string; base: string; signedOut?: string; screens: Screen[] }
@@ -75,6 +93,13 @@ export interface ScreenRead {
   shapes: Shape[]; boxes: string[]; captions: string[]; shot?: string; error?: string;
 }
 export interface OwnerPost { room: string; roomName: string; id: string; at: number; text: string }
+/** A rule he already gave: the ledger corrections and the skill phrase that hold it, and the patterns of his own words for it. */
+export interface DesignRule { key: string; rule: string; corrections: string[]; skill: string | null; skillSince: string | null; match: string[]; unless?: string; searchTests?: string[] }
+export interface Correction { id: string; at?: string; status?: string }
+/** A note of the window that repeats rules given before it. */
+export interface Repeat { post: OwnerPost; rules: string[] }
+/** One failed test of a rule's strict run in apps/search. */
+export interface Finding { file: string; test: string; first: string }
 export interface Note { id: string; posts: string[]; words: string; rule: string; match: string[] }
 export interface NotesFile { notes: Note[]; not_design: { post: string; why: string }[] }
 
@@ -167,6 +192,46 @@ export function unheldNotes(posts: readonly OwnerPost[], skill: string, notes: N
   return posts.filter(post => heldBy(post, skill, notes) === null);
 }
 
+/** The rule keys a note asks for, read from his own lines only: lines quoting someone ("> ...") are dropped first. As d6's `rulesIn`. */
+export function rulesIn(rules: readonly DesignRule[], text: string): string[] {
+  const own = text.split("\n").filter(line => !line.trimStart().startsWith(">")).join("\n");
+  return rules.filter(rule => !(rule.unless && new RegExp(rule.unless, "i").test(own)) && rule.match.some(pattern => new RegExp(pattern, "i").test(own))).map(rule => rule.key);
+}
+
+/**
+ * When each rule was given, and whether the skill holds its phrase: the earliest of its ledger corrections in force and, while the skill
+ * holds the phrase, the day the phrase was written. A rule with neither date is not given yet and has no entry.
+ */
+export function givenRules(rules: readonly DesignRule[], skill: string, corrections: readonly Correction[]): Map<string, { at: number; inSkill: boolean }> {
+  const inForce = new Map(corrections.filter(entry => entry.status !== "retired").map(entry => [entry.id, Date.parse(entry.at ?? "")]));
+  const given = new Map<string, { at: number; inSkill: boolean }>();
+  for (const rule of rules) {
+    const inSkill = !!rule.skill && skill.includes(rule.skill);
+    const dates = rule.corrections.flatMap(id => (inForce.has(id) ? [inForce.get(id)!] : []));
+    if (inSkill && rule.skillSince) dates.push(Date.parse(`${rule.skillSince}T00:00:00Z`));
+    const at = Math.min(...dates.filter(Number.isFinite));
+    if (Number.isFinite(at)) given.set(rule.key, { at, inSkill });
+  }
+  return given;
+}
+
+/** The posts that repeat a rule given before them. A post the notes file sorts, as a note of its own or as no design note, is no repeat. */
+export function repeatsOf(posts: readonly OwnerPost[], rules: readonly DesignRule[], given: ReadonlyMap<string, { at: number }>, notes: NotesFile): Repeat[] {
+  const sorted = new Set([...notes.not_design.map(row => row.post), ...notes.notes.flatMap(note => note.posts)]);
+  return posts.filter(post => !sorted.has(`${post.room}/${post.id}`))
+    .map(post => ({ post, rules: rulesIn(rules, post.text).filter(key => (given.get(key)?.at ?? Infinity) < post.at) }))
+    .filter(repeat => repeat.rules.length > 0);
+}
+
+/** His UI notes of the window, sorted: those that repeat a rule he gave, and of the rest those the skill does not hold. */
+export function sortNotes(ui: readonly OwnerPost[], skill: string, notes: NotesFile, rules: readonly DesignRule[], corrections: readonly Correction[]): { unheld: OwnerPost[]; repeats: Repeat[]; notInSkill: string[] } {
+  const given = givenRules(rules, skill, corrections);
+  const repeats = repeatsOf(ui, rules, given, notes);
+  const repeated = new Set(repeats.map(repeat => repeat.post));
+  const notInSkill = [...new Set(repeats.flatMap(repeat => repeat.rules))].filter(key => !given.get(key)!.inSkill);
+  return { unheld: unheldNotes(ui.filter(post => !repeated.has(post)), skill, notes), repeats, notInSkill };
+}
+
 /** The owner's posts since `since` in rooms that are no test and no archived room, read from chat.sqlite as area-review.ts reads it. */
 export function ownerPosts(dbPath: string, since: number): OwnerPost[] {
   const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -199,30 +264,42 @@ export function skillText(dir: string): string {
 
 // ── The lights ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface Looks { reads: readonly ScreenRead[]; notes: { read: number; ui: OwnerPost[]; unheld: OwnerPost[] } | { error: string } }
+export interface Looks {
+  reads: readonly ScreenRead[];
+  notes: { read: number; ui: OwnerPost[]; unheld: OwnerPost[]; repeats: Repeat[]; notInSkill: string[]; ruleCounts?: Record<string, number> } | { error: string };
+  /** Why the walk read no screen, when the box browser did not start or stopped. */
+  walkError?: string;
+  /** The strict run of the rules' apps/search tests; absent when the run was left out. */
+  ruleTests?: { ran: number; findings: Finding[] } | { error: string };
+}
 interface Flag { kind: string; at?: number; sig?: string; excerpt: string }
 
 export function looksOutput(looks: Looks): { lights: Light[]; n: number; metrics: Record<string, number>; flagged: Flag[] } {
-  const { reads, notes } = looks;
-  const apps = reads.filter(read => !read.reference);
+  const { reads, notes, ruleTests } = looks;
   const failed = reads.filter(read => notRendered(read) !== null);
   const locked = reads.filter(needsSignIn);
   const shapes = offShapes(reads);
-  const appsRendered = apps.filter(rendered);
+  const appsRendered = reads.filter(read => !read.reference && rendered(read));
   const boxes = appsRendered.reduce((sum, read) => sum + read.boxes.length, 0);
   const referenceBoxes = reads.filter(read => read.reference && rendered(read)).reduce((sum, read) => sum + read.boxes.length, 0);
   // No reference control means no shape to compare with, so the count says nothing.
   const compared = shapes.referenceControls > 0 ? appsRendered.length : 0;
+  const missed = failed.length + locked.length;
+  const shapeLight = light("control shapes virev.ai draws nowhere, outside virev.ai", shapes.off.length, "<=", 0, "", compared);
   const lights: Light[] = [
-    "error" in notes ? light("his UI notes of the last day not in the virev-design skill", undefined, "<=", 0) : light("his UI notes of the last day not in the virev-design skill", notes.unheld.length, "<=", 0),
-    light("main screens that did not render", failed.length, "<=", 0, "", reads.length),
-    light("control shapes virev.ai draws nowhere, outside virev.ai", shapes.off.length, "<=", 0, "", compared),
-    light("boxed containers that are no shared Card, outside virev.ai", boxes, "<=", 0, "", appsRendered.length),
+    light("his UI notes of the last day not in the virev-design skill", "error" in notes ? undefined : notes.unheld.length, "<=", 0),
+    light("his UI notes of the last day that repeat a rule he already gave", "error" in notes ? undefined : notes.repeats.length, "<=", 0),
+    shapeLight.color === "green" && missed ? { ...shapeLight, value: `0, with ${missed} screen${missed === 1 ? "" : "s"} not read`, color: "amber" } : shapeLight,
   ];
+  const line = (post: OwnerPost): string => `${post.roomName} ${post.id}: ${post.text.replace(/\s+/g, " ").slice(0, 300)}`;
   const flagged: Flag[] = [
-    ..."error" in notes ? [{ kind: "source_error", excerpt: `his posts were not read: ${notes.error}` }] : notes.unheld.map((post): Flag => ({
-      kind: "design_note", at: post.at, sig: `${post.room}/${post.id}`, excerpt: `${post.roomName} ${post.id}: ${post.text.replace(/\s+/g, " ").slice(0, 300)}`,
-    })),
+    ..."error" in notes ? [{ kind: "source_error", excerpt: `his posts were not read: ${notes.error}` }] : [
+      ...notes.unheld.map((post): Flag => ({ kind: "design_note", at: post.at, sig: `${post.room}/${post.id}`, excerpt: line(post) })),
+      ...notes.repeats.map(({ post, rules }): Flag => ({ kind: "design_rule_repeat", at: post.at, sig: `${post.room}/${post.id}`, excerpt: `repeats ${rules.join(", ")}. ${line(post)}` })),
+      ...notes.notInSkill.map((key): Flag => ({ kind: "rule_not_in_skill", sig: key, excerpt: `he repeated the rule ${key}, and the virev-design skill does not hold its phrase` })),
+      ...notes.ruleCounts ? [{ kind: "rule_counts", excerpt: `his UI notes per rule, last ${RULE_COUNT_DAYS} days: ${Object.entries(notes.ruleCounts).map(([key, count]) => `${key} ${count}`).join(", ")}` }] : [],
+    ],
+    ...looks.walkError ? [{ kind: "source_error", excerpt: `the walk read no screen: ${looks.walkError}` }] : [],
     ...failed.map((read): Flag => ({ kind: "screen_not_rendered", sig: `${read.app}/${read.screen}`, excerpt: `${read.app}, ${read.screen} (${read.url}): ${notRendered(read)}` })),
     ...locked.map((read): Flag => ({ kind: "needs_sign_in", sig: `${read.app}/${read.screen}`, excerpt: `${read.app}, ${read.screen} (${read.url}) asks for a sign-in, so its screen was not read` })),
     ...shapes.off.map((row): Flag => ({
@@ -230,18 +307,53 @@ export function looksOutput(looks: Looks): { lights: Light[]; n: number; metrics
       excerpt: `${row.app}, ${row.screen}: ${row.controls.length} with ${row.shape}, such as "${row.controls[0]!.text}" (class "${row.controls[0]!.cls}")${row.shot ? `, shot ${row.shot}` : ""}`,
     })),
     ...appsRendered.flatMap(read => read.boxes.map((box): Flag => ({ kind: "boxed_container", sig: `${read.app}/${read.screen}/${box.slice(0, 40)}`, excerpt: `${read.app}, ${read.screen}: a bordered box around "${box}"${read.shot ? `, shot ${read.shot}` : ""}` }))),
+    ...!ruleTests ? [] : "error" in ruleTests ? [{ kind: "source_error", excerpt: `the strict run of the design rule tests in apps/search gave no result: ${ruleTests.error}` }]
+      : ruleTests.findings.map((finding): Flag => ({ kind: "design_rule_finding", sig: `${finding.file}/${finding.test}`, excerpt: `${finding.file}, ${finding.test}: ${finding.first}` })),
   ];
   return {
     lights, n: reads.length + ("error" in notes ? 0 : notes.read),
     metrics: {
-      ..."error" in notes ? {} : { ui_notes_unheld: notes.unheld.length, ui_notes_24h: notes.ui.length, owner_posts_24h: notes.read },
+      ..."error" in notes ? {} : { ui_notes_unheld: notes.unheld.length, ui_notes_repeated: notes.repeats.length, ui_notes_24h: notes.ui.length, owner_posts_24h: notes.read, rules_not_in_skill: notes.notInSkill.length },
       screens: reads.length, screens_not_rendered: failed.length, screens_need_sign_in: locked.length,
       reference_controls: shapes.referenceControls, reference_shapes: shapes.reference.size, off_shapes: shapes.off.length,
       off_shape_controls: shapes.off.reduce((sum, row) => sum + row.controls.length, 0),
       boxed_containers: boxes, reference_boxes: referenceBoxes,
+      ...ruleTests && !("error" in ruleTests) ? { design_rule_tests_run: ruleTests.ran, design_rule_findings: ruleTests.findings.length } : {},
     },
     flagged,
   };
+}
+
+// ── The rules' tests ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+interface VitestReport { testResults?: { name?: string; assertionResults?: { fullName?: string; status?: string; failureMessages?: string[] }[] }[] }
+
+/** The failed tests of a vitest JSON report over `tests`, or why it is no reading: a listed file with no result was not run. */
+export function strictFindings(report: VitestReport, tests: readonly string[]): { ran: number; findings: Finding[] } | { error: string } {
+  const files = report.testResults ?? [];
+  const absent = tests.filter(test => !files.some(file => (file.name ?? "").endsWith(test)));
+  if (absent.length) return { error: `vitest wrote no result for ${absent.join(", ")}` };
+  const results = files.flatMap(file => (file.assertionResults ?? []).map(result => ({ file: (file.name ?? "").replace(/^.*\/apps\/search\//, "apps/search/"), result })));
+  return {
+    ran: results.length,
+    findings: results.filter(({ result }) => result.status === "failed").map(({ file, result }) => ({ file, test: result.fullName ?? "", first: (result.failureMessages?.[0] ?? "").split("\n")[0]!.slice(0, 200) })),
+  };
+}
+
+/** Runs each rule's `searchTests` in `repo`/apps/search with every warn-only rule strict. vitest exits 1 on a failed test, so only its report is read. */
+export async function runStrictTests(rules: readonly DesignRule[], repo: string): Promise<{ ran: number; findings: Finding[] } | { error: string }> {
+  const tests = [...new Set(rules.flatMap(rule => rule.searchTests ?? []))];
+  const dir = mkdtempSync(join(tmpdir(), "app-looks-"));
+  const report = join(dir, "report.json");
+  try {
+    await new Promise<void>(done => execFile("pnpm", ["exec", "vitest", "run", ...tests, "--reporter=json", `--outputFile=${report}`],
+      { cwd: join(repo, "apps/search"), env: { ...process.env, DESIGN_RULES_STRICT: "1" }, maxBuffer: 64 * 1024 * 1024 }, () => done()));
+    return strictFindings(JSON.parse(readFileSync(report, "utf8")) as VitestReport, tests);
+  } catch (error) {
+    return { error: errorText(error) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // ── The walk ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -336,31 +448,46 @@ const readJson = <T>(file: string, empty: T): T => (existsSync(file) ? JSON.pars
 
 if (isMain(import.meta.url)) {
   const { values } = parseArgs({ options: {
-    screens: { type: "string" }, notes: { type: "string" }, kinds: { type: "string" }, skill: { type: "string" }, db: { type: "string" }, shots: { type: "string" },
-    "no-walk": { type: "boolean" }, now: { type: "string" },
+    screens: { type: "string" }, rules: { type: "string" }, notes: { type: "string" }, kinds: { type: "string" }, skill: { type: "string" }, db: { type: "string" },
+    ledger: { type: "string" }, repo: { type: "string" }, shots: { type: "string" }, "no-walk": { type: "boolean" }, "no-tests": { type: "boolean" }, now: { type: "string" },
   } });
   const now = values.now ? Date.parse(values.now) : Date.now();
   const file = JSON.parse(readFileSync(values.screens ?? join(HERE, "app-looks.screens.json"), "utf8")) as ScreensFile;
   const shotsRoot = values.shots ?? join(homedir(), "work/designer/looks");
   const shotsDir = join(shotsRoot, new Date(now + KST_MS).toISOString().slice(2, 16).replace(/[-:]/g, "").replace("T", "-"));
+  const repo = values.repo ?? join(homedir(), "Documents/Github/auto-sns-agent");
+  const { rules } = JSON.parse(readFileSync(values.rules ?? join(HERE, "app-looks.rules.json"), "utf8")) as { rules: DesignRule[] };
+  // The tests share nothing with the walk, so they run beside it.
+  const ruleTests = values["no-tests"] ? undefined : runStrictTests(rules, repo);
   let notes: Looks["notes"];
   try {
-    const skill = skillText(values.skill ?? join(homedir(), "Documents/Github/auto-sns-agent/.agents/skills/workflows/virev-design"));
-    const posts = ownerPosts(values.db ?? join(process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"), "chat.sqlite"), now - DAY_MS);
+    const skill = skillText(values.skill ?? join(repo, ".agents/skills/workflows/virev-design"));
+    const month = ownerPosts(values.db ?? join(process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"), "chat.sqlite"), now - RULE_COUNT_DAYS * DAY_MS).filter(post => post.at <= now);
+    const posts = month.filter(post => post.at >= now - DAY_MS);
+    const corrections = readJson<{ corrections?: Correction[] }>(values.ledger ?? join(homedir(), ".prime/agent/browser-chat/corrections.json"), {}).corrections ?? [];
     const kinds = readJson<{ kinds?: Record<string, { kind?: string }> }>(values.kinds ?? join(homedir(), "work/ask-reads/kinds.json"), {}).kinds ?? {};
     const listed = readJson<Partial<NotesFile>>(values.notes ?? join(homedir(), "work/designer/design-notes.json"), {});
-    const ui = uiPosts(posts, kinds, file.otherRooms.map(row => row.room));
-    notes = { read: posts.length, ui, unheld: unheldNotes(ui, skill, { notes: listed.notes ?? [], not_design: listed.not_design ?? [] }) };
+    const otherRooms = file.otherRooms.map(row => row.room);
+    const ui = uiPosts(posts, kinds, otherRooms);
+    const ruleCounts = Object.fromEntries(rules.map(rule => [rule.key, 0]));
+    for (const post of uiPosts(month, kinds, otherRooms)) for (const key of rulesIn(rules, post.text)) ruleCounts[key]!++;
+    notes = { read: posts.length, ui, ...sortNotes(ui, skill, { notes: listed.notes ?? [], not_design: listed.not_design ?? [] }, rules, corrections), ruleCounts };
   } catch (error) {
     notes = { error: errorText(error) };
   }
-  const reads = values["no-walk"] ? [] : await walk(file, shotsDir);
+  // A box browser that does not start leaves the screens unread: the lights of the notes still hold, and the shape light is not measured.
+  let walkError: string | undefined;
+  const reads = values["no-walk"] ? [] : await walk(file, shotsDir).catch((error: unknown) => { walkError = errorText(error); return [] as ScreenRead[]; });
   if (!values["no-walk"]) prune(shotsRoot);
-  const output = looksOutput({ reads, notes });
+  const tested = await ruleTests;
+  const output = looksOutput({ reads, notes, ...walkError ? { walkError } : {}, ...tested ? { ruleTests: tested } : {} });
   const json = JSON.stringify({
     ...output, shotsDir, notWalked: file.notWalked,
     screens: reads.map(read => { const { shapes, ...rest } = read; return { ...rest, controls: shapes.length, rendered: rendered(read) }; }),
-    notes: "error" in notes ? notes : { read: notes.read, ui: notes.ui.map(post => `${post.room}/${post.id}`), unheld: notes.unheld.map(post => `${post.room}/${post.id}`) },
+    notes: "error" in notes ? notes : {
+      read: notes.read, ui: notes.ui.map(post => `${post.room}/${post.id}`), unheld: notes.unheld.map(post => `${post.room}/${post.id}`),
+      repeats: notes.repeats.map(({ post, rules: keys }) => ({ post: `${post.room}/${post.id}`, rules: keys })),
+    },
   }, null, 1);
   if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
   else process.stdout.write(`${json}\n`);
