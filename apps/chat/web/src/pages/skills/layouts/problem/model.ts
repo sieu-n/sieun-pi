@@ -17,7 +17,7 @@ const RULES = {
 export const GROUP_TEXT: Record<GroupKind, { title: string; description: string }> = {
   duplicated: { title: "Duplicated", description: "A second folder with the same or nearly the same text. Most extra copies first." },
   outdated: { title: "Outdated", description: "A copy that differs from its source. Most changed lines first." },
-  bloated: { title: "Bloated", description: "A SKILL.md over 3 times the median size of our skills. Largest first." },
+  bloated: { title: "Bloated", description: "A SKILL.md over 12 kB, more than a fresh agent reads. Largest first." },
   broken: { title: "Broken", description: "A link whose target is gone, or a SKILL.md that names missing paths." },
   "name-clash": { title: "Same name, different skill", description: "Two skills share a name but less than half their lines match." },
 };

@@ -56,25 +56,22 @@ test("a package's folder at another version on another box is not outdated, and 
   assert.equal(view.counts.outdated, 0);
 });
 
-test("a tracked copy on another branch is not outdated, and one whose checkout is behind its upstream is", t => {
+test("a tracked copy on another branch is not outdated, also when its checkout is behind the default branch, and a runtime release's copy is", t => {
   const db = open(t);
-  const rel = ".agents/skills/repo/deploy";
-  const inRepo = (box: string, root: string, branch: string, text: string, behind = 0) =>
-    copy(box, `${root}/${rel}`, "deploy", text, { source: "repo:app", root: `${root}/.agents/skills`, checkout: checkout(root, branch, behind) });
+  const pi = (root: string, branch: string, behind = 0) => ({ ...checkout(root, branch, behind), remote: "git@github.com:o/sieun-pi.git" });
+  const tracked = (box: string, root: string, branch: string, text: string, behind = 0) =>
+    copy(box, `${root}/skills/board`, "board", text, { source: "repo:sieun-pi", root: `${root}/skills`, checkout: pi(root, branch, behind) });
+  const runtime = "/Users/y/.local/share/sieun-pi-runtime/releases/abc123/skills/board";
   db.ingest({
     generatedAt: now, usageCounted: false, usage: {},
     boxes: [{ box: BOX, scannedAt: now, ok: true }, { box: "mac", scannedAt: now, ok: true }],
     copies: [
-      inRepo(BOX, `${HOME}/src/app`, "dev/metal", body("deploy")),
-      inRepo("mac", "/Users/y/src/app", "dev/mac", body("deploy on the mac branch")),
-      inRepo("mac", "/Users/y/src/app-behind", "dev/metal", body("deploy before the last push"), 3),
-      copy(BOX, `${HOME}/.claude/skills/deploy`, "deploy", body("deploy copied by hand long ago"), { runtimes: ["claude"] }),
+      tracked(BOX, `${HOME}/src/sieun-pi`, "main", body("board")),
+      tracked("mac", "/Users/y/src/sieun-pi", "ui/side", body("board on a side branch"), 2080),
+      copy("mac", runtime, "board", body("board as the last runtime install had it"), { source: "sieun-pi-runtime", root: dirname(runtime) }),
     ],
   });
-  const id = "git:app/.agents/skills/repo/deploy";
-  assert.deepEqual(rulesOf(db, id).filter(r => r.startsWith("outdated")), [`outdated:mac:/Users/y/src/app-behind/${rel}`]);
-  const loose = db.view(IDLE).skills.find(s => s.copies.some(c => c.path === `${HOME}/.claude/skills/deploy`))!;
-  assert.notEqual(loose.id, id, "a hand copy with other text is a skill of its own until someone adopts it");
+  assert.deepEqual(rulesOf(db, "git:sieun-pi/skills/board").filter(r => r.startsWith("outdated")), [`outdated:mac:${runtime}`]);
 });
 
 test("two skills of one name clash only where one thread can list both", t => {
@@ -132,4 +129,32 @@ test("after a scan the server removes a folder in a clean old clone that no skil
   assert.ok(change);
   assert.deepEqual(steps.map(s => [s.kind, s.path]), [["delete", clean.path]], "the clone with uncommitted work keeps its folder");
   assert.deepEqual(db.view(IDLE).unowned.map(c => c.path), [dirty.path]);
+});
+
+test("after a scan the server drops the row of a skill its repo's main dropped once only an old clone holds it, and leaves the clone's folder", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "skills-gone-"));
+  const steps: { path: string }[] = [];
+  const db = new SkillsDb({ file: join(dir, "chat.sqlite"), box: BOX, home: HOME, piHostPrompt: null }, {
+    run: async (_item, list) => list.map(step => (steps.push(step), { box: step.box, path: step.path, state: "applied" as const, note: null })),
+    undo: async () => [],
+  });
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const main = (name: string) => copy(BOX, `${HOME}/src/app/skills/${name}`, name, body(name), { source: "repo:app", checkout: checkout(`${HOME}/src/app`, "main") });
+  const wip = { root: `${HOME}/code/app-wip`, remote: "git@github.com:o/app.git", branch: "fix/x", tracked: true, dirty: 3, unpushed: 0, headAt: "2026-09-01T00:00:00Z", upstreamAt: null, fetchedAt: null, behind: 0 };
+  const inClone = copy(BOX, `${wip.root}/skills/dropped`, "dropped", body("dropped"), { source: "repo:app", checkout: wip });
+  const scan = (at: string, copies: unknown[]) => db.ingest({ generatedAt: at, usageCounted: false, usage: {}, boxes: [{ box: BOX, scannedAt: at, ok: true }], copies });
+  scan("2026-11-29T00:00:00Z", [main("keep"), main("dropped"), inClone]);
+  await db.autoAct();
+  const id = "git:app/skills/dropped";
+  assert.ok(db.view(IDLE).skills.some(s => s.id === id));
+  scan("2026-11-30T00:00:00Z", [main("keep"), inClone]);
+  assert.deepEqual(db.check().items.map(i => i.kind), ["gone"]);
+  const change = await db.autoAct();
+  assert.match(change!.move.summary, /1 gone/);
+  assert.deepEqual(steps, [], "the clone with uncommitted work keeps its folder");
+  assert.equal(db.view(IDLE).skills.some(s => s.id === id), false);
+  assert.deepEqual(db.check().items, []);
 });

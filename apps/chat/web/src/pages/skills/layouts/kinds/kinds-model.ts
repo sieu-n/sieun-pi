@@ -12,7 +12,7 @@ export type Filter = "all" | Problem;
 export const PROBLEMS: readonly { id: Problem; label: string; hint: string }[] = [
   { id: "duplicated", label: "Duplicated", hint: "A copy with the same text as its source, or 0.5 line similarity or more" },
   { id: "outdated", label: "Outdated", hint: "A copy that differs from its git source" },
-  { id: "bloated", label: "Bloated", hint: "A SKILL.md over 3 times the median bytes of our skills" },
+  { id: "bloated", label: "Bloated", hint: "A SKILL.md over 12 kB, more than a fresh agent reads" },
   { id: "unused", label: "Never used", hint: "No thread opened the SKILL.md or called its module in 30 days, under any copy of its name" },
   { id: "oldClone", label: "Only in old clones", hint: "Every folder sits in a stale checkout, so it counts in none of the other numbers" },
 ];

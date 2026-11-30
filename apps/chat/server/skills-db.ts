@@ -769,7 +769,7 @@ export class SkillsDb {
     const settings = this.scans().find(x => x.box === this.config.box)?.settings ?? null;
     const inlined = this.inlined();
     const listed = new Map(skills.map(skill => [skill.id, listings(sees(skill.name, here.get(skill.id) ?? [], settings, inlined))]));
-    const found = verdicts({ skills, copies, canon, texts: this.texts([...canon.values()]), usage, usageCounted, limits, installed, listed });
+    const found = verdicts({ skills, copies, canon, texts: this.texts([...canon.values()]), usage, usageCounted, limits, installed, listed, offline: new Set(this.scans().filter(x => !x.ok).map(x => x.box)) });
     this.db.exec("DELETE FROM skill_verdicts");
     const add = this.db.prepare("INSERT INTO skill_verdicts (skill_id, rule, action, detail, copy_id, other, auto) VALUES (?, ?, ?, ?, ?, ?, ?)");
     for (const [skill, rows] of found) for (const v of rows) add.run(skill, v.rule, v.action, v.detail, v.copyId, v.other, v.auto ? 1 : 0);
@@ -1225,7 +1225,7 @@ export class SkillsDb {
   /**
    * Carries out the verdicts the rules mark `auto` (skills-model.ts `verdicts`) once per ingested scan, as one `remove` move that `sw skills
    * undo` reverses whole: dead links, same-text second folders, copies in stale clones with no unpushed work (with or without a skill row),
-   * clear merges and unused skills no runtime reads. A target on a box whose last scan failed waits for its next good scan. Answers null when nothing was due.
+   * clear merges, unused skills no runtime reads, and the row of a skill its repo's main dropped once only old clones hold it. A target on a box whose last scan failed waits for its next good scan. Answers null when nothing was due.
    */
   async autoAct(): Promise<SkillsChange | null> {
     const scanned = this.meta("ingested");
@@ -1242,6 +1242,11 @@ export class SkillsDb {
       }
     }
     for (const c of staleOrphans(st.copies, st.roles)) if (!offline.has(c.box)) targets.set(copyId(c), "stale-clone");
+    // A skill its repo's main dropped keeps its row only through folders in old clones, which a skill removal leaves in place.
+    for (const skill of goneSkills(st.skills, st.copies)) {
+      const folders = st.copies.filter(c => c.key === skill.id && c.linkTarget === null);
+      if (folders.every(c => c.stale) && !st.copies.some(c => c.key === skill.id && offline.has(c.box))) targets.set(skill.id, "gone");
+    }
     const done = () => this.write(() => this.setMeta("autoActed", scanned));
     if (!targets.size) {
       await done();

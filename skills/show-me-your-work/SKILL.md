@@ -23,7 +23,7 @@ Rows read like this:
 
 ```
 ts	phase	decision	why	evidence	result
-2026-05-24T09:40:00Z	harness	took screenshots of the old version before changing anything	so we can compare old against new	scripts/snapshot.sh, baseline/	saved 120 reference screenshots
+2026-05-24T09:40:00Z	harness	took screenshots of the old version before changing anything	so we can compare old against new	tools/snapshot.sh, baseline/	saved 120 reference screenshots
 2026-05-24T12:30:00Z	widget	threw out a helper's work because its screenshots were blank	checked the real files instead of trusting its summary	worktree reset	reverted, tightened the helper brief
 ```
 

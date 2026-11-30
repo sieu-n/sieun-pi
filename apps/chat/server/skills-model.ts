@@ -302,11 +302,13 @@ export const skillBody = (text: string): string => text.replace(/^---\r?\n[\s\S]
 // Thresholds
 
 /**
- * Bloat is measured in bytes, at 3 times the median SKILL.md of our own skills. On 11-21 our 71 skills had a median of 75 lines and 4,208
- * bytes, and 17 were over 3x the bytes median, while a 3x line limit caught 3, since git-workflow is 272 lines but 94,583 bytes
- * (~/work/skills-tab/skills-tree/findings.md, Bloat). The median is measured again on every scan.
+ * A SKILL.md over this many bytes is bloated: no fresh agent read past it. In the reads counted on 11-30 both real reads of the 41,600
+ * character frontend skill stopped by character 12,001, 17 of 18 agents read all of a 7,842 character skill, and agents piped a 45,000
+ * character skill through `head -c 6000` (~/work/p468-make-skill/for-skills-job.md, lines 1 and 2). The line was 3 times the median
+ * SKILL.md of our skills until 11-30, when it moved from 14,391 to 9,918 bytes in one scan with no skill growing: a checkout that
+ * fast-forwarded put 12 small skills into the median. The median still shows beside each size.
  */
-export const BLOAT_FACTOR = 3;
+export const BLOAT_BYTES = 12_000;
 /**
  * Two skills under different sources are near-duplicates at this line similarity or more. Over the same-name pairs of the 11-22 scan, the
  * five copies that only lag behind the skill they came from sat at 0.87 to 0.95, the five that grew into their own skills at 0.60 to 0.80,
@@ -357,8 +359,8 @@ export function thresholds(ours: readonly { lines: number | null; bytes: number 
   const medianBytes = Math.round(median(ours.flatMap(s => (s.bytes === null ? [] : [s.bytes]))));
   const medianLines = Math.round(median(ours.flatMap(s => (s.lines === null ? [] : [s.lines]))));
   return {
-    medianBytes, medianLines, bloatBytes: medianBytes * BLOAT_FACTOR, nearDuplicate: NEAR_DUPLICATE, staleCheckoutDays: STALE_CHECKOUT_DAYS,
-    source: `Medians over the source text of our ${ours.length} skills (git and local, old clones left out) at this scan; bloat at ${BLOAT_FACTOR}x the bytes median.`,
+    medianBytes, medianLines, bloatBytes: BLOAT_BYTES, nearDuplicate: NEAR_DUPLICATE, staleCheckoutDays: STALE_CHECKOUT_DAYS,
+    source: `Medians over the source text of our ${ours.length} skills (git and local, old clones left out) at this scan; bloat over ${BLOAT_BYTES.toLocaleString("en-US")} bytes, the longest a fresh agent read.`,
   };
 }
 
@@ -519,6 +521,8 @@ export type VerdictInput = {
   limits: SkillThresholds;
   /** The skills with an install row, which some runtime reads. */
   installed: ReadonlySet<string>;
+  /** The boxes whose last scan failed. Their copies are as the last good scan saw them, so none is called outdated against a source that moved since. */
+  offline?: ReadonlySet<string>;
   /** Where each skill is listed on the box the threads run on (`listings` of its `sees`); without it every same-name pair counts as listed together. */
   listed?: ReadonlyMap<string, readonly Listing[]>;
 };
@@ -557,13 +561,14 @@ export function staleOrphans(copies: readonly CopyFact[], roles: ReadonlyMap<str
 }
 
 /**
- * A folder git tracks in a checkout that is not stale and not behind its own upstream holds what its branch holds, so a text that differs
- * from the source is a branch difference that a merge or a land moves, and no copy fell behind: on 11-30 the Mac's app repo on
- * dev/sieun-mac differed from us-metal02's dev/sieun in 8 skills by 2 to 25 lines, each a commit one branch had not merged yet. Such a
- * checkout that stops moving turns stale after `STALE_CHECKOUT_DAYS`, and one behind its upstream is outdated until it pulls.
+ * A folder git tracks in a checkout that is not stale holds what its branch holds, so a text that differs from the source is a branch
+ * difference that a merge or a land moves, and no copy fell behind: on 11-30 the Mac's app repo on dev/sieun-mac differed from us-metal02's
+ * dev/sieun in 8 skills by 2 to 25 lines, each a commit one branch had not merged yet. The scanner's `behind` counts commits against the
+ * repo's default branch, 2,080 for that checkout, so it says nothing about the checkout's own branch. A checkout that stops moving turns
+ * stale after `STALE_CHECKOUT_DAYS`, which is the rule that speaks for it then.
  */
 export function onItsBranch(c: CopyFact): boolean {
-  return c.checkout?.tracked === true && !c.stale && c.checkout.behind === 0;
+  return c.checkout?.tracked === true && !c.stale;
 }
 
 /** Where a thread kind lists a skill: everywhere (`repo` null), or only in threads whose folder is `repo`. */
@@ -591,9 +596,9 @@ export function listedTogether(a: readonly Listing[], b: readonly Listing[]): bo
  * Each also needs every folder it removes to be `trashable`. Package skills the owner installed are never removed (c226).
  *
  * An unclear merge, near-same text where each side has lines the other lacks, stays a `merge` proposal for the skills review, with the skill
- * the rule keeps as its pick. A copy of our own skill outside git whose text differs from its source is outdated, as is a tracked one whose
- * checkout is behind its upstream (`onItsBranch` says which tracked copies are not); a package's folder at another version on another box
- * is the vendor's to update (c226) and gets no verdict. A source over the bloat bytes is bloated. Both are notes. A skill no session used in 30 days that some runtime reads gets "weak description, review", never a removal, since the owner said
+ * the rule keeps as its pick. A copy of our own skill outside git whose text differs from its source is outdated; a tracked copy in a live
+ * checkout holds its branch (`onItsBranch`), and a package's folder at another version on another box is the vendor's to update (c226), so
+ * neither gets a verdict. A source over the bloat bytes is bloated. Both are notes. A skill no session used in 30 days that some runtime reads gets "weak description, review", never a removal, since the owner said
  * on 11-22 a skill may go unused because its description is weak (msg mwqw0mfo).
  */
 export function verdicts(input: VerdictInput): Map<string, SkillVerdictRow[]> {
@@ -635,7 +640,7 @@ export function verdicts(input: VerdictInput): Map<string, SkillVerdictRow[]> {
         const other = c === canon ? null : canon ? copyId(canon) : null;
         if (held === null) add(skill.id, { rule: "stale-clone", action: "remove", detail: `${where}. Nothing there is uncommitted or unpushed, so the server removes it.`, copyId: copyId(c), other }, true);
         else add(skill.id, { rule: "stale-clone", action: "note", detail: `${where}. It stays, because ${held}.`, copyId: copyId(c), other });
-      } else if (c !== canon && canon && c.hash && canon.hash && c.hash !== canon.hash && !isUpstream(skill.source) && !onItsBranch(c)) {
+      } else if (c !== canon && canon && c.hash && canon.hash && c.hash !== canon.hash && !isUpstream(skill.source) && !onItsBranch(c) && !input.offline?.has(c.box)) {
         add(skill.id, { rule: "outdated", action: "note", detail: `${c.changedLines ?? "Some"} lines differ from the source ${copyId(canon)}.`, copyId: copyId(c), other: copyId(canon) });
       }
     }
@@ -649,7 +654,7 @@ export function verdicts(input: VerdictInput): Map<string, SkillVerdictRow[]> {
     }
     if (canon?.bytes != null && canon.bytes > input.limits.bloatBytes && !isUpstream(skill.source)) {
       const ratio = input.limits.medianBytes ? canon.bytes / input.limits.medianBytes : 0;
-      add(skill.id, { rule: "bloated", action: "note", detail: `${canon.bytes.toLocaleString("en-US")} bytes, ${ratio.toFixed(1)}x the median of our skills (${input.limits.medianBytes.toLocaleString("en-US")} bytes).`, copyId: copyId(canon), other: null });
+      add(skill.id, { rule: "bloated", action: "note", detail: `${canon.bytes.toLocaleString("en-US")} bytes, over the ${input.limits.bloatBytes.toLocaleString("en-US")} a fresh agent reads and ${ratio.toFixed(1)}x the median of our skills (${input.limits.medianBytes.toLocaleString("en-US")} bytes).`, copyId: copyId(canon), other: null });
     }
     const use = input.usage.get(skill.name);
     if (input.usageCounted && !(use && use.uses30d > 0) && skill.source.kind !== "harness") {

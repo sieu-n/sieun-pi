@@ -154,7 +154,7 @@
       {view.counts.useful.toLocaleString("en-US")} useful and {view.counts.neverUsed.toLocaleString("en-US")} never used in 30 days.
       {view.counts.oldClones.toLocaleString("en-US")} more {view.counts.oldClones === 1 ? "skill sits" : "skills sit"} only in old clones and {view.counts.oldClones === 1 ? "counts" : "count"} in none of these.
       {view.usefulDefinition}
-      The median SKILL.md is {kb(view.thresholds.medianBytes)}, and over {kb(view.thresholds.bloatBytes)} counts as bloated.
+      The median SKILL.md is {kb(view.thresholds.medianBytes)}, and over {kb(view.thresholds.bloatBytes)} counts as bloated, since no fresh agent read past that.
       {scanLine(view) ?? ""}
     </p>
     {#each view.boxes as b (b.box)}
