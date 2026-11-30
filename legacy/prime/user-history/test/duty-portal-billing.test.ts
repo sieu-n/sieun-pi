@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DutyMetric } from "../src/shared/chat-duties.ts";
-import { type BillingData, convexAdmin, type Operation, type ReadGroup, type RequestLine, type UsageRow, expectedCharge, offInBoth, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, usdMicros } from "../scripts/duties/portal-billing.ts";
+import { type BillingData, convexAdmin, type Operation, type ReadGroup, type RequestLine, type UsageRow, expectedCharge, offInBoth, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, usdMicros, V2_CREATOR_PROBE, v2PartResults } from "../scripts/duties/portal-billing.ts";
 
 const NOW = Date.parse("2026-10-19T16:00:00Z");
 const AT = NOW - 6 * 3_600_000;
@@ -66,6 +66,20 @@ test("a probe is priced from its tier's operations.ts rows, a /v2/raw path as it
   assert.equal(probePrice(catalog, "/v1/crawl/hackernews/profile"), 500);
   assert.equal(probePrice(catalog, "/v2/raw/instagram/profile"), 700);
   assert.throws(() => probePrice(catalog, "/v1/crawl/hackernews/search"), /operations\.ts at 1d6d036d68 has no GET \/v1\/crawl\/hackernews\/search row/);
+});
+
+test("each v2 creator part is priced by its own operation, a failed part at $0 and a missing part unjudged (11-30 d8-blind-to-v2-creator-read)", () => {
+  const catalog = { sha: "863adb1b768c60724277f51a9b15ea8acf3679b0", operations: [
+    { id: "instagram.web_profile_info", path: "/v1/instagram/web_profile_info", method: "GET", costMicros: 500 },
+    { id: "instagram.highlights_tray", path: "/v1/instagram/highlights_tray", method: "GET", costMicros: 400 },
+  ] };
+  const results = v2PartResults("staging", V2_CREATOR_PROBE, catalog, 200, [
+    { part: "account", operation: "instagram.web_profile_info", status: 200, request_id: "req_a" },
+    { part: "highlights", operation: "instagram.highlights_tray", status: 502, request_id: "req_h" },
+  ]);
+  assert.deepEqual(results.map(r => [r.probe, r.requestId, r.expected]), [["v2 creator account", "req_a", 500], ["v2 creator highlights", "req_h", 0]]);
+  const missing = v2PartResults("staging", V2_CREATOR_PROBE, catalog, 200, [{ part: "account", operation: "instagram.web_profile_info", status: 200, request_id: "req_a" }]);
+  assert.match(missing[1]!.error ?? "", /no highlights entry in meta\.parts/);
 });
 
 test("the report counts unbilled priced reads and probe charges, and a failed source never reads green", () => {

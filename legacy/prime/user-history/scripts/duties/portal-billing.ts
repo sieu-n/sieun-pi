@@ -15,7 +15,7 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 /**
  * The api portal vp chat's "Portal billing" precheck (`node --import tsx scripts/duties/portal-billing.ts`). No model call. It reads prod and
  * staging, and its only writes are 8 probe calls, one throwaway staging test org it seeds and deletes, and $0.0005 to $0.002 a day on the
- * VIREV_API_KEY_PROD org.
+ * VIREV_API_KEY_PROD org, plus one v2 creator read on the staging test org.
  * It answers the owner's question after portal billing broke three times in a week, each found by luck: does every call cost what its answer is
  * worth? On 10-18 a crawl preset billed empty pages (a18c147dc9), a burst skipped the rate count and intelligence.profile served bundles free
  * (cb6b4904eb, 0982ee03ca), and Hacker News presets charged $0.0005 for a missing user, a missing item and a zero-hit search (a07e3b3337).
@@ -32,7 +32,8 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  * 3. empty_charged_probe: one call each to a missing Hacker News user, a zero-hit Hacker News search and a missing Instagram profile, which
  *    must cost $0, and to Hacker News user pg, which must cost its operations.ts price at the commit that env serves (prod's deployment, staging's /health revision) when it answers 2xx and $0 when it
  *    does not, on staging-api.virev.ai (a seeded test org) and api.virev.ai (VIREV_API_KEY_PROD). The charge is the sum of that env's
- *    ledger rows for the answer's request_id, so it reads the ledger, never the answer's own meta.cost.
+ *    ledger rows for the answer's request_id, so it reads the ledger, never the answer's own meta.cost. Staging also makes one v2 creator read
+ *    (V2_CREATOR_PROBE), and each of its parts must cost its operation's price in staging's catalog, read from the part's own ledger rows.
  * 4. balance_mismatch_orgs: prod orgs whose Convex API balance is not their completed credits minus the net Data API charges in the ledger,
  *    to the micro. The balance is what Convex `apiPortal/adminOrg:rosterFacts` answers per org: the sum of its apiPortalBalances rows before the
  *    billing split, deposited minus its apiPortalSpend row after it. House orgs (convex/org/houseOrgs.json) are left out. The balances are read
@@ -106,6 +107,17 @@ export const PROBES: readonly Probe[] = [
   { name: "instagram missing profile", path: "/v1/instagram/profile", query: { q: "zzq_nouser_8f3k2x_q" }, empty: true },
   { name: "hn user pg", path: "/v1/crawl/hackernews/profile", query: { id: "pg" }, empty: false },
 ];
+
+/**
+ * The v2 creator read the staging probes also make (d5 problem d8-blind-to-v2-creator-read, 11-30). Its parts come from one crawler call
+ * (`/api/live/instagram/creator`, step p195) whose crawl_read row names no operation, and each part bills on its own request id, so neither
+ * 24 h count can see a part served with no charge or at a wrong price. Two flat-priced parts are the fewest that take the one-call path
+ * (creator-read.ts creatorGroup), and highlights rather than about keeps it off the signed-in $0.01 read.
+ */
+export const V2_CREATOR_PROBE: V2Probe = { name: "v2 creator", path: "/v2/instagram/creator", query: { handle: "nike", include: "account,highlights" } };
+export interface V2Probe { name: string; path: string; query: { handle: string; include: string } }
+/** One entry of a v2 answer's meta.parts (server/v2/call.ts runParts). */
+export interface V2Part { part?: unknown; operation?: unknown; status?: unknown; request_id?: unknown }
 
 export type Source = "prod catalog" | "prod requests" | "prod ledger" | "prod reads" | "staging probes" | "prod probes" | "prod balances";
 export const FEEDS: Readonly<Record<Source, readonly string[]>> = {
@@ -248,6 +260,24 @@ export function probePrice(catalog: Catalog, path: string): number {
   const op = operationMatcher(catalog.operations)("GET", v1);
   if (!op) throw new Error(`operations.ts at ${catalog.sha.slice(0, 10)} has no GET ${v1} row to price it`);
   return op.costMicros;
+}
+
+/**
+ * One probe result per part the v2 call asked for. A part answered 200 must cost its operation's price in the tier's catalog, as its /v1 read
+ * bills it, and a failed part nothing. A part missing from meta.parts, or one that names no request id, stays unjudged.
+ */
+export function v2PartResults(env: Env, probe: V2Probe, catalog: Catalog, status: number, parts: readonly V2Part[]): ProbeResult[] {
+  const byId = new Map(catalog.operations.map(op => [op.id, op]));
+  return probe.query.include.split(",").map((key): ProbeResult => {
+    const name = `${probe.name} ${key}`;
+    const entry = parts.find(part => part.part === key);
+    if (!entry) return { env, probe: name, status, expected: 0, error: `HTTP ${status} with no ${key} entry in meta.parts` };
+    const partStatus = Number(entry.status);
+    const op = byId.get(String(entry.operation));
+    if (!op) return { env, probe: name, status: partStatus, expected: 0, error: `operations.ts at ${catalog.sha.slice(0, 10)} has no ${String(entry.operation)} row to price it` };
+    const result: ProbeResult = { env, probe: name, status: partStatus, expected: partStatus === 200 ? op.costMicros : 0 };
+    return typeof entry.request_id === "string" ? { ...result, requestId: entry.request_id } : { ...result, error: `part ${key} answered ${partStatus} with no request_id` };
+  });
 }
 
 /** What a probe answer must cost: its price only for the known-good input answered 2xx, else nothing. */
@@ -506,11 +536,25 @@ export const readGroup = (row: Record<string, unknown>): ReadGroup => ({
  * Each probe is priced from `catalog`, the env's own operations.ts at the commit it serves. Until 11-30 the price came from the env's openapi
  * x-dashboard-cost, and staging's v2 document lists the reads only under /v2/raw, so all 4 staging probes went unjudged.
  */
-async function probeEnv(env: Env, key: string, query: (path: string, args: unknown) => Promise<unknown>, ledger: SqlRead, catalog: Promise<Catalog>, signal: AbortSignal): Promise<ProbeResult[]> {
+async function probeEnv(env: Env, key: string, query: (path: string, args: unknown) => Promise<unknown>, ledger: SqlRead, catalog: Promise<Catalog>, signal: AbortSignal,
+  v2: readonly V2Probe[] = []): Promise<ProbeResult[]> {
   const file = await envFile(env);
   const prices = await catalog.catch((error: unknown) => new Error(`${env} price catalog: ${error instanceof Error ? error.message : String(error)}`));
   const started = Date.now();
-  const results = await Promise.all(PROBES.map(async (probe): Promise<ProbeResult> => {
+  const v2Results = Promise.all(v2.map(async (probe): Promise<ProbeResult[]> => {
+    const url = new URL(file.urls.apiPortal + probe.path);
+    for (const [name, value] of Object.entries(probe.query)) url.searchParams.set(name, value);
+    try {
+      if (prices instanceof Error) throw prices;
+      const response = await fetch(url, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.any([signal, AbortSignal.timeout(PROBE_DEADLINE_MS)]) });
+      const body = await response.json().catch(() => null) as { meta?: { parts?: V2Part[] } } | null;
+      return v2PartResults(env, probe, prices, response.status, body?.meta?.parts ?? []);
+    } catch (error) {
+      const timedOut = error instanceof Error && error.name === "TimeoutError";
+      return [{ env, probe: probe.name, status: 0, expected: 0, error: timedOut ? `no answer in ${PROBE_DEADLINE_MS / 1000} s` : error instanceof Error ? error.message : String(error) }];
+    }
+  })).then(lists => lists.flat());
+  const v1Results = Promise.all(PROBES.map(async (probe): Promise<ProbeResult> => {
     const url = new URL(file.urls.apiPortal + probe.path);
     for (const [name, value] of Object.entries(probe.query)) url.searchParams.set(name, value);
     try {
@@ -527,6 +571,7 @@ async function probeEnv(env: Env, key: string, query: (path: string, args: unkno
       return { env, probe: probe.name, status: 0, expected: 0, error: timedOut ? `no answer in ${PROBE_DEADLINE_MS / 1000} s` : error instanceof Error ? error.message : String(error) };
     }
   }));
+  const results = [...await v1Results, ...await v2Results];
   const ids = results.flatMap(result => result.requestId === undefined ? [] : [result.requestId]);
   if (!ids.length) return results;
   await outboxSent(query, Date.now(), signal);
@@ -548,7 +593,7 @@ async function stagingProbes(ledger: SqlRead, catalog: Promise<Catalog>, signal:
   if (!seeded.ok) throw new Error(`staging /api/test/seed gave HTTP ${seeded.status}: ${(await seeded.text()).slice(0, 160)}`);
   const keyId = ((await seeded.json()) as { keyId?: string }).keyId;
   try {
-    return await probeEnv("staging", key, query, ledger, catalog, signal);
+    return await probeEnv("staging", key, query, ledger, catalog, signal, [V2_CREATOR_PROBE]);
   } finally {
     if (keyId) await post("/api/test/revoke-key", { keyId }).catch(() => undefined);
     // A cleanup that fails throws here, so "staging probes" becomes a source error naming the org and its metrics are unmeasured, never a pass.
