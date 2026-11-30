@@ -57,7 +57,8 @@ test("house tool refusals read the two orgs' refusal codes over the 24 h before 
   assert.match(sql, /org_id IN \('org_virev_websearch', 'org_virev_d2_monitoring'\)/);
   assert.match(sql, /http_status IN \(401, 402, 403, 409, 429\) OR error_code = 'crawl_paused'/);
   // 11-29: d3's probe reruns got 3 HTTP 409 sender_paused after Instagram challenged its sender, which is no refusal by the portal.
-  assert.match(sql, /error_code NOT IN \('sender_paused', 'account_paused', 'recipient_request_pending', 'recipient_pending'\)/);
+  // 11-30: Crawler guy's ig-resolve lab got 2 HTTP 403 scrape_blocked from Instagram under org_virev_websearch, a platform block.
+  assert.match(sql, /error_code NOT IN \('sender_paused', 'account_paused', 'recipient_request_pending', 'recipient_pending', 'scrape_blocked'\)/);
   // The 11-23 read: d2's parity calls hit the crawl gate.
   const red = refusalVerdict([{ org: "org_virev_d2_monitoring", status: 409, code: "crawl_unpaid_paused", calls: 85, firstAt: Date.parse("2026-11-23T07:36:14Z") }], AT);
   assert.equal(red.down, 1);
