@@ -210,6 +210,8 @@ describe("channels and mentions", () => {
     assert.equal((await s.send("GET", "/api/channels")).status, 404, "the channel routes are gone");
     const read = await s.send("POST", `/api/c/${ids.cutoverChannel}/read`, {});
     assert.equal(read.status, 200);
+    // The room's read leaves the replies the fixture's agents posted in its threads new; Mark as read on the room reads those too.
+    assert.equal((await s.send("POST", "/api/read", { rooms: [ids.cutoverChannel] })).status, 200);
     const sidebar = await s.get<Sidebar>("/api/sidebar");
     assert.equal(sidebar.channels.find(c => c.id === ids.cutoverChannel)!.hasNew, false);
   });

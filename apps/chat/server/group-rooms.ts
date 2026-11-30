@@ -27,7 +27,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type {
-  AgentId, ConversationSummary, Delivery, ImageRef, Item, LaterMark, Member, Room, RoomInput, RoomPatch, RunStatus, SendRequest, SendResult, TimelinePage,
+  AgentId, ConversationSummary, Delivery, ImageRef, Item, LaterMark, Member, ReadPoint, Room, RoomInput, RoomPatch, RunStatus, SendRequest, SendResult, TimelinePage,
 } from "../web/src/lib/api/types.ts";
 import { type AgentRecord, type AgentStore, type FeedCursor, type GroupRoom, type MemberChange, type RoomDelivery, type RoomId, type RoomMember, type RoomPost, type WakeOn } from "./agent-store.ts";
 import type { Agents } from "./agents.ts";
@@ -44,7 +44,7 @@ import { forwardPart, withForward } from "./forward.ts";
 import type { ForwardedPost } from "../web/src/lib/api/types.ts";
 import { localImageSizes } from "./image-size.ts";
 import { agedPost, agentPostParts, answerThread, CONTEXT_CLIP, CONTEXT_POSTS, queuedNote, keepSeen, readFeedThread, readSeen, speakNow, type FeedSide, type SpeakAnswer, type Spoken } from "./rooms.ts";
-import { readMark, type Store } from "./store.ts";
+import { readMark, threadMarks, threadRead, type ReadMark, type Store } from "./store.ts";
 import { OWNER, type Threads } from "./threads.ts";
 
 /** Hard: money, an agent loop runs paid model turns nobody reads (channels.md 4.3). */
@@ -97,6 +97,13 @@ type Draft = Omit<RoomPost, "id" | "seq" | "room" | "deliveries"> & { hops: numb
 
 /** A post the channel itself shows: a root post, or a thread reply also sent to the channel. */
 const inChannel = (post: RoomPost): boolean => !post.threadRoot || post.alsoInChannel === true;
+/**
+ * A thread reply he has not read (#sw-factory-build p282): another's, not deleted and after its thread's read point, whether he is in the
+ * thread or not. One also sent to the channel reads with the room as well, where its own row shows.
+ */
+const newReply = (read: ReadMark | undefined, p: RoomPost): boolean =>
+  p.threadRoot !== undefined && p.author !== "owner" && p.deletedAt === undefined && p.seq > threadRead(read, p.threadRoot)
+  && !(p.alsoInChannel === true && p.seq <= (read?.seq ?? 0));
 /** The root a reply also sent to the channel names in its "replied to a thread" line: its first line, empty once it is deleted or gone. */
 const rootText = (root: RoomPost | undefined): string => (root && root.deletedAt === undefined ? root.text.trim().split("\n")[0]!.slice(0, 200) : "");
 const channelName = (name: string): string => name.trim().replace(/^#/, "").toLowerCase().replace(/[^a-z0-9-_]+/g, "-").replace(/^-+|-+$/g, "");
@@ -157,6 +164,19 @@ export class GroupRooms {
 
   constructor(private readonly deps: GroupDeps) {
     this.seen = readSeen<number>(deps.state, "feed-seen-group");
+    if (this.rows().filter(row => this.startThreads(row)).length) deps.state.saveMarks();
+  }
+
+  /**
+   * Gives a room whose read mark holds no `threadsFrom` its newest seq, so every reply the room holds reads as read: a room whose replies
+   * read with the room itself until marks held thread read points (#sw-factory-build p282), and a new room, whose newest seq is 0. A
+   * mark that holds one stays as it is, so every start leaves the same marks. True when it wrote one.
+   */
+  private startThreads(row: GroupRoom): boolean {
+    const reads = this.deps.state.state.reads;
+    if (reads[row.id]?.threadsFrom !== undefined) return false;
+    reads[row.id] = { ...(reads[row.id] ?? { at: Date.now() }), threadsFrom: this.store.postsOf(row.id).at(-1)?.seq ?? 0 };
+    return true;
   }
 
   private get store(): AgentStore {
@@ -255,16 +275,31 @@ export class GroupRooms {
     return statuses.includes("working") ? "working" : statuses.includes("sleeping") ? "sleeping" : "idle";
   }
 
+  /**
+   * What he has not read in a room, in one pass over its posts: `posts` holds the top-level posts after the room's read point, another's
+   * or the one he marked unread, and the thread replies after their own thread's (`newReply`), and `threads` how many of those replies
+   * each root has, oldest reply first.
+   */
+  private unseen(row: GroupRoom, read = this.deps.state.state.reads[row.id]): { posts: RoomPost[]; threads: Map<string, number> } {
+    const mark = read?.seq ?? 0;
+    const posts: RoomPost[] = [];
+    const threads = new Map<string, number>();
+    for (const p of this.store.postsOf(row.id)) {
+      if (p.threadRoot === undefined) {
+        if (p.seq > mark && (p.author !== "owner" || p.id === read?.from)) posts.push(p);
+      } else if (newReply(read, p)) {
+        posts.push(p);
+        threads.set(p.threadRoot, (threads.get(p.threadRoot) ?? 0) + 1);
+      }
+    }
+    return { posts, threads };
+  }
+
   summary(row: GroupRoom): ConversationSummary {
     const posts = this.store.postsOf(row.id);
     const read = this.deps.state.state.reads[row.id];
-    const mark = read?.seq ?? 0;
     const last = posts.at(-1);
-    // A thread reply counts in a thread he is in: one he started or replied in, or a reply that names him (#sw-factory-build p213).
-    // The post he marked unread counts, his own or a thread reply too.
-    const his = new Set(posts.flatMap(p => (p.author === "owner" ? [p.threadRoot ?? p.id] : [])));
-    const counts = (p: RoomPost): boolean => !p.threadRoot || his.has(p.threadRoot) || !!p.mentions?.includes("owner");
-    const unseen = posts.filter(p => p.seq > mark && ((p.author !== "owner" && counts(p)) || p.id === read?.from));
+    const { posts: unseen, threads } = this.unseen(row, read);
     const working = this.commThreads(row).filter(c => this.deps.threads.runStatus(c.thread, 1) === "working")
       .map(c => ({ id: c.agent.id, name: this.deps.threads.principal(c.agent.id).name }));
     // In a Solo room every post is about the owner's agenda; in a channel only a post that names him counts as unread.
@@ -273,7 +308,8 @@ export class GroupRooms {
       id: row.id, kind: row.kind, name: row.name, status: this.status(row), archived: row.archived, ...(row.emoji ? { emoji: row.emoji } : {}),
       lastActivityAt: last?.at ?? row.createdAt,
       preview: last ? `${this.deps.threads.principal(last.author).name}: ${last.text}`.slice(0, 200) : (row.kind === "solo" ? row.agenda : row.purpose).slice(0, 200),
-      unread, hasNew: unseen.length > 0, ...(read?.from && unseen.some(p => p.id === read.from) ? { unreadFrom: read.from } : {}), working,
+      unread, hasNew: unseen.length > 0, ...(read?.from && unseen.some(p => p.id === read.from) ? { unreadFrom: read.from } : {}),
+      ...(threads.size ? { newThreads: [...threads.keys()] } : {}), working,
       ...(row.kind === "solo" ? { agenda: row.agenda, ...(row.closedAt !== undefined ? { closedAt: row.closedAt } : {}) } : {}),
     };
   }
@@ -313,6 +349,7 @@ export class GroupRooms {
     if (input.test === true) row.test = true;
     this.store.rooms.rooms.push(row);
     this.store.saveRooms();
+    if (this.startThreads(row)) this.deps.state.saveMarks();
     this.changed(row);
     if (row.kind === "solo") this.ownerPost(row, { text: row.agenda, requestId: `agenda:${row.id}` });
     return this.view(row);
@@ -483,7 +520,11 @@ export class GroupRooms {
       ...(input.forward ? { forward: input.forward } : {}),
       ...(input.threadRoot ? { threadRoot: input.threadRoot } : {}), ...(input.alsoInChannel ? { alsoInChannel: true as const } : {}),
     });
-    this.deps.state.state.reads[row.id] = { at: post.at, seq: post.seq };
+    // His post reads the room to it, and his reply reads its thread to it too.
+    const was = this.deps.state.state.reads[row.id];
+    this.deps.state.state.reads[row.id] = {
+      at: post.at, seq: post.seq, ...threadMarks(was), ...(input.threadRoot ? { threads: { ...was?.threads, [input.threadRoot]: post.seq } } : {}),
+    };
     this.deps.state.saveMarks();
     // His reply in a done thread reopens it, as a reply to a resolved Slack thread does (thread-done.ts); `emit` sends the root with the reply.
     const root = input.threadRoot ? this.store.postsOf(row.id).find(p => p.id === input.threadRoot) : undefined;
@@ -962,12 +1003,14 @@ export class GroupRooms {
   item(row: GroupRoom, post: RoomPost, all = this.store.postsOf(row.id)): Item {
     const replies = !post.threadRoot ? all.filter(p => p.threadRoot === post.id && p.deletedAt === undefined) : [];
     const authors = [...new Set(replies.map(r => r.author))].slice(0, 3).map(a => this.deps.threads.principal(a));
+    const read = replies.length ? this.deps.state.state.reads[row.id] : undefined;
+    const unread = replies.filter(r => newReply(read, r)).length;
     return {
       kind: "message", id: post.id, seq: post.seq, at: post.at, author: this.deps.threads.principal(post.author), text: post.text, images: post.images, ...localImageSizes(post.text),
       mentions: (post.mentions ?? []) as AgentId[], ...(post.threadRoot ? { threadRoot: post.threadRoot } : {}), ...(post.answers ? { answers: post.answers } : {}),
       ...(post.threadRoot && post.alsoInChannel ? { alsoInChannel: { rootText: rootText(all.find(p => p.id === post.threadRoot)) } } : {}),
       ...(post.author === "owner" ? { requestId: post.requestId } : agentPostParts(this.deps.threads, post)),
-      ...(replies.length ? { thread: { replies: replies.length, lastAt: replies.at(-1)!.at, lastSeq: replies.at(-1)!.seq, authors } } : {}),
+      ...(replies.length ? { thread: { replies: replies.length, lastAt: replies.at(-1)!.at, lastSeq: replies.at(-1)!.seq, authors, ...(unread ? { unread } : {}) } } : {}),
       deliveries: (post.deliveries ?? []).map(d => this.publicDelivery(row, post, d, all)), ...reactionsOf(id => this.deps.threads.principal(id), post),
       ...doneOf(post), ...pinOf(id => this.deps.threads.principal(id), post), ...postState(post), ...this.laterOf(post),
       ...forwardPart(post),
@@ -1058,12 +1101,48 @@ export class GroupRooms {
     return { root: this.item(row, rootPost, all), items: all.filter(p => p.threadRoot === root).map(p => this.item(row, p, all)) };
   }
 
-  /** Moves the read point to `seq`, the newest post when absent, or with `unreadFrom` to just before that post, as Slack's Mark unread does. */
+  /**
+   * Moves the room's read point to `seq`, the newest post when absent, or with `unreadFrom` to just before that post, as Slack's Mark unread
+   * does. Each thread keeps its own read point, so its replies stay new until he opens it or marks the room read (#sw-factory-build p282).
+   */
   markRead(id: string, seq?: number, unreadFrom?: string): void {
     const row = this.require(id);
-    this.deps.state.state.reads[row.id] = readMark(this.store.postsOf(row.id), seq, unreadFrom, roomLabel(row), this.deps.state.state.reads[row.id]);
+    this.setMark(row, readMark(this.store.postsOf(row.id), seq, unreadFrom, roomLabel(row), this.deps.state.state.reads[row.id]));
+  }
+
+  /** He read the thread of the root post `root` to its newest reply, as its open pane does; a thread with nothing new changes nothing. */
+  readThread(id: string, root: string): void {
+    const row = this.require(id);
+    const posts = this.store.postsOf(row.id);
+    if (!posts.some(p => p.id === root && !p.threadRoot)) throw new Error(`No thread ${root} in ${roomLabel(row)}.`);
+    const read = this.deps.state.state.reads[row.id];
+    const newest = posts.findLast(p => p.threadRoot === root)?.seq ?? 0;
+    if (newest > threadRead(read, root)) this.setMark(row, { ...(read ?? { at: Date.now() }), threads: { ...read?.threads, [root]: newest } });
+  }
+
+  /** Mark as read on the room: the room and every thread in it read to its newest post. */
+  readAll(id: string): void {
+    const row = this.require(id);
+    const last = this.store.postsOf(row.id).at(-1)?.seq ?? 0;
+    this.setMark(row, { at: Date.now(), seq: last, threadsFrom: last });
+  }
+
+  /** Undo of `readAll`: the room reads from `point` again, unread from its marked post when it had one, and so do its threads when the point names theirs. */
+  restoreRead(id: string, point: ReadPoint): void {
+    const row = this.require(id);
+    const threads = point.threads === undefined && point.threadsFrom === undefined ? this.deps.state.state.reads[row.id] : point;
+    this.setMark(row, { ...readMark(this.store.postsOf(row.id), point.seq, point.from, roomLabel(row)), ...threadMarks(threads) });
+  }
+
+  /** Keeps the room's read mark and sends the room's row, with the root of each thread whose count of new replies the mark changed, so its pill follows on every page. */
+  private setMark(row: GroupRoom, mark: ReadMark): void {
+    const before = this.unseen(row).threads;
+    this.deps.state.state.reads[row.id] = mark;
     this.deps.state.saveMarks();
-    this.deps.events.conversations([this.summary(row)]);
+    const after = this.unseen(row).threads;
+    const moved = new Set([...before.keys(), ...after.keys()].filter(root => before.get(root) !== after.get(root)));
+    if (moved.size) this.emit(row, this.store.postsOf(row.id).filter(p => moved.has(p.id)));
+    else this.deps.events.conversations([this.summary(row)]);
   }
 
   readSeq(row: GroupRoom): number | undefined {

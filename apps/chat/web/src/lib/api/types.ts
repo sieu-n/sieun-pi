@@ -125,8 +125,10 @@ export interface ConversationSummary {
   preview: string;
   /** The owner's unread items; for a channel only posts that mention him. */
   unread: number;
-  /** New posts since his read mark, for a channel row's bold. */
+  /** New posts since his read mark, or new replies in a thread of a channel or a Solo room, for a row's bold. */
   hasNew: boolean;
+  /** A channel or a Solo room: the root post of each thread with replies he has not read, oldest such reply first. */
+  newThreads?: string[];
   /** The top-level post he marked unread, while the room reads unread from it (server/keep-unread.ts). */
   unreadFrom?: string;
   /** Agents working in it now. */
@@ -169,8 +171,11 @@ export interface PrefsPatch {
 }
 
 
-/** Where a room read from before Mark all as read, which its Undo puts back: `seq` 0 when he had read nothing, `from` the post he marked unread. */
-export interface ReadPoint { room: ConversationId; seq: number; from?: string }
+/**
+ * Where a room read from before Mark all as read, which its Undo puts back: `seq` 0 when he had read nothing, `from` the post he marked
+ * unread, and for a channel or a Solo room where its threads read from (server/store.ts `ReadMark`).
+ */
+export interface ReadPoint { room: ConversationId; seq: number; from?: string; threads?: Record<string, number>; threadsFrom?: number }
 /** `POST /api/read`: Mark all as read on `rooms`, answered with their read points, or its Undo with the points to `restore`. */
 export type ReadAllRequest = { rooms: ConversationId[] } | { restore: ReadPoint[] };
 
@@ -413,8 +418,11 @@ export type Item =
       /** Agent posts in a DM, a channel or a Solo room: the owner post this one answers, which the page draws apart from the agent's other answers. */
       answers?: string;
       /** Channel root posts: the thread's size and last reply. */
-      /** A root post's thread: `lastSeq` is its newest reply's seq, which a read of the room covers (stores.svelte.ts `markRead`). */
-      thread?: { replies: number; lastAt: Ms; lastSeq?: number; authors: Principal[] };
+      /**
+       * A root post's thread: `lastSeq` is its newest reply's seq, which a read of a DM covers (stores.svelte.ts `markRead`), and `unread`
+       * how many replies of a channel's or a Solo room's thread he has not read, which its pill shows until he opens it.
+       */
+      thread?: { replies: number; lastAt: Ms; lastSeq?: number; authors: Principal[]; unread?: number };
       deliveries: Delivery[];
       /** An owner send `r:<requestId>` that has not shown as an entry yet. */
       pending?: boolean;

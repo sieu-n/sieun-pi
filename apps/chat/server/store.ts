@@ -15,14 +15,25 @@ import type { Kept } from "./kept-json.ts";
 export interface ThreadMeta { kind: "chat" | "job"; parent?: AgentId }
 /**
  * The owner's read point in a conversation. `from` is the top-level post he marked unread, which counts as unread whoever wrote it, until a
- * read of the room or his handling of the post (keep-unread.ts) clears it.
+ * read of the room or his handling of the post (keep-unread.ts) clears it. In a channel or a Solo room a thread reply reads with its own
+ * thread, not with the room (#sw-factory-build p282): `threads` is the seq he read each thread to, by its root post, and `threadsFrom` the
+ * seq every thread is read to, which Mark as read on the room moves.
  */
-export interface ReadMark { at: number; seq?: number; from?: string }
+export interface ReadMark { at: number; seq?: number; from?: string; threads?: Record<string, number>; threadsFrom?: number }
+
+/** The seq he read the thread of the root post `root` to. */
+export const threadRead = (mark: ReadMark | undefined, root: string): number => Math.max(mark?.threads?.[root] ?? 0, mark?.threadsFrom ?? 0);
+
+/** A mark's thread read points alone, which a move of the room's own read point keeps. */
+export function threadMarks(mark: Pick<ReadMark, "threads" | "threadsFrom"> | undefined): Pick<ReadMark, "threads" | "threadsFrom"> {
+  return { ...(mark?.threads ? { threads: mark.threads } : {}), ...(mark?.threadsFrom !== undefined ? { threadsFrom: mark.threadsFrom } : {}) };
+}
 
 /**
  * The read point that reading to `seq`, or to the newest post when absent, leaves; `unreadFrom` puts it just before that post instead and
  * keeps the post as `from`, so it counts as unread even when it is the owner's own. A thread reply marked unread leaves the room's read
- * point where it was, as Slack marks only its thread unread; its Keep unread item in Later stands for the thread.
+ * point where it was, as Slack marks only its thread unread; its Keep unread item in Later stands for the thread. The thread read points
+ * of `current` stay.
  */
 export function readMark(
   posts: readonly { id: string; seq: number; threadRoot?: string }[], seq: number | undefined, unreadFrom: string | undefined, room: string, current?: ReadMark,
@@ -32,9 +43,9 @@ export function readMark(
     const post = posts.find(p => p.id === unreadFrom);
     if (!post) throw new Error(`No post ${unreadFrom} in ${room}.`);
     if (post.threadRoot) return current ?? { at: Date.now(), seq: 0 };
-    return { at: Date.now(), seq: post.seq - 1, from: post.id };
+    return { at: Date.now(), seq: post.seq - 1, from: post.id, ...threadMarks(current) };
   }
-  return { at: Date.now(), seq: Math.min(seq ?? last, last) };
+  return { at: Date.now(), seq: Math.min(seq ?? last, last), ...threadMarks(current) };
 }
 
 export interface StateFile {

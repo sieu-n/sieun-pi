@@ -78,7 +78,7 @@ import { CACHE_KIND, HOST_ROUTES_KIND, KeptJson } from "./kept-json.ts";
 import { ChatRecords, docKind, type DocSpec } from "./chat-records.ts";
 import { AGENTS, CHANNELS, FOR_ME, ROOMS, STATE } from "./record-kinds.ts";
 import { POSTS } from "./post-log.ts";
-import { readJson, Store, writeJson } from "./store.ts";
+import { readJson, Store, threadMarks, writeJson } from "./store.ts";
 import { modelRef, OWNER, parseConversationId, Threads, type ItemsSplit } from "./threads.ts";
 import { QueueWatch, waitingPlace } from "./queue.ts";
 import { webEntry } from "./web-entry.ts";
@@ -1816,8 +1816,9 @@ export class App {
   }
 
   /**
-   * The owner's page read to `seq`. A DM, channel or Solo room shows a thread reply only as its root's count, so a read past every post the
-   * room shows reads the thread replies after them too, and a reply in a thread whose root is off the page clears with the room.
+   * The owner's page read to `seq`. A room shows a thread reply only as its root's count, so a read past every post the room shows moves
+   * the read point past the replies after them too: in a DM they read with it, also in a thread whose root is off the page, while in a
+   * channel or a Solo room each thread keeps its own read point (`readThread`).
    */
   readShown(id: ConversationId, seq?: number): void {
     const shown = (p: RoomPost): boolean => !p.threadRoot || !!p.alsoInChannel;
@@ -1825,20 +1826,31 @@ export class App {
     this.markRead(id, rooms && !this.agentStore.postsOf(id as RoomId).some(p => p.seq > seq && shown(p)) ? undefined : seq);
   }
 
-  /** Mark all as read: reads each room to its newest post and answers where each read point was, which `restoreReads` puts back for Undo. */
+  /** The owner opened a thread of a channel or a Solo room, or a reply came while it was open: the thread reads to its newest reply (group-rooms.ts `readThread`). */
+  readThread(id: ConversationId, root: string): void {
+    if (!this.isGroup(id)) throw new NotFound(`No channel or Solo room ${id}; a DM's thread reads with the DM.`);
+    this.groups.readThread(id, root);
+  }
+
+  /**
+   * Mark all as read: reads each room to its newest post, a channel's or a Solo room's threads with it, and answers where each read point
+   * was, which `restoreReads` puts back for Undo.
+   */
   markAllRead(ids: readonly ConversationId[]): ReadPoint[] {
     return ids.map(id => {
       const was = this.store.state.reads[id];
-      this.markRead(id);
-      return { room: id, seq: was?.seq ?? 0, ...(was?.from ? { from: was.from } : {}) };
+      if (this.isGroup(id)) this.groups.readAll(id);
+      else this.markRead(id);
+      return { room: id, seq: was?.seq ?? 0, ...(was?.from ? { from: was.from } : {}), ...threadMarks(was) };
     });
   }
 
-  /** Undo of Mark all as read: each room reads from where it did, unread from its marked post again when it had one. */
+  /** Undo of Mark all as read: each room reads from where it did, unread from its marked post again when it had one, and its threads from where they did. */
   restoreReads(points: readonly ReadPoint[]): void {
-    for (const { room, seq, from } of points) {
-      if (from && (isRoomId(room) || this.isGroup(room))) this.roomUnreadFrom(room, from);
-      else this.markRead(room, seq);
+    for (const point of points) {
+      if (this.isGroup(point.room)) this.groups.restoreRead(point.room, point);
+      else if (point.from && isRoomId(point.room)) this.roomUnreadFrom(point.room, point.from);
+      else this.markRead(point.room, point.seq);
     }
   }
 

@@ -132,10 +132,14 @@ function memoryInput(body: unknown): MemoryInput {
 
 /** One read point of a Mark all as read Undo, as `POST /api/read` answered it. */
 function readPoint(value: unknown): ReadPoint {
-  const { room, seq, from } = (value ?? {}) as Record<string, unknown>;
+  const { room, seq, from, threads, threadsFrom } = (value ?? {}) as Record<string, unknown>;
   if (typeof room !== "string" || !room || typeof seq !== "number" || seq < 0) throw new BadRequest("A read point names its room and its seq, a number 0 or more.");
   if (from !== undefined && typeof from !== "string") throw new BadRequest("A read point's from is a post id when given.");
-  return { room, seq, ...(from ? { from } : {}) };
+  const seqs = threads === undefined ? undefined : threads && typeof threads === "object" ? Object.entries(threads) : null;
+  if (seqs === null || seqs?.some(([, at]) => typeof at !== "number") || (threadsFrom !== undefined && typeof threadsFrom !== "number")) {
+    throw new BadRequest("A read point's threads map each root post to a seq and its threadsFrom is a seq, when given.");
+  }
+  return { room, seq, ...(from ? { from } : {}), ...(seqs ? { threads: Object.fromEntries(seqs) as Record<string, number> } : {}), ...(typeof threadsFrom === "number" ? { threadsFrom } : {}) };
 }
 
 /** A duties POST body: `set` with a duty definition, which upsertDuty checks, or another action with the duty's id. */
@@ -488,8 +492,9 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       return app.setPrefs(p.id!, patch);
     }),
     route("POST", "/api/c/:id/read", async (_r, p, _q, body) => {
-      const { seq, unreadFrom } = ((await body()) ?? {}) as { seq?: number; unreadFrom?: string };
-      if (typeof unreadFrom === "string") app.markUnread(p.id!, unreadFrom);
+      const { seq, unreadFrom, thread } = ((await body()) ?? {}) as { seq?: number; unreadFrom?: string; thread?: string };
+      if (typeof thread === "string") app.readThread(p.id!, thread);
+      else if (typeof unreadFrom === "string") app.markUnread(p.id!, unreadFrom);
       else app.readShown(p.id!, typeof seq === "number" ? seq : undefined);
       return { ok: true };
     }),
