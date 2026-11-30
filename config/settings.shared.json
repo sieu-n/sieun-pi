@@ -20,7 +20,7 @@
   "skills": [
     "-../../.agents/skills/find-skills",
     "-prime-intellect/SKILL.md",
-    "../../Documents/Github/auto-sns-agent/.agents/skills/workflows/frontend-implementation",
-    "../../Documents/Github/auto-sns-agent/.agents/skills/workflows/virev-design"
+    "../../Documents/Github/auto-sns-agent/.agents/skills/workflows/virev-design",
+    "../../Documents/Github/auto-sns-agent/.agents/skills/workflows/frontend-implementation"
   ]
 }
