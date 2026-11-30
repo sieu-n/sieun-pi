@@ -246,7 +246,7 @@ test("the screenshot waits for the room's read mark to answer, so its bytes neve
   await expect(img).toHaveAttribute("data-src", /^\/api\/local-image\?path=/);
   await sent;
   await page.waitForTimeout(500);
-  expect(await img.getAttribute("src")).toBeNull();
+  expect(await img.getAttribute("src"), "until then it draws the 1 x 1 blank it is built with (markdown.ts BLANK_IMAGE)").toMatch(/^data:image\/gif;base64,/);
   answerRead();
   await expect(img).toHaveAttribute("src", /^\/api\/local-image\?path=/);
 });

@@ -19,7 +19,7 @@
   import LinkCards from "$lib/ui/LinkCards.svelte";
   import TypingDots from "$lib/ui/TypingDots.svelte";
   import { clockLabel, stampLabel, timeLabel } from "$lib/ui/datetime";
-  import { IMAGE_WIDTH, sizedImage, wikiUrl, withAuthor, type MarkdownContext } from "$lib/ui/markdown";
+  import { BLANK_IMAGE, IMAGE_WIDTH, sizedImage, wikiUrl, withAuthor, type MarkdownContext } from "$lib/ui/markdown";
   import type { Status } from "$lib/ui/types";
   import { conversationHref, router } from "$lib/router.svelte";
   import { profileCard } from "$lib/shell/profile-card.svelte";
@@ -344,9 +344,9 @@
         {@const sized = sizedImage(image.url, IMAGE_WIDTH.attached)}
         <button type="button" class="image" aria-label="View image {index + 1}" onclick={() => (lightbox = image.url)}>
           {#if image.width && image.height}
-            <img class="sized" data-src={sized?.src ?? image.url} data-srcset={sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" width={image.width} height={image.height} style:--w={image.width} style:--h={image.height} />
+            <img class="sized" src={BLANK_IMAGE} data-src={sized?.src ?? image.url} data-srcset={sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" width={image.width} height={image.height} style:--w={image.width} style:--h={image.height} />
           {:else}
-            <img class="unsized" data-src={sized?.src ?? image.url} data-srcset={sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" />
+            <img class="unsized" src={BLANK_IMAGE} data-src={sized?.src ?? image.url} data-srcset={sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" />
           {/if}
         </button>
       {/each}

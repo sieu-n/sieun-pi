@@ -174,7 +174,7 @@
     if (img) {
       e.preventDefault();
       // The post draws a sized copy (markdown.ts `sizedImage`); the lightbox opens the file itself.
-      lightbox = { src: new URL(img.dataset.full ?? (img.src || img.dataset.src || ""), location.href).href, alt: img.alt };
+      lightbox = { src: new URL(img.dataset.full ?? img.dataset.src ?? img.src, location.href).href, alt: img.alt };
       return;
     }
     const chip = el.closest<HTMLElement>("[data-board-id]");

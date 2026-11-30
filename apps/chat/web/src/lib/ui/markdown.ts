@@ -108,6 +108,15 @@ export function sizedImage(src: string, width: number): { src: string; srcset: s
   return one ? { src: one, srcset: `${one} 1x, ${at(width * 2)} 2x` } : null;
 }
 
+/**
+ * The `src` an image that waits for its `data-src` is built with (held-images.ts): a 1 x 1 transparent GIF. Chromium keeps an `<img>`
+ * that is built with no `src`, or with a `srcset`, for the life of the page once Svelte moved it from the page's document into a tree it
+ * cloned from a template, and that image keeps the thread pane it sat in after its close. On 11-30 a replay of the owner's day left
+ * 264,933 DOM nodes behind 2,488 drawn elements, most of them closed panes held that way (test/channel/detached-dom.spec.ts,
+ * ~/work/p466-mac-memory/fix-detached-dom/report.md).
+ */
+export const BLANK_IMAGE = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
 const WEB_LINK = /^(?:https?:\/\/|mailto:)/i;
 const ARTIFACT = /^(?:job|thread|file|wiki):/i;
@@ -326,7 +335,8 @@ function conversationName(id: string): string {
  */
 function imageTag(src: string, alt: string, source: string, thumb = false): string {
   const sized = sizedImage(src, thumb ? IMAGE_WIDTH.thumb : IMAGE_WIDTH.image);
-  const load = sized ? `data-src="${escapeHtml(sized.src)}" data-srcset="${escapeHtml(sized.srcset)}" data-full="${escapeHtml(src)}"` : `data-src="${escapeHtml(src)}"`;
+  const held = sized ? `data-src="${escapeHtml(sized.src)}" data-srcset="${escapeHtml(sized.srcset)}" data-full="${escapeHtml(src)}"` : `data-src="${escapeHtml(src)}"`;
+  const load = `${held} src="${BLANK_IMAGE}"`;
   const path = src.startsWith("/api/local-image?") ? new URLSearchParams(src.slice(src.indexOf("?") + 1)).get("path") : null;
   const box = path ? ask("box", path) : "";
   return `<img class="md-image${thumb ? " thumb" : ""}${box ? " sized" : ""}" ${load}${box} alt="${escapeHtml(alt)}" title="${escapeHtml(source)}" loading="lazy" decoding="async" data-source="${escapeHtml(source)}">`;

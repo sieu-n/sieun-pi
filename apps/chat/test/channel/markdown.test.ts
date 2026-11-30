@@ -149,7 +149,8 @@ test("web links carry the site icon and the domain, a bare URL shows host and pa
 
 test("a local screenshot path loads through /api/local-image as a copy at its drawn width, and the lightbox gets the file", () => {
   const html = renderMarkdown("![Board panel](/tmp/shot.png)");
-  assert.match(html, /<img class="md-image" data-src="\/api\/local-image\?path=%2Ftmp%2Fshot\.png&amp;w=480" data-srcset="\/api\/local-image\?path=%2Ftmp%2Fshot\.png&amp;w=480 1x, \/api\/local-image\?path=%2Ftmp%2Fshot\.png&amp;w=960 2x" data-full="\/api\/local-image\?path=%2Ftmp%2Fshot\.png" alt="Board panel"/);
+  assert.match(html, /<img class="md-image" data-src="\/api\/local-image\?path=%2Ftmp%2Fshot\.png&amp;w=480" data-srcset="\/api\/local-image\?path=%2Ftmp%2Fshot\.png&amp;w=480 1x, \/api\/local-image\?path=%2Ftmp%2Fshot\.png&amp;w=960 2x" data-full="\/api\/local-image\?path=%2Ftmp%2Fshot\.png" src="data:image\/gif;base64,[^"]+" alt="Board panel"/);
+  assert.doesNotMatch(html, / srcset=/, "an image is built with a src and no srcset, or Chromium keeps it (markdown.ts BLANK_IMAGE)");
   assert.doesNotMatch(html, / width=/, "no box size without the server's imageSizes");
 });
 
