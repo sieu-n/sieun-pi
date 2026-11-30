@@ -102,7 +102,19 @@ async function one(browser, base, api, hidden, mark) {
       all.onerror = () => reject(all.error);
     };
   }));
-  const keptRoom = async () => JSON.parse((await kept()).find(k => k.cache === "timeline" && k.key === room)?.json ?? "null");
+  // The room's page as a load restores it (web/src/lib/api/page-store.ts): the whole record with the patches of its `gen` folded in.
+  const keptRoom = async () => {
+    const records = (await kept()).map(k => ({ ...k, value: JSON.parse(k.json) }));
+    const whole = records.find(k => k.cache === "timeline" && k.key === room)?.value;
+    if (!whole) return null;
+    const patches = records.filter(k => k.cache === "timeline.patch" && k.value.page === room && k.value.gen === whole.gen).map(k => k.value).sort((a, b) => a.seq - b.seq);
+    let page = whole;
+    for (const patch of patches) {
+      if (patch.rest) page = { ...patch.rest, items: page.items };
+      else page = { ...page, items: page.items.some(item => item.id === patch.item.id) ? page.items.map(item => (item.id === patch.item.id ? patch.item : item)) : [...page.items, patch.item] };
+    }
+    return page;
+  };
   const flush = () => page.evaluate(() => dispatchEvent(new Event("pagehide")));
   const conversation = page.locator("section.conversation");
   try {

@@ -8,7 +8,11 @@ import { composerInput, conversation, open, row, tag } from "./helpers";
  */
 const held = /\/api\/c\/[^/]+(\/items|\/replies\/[^/]+)?(\?.*)?$/;
 
-/** The pages IndexedDB holds for the next page load (page-db.ts), each with its value as JSON. */
+/**
+ * The records IndexedDB holds for the next page load (page-db.ts), each with its value as JSON. A page is one whole record and a patch
+ * record for each item that changed since it was written whole (page-store.ts): a patch comes back under its page's cache and key, as a
+ * load folds it into that page.
+ */
 const keptPages = (page: Page) =>
   page.evaluate(
     () =>
@@ -20,13 +24,16 @@ const keptPages = (page: Page) =>
           all.onerror = () => reject(all.error);
           all.onsuccess = () => {
             request.result.close();
-            resolve((all.result as { cache: string; key: string; value: unknown }[]).map((kept) => ({ cache: kept.cache, key: kept.key, json: JSON.stringify(kept.value) })));
+            resolve((all.result as { cache: string; key: string; value: { page?: unknown } | null }[]).map((kept) => {
+              const patch = kept.cache.endsWith(".patch") && typeof kept.value?.page === "string";
+              return { cache: patch ? kept.cache.slice(0, -".patch".length) : kept.cache, key: patch ? (kept.value!.page as string) : kept.key, json: JSON.stringify(kept.value) };
+            }));
           };
         };
       }),
   );
 
-/** Whether IndexedDB holds the page of `cache` under a key `key` accepts, with `text` in it. */
+/** Whether IndexedDB holds the page of `cache` under a key `key` accepts, with `text` in it or in one of its patches. */
 const keeps = async (page: Page, cache: string, key: (key: string) => boolean, text: string) =>
   (await keptPages(page)).some((kept) => kept.cache === cache && key(kept.key) && kept.json.includes(text));
 
