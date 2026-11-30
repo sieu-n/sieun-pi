@@ -70,37 +70,28 @@ test("an agent's auto-refine review gets its local entries nearest the conversat
   assert.ok(!nearestLocal(state, ["release"], 10).includes("memory:release_global"));
 });
 
-test("after an agent's memory moves into memory.sqlite, an update lists no moved entry as removed, and it carries no refinement log or totals", async () => {
+test("an agent's thread gets no list of added, changed or removed entries before an input, and a session with no agent gets Prime's", async () => {
   const s = stores("moved");
   const flags = digestFlags(PRIME_TOOLS, [{ name: "refine" }]);
-  // The digest an older pi-host sent, with the agent's memory still in its harness_state.json.
   const first = nextDelivery({ state: mergedHarnessState(s.agentDir, s.local), flags, input: testCase.input, recent: testCase.recent, delivered: [], after: 0, now: Date.parse(testCase.since) });
   assert.ok(first);
-  const shown = [...first.text.matchAll(/^- \[local:([^\]]+)\] /gm)].map(match => match[1]);
-  assert.ok(shown.length >= 1, "the first digest shows local entries");
-  // A changed local entry, a removed global one and a new refinement, as in Prime's update below, and then the move.
+  // A changed local entry, a removed global one and a new refinement, as in Prime's update below.
   s.put(join(fixture, "changed"));
+  const plain = nextDelivery({ state: mergedHarnessState(s.agentDir, s.local), flags, input: testCase.input, recent: testCase.recent, delivered: [first], after: 5, now: Date.parse(testCase.since) + 1 });
+  assert.match(plain?.text ?? "", /Added or changed:[\s\S]*- removed \[global:staging_deploys\]/, "Prime's update for a session with no agent");
+
   await migrateMemory(s.local);
   assert.equal(countMemory(s.local), 2);
-  const globals = Object.values(mergedHarnessState(s.agentDir, s.local).entries.memory).filter(entry => entry.scope === "global").length;
-  const update = nextDelivery({
-    state: mergedHarnessState(s.agentDir, s.local), flags, input: testCase.input, recent: testCase.recent, delivered: [first], after: 5, now: Date.parse(testCase.since) + 1,
+  const next = (delivered: DigestDelivery[]) => nextDelivery({
+    state: mergedHarnessState(s.agentDir, s.local), flags, input: testCase.input, recent: testCase.recent, delivered, after: 5, now: Date.parse(testCase.since) + 1,
     agent: "test agent", memoryDir: s.local,
   });
-  assert.ok(update);
-  assert.doesNotMatch(update.text, /removed \[local:/, "a moved entry is not removed");
-  assert.ok(update.text.startsWith(HARNESS_DIGEST_DELTA_PREFIX), update.text);
-  assert.match(update.text, /- removed \[global:staging_deploys\]/, "a global entry that went is still removed");
-  assert.ok(globals >= 1);
-  assert.doesNotMatch(update.text, /New refinements:|Totals now:/, "an agent's update names entries only");
-
-  // An entry deleted from the store after the move is still reported removed.
-  deleteMemory(s.local, [shown.find(id => getMemory(s.local, id!))!]);
-  const after2 = nextDelivery({
-    state: mergedHarnessState(s.agentDir, s.local), flags, input: testCase.input, recent: testCase.recent, delivered: [first], after: 6, now: Date.parse(testCase.since) + 2,
-    agent: "test agent", memoryDir: s.local,
-  });
-  assert.match(after2?.text ?? "", /removed \[local:/);
+  // The same change in an agent's thread: no input matched an entry, so nothing goes before it. On 11-30 such lists were 8,038 lines in
+  // 2,072 updates, and no later turn named a global entry one of them listed.
+  assert.equal(next([first]), undefined);
+  const shown = [...first.text.matchAll(/^- \[local:([^\]]+)\] /gm)].map(match => match[1]!);
+  deleteMemory(s.local, [shown.find(id => getMemory(s.local, id))!]);
+  assert.equal(next([first]), undefined, "an entry deleted from the agent's store");
 });
 
 /**
@@ -148,6 +139,14 @@ test("an input brings only the agent's memory entries that match its own words, 
   assert.equal(s.next("release?", bare), undefined, "a one-word input");
   assert.equal(s.next("release umbrella", bare), undefined, "an entry that holds one of the input's two words");
   assert.equal(s.next("sure", bare), undefined);
+  // Two words that a sixth of the store holds are a weak match. Without the store-size term of the floor this input brought 8 entries.
+  assert.equal(s.next("The harbor report was late again, and the quarry numbers too.", bare), undefined, "a weak match in a store of 63 entries");
+  // The floor's value on this store. A short question on an entry's subject clears it (1.34 and 1.30 against 0.8), and one clause on that
+  // subject in a message of 22 terms does not (0.57). So a floor of half or twice 0.8, or one that ignores the input's length, fails here.
+  assert.deepEqual(s.sent(s.next("What does a GeoNode top-up cost?", bare)), ["geonode_terms"]);
+  assert.deepEqual(s.sent(s.next("The proxy answers 466 again.", bare)), ["geonode_terms"]);
+  const notes = "The weekly notes: the lantern count is up, the meadow team moved, the violin order shipped, the kettle broke, pepper stock is low, the ribbon vendor called, and the GeoNode plan renews on Monday.";
+  assert.equal(s.next(notes, bare), undefined, "a passing mention in a long message");
   assert.equal(s.next("The violet umbrella arrived yesterday afternoon.", [s.first]), undefined, "words no entry holds");
   assert.equal(s.next("What is filed for the owner each week?", [s.first]), undefined, "words most entries hold score under the floor");
 
@@ -176,6 +175,20 @@ test("an entry the context holds is not sent again until its text changes and an
   assert.deepEqual(s.sent(again), ["geonode_terms"]);
   assert.match(again!.text, /500 GB a month since 12-01/);
   assert.equal(s.next(ask, [s.first, update!, again!]), undefined, "the newest line the context holds is the one compared");
+
+  // What a thread reads of an entry is one line: its title and the first 600 characters of its content. An edit below them changes no
+  // line it holds, so it brings nothing; a new title does.
+  const body = "The saddle vendor invoice for the glacier depot is paid from the Lisbon account on the ninth of each month. ".repeat(7);
+  assert.ok(body.length > 700);
+  const invoice = (title: string, foot: string, at: string) => putMemory(s.local, [s.entry("saddle_invoice", title, body + foot, at)]);
+  invoice("Saddle vendor invoice for the glacier depot", "Checked in March.", "2026-11-30T02:00:00.000Z");
+  const asked = "Who pays the saddle vendor invoice for the glacier depot, and from which account?";
+  const shown = s.next(asked, [s.first]);
+  assert.deepEqual(s.sent(shown), ["saddle_invoice"]);
+  invoice("Saddle vendor invoice for the glacier depot", "Checked again in November, and the depot moved to the tenth.", "2026-11-30T03:00:00.000Z");
+  assert.equal(s.next(asked, [s.first, shown!]), undefined, "an edit below the line's 600 characters");
+  invoice("Saddle vendor invoice for the glacier depot, paid on the tenth since 12-01", "Checked again in November.", "2026-11-30T04:00:00.000Z");
+  assert.deepEqual(s.sent(s.next(asked, [s.first, shown!])), ["saddle_invoice"], "a changed title");
 });
 
 test("a refine run alone puts no update before an agent's next input", () => {

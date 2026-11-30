@@ -126,9 +126,9 @@ export function digestQueryTerms(input: readonly string[], recent: readonly stri
  * Prime's `_nextHarnessDigestMessage`: the full digest for a context with none, nothing when the newest one has the state's fingerprint,
  * else an update with the change (or the full digest when the change has no line). `delivered` are the deliveries in context, oldest first.
  *
- * In an agent's thread (`memory` set) each later input also brings the memory entries that match its own words (`turnRecall`), in an update
- * of their own lines, and an input that matches none brings no update. Such an update leaves out Prime's refinement log and totals line
- * (`storeDelta`), so a store change that shows no entry line sends nothing.
+ * In an agent's thread (`memory` set) a later input brings only the memory entries that match its own words (`turnRecall`), and an input
+ * that matches none brings no update: Prime's lists of added, changed and removed entries, its refinement log and its totals line are
+ * left out there (`storeDelta`).
  */
 export function nextDelivery(input: {
   state: HarnessState; flags: DigestFlags; input: readonly string[]; recent: readonly string[]; delivered: readonly DigestDelivery[]; after: number; now: number;
@@ -147,39 +147,29 @@ export function nextDelivery(input: {
   if (latest?.stateFingerprint === stateFingerprint && !recall.length) return undefined;
   const deliveredTexts = input.delivered.map(delivery => delivery.text);
   const delta = !latest || latest.stateFingerprint === stateFingerprint ? undefined
-    : memory ? storeDelta(input.state, deliveredTexts, latest.at, memory.dir) : formatHarnessDigestDelta(input.state, deliveredTexts, latest.at);
+    : memory ? storeDelta(input.state, deliveredTexts, latest.at) : formatHarnessDigestDelta(input.state, deliveredTexts, latest.at);
   if (delta === "" && !recall.length) return undefined;
   const digest = formatDigest(input.state, { ...input.flags, queryTerms: digestQueryTerms(input.input, input.recent, input.goal) }, input.agent, memory);
   const full = HARNESS_DIGEST_PREFIX + digest + HARNESS_DIGEST_SUFFIX;
   if (!latest) return { after: input.after, at: input.now, text: full, digest, stateFingerprint };
   if (delta === undefined && latest.stateFingerprint !== stateFingerprint) return { after: input.after, at: input.now, text: full, digest, stateFingerprint, stacked: true };
-  const recallText = recall.length ? [`Agent ${input.agent}'s memory entries that match this input:`, ...recall.map(agentLine)].join("\n") : "";
+  const recallText = recall.length ? [`Agent ${input.agent}'s memory entries that match this input:`, ...recall.map(entry => agentLine(entry))].join("\n") : "";
   const text = HARNESS_DIGEST_DELTA_PREFIX + [recallText, delta ?? ""].filter(Boolean).join("\n\n") + HARNESS_DIGEST_DELTA_SUFFIX;
   return { after: input.after, at: input.now, text, digest, stateFingerprint, stacked: true };
 }
 
 const AGENT_LINE = /^- \[agent:([^\]]+)\] .*$/gm;
-const LOCAL_LINE_ID = /^- \[local:([^\]]+)\] /gm;
-
 /**
- * Prime's delta for an agent's thread, whose local memory lives in `memory.sqlite` and not in the state. A `[local:<id>]` line an earlier
- * digest showed, from before the store moved, reads its entry from the store, so a moved entry is not listed as removed. On 11-26 the
- * move on metal listed about 50 moved entries as "removed ... Stop following it".
- *
- * The delta keeps Prime's "Added or changed" and "Removed" lists and drops its "New refinements" log and "Totals now" line: they name no
- * entry the thread can use, and a refine run by any thread of the agent put them before the next input of every one of its threads (8 of
- * 49 updates of three work threads on 11-30, ~/work/p467-prompt-slop/work/precision/precision.json). Empty when only those changed.
+ * What Prime's delta is for an agent's thread: no line. Prime lists every entry of the state that was added, changed or removed since the
+ * context's last delivery ("Added or changed", "Removed"), its refinement log and its totals, whatever the next input is about. In an
+ * agent's thread a changed entry of its own memory comes with the input that matches it (`turnRecall`). The rest was a save by any
+ * session reaching every thread: of 8,038 such lines in the 2,072 updates that 662 threads still held on 11-30, 59 named an entry the
+ * thread named again later, each one an entry of its own memory that it had saved itself, and none of the 2,141 global lines was
+ * (~/work/p467-prompt-slop/memory-match/acted.py). The refinement log and totals took 4,601 tokens in 8 of 30 updates read that day.
+ * Undefined when Prime finds no change to list, where `nextDelivery` sends the full digest again as Prime does.
  */
-function storeDelta(state: HarnessState, delivered: readonly string[], since: number, dir: string): string | undefined {
-  const memory = { ...state.entries.memory };
-  for (const id of new Set(delivered.flatMap(text => [...text.matchAll(LOCAL_LINE_ID)].map(match => match[1]!)))) {
-    // mergeHarnessStates keys a local entry `local:<id>` when a global entry holds its id.
-    if (memory[id]?.scope === "local" || memory[`local:${id}`]) continue;
-    const entry = getMemory(dir, id);
-    if (entry) memory[memory[id] ? `local:${id}` : id] = { ...entry, scope: "local" } as unknown as HarnessEntry;
-  }
-  const delta = formatHarnessDigestDelta({ ...state, entries: { ...state.entries, memory } }, delivered, since);
-  return delta?.split("\n\n").filter(block => !block.startsWith("New refinements:") && !block.startsWith("Totals now:")).join("\n\n");
+function storeDelta(state: HarnessState, delivered: readonly string[], since: number): "" | undefined {
+  return formatHarnessDigestDelta(state, delivered, since) === undefined ? undefined : "";
 }
 
 /** The sections apps/chat puts under a room post (group-rooms.ts `envelope`, pins.ts), and an input's header line with the notes under it. */
