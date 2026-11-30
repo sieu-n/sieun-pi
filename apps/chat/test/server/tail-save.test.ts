@@ -50,25 +50,26 @@ test("the first newest read after a restart reads the saved tail and only the en
   assert.equal(readdirSync(join(dir, "tails")).length, 1);
 });
 
-test("a saved tail older than 10 minutes is not read and goes at the next save", async () => {
+test("a saved tail an hour old is read, and a file no server used for a day goes at the next save", async () => {
   const old = host(() => 50);
   const before = new TailCache(old, 64, 2300, join(dir, "old"));
   await (await before.reader("t", 2, undefined))(undefined, 40);
   await before.save();
   const file = join(dir, "old", readdirSync(join(dir, "old"))[0]!);
-  const stale = (Date.now() - 11 * 60_000) / 1000;
-  utimesSync(file, stale, stale);
+  const hour = (Date.now() - 3_600_000) / 1000;
+  utimesSync(file, hour, hour);
 
   const next = host(() => 50);
   const after = new TailCache(next, 64, 2300, join(dir, "old"));
   await (await after.reader("t", 2, undefined))(undefined, 40);
-  assert.deepEqual(next.reads.map(r => r.limit), [40], "a stale file reads the page again");
+  assert.deepEqual(next.reads.map(r => r.limit), [1], "an hour-old file costs one newest read");
   const other = join(dir, "old", "t%3A9.json");
   writeFileSync(other, JSON.stringify({ entries: [{ id: 1 }], more: false }));
-  utimesSync(other, stale, stale);
+  const day = (Date.now() - 25 * 3_600_000) / 1000;
+  utimesSync(other, day, day);
   await after.save();
-  assert.equal(existsSync(other), false, "a stale file goes at the next save");
-  assert.ok(Date.now() - statSync(file).mtimeMs < 60_000, "the conversation read again has a new file");
+  assert.equal(existsSync(other), false, "a file unused for a day goes at the next save");
+  assert.ok(Date.now() - statSync(file).mtimeMs < 60_000, "the file the read used has a new time");
 });
 
 test("a stopped cache writes no tail, so an old server never writes over the next one's files", async () => {
