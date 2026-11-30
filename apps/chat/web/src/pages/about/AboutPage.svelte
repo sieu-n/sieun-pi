@@ -14,28 +14,31 @@
   const about = view(() => reads.about());
   const report = $derived(about.value);
   let waiting = $state(false);
+  /** One waited read at a time: the kept read can answer twice while the first waits (the walk of 11-30 saw two `?wait=1` calls in 1 of 4 opens). */
+  let asked = false;
 
-  async function readFresh(first: AboutReport | null): Promise<void> {
+  async function readFresh(): Promise<void> {
+    if (asked) return;
+    asked = true;
     waiting = true;
     try {
-      const fresh = await get<AboutReport>({ path: `${reads.about().path}?wait=1` }, { background: "shown" });
-      if (about.value === first) about.set(fresh);
+      about.set(await get<AboutReport>({ path: `${reads.about().path}?wait=1` }, { background: "shown" }));
     } catch {
       // The parts on screen stay; the next open reads again.
     } finally {
+      asked = false;
       waiting = false;
     }
   }
   $effect(() => {
-    const first = about.value;
-    if (first?.reading) void readFresh(first);
+    if (about.value?.reading) void readFresh();
   });
 </script>
 
 <Page measure="wide">
   {#snippet header()}
     <PanelHeader title="About" icon="info" level={1}>
-      {#snippet actions()}<IconButton icon="refresh" label="Read again" size="sm" loading={about.loading || waiting} onclick={() => void readFresh(about.value)} />{/snippet}
+      {#snippet actions()}<IconButton icon="refresh" label="Read again" size="sm" loading={about.loading || waiting} onclick={() => void readFresh()} />{/snippet}
     </PanelHeader>
   {/snippet}
 

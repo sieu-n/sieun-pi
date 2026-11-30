@@ -43,8 +43,9 @@ test("the fixture's boxes list their parts under headings, with only the faults 
   await page.setViewportSize({ width: 1512, height: 945 });
   await page.goto("/#/settings/about");
   const metal = page.getByTestId("about-host-us-metal02");
+  // The fixture's first listing lands behind the first answer; at a load average of 366 on 11-29 the page took over 5 s to draw it.
+  await expect(metal.getByTestId("part-count")).toHaveText("16 parts", { timeout: 30_000 });
   await expect(metal.getByText("Up", { exact: true })).toBeVisible();
-  await expect(metal.getByTestId("part-count")).toHaveText("16 parts");
   await expect(metal.getByTestId("part-faults")).toHaveText("2 need a look");
   await expect(metal.getByRole("heading", { level: 3 })).toHaveText(["Agents runtime", "Chat and wiki", "Accounts and usage", "Sync and upkeep", "Observability", "Box base", "Not named yet", "Switched off"]);
 
@@ -75,7 +76,7 @@ test("the fixture's boxes list their parts under headings, with only the faults 
   await expect(folders.locator('[data-part="packages/pi-family"]')).toContainText("Loaded by pi-host");
 
   // Every row is one line and nothing runs past the page's right edge.
-  for (const one of await page.locator("[data-part]").all()) expect((await one.boundingBox())!.height).toBeLessThanOrEqual(44);
+  expect(await page.locator("[data-part]").evaluateAll(rows => Math.max(...rows.map(row => row.getBoundingClientRect().height)))).toBeLessThanOrEqual(44);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   if (process.env.ABOUT_SHOT) await page.screenshot({ path: `${process.env.ABOUT_SHOT}-${info.project.name}.png`, fullPage: false });
 });
@@ -128,6 +129,30 @@ test("a report read behind is followed by one waited read, whose parts replace t
   await expect(page.locator('[data-part="Watchdog"]')).toBeVisible();
   await expect(page.locator('[data-part="old-part"]')).toHaveCount(0);
   expect(asked.filter(search => search === "?wait=1")).toHaveLength(1);
+});
+
+test("a second ask while the waited read is out starts no second one", async ({ page }) => {
+  const [metal] = report.hosts;
+  const stale = { ...report, reading: true, hosts: [{ ...metal, parts: [part("old-part", "Agents runtime")] }] };
+  let waits = 0;
+  let land: () => void = () => {};
+  const landed = new Promise<void>(resolve => { land = resolve; });
+  await page.routeWebSocket(/\/api\/live/, () => {});
+  await page.route(url => url.pathname === "/api/about", async route => {
+    if (new URL(route.request().url()).searchParams.get("wait") !== "1") return route.fulfill({ json: stale });
+    waits += 1;
+    await landed;
+    return route.fulfill({ json: { ...report, hosts: [metal] } });
+  });
+  await page.goto("/#/settings/about");
+  await expect(page.locator('[data-part="old-part"]')).toBeVisible();
+  await expect.poll(() => waits).toBe(1);
+  await page.getByRole("button", { name: "Read again" }).dispatchEvent("click");
+  await page.getByRole("button", { name: "Read again" }).dispatchEvent("click");
+  await page.waitForTimeout(300);
+  expect(waits).toBe(1);
+  land();
+  await expect(page.locator('[data-part="Watchdog"]')).toBeVisible();
 });
 
 test("the page reads About only when it is opened", async ({ page }) => {
