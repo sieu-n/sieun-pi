@@ -38,7 +38,7 @@ if command -v systemctl >/dev/null; then
   props=Id,Description,ActiveState,UnitFileState,Result,ActiveEnterTimestamp,InactiveEnterTimestamp,ExecMainStartTimestamp,ExecMainExitTimestamp,LastTriggerUSec
   rows() { awk -v kind="$1" 'BEGIN { RS = ""; FS = "\n" } { printf "%s", kind; for (i = 1; i <= NF; i++) printf "\t%s", $i; print "" }'; }
   ( cd "$H/.config/systemd/user" && systemctl --user show --timestamp=unix -p "$props" $(ls | grep -E '\.(service|timer|socket)$') ) | rows unit
-  systemctl show --timestamp=unix -p "$props" cpu-protect.service rcu-boost.service oom-protect.service thp-defrag.service zswap-zstd.service ssh-public-guard.service tailscaled.service docker.service | rows unit
+  systemctl show --timestamp=unix -p "$props" cpu-protect.service rcu-boost.service oom-protect.service thp-defrag.service zswap-zstd.service public-inbound-guard.service tailscaled.service docker.service | rows unit
 fi
 
 # Docker: the containers of the sieun-pi Stack, of the observability Stack and Komodo's agent, then the Stack's run-and-exit jobs with the

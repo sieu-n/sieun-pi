@@ -31,14 +31,20 @@ command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh |
 systemctl enable --now tailscaled
 tailscale set --operator="$DEV_USER" 2>/dev/null || true
 tailscale status >/dev/null 2>&1 || echo "run: tailscale up --ssh --hostname us-metal02-dev --operator=$DEV_USER"
-# Port 22 answers only on lo and tailscale0. The guard owns one nft table; nftables.service stays off because
-# /etc/nftables.conf starts with flush ruleset, which would wipe the Docker and ci tables.
+# The uplink takes no new inbound connection but tailscaled's, so every port answers only on lo, tailscale0 and the
+# bridges. The guard owns one nft table; nftables.service stays off because /etc/nftables.conf starts with flush
+# ruleset, which would wipe the Docker and ci tables. It replaced ssh-public-guard, which closed only port 22, on 12-01.
 here=$(cd "$(dirname "$0")" && pwd)
-install -m 644 "$here/ssh-public-guard.nft" /etc/nftables-ssh-guard.nft
-install -m 644 "$here/ssh-public-guard.service" /etc/systemd/system/ssh-public-guard.service
+install -m 644 "$here/public-inbound-guard.nft" /etc/nftables-public-inbound-guard.nft
+install -m 644 "$here/public-inbound-guard.service" /etc/systemd/system/public-inbound-guard.service
 systemctl daemon-reload
-systemctl enable ssh-public-guard
-systemctl restart ssh-public-guard
+systemctl enable public-inbound-guard
+systemctl restart public-inbound-guard
+if [ -e /etc/systemd/system/ssh-public-guard.service ]; then
+  systemctl disable --now ssh-public-guard
+  rm -f /etc/systemd/system/ssh-public-guard.service /etc/nftables-ssh-guard.nft
+  systemctl daemon-reload
+fi
 
 # ssh to the Mac reuses one of 16 masters (ssh-mac.conf explains why), and ssh-mac-slot picks one by ssh's pid.
 install -d -m 755 -o "$DEV_USER" -g "$DEV_USER" "$home/.local" "$home/.local/bin"

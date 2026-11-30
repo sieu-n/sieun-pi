@@ -231,11 +231,11 @@ test("containerLimits and managerLimits name only real caps", () => {
     ["manager /etc/systemd/system.conf DefaultMemoryMax"]);
 });
 
-test("publicSsh needs a refused control port to call 22 closed", () => {
+test("publicSsh needs an answered ping to call 22 closed, since public-inbound-guard drops every other port too (12-01)", () => {
   const on = { ActiveState: "active", Result: "success" };
-  assert.equal(publicSsh({ ssh: "dropped", control: "refused" }, on).value, 0);
-  assert.equal(publicSsh({ ssh: "open", control: "refused" }, on).value, 1);
-  assert.equal(publicSsh({ ssh: "dropped", control: "dropped" }, on).value, undefined);
+  assert.equal(publicSsh({ ssh: "dropped", control: "answered" }, on).value, 0);
+  assert.equal(publicSsh({ ssh: "open", control: "answered" }, on).value, 1);
+  assert.equal(publicSsh({ ssh: "dropped", control: "silent" }, on).value, undefined);
   assert.equal(publicSsh(new Error("ssh failed"), { ActiveState: "inactive", Result: "success" }).value, 1);
 });
 

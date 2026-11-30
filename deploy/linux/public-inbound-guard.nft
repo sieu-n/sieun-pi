@@ -1,0 +1,23 @@
+#!/usr/sbin/nft -f
+# us-metal02: the uplink eno1 takes no new inbound connection except tailscaled's direct path, so a server an agent
+# binds to every address answers only on lo, tailscale0 and the Docker and libvirt bridges. ssh has answered only over
+# the tailnet and loopback since 2026-10-18; every other port joined on 2026-12-01, after test servers on 8787 (11-28)
+# and 44693 (11-30) answered from the internet. measured: a 55 s log of new inbound on eno1 on 2026-11-30 21:01Z held
+# tailscaled's UDP 41641 from us-metal01 and the owner's Mac, Dropbox LAN broadcasts and internet port scans, nothing else.
+# Docker's published ports go through FORWARD, where docker-user-guard drops new connections from eno1. Replies to the
+# box's own outbound traffic, CI guest egress and Komodo Periphery's dial-out to Core are established flows.
+# This file owns one table and never flushes the ruleset, so the Docker, tailscale, libvirt and ci tables stay as they are.
+# auto-sns-agent apps/infra/metal/config/host/public-listeners reads it every minute and pages metal02-public-inbound-guard-off.
+# Rollback: nft delete table inet public_inbound_guard
+table inet public_inbound_guard
+delete table inet public_inbound_guard
+table inet public_inbound_guard {
+  chain input {
+    type filter hook input priority filter - 10; policy accept;
+    iifname != "eno1" accept
+    ct state established,related accept
+    meta l4proto { icmp, ipv6-icmp } accept
+    udp dport 41641 accept comment "tailscaled direct path"
+    iifname "eno1" counter drop comment "new inbound on the uplink"
+  }
+}

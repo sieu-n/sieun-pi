@@ -88,7 +88,7 @@ const CATALOG: readonly Named[] = [
   { name: "Memory protect", purpose: "Protects the daemon and chats when memory runs out", group: "Box base", runs: ["oom-protect"] },
   { name: "Huge page setting", purpose: "Turns off a memory setting that caused stalls", group: "Box base", runs: ["thp-defrag"] },
   { name: "Compressed swap", purpose: "Compresses memory before it goes to swap", group: "Box base", runs: ["zswap-zstd"] },
-  { name: "SSH guard", purpose: "Closes SSH on the box's public port", group: "Box base", runs: ["ssh-public-guard"] },
+  { name: "Inbound guard", purpose: "Drops new connections on the box's public port", group: "Box base", runs: ["public-inbound-guard"] },
 
   { name: "Network keeper", purpose: "Turns Wi-Fi off and on when the network hangs", group: "Dev box helpers", runs: ["ai.virev.devbox-mac-net-keeper"] },
   { name: "Reboot scheduler", purpose: "Reboots the Mac before 49 days of uptime", group: "Dev box helpers", runs: ["ai.virev.devbox-reboot"] },

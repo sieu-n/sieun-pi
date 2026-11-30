@@ -33,8 +33,8 @@ import { CHECKS, type Outcome, realDeps, runChecks } from "./skills-and-tools.ts
  *   agents' control loop into scopes in agents.slice, whose CPUWeight is a layer 1 row. `parseLayers` reads them from those scripts, so a value
  *   that differs from its script still counts.
  * - `rcu_boost_off`: 1 when rcu-boost.service (CPU layer 3) is not running or rcu_cpu_stall_timeout differs from its STALL_TIMEOUT_S, see rcuBoostOff.
- * - `public_ssh_open`: 1 when port 22 on the box's public address answers from us-metal01 (METAL_SSH_HOST), or ssh-public-guard.service is not
- *   active; the probe also dials a closed port, so a refused answer proves the path reaches the box.
+ * - `public_ssh_open`: 1 when port 22 on the box's public address answers from us-metal01 (METAL_SSH_HOST), or public-inbound-guard.service
+ *   is not active; the probe also pings the address, which the guard lets through, so an answer proves the path reaches the box.
  * A Mac that Tailscale lists offline leaves `tool_rows_off` out with a `host_away` item (mac-reach.ts), with no ssh to it, and the runner reruns
  * the duty once Tailscale reads it online. A source that cannot be read leaves its metric out with a `source_error` item, so the run says not
  * measured instead of a miss.
@@ -449,15 +449,15 @@ export function managerLimits(files: readonly { path: string; text: string }[]):
     .map(line => ({ key: `manager ${path} ${line.split("=")[0]}`, excerpt: `${path} sets ${line}` })));
 }
 
-/** Port 22 on the public address, judged by what us-metal01 got from it and from a port with nothing behind it. */
+/** Port 22 on the public address, judged by what us-metal01 got from it and from a ping, which public-inbound-guard lets through. */
 export function publicSsh(answers: { ssh: string; control: string } | Error, guard: Record<string, string>): { value?: number; excerpt: string } {
   const guardOn = guard.ActiveState === "active" && guard.Result === "success";
-  const guardText = `ssh-public-guard.service ${guard.ActiveState ?? "unknown"} (${guard.Result ?? "?"})`;
-  if (!guardOn) return { value: 1, excerpt: `${guardText}, so the nft table inet ssh_public_guard is not loaded` };
+  const guardText = `public-inbound-guard.service ${guard.ActiveState ?? "unknown"} (${guard.Result ?? "?"})`;
+  if (!guardOn) return { value: 1, excerpt: `${guardText}, so the nft table inet public_inbound_guard is not loaded` };
   if (answers instanceof Error) return { excerpt: `${guardText}; no outside answer: ${answers.message}` };
   if (answers.ssh === "open") return { value: 1, excerpt: `${guardText}, but port 22 accepted a connection from ${OUTSIDE}` };
-  if (answers.control === "refused") return { value: 0, excerpt: `${guardText}; from ${OUTSIDE} port 22 gave ${answers.ssh} and a closed port gave refused, so the path reaches the box` };
-  return { excerpt: `${guardText}; from ${OUTSIDE} port 22 gave ${answers.ssh} and the closed port gave ${answers.control}, so the path is unproven` };
+  if (answers.control === "answered") return { value: 0, excerpt: `${guardText}; from ${OUTSIDE} port 22 gave ${answers.ssh} and a ping answered, so the path reaches the box` };
+  return { excerpt: `${guardText}; from ${OUTSIDE} port 22 gave ${answers.ssh} and the ping gave ${answers.control}, so the path is unproven` };
 }
 
 /**
@@ -585,7 +585,8 @@ async function outsideSsh(): Promise<{ ssh: string; control: string }> {
   if (!address) throw new Error(`no public source address in \`ip route get 1.1.1.1\`: ${route.trim()}`);
   const dial = (port: number) => `timeout 6 bash -c '</dev/tcp/${address}/${port}' 2>/tmp/box-parity-dial.$$; c=$?; ` +
     `if [ $c = 0 ]; then echo open; elif grep -q refused /tmp/box-parity-dial.$$; then echo refused; elif [ $c = 124 ]; then echo dropped; else echo error$c; fi; rm -f /tmp/box-parity-dial.$$`;
-  const text = await exec("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", OUTSIDE, `${dial(22)}; ${dial(9)}`], { timeoutMs: 40_000 });
+  const ping = `ping -c 2 -W 3 ${address} >/dev/null 2>&1 && echo answered || echo silent`;
+  const text = await exec("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", OUTSIDE, `${dial(22)}; ${ping}`], { timeoutMs: 40_000 });
   const [ssh = "none", control = "none"] = text.trim().split("\n");
   return { ssh: `${ssh} (${address}:22)`.replace(/^open \(.*/, "open"), control };
 }
@@ -602,7 +603,7 @@ export async function measure(rows: readonly Row[], known: Record<string, unknow
   const macRead = skip(() => probeMac(rows, known));
   const [mac, box, panel, limits, outside, guard, rcuUnit, stallTimeout, layers] = await Promise.all([
     macRead, skip(() => probeBoxAfterMac(rows, macRead)), skip(() => panelOutcomes(rows)), settle(resourceLimits()), settle(outsideSsh()),
-    showUnit("ssh-public-guard.service", "ActiveState,Result"), showUnit("rcu-boost.service", "ActiveState,SubState"),
+    showUnit("public-inbound-guard.service", "ActiveState,Result"), showUnit("rcu-boost.service", "ActiveState,SubState"),
     settle(readFile("/sys/module/rcupdate/parameters/rcu_cpu_stall_timeout", "utf8")), settle(readLayers()),
   ]);
   const metrics: Record<string, number> = {};
