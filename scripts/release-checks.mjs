@@ -123,15 +123,18 @@ export function check({ name, command, args, cwd, env, parse, tree, repo, range,
  *
  * A file that fails beside the others runs once more alone: on 11-29 at a load of 300 apps/chat's drain, for-you and request-late tests
  * failed among 223 files and passed alone a minute later (~/work/p457-loud-checks/a/apps-chat-alone.tsv). A file that fails alone runs
- * alone once more in `baseline`, the folder of the release before (`cwd`, `tree` and `sha`), with the same environment and flags: one that
- * fails there too was red before this release ("since": "before"). On 11-29 search-same-results.test.ts failed in the release's own
- * TMPDIR on every commit. One that passes there runs alone a second time in the new folder, `secondRunAfterMs` after its first alone run:
- * one that fails again was broken by the range ("since": "range"), and one that passes then flaked. A file the release before does not
- * hold, and any file that fails alone when there is no `baseline`, counts as broken by the range after its one alone run.
+ * alone once more in `baseline`, the folder of the release before (`cwd`, `tree` and `sha`), with the same environment and flags, and then
+ * a second time in the new folder, `secondRunAfterMs` after its first alone run. One that fails that second run too is red: broken by the
+ * range ("since": "range") when the release before passed it, and red before this release ("since": "before") when the release before
+ * failed it too, as search-same-results.test.ts did on 11-29 in the release's own TMPDIR on every commit. One that passes its second run
+ * flaked, whatever the release before did: on 11-30 pi-host's context-reads.test.ts failed one alone run on each release at a load of 194
+ * and read as red before the range. A file the release before does not hold, and any file that fails alone when there is no `baseline`,
+ * counts as broken by the range after its one alone run.
  *
  * Returns { ran, failedAlone: [{ file, test, commit, subject, since, load }], passedAlone: [file], passedAloneRuns: { [file]: { run: 1, load } },
- * flaked: [{ file, test, load }] }, each file as a path of the repo, `commit` and `subject` the commit of `range` that last changed the
- * file or null, and `load` the box's 1-minute load at each alone run in the new folder, in order.
+ * flaked: [{ file, test, load, before }] }, each file as a path of the repo, `commit` and `subject` the commit of `range` that last changed
+ * the file or null, `load` the box's 1-minute load at each alone run in the new folder, in order, and `before` "failed" or "passed" for
+ * what the release before did with a file that flaked.
  */
 export async function testReds({ tests, name, baseline, secondRunAfterMs = SECOND_RUN_AFTER_MS, ...rest }) {
   const run = async (files, title, where = rest) => {
@@ -159,17 +162,17 @@ export async function testReds({ tests, name, baseline, secondRunAfterMs = SECON
     if (!alone) { reds.passedAlone.push(inRepo(file)); reds.passedAloneRuns[inRepo(file)] = { run: 1, load }; continue; }
     const held = baseline && existsSync(join(baseline.cwd, file));
     const before = held && await run([file], `${name}, ${file} alone on ${baseline.sha.slice(0, 7)}, the release before`, { cwd: baseline.cwd, tree: baseline.tree });
-    if (held && !before) again.push({ file, alone, load, at });
-    else red(file, alone, before ? "before" : "range", load);
+    if (held) again.push({ file, alone, load, at, since: before ? "before" : "range" });
+    else red(file, alone, "range", load);
   }
-  for (const { file, alone, load, at } of again) {
+  for (const { file, alone, load, at, since } of again) {
     await new Promise(done => setTimeout(done, Math.max(0, at + secondRunAfterMs - Date.now())));
     load.push(boxLoad());
     const second = await run([file], `${name}, ${file} alone a second time`);
-    if (second) red(file, second, "range", load);
-    else reds.flaked.push({ file: inRepo(file), test: alone.tests.get(file) ?? "its run failed and named no test", load });
+    if (second) red(file, second, since, load);
+    else reds.flaked.push({ file: inRepo(file), test: alone.tests.get(file) ?? "its run failed and named no test", load, before: since === "before" ? "failed" : "passed" });
   }
-  reds.failedAlone.sort((a, b) => a.file.localeCompare(b.file));
+  for (const list of [reds.failedAlone, reds.flaked]) list.sort((a, b) => a.file.localeCompare(b.file));
   return reds;
 }
 
@@ -191,8 +194,8 @@ export function redsLines({ name, range, scope, repo, baseline }, reds) {
     ...broken.flatMap(red => [`  ${red.file} ${red.test}${loads(red.load)}`, `    ${red.commit ? `last changed by ${red.commit} ${red.subject}` : `not changed in ${range}, so a file it reads changed`}`]));
   if (broken.some(red => !red.commit)) lines.push(`Commits of ${range} under ${scope.join(", ")}:`, ...git(repo, ["log", "--format=%h %s", range, "--", ...scope]).split("\n").map(line => `  ${line}`));
   if (before.length) lines.push(`${before.length} test file(s) red before this release, on ${baseline.sha.slice(0, 7)} too:`, ...before.map(red => `  ${red.file} ${red.test}${loads(red.load)}`));
-  if (reds.flaked.length) lines.push(`${reds.flaked.length} test file(s) flaked: failed alone once, passed on the release before and passed alone on a second run:`,
-    ...reds.flaked.map(flake => `  ${flake.file} ${flake.test}: failed alone at load ${flake.load[0] ?? "unknown"}, passed alone at load ${flake.load[1] ?? "unknown"}`));
+  if (reds.flaked.length) lines.push(`${reds.flaked.length} test file(s) flaked: failed alone once and passed alone on a second run:`,
+    ...reds.flaked.map(flake => `  ${flake.file} ${flake.test}: failed alone at load ${flake.load[0] ?? "unknown"}, passed alone at load ${flake.load[1] ?? "unknown"}${flake.before === "failed" ? ", and failed once on the release before too" : ""}`));
   if (reds.passedAlone.length) lines.push(`${reds.passedAlone.length} test file(s) failed beside the other files and passed alone:`, ...reds.passedAlone.map(file => `  ${file} passed alone${loads(reds.passedAloneRuns?.[file]?.load)}`));
   return lines;
 }
