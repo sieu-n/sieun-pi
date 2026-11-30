@@ -25,12 +25,17 @@ test("no host tool, Skills and tools check or Settings pane row is a headless br
     daemonSocket: "/tmp/d.sock", ssh: null, roles: {}, tools: ["headless-browser"] }] }), /tools: needs a list of/);
 });
 
-/** The tracked files, or every file under the scanned roots in a release build's export, which has no .git. */
+/**
+ * The tracked files, or every file under the scanned roots in a release build's export, which has no .git. The walk skips a linked folder, as
+ * `git ls-files` does: components/global-rules links to packages/sieun-rules/src, whose browser.ts comment quotes a headless launch, and a
+ * recursive readdir through that link failed release 343c723 on 11-30.
+ */
 function repoFiles(): string[] {
   if (existsSync(join(REPO, ".git"))) return execFileSync("git", ["ls-files", "-z"], { cwd: REPO, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0");
+  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true })
+    .flatMap(entry => entry.isDirectory() ? walk(join(dir, entry.name)) : entry.isFile() ? [join(dir, entry.name)] : []);
   return ["skills", "components", "scripts", "config", "deploy"].filter(root => existsSync(join(REPO, root)))
-    .flatMap(root => readdirSync(join(REPO, root), { recursive: true, withFileTypes: true })
-      .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name).slice(REPO.length + 1)));
+    .flatMap(root => walk(join(REPO, root))).map(path => path.slice(REPO.length + 1));
 }
 
 test("no skill, component, script, config or deploy file launches a headless browser", () => {
