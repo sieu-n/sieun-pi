@@ -149,6 +149,8 @@
   const memberName = (agentId: string): string => others.find((m) => m.principal.id === agentId)?.principal.name ?? agents.byId(agentId)?.name ?? agentId;
 
   const jobsOf = (item: Item) => (item.kind === "turn" ? item.jobs : item.kind === "message" ? (item.jobs ?? []) : []);
+  /** The threads with replies he has not read whose root the loaded feed does not hold, as the room's row names them; the feed's top bar opens them. */
+  const olderThreads = $derived((roomRow(id) ?? listed)?.newThreads?.filter((root) => !items.some((item) => item.id === root)) ?? []);
 
   function statusOf(principal: string): Status | null {
     const status = (agents.byId(principal) ?? jobs.byId(principal))?.status;
@@ -716,6 +718,7 @@
     newLine={store.newLine}
     onbottom={markRead}
     onmarkread={readNow}
+    {olderThreads}
   />
   {/key}
   <div class="typing" aria-live="polite">

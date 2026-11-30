@@ -914,6 +914,8 @@ export const api = {
   archive: (id: ConversationId, archived = true) => twice<ConversationHeader>("PATCH", `/api/c/${enc(id)}`, { archived }),
   read: (id: ConversationId, seq?: number) => twice<{ ok: true }>("POST", `/api/c/${enc(id)}/read`, seq === undefined ? {} : { seq }),
   markUnread: (id: ConversationId, post: string) => twice<{ ok: true }>("POST", `/api/c/${enc(id)}/read`, { unreadFrom: post }),
+  /** Reads a channel's or Solo room's thread to its newest reply; the server answers the room's pages with the root's pill cleared. */
+  readThread: (id: ConversationId, root: string) => twice<{ ok: true }>("POST", `/api/c/${enc(id)}/read`, { thread: root }),
   readAll: (rooms: ConversationId[]) => call<{ before: ReadPoint[] }>("POST", "/api/read", { rooms } satisfies ReadAllRequest),
   restoreReads: (restore: ReadPoint[]) => twice<{ ok: true }>("POST", "/api/read", { restore } satisfies ReadAllRequest),
   threadJobs: (thread: string) => call<JobNode[]>("GET", `/api/threads/${enc(thread)}/jobs`),

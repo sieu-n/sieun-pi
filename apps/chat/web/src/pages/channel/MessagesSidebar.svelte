@@ -116,7 +116,7 @@
         label: "Mark as read",
         icon: "check",
         disabled: !(row.unread > 0 || row.hasNew),
-        onselect: () => void api.read(row.id).catch(() => toast.error(`Could not mark ${row.name} as read`)),
+        onselect: () => void api.readAll([row.id]).catch(() => toast.error(`Could not mark ${row.name} as read`)),
       },
       {
         id: "link",

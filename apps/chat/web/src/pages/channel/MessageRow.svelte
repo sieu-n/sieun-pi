@@ -422,6 +422,7 @@
       members={message.thread.authors.map(avatarOf)}
       label=""
       replies={message.thread.replies}
+      unread={message.thread.unread ?? 0}
       lastAt={message.thread.lastAt}
       open={openThread === item.id}
       onclick={() => onthread(item.id)}

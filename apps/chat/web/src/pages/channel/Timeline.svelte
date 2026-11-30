@@ -68,11 +68,17 @@
     onbottom?: (byUser: boolean) => void;
     /** With a New line, Slack's bar on top, "3 new messages since 8:25 PM", whose Mark as read calls this. */
     onmarkread?: () => void;
+    /**
+     * The root posts above the loaded feed whose threads hold replies he has not read (#sw-factory-build p282). With no New line the bar
+     * on top counts them and opens the first one's thread, so a reply in an old thread is one click away while the room's row is bold.
+     */
+    olderThreads?: readonly string[];
   };
   let {
     items, loading, error, away = null, hasOlder, loadingOlder, loadOlder, focus, flashFocus = true, context, liveLabel = null, queue = null, openThread = null, canReply = false, compact = false,
     layout = "bubble", beginning = null, introActions, empty, replyCount = null, newLine = null,
     statusOf, onretry, onretrysend, ondiscardsend, onthread, oncopylink, onmention, onboardid, onartifact, onbottom, onmarkread,
+    olderThreads = [],
   }: Props = $props();
 
   /** A post the owner deleted goes, as in Slack, except a channel root that keeps its replies, and the root atop a thread pane. */
@@ -418,6 +424,14 @@
         <span>{fresh.count} new {fresh.count === 1 ? "message" : "messages"} since {stampLabel(fresh.at)}</span>
       </button>
       <button type="button" class="fresh-read" onclick={onmarkread} title="Mark as read (Esc)">Mark as read</button>
+    </div>
+  {:else if olderThreads.length && onmarkread && !loading}
+    <div class="fresh" role="status" data-testid="older-threads-bar">
+      <button type="button" class="fresh-jump" onclick={() => onthread(olderThreads[0]!)} title="Open the first of them">
+        <Icon name="thread" size={14} />
+        <span>{olderThreads.length === 1 ? "1 older thread has new replies" : `${olderThreads.length} older threads have new replies`}</span>
+      </button>
+      <button type="button" class="fresh-read" onclick={onmarkread}>Mark as read</button>
     </div>
   {/if}
   <div class="feed" bind:this={scroller} {onscroll} data-testid="timeline">

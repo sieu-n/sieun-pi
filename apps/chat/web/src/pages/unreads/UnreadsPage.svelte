@@ -1,54 +1,65 @@
 <script lang="ts">
   import { SvelteMap } from "svelte/reactivity";
-  import { agents, me, roomPage, type ConversationSummary, type Item, type RoomPage } from "$lib/api";
+  import { agents, api, me, roomPage, type ConversationSummary, type Item, type RoomPage } from "$lib/api";
   import { conversationHref, hrefFor, router } from "$lib/router.svelte";
   import { Avatar, Button, EmptyState, Icon, LoadingText, PanelHeader } from "$lib/ui";
   import { toast } from "$lib/ui/toast.svelte";
   import { markAllRead, unreadRooms } from "$lib/unreads.svelte";
   import MessageRow from "$pages/channel/MessageRow.svelte";
   import { directory } from "$pages/channel/directory.svelte";
-  import { mentionContext, type MessageItem } from "$pages/channel/present";
+  import { mentionContext } from "$pages/channel/present";
   import { layoutRows } from "$pages/channel/rows";
 
   type Post = Exclude<Item, { kind: "system" }>;
-  /** One room's new posts, read for the activity it had when they were read, so a new post reads them again. */
+  /** One room's new posts, read for the activity and the unread threads it had when they were read, so a new post or a thread he read reads them again. */
   type Section =
-    | { state: "loading"; at: number }
-    | { state: "failed"; at: number; error: string }
-    | { state: "ready"; at: number; posts: Post[]; earlier: boolean };
+    | { state: "loading"; at: string }
+    | { state: "failed"; at: string; error: string }
+    | { state: "ready"; at: string; posts: Post[]; count: number; earlier: boolean };
+  const stamp = (row: ConversationSummary): string => `${row.lastActivityAt}:${(row.newThreads ?? []).join(",")}`;
 
   const rooms = $derived(unreadRooms());
   const sections = new SvelteMap<string, Section>();
   const context = $derived({ mentions: mentionContext(directory.agents, directory.channels, me.value?.owner.name ?? ""), plain: true });
 
-  /** A root post whose thread is his, which he started or replied in, as the room's bold counts it (server/group-rooms.ts `summary`). */
-  const his = (item: MessageItem): boolean => item.author.id === "owner" || !!item.thread?.authors.some((author) => author.id === "owner");
-
   /**
-   * The posts after the room's read point from its newest page: top-level ones, and the root of each thread of his with a reply after it.
-   * `earlier` when the page starts past the read point.
+   * The posts after the room's read point from its newest page: top-level ones, and the root of each thread with replies he has not read,
+   * whose pill counts them (#sw-factory-build p282). `older` are such roots from above the page. `count` is the new top-level posts plus
+   * the new replies. `earlier` when the page starts past the read point.
    */
-  function ready(page: RoomPage, row: ConversationSummary): Extract<Section, { state: "ready" }> {
-    const at = row.lastActivityAt;
+  function ready(page: RoomPage, row: ConversationSummary, older: Post[] = []): Extract<Section, { state: "ready" }> {
+    const at = stamp(row);
     // A Mark unread moves the read point back to the post the room's row names, which a page kept before the mark does not know.
     const marked = row.unreadFrom ? page.items.find((item) => item.id === row.unreadFrom) : undefined;
     const read = marked?.kind === "message" && marked.seq !== undefined ? marked.seq - 1 : (page.header.readSeq ?? 0);
+    // A DM's thread reads with the DM, so its root is new while its newest reply is past the DM's read point.
+    const newReplies = (item: Item): number => (item.kind !== "message" ? 0 : (item.thread?.unread ?? Number(row.kind === "dm" && (item.thread?.lastSeq ?? 0) > read)));
     const posts = page.items.filter(
-      (item): item is Post => item.kind === "message" && !item.threadRoot && !item.deleted && ((item.seq ?? 0) > read || ((item.thread?.lastSeq ?? 0) > read && his(item))),
+      (item): item is Post => item.kind === "message" && !item.threadRoot && !item.deleted && ((item.seq ?? 0) > read || newReplies(item) > 0),
     );
     const first = page.items.find((item) => item.kind === "message" && item.seq !== undefined);
     const earlier = !!page.older && first?.kind === "message" && (first.seq ?? 0) > read + 1;
-    return { state: "ready", at, posts, earlier };
+    const shown = [...older, ...posts];
+    const count = shown.reduce((sum, item) => sum + (item.kind === "message" ? Number((item.seq ?? 0) > read) + newReplies(item) : 0), 0);
+    return { state: "ready", at, posts: shown, count, earlier };
+  }
+
+  /** The root of each thread with new replies that the room's newest page does not hold, read with its thread, oldest first. */
+  async function olderThreads(page: RoomPage, row: ConversationSummary): Promise<Post[]> {
+    const held = new Set(page.items.map((item) => item.id));
+    const roots = await Promise.all((row.newThreads ?? []).filter((root) => !held.has(root)).map((root) => api.replies(row.id, root).then((thread) => thread.root, () => null)));
+    return roots.filter((root): root is Post => root?.kind === "message").sort((a, b) => a.at - b.at);
   }
 
   /** Shows the room's kept page at once and its newest page when the read behind it lands. */
   async function load(row: ConversationSummary): Promise<void> {
-    const at = row.lastActivityAt;
+    const at = stamp(row);
     const { kept, fresh, waited } = roomPage(row.id);
     const shown = kept ? ready(kept, row) : undefined;
     sections.set(row.id, shown ?? { state: "loading", at });
     try {
-      const next = ready(await fresh, row);
+      const page = await fresh;
+      const next = ready(page, row, await olderThreads(page, row));
       if (shown && JSON.stringify([shown.posts, shown.earlier]) !== JSON.stringify([next.posts, next.earlier])) waited();
       if (sections.get(row.id)?.at === at) sections.set(row.id, next);
     } catch (error) {
@@ -59,14 +70,14 @@
   $effect(() => {
     for (const row of rooms) {
       const kept = sections.get(row.id);
-      if (!kept || kept.at !== row.lastActivityAt) void load(row);
+      if (!kept || kept.at !== stamp(row)) void load(row);
     }
   });
 
   const title = (row: ConversationSummary): string => (row.kind === "channel" ? `#${row.name}` : row.name);
   const newCount = (row: ConversationSummary): number | null => {
     const section = sections.get(row.id);
-    return section?.state === "ready" && !section.earlier ? section.posts.length : null;
+    return section?.state === "ready" && !section.earlier ? section.count : null;
   };
 
   function copyLink(room: string, item: Item) {

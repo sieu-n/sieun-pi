@@ -1601,13 +1601,17 @@ export class Timeline {
     return this.markShown ? undefined : this.openedUnread;
   }
 
-  /** Mark as read from the room's New messages bar or Esc: the room reads to its newest post and the New line goes, as in Slack. */
+  /**
+   * Mark as read from the room's New messages bar or Esc: the room reads to its newest post and the New line goes, as in Slack. A channel
+   * or a Solo room reads its threads too, whose replies its own read point leaves new.
+   */
   readNow(): Promise<unknown> {
     this.openedUnread = undefined;
     this.markShown = true;
     this.marked = undefined;
     markedUnread.delete(this.id);
-    return this.markRead(true);
+    const room = this.markRead(true);
+    return threaded(this.id) && !this.isRoom ? room.then(() => api.readAll([this.id])) : room;
   }
 
   /**
@@ -1767,6 +1771,20 @@ export class Replies {
 
   private merge(items: readonly Item[], removed: readonly string[] = []): void {
     this.sends.merge(items.map(item => threadPost(this.channel, item)), removed);
+  }
+
+  /**
+   * The replies he has not read, as the root's pill counts them (`thread.unread`, which only a channel's or a Solo room's root holds), with
+   * the newest reply's seq; "" when the thread holds nothing new. The open pane reads the thread when this changes.
+   */
+  get unread(): string {
+    const thread = this.root?.kind === "message" ? this.root.thread : undefined;
+    return thread?.unread ? `${thread.unread}:${thread.lastSeq ?? 0}` : "";
+  }
+
+  /** Reads the thread to its newest reply, which clears its pill and the room's sidebar row in every tab. */
+  read(): Promise<unknown> {
+    return api.readThread(this.channel, this.rootId);
   }
 
   discardSend(id: string): void {

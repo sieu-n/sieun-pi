@@ -1,6 +1,7 @@
 <script lang="ts">
   import Avatar from "$lib/ui/Avatar.svelte";
   import AvatarStack from "$lib/ui/AvatarStack.svelte";
+  import Badge from "$lib/ui/Badge.svelte";
   import TypingDots from "$lib/ui/TypingDots.svelte";
   import Icon from "$lib/ui/Icon.svelte";
   import { dayLabel, timeLabel } from "$lib/ui/datetime";
@@ -12,6 +13,8 @@
     members: StackMember[];
     label: string;
     replies: number;
+    /** How many of the replies he has not read, which the slack summary calls out as the sidebar draws an unread row: its dot and its ink (p282). */
+    unread?: number;
     /** When the last reply came, for Slack's "Last reply" line. */
     lastAt?: number | null;
     working?: boolean;
@@ -24,14 +27,15 @@
     /** Told when the pill comes onto the screen and leaves it, as a job pill reads its job ahead only while it shows. */
     onshown?: (shown: boolean) => void;
   };
-  let { members, label, replies, lastAt = null, working = false, failed = false, open = false, own = false, layout = "bubble", onclick, onshown }: Props = $props();
+  let { members, label, replies, unread = 0, lastAt = null, working = false, failed = false, open = false, own = false, layout = "bubble", onclick, onshown }: Props = $props();
   const count = $derived(replies === 0 ? "View thread" : `${replies} ${replies === 1 ? "reply" : "replies"}`);
+  const fresh = $derived(unread > 0 ? `${unread} new` : "");
   const lastDay = $derived(lastAt ? dayLabel(lastAt) : "");
   const lastReply = $derived(lastAt ? `Last reply ${lastDay === "Today" || lastDay === "Yesterday" ? lastDay.toLowerCase() : lastDay} at ${timeLabel(lastAt)}` : null);
 </script>
 
 {#if layout === "slack"}
-  <button type="button" class="summary" class:open data-thread-pill aria-label="{label ? `${label}, ` : ""}{count}" {onclick} use:seen={onshown}>
+  <button type="button" class="summary" class:open data-thread-pill data-unread={unread > 0 || undefined} aria-label="{label ? `${label}, ` : ""}{count}{fresh ? `, ${fresh}` : ""}" {onclick} use:seen={onshown}>
     <span class="faces">
       {#each members.slice(0, 3) as m (m.id)}
         <Avatar name={m.name} kind={m.kind ?? "agent"} src={m.src ?? null} seed={m.id} size={24} />
@@ -39,6 +43,7 @@
     </span>
     {#if label}<span class="label">{label}</span>{/if}
     <span class="count">{count}</span>
+    {#if fresh}<span class="fresh" data-thread-new><Badge dot /><span>{fresh}</span></span>{/if}
     {#if working}<span class="working"><TypingDots mode="working" label="Working" /></span>{/if}
     {#if failed}<span class="failed"><Icon name="warning" size={13} label="Failed" /></span>{/if}
     {#if replies > 0}
@@ -161,6 +166,14 @@
   }
   .summary:hover .count {
     text-decoration: underline;
+  }
+  .fresh {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    color: var(--text-standard);
+    font-weight: 500;
   }
   .hint {
     display: grid;

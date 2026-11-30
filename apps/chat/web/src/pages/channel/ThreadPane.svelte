@@ -38,10 +38,29 @@
   // A thread reply marked unread draws the New line while the pane stays open; its Keep unread item in Later stays until he handles it.
   // svelte-ignore state_referenced_locally
   const markKey = channel ? threadMarkKey(channel, threadKey) : null;
+  let readTimer: ReturnType<typeof setTimeout> | undefined;
   onDestroy(() => {
+    clearTimeout(readTimer);
     job?.close();
     posts?.close();
     if (markKey) markedUnread.delete(markKey);
+  });
+
+  /**
+   * The thread reads once its pane holds replies he has not read: at its open, and when a reply comes while it is open, after the same
+   * 400 ms and only in a window that shows, as the room's own read goes (Conversation.svelte `markRead`). Its pill in the room and the
+   * room's sidebar row clear with it (#sw-factory-build p282).
+   */
+  function readThread() {
+    clearTimeout(readTimer);
+    if (!posts?.unread) return;
+    readTimer = setTimeout(() => {
+      if (document.visibilityState === "visible" && posts.unread) void posts.read().catch(() => undefined);
+    }, 400);
+  }
+  $effect(() => {
+    void posts?.unread;
+    readThread();
   });
 
   const channelRoom = $derived.by(() => {
@@ -75,6 +94,8 @@
     else posts?.discardSend(item.id);
   }
 </script>
+
+<svelte:document onvisibilitychange={readThread} />
 
 <div class="pane" data-testid="thread-pane" data-thread={threadKey}>
   {#key retry}
