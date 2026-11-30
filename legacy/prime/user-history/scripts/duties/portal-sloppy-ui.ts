@@ -17,15 +17,16 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  * overhaul, remove. 철저하게 지워. make it your Duty."
  * Each run makes a fresh Clerk org on the staging (development) Clerk instance with test@konti.bot as its admin, so the org has $0 and only the
  * default key the portal makes on its first load. It signs the box Chrome (headful on Xvfb, c177) in with a Clerk sign-in ticket, then walks
- * every signed-in page of the portal rail (auto-sns-agent apps/api-portal/src/lib/rail/rows.ts, v1 and v2 rows, plus one page per network
- * of src/lib/v2/catalog.ts) in four states:
+ * every signed-in page of the portal rail (auto-sns-agent apps/api-portal/src/lib/rail/rows.ts, v1 and v2 rows), of the Playground's
+ * sub-sidebar and of the API explorer at each network of src/lib/v2/catalog.ts, in five states. It leaves out the public API reference
+ * /docs (NOT_WALKED). It reads a page once Clerk has loaded and <main> shows no loading skeleton:
  *   empty: the fresh org, with $0, no runs and empty lists.
  *   low_balance: the run pages, with an input filled and the run button pressed at $0, the case of the owner's screenshot.
- *   failed_call: $0.01 of test credit through the Convex /api/test/seed route, then one Instagram profile run on a handle that does not exist.
+ *   failed_call: $0.01 of test credit through the Convex /api/test/seed route, then one Instagram run in the explorer on a handle that does not exist.
  *   after_failed_call: the pages that list past calls, after those runs.
  *   no_key: the key revoked on the keys page, then the run pages pressed again.
  * The Instagram DMs page is opened and never pressed, because a press there can send a DM. At $0 every press is refused, and the one failed
- * call costs at most $0.0005 of the $0.01 test credit, which goes with the org.
+ * call costs at most the $0.01 test credit (the explorer lists its Instagram run at $0.01), which goes with the org.
  * The org is deleted at the end, and Clerk's organization.deleted makes staging Convex drop its rows (convex/org/mirror.ts). A run also deletes
  * orgs an earlier run left behind (ORG_NAME, older than LEFTOVER_MS).
  * It counts sloppy_ui_spots, the spots that break the owner's p22, p26, p50, p77 and p111 rules (`classify`), with n the page visits it read. A run that never
@@ -199,23 +200,28 @@ export function classify(read: PageRead, page: string, state: State, shot?: stri
 
 // ── The pages ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** The signed-in pages of the rail, v1 and v2 rows, and one page per v2 network, in rail order with no repeats. */
-export function railPages(rowsTs: string, catalogTs: string): string[] {
-  const hrefs = [...rowsTs.matchAll(/(?:page\(|href:\s*)[`'](\/[^'`$]*)[`']/g)].map(match => match[1]!);
-  const explorer = /const EXPLORER = '([^']+)'/.exec(rowsTs)?.[1];
-  const platforms = [...catalogTs.matchAll(/^\t\tid: '([a-z_]+)',$/gm)].map(match => `/dashboard/api/${match[1]}`);
-  const queries = explorer ? [...rowsTs.matchAll(/\$\{EXPLORER\}(\?[a-z=0-9&]+)/g)].map(match => `${explorer}${match[1]}`) : [];
-  return [...new Set(["/dashboard", ...hrefs, ...explorer ? [explorer] : [], ...queries, ...platforms])];
+/** Pages the walk leaves out. /docs is the public API reference (owner #1128-api-portal-v2-dev p154, mx2cuck0), where error codes,
+ *  per-call prices and the auth note are the reference itself, so its read gave 42 of the 46 spots on 11-30. */
+export const NOT_WALKED: readonly string[] = ["/docs"];
+
+/** The signed-in pages of the rail and the Playground's sub-sidebar (railTs holds both files), and the explorer at each v2 network
+ *  (/dashboard/api/<network> answers 308 to it), in rail order with no repeats. */
+export function railPages(railTs: string, catalogTs: string): string[] {
+  const hrefs = [...railTs.matchAll(/(?:page\(|href:\s*)[`'](\/[^'`$]*)[`']/g)].map(match => match[1]!);
+  const explorer = /const EXPLORER = '([^']+)'/.exec(railTs)?.[1];
+  const list = /V2_PLATFORMS\b[^=]*=\s*\[([\s\S]*?)\n\];/.exec(catalogTs)?.[1] ?? "";
+  const platforms = explorer ? [...list.matchAll(/\bid: '([a-z_]+)'/g)].map(match => `${explorer}?platform=${match[1]}`) : [];
+  const queries = explorer ? [...railTs.matchAll(/\$\{EXPLORER\}(\?[a-z=0-9&]+)/g)].map(match => `${explorer}${match[1]}`) : [];
+  return [...new Set(["/dashboard", ...hrefs, ...explorer ? [explorer] : [], ...queries, ...platforms])].filter(page => !NOT_WALKED.includes(page));
 }
 
 /** A run page: the input to fill and the button to press. The DM page is never pressed, because a press there can send a DM. */
 export interface RunSpec { page: string; fill?: string; label?: RegExp; button: RegExp }
 export const RUN_PAGES: readonly RunSpec[] = [
-  { page: "/playground/email-finder", fill: "mrbeast", button: /^Find emails/ },
-  { page: "/dashboard/api/instagram", button: /^Run\b/ },
-  { page: "/dashboard/explorer", button: /^Run\b/ },
+  { page: "/playground/email-finder", label: /handle/i, fill: "mrbeast", button: /^Find emails/ },
+  { page: "/dashboard/explorer?platform=instagram", label: /handle or profile link/i, fill: "natgeo", button: /^Run\b/ },
 ];
-export const FAILED_CALL: RunSpec = { page: "/dashboard/api/instagram", label: /handle or profile link/i, fill: "zz_no_such_account_4417", button: /^Run\b/ };
+export const FAILED_CALL: RunSpec = { page: "/dashboard/explorer?platform=instagram", label: /handle or profile link/i, fill: "zz_no_such_account_4417", button: /^Run\b/ };
 const SEED_MICROS = 10_000;
 /** The pages that list past calls. The rail names Usage /dashboard/usage since the v2 rail, so both paths are listed. */
 const HISTORY_PAGES = ["/dashboard", "/usage", "/dashboard/usage", "/playground/email-finder"];
@@ -254,7 +260,7 @@ export const EXTRACT = `() => {
   const SKIP = 'nav, aside, [data-rail], [class*="cl-"], .scalar-app, .scalar-api-reference, .light-mode .references-layout, script, style, noscript, svg, [aria-hidden="true"], .sr-only';
   const CODE = 'pre, code, textarea, input, select, kbd, .cm-editor, [data-code], [contenteditable="true"]';
   const UNDER = 'input:not([type=hidden]), textarea, select, h1, h2, h3, [role=heading], [data-card-head]';
-  const SHARED = '.btn, [aria-pressed], [role=tab], [role=switch], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=radio], [role=checkbox], [role=combobox], [data-menu-row], .split, [data-ui-text-input], [data-ui-inline-field], [role=tablist], [role=menu], [role=listbox]';
+  const SHARED = '.btn, [aria-pressed], [role=tab], [role=switch], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=radio], [role=checkbox], [role=combobox], [data-menu-row], .split, [data-ui-text-input], [data-ui-inline-field], [data-ui-select], [role=tablist], [role=menu], [role=listbox]';
   const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   const cache = new Map();
@@ -311,13 +317,39 @@ export const EXTRACT = `() => {
   return out;
 }`;
 
+/** How long a page may take to load Clerk and drop its loading skeletons. measured: Clerk loaded 2.6 to 5.8 s after the load event on
+ *  the dev portal on 11-30, and the 06:33 run that day found no window.Clerk.client after 60 s on '/', which a reload is for. */
+const READY_MS = 30_000;
+/** Runs in the box runner: waits for window.Clerk with its client, through the reloads a dev page makes as it loads. */
+const CLERK_READY = `
+const clerkReady = async (p) => {
+  for (const end = Date.now() + ${READY_MS}; Date.now() < end; await sleep(500)) {
+    if (await p.evaluate(() => !!(window.Clerk && window.Clerk.loaded && window.Clerk.client)).catch(() => false)) return true;
+  }
+  return false;
+};`;
+/** Runs in the box runner: waits until <main> holds no loading skeleton. The portal frame draws one until Clerk loads
+ *  (apps/api-portal/src/routes/(portal)/+layout.svelte), and the 11-30 run read 9 of 18 pages as that skeleton. */
+const PAGE_READY = `
+const pageReady = async (p) => {
+  for (const end = Date.now() + ${READY_MS}; Date.now() < end; await sleep(500)) {
+    const busy = await p.evaluate(() => { const main = document.querySelector("main"); return !!main && [...main.querySelectorAll('[aria-busy="true"], .skeleton')].some((el) => el.getBoundingClientRect().width > 0); }).catch(() => true);
+    if (!busy) return true;
+  }
+  return false;
+};`;
+
 /** Sign the browser in with the ticket and make the org active; prints the session id. */
 function signInCode(base: string, ticket: string, org: string): string {
   return `
 globalThis.sloppyTab = await openTab();
 const p = globalThis.sloppyTab;
+${CLERK_READY}
 await p.goto(${JSON.stringify(`${base}/`)}, { waitUntil: "load", timeout: 60000 });
-for (let i = 0; i < 120; i++) { if (await p.evaluate(() => !!(window.Clerk && window.Clerk.loaded))) break; await sleep(500); }
+if (!(await clerkReady(p))) {
+  await p.reload({ waitUntil: "load", timeout: 60000 });
+  if (!(await clerkReady(p))) throw new Error("Clerk did not load on ${base}/ within ${READY_MS / 1000} s, before and after a reload");
+}
 const session = await p.evaluate(async ([ticket, org]) => {
   const signIn = await window.Clerk.client.signIn.create({ strategy: "ticket", ticket });
   await window.Clerk.setActive({ session: signIn.createdSessionId, organization: org });
@@ -331,10 +363,12 @@ console.log(JSON.stringify({ session }));`;
 function visitCode(base: string, page: string, shot: string, run?: RunSpec): string {
   return `
 const p = globalThis.sloppyTab;
+${PAGE_READY}
 const response = await p.goto(${JSON.stringify(base + page)}, { waitUntil: "load", timeout: 60000 });
 await p.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
-await sleep(1500);
 if (new URL(p.url()).pathname.includes("sign-in")) throw new Error("the sign-in did not hold: " + p.url());
+if (!(response && response.status() >= 400) && !(await pageReady(p))) throw new Error("the page still showed its loading skeleton after ${READY_MS / 1000} s");
+await sleep(1500);
 ${run ? `
 const main = p.locator("main");
 ${run.fill ? `const input = ${run.label ? `p.getByLabel(${run.label.toString()})` : `main.locator('input[type="text"], input[type="search"], input:not([type]), textarea')`}.first();
@@ -343,7 +377,8 @@ await sleep(400);` : ""}
 const button = main.getByRole("button", { name: ${run.button.toString()} }).first();
 await button.click({ timeout: 8000 }).catch(() => {});
 await p.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
-await sleep(6000);` : ""}
+await sleep(6000);
+if (!(await pageReady(p))) throw new Error("the page still showed a loading skeleton ${READY_MS / 1000} s after its run button");` : ""}
 const read = await p.evaluate(${EXTRACT});
 const tall = await p.evaluate(() => Math.max(document.documentElement.scrollHeight, ...[...document.querySelectorAll("main, main *")].filter((el) => /auto|scroll/.test(getComputedStyle(el).overflowY)).map((el) => el.scrollHeight + el.getBoundingClientRect().top)));
 await p.setViewportSize({ width: 1280, height: Math.min(Math.max(800, Math.ceil(tall) + 40), 6000) }).catch(() => {});
@@ -456,8 +491,9 @@ export async function walk(base: string, now: number): Promise<{ visits: Visit[]
   const runDir = join(OUT_DIR, `${new Date(now).toISOString().slice(0, 16).replace(/[-:T]/g, "")}-${host}`);
   await mkdir(runDir, { recursive: true });
   await pruneShots(now);
-  const [rowsTs, catalogTs] = await Promise.all(["apps/api-portal/src/lib/rail/rows.ts", "apps/api-portal/src/lib/v2/catalog.ts"].map(path => readFile(join(REPO, path), "utf8")));
-  const pages = railPages(rowsTs!, catalogTs!);
+  const [rowsTs, playgroundTs, catalogTs] = await Promise.all(["apps/api-portal/src/lib/rail/rows.ts", "apps/api-portal/src/routes/(portal)/playground/+layout.svelte",
+    "apps/api-portal/src/lib/v2/catalog.ts"].map(path => readFile(join(REPO, path), "utf8")));
+  const pages = railPages(`${rowsTs}\n${playgroundTs}`, catalogTs!);
   const api = clerk(await clerkSecret());
   await sweepOrgs(api, now).catch((error: unknown) => sourceErrors.push(`sweeping old duty orgs failed: ${errorText(error)}`));
   const org = await api.call<{ id: string }>("/organizations", "POST", { name: `${ORG_NAME} ${new Date(now).toISOString().slice(0, 16)}`, created_by: CHECK_USER });
