@@ -22,11 +22,11 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  * /docs (NOT_WALKED). It reads a page once Clerk has loaded and <main> shows no loading skeleton:
  *   empty: the fresh org, with $0, no runs and empty lists.
  *   low_balance: the run pages, with an input filled and the run button pressed at $0, the case of the owner's screenshot.
- *   failed_call: $0.01 of test credit through the Convex /api/test/seed route, then one Instagram run in the explorer on a handle that does not exist.
+ *   failed_call: $0.05 of test credit through the Convex /api/test/seed route, then one Instagram run in the explorer on a handle that does not exist.
  *   after_failed_call: the pages that list past calls, after those runs.
  *   no_key: the key revoked on the keys page, then the run pages pressed again.
  * The Instagram DMs page is opened and never pressed, because a press there can send a DM. At $0 every press is refused, and the one failed
- * call costs at most the $0.01 test credit (the explorer lists its Instagram run at $0.01), which goes with the org.
+ * call costs at most the $0.05 test credit, which goes with the org.
  * The org is deleted at the end, and Clerk's organization.deleted makes staging Convex drop its rows (convex/org/mirror.ts). A run also deletes
  * orgs an earlier run left behind (ORG_NAME, older than LEFTOVER_MS).
  * It counts sloppy_ui_spots, the spots that break the owner's p22, p26, p50, p77 and p111 rules (`classify`), with n the page visits it read. A run that never
@@ -222,7 +222,9 @@ export const RUN_PAGES: readonly RunSpec[] = [
   { page: "/dashboard/explorer?platform=instagram", label: /handle or profile link/i, fill: "natgeo", button: /^Run\b/ },
 ];
 export const FAILED_CALL: RunSpec = { page: "/dashboard/explorer?platform=instagram", label: /handle or profile link/i, fill: "zz_no_such_account_4417", button: /^Run\b/ };
-const SEED_MICROS = 10_000;
+/** measured: on 11-30 the explorer's Instagram Creator run, with its default 84 posts, opened the pay popup at a $0.01 balance, so the
+ *  failed call never ran; $0.05 covers it. The credit goes with the org. */
+const SEED_MICROS = 50_000;
 /** The pages that list past calls. The rail names Usage /dashboard/usage since the v2 rail, so both paths are listed. */
 const HISTORY_PAGES = ["/dashboard", "/usage", "/dashboard/usage", "/playground/email-finder"];
 const KEYS_PAGE = "/keys";

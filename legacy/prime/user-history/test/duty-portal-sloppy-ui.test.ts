@@ -123,12 +123,19 @@ test("an Add $X to run button and a page's Balance line are flagged (p144); Run,
   assert.deepEqual(billing, []);
 });
 
-test("railPages reads v1 and v2 rows, the explorer's queries and one page per v2 network", () => {
+test("railPages reads the rail rows, the Playground's sub-sidebar, the explorer's queries and the explorer at each v2 network", () => {
   const rows = "const EXPLORER = '/dashboard/explorer';\nsearch: { href: `${EXPLORER}?find=1` },\nhref: `${EXPLORER}?ask=1`,\n" +
-    "page('/keys', 'API keys', icon('keys'), ['/keys', '/dashboard/keys']),\n{ href: '/dashboard', label: 'Home' },\npage('/playground/email-finder', 'Email finder', icon('email')),";
-  const catalog = "export const V2_PLATFORMS = [\n\t{\n\t\tid: 'instagram',\n\t\tendpoints: [{\n\t\t\tid: 'profile',\n\t\t}],\n\t},\n\t{\n\t\tid: 'meta_ads',\n\t},\n];";
-  assert.deepEqual(railPages(rows, catalog), ["/dashboard", "/keys", "/playground/email-finder", "/dashboard/explorer",
-    "/dashboard/explorer?find=1", "/dashboard/explorer?ask=1", "/dashboard/api/instagram", "/dashboard/api/meta_ads"]);
+    "page('/keys', 'API keys', icon('keys'), ['/keys', '/dashboard/keys']),\n{ href: '/dashboard', label: 'Home' },\npage('/playground/email-finder', 'Email finder', icon('email')),\n" +
+    "{ id: 'batch', label: 'Batch', href: '/playground/batch', icon: Layers, v2: true },";
+  const catalog = "export const V2_PLATFORMS: readonly V2Platform[] = [\n\t{ id: 'instagram', label: 'Instagram', subjects: V2_SUBJECTS.instagram },\n" +
+    "\t{ id: 'meta_ads', label: 'Meta Ads', subjects: V2_SUBJECTS.meta_ads },\n];\nconst OTHER = [{ id: 'not_a_network' }];";
+  assert.deepEqual(railPages(rows, catalog), ["/dashboard", "/keys", "/playground/email-finder", "/playground/batch", "/dashboard/explorer",
+    "/dashboard/explorer?find=1", "/dashboard/explorer?ask=1", "/dashboard/explorer?platform=instagram", "/dashboard/explorer?platform=meta_ads"]);
+});
+
+test("the public API reference /docs is never walked, so its error codes and per-call prices give no spot (owner p154, 11-30 run)", () => {
+  const rows = "export const API_REFERENCE = page('/docs', 'API reference', 'docs');\npage('/keys', 'API keys', 'keys'),";
+  assert.deepEqual(railPages(rows, ""), ["/dashboard", "/keys"]);
 });
 
 test("a run that read no page writes no metric and a source_error, so it reads not measured", () => {
