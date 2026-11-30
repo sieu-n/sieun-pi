@@ -551,3 +551,33 @@ describe("a 6 h offline replay", () => {
     }
   });
 });
+
+test("a call made before a starting relay's first hello waits for it, and fails as away when no hello comes in the hold", async () => {
+  const late = new FakeRelay("late", TOKEN);
+  await late.listening;
+  const dir = tmp("hold");
+  const client = new RelayHost({ box: "late", url: late.url, token: TOKEN, dataDir: dir, redialWait: fast });
+  const none = new RelayHost({ box: "none", url: late.url, token: TOKEN, dataDir: dir, redialWait: fast });
+  try {
+    late.down = true;
+    client.holdCalls(5000);
+    client.start();
+    assert.equal(client.state().state, "up", "a link in its hold reads as up, so no agent of the box flickers away at a start");
+    const read = client.threads();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    late.down = false;
+    assert.ok(Array.isArray(await read), "the call went out once the hello came");
+    late.down = true;
+    none.holdCalls(200);
+    none.start();
+    const began = Date.now();
+    await assert.rejects(none.threads(), HostAway);
+    assert.ok(Date.now() - began >= 150, "the call waited for the hold before it failed");
+    assert.equal(none.state().state, "away");
+  } finally {
+    await client.close();
+    await none.close();
+    await late.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

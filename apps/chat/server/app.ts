@@ -112,7 +112,7 @@ const FOR_ME_WATCH = "for:";
 /** The watch of a page that shows walks' test-room posts in Saved, as `#/c/saved?test=1` does; it gets their `later` events. */
 const LATER_TEST_WATCH = "later:test";
 
-/** How long the start waits for this box's own relay, PiHost's wait for a pi-host restart (RESTART_WAIT_MS in host/pi-host.ts). */
+/** How long a call through this box's own relay waits for its first hello after a start, PiHost's wait for a pi-host restart (RESTART_WAIT_MS in host/pi-host.ts). */
 const OWN_RELAY_WAIT_MS = 30_000;
 
 /** `watching` maps each conversation a page watches to the thread conversations that watch holds open. */
@@ -474,15 +474,17 @@ export class App {
    */
   async start(options: { loops?: boolean } = {}): Promise<string> {
     const began = performance.now();
-    for (const relay of this.routing?.relays() ?? []) relay.start();
-    // This box's own agents go through its relay too; its first thread list waits for the hello, as PiHost waits for a pi-host restart.
+    // This box's own agents go through its relay too. Its calls wait for the relay's hello (`holdCalls`), so the server listens before it:
+    // the start awaited the hello on 11-29, 45 to 643 ms of each hand-over while calls waited in the socket's queue. A start with no saved
+    // thread list still waits for its first list read, which waits for the hello.
     const own = this.routing?.relays().find(relay => relay.name === this.config.box);
-    if (own && !(await own.whenUp(OWN_RELAY_WAIT_MS))) this.log(`relay ${own.name}: no hello in ${OWN_RELAY_WAIT_MS / 1000} s, starting with its agents away`);
+    own?.holdCalls(OWN_RELAY_WAIT_MS);
+    for (const relay of this.routing?.relays() ?? []) relay.start();
     const relayed = performance.now();
     await this.threads.start(this.config.fixture ? 1000 : 2000);
     const listed = performance.now();
     const loops = options.loops === false ? "loops after the listen" : `loops ${this.startLoops()} ms`;
-    return `own relay ${Math.round(relayed - began)} ms, thread list ${Math.round(listed - relayed)} ms, ${loops}`;
+    return `relays started ${Math.round(relayed - began)} ms, thread list ${Math.round(listed - relayed)} ms, ${loops}`;
   }
 
   /**
