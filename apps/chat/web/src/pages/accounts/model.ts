@@ -31,7 +31,9 @@ export const PLAN_FIX: Record<PlanState, string> = { unpaid: "Pay the invoice", 
 const PLAN_NOTE: Record<PlanState, string> = {
   unpaid: "Anthropic refuses this account while its plan's invoice is unpaid.",
   canceled: "Anthropic canceled this account's plan, and its free plan takes no Claude Code sign-in.",
-  "no-seat": "The account's Team gives it no seat, so Anthropic refuses it.",
+  // 11-30: the Team's 12 seats were all assigned, and an admin had moved 7 of them from members at their weekly limit to fresh ones.
+  // The profile carries no seat count, so the note names none.
+  "no-seat": "The Team is paid and its seats are on other members, so Anthropic refuses this one until a seat moves to it.",
 };
 /** The plan state of a row Anthropic refuses for its plan, also while the row is Off; null for every other row. */
 export const planState = (row: PoolAccount): PlanState | null => (row.cooldownReason === ORG_REFUSED && row.planBlock ? PLAN_STATE[row.planBlock] : null);

@@ -53,7 +53,7 @@ test("a row Anthropic refuses for its plan says which of the three it is and wha
   const cases = [
     { block: "unpaid", state: "unpaid", label: "Unpaid", fix: "Pay the invoice", plan: "Max 20x", note: "Anthropic refuses this account while its plan's invoice is unpaid." },
     { block: "canceled", state: "canceled", label: "Plan canceled", fix: "Resubscribe", plan: "Free", note: "Anthropic canceled this account's plan, and its free plan takes no Claude Code sign-in." },
-    { block: "no_seat", state: "no-seat", label: "No seat", fix: "Give it a seat", plan: "Team", note: "The account's Team gives it no seat, so Anthropic refuses it." },
+    { block: "no_seat", state: "no-seat", label: "No seat", fix: "Give it a seat", plan: "Team", note: "The Team is paid and its seats are on other members, so Anthropic refuses this one until a seat moves to it." },
   ] as const;
   for (const c of cases) {
     const r = row({ ...refused, plan_block: c.block, ...(c.block === "no_seat" ? { tier: "team 5x" } : {}) });
