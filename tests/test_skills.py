@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import importlib.util
 import io
 import os
@@ -125,6 +126,19 @@ class SkillSourceTests(unittest.TestCase):
         self.write("example/broken.py", "return 1")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(main(["--skills-dir", str(self.root)]), 1)
+
+    def test_long_skill_names_its_deep_sections(self):
+        filler = "A line of the map that names no late heading.\n" * 140
+        long_skill = VALID_SKILL + filler + "## Late rules\n\nNever reset prod.\n"
+        path = self.write("example/SKILL.md", long_skill)
+        report = check_skills(self.root)
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("example/SKILL.md", report.errors[0])
+        self.assertIn("'Late rules' at 6,", report.errors[0])
+        shipped = {"example": hashlib.sha256(path.read_bytes()).hexdigest()}
+        self.assertEqual(check_skills(self.root, shipped).errors, ())
+        self.write("example/SKILL.md", VALID_SKILL + 'The section "Late rules" holds what breaks prod.\n' + filler + "## Late rules\n\nNever reset prod.\n")
+        self.assertEqual(check_skills(self.root).errors, ())
 
     def test_repository_skill_sources(self):
         report = check_skills(REPO / "skills")

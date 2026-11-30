@@ -1,13 +1,13 @@
 ---
 name: refine-harness
-description: "Use when the owner gives feedback, a correction or a decision that should outlast the turn, when you call refine.run, rlm.harness or correction_add, when a [skill-route] notice arrives, and every time you add, remove or install a skill. Says where each lesson goes (agent memory and its wiki page, a skill, an AGENTS rule, the corrections ledger or nowhere), with real cases, exact paths, how to edit, add or remove a SKILL.md with the sw skills commands, and the blind check that ends the change."
+description: "Use when the owner gives feedback, a correction or a decision that should outlast the turn, when you call refine.run, rlm.harness or correction_add, when a [skill-route] notice arrives, and every time you write, edit, remove or install a skill. Says where each lesson goes (agent memory and its wiki page, a skill, an AGENTS rule, the corrections ledger or nowhere), with real cases, exact paths, what a SKILL.md holds, how to edit, add or remove one with the sw skills commands, and the blind check that ends the change."
 ---
 
 # Refine the harness
 
 Memory and skills both write prompts ahead of time, so the scope of a lesson decides where it goes.
 The owner set the split on 11-20 in #sw-factory-build p110: a decision about one product or scope goes to the agent's memory and its wiki page, and a general standard, above all a coding standard or a harness decision, changes a skill.
-After the routing table and the paths, the sections "Editing a skill", "Adding or removing a skill" and "How refine routes a general standard" give the steps.
+After the routing table and the paths, the sections "What a skill holds", "Editing a skill", "Adding or removing a skill" and "How refine routes a general standard" give the steps.
 
 ## Where a lesson goes
 
@@ -41,6 +41,22 @@ A global prompt note is never the place for a general standard, because a note r
 - A shared skill is `/home/sieun/src/sieun-pi/skills/<name>/SKILL.md`. prime-sync links it to `~/.prime/agent/skills/<name>` on every box about a minute after it reaches `main`, and pi-host loads that folder too. The skills DB in sw factory's `chat.sqlite` records which skills exist, who owns each and where each is installed, and `sw skills` reads and changes it.
 - The rules every Prime session reads are `/home/sieun/src/sieun-pi/config/AGENTS.md`.
 
+## What a skill holds
+
+A fresh agent writes a good first version with any guide or with none: in the p468 runs of 11-30, 11 of 11 writers, 3 of them with no guide, wrote a skill under 6,000 characters whose description says when to use it and whose never-rules come first (`~/work/p468-make-skill/a/summary.md`).
+A skill goes bad as later edits add to it, so hold every edit to these lines.
+
+- Run the owner's kind of ask on a fresh agent with no skill before you write one, and write none when the agent already does the work right, as 5 of 6 did for commits in a shared checkout.
+- Open the description with "Use when" or "Use before", name the asks in the words an agent gets, the small one too, and end with what the file holds. From one skill list 18 of 18 agents opened virev-design, 'Use before you build, plan, redesign, review or judge any screen, page, component or screenshot of a Virev app, even for a one-line "is this good?"', and 0 of 18 opened frontend-design, "Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one". Capitals and MANDATORY added nothing, 9 of 9 opens with them and 9 of 9 without.
+- Put the first action and the rules that break something in the first section, each with its command, and keep the file near 8,000 characters. 17 of 18 agents read all 7,842 characters of virev-design, and both real reads of the 41,600 character frontend skill stopped by character 12,001, before its steps.
+- Move detail that one step needs into `references/` and name the file in that step, as the build step that names `references/components.md` got 6 of 6 reads. "Read the leaf skill in full for any principle you apply" drew 31 opens in 30 days.
+- Name the skill in one AGENTS.md line when it covers work an agent does unaided, such as adding a rule to a file, because its description loaded refine-harness in 1 of 12 runs and such a line in 3 of 3 (p437).
+- Put a rule every session must follow in `config/AGENTS.md` or the prompt, because 0 of 21 real root threads opened unslop while AGENTS.md only pointed at it.
+- Keep a must-know rule of a Python skill in the function's doc text or error message, because 4,801 of 5,886 sessions that called `board` never opened its SKILL.md.
+- Run `uv run python scripts/check_skills.py` in sieun-pi before the commit, which fails on bad frontmatter and on a `##` section past character 6,000 that the first 6,000 characters never name.
+
+`~/work/p468-make-skill/examples.md` holds every count and a table of all 67 skills by opens.
+
 ## Editing a skill
 
 1. Find the skill that owns the area and read it in full, so the rule lands in its section.
@@ -50,7 +66,7 @@ A global prompt note is never the place for a general standard, because a note r
 3. Change code defaults and tool text first when they carry the behavior, and the skill second (c130).
 4. Commit only your file with `git commit -m "<what agents now do>" -- skills/<name>/SKILL.md` in the one checkout, then push to `main`.
 5. Only a work thread or a job edits and commits. A comm thread has no edit tool, so it hands the rule to its work thread, and a rule about how agents write in a room goes to agent factory.
-6. The change is done when a blind fresh session, given the owner's real kind of ask with no steering, follows the rule (c84). The sw-factory skill has the scripts for room behavior.
+6. The change is done when a blind fresh session, given the owner's real kind of ask with no steering, follows the rule (c84). Run the same ask before the change too, because in the p447 runs of 11-30 24 of 24 fresh agents already passed with no rule, and a pass after the change alone shows nothing. The sw-factory skill has the scripts for room behavior.
 
 ## Adding or removing a skill
 

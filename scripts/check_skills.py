@@ -8,10 +8,13 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from dataclasses import dataclass
+import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import sys
 import tomllib
 
 import yaml
@@ -70,7 +73,39 @@ def skill_name(path: Path, text: str) -> str:
     return name
 
 
-def check_skills(root: Path) -> CheckReport:
+def deep_section_rule():
+    """The scan's rule for a long SKILL.md, loaded from scripts/skills-inventory.py so that this check and `sw skills check` read one rule."""
+    written, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec = importlib.util.spec_from_file_location("skills_inventory", Path(__file__).with_name("skills-inventory.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = written
+    return module.deep_sections
+
+
+def shipped_hashes(root: Path) -> dict[str, str]:
+    """The sha256 of each SKILL.md kept as its upstream ships it (c226), from config/skills-health.json beside the skills folder."""
+    config = root.parent / "config/skills-health.json"
+    if not config.is_file():
+        return {}
+    upstreams = json.loads(config.read_text(encoding="utf-8")).get("upstreams") or {}
+    return {name: entry["sha256"] for name, entry in upstreams.items() if isinstance(entry, dict) and entry.get("sha256")}
+
+
+def unnamed_deep_sections(path: Path, text: str, name: str, shipped: dict[str, str], rule) -> None:
+    deep = rule(text)
+    if not deep or shipped.get(name) == hashlib.sha256(path.read_bytes()).hexdigest():
+        return
+    listed = ", ".join(f"{section['heading']!r} at {section['offset']:,}" for section in deep["sections"])
+    raise ValueError(
+        f"the first {deep['readChars']:,} characters never name these sections: {listed}. "
+        "Name each heading in the first paragraph, or move its rules up."
+    )
+
+
+def check_skills(root: Path, shipped: dict[str, str] | None = None) -> CheckReport:
     counts = Counter({
         "skills": 0, "helper_packages": 0, "source_files": 0,
         "python_files": 0, "json_files": 0, "toml_files": 0, "yaml_files": 0,
@@ -79,6 +114,8 @@ def check_skills(root: Path) -> CheckReport:
     names: dict[str, Path] = {}
     if not root.is_dir():
         return CheckReport(dict(counts), (f"{root}: skills directory does not exist",))
+    shipped = shipped_hashes(root) if shipped is None else shipped
+    rule = deep_section_rule()
 
     for directory, children, files in os.walk(root, followlinks=False, onerror=lambda error: errors.append(str(error))):
         folder = Path(directory)
@@ -105,10 +142,12 @@ def check_skills(root: Path) -> CheckReport:
             try:
                 if filename == "SKILL.md":
                     counts["skills"] += 1
-                    name = skill_name(path, path.read_text(encoding="utf-8"))
+                    text = path.read_text(encoding="utf-8")
+                    name = skill_name(path, text)
                     if name in names:
                         raise ValueError(f"duplicate skill name {name!r}, first found at {names[name]}")
                     names[name] = relative
+                    unnamed_deep_sections(path, text, name, shipped, rule)
                 elif path.suffix == ".py":
                     counts["python_files"] += 1
                     compile(path.read_bytes(), str(path), "exec", dont_inherit=True)
