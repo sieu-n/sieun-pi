@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, afterEach, before, test } from "node:test";
 import type { LaterItem } from "../../web/src/lib/api/types.ts";
 import type { DutyFile } from "../../server/boards.ts";
 import { FIXTURE_AGENTS as agents, FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
@@ -21,6 +21,7 @@ const KINDS = "later,wakes,duties,board-writes";
 let kept: string | undefined;
 let dataDir: string;
 let host: FixtureHost;
+let open: Running | undefined;
 
 before(() => {
   kept = process.env.APPS_CHAT_DB_KINDS;
@@ -35,10 +36,15 @@ after(() => {
   else process.env.APPS_CHAT_DB_KINDS = kept;
   rmSync(dataDir, { recursive: true, force: true });
 });
+afterEach(() => open?.close());
 
 const item = (post: string, savedAt: number): LaterItem => ({ id: `dm_vent:${post}`, by: "owner", room: "dm_vent", post, savedAt, state: "open" });
 const laterFile = (items: LaterItem[]) => `${JSON.stringify({ v: 1, items }, null, 1)}\n`;
-const boot = async (lines: string[]): Promise<Running> => start({ dataDir, host, log: line => lines.push(line) });
+const boot = async (lines: string[]): Promise<Running> => {
+  const s = await start({ dataDir, host, log: line => lines.push(line) });
+  return (open = { ...s, close: async () => { open = undefined; await s.close(); } });
+};
+const exportsWritten = (s: Running) => Promise.all([...s.app.moves.values()].map(move => move.flushExports()));
 const imports = (lines: string[]) => lines.filter(line => / imported \d+ records/.test(line) && /^chat db: (later|wakes|duties|board-writes) /.test(line));
 
 test("a boot imports the JSON files once, the records survive a restart, and an older release's changes win at the next boot", async () => {
@@ -56,6 +62,7 @@ test("a boot imports the JSON files once, the records survive a restart, and an 
   }
   const duties = { ...s.app.boards.dutyFile(agents.vent), hidden: 1234 } as DutyFile;
   await s.app.boards.saveDuties(agents.vent, duties);
+  await exportsWritten(s);
   for (const kind of ["later", "wakes", "duties", "board-writes"]) {
     const check = await s.get<{ json: number; db: number; items: unknown[] }>(`/api/db/${kind}/check`);
     assert.equal(check.json, check.db, `${kind}: ${JSON.stringify(check)}`);
@@ -93,8 +100,8 @@ test("an archived test agent's duties row and its exported file are removed by t
   let s = await boot([]);
   const made = (await s.send<{ id: string; thread: string }>("POST", "/api/agents", { name: "duty row probe", test: true })).body;
   const file = join(dataDir, "agents", made.id, "duties.json");
-  await s.app.boards.db.duties.written();
-  await until(async () => existsSync(file), Boolean);
+  await exportsWritten(s);
+  assert.equal(existsSync(file), true);
   assert.equal((await s.send("PATCH", `/api/c/${made.thread}`, { archived: true })).status, 200);
   await until(async () => s.app.agents.record(made.id)?.archived, Boolean);
   await s.app.boards.tick();
