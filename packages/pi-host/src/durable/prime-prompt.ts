@@ -477,7 +477,7 @@ async function extraParts(input: PrimePromptInput, tools: readonly string[], { s
     // Ranked on the digest worker (`digest-worker.ts`), so a job's first request does not hold the loop.
     const digest = await harnessDigest({
       agentDir: input.agentDir, ...(input.harnessDir ? { localDir: input.harnessDir } : {}), flags: digestFlags(tools, skills),
-      ...(input.query ? { query: input.query } : {}), ...(input.agent ? { agent: input.agent } : {}),
+      ...(input.query ? { query: input.query } : {}), ...(input.agent ? { agent: input.agent } : {}), ...(input.depth > 0 || input.rootJob ? { job: true } : {}),
     });
     out.push({ key: "harness", text: HARNESS_DIGEST_PREFIX + digest + HARNESS_DIGEST_SUFFIX, source: "Prime's formatHarnessStateForPrompt (vendor/prime-harness.ts) over <agentDir>/harness and the local store, with the agent's block in an agent's thread (prime-harness.ts formatDigest) (Prime: [harness-digest] message)" });
   }
@@ -836,7 +836,7 @@ export async function deliverHarnessDigest(options: PrimePromptOptions & { threa
   const next = await harnessDelivery({
     agentDir: options.agentDir, localDir: conversationHarnessDir(options.thread, conversationId, agent), flags: digestFlags(tools, skills),
     input: [input.text], recent: [...summary.recent], goal, delivered: keptDeliveries(summary.head?.id, held),
-    after: summary.tail, now, ...(agent ? { agent: agentName(agent) } : {}),
+    after: summary.tail, now, ...(agent ? { agent: agentName(agent) } : {}), ...(agent?.role === "job" ? { job: true } : {}),
   }, options.log);
   await conversation.commit(async tx => {
     const doc = await tx.doc(HarnessDigestDoc, conversationId);

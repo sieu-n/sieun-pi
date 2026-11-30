@@ -1,8 +1,8 @@
 /**
  * An agent's working memory (apps/chat/docs/agent-model.md, "Working memory"): `working-memory.md` in the agent's folder, next to
  * `brief.md`, says what the agent knows now across its rooms. The agent's work thread rewrites it after each of its turns, as its role text
- * says (`workInstructions`), and every thread of the agent reads it in full: the work thread, each comm thread, each root job, and each job
- * inside one of them.
+ * says (`workInstructions`), and the root of the work thread and of each comm thread reads it in full. A job, a root job or a
+ * conversation inside any thread, reads where the file is and opens it when its task needs it (`reads`).
  *
  * It is the `working` section. pi-durable writes a changed section as a new `pi.system` entry at the end of the context, so a rewrite
  * reaches each comm thread at its next request as that one section, and the cached prefix before it holds. The work thread, which wrote
@@ -44,14 +44,25 @@ const minute = (ms: number): string => `${new Date(ms).toISOString().slice(0, 16
  * The section a thread of `agent` reads: what the file is, who writes it, and its whole text, or a line that the file is not written yet.
  * A missing file still gets the section, so writing the file later changes its text and never adds a section before `instructions`, which
  * would have pi-durable send every section again.
+ *
+ * A job (`reader` "job") gets two sentences in place of the text: what the file is, where it is and when it was last written. The text
+ * was 2,427 of the 49,523 tokens of a job's first request, and a job keeps the copy from its start, so it aged for the job's whole run.
+ * Of 2,172 jobs with a working memory in the 14 days to 11-29, 22 named it as the source of a fact and 6 of those had to correct a
+ * stale one, 82 wrote a sha, message id or path that only it held before any input did, and 38 opened the file themselves
+ * (~/work/fable-injected-prompt/round2/row3-working-memory-in-job.md).
  */
-export function workingMemoryText(agent: string, path: string, file: WorkingFile | undefined, writer = false): string {
+export function workingMemoryText(agent: string, path: string, file: WorkingFile | undefined, reader: "writer" | "comm" | "job" = "comm"): string {
   if (!file) return `# Working memory\n\nAgent ${agent} has no working memory yet. Its work thread writes it to ${path} after its turns.`;
+  if (reader === "job") {
+    return "# Working memory\n\n" +
+      `Agent ${agent}'s working memory is the file ${file.path}: what the agent works on now across its rooms, what it waits on and the owner's latest asks, rewritten by its work thread after each of its turns and last written ${minute(file.modifiedAt)} when this job began. ` +
+      "Its text is not in this prompt. Open the file when your task needs the agent's current state, and check a fact from it before you act on it, because it may be stale.";
+  }
   return [
     "# Working memory",
     "",
     `Agent ${agent}'s working memory, ${file.path}, last written ${minute(file.modifiedAt)}. It says what the agent knows now across its rooms. ` +
-      (writer
+      (reader === "writer"
         ? "You alone write it. This is its text as this context began: a rewrite you make reaches the file and your comm threads, and this copy stays as it is until your next context. "
         : "Its work thread rewrites it after each of its turns, and no other thread writes it, so send the work thread what changed instead. ") +
       "Step status lives on the board.",
@@ -62,8 +73,16 @@ export function workingMemoryText(agent: string, path: string, file: WorkingFile
   ].join("\n");
 }
 
-/** The root of the agent's work thread, the one conversation that writes the file. */
-const writes = (ref: AgentRef, conversation: number): boolean => conversation === ROOT_CONVERSATION_ID && ref.role === "work";
+/**
+ * How a conversation reads the file: the root of the agent's work thread is the one conversation that writes it, the root of a comm
+ * thread reads it in full, and every other conversation is a job, which reads its path.
+ */
+const reads = (ref: AgentRef, conversation: number): "writer" | "comm" | "job" =>
+  conversation !== ROOT_CONVERSATION_ID || ref.role === "job" ? "job" : ref.role === "work" ? "writer" : "comm";
+
+/** The `working` section of one conversation of a thread of `ref`'s agent, from the file as it is now. apps/chat's Prompt tab shows it too. */
+export const workingSection = (ref: AgentRef, conversation: number): string =>
+  workingMemoryText(agentName(ref), workingMemoryPath(ref), readWorkingMemory(ref), reads(ref, conversation));
 
 /**
  * Whether a conversation gets each rewrite: only the root of a comm thread, which answers what the agent works on from it. Every other
@@ -85,7 +104,7 @@ export function workingMemory(): Extension {
       const ref = await threadAgent(input.read, context);
       if (!ref) return undefined;
       if (input.shown.working !== undefined && !freshContext(input.shown) && !followsRewrites(ref, input.conversationId)) return input.shown.working;
-      return workingMemoryText(agentName(ref), workingMemoryPath(ref), readWorkingMemory(ref), writes(ref, input.conversationId));
+      return workingSection(ref, input.conversationId);
     }, { tag: false })],
   });
 }

@@ -461,7 +461,7 @@ export function workInstructions(ref: { agent: string; comm?: string; dir?: stri
     ref.comm
       ? `Your agent has one comm thread per room, which talks there and hands you tasks as agent messages. Its main comm thread ${ref.comm} is the one in its DM, or else in its first room.`
       : "Your agent has one comm thread per room, which talks there and hands you tasks as agent messages. Its comm threads are not made yet, so answer an input that came from no comm thread in your last text.",
-    `You alone write your agent's working memory, \`${ref.dir ? workingMemoryPath({ dir: ref.dir }) : WORKING_MEMORY_FILE}\`, and every comm thread and job of your agent reads it in full, so a comm thread answers "what are you working on" from it. ` +
+    `You alone write your agent's working memory, \`${ref.dir ? workingMemoryPath({ dir: ref.dir }) : WORKING_MEMORY_FILE}\`, and every comm thread of your agent reads it in full, so a comm thread answers "what are you working on" from it. A job reads only where the file is, so put each fact a job needs from it in the job's brief. ` +
       "Before you end a turn in which anything in it changed, rewrite the whole file with the write tool, in short markdown with four parts: what you work on now and for which post, what waits on whom, the owner's latest asks and decisions in his words with their post ids, and what comes next. " +
       "Keep it near 4 KB, about 60 short lines, with one line per item: drop what is done or stale, and leave step detail, job names, shas and logs on the board. " +
       "Each comm thread of your agent gets the whole file again at its first request after a rewrite, which in the 14 days to 11-29 was 504 copies and $16. Lasting rules go to memory. " +

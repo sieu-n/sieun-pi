@@ -22,6 +22,8 @@ interface StoreJob {
   flags: DigestFlags;
   /** The agent whose store is the local one (`formatDigest`). */
   agent?: string;
+  /** A job's digest (`formatDigest`): a child conversation, or the root of an agent's job thread. */
+  job?: boolean;
 }
 
 /** A root input's digest or update (`nextDelivery`). `recent` holds the context's message texts; only the last four count. */
@@ -44,7 +46,7 @@ function run(job: Job): Answer {
       return { kind: "delivery", delivery: nextDelivery({ ...job, state, recent: job.recent.filter(Boolean).slice(-4), ...(memoryDir ? { memoryDir } : {}) }) };
     case "digest": {
       const memory = memoryDir ? { dir: memoryDir, query: memoryQuery(job.query ? [job.query] : [], []) } : undefined;
-      return { kind: "digest", text: formatDigest(state, { ...job.flags, ...(job.query ? { queryTerms: digestQueryTerms([job.query], []) } : {}) }, job.agent, memory) };
+      return { kind: "digest", text: formatDigest(state, { ...job.flags, ...(job.query ? { queryTerms: digestQueryTerms([job.query], []) } : {}) }, job.agent, memory, job.job) };
     }
     case "nearest":
       return { kind: "nearest", keys: nearestLocal(state, job.recent, job.limit, memoryDir) };

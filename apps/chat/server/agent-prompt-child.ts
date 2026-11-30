@@ -35,6 +35,8 @@ interface ProfileModule {
 }
 interface WorkingModule {
   workingMemoryText(agent: string, path: string, text: unknown): string | undefined;
+  /** The section one conversation gets, which differs for a job; a tree from before 11-30 lacks it. */
+  workingSection?(ref: unknown, conversationId: number): string | undefined;
   workingMemoryPath?(ref: unknown): string;
   readWorkingMemory(ref: unknown): unknown;
 }
@@ -55,7 +57,8 @@ async function build(request: PromptChildRequest): Promise<PromptChildAnswer> {
     const ref = at.agent === undefined ? undefined : profile.parseAgentRef(at.agent);
     const input = prompt.conversationPromptInput(options, { ...at, ...(ref ? { agent: ref } : {}), rootDigest: true });
     const parts = await prompt.primePromptParts(input);
-    const memory = ref === undefined ? undefined : working?.workingMemoryText(profile.agentName(ref), (profile.workingMemoryPath ?? working.workingMemoryPath)!(ref), working.readWorkingMemory(ref));
+    const memory = ref === undefined || !working ? undefined : working.workingSection ? working.workingSection(ref, at.conversationId)
+      : working.workingMemoryText(profile.agentName(ref), (profile.workingMemoryPath ?? working.workingMemoryPath)!(ref), working.readWorkingMemory(ref));
     if (memory) parts.push({ key: "working", text: memory, source: "working-memory.ts workingMemoryText: the agent's working-memory.md" });
     const instructions = at.conversationId === 1 ? profile.roleFields(ref).instructions : undefined;
     if (instructions) parts.push({ key: "instructions", text: instructions, source: "agent-profile.ts roleFields: the role text of the thread's agent.ref" });

@@ -138,6 +138,8 @@ export function nextDelivery(input: {
   agent?: string;
   /** The agent's memory store folder, the `memory.sqlite` its block ranks. */
   memoryDir?: string;
+  /** The root of an agent's job thread, whose full digest is a job's (`formatDigest`). */
+  job?: boolean;
 }): DigestDelivery | undefined {
   const stateFingerprint = harnessDigestFingerprint(input.state, input.flags);
   const latest = input.delivered.at(-1);
@@ -149,7 +151,7 @@ export function nextDelivery(input: {
   const delta = !latest || latest.stateFingerprint === stateFingerprint ? undefined
     : memory ? storeDelta(input.state, deliveredTexts, latest.at) : formatHarnessDigestDelta(input.state, deliveredTexts, latest.at);
   if (delta === "" && !recall.length) return undefined;
-  const digest = formatDigest(input.state, { ...input.flags, queryTerms: digestQueryTerms(input.input, input.recent, input.goal) }, input.agent, memory);
+  const digest = formatDigest(input.state, { ...input.flags, queryTerms: digestQueryTerms(input.input, input.recent, input.goal) }, input.agent, memory, input.job);
   const full = HARNESS_DIGEST_PREFIX + digest + HARNESS_DIGEST_SUFFIX;
   if (!latest) return { after: input.after, at: input.now, text: full, digest, stateFingerprint };
   if (delta === undefined && latest.stateFingerprint !== stateFingerprint) return { after: input.after, at: input.now, text: full, digest, stateFingerprint, stacked: true };
@@ -233,6 +235,18 @@ export function agentScopeLines(agent: string): [string, string] {
  * ~/work/agent-memory-scale (11-26), the right entry was in the top 40 for 25 of 30 at 10,000 entries and 23 of 30 at 50,000.
  */
 const AGENT_BLOCK_ENTRIES = 40;
+/**
+ * A job's block shows its first 10 entries in full and each later one as its title and the first 200 characters of its text. A job reads
+ * the block once, at its start, and every later request reads it again from the cache: in the 14 days to 11-29 the 40 full entries were
+ * about 12,100 of the 49,523 tokens of a job's first request, and 1,000 tokens in every job request cost $77.30
+ * (~/work/p467-prompt-slop/job/REPORT.md). In the 922 jobs of 11-27 to 11-30 a job wrote a word that only one entry of the store holds,
+ * before any tool result or message held it, for 5.0% of the entries at ranks 1 to 10, 2.9% at ranks 11 to 40 and 0.65% of the entries
+ * not listed. 86% of the words used from ranks 11 to 40 were not in the title, and 47% of those started in the first 200 characters
+ * (~/work/fable-injected-prompt/round2/row4-job-digest-40-to-10.md). `python3 ~/work/p467-prompt-slop/job-start/rank-trace.py` counts the
+ * same use on the jobs that started after this change.
+ */
+const JOB_FULL_ENTRIES = 10;
+const JOB_SHORT_CONTENT = 200;
 /** Each later input adds at most this many entries (`turnRecall`). */
 const TURN_RECALL_ENTRIES = 8;
 /**
@@ -305,7 +319,7 @@ export function nearestLocal(state: HarnessState, recent: readonly string[], lim
  * The agent's own entries, prompt notes first, each kind ranked by the query when there is one and newest first otherwise. A line names the
  * entry as `[agent:<id>]`, which Prime's delta does not read as one it delivered, so a later change to the entry still shows in the update.
  */
-function agentBlock(agent: string, entries: readonly HarnessEntry[], queryTerms: HarnessQueryTerms | undefined, memory: AgentMemory | undefined): string[] {
+function agentBlock(agent: string, entries: readonly HarnessEntry[], queryTerms: HarnessQueryTerms | undefined, memory: AgentMemory | undefined, job: boolean): string[] {
   const legacy = entries.filter(entry => entry.kind === "memory");
   const total = entries.length - legacy.length + (memory ? countMemory(memory.dir) : 0) + legacy.filter(entry => !memory || !getMemory(memory.dir, entry.id)).length;
   if (!total) {
@@ -315,16 +329,36 @@ function agentBlock(agent: string, entries: readonly HarnessEntry[], queryTerms:
     ...rankAgentEntries(entries.filter(entry => entry.kind !== "memory"), queryTerms),
     ...rankMemory(memory?.dir, memory?.query ?? [], AGENT_BLOCK_ENTRIES, legacy),
   ].slice(0, AGENT_BLOCK_ENTRIES);
-  const lines = [`## Agent ${agent}'s memory (${total} entries; the ${ranked.length} that best match this turn)`, ""];
-  for (const entry of ranked) lines.push(agentLine(entry));
-  if (total > ranked.length) lines.push(`- +${total - ranked.length} more; find them with \`rlm.harness.search("<topic words>", "memory")\``);
+  const short = job ? Math.max(0, ranked.length - JOB_FULL_ENTRIES) : 0;
+  const shown = short ? `the ${ranked.length} that best match this task, the first ${JOB_FULL_ENTRIES} in full and the next ${short} cut at ${JOB_SHORT_CONTENT} characters` : `the ${ranked.length} that best match this ${job ? "task" : "turn"}`;
+  const lines = [`## Agent ${agent}'s memory (${total} entries; ${shown})`, ""];
+  ranked.forEach((entry, rank) => lines.push(agentLine(entry, job && rank >= JOB_FULL_ENTRIES ? JOB_SHORT_CONTENT + "...".length : AGENT_BLOCK_CONTENT)));
+  const find = "`rlm.harness.search(\"<topic words>\", \"memory\")`";
+  if (short) lines.push(`- A cut entry reads in full with ${find}, on words of its title${total > ranked.length ? `, and the same call finds the ${total - ranked.length} entries not listed` : ""}.`);
+  else if (total > ranked.length) lines.push(`- +${total - ranked.length} more; find them with ${find}`);
   lines.push("");
   return lines;
 }
 
-function agentLine(entry: HarnessEntry): string {
+function agentLine(entry: HarnessEntry, max = AGENT_BLOCK_CONTENT): string {
   const bad = harnessEntryMalformation(entry);
-  return bad ? `harness: skipped malformed entry ${entry.id} (${bad})` : `- [agent:${entry.id}] ${entry.kind}: ${entry.title}: ${compact(entry.content, AGENT_BLOCK_CONTENT)}`;
+  return bad ? `harness: skipped malformed entry ${entry.id} (${bad})` : `- [agent:${entry.id}] ${entry.kind}: ${entry.title}: ${compact(entry.content, max)}`;
+}
+
+/**
+ * Prime's digest lines without the two parts a job has no use for.
+ * - The refinement log, "recent refinements: N" and the five newest refine runs under it. It tells a session what its own refine runs
+ *   changed, so it can check or roll one back. A job's log is the agent's, written by other threads.
+ * - The "Call contract:" paragraph, which says how to call a skill, a subagent spec and `rlm.spawn`. A job's base prompt holds the same
+ *   instructions under "RLM-native call contract:".
+ * Of the 3,927 jobs of 16 agents in the 14 days to 11-30, 12 named the log, 1 wrote a listed refinement's id and 8 named the contract,
+ * and the task of each was the prompt itself or Prime's refine code. None called a wrapper the contract forbids
+ * (~/work/p467-prompt-slop/job-start/digest-parts-use.json; `digest-parts-use.py` beside it counts again).
+ */
+function jobLines(lines: readonly string[]): string[] {
+  const log = lines.findLastIndex(line => /^recent refinements: \d+$/.test(line));
+  const kept = log < 0 ? lines : lines.slice(0, log);
+  return kept.filter((line, index) => !line.startsWith("Call contract: ") && !(line === "" && kept[index - 1]?.startsWith("Call contract: ")));
 }
 
 /** The agent's memory store (`memory.sqlite` in its harness folder) and the texts its block ranks entries by. */
@@ -334,9 +368,16 @@ export type AgentMemory = { dir: string; query: MemoryQuery };
  * Prime's digest of `state`, or in an agent's thread (`agent` set) the digest an agent gets: Prime's scope lines replaced by the agent's,
  * the agent's whole store as its own block after the header, and Prime's ranked kind sections over the global entries alone, so the
  * agent's entries do not compete with hundreds of shared ones for six lines.
+ *
+ * A job (`job`: a child conversation, or the root of an agent's job thread) gets the shorter digest of `jobLines` and `JOB_FULL_ENTRIES`.
+ * The root of a work or comm thread gets the whole one.
  */
-export function formatDigest(state: HarnessState, options: Parameters<typeof formatHarnessStateForPrompt>[1] & {}, agent?: string, memory?: AgentMemory): string {
-  if (!agent) return formatHarnessStateForPrompt(state, options);
+export function formatDigest(state: HarnessState, options: Parameters<typeof formatHarnessStateForPrompt>[1] & {}, agent?: string, memory?: AgentMemory, job = false): string {
+  const prime = (from: HarnessState): string[] => {
+    const lines = formatHarnessStateForPrompt(from, options).split("\n");
+    return job ? jobLines(lines) : lines;
+  };
+  if (!agent) return prime(state).join("\n").trim();
   const own: HarnessEntry[] = [];
   const shared: HarnessState = { ...state, entries: { prompt: {}, memory: {}, skill: {}, subagent: {} } };
   for (const kind of Object.keys(state.entries) as RefinementKind[]) {
@@ -345,11 +386,10 @@ export function formatDigest(state: HarnessState, options: Parameters<typeof for
       else (shared.entries[kind] ??= {})[id] = entry;
     }
   }
-  const text = formatHarnessStateForPrompt(shared, options);
   const [scope, keep] = agentScopeLines(agent);
-  const lines = text.split("\n").map(line => (line === PRIME_SCOPE_LINES[0] ? scope : line === PRIME_SCOPE_LINES[1] ? keep : line));
+  const lines = prime(shared).map(line => (line === PRIME_SCOPE_LINES[0] ? scope : line === PRIME_SCOPE_LINES[1] ? keep : line));
   const at = lines.findIndex((line, index) => index > 0 && line === "" && lines[index - 1]?.startsWith("Use these continual harness"));
-  const block = agentBlock(agent, own, options.queryTerms, memory);
+  const block = agentBlock(agent, own, options.queryTerms, memory, job);
   return (at < 0 ? [...lines, "", ...block] : [...lines.slice(0, at + 1), ...block, ...lines.slice(at + 1)]).join("\n").trim();
 }
 

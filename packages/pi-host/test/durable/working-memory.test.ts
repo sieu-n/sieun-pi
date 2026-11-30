@@ -1,8 +1,8 @@
 /**
- * An agent's working memory (`working-memory.ts`): every thread of the agent, and a job inside one, reads `working-memory.md` in full as
- * the last section of its prompt; a rewrite reaches a comm thread's next request as that one section, after the cached prefix, while the
- * work thread, which wrote it, and a job keep the text their context began with; a missing or blank file and a thread with no agent show
- * none. The work thread's role text names the file and tells it to rewrite it, and a comm thread answers a status question from it before
+ * An agent's working memory (`working-memory.ts`): the root of the agent's work thread and of each comm thread reads `working-memory.md`
+ * in full as the last section of its prompt, and a job, a root job or a conversation inside a thread, reads two sentences with the file's
+ * path; a rewrite reaches a comm thread's next request as that one section, after the cached prefix, while the work thread, which wrote
+ * it, and a job keep the text their context began with; a missing or blank file and a thread with no agent show none. The work thread's role text names the file and tells it to rewrite it, and a comm thread answers a status question from it before
  * it reads the work thread.
  *
  * Run: cd packages/pi-host && node --import tsx --test --test-force-exit --test-isolation=none test/durable/working-memory.test.ts
@@ -87,7 +87,7 @@ async function until<T>(what: string, check: () => T | undefined | false, timeou
   }
 }
 
-test("a thread of the agent reads the whole file as its last section, a rewrite sends only that section, and a job inside it reads it too", async () => {
+test("a thread of the agent reads the whole file as its last section, a rewrite sends only that section, and a job inside it reads where the file is", async () => {
   const f = fixture("read");
   writeFileSync(f.file, "# Working on\n\n- The relay page shows Mac uptime, for dm_vent p41.\n");
   const { threads, roots, children, ask, systems } = threadsOn(f);
@@ -117,7 +117,11 @@ test("a thread of the agent reads the whole file as its last section, a rewrite 
     await threads.docPut(work.id, "agent.ref", { agent: "ag_vent", dir: f.folder, role: "work", comm: thread.id });
     await ask(work.id, "delegate");
     const child = await until("the child's request", () => children[0]);
-    assert.match(getCurrentSystemPrompt(child), /<working_memory>\n# Working on\n\n- Waiting on the Mac relay to answer\.\n<\/working_memory>/, "a job inside the work thread reads it");
+    const prompt = getCurrentSystemPrompt(child);
+    const line = /# Working memory\n\nAgent vent's working memory is the file (\S+): [^\n]* last written \d{4}-\d\d-\d\d \d\d:\d\dZ when this job began\. Its text is not in this prompt\. Open the file when your task needs the agent's current state, and check a fact from it before you act on it, because it may be stale\./.exec(prompt);
+    assert.equal(line?.[1], f.file, "a job inside the work thread reads what the file is, its path and when it was written");
+    assert.doesNotMatch(prompt, /<working_memory>|Waiting on the Mac relay/, "and none of its text");
+    assert.match(getCurrentSystemPrompt(roots.at(-1)!), /<working_memory>\n# Working on\n\n- Waiting on the Mac relay to answer\.\n<\/working_memory>/, "the work thread that started it reads the file");
   } finally {
     await threads.shutdown();
   }
@@ -178,8 +182,9 @@ test("the work thread, which writes the file, and a root job keep the text their
     await ask(comm.id, "second");
     await ask(work.id, "second");
     const jobEntries = (await systems(job.id)).filter(sections => "working" in sections);
-    assert.equal(jobEntries.length, 1, "the job got one copy");
-    assert.match(jobEntries[0]!.working!, /The relay page/);
+    assert.equal(jobEntries.length, 1, "the job got one section");
+    assert.ok(jobEntries[0]!.working!.includes(`Agent vent's working memory is the file ${f.file}: `), "a root job reads the file's path");
+    assert.doesNotMatch(jobEntries[0]!.working!, /The relay page|The uptime query|<working_memory>/, "and none of its text, before or after the rewrite");
     const commEntries = (await systems(comm.id)).filter(sections => "working" in sections);
     assert.equal(commEntries.length, 2, "the comm thread got the rewrite");
     assert.match(commEntries[1]!.working!, /The uptime query/);
@@ -200,6 +205,7 @@ test("the work thread, which writes the file, and a root job keep the text their
 test("the work thread's role text names the file and has it rewrite it, and a comm thread answers status from it first", () => {
   const work = workInstructions({ agent: "ag_vent", comm: "c-1", dir: "/agents/vent" });
   assert.match(work, /You alone write your agent's working memory, `\/agents\/vent\/working-memory\.md`[\s\S]*Before you end a turn in which anything in it changed, rewrite the whole file/);
+  assert.match(work, /every comm thread of your agent reads it in full[^\n]* A job reads only where the file is, so put each fact a job needs from it in the job's brief\. /);
   assert.match(work, /Keep it near 4 KB[\s\S]*leave step detail, job names, shas and logs on the board/);
   const comm = commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w-1" });
   assert.match(comm, /Answer a status question, such as what the agent works on, from its working memory[\s\S]*agent_observe\.get_agent\("w-1"\)`[\s\S]*only when the question needs what it does this minute/);

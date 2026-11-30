@@ -136,7 +136,7 @@ test("a job prompt's harness section of 2,300 entries never holds the loop 100 m
   const { value: parts, lateMs } = await timed(() => primePromptParts({ ...input, query, skip: new Set() }));
   console.log(`job harness section: the timer ran at most ${Math.round(lateMs)} ms late`);
   const section = parts.find(part => part.key === "harness")?.text;
-  const expected = formatDigest(mergedHarnessState(agentDir, harnessDir), { ...digestFlags(JOB_TOOLS, []), queryTerms: digestQueryTerms([query], []) });
+  const expected = formatDigest(mergedHarnessState(agentDir, harnessDir), { ...digestFlags(JOB_TOOLS, []), queryTerms: digestQueryTerms([query], []) }, undefined, undefined, true);
   assert.equal(section, HARNESS_DIGEST_PREFIX + expected + HARNESS_DIGEST_SUFFIX, "the worker's section is the loop's");
   assert.ok(lateMs < LATE_MS, `a 10 ms timer ran ${Math.round(lateMs)} ms late while a job's harness section ranked 2,300 entries`);
 });

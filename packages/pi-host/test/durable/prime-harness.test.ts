@@ -17,7 +17,7 @@ import { fauxAssistantMessage, fauxProvider, getCurrentSystemPrompt, type Messag
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { ContextView, EntryRecord } from "@earendil-works/pi-durable";
 import { messageIdNote } from "../../../../legacy/prime/user-history/src/shared/chat-feed.ts";
-import { digestFlags, mergedHarnessState, nearestLocal, nextDelivery, placeDeliveries, threadHarnessDir, withDigests, type DigestDelivery } from "../../src/durable/prime-harness.ts";
+import { digestFlags, digestQueryTerms, formatDigest, memoryQuery, mergedHarnessState, nearestLocal, nextDelivery, placeDeliveries, threadHarnessDir, withDigests, type DigestDelivery } from "../../src/durable/prime-harness.ts";
 import { withTurnWrappers } from "../../src/durable/prime-chat.ts";
 import { roomIdNote } from "../../src/durable/room-post.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
@@ -199,6 +199,73 @@ test("a refine run alone puts no update before an agent's next input", () => {
   assert.deepEqual(s.sent(update), ["geonode_terms"]);
   assert.doesNotMatch(update!.text, /New refinements:|Totals now:|refine_1/);
   assert.ok(update!.text.endsWith(HARNESS_DIGEST_DELTA_SUFFIX));
+});
+
+test("a job's digest shows 10 entries in full and the next 30 as title and 200 characters, with no refinement log or call contract, and a work thread's keeps all of it", () => {
+  const local = join(dir, "job-digest", "harness");
+  const minute = (n: number) => new Date(Date.parse("2026-11-29T00:00:00.000Z") + n * 60_000).toISOString();
+  const entry = (id: string, title: string, content: string, n: number, scope: "local" | "global" = "local") => ({
+    id, kind: "memory" as const, title, content, path: "general", scope, reference: {}, arguments: {}, metadata: {}, source: "test", created_at: minute(0), updated_at: minute(n), version: 1,
+  });
+  // Each text holds one fact before its 200th character and one after it. With no word of the task in any entry, the newest 40 are listed.
+  const subjects = ["harbor", "orchard", "quarry", "lantern", "meadow", "glacier", "violin", "saddle", "anchor", "kettle", "pepper", "ribbon"];
+  const text = (i: number) => `Early fact ${i} sits near the start. ${`the ${subjects[i % 12]} ${subjects[(i + 5) % 12]} report is filed each week, `.repeat(4)}and late fact ${i} sits past the cut.`;
+  const geonode = `The GeoNode proxy plan holds 250 GB a month. ${"The plan renews on the first day of each month and the invoice comes by mail. ".repeat(2)}A top-up buys 50 GB for $38.50, and past 0 GB the proxy answers 466.`;
+  putMemory(local, [...Array.from({ length: 45 }, (_, i) => entry(`note_${i}`, `The ${subjects[i % 12]} ledger number ${i}`, text(i), i < 25 ? i : i + 1)), entry("geonode_terms", "GeoNode plan terms", geonode, 25)]);
+  const shared = entry("shared_rule", "A rule every agent reads", "Run reviews beside the work.", 0, "global");
+  const state = {
+    schema: 1, entries: { prompt: {}, memory: { shared_rule: shared }, skill: {}, subagent: {} },
+    refinements: [{ id: "refine_1", trigger: "Add one memory", changes: ["create memory:note_44"], evidence: "test", outcome: "Kept", created_at: minute(50) }],
+  };
+  const flags = digestFlags(PRIME_TOOLS, [{ name: "refine" }]);
+  const digest = (job: boolean) => formatDigest(state, { ...flags, queryTerms: digestQueryTerms(["hello"], []) }, "test agent", { dir: local, query: memoryQuery(["hello"], []) }, job);
+  const listed = (from: string) => from.match(/^- \[agent:[^\]]+\] .*$/gm) ?? [];
+
+  const whole = digest(false);
+  assert.match(whole, /^## Agent test agent's memory \(46 entries; the 40 that best match this turn\)$/m);
+  assert.equal(listed(whole).length, 40);
+  assert.ok(listed(whole).filter(line => line.includes("note_")).every(line => /late fact \d+ sits past the cut\.$/.test(line)), "a work or comm thread reads every listed entry in full");
+  assert.match(whole, /^- \+6 more; find them with `rlm\.harness\.search\("<topic words>", "memory"\)`$/m);
+  assert.match(whole, /^Call contract: /m);
+  assert.match(whole, /\nrecent refinements: 1\n- \[refine_1\] Add one memory/);
+
+  const job = digest(true);
+  assert.match(job, /^## Agent test agent's memory \(46 entries; the 40 that best match this task, the first 10 in full and the next 30 cut at 200 characters\)$/m);
+  const lines = listed(job);
+  assert.deepEqual(lines.map(line => /^- \[agent:([^\]]+)\]/.exec(line)![1]), listed(whole).map(line => /^- \[agent:([^\]]+)\]/.exec(line)![1]), "the same 40 entries in the same order");
+  assert.deepEqual(lines.slice(0, 10), listed(whole).slice(0, 10), "the first 10 as a work thread reads them");
+  for (const line of lines.slice(10)) {
+    const [, id, title, content] = /^- \[agent:([^\]]+)\] memory: ([^:]+): (.*)$/.exec(line)!;
+    assert.ok(title && content!.endsWith("...") && content!.length === 203, `${id}: its title and 200 characters, then "..."`);
+    assert.ok(/^Early fact \d+ sits near the start\. |^The GeoNode proxy plan holds 250 GB a month\. /.test(content!) && !/late fact|answers 466/.test(content!), `${id}: the fact in its first 200 characters stays`);
+  }
+  assert.ok(lines.slice(10).some(line => line.startsWith("- [agent:geonode_terms] ")), "the GeoNode entry is one of the cut ones");
+  assert.match(job, /^- A cut entry reads in full with `rlm\.harness\.search\("<topic words>", "memory"\)`, on words of its title, and the same call finds the 6 entries not listed\.$/m);
+  assert.doesNotMatch(job, /recent refinements|refine_1|older refinement events|Call contract: /, "no refinement log and no second copy of the call contract");
+  // What stays: when to save and refine, the agent's scope lines and the global store's ranked lines.
+  for (const kept of [/^When to call `await refine\.run\(\)`: /m, /^Save to test agent's memory, /m, /^memory: 1\n- \[global:shared_rule\] /m, /^subagent: 0$/m]) assert.match(job, kept);
+  const dropped = whole.split("\n").filter(line => !job.split("\n").includes(line));
+  assert.ok(dropped.every(line => /^## Agent|^- \[agent:|^- \+6 more|^Call contract: |^recent refinements: 1$|^- \[refine_1\] /.test(line)), dropped.join("\n"));
+
+  // Fewer entries than 10: all in full, and the heading says so.
+  const few = join(dir, "job-digest-few", "harness");
+  putMemory(few, [entry("note_0", "The harbor ledger number 0", text(0), 0)]);
+  const small = formatDigest(state, flags, "test agent", { dir: few, query: [] }, true);
+  assert.match(small, /^## Agent test agent's memory \(1 entries; the 1 that best match this task\)\n\n- \[agent:note_0\] memory: The harbor ledger number 0: Early fact 0 .* late fact 0 sits past the cut\.\n\nWhen to call/m);
+
+  // The root of an agent's job thread gets the same digest as its first message, and a later input on a cut entry's subject brings it in full.
+  const root = { state, flags, recent: [], agent: "test agent", memoryDir: local, job: true };
+  const first = nextDelivery({ ...root, input: ["hello"], delivered: [], after: 0, now: Date.parse(minute(60)) });
+  assert.equal(first?.text, HARNESS_DIGEST_PREFIX + job + HARNESS_DIGEST_SUFFIX);
+  const update = nextDelivery({ ...root, input: ["What does a GeoNode top-up cost?"], delivered: [first!], after: 5, now: Date.parse(minute(61)) });
+  assert.match(update?.text ?? "", /^\[harness-digest update\][\s\S]*\n- \[agent:geonode_terms\] memory: GeoNode plan terms: .*A top-up buys 50 GB for \$38\.50, and past 0 GB the proxy answers 466\.$/m);
+
+  // A job of a thread with no agent reads Prime's digest without the same two parts.
+  const s = stores("job-bytes");
+  const prime = formatDigest(mergedHarnessState(s.agentDir, s.local), flags).split("\n");
+  const plain = formatDigest(mergedHarnessState(s.agentDir, s.local), flags, undefined, undefined, true).split("\n");
+  assert.ok(prime.some(line => line.startsWith("Call contract: ")) && prime.some(line => line.startsWith("- [refine_")));
+  assert.deepEqual(plain, prime.slice(0, prime.findIndex(line => /^recent refinements: \d+$/.test(line)) - 1).filter((line, index, all) => !line.startsWith("Call contract: ") && !all[index - 1]?.startsWith("Call contract: ")));
 });
 
 test("the digest and its update are Prime's own bytes for the same global and local entries", () => {
