@@ -23,6 +23,7 @@ import { CLEAN_ROOM_CHATS_FILE, CLEAN_ROOM_CORRECTIONS_FILE, CORRECTION_TOOL, Co
 import { IdIndex } from "../src/id-index.ts";
 import { trialHarnessDir, withTrialHarness } from "../src/trial-harness.ts";
 import { CORRECTION_CHECKPOINT, deliverCorrections } from "../src/correction-delivery.ts";
+import { CONTEXT_PIN, followFiles, withPinnedFiles } from "../src/context-pin.ts";
 import { PARENT_LABEL_ENTRY, storedParentLabel, withParentLabel } from "../src/parent-label.ts";
 import { withMessageCheck } from "../src/message-limit-check.ts";
 import { movedReason, movedTo } from "../src/moved-copy.ts";
@@ -199,6 +200,10 @@ export default function historyExtension(pi: ExtensionAPI): void {
       if (record) { pi.appendEntry(PARENT_LABEL_ENTRY, { label: record }); parentLabel = record; }
       if (labelled) payload = labelled;
     } catch { /* the payload as Prime built it */ }
+    if (!piHarness) try {
+      const pinned = withPinnedFiles(payload, ctx.sessionManager.getBranch());
+      if (pinned) payload = pinned;
+    } catch { /* the files as Prime read them */ }
     try {
       void recordPrompt(dataDir(), { capturedAt: new Date().toISOString(), sessionId: ctx.sessionManager.getSessionId(),
         sessionFile: ctx.sessionManager.getSessionFile() ?? null, provider: ctx.model?.provider ?? "", model: ctx.model?.id ?? "", payload });
@@ -234,8 +239,13 @@ export default function historyExtension(pi: ExtensionAPI): void {
     if (marked) try { messages = withWakeNotes(messages) ?? messages; } catch { /* no wake notes */ }
     let ledger: Ledger | null = null;
     try { ledger = await readLedger(); } catch { /* no ledger */ }
+    // The Project Context and skills list stay as the context began, and a changed file arrives as its changed lines (src/context-pin.ts).
+    let files: { text: string; after: string | null }[] = [];
+    if (!piHarness) try {
+      files = followFiles({ branch: ctx.sessionManager.getBranch(), system: ctx.getSystemPrompt(), append: data => pi.appendEntry(CONTEXT_PIN, data) });
+    } catch { /* the prompt as Prime built it */ }
     messages = deliverCorrections({ messages, branch: ctx.sessionManager.getBranch(), ledger, job: !marked, brief: BRIEF_CORRECTIONS,
-      append: data => pi.appendEntry(CORRECTION_CHECKPOINT, data), digests: piHarness ? "pi-harness" : "prime" });
+      append: data => pi.appendEntry(CORRECTION_CHECKPOINT, data), digests: piHarness ? "pi-harness" : "prime", extra: files });
     return { messages };
   });
   // correction_add exists only in a chat: registered at the chat's session_start, so jobs and other sessions never see it.

@@ -56,6 +56,12 @@ function firstPrompt(branch: readonly SessionEntry[]): string {
   return "";
 }
 
+/** The id a message placed now goes after: the newest message of the context, or its compaction when it has none yet. */
+export function anchorOf(branch: readonly SessionEntry[]): string | null {
+  const compact = branch.findLastIndex(entry => entry.type === "compaction");
+  return branch.slice(compact + 1).findLast(visible)?.id ?? (compact >= 0 ? branch[compact]!.id : null);
+}
+
 export function deliverCorrections(input: {
   messages: AgentMessage[];
   branch: SessionEntry[];
@@ -71,6 +77,8 @@ export function deliverCorrections(input: {
    * messages, so those count only while the messages still hold them.
    */
   digests?: "prime" | "pi-harness";
+  /** Other messages placed the same way, after the corrections at the same anchor, such as the context-file updates of `context-pin.ts`. */
+  extra?: readonly { text: string; after: string | null }[];
 }): AgentMessage[] {
   const { branch, ledger, job, append } = input;
   const compact = branch.findLastIndex(entry => entry.type === "compaction");
@@ -81,7 +89,7 @@ export function deliverCorrections(input: {
   // after the newest message of the call that first sees it, and it stays there, so the block and the cached prefix never change. On 10-15
   // the update resent every changed line, 195 times in a day; it now names only rules filed after the session's last checkpoint and reopened
   // rules reopened since the first one that no checkpoint showed. On 11-29 a thread went over an hour without c257 to c260, because no later rule reached a running session.
-  const after = active.findLast(visible)?.id ?? (compact >= 0 ? branch[compact]!.id : null);
+  const after = anchorOf(branch);
   const current = previous ? null : job ? jobLedgerPrompt(ledger, firstPrompt(branch)) : ledger && ledgerPrompt(ledger, input.brief);
   const held = previous && ledger ? carried(branch, ledger) : null;
   const update = held && ledger ? newRulesPrompt(ledger, held, job ? new Set() : input.brief) : null;
@@ -91,7 +99,8 @@ export function deliverCorrections(input: {
     append(data);
     checkpoints.push(data);
   }
-  if (!checkpoints.length) return input.messages;
+  const placed = [...checkpoints, ...input.extra ?? []];
+  if (!placed.length) return input.messages;
   const live = compact < 0 ? branch : (() => {
     const compaction = branch[compact]!;
     if (compaction.type !== "compaction") return active;
@@ -124,6 +133,7 @@ export function deliverCorrections(input: {
     return index;
   };
   const messages = [...input.messages];
-  for (const data of [...checkpoints].reverse()) messages.splice(at(data.after), 0, message(data.text));
+  const spots = placed.map((data, order) => ({ index: at(data.after), order, text: data.text }));
+  for (const spot of spots.sort((a, b) => b.index - a.index || b.order - a.order)) messages.splice(spot.index, 0, message(spot.text));
   return messages;
 }
