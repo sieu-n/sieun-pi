@@ -608,13 +608,15 @@ const isGated = (rel) => isCuratedPath(rel) || rel === `${CONTENT}${HOME}`;
 
 /**
  * The refs of each `{ page, had }` row that `rev` lacks: a repo path missingCodeRefs finds nowhere at `rev`, with no checkout
- * file counted, or a `source_refs` definition `path::name` that definitions.mjs does not find in the file at `rev`, as
- * follow-gate.mjs reads it. Only refs none of the earlier copies `had` cited count, and an experiment or settled page
- * counts its `source_refs` alone, as the stale report and follow-gate.mjs lostSourceRefs read them. The result maps each
- * content path to its refs.
+ * file counted, or a `source_refs` definition `path::name` that definitions.mjs does not find in the file at `rev`, or for a
+ * `<sibling repo>:path::name` in that sibling's HEAD, the tree missingCodeRefs reads it in, as follow-gate.mjs reads it.
+ * Only refs none of the earlier copies `had` cited count, and an experiment or settled page counts its `source_refs` alone,
+ * as the stale report and follow-gate.mjs lostSourceRefs read them. The result maps each content path to its refs.
  * Why: at 00:49Z on 2026-11-05 the page API took domains/devops/production-runbook.html v74, a superseded page, with
  * `apps/infra/metal/README.md::Staging crawler containers`, a heading only an uncommitted README edit held, because this
- * skipped such pages, and the wiki dream precheck counted the page at once.
+ * skipped such pages, and the wiki dream precheck counted the page at once. At 15:42Z on 2026-11-30 it took
+ * domains/devops/sw-factory/how-to/skill-setup.html v6 with `sieun-pi:...skills-and-tools.ts::prime_sync`, a name that file
+ * lacks, because the code repo had no blob at the prefixed path and a null text read as defined.
  */
 function lackingRefs(root, rev, rows) {
 	const shaped = rows
@@ -626,16 +628,22 @@ function lackingRefs(root, rev, rows) {
 	const lacks = new Map();
 	if (!shaped.length) return lacks;
 	const note = (page, ref) => lacks.set(page, [...(lacks.get(page) ?? []), ref]);
+	const siblings = siblingRepos();
 	for (const { path: page, refs } of missingCodeRefs(
 		shaped.map((row) => row.page),
 		root,
-		siblingRepos(),
+		siblings,
 		{ rev, history: true },
 	))
 		for (const ref of refs) if (shaped.find((row) => row.page.path === page).added.has(ref)) note(page, ref);
 	const texts = new Map();
+	const blobAt = (file) => {
+		const sibling = siblingRef(file);
+		if (!sibling) return blobText(root, rev, file);
+		return siblings.has(sibling.repo) ? blobText(siblings.get(sibling.repo), 'HEAD', sibling.path) : null;
+	};
 	const defined = (file, name) => {
-		if (!texts.has(file)) texts.set(file, blobText(root, rev, file));
+		if (!texts.has(file)) texts.set(file, blobAt(file));
 		const text = texts.get(file);
 		return text === null || definitionText(text, name) !== null;
 	};

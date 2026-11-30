@@ -298,6 +298,36 @@ test('the page API refuses a source_ref HEAD lacks on a superseded or experiment
 	assert.deepEqual(pageWriteReasons(f.repo, PROD, before, v74), [], 'the write passes once the code commit lands');
 });
 
+// 2026-11-30: the page API took domains/devops/sw-factory/how-to/skill-setup.html v6 with a sieun-pi:...::prime_sync
+// source_ref whose name skills-and-tools.ts lacks, because the gate read the prefixed file in the code repo, found no blob
+// there, and counted the name as defined.
+test('the page API refuses a sieun-pi:path::name ref whose name the sieun-pi HEAD lacks, and passes one that resolves', (t) => {
+	const f = codeRepo();
+	const pi = process.env.SIEUN_PI_REPO;
+	process.env.SIEUN_PI_REPO = f.env.SIEUN_PI_REPO;
+	t.after(() => {
+		if (pi === undefined) delete process.env.SIEUN_PI_REPO;
+		else process.env.SIEUN_PI_REPO = pi;
+		rmSync(f.repo, { recursive: true, force: true });
+	});
+	const piRepo = f.env.SIEUN_PI_REPO;
+	const DUTY = 'legacy/prime/user-history/scripts/duties/skills-and-tools.ts';
+	mkdirSync(path.join(piRepo, path.dirname(DUTY)), { recursive: true });
+	writeFileSync(path.join(piRepo, DUTY), 'export function skillLinks() {\n\treturn 1;\n}\n');
+	const piGit = (...args) => execFileSync('git', args, { cwd: piRepo, env: fixtureGitEnv(piRepo), encoding: 'utf8' });
+	piGit('init', '-q');
+	piGit('add', DUTY);
+	piGit('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'c');
+	const SETUP = 'domains/devops/sw-factory/how-to/skill-setup.html';
+	const setup = (refs) => html({ title: 'Skill setup', description: 'd', last_verified: '2026-11-30T15:40Z', source_refs: refs }, '<p>Setup.</p>');
+	const before = setup([`sieun-pi:${DUTY}`]);
+	f.commit(f.page(SETUP, before));
+	const [reason, ...rest] = pageWriteReasons(f.repo, SETUP, before, setup([`sieun-pi:${DUTY}`, `sieun-pi:${DUTY}::prime_sync`]));
+	assert.deepEqual(rest, []);
+	assert.match(reason, /::prime_sync, which git does not have/);
+	assert.deepEqual(pageWriteReasons(f.repo, SETUP, before, setup([`sieun-pi:${DUTY}`, `sieun-pi:${DUTY}::skillLinks`])), []);
+});
+
 // 2026-10-20: a bare last_verified day cannot tell a second check on the same day from no check, so a check sets the UTC time.
 test('a last_verified UTC time passes the last_verified rule, and a time in another form does not', () => {
 	const verified = (lastVerified) => runbook({ last_verified: lastVerified });
