@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { agents, type Member, type RoomId, type RunStatus } from "$lib/api";
+  import { agents, type Member, type RoomId } from "$lib/api";
   import Avatar from "$lib/ui/Avatar.svelte";
   import AvatarStack from "$lib/ui/AvatarStack.svelte";
   import Button from "$lib/ui/Button.svelte";
@@ -12,7 +12,7 @@
   import type { Status } from "$lib/ui/types";
   import MemberPicker from "./MemberPicker.svelte";
   import { removeMembership, setWakeOn } from "./membership";
-  import { avatarKind, avatarOf } from "./present";
+  import { avatarKind, avatarOf, STATUS_TEXT } from "./present";
 
   type Props = {
     room: RoomId;
@@ -43,7 +43,6 @@
   /** Mentions only switches whose header refresh has not landed yet, so the row shows the new setting at once. */
   let switching = $state<Record<string, Member["wakeOn"]>>({});
 
-  const statusText: Record<RunStatus, string> = { working: "Working now", idle: "Idle", sleeping: "Waiting for a model slot", failed: "Last run failed", away: "Paused while its box is offline" };
   const isOwner = (m: Member) => m.principal.id === "owner";
   const present = $derived(members.filter((m) => !leaving.includes(m.principal.id)));
   const agentsFirst = $derived([...present].sort((a, b) => Number(isOwner(a)) - Number(isOwner(b))));
@@ -64,7 +63,7 @@
     if (isOwner(m)) return "";
     if (m.archived) return "Archived, gets no posts";
     const status = agents.byId(m.principal.id)?.status ?? m.status;
-    return [status ? statusText[status] : "", wakeOf(m) === "none" ? "Mentions only" : ""].filter(Boolean).join(" · ");
+    return [status ? STATUS_TEXT[status] : "", wakeOf(m) === "none" ? "Mentions only" : ""].filter(Boolean).join(" · ");
   }
 
   $effect(() => {

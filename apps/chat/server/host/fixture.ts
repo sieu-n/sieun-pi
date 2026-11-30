@@ -2,7 +2,9 @@
  * An in-memory `Host` for fixture mode and tests. It keeps threads, conversations, entries and documents the way pi-durable shapes them,
  * and answers each input with a streamed reply, so pages see tool steps, jobs, Stop and status without pi-host.
  * A message that says "spawn" starts a job (a child conversation), "fail" ends the turn with an error, "slow" streams for a minute, and
- * "queue" waits two seconds in a fake turn queue (place 3 of 7, then 1 of 7) before it starts, "rich" answers with `richReply`, which uses
+ * "queue" waits two seconds in a fake turn queue (place 3 of 7, then 1 of 7) before it starts, "account wait" sleeps four seconds on
+ * pi-pool's account slot with no place in that queue ("account wait long" 30 s, "account wait 12 min" since 12 minutes before the send),
+ * "rich" answers with `richReply`, which uses
  * every format the chat renders, and "broken diagram" answers with a mermaid block that does not parse. "reply to p3" sets the answer's
  * `reply_to` to that post, as an agent that answers an older post than its turn's does.
  *
@@ -13,7 +15,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import type { TurnPlace } from "../../web/src/lib/api/types.ts";
+import type { TurnPlace, TurnWait } from "../../web/src/lib/api/types.ts";
 import type { AboutBox } from "../about.ts";
 import { listingCheck } from "../about-listing.ts";
 import { DEFAULT_MODEL } from "../config.ts";
@@ -36,6 +38,8 @@ interface FakeThread {
   queued: Map<number, (() => void)[]>;
   /** Each conversation's place in the fake turn queue. */
   places: Map<number, TurnPlace>;
+  /** Since when the thread's own turn sleeps on pi-pool's account slot. */
+  accountWait?: number;
   /** Answers in plain text, as an agent from before send_message. */
   plain?: boolean;
 }
@@ -234,6 +238,8 @@ export class FixtureHost implements Host, UsageSums {
     // and `abort` ends the sleep with no model call. "queue long" waits 30 s, long enough for a page to press Stop.
     const waits = /\bqueue\b/i.test(input.text ?? "") && this.wordMs > 0;
     const waitMs = /\bqueue long\b/i.test(input.text ?? "") ? 30_000 : 2000;
+    // A run with no model account sleeps the same way and holds no place in the turn queue, so only the thread's file says why it sleeps.
+    const account = this.wordMs > 0 ? /\baccount wait( long)?(?: (\d+) min)?/i.exec(input.text ?? "") : null;
     const start = waits
       ? () => {
           const timers = [setTimeout(() => thread.places.set(conversation, { state: "queued", position: 1, total: 7 }), waitMs / 2), setTimeout(begin, waitMs)];
@@ -244,10 +250,33 @@ export class FixtureHost implements Host, UsageSums {
             void this.answer(thread, conversation, submission, "", undefined, true);
           } });
         }
+      : account && conversation === 1
+      ? () => {
+          const end = () => {
+            clearTimeout(timer);
+            delete thread.accountWait;
+          };
+          const timer = setTimeout(() => {
+            end();
+            begin();
+          }, account[1] ? 30_000 : 4000);
+          thread.accountWait = this.now() - Number(account[2] ?? 0) * 60_000;
+          this.setStatus(thread, "sleeping");
+          thread.running.set(conversation, { stop: () => {
+            end();
+            void this.answer(thread, conversation, submission, "", undefined, true);
+          } });
+        }
       : begin;
     if (!thread.running.has(conversation)) start();
     else thread.queued.set(conversation, [...(thread.queued.get(conversation) ?? []), start]);
     return { submission: submission.id, status: "placed", ticket: this.ticketOf(thread, conversation), ...(input.ownerTurn ? { owner: { state: "off" as const } } : {}) };
+  }
+
+  /** The account wait of a thread's own turn, which the chat server reads from a real thread's file (turn-waits.ts `threadFileWait`). */
+  turnWait(id: string): TurnWait | null {
+    const since = this.threadsById.get(id)?.accountWait;
+    return since === undefined ? null : { for: "account", since };
   }
 
   private ticketOf(thread: FakeThread, conversation: number): Ticket {

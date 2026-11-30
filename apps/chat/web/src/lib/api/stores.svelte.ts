@@ -24,7 +24,7 @@ import { boardAfterDelta, boardKey, boardsParam } from "./shared/board-delta.ts"
 import { SvelteMap } from "svelte/reactivity";
 import type {
   AgentId, AgentSummary, AwayBox, BoardOp, BoardView, ConversationHeader, ConversationId, ConversationSummary, ImageRef, Item, Me,
-  LiveEvent, OpenedPage, RunStatus, SendRequest, SendResult, Sidebar, TurnPlace,
+  LiveEvent, OpenedPage, RunStatus, SendRequest, SendResult, Sidebar, TurnPlace, WaitingAgent,
 } from "./types.ts";
 
 const byTime = (a: Item, b: Item) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -1267,6 +1267,8 @@ export class Timeline {
   status = $state<RunStatus>("idle");
   /** While the run waits for a working slot: its place in pi-pool's turn queue ("queued, 3 of 7"); null once it works. */
   queue = $state<TurnPlace | null>(null);
+  /** The agents whose turn for this room waits for a model account, each since when; the room's waiting line counts the minutes. */
+  waits = $state.raw<WaitingAgent[]>([]);
   loading = $state(true);
   loadingOlder = $state(false);
   error = $state<string | null>(null);
@@ -1313,6 +1315,7 @@ export class Timeline {
         if (event.openThreads !== undefined && this.header && this.header.openThreads !== event.openThreads) this.header = { ...this.header, openThreads: event.openThreads };
       } else if (event.type === "status" && event.conversation === id) this.status = event.status;
       else if (event.type === "queue" && event.conversation === id) this.queue = event.place;
+      else if (event.type === "waits" && event.conversation === id) this.waits = event.waits;
       else if (event.type === "room" && event.room.id === id) void this.refreshHeader();
       else if (event.type === "agent" || event.type === "hello" || event.type === "list_part") this.followBox();
       if (event.type === "hello") this.settle();
@@ -1398,6 +1401,7 @@ export class Timeline {
       sawHeader(header);
       this.status = header.summary.status;
       this.queue = header.queue ?? null;
+      this.waits = header.waits ?? [];
       // The kept page may hold more than the read's page: the posts the socket brought since, or older pages he scrolled up to. Only an item
       // inside the read's page that the read lacks is gone, and the older ones stay with the kept page's cursor. On 11-21 every open of
       // dm_agent-factory after its agent posted counted its oldest kept post as gone and waited a round trip (work/p157-opens).
@@ -1443,6 +1447,7 @@ export class Timeline {
     sawHeader(header);
     this.status = header.summary.status;
     this.queue = header.queue ?? null;
+    this.waits = header.waits ?? [];
     if (threaded(this.id)) warmReplies(this.id, this.items);
     if (!this.isChannel) jobsAhead(this.id, this.items);
     this.stopWatch = live.watch(this.id, () => this.items.findLast(i => !isPending(i))?.id);

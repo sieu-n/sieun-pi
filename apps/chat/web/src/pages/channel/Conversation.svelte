@@ -46,7 +46,7 @@
   import { parseRemind } from "./remind-command";
   import { later as laterStore } from "$lib/later.svelte";
   import { AuthorBoards } from "./author-boards.svelte";
-  import { avatarOf, mentionContext, placeText, type Outgoing } from "./present";
+  import { accountWaitLine, avatarOf, mentionContext, placeText, slotWaitText, type Outgoing } from "./present";
   import { unarchiveAgent } from "$pages/agents/agent-actions.svelte";
   import { dotOf } from "$pages/agents/agents-model";
 
@@ -127,7 +127,24 @@
   );
   const waiting = $derived(store.status === "sleeping");
   const waitText = $derived(placeText(store.queue));
-  const liveLabel = $derived(waiting ? "Waiting for a model slot" : null);
+  const liveLabel = $derived(waiting ? slotWaitText() : null);
+  /**
+   * The agents whose turn for this room waits for a model account, as one line from the minute the longest wait reaches. The server sends
+   * since when each waits, and the clock below moves the minutes: one timer that fires as each minute of the longest wait fills.
+   */
+  let waitClock = $state(Date.now());
+  const accountWait = $derived(accountWaitLine(store.waits, waitClock));
+  $effect(() => {
+    if (!store.waits.length) return;
+    const since = Math.min(...store.waits.map((wait) => wait.since));
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      waitClock = Date.now();
+      timer = setTimeout(tick, 60_000 - ((((waitClock - since) % 60_000) + 60_000) % 60_000) + 50);
+    };
+    tick();
+    return () => clearTimeout(timer);
+  });
   const others = $derived(header?.members.filter((m) => m.principal.id !== "owner") ?? []);
   /** A turn in flight: running, or waiting for a working slot or an account (pi-host's sleep, pi-pool's queue place). Stop ends either. */
   const working = $derived(store.status === "working" || waiting || !!store.queue);
@@ -728,9 +745,13 @@
     {:else if waitText && agent}
       <TypingDots mode="waiting" />
       <span>{agent.name} {waitText}</span>
+    {:else if accountWait}
+      <TypingDots mode="waiting" />
+      <span class="wait-text" data-testid="account-wait-line">{accountWait.text}</span>
+      <span class="wait-time" aria-live="off" data-testid="account-wait-time">· {accountWait.waited}</span>
     {:else if waiting && agent}
       <TypingDots mode="waiting" />
-      <span>{agent.name} waits for a model slot</span>
+      <span>{slotWaitText(agent.name)}</span>
     {/if}
     {#if workRunning && workThread}
       <a class="work-pill" href={conversationHref(workThread)} title="Open the main thread" data-testid="work-pill"><TypingDots mode="working" size={3} />Main thread</a>
@@ -1035,6 +1056,17 @@
     font: var(--text-caption);
     letter-spacing: var(--tracking-caption);
     white-space: nowrap;
+  }
+  /* A long list of names gives way before the minutes do. */
+  .wait-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .wait-time {
+    flex: none;
+    margin-left: -2px;
+    font-variant-numeric: tabular-nums;
   }
   .work-pill {
     display: inline-flex;

@@ -249,6 +249,14 @@ export type TurnPlace =
   | { state: "none" };
 
 /**
+ * Why a turn that was asked for has not started, and since when: pi-pool has no model account for it yet (server/turn-waits.ts). It is no
+ * place in the turn queue (`TurnPlace`), no retry and no sleep until a wake. The page counts the minutes from `since` itself.
+ */
+export interface TurnWait { for: "account"; since: Ms }
+/** An agent whose turn for a room waits (`TurnWait`), as the room's waiting line names it. */
+export interface WaitingAgent extends TurnWait { agent: AgentId; name: string }
+
+/**
  * An owner send the chat server holds until the agent has it: sending (pi-host has not taken it yet), sent (pi-host took it, maybe as a
  * steer that waits for the running turn) or failed (pi-host refused it for good, or the page could not reach the chat server).
  */
@@ -511,6 +519,8 @@ export interface ConversationHeader {
   workThread?: ConversationId;
   /** While the conversation's run waits for a working slot: its place in pi-pool's turn queue. */
   queue?: TurnPlace | null;
+  /** The agents whose turn for the room waits for a model account now, each since when; absent when none does. */
+  waits?: WaitingAgent[];
   /** Channels: the chat whose board the side panel shows. */
   homeChat?: string;
   purpose?: string;
@@ -1150,6 +1160,8 @@ export type LiveEvent =
   | { type: "status"; conversation: ConversationId; status: RunStatus }
   /** Only to tabs that watch it: the run's place in pi-pool's turn queue while it waits, then null once it works or ends. */
   | { type: "queue"; conversation: ConversationId; place: TurnPlace | null }
+  /** Only to tabs that watch it: the agents whose turn for the room waits for a model account, at the watch's start and at each change. */
+  | { type: "waits"; conversation: ConversationId; waits: WaitingAgent[] }
   /**
    * `row` and `forYou` are the chat's row in All boards and its asks in For you, a null row and no asks for a chat neither lists. A tab
    * that holds the board before the change, as its socket's `boards=` or the last board event said, gets what changed (`delta`), and any

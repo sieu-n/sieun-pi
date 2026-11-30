@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { agents, reads, view, type ListedRoom, type RunStatus } from "$lib/api";
+  import { agents, reads, view, type ListedRoom } from "$lib/api";
   import Avatar from "$lib/ui/Avatar.svelte";
   import Button from "$lib/ui/Button.svelte";
   import Chip from "$lib/ui/Chip.svelte";
@@ -9,7 +9,7 @@
   import type { PickerItem } from "$lib/ui/types";
   import { directory } from "./directory.svelte";
   import { addMemberships, type Membership, type MemberTarget } from "./membership";
-  import { agentPickerItems } from "./present";
+  import { agentPickerItems, STATUS_TEXT } from "./present";
 
   type Props = {
     open: boolean;
@@ -23,7 +23,6 @@
   };
   let { open = $bindable(), anchor, target, refresh, onpick, placement = "bottom-end" }: Props = $props();
 
-  const statusText: Record<RunStatus, string> = { working: "Working now", idle: "Idle", sleeping: "Waiting for a model slot", failed: "Last run failed", away: "Paused while its box is offline" };
   const testAgents = view(() => (open && target.kind === "room" && target.test ? reads.testAgents() : null));
   const testRooms = view(() => (open && target.kind === "agent" && target.test ? reads.testRooms() : null));
   const where = $derived(target.kind === "room" && target.room.startsWith("ch_") ? `#${target.name}` : target.name);
@@ -48,7 +47,7 @@
         .filter((item) => !members.includes(item.id))
         .map((item) => {
           const status = pool.find((a) => a.id === item.id)?.status;
-          return { ...item, ...(status ? { detail: statusText[status] } : {}) };
+          return { ...item, ...(status ? { detail: STATUS_TEXT[status] } : {}) };
         });
     }
     const rooms = target.rooms;

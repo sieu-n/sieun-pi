@@ -1,4 +1,4 @@
-import type { AgentSummary, Attached, Delivery, Item, PickerAgent, Room, Step, TurnPlace } from "$lib/api";
+import type { AgentSummary, Attached, Delivery, Item, PickerAgent, Room, RunStatus, Step, TurnPlace } from "$lib/api";
 import type { MarkdownContext } from "$lib/ui/markdown";
 import { offlineText } from "../agents/host-badge.ts";
 import type { PickerItem } from "$lib/ui/types";
@@ -79,6 +79,27 @@ export const avatarOf = (principal: Who): { id: string; name: string; kind: "per
 /** What a composer hands its page on send. */
 /** `alsoInChannel`: the thread composer's "Also send to #channel" box was checked. */
 export type Outgoing = { text: string; mentions: string[]; images: Attached[]; alsoInChannel?: boolean };
+
+/** A sleeping run with nothing more known of what it waits for: after the agent's name on a room's waiting line, or alone on a row. */
+export const slotWaitText = (name?: string): string => (name ? `${name} waits for a model slot` : "Waiting for a model slot");
+
+/** An agent's run status as a member row says it. */
+export const STATUS_TEXT: Record<RunStatus, string> = { working: "Working now", idle: "Idle", sleeping: slotWaitText(), failed: "Last run failed", away: "Paused while its box is offline" };
+
+/**
+ * The room's line for turns that wait for a model account, from the minute the longest wait reaches: who waits, and how long as "12 min"
+ * or "1 h 5 min". Two or three agents read "A, B and C wait", and more read "A, B and 2 more wait". Before that minute the room reads as
+ * it does for any turn about to start, so it is null.
+ */
+export function accountWaitLine(waits: readonly { name: string; since: number }[], now: number): { text: string; waited: string } | null {
+  const minutes = waits.length ? Math.floor((now - Math.min(...waits.map((wait) => wait.since))) / 60_000) : 0;
+  if (minutes < 1) return null;
+  const names = waits.map((wait) => wait.name);
+  const who = names.length === 1 ? `${names[0]} waits`
+    : names.length <= 3 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)} wait`
+    : `${names[0]}, ${names[1]} and ${names.length - 2} more wait`;
+  return { text: `${who} for a model account`, waited: minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}` };
+}
 
 /** A waiting run's place in pi-pool's turn queue as words, or null when it does not wait. */
 export function placeText(place: TurnPlace | null | undefined): string | null {

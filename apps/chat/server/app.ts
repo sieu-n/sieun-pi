@@ -13,7 +13,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { watchAbout } from "./about.ts";
 import type {
   AgentHostList, AgentId, AgentSummary, ConversationHeader, ConversationId, Delivery, ConversationPatch, ConversationSummary, ImageRef, Item, LiveCommand, LiveEvent, Me, ModelCatalog, ModelInfo, OpenedPage, ProjectList, Reaction, ReadPoint, Room, RunStatus, SendRequest, SendResult, Sidebar, ThinkingLevel,
-  TimelinePage,
+  TimelinePage, WaitingAgent,
 } from "../web/src/lib/api/types.ts";
 import type { AllowedModel } from "../../../config/allowed-models.ts";
 import type { FeedRow } from "../../../components/prime-relay/agents/protocol.ts";
@@ -40,7 +40,7 @@ import type { ConversationPrefs, PrefsPatch } from "../web/src/lib/api/types.ts"
 import type { SavedLayout } from "../web/src/lib/api/types.ts";
 import { DEFAULT_MODEL, DEFAULT_THINKING, type Config } from "./config.ts";
 import { MultiHost } from "./host/multi-host.ts";
-import { isHostAway, type Host } from "./host/types.ts";
+import { isHostAway, type DurableThread, type Host } from "./host/types.ts";
 import { Outbox, type OutboxRow } from "./outbox.ts";
 import { DbOutboxLog, JsonOutboxLog, OUTBOX } from "./outbox-db.ts";
 import { boxCwd, projectCwd, projectList, usualProject } from "./projects.ts";
@@ -81,6 +81,7 @@ import { AGENTS, CHANNELS, FOR_ME, ROOMS, STATE } from "./record-kinds.ts";
 import { POSTS } from "./post-log.ts";
 import { readJson, Store, threadMarks, writeJson } from "./store.ts";
 import { modelRef, OWNER, parseConversationId, Threads, type ItemsSplit } from "./threads.ts";
+import { threadFileWait, TurnWaits } from "./turn-waits.ts";
 import { QueueWatch, waitingPlace } from "./queue.ts";
 import { webEntry } from "./web-entry.ts";
 import { isImage, isModelImage, uploadExtension, withFileNotes } from "./files.ts";
@@ -154,6 +155,8 @@ export class App {
   readonly boards: Boards;
   readonly search: Search;
   readonly queues: QueueWatch;
+  /** Which agents' turns wait for a model account, read at each thread list read (`followWaits`). */
+  readonly turnWaits: TurnWaits;
   readonly searchEngine: SearchEngine;
   private searchStop: () => void = () => {};
   /** The process's heap sampler, which main.ts starts before anything else allocates (heap-report.ts); GET /api/debug/heap reads it. */
@@ -328,6 +331,9 @@ export class App {
       },
     }, config.box, log);
     this.threads.agentRecords = this.agents;
+    // A waiting turn is read from its thread's pi-durable file on this box, and from the fixture host in fixture mode.
+    const fixtureWaits = (host as Partial<Pick<FixtureHost, "turnWait">>).turnWait ? (host as FixtureHost) : undefined;
+    this.turnWaits = new TurnWaits(fixtureWaits ? thread => fixtureWaits.turnWait(thread) : config.durableIndex ? threadFileWait(join(dirname(config.durableIndex), "threads")) : () => null);
     part("threads");
     this.agents.createThread = (opts, claim) => this.threads.create(opts, claim);
     this.rooms = new Rooms({
@@ -348,6 +354,7 @@ export class App {
     this.threads.roomSummaries = () => this.rooms.summaries(record => !this.agentStore.isTest(record.room));
     this.threads.testSendsOf = thread => this.rooms.testSendsOf(thread);
     this.threads.onRefresh = () => {
+      this.followWaits();
       this.rooms.poll();
       this.groups.poll();
       this.sweepRefs();
@@ -868,7 +875,7 @@ export class App {
         ...(group.kind === "channel"
           ? { purpose: group.purpose, ...(group.homeChat ? { homeChat: group.homeChat } : {}) }
           : { agenda: group.agenda, ...(group.closedAt !== undefined ? { closedAt: group.closedAt } : {}) }),
-        ...(readSeq !== undefined ? { readSeq } : {}), ...(group.test ? { test: true as const } : {}),
+        ...(readSeq !== undefined ? { readSeq } : {}), ...(group.test ? { test: true as const } : {}), ...this.waitsField(id),
       };
     }
     if (isRoomId(id)) {
@@ -879,13 +886,54 @@ export class App {
       return {
         summary: this.marked(this.rooms.summary(record)), members: this.members(agent), model: agent.model, thinkingLevel: agent.thinkingLevel, agent,
         queue: this.queues.place(this.agents.roomThread(record)), workThread: record.workThread, ...(readSeq !== undefined ? { readSeq } : {}),
-        pins: pinnedPosts(this.agentStore.postsOf(record.room)).map(p => this.rooms.item(p)),
+        pins: pinnedPosts(this.agentStore.postsOf(record.room)).map(p => this.rooms.item(p)), ...this.waitsField(id),
       };
     }
     const summary = this.threads.conversation(id);
     const agent = this.threads.agent(id);
     if (!summary || !agent) throw new NotFound(`No conversation ${id}.`);
     return { summary, members: this.members(agent), model: agent.model, thinkingLevel: agent.thinkingLevel, agent, queue: this.queues.place(id) };
+  }
+
+  /**
+   * The agents whose turn for `room` waits for a model account (turn-waits.ts), longest wait first: each agent's comm thread for the room,
+   * and in a DM its agent's own turn when the comm thread does not wait.
+   */
+  roomWaits(room: ConversationId): WaitingAgent[] {
+    const group = this.groups.row(room);
+    const dm = group ? undefined : this.agents.record(room);
+    const turns = group ? this.groups.commThreads(group).map(c => ({ record: c.agent, wait: this.turnWaits.of(c.thread) }))
+      : dm?.room === room ? [{ record: dm, wait: this.turnWaits.of(dm.comm?.[room]) ?? this.turnWaits.of(dm.workThread) }] : [];
+    return turns.flatMap(({ record, wait }) => (wait && !record.archived ? [{ agent: record.id, name: this.threads.principal(record.id).name, ...wait }] : []))
+      .sort((a, b) => a.since - b.since);
+  }
+
+  private waitsField(room: ConversationId): Pick<ConversationHeader, "waits"> {
+    const waits = this.roomWaits(room);
+    return waits.length ? { waits } : {};
+  }
+
+  /**
+   * After a thread list read: reads which agents' own turns wait for a model account, from the work thread and the comm threads of each
+   * agent that is not archived, on this server's box, the one box whose thread files it reads. The pages that watch a room whose line
+   * changed get it; any other page reads it with the room's header.
+   */
+  private followWaits(): void {
+    const box = this.config.box;
+    const rows: DurableThread[] = [];
+    for (const record of this.agents.list()) {
+      if (record.archived) continue;
+      for (const thread of [record.workThread, ...Object.values(record.comm ?? {})]) {
+        const row = this.threads.thread(thread);
+        if (row && (row.box ?? box) === box) rows.push(row);
+      }
+    }
+    const rooms = new Set<ConversationId>();
+    for (const thread of this.turnWaits.follow(rows)) {
+      const room = this.agents.ofComm(thread)?.room ?? this.agents.ofWorkThread(thread)?.room;
+      if (room) rooms.add(room);
+    }
+    for (const room of rooms) this.toWatchers(room, { type: "waits", conversation: room, waits: this.roomWaits(room) });
   }
 
   private members(agent: AgentSummary): ConversationHeader["members"] {
@@ -1952,6 +2000,7 @@ export class App {
         }
         this.send1(client, { type: "status", conversation: command.conversation, status: this.rooms.status(record) });
         this.send1(client, { type: "queue", conversation: command.conversation, place: this.queues.place(this.agents.roomThread(record)) });
+        this.send1(client, { type: "waits", conversation: command.conversation, waits: this.roomWaits(command.conversation) });
         // The work thread for its status, and the comm thread, whose speaking calls are the room's posts.
         const targets = [...new Set([record.workThread, this.agents.roomThread(record)])];
         client.watching.set(command.conversation, targets);
@@ -1965,6 +2014,7 @@ export class App {
           if (items.length) this.send1(client, { type: "items", conversation: command.conversation, items });
         }
         this.send1(client, { type: "status", conversation: command.conversation, status: this.groups.status(group) });
+        this.send1(client, { type: "waits", conversation: command.conversation, waits: this.roomWaits(command.conversation) });
         // The members' comm threads for the room, whose speaking calls are its posts; a comm thread made later joins through `thread`.
         const targets = this.groups.commThreads(group).map(c => c.thread);
         client.watching.set(command.conversation, targets);
