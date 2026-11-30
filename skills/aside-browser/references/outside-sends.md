@@ -33,5 +33,6 @@ Each send the check allows or refuses writes one line to the send log, which `bo
 3. After the owner approves the todo, pass `owner_ok="<chat id>/<todo id>"` to `run()` or `agent()`.
 
 The check reads the chat's board through `legacy/prime/user-history/src/owner-ok.ts` in the sieun-pi repo.
+For a sw factory agent, `<chat id>` is the agent's work thread id or its `ag_` id, and a job passes its agent's id, not its own thread's.
 The todo must be checked off and answered by the owner with its first choice or another go.
 The check also gets the page URL, so when one todo asks about two sites and the answer splits, as in "no to Kaggle, yes to Reddit", only the site he said yes to passes.

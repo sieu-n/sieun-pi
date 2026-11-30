@@ -80,3 +80,82 @@ test("a pi-host thread's todo answered with an order to send is approved from it
     assert.match(other.ok ? "" : other.reason, /no readable board/);
   } finally { server.close(); }
 });
+
+const PI_THREAD = "76b58e4d-b23b-49f9-aa73-625b4bbcdd64";
+const PI_AGENT = "ag_devops-guy";
+const asked = { text: "May I email GeoNode billing (billing@geonode.com) the invoice dispute draft?", choices: ["Send it", "Not yet"], from: "agent", at: "2026-11-30T01:00:00.000Z" };
+
+/** An apps/chat that serves one board for the agent's work thread id and its agent id, and `board: null` for any other id, as :5184 does. */
+async function piHost(todos: object[]) {
+  const data = join(await mkdtemp(join(tmpdir(), "owner-ok-pi-")), "browser-chat-pi");
+  await mkdir(join(data, "boards"), { recursive: true });
+  const server = createServer((req, res) => {
+    const known = [PI_THREAD, PI_AGENT].some(id => req.url === `/api/threads/${id}/board`);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ board: known ? { v: 2, rev: 9, plan: [], todos } : null, awaitingGo: [] }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const piChat = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const ask = (token: string) => ownerOk(token, "https://api.resend.com/emails", data, async () => null, piChat);
+  return { server, ask };
+}
+const reasonOf = (result: Awaited<ReturnType<typeof ownerOk>>): string => result.ok ? "passed" : result.reason;
+
+test("on a pi-host board only a checked-off todo the owner answered himself passes, and each refusal says which case it is", async () => {
+  const { server, ask } = await piHost([
+    { ...asked, id: "t1", done: true, reply: "Send it", answeredBy: "owner" },
+    { ...asked, id: "t2", done: true },
+    { ...asked, id: "t3", done: true, reply: "Send it" },
+    { ...asked, id: "t4", done: true, reply: "Send it", answeredBy: "agent" },
+    { ...asked, id: "t5", done: false },
+    { ...asked, id: "t6", done: false, reply: "Send it", answeredBy: "owner" },
+    { ...asked, id: "t7", done: true, reply: "Not yet", answeredBy: "owner" },
+  ]);
+  try {
+    assert.equal((await ask(`${PI_THREAD}/t1`)).ok, true);
+    assert.equal((await ask(`${PI_AGENT}/t1`)).ok, true, "a job names its agent by the work thread id or the agent id");
+    for (const closedByAgent of ["t2", "t3", "t4"]) assert.match(reasonOf(await ask(`${PI_THREAD}/${closedByAgent}`)), /The owner has not answered todo t\d yet.*pi-host thread board/);
+    assert.match(reasonOf(await ask(`${PI_THREAD}/t5`)), /The owner has not answered todo t5 yet/);
+    assert.match(reasonOf(await ask(`${PI_THREAD}/t6`)), /Todo t6 is not checked off/);
+    assert.match(reasonOf(await ask(`${PI_THREAD}/t7`)), /answer on todo t7 \("Not yet"\) is not a go/);
+    assert.match(reasonOf(await ask(`${PI_THREAD}/t99`)), /has no todo t99.*pi-host thread board/);
+    assert.match(reasonOf(await ask("01a00000-0000-7000-8000-000000000000/t1")), /no readable board in .*, and http:\/\/127\.0\.0\.1:\d+ has no board for a thread or agent 01a00000/);
+  } finally { server.close(); }
+  assert.match(reasonOf(await ask(`${PI_THREAD}/t1`)), /no readable board in .*, and the pi-host thread board on http:\/\/127\.0\.0\.1:\d+ could not be reached/);
+});
+
+test("a typed order to send passes only when nothing in the answer holds it, sends it back to the owner or makes it wait", async () => {
+  const go = [
+    "send Chris what to do. setup email routing properly so it catches everything, and especially the important ones, and maybe forward to our crm (admin) if possible?",
+    "send it",
+    "please send it to them",
+  ];
+  const noGo = [
+    "send Chris nothing until Monday",
+    "send him the draft first so I can read it",
+    "send it? no",
+    "send it?",
+    "send Chris the draft?",
+    "send it to Chris after I read it",
+    "send the draft to me",
+    "send a draft to my email first",
+    "send only after legal reads it",
+    "send it once legal agrees",
+    "send when the invoice is fixed",
+    "send if they answer",
+    "send Chris the draft. but show me the final before it goes",
+    "send nothing",
+    "send 하지마",
+    "send Chris 한테는 보내지 말고 Dan 한테만",
+    "Chris한테 보내",
+    "sending it myself",
+  ];
+  const { server, ask } = await piHost([...go, ...noGo].map((reply, index) => ({ ...asked, id: `t${index + 1}`, done: true, reply, answeredBy: "owner" })));
+  try {
+    for (const [index, reply] of [...go, ...noGo].entries()) {
+      const result = await ask(`${PI_THREAD}/t${index + 1}`);
+      assert.equal(result.ok, index < go.length, `${JSON.stringify(reply)} ${index < go.length ? "is a go" : "is no go"}: ${reasonOf(result)}`);
+    }
+  } finally { server.close(); }
+});

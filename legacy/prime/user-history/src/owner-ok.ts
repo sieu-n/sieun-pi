@@ -40,21 +40,24 @@ export const piHostChatUrl = (): string => (process.env.PI_HOST_CHAT_URL || "htt
 /** Within the send guard's 15 s limit after SERVICE_WAIT_MS; a box with no apps/chat refuses the connection at once. */
 const PI_HOST_WAIT_MS = 3_000;
 
-async function piHostTodos(chat: string, piChat: string | null): Promise<{ todos: OwnerTodo[]; source: string } | null> {
-  if (!piChat) return null;
+/** The todos of a pi-host thread's or agent's board (`chat` is the agent's work thread id or its `ag_` id), or why apps/chat gave none. */
+async function piHostTodos(chat: string, piChat: string): Promise<{ todos: OwnerTodo[]; source: string } | { reason: string }> {
   try {
     const response = await fetch(`${piChat}/api/threads/${encodeURIComponent(chat)}/board`, { signal: AbortSignal.timeout(PI_HOST_WAIT_MS) });
-    if (!response.ok) return null;
+    if (!response.ok) return { reason: `${piChat} answered ${response.status} for the board of thread ${chat}` };
     const board = ((await response.json()) as { board?: { todos?: OwnerTodo[] } | null }).board;
-    return board ? { todos: board.todos ?? [], source: `the pi-host thread board on ${piChat}` } : null;
-  } catch {
-    return null;
+    return board ? { todos: board.todos ?? [], source: `the pi-host thread board on ${piChat}` } : { reason: `${piChat} has no board for a thread or agent ${chat}` };
+  } catch (error) {
+    return { reason: `the pi-host thread board on ${piChat} could not be reached (${error instanceof Error ? error.message : String(error)})` };
   }
 }
 
+/** The Prime chat's board when it has one, else the pi-host thread's; with neither, the reason names both reads. */
 async function liveTodos(chat: string, dataDir: string, remote: () => Promise<ChatService | null>, piChat: string | null): Promise<Todos> {
   const read = await chatTodos(chat, dataDir, remote);
-  return "reason" in read ? (await piHostTodos(chat, piChat)) ?? read : read;
+  if (!("reason" in read) || !piChat) return read;
+  const pi = await piHostTodos(chat, piChat);
+  return "reason" in pi ? { ...read, reason: `${read.reason.replace(/\.$/, "")}, and ${pi.reason}.` } : pi;
 }
 
 async function chatTodos(chat: string, dataDir: string, remote: () => Promise<ChatService | null>): Promise<Todos> {

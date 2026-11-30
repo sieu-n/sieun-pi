@@ -1053,12 +1053,17 @@ export const approvedTodo = (todo: Pick<OwnerTodo, "answeredBy" | "reply" | "don
   return approvesTarget(todo.reply, todo.text ?? "", target) ?? (tapsFirstChoice(todo.reply, todo.choices ?? []) || approves(todo.reply, todo.choices ?? []) || ordersSend(todo.reply, todo.choices ?? []));
 };
 /**
- * A typed answer that opens by ordering the send to someone ("send Chris what to do", devops guy's t24 on 11-30), with nothing that holds it
- * back. "send me the draft first" asks for a draft, so a send to me or us is no go.
+ * A typed answer that opens by ordering the send ("send Chris what to do", devops guy's t24 on 11-30; of 564 answered todos on the Prime and
+ * pi-host boards that day it was the one answer this rule added). The order is no go when its first sentence is a question ("send it?"), or
+ * when any word of the answer holds it (HOLD), sends it back to the owner ("send me the draft", "so I can read it"), sends nothing, or makes
+ * it wait on a time or a condition (SEND_HELD: "send Chris nothing until Monday", "send it once legal agrees"). "if possible" is no condition.
+ * A wrong no costs one more ask, a wrong go sends mail (c37), so a word in SEND_HELD refuses even where it holds nothing ("the first draft").
  */
-const SEND_ORDER = /^\s*(?:pls\s+|please\s+)?send\s+(?!(?:me|us|it\s+to\s+me)\b)\S/i;
+const SEND_ORDER = /^\s*(?:pls\s+|please\s+)?send\s+\S/i;
+const SEND_HELD = /\b(?:me|my|myself|i|us|yourself|nothing|none|nobody|until|till|unless|before|after|once|when|whenever|if|first|only)\b/i;
 const ordersSend = (reply: string, choices: readonly string[]): boolean =>
-  !choices.includes(reply.trim()) && SEND_ORDER.test(reply) && !HOLD.test(reply);
+  !choices.includes(reply.trim()) && SEND_ORDER.test(reply) && !/^[^.!?\n]*\?/.test(reply) && !HOLD.test(reply) &&
+  !SEND_HELD.test(reply.replace(/\bif\s+possible\b/gi, " "));
 /*
  * Staging needs no go (owner 10-12, after a chat asked to land 32b to staging: "bro never fucking ask me for any confirmation to deploy to staging
  * ever again"). A step whose target is staging only, by its text, is exempt even when the chat marked it: it names staging, dev/sieun, dev/sieun-mac, the old sieun/dev or a dev
