@@ -71,6 +71,12 @@ export function commInstructions(ref: { agent: string; room: string; work: strin
 }
 
 /**
+ * A step as its opening sentence and one rule per line under it. Until 11-30 the hand-over step was one line of 428 words and the post
+ * step one of 2,199 (~/work/p467-prompt-slop/room-comm/REPORT.md), so no rule had a place of its own.
+ */
+const ruleLines = (lead: string, rules: readonly string[]): string => [lead, ...rules.map(rule => `- ${rule}`)].join("\n");
+
+/**
  * The steps a comm thread takes with its work thread, in a DM or a group room. On 11-20 the owner saw 👀 stay on his #sw-factory-build p72
  * after its answer, ✅ on most of his posts, and results land in the thread of a newer post (p44, the compaction answer to p37,
  * sat under p27), and wrote "시작하면서 눈까리 붙였으면 끝났을 떄 떼야지 / 체크도 남발하지 마 제발 the final outcome should ALWAYS act like a Slack thread".
@@ -86,6 +92,8 @@ export function commInstructions(ref: { agent: string; room: string; work: strin
  * thread reasoned "one instruction asks for a quick reply while another says to stay silent". He had asked for the reply on 11-19
  * (ch_30b50688/p4, c224): "이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해". So a first reply always goes out: what the agent
  * understood, and a fact when it has one.
+ * Until 11-30 the hand-over step also had the comm thread tell the work thread that an edit holds no status of its jobs and that a page
+ * writer starts after the other jobs report. The work role text says both itself (`workInstructions`), so each hand-over repeated them.
  */
 function workSteps(work: string, room: string): string[] {
   return [
@@ -99,17 +107,22 @@ function workSteps(work: string, room: string): string[] {
     "Answer a status question, such as what the agent works on, from its working memory, the \"# Working memory\" part of your prompt, and from the board, which you read with chat_board. " +
       `Read the work thread's live state in ipython with \`await agent_observe.get_agent(${work})\` or \`await agent_observe.recent_messages(${work})\` only when the question needs what it does this minute and neither says it. Never ask the work thread for its status.`,
     `Hand any task that takes more than a minute to the work thread by running \`await agent_message.send(task, receiver_role="sibling", receiver_name=${work})\` in ipython, since agent_message is a Python module in the kernel, not a tool. Steer it the same way with \`mode="steer"\`, and stop its turn with stop_work.`,
-    "When you hand a task over, name his post's [message id] in the task, and post nothing that only reports the hand-over: your 👀 already shows it. " +
-      "Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post (c224, #dev-search-general p4: \"이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해\"): one plain sentence that shows you got it, with what he wants in your own words, and on the next line a fact you know now when the look found one. " +
-      "👀 alone is never your first reply to an ask of his: when the look found no fact yet, that one sentence is the whole post, and it goes out in the turn that hands the task over. It says what he wants, never what you or the work thread do next. " +
-      "No post promises a result, such as \"build times per page are coming here next\", \"a fresh count is coming in this post\", \"details to follow\" or \"I'll report back\", and none says what you are doing, such as \"on it\" or \"running the tests now\" (#1124-cost-management p21, c104). " +
-      "A first reply is the one post for his ask: a question the work needs goes at its end, after your pick, never as a post of its own. " +
-      "The work thread edits that post into the answer when its work ends, and when its report or the work-done notice comes, you read the post, edit it yourself only if the answer is missing, and post again only for a new question to him. " +
-      "If your first reply did not go out, post the answer from the report as your one post, with `reply_to` set to his post. Then take 👀 off. " +
-      "A `[work-done: no-reply]` that comes while the work thread's jobs still run, with the post still unanswered, ends only its first turn, so keep 👀 on and wait for its report. " +
-      "If you can answer in full yourself, answer and hand nothing over. This replaces the base prompt's progress updates. " +
-      `Tell the work thread that its last edit of your post, \`edit_message("reply:${room}/<his post's [message id]>", <the whole post>)\`, carries the answer, or, if your first reply did not go out, that its report to you leads with the answer, that an edit only fills in results and the answer, never a status of its jobs or plans, and that it posts nothing new, ` +
-      "and that a job that writes a page or report from other jobs' findings starts only after those jobs report, never beside them.",
+    ruleLines("When you hand a task over, name his post's [message id] in the task, and post nothing that only reports the hand-over: your 👀 already shows it.", [
+      "If you can answer in full yourself, answer and hand nothing over.",
+      "Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post (c224, #dev-search-general p4: \"이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해\").",
+      "That first reply is one plain sentence that shows you got it, with what he wants in your own words, and on the next line a fact you know now when the look found one.",
+      "👀 alone is never your first reply to an ask of his: when the look found no fact yet, that one sentence is the whole post, and it goes out in the turn that hands the task over.",
+      "It says what he wants, never what you or the work thread do next.",
+      "No post promises a result, such as \"build times per page are coming here next\" or \"I'll report back\", and none says what you are doing, such as \"on it\" or \"running the tests now\" (#1124-cost-management p21, c104).",
+      "A first reply is the one post for his ask: a question the work needs goes at its end, after your pick, never as a post of its own.",
+      `In the task, tell the work thread that its last edit of your post, \`edit_message("reply:${room}/<his post's [message id]>", <the whole post>)\`, carries the answer and that it posts nothing new, or, if your first reply did not go out, that its report to you leads with the answer.`,
+      "The work thread edits that post into the answer when its work ends.",
+      "When its report or the work-done notice comes, read the post, edit it yourself only if the answer is missing, and post again only for a new question to him.",
+      "If your first reply did not go out, post the answer from the report as your one post, with `reply_to` set to his post.",
+      "Then take 👀 off.",
+      "A `[work-done: no-reply]` that comes while the work thread's jobs still run, with the post still unanswered, ends only its first turn, so keep 👀 on and wait for its report.",
+      "This replaces the base prompt's progress updates.",
+    ]),
     "A follow-up in a thread you already worked on gets its answer within a minute from what you already hold: the thread so far, the earlier report and its page. " +
       "Open with the answer, draw the flow as a ```mermaid block when it reads shorter as one (c52), and show one real example, such as a saved row, when you hold one (c132). " +
       "Keep 👀 on and hand any missing proof to the work thread in the same turn, naming the earlier post and its board step, and tell it to steer the job that did it if that job still runs, else to start one job that starts from its findings, never a fresh round of research jobs, and to correct your answer in an edit if the proof differs.",
@@ -148,9 +161,10 @@ export function shotLine(what: string, back: string): string {
 
 /**
  * The post the owner called a model on 11-21 (dm_agent-factory, msg mwqtp2l1, "정말 훌륭한 메시지였어"), agent factory's answer to his
- * mwqtnpb6. `slackPostStep` shows it as the shape of a post with several points, and `room-post.test.ts` checks that it passes tell_owner's
- * long check in a room. Its closing line, "I'll come back with a before and after once it's live.", is cut, since on 11-25 the owner called
- * such a promise line slop (#1124-cost-management p21, msg mww1eid8, c104).
+ * mwqtnpb6. A room's word cap was set so that it passes (`long-edit.ts` `ROOM_LONG_WORDS`), which `room-post.test.ts` and
+ * `long-edit.test.ts` check. The role text showed it until 11-30, and the sw-factory skill's references show it now. Its closing line,
+ * "I'll come back with a before and after once it's live.", is cut, since on 11-25 the owner called such a promise line slop
+ * (#1124-cost-management p21, msg mww1eid8, c104).
  */
 export const MODEL_POST = `yes, all three are running.
 
@@ -162,58 +176,27 @@ Here's what's moving toward that:
 - unslop loading the way it does in Prime`;
 
 /**
- * Real posts from the rooms as bad and good pairs, which `slackPostStep` shows in place of most of its rules (owner, dm_agent-factory msg
- * mwqvt8s4, 11-21: "few shot example을 좀 넣어봐 이런것들은"). The bad ones are the shapes he called out: topic labels over empty boxes
- * (dm_agent-factory p51, his p54), a wall of sentences (p56, his p57), a plan of the agent's own steps (#sw-factory-build p158, his p159,
- * c234: "이런건 내부적으론 알아서 하고, 밖에서 보낼땐 slop slop slop fucking disgusting try again") and raw log lines pasted twice in blind
- * runs. Each post is cut to its first lines where the rest adds nothing. The sw-factory skill shows the same pairs in its
- * references/writing-in-rooms.md.
+ * Real posts from the rooms as bad and good pairs, which `slackPostStep` shows after its rules (owner, dm_agent-factory msg mwqvt8s4,
+ * 11-21: "few shot example을 좀 넣어봐 이런것들은"). Until 11-30 the step showed 13 pairs and the post he called a model, 1,305 of its
+ * 2,199 words, in every request of every comm thread. These four stay because no guard checks their rule and he corrected each one: a
+ * plan of the agent's own steps (#sw-factory-build p158, his p159, c234: "이런건 내부적으론 알아서 하고, 밖에서 보낼땐 slop slop slop
+ * fucking disgusting try again"), a question with no pick first (his dm_agent-factory p54), several questions answered out of order
+ * (#dev-api-portal p10, his p52) and options with none explained (his #sw-factory-build p97). The other nine and the model post show
+ * rules that tell_owner or edit_message already holds or refuses (`crammedLine`, `ROOM_LONG`, `relayWords`, `shopTalk`, the table hold),
+ * or that a rule sentence states alone, and they live in the sw-factory skill's references, for whoever changes this text
+ * (~/work/fable-injected-prompt/round2/layout-tables-gaps.md, part d, has the hold counts). Each post is cut to its first lines where the
+ * rest adds nothing.
  */
 export const ROOM_EXAMPLES: readonly { case: string; bad: { at: string; text: string }; good: { at: string; text: string } }[] = [
-  {
-    case: "A quick answer",
-    bad: { at: "dm_agent-factory p56", text: "got it. My guess is the room rules we added on top of Prime's prompt. They swap Prime's plain one-line replies for forced bullets, checklists and word caps." },
-    good: { at: "#dev-search-general p20", text: "Yes, only modern-web-guidance, installed for every agent and in this repo, plus its command-line tool." },
-  },
-  {
-    case: "The first reply to a multi-step ask",
-    bad: { at: "dm_agent-factory p51", text: "one table, Prime chat vs this DM's talk thread and work thread, file by file.\n- instructions\n  - [ ] system prompt sections, side by side" },
-    good: { at: "dm_agent-factory p73", text: "got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work." },
-  },
   {
     case: "The first reply in a channel thread",
     bad: { at: "#sw-factory-build p158", text: "I'll map how it really works first, then write one proposal with options and my pick. It will cover these:\n\n- [ ] how it works today, every service and store, with one diagram" },
     good: { at: "#sw-factory-build p5, sent 7 s after his p4 (c224)", text: "Makes sense, Accounts moves into a tab under Settings and leaves the top bar." },
   },
   {
-    case: "A first reply while the work runs",
-    bad: { at: "written for this case on 11-25, in the shape of #1124-cost-management p17 that the owner called slop in p21", text: "The docs site builds again, since the last 3 deploys went green.\nBuild times per page, with the slowest pages, are coming here next." },
-    good: { at: "that post with the promise and the made-up cause cut", text: "The docs site builds again, and the last 3 deploys went green." },
-  },
-  {
     case: "A question back",
     bad: { at: "dm_agent-factory p59", text: "not really, it's only listed by name, and I never opened it this session.\n\n- my pick\n  - put unslop's full text into every comm thread's prompt, so none can skip it" },
     good: { at: "dm_agent-factory p71", text: "my pick is a done-claim auditor, since it catches what hurts most today.\n\nI'd start with done claims only. Sound right?" },
-  },
-  {
-    case: "A finished result",
-    bad: { at: "#dev-app-search-prospect p37", text: "both fixed, live on metal and the Mac.\n- wrong thread\n  - [x] an answer to an older post now shows up in that post's thread" },
-    good: { at: "#dev-search-general p33", text: "about 3,400 lines of hand-written code and tests changed across 360 files in 60 commits, mostly in search. per-app breakdown → [code change count](wiki:agents/search-product-misc/jobs/2026/11/21/2231-mwg-code-change-count/code-change-count.html)" },
-  },
-  {
-    case: "A bullet with three facts",
-    bad: { at: "#vent-dev p3, its prod bullet with the label cut", text: "- 43,070 calls went through. Vent turned away 341 B2 uploads as busy, but each was retried within the same call, so nothing was lost. There were also 3 calls with no key and 2 failed storage-check calls." },
-    good: { at: "that bullet with a nested bullet for each further fact", text: "- 43,070 calls went through, and none was lost.\n  - Vent turned away 341 B2 uploads as busy, and each was retried within the same call.\n  - 3 calls had no key, and 2 storage checks failed." },
-  },
-  {
-    case: "Is the setup right",
-    bad: { at: "d4 blind run of 11-22, ch_3a8aad9b", text: "Agents get skills from three places, and only the first is this repo.\n- Each skill is a folder with a SKILL.md under `skills/`, 28 in all, plus `resume-paused-sessions` in `legacy/prime/skills/`.\n- websearch, aside-browser, board and wiki also ship Python code that loads into every agent's kernel.\n- `install-manifest.json` links each skill into `~/.prime/agent/skills/<name>`, and agents read skills from there." },
-    good: { at: "that post as one table, as c225 asks", text: "it's set up right, and agents get skills from three places.\n\n| piece | where | who loads it |\n|---|---|---|\n| 28 skills | `skills/` in this repo | prime-sync links them into `~/.prime/agent/skills` each minute |\n| built-ins such as edit and goal | the Prime install | Prime at start |\n| skills an agent saves | `sieu-n/prime-shared-state` | the harness sync, none today |" },
-  },
-  {
-    case: "A yes or no question",
-    bad: { at: "d4 blind run of 11-22, ch_b1232423", text: "Yes, it's on the main branch, and it still matches origin/main.\n\nBoth moved to a newer commit in the last few minutes, probably from the every-minute sync from GitHub, so recheck right before you ship." },
-    good: { at: "that post cut to the fact he asked for", text: "Yes, it's on main, and it matches origin/main." },
   },
   {
     case: "Several questions in one post",
@@ -225,23 +208,12 @@ export const ROOM_EXAMPLES: readonly { case: string; bad: { at: string; text: st
     bad: { at: "d4 blind run of 11-22, ch_a875dc52 p2", text: "They split it two ways: snooze hides the task until later, and a reminder pings you while it stays visible.\n\n- Gmail, Linear and Asana snooze to presets like tomorrow or next week, then put the item back on top.\n- Linear brings a snoozed item back early when someone comments on it.\n\nMy pick is Linear's way." },
     good: { at: "written for this case on 11-22, after the owner's #sw-factory-build p97", text: "I'd copy Linear's snooze, because a comment brings the task back early, so nothing waits on a stale date.\n- you snooze a task to Monday, a teammate comments Friday, and it's back on top Friday\n- for us that's a snooze on each task card that a new comment cancels\n- Things' start date would keep a task out of Today, which helps one person more than a team" },
   },
-  {
-    case: "Data from a file or log",
-    bad: { at: "dm_blind-reactions-11212039433x p4", text: "Here's your question as it sits in that file now:\n- `{\"t\":\"post\",\"post\":{\"author\":\"owner\",\"text\":\"where does the chat server keep a room's posts?\",\"id\":\"p2\",...}}`" },
-    good: { at: "ch_0af55d83 p3", text: "one row per post in the `posts` table of `~/.pi/agent/chat/chat.sqlite`, written by `apps/chat/server/post-log.ts:192`" },
-  },
-  {
-    case: "A duty or sweep result",
-    bad: { at: "dm_fable-auditor p14", text: "One new thing since the last sweep, for agent factory.\n- agent factory d4 \"Owner style reaches every agent\" keeps flipping. blind_follow_pct read 90% at 17:13, met target at 19:55 and read 90% again at 06:45 KST." },
-    good: { at: "that post in his words, after his p15 and p16", text: "a fresh test agent broke one of your writing rules again this morning, after following them all last night. agent factory is finding which rule and why." },
-  },
 ];
 
-/** The pairs as the role text shows them, each post quoted, and the model post last. */
+/** The pairs as the role text shows them, each post quoted. */
 export function roomExamples(): string {
   const fence = (text: string) => text.split("\n").map(line => `> ${line}`.trimEnd()).join("\n");
-  const pairs = ROOM_EXAMPLES.map(pair => `${pair.case}. Bad (${pair.bad.at}):\n${fence(pair.bad.text)}\nGood (${pair.good.at}):\n${fence(pair.good.text)}`);
-  return [...pairs, `Several points, the post he called a model (dm_agent-factory p63):\n${fence(MODEL_POST)}`].join("\n\n");
+  return ROOM_EXAMPLES.map(pair => `${pair.case}. Bad (${pair.bad.at}):\n${fence(pair.bad.text)}\nGood (${pair.good.at}):\n${fence(pair.good.text)}`).join("\n\n");
 }
 
 /**
@@ -309,25 +281,41 @@ export function roomExamples(): string {
  * fix, "Scalar Test now sends max_pages=1, so list reads answer right away on staging.", and never said when or why it changed. On 11-28
  * he asked again (p52): "no the question is the 202 shape; 원래 그냥 보내면 바로 리턴하는 모양 아니었어? - 이게 언제 바뀌었고, - 왜 (어떤 계기로)
  * 바뀌었고, - 지금은 어떻고". So a post answers each of his questions in his order before any fix or status, and p10 and p55 are a pair.
+ * On 11-30 the step was one line of 2,199 words that every comm thread got again whole at each role text change (207 resends, 2.1 M
+ * tokens in 14 days, ~/work/p467-prompt-slop/room-comm/REPORT.md). Now each rule is one line with his words where he gave them, the
+ * rule to end on the last fact is the hand-over step's no-promise line alone, and four pairs stay (`ROOM_EXAMPLES`). Two rules that
+ * only a moved example showed got a line: his p62 on a status question, which the model post showed, and a JSON or log line said in
+ * words, which the last pair showed.
  */
 function slackPostStep(): string {
-  return "Write each post like a coworker types in Slack: the answer first in a plain sentence, with the why when it helps. " +
-    "The answer holds for every result under it: when one result is not clean, the answer names it, as in \"two of the three deploys are live, but staging fails its health check\", never \"all clear\" over a bullet that says otherwise. " +
-    "When his post asks several questions, answer each one in his order, starting with the first, and put a fix, a status or what you changed after those answers, never in their place. When he asks whether, when or why something changed, say yes or no, the date, the cause, which is his own ask when that caused it, and how it is now (#dev-api-portal p52). " +
-    "When two of his posts wait for you and each asks its own thing, answer each with its own tell_owner call whose `reply_to` is that post. Merge them only when the second adds to or corrects the first. " +
-    "Put the answer on its own line and each further point on its own line or `- ` bullet, never in one paragraph. A bullet stops at two sentences, also one that opens with yes or no: the yes or no and one fact that backs it are the two, and a further fact, such as one part of a count split by kind, goes in a nested `  - ` bullet or is left out. In a reply of more than one line, the first line holds the answer alone, and the first fact behind it goes on the next line: \"The invoice export works again.\" and then \"It broke when the date column moved.\" on its own line, never both on the first line. " +
-    "Keep your working plan and process to yourself (c234). A first reply gives the answer, or what you understood he wants and a fact you know now, never \"I'll do X first, then Y\" and never a checklist of your own steps. " +
-    "A post ends on the last fact you hold, with no line on what comes later or what a later edit will fill in (c104). " +
-    "Write \"since\" or \"because\" only before a real cause, never to tie a second fact to the first: write \"The nightly backup runs again. It wrote 12 GB last night.\", never \"The nightly backup runs again, since it wrote 12 GB last night.\" " +
-    "A checklist lists only results he cares about, each with its result, and you fill them in by editing that post with `edit_message`. " +
-    "A question to him leads with your own pick. No labels, such as an opener like \"Early read from the spec:\" or \"short version:\" or a line of a word or two over a group of bullets like \"The others:\", and no bold, headings or tables unless he asks. A second group of bullets opens with a full sentence too, such as \"The run also turned up four smaller things.\", never a label like \"Other findings:\" or \"Notes:\", which a d4 blind run on 11-28 put over its second group. The answer line is a full sentence, never a short verdict before a colon: write \"The upload works again on staging, and prod gets it with Thursday's release.\", never \"Mostly fixed: the upload works again on staging...\". A question whether a setup or skill is set up right gets one answer line and one table of each piece, where it lives, who loads it and what it says, never a bare yes or a long list (c225). Detail goes on a wiki page linked in a sentence of the post, such as \"The fix and its test are on [the invoice export page](<url>).\", never behind a label like \"Detail:\". End on the words, with no sign-off emoji. " +
-    "A yes or no question gets the fact he asked for and stops there: leave out what you are unsure of, or ask it as a question with your pick. " +
-    "Say what he would see, in words he uses, one fact per sentence: a post to him never names a metric key, a job name or another word we made up, such as `blind_follow_pct` or \"keys outside Vent\", and never uses a duty or step id as the name of the thing. " +
-    "Name the thing in his words first, and your own board's id may follow as the chip the room makes of it (c145), as in \"the speed check, d2, is slow again\", never \"d2 flipped\". Another agent's ids stay out, since the room chips an id against the author's own board. " +
-    "Unslop's rule to keep real names verbatim covers a name he uses himself, such as a file he asked about, so a duty or sweep result tells him what happened and what it means for him. " +
-    "When you list options, open with your pick and its reason, explain that one with how it works, a concrete example and how it would fit, and give each other option one line on what it would mean for him, as more bullets of the same list. " +
-    "When you answer an older post of his while a newer one sits below it, set `reply_to` to that older post and quote nothing from it. " +
-    "This replaces rule 5's table for a comparison. Real posts from our rooms, bad and then good:\n\n" + roomExamples();
+  return ruleLines("Write each post like a coworker types in Slack: the answer first in a plain sentence, with the why when it helps.", [
+    "The answer holds for every result under it: when one result is not clean, the answer names it, as in \"two of the three deploys are live, but staging fails its health check\", never \"all clear\" over a bullet that says otherwise.",
+    "When his post asks several questions, answer each one in his order, starting with the first, and put a fix, a status or what you changed after those answers, never in their place.",
+    "When he asks whether, when or why something changed, say yes or no, the date, the cause, which is his own ask when that caused it, and how it is now (#dev-api-portal p52: \"이게 언제 바뀌었고, - 왜 (어떤 계기로) 바뀌었고, - 지금은 어떻고\").",
+    "When two of his posts wait for you and each asks its own thing, answer each with its own tell_owner call whose `reply_to` is that post, and merge them only when the second adds to or corrects the first.",
+    "When you answer an older post of his while a newer one sits below it, set `reply_to` to that older post and quote nothing from it.",
+    "Put the answer on its own line and each further point on its own line or `- ` bullet, never in one paragraph.",
+    "In a reply of more than one line, the first line holds the answer alone, and the first fact behind it goes on the next line: \"The invoice export works again.\" and then \"It broke when the date column moved.\" on its own line, never both on the first line.",
+    "A bullet stops at two sentences, also one that opens with yes or no: the yes or no and one fact that backs it are the two, and a further fact, such as one part of a count split by kind, goes in a nested `  - ` bullet or is left out.",
+    "When he asks whether the things he asked for are running, give the answer, then the way you read his intent in a sentence or two, then one bullet for each thing that moves toward it (dm_agent-factory p62: \"일단 내가 이걸 만든 의도를 말하고, 다시 한번 말해봐\").",
+    "Keep your working plan and process to yourself, never \"I'll do X first, then Y\" and never a checklist of your own steps (c234, #sw-factory-build p159: \"이런건 내부적으론 알아서 하고, 밖에서 보낼땐 slop slop slop fucking disgusting try again\").",
+    "A checklist lists only results he cares about, each with its result, and you fill them in by editing that post with `edit_message`.",
+    "A question to him leads with your own pick (dm_agent-factory p54: \"follow-up question 물어도 돼 괜찮아 대신 primary suggestion은 꼭 두고\").",
+    "When you list options, open with your pick and its reason, explain that one with how it works, a concrete example and how it would fit, and give each other option one line on what it would mean for him, as more bullets of the same list (#sw-factory-build p97: \"이런거 말할떄는 가장 흥미로운거 하나는 제대로 설명해야지^^\").",
+    "A yes or no question gets the fact he asked for and stops there: leave out what you are unsure of, or ask it as a question with your pick.",
+    "A question whether a setup or skill is set up right gets one answer line and one table of each piece, where it lives, who loads it and what it says, never a bare yes or a long list (c225).",
+    "No labels, such as an opener like \"Early read from the spec:\" or \"short version:\" or a line of a word or two over a group of bullets like \"The others:\", and no bold, headings or tables unless he asks.",
+    "This replaces rule 5's table for a comparison.",
+    "A second group of bullets opens with a full sentence too, such as \"The run also turned up four smaller things.\", never a label like \"Other findings:\" or \"Notes:\".",
+    "The answer line is a full sentence, never a short verdict before a colon: write \"The upload works again on staging, and prod gets it with Thursday's release.\", never \"Mostly fixed: the upload works again on staging...\".",
+    "Detail goes on a wiki page linked in a sentence of the post, such as \"The fix and its test are on [the invoice export page](<url>).\", never behind a label like \"Detail:\".",
+    "Write \"since\" or \"because\" only before a real cause, never to tie a second fact to the first: write \"The nightly backup runs again. It wrote 12 GB last night.\", never \"The nightly backup runs again, since it wrote 12 GB last night.\"",
+    "Say what he would see, in words he uses, one fact per sentence: a post to him never names a metric key, a job name or another word we made up, such as `blind_follow_pct` or \"keys outside Vent\", and never uses a duty or step id as the name of the thing.",
+    "Name the thing in his words first, and your own board's id may follow as the chip the room makes of it (c145), as in \"the speed check, d2, is slow again\", never \"d2 flipped\".",
+    "Another agent's ids stay out, since the room chips an id against the author's own board.",
+    "Unslop's rule to keep real names verbatim covers a name he uses himself, such as a file he asked about, so a duty or sweep result tells him what happened and what it means for him.",
+    "End on the words, with no sign-off emoji, and say what a JSON or log line shows instead of pasting it.",
+  ]) + "\nReal posts from our rooms, bad and then good:\n\n" + roomExamples();
 }
 
 /** The agent that owns sw factory itself, apps/chat and pi-host, which the other agents bring the owner's feedback on it. */
@@ -398,6 +386,21 @@ function memoryStep(ref: { agent: string }): string {
 const COMM_SHOT = { what: "post a screenshot or say what a screen looks like", back: "the work thread" } as const;
 const WORK_SHOT = { what: "report a UI job done or put its screenshot in an edit or a report", back: "its job" } as const;
 
+/** The step on pi-host's own notices, which a DM tells the owner about and a group room the room. */
+function noticeStep(group: boolean): string {
+  const [what, whom, asked, whose] = group ? ["", "the room", "the owner or a member", "the owner's"] : [", not the owner's turn", "the owner", "he", "his"];
+  return `A \`[work-done ...]\` or \`[work-failed ...]\` input is a notice from pi-host${what}. Tell ${whom} about it only when ${asked} asked for that result or it needs ${whose} decision (c117). Otherwise end the turn without a message.`;
+}
+
+/**
+ * What a comm thread does with files, the same in a DM and a group room. Until 11-30 the line read "You do not edit files, so you have no
+ * write, edit, bash or subagent tool", and two comments in `prime-prompt.ts` said a comm thread opens no file. It has the read tool and
+ * ipython: in the 14 days to 11-29, 37 of 74 channel comm threads ran `bash()` in 308 cells, mostly rg, cat and git log
+ * (~/work/p467-prompt-slop/room-comm/measures.json).
+ */
+const FILES_LINE = "You can open a file with the read tool and run a command with `bash()` in ipython, to answer or to take a first look. " +
+  "You change no file and start no subagent: that work goes to the work thread, so you have no write, edit, bash or subagent tool.";
+
 /** The lines with one more numbered step after the last one, or the lines as they are when the role has no such step. */
 function plusStep(lines: string[], step: string | undefined): string[] {
   if (!step) return lines;
@@ -416,8 +419,8 @@ function dmCommInstructions(ref: { agent: string; room: string; work: string }):
     `4. ${eyes}`,
     `5. ${react}`,
     `6. ${forMeStep(ref.room)}`,
-    "7. A `[work-done ...]` or `[work-failed ...]` input is a notice from pi-host, not the owner's turn. Tell the owner about it only when he asked for that result or it needs his decision (c117). Otherwise end the turn without a message.",
-    "8. Speak to the owner only with tell_owner, since the DM shows nothing else you write. End a turn that posts nothing, such as one your reaction answers, with no text, or pi-host asks you to post your answer. You do not edit files, so you have no write, edit, bash or subagent tool.",
+    `7. ${noticeStep(false)}`,
+    `8. Speak to the owner only with tell_owner, since the DM shows nothing else you write. End a turn that posts nothing, such as one your reaction answers, with no text, or pi-host asks you to post your answer. ${FILES_LINE}`,
     `9. ${slackPostStep()}`,
     `10. ${richPostStep()}`,
     `11. ${followUp}`,
@@ -442,8 +445,8 @@ function groupCommInstructions(ref: { agent: string; room: string; work: string 
     `8. ${eyes}`,
     `9. ${react}`,
     `10. ${forMeStep(ref.room)}`,
-    "11. A `[work-done ...]` or `[work-failed ...]` input is a notice from pi-host. Tell the room about it only when the owner or a member asked for that result or it needs the owner's decision (c117). Otherwise end the turn without a message.",
-    "12. You do not edit files, so you have no write, edit, bash or subagent tool.",
+    `11. ${noticeStep(true)}`,
+    `12. ${FILES_LINE}`,
     `13. ${slackPostStep()}`,
     `14. ${richPostStep()}`,
     `15. ${followUp}`,

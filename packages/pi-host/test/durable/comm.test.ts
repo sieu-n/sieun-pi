@@ -171,25 +171,26 @@ test("an agent.ref sets the root's tools and instructions for its role in its co
       assert.match(commInstructions({ ...comm, room }), /put 👀 on it with `set_emoji\(message_id, "eyes", true\)`\. 👀 means its work still runs, so keep it on through a first reply[\s\S]*take it off with `set_emoji\(message_id, "eyes", false\)` when the work ends[\s\S]*A post you answer in full in this turn, such as a quick question, gets the answer and no 👀/, room);
       assert.doesNotMatch(commInstructions({ ...comm, room }), /also when more work goes on after the reply/, room);
       assert.match(commInstructions({ ...comm, room }), /A follow-up in a thread you already worked on[\s\S]*within a minute from what you already hold[\s\S]*```mermaid block[\s\S]*Keep 👀 on[\s\S]*steer the job that did it if that job still runs, else to start one job that starts from its findings, never a fresh round of research jobs/, room);
-      assert.match(commInstructions({ ...comm, room }), /a job that writes a page or report from other jobs' findings starts only after those jobs report, never beside them/, room);
+      // The work role text says when a page writer starts, so the hand-over does not repeat it in every task.
+      assert.doesNotMatch(commInstructions({ ...comm, room }), /a job that writes a page or report from other jobs' findings/, room);
       assert.match(commInstructions({ ...comm, room }), /take a first look and reply with tell_owner, `reply_to` set to his post \(c224[\s\S]*one plain sentence that shows you got it, with what he wants in your own words[\s\S]*👀 alone is never your first reply to an ask of his/, room);
       assert.match(commInstructions({ ...comm, room }), /put no ✅ on a post you replied to\. Put ✅ on a post only for a quick ask you did where a reply would add nothing, such as "pin that", and take 👀 off then too\./, room);
       assert.match(commInstructions({ ...comm, room }), /Then take 👀 off\./, room);
       assert.doesNotMatch(commInstructions({ ...comm, room }), /white_check_mark|swap 👀 for ✅/, room);
       assert.match(commInstructions({ ...comm, room }), /Keep ✅ and 👀 out of your post text too/, room);
-      assert.match(commInstructions({ ...comm, room }), /End on the words, with no sign-off emoji[\s\S]*Data from a file or log\. Bad/, room);
-      assert.match(commInstructions({ ...comm, room }), /edit it yourself only if the answer is missing, and post again only for a new question to him\. If your first reply did not go out, post the answer from the report as your one post/, room);
+      assert.match(commInstructions({ ...comm, room }), /End on the words, with no sign-off emoji, and say what a JSON or log line shows instead of pasting it\./, room);
+      assert.match(commInstructions({ ...comm, room }), /edit it yourself only if the answer is missing, and post again only for a new question to him\.\n- If your first reply did not go out, post the answer from the report as your one post/, room);
       assert.match(commInstructions({ ...comm, room }), /React to posts with fitting emoji[\s\S]*👍 to acknowledge[\s\S]*When a reaction says it all[\s\S]*react and post nothing\./, room);
       assert.match(commInstructions({ ...comm, room }), /post nothing that only reports the hand-over: your 👀 already shows it\./, room);
       assert.doesNotMatch(commInstructions({ ...comm, room }), /in progress/, room);
       assert.match(commInstructions({ ...comm, room }), /rule 5[\s\S]*asks for a diagram[\s\S]*draw it yourself as a ```mermaid block in your post[\s\S]*replaces the brief's line/, room);
       assert.doesNotMatch(commInstructions({ ...comm, room }), /short plain sentences/, room);
-      assert.match(commInstructions({ ...comm, room }), /coworker types in Slack[\s\S]*the answer first in a plain sentence[\s\S]*When two of his posts wait for you and each asks its own thing, answer each with its own tell_owner call whose `reply_to` is that post[\s\S]*Merge them only when the second adds to or corrects the first[\s\S]*tables unless he asks\.[\s\S]*Detail goes on a wiki page linked in a sentence of the post[\s\S]*replaces rule 5's table for a comparison/, room);
+      assert.match(commInstructions({ ...comm, room }), /coworker types in Slack[\s\S]*the answer first in a plain sentence[\s\S]*When two of his posts wait for you and each asks its own thing, answer each with its own tell_owner call whose `reply_to` is that post, and merge them only when the second adds to or corrects the first\.[\s\S]*tables unless he asks\.\n- This replaces rule 5's table for a comparison\.[\s\S]*Detail goes on a wiki page linked in a sentence of the post/, room);
       assert.doesNotMatch(commInstructions({ ...comm, room }), /tables, links|diagram, table or link/, room);
       assert.match(commInstructions({ ...comm, room }), /Put the answer on its own line and each further point on its own line or `- ` bullet, never in one paragraph/, room);
       assert.doesNotMatch(commInstructions({ ...comm, room }), /bullet reports/, room);
-      assert.match(commInstructions({ ...comm, room }), /A first reply gives the answer, or what you understood he wants and a fact you know now[\s\S]*A checklist lists only results he cares about/, room);
-      assert.match(commInstructions({ ...comm, room }), new RegExp(`last edit of your post, \`edit_message\\("reply:${room}/<his post's \\[message id\\]>"[\\s\\S]*carries the answer, or, if your first reply did not go out, that its report to you leads with the answer, that an edit only fills in results and the answer, never a status of its jobs or plans`), room);
+      assert.match(commInstructions({ ...comm, room }), /That first reply is one plain sentence that shows you got it[\s\S]*A checklist lists only results he cares about/, room);
+      assert.match(commInstructions({ ...comm, room }), new RegExp(`last edit of your post, \`edit_message\\("reply:${room}/<his post's \\[message id\\]>", <the whole post>\\)\`, carries the answer and that it posts nothing new, or, if your first reply did not go out, that its report to you leads with the answer\\.`), room);
     }
     for (const room of ["so_1a2b3c4d", "ch_1a2b3c4d"]) {
       const group = commInstructions({ ...comm, room });

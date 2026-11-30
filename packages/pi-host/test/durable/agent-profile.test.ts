@@ -5,7 +5,7 @@
  * child conversation's harness section. A thread with no ref, or a ref of a bad shape, keeps its own store and no brief.
  */
 import { strict as assert } from "node:assert";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -206,7 +206,7 @@ test("a new agent's work thread holds the work role before its comm thread exist
 
 test("a list of options opens with the pick, explains it with an example and how it fits, and gives each other one line (owner, #sw-factory-build p97)", () => {
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
-    assert.match(commInstructions({ agent: "ag_vent", room, work: "w1" }), /When you list options, open with your pick and its reason, explain that one with how it works, a concrete example and how it would fit, and give each other option one line on what it would mean for him/);
+    assert.match(commInstructions({ agent: "ag_vent", room, work: "w1" }), /When you list options, open with your pick and its reason, explain that one with how it works, a concrete example and how it would fit, and give each other option one line on what it would mean for him, as more bullets of the same list \(#sw-factory-build p97: "이런거 말할떄는 가장 흥미로운거 하나는 제대로 설명해야지\^\^"\)\./);
   }
 });
 
@@ -219,12 +219,17 @@ test("a room post answers first, breaks into lines and keeps the agent's process
     // reruns at 18:26 KST opened on those words, so they showed a copied line and not the rule.
     assert.match(text, /The answer holds for every result under it: when one result is not clean, the answer names it, as in "two of the three deploys are live, but staging fails its health check", never "all clear" over a bullet that says otherwise\./);
     assert.doesNotMatch(text, /three of the four are clear/);
-    assert.match(text, /Put the answer on its own line and each further point on its own line or `- ` bullet, never in one paragraph\. A bullet stops at two sentences, also one that opens with yes or no: the yes or no and one fact that backs it are the two, and a further fact, such as one part of a count split by kind, goes in a nested `  - ` bullet or is left out\./);
-    assert.match(text, /Keep your working plan and process to yourself \(c234\)\. A first reply gives the answer, or what you understood he wants and a fact you know now, never "I'll do X first, then Y" and never a checklist of your own steps\./);
+    assert.match(text, /\n- Put the answer on its own line and each further point on its own line or `- ` bullet, never in one paragraph\.\n/);
+    assert.match(text, /\n- A bullet stops at two sentences, also one that opens with yes or no: the yes or no and one fact that backs it are the two, and a further fact, such as one part of a count split by kind, goes in a nested `  - ` bullet or is left out\.\n/);
+    assert.match(text, /\n- Keep your working plan and process to yourself, never "I'll do X first, then Y" and never a checklist of your own steps \(c234, #sw-factory-build p159: "이런건 내부적으론 알아서 하고, 밖에서 보낼땐 slop slop slop fucking disgusting try again"\)\.\n/);
+    // What a first reply holds is the hand-over step's rule alone; until 11-30 this step said it a second time.
+    assert.doesNotMatch(text, /A first reply gives the answer/);
     assert.match(text, /A checklist lists only results he cares about, each with its result, and you fill them in by editing that post with `edit_message`\./);
-    assert.match(text, /A question to him leads with your own pick\./);
-    assert.match(text, /Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post \(c224, #dev-search-general p4: "이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해"\): one plain sentence that shows you got it, with what he wants in your own words/);
-    assert.match(text, /last edit of your post[\s\S]*carries the answer, or, if your first reply did not go out, that its report to you leads with the answer, that an edit only fills in results and the answer, never a status of its jobs or plans, and that it posts nothing new/);
+    assert.match(text, /\n- A question to him leads with your own pick \(dm_agent-factory p54: "follow-up question 물어도 돼 괜찮아 대신 primary suggestion은 꼭 두고"\)\.\n/);
+    assert.match(text, /\n- Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post \(c224, #dev-search-general p4: "이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해"\)\.\n- That first reply is one plain sentence that shows you got it, with what he wants in your own words, and on the next line a fact you know now when the look found one\.\n/);
+    assert.match(text, /\n- In the task, tell the work thread that its last edit of your post, `edit_message\("reply:[a-z0-9_]+\/<his post's \[message id\]>", <the whole post>\)`, carries the answer and that it posts nothing new, or, if your first reply did not go out, that its report to you leads with the answer\.\n/);
+    // The work role text holds what an edit may carry and when a page writer starts, so the hand-over no longer repeats them in every task.
+    assert.doesNotMatch(text, /never a status of its jobs or plans|starts only after those jobs report/);
     assert.match(text, /a question the work needs goes at its end, after your pick, never as a post of its own/);
     assert.match(text, /none says what you are doing, such as "on it" or "running the tests now"/);
     assert.match(text, /A question whether a setup or skill is set up right gets one answer line and one table of each piece[\s\S]*\(c225\)/);
@@ -242,55 +247,86 @@ test("a room post answers first, breaks into lines and keeps the agent's process
     // A natural blind run on 11-25 ended its post with "Detail and flow: https://...", a label in front of the link.
     assert.match(text, /Detail goes on a wiki page linked in a sentence of the post, such as "The fix and its test are on \[the invoice export page\]\(<url>\)\.", never behind a label like "Detail:"\./);
     assert.match(text, /The answer line is a full sentence, never a short verdict before a colon: write "The upload works again on staging, and prod gets it with Thursday's release\.", never "Mostly fixed: /);
-    assert.match(text, /give each other option one line on what it would mean for him, as more bullets of the same list\./);
     assert.match(text, /Keep ✅ and 👀 out of your post text too\./);
     assert.doesNotMatch(text, /your first post is the plan|tick each item|item per step|list what still needs proof|in the first few words|topic bullets|\b80 words|\b120 words/);
   }
   assert.doesNotMatch(EDIT_MESSAGE_DESCRIPTION, /checklist of what you will check|topic|at most 20/);
   assert.match(EDIT_MESSAGE_DESCRIPTION, /Use it to correct or complete a post[\s\S]*never a status of jobs or plans\. You can edit only your own posts/);
   assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /an edit only fills in results and the answer, never a status of your jobs or plans/);
+  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /Start a job that writes a page or report from other jobs' findings only after those jobs have reported/);
   assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /because only that report has it take 👀 off\. /);
 });
 
-test("the role text shows real bad and good posts for each case, and the sw-factory skill shows the same pairs (owner, dm_agent-factory msg mwqvt8s4, c234)", () => {
-  const skill = readFileSync(new URL("../../../../skills/sw-factory/references/writing-in-rooms.md", import.meta.url), "utf8");
+/** The sw-factory skill's reference files as one text, where the pairs the role text no longer shows are kept. */
+function skillRefs(): string {
+  const dir = new URL("../../../../skills/sw-factory/references/", import.meta.url);
+  return readdirSync(dir).filter(name => name.endsWith(".md")).sort().map(name => readFileSync(new URL(name, dir), "utf8")).join("\n");
+}
+
+/** A pair of the skill's references by its case: the two fenced posts under "<case>, bad (...) and then good (...)." */
+function skillPair(refs: string, name: string): { bad: string; good: string } {
+  const fenced = "```markdown\\n([\\s\\S]*?)\\n```";
+  const found = new RegExp(`^${name}, bad \\(.*\\) and then good \\(.*\\)\\.\\n\\n${fenced}\\n\\n${fenced}`, "m").exec(refs);
+  assert.ok(found, `the sw-factory skill's references hold the pair "${name}"`);
+  return { bad: found[1]!, good: found[2]! };
+}
+
+/** The pairs the role text shows, each for a rule no guard checks and that the owner corrected (his p159, p54, p52 and p97). */
+const KEPT_PAIRS = ["The first reply in a channel thread", "A question back", "Several questions in one post", "A list of options"];
+/** The pairs that left the role text on 11-30, which the skill's references keep. */
+const MOVED_PAIRS = ["A quick answer", "The first reply to a multi-step ask", "A first reply while the work runs", "A finished result", "A bullet with three facts",
+  "Is the setup right", "A yes or no question", "Data from a file or log", "A duty or sweep result"];
+
+test("the role text shows the four pairs whose rule no guard checks, and the sw-factory skill keeps the nine it no longer shows and the model post (owner, dm_agent-factory msg mwqvt8s4; his p159, p54, p52 and p97)", () => {
+  const refs = skillRefs();
   const quoted = (text: string) => text.split("\n").map(line => `> ${line}`.trimEnd()).join("\n");
+  assert.deepEqual(ROOM_EXAMPLES.map(pair => pair.case), KEPT_PAIRS, "a pair leaves or joins the role text only with a blind run, as the sw-factory skill says");
+  const at = (name: string) => { const pair = ROOM_EXAMPLES.find(example => example.case === name)!; return `${pair.bad.at} | ${pair.good.at}`; };
+  assert.match(at("The first reply in a channel thread"), /#sw-factory-build p158/, "p158's plan of its own steps, under which he wrote p159 (c234)");
+  assert.match(at("A question back"), /dm_agent-factory p59 \| dm_agent-factory p71/, "a question with the pick first, as his p54 asks");
+  assert.match(at("Several questions in one post"), /#dev-api-portal p10[\s\S]*p52/, "p10 answered out of order, and he asked again in p52");
+  assert.match(at("A list of options"), /#sw-factory-build p97/, "the options post written after his p97");
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
     for (const pair of ROOM_EXAMPLES) {
       assert.ok(text.includes(`${pair.case}. Bad (${pair.bad.at}):\n${quoted(pair.bad.text)}\nGood (${pair.good.at}):\n${quoted(pair.good.text)}`), pair.case);
     }
-    assert.match(text, /Several points, the post he called a model \(dm_agent-factory p63\):\n> yes, all three are running\./);
+    for (const name of MOVED_PAIRS) assert.ok(!text.includes(`${name}. Bad (`), `${name} is in the skill's references, not in every request`);
+    assert.doesNotMatch(text, /the post he called a model|yes, all three are running/);
+    // Two rules that only a moved example showed keep a line of their own: his p62, which the model post showed, and the log-line pair.
+    assert.match(text, /\n- When he asks whether the things he asked for are running, give the answer, then the way you read his intent in a sentence or two, then one bullet for each thing that moves toward it \(dm_agent-factory p62: "일단 내가 이걸 만든 의도를 말하고, 다시 한번 말해봐"\)\.\n/);
+    assert.match(text, /\n- End on the words, with no sign-off emoji, and say what a JSON or log line shows instead of pasting it\.\n/);
+    assert.equal((text.match(/\. Bad \(/g) ?? []).length, KEPT_PAIRS.length);
   }
-  for (const pair of ROOM_EXAMPLES) {
-    assert.ok(skill.includes(`\`\`\`markdown\n${pair.bad.text}\n\`\`\``) && skill.includes(`\`\`\`markdown\n${pair.good.text}\n\`\`\``), pair.case);
-  }
-  assert.ok(ROOM_EXAMPLES.some(pair => pair.bad.at === "#sw-factory-build p158"), "p158's plan of its own steps is a bad example (c234)");
-  assert.ok(ROOM_EXAMPLES.some(pair => pair.bad.text.includes('{\\"t\\":\\"post\\"') || pair.bad.text.includes('{"t":"post"')), "raw log lines are a bad example");
+  for (const pair of ROOM_EXAMPLES) assert.deepEqual(skillPair(refs, pair.case), { bad: pair.bad.text, good: pair.good.text }, `${pair.case}: the skill shows the same pair`);
+  for (const name of MOVED_PAIRS) skillPair(refs, name);
+  assert.ok(refs.includes(`\`\`\`markdown\n${MODEL_POST}\n\`\`\``), "the skill's references show the post he called a model");
+  assert.ok(skillPair(refs, "Data from a file or log").bad.includes('{"t":"post"'), "raw log lines are a bad example");
 });
 
 test("a bullet stops at two sentences, shown by a real pair from no blind ask (owner p57 and mwqvt8s4; d4 rescore of 11-23)", () => {
   const sentences = (line: string) => line.replace(/^\s*- /, "").split(/(?<=[.!?])\s+/).filter(part => /\w/.test(part)).length;
-  const pair = ROOM_EXAMPLES.find(example => example.case === "A bullet with three facts");
-  assert.ok(pair, "the three-facts pair is in the examples");
-  assert.ok(pair.bad.text.split("\n").some(line => sentences(line) >= 3), "the bad post holds a bullet of three sentences");
-  assert.ok(pair.good.text.split("\n").every(line => sentences(line) <= 2), "every line of the good post holds at most two sentences");
-  assert.match(pair.good.text, /\n  - /, "the good post nests the further facts");
+  const pair = skillPair(skillRefs(), "A bullet with three facts");
+  assert.ok(pair.bad.split("\n").some(line => sentences(line) >= 3), "the bad post holds a bullet of three sentences");
+  assert.ok(pair.good.split("\n").every(line => sentences(line) <= 2), "every line of the good post holds at most two sentences");
+  assert.match(pair.good, /\n  - /, "the good post nests the further facts");
   // On 11-23 all 5 checklist reruns opened on a rule example taken from their own ask, so this pair answers none of the list and checklist
   // asks of blind-replies.mjs: the checkout's uncommitted files and pi-host's comm-guard tests.
-  assert.doesNotMatch(`${pair.bad.text}\n${pair.good.text}`, /uncommitted|untracked|comm[- ]guard|origin\/main|in sync/i);
+  assert.doesNotMatch(`${pair.bad}\n${pair.good}`, /uncommitted|untracked|comm[- ]guard|origin\/main|in sync/i);
 });
 
 test("no post promises a result: a first reply says what the agent understood and any fact it holds, and every good example ends on a fact (owner, ch_30b50688/p4, c224; #1124-cost-management p21, msg mww1eid8, c104)", () => {
-  const skill = readFileSync(new URL("../../../../skills/sw-factory/references/writing-in-rooms.md", import.meta.url), "utf8");
+  const skill = skillRefs();
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
     // From 11-25 to 11-28 this line said to post nothing when the look found no fact, and 9 comm turns in 3 days then posted nothing (c224).
-    assert.match(text, /👀 alone is never your first reply to an ask of his: when the look found no fact yet, that one sentence is the whole post, and it goes out in the turn that hands the task over\. It says what he wants, never what you or the work thread do next\./);
+    assert.match(text, /👀 alone is never your first reply to an ask of his: when the look found no fact yet, that one sentence is the whole post, and it goes out in the turn that hands the task over\.\n- It says what he wants, never what you or the work thread do next\.\n/);
     assert.doesNotMatch(text, /post nothing: your 👀 shows the work|\(no post: 👀|post nothing about it yet/);
-    assert.match(text, /No post promises a result, such as "build times per page are coming here next", "a fresh count is coming in this post", "details to follow" or "I'll report back"[\s\S]*\(#1124-cost-management p21, c104\)/);
-    assert.match(text, /If your first reply did not go out, post the answer from the report as your one post, with `reply_to` set to his post\. Then take 👀 off\./);
-    assert.match(text, /A post ends on the last fact you hold, with no line on what comes later or what a later edit will fill in \(c104\)\./);
+    assert.match(text, /\n- No post promises a result, such as "build times per page are coming here next" or "I'll report back", and none says what you are doing, such as "on it" or "running the tests now" \(#1124-cost-management p21, c104\)\.\n/);
+    assert.match(text, /If your first reply did not go out, post the answer from the report as your one post, with `reply_to` set to his post\.\n- Then take 👀 off\.\n/);
+    // Until 11-30 the post step gave c104 a second time, as "A post ends on the last fact you hold"; tell_owner and edit_message refuse the line.
+    assert.equal(text.split("promises a result").length, 2, "the rule against a promise line is in the text once");
+    assert.doesNotMatch(text, /A post ends on the last fact you hold/);
     assert.match(text, /Write "since" or "because" only before a real cause, never to tie a second fact to the first/);
     assert.doesNotMatch(text, /what he will get|coming here"|proposal coming/);
   }
@@ -299,18 +335,20 @@ test("no post promises a result: a first reply says what the agent understood an
   assert.ok(model && relayWords(model) === undefined, "the skill's model post ends on its bullets");
   for (const pair of ROOM_EXAMPLES) assert.equal(relayWords(pair.good.text), undefined, `${pair.case}: the good post promises nothing`);
   assert.equal(relayWords(MODEL_POST), undefined, "the model post ends on its bullets");
-  const pair = ROOM_EXAMPLES.find(example => example.case === "A first reply while the work runs");
-  assert.ok(pair, "the promise pair is in the examples");
-  assert.equal(relayWords(pair.bad.text)?.kind, "handoff", "the bad post's promise line is hand-over words, which tell_owner refuses");
+  const pair = skillPair(skill, "A first reply while the work runs");
+  assert.equal(relayWords(pair.bad)?.kind, "handoff", "the bad post's promise line is hand-over words, which tell_owner refuses");
   // The pair answers no blind ask and comes from neither the cost thread nor crawler data, so a pass shows the rule and not a copied line.
-  assert.doesNotMatch(`${pair.bad.text}\n${pair.good.text}`, /GeoNode|crawl|customer|cost|symphony|uncommitted|comm[- ]guard|test/i);
+  assert.doesNotMatch(`${pair.bad}\n${pair.good}`, /GeoNode|crawl|customer|cost|symphony|uncommitted|comm[- ]guard|test/i);
   // Every first-reply example shows a real post: from 11-25 to 11-28 the channel one read "(no post: 👀 on his post until ...)" (c224).
-  const firsts = ROOM_EXAMPLES.filter(example => /first reply/i.test(example.case));
+  const firsts = [
+    ...ROOM_EXAMPLES.filter(example => /first reply/i.test(example.case)).map(example => ({ case: example.case, good: example.good.text })),
+    ...MOVED_PAIRS.filter(name => /first reply/i.test(name)).map(name => ({ case: name, good: skillPair(skill, name).good })),
+  ];
   assert.equal(firsts.length, 3);
   for (const first of firsts) {
-    assert.ok(!first.good.text.startsWith("(") && first.good.text.split(/\s+/).length >= 5, `${first.case}: the good side is a post`);
-    assert.equal(commPostRefusal(first.good.text, { owner: true, asked: false, handed: true }), undefined, `${first.case}: the good post goes out after a hand-over`);
-    assert.doesNotMatch(first.good.text, /symphony|uncommitted|untracked|comm[- ]guard|origin\/main|modern-web-guidance|snooz|node version|reactions? and emoji/i, `${first.case}: the good post answers no blind ask`);
+    assert.ok(!first.good.startsWith("(") && first.good.split(/\s+/).length >= 5, `${first.case}: the good side is a post`);
+    assert.equal(commPostRefusal(first.good, { owner: true, asked: false, handed: true }), undefined, `${first.case}: the good post goes out after a hand-over`);
+    assert.doesNotMatch(first.good, /symphony|uncommitted|untracked|comm[- ]guard|origin\/main|modern-web-guidance|snooz|node version|reactions? and emoji/i, `${first.case}: the good post answers no blind ask`);
   }
 });
 
@@ -323,7 +361,7 @@ test("a post to him says what he would see, names no metric key or job name, and
     assert.equal(text, commInstructions({ agent: "ag_vent", room, work: "w1" }), "the role text is the same on every build, so the cached prefix holds (c41)");
   }
   assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /An edit reads like the comm thread's posts: what he would see, in his words, with no metric key or job name, and a duty or step id of your own board only after the thing it names\./);
-  assert.ok(ROOM_EXAMPLES.some(pair => pair.bad.at === "dm_fable-auditor p14"), "the sweep post he called slop is a bad example");
+  assert.match(skillRefs(), /^A duty or sweep result, bad \(dm_fable-auditor p14\)/m, "the sweep post he called slop is a bad example in the skill's references");
 });
 
 test("a post answers each of his questions in his order before any fix or status, and the work thread's edit does too (owner, #dev-api-portal p52, 11-28)", () => {
@@ -331,7 +369,7 @@ test("a post answers each of his questions in his order before any fix or status
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
     assert.match(text, /When his post asks several questions, answer each one in his order, starting with the first, and put a fix, a status or what you changed after those answers, never in their place\./);
-    assert.match(text, /When he asks whether, when or why something changed, say yes or no, the date, the cause, which is his own ask when that caused it, and how it is now \(#dev-api-portal p52\)\./);
+    assert.match(text, /\n- When he asks whether, when or why something changed, say yes or no, the date, the cause, which is his own ask when that caused it, and how it is now \(#dev-api-portal p52: "이게 언제 바뀌었고, - 왜 \(어떤 계기로\) 바뀌었고, - 지금은 어떻고"\)\.\n/);
   }
   assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /When his post asks several questions, the edit answers each one in his order before any fix or status/);
   assert.match(skill, /When his post asks several questions, the reply answers each one, in his order, starting with the first\.\n   A fix, a status or what the agent changed comes after those answers, never instead of them\./);
@@ -345,6 +383,24 @@ test("a post answers each of his questions in his order before any fix or status
   assert.deepEqual(pair.good.text.split("\n").map(line => /^(?:- )?(\S+ \S+)/.exec(line)?.[1]), ["Yes, a", "On 09-21", "It came", "Today user_feed?handle=nike"]);
   // The pair answers no blind ask: blind-replies.mjs asks about symphony's SSH failover, the checkout's state and other apps' snooze.
   assert.doesNotMatch(`${pair.bad.text}\n${pair.good.text}`, /symphony|ssh|fail ?over|uncommitted|comm[- ]guard|origin\/main|snooz/i);
+});
+
+test("a DM and a group room get each shared step from one source, and the step on files says what a comm thread can do (p467, 11-30)", () => {
+  const steps = (room: string) => commInstructions({ agent: "ag_vent", room, work: "w1" }).split(/\n(?=\d{1,2}\. )/).slice(1).map(step => step.replace(/^\d+\. /, "").replaceAll(room, "<room>"));
+  const dm = steps("dm_vent");
+  const group = steps("ch_1a2b3c4d");
+  // A DM differs in three steps: who hears of a notice, how it speaks to the owner, and how feedback on sw factory reaches agent factory.
+  assert.deepEqual(dm.filter(step => !group.includes(step)).map(step => step.slice(0, 28)), ["A `[work-done ...]` or `[wor", "Speak to the owner only with", "When the owner's post is abo"]);
+  assert.equal(dm.length, 14);
+  assert.equal(group.length, 18);
+  for (const room of ["dm_vent", "ch_1a2b3c4d", "so_1a2b3c4d"]) {
+    const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    // A comm thread has the read tool and ipython: 37 of 74 channel comm threads ran bash() in the 14 days to 11-29.
+    assert.match(text, /You can open a file with the read tool and run a command with `bash\(\)` in ipython, to answer or to take a first look\. You change no file and start no subagent: that work goes to the work thread, so you have no write, edit, bash or subagent tool\./);
+    assert.doesNotMatch(text, /You do not edit files|opens? no file|cannot open a file/);
+  }
+  assert.match(commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w1" }), /is a notice from pi-host, not the owner's turn\. Tell the owner about it only when he asked for that result or it needs his decision \(c117\)\. Otherwise end the turn without a message\./);
+  assert.match(commInstructions({ agent: "ag_vent", room: "ch_1a2b3c4d", work: "w1" }), /is a notice from pi-host\. Tell the room about it only when the owner or a member asked for that result or it needs the owner's decision \(c117\)\. Otherwise end the turn without a message\./);
 });
 
 test("an answer to an older post names it with reply_to and quotes nothing (owner, #dev-app-search-prospect p33, 11-21)", () => {
