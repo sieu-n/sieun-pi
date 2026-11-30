@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { snippetPieces } from "../../web/src/pages/search/match.ts";
-import { NO_FILTERS } from "../../web/src/pages/search/filters.ts";
+import { NO_FILTERS, readFilters } from "../../web/src/pages/search/filters.ts";
 import { shortAge } from "../../web/src/pages/search/hit-view.ts";
 import { inChannels, namedChannel } from "../../web/src/pages/search/in-channels.ts";
 import { channelMatches, NO_HITS, peopleMatches } from "../../web/src/pages/search/search-model.ts";
-import { answered, buildGroups, RECENT_SEARCHES, recentKey, SEE_ALL, type Conversation, type Hit, type Person, type RecentSearch, type SearchInput } from "../../web/src/pages/search/search-model.ts";
+import { answered, buildGroups, distinctRecent, RECENT_SEARCHES, recentKey, SEE_ALL, type Conversation, type Hit, type Person, type RecentSearch, type SearchInput } from "../../web/src/pages/search/search-model.ts";
 
 const conversations: Conversation[] = [
   { id: "c-vent", kind: "solo", name: "Vent", lastActivityAt: 5, preview: "tests pass" },
@@ -254,4 +254,19 @@ test("an empty field lists up to 5 recent searches, with their filters in words,
   assert.equal(recentKey({ q: " Relay ", filters: NO_FILTERS }), recentKey({ q: "relay", filters: NO_FILTERS }));
   assert.deepEqual(labels({ recent: [] }).map(line => line.split(":")[0]), ["Recent activity"]);
   assert.ok(!labels({ text: "ven", recent }).some(line => line.startsWith(RECENT_SEARCHES)));
+});
+
+test("two stored searches that read as one list once, so no two rows share a key", () => {
+  // The owner's list on 11-30: the same words alone and with the Threads place, which the page no longer has.
+  const stored = [
+    { q: "help", filters: { from: "owner" } },
+    { q: "komodo password", filters: { place: "threads" } },
+    { q: "komodo password", filters: {} },
+    { q: "What an agent should be", filters: { place: "channels,solo,threads" } },
+    { q: "What an agent should be", filters: {} },
+  ];
+  const recent = distinctRecent(stored.map(one => ({ q: one.q, filters: readFilters(one.filters) })));
+  assert.deepEqual(recent.map(one => [one.q, one.filters.place]), [["help", []], ["komodo password", []], ["What an agent should be", ["channels", "solo"]], ["What an agent should be", []]]);
+  const keys = buildGroups({ ...base, recent }).flatMap(group => group.rows.map(row => row.key));
+  assert.equal(new Set(keys).size, keys.length);
 });

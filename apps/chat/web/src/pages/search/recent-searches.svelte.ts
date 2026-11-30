@@ -8,13 +8,13 @@
 import { RECENT_KEPT } from "$lib/api/shared/owner-settings";
 import { ownerSettings } from "$lib/owner-settings.svelte";
 import { NO_FILTERS, readFilters, filterParams, type Filters } from "./filters.ts";
-import { recentKey, type RecentSearch } from "./search-model.ts";
+import { distinctRecent, recentKey, type RecentSearch } from "./search-model.ts";
 
 class RecentSearches {
   last: { text: string; filters: Filters } = { text: "", filters: NO_FILTERS };
 
   get items(): RecentSearch[] {
-    return ownerSettings.value.recentSearches.map(one => ({ q: one.q, filters: readFilters(one.filters) }));
+    return distinctRecent(ownerSettings.value.recentSearches.map(one => ({ q: one.q, filters: readFilters(one.filters) })));
   }
 
   /** Puts a search at the top; a search with no words and no filters is not one. */

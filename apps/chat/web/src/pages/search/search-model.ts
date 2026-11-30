@@ -110,6 +110,17 @@ export type SearchInput = {
 export type RecentSearch = { q: string; filters: Filters };
 /** One key per distinct search, so running it again moves it to the top instead of listing it twice. */
 export const recentKey = (search: RecentSearch): string => JSON.stringify([search.q.trim().toLowerCase(), search.filters.from, search.filters.place, search.filters.in ?? "", search.filters.after ?? "", search.filters.before ?? "", search.filters.has]);
+/**
+ * The stored searches as the page lists them: each distinct search once, the newest kept. Two stored searches can read as one, such as
+ * "komodo password" alone and with a place the page no longer has, and the list is keyed by `recentKey`.
+ */
+export function distinctRecent(searches: readonly RecentSearch[]): RecentSearch[] {
+  const seen = new Set<string>();
+  return searches.filter(search => {
+    const key = recentKey(search);
+    return !seen.has(key) && !!seen.add(key);
+  });
+}
 export const RECENT_SEARCHES = "Recent searches";
 const RECENT_SEARCH_ROWS = 5;
 
