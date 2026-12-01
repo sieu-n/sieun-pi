@@ -1,6 +1,6 @@
 {
  "name": "5180 matches the real app",
- "text": "\"@5180 designer is 5180 5174 staging prod in parity? 지금 온보딩 등등 개선하고 싶은데 어디서부터 봐야 해?\" (owner, 11-25, #search-design p3)\n5180's Shipped line shows onboarding and Home as staging shows them, no onboarding step is broken, and 5180's app code is at most 4 days behind staging.\nHe would walk onboarding on 5180 beside staging.virev.ai step by step, then Home, and ask how far prod and 5174 trail staging.\nWalk again only when 5180's pin moved or staging changed onboarding or Home since the saved walk; otherwise the saved walk stands.\n5180 runs only on his Mac, so the check needs the Mac awake.",
+ "text": "\"@5180 designer is 5180 5174 staging prod in parity? 지금 온보딩 등등 개선하고 싶은데 어디서부터 봐야 해?\" (owner, 11-25, #search-design p3)\n5180's Shipped line shows onboarding and Home as staging shows them, no onboarding step is broken, and 5180's app code is at most 4 days behind staging.\nHe would walk onboarding on 5180 beside staging.virev.ai step by step, then Home, and ask how far prod and 5174 trail staging.\nWalk again only when 5180's pin moved or staging changed onboarding or Home since the saved walk; otherwise the saved walk stands.\nA red pin light goes to 5180 port metal (Prime session 01a18aaa-e5b2-7668-9088-8a5700e00882, reach it with prime-agent send --follow-up over ssh); the duty job never moves the pin.\n5180 runs only on his Mac, so the check needs the Mac awake.",
  "schedule": {
   "kind": "daily",
   "at": "06:05"
