@@ -12,6 +12,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "playwright-core";
+import { patternGlob, platformHostRule } from "./platforms.mjs";
 
 const BOX = new URL("./box.mjs", import.meta.url).pathname;
 const hits = [];
@@ -21,7 +22,7 @@ const PAGES = {
   "/": () => [200, {}, "<!doctype html><title>normal</title>"],
   "/redirect": () => [302, { location: "http://www.tiktok.com/landing" }, ""],
   "/to-instagram": () => [302, { location: "http://www.instagram.com/" }, ""],
-  "/embed": () => [200, {}, '<!doctype html><title>embed</title><img src="http://www.instagram.com/a.png"><script src="http://abs.twimg.com/s.js"></script><iframe src="http://www.youtube.com/embed/x"></iframe><img src="http://www.rednote.com/a.png"><img src="http://www.google.com/search?q=x"><img src="http://www.bing.com/search?q=x">'],
+  "/embed": () => [200, {}, '<!doctype html><title>embed</title><img src="http://www.instagram.com/a.png"><script src="http://abs.twimg.com/s.js"></script><iframe src="http://www.youtube.com/embed/x"></iframe><img src="http://www.rednote.com/a.png"><img src="http://www.google.com/search?q=x"><img src="http://www.google.de/search?q=x"><img src="http://www.bing.com/search?q=x">'],
   "/media": () => [200, {}, '<!doctype html><title>media</title><img src="http://scontent-icn2-1.cdninstagram.com/v/t51.2885-15/a.jpg"><img src="http://instagram.ficn2-2.fna.fbcdn.net/v/t51.2885-15/b.jpg"><script src="http://static.cdninstagram.com/rsrc.php/a.js"></script><img src="http://p16-sign-va.tiktokcdn.com/a.jpeg"><img src="http://scontent.fccp1-1.fna.fbcdn.net/v/t39.30808-6/a.jpg"><img src="http://i.ytimg.com/vi/x/a.jpg"><img src="http://media.licdn.com/dms/image/a.jpg"><img src="http://sns-webpic-qc.xhscdn.com/a.jpg"><img src="http://pbs.twimg.com/media/a.jpg">'],
 };
 
@@ -60,10 +61,10 @@ function startBox(env) {
 
 const RULES = new URL("../../../packages/sieun-rules/", import.meta.url);
 const LIST = JSON.parse(fs.readFileSync(new URL("src/platform-hosts.json", RULES), "utf8"));
-const PLATFORMS = LIST.platform.map((e) => e.host);
+const PATTERN = JSON.parse(fs.readFileSync(new URL("test/platform-host-pattern.json", RULES), "utf8"));
 const CASES = JSON.parse(fs.readFileSync(new URL("test/platform-host-cases.json", RULES), "utf8"));
 const MEDIA = ["scontent-icn2-1.cdninstagram.com/v/t51.2885-15/a.jpg", "p16-sign-va.tiktokcdn.com/a.jpeg"];
-const platformHits = () => hits.filter((h) => !MEDIA.includes(h) && PLATFORMS.some((p) => new RegExp(`(^|\\.)${p.replace(/\./g, "\\.")}(:|/)`).test(h)));
+const platformHits = () => hits.filter((h) => !MEDIA.includes(h) && platformHostRule(LIST)(h.split(/[:/]/)[0]));
 
 before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "box-c230-test-"));
@@ -96,7 +97,7 @@ test("chrome: openTab and page.goto of a platform URL are refused under c230", a
   assert.match(String(direct.error), /c230/);
   const goto = await box.run(`await openTab("http://normal.test/"); await page.goto("http://instagram.com/reels/")`);
   assert.match(String(goto.error), /c230/);
-  for (const url of ["http://www.rednote.com/explore", "http://www.google.com/search?q=virev", "http://www.bing.com/search?q=virev"])
+  for (const url of ["http://www.rednote.com/explore", "http://www.google.com/search?q=virev", "http://www.google.de/search?q=virev", "http://www.google.co.kr/search?q=virev", "http://www.bing.com/search?q=virev"])
     assert.match(String((await box.run(`await openTab(${JSON.stringify(url)})`)).error), /c230/, url);
   assert.deepEqual(platformHits(), []);
 });
@@ -139,9 +140,23 @@ test("hosts: the shared cases agree, and Chrome's rules exclude the CDN media ho
   assert.deepEqual(CASES.refused.filter((h) => !isPlatformHost(h)), []);
   assert.deepEqual(CASES.passes.filter((h) => isPlatformHost(h)), []);
   assert.match(CHROME_ARGS[0], /MAP \*\.instagram\.com ~NOTFOUND/);
-  assert.match(CHROME_ARGS[0], /MAP ttwid\.bytedance\.com ~NOTFOUND, .*MAP www\.google\.com ~NOTFOUND, .*MAP \*\.bing\.com ~NOTFOUND/);
+  assert.match(CHROME_ARGS[0], /MAP ttwid\.bytedance\.com ~NOTFOUND, .*MAP \*\.bing\.com ~NOTFOUND/);
+  assert.doesNotMatch(CHROME_ARGS[0], /undefined/);
   assert.match(CHROME_ARGS[0], /EXCLUDE us\.tiktok\.com, EXCLUDE \*\.us\.tiktok\.com$/);
   assert.doesNotMatch(CHROME_ARGS[0], /cdninstagram|fbcdn|googleusercontent|ytimg|licdn|xhscdn|pbs\.twimg/);
+});
+
+test("hosts: a pattern entry refuses every host it fully matches, and its CDP Fetch glob pauses each of their URLs", () => {
+  const isPlatform = platformHostRule({ ...LIST, platform: [...LIST.platform, PATTERN.entry] });
+  assert.deepEqual(PATTERN.refused.filter((h) => !isPlatform(h)), []);
+  assert.deepEqual(PATTERN.passes.filter((h) => isPlatform(h)), []);
+  const glob = patternGlob(PATTERN.entry.pattern);
+  assert.equal(glob, "*://*google.*");
+  const paused = new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
+  for (const host of PATTERN.refused.filter((h) => h === h.toLowerCase() && !h.endsWith(".")))
+    for (const path of ["/search?q=virev", "/maps"]) assert.match(`https://${host}${path}`, paused, host);
+  assert.equal(patternGlob("a\\.com|b\\.com"), "*");
+  assert.equal(patternGlob("goo?gle\\.com"), "*://*go*");
 });
 
 test("node: the runner's fetch, page.request and a fetch redirect refuse platform hosts", async () => {

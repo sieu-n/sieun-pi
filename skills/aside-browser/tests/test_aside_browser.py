@@ -582,6 +582,14 @@ class BrowserRoutingTests(Base):
         self.assertEqual([h for h in cases["refused"] if not ab.platform_host(f"https://{h}/")], [])
         self.assertEqual([h for h in cases["passes"] if ab.platform_host(f"https://{h}/a.jpg")], [])
 
+    def test_a_pattern_entry_refuses_every_host_it_fully_matches_on_every_path(self):
+        fixture = json.loads((Path(ab.BOX_DIR).parents[2] / "packages" / "sieun-rules" / "test" / "platform-host-pattern.json").read_text())
+        hosts = {**ab._PLATFORM_LIST, "platform": [*ab._PLATFORM_LIST["platform"], fixture["entry"]]}
+        with patch.object(ab, "_PLATFORM_LIST", hosts):
+            for path in ("/search?q=virev", "/maps", "/"):
+                self.assertEqual([h for h in fixture["refused"] if not ab.platform_host(f"https://{h}{path}")], [], path)
+                self.assertEqual([h for h in fixture["passes"] if ab.platform_host(f"https://{h}{path}")], [], path)
+
 
     def test_bracketed_ipv6_pages_on_this_host_go_to_the_box(self):
         with patch.object(ab, "box_available", return_value=True):

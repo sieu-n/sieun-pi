@@ -1,0 +1,27 @@
+{
+  "_about": "A pattern entry in the shape sirocco hosts.json gives Google search on every country domain (Crawler guy, 12-01). Each platform-host check adds this entry to the live platform list and must refuse every 'refused' host and pass every 'passes' host, as sirocco.egress.host_kind does: it reads hosts only, so every path of www.google.de is refused alike.",
+  "entry": {
+    "pattern": "(?:www\\.)?google\\.(?:com|[a-z]{2}|co\\.[a-z]{2}|com\\.[a-z]{2})",
+    "match": "pattern",
+    "platform": "google"
+  },
+  "refused": [
+    "www.google.de",
+    "google.de",
+    "www.google.de.",
+    "WWW.GOOGLE.DE",
+    "www.google.co.kr",
+    "www.google.com.br",
+    "www.google.com"
+  ],
+  "passes": [
+    "docs.google.com",
+    "docs.google.de",
+    "script.google.com",
+    "accounts.google.com",
+    "www.google.de.example.com",
+    "notgoogle.de",
+    "www.google.berlin",
+    "example.com"
+  ]
+}

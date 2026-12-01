@@ -90,3 +90,11 @@ test("every shared case agrees with isPlatformHost", () => {
   assert.deepEqual(cases.refused.filter((h) => !platform.isPlatformHost(h)), []);
   assert.deepEqual(cases.passes.filter((h) => platform.isPlatformHost(h)), []);
 });
+
+test("a pattern entry refuses every host it fully matches, such as Google search on each country domain", () => {
+  const fixture = JSON.parse(readFileSync(new URL("../packages/sieun-rules/test/platform-host-pattern.json", import.meta.url), "utf8"));
+  const live = JSON.parse(readFileSync(new URL("../packages/sieun-rules/src/platform-hosts.json", import.meta.url), "utf8"));
+  const isPlatform = platform.platformHostRule({ ...live, platform: [...live.platform, fixture.entry] });
+  assert.deepEqual(fixture.refused.filter((h) => !isPlatform(h)), []);
+  assert.deepEqual(fixture.passes.filter((h) => isPlatform(h)), []);
+});

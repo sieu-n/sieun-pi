@@ -863,6 +863,8 @@ _CODE_LABEL = re.compile(f"(?:{_PLATFORM_LIST['code_label']})")
 
 
 def _covers(entry: dict, host: str) -> bool:
+    if entry["match"] == "pattern":
+        return re.fullmatch(entry["pattern"], host) is not None
     return host == entry["host"] or (entry["match"] == "suffix" and host.endswith("." + entry["host"]))
 
 

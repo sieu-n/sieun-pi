@@ -11,19 +11,44 @@ import { SHELLS, effective, expandVars, lex, shellScript, stripHeredocs } from "
  * and aside-browser's box Chrome reads the same platform-hosts.json, a copy of sirocco's hosts.json. Image and video CDN hosts and company sites (c272) pass.
  * Hard limit: the owner set this stop himself (c230), and it guards an outside action that got 23 of 24 accounts suspended on 11-19.
  */
-type HostEntry = { host: string; match: "suffix" | "exact" };
-type HostList = { platform: HostEntry[]; media: HostEntry[]; code_label: string };
+/** A suffix entry covers its host and every name under it, an exact entry only its host, and a pattern entry each host its regular
+ *  expression fully matches, such as Google search on every country domain. scripts/sync-platform-hosts.py lets no other match in. */
+export type HostEntry = { match: "suffix" | "exact"; host: string } | { match: "pattern"; pattern: string };
+export type HostList = { platform: HostEntry[]; media: HostEntry[]; code_label: string };
 
 const LIST: HostList = JSON.parse(readFileSync(new URL("./platform-hosts.json", import.meta.url), "utf8"));
-const CODE_LABEL = new RegExp(`^(?:${LIST.code_label})$`);
-const covers = (entry: HostEntry, host: string): boolean => host === entry.host || (entry.match === "suffix" && host.endsWith(`.${entry.host}`));
 
-/** sirocco's hosts.json rule (sirocco.egress.host_kind): under a media entry only a page-code host is a platform read; else a host a platform entry covers is one. */
-export function isPlatformHost(host: string): boolean {
-	const h = host.toLowerCase().replace(/\.$/, "");
-	if (LIST.media.some((e) => covers(e, h))) return CODE_LABEL.test(h.split(".")[0]);
-	return LIST.platform.some((e) => covers(e, h));
+function coverer(entry: HostEntry): (host: string) => boolean {
+	switch (entry.match) {
+		case "pattern": {
+			const re = new RegExp(`^(?:${entry.pattern})$`);
+			return (host) => re.test(host);
+		}
+		case "suffix":
+			return (host) => host === entry.host || host.endsWith(`.${entry.host}`);
+		case "exact":
+			return (host) => host === entry.host;
+		default: {
+			const unknown: never = entry;
+			throw new Error(`platform-hosts.json entry ${JSON.stringify(unknown)} has a match the guard cannot apply`);
+		}
+	}
 }
+
+/** sirocco's hosts.json rule (sirocco.egress.host_kind) over `list`: under a media entry only a page-code host is a platform read; else a
+ *  host a platform entry covers is one. */
+export function platformHostRule(list: HostList): (host: string) => boolean {
+	const codeLabel = new RegExp(`^(?:${list.code_label})$`);
+	const media = list.media.map(coverer);
+	const platform = list.platform.map(coverer);
+	return (host) => {
+		const h = host.toLowerCase().replace(/\.$/, "");
+		if (media.some((covers) => covers(h))) return codeLabel.test(h.split(".")[0]);
+		return platform.some((covers) => covers(h));
+	};
+}
+
+export const isPlatformHost = platformHostRule(LIST);
 
 const FETCHERS = new Set(["curl", "wget", "yt-dlp", "yt_dlp", "youtube-dl", "gallery-dl", "gallery_dl", "http", "https", "xh", "xhs", "aria2c", "lynx", "w3m"]);
 const LAUNCHERS = /^(?:uvx|pipx|uv|npx|bunx|python[\d.]*|pypy[\d.]*)$/;

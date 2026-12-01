@@ -188,6 +188,10 @@ CODE_LABEL = re.compile(f"(?:{PLATFORM_LIST['code_label']})")
 
 
 def covers(entry: dict, host: str) -> bool:
+    """A suffix entry covers its host and every name under it, an exact entry only its host, and a pattern entry each host its regular
+    expression fully matches (scripts/sync-platform-hosts.py lets no other match into the file)."""
+    if entry["match"] == "pattern":
+        return re.fullmatch(entry["pattern"], host) is not None
     return host == entry["host"] or (entry["match"] == "suffix" and host.endswith("." + entry["host"]))
 
 

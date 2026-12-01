@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { CALL_TIMEOUT_MS, CHECKS, type Deps, type ExecResult, oversizeSkills, runChecks, type SearchFix, searchFixStep, toOutput, withHarness, withSkillSizes } from "../scripts/duties/skills-and-tools.ts";
 import type { DutyStore } from "../src/chat-duty-store.ts";
@@ -807,4 +809,47 @@ test("prime_sync fails a stale run and a runtime that lacks main's old commits t
   assert.ok(lagging.status === "fail" && /sync\.py differs from origin\/main's components\/prime-sync\/sync\.py, changed 60 min ago/.test(lagging.detail), JSON.stringify(lagging));
   syncBlob = "main-blob";
   assert.deepEqual(logged.filter(args => !args.includes("components/prime-sync/sync.py")).at(-1), ["components/prime-relay", "config", "install-manifest.json", "legacy/prime/user-history", "packages/sieun-rules/src/index.ts", "skills"]);
+});
+
+// 12-01: the c230 guards read a copy of sirocco's hosts.json, and nothing ran the sync's --check, so a Google search pattern added on
+// staging would have reached no guard (Crawler guy, rule 11). The check runs the real script against a fixture auto-sns-agent repo.
+test("platform_hosts fails, naming the copy, when sirocco hosts.json at origin/staging differs or holds a match the guards cannot apply", async () => {
+  const check = CHECKS.find(item => item.id === "platform_hosts")!;
+  const sieunPi = join(import.meta.dirname, "../../../..");
+  const copy = join(sieunPi, "packages/sieun-rules/src/platform-hosts.json");
+  const { copied_from: _, ...live } = JSON.parse(readFileSync(copy, "utf8")) as Record<string, unknown> & { platform: unknown[] };
+  const pattern = JSON.parse(readFileSync(join(sieunPi, "packages/sieun-rules/test/platform-host-pattern.json"), "utf8")) as { entry: object };
+  const repo = await mkdtemp(join(tmpdir(), "platform-hosts-"));
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
+  const stage = async (hosts: object) => {
+    const file = join(repo, "packages/sirocco/src/sirocco/hosts.json");
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify(hosts, null, "\t"));
+    git("add", "-A");
+    git("commit", "-q", "-m", "hosts");
+    git("update-ref", "refs/remotes/origin/staging", "HEAD");
+  };
+  const fetches: string[][] = [];
+  const run = () => check.run({ ...deps("linux"), repo, exists: async () => false,
+    readFile: async path => path === "/home/sieun/.config/prime-sync/sync.json" ? JSON.stringify({ checkout: sieunPi }) : Promise.reject(new Error(`ENOENT ${path}`)),
+    exec: async (file, args) => {
+      if (file === "git") { fetches.push([...args]); return { code: 0, stdout: "", stderr: "", ms: 0 }; }
+      const out = spawnSync(file, args, { encoding: "utf8" });
+      return { code: out.status ?? 1, stdout: out.stdout, stderr: out.stderr, ms: 0 };
+    } });
+  try {
+    git("init", "-q");
+    await stage(live);
+    const same = await run();
+    assert.equal(same.status, "pass", JSON.stringify(same));
+    assert.deepEqual(fetches[0], ["-C", repo, "fetch", "--quiet", "origin", "staging"]);
+    await stage({ ...live, platform: [...live.platform, pattern.entry] });
+    const drift = await run();
+    assert.ok(drift.status === "fail" && drift.fixer === "agent" && drift.detail.includes(copy) && /platform: platform-hosts\.json differs/.test(drift.detail), JSON.stringify(drift));
+    await stage({ ...live, platform: [...live.platform, { host: "www.google.de", match: "glob" }] });
+    const unknown = await run();
+    assert.ok(unknown.status === "fail" && /match 'glob', which the guards in packages\/sieun-rules cannot apply/.test(unknown.detail), JSON.stringify(unknown));
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
 });

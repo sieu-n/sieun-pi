@@ -12,15 +12,31 @@ import fs from "node:fs";
 const LIST = JSON.parse(fs.readFileSync(new URL("../../../packages/sieun-rules/src/platform-hosts.json", import.meta.url), "utf8"));
 export const PLATFORM = LIST.platform;
 export const MEDIA = LIST.media;
-const CODE_LABEL = new RegExp(`^(?:${LIST.code_label})$`);
-const covers = (entry, host) => host === entry.host || (entry.match === "suffix" && host.endsWith(`.${entry.host}`));
 
-/** sirocco's hosts.json rule: under a media entry only a page-code host is a platform read; else a host a platform entry covers is one. */
-export const isPlatformHost = (host) => {
-  const h = String(host || "").toLowerCase().replace(/\.$/, "");
-  if (MEDIA.some((e) => covers(e, h))) return CODE_LABEL.test(h.split(".")[0]);
-  return PLATFORM.some((e) => covers(e, h));
+// A suffix entry covers its host and every name under it, an exact entry only its host, and a pattern entry each host its regular
+// expression fully matches, such as Google search on every country domain (packages/sieun-rules/scripts/sync-platform-hosts.py lets no
+// other match in).
+const coverer = (entry) => {
+  if (entry.match === "pattern") {
+    const re = new RegExp(`^(?:${entry.pattern})$`);
+    return (host) => re.test(host);
+  }
+  return (host) => host === entry.host || (entry.match === "suffix" && host.endsWith(`.${entry.host}`));
 };
+const covers = (entry, host) => coverer(entry)(host);
+
+/** sirocco's hosts.json rule over `list`: under a media entry only a page-code host is a platform read; else a host a platform entry covers is one. */
+export const platformHostRule = (list) => {
+  const codeLabel = new RegExp(`^(?:${list.code_label})$`);
+  const media = list.media.map(coverer);
+  const platform = list.platform.map(coverer);
+  return (host) => {
+    const h = String(host || "").toLowerCase().replace(/\.$/, "");
+    if (media.some((c) => c(h))) return codeLabel.test(h.split(".")[0]);
+    return platform.some((c) => c(h));
+  };
+};
+export const isPlatformHost = platformHostRule(LIST);
 
 export function isPlatformUrl(url) {
   try {
@@ -35,16 +51,31 @@ export const refusal = (url) => Object.assign(
   { code: "C230_REFUSED" },
 );
 
-// Chrome skips every MAP for a host an EXCLUDE matches, and its * also matches dots. So the resolver refuses the platform entries
+// Chrome skips every MAP for a host an EXCLUDE matches, and its * also matches dots. So the resolver refuses the platform host entries
 // except a media entry under one (us.tiktok.com), and CDP Fetch, goto and Node's lookup below refuse page-code hosts under a media
-// entry, such as static.cdninstagram.com, by the exact rule.
-const EXCLUDED = MEDIA.filter((m) => PLATFORM.some((p) => p.match === "suffix" && covers(p, m.host)));
+// entry, such as static.cdninstagram.com, by the exact rule. The resolver takes no regular expression, so a pattern entry is refused by
+// those three alone.
+const EXCLUDED = MEDIA.filter((m) => m.host && PLATFORM.some((p) => p.match === "suffix" && covers(p, m.host)));
 export const CHROME_ARGS = [`--host-resolver-rules=${[
-  ...PLATFORM.flatMap((e) => (e.match === "suffix" ? [`MAP ${e.host} ~NOTFOUND`, `MAP *.${e.host} ~NOTFOUND`] : [`MAP ${e.host} ~NOTFOUND`])),
+  ...PLATFORM.flatMap((e) => (e.match === "suffix" ? [`MAP ${e.host} ~NOTFOUND`, `MAP *.${e.host} ~NOTFOUND`] : e.match === "exact" ? [`MAP ${e.host} ~NOTFOUND`] : [])),
   ...EXCLUDED.flatMap((e) => [`EXCLUDE ${e.host}`, `EXCLUDE *.${e.host}`]),
 ].join(", ")}`];
 
-const PATTERNS = [...PLATFORM, ...MEDIA].flatMap((e) => (e.match === "suffix" ? [`*://${e.host}*`, `*://*.${e.host}*`] : [`*://${e.host}*`]))
+const GROUP = /\((?:[^()\\]|\\.)*\)/g;
+/** The CDP Fetch glob for a pattern entry: every URL that holds the text each matching host must hold, such as `*://*google.*` for
+ *  `(?:www\.)?google\.(?:com|[a-z]{2})`, or `*` when no such text is plain to read. The requestPaused handler then applies the exact rule. */
+export const patternGlob = (pattern) => {
+  let top = pattern;
+  for (let prev = ""; prev !== top;) [prev, top] = [top, top.replace(GROUP, "")];
+  if (top.includes("|")) return "*";
+  const rest = pattern.replace(/^(?:\((?:[^()\\]|\\.)*\)[?*])+/, "");
+  const units = rest.match(/^(?:[a-z0-9-]|\\\.)+/i)?.[0].match(/[a-z0-9-]|\\\./gi) ?? [];
+  if (/^[?*{]/.test(rest.slice(units.join("").length))) units.pop();
+  const literal = units.join("").replace(/\\\./g, ".");
+  return literal ? `*://*${literal}*` : "*";
+};
+
+const PATTERNS = [...PLATFORM, ...MEDIA].flatMap((e) => (e.match === "pattern" ? [patternGlob(e.pattern)] : e.match === "suffix" ? [`*://${e.host}*`, `*://*.${e.host}*`] : [`*://${e.host}*`]))
   .map((urlPattern) => ({ urlPattern, requestStage: "Request" }));
 const BLOCKED = /ERR_BLOCKED_BY_CLIENT|ERR_NAME_NOT_RESOLVED|ERR_TUNNEL_CONNECTION_FAILED/;
 

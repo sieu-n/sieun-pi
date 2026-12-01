@@ -1,5 +1,5 @@
 {
-  "copied_from": "auto-sns-agent packages/sirocco/src/sirocco/hosts.json at dev/sieun d8c9ce96eb",
+  "copied_from": "auto-sns-agent packages/sirocco/src/sirocco/hosts.json at 7fa0ab6d6 7fa0ab6d6f",
   "about": [
     "The one list of platform read hosts and media hosts (AGENTS rule 9, c229, c230; owner p63 mwto3ob0, p65 mwto4rot).",
     "Classify a lowercased host with no trailing dot in this order, as sirocco.egress.host_kind does.",
@@ -8,6 +8,7 @@
     "3. Else a host under a platform entry is a platform read: only through the crawler's paid proxy.",
     "4. Else it is no platform read.",
     "A suffix entry covers the host itself and every name ending in '.' plus it; an exact entry covers only itself.",
+    "A pattern entry has no host: it covers each host its 'pattern', a regular expression, fully matches.",
     "Every media entry is suffix, because renders refuse media hosts by CDP URL pattern (sirocco wire/http/render.py).",
     "apps/crawler-v3/tests/unit/test_platform_hosts.py fails when a crawler surface names a host this file lacks."
   ],
@@ -119,10 +120,10 @@
       "platform": "linkedin"
     },
     {
-      "host": "www.google.com",
-      "match": "exact",
+      "pattern": "(?:www\\.)?google\\.(?:com|[a-z]{2}|co\\.[a-z]{2}|com\\.[a-z]{2})",
+      "match": "pattern",
       "platform": "google",
-      "note": "Search, /url, /sorry and generate_204. The rest of google.com (Docs, Drive, accounts) stays open."
+      "note": "Google search on every country domain, such as www.google.de and www.google.co.kr: search, /url, /sorry and generate_204. The rest of google.com (Docs, Drive, Apps Script, accounts) stays open."
     },
     {
       "host": "consent.google.com",
@@ -229,9 +230,10 @@
       "platform": "youtube"
     },
     {
-      "host": "googleusercontent.com",
+      "host": "yt3.googleusercontent.com",
       "match": "suffix",
-      "platform": "youtube"
+      "platform": "youtube",
+      "note": "YouTube channel avatars and banners, the one googleusercontent.com host the crawler fetches (prod youtube_accounts 2026-12-01: 1,953,042 avatars, 1,504,551 banners). The rest of googleusercontent.com stays open, such as script.googleusercontent.com, where an Apps Script webhook's 302 lands."
     },
     {
       "host": "googlevideo.com",

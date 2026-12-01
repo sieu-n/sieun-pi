@@ -20,12 +20,14 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 GUARD = REPO / "packages" / "sieun-rules" / "src" / "kernel-guard.py"
 CASES = json.loads((REPO / "packages" / "sieun-rules" / "test" / "platform-host-cases.json").read_text())
+PATTERN = json.loads((REPO / "packages" / "sieun-rules" / "test" / "platform-host-pattern.json").read_text())
 
 PRELUDE = textwrap.dedent(
     """
     import json, sys
     guard = sys.argv[1]
-    exec(compile(open(guard).read(), guard, "exec"), {"__name__": "global_rules_send_guard", "__file__": guard})
+    guard_ns = {"__name__": "global_rules_send_guard", "__file__": guard}
+    exec(compile(open(guard).read(), guard, "exec"), guard_ns)
 
     class Stopped(Exception):
         pass
@@ -123,6 +125,20 @@ class KernelPlatformGuard(unittest.TestCase):
         )
         self.assertEqual({h for h, v in out.items() if v == "refused"}, set(CASES["refused"]))
         self.assertEqual({h for h, v in out.items() if v == "passed"}, set(CASES["passes"]))
+
+    def test_a_pattern_entry_refuses_every_host_it_fully_matches_through_socket_getaddrinfo(self):
+        out = run(
+            """
+            import socket
+            fixture = json.loads(sys.argv[2])
+            hosts = guard_ns["PLATFORM_LIST"]
+            guard_ns["PLATFORM_LIST"] = {**hosts, "platform": [*hosts["platform"], fixture["entry"]]}
+            print(json.dumps({h: outcome(lambda: socket.getaddrinfo(h, 443)) for h in fixture["refused"] + fixture["passes"]}))
+            """,
+            json.dumps(PATTERN),
+        )
+        self.assertEqual({h for h, v in out.items() if v == "refused"}, set(PATTERN["refused"]))
+        self.assertEqual({h for h, v in out.items() if v == "passed"}, set(PATTERN["passes"]))
 
     def test_a_read_through_a_proxy_resolves_only_the_proxy_and_passes(self):
         seen = []

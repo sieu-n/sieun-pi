@@ -37,7 +37,11 @@
     "news.google.com",
     "api16-normal-c-useast1a.tiktokv.com",
     "www.fb.com",
-    "static.licdn.com"
+    "static.licdn.com",
+    "www.google.de",
+    "google.de",
+    "www.google.co.kr",
+    "www.google.com.br"
   ],
   "passes": [
     "scontent-icn2-1.cdninstagram.com",
@@ -65,9 +69,14 @@
     "notinstagram.com",
     "instagram.com.evil.test",
     "www.google.evil.test",
-    "www.google.de",
     "video.twimg.com",
     "rr1---sn-ab5l6nrz.googlevideo.com",
-    "lookaside.fbsbx.com"
+    "lookaside.fbsbx.com",
+    "script.googleusercontent.com",
+    "lh3.googleusercontent.com",
+    "yt3.googleusercontent.com",
+    "docs.google.de",
+    "www.google.berlin",
+    "www.google.de.example.com"
   ]
 }

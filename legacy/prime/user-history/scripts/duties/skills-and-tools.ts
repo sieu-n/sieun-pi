@@ -537,6 +537,25 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) 
   return out;
 }
 
+/**
+ * Whether the platform-hosts.json the c230 guards on this box read (the kernel DNS guard, the shell fetcher guard and the box Chrome, all from
+ * the sieun-pi runtime, else the prime-sync checkout) equals auto-sns-agent's sirocco hosts.json at origin/staging. The guards read a copy, so
+ * a hosts.json change on staging reached no guard until someone ran the sync by hand (Crawler guy, 12-01, rule 11). The fetch moves only the
+ * origin/staging ref, never the auto-sns-agent working tree.
+ */
+export async function platformHosts(deps: Deps): Promise<Outcome> {
+  const runtime = join(deps.home, ".local/share/sieun-pi-runtime/current");
+  const root = await deps.exists(runtime) ? runtime : (JSON.parse(await deps.readFile(join(deps.home, ".config/prime-sync/sync.json"))) as { checkout: string }).checkout;
+  const copy = join(root, "packages/sieun-rules/src/platform-hosts.json");
+  const fix = "run `python3 packages/sieun-rules/scripts/sync-platform-hosts.py --ref origin/staging` in the sieun-pi checkout after `git fetch origin staging` in "
+    + `${deps.repo}, commit packages/sieun-rules/src/platform-hosts.json and push main, which prime-sync installs; when the script names a match the guards cannot apply, teach the four readers in packages/sieun-rules/README.md first`;
+  const fetched = await deps.exec("git", ["-C", deps.repo, "fetch", "--quiet", "origin", "staging"], { timeoutMs: CALL_TIMEOUT_MS });
+  if (fetched.code !== 0) return FAIL("agent", `git fetch origin staging in ${deps.repo}: ${failText(fetched)}`, "read the git error in auto-sns-agent and fix the remote or the credentials");
+  const result = await deps.exec("python3", ["-B", join(root, "packages/sieun-rules/scripts/sync-platform-hosts.py"), "--check", "--repo", deps.repo, "--ref", "origin/staging"], { timeoutMs: CALL_TIMEOUT_MS });
+  if (result.code === 0) return PASS(`${copy} equals sirocco hosts.json at origin/staging`);
+  return FAIL("agent", `${copy} differs from auto-sns-agent packages/sirocco/src/sirocco/hosts.json at origin/staging: ${brief(both(result).trim(), 400)}`, fix);
+}
+
 export const CHECKS: readonly Check[] = [
   { id: "cua_permissions", group: "computer use", tool: "cua-driver", hostTool: "cua-driver", run: async deps => {
     const ask = async () => {
@@ -740,6 +759,7 @@ export const CHECKS: readonly Check[] = [
     if (missed.length) return FAIL("agent", `the runtime at ${installed.slice(0, 9)} lacks ${missed.length} commits of main that change one of the ${paths.length} paths install-manifest.json carries, older than ${PRIME_SYNC_STALE_MS / 60_000} min, oldest ${missed.at(-1)![0]}`, fix);
     return PASS(`ran ${ago} min ago; the runtime at ${installed.slice(0, 9)} has main's ${paths.length} runtime paths`);
   } },
+  { id: "platform_hosts", group: "prime skills", tool: "platform-hosts.json, the c230 guards' copy of sirocco hosts.json", run: platformHosts },
   { id: "edit_cli", group: "prime skills", tool: "edit skill", run: async deps => {
     const file = join(deps.scratchDir, `skills-duty-edit-${process.pid}.txt`);
     await deps.writeFile(file, "skills-duty probe ALPHA\n");
