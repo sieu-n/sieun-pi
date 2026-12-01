@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
-  AGAIN_MS, FACTORS, KINDS, agentOrder, imageSize, imageTokens, lights, newestRequest, nextState, sample, seeded, split, userText, withoutHistory,
+  AGAIN_MS, FACTORS, KINDS, agentOrder, agentRow, imageSize, imageTokens, lights, newestRequest, nextState, sample, seeded, split, userText, withoutHistory,
   type AgentRow, type Body, type Kind, type State, type Tokens, type Try, type Usage,
 } from "../../scripts/duties/prompt-sample.ts";
 import { parseLights } from "../../web/src/lib/api/shared/duty.ts";
@@ -20,6 +20,15 @@ const agent = (n: number): AgentRow => ({ id: `ag_${n}`, slug: `a${n}`, name: `a
 const agents = (count: number): AgentRow[] => Array.from({ length: count }, (_, index) => agent(index + 1));
 const always = async (one: AgentRow, kind: Kind): Promise<Try<string>> => ({ capture: `${one.id} ${kind}` });
 const pairs = (picks: { agent: AgentRow; kind: Kind }[]): string[] => picks.map(pick => `${pick.agent.id} ${pick.kind}`);
+
+test("an agent the server lists becomes a row with its work thread and one comm thread per room", () => {
+  // GET /api/agents on 2026-12-01, cut to the fields the helper reads: agents.json left the data folder on 11-30, so the list comes from the server.
+  const listed = { id: "ag_devops-guy", kind: "chat", name: "devops guy", host: "us-metal02", thread: "76b58e4d", archived: false,
+    comm: [{ room: "dm_devops-guy", thread: "c84054ba", status: "idle" }, { room: "ch_f8e6fd63", thread: "62de8932", status: "idle" }] };
+  assert.deepEqual(agentRow(listed), { id: "ag_devops-guy", slug: "devops-guy", name: "devops guy", host: "us-metal02", workThread: "76b58e4d",
+    comm: { "dm_devops-guy": "c84054ba", ch_f8e6fd63: "62de8932" } });
+  assert.deepEqual(agentRow({ id: "ag_walk", name: "walk", test: true }), { id: "ag_walk", slug: "walk", name: "walk", comm: {}, test: true });
+});
 
 test("one seed gives one draw: five agents, one per thread kind", async () => {
   const first = await sample(agents(18), { picks: [] }, NOW, seeded(7), always);

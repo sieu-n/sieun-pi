@@ -4,7 +4,7 @@
  * mx27fyh5: "duty to actually read ~5 random agent starter prompts every day and fix any slop").
  *
  * Each run draws one agent per thread kind (`KINDS`: a room's comm thread, a DM's comm thread, the work thread, a job of the work thread
- * and a duty or check-in job) from the live agents of agents.json, with a seeded random source. An agent picked within `AGAIN_MS` waits
+ * and a duty or check-in job) from the live agents GET /api/agents lists, with a seeded random source. An agent picked within `AGAIN_MS` waits
  * its turn; when too few others are left the run takes the one picked longest ago and counts it in `repeats`. An agent with no thread of
  * the kind on this box hands the kind to the next agent, and `skipped` says so.
  *
@@ -54,6 +54,19 @@ export const KIND_WORDS: Record<Kind, string> = { "room-comm": "room comm thread
 export const AGAIN_MS = 7 * 24 * 3600_000;
 
 export interface AgentRow { id: string; slug: string; name: string; host?: string; workThread?: string; comm?: Record<string, string>; archived?: boolean; test?: boolean }
+/** An agent as GET /api/agents answers it: its work thread as `thread` and one `comm` item per room. */
+export interface ApiAgent { id: string; name: string; kind?: string; host?: string; thread?: string; comm?: { room: string; thread: string }[]; archived?: boolean; test?: boolean }
+/**
+ * The row this helper samples, from the server's record. The helper read agents.json until the chat server moved its agent records into
+ * chat.sqlite (chat-records.ts) and the file left the data folder on 2026-11-30, after which a run ended on ENOENT.
+ */
+export const agentRow = (agent: ApiAgent): AgentRow => ({
+  id: agent.id, slug: agent.id.replace(/^ag_/, ""), name: agent.name,
+  ...(agent.host ? { host: agent.host } : {}),
+  ...(agent.thread ? { workThread: agent.thread } : {}),
+  comm: Object.fromEntries((agent.comm ?? []).map(item => [item.room, item.thread])),
+  ...(agent.archived ? { archived: true } : {}), ...(agent.test ? { test: true } : {}),
+});
 /** One pick a run kept: when, whose prompt, of which kind, and its tokens of a new message without the earlier turns. */
 export interface Picked { at: number; agent: string; kind: Kind; tokens: number }
 export interface State { picks: Picked[] }
@@ -647,7 +660,14 @@ if (isMain(import.meta.url)) {
   const server = values.server ?? process.env.APPS_CHAT_URL ?? "http://127.0.0.1:5184";
   const out = values.out ?? join(homedir(), "work/prompt-sample");
   const release = realpathSync(values.release ?? join(homedir(), ".local/share/pi-host/current"));
-  const agents = realAgents((JSON.parse(readFileSync(values.agents ?? join(homedir(), ".pi/agent/chat/agents.json"), "utf8")) as { agents: AgentRow[] }).agents);
+  // --agents <file> keeps the old agents.json shape, for a test or a saved copy; a real run asks the server, as the other duty helpers do.
+  const listAgents = async (): Promise<AgentRow[]> => {
+    const res = await fetch(`${server}/api/agents`);
+    if (!res.ok) throw new Error(`GET /api/agents answered ${res.status}`);
+    return (await res.json() as ApiAgent[]).filter(agent => agent.kind === "chat").map(agentRow);
+  };
+  const agents = realAgents(values.agents ? (JSON.parse(readFileSync(values.agents, "utf8")) as { agents: AgentRow[] }).agents : await listAgents());
+  if (!agents.length) throw new Error("GET /api/agents listed no agent, so there is nothing to sample");
   const stateFile = process.env.STATE_FILE;
   const state: State = stateFile && existsSync(stateFile) ? { picks: [], ...JSON.parse(readFileSync(stateFile, "utf8") || "{}") as Partial<State> } : { picks: [] };
   mkdirSync(out, { recursive: true });
