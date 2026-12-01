@@ -136,6 +136,24 @@ describe("a thread is read while it sleeps, once per changed row", () => {
     assert.deepEqual(saved.at(-1), [["a", wait]]);
   });
 
+  test("a thread's status event that says working or idle ends a known wait at once when its file holds none (8.4 s after Stop on live, 11-30)", () => {
+    let waiting = true;
+    const reads: string[] = [];
+    const saved: KeptWaits[] = [];
+    const waits = new TurnWaits(thread => (reads.push(thread), waiting ? wait : null), [], kept => saved.push(kept));
+    const sleeping = row("a", "sleeping");
+    waits.follow([sleeping]);
+    assert.equal(waits.recheck("other"), false);
+    assert.deepEqual(reads, ["a"], "a thread with no known wait is not read");
+    assert.equal(waits.recheck("a"), false, "the status event of the turn's next ask: its file still holds the wait");
+    assert.deepEqual(waits.of("a"), wait);
+    waiting = false;
+    assert.equal(waits.recheck("a"), true);
+    assert.equal(waits.of("a"), undefined);
+    assert.deepEqual(saved.at(-1), []);
+    assert.deepEqual(waits.follow([row("a", "idle", 2)]), [], "the list read that follows finds nothing new");
+  });
+
   test("a wait from before this server started is read at its first thread list read, with its own start", () => {
     const dir = mkdtempSync(join(tmpdir(), "turn-waits-"));
     try {

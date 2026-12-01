@@ -356,6 +356,8 @@ export class App {
           const record = this.agents.ofWorkThread(conversation) ?? comm?.record;
           if (record) this.rooms.settle(record);
         }
+        // A run that works or ended may have left its wait for a model account, which the room's line says now and not at the next list read.
+        if (status !== "sleeping" && this.turnWaits.recheck(conversation)) this.sendWaits([conversation]);
         this.sidebarSoon();
       },
     }, config.box, log);
@@ -967,8 +969,13 @@ export class App {
         if (row && (row.box ?? box) === box) rows.push(row);
       }
     }
+    this.sendWaits(this.turnWaits.follow(rows));
+  }
+
+  /** Sends the watchers of each room that shows a turn of `threads`, a comm thread's room or a work thread's DM, who waits there now. */
+  private sendWaits(threads: readonly string[]): void {
     const rooms = new Set<ConversationId>();
-    for (const thread of this.turnWaits.follow(rows)) {
+    for (const thread of threads) {
       const room = this.agents.ofComm(thread)?.room ?? this.agents.ofWorkThread(thread)?.room;
       if (room) rooms.add(room);
     }

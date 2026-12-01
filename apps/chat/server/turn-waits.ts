@@ -103,7 +103,22 @@ export class TurnWaits {
       this.known.delete(thread);
       if (known.wait) changed.push(thread);
     }
-    if (changed.length) this.keep([...this.known].flatMap(([thread, known]): KeptWaits => (known.wait ? [[thread, known.wait]] : [])));
+    if (changed.length) this.saveKept();
     return changed;
+  }
+
+  /**
+   * A thread's status event said its run works or ended: when a wait of it is known, reads its file now and answers whether the wait is
+   * over. The next list read finds the same some seconds later: on live on 11-30 a DM's line stayed 8.4 s after Stop ended its turn's wait.
+   */
+  recheck(thread: string): boolean {
+    if (!this.known.get(thread)?.wait || this.read(thread) !== null) return false;
+    this.known.delete(thread);
+    this.saveKept();
+    return true;
+  }
+
+  private saveKept(): void {
+    this.keep([...this.known].flatMap(([thread, known]): KeptWaits => (known.wait ? [[thread, known.wait]] : [])));
   }
 }
