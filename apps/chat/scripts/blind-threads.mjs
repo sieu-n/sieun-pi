@@ -44,6 +44,7 @@ import { appendFileSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { waitForJobs } from "./blind-cleanup-wait.mjs";
 import { crammedLine } from "../../../packages/pi-host/src/durable/comm-guard.ts";
 
 const { values } = parseArgs({ options: { cwd: { type: "string" }, host: { type: "string" }, out: { type: "string" }, server: { type: "string" }, keep: { type: "boolean" }, dm: { type: "boolean" },
@@ -218,6 +219,8 @@ try {
 } finally {
   if (values.out) appendFileSync(values.out, `${JSON.stringify(line)}\n`);
   if (!values.keep) {
+    // Stopgap for the pi-host freeze of 12-01 (p494), to be removed once its fix is installed: no archive lands on a job under 60 s old.
+    await waitForJobs(server, [agent.id]);
     const thread = (await record().catch(() => undefined))?.thread;
     if (thread) await call("PATCH", `/api/c/${thread}`, { archived: true }).catch(e => console.error(`archive agent: ${e}`));
     if (!values.dm) await call("PATCH", `/api/rooms/${room}`, { archived: true }).catch(e => console.error(`archive room: ${e}`));

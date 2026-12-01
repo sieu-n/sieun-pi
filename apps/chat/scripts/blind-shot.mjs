@@ -30,6 +30,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { DatabaseSync } from "node:sqlite";
+import { waitForJobs } from "./blind-cleanup-wait.mjs";
 
 const { values } = parseArgs({ options: { cwd: { type: "string" }, out: { type: "string" }, server: { type: "string" }, keep: { type: "boolean" } } });
 const server = values.server ?? "http://127.0.0.1:5184";
@@ -201,6 +202,8 @@ try {
   const threads = [me?.thread, ...(me?.comm ?? []).map(comm => comm.thread)].filter(Boolean);
   const log = opens();
   // The agent stops here, so a rebuild it started after its answer never runs on. Archiving moves its folder, so the log is read first.
+  // Stopgap for the pi-host freeze of 12-01 (p494), to be removed once its fix is installed: no archive lands on a job under 60 s old.
+  if (!values.keep && me?.thread) await waitForJobs(server, [agent.id]);
   if (!values.keep && me?.thread) await call("PATCH", `/api/c/${me.thread}`, { archived: true }).catch(e => console.error(`archive agent: ${e}`));
   const looks = rootLooks(threads);
   const writtenAt = name => statSync(shotOf(name), { throwIfNoEntry: false })?.mtimeMs ?? 0;
@@ -237,6 +240,8 @@ try {
   if (values.out) appendFileSync(values.out, `${JSON.stringify(line)}\n`);
   if (!values.keep) {
     const left = await record().catch(() => undefined);
+    // Stopgap for the pi-host freeze of 12-01 (p494), to be removed once its fix is installed: no archive lands on a job under 60 s old.
+    if (left?.thread && !left.archived) await waitForJobs(server, [agent.id]);
     if (left?.thread && !left.archived) await call("PATCH", `/api/c/${left.thread}`, { archived: true }).catch(e => console.error(`archive agent: ${e}`));
   }
 }

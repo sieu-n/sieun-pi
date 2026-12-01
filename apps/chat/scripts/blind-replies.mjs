@@ -38,6 +38,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { waitForJobs } from "./blind-cleanup-wait.mjs";
 import { checks, HANDED } from "./blind-checks.mjs";
 import { confirmFails, gradeQuestions, modelReader } from "./natural-checks.mjs";
 
@@ -244,5 +245,7 @@ const summary = { room: room.id, root, agent: agent.id, passed: answered.filter(
 if (values.out) appendFileSync(values.out, `${JSON.stringify(summary)}\n`);
 console.log(`\n${!summary.of ? "NOT MEASURED" : summary.pass ? "PASS" : "FAIL"} ${summary.passed}/${summary.of}${summary.unmeasured ? `, ${summary.unmeasured} not measured` : ""}, thread ${server}/#/c/${room.id}?thread=${root}`);
 // Archiving the test agent removes its folder from the wiki's agents/ tree; the room stays for reading the thread link above.
+// Stopgap for the pi-host freeze of 12-01 (p494), to be removed once its fix is installed: no archive lands on a job under 60 s old.
+await waitForJobs(server, [agent.id]);
 await call("PATCH", `/api/c/${agent.thread}`, { archived: true }).catch(e => console.error(`archive agent: ${e}`));
 process.exit(!summary.of ? 2 : summary.pass ? 0 : 1);
