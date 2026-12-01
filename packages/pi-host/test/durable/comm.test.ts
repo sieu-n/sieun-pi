@@ -8,13 +8,15 @@
  * 3. A task the comm thread hands the work thread with agent_message.send that settles with no reply sends the comm thread one
  *    `[work-done: no-reply ...]` input, a task the work thread reported on sends none, a task it answered with an edit of a post in the
  *    comm thread's room sends none, a hand-over cut by a pi-host restart sends its notice once, and hand-overs whose runs end on the same
- *    answer or the same text send one notice.
+ *    answer or the same text send one notice. A task whose run starts a job sends no notice when that run ends: the notice comes once
+ *    when a later run ends with the job over, with that run's text, none comes when a later run reports or edits, and a restart between
+ *    the two runs sends it once.
  * 4. A second comm thread of the agent, for a Solo room, gets the group instructions, hands the same work thread tasks, and gets the notice
  *    of its own hand-over while the DM comm thread gets none; a report the work thread sends it by the name in the task's header counts as
  *    its reply.
  */
 import { strict as assert } from "node:assert";
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -57,6 +59,8 @@ function turn(messages: readonly Message[]): { text: string; answered: boolean }
 }
 
 const ids = { work: "", comm: "", room: "" };
+/** The file a job's cell waits for, so a test decides when the job ends. */
+const gate = { path: "" };
 const ROOM_COMM = "vent · Solo relay";
 
 const STATUS_CODE = () => `
@@ -72,6 +76,17 @@ const send = (text: string, to: () => string) => cell(`await agent_message.send(
 
 function workModel(messages: Message[]): ReturnType<typeof say> {
   const { text, answered } = turn(messages);
+  // A run that starts a job and ends on a line of text, the job that waits for the test's gate file, and the run its end starts.
+  if (text.includes("[child-exited: no-reply child:reported part]")) return answered ? say("sent the part report") : send("report: part done", () => ids.comm);
+  if (text.includes("[child-exited: no-reply child:edited part]")) return say("edited page built");
+  if (text.includes("[child-exited: no-reply child:part]")) return say("page built from the part");
+  if (/make the (reported |edited )?part/.test(text)) {
+    return answered ? say("part made") : cell(`import os, asyncio\nwhile not os.path.exists(${JSON.stringify(gate.path)}):\n    await asyncio.sleep(0.1)`);
+  }
+  for (const kind of ["job", "reported", "edited"]) {
+    const part = kind === "job" ? "part" : `${kind} part`;
+    if (text.includes(`build the ${kind} page`)) return answered ? say("I started a job for the page") : cell(`await rlm.spawn("make the ${part}", name="${part}")`);
+  }
   if (text.includes("wait a while")) return answered ? say("helper done") : cell(`await rlm.progress_note("halfway")\nimport asyncio\nawait asyncio.sleep(120)`);
   if (text.includes("long task")) return answered ? say("long task ended") : cell(`await rlm.spawn("wait a while", name="helper")\nimport asyncio\nawait asyncio.sleep(120)`);
   if (text.includes("build the slow page")) return answered ? say("slow page built") : cell("import asyncio\nawait asyncio.sleep(3)");
@@ -92,6 +107,7 @@ function commModel(messages: Message[]): ReturnType<typeof say> {
   if (text === "do the report") return answered ? say("handed") : send("write the report", () => ids.work);
   if (text === "do the room page") return answered ? say("handed") : send("build the room page", () => ids.work);
   if (text === "do the room report") return answered ? say("handed") : send("write the room report", () => ids.work);
+  for (const kind of ["job", "reported", "edited"]) if (text === `do the ${kind} page`) return answered ? say("handed") : send(`build the ${kind} page`, () => ids.work);
   return say("noted");
 }
 
@@ -127,6 +143,16 @@ async function handsLive(threads: DurableThreads): Promise<number> {
   const open = await threads.thread(ids.comm);
   return (await open.harness.inspect(context)).tasks.filter(task => task.record.kind === HAND_TASK).length;
 }
+/** Whether a hand-over of the comm thread follows the work thread after a run that started a job (`comm.ts` follow). */
+async function following(threads: DurableThreads): Promise<boolean> {
+  const open = await threads.thread(ids.comm);
+  return (await open.harness.inspect(context)).tasks.some(task => {
+    const state = task.record.state as { status: string; checkpoint?: { phase?: string } };
+    return task.record.kind === HAND_TASK && state.checkpoint?.phase === "follow";
+  });
+}
+const workSaid = async (threads: DurableThreads, words: string) => (await rootEntries(threads, ids.work))
+  .some(entry => { const message = entry.model?.[0] as Message | undefined; return message?.role === "assistant" && textOf(message.content as never) === words; });
 
 test("an agent.ref parses as work, work with comm, job or comm, and nothing else", () => {
   const dirAt = "/a/vent";
@@ -371,6 +397,88 @@ test("a hand-over that a pi-host restart cuts sends its notice once after the re
     }, 120_000);
     assert.match(notice!.text, /^\[work-done: no-reply agent:vent\]\n\nLast assistant text: slow page built$/);
     await until("the hand-over to end", async () => (await handsLive(threads)) === 0);
+    assert.equal((await notices(threads)).length, 1);
+  } finally {
+    await threads.shutdown();
+  }
+});
+
+test("a handed task whose run starts a job and ends on text sends no notice then, and one with the later run's text once the job is over (p467, 12-02)", { timeout: 240_000 }, async () => {
+  // On 12-01 three fresh runs ended on "I started four read-only research jobs ..." right after the start, and the notice of that text
+  // woke the comm thread for nothing; 261 such notices in 14 days cost $16.20 (~/work/p467-prompt-slop/rows/work-done-notice/REPORT.md).
+  const threads = threadsIn("job");
+  gate.path = join(dir, "gate-job");
+  try {
+    await pair(threads);
+    await ask(threads, ids.comm, "do the job page");
+    await until("the hand-over to follow the job", () => following(threads));
+    assert.ok(await workSaid(threads, "I started a job for the page"), "the run that started the job ended on its line of text");
+    await (await threads.thread(ids.comm)).harness.waitForIdle(context);
+    assert.deepEqual(await notices(threads), [], "the run that started the job sends no notice");
+
+    writeFileSync(gate.path, "");
+    const [notice] = await until("the notice after the job", async () => {
+      const found = await notices(threads);
+      return found.length ? found : undefined;
+    });
+    assert.equal(notice!.text, "[work-done: no-reply agent:vent]\n\nLast assistant text: page built from the part");
+    await until("the hand-over to end", async () => (await handsLive(threads)) === 0);
+    await (await threads.thread(ids.comm)).harness.waitForIdle(context);
+    assert.equal((await notices(threads)).length, 1);
+  } finally {
+    await threads.shutdown();
+  }
+});
+
+test("a handed task whose run starts a job sends no notice when a later run reports to the comm thread or edits its post (p467, 12-02)", { timeout: 240_000 }, async () => {
+  const threads = threadsIn("job-replied");
+  try {
+    await pair(threads);
+    gate.path = join(dir, "gate-reported");
+    await ask(threads, ids.comm, "do the reported page");
+    await until("the hand-over to follow the reported job", () => following(threads));
+    writeFileSync(gate.path, "");
+    await until("the work thread's report", async () => inputs(await rootEntries(threads, ids.comm)).find(input => input.text.endsWith("report: part done") && input.data?.from === ids.work));
+    await until("the reported hand-over to end", async () => (await handsLive(threads)) === 0);
+    await (await threads.thread(ids.comm)).harness.waitForIdle(context);
+    assert.deepEqual(await notices(threads), [], "a later run's report is the reply");
+
+    gate.path = join(dir, "gate-edited");
+    await ask(threads, ids.comm, "do the edited page");
+    await until("the hand-over to follow the edited job", () => following(threads));
+    // edit_message counts an edit in the root of the thread that made it (room-tools.ts); here the edit comes after the run that started the job.
+    await (await threads.thread(ids.work)).harness.commit(tx => noteEdited(tx, "dm_vent"), context);
+    writeFileSync(gate.path, "");
+    await until("the edited job's run", () => workSaid(threads, "edited page built"));
+    await until("the edited hand-over to end", async () => (await handsLive(threads)) === 0);
+    await (await threads.thread(ids.comm)).harness.waitForIdle(context);
+    assert.deepEqual(await notices(threads), [], "a later edit of the comm thread's post is the reply");
+  } finally {
+    await threads.shutdown();
+  }
+});
+
+test("a hand-over that follows a job across a pi-host restart sends its notice once, with the later run's text (p467, 12-02)", { timeout: 240_000 }, async () => {
+  let threads = threadsIn("job-restart");
+  gate.path = join(dir, "gate-restart");
+  try {
+    await pair(threads);
+    await ask(threads, ids.comm, "do the job page");
+    await until("the hand-over to follow the job", () => following(threads));
+    assert.deepEqual(await notices(threads), []);
+    await threads.shutdown();
+
+    threads = threadsIn("job-restart");
+    const reopened = await threads.start();
+    assert.ok(reopened.includes(ids.comm), "the comm thread with a hand-over that follows a job reopens on start");
+    writeFileSync(gate.path, "");
+    const [notice] = await until("the notice after the restart", async () => {
+      const found = await notices(threads);
+      return found.length ? found : undefined;
+    }, 120_000);
+    assert.equal(notice!.text, "[work-done: no-reply agent:vent]\n\nLast assistant text: page built from the part");
+    await until("the hand-over to end", async () => (await handsLive(threads)) === 0);
+    await (await threads.thread(ids.comm)).harness.waitForIdle(context);
     assert.equal((await notices(threads)).length, 1);
   } finally {
     await threads.shutdown();

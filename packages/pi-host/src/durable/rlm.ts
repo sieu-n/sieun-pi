@@ -891,6 +891,20 @@ export class DurableRlm {
   }
 
   /**
+   * The ids of the conversation's `board.wake`s that apps/chat has not sent yet, or undefined when the chat did not answer. A hand-over whose
+   * run set a wake follows it until it is gone (`comm.ts` follow).
+   */
+  async wakeIds(threadId: string, conversation: number, signal: AbortSignal): Promise<string[] | undefined> {
+    try {
+      const rows = await new ChatApp(this.options.chatUrl ?? process.env[CHAT_URL_ENV] ?? DEFAULT_CHAT_URL).wakes(threadId, conversation, signal);
+      return rows.flatMap(row => (typeof row === "object" && row !== null && "id" in row && typeof row.id === "string" ? [row.id] : []));
+    } catch (error) {
+      this.log(`${threadId}:${conversation}: the chat's wakes were not read: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
+  }
+
+  /**
    * Whether the conversation has a `board.wake` that apps/chat has not sent yet, which keeps a child running as Prime holds it. The kernel arms
    * a wake at the chat its `PI_HOST_CHAT_URL` names, so this asks the same chat. A chat that fails to answer after it answered once is
    * restarting, as an apps/chat release does, so it holds the child until the next read. So does one that has not answered yet when the read

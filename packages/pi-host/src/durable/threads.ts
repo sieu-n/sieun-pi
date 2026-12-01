@@ -47,7 +47,7 @@ import type { DurableRules } from "./rules.ts";
 import type { PoolLabels } from "./pool-labels.ts";
 import { AGENT_REF_DOC, applyAgentRole, parseAgentRef, threadAgent } from "./agent-profile.ts";
 import { testFence } from "./test-fence.ts";
-import { InputDropped, jobChain, RlmChildDoc } from "./children.ts";
+import { InputDropped, jobChain, RlmChildDoc, textOfMessage } from "./children.ts";
 import { commExtension, noteHanded, noteHeard, RoomEditsDoc, type CommHost, type CommSubmit } from "./comm.ts";
 import { drainGate } from "./drain-gate.ts";
 import { deliverHarnessDigest, type PrimePromptOptions } from "./prime-prompt.ts";
@@ -289,6 +289,12 @@ function conversationOf(change: CommitChange): number | undefined {
   }
 }
 
+/** Who sent an input entry: the `from` and `via` of an agent message's data, which other inputs lack. */
+function senderOf(data: EntryRecord["data"]): { from?: string; via?: string } {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return {};
+  return { ...(typeof data.from === "string" ? { from: data.from } : {}), ...(typeof data.via === "string" ? { via: data.via } : {}) };
+}
+
 function usageOf(entry: EntryRecord, thread: string, now: number): UsageRow | undefined {
   const message = entry.model?.[0] as (Message & { usage?: Usage; timestamp?: number }) | undefined;
   if (message?.role !== "assistant" || !message.usage) return undefined;
@@ -330,6 +336,8 @@ export class DurableThreads {
   private readonly leases = new Leases("pi-host-durable");
   private readonly threadsDir: string;
   private readonly idleCloseMs: number;
+  /** Per thread, the hand-overs that follow its root (`comm.ts` follow), told of each commit by `onCommit` while the file is open. */
+  private readonly commitListeners = new Map<string, Set<(changes: readonly CommitChange[]) => void>>();
   private readonly now: () => number;
   private wakeTimer?: NodeJS.Timeout;
   private closing = false;
@@ -726,6 +734,68 @@ export class DurableThreads {
       },
       name: thread => this.index.get(thread)?.name ?? thread,
       edited: async (work, room) => (await (await this.thread(work)).harness.snapshot(RoomEditsDoc, ROOT_CONVERSATION_ID, context))?.rooms[room] ?? 0,
+      jobs: async (work, after) => {
+        const open = await this.thread(work);
+        const records = await open.harness.commit(async tx => {
+          const out: ConversationRecord[] = [];
+          let cursor: Parameters<typeof tx.scanConversations>[2];
+          do {
+            const page = await tx.scanConversations({ ownerConversationId: ROOT_CONVERSATION_ID, order: "descending" }, PAGE_MAX, cursor);
+            for (const record of page.items) {
+              if (record.id <= after) return out;
+              out.push(record);
+            }
+            cursor = page.next;
+          } while (cursor !== undefined);
+          return out;
+        }, context);
+        const jobs: { id: number; live: boolean }[] = [];
+        for (const record of records) {
+          const doc = await open.harness.snapshot(RlmChildDoc, record.id, context);
+          if (!doc?.id) continue;
+          // The delivery that owns a spawned job ends with it; one an archive aborted leaves the doc saying running.
+          const owner = record.owner?.taskId;
+          const over = owner !== undefined && (await open.harness.commit(tx => tx.task(owner), context))?.state.status === "terminal";
+          jobs.push({ id: record.id, live: !doc.deleted && doc.status === "running" && !over });
+        }
+        return jobs;
+      },
+      wakes: (work, signal) => this.options.rlm?.wakeIds(work, ROOT_CONVERSATION_ID, signal) ?? Promise.resolve(undefined),
+      idle: async (work, idleContext) => (await this.thread(work)).root.waitForIdle(idleContext),
+      since: async (work, after) => {
+        const open = await this.thread(work);
+        const inputs: { from?: string; via?: string }[] = [];
+        let answer: { entry: number; text: string } | undefined;
+        let latest = after;
+        let cursor: Parameters<Conversation["entries"]>[2];
+        do {
+          const page = await open.root.entries({ order: "descending", minEntryId: (after + 1) as EntryId }, PAGE_MAX, cursor, context);
+          for (const entry of page.items) {
+            latest = Math.max(latest, entry.id);
+            const message = entry.model?.[0] as Message | undefined;
+            if (message?.role === "user") inputs.push(senderOf(entry.data));
+            else if (message?.role === "assistant" && !answer) answer = { entry: entry.id, text: textOfMessage(message) };
+          }
+          cursor = page.next;
+        } while (cursor !== undefined);
+        return { latest, inputs, ...(answer ? { answer } : {}) };
+      },
+      watch: (work, jobs, change) => {
+        const listener = (changes: readonly CommitChange[]) => {
+          for (const c of changes) {
+            if (c.type === "submission" && c.value.conversationId === ROOT_CONVERSATION_ID && c.value.type === "input" && (c.value.status === "done" || c.value.status === "unanswered")) return change();
+            if (c.type === "document" && c.record.kind === RlmChildDoc.definition.kind && c.conversationId !== undefined && jobs.includes(c.conversationId)) return change();
+            if (c.type === "task" && c.value.conversationId === ROOT_CONVERSATION_ID && c.value.state.status === "terminal") return change();
+          }
+        };
+        let listeners = this.commitListeners.get(work);
+        if (!listeners) this.commitListeners.set(work, listeners = new Set());
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+          if (!listeners.size && this.commitListeners.get(work) === listeners) this.commitListeners.delete(work);
+        };
+      },
       abort: thread => this.abort(thread),
       closing: () => this.closing,
     };
@@ -854,6 +924,8 @@ export class DurableThreads {
   }
 
   private onCommit(open: OpenThread, publication: CommitPublication): void {
+    // A hand-over that follows this thread (`comm.ts` follow) hears its settles here, also across a close and reopen of the file.
+    for (const listener of [...(this.commitListeners.get(open.id) ?? [])]) listener(publication.changes);
     for (const change of publication.changes) {
       if (change.type === "task") open.live.note(change.value);
       const touched = conversationOf(change);

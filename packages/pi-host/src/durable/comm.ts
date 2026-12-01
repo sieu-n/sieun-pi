@@ -10,6 +10,11 @@
  * 1. `[work-done: no-reply agent:<work name>]` with the first 2,000 characters of the work thread's last text, when the work thread sent the
  *    comm thread no agent message and got no edit through on a post in the comm thread's room since the task started. An edit of the comm
  *    thread's post is how the work thread hands back an answer (`agent-profile.ts` `workInstructions`), so it counts as its report.
+ *    When the run that settled the task started a job or set a `board.wake`, the result is still to come, so the task follows the work
+ *    thread (phase `follow`) and sends the notice when a later run ends with every such job over and every such wake gone, with that run's
+ *    last text. A job or wake a later run starts after one of those jobs reported or one of those wakes fired is followed too. In the 14 days
+ *    to 12-01, 261 notices came right after a run that started a job or set a wake, and the comm turns they started cost $16.20, while the
+ *    job's result came later (~/work/p467-prompt-slop/rows/work-done-notice/REPORT.md).
  * 2. `[work-done: cancelled agent:<work name>]` when the input was aborted, such as by `stop_work`, under the same condition.
  * 3. `[work-failed agent:<work name>]` with the error whenever the input failed, as Prime's `[child-failed ...]` goes out even after a reply.
  *
@@ -27,7 +32,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { label, PREVIEW } from "../../../pi-rlm/src/pi/children.ts";
 import { STOP_WORK_TOOL, threadAgent } from "./agent-profile.ts";
-import { textOfMessage } from "./children.ts";
+import { agentIdOf, textOfMessage } from "./children.ts";
 
 /** An agent message one thread sends another, as pi-host admits it. */
 export interface CommSubmit {
@@ -49,6 +54,23 @@ export interface CommHost {
   /** How many edits the thread `work` got through on posts of `room` (`RoomEditsDoc`). */
   edited(work: string, room: string): Promise<number>;
   abort(thread: string): Promise<void>;
+  /**
+   * The jobs of `work`'s root whose conversations were made after record id `after`, with whether each still runs (not removed, its
+   * `rlm.child` status `running`, and the delivery task that owns it not over). A record id is minted in order across a file, so a job
+   * that a run started after an input's admission has a conversation id above that submission's id.
+   */
+  jobs(work: string, after: number): Promise<{ id: number; live: boolean }[]>;
+  /** The ids of the `board.wake`s set on `work`'s root that apps/chat has not sent yet, or undefined when apps/chat did not answer. */
+  wakes(work: string, signal: AbortSignal): Promise<string[] | undefined>;
+  /** Resolves when `work`'s root has no run. */
+  idle(work: string, context: Context): Promise<void>;
+  /** The newest entry of `work`'s root, who sent each input after entry `after` (`from` and `via` of its entry), and its newest answer. */
+  since(work: string, after: number): Promise<{ latest: number; inputs: { from?: string; via?: string }[]; answer?: { entry: number; text: string } }>;
+  /**
+   * Calls `change` on each settle of an input of `work`'s root, end of a task of its root (such as a job's delivery) and change of one of
+   * `jobs`' `rlm.child` documents; returns the stop.
+   */
+  watch(work: string, jobs: readonly number[], change: () => void): () => void;
   /** Whether pi-host is shutting down, when a call to another thread fails because its file closed and the task must wait for the restart. */
   closing(): boolean;
 }
@@ -123,11 +145,28 @@ export const CommNoticedDoc = defineDoc<{ from: Record<string, { requestId: stri
 });
 
 export type HandInput = { work: string } & CommSubmit;
-/** `edited` is the work thread's edit count for this room at the hand-over; a task from before 12-01 and one whose read failed have none. */
+/**
+ * `edited` is the work thread's edit count for this room at the hand-over; a task from before 12-01 and one whose read failed have none.
+ * `wakes` are the root's pending wake ids at the hand-over, absent on a task from before 12-02 or when apps/chat did not answer.
+ * `followed` marks a report the `follow` phase decided, which follows the work thread no further.
+ */
 type HandState =
   | { phase: "deliver" }
-  | { phase: "wait"; submission: SubmissionId; heard: number; edited?: number }
-  | { phase: "report"; submission?: SubmissionId; answer?: number; heard: number; edited?: number; status: "done" | "unanswered"; text: string; reason?: string; error?: string };
+  | { phase: "wait"; submission: SubmissionId; heard: number; edited?: number; wakes?: string[] }
+  | {
+    phase: "report"; submission?: SubmissionId; answer?: number; heard: number; edited?: number; wakes?: string[]; followed?: true;
+    status: "done" | "unanswered"; text: string; reason?: string; error?: string;
+  }
+  | Follow;
+/**
+ * A hand-over whose run started a job or set a wake: the jobs and wakes it follows, every pending wake id at the last read (`known`), so a
+ * later run's new wake shows, and the newest root entry already read (`seen`). `answer` and `text` are the newest answer read, which the
+ * notice carries if no later run ends.
+ */
+type Follow = {
+  phase: "follow"; submission: SubmissionId; heard: number; edited?: number; jobs: number[]; wakes: string[]; known: string[]; seen: number;
+  answer: number; text: string;
+};
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -168,6 +207,62 @@ export function workNotice(name: string, s: { status: "done" | "unanswered"; tex
   return `[work-done: no-reply ${who}]${s.text ? `\n\nLast assistant text: ${s.text.slice(0, PREVIEW)}` : ""}`;
 }
 
+/** Whether the work thread sent this comm thread an agent message, or got an edit through on a post of its room, since the hand-over. */
+async function replied(host: CommHost, runtime: Pick<DocumentReader, "snapshot"> & { signal: AbortSignal }, work: string, s: { heard: number; edited?: number }, ctx: Context): Promise<boolean> {
+  const heard = (await runtime.snapshot(CommHeardDoc, ROOT_CONVERSATION_ID, ctx))?.from[work] ?? 0;
+  // An edit the work thread got through on a post of this room since the hand-over carried its answer, so it is the report.
+  const edited = s.edited === undefined ? undefined : await editedNow(host, runtime, work, ctx);
+  return heard > s.heard || (s.edited !== undefined && edited !== undefined && edited > s.edited);
+}
+
+/**
+ * The jobs the run that settled the hand-over started (made after its submission, up to its answer) and the wakes it set (pending now and
+ * not at the hand-over), or undefined when it did neither. A task from before 12-02 has no wakes from the hand-over, so it follows jobs only.
+ */
+async function startedBy(host: CommHost, signal: AbortSignal, work: string, submission: number, answer: number, before: string[] | undefined): Promise<Pick<Follow, "jobs" | "wakes" | "known"> | undefined> {
+  const read = await across(host, signal, () => host.jobs(work, submission));
+  const jobs = "value" in read ? read.value.filter(job => job.id <= answer).map(job => job.id) : [];
+  const pending = before === undefined ? undefined : await host.wakes(work, signal);
+  const wakes = before === undefined || pending === undefined ? [] : pending.filter(id => !before.includes(id));
+  return jobs.length || wakes.length ? { jobs, wakes, known: pending ?? [] } : undefined;
+}
+
+/** Waits for `promise`, or rejects with the abort's reason once `signal` aborts, which ends the phase's invocation. */
+function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  let stop = () => {};
+  const aborted = new Promise<never>((_resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    stop = () => signal.removeEventListener("abort", abort);
+  });
+  return Promise.race([promise, aborted]).finally(stop);
+}
+
+/**
+ * Reads the work thread once its root has no run: the followed jobs and wakes that still run or wait, and the newest answer. A later run
+ * follows on the hand-over when one of its inputs came from a followed job (its report or `[child-exited ...]`) or was a wake while one was
+ * followed, and the jobs and wakes such a run starts are followed too. Returns the next state, and whether anything still runs or waits.
+ * A wake apps/chat did not answer for stays followed until the next read, as a held child keeps its wakes (`rlm.ts` `wakePending`).
+ */
+async function readFollow(host: CommHost, signal: AbortSignal, work: string, s: Follow): Promise<{ next: Follow; live: boolean }> {
+  const jobs = await host.jobs(work, s.submission);
+  const since = await host.since(work, s.seen);
+  const pending = await host.wakes(work, signal);
+  const mine = new Set(s.jobs.map(id => agentIdOf(work, id)));
+  const on = since.inputs.some(input => (input.from !== undefined && mine.has(input.from)) || (input.via === "wake" && s.wakes.length > 0));
+  const next: Follow = { ...s, seen: Math.max(s.seen, since.latest), ...(since.answer ? { answer: since.answer.entry, text: since.answer.text } : {}) };
+  if (on) {
+    next.jobs = [...s.jobs, ...jobs.filter(job => job.id > s.seen && !s.jobs.includes(job.id)).map(job => job.id)];
+    if (pending) next.wakes = [...s.wakes, ...pending.filter(id => !s.known.includes(id) && !s.wakes.includes(id))];
+  }
+  if (pending) {
+    next.wakes = next.wakes.filter(id => pending.includes(id));
+    next.known = pending;
+  }
+  return { next, live: jobs.some(job => job.live && next.jobs.includes(job.id)) || next.wakes.length > 0 };
+}
+
 function handTask(host: CommHost): Task<HandInput, HandState, null, object> {
   return defineTask<HandInput, HandState, null>({
     name: HAND_TASK,
@@ -178,10 +273,11 @@ function handTask(host: CommHost): Task<HandInput, HandState, null, object> {
         const { work, text, requestId, whenBusy, entry } = task.input;
         const heard = await runtime.memo<number>("heard", (await runtime.snapshot(CommHeardDoc, ROOT_CONVERSATION_ID, ctx))?.from[work] ?? 0, ctx);
         const edited = await runtime.memo<number | null>("edited", await editedNow(host, runtime, work, ctx) ?? null, ctx);
+        const wakes = await runtime.memo<string[] | null>("wakes", await host.wakes(work, runtime.signal) ?? null, ctx);
         const sent = await across(host, runtime.signal, () => host.submit(work, { text, requestId, whenBusy, entry }));
         await runtime.commit(() => ({
           status: "running",
-          checkpoint: "value" in sent ? { phase: "wait", submission: sent.value.submission, heard, ...(edited === null ? {} : { edited }) }
+          checkpoint: "value" in sent ? { phase: "wait", submission: sent.value.submission, heard, ...(edited === null ? {} : { edited }), ...(wakes === null ? {} : { wakes }) }
             : { phase: "report", heard, status: "unanswered", text: "", error: sent.error },
         }), ctx);
       },
@@ -199,7 +295,8 @@ function handTask(host: CommHost): Task<HandInput, HandState, null, object> {
         await runtime.commit(() => ({
           status: "running",
           checkpoint: {
-            phase: "report", submission: s.submission, heard: s.heard, ...(s.edited === undefined ? {} : { edited: s.edited }), status: settled.status, text: textOfMessage(answer),
+            phase: "report", submission: s.submission, heard: s.heard, ...(s.edited === undefined ? {} : { edited: s.edited }), ...(s.wakes === undefined ? {} : { wakes: s.wakes }),
+            status: settled.status, text: textOfMessage(answer),
             ...(settled.status === "done" ? { answer: settled.answer as number } : {}),
             ...(settled.status === "unanswered" ? { reason: settled.reason } : {}), ...(error ? { error } : {}),
           },
@@ -208,10 +305,21 @@ function handTask(host: CommHost): Task<HandInput, HandState, null, object> {
       report: async (task, runtime, ctx) => {
         const s = task.state.checkpoint;
         const work = task.input.work;
-        const heard = (await runtime.snapshot(CommHeardDoc, ROOT_CONVERSATION_ID, ctx))?.from[work] ?? 0;
-        // An edit the work thread got through on a post of this room since the hand-over carried its answer, so it is the report.
-        const edited = s.edited === undefined ? undefined : await editedNow(host, runtime, work, ctx);
-        const notice = workNotice(host.name(work), s, heard > s.heard || (s.edited !== undefined && edited !== undefined && edited > s.edited));
+        const notice = workNotice(host.name(work), s, await replied(host, runtime, work, s, ctx));
+        if (notice?.startsWith("[work-done: no-reply") && !s.followed && s.submission !== undefined && s.answer !== undefined) {
+          // The run that settled the task started a job or set a wake, so the result is still to come and its last text says only that.
+          const started = await startedBy(host, runtime.signal, work, s.submission, s.answer, s.wakes);
+          if (started) {
+            await runtime.commit(() => ({
+              status: "running",
+              checkpoint: {
+                phase: "follow", submission: s.submission!, heard: s.heard, ...(s.edited === undefined ? {} : { edited: s.edited }),
+                jobs: started.jobs, wakes: started.wakes, known: started.known, seen: s.answer!, answer: s.answer!, text: s.text,
+              },
+            }), ctx);
+            return;
+          }
+        }
         // Hand-overs steered into one run of the work thread settle on its one answer, and a later run can end on the same text: on 11-23
         // agent factory's #sw-factory-build comm thread got the same no-reply text for 2 to 6 hand-overs at once. One notice per text goes out.
         const requestId = `n:${work}:${s.answer !== undefined ? `a${s.answer}` : s.submission ?? `task-${runtime.taskId}`}`;
@@ -232,6 +340,50 @@ function handTask(host: CommHost): Task<HandInput, HandState, null, object> {
           if ("error" in sent) runtime.report(new Error(`the work-done notice was not admitted: ${sent.error}`));
         }
         await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
+      },
+      // Follows the work thread after a run that started a job or set a wake, until a reply or edit ends the hand-over or a later run ends
+      // with nothing of it left running; the report phase then sends the notice with that run's text. Each read waits for the root to have no
+      // run, and a read that finds things still running waits for the next settle of a root input, end of a root task or change of a
+      // followed job's `rlm.child` document. A restart reruns the phase from its last checkpoint, which reads the same state again.
+      follow: async (task, runtime, ctx) => {
+        const s = task.state.checkpoint;
+        const work = task.input.work;
+        const report = (answer: number, text: string) => runtime.commit(() => ({
+          status: "running",
+          checkpoint: {
+            phase: "report", submission: s.submission, answer, heard: s.heard, ...(s.edited === undefined ? {} : { edited: s.edited }), followed: true,
+            status: "done", text,
+          },
+        }), ctx);
+        for (;;) {
+          let change = () => {};
+          const changed = new Promise<void>(resolve => { change = resolve; });
+          const stop = host.watch(work, s.jobs, () => change());
+          try {
+            const read = await across(host, runtime.signal, async () => {
+              await unlessAborted(host.idle(work, ctx), runtime.signal);
+              return await replied(host, runtime, work, s, ctx) ? undefined : await readFollow(host, runtime.signal, work, s);
+            });
+            // A failed read of the work thread, as when its file is gone, sends the newest text it has rather than leave the hand-over open.
+            // A reply or edit goes to the report phase too, which then sends nothing.
+            if ("error" in read || !read.value) {
+              await report(s.answer, s.text);
+              return;
+            }
+            const { next, live } = read.value;
+            if (!live) {
+              await report(next.answer, next.text);
+              return;
+            }
+            if (JSON.stringify(next) !== JSON.stringify(s)) {
+              await runtime.commit(() => ({ status: "running", checkpoint: next }), ctx);
+              return;
+            }
+            await unlessAborted(changed, runtime.signal);
+          } finally {
+            stop();
+          }
+        }
       },
     },
     abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
