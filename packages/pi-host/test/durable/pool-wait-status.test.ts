@@ -8,12 +8,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, type AssistantMessage, type DeferredHandle } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxToolCall, type AssistantMessage, type DeferredHandle, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { durableSettings, SLOT_HANDLE_ID, SLOT_OPEN_TEXT, TURN_HANDLE_ID } from "@sieun-pi/pi-pool/durable";
-import { LiveTasks, waitsForPool, type LiveTask } from "../../src/durable/pool-wait.ts";
+import { childWakes } from "../../src/durable/children.ts";
+import { LiveTasks, readsWakes, waitsForPool, type LiveTask } from "../../src/durable/pool-wait.ts";
 import { DurableThreads, type DurableEvent } from "../../src/durable/threads.ts";
-import { MODEL } from "./crash-scenario.ts";
+import { MODEL, textOf } from "./crash-scenario.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "pi-host-pool-wait-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -47,23 +48,38 @@ test("only a generation that polls a pi-pool handle waits for the pool", () => {
   assert.equal(waitsForPool({ id: 1, kind: "rlm.deliver", state: { status: "running", checkpoint: slot } }), false);
 });
 
+test("only a delivery held for a wake that has slept once reads wakes", () => {
+  const deliver = (status: string, checkpoint: unknown): LiveTask => ({ id: 7, kind: "rlm.deliver", state: { status, checkpoint } });
+  assert.equal(readsWakes(deliver("sleeping", { phase: "hold", child: 2, polled: true })), true);
+  assert.equal(readsWakes(deliver("running", { phase: "hold", child: 2, polled: true })), true, "the read itself");
+  assert.equal(readsWakes(deliver("running", { phase: "hold", child: 2 })), false, "a hold that still waits for its child's run and handles");
+  assert.equal(readsWakes(deliver("running", { phase: "deliver" })), false, "the child's run");
+  assert.equal(readsWakes(deliver("running", { phase: "report", child: 2 })), false, "the notice to the parent");
+  assert.equal(readsWakes(generation(7, "running", { phase: "hold", polled: true })), false);
+  const live = new LiveTasks();
+  live.note(deliver("running", { phase: "hold", child: 2, polled: true }));
+  assert.equal(live.onlyWaits, true, "a wake read alone is no run");
+  live.note(deliver("running", { phase: "report", child: 2 }));
+  assert.equal(live.onlyWaits, false, "the wake went out and the delivery reports");
+});
+
 test("a file's tasks read as only a pool wait until another task runs, and again once that task is over", () => {
   const live = new LiveTasks();
-  assert.equal(live.onlyPoolWaits, false, "an idle file waits for nothing");
+  assert.equal(live.onlyWaits, false, "an idle file waits for nothing");
   live.note(generation(12, "sleeping", slot));
-  assert.equal(live.onlyPoolWaits, true);
+  assert.equal(live.onlyWaits, true);
   live.note(generation(12, "running", slot));
-  assert.equal(live.onlyPoolWaits, true, "the ask");
+  assert.equal(live.onlyWaits, true, "the ask");
   live.note({ id: 13, kind: "rlm.deliver", state: { status: "sleeping", checkpoint: { phase: "hold" } } });
-  assert.equal(live.onlyPoolWaits, true, "a task that sleeps runs nothing");
+  assert.equal(live.onlyWaits, true, "a task that sleeps runs nothing");
   live.note({ id: 13, kind: "rlm.deliver", state: { status: "running", checkpoint: { phase: "hold" } } });
-  assert.equal(live.onlyPoolWaits, false, "another task runs");
+  assert.equal(live.onlyWaits, false, "another task runs");
   live.note({ id: 13, kind: "rlm.deliver", state: { status: "terminal" } });
-  assert.equal(live.onlyPoolWaits, true);
+  assert.equal(live.onlyWaits, true);
   live.note(generation(12, "running", { phase: "prepare" }));
-  assert.equal(live.onlyPoolWaits, false, "the slot opened and the generation sends its request");
+  assert.equal(live.onlyWaits, false, "the slot opened and the generation sends its request");
   live.note(generation(12, "terminal", undefined));
-  assert.equal(live.onlyPoolWaits, false);
+  assert.equal(live.onlyWaits, false);
 });
 
 test("a thread that waits for an account reads sleeping while its generation asks pi-pool again, and running once the request goes out", async () => {
@@ -128,11 +144,11 @@ test("a thread that waits for an account reads sleeping while its generation ask
     const stop = await threads.watch(thread.id, {}, (event: DurableEvent) => { if (event.type === "status") statuses.push(event.status); });
 
     // Another task of the file starts while the ask is in flight, as a delivery to a job does. The row does not change, since it holds
-    // wake_active already, so the list read and the watcher learn the new status from `notePoolWait` alone.
+    // wake_active already, so the list read and the watcher learn the new status from `noteWaits` alone.
     const open = await (threads as unknown as { thread(id: string): Promise<{ live: LiveTasks }> }).thread(thread.id);
     const note = (status: string) => {
       open.live.note({ id: 9_999, kind: "rlm.deliver", state: { status, checkpoint: { phase: "hold" } } });
-      (threads as unknown as { notePoolWait(open: unknown): void }).notePoolWait(open);
+      (threads as unknown as { noteWaits(open: unknown): void }).noteWaits(open);
     };
     let mark = threads.listSince(undefined).cursor;
     note("running");
@@ -232,5 +248,77 @@ test("after a restart a thread that waits for an account reads sleeping while it
   } finally {
     held.open();
     await second.shutdown();
+  }
+});
+
+test("a thread whose delivery is held for a child's board.wake reads sleeping while the delivery reads the wakes again", async () => {
+  /** Each read of the child's pending wakes, held until the test answers whether a wake is still pending. */
+  const reads: { answer: (pending: boolean) => void }[] = [];
+  let over = false;
+  // 150 ms between wake reads, for children.ts `wakePollMs`'s 30 s: long enough to read the thread between two reads.
+  const poll = process.env.PI_HOST_WAKE_POLL_MS;
+  process.env.PI_HOST_WAKE_POLL_MS = "150";
+  const lastUser = (messages: readonly Message[]) => textOf(([...messages].reverse().find(m => m.role === "user")?.content ?? "") as never);
+  const threads = new DurableThreads({
+    dir: join(scratch, "held"), defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: scratch, primeRoots: null,
+    models: () => {
+      const models = createModels();
+      const faux = fauxProvider({ provider: "anthropic", models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
+      faux.setResponses(Array.from({ length: 20 }, () => (context: { messages: Message[] }) => {
+        if (lastUser(context.messages) === "child task") return fauxAssistantMessage("child answer");
+        if (lastUser(context.messages) === "delegate" && context.messages.at(-1)?.role !== "toolResult") {
+          return fauxAssistantMessage([fauxToolCall("subagent", { task: "child task" })], { stopReason: "toolUse" });
+        }
+        return fauxAssistantMessage("ok");
+      }));
+      models.setProvider(faux.provider);
+      return models;
+    },
+  });
+  let id: string | undefined;
+  try {
+    const thread = await threads.create({ name: "CRM developer VP" });
+    id = thread.id;
+    // What rlm.ts `wakePending` answers for a kernel thread: whether the child has a board.wake that has not gone out.
+    childWakes.set(thread.id, () => {
+      const held = gate<boolean>();
+      reads.push({ answer: held.open });
+      if (over) held.open(false);
+      return held.promise;
+    });
+    const { submission } = await threads.submit(thread.id, { text: "delegate" });
+    assert.equal((await threads.wait(thread.id, submission)).status, "done");
+
+    // The child's run is over and its delivery reads the wakes for the first time: one is pending, so the delivery sleeps.
+    await until(() => (reads.length === 1 ? true : undefined), "the delivery's first wake read");
+    reads[0]!.answer(true);
+
+    // The second read is in flight and held. Nothing else in the file runs.
+    await until(() => (reads.length === 2 ? true : undefined), "the delivery reads the wakes again");
+    const reading = threads.info(thread.id);
+    assert.equal(reading.wakeActive, true, "the row keeps wake_active for the read");
+    assert.equal(reading.status, "sleeping", "the thread reads sleeping while its delivery reads the wakes");
+    assert.equal(threads.list().find(row => row.id === thread.id)?.status, "sleeping", "and so does its row in the list");
+
+    // A page that watches it gets no running status through the read, the sleep after it and the next read.
+    const statuses: string[] = [];
+    const stop = await threads.watch(thread.id, {}, (event: DurableEvent) => { if (event.type === "status") statuses.push(event.status); });
+    reads[1]!.answer(true);
+    await until(() => (reads.length === 3 ? true : undefined), "the third wake read");
+    assert.equal(threads.info(thread.id).status, "sleeping");
+    assert.deepEqual([...new Set(statuses)], ["sleeping"], `the watcher's statuses: ${statuses.join(", ")}`);
+
+    // The wake went out: the delivery reports, the parent runs on the child's answer, and that run reads running.
+    reads[2]!.answer(false);
+    await until(() => (statuses.includes("running") ? true : undefined), "the parent's run on the child's answer");
+    await until(() => (threads.info(thread.id).status === "idle" ? true : undefined), "the parent's run ends");
+    await stop();
+  } finally {
+    over = true;
+    for (const read of reads) read.answer(false);
+    if (id) childWakes.delete(id);
+    if (poll === undefined) delete process.env.PI_HOST_WAKE_POLL_MS;
+    else process.env.PI_HOST_WAKE_POLL_MS = poll;
+    await threads.shutdown();
   }
 });

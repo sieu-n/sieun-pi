@@ -306,14 +306,15 @@ export class DurableThreads {
   private readonly retries = new Map<string, Map<number, { since?: number; error: string }>>();
   /**
    * Each thread's retrying flag as `listSince` last saw it, with the retry change number it got then. A thread whose status changed with
-   * its row unchanged takes the next number too (`notePoolWait`).
+   * its row unchanged takes the next number too (`noteWaits`).
    */
   private readonly retryFlags = new Map<string, { text: string | undefined; seq: number }>();
   /**
    * The threads whose row may hold `wake_active` while no run works: all that can run in the file is a generation that asks pi-pool again
-   * (`pool-wait.ts`), or the file is opening for a due sleep and its tasks are not read yet. `statusOf` reads them as asleep.
+   * or a held delivery that reads a child's pending wakes again (`pool-wait.ts`), or the file is opening for a due sleep and its tasks are
+   * not read yet. `statusOf` reads them as asleep.
    */
-  private readonly poolWaits = new Set<string>();
+  private readonly onlyWaits = new Set<string>();
   private retrySeq = 0;
   /** This process's id in `listSince` cursors: the retrying flags live only in memory, so a cursor from another process reads every row. */
   private readonly boot = randomUUID();
@@ -419,7 +420,7 @@ export class DurableThreads {
    * `durable_threads` with a cursor: the rows that changed since the cursor's read and the ids that left the list, newest first, with the
    * cursor of this read. A cursor of another index or another process, or one ahead of this index, answers every row with `full`. A row
    * changes when the index gives it a change number (`CHANGES_SCHEMA`), its retrying flag changes (`noteRetryFlags`) or its status changes
-   * with its row unchanged (`notePoolWait`). The apps/chat
+   * with its row unchanged (`noteWaits`). The apps/chat
    * thread list read every 2 s parsed all 2,300 rows each time, 28 ms of its loop on 11-24 (p276).
    */
   listSince(cursor: string | undefined, options: { archived?: boolean } = {}): ThreadListPage {
@@ -473,22 +474,22 @@ export class DurableThreads {
   }
 
   /**
-   * A row's status. A thread in `poolWaits` reads as it does between two asks while an ask is in flight: its row holds `wake_active` for
-   * the ask, which is no run.
+   * A row's status. A thread in `onlyWaits` reads as it does between two asks while an ask or a wake read is in flight: its row holds
+   * `wake_active` for it, which is no run.
    */
   private statusOf(row: ThreadRow): ThreadStatus {
-    return row.wakeActive && this.poolWaits.has(row.id) ? (row.failed ? "failed" : "sleeping") : statusOf(row);
+    return row.wakeActive && this.onlyWaits.has(row.id) ? (row.failed ? "failed" : "sleeping") : statusOf(row);
   }
 
   /**
-   * Keeps `poolWaits` to what the file's tasks say. When that changes the status of a row that holds `wake_active`, the row itself does
+   * Keeps `onlyWaits` to what the file's tasks say. When that changes the status of a row that holds `wake_active`, the row itself does
    * not change, so the thread takes a list change number here and its watchers get the status.
    */
-  private notePoolWait(open: OpenThread): void {
-    const waits = open.live.onlyPoolWaits;
-    if (waits === this.poolWaits.has(open.id)) return;
-    if (waits) this.poolWaits.add(open.id);
-    else this.poolWaits.delete(open.id);
+  private noteWaits(open: OpenThread): void {
+    const waits = open.live.onlyWaits;
+    if (waits === this.onlyWaits.has(open.id)) return;
+    if (waits) this.onlyWaits.add(open.id);
+    else this.onlyWaits.delete(open.id);
     if (!open.wake.active) return;
     this.retryFlags.set(open.id, { text: this.retryFlags.get(open.id)?.text, seq: ++this.retrySeq });
     this.tellStatus(open);
@@ -576,7 +577,7 @@ export class DurableThreads {
     let openHarness: Harness | undefined;
     // A file that opens for a sleep that came due reads asleep until its tasks are read below: the Harness reports the due sleep as work
     // from its open on, and at a restart every thread that waits for an account would read running for as long as its open takes.
-    if (!row.wakeActive && row.wakeAt !== undefined) this.poolWaits.add(id);
+    if (!row.wakeActive && row.wakeAt !== undefined) this.onlyWaits.add(id);
     try {
       // Entry scans read a few entries per loop turn: one read of a long context held the loop 100 to 300 ms on 11-23 (chunked-scan.ts).
       const db = await openNodeSqliteDatabase(file);
@@ -637,12 +638,12 @@ export class DurableThreads {
       const commits = harness.observeCommits({ advance: publication => this.onCommit(opened, publication), end: () => {} });
       opened.stopCommits = () => commits.detach();
       this.onWake(opened, harness.wake());
-      this.notePoolWait(opened);
+      this.noteWaits(opened);
       // An archived thread's file opens for reads and for its end only; work a stopped process left in it is not run again.
       if (!this.index.get(id)?.archived) harness.resume();
       return opened;
     } catch (error) {
-      this.poolWaits.delete(id);
+      this.onlyWaits.delete(id);
       this.leases.release(real);
       throw error;
     }
@@ -859,7 +860,7 @@ export class DurableThreads {
         this.noteRetry(open, change.conversationId, change.value);
       }
     }
-    this.notePoolWait(open);
+    this.noteWaits(open);
     const runFailed = failedInputs(publication.changes);
     // Off the commit listener, which must not call Session APIs.
     if (runFailed.length) setImmediate(() => void this.reportFailure(open, runFailed));
@@ -1020,7 +1021,7 @@ export class DurableThreads {
     if (!opening) return;
     this.open.delete(id);
     this.retries.delete(id);
-    this.poolWaits.delete(id);
+    this.onlyWaits.delete(id);
     const open = await opening;
     if (open.idleTimer) clearTimeout(open.idleTimer);
     if (open.sleepTimer) clearTimeout(open.sleepTimer);
