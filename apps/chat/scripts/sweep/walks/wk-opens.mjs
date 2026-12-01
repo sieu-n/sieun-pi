@@ -17,12 +17,18 @@
 //       "window": { "width", "height", "scale" }, "start": "<route>", "phases": [ <phase> ... ] } ] }
 // A phase is { "name", "routes": [...], "laps": n, "rest": ms, "markEvery": laps, "markRest": ms } (the routes in order, n times, a
 // mark after a lap's rest and, before a mark, the mark's rest), { "name", "idle": ms, "every": ms } (marks while nothing is opened)
-// or { "name", "reload": true, "routes": [...], "gap": ms } (a reload; with routes it opens each, waits the gap and reloads while the
-// page is still busy with them) or { "name", "stale": true, "routes": [...], "gap": ms } (the page's own reload for a new build: the
-// page is told it runs an older build and its socket is closed, so the next hello makes it reload by lib/api/reload.ts). With "snap" a phase's last mark also asks the shim for its sample of live allocations, as the
+// or { "name", "reload": true, "routes": [...], "gap": ms, "before": how } (a reload; with routes it opens each, waits the gap and
+// reloads while the page is still busy with them; "before" ends the socket or, with the idbTrack hook, the IndexedDB work first) or { "name", "stale": true, "routes": [...], "gap": ms } (the page's own reload for a new build: the
+// page is told it runs an older build and its socket is closed, so the next hello makes it reload by lib/api/reload.ts) or the same
+// with "toast": true in place of "stale" (the page reads as in focus, so it holds its own reload, and the walk presses the Reload
+// button of the new-version toast). A reload phase with "by": "timer" leaves the reload to a timer of the page. With "snap" a phase's last mark also asks the shim for its sample of live allocations, as the
 // marks fresh, reloaded and done always do, and with "snap": "all" each of its marks does.
 // "hooks": { "<name>": "<function source>" } of an arm runs each function in the page before the page's own code, for counters and
 // switches; hooks.mjs beside this file holds the ones the p466 runs used.
+// A phase { "name", "timeline": [{ "t": ms, "route" }], "length": ms, "every": ms } is a day at its real times: each open at its
+// offset from the start, a mark with the shim's sample every `every` ms. An arm with "client": "live" gets the build the server
+// serves at each load, reloads itself at a release by the page's own path once its last open is "awayAfter" ms old, and marks each
+// socket open and hello.
 // The arms run side by side, each with its own browser and its own front. The front passes every call but / and /assets/* to the
 // rig's proxy, which refuses writes (allow.json), and the added script answers every call but a GET inside the page, as the
 // page-memory walk does. A label that ends in -probe only reports what the image holds.
@@ -108,20 +114,85 @@ function driver(plan) {
   // out of focus. lib/api/stale.ts finds its entry script with this selector, and with none found it says nothing.
   // A "stale" phase turns that around for one reload: the page then finds an entry script the server does not name, calls itself
   // stale at the next hello and reloads by its own path (App.svelte's stale effect, lib/api/reload.ts tryReload).
+  // With "live": true the front serves the build the server serves now, so the page's own check is left alone: a release makes it
+  // stale for real, and it reloads itself into the new build when it reads as out of focus.
   const find = Document.prototype.querySelector;
   let stale = false;
-  Document.prototype.querySelector = function (selector) {
+  if (!plan.live) Document.prototype.querySelector = function (selector) {
     if (selector !== 'script[type="module"][src]') return find.call(this, selector);
     return stale ? { getAttribute: () => "/assets/index-an-older-build.js" } : null;
   };
+  // What the socket brought, for the marks of a long run: sockets opened, hellos, events by type and their text.
+  // "heard": true counts the same on a saved build, which no release reloads.
+  const counting = plan.live || plan.heard;
+  const heard = { sockets: 0, evKB: 0 };
+  let hellos = 0;
+  let lastOpen = 0;
   const sockets = new Set();
   const Socket = window.WebSocket;
+  // "still": "css" stops every CSS animation and transition of the page, and "css+raf" also keeps requestAnimationFrame callbacks
+  // from running (each is called by a 250 ms timer in its place), for a run that asks what makes a page nobody touches draw frames.
+  if (plan.still) {
+    const style = document.createElement("style");
+    style.textContent = "*,*::before,*::after{animation:none!important;transition:none!important}";
+    const add = () => (document.head ?? document.documentElement).appendChild(style);
+    if (document.head) add(); else document.addEventListener("DOMContentLoaded", add);
+    if (plan.still === "css+raf") {
+      window.requestAnimationFrame = (callback) => setTimeout(() => callback(performance.now()), 250);
+      window.cancelAnimationFrame = (id) => clearTimeout(id);
+    }
+  }
+  // "drop": true leaves the page deaf once a load is over: the socket stays open and its pongs, hellos and answers pass, and every
+  // other frame is dropped before the page's handler runs. "peakEvery": the page's socket is closed that often and the next one names
+  // no list it holds, so the server sends the whole hello a first open gets.
+  let dropping = false;
+  let forceWhole = false;
+  const drops = (event) => {
+    if (!dropping || typeof event.data !== "string" || /^\{"type":"(pong|hello|list_part|answer)"/.test(event.data.slice(0, 30))) return false;
+    heard.dropped = (heard.dropped ?? 0) + 1;
+    return true;
+  };
   window.WebSocket = class extends Socket {
-    constructor(...args) {
-      super(...args);
+    constructor(url, ...rest) {
+      if (forceWhole) {
+        forceWhole = false;
+        const asked = new URL(url);
+        for (const key of [...new Set(asked.searchParams.keys())]) if (!["items", "sidebar", "times", "hosts"].includes(key)) asked.searchParams.delete(key);
+        url = asked;
+        heard.whole = (heard.whole ?? 0) + 1;
+      }
+      super(url, ...rest);
       sockets.add(this);
+      this.addEventListener("message", (event) => { if (typeof event.data === "string" && event.data.startsWith('{"type":"hello"')) hellos++; });
+      if (!counting) return;
+      heard.sockets++;
+      this.addEventListener("open", () => void mark("socket"));
+      this.addEventListener("message", (event) => {
+        if (typeof event.data !== "string") return;
+        const type = /^\{"type":"(\w+)"/.exec(event.data.slice(0, 40))?.[1] ?? "other";
+        heard[`ev_${type}`] = (heard[`ev_${type}`] ?? 0) + 1;
+        heard.evKB += event.data.length / 1024;
+        if (type === "hello") {
+          void mark("hello");
+          // "afterHello": a mark with the shim's sample that long after each hello, to lay beside the one before it.
+          if (plan.afterHello) setTimeout(() => void mark("after-hello", { snap: 1 }), plan.afterHello);
+        }
+      });
     }
   };
+  // The page hears a pong in place of each dropped frame, so its socket reads as alive and it sends no ping every 2 s, whose late
+  // answer made it open a new socket and take a hello (lib/api/live.svelte.ts tick, seen in run p466wk-abc).
+  const quiet = new MessageEvent("message", { data: '{"type":"pong"}' });
+  if (plan.drop) Object.defineProperty(window.WebSocket.prototype, "onmessage", {
+    configurable: true,
+    get() { return this.__wkHandler ?? null; },
+    set(handler) {
+      this.__wkHandler = handler;
+      Object.getOwnPropertyDescriptor(Socket.prototype, "onmessage").set.call(this, typeof handler === "function" ? (event) => handler.call(this, drops(event) ? quiet : event) : handler);
+    },
+  });
+  // A long run's page reads as out of focus once its last open is `awayAfter` ms old, as his is when he is away (reload.ts tryReload).
+  if (plan.live) Document.prototype.hasFocus = () => Date.now() - lastOpen < (plan.awayAfter ?? 120_000);
   const send = window.fetch;
   window.fetch = (input, init) => {
     const method = String(init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
@@ -146,9 +217,10 @@ function driver(plan) {
   const save = () => sessionStorage.setItem("wk-drive", JSON.stringify(state));
   // A hook of the plan can add its own counts to every mark (window.__wkCounts), read what it needs a wait for before one
   // (window.__wkBeforeMark) and act after one (window.__wkAfterMark).
+  const focused = Document.prototype.hasFocus;
   const mark = async (tag, extra = {}) => {
     await window.__wkBeforeMark?.(tag);
-    await send(`/__mark?${new URLSearchParams({ tag, navs: state.navs, loads: state.loads, hash: location.hash, elements: document.querySelectorAll("*").length, images: document.images.length, w: innerWidth, h: innerHeight, dpr: devicePixelRatio, ...(window.__wkCounts?.() ?? {}), ...extra })}`).then(answer => answer.text(), () => "");
+    await send(`/__mark?${new URLSearchParams({ tag, navs: state.navs, loads: state.loads, hash: location.hash, vis: document.visibilityState, focus: focused.call(document) ? 1 : 0, ...(counting ? { ...heard, evKB: Math.round(heard.evKB), build: find.call(document, 'script[type="module"][src]')?.getAttribute("src") ?? "" } : {}), elements: document.querySelectorAll("*").length, images: document.images.length, w: innerWidth, h: innerHeight, dpr: devicePixelRatio, ...(window.__wkCounts?.() ?? {}), ...extra })}`).then(answer => answer.text(), () => "");
     await window.__wkAfterMark?.(tag, extra);
   };
   const kept = () => new Promise((resolve) => {
@@ -161,6 +233,13 @@ function driver(plan) {
         count.onerror = () => resolve(-1);
       } catch { resolve(-1); }
     };
+  });
+  // What the page left with, for the next load's mark: IndexedDB connections open and transactions not ended (the idbTrack hook).
+  addEventListener("pagehide", () => {
+    const counts = window.__wkCounts?.();
+    if (counts?.idbLive === undefined) return;
+    state.left = { leftIdbOpen: counts.idbOpen, leftIdbLive: counts.idbLive };
+    save();
   });
   addEventListener("load", async () => {
     state.loads++;
@@ -175,9 +254,92 @@ function driver(plan) {
     }
     await settle(3000, 120_000);
     await sleep(plan.restAfterLoad ?? 15_000);
-    await mark(state.loads === 1 ? "fresh" : "reloaded");
+    await mark(state.loads === 1 ? "fresh" : "reloaded", state.left ?? {});
+    dropping = Boolean(plan.drop);
+    if (plan.peakEvery) {
+      state.peakT0 ??= Date.now();
+      state.peaks ??= 0;
+      save();
+      setInterval(() => {
+        if (Date.now() < state.peakT0 + (state.peaks + 1) * plan.peakEvery) return;
+        state.peaks++;
+        save();
+        forceWhole = true;
+        void mark("peak", { peaks: state.peaks });
+        for (const socket of sockets) if (socket.readyState <= 1) socket.close();
+      }, 5000);
+    }
     for (; state.phase < plan.phases.length; state.phase++, state.lap = 0, save()) {
       const phase = plan.phases[state.phase];
+      if (phase.timeline) {
+        // A day at its real times: each open at its offset from the run's start, a mark every `every` ms, until `length` ms. The
+        // clock is kept across the page's own reloads, and an open that came due while the page loaded goes at once.
+        state.t0 ??= Date.now();
+        state.at ??= 0;
+        state.nextMark ??= state.t0 + (phase.first ?? phase.every ?? 1_800_000);
+        save();
+        for (;;) {
+          const now = Date.now();
+          const due = phase.timeline[state.at];
+          const open = due ? state.t0 + due.t : Infinity;
+          const end = state.t0 + phase.length;
+          if (state.nextMark <= now) {
+            await mark(phase.name, { hours: Math.round((now - state.t0) / 36_000) / 100, opens: state.at, ...(phase.snapEvery ? ((state.marksDone = (state.marksDone ?? 0) + 1) % phase.snapEvery === 0 ? { snap: 1 } : {}) : phase.snap === false ? {} : { snap: 1 }) });
+            while (state.nextMark <= Date.now()) state.nextMark += phase.every ?? 1_800_000;
+            save();
+          } else if (open <= now) {
+            location.hash = `/${due.route}`;
+            state.navs++;
+            state.at++;
+            lastOpen = now;
+            save();
+            await sleep(300);
+          } else if (end <= now) break;
+          else await sleep(Math.min(5000, Math.min(open, state.nextMark, end) - now));
+        }
+        continue;
+      }
+      if (phase.toast) {
+        // The Reload button of the new-version toast (App.svelte's stale effect), which he can press at any moment: the page is told it
+        // is stale while it reads as in focus, so its own reload holds off, and the walk presses the button when the toast shows.
+        for (const route of phase.routes ?? []) {
+          location.hash = `/${route}`;
+          state.navs++;
+          await sleep(phase.gap ?? 300);
+        }
+        state.phase++;
+        state.left = undefined;
+        save();
+        stale = true;
+        Document.prototype.hasFocus = () => true;
+        for (const socket of sockets) socket.close();
+        for (let from = Date.now(); Date.now() - from < (phase.wait ?? 60_000);) {
+          const button = [...document.querySelectorAll("button")].find(one => one.textContent.trim() === "Reload");
+          if (button) {
+            await sleep(phase.hold ?? 0);
+            // "txns": that many chat.pages writes of the walk's own are begun in the same task as the click, so they are not ended
+            // when the page goes, as a kept page's write can be when he presses Reload. "end": "abort" aborts them and closes the
+            // connection first.
+            const db = phase.txns ? await new Promise((resolve) => { const open = indexedDB.open("chat.pages"); open.onsuccess = () => resolve(open.result); open.onerror = () => resolve(null); }) : null;
+            const begun = [];
+            for (let i = 0; db && i < phase.txns; i++) {
+              const tx = db.transaction("pages", "readwrite");
+              for (const part of [0, 1]) tx.objectStore("pages").put({ cache: "wk-walk", key: `${i}.${part}`, value: "x".repeat(10_000) });
+              begun.push(tx);
+            }
+            if (phase.end === "abort") {
+              for (const tx of begun) tx.abort();
+              db?.close();
+            }
+            button.click();
+            return;
+          }
+          await sleep(100);
+        }
+        await mark("no-toast");
+        location.reload();
+        return;
+      }
       if (phase.stale) {
         // The page's own reload for a new build. It reloads when it is hidden or out of focus and nothing holds it (reload.ts), so
         // the page reads as out of focus here, and a closed socket brings the hello whose `me` the stale check reads.
@@ -205,8 +367,36 @@ function driver(plan) {
           await sleep(phase.gap ?? 300);
         }
         state.phase++;
+        // "before" names what the page ends first: its socket ("socket"), or what the idbTrack hook does with IndexedDB. The hook's
+        // count of connections and of transactions not ended at that moment rides on the next load's mark.
+        const left = await window.__wkBeforeReload?.(["close", "abort", "wait"].includes(phase.before) ? phase.before : "count");
+        if (phase.before === "socket") for (const socket of sockets) socket.close();
+        if (phase.before === "rehello") {
+          // The socket is closed and the reload waits for the page's next hello and 2 s more, as the page's own stale path has it.
+          const had = hellos;
+          for (const socket of sockets) socket.close();
+          for (let from = Date.now(); hellos === had && Date.now() - from < 60_000;) await sleep(100);
+          await sleep(2000);
+        }
+        if (phase.before === "nobeacon") {
+          // The page's last batch of timings goes nowhere: no beacon and no keepalive call at pagehide.
+          navigator.sendBeacon = () => true;
+          const plain = window.fetch;
+          window.fetch = (input, init) => (init?.keepalive ? new Promise(() => {}) : plain(input, init));
+        }
+        state.left = left ? { leftIdbOpen: left.idbOpen, leftIdbLive: left.idbLive } : undefined;
         save();
-        location.reload();
+        // "by": "timer" leaves the reload to a timer of the page and ends this function first, so nothing of the walk is running
+        // when the page goes.
+        // "click": a click on a button of the walk's own. "away": the page goes to another document that comes back, as the Mac
+        // app's Reload does (apps/desktop main.rs navigates to its start page).
+        if (phase.by === "timer") setTimeout(() => location.reload(), phase.after ?? 300);
+        else if (phase.by === "click") {
+          const button = document.body.appendChild(document.createElement("button"));
+          button.addEventListener("click", () => location.reload());
+          button.click();
+        } else if (phase.by === "away") location.href = `/__start${location.hash}`;
+        else location.reload();
         return;
       }
       if (phase.idle) {
@@ -311,11 +501,14 @@ class Arm {
   }
 
   startFront() {
+    // "client": "live" serves the build the chat server serves at each load, with the driver added, so a release reaches the page.
     const root = join(this.data, "clients", this.spec.client);
-    const index = readFileSync(join(root, "index.html"), "utf8");
-    const plan = { phases: this.spec.phases, hooks: this.spec.hooks, restAfterLoad: this.spec.restAfterLoad };
-    const page = index.replace("<head>", `<head><script>(${driver.toString()})(${JSON.stringify(plan).replace(/</g, "\\u003c")})</script>`);
-    if (page === index) throw new Error(`${root}/index.html has no <head>`);
+    const index = this.spec.client === "live" ? "" : readFileSync(join(root, "index.html"), "utf8");
+    const live = this.spec.client === "live";
+    const plan = { phases: this.spec.phases, hooks: this.spec.hooks, restAfterLoad: this.spec.restAfterLoad, live, awayAfter: this.spec.awayAfter, afterHello: this.spec.afterHello, drop: this.spec.drop, peakEvery: this.spec.peakEvery, still: this.spec.still, heard: this.spec.heard };
+    const withDriver = html => html.replace("<head>", `<head><script>(${driver.toString()})(${JSON.stringify(plan).replace(/</g, "\\u003c")})</script>`);
+    const page = live ? "" : withDriver(index);
+    if (!live && page === index) throw new Error(`${root}/index.html has no <head>`);
     const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json", ".woff": "font/woff", ".woff2": "font/woff2" };
     const agent = new https.Agent({ keepAlive: true, maxSockets: Infinity, rejectUnauthorized: false });
     const target = new URL(this.upstream);
@@ -326,7 +519,25 @@ class Arm {
         this.onMark(Object.fromEntries(url.searchParams)).catch(error => this.errors.push(`mark: ${String(error).slice(0, 160)}`)).then(() => { res.writeHead(200, { "cache-control": "no-store", "content-type": "text/plain" }); res.end("ok"); });
         return;
       }
-      if (req.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/assets/"))) {
+      if (url.pathname === "/__start") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+        res.end('<!doctype html><title>start</title><script>setTimeout(() => location.replace("/" + location.hash), 300)</script>');
+        return;
+      }
+      if (live && req.method === "GET" && url.pathname === "/") {
+        const up = https.request({ host: target.hostname, port: target.port, method: "GET", path: "/", headers: { host: target.host, "accept-encoding": "identity" }, agent }, (answer) => {
+          const parts = [];
+          answer.on("data", part => parts.push(part));
+          answer.on("end", () => {
+            res.writeHead(answer.statusCode, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
+            res.end(withDriver(Buffer.concat(parts).toString("utf8")));
+          });
+        });
+        up.on("error", (error) => { res.writeHead(502); res.end(String(error)); });
+        up.end();
+        return;
+      }
+      if (!live && req.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/assets/"))) {
         const file = normalize(join(root, url.pathname === "/" ? "index.html" : url.pathname));
         let body;
         try { if (url.pathname === "/") body = Buffer.from(page); else if (file.startsWith(root + sep)) body = readFileSync(file); } catch { /* the folder has no such file */ }
