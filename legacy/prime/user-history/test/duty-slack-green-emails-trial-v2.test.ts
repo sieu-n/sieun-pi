@@ -23,6 +23,7 @@ test("every v2 trial subject maps to a trial template", () => {
   assert.equal(templateOf("Your 7 free days of Slack Green are still waiting"), "trial_after_d3");
   assert.equal(templateOf("Your Slack Green schedule is still off for Acme"), "trial_after_d3");
   assert.equal(templateOf("Add a card now to get 7 more trial days"), "trial_day1_card");
+  assert.equal(templateOf("Your card payment for Slack Green failed."), "payment_failed");
 });
 
 test("the ja and ko copies from slack-green #657 map to their templates, and the never-connected ones count as wrong after a connect", () => {

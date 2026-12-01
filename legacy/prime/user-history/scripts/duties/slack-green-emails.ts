@@ -42,7 +42,8 @@ export const NUDGE_CAP = 2;
 export const TOKEN_EMAIL_REMOVED_AT = Date.parse("2026-10-14T01:22:18Z");
 
 export type Template = "connect_reminder" | "setup_link" | "token_expired" | "trial_d7" | "trial_d2" | "trial_last_day" | "trial_d0" |
-  "trial_charge" | "trial_idle" | "trial_after_d3" | "trial_day1_card" | "trial_followup" | "signup_confirm" | "password_reset" | "other";
+  "trial_charge" | "trial_idle" | "trial_after_d3" | "trial_day1_card" | "trial_followup" | "signup_confirm" | "password_reset" |
+  "payment_failed" | "other";
 /**
  * Subjects as sent today: the connect reminder from PR #225, the setup link from the onboarding route, the rest from the Resend log.
  * PR #285 gave the setup link a subject naming the saved workspace and hours, and added SETUP_EMAIL_PERSONAL_COPY subjects that the setup link
@@ -91,6 +92,9 @@ const SUBJECTS: [Template, RegExp][] = [
   ["trial_last_day", /^トライアルの残りは1日未満、Slackはまだ接続されていません$|^체험 기간이 하루 미만 남았는데 Slack이 아직 연결되지 않았습니다$/],
   ["trial_d0", /^Slackに接続する前にSlack Greenのトライアルが終了しました$|^Slack을 연결하기 전에 Slack Green 체험이 끝났습니다$/],
   ["trial_d0", /^今月はSlack Green Proが.+$|^이번 달 Slack Green Pro를 .+에$/],
+  // PR #667 (v1.16.501, 2026-11-29): once per failed renewal invoice to a Pro customer whose subscription went past_due
+  // (packages/frontend/src/lib/payment-failed.ts). Not marketing: it ignores the opt-out. On 12-01 both real sends went to past_due Pro users.
+  ["payment_failed", /^Your card payment for Slack Green failed\.$/],
   ["signup_confirm", /^Confirm Your Signup$/],
   ["password_reset", /^Reset Your Password$/],
 ];
