@@ -3,7 +3,7 @@
 // "Checks linked sites, sibling accounts and a web search. Up to 30 s." under its input. The fixtures are that page's reads of 11-29.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classify, EXTRACT, POINTER_REST, railPages, sloppyOutput, visitCode, type PageRead, type Rgba, type TextRead } from "../scripts/duties/portal-sloppy-ui.ts";
+import { classify, EXTRACT, POINTER_REST, RUN_PAGES, railPages, sloppyOutput, visitCode, type PageRead, type Rgba, type TextRead } from "../scripts/duties/portal-sloppy-ui.ts";
 
 const INK: Rgba = [17, 17, 20, 1];
 const MUTED: Rgba = [107, 107, 117, 1];
@@ -179,4 +179,16 @@ test("the pointer leaves the run button's spot before each read, so a list row's
     assert.ok(rest > code.lastIndexOf("button.click"), "the pointer moves after the run button's click");
     assert.ok(rest < code.indexOf(EXTRACT), "the pointer moves before the page is read");
   }
+});
+
+test("the shared EmptyScreen card and a terminal replay's code give no spot; an error line with its code is still read (12-02 run)", () => {
+  assert.match(EXTRACT, /!el\.closest\('\[data-card\], \[data-empty-screen\]/, "the no-usage view's section card is the shared one");
+  assert.match(EXTRACT, /const CODE = '[^']*\[data-code-block\]/, "a terminal body marked data-code-block reads as code");
+  assert.doesNotMatch(EXTRACT, /\[data-code\]/, "data-code on a refusal line names its error code, so that line is read");
+});
+
+test("a run page behind its no-usage view presses the view's action before it fills the form (Email finder, 12-02 run)", () => {
+  const finder = RUN_PAGES.find(spec => spec.page === "/playground/email-finder")!;
+  const code = visitCode("https://x", finder.page, "/tmp/s.png", finder);
+  assert.ok(code.indexOf("opener.click") > 0 && code.indexOf("opener.click") < code.indexOf("input.fill"), "the form opens before the fill");
 });

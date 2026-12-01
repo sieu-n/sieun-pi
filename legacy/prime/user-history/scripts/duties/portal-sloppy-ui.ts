@@ -219,10 +219,12 @@ export function railPages(railTs: string, catalogTs: string): string[] {
   return [...new Set(["/dashboard", ...hrefs, ...explorer ? [explorer] : [], ...queries, ...platforms])].filter(page => !NOT_WALKED.includes(page));
 }
 
-/** A run page: the input to fill and the button to press. The DM page is never pressed, because a press there can send a DM. */
-export interface RunSpec { page: string; fill?: string; label?: RegExp; button: RegExp }
+/** A run page: the input to fill and the button to press. The DM page is never pressed, because a press there can send a DM.
+ *  `open` is the no-usage view's action that opens the form: until its first run the Email finder shows the shared EmptyScreen,
+ *  whose replay has no real input, and the 12-01 run failed to fill it ("Element is not an <input>"). */
+export interface RunSpec { page: string; fill?: string; label?: RegExp; button: RegExp; open?: RegExp }
 export const RUN_PAGES: readonly RunSpec[] = [
-  { page: "/playground/email-finder", label: /handle/i, fill: "mrbeast", button: /^Find emails/ },
+  { page: "/playground/email-finder", open: /^Find an email$/, label: /handle/i, fill: "mrbeast", button: /^Find emails/ },
   { page: "/dashboard/explorer?platform=instagram", label: /handle or profile link/i, fill: "natgeo", button: /^Run\b/ },
 ];
 export const FAILED_CALL: RunSpec = { page: "/dashboard/explorer?platform=instagram", label: /handle or profile link/i, fill: "zz_no_such_account_4417", button: /^Run\b/ };
@@ -264,7 +266,7 @@ export function sloppyLights(visits: readonly Visit[], sourceErrors: readonly st
 /** Runs in the page: every visible element of <main> outside the rail, Clerk, Scalar and code, as a PageRead without url and status. */
 export const EXTRACT = `() => {
   const SKIP = 'nav, aside, [data-rail], [class*="cl-"], .scalar-app, .scalar-api-reference, .light-mode .references-layout, script, style, noscript, svg, [aria-hidden="true"], .sr-only';
-  const CODE = 'pre, code, textarea, input, select, kbd, .cm-editor, [data-code], [contenteditable="true"]';
+  const CODE = 'pre, code, textarea, input, select, kbd, .cm-editor, [data-code-block], [contenteditable="true"]';
   const UNDER = 'input:not([type=hidden]), textarea, select, h1, h2, h3, [role=heading], [data-card-head]';
   const SHARED = '.btn, [aria-pressed], [role=tab], [role=switch], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=radio], [role=checkbox], [role=combobox], [data-menu-row], .split, [data-ui-text-input], [data-ui-inline-field], [data-ui-select], [role=tablist], [role=menu], [role=listbox]';
   const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
@@ -297,7 +299,7 @@ export const EXTRACT = `() => {
       const fill = bg[3] > 0.04, edge = bw >= 1 && border[3] > 0.04;
       out.buttons.push({ text: text(el).slice(0, 80), cls: String(el.className).slice(0, 200), look: fill || edge, shared: !!(el.closest(SHARED) || /text-accent underline-offset-2/.test(String(el.className))) });
     }
-    if (el.matches('div, section, article, li, form') && !el.matches('[data-card]') && !el.closest('[data-card], [role=dialog], [role=tablist], table') && !inCode) {
+    if (el.matches('div, section, article, li, form') && !el.matches('[data-card]') && !el.closest('[data-card], [data-empty-screen], [role=dialog], [role=tablist], table') && !inCode) {
       const r = el.getBoundingClientRect();
       const sides = ['Top', 'Right', 'Bottom', 'Left'].every((side) => parseFloat(s['border' + side + 'Width']) >= 1) && border[3] > 0.04;
       const radius = parseFloat(s.borderTopLeftRadius) || 0, pad = (parseFloat(s.paddingTop) || 0) + (parseFloat(s.paddingLeft) || 0);
@@ -382,6 +384,8 @@ if (!(response && response.status() >= 400) && !(await pageReady(p))) throw new 
 await sleep(1500);
 ${run ? `
 const main = p.locator("main");
+${run.open ? `const opener = main.getByRole("button", { name: ${run.open.toString()} }).first();
+if (await opener.count()) { await opener.click({ timeout: 8000 }); await sleep(600); }` : ""}
 ${run.fill ? `const input = ${run.label ? `p.getByLabel(${run.label.toString()})` : `main.locator('input[type="text"], input[type="search"], input:not([type]), textarea')`}.first();
 await input.fill(${JSON.stringify(run.fill)}, { timeout: 10000 });
 await sleep(400);` : ""}
@@ -401,8 +405,10 @@ await p.setViewportSize({ width: 1280, height: 800 }).catch(() => {});
 console.log(JSON.stringify({ url: p.url(), status: response ? response.status() : undefined, ...read }));`;
 }
 
-/** Revoke every key on the keys page through its own confirm line; prints how many it revoked. */
-function revokeKeysCode(base: string): string {
+/** Revoke every key of the org; prints how many it revoked. Until the org's first charged call the keys page is the no-usage view
+ *  with no key rows (apps/api-portal/src/routes/(portal)/dashboard/keys/+page.svelte), and a failed call is free, so the 12-01 run
+ *  found no Revoke button. The walk then revokes through the same Convex mutation the page's Revoke key calls, as the signed-in user. */
+function revokeKeysCode(base: string, convexUrl: string): string {
   return `
 const p = globalThis.sloppyTab;
 await p.goto(${JSON.stringify(base + KEYS_PAGE)}, { waitUntil: "load", timeout: 60000 });
@@ -416,7 +422,28 @@ for (let i = 0; i < 5; i++) {
   await sleep(2500);
   revoked++;
 }
+if (!revoked) {
+  const token = await p.evaluate(() => window.Clerk.session.getToken({ template: "convex" }));
+  if (!token) throw new Error("Clerk gave no convex token");
+  const call = async (kind, path, args) => {
+    const response = await fetch(${JSON.stringify(convexUrl)} + "/api/" + kind, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + token }, body: JSON.stringify({ path, args, format: "json" }) });
+    const body = await response.json();
+    if (body.status !== "success") throw new Error(path + " answered " + response.status + " " + (body.errorMessage || "").slice(0, 120));
+    return body.value;
+  };
+  for (const key of (await call("query", "apiPortal/keys:list", {})).filter((key) => key.status === "active")) {
+    await call("mutation", "apiPortal/keys:revoke", { keyId: key._id });
+    revoked++;
+  }
+}
 console.log(JSON.stringify({ revoked }));`;
+}
+
+/** The Convex URL the portal at base talks to: staging's deployment, or the dev portal's own /__convex proxy (apps/api-portal/src/lib/convex-url.ts). */
+async function convexCloud(base: string): Promise<string> {
+  if (!new URL(base).hostname.startsWith("staging")) return `${base}/__convex`;
+  const file = JSON.parse(await readFile(join(REPO, "apps/specs/envs/staging.json"), "utf8")) as { urls: { convexCloud: string } };
+  return file.urls.convexCloud;
 }
 
 const signOutCode = `
@@ -537,7 +564,7 @@ export async function walk(base: string, now: number): Promise<{ visits: Visit[]
     await visit(FAILED_CALL.page, "failed_call", FAILED_CALL);
     for (const page of HISTORY_PAGES) if (pages.includes(page)) await visit(page, "after_failed_call");
     try {
-      const { revoked } = lastJson<{ revoked: number }>(await browser.run(revokeKeysCode(base), 90_000));
+      const { revoked } = lastJson<{ revoked: number }>(await browser.run(revokeKeysCode(base, await convexCloud(base)), 90_000));
       if (!revoked) sourceErrors.push("the keys page showed no key to revoke, so the no_key state is the empty org's");
     } catch (error) { sourceErrors.push(`revoking the key failed: ${errorText(error)}`); }
     await visit(KEYS_PAGE, "no_key");
