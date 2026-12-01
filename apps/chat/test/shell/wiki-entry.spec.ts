@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 /**
  * The wiki is one click away and Cmd K finds its pages: the Messages sidebar's Wiki row opens the Wiki view with the favorites and the pages
- * updated last, its field finds a page by title, a row opens the page in the viewer, and Cmd K lists a page whose title is typed above the
+ * updated last, its field finds a page by title, a row opens the page in the viewer, and Cmd K lists a page whose title is typed under the
  * messages. GET /api/pages and the wiki frame are stubbed, so the spec reads no live wiki.
  */
 const IDEAL = "agents/agent-factory/jobs/2026/11/20/1139-slack-style-replies/ideal-replies.html";
@@ -49,7 +49,7 @@ test("the Wiki view's field finds a page by its title, keeps the words in the ad
   await expect(view.getByRole("button", { name: "Open wiki home" })).toBeVisible();
 });
 
-test("Cmd K lists a page whose title is typed above the messages, and Enter on it opens the page", async ({ page }) => {
+test("Cmd K lists a page whose title is typed under the messages, and Enter on it opens the page", async ({ page }) => {
   await stub(page);
   await page.goto("/#/c/ch_general");
   // main.ts mounts the app, and with it the window's Cmd K listener, only after restorePages, which can end after the load event.
@@ -61,7 +61,8 @@ test("Cmd K lists a page whose title is typed above the messages, and Enter on i
   await expect(pages.getByRole("option")).toHaveCount(2);
   await expect(pages.getByRole("option").first()).toContainText(TITLE);
   const groups = await dialog.locator("[data-group]").evaluateAll(nodes => nodes.map(n => n.getAttribute("data-group")));
-  expect(groups.indexOf("Pages")).toBeLessThan(groups.indexOf("Messages"));
+  // The Pages group sits under the messages, so its later answer moves no message row (dddf1d61c, p488).
+  expect(groups.indexOf("Pages")).toBeGreaterThan(groups.indexOf("Messages"));
   await pages.getByRole("option").first().hover();
   await page.keyboard.press("Enter");
   await expect(dialog).toBeHidden();
