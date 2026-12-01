@@ -604,7 +604,16 @@ const EMPTY_PAGE = `<!doctype html><meta charset="utf-8"><body style="margin:0;f
 async function frames(ctx, { webkit, out, label, room, nav, busy, jobs, loadAvg, web, save }) {
   // -frameswhy: which part of the aged page makes WebKit repaint so much per key and per scroll frame, with each case's paint rects.
   const why = /-frameswhy/.test(label);
-  const cases = why ? [
+  // -framessidebar: whether the sidebar costs a key its frame under the busy replay (p495, the strip from the sidebar's bottom), 6 busy
+  // rounds a case. The -again copies run the same page twice, so the gap between two copies shows the spread at the same seconds.
+  const sidebarRun = /-framessidebar/.test(label);
+  const cases = sidebarRun ? [
+    { name: "aged", scale: 2 },
+    { name: "aged-hidden-sidebar", scale: 2, css: '[data-testid="sidebar"]{display:none!important}' },
+    { name: "aged-again", scale: 2 },
+    { name: "aged-sidebar-no-animation", scale: 2, css: '[data-testid="sidebar"] *{animation:none!important;transition:none!important}' },
+    { name: "aged-sidebar-no-animation-again", scale: 2, css: '[data-testid="sidebar"] *{animation:none!important;transition:none!important}' },
+  ] : why ? [
     { name: "aged", scale: 2 },
     { name: "aged-no-backdrop", scale: 2, css: "*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}" },
     { name: "aged-no-sticky", scale: 2, css: '[data-testid="timeline"] .day{position:static!important}' },
@@ -658,7 +667,7 @@ async function frames(ctx, { webkit, out, label, room, nav, busy, jobs, loadAvg,
       // WebKit's Timeline gives each Paint record with the quad it painted, in CSS px.
       const painted = [];
       let phase = "before";
-      if (why && !one.empty) {
+      if ((why || sidebarRun) && !one.empty) {
         const impl = page._connection.toImpl(page);
         const wk = (impl.delegate ?? impl._delegate)._session;
         const walk = (record, at) => {
@@ -686,6 +695,11 @@ async function frames(ctx, { webkit, out, label, room, nav, busy, jobs, loadAvg,
           (result.rounds ??= []).push(scored);
         }
         phase = "after";
+        writeFileSync(join(out, `typing-scroll-paints-${one.name}.json`), JSON.stringify(painted));
+        delete result.paintPhases;
+      } else if (sidebarRun) {
+        phase = "busy";
+        result.rounds = await measureLoad(page, "busy", { busy, jobs, rounds: Number(process.env.WALK_FRAMES_ROUNDS ?? 6), onRound: (raw, _scored, n) => writeFileSync(join(out, `typing-scroll-frames-${one.name}.jsonl`), JSON.stringify({ load: `busy${n}`, ...raw }) + "\n", { flag: "a" }) });
         writeFileSync(join(out, `typing-scroll-paints-${one.name}.json`), JSON.stringify(painted));
         delete result.paintPhases;
       } else result.rounds = await measureLoad(page, "busy", { busy, jobs, rounds, onRound: raw => writeFileSync(join(out, `typing-scroll-frames-${one.name}.jsonl`), JSON.stringify(raw) + "\n", { flag: "a" }) });
