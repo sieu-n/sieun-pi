@@ -132,11 +132,13 @@ describe("RelayHost", () => {
       assert.equal(first.lastPongAt !== undefined && first.lastPongAt <= since, true);
       await first.close();
       await drained();
-      assert.equal(JSON.parse(readFileSync(join(dir, "relay", "quiet.json"), "utf8")).lastContactAt, since);
+      const saved = JSON.parse(readFileSync(join(dir, "relay", "quiet.json"), "utf8")) as { lastContactAt: number; away?: true };
+      assert.deepEqual({ lastContactAt: saved.lastContactAt, away: saved.away }, { lastContactAt: since, away: true }, "the file says the link read away, which the next start reads (`wasUpWithin`)");
       const second = new RelayHost({ box: "quiet", url: quiet.url, token: TOKEN, dataDir: dir, redialWait: fast });
       second.start();
       await new Promise(resolve => setTimeout(resolve, 150));
       assert.deepEqual(second.state(), { state: "away", since }, "a restarted server reads the box as away since its last contact, not since its own start");
+      assert.equal(second.wasUpWithin(3_600_000), false, "a restarted server does not presume the box up");
       await assert.rejects(second.threads(), (error: unknown) => error instanceof HostAway && error.since === since);
       assert.match((await second.ping() as { error: string }).error, new RegExp(`offline since ${new Date(since).toISOString()}`));
       await second.close();

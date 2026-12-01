@@ -131,7 +131,8 @@ const TURN_WAITS_CACHE = "turn-waits";
 /** How long a call through this box's own relay waits for its first hello after a start, PiHost's wait for a pi-host restart (RESTART_WAIT_MS in host/pi-host.ts). */
 const OWN_RELAY_WAIT_MS = 30_000;
 /**
- * How recent another box's last answer must be for a start to read its link up until its relay's first hello (relay-host.ts `presumeUp`).
+ * How recent another box's last answer must be for a start to read its link up until its relay's first hello (relay-host.ts `presumeUp`),
+ * when the server before read the link up as it stopped (`wasUpWithin`).
  * A box that is up saves its last answer once a minute (relay-host.ts CONTACT_SAVE_MS) and the old server saves it again as it stops, so a
  * box that was up at the hand-over answered within this. Before, the Mac's link read away from the start until its hello, and the next
  * server's first hellos sent every job of the Mac's agents away: 52 jobs buckets at each of two releases on 12-01 at 14:03Z and 14:15Z,
@@ -585,7 +586,7 @@ export class App {
     // thread list still waits for its first list read, which waits for the hello.
     const own = this.routing?.relays().find(relay => relay.name === this.config.box);
     own?.holdCalls(OWN_RELAY_WAIT_MS);
-    for (const relay of this.routing?.relays() ?? []) if (relay !== own && relay.answeredWithin(RECENT_CONTACT_MS)) relay.presumeUp(PRESUME_UP_MS);
+    for (const relay of this.routing?.relays() ?? []) if (relay !== own && relay.wasUpWithin(RECENT_CONTACT_MS)) relay.presumeUp(PRESUME_UP_MS);
     for (const relay of this.routing?.relays() ?? []) relay.start();
     const relayed = performance.now();
     await this.threads.start(this.config.fixture ? 1000 : 2000);

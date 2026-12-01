@@ -45,8 +45,11 @@ const CONTACT_SAVE_MS = 60_000;
 
 /** `since` is when the link came up, or for an away link the last time the box answered, kept across restarts in `relay/<box>.json`. */
 export type LinkState = { state: "up" | "away"; since: number };
-/** What `relay/<box>.json` keeps: the feed cursor and the last time the box answered. */
-type Saved = { feedAfter: number; lastContactAt?: number };
+/**
+ * What `relay/<box>.json` keeps: the feed cursor, the last time the box answered, and `away` while the server that saved it reads the link
+ * away, which the next server reads as it starts (`wasUpWithin`).
+ */
+type Saved = { feedAfter: number; lastContactAt?: number; away?: true };
 /** A shell check's result on the box, legacy wakes.ts `CheckResult` with the exit code the relay adds. */
 export interface BoxCheck { ok: boolean; output: string; code?: number | null }
 /** A file on the box, as the relay's `file_get` reads it. */
@@ -230,9 +233,16 @@ export class RelayHost implements Host {
     this.holdTimer.unref?.();
   }
 
-  /** Whether the box answered in the last `ms`, to this process or, by the contact it saved, to the server before it. */
-  answeredWithin(ms: number): boolean {
-    const at = this.contactAt ?? this.load().lastContactAt;
+  /**
+   * Whether the box answered in the last `ms` with its link up, to this process or, by what it saved, to the server before it. A Mac whose
+   * link came up for 30 s and dropped at 20:07:42Z on 12-01 had answered 40 s before the 20:07:52Z start, and the new server read it up for
+   * `presumeUp`'s 15 s while the old one had read it away: the hellos of those 15 s sent 50 to 65 jobs buckets, 0.73 to 1.16 MB, to each of
+   * 57 reconnecting pages (journal, app.ts `helloNote`).
+   */
+  wasUpWithin(ms: number): boolean {
+    const saved = this.load();
+    if (this.contactAt === undefined && saved.away) return false;
+    const at = this.contactAt ?? saved.lastContactAt;
     return at !== undefined && Date.now() - at <= ms;
   }
 
@@ -308,7 +318,7 @@ export class RelayHost implements Host {
 
   private load(): Saved {
     if (this.saved) return this.saved;
-    let value: { feedAfter?: unknown; lastContactAt?: unknown } | undefined;
+    let value: { feedAfter?: unknown; lastContactAt?: unknown; away?: unknown } | undefined;
     if (this.kept) value = this.kept.read(this.cursorName) as typeof value;
     else {
       try {
@@ -318,7 +328,7 @@ export class RelayHost implements Host {
       }
     }
     const contact = Number(value?.lastContactAt);
-    return (this.saved = { feedAfter: Number(value?.feedAfter) || 0, ...(contact > 0 ? { lastContactAt: contact } : {}) });
+    return (this.saved = { feedAfter: Number(value?.feedAfter) || 0, ...(contact > 0 ? { lastContactAt: contact } : {}), ...(value?.away === true ? { away: true as const } : {}) });
   }
 
   private save(next: Partial<Saved>): void {
@@ -373,7 +383,7 @@ export class RelayHost implements Host {
   private setLink(state: LinkState["state"]): void {
     if (this.link.state === state) return;
     // An away link reads as away since the box last answered, which a sleeping Mac's dropped link learns up to two pings later.
-    if (state === "away" && this.contactAt) this.save({ lastContactAt: this.contactAt });
+    this.save({ ...(state === "away" && this.contactAt ? { lastContactAt: this.contactAt } : {}), away: state === "away" ? true : undefined });
     this.link = { state, since: state === "away" ? this.contactAt ?? this.state().since : Date.now() };
     this.log(`relay ${this.name}: link ${state}`);
     for (const listener of this.listeners) {
