@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import type { Verdict } from "./guard.ts";
 import { SHELLS, effective, lex, shellScript, stripHeredocs } from "./shell.ts";
 
-// sieun-pi has one contributor, so its local checkout is ground truth (owner, 2026-10-09).
-// Rewriting commits that no remote branch holds needs no ask; history on a remote is never rewritten.
+// Several sessions share the sieun-pi checkout, and AGENTS.md sends every commit through a private index.
+// The code blocks only a rewrite of commits a remote branch holds, a force push and `reset --hard`.
 // The rule follows the target checkout, so it applies whatever the session cwd is.
 const SOURCE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const ORIGIN = /[/:]sieu-n\/sieun-pi(?:\.git)?\/?$/;
@@ -16,9 +16,9 @@ const REBASE_VALUE_OPTS = new Set(["--onto", "-s", "--strategy", "-X", "--strate
 
 const PREFIX = "global-rules sieun-pi guard:";
 export const SIEUN_PI_TAIL =
-	"sieun-pi has one contributor, so its local checkout is ground truth: rebase and amend are fine while " +
-	"no remote branch holds the commits they rewrite. History already on a remote is never rewritten, and " +
-	"`git reset --hard` would drop uncommitted work in the checkout.";
+	"Several sessions share the sieun-pi checkout, so commit through a private index on origin/main and push " +
+	"that commit to main. Never rebase or amend in this checkout, and `git reset --hard` would drop their " +
+	"uncommitted work. sieun-pi AGENTS.md has the steps.";
 
 /** The shell expands `~` and `$HOME` before git sees the path; resolve() does not. */
 const expandHome = (p: string) => p.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir());

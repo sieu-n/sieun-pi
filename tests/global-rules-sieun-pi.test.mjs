@@ -106,7 +106,7 @@ for (const [command, reason] of blocked) {
       assert.equal(result?.block, true);
       assert.match(result.reason, reason);
       assert.match(result.reason, /^global-rules sieun-pi guard: /);
-      assert.match(result.reason, /local checkout is ground truth/);
+      assert.match(result.reason, /commit through a private index/);
     });
   }
 }
