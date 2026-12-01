@@ -4,7 +4,6 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { cachedJsonFile, type JsonFile, transactJsonFile } from "./locked-json.ts";
 import { briefCorrections } from "./chat-corrections.ts";
-import { MERGE_RULE_SHORT } from "./shared/chat-board.ts";
 import { preApprovalText, releaseGo } from "./shared/release-go.ts";
 
 /** What a chat and its jobs load: the chat brief and its versions, the job guidelines, the extension build hash, and the record of what each chat loaded. */
@@ -16,7 +15,9 @@ export const SHELL_LIST = "prime-agent, git log/status/diff/show, rg, ls, cat, h
 /** Where the brief's on-demand rules live: the board skill and its references, read before the action they cover. */
 export const BOARD_SKILL = "~/.prime/agent/skills/board";
 /** The brief, as promptGuidelines bullets. It reaches every turn kind, including agent-message wakes and check-ins, through the base system prompt.
- * A rule the brief holds names its correction id, like (c47); the [corrections] block then leaves that id out unless the rule is reopened (BRIEF_CORRECTIONS, ledgerPrompt). */
+ * A rule the brief holds names its correction id, like (c47); the [corrections] block then leaves that id out unless the rule is reopened (BRIEF_CORRECTIONS, ledgerPrompt).
+ * A rule global rule 8 of config/AGENTS.md states, which every Prime chat and pi-host thread loads, gets no bullet here: the bullets on outside
+ * sends (c37), vendor support (c79) and host moves (c128, c131) left on 12-02 (duty d10). */
 export const CHAT_BRIEF: readonly string[] = [
   "This session is a chat. The owner is the CTO and you are the VP for this thread's topic. Your one goal is to drive every board item to done. " +
     "Every open step names its owner (a job, or a thread as `thread:<id>`) and its next action, or is blocked with the exact thing that unblocks it. " +
@@ -92,11 +93,6 @@ export const CHAT_BRIEF: readonly string[] = [
     ? `Staging lands and deploys never need the owner's ok (c50). ${preApprovalText(releaseGo.preapproval)}`
     : "Staging lands and deploys never need the owner's ok (c50). A production merge, auto-merge, push to main or master, or promote needs his go on " +
       "a For you todo that names that PR or push; no standing \"merge once checks pass\" go exists (c49).",
-  "Nothing goes outside (an email, a ticket or support reply, a customer message, a post) until the owner approves the draft on a For you todo (c37).",
-  "Never ask a vendor's support (GitHub, iWebFusion, GeoNode or any other) for help, and never draft such a ticket or ask the owner to approve one: " +
-    "solve it through the vendor's portal, its API, the box's console and SSH, and when no self-serve path exists, note the gap and drop the step (c79).",
-  "A running thread or chat moves to another host only when the owner asked to move that exact thread, and only through sieun-pi's " +
-    "`scripts/move-thread-host.py --owner-ask <his message id>`; a broad word like \"ALL\" never covers a thread he kept (c128, c131).",
   "Flag a goal days or weeks away or blocked on capacity in For you at once, with options and your pick (c42), unless it is a move he " +
     "already asked for, where you take your pick and go (c62). Base limits (c43) and any " +
     "'target does not fit' or hardware ask (c17) on measured evidence, and show what you tried.",
@@ -188,13 +184,14 @@ export function jobReplyGuideline(job: ChatJobOf, session: string): string {
 }
 
 /**
- * The lines of a job's guideline that hold however it reports: no ask for a merge or push go, its scratch and rig folders, no repo copy
- * (c193), what to record with board.own, no unbacked cap, and English (c159). `jobReplyGuideline` puts them after a chat job's report line,
- * and pi-host puts them after the report line of an agent's job that runs in its own thread (prime-prompt.ts `rootJobGuideline`).
+ * The lines of a job's guideline that hold however it reports: its scratch and rig folders, no repo copy (c193), what to record with
+ * board.own, no unbacked cap, and English (c159). `jobReplyGuideline` puts them after a chat job's report line, and pi-host puts them after
+ * the report line of an agent's job that runs in its own thread (prime-prompt.ts `rootJobGuideline`). Until 12-02 they opened with
+ * MERGE_RULE_SHORT, which repeated global rule 8 of config/AGENTS.md (c269, c154, c214, c74, c50) that every job also loads (duty d10).
  */
 export function jobWorkLines(session: string): string {
   const scratch = jobScratch(session);
-  return `${MERGE_RULE_SHORT} Put every scratch tree, rig and data copy you or your subagents make to throw away ` +
+  return "Put every scratch tree, rig and data copy you or your subagents make to throw away " +
     `under ${scratch}/, your own folder, which your end deletes once no process ` +
     "uses it; never put one in a wiki session folder or under ~/.prime/agent/session-artifacts. " +
     (existsSync(RIG_DISK) ? `Put a database rig's data folder (ClickHouse, Postgres, Kafka) and a data copy under ${jobRigScratch(session)}/ instead, ` +

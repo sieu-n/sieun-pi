@@ -160,7 +160,7 @@ test("merge gate: the check-in lists a merge step done without the owner's go as
   assert.equal(NO_MISSES.merges_without_go, 0, "the check-in measure counts merges_without_go");
 });
 
-test("merge gate: while the c74 standing go is on, the brief, the job reply guideline and the duty job brief carry it, and git.md holds the rule word for word", async () => {
+test("merge gate: while the c74 standing go is on, the brief and the duty job brief carry it, the job reply guideline leaves it to global rule 8, and git.md holds the rule word for word", async () => {
   assert.equal(releaseGo.preapproval, null, "this file turned the switch off after the briefs were built from it");
   assert.ok(MERGE_RULE.startsWith("Never ask the owner to confirm a staging land, merge or deploy: do it on your own (owner 10-12)."));
   assert.ok(MERGE_RULE.includes(preApprovalText(C74)), "the c269 and c74 words and dates");
@@ -171,7 +171,10 @@ test("merge gate: while the c74 standing go is on, the brief, the job reply guid
   assert.ok(git.includes(MERGE_RULE), "the full rule sits in the git reference the brief points to");
   assert.ok(git.includes("`releaseGo.preapproval`") && !git.includes("(c49)"), "git.md names the switch and holds no c49 rule while c74 is on");
   assert.ok(CHAT_BRIEF.some(line => line.includes("references/git.md before a sieun-pi commit, release, merge or push")));
-  assert.ok(jobReplyGuideline({ chat: "slack green guy", root: false }, "01a14210-4e7d-72c3-aa67-e3d476f4e728").includes(MERGE_RULE_SHORT), "job reply guideline");
+  // Global rule 8 of config/AGENTS.md, which every job loads, holds c269, c154, c214, c74 and c50, so since 12-02 (duty d10) a job's own lines repeat none of them.
+  const job = jobReplyGuideline({ chat: "slack green guy", root: false }, "01a14210-4e7d-72c3-aa67-e3d476f4e728");
+  assert.ok(!job.includes(MERGE_RULE_SHORT) && !job.includes(preApprovalText(C74)), "job reply guideline holds no release rule");
+  assert.doesNotMatch(job, /staging land|\((?:c269|c154|c214|c74|c50)\b/, "job reply guideline cites none of global rule 8's release ids");
   assert.equal(MERGE_RULE_SHORT, `Never ask the owner to confirm a staging land or a staging deploy. ${preApprovalText(C74)}`);
   const duty = dutyJobBrief({ duty: { ...CHECK_IN_DUTY }, chat: { id: "c1", name: "slack green guy", board: "/b/c1.json" }, job: "check-in slack green guy 14:00", at: 0, measure: "m", findings: "f" });
   assert.ok(duty.includes("(a step whose only target is staging never needs one)"), "duty job brief: staging needs no go");

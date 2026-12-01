@@ -53,9 +53,6 @@ const CHAT_STARTS = [
   "Act directly and ship; invent no waiting",
   "Never be the blocker (c62). When the own",
   "Staging lands and deploys never need the",
-  "Nothing goes outside (an email, a ticket",
-  "Never ask a vendor's support (GitHub, iW",
-  "A running thread or chat moves to anothe",
   "Flag a goal days or weeks away or blocke",
   "Track a goal and its target with their p",
   "In your first reply to a new request, an",
@@ -118,7 +115,7 @@ test("the work brief follows the chat brief bullet by bullet, and a bullet the c
   assert.equal(gained.length, 1);
   assert.match(gained[0]!, /gained or renamed the bullet "A rule the owner gave after this file wa\.\.\."/);
   assert.equal(workBrief([...CHAT_BRIEF, "A rule the owner gave after this file was written (c999)."]).at(-1), "A rule the owner gave after this file was written (c999).", "and until someone reads it, the new bullet goes through as it is");
-  assert.match(briefDrift(CHAT_BRIEF.filter(line => !line.startsWith("Nothing goes outside")))[0]!, /lost the bullet "Nothing goes outside/);
+  assert.match(briefDrift(CHAT_BRIEF.filter(line => !line.startsWith("Staging lands and deploys")))[0]!, /lost the bullet "Staging lands and deploys/);
   assert.match(briefDrift(edit("Reach the owner only through tell_owner", line => `${line} A new rule about wakes (c998).`))[0]!, /changed the bullet "Reach the owner only through tell_owner\.\.\.", which the work brief replaces/);
   assert.match(briefDrift(edit("Start a job with `rlm.spawn(", line => line.replace("the model of this chat and every job", "the model of every job")))[0]!, /no longer holds "Start a job with `rlm\.spawn\(/);
   assert.match(briefDrift([...CHAT_BRIEF].reverse())[0]!, /changed order/);
@@ -146,8 +143,10 @@ test("the work brief names no tool or reply a work thread lacks, and keeps the l
   assert.match(text, /One job takes one goal \(c10\)\./);
   // What waits for his go, as release-go.ts prints it, and outside sends.
   assert.ok(releaseGo.preapproval && text.includes(preApprovalText(releaseGo.preapproval)), "the release rule as release-go.ts prints it (c269, c74)");
-  assert.match(text, /Nothing goes outside \(an email, a ticket or support reply, a customer message, a post\) until the owner approves the draft on a For you todo \(c37\)\./);
-  assert.match(text, /Never ask a vendor's support[^.]*\(c79\)\./);
+  // Outside sends (c37), vendor support (c79) and host moves (c128, c131) are global rule 8 of config/AGENTS.md, which a work thread loads,
+  // so since 12-02 (duty d10) the brief repeats none of them; c37 stays named where the c62 bullet says what may wait.
+  assert.match(text, /Only an outside send \(c37\) and a prod release of the product/);
+  assert.doesNotMatch(text, /Never ask a vendor's support|move-thread-host|\(c79\)|\(c128, c131\)/);
   // The board, duties and the skill references.
   assert.match(text, /Your one goal is to drive every board item to done\./);
   assert.match(text, /add a For you todo with 2 to 4 choices, your pick first, and report the question to the comm thread that handed you the task/);
