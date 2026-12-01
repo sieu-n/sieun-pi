@@ -189,7 +189,8 @@ test("failed_sends_24h counts the owner's failed sends and flags a box walk's ap
     const out = apiSpeed(dataDir, Date.now() + 1, 3600_000);
     // The tailnet refusal, the old refusal with no via and the tailnet page's Not delivered count; the local refusal and local page do not.
     assert.equal(out.metrics.failed_sends_24h, 3);
-    assert.deepEqual(out.lights.at(-1), { label: "failed sends", value: 3, target: "at most 0", color: "red" }, "a failed send of his adds a red light");
+    assert.equal(out.lights.some(one => one.label === "failed sends"), false, "failed sends are no light (c133)");
+    assert.deepEqual(out.flagged.filter(row => row.kind.endsWith("failed_send")).map(row => "color" in row ? row.color : undefined), ["red", "red", "red", undefined, undefined], "each failed send of his reads red in the detail");
     assert.deepEqual(out.flagged.filter(row => row.kind.endsWith("failed_send")).map(row => `${row.kind} ${row.sig}`), [
       "failed_send server via tailnet:POST /api/c/:id/send:400", "failed_send server:POST /api/c/:id/send:400", "failed_send client via tailnet:POST /api/c/:id/send:0",
       "walk_failed_send server via local:POST /api/c/:id/send:400", "walk_failed_send client via local:POST /api/c/:id/send:0",
@@ -257,7 +258,7 @@ test("the helper reads each metric from the owner's lines, falls back to the ser
   assert.match(out.flagged[4]!.excerpt, /from browsers on the box, such as job walks.*no line carries the network time yet/);
 });
 
-test("the idle page light reads the server's count of what it sent every page and shows only while it is red", () => {
+test("the idle page number reads the server's count of what it sent every page, as a metric and a flagged row and never a light", () => {
   const dir = tempDir();
   mkdirSync(join(dir, "requests"));
   const now = Date.UTC(2026, 10, 30, 6);
@@ -266,13 +267,14 @@ test("the idle page light reads the server's count of what it sent every page an
   const lightOf = (pageEvents?: ReturnType<typeof report> | null) => apiSpeed(dir, now, 3600_000, [], [], pageEvents).lights.find(l => l.label === "idle page KB a minute");
 
   assert.equal(lightOf(), undefined, "a replay of a stored run reads no live server");
-  assert.equal(lightOf(report(60, 200)), undefined, "on target, the number stays in metrics only (c133)");
+  assert.equal(lightOf(report(60, 200)), undefined, "the number stays in metrics only (c133)");
   assert.equal(apiSpeed(dir, now, 3600_000, [], [], report(60, 200)).metrics.idle_page_kb_per_min, 200);
   assert.equal(lightOf(report(4, 9000)), undefined, "a server's first minutes send each page its rows again, which reads not measured");
   assert.equal(lightOf(null), undefined);
 
   const out = apiSpeed(dir, now, 3600_000, [], [], report(60, 3350));
-  assert.deepEqual(out.lights.at(-1), { label: "idle page KB a minute", value: "3,350 KB", target: "at most 300 KB", color: "red" });
+  assert.equal(out.lights.length, 4, "over its target it is still no light");
+  assert.equal(out.metrics.idle_page_kb_per_min, 3350);
   assert.equal(out.metrics.idle_page_events_per_min, 900);
   assert.equal(out.flagged.find(row => row.kind === "idle_page_events")?.excerpt,
     "the server sent every open page 3350 KB and 900 events a minute over its 60 minutes, a page that watches no room too; by type since the start: jobs 103200 KB in 1080 events, status 38340 KB in 426180 events");

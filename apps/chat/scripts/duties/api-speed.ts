@@ -539,7 +539,7 @@ const PAGE_EVENTS_MINUTES = 10;
  * the thread open p90, the ⌘K search p90 and his typing delay p90 (`typingDelay`), one headline and 3 lights (c133); a speed with no call,
  * estimate or probe to read is amber, and so is a window with no key of his. His failed calls and, with `pageEvents` (the answer of GET
  * /api/debug/events, null when it did not read, none in a replay), the JSON text a minute the server sent every open page since its start,
- * are metrics with flagged rows, and each adds a red light only while it is off its target.
+ * are metrics with flagged rows and never a light; each failed send of his and each restart hit is a flagged row with `color: "red"`.
  */
 export function apiSpeed(dir: string, now: number, windowMs: number, probes: readonly Probe[] = [], restarts: readonly number[] = [], pageEvents?: PageEventsReport | null) {
   const all = readTimings(dir, now, Math.max(windowMs, LOOKBACK_MS));
@@ -592,16 +592,12 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
   if (typing.p90 !== undefined) metrics.typing_p90_ms = typing.p90;
   metrics.typing_keys = typing.keys;
   if (typing.slowFramesPerMin !== undefined) metrics.scroll_slow_frames_per_min = typing.slowFramesPerMin;
-  const failedLight = light("failed sends", metrics.failed_sends_24h, "<=", TARGETS.failedSends);
-  const idleLight = pageEvents === undefined ? undefined : light("idle page KB a minute", metrics.idle_page_kb_per_min, "<=", TARGETS.idlePageKbPerMin, " KB", sent && sent.minutes >= PAGE_EVENTS_MINUTES ? sent.events : 0);
   return {
     lights: [
       light("slowest api p90", metrics.slowest_api_p90_ms, "<=", TARGETS.slowestMs, " ms"),
       light("thread open p90", metrics.thread_open_p90_ms, "<=", TARGETS.threadOpenMs, " ms"),
       light("⌘K search p90", metrics.search_p90_ms, "<=", TARGETS.searchMs, " ms"),
       light("his typing delay p90", metrics.typing_p90_ms, "<=", TARGETS.typingMs, " ms", typing.keys),
-      ...(failedLight.color === "red" ? [failedLight] : []),
-      ...(idleLight?.color === "red" ? [idleLight] : []),
     ],
     n: timings.length,
     metrics,
@@ -614,11 +610,11 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
     routes: speeds,
     flagged: [
       ...[...owners.map(t => ["failed_send", t] as const), ...walks.map(t => ["walk_failed_send", t] as const)].map(([kind, t]) => ({
-        kind, sig: `${who(t)}:${t.m} ${t.r}:${t.s}`,
+        kind, sig: `${who(t)}:${t.m} ${t.r}:${t.s}`, ...(kind === "failed_send" ? { color: "red" as const } : {}),
         excerpt: `${new Date(t.at).toISOString()} ${t.m} ${t.p} ${t.s ? `answered ${t.s}` : "never reached the server"} (${who(t)}${t.shown ? ", Not delivered after the page's tries" : ""}): ${t.err ?? "no reason logged"}`,
       })),
       ...hits.map(({ line: t, restart }) => ({
-        kind: "restart_hit", sig: `restart:${t.m} ${t.r}:${t.s}`,
+        kind: "restart_hit", sig: `restart:${t.m} ${t.r}:${t.s}`, color: "red" as const,
         excerpt: `${new Date(t.at).toISOString()} ${t.m} ${t.p} ${t.s ? `answered ${t.s}` : "never reached the server"} on the owner's page, logged ${Math.round((t.at - restart) / 100) / 10} s after the apps/chat restart or hand-over at ${new Date(restart).toISOString()}: ${t.err ?? "no reason logged"}`,
       })),
       ...(pageEvents && sent && sent.minutes >= PAGE_EVENTS_MINUTES && sent.kbPerMin > TARGETS.idlePageKbPerMin ? [{
