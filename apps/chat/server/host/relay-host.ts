@@ -191,7 +191,7 @@ export class RelayHost implements Host {
   }
 
   state(): LinkState {
-    if (this.holding()) return { state: "up", since: this.started };
+    if (this.holding() || (this.presumed && !this.ready)) return { state: "up", since: this.started };
     return { state: this.link.state, since: this.link.since ?? this.load().lastContactAt ?? this.started };
   }
 
@@ -228,6 +228,38 @@ export class RelayHost implements Host {
       }
     }, ms);
     this.holdTimer.unref?.();
+  }
+
+  /** Whether the box answered in the last `ms`, to this process or, by the contact it saved, to the server before it. */
+  answeredWithin(ms: number): boolean {
+    const at = this.contactAt ?? this.load().lastContactAt;
+    return at !== undefined && Date.now() - at <= ms;
+  }
+
+  /** Set while the link reads up before its first hello (`presumeUp`); calls still fail as away at once. */
+  private presumed = false;
+
+  /**
+   * Reads the link up for up to `ms` or until the first hello, without holding any call: a box that was up when the server before this one
+   * stopped is most likely still up, and its relay says hello a few seconds into the start. When no hello comes in `ms`, the link reads away
+   * from then and the listeners hear it.
+   */
+  presumeUp(ms: number): void {
+    if (this.ready) return;
+    this.presumed = true;
+    const timer = setTimeout(() => {
+      if (!this.presumed) return;
+      this.presumed = false;
+      if (this.ready) return;
+      for (const listener of this.listeners) {
+        try {
+          listener(this.state());
+        } catch (error) {
+          this.log(`relay ${this.name}: link listener failed: ${String(error)}`);
+        }
+      }
+    }, ms);
+    timer.unref?.();
   }
 
   /** Resolves true once the link is up, or false after `timeoutMs`. */

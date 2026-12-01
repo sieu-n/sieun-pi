@@ -128,6 +128,19 @@ const TURN_WAITS_CACHE = "turn-waits";
 
 /** How long a call through this box's own relay waits for its first hello after a start, PiHost's wait for a pi-host restart (RESTART_WAIT_MS in host/pi-host.ts). */
 const OWN_RELAY_WAIT_MS = 30_000;
+/**
+ * How recent another box's last answer must be for a start to read its link up until its relay's first hello (relay-host.ts `presumeUp`).
+ * A box that is up saves its last answer once a minute (relay-host.ts CONTACT_SAVE_MS) and the old server saves it again as it stops, so a
+ * box that was up at the hand-over answered within this. Before, the Mac's link read away from the start until its hello, and the next
+ * server's first hellos sent every job of the Mac's agents away: 52 jobs buckets at each of two releases on 12-01 at 14:03Z and 14:15Z,
+ * 0.84 to 0.87 MB to a page that held them up (~/work/p486-hello/rig5.jsonl).
+ */
+const RECENT_CONTACT_MS = 120_000;
+/**
+ * How long such a box's link reads up with no hello. Its calls are not held, so a box that went away meanwhile stalls no thread list read;
+ * a link with no answer reads away after the same wait as the relay's liveness ping (relay-host.ts LIVENESS_MS).
+ */
+const PRESUME_UP_MS = 15_000;
 
 /** `watching` maps each conversation a page watches to the thread conversations that watch holds open. */
 /** `boards` is the `boardKey` of each board the page holds, as its socket's `boards=` named it and each board event since left it. */
@@ -560,6 +573,7 @@ export class App {
     // thread list still waits for its first list read, which waits for the hello.
     const own = this.routing?.relays().find(relay => relay.name === this.config.box);
     own?.holdCalls(OWN_RELAY_WAIT_MS);
+    for (const relay of this.routing?.relays() ?? []) if (relay !== own && relay.answeredWithin(RECENT_CONTACT_MS)) relay.presumeUp(PRESUME_UP_MS);
     for (const relay of this.routing?.relays() ?? []) relay.start();
     const relayed = performance.now();
     await this.threads.start(this.config.fixture ? 1000 : 2000);
