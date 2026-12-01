@@ -303,6 +303,16 @@
     }
   }
 
+  /**
+   * Opens the one file input, which feeds addFiles for both buttons. "image/*" makes a phone offer its photo library and camera (iOS: Photo
+   * Library, Take Photo, Choose File; Android: the photo picker with a camera choice); no `capture`, which would open only the camera.
+   */
+  function pickFiles(accept: "" | "image/*") {
+    if (!fileInput) return;
+    fileInput.accept = accept;
+    fileInput.click();
+  }
+
   function addFiles(files: Iterable<File>) {
     for (const file of files) attachments = [...attachments, { file, image: attach(file) }];
   }
@@ -436,7 +446,8 @@
     {/if}
     <IconButton icon="smile" label="Emoji" size="sm" bind:element={emojiButton} pressed={emojiOpen} onpointerdown={saveCaret} onclick={() => (emojiOpen = !emojiOpen)} data-testid="composer-emoji" />
     <IconButton icon="at" label="Mention an agent" size="sm" onclick={mentionButton} />
-    <IconButton icon="paperclip" label="Attach files" size="sm" onclick={() => fileInput?.click()} />
+    <IconButton icon="paperclip" label="Attach files" size="sm" onclick={() => pickFiles("")} />
+    <IconButton icon="image" label="Add photos" size="sm" class="photo" onclick={() => pickFiles("image/*")} data-testid="composer-photo" />
     <input bind:this={fileInput} type="file" multiple hidden onchange={(e) => {
       const input = e.currentTarget as HTMLInputElement;
       if (input.files) addFiles(input.files);
@@ -572,6 +583,39 @@
     display: flex;
     align-items: center;
     gap: 2px;
+  }
+  /* The photo button is for a phone, where "image/*" opens the photo library and camera; a mouse's file dialog shows images already. */
+  @media not (pointer: coarse) {
+    .tools :global(.icon-btn.photo) {
+      display: none;
+    }
+  }
+  /* A thumb needs 44 x 44 px targets (WCAG 2.5.5). IconButton sets its size inline, so these win with !important. The formatting bar
+     no longer fits a phone's width at that size and scrolls sideways. */
+  @media (pointer: coarse) {
+    .composer {
+      gap: 4px;
+      padding: 4px 2px 2px;
+    }
+    .input {
+      padding: 8px 12px;
+    }
+    .composer :global(:is(.tools, [data-testid="format-bar"]) .icon-btn) {
+      width: 44px !important;
+      height: 44px !important;
+    }
+    .composer :global(:is(.tools, [data-testid="format-bar"]) .icon-btn svg) {
+      width: 22px;
+      height: 22px;
+    }
+    .composer :global([data-testid="format-bar"]) {
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scrollbar-width: none;
+    }
+    .also-send {
+      min-height: 44px;
+    }
   }
   .recipients {
     display: inline-flex;

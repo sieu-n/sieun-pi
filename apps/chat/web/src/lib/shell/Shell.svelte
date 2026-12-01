@@ -3,6 +3,7 @@
   import TopBar from "./TopBar.svelte";
   import SidePanelHost from "./SidePanelHost.svelte";
   import NavPage from "./NavPage.svelte";
+  import { keyboardInset } from "./keyboard-inset";
   import { sidebar } from "./sidebar.svelte";
   import { router, type PageId } from "$lib/router.svelte";
   import MessagesSidebar from "$pages/channel/MessagesSidebar.svelte";
@@ -63,7 +64,7 @@
   });
 </script>
 
-<div class="shell texture-dots" data-layout={narrow ? "narrow" : overlay ? "overlay" : "wide"}>
+<div class="shell texture-dots" data-layout={narrow ? "narrow" : overlay ? "overlay" : "wide"} {@attach keyboardInset}>
   <TopBar {ownerName} hasSidebar={Nav !== null} />
   <div class="body" {@attach observeWidth}>
     {#if Nav}
@@ -89,6 +90,7 @@
     flex-direction: column;
     height: 100%;
     min-height: 0;
+    padding-bottom: var(--keyboard-inset, 0px);
   }
   .body {
     position: relative;
