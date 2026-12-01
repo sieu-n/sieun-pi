@@ -96,3 +96,28 @@ print(json.dumps(wf.job_rigs(table, {40})))`;
   const rigs = JSON.parse(execFileSync("python3", ["-c", script, HELPER], { encoding: "utf8" })) as { dir: string; pids: number; bytes: number }[];
   assert.deepEqual(rigs.map(({ dir, pids, bytes }) => ({ dir, pids, bytes })), [{ dir: "scratch/01a1bad2-9505-72c1-9f7e-c9fb67d3c820", pids: 2, bytes: 21000 }]);
 });
+
+// 12-01 06:02Z: the Mac's TablePlus (pid 32835, up since 11-24) read as a 0.34 GB rig of session 36846f8e, which had launched it over ssh, so
+// its env carried that session's LC_PRIME_SESSION. TablePlus is the owner's app (c103, c237); a headless Chrome a job starts stays the job's.
+test("the footprint helper counts the owner's GUI app under no session even when its env or parent carries a session tag", () => {
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("wf", sys.argv[1]); wf = importlib.util.module_from_spec(spec); spec.loader.exec_module(wf)
+home = wf.HOME
+tag = "LC_PRIME_SESSION=36846f8e-0000-7000-8000-000000000001@us-metal02"
+job = "LC_PRIME_SESSION=01a1bad2-9505-72c1-9f7e-c9fb67d3c820@us-metal02"
+chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+helper = "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
+table = {32835: (1, 32835, 0, (["/Applications/TablePlus.app/Contents/MacOS/TablePlus"], [tag])),
+         50: (1, 50, 0, (["zsh", "-c", "sleep 9999"], [tag])), 51: (50, 50, 0, ([home + "/Applications/Postico.app/Contents/MacOS/Postico"], [tag])),
+         60: (1, 60, 0, ([chrome, "--headless=new", "--remote-debugging-port=9333"], [job])), 61: (60, 60, 0, ([helper, "--type=renderer"], [])),
+         70: (1, 70, 0, ([chrome, "--user-data-dir=" + home + "/scratch/xyz/profile"], []))}
+cwd = {32835: "/", 50: home, 51: home + "/scratch/36846f8e-0000-7000-8000-000000000001", 60: home, 61: home, 70: home}
+wf.cwd_of = cwd.get
+wf.footprint = lambda pid: pid * 1000
+print(json.dumps(wf.job_rigs(table, set())))`;
+  const rigs = JSON.parse(execFileSync("python3", ["-c", script, HELPER], { encoding: "utf8" })) as { dir: string; pids: number; bytes: number }[];
+  assert.deepEqual(rigs.map(({ dir, pids, bytes }) => ({ dir, pids, bytes })), [
+    { dir: "scratch/01a1bad2-9505-72c1-9f7e-c9fb67d3c820", pids: 2, bytes: 121000 }, { dir: "scratch/xyz", pids: 1, bytes: 70000 },
+    { dir: "scratch/36846f8e-0000-7000-8000-000000000001", pids: 1, bytes: 50000 }]);
+});

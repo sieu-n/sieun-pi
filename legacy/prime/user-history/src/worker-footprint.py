@@ -325,6 +325,23 @@ def rig_dir(text):
     return f"{match.group(1)}/{match.group(2)}" if match else None
 
 
+# The owner's own GUI apps: an executable inside an .app bundle in /Applications or ~/Applications, run without --headless. On 12-01 at about
+# 06:02Z the Mac's TablePlus (pid 32835, up since 11-24) read as a 0.34 GB rig of session 36846f8e, which had launched it over ssh, so its env
+# still carried that session's LC_PRIME_SESSION. Neither that tag nor a tagged parent makes such an app a job's; only a rig dir its command
+# line names does. A headless Chrome a job starts from /Applications, and every helper under it, stays the job's.
+APP_BUNDLE = re.compile(r"^(?:/Applications|" + re.escape(HOME) + r"/Applications)/[^/]+\.app/")
+
+
+def app_bundle(args):
+    """Whether a process's executable sits inside an .app bundle in /Applications or ~/Applications."""
+    return bool(args and args[0] and APP_BUNDLE.match(args[0][0]))
+
+
+def owner_app(args):
+    """Whether a process is one of the owner's GUI apps: an app bundle's executable run without --headless."""
+    return app_bundle(args) and not any(arg.startswith("--headless") for arg in args[0])
+
+
 def tag_rig(env):
     """`scratch/<session id>` for the session the LC_PRIME_SESSION tag in `env` names (kernel-own.py sets it in every kernel, and ssh carries it
     with the other LC_* variables), or None."""
@@ -340,7 +357,8 @@ def job_rigs(table, seen):
     minutes to the owner. A process with no rig dir whose LC_PRIME_SESSION names the session that started it over ssh counts under that
     session's scratch dir: at 11:12:30Z on 11-08 a us-metal02 job's whole virev-demo check, run on the Mac in its checkout with
     `ssh mac '... nohup sh -c ...'`, held 5.17 GB as other:bash and d1 named no job. Each dir carries its pid count, summed footprint and
-    largest process."""
+    largest process. One of the owner's GUI apps (`owner_app`) and the processes under it count only when its command line names a rig dir.
+    """
     def free(pid):
         args = table[pid][3]
         return bool(args) and pid not in seen and pid != os.getpid() and not PRIME.search(" ".join(args[0])) and \
@@ -348,7 +366,9 @@ def job_rigs(table, seen):
     own = {}
     for pid in table:
         if free(pid):
-            found = rig_dir((cwd_of(pid) or "") + "/") or rig_dir(" ".join(table[pid][3][0])) or tag_rig(table[pid][3][1])
+            args = table[pid][3]
+            found = rig_dir(" ".join(args[0])) if owner_app(args) else \
+                rig_dir((cwd_of(pid) or "") + "/") or rig_dir(" ".join(args[0])) or tag_rig(args[1])
             if found:
                 own[pid] = found
 
@@ -357,7 +377,10 @@ def job_rigs(table, seen):
         while pid > 1 and hops < 64 and pid in table:
             if pid in own:
                 return own[pid]
-            pid, hops = table[pid][0], hops + 1
+            parent = table[pid][0]
+            if owner_app(table[pid][3]) and not app_bundle(table.get(parent, (0, 0, 0, None))[3]):
+                return None
+            pid, hops = parent, hops + 1
         return None
     rigs = {}
     for pid in table:
