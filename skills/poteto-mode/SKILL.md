@@ -58,11 +58,11 @@ Read the leaf skill in full for any principle you apply.
 | principle-fix-root-causes | You debug. Reproduce first and trace each symptom to its cause. |
 | principle-sequence-verifiable-units | Work has many steps. Cut it into small units that each end in a check. |
 
-These rules have no leaf skill, because one line holds each of them. The first five are the domain-model, boundary, build-a-tool, shared-state and idempotent operations rules. Before you apply one, read its section in `references/principles.md`, which holds the structure to pick, the enforcement order, what to reconcile and how to tell you skipped the rule.
+These rules have no leaf skill, because one line holds each of them. The first five are the domain-model, boundary, build-a-tool, shared-state and idempotent operations rules. Before you apply one, read its section in `references/principles.md`, which holds the structure to pick, what to reconcile and how to tell you skipped the rule.
 
 - When logic holds state or branches a lot, encode the domain in a data structure before you write the logic.
 - When data enters from outside, such as CLI args, a config file, a network reply or an external API, validate it there, parse it into domain types and return errors at that edge.
-- When work is more than a few obvious edits, or you write the same instruction a second time, build the smallest script, codemod, generator, check or lint rule that does, proves or enforces it, instead of hand edits or more text.
+- When work is more than a few obvious edits, or you write the same instruction a second time, build the smallest script, codemod, generator, check or lint rule that does, proves or enforces it, instead of hand edits or more text. To enforce a rule, prefer a type that makes the bad state fail to compile, then a lint rule or banned API that fails CI, then one shared helper, then a runtime check, and delete the instruction once the check exists.
 - When two actors may write the same file, branch, key or state object, give each actor its own file, key, branch or state directory and merge the results only where they are read.
 - When a command, lifecycle step or loop can crash, restart or retry, make it reach the same end state however often it runs.
 - When a new requirement lands on an old design, build what you would have built had it been there from day one, and carry the change through every type, doc and example.

@@ -12,7 +12,7 @@ Inside, trust those types, skip repeat nil checks, keep business logic in pure f
 
 ## Build-a-tool rule
 
-Do the first unit by hand, rerun the tool on it and diff the two, and commit the tool when the work outlives the session. To enforce a rule, prefer a type that makes the bad state fail to compile, then a lint rule or banned API that fails CI, then one shared helper, then a runtime check, and delete the instruction once the check exists. You skipped this rule when you cite it and the diff has no script, check, codemod or lint rule.
+Do the first unit by hand, rerun the tool on it and diff the two, and commit the tool when the work outlives the session. The enforcement order is in SKILL.md. You skipped this rule when you cite it and the diff has no script, check, codemod or lint rule.
 
 ## Shared-state rule
 
