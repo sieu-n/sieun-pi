@@ -462,7 +462,7 @@ class Global {
    * so the 600 KB they were on the wire on 12-01 never share his link with the first screen's calls. A later hello that holds the lists, or
    * the `lists` answer, ends it.
    */
-  private restDue = false;
+  restDue = $state(false);
 
   /** The job and conversation rows that events changed since the lists were last built (list-burst.ts). */
   private readonly jobBurst = new Burst<AgentSummary>("first");
@@ -816,6 +816,14 @@ export const jobs = {
   of(agent: AgentId): readonly AgentSummary[] {
     global.start();
     return global.now.jobsByAgent.get(agent) ?? [];
+  },
+  /**
+   * Whether the list holds every job the server lists: false before the hello and while a fresh page holds a hello's first cut (`restDue`),
+   * so a count of jobs shows only once it is the server's.
+   */
+  get whole(): boolean {
+    global.start();
+    return global.ready && !global.restDue;
   },
 };
 

@@ -178,7 +178,7 @@
                   onopen={() => configure(agent)}
                   onmenu={(anchor) => (menu = { agent, anchor })}
                   onmodel={(model, level) => setModel(agent, model, level)}
-                  jobs={jobsLabel(jobsOf.get(agent.id))}
+                  jobs={jobs.whole ? jobsLabel(jobsOf.get(agent.id)) : null}
                 />
               {/each}
             </div>
