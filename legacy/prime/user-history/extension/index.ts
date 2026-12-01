@@ -239,18 +239,21 @@ export default function historyExtension(pi: ExtensionAPI): void {
     return remoteLedger.ledger;
   };
   pi.on("context", async (event, ctx) => {
-    if (!marked && !job && !underChat) return undefined;
-    let messages = event.messages;
-    if (marked) try { messages = withMessageIds(messages) ?? messages; } catch { /* no ids */ }
-    if (marked) try { messages = withWakeNotes(messages) ?? messages; } catch { /* no wake notes */ }
-    let ledger: Ledger | null = null;
-    try { ledger = await readLedger(); } catch { /* no ledger */ }
     // The Project Context and skills list stay as the context began, and a changed file arrives as its changed lines (src/context-pin.ts).
+    // Every session follows its files, also a root outside any chat: from 11-30 13:06Z to 12-01 19:35Z, 24 calls of such roots and their
+    // subagents rewrote 6.8M cache tokens because a worker start rebuilt their prompt after an AGENTS.md or skill edit, while chats had 2.
     let files: { text: string; after: string | null }[] = [];
     if (!piHarness) try {
       files = followFiles({ branch: ctx.sessionManager.getBranch(), system: ctx.getSystemPrompt(), append: data => pi.appendEntry(CONTEXT_PIN, data) });
     } catch { /* the prompt as Prime built it */ }
-    messages = deliverCorrections({ messages, branch: ctx.sessionManager.getBranch(), ledger, job: !marked, brief: BRIEF_CORRECTIONS,
+    const underChats = marked || job !== null || underChat;
+    if (!underChats && !files.length) return undefined;
+    let messages = event.messages;
+    if (marked) try { messages = withMessageIds(messages) ?? messages; } catch { /* no ids */ }
+    if (marked) try { messages = withWakeNotes(messages) ?? messages; } catch { /* no wake notes */ }
+    let ledger: Ledger | null = null;
+    if (underChats) try { ledger = await readLedger(); } catch { /* no ledger */ }
+    messages = deliverCorrections({ messages, branch: ctx.sessionManager.getBranch(), ledger, job: underChats && !marked, brief: BRIEF_CORRECTIONS,
       append: data => pi.appendEntry(CORRECTION_CHECKPOINT, data), digests: piHarness ? "pi-harness" : "prime", extra: files });
     return { messages };
   });

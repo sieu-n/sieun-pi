@@ -28,12 +28,12 @@ const say = (role: "user" | "assistant", text: string): Entry => ({ type: "messa
   message: role === "user" ? { role, content: [{ type: "text", text }], timestamp: serial } : { role, content: [{ type: "text", text }], stopReason: "stop", timestamp: serial } });
 
 /** One load of the extension for a chat over `entries`, as a reload or a new worker loads it; `call` runs one model call's hooks. */
-async function load(data: string, entries: Entry[]) {
+async function load(data: string, entries: Entry[], chat = true) {
   const handlers = new Map<string, Handler[]>();
   const pi = new Proxy({}, { get: (_target, key) => {
     if (key === "on") return (name: string, handler: Handler) => handlers.set(name, [...handlers.get(name) ?? [], handler]);
     if (key === "appendEntry") return (customType: string, value: unknown) => entries.push({ type: "custom", id: `e${++serial}`, parentId: null, timestamp: at(), customType, data: value });
-    if (key === "getFlag") return (flag: string) => flag === "agent-chat-data-dir" ? data : flag === CHAT_FLAG;
+    if (key === "getFlag") return (flag: string) => flag === "agent-chat-data-dir" ? data : chat && flag === CHAT_FLAG;
     if (key === "getActiveTools") return () => ["ipython"];
     if (key === "registerMcpServer") return undefined;
     return () => undefined;
@@ -87,6 +87,25 @@ test("a chat reloaded onto an edited AGENTS.md keeps its system prompt and gets 
   const fourth = await reloaded(system("\n3. A new rule about resends.", "Writes and reads wiki pages."));
   assert.equal(fourth.system, system("\n3. A new rule about resends.", "Writes and reads wiki pages."), "a compaction starts from the files");
   assert.ok(!texts(fourth.messages).some(text => text.includes("update]")), "with no update");
+});
+
+// 12-01 18:35:48Z: an auto-sns-agent AGENTS.md edit, then worker starts at 18:41 and 18:42, and three roots outside any chat each wrote their
+// whole prompt again (261k, 479k and 286k tokens) 15 to 50 min after a warm call, because only chats, jobs and their subagents kept a pin.
+test("a root outside any chat reloaded onto an edited AGENTS.md keeps its system prompt too", async t => {
+  const root = mkdtempSync(join(tmpdir(), "context-pin-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  process.env.SIEUN_PI_HOSTS = join(root, "no-hosts.json");
+  const data = join(root, "browser-chat");
+  mkdirSync(data, { recursive: true });
+  const entries: Entry[] = [say("user", "first ask")];
+  const first = await (await load(data, entries, false))(system(""));
+  assert.equal(first.system, system(""));
+  entries.push(say("assistant", "first answer"), say("user", "second ask"));
+  const second = await (await load(data, entries, false))(system("\n3. A new rule about resends."));
+  assert.equal(second.system, first.system, "the system prompt after the worker start is the one the cache holds");
+  const update = texts(second.messages).find(text => text.includes("[context update]")) ?? "";
+  assert.ok(update.includes("3. A new rule about resends."), "the update carries the new line");
+  assert.ok(!texts(second.messages).some(text => text.includes("c37")), "and no corrections block, which only chats and their jobs get");
 });
 
 test("a removed file or an update as long as the section pins the new files", () => {
