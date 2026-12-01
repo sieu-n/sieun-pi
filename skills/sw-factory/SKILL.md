@@ -45,10 +45,10 @@ A room reads like Slack, never like a chat assistant's report.
 Every comm thread gets the rules in its role text, and `references/writing-in-rooms.md` holds them for whoever changes or checks that text. Read it whole before you change how agents write a post.
 
 - It has 13 numbered rules with the owner's words: 1 the answer first and each of his questions in his order, 2 one answer is one post, 3 one point on one line, 4 several points as lines or bullets, 5 a first reply within about a minute (c224) with no plan (c234) and no promise (c104), 6 120 words, 7 no labels, 8 no table unless he asked (c225), 9 a reaction alone, 10 no sign-off emoji or pasted JSON, 11 options open with the pick, 12 his words, 13 the posting thread opens each screenshot first (c118).
-- Its bad and good pairs equal `ROOM_EXAMPLES` in `packages/pi-host/src/durable/agent-profile.ts`, and `packages/pi-host/test/durable/agent-profile.test.ts` fails when one differs, so change both together.
 - A rule about how agents write or behave holds for every agent, so it goes into this skill and the comm role text, never only into one agent's memory. Its section "When the owner corrects how agents write" has the five steps that bring his correction into that file and the role text.
 - Its section "Where reply behavior lives" maps each kind of reply behavior to its code. Put behavior in code defaults and the tools' own text first, and never in a reminder (c130).
 - A new rule goes into that file with his words and the post id, and this section takes at most one line for it.
+- `references/room-post-examples.md` holds every bad and good pair of real posts and the post he called a model. The role text shows four of them (`ROOM_EXAMPLES` in `packages/pi-host/src/durable/agent-profile.ts`), and `packages/pi-host/test/durable/agent-profile.test.ts` fails when a pair is missing from the references or a fifth enters the role text.
 
 ## Reactions and threads
 
