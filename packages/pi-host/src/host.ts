@@ -124,6 +124,8 @@ export class PiHost implements HostApi {
   private readonly listeners = new Set<(event: HostEvent) => void>();
   private readonly idleTimer: NodeJS.Timeout | undefined;
   private closing = false;
+  /** The shutdown step running now (`shutdownNow`). */
+  private stoppingIn = "start";
   private savedIndex: SavedIndex | undefined;
   private extensionLoad: Promise<InlineExtension[]> | undefined;
   readonly scheduler: Scheduler;
@@ -925,9 +927,26 @@ export class PiHost implements HostApi {
     if (this.idleTimer) clearInterval(this.idleTimer);
     this.scheduler.stop();
     for (const connection of this.connections) connection.write({ type: "daemon_closing", reason: "shutdown" });
-    await Promise.all([...this.sessions.keys()].map(id => this.kill(id, "shutdown")));
-    await this.options.durable?.threads.shutdown();
+    await this.shutdownStep("sessions", () => Promise.all([...this.sessions.keys()].map(id => this.kill(id, "shutdown"))));
+    await this.shutdownStep("durable threads", async () => this.options.durable?.threads.shutdown());
     this.leases.releaseAll();
     publishHostApi(undefined);
+    this.stoppingIn = "exit";
+  }
+
+  /** The shutdown step running now, with where the closing durable threads stand, for the line of main.ts's shutdown bound. */
+  shutdownNow(): string {
+    return this.stoppingIn === "durable threads" ? `durable threads: ${this.options.durable?.threads.closingNow() ?? "none"}` : this.stoppingIn;
+  }
+
+  private async shutdownStep<T>(step: string, run: () => Promise<T>): Promise<T> {
+    this.stoppingIn = step;
+    const started = Date.now();
+    try {
+      return await run();
+    } finally {
+      const ms = Date.now() - started;
+      if (ms > 1000) this.log(`shutdown: ${step} took ${ms} ms`);
+    }
   }
 }

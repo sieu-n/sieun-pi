@@ -166,6 +166,9 @@ export interface SubmitResult {
 }
 
 /** An input a schedule sends: a board.wake or Remind me from apps/chat's wake ticker, or a heartbeat tick (heartbeat.ts). */
+/** The steps of a thread's close, in order: the wait for its open, its watches, its kernels (`DurableRlm.closeThread`), its Harness. */
+const CLOSE_STEPS = ["opening", "watchers", "kernels", "harness"] as const;
+type CloseStep = (typeof CLOSE_STEPS)[number];
 const scheduled = (input: SubmitInput): boolean => input.entry?.data.via === "wake" || input.entry?.data.from === "heartbeat";
 
 interface Watcher {
@@ -330,6 +333,10 @@ export class DurableThreads {
   private readonly now: () => number;
   private wakeTimer?: NodeJS.Timeout;
   private closing = false;
+  /** The step each closing thread is in (`closeStep`). */
+  private readonly closeSteps = new Map<string, CloseStep>();
+  /** Each close step's time per thread while `shutdown` runs. */
+  private closeTimes: Map<CloseStep, { id: string; ms: number }[]> | undefined;
   /** Holds each new request and tool call once `shutdown` starts, so the close cuts none of them midway (`drain-gate.ts`). */
   private readonly gate = drainGate(() => this.closing);
   private readonly primeRoots: PrimeRoots | undefined;
@@ -1042,25 +1049,64 @@ export class DurableThreads {
     this.open.delete(id);
     this.retries.delete(id);
     this.onlyWaits.delete(id);
-    const open = await opening;
-    if (open.idleTimer) clearTimeout(open.idleTimer);
-    if (open.sleepTimer) clearTimeout(open.sleepTimer);
-    open.stopCommits();
-    for (const watcher of open.watchers) {
-      for (const stream of watcher.streams.values()) await stream.stop().catch(() => undefined);
-      watcher.sink({ type: "closed", reason });
+    try {
+      const open = await this.closeStep(id, "opening", () => opening);
+      if (open.idleTimer) clearTimeout(open.idleTimer);
+      if (open.sleepTimer) clearTimeout(open.sleepTimer);
+      open.stopCommits();
+      await this.closeStep(id, "watchers", async () => {
+        for (const watcher of open.watchers) {
+          for (const stream of watcher.streams.values()) await stream.stop().catch(() => undefined);
+          watcher.sink({ type: "closed", reason });
+        }
+      });
+      open.watchers.clear();
+      this.options.pool?.closed(id);
+      await this.closeStep(id, "kernels", async () => this.options.rlm?.closeThread(id, reason).catch(error => this.log(`${id} kernels did not close: ${error instanceof Error ? error.message : String(error)}`)));
+      await this.closeStep(id, "harness", () => open.harness.close(context).catch(error => this.log(`${id} close failed: ${error instanceof Error ? error.message : String(error)}`)));
+      this.leases.release(open.file);
+    } finally {
+      this.closeSteps.delete(id);
     }
-    open.watchers.clear();
-    this.options.pool?.closed(id);
-    await this.options.rlm?.closeThread(id, reason).catch(error => this.log(`${id} kernels did not close: ${error instanceof Error ? error.message : String(error)}`));
-    await open.harness.close(context).catch(error => this.log(`${id} close failed: ${error instanceof Error ? error.message : String(error)}`));
-    this.leases.release(open.file);
   }
 
+  /** Runs one step of a thread's close, which `closingNow` names while it runs and `shutdown` times. */
+  private async closeStep<T>(id: string, step: CloseStep, run: () => Promise<T>): Promise<T> {
+    this.closeSteps.set(id, step);
+    const started = Date.now();
+    try {
+      return await run();
+    } finally {
+      const times = this.closeTimes?.get(step);
+      if (times) times.push({ id, ms: Date.now() - started });
+    }
+  }
+
+  /** Where the threads that are closing stand, as `<step> <count> (<first ids>)`, for pi-host's shutdown bound. */
+  closingNow(): string {
+    const by = new Map<CloseStep, string[]>();
+    for (const [id, step] of this.closeSteps) by.set(step, [...(by.get(step) ?? []), id]);
+    if (!by.size) return this.closing ? "index close" : "nothing";
+    return [...by].map(([step, ids]) => `${step} ${ids.length} (${ids.slice(0, 3).map(id => id.slice(0, 8)).join(", ")}${ids.length > 3 ? ", ..." : ""})`).join("; ");
+  }
+
+  /**
+   * Closes every open thread, all at once, and logs each step that took over 1 s in some thread with its slowest thread. On 12-01 two
+   * SIGTERMs took 11 s and 70 s and one ran into systemd's 1 min stop timeout and its SIGKILL, with no line that said which step held them.
+   */
   async shutdown(): Promise<void> {
     this.closing = true;
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
-    await Promise.all([...this.open.keys()].map(id => this.closeThread(id, "shutdown")));
+    this.closeTimes = new Map(CLOSE_STEPS.map(step => [step, []]));
+    const ids = [...this.open.keys()];
+    const started = Date.now();
+    await Promise.all(ids.map(id => this.closeThread(id, "shutdown")));
+    for (const [step, times] of this.closeTimes) {
+      const slowest = times.reduce<{ id: string; ms: number } | undefined>((max, one) => (!max || one.ms > max.ms ? one : max), undefined);
+      if (slowest && slowest.ms > 1000) this.log(`shutdown: ${step} took up to ${slowest.ms} ms in ${times.length} threads, slowest ${slowest.id}`);
+    }
+    this.closeTimes = undefined;
+    this.log(`shutdown: closed ${ids.length} threads in ${Date.now() - started} ms`);
     this.leases.releaseAll();
     this.index.close();
   }

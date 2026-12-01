@@ -118,6 +118,19 @@ export const childWakes = new Map<string, (conversation: number, signal: AbortSi
  */
 export const childEnded = new Map<string, (conversation: number) => Promise<void>>();
 /**
+ * The threads whose kernels are being freed for a close, such as pi-host's SIGTERM (`rlm.ts` `closeThread`). The close kills each kernel
+ * before it closes the thread's Harness, so a held child's `bash()` handles end, and until 12-02 its delivery then reported it done and
+ * stopped its units: on 12-01 at 15:46Z the install of 91b37b2 stopped p495-fix-search-measure.service, whose job waited on a `bash()`
+ * handle, and the stop of convex-save-check-...-196354 ran 90 s and held the Harness close until systemd killed pi-host at 15:47:22Z.
+ * A delivery of such a thread leaves its phase only when the close stops it, and the next pi-host runs the phase again.
+ */
+export const closingThreads = new Set<string>();
+/** Never resolves: rejects with the abort the Harness close gives the task, which pi-durable takes as the end of the invocation. */
+const untilClosed = (signal: AbortSignal): Promise<never> => new Promise<never>((_resolve, reject) => {
+  if (signal.aborted) reject(signal.reason);
+  else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+});
+/**
  * How long a child held for a wake sleeps before its wakes are read again. apps/chat's wake ticker beats every 30 s (legacy wakes.ts
  * `TICK_MS`), so a wake goes out no sooner than that.
  */
@@ -241,6 +254,7 @@ export const DeliverTask = defineTask<DeliverInput, DeliverState, null>({
           return;
         }
       }
+      if (closingThreads.has(task.input.thread)) return untilClosed(runtime.signal);
       const answer = (await runtime.context(s.child as ConversationId, ctx)).messages.findLast(message => message.role === "assistant") as
         (Message & { stopReason?: string; errorMessage?: string }) | undefined;
       await runtime.commit(() => ({
@@ -255,6 +269,7 @@ export const DeliverTask = defineTask<DeliverInput, DeliverState, null>({
     },
     report: async (task, runtime, ctx) => {
       const s = task.state.checkpoint;
+      if (closingThreads.has(task.input.thread)) return untilClosed(runtime.signal);
       const doc = await runtime.snapshot(RlmChildDoc, s.child as ConversationId, ctx);
       const cancelled = s.status === "unanswered" && /abort|withdraw/i.test(s.reason ?? "");
       const failed = !cancelled && (s.status === "unanswered" || s.stopReason === "error");

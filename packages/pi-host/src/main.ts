@@ -172,10 +172,19 @@ let stopping = false;
 const stop = async (signal: string) => {
   if (stopping) return;
   stopping = true;
+  const started = Date.now();
   host.log(`${signal}: disposing ${host.sessions.size} sessions`);
+  // pi-host.service stops with systemd's TimeoutStopSec of 1 min and a SIGKILL after it, which on 12-01 at 15:47:22Z took the kernels along
+  // with no line that said which step held the stop. A stop exits by itself at 30 s, half that time, and names the step it was in.
+  const bound = setTimeout(() => {
+    host.log(`${signal}: shutdown passed 30 s in ${host.shutdownNow()}; exiting`);
+    process.exit(1);
+  }, 30_000);
   await host.shutdown();
   server.close();
   try { unlinkSync(socketPath); } catch { /* already gone */ }
+  clearTimeout(bound);
+  host.log(`${signal}: stopped in ${Date.now() - started} ms`);
   process.exit(0);
 };
 process.on("SIGTERM", () => void stop("SIGTERM"));

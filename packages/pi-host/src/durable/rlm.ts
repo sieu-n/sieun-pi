@@ -52,7 +52,7 @@ import { enabled } from "../../../sieun-rules/src/log.ts";
 import { agentName, conversationHarnessDir, dropAgentRole, harnessSessionOf, testGlobalHarnessDir, threadAgent } from "./agent-profile.ts";
 import { getGlobalHarnessStateDir } from "./vendor/prime-harness.ts";
 import { CHAT_URL_ENV, ChatApp, DEFAULT_CHAT_URL } from "./chat-app.ts";
-import { agentIdOf, artifactDirOf, childEnded, childWakes, childWork, DeliverTask, jobChain, RlmChildDoc, sessionOf, textOfMessage, type RlmChild } from "./children.ts";
+import { agentIdOf, artifactDirOf, childEnded, childWakes, childWork, closingThreads, DeliverTask, jobChain, RlmChildDoc, sessionOf, textOfMessage, type RlmChild } from "./children.ts";
 import { childTitle } from "./job-title.ts";
 import { durableTool, loadPiExtension, type PiTool, type PiToolResult } from "./pi-extensions.ts";
 import { stopJobContainers, stopJobUnits, stopThreadContainers, stopThreadUnits, type JobEnd } from "./thread-units.ts";
@@ -95,6 +95,18 @@ export function runHoldsKernel(live: LiveState | undefined): boolean {
 
 /** The marker's text for a kernel stopped mid-cell, which the next pi-host reports with the reset note. */
 const LOST = "lost";
+/**
+ * The file a close writes in a conversation's session folder when it ends a kernel that runs `bash()` handles: the time, the close's reason
+ * and each handle's pid. No `[bash-done]` notice comes for such a handle, so the conversation's delivery would report a held job done and
+ * stop its units; the next delivery hold sends the job this as a notice instead (`cutNotice`).
+ */
+const CUT = "bash-cut.json";
+interface Cut { at: number; reason: string; pids: number[] }
+const cutMessage = (cut: Cut): string =>
+  `[bash-cut] pi-host closed this thread (${cut.reason}) at ${new Date(cut.at).toISOString()} and ended this conversation's Python kernel with ` +
+  `the ${cut.pids.length} bash() handle(s) it ran${cut.pids.length ? ` (pid ${cut.pids.join(", ")})` : ""}. No [bash-done] notice comes for them. A ` +
+  "command that ran inside a handle ended with the kernel. A unit it started with systemd-run still runs and stays this job's. Check what " +
+  "each handle waited for and go on.";
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // One thread, as the RLM runtime reaches it.
@@ -232,8 +244,8 @@ class Slot {
   /** The ipython call running now, for host requests that need its model catalog, and the children its cell spawned. */
   call: { api: ToolExecutionApi; spawned: number[] } | undefined;
   notices = new Map<number, Notice>();
-  /** The `bash()` handles the kernel reports as running, by the id of their activity record (`rlm.bash` emits one per handle). */
-  jobs = new Set<string>();
+  /** The `bash()` handles the kernel reports as running, by the id of their activity record (`rlm.bash` emits one per handle), with their pids. */
+  jobs = new Map<string, number | undefined>();
   /** The `[bash-done]` notices on their way: being submitted, or in a run that has not settled. */
   sending = 0;
   /** Who waits for this conversation's background work to end (`DurableRlm.workDone`). */
@@ -357,6 +369,7 @@ export class DurableRlm {
     childWork.set(thread.id, (conversation, signal) => this.workDone(thread.id, conversation, signal));
     childWakes.set(thread.id, (conversation, signal) => this.wakePending(thread.id, conversation, signal));
     childEnded.set(thread.id, conversation => this.stopUnits(thread.id, conversation, "finished"));
+    closingThreads.delete(thread.id);
     return defineExtension({
       name: RLM_EXTENSION,
       tools: [durableTool(this.tool, {
@@ -611,11 +624,15 @@ export class DurableRlm {
    * snapshot revived, as Prime does after a resume. A kernel stopped mid-cell leaves the marker marked lost, and the next start sends the
    * reset note.
    */
-  private async free(slot: Slot, snapshotMs: number, onlyIdle = false): Promise<void> {
+  private async free(slot: Slot, snapshotMs: number, onlyIdle = false, cutFor?: string): Promise<void> {
     while (slot.freeing) await slot.freeing;
     if (slot.idleTimer) clearTimeout(slot.idleTimer);
     slot.idleTimer = undefined;
     const run = async () => {
+      if (cutFor && slot.kernel?.alive && slot.jobs.size) {
+        const cut: Cut = { at: Date.now(), reason: cutFor, pids: [...slot.jobs.values()].filter((pid): pid is number => typeof pid === "number") };
+        try { writeFileSync(join(slot.artifactDir, CUT), `${JSON.stringify(cut)}\n`); } catch (error) { this.log(`${slot.session}: ${CUT} not written: ${error instanceof Error ? error.message : String(error)}`); }
+      }
       await this.snapshot(slot, snapshotMs);
       // A cell that started while the idle free took its snapshot keeps the kernel.
       if (onlyIdle && slot.call) return;
@@ -657,9 +674,10 @@ export class DurableRlm {
 
   /** Frees every kernel of a thread whose file closes. */
   async closeThread(threadId: string, reason: string): Promise<void> {
+    closingThreads.add(threadId);
     const slots = [...this.slots.entries()].filter(([key]) => key.startsWith(`${threadId}:`));
     await Promise.all(slots.map(async ([key, slot]) => {
-      await this.free(slot, reason === "shutdown" ? 5_000 : 60_000);
+      await this.free(slot, reason === "shutdown" ? 5_000 : 60_000, false, reason);
       this.slots.delete(key);
     }));
     this.threads.delete(threadId);
@@ -671,7 +689,9 @@ export class DurableRlm {
   }
 
   async shutdown(): Promise<void> {
-    await Promise.all([...this.slots.values()].map(slot => this.free(slot, 5_000)));
+    for (const thread of this.threads.keys()) closingThreads.add(thread);
+    for (const slot of this.slots.values()) closingThreads.add(slot.thread.id);
+    await Promise.all([...this.slots.values()].map(slot => this.free(slot, 5_000, false, "shutdown")));
     this.slots.clear();
     await Promise.all(this.modules.map(module => module.shutdown?.().catch(() => undefined)));
   }
@@ -782,15 +802,8 @@ export class DurableRlm {
 
   /** Submits one notice the caller counted in `slot.sending`, and holds that count until the run the notice started or joined settles. */
   private async sendNotice(slot: Slot, notice: Notice): Promise<void> {
-    const requestId = `bash-done:${slot.session}:${notice.pid}:${Date.now()}`;
     try {
-      await this.submit(slot.thread, {
-        conversation: slot.conversation, text: noticeMessage(notice).content, requestId, whenBusy: "steer",
-        entry: { kind: "agent.message", data: { from: "kernel", via: "bash-done" } },
-      });
-      const harness = this.harnessOf(slot.thread);
-      const record = await harness.commit(tx => tx.submissionByRequest(slot.conversation as ConversationId, requestId), context);
-      if (record) await (await harness.submission(record.id, context))?.wait(context);
+      await this.sendKernelInput(slot, noticeMessage(notice).content, `bash-done:${slot.session}:${notice.pid}:${Date.now()}`, "bash-done");
     } catch (error) {
       this.log(`${slot.session}: bash notice failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -799,11 +812,53 @@ export class DurableRlm {
     }
   }
 
+  /** Submits one input from the kernel to the slot's conversation and resolves once the run it started or joined settles. */
+  private async sendKernelInput(slot: Slot, text: string, requestId: string, via: string): Promise<void> {
+    await this.submit(slot.thread, {
+      conversation: slot.conversation, text, requestId, whenBusy: "steer",
+      entry: { kind: "agent.message", data: { from: "kernel", via } },
+    });
+    const harness = this.harnessOf(slot.thread);
+    const record = await harness.commit(tx => tx.submissionByRequest(slot.conversation as ConversationId, requestId), context);
+    if (record) await (await harness.submission(record.id, context))?.wait(context);
+  }
+
+  /**
+   * Sends the conversation the `[bash-cut]` notice of a close that ended its kernel's `bash()` handles (`CUT`), once the thread is open again,
+   * and resolves when the run it starts settles. True when it sent one. The units those handles started keep running under the job, which
+   * goes on from the notice and stops them when it finishes.
+   */
+  private async cutNotice(threadId: string, conversation: number): Promise<boolean> {
+    const thread = this.threads.get(threadId);
+    if (!thread || closingThreads.has(threadId)) return false;
+    const file = join(artifactDirOf(thread.file, threadId, conversation), CUT);
+    if (!existsSync(file)) return false;
+    let cut: Cut;
+    try {
+      cut = JSON.parse(readFileSync(file, "utf8")) as Cut;
+    } catch {
+      rmSync(file, { force: true });
+      return false;
+    }
+    const slot = this.slot(thread, conversation);
+    try {
+      await this.sendKernelInput(slot, cutMessage(cut), `bash-cut:${slot.session}:${cut.at}`, "bash-cut");
+      rmSync(file, { force: true });
+      this.log(`${slot.session}: sent the [bash-cut] notice of ${cut.pids.length} handle(s) the ${cut.reason} close ended`);
+      return true;
+    } catch (error) {
+      // A close that began meanwhile keeps the file for the next open; any other failure drops it, so the hold never loops on it.
+      if (!closingThreads.has(threadId)) rmSync(file, { force: true });
+      this.log(`${slot.session}: bash-cut notice failed: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  }
+
   /** The kernel's record of one `bash()` handle: running, or over once its notice went out, a cell read it or only a detached service is left. */
   private onBashActivity(slot: Slot, activity: unknown): void {
     const { id, active } = (activity ?? {}) as { id?: unknown; active?: unknown };
     if (typeof id !== "string") return;
-    if (active === true) slot.jobs.add(id);
+    if (active === true) slot.jobs.set(id, typeof (activity as { pid?: unknown }).pid === "number" ? (activity as { pid: number }).pid : undefined);
     else if (slot.jobs.delete(id)) this.wake(slot);
   }
 
@@ -816,6 +871,7 @@ export class DurableRlm {
    * `waitForRlmQuiescence` holds a child whose handle outlived its turn. True when it waited. A kernel that ended took its handles along.
    */
   private async workDone(threadId: string, conversation: number, signal: AbortSignal): Promise<boolean> {
+    if (await this.cutNotice(threadId, conversation)) return true;
     const slot = this.slots.get(`${threadId}:${conversation}`);
     if (!slot) return false;
     let waited = false;
