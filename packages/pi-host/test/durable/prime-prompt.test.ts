@@ -151,6 +151,19 @@ test("a comm root gets its own brief with no poteto-mode line, no spawn guide an
   assert.match(comm.preamble!, /Spawn a reusable delegation spec with `await rlm\.spawn/);
 });
 
+test("a comm root reads only the global rules it acts on, under their numbers, and a chat root reads the whole file", async () => {
+  const f = fixture("comm-rules");
+  const global = join(f.agentDir, "AGENTS.md");
+  writeFileSync(global, "# Rules\n\n1. Write plainly.\n2. A job runs as a subagent.\n5. Posts render as markdown.\n");
+  const base = { agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 0, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir };
+  const context = async (input: Parameters<typeof primePromptParts>[0]) => (await primePromptParts(input)).find(part => part.key === "context")!.text;
+  assert.ok((await context(base)).includes(`## ${global}\n\n# Rules\n\n1. Write plainly.\n2. A job runs as a subagent.\n5. Posts render as markdown.\n`));
+  const comm = await context({ ...base, comm: true, brief: COMM_BRIEF });
+  assert.ok(comm.includes(`## ${global}\n\n# Rules\n\nRule 2 is left out here, because it covers work your work thread does. Read it in ${global}.\n\n` +
+    "1. Write plainly.\n5. Posts render as markdown.\n"), comm);
+  assert.ok(comm.includes("Run npm test before a commit."), "the repo's AGENTS.md stays whole");
+});
+
 test("a work root and a root job go without Prime's progress paragraph and keep its other lines, and a running context that shows the paragraph keeps it", async () => {
   const f = fixture("lean-roots");
   withEditSkill(f.agentDir);

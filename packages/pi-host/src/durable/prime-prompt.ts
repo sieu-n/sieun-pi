@@ -35,6 +35,7 @@ import { defineExtension, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, s
 import { BRIEF_CORRECTIONS, CHAT_BRIEF, jobReplyGuideline, jobWorkLines, personaGuideline, skillBody, WRITING_SKILL, writingGuideline } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
 import { briefCorrections, commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, parseLedger, type Ledger } from "../../../../legacy/prime/user-history/src/chat-corrections.ts";
 import { hostRules } from "./scoped-rules.ts";
+import { rulesFor } from "./global-rules.ts";
 import { COMM_BRIEF } from "./room-post.ts";
 import { WORK_BRIEF } from "./work-brief.ts";
 import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, harnessSessionOf, threadAgent, workInstructions, type AgentRef } from "./agent-profile.ts";
@@ -403,6 +404,12 @@ export function workCites(ref: AgentRef): string[] {
   return [briefFile(ref)?.content ?? "", workInstructions(ref)];
 }
 
+/** A comm root's context files: no CLAUDE.md, and the global rules file with only the rules a comm thread reads (`global-rules.ts`). */
+function commContextFiles(files: readonly ContextFile[], agentDir: string): ContextFile[] {
+  const global = join(agentDir, "AGENTS.md");
+  return files.filter(file => !CLAUDE_MD.test(file.path)).map(file => file.path === global ? { ...file, content: rulesFor(file.content, file.path, "comm") } : file);
+}
+
 /**
  * Prime's system prompt for the input, cut into its parts. Each part after the first is the text Prime appends after a blank line,
  * so `parts.map(p => p.text).join("\n\n")` is the builder's string but for the `skills` part, which lists what the thread's kind lists.
@@ -417,7 +424,7 @@ export async function primePromptParts(input: PrimePromptInput): Promise<PromptP
     cwd: input.cwd,
     messagesPath: input.messagesPath,
     skills: resources.skills,
-    contextFiles: [...input.comm ? resources.contextFiles.filter(file => !CLAUDE_MD.test(file.path)) : resources.contextFiles, ...input.agentBrief ? [input.agentBrief] : []],
+    contextFiles: [...input.comm ? commContextFiles(resources.contextFiles, input.agentDir) : resources.contextFiles, ...input.agentBrief ? [input.agentBrief] : []],
     selectedTools: tools,
     promptGuidelines: guidelines(input),
     // A comm thread's root gets no spawn guide and no MCP section (`commRoot`).
