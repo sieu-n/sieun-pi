@@ -830,10 +830,12 @@ test("platform_hosts fails, naming the copy, when sirocco hosts.json at origin/s
     git("update-ref", "refs/remotes/origin/staging", "HEAD");
   };
   const fetches: string[][] = [];
+  let copiedFrom = "";
   const run = () => check.run({ ...deps("linux"), repo, exists: async () => false,
-    readFile: async path => path === "/home/sieun/.config/prime-sync/sync.json" ? JSON.stringify({ checkout: sieunPi }) : Promise.reject(new Error(`ENOENT ${path}`)),
+    readFile: async path => path === "/home/sieun/.config/prime-sync/sync.json" ? JSON.stringify({ checkout: sieunPi })
+      : path === copy ? JSON.stringify({ copied_from: copiedFrom }) : Promise.reject(new Error(`ENOENT ${path}`)),
     exec: async (file, args) => {
-      if (file === "git") { fetches.push([...args]); return { code: 0, stdout: "", stderr: "", ms: 0 }; }
+      if (file === "git" && args.includes("fetch")) { fetches.push([...args]); return { code: 0, stdout: "", stderr: "", ms: 0 }; }
       const out = spawnSync(file, args, { encoding: "utf8" });
       return { code: out.status ?? 1, stdout: out.stdout, stderr: out.stderr, ms: 0 };
     } });
@@ -846,6 +848,17 @@ test("platform_hosts fails, naming the copy, when sirocco hosts.json at origin/s
     await stage({ ...live, platform: [...live.platform, pattern.entry] });
     const drift = await run();
     assert.ok(drift.status === "fail" && drift.fixer === "agent" && drift.detail.includes(copy) && /platform: platform-hosts\.json differs/.test(drift.detail), JSON.stringify(drift));
+    // A copy synced from a commit staging lacks, on top of staging's hosts.json, is only ahead; once staging changes hosts.json too, it is drift.
+    await stage({ ...live, about: ["before the pattern"] });
+    await stage(live);
+    git("update-ref", "refs/remotes/origin/staging", "HEAD~1");
+    copiedFrom = `auto-sns-agent packages/sirocco/src/sirocco/hosts.json at dev/sieun ${git("rev-parse", "--short=10", "HEAD").trim()}`;
+    const ahead = await run();
+    assert.ok(ahead.status === "pass" && /is ahead of origin\/staging/.test(ahead.detail), JSON.stringify(ahead));
+    await stage({ ...live, about: ["changed on staging"] });
+    const split = await run();
+    assert.ok(split.status === "fail" && split.fix.startsWith("sync from a ref that holds both"), JSON.stringify(split));
+    copiedFrom = "";
     await stage({ ...live, platform: [...live.platform, { host: "www.google.de", match: "glob" }] });
     const unknown = await run();
     assert.ok(unknown.status === "fail" && /match 'glob', which the guards in packages\/sieun-rules cannot apply/.test(unknown.detail), JSON.stringify(unknown));

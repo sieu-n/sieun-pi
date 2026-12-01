@@ -547,12 +547,23 @@ export async function platformHosts(deps: Deps): Promise<Outcome> {
   const runtime = join(deps.home, ".local/share/sieun-pi-runtime/current");
   const root = await deps.exists(runtime) ? runtime : (JSON.parse(await deps.readFile(join(deps.home, ".config/prime-sync/sync.json"))) as { checkout: string }).checkout;
   const copy = join(root, "packages/sieun-rules/src/platform-hosts.json");
-  const fix = "run `python3 packages/sieun-rules/scripts/sync-platform-hosts.py --ref origin/staging` in the sieun-pi checkout after `git fetch origin staging` in "
+  let fix = "run `python3 packages/sieun-rules/scripts/sync-platform-hosts.py --ref origin/staging` in the sieun-pi checkout after `git fetch origin staging` in "
     + `${deps.repo}, commit packages/sieun-rules/src/platform-hosts.json and push main, which prime-sync installs; when the script names a match the guards cannot apply, teach the four readers in packages/sieun-rules/README.md first`;
   const fetched = await deps.exec("git", ["-C", deps.repo, "fetch", "--quiet", "origin", "staging"], { timeoutMs: CALL_TIMEOUT_MS });
   if (fetched.code !== 0) return FAIL("agent", `git fetch origin staging in ${deps.repo}: ${failText(fetched)}`, "read the git error in auto-sns-agent and fix the remote or the credentials");
-  const result = await deps.exec("python3", ["-B", join(root, "packages/sieun-rules/scripts/sync-platform-hosts.py"), "--check", "--repo", deps.repo, "--ref", "origin/staging"], { timeoutMs: CALL_TIMEOUT_MS });
+  const check = (ref: string) => deps.exec("python3", ["-B", join(root, "packages/sieun-rules/scripts/sync-platform-hosts.py"), "--check", "--repo", deps.repo, "--ref", ref], { timeoutMs: CALL_TIMEOUT_MS });
+  const result = await check("origin/staging");
   if (result.code === 0) return PASS(`${copy} equals sirocco hosts.json at origin/staging`);
+  // 12-01: the copy took Crawler guy's Google pattern from dev/sieun 7fa0ab6d6 before its land, and a re-sync from staging would have dropped it.
+  // A copy synced from a commit whose parent's hosts.json is staging's passes while it equals that commit: it is only ahead of staging. Lands
+  // rewrite dev/sieun commits, so ancestry says nothing here.
+  const from = /^auto-sns-agent \S+ at \S+ ([0-9a-f]{7,40})$/.exec((JSON.parse(await deps.readFile(copy).catch(() => "{}")) as { copied_from?: string }).copied_from ?? "")?.[1];
+  if (from) {
+    const same = await deps.exec("git", ["-C", deps.repo, "diff", "--quiet", `${from}^`, "origin/staging", "--", "packages/sirocco/src/sirocco/hosts.json"], { timeoutMs: CALL_TIMEOUT_MS });
+    if (same.code === 0 && (await check(from)).code === 0)
+      return PASS(`${copy} is ahead of origin/staging: it equals sirocco hosts.json at ${from}, whose parent's hosts.json is staging's`);
+    fix = `sync from a ref that holds both ${from}'s and origin/staging's hosts.json changes, else ${fix}`;
+  }
   return FAIL("agent", `${copy} differs from auto-sns-agent packages/sirocco/src/sirocco/hosts.json at origin/staging: ${brief(both(result).trim(), 400)}`, fix);
 }
 
