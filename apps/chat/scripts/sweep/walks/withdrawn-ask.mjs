@@ -34,13 +34,13 @@ export default async function run(ctx) {
       await context.route("**/api/**", route => route.request().method() === "GET" ? route.continue() : route.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true}' }));
       const page = await context.newPage();
       await page.goto(`${ctx.base}/#/board/${plan.agent}`);
+      // The board page lists only open asks, so after his Dismiss the ask is gone and the page's Check-in section says it has drawn.
       const ask = page.locator(`.ask[data-board-id="${plan.todo}"]`);
-      await ask.waitFor();
-      await page.waitForTimeout(1000);
-      result.done = await ask.evaluate(el => el.classList.contains("done"));
-      result.withdrawn = await ask.locator("[data-withdrawn]").textContent({ timeout: 2000 }).catch(() => null);
+      await Promise.race([ask.waitFor(), page.getByRole("region", { name: "Check-in" }).waitFor()]);
+      await page.waitForTimeout(1500);
+      result.shown = await ask.count() > 0;
+      result.withdrawn = result.shown ? await ask.locator("[data-withdrawn]").textContent({ timeout: 2000 }).catch(() => null) : null;
       result.shot = join(out, `withdrawn-ask-${pass}-${engine.name()}.png`);
-      await ask.scrollIntoViewIfNeeded();
       await page.screenshot({ path: result.shot });
     } catch (error) {
       result.error = String(error?.stack ?? error).split("\n").slice(0, 4).join(" | ");
