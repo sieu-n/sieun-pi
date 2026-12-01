@@ -132,6 +132,31 @@
   let emojiOpen = $state(false);
   let emojiButton = $state<HTMLButtonElement>();
 
+  /**
+   * Holds `.lines` at the box's height under size and layout containment, so a key that keeps the box's height lays out and paints only
+   * the box: in WebKit each key laid out the whole 1512 x 945 page and repainted the whole composer (p495). Blink skips containment on a
+   * flex item, so `.field` holds `.lines` as a plain block. Containment starts at the first ResizeObserver call, when `.lines` already
+   * has the box's height, so the open's own layout moves nothing. An edit sets the height before the frame, so the feed's ResizeObserver
+   * sees a new line in that frame; a ResizeObserver alone set it a frame late, with a "ResizeObserver loop" error in WebKit.
+   */
+  function holdHeight(lines: HTMLElement) {
+    const input = lines.firstElementChild;
+    if (!(input instanceof HTMLElement)) return;
+    const fit = () => {
+      const height = `${input.getBoundingClientRect().height}px`;
+      if (lines.style.height !== height) lines.style.height = height;
+      lines.classList.add("held");
+    };
+    const edits = new MutationObserver(fit);
+    edits.observe(input, { childList: true, characterData: true, subtree: true });
+    const sizes = new ResizeObserver(fit);
+    sizes.observe(input);
+    return () => {
+      edits.disconnect();
+      sizes.disconnect();
+    };
+  }
+
   onMount(() => {
     if (!box) return;
     const saved = draftKey ? drafts.take(draftKey) : null;
@@ -432,22 +457,26 @@
   {ondrop}
 >
   <FormatBar active={formats} onformat={format} />
-  <div
-    bind:this={box}
-    class="input"
-    class:empty={empty && !structured}
-    contenteditable="true"
-    role="textbox"
-    tabindex="0"
-    aria-multiline="true"
-    aria-label={placeholder}
-    data-placeholder={placeholder}
-    data-testid="composer-input"
-    {oninput}
-    onblur={() => (query = null)}
-    {onkeydown}
-    {onpaste}
-  ></div>
+  <div class="field">
+    <div class="lines" {@attach holdHeight}>
+      <div
+        bind:this={box}
+        class="input"
+        class:empty={empty && !structured}
+        contenteditable="true"
+        role="textbox"
+        tabindex="0"
+        aria-multiline="true"
+        aria-label={placeholder}
+        data-placeholder={placeholder}
+        data-testid="composer-input"
+        {oninput}
+        onblur={() => (query = null)}
+        {onkeydown}
+        {onpaste}
+      ></div>
+    </div>
+  </div>
   {#if attachments.length}
     <div class="attachments">
       {#each attachments as a, index (a.image.preview)}
@@ -537,6 +566,9 @@
   .composer.dragging {
     border-color: var(--border-focus);
     background: var(--surface-inset);
+  }
+  .lines:global(.held) {
+    contain: size layout;
   }
   .input {
     min-height: 20px;
