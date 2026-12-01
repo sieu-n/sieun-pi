@@ -283,6 +283,9 @@ export class Threads {
     // The cached list's summaries are built under the boxes' links as they read now, so the first list read finds no link moved; built under
     // no links, each start counted the boxes it saw as a box gone away or back and built every agent's summaries twice.
     this.hostLinks = this.hostStates();
+    // The pending board.wakes, which make an idle job sleeping (`jobStatus`), before the cached list's summaries are built: read at the first
+    // list read only, the first hellos of each hand-over sent those jobs idle to pages that held them sleeping (test/server/handover-hello.test.ts).
+    this.waking = new Set(this.pendingWakes());
     if (this.list.size) this.sentAsListed();
     const first = this.poll();
     if (!this.list.size) await first;
