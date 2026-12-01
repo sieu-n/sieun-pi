@@ -55,7 +55,8 @@ import { liveTestsReview, runWebChecks, webCheckReview } from "./web-checks.ts";
 const DAY_MS = 86_400_000;
 
 interface Flag { kind: string; at?: number; sig?: string; excerpt: string; host?: string; answeredBy?: string | null }
-interface Correction { id: string; status?: string; rule: string; at?: string; chat?: { id?: string; name?: string }; mergedFrom?: readonly { id: string }[] }
+interface LedgerChat { id?: string; name?: string }
+interface Correction { id: string; status?: string; rule: string; at?: string; chat?: LedgerChat; repeats?: readonly { chat?: LedgerChat }[]; mergedFrom?: readonly { id: string }[] }
 interface AgentRow { id: string; slug: string; name: string; room?: string; workThread?: string; comm?: Record<string, string>; host?: string; takenOver?: readonly TakenOver[] }
 interface MemoryEntry { title?: string; content?: string; updated_at?: string }
 interface Post { author?: string; text?: string; at?: number; mentions?: string[]; id?: string; threadRoot?: string; answers?: string; testSend?: unknown }
@@ -68,19 +69,19 @@ export interface AreaReview { metrics: Record<string, number>; flagged: Flag[] }
  * (`takenOver`): every correction of an ended chat, or the named ids of one that still lives. On 12-01 Crawler guy and the designer read 0,
  * since their 28 and 32 corrections sit under Crawler VP and frontend bro, the Prime chats they took over. A taken id the ledger merged into
  * another correction (`mergedFrom`) brings that one along: the merge of 12-01 06:31Z moved 12 of their ids into corrections of other chats.
+ * The chat of each repeat counts as the record's own chat does. A merge keeps the folded record's chat only as a repeat of the kept one
+ * (chat-corrections.ts `mergeCorrection`), so fable auditor's c269 sits in c154's repeats under "CI and RepoOps", and a repeat the owner
+ * said in the agent's chat is its frustration as much.
  */
 export function agentCorrections(ledger: readonly Correction[], agent: { name: string; threads?: readonly string[]; takenOver?: readonly TakenOver[] }): Correction[] {
   const prefix = `${agent.name} · `;
   const threads = new Set(agent.threads ?? []);
   const wholeChats = new Set((agent.takenOver ?? []).filter(one => !one.ids).map(one => one.chat));
   const takenIds = new Set((agent.takenOver ?? []).flatMap(one => one.ids ?? []));
-  return ledger.filter(c => {
-    if (c.status === "retired") return false;
-    const { id, name } = c.chat ?? {};
-    if (id && (threads.has(id) || wholeChats.has(id))) return true;
-    if (name && (name === agent.name || name.startsWith(prefix))) return true;
-    return [c.id, ...(c.mergedFrom ?? []).map(m => m.id)].some(one => takenIds.has(one));
-  });
+  const ours = ({ id, name }: LedgerChat = {}): boolean =>
+    (!!id && (threads.has(id) || wholeChats.has(id))) || (!!name && (name === agent.name || name.startsWith(prefix)));
+  return ledger.filter(c => c.status !== "retired" && (ours(c.chat) || (c.repeats ?? []).some(repeat => ours(repeat.chat)) ||
+    [c.id, ...(c.mergedFrom ?? []).map(m => m.id)].some(one => takenIds.has(one))));
 }
 
 /** The review's measure, from what the agent's store, folder and rooms hold, as of `now`. */

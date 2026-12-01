@@ -147,6 +147,20 @@ test("runAreaReview counts the corrections of the agent's threads by id, its nam
   assert.equal(agentCorrections(ledger, { name: "Crawler guy" }).length, 1, "with no threads and no takenOver only the name counts");
 });
 
+test("a correction the ledger merged into another chat's record still counts for the agent whose chat filed it, through the kept record's repeats", () => {
+  // The merge of 12-01 06:31Z folded fable auditor's c269 into c154 and devops guy's c270 into c4, each kept as a repeat with its chat.
+  const ledger = [
+    { id: "c154", rule: "prod waits for his go", chat: { id: "ci-chat", name: "CI and RepoOps" }, mergedFrom: [{ id: "c269" }],
+      repeats: [{ chat: { id: "fable-work", name: "fable auditor" } }, { chat: { id: "sg", name: "slack green guy" } }] },
+    { id: "c4", rule: "an old rule", chat: { id: "ops", name: "ops guy (+observability)" }, mergedFrom: [{ id: "c270" }],
+      repeats: [{ chat: { id: "devops-comm", name: "devops guy · #dev-ops" } }] },
+    { id: "c5", rule: "retired", status: "retired", chat: { id: "x", name: "x" }, repeats: [{ chat: { id: "fable-work", name: "fable auditor" } }] },
+  ];
+  assert.deepEqual(agentCorrections(ledger, { name: "fable auditor", threads: ["fable-work"] }).map(c => c.id), ["c154"], "c269 counts again by its thread");
+  assert.deepEqual(agentCorrections(ledger, { name: "devops guy" }).map(c => c.id), ["c4"], "c270 counts again by its room form");
+  assert.deepEqual(agentCorrections(ledger, { name: "vent", threads: ["vent-work"] }).map(c => c.id), []);
+});
+
 test("realAgents leaves out test and archived agents", () => {
   assert.deepEqual(realAgents([{ id: "ag_seo" }, { id: "ag_walk", test: true }, { id: "ag_old", archived: true }, { id: "ag_vent", archived: false, test: false }]).map(agent => agent.id), ["ag_seo", "ag_vent"]);
 });
