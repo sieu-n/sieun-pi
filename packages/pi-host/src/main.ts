@@ -29,6 +29,7 @@ import { parseArgs } from "node:util";
 import { HOST_SOCKET_ENV } from "./api.ts";
 import { installGuard } from "./guard.ts";
 import { PiHost } from "./host.ts";
+import { watchHeldLoop } from "./held-loop.ts";
 import { noteLine } from "./loop-stall.ts";
 import schedulerExtension from "./scheduler-extension.ts";
 import { listen } from "./server.ts";
@@ -55,6 +56,8 @@ if (!values.socket || !values["agent-dir"]) {
   process.stderr.write("usage: main.ts --socket <path> --agent-dir <dir> [--session-dir <dir>] [--data-dir <dir>] [--extension <path>]... [--cwd <dir>] [--model <provider/id>] [--idle-unload-min <n>] [--scratch-chat]\n");
   process.exit(2);
 }
+// A worker writes the main thread's stack to host.log while the loop stays held 30 s, as it did for 13 min on 12-01 (`held-loop.ts`).
+watchHeldLoop();
 
 const socketPath = resolve(values.socket);
 const agentDir = resolve(values["agent-dir"]);
