@@ -5,6 +5,7 @@
  * 2. `refine.run(global=True)` writes the global store and appends Prime's `refinements.jsonl`.
  * 3. In an agent's thread, Prime's auto-refine reviews after the turn interval and writes the agent's store, told it is the agent's memory;
  *    the review and the plan each leave a usage row. The planner prompt shows the memory row in the agent's folder and the keep policy.
+ *    The plan shows the global entries that match its reviewer's rationale, and the review shows none.
  * 4. Outside a run it answers Prime's "no active turn", and a child conversation gets no refine, as Prime registers it only at depth 0, unless
  *    the thread belongs to an agent, whose store outlives the job. A job gets no auto-refine review, as Prime reviews only at depth 0.
  * 5. A walk's test agent (`agent.ref` `test: true`) gets no skill route, and its refine writes its own store even when asked for global.
@@ -23,7 +24,7 @@ import { poolProvider, TurnQueue } from "@sieun-pi/pi-pool/durable";
 import { testPython } from "@sieun-pi/pi-rlm/test-helpers";
 import type { HostCall } from "../../src/durable/host-modules.ts";
 import { openIndexReadOnly, readUsageRows } from "../../src/durable/index-db.ts";
-import { readState } from "../../../pi-harness/src/core/store.ts";
+import { readState, updateState, type HarnessEntry } from "../../../pi-harness/src/core/store.ts";
 import { threadHarnessDir } from "../../src/durable/prime-harness.ts";
 import { NO_ACTIVE_TURN, refineModule } from "../../src/durable/refine.ts";
 import { DurableRlm } from "../../src/durable/rlm.ts";
@@ -117,6 +118,7 @@ test("refine.run schedules, the settle plans and applies, and the notice arrives
     assert.match(planned[0]!, /<user_refine_instructions>\nsave the deploy rule\n<\/user_refine_instructions>/);
     assert.match(planned[0]!, /\[User\]: remember the deploy rule/);
     assert.match(planned[0]!, /Requested refinement scope: local/);
+    assert.match(planned[0]!, /\nmemory: 1\n- \+1 more memory entries\n/, "the instructions match no global entry, so the plan shows none");
 
     const stores = (readdirSync(dir, { recursive: true }) as string[]).filter(p => p.endsWith("harness_state.json") && !p.startsWith("agent"));
     assert.deepEqual(stores, [join(relative(dir, threadHarnessDir(join(dir, "threads", id, `${id}.sqlite`), id)), "harness_state.json")]);
@@ -150,6 +152,12 @@ test("in an agent's thread, auto-refine reviews after the turn interval and writ
   const folder = join(dir, "agents", "vent");
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "memory-ideal.json"), JSON.stringify({ slug: "vent", expected: [{ kind: "memory", title: "How vent releases", match: ["release-apps-chat", "staging|prod"] }] }));
+  const shared = (id: string, content: string): HarnessEntry =>
+    ({ id, kind: "memory", title: id.replace(/_/g, " "), content, path: "test", scope: "global", reference: {}, arguments: {}, metadata: {}, source: "agent", created_at: "2026-11-01T00:00:00.000Z", updated_at: "2026-11-01T00:00:00.000Z", version: 1 });
+  await updateState(join(dir, "agent", "harness"), "global", state => {
+    state.entries.memory.every_release_waits = shared("every_release_waits", "A prod release waits for the owner.");
+    state.entries.memory.proxy_reads = shared("proxy_reads", "Crawls leave through the paid proxy.");
+  });
   const threads = new DurableThreads({
     dir: join(dir, "threads-auto"),
     models: () => {
@@ -177,6 +185,10 @@ test("in an agent's thread, auto-refine reviews after the turn interval and writ
     assert.match(planned.at(-1)!, /<memory_row>\n[^\n]*one entry of vent's memory must hold every listed word[^\n]*\n- How vent releases: release-apps-chat; staging\|prod\n<\/memory_row>/);
     assert.match(planned.at(-1)!, /keep every fact, reason, owner quote and source id the entry holds now/);
     assert.ok(!reviewed[0]!.includes("<memory_row>"), "the review gate writes no entry and gets no row");
+    // The review's rationale is "The owner gave a release rule.", and the plan's global entries are ranked by it.
+    assert.ok(planned.at(-1)!.includes("- [global:every_release_waits] every release waits (test, v1): A prod release waits for the owner."), "the plan shows the global entry its reviewer's words match");
+    assert.ok(!planned.at(-1)!.includes("[global:proxy_reads]") && !planned.at(-1)!.includes("[global:fixture_memory]"), "and no global entry that holds none of those words");
+    assert.ok(!reviewed[0]!.includes("[global:") && /\nmemory: \d+\n- \+\d+ more memory entries\n/.test(reviewed[0]!), "the review shows each kind's count and no global entry");
     assert.equal(reviewed.length, 1, "the next settle counts turns after the review");
     const ledger = readUsageRows(openIndexReadOnly(join(dir, "threads-auto", "index.sqlite")), undefined).rows.filter(row => row.entryId < 0);
     assert.equal(ledger.length, 2, "the review and the plan each leave a usage row");

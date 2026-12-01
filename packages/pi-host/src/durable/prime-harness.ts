@@ -316,6 +316,20 @@ export function nearestLocal(state: HarnessState, recent: readonly string[], lim
 }
 
 /**
+ * The `limit` global entries that best match `texts`, as `<kind>:<id>`, best first: every global prompt note, memory, skill and
+ * subagent ranked as one list with Prime's BM25 (`scoreHarnessEntries`). An entry that holds no term of the texts is left out, so texts
+ * that match nothing give an empty list. A refine plan shows these in place of the first 40 per kind in file order (`refine.ts`).
+ */
+export function nearestGlobal(state: HarnessState, texts: readonly string[], limit: number): string[] {
+  const entries = Object.values(state.entries).flatMap(kind => Object.values(kind)).filter(entry => (entry.scope ?? "global") === "global");
+  const scores = scoreHarnessEntries(entries, harnessDigestQueryTerms(texts.map(text => ({ text, weight: 1 }))));
+  const key = (entry: HarnessEntry) => `${entry.kind}:${entry.id}`;
+  return entries.filter(entry => (scores.get(entry) ?? 0) > 0)
+    .sort((a, b) => scores.get(b)! - scores.get(a)! || key(a).localeCompare(key(b)))
+    .slice(0, limit).map(key);
+}
+
+/**
  * The agent's own entries, prompt notes first, each kind ranked by the query when there is one and newest first otherwise. A line names the
  * entry as `[agent:<id>]`, which Prime's delta does not read as one it delivered, so a later change to the entry still shows in the update.
  */

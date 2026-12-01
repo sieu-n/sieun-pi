@@ -5,14 +5,17 @@
  * the turn count and the kinds' counts. In the 6.4 days from 11-23 23:35Z, when these calls first left usage rows, 2,576 of them sent
  * 156M fresh input tokens, a median of 49k each, for $760, and read none from the cache (~/work/p467-prompt-slop/refine-cache/REPORT.md).
  *
- * pi-harness's `RefineRequest` gives the parts in cache order, and `sendRefine` sends the system prompt as three blocks:
- * 1. `shared`, the 40 global entries per kind, is the same bytes in every review and plan call of every thread, about 15k tokens. Its
- *    breakpoint takes the request's cache lifetime, 1 h on our boxes (PI_CACHE_RETENTION=long).
- * 2. `history`, the last 20 refines, about 6k to 9k tokens. A review and the plan that follows it send the same one, a median of 14 s
+ * pi-harness's `RefineRequest` gives the parts in cache order, and `sendRefine` sends the system prompt as two blocks:
+ * 1. `history`, the last 20 refines, about 5k to 9k tokens. A review and the plan that follows it send the same one, a median of 14 s
  *    apart, so its breakpoint is the 5 minute one, which costs 1.25 times the input price to write and not twice.
- * 3. The role's prompt, with no breakpoint.
- * The user message is the call's own text, with the trigger, the local entries and the transcript slice. It has no breakpoint either,
+ * 2. The role's prompt, with no breakpoint.
+ * The user message is the call's own text, with the trigger, the entries shown and the transcript slice. It has no breakpoint either,
  * because no later call starts with it and a cache write of it would never be read.
+ *
+ * From 11-30 15:54Z a first block held 80 global entry lines, the first 40 per kind in file order, under a 1 h breakpoint. Up to
+ * 12-01 06:36Z, 88 of 95 reviews read it from the cache, which prices the block at $0.0086 a call. A plan now shows the 20 global
+ * entries that match its reviewer's words in its own text and a review shows none, for $0.0077 a call
+ * (~/work/p467-prompt-slop/refine-global-pick/REPORT.md).
  */
 import type { Api, AssistantMessage, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
@@ -24,27 +27,22 @@ type Block = { type?: string; text?: unknown; cache_control?: unknown };
 type WireMessage = { role?: string; content?: unknown };
 
 /**
- * Places the breakpoints of an Anthropic refine request, changed in place: the system prompt's block becomes `shared` with that block's
- * breakpoint, `history` with the 5 minute one and the role's prompt with none, and every other breakpoint goes, pi-ai's on the user
- * message and on its OAuth identity line. Returns undefined, and changes nothing, for a body whose system prompt has no breakpoint:
- * another provider's, or a request sent with the cache off.
+ * Places the breakpoints of an Anthropic refine request, changed in place: the system prompt's block becomes `history` with the
+ * 5 minute breakpoint and the role's prompt with none, and every other breakpoint goes, pi-ai's on the user message and on its OAuth
+ * identity line. Returns undefined, and changes nothing, for a body whose system prompt has no breakpoint: another provider's, or a
+ * request sent with the cache off.
  */
-export function refineBreakpoints(payload: unknown, request: Pick<RefineRequest, "shared" | "history">): unknown {
+export function refineBreakpoints(payload: unknown, request: Pick<RefineRequest, "history">): unknown {
   const { system, messages } = (payload ?? {}) as { system?: unknown; messages?: unknown };
   if (!Array.isArray(system) || !Array.isArray(messages)) return undefined;
   const last = system.at(-1) as Block | undefined;
   if (last?.type !== "text" || !last.cache_control || typeof last.text !== "string") return undefined;
   for (const message of messages as WireMessage[]) if (Array.isArray(message?.content)) for (const block of message.content as Block[]) delete block.cache_control;
-  // pi-ai drops an unpaired surrogate from each text it sends, and an entry's 240-character cut can leave one.
-  const [shared, history] = [sanitizeSurrogates(request.shared), sanitizeSurrogates(request.history)];
-  const lead = [shared, history].filter(Boolean).join("\n\n");
-  if (!last.text.startsWith(`${lead}\n\n`)) return payload;
-  const lifetime = last.cache_control;
+  // pi-ai drops an unpaired surrogate from each text it sends, so the history is compared as pi-ai sent it.
+  const history = sanitizeSurrogates(request.history);
+  if (!last.text.startsWith(`${history}\n\n`)) return payload;
   for (const block of system as Block[]) delete block.cache_control;
-  system.splice(-1, 1,
-    ...(shared ? [{ type: "text", text: shared, cache_control: lifetime }] : []),
-    { type: "text", text: history, cache_control: { type: "ephemeral" } },
-    { ...last, text: last.text.slice(lead.length + 2) });
+  system.splice(-1, 1, { type: "text", text: history, cache_control: { type: "ephemeral" } }, { ...last, text: last.text.slice(history.length + 2) });
   return payload;
 }
 

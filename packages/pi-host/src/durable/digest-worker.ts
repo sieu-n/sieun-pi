@@ -13,7 +13,7 @@
  */
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { migrateMemory } from "../../../pi-harness/src/core/store.ts";
-import { digestQueryTerms, formatDigest, memoryQuery, mergedHarnessState, nearestLocal, nextDelivery, type DigestDelivery, type DigestFlags } from "./prime-harness.ts";
+import { digestQueryTerms, formatDigest, memoryQuery, mergedHarnessState, nearestGlobal, nearestLocal, nextDelivery, type DigestDelivery, type DigestFlags } from "./prime-harness.ts";
 
 interface StoreJob {
   agentDir: string;
@@ -30,11 +30,16 @@ interface StoreJob {
 export type DeliveryJob = StoreJob & { kind: "delivery"; input: string[]; recent: string[]; goal?: string; delivered: DigestDelivery[]; after: number; now: number };
 /** A job prompt's `harness` section, ranked by `query`, the job's task, when there is one. */
 export type DigestJob = StoreJob & { kind: "digest"; query?: string };
-/** The auto-refine review's local entries: the `limit` nearest `recent`, the conversation's last message texts (`nearestLocal`). */
-export type NearestJob = StoreJob & { kind: "nearest"; recent: string[]; limit: number };
+/**
+ * The entries a refine review or plan shows. `local` asks for the `limit` local entries nearest `recent`, the conversation's last message
+ * texts (`nearestLocal`), and `global` for the `limit` global entries that best match `by` (`nearestGlobal`).
+ */
+export type NearestJob = StoreJob & { kind: "nearest"; local?: { recent: string[]; limit: number }; global?: { by: string[]; limit: number } };
+/** A nearest job's entries as `<kind>:<id>`, best first; a list the job did not ask for is empty. */
+export type Nearest = { local: string[]; global: string[] };
 type Job = DeliveryJob | DigestJob | NearestJob;
 
-type Answer = { kind: "delivery"; delivery: DigestDelivery | undefined } | { kind: "digest"; text: string } | { kind: "nearest"; keys: string[] };
+type Answer = { kind: "delivery"; delivery: DigestDelivery | undefined } | { kind: "digest"; text: string } | ({ kind: "nearest" } & Nearest);
 type Reply = { id: number; answer: Answer } | { id: number; error: string };
 
 function run(job: Job): Answer {
@@ -49,7 +54,11 @@ function run(job: Job): Answer {
       return { kind: "digest", text: formatDigest(state, { ...job.flags, ...(job.query ? { queryTerms: digestQueryTerms([job.query], []) } : {}) }, job.agent, memory, job.job) };
     }
     case "nearest":
-      return { kind: "nearest", keys: nearestLocal(state, job.recent, job.limit, memoryDir) };
+      return {
+        kind: "nearest",
+        local: job.local ? nearestLocal(state, job.local.recent, job.local.limit, memoryDir) : [],
+        global: job.global ? nearestGlobal(state, job.global.by, job.global.limit) : [],
+      };
     default: {
       const _exhaustive: never = job;
       return _exhaustive;
@@ -137,11 +146,11 @@ export async function harnessDelivery(job: Omit<DeliveryJob, "kind">, log?: (lin
   return answer.delivery;
 }
 
-/** The review's local entries (`nearestLocal`), ranked off the loop. */
-export async function harnessNearest(job: Omit<NearestJob, "kind">, log?: (line: string) => void): Promise<string[]> {
+/** The entries a review or plan shows (`nearestLocal`, `nearestGlobal`), ranked off the loop. */
+export async function harnessNearest(job: Omit<NearestJob, "kind">, log?: (line: string) => void): Promise<Nearest> {
   const answer = await offLoop({ kind: "nearest", ...job }, log);
   if (answer.kind !== "nearest") throw new Error(`harness digest worker answered a nearest job with ${answer.kind}`);
-  return answer.keys;
+  return { local: answer.local, global: answer.global };
 }
 
 /** The digest text of a job prompt's `harness` section, ranked off the loop. */

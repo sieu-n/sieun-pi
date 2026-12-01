@@ -58,6 +58,14 @@ const REVIEW_CONVERSATION = 40_000;
 const NO_THINKING_REVIEW_TOKENS = 4_096;
 /** The local entries an agent's review sees, nearest the conversation first: Prime's VFn shows the planner and the review 40 per kind. */
 const REVIEW_LOCAL_ENTRIES = 40;
+/**
+ * The global entries a plan shows, the ones that best match the words that say what it is about (`nearestGlobal`). A plan in an agent's
+ * thread cannot edit a global entry, and it reads these to see what the shared store already holds: of the 1,121 plans of 11-24 to
+ * 11-30 none changed a global entry, and 47 wrote an entry that overlaps one, 60 pairs by text match. The first 40 per kind in file
+ * order, shown until 12-01, held 1 of the 60 entries; the best 10 by the reviewer's rationale hold 47, the best 20 hold 51 and the
+ * best 40 hold 53. 20 lines are about 3.9k tokens of fresh input (~/work/p467-prompt-slop/refine-global-pick/REPORT.md).
+ */
+const PLAN_GLOBAL_ENTRIES = 20;
 const NO_DIGEST_FLAGS = { includeIpythonExamples: false, includeShellExamples: false, includeRefineExamples: false };
 /** A message's text parts, which the review ranks the agent's entries by. */
 const textOfMessage = (m: Message): string => typeof m.content === "string" ? m.content
@@ -80,8 +88,13 @@ export function autoRefineSettings(agentDir: string): AutoRefine {
   return { enabled: raw.enabled !== false, turnInterval: Math.max(1, num(raw.turnInterval, 25)), compact: raw.compact !== false, cooldownMs: Math.max(0, num(raw.cooldownMs, 1_200_000)) };
 }
 
-/** A `refine.run` the conversation's next settle serves; `id` tells a request that came while a refine planned from the one it serves. */
-type Pending = { id: string; instructions?: string; global?: boolean; at: number; auto?: AutoReason };
+/**
+ * A `refine.run` the conversation's next settle serves; `id` tells a request that came while a refine planned from the one it serves.
+ * `about` holds an auto-refine's reviewer rationale and instructions, the words its plan's global entries are ranked by. The plan's
+ * `instructions` wrap them in the fixed sentences of `autoRefineInstructions`, whose words put the global note on refine.run among the
+ * best 20 for 1,069 of 1,121 real plans, against 75 by the rationale alone.
+ */
+type Pending = { id: string; instructions?: string; about?: string; global?: boolean; at: number; auto?: AutoReason };
 /** The last auto-refine review: when it ran and the newest context entry it read, so the next one counts the turns after it. */
 type Reviewed = { at: number; after: number };
 
@@ -210,15 +223,21 @@ export function refineModule(options: RefineModuleOptions): HostModule {
       const local = stateOf(call.harnessDir, "local");
       const messages = await contextMessages(call);
       const text = await track("refine context", call.session, async () => conversationText(messages as never).slice(-PLANNER_CONVERSATION));
+      const recent = messages.slice(-4).map(textOfMessage);
+      // The global entries are ranked by the reviewer's words or the refine.run's instructions, and by the last messages when there are none.
+      const about = (ask.about ?? ask.instructions ?? "").trim();
       // An agent's memory can hold tens of thousands of entries, so the planner sees the ones nearest the conversation, as the review does.
-      const localShown = scope === "local" && call.agent
-        ? await harnessNearest({ agentDir: options.agentDir, localDir: call.harnessDir, agent: call.agent, flags: NO_DIGEST_FLAGS, recent: [...messages.slice(-4).map(textOfMessage), ask.instructions ?? ""], limit: REVIEW_LOCAL_ENTRIES }, call.log)
-        : undefined;
+      const nearest = await harnessNearest({
+        agentDir: options.agentDir, localDir: call.harnessDir, flags: NO_DIGEST_FLAGS, ...(call.agent ? { agent: call.agent } : {}),
+        ...(scope === "local" && call.agent ? { local: { recent: [...recent, ask.instructions ?? ""], limit: REVIEW_LOCAL_ENTRIES } } : {}),
+        global: { by: about ? [about] : recent, limit: PLAN_GLOBAL_ENTRIES },
+      }, call.log);
+      const localShown = scope === "local" && call.agent ? nearest.local : undefined;
       // The agent's memory check grades its store against the row in its folder, so the planner sees the words each expected entry keeps.
       const row = scope === "local" && call.agent ? readMemoryRow(call.harnessDir) : [];
       const args = {
         global: scope === "global", routes: !call.test, ...(ask.instructions ? { instructions: ask.instructions } : {}), ...(scope === "local" && call.agent ? { agent: call.agent } : {}),
-        ...(localShown ? { localShown } : {}), ...(row.length ? { row } : {}),
+        ...(localShown ? { localShown } : {}), globalShown: nearest.global, ...(row.length ? { row } : {}),
       };
       const reply = await planner(call, plannerRequest(scope === "global" ? global : mergeStates(global, local), records, args), text, signal);
       const proposal = parseProposal(reply);
@@ -262,9 +281,12 @@ export function refineModule(options: RefineModuleOptions): HostModule {
     const text = await track("auto-refine context", call.session, async () => conversationText(messages as never).slice(-REVIEW_CONVERSATION));
     // An agent's review sees its 40 local entries nearest the conversation, as Prime's VFn shows 40 per kind; the store keeps every entry.
     const localShown = call.agent
-      ? await harnessNearest({ agentDir: options.agentDir, localDir: call.harnessDir, agent: call.agent, flags: NO_DIGEST_FLAGS, recent: messages.slice(-4).map(textOfMessage), limit: REVIEW_LOCAL_ENTRIES }, call.log)
+      ? (await harnessNearest({ agentDir: options.agentDir, localDir: call.harnessDir, agent: call.agent, flags: NO_DIGEST_FLAGS, local: { recent: messages.slice(-4).map(textOfMessage), limit: REVIEW_LOCAL_ENTRIES } }, call.log)).local
       : undefined;
-    const trigger = { reason: due.reason, turnsSinceLastReview: due.turns, ...(call.agent ? { agent: call.agent } : {}), ...(localShown ? { localShown } : {}) };
+    // A review shows no global entry, only each kind's count. It answers whether the turns hold a fact the conversation's own store
+    // lacks, and a yes writes that store. Of 1,335 reviews of 11-24 to 11-30, 3 named a global entry, 2 entries in all, and neither was
+    // among the 80 lines shown. Ranked by the last four messages, the best 20 held 18 of the 60 global entries the plans' new entries overlap.
+    const trigger = { reason: due.reason, turnsSinceLastReview: due.turns, ...(call.agent ? { agent: call.agent } : {}), ...(localShown ? { localShown } : {}), globalShown: [] };
     return parseReview(await planner(call, reviewRequest(state, records, trigger), text, signal, NO_THINKING_REVIEW_TOKENS));
   };
 
@@ -295,7 +317,9 @@ export function refineModule(options: RefineModuleOptions): HostModule {
         if (!job && due) {
           const decision = await review(call, due, abort.signal);
           call.log(`auto-refine review (${due.reason}, ${due.turns} turns): ${decision.shouldRefine ? "refine" : "no refine"}; ${decision.rationale}`);
-          if (decision.shouldRefine) job = { id: "auto", at: Date.now(), auto: due.reason, instructions: autoRefineInstructions(due.reason, decision, call.agent) };
+          if (decision.shouldRefine) {
+            job = { id: "auto", at: Date.now(), auto: due.reason, instructions: autoRefineInstructions(due.reason, decision, call.agent), about: `${decision.rationale}\n${decision.instructions ?? ""}` };
+          }
         }
         if (!job) return;
         const served = job;
