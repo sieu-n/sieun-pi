@@ -22,7 +22,7 @@ import { fauxProvider, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { AgentDoc, ROOT_CONVERSATION_ID, type CommitPublication, type EntryRecord } from "@earendil-works/pi-durable";
 import { testPython } from "@sieun-pi/pi-rlm/test-helpers";
-import { AgentRoleDoc, COMM_REMOVED_TOOLS, commInstructions, JOB_REMOVED_TOOLS, parseAgentRef, STOP_WORK_TOOL, workInstructions } from "../../src/durable/agent-profile.ts";
+import { AgentRoleDoc, COMM_REMOVED_TOOLS, commInstructions, JOB_REMOVED_TOOLS, parseAgentRef, STOP_WORK_TOOL, WORK_REMOVED_TOOLS, workInstructions } from "../../src/durable/agent-profile.ts";
 import { CommHandedDoc, HAND_TASK, noteEdited } from "../../src/durable/comm.ts";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
@@ -170,7 +170,9 @@ test("an agent.ref sets the root's tools and instructions for its role in its co
     for (const room of ["dm_vent", "ch_1a2b3c4d"]) assert.doesNotMatch(commInstructions({ ...comm, room }), /list_saved_messages|poteto_mode/, room);
     assert.match(commInstructions(comm), /comm thread in room dm_vent[\s\S]*receiver_name="w-1"[\s\S]*stop_work[\s\S]*c117[\s\S]*tell_owner/);
     for (const room of ["dm_vent", "so_1a2b3c4d", "ch_1a2b3c4d"]) {
-      assert.match(commInstructions({ ...comm, room }), /When you hand a task over, name his post's \[message id\] in the task, and post nothing that only reports the hand-over[\s\S]*the one post for his ask: a question the work needs goes at its end[\s\S]*replaces the base prompt's progress updates/, room);
+      assert.match(commInstructions({ ...comm, room }), /When you hand a task over, name his post's \[message id\] in the task, and post nothing that only reports the hand-over[\s\S]*the one post for his ask: a question the work needs goes at its end/, room);
+      // Rule 5 and the comm preamble say these things now, so the role text no longer names what it replaces (d10, 12-02).
+      assert.doesNotMatch(commInstructions({ ...comm, room }), /replaces the base prompt's|replaces rule 5's table|config\/AGENTS\.md rule 5|about 8 nodes/, room);
       assert.match(commInstructions({ ...comm, room }), /put 👀 on it with `set_emoji\(message_id, "eyes", true\)`\. 👀 means its work still runs, so keep it on through a first reply[\s\S]*take it off with `set_emoji\(message_id, "eyes", false\)` when the work ends[\s\S]*A post you answer in full in this turn, such as a quick question, gets the answer and no 👀/, room);
       assert.doesNotMatch(commInstructions({ ...comm, room }), /also when more work goes on after the reply/, room);
       assert.match(commInstructions({ ...comm, room }), /A follow-up in a thread you already worked on[\s\S]*within a minute from what you already hold[\s\S]*```mermaid block[\s\S]*Keep 👀 on[\s\S]*steer the job that did it if that job still runs, else to start one job that starts from its findings, never a fresh round of research jobs/, room);
@@ -186,9 +188,9 @@ test("an agent.ref sets the root's tools and instructions for its role in its co
       assert.match(commInstructions({ ...comm, room }), /React to posts with fitting emoji[\s\S]*👍 to acknowledge[\s\S]*When a reaction says it all[\s\S]*react and post nothing\./, room);
       assert.match(commInstructions({ ...comm, room }), /post nothing that only reports the hand-over: your 👀 already shows it\./, room);
       assert.doesNotMatch(commInstructions({ ...comm, room }), /in progress/, room);
-      assert.match(commInstructions({ ...comm, room }), /rule 5[\s\S]*asks for a diagram[\s\S]*draw it yourself as a ```mermaid block in your post[\s\S]*replaces the brief's line/, room);
+      assert.match(commInstructions({ ...comm, room }), /rule 5[\s\S]*asks for a diagram[\s\S]*draw it yourself as a ```mermaid block in your post, and one short sentence beside it\. This replaces c104's line that an explanation goes on a wiki page\. A diagram or explanation he asks for goes in the post[\s\S]*\(c83\)/, room);
       assert.doesNotMatch(commInstructions({ ...comm, room }), /short plain sentences/, room);
-      assert.match(commInstructions({ ...comm, room }), /coworker types in Slack[\s\S]*the answer first in a plain sentence[\s\S]*When two of his posts wait for you and each asks its own thing, answer each with its own tell_owner call whose `reply_to` is that post, and merge them only when the second adds to or corrects the first\.[\s\S]*tables unless he asks\.\n- This replaces rule 5's table for a comparison\.[\s\S]*Detail goes on a wiki page linked in a sentence of the post/, room);
+      assert.match(commInstructions({ ...comm, room }), /coworker types in Slack[\s\S]*the answer first in a plain sentence[\s\S]*When two of his posts wait for you and each asks its own thing, answer each with its own tell_owner call whose `reply_to` is that post, and merge them only when the second adds to or corrects the first\.[\s\S]*tables unless he asks\.\n- A second group of bullets opens with a full sentence too[\s\S]*Detail goes on a wiki page linked in a sentence of the post/, room);
       assert.doesNotMatch(commInstructions({ ...comm, room }), /tables, links|diagram, table or link/, room);
       assert.match(commInstructions({ ...comm, room }), /Put the answer on its own line and each further point on its own line or `- ` bullet, never in one paragraph/, room);
       assert.doesNotMatch(commInstructions({ ...comm, room }), /bullet reports/, room);
@@ -208,7 +210,7 @@ test("an agent.ref sets the root's tools and instructions for its role in its co
     const work = { agent: "ag_vent", dir: folder, role: "work", comm: "c-1" } as const;
     await threads.docPut(thread.id, "agent.ref", work);
     const asWork = await state();
-    assert.deepEqual([asWork.tools, asWork.modelTools, asWork.instructions], [{ remove: ["tell_owner"] }, undefined, workInstructions(work)]);
+    assert.deepEqual([asWork.tools, asWork.modelTools, asWork.instructions], [{ remove: [...WORK_REMOVED_TOOLS] }, undefined, workInstructions(work)]);
     assert.match(workInstructions(work), /work thread[\s\S]*comm thread c-1[\s\S]*comm thread that handed it[\s\S]*no acknowledgment or progress note[\s\S]*sibling:<name>[\s\S]*receiver_name="c-1"/);
     assert.match(workInstructions(work), /A follow-up on earlier work[\s\S]*steer it with[\s\S]*mode="steer"[\s\S]*else start one job whose brief points at that job's findings/);
     assert.match(workInstructions(work), /writes a page or report from other jobs' findings only after those jobs have reported/);
@@ -216,7 +218,7 @@ test("an agent.ref sets the root's tools and instructions for its role in its co
     const fresh = { agent: "ag_vent", dir: folder, role: "work" } as const;
     await threads.docPut(thread.id, "agent.ref", fresh);
     const plain = await state();
-    assert.deepEqual([plain.tools, plain.modelTools, plain.instructions], [{ remove: ["tell_owner"] }, undefined, workInstructions(fresh)], "a work ref with no comm yet keeps the work role");
+    assert.deepEqual([plain.tools, plain.modelTools, plain.instructions], [{ remove: [...WORK_REMOVED_TOOLS] }, undefined, workInstructions(fresh)], "a work ref with no comm yet keeps the work role");
 
     await open.root.configure({ instructions: "the owner's own words" }, context);
     await threads.docPut(thread.id, "agent.ref", comm);

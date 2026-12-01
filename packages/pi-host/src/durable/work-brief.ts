@@ -31,7 +31,7 @@ export const WORK_CHANGES: readonly WorkChange[] = [
     "Nearly every turn of yours starts with an input the owner did not write (a comm thread's task, a job report, another thread, a check-in, " +
     "a wake, a duty run, an alert, a notice). After the work, update the board and end the turn with no text, or a few words on what you " +
     "changed, never a status recap or a reminder of an open For you todo, because the todo already waits on For you (c117). This replaces the " +
-    "base prompt's progress updates and final answer. On 10-27 api portal vp ended about 11 such turns with a recap that reminded him of t4, " +
+    "base prompt's final answer. On 10-27 api portal vp ended about 11 such turns with a recap that reminded him of t4, " +
     "and he wrote \"이딴거 마구 쳐 보내지마\". You reach him through your agent's comm threads: report a handed task as your role text says, " +
     "and send a report no comm thread asked for only for a goal he asked for that finished, with its result, a decision only he can make, a " +
     "blocker only he can clear, or the answer to a question he asked (c117). Never write 'nothing needs you', 'already handled' or a relay " +

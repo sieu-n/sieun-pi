@@ -4,8 +4,8 @@
  * 1. It gets a job's report line and corrections block where it got the chat's brief and block, and a work root and a comm root get what
  *    they got before.
  * 2. It goes without the tools that speak to the owner or act on a room's posts, from before its first input.
- * 3. A job thread that already ran as a chat keeps its brief, its block and its tools, and a new correction reaches each kind in the
- *    lines of the block it holds.
+ * 3. A job thread that already ran as a chat keeps its brief and its block, and a new correction reaches each kind in the lines of the
+ *    block it holds, but it loses the same tools at its next request.
  * 4. The rules that cannot be undone are in what it gets: no outside send (c37), no crawl without the paid proxy (c229), no repo copy
  *    (c193) and nothing on the owner's Mac (c237).
  * 5. A child conversation is told its real depth, and one at the depth where the kernel refuses rlm.spawn gets no spawn guide.
@@ -21,7 +21,7 @@ import { after, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { AgentDoc, ROOT_CONVERSATION_ID, type AgentState } from "@earendil-works/pi-durable";
 import { jobReplyGuideline, jobWorkLines, PERSONA_TOOL } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
 import { CORRECTION_TOOL } from "../../../../legacy/prime/user-history/src/chat-corrections.ts";
@@ -129,7 +129,7 @@ test("the rules that cannot be undone are in what a job root gets (c37, c193, c2
   assert.match(text.context!, /Never change the owner's keychain, his login items or his running apps on his Mac over ssh[\s\S]*\(c237\)/, "nothing on his Mac, in config/AGENTS.md rule 6");
 });
 
-test("a job thread goes without the tools that speak to the owner from before its first input, and one that already ran keeps its prompt and tools", async () => {
+test("a job thread goes without the tools that speak to the owner from before its first input, and one that already ran keeps its prompt and loses them too", async () => {
   // Each name is a tool some extension registers, so a renamed tool fails here.
   assert.deepEqual([...JOB_REMOVED_TOOLS], [TELL_OWNER_TOOL, CORRECTION_TOOL, PERSONA_TOOL, SET_EMOJI_TOOL, SET_ROOM_MEMBER_TOOL, SAVE_MESSAGE_TOOL, REMIND_ME_TOOL, LIST_SAVED_TOOL]);
   for (const name of [TELL_OWNER_TOOL, CORRECTION_TOOL, PERSONA_TOOL]) assert.ok((PRIME_CHAT_TOOLS as readonly string[]).includes(name), name);
@@ -185,19 +185,21 @@ test("a job thread goes without the tools that speak to the owner from before it
     assert.doesNotMatch(second, /c901/);
     assert.ok(second.includes(guidance([rootJobGuideline("vent", duty.id), persona(f.agentDir)])), "its pinned lines stay");
 
-    // A job whose ref comes after its first request, as one started with rlm.create_session gets it from apps/chat's poll, began as a
-    // chat: it keeps the chat's brief, the chat's block and every tool, and a new correction reaches it in the chat block's lines.
+    // A job whose ref came after its first request, as a job thread from before 11-30 did, began as a chat: it keeps the chat's brief and
+    // the chat's block, and a new correction reaches it in the chat block's lines, but it loses the eight tools at its next request. Until
+    // 12-02 it kept them, and d2's duty job of 11-28 got the wake note that tells it to call tell_owner after its prompt said not to.
     const late = await threads.create({ name: "release hand-over wait" });
     const before = await ask(late.id, "wait for the release");
     assert.match(before, /This session is a chat/);
     await threads.docPut(late.id, "agent.ref", ref);
-    assert.deepEqual(await role(late.id), { tools: undefined, applied: null });
+    assert.deepEqual(await role(late.id), { tools: { remove: [...JOB_REMOVED_TOOLS] }, applied: { remove: [...JOB_REMOVED_TOOLS] } });
     addCorrection(f.ledgerDir, "c902", "2026-11-30T03:00:00.000Z", "A second rule only a chat's block lists.");
     const after = await ask(late.id, "still there?");
     assert.match(after, /This session is a chat/);
     assert.ok(after.includes(`${CHAT_BLOCK}\n- c901 A rule only a chat's block lists.`), "the block it began with, which held c901");
     assert.ok(after.includes(`${NEW_CORRECTIONS_LEAD}\n- c902 A second rule only a chat's block lists.`));
     assert.doesNotMatch(after, /You are a job of the agent/);
+    assert.ok(getCurrentTools(roots.at(-1)! as never).some(tool => tool.name === "send_message"), "it keeps send_message for its report");
   } finally {
     await threads.shutdown();
   }

@@ -202,6 +202,11 @@ test("a work thread names a channel comm thread as its main one when its agent h
 test("a new agent's work thread holds the work role before its comm thread exists, so its first turn has no tell_owner (d3 recall, 11-22)", () => {
   const fields = roleFields({ agent: "ag_vent", dir: "/a/vent", role: "work" });
   assert.deepEqual(fields.tools, { remove: [...WORK_REMOVED_TOOLS] });
+  // The five a work thread never calls go too, and set_room_member stays (d10, 12-02): no work role text names one of the five.
+  assert.deepEqual([...WORK_REMOVED_TOOLS], ["tell_owner", "send_message", "save_message", "remind_me", "list_saved_messages", "poteto_mode"]);
+  for (const ref of [{ agent: "ag_vent", dir: "/a/vent", role: "work" as const }, { agent: "ag_vent", dir: "/a/vent", role: "work" as const, comm: "c1" }]) {
+    assert.doesNotMatch(roleFields(ref).instructions ?? "", /send_message|save_message|remind_me|list_saved_messages|poteto_mode/);
+  }
   assert.match(fields.instructions ?? "", /You are agent ag_vent's work thread\. You do not talk with people, so you have no tell_owner tool[\s\S]*comm threads are not made yet, so answer an input that came from no comm thread in your last text/);
   assert.doesNotMatch(fields.instructions ?? "", /receiver_name="undefined"|main comm thread/);
 });
@@ -516,7 +521,10 @@ test("an agent thread gets Prime's preamble first, the brief after the AGENTS.md
       allowRecursion: true, rlmDepth: 0, genericMcpServers: ["aside"] });
     assert.equal(parts.map(part => part.text).join("\n\n"), built);
     const sent = new Set(prompt.split("\n"));
-    assert.deepEqual(built.split("\n").filter(line => !sent.has(line)), [], "the thread sends every line of Prime's builder's string");
+    // A work root goes without Prime's progress-update paragraph (prime-prompt.ts `baseCuts`) and gets every other line.
+    const missing = built.split("\n").filter(line => !sent.has(line));
+    assert.equal(missing.length, 1, missing.map(line => line.slice(0, 60)).join(" | "));
+    assert.match(missing[0]!, /^As the user-facing root agent, when work follows a plan, .*unnecessary updates\.$/, "the thread sends every line of Prime's builder's string but the progress paragraph");
     assert.ok(prompt.indexOf("Run npm test before a commit.") < prompt.indexOf("You own the vent crawler and its daily report."), "the brief comes after the AGENTS.md files");
 
     const [digest, input] = userTexts(roots[0]!);

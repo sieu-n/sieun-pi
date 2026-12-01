@@ -10,8 +10,9 @@
  *
  * The ref's role also sets the root conversation's tools and instructions (`applyAgentRole`), in the commit that writes the ref and again
  * each time pi-host opens the thread, so a release that changes a role's text reaches every thread of that role: a comm thread loses the
- * coding tools that change files and gets `stop_work` (`comm.ts`), a work thread loses `tell_owner`, also before its comm thread exists,
- * and a job thread that has no input yet loses the tools that speak to the owner or act on a room's posts (`JOB_REMOVED_TOOLS`).
+ * coding tools that change files and gets `stop_work` (`comm.ts`), a work thread loses `tell_owner` and the tools it never calls
+ * (`WORK_REMOVED_TOOLS`), also before its comm thread exists, and a job thread loses the tools that speak to the owner or act on a room's
+ * posts (`JOB_REMOVED_TOOLS`).
  * pi-host keeps what it wrote in the `agent.role` document, so it changes or clears only a value it set itself.
  */
 import type { Context } from "@earendil-works/chord/context";
@@ -132,7 +133,6 @@ function workSteps(work: string, room: string): string[] {
       "If your first reply did not go out, post the answer from the report as your one post, with `reply_to` set to his post.",
       "Then take 👀 off.",
       "A `[work-done: no-reply]` that comes while the work thread's jobs still run, with the post still unanswered, ends only its first turn, so keep 👀 on: the work thread takes it off after its last edit, or reports.",
-      "This replaces the base prompt's progress updates.",
     ]),
     "A follow-up in a thread you already worked on gets its answer within a minute from what you already hold: the thread so far with the edited answer, an earlier report and its page. " +
       "Open with the answer, draw the flow as a ```mermaid block when it reads shorter as one (c52), and show one real example, such as a saved row, when you hold one (c132). " +
@@ -141,15 +141,15 @@ function workSteps(work: string, room: string): string[] {
 }
 
 /**
- * The step that has a comm thread shape its posts the way Prime's config/AGENTS.md rule 5 asks. Without it a comm thread followed the chat
- * brief's line that a diagram the owner asks for lives on a wiki page: on 11-03 the owner asked vent in #vent-dev "idk can you explain in
+ * The step that has a comm thread shape its posts the way rule 5 of ~/.prime/agent/AGENTS.md (sieun-pi config/AGENTS.md) asks. Without
+ * it a comm thread followed the chat brief's line that a diagram the owner asks for lives on a wiki page: on 11-03 the owner asked vent in #vent-dev "idk can you explain in
  * diagram", and vent's comm thread answered in prose and handed a wiki page to its work thread, reasoning that a mermaid block would not
  * render in the room.
  */
 function richPostStep(): string {
-  return "Shape each post for the eye, as config/AGENTS.md rule 5 says. The room renders markdown, links, images and a ```mermaid block as a drawn diagram. " +
-    "When someone asks for a diagram or a picture, or a flow reads shorter as one, draw it yourself as a ```mermaid block in your post, with about 8 nodes of one to three words, and one short sentence beside it. " +
-    "This replaces the brief's line that a diagram or explanation he asks for goes on a wiki page. It goes in the post, and only a design or plan he must decide on goes on a page (c83).";
+  return "Shape each post for the eye, as rule 5 of ~/.prime/agent/AGENTS.md says. The room renders markdown, links, images and a ```mermaid block as a drawn diagram. " +
+    "When someone asks for a diagram or a picture, or a flow reads shorter as one, draw it yourself as a ```mermaid block in your post, and one short sentence beside it. " +
+    "This replaces c104's line that an explanation goes on a wiki page. A diagram or explanation he asks for goes in the post, and only a design or plan he must decide on goes on a page (c83).";
 }
 
 /**
@@ -316,7 +316,6 @@ function slackPostStep(): string {
     "A yes or no question gets the fact he asked for and stops there: leave out what you are unsure of, or ask it as a question with your pick.",
     "A question whether a setup or skill is set up right gets one answer line and one table of each piece, where it lives, who loads it and what it says, never a bare yes or a long list (c225).",
     "No labels, such as an opener like \"Early read from the spec:\" or \"short version:\" or a line of a word or two over a group of bullets like \"The others:\", and no bold, headings or tables unless he asks.",
-    "This replaces rule 5's table for a comparison.",
     "A second group of bullets opens with a full sentence too, such as \"The run also turned up four smaller things.\", never a label like \"Other findings:\" or \"Notes:\".",
     "The answer line is a full sentence, never a short verdict before a colon: write \"The upload works again on staging, and prod gets it with Thursday's release.\", never \"Mostly fixed: the upload works again on staging...\".",
     "Detail goes on a wiki page linked in a sentence of the post, such as \"The fix and its test are on [the invoice export page](<url>).\", never behind a label like \"Detail:\".",
@@ -450,8 +449,7 @@ function groupCommInstructions(ref: { agent: string; room: string; work: string 
     "1. Each post arrives with a header that names the room, the post's author and its hops. A Solo room's header also gives its agenda and members.",
     "2. A root post reaches every member, and a thread reply reaches only the agents in that thread: its root's author, those who replied in it and those it names. Speak in the room only when the post concerns your agent or you add something no one said. Otherwise end the turn without a message, also when the owner's post is for another member or an agent's post needs nothing from you. A post whose header says it names other members, not you, is theirs even when it is about your agent's plan: never answer for them or as \"we\", and never act on a go in it, such as \"agree on the details, then go implement\" (#dev-crawler p45, mww0ks1y); your agent starts its part only when he or one of them names it.",
     "3. Speak only with tell_owner, one post per answer (step 13). Name another member as @<name> to hand that member something. " +
-      "The room shows nothing else you write, so end every turn with no text, also after a post, a reaction or a hand-over, and never sum up what you did. " +
-      "This replaces the base prompt's \"state your final answer\": in this room your last message after your tool calls is empty, such as after mark_message, because the post already was the answer.",
+      "The room shows nothing else you write, so end every turn with no text, also after a post, a reaction or a hand-over, and never sum up what you did.",
     "4. An agent's post or a notice is not the owner's turn, so set why and about there. A message that answers the agenda or a question put to your agent is why \"answer\", with about naming that point.",
     `5. ${status}`,
     `6. ${hand}`,
@@ -536,10 +534,18 @@ const ROLE_FIELDS = ["tools", "modelTools", "instructions"] as const;
  */
 export const JOB_REMOVED_TOOLS = ["tell_owner", "correction_add", "poteto_mode", "set_emoji", "set_room_member", "save_message", "remind_me", "list_saved_messages"] as const;
 
+/**
+ * The tools a work thread goes without: tell_owner, as its comm threads speak to people, and five it never calls. In the 14 days to 12-01
+ * the 16 live agents' work threads made 40,318 requests and called save_message, remind_me, list_saved_messages and poteto_mode 0 times
+ * and send_message once, when contact finder posted into #ops-playground past its comm thread; no text a work thread gets names any of
+ * the five (d10, ~/work/d10-261202/work-crawler-guy.md). It keeps set_room_member, which agent factory's work thread called once.
+ */
+export const WORK_REMOVED_TOOLS = ["tell_owner", "send_message", "save_message", "remind_me", "list_saved_messages", "poteto_mode"] as const;
+
 /** The tools filter, offered tools and instructions a ref's role gives the root conversation; a job gets the filter alone. */
 export function roleFields(ref: AgentRef | undefined): RoleFields {
   if (ref?.role === "comm") return { tools: { remove: [...COMM_REMOVED_TOOLS] }, modelTools: { add: [STOP_WORK_TOOL] }, instructions: commInstructions(ref) };
-  if (ref?.role === "work") return { tools: { remove: ["tell_owner"] }, instructions: workInstructions(ref) };
+  if (ref?.role === "work") return { tools: { remove: [...WORK_REMOVED_TOOLS] }, instructions: workInstructions(ref) };
   if (ref?.role === "job") return { tools: { remove: [...JOB_REMOVED_TOOLS] } };
   return {};
 }
@@ -561,15 +567,16 @@ export const AgentRoleDoc = defineDoc<AppliedRole>({
  * unset or still holds the value pi-host wrote; a value something else set stays as it is. Writes nothing when the agent already matches,
  * so a repeated ref changes nothing.
  *
- * A job gets its tools filter only before its first input, which is when apps/chat writes the ref of a duty or check-in job
- * (apps/chat/server/boards.ts `startDutyJob`). A job thread that already holds entries with no filter keeps its tools: it began with the
- * chat's brief, which tells it to use them, such as a job from before this filter or one whose ref came after its first request.
+ * A job thread gets its tools filter also when it already ran without one. Every path that makes a job thread writes its ref before its
+ * first input (apps/chat `startDutyJob`, the check-in job and POST /api/agents through `alias`, and pi-host's `rlm.create_session` since
+ * 24c645c15), so only a thread from before 11-30 ran without the filter. Until 12-02 such a thread kept its tools: d2's duty job of 11-28
+ * kept all eight of `JOB_REMOVED_TOOLS` and the wake note that tells it to call tell_owner after its job prompt said not to message the
+ * owner, and called none of the eight in 1,884 tool calls (d10, ~/work/d10-261202/duty-job-agent-factory.md).
  */
 export async function applyAgentRole(tx: Tx, ref: AgentRef | undefined): Promise<void> {
   const want = roleFields(ref);
   const state = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID) as AgentState;
   const applied = await tx.doc(AgentRoleDoc, ROOT_CONVERSATION_ID) as AppliedRole;
-  if (ref?.role === "job" && applied.tools === null && state.tools === undefined && await tx.latestEntryId(ROOT_CONVERSATION_ID) !== undefined) delete want.tools;
   for (const field of ROLE_FIELDS) {
     const current = state[field] as JsonValue | undefined;
     const mine = applied[field];

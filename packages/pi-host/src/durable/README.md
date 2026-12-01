@@ -86,8 +86,8 @@ The commit that writes an `agent.ref` also sets the root conversation's agent fo
 | Role | `tools` | `modelTools` | `instructions` |
 |---|---|---|---|
 | comm | `{remove: ["write", "edit", "bash", "subagent", "list_saved_messages", "poteto_mode"]}` | `{add: ["stop_work"]}` | the comm role text, naming the agent, the room and the work thread; a DM (`dm_`) gets the DM text, and a channel (`ch_`) or Solo room (`so_`) gets the group text, which says to speak only when the post concerns the agent or adds something; both ask the agent to put 👀 on the post it starts on with `set_emoji` and take it off once its reply to that post goes out, to post a later result with tell_owner's `reply_to` naming that post so it lands in that post's thread, to keep ✅ for a quick ask a reply would add nothing to, and to react with a fitting emoji such as 👍 in place of a post that only acknowledges |
-| work with `comm` | `{remove: ["tell_owner"]}` | unset | the work role text, naming the agent and its DM comm thread, with the rule to report to the comm thread that handed the task by the name in its message header |
-| work without `comm`, job | unset | unset | unset |
+| work | `{remove: WORK_REMOVED_TOOLS}`: `tell_owner`, `send_message`, `save_message`, `remind_me`, `list_saved_messages` and `poteto_mode` | unset | the work role text, naming the agent and its DM comm thread, with the rule to report to the comm thread that handed the task by the name in its message header; without `comm` it says the comm threads are not made yet |
+| job | `{remove: JOB_REMOVED_TOOLS}`: `tell_owner`, `correction_add`, `poteto_mode`, `set_emoji`, `set_room_member`, `save_message`, `remind_me` and `list_saved_messages` | unset | unset |
 
 1. pi-host records each value it wrote in the root's `agent.role` document, and it changes or clears a field only while that field is unset or still holds pi-host's value, so a filter something else set stays.
 2. A repeated ref commits no change.

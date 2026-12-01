@@ -24,7 +24,7 @@ import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
 import { ROOT_CONVERSATION_ID, type EntryRecord } from "@earendil-works/pi-durable";
 import { BRIEF_CORRECTIONS, CHAT_BRIEF } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
 import { preApprovalText, releaseGo } from "../../../../legacy/prime/user-history/src/shared/release-go.ts";
-import { roleFields, type AgentRef } from "../../src/durable/agent-profile.ts";
+import { roleFields, workInstructions, type AgentRef } from "../../src/durable/agent-profile.ts";
 import { TELL_OWNER_TOOL } from "../../src/durable/prime-chat.ts";
 import { conversationPromptInput, NEW_CORRECTIONS_SECTION, primePromptParts } from "../../src/durable/prime-prompt.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
@@ -131,7 +131,9 @@ test("the work brief names no tool or reply a work thread lacks, and keeps the l
   assert.doesNotMatch(text, /tell_owner|This session is a chat|first reply|the fold he opens|reply_to/);
   // What reaches the owner from a work thread, and when a report goes to a comm thread (c117).
   assert.match(text, /After the work, update the board and end the turn with no text, or a few words on what you changed, never a status recap or a reminder of an open For you todo, because the todo already waits on For you \(c117\)\./);
-  assert.match(text, /This replaces the base prompt's progress updates and final answer\./);
+  // Prime's progress paragraph is cut out of a work root's base prompt (prime-prompt.ts `baseCuts`); its final-answer line stays.
+  assert.match(text, /This replaces the base prompt's final answer\./);
+  assert.doesNotMatch(text, /progress updates/);
   assert.match(text, /You reach him through your agent's comm threads: report a handed task as your role text says, and send a report no comm thread asked for only for a goal he asked for that finished, with its result, a decision only he can make, a blocker only he can clear, or the answer to a question he asked \(c117\)\./);
   assert.match(text, /Every For you todo and choice, plan step title and note, edit of a post and report a comm thread posts follows the unslop skill/);
   assert.match(text, /Any real task goes to a job\. When the task holds a question of his that a number or fact you read in that minute answers, [^.]*, report that answer to the comm thread first; a report that only says a job will find out is no answer \(c52\)\./);
@@ -168,17 +170,20 @@ function fixture(name: string) {
   mkdirSync(bundled);
   const folder = join(root, "agents", "vent");
   mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, "brief.md"), "Keep the crawler running.\n");
   const ledgerDir = join(agentDir, "browser-chat");
   // c97 is a rule the chat brief cites and the work brief does not, and c117 one both cite.
   const file = join(ledgerDir, "corrections.json");
   const ledger = JSON.parse(readFileSync(file, "utf8")) as { corrections: unknown[] };
-  for (const [id, rule] of [["c97", "A reply may split into two messages."], ["c117", "Message the owner only with what he needs."]]) {
+  // c905 is one the agent's brief cites, and ROLE_ID one the role text cites that neither brief does.
+  writeFileSync(join(folder, "brief.md"), "Keep the crawler running (c905).\n");
+  for (const [id, rule] of [["c97", "A reply may split into two messages."], ["c117", "Message the owner only with what he needs."], ["c905", "Keep the crawler up."], [ROLE_ID, "Keep the working memory short."]]) {
     ledger.corrections.push({ id, at: "2026-10-18T00:00:00.000Z", chat: { id: "fixture", name: "fixture chat" }, words: "do it this way", rule, enforcedBy: "brief", ref: "", status: "active", theme: ["fixture"], repeats: [] });
   }
   writeFileSync(file, JSON.stringify(ledger));
   return { root, agentDir, cwd, bundled, folder, ledgerDir };
 }
+/** An id the work role text cites and neither brief does, so only the role text hides it from a work root's block. */
+const ROLE_ID = [...workInstructions({ agent: "ag_vent", dir: "/a/vent" }).matchAll(/\bc\d+\b/g)].map(match => match[0]).find(id => !BRIEF_CORRECTIONS.has(id) && !WORK_BRIEF_CORRECTIONS.has(id))!;
 const persona = (agentDir: string) => `Work in poteto-mode: read ${join(agentDir, "skills/poteto-mode/SKILL.md")} before your first step.`;
 const guidance = (lines: readonly string[]) => `# Additional Guidance\n\n${lines.map(line => `- ${line}`).join("\n")}`;
 
@@ -196,9 +201,12 @@ test("a rule the work brief no longer cites prints in a work root's corrections 
   assert.equal(work.guidance, guidance([...WORK_BRIEF, persona(f.agentDir)]));
   assert.match(work.corrections!, /^- c97 A reply may split into two messages\.$/m, "the block prints the rule the work brief stopped citing");
   assert.doesNotMatch(work.corrections!, /^- c117 /m, "and still leaves out a rule the work brief holds");
+  assert.ok(ROLE_ID, "the role text cites a rule neither brief does");
+  assert.doesNotMatch(work.corrections!, new RegExp(`^- (?:c905|${ROLE_ID}) `, "m"), "and a rule its agent's brief or its role text cites");
   const plain = await text();
   assert.equal(plain.guidance, guidance([...CHAT_BRIEF, persona(f.agentDir)]));
   assert.doesNotMatch(plain.corrections!, /^- c(?:97|117) /m, "the chat brief holds both");
+  for (const id of ["c905", ROLE_ID]) assert.match(plain.corrections!, new RegExp(`^- ${id} `, "m"), `a thread with no agent reads neither text, so its block shows ${id}`);
 });
 
 type Sections = Record<string, string | null>;
@@ -280,6 +288,10 @@ test("a work thread that began with the chat brief keeps it and its block until 
     assert.equal(systems[0]!.guidance, workGuidance);
     assert.match(systems[0]!.corrections!, /^- c97 /m);
     assert.doesNotMatch(getCurrentSystemPrompt(requests.at(-1)!), /tell_owner, on every kind of turn/);
+    // A change to a rule its agent's brief or role text cites brings no new-corrections line, as the block left the rule out.
+    writeFileSync(file, readFileSync(file, "utf8").replace("Keep the crawler up.", "Keep the crawler up all day.").replace("Keep the working memory short.", "Keep the working memory shorter."));
+    systems = await ask(fresh.id, "second");
+    assert.ok(!systems.some(sections => new RegExp(`- (?:c905|${ROLE_ID}) `).test(sections[NEW_CORRECTIONS_SECTION] ?? "")), "no corrections-new line for a rule the brief or role text cites");
   } finally {
     await threads.shutdown();
   }

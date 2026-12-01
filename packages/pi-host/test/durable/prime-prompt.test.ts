@@ -13,11 +13,12 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, getSystemMessageText, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
-import { Harness, type EntryRecord } from "@earendil-works/pi-durable";
+import { Harness, ROOT_CONVERSATION_ID, type EntryRecord } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CHAT_BRIEF, jobReplyGuideline } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
 import { PRIME_BASE_PROMPT } from "@sieun-pi/pi-family/preamble";
-import { conversationPromptInput, EXTRA_SECTIONS, JOB_UNITS_LINE, PRIME_SECTIONS, primeModules, primePromptParts, primeSystemPrompt } from "../../src/durable/prime-prompt.ts";
+import { baseCuts, conversationPromptInput, cutBase, EXTRA_SECTIONS, JOB_UNITS_LINE, PRIME_SECTIONS, primeModules, primePromptParts, primeSystemPrompt } from "../../src/durable/prime-prompt.ts";
+import { workInstructions } from "../../src/durable/agent-profile.ts";
 import { COMM_BRIEF } from "../../src/durable/room-post.ts";
 import { threadRegistry } from "../../src/durable/registry.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
@@ -100,8 +101,24 @@ test("the Prime sections are byte for byte what prime-agent's buildSystemPrompt 
   assert.doesNotMatch(piTools, /The `ipython` tool is a persistent Python REPL/);
 });
 
+/** Prime's base prompt lines `baseCuts` takes out of an agent's roots, which a Prime chat keeps. */
+const FINAL_ANSWER = "When you are done, stop calling tools and state your final answer.";
+const PROGRESS = /As the user-facing root agent, when work follows a plan[^\n]*unnecessary updates\./;
+const EDIT_LINE = /^For targeted existing-file edits, prefer the pre-imported async `edit` skill/m;
+const CREATE_SESSION = /^From a daemon-backed depth-0 session, use `await rlm\.create_session\(/m;
+
+/** An `edit` Python skill in the fixture's copy, so Prime's builder writes its line in the base prompt. */
+function withEditSkill(agentDir: string): void {
+  mkdirSync(join(agentDir, "skills", "edit"), { recursive: true });
+  writeFileSync(join(agentDir, "skills", "edit", "SKILL.md"), "---\nname: edit\ndescription: Replace an exact string in a file.\n---\n\n# Edit\n");
+  writeFileSync(join(agentDir, "skills", "edit", "pyproject.toml"), "[project]\nname = \"edit\"\nversion = \"0.1.0\"\n");
+  mkdirSync(join(agentDir, "skills", "edit", "src", "edit"), { recursive: true });
+  writeFileSync(join(agentDir, "skills", "edit", "src", "edit", "__init__.py"), "");
+}
+
 test("a comm root gets its own brief with no poteto-mode line, no spawn guide and no MCP section, and a chat root keeps all three", async () => {
   const f = fixture("comm-lean");
+  withEditSkill(f.agentDir);
   const base = { agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 0, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir };
   const keyed = async (input: Parameters<typeof primePromptParts>[0]) => Object.fromEntries((await primePromptParts(input)).map(part => [part.key, part.text]));
   const chat = await keyed(base);
@@ -114,17 +131,57 @@ test("a comm root gets its own brief with no poteto-mode line, no spawn guide an
   assert.equal(comm.mcp, undefined);
   assert.doesNotMatch(comm.preamble!, SPAWN_GUIDE);
   assert.equal(comm.guidance, `# Additional Guidance\n\n${COMM_BRIEF.map(line => `- ${line}`).join("\n")}`);
-  // Prime's builder cuts nothing else: the comm root's base prompt is the chat's with the spawn guide's lines gone, in the same order.
+  // The chat reads Prime's lines for a user-facing chat that codes; the comm root, which posts, changes no file and starts no thread, goes without them.
+  assert.ok(chat.preamble!.includes(FINAL_ANSWER));
+  for (const line of [PROGRESS, EDIT_LINE, CREATE_SESSION]) assert.match(chat.preamble!, line);
+  assert.ok(!comm.preamble!.includes(FINAL_ANSWER));
+  for (const line of [PROGRESS, EDIT_LINE, CREATE_SESSION]) assert.doesNotMatch(comm.preamble!, line);
+  assert.doesNotMatch(comm.preamble!, /\n\n\n/, "a cut leaves no doubled blank line");
+  // Nothing else goes: the comm root's base prompt is the chat's with the spawn guide's lines and the cut lines gone, in the same order.
   const chatLines = chat.preamble!.split("\n");
   let at = 0;
   for (const line of comm.preamble!.split("\n")) {
     at = chatLines.indexOf(line, at) + 1;
     assert.ok(at > 0, `a line the chat's base prompt lacks: ${line.slice(0, 80)}`);
   }
-  const gone = chatLines.filter(line => line && !comm.preamble!.includes(line));
+  const cut = (line: string) => line === FINAL_ANSWER || [PROGRESS, EDIT_LINE, CREATE_SESSION].some(pattern => pattern.test(line));
+  const gone = chatLines.filter(line => line && !comm.preamble!.includes(line) && !cut(line));
   assert.ok(gone.length > 0 && gone.every(line => /rlm\.spawn|\bchild|children/.test(line)), gone.map(line => line.slice(0, 60)).join(" | "));
-  // The builder has no switch for the lines below, so a comm root still reads them (docs/prime-pi-prompt-parity.md).
-  assert.match(comm.preamble!, /rlm\.create_session\('task', name='researcher'\)[\s\S]*Spawn a reusable delegation spec with `await rlm\.spawn/);
+  // The builder has no switch for the harness call contract, so a comm root still reads it (docs/prime-pi-prompt-parity.md).
+  assert.match(comm.preamble!, /Spawn a reusable delegation spec with `await rlm\.spawn/);
+});
+
+test("a work root and a root job go without Prime's progress paragraph and keep its other lines, and a running context that shows the paragraph keeps it", async () => {
+  const f = fixture("lean-roots");
+  withEditSkill(f.agentDir);
+  const base = { agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 0, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir };
+  const preamble = async (input: Parameters<typeof primePromptParts>[0]) => (await primePromptParts(input)).find(part => part.key === "preamble")!.text;
+  const chat = await preamble(base);
+  for (const lean of [await preamble({ ...base, work: true }), await preamble({ ...base, rootJob: true, agent: "keeper", session: "t-0" })]) {
+    assert.doesNotMatch(lean, PROGRESS);
+    assert.equal(lean, chat.replace(PROGRESS, "").replace("\n\n\n\n", "\n\n"), "only the paragraph and its blank line go");
+    assert.ok(lean.includes(FINAL_ANSWER));
+    assert.match(lean, EDIT_LINE);
+    assert.match(lean, CREATE_SESSION);
+  }
+  assert.equal(await preamble({ ...base, work: true, keepBase: true }), chat);
+  // A shared-first layout cuts the same lines out of both builds it compares, so the thread's own lines still leave the preamble.
+  const parts = Object.fromEntries((await primePromptParts({ ...base, work: true, ownLast: true })).map(part => [part.key, part.text]));
+  assert.doesNotMatch(parts.preamble!, PROGRESS);
+  assert.equal(parts.thread, `Working directory: ${f.cwd}\nConversation log: /threads/t.sqlite`);
+  // A job keeps Prime's child prompt, which has no progress paragraph.
+  assert.ok((await preamble({ ...base, depth: 1, parentName: "fixture chat", session: "t-1" })).includes(FINAL_ANSWER));
+});
+
+test("a cut throws when Prime's words are gone, so a change of Prime's text fails here", () => {
+  const at = { tools: ["ipython"], skills: [] };
+  const cuts = baseCuts({ depth: 0, comm: true });
+  assert.throws(() => cutBase("Use simplified technical English by default.", cuts, at), /no longer holds "When you are done, stop calling tools/);
+  assert.throws(() => cutBase(`x\n${FINAL_ANSWER}\n\nUse simplified technical English by default.`, cuts, at), /no longer holds "As the user-facing root agent/);
+  assert.deepEqual(baseCuts({ depth: 0 }), [], "a Prime chat keeps every line");
+  assert.deepEqual(baseCuts({ depth: 1, comm: true }), []);
+  assert.deepEqual(baseCuts({ depth: 0, work: true, keepBase: true }), []);
+  assert.equal(baseCuts({ depth: 0, rootJob: true }).length, 1);
 });
 
 const systemEntries = (entries: readonly EntryRecord[]) => entries.filter(entry => entry.kind === "pi.system").map(entry => (entry.model?.[0] as { sections?: Record<string, string | null> }).sections ?? {});
@@ -377,6 +434,13 @@ test("conversationPromptInput builds a work root, a comm root and a job of an ag
   assert.equal(work.agentBrief?.content, "Keep the server running.\n");
   assert.equal(work.harnessDir, join(agentFolder, "harness"));
   assert.equal(work.comm, undefined);
+  assert.equal(work.work, true);
+  const workRef = { agent: "ag_keeper", dir: agentFolder, role: "work" as const };
+  assert.deepEqual(work.cites, ["Keep the server running.\n", workInstructions(workRef)], "its block also hides the ids its brief and role text cite");
+  assert.equal(work.keepBase, undefined);
+  const running = { conversationId: ROOT_CONVERSATION_ID, cwd: dir, thread, agent: workRef, shown: { preamble: "As the user-facing root agent, when work follows a plan, ..." } };
+  assert.equal(conversationPromptInput(options, running).keepBase, true, "a context that shows the paragraph keeps it");
+  assert.equal(conversationPromptInput(options, { ...running, moves: true }).keepBase, undefined, "until it moves");
   assert.ok(work.skip?.has("harness"), "a root sends its digest as a message");
   assert.ok(!conversationPromptInput(options, { conversationId: 1, cwd: dir, thread, rootDigest: true }).skip?.has("harness"));
   const comm = conversationPromptInput(options, { conversationId: 1, cwd: dir, thread, agent: { agent: "ag_keeper", dir: agentFolder, role: "comm", room: "dm_keeper", work: "w1" } });

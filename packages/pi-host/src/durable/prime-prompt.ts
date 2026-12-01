@@ -17,7 +17,8 @@
  * conversations: the agent's `brief.md` is one more Prime context file after the AGENTS.md files Prime's loader found, so Prime's builder
  * renders it in "# Project Context" and an edit reaches the next request; and the local harness store is the agent's, not the thread's.
  * A comm thread's root conversation also goes without the parts that guide coding (`commRoot`), and the root of an agent's job thread, such
- * as a duty or check-in job, reads a job's lines and corrections block in place of the chat's (`rootJobGuideline`).
+ * as a duty or check-in job, reads a job's lines and corrections block in place of the chat's (`rootJobGuideline`). Every root of an agent's
+ * thread goes without Prime's progress-update paragraph, and a comm root without three more lines of the base prompt (`baseCuts`).
  *
  * A new context differs from Prime's layout in one more way (`ownLast`): the lines of the base prompt that name the thread and its home, and
  * the agent's brief, leave `preamble` and `context` and render as the `thread` and `agent-brief` sections, and the corrections lines a job's
@@ -36,7 +37,7 @@ import { briefCorrections, commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, pars
 import { hostRules } from "./scoped-rules.ts";
 import { COMM_BRIEF } from "./room-post.ts";
 import { WORK_BRIEF } from "./work-brief.ts";
-import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, harnessSessionOf, threadAgent, type AgentRef } from "./agent-profile.ts";
+import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, harnessSessionOf, threadAgent, workInstructions, type AgentRef } from "./agent-profile.ts";
 import { BRIEF_SECTION, coldAt, TASK_CORRECTIONS_SECTION, THREAD_SECTION } from "./cache-shape.ts";
 import { skillsListText } from "./skill-lists.ts";
 import { withFolderFiles, type ContextFile } from "./context-files.ts";
@@ -140,6 +141,12 @@ export interface PrimePromptInput {
   ownLast?: boolean;
   /** The root conversation of a comm thread, which gets the lean parts `commParts` names. */
   comm?: boolean;
+  /** The root conversation of an agent's work thread. With `comm` and `rootJob` it marks the roots whose base prompt goes without Prime's lines for a user-facing chat (`baseCuts`). */
+  work?: boolean;
+  /** Keep the base prompt whole in an agent's root: a running context that shows Prime's lines keeps them until it moves (`conversationPromptInput`). */
+  keepBase?: boolean;
+  /** More texts whose cited ids the corrections block leaves out beside the brief's: a work root's agent brief and role text (`workCites`). */
+  cites?: readonly string[];
   /** Extra parts not to build, such as pinned ones a conversation already shows. */
   skip?: ReadonlySet<PromptKey>;
   /** The input of the turn the digest goes with, which ranks its entries as Prime's digest at that turn does. */
@@ -153,7 +160,7 @@ export interface PrimePromptInput {
 // buildSystemPrompt, so the modules are loaded by their path next to the index. Its harness code is older than the releases the daemon
 // runs, so the digest comes from `vendor/prime-harness.ts`, copied from the source of the running release.
 
-interface Skill { name: string; filePath: string; disableModelInvocation?: boolean }
+interface Skill { name: string; filePath: string; disableModelInvocation?: boolean; python?: { importName: string } }
 interface PrimeModules {
   buildSystemPrompt(options: Record<string, unknown>): string;
   formatSkillsForPrompt(skills: Skill[]): string;
@@ -352,6 +359,52 @@ export const JOB_UNITS_LINE = "pi-host stops each `systemd-run` unit and `docker
 const SPLIT_ERROR = "Prime's prompt layout changed; sent as one section";
 
 /**
+ * Prime's base prompt lines that an agent's root conversation goes without, as `room-post.ts` cuts Prime's tell_owner text: each cut names
+ * Prime's exact words and throws when they are gone, so a change of Prime's text fails the tests instead of letting a cut line back in.
+ * Prime writes them for a root that talks with its user, and in an agent's thread nobody reads that root's own text. A comm thread posts with
+ * tell_owner and ends a turn with no text, a work thread reports to a comm thread, and a duty or check-in job reports with send_message, so
+ * each root had a line that took the progress paragraph back: d10 on 12-02 found it in the comm, work and duty-job prompts it read
+ * (~/work/d10-261202). A comm thread also changes no file and starts no thread, so it goes without the final-answer line, the `edit` skill
+ * line and the `rlm.create_session` paragraph. A Prime chat and a chat's job keep every line.
+ */
+interface BaseCut { from: string; to: string; when?: (at: { tools: readonly string[]; skills: readonly Skill[] }) => boolean }
+const ipythonOnly = ({ tools }: { tools: readonly string[] }): boolean => tools.includes("ipython");
+/** USER_PROGRESS_PROMPT of prime-agent `core/prompts/rlm.js`, with the blank line after it. */
+const PROGRESS_CUT: BaseCut = { from: "As the user-facing root agent, when work follows a plan", to: "Use simplified technical English by default" };
+const COMM_CUTS: readonly BaseCut[] = [
+  { from: "\nWhen you are done, stop calling tools and state your final answer.", to: "\n" },
+  PROGRESS_CUT,
+  // Prime writes the line when the kernel has the `edit` Python skill.
+  { from: "\nFor targeted existing-file edits, prefer the pre-imported async `edit` skill", to: "\n",
+    when: at => ipythonOnly(at) && at.skills.some(skill => !skill.disableModelInvocation && skill.python?.importName === "edit") },
+  { from: "\n\nFrom a daemon-backed depth-0 session, use `await rlm.create_session(", to: "\n", when: ipythonOnly },
+];
+
+/** The cuts of `input`'s base prompt: none for a Prime chat, a chat's job or a context that keeps its base prompt whole. */
+export function baseCuts(input: Pick<PrimePromptInput, "depth" | "comm" | "work" | "rootJob" | "keepBase">): readonly BaseCut[] {
+  if (input.depth !== 0 || input.keepBase) return [];
+  return input.comm ? COMM_CUTS : input.work || input.rootJob ? [PROGRESS_CUT] : [];
+}
+
+/** `text` without each cut's span: from its `from` up to its `to` (not included, or the end of the text when `to` is a line break it lacks). */
+export function cutBase(text: string, cuts: readonly BaseCut[], at: { tools: readonly string[]; skills: readonly Skill[] }): string {
+  return cuts.reduce((out, { from, to, when }) => {
+    if (when && !when(at)) return out;
+    const start = out.indexOf(from);
+    if (start < 0) throw new Error(`prime-prompt: Prime's base prompt no longer holds "${from.trim()}"`);
+    const found = out.indexOf(to, start + from.length);
+    const end = found >= 0 ? found : to === "\n" ? out.length : -1;
+    if (end < 0) throw new Error(`prime-prompt: Prime's base prompt no longer holds "${to}" after "${from.trim()}"`);
+    return out.slice(0, start) + out.slice(end);
+  }, text);
+}
+
+/** A work root's texts whose cited ids its corrections block leaves out beside the work brief's: the agent's brief and the role text. */
+export function workCites(ref: AgentRef): string[] {
+  return [briefFile(ref)?.content ?? "", workInstructions(ref)];
+}
+
+/**
  * Prime's system prompt for the input, cut into its parts. Each part after the first is the text Prime appends after a blank line,
  * so `parts.map(p => p.text).join("\n\n")` is the builder's string but for the `skills` part, which lists what the thread's kind lists.
  * Should Prime's layout ever not cut this way, the whole prompt is one `preamble` part, still exact.
@@ -378,10 +431,13 @@ export async function primePromptParts(input: PrimePromptInput): Promise<PromptP
   // Prime's text is built from every loaded skill, so the base prompt names each Python import the kernel has. The `skills` part then
   // lists what the thread's kind lists (`skill-lists.ts`): one list for a comm root, one for a work root, a job and a duty job.
   const listed = skillsListText(prime.formatSkillsForPrompt, resources.skills, { kind: input.comm ? "comm" : "work", agentDir: input.agentDir, bundled });
-  const split = splitParts(prime, options, full, tools).flatMap((part): PromptPart[] =>
+  const cuts = baseCuts(input);
+  // Both builds `ownLast` compares lose the same lines, so the lines that differ are still the thread's own.
+  const lean = (parts: PromptPart[]): PromptPart[] => cuts.length ? parts.map(part => part.key === "preamble" ? { ...part, text: cutBase(part.text, cuts, { tools, skills: resources.skills }) } : part) : parts;
+  const split = lean(splitParts(prime, options, full, tools)).flatMap((part): PromptPart[] =>
     part.key !== "skills" ? [part] : listed ? [{ ...part, text: listed, source: "prime-agent formatSkillsForPrompt over the loaded skills the thread's kind lists (skill-lists.ts)" }] : []);
   const other = { ...options, cwd: NO_THREAD, messagesPath: NO_THREAD, ...(input.depth > 0 ? { rlmParentAgent: NO_THREAD } : {}), contextFiles: input.agentBrief ? options.contextFiles.slice(0, -1) : options.contextFiles };
-  const { shared, own } = input.ownLast ? ownLast(split, splitParts(prime, other, prime.buildSystemPrompt(other), tools)) : { shared: split, own: [] };
+  const { shared, own } = input.ownLast ? ownLast(split, lean(splitParts(prime, other, prime.buildSystemPrompt(other), tools))) : { shared: split, own: [] };
   if (input.primeOnly) return [...shared, ...own];
   const extra = await extraParts(input, tools, resources, prime);
   const isOwn = (part: PromptPart): boolean => (OWN_SECTIONS as readonly string[]).includes(part.key);
@@ -488,7 +544,7 @@ async function extraParts(input: PrimePromptInput, tools: readonly string[], { s
   }
   // The legacy chat's corrections block, which its context hook puts in once per context.
   const ledger = input.skip?.has("corrections") ? undefined : readLedger(input.ledgerDir ?? chatDataDir(input.agentDir));
-  const whole = ledger === undefined ? undefined : input.comm ? commLedgerPrompt(ledger) : input.depth === 0 && !input.rootJob ? ledger && ledgerPrompt(ledger, input.brief ? briefCorrections(input.brief) : BRIEF_CORRECTIONS) : jobLedgerPrompt(ledger, input.task ?? "");
+  const whole = ledger === undefined ? undefined : input.comm ? commLedgerPrompt(ledger) : input.depth === 0 && !input.rootJob ? ledger && ledgerPrompt(ledger, input.brief || input.cites ? briefCorrections([...input.brief ?? CHAT_BRIEF, ...input.cites ?? []]) : BRIEF_CORRECTIONS) : jobLedgerPrompt(ledger, input.task ?? "");
   // A job's block ends with the lines its task picked (`jobLedgerPrompt`), so the block differed between two jobs of one agent: in the 3 hours
   // from 16:40Z on 11-29, 92 of 195 job starts wrote the whole shared block again for them (~/work/p467-prompt-slop/job/REPORT.md). In a
   // context laid out shared first the block keeps the lines every job gets, and the picked ones follow in their own section, after the shared ones.
@@ -647,6 +703,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
   const depth = at.conversationId === ROOT_CONVERSATION_ID ? 0 : statedDepth(at.shown?.preamble) ?? at.depth ?? 1;
   const comm = depth === 0 && at.agent?.role === "comm";
   const rootJob = depth === 0 && at.agent?.role === "job";
+  const work = depth === 0 && at.agent?.role === "work";
   // Like the depth, the name a context's base prompt already gives stays.
   const spawnedBy = depth === 0 ? undefined : statedSpawner(at.shown ?? {}) ?? at.spawnedBy;
   const brief = at.agent && briefFile(at.agent);
@@ -665,8 +722,10 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     // A context whose base prompt still names the thread keeps Prime's layout, so its sections stay the bytes the cache holds for it.
     ownLast: at.moves || !(typeof shown.preamble === "string" && shown[THREAD_SECTION] === undefined && (!at.thread || shown.preamble.includes(at.thread.file))),
     ...(comm ? { comm, brief: COMM_BRIEF } : {}),
-    ...(depth === 0 && at.agent?.role === "work" ? { brief: WORK_BRIEF } : {}),
+    ...(work && at.agent ? { work, brief: WORK_BRIEF, cites: workCites(at.agent) } : {}),
     ...(rootJob ? { rootJob } : {}),
+    // A context that shows Prime's progress paragraph keeps its base prompt whole until it moves, as it keeps its depth, so a warm cache holds.
+    ...(typeof shown.preamble === "string" && shown.preamble.includes(PROGRESS_CUT.from) && !at.moves ? { keepBase: true } : {}),
     ...(spawnedBy ? { spawnedBy } : {}),
     ...(depth >= (options.maxDepth ?? spawnDepthLimit()) ? { spawns: false } : {}),
     tools: options.tools ?? "prime",
@@ -783,10 +842,13 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     // The block hides the rules the context's own brief cites. That brief is pinned too, so the ids are read off the guidance the context
     // shows: a work thread that began with the chat brief keeps the chat's set until its next compaction, and gets no line for a rule
     // its brief still holds in full.
-    const brief = typeof input.shown.guidance === "string" ? briefCorrections([input.shown.guidance]) : BRIEF_CORRECTIONS;
+    // A work root's block also hides the ids its agent's brief and role text cite (`workCites`), as its first build did.
+    const agent = root ? await threadAgent(input.read, context) : undefined;
+    const cites = agent?.role === "work" ? workCites(agent) : [];
+    const brief = typeof input.shown.guidance === "string" || cites.length ? briefCorrections([...typeof input.shown.guidance === "string" ? [input.shown.guidance] : CHAT_BRIEF, ...cites]) : BRIEF_CORRECTIONS;
     const chat = root ? ledgerPrompt(ledger, brief) ?? "" : "";
     // The root of an agent's job thread holds a job's block. One that began before it read as a job holds the chat's, and is compared with that.
-    const asJob = !root || (firstLine(held) !== firstLine(chat) && (await threadAgent(input.read, context))?.role === "job");
+    const asJob = !root || (firstLine(held) !== firstLine(chat) && agent?.role === "job");
     return newCorrectionsText(held, asJob ? jobLedgerPrompt(ledger) : chat);
   };
   /** A section of OWN_SECTIONS: the lines a job's task picked stay as the context first got them, like the block they come from, and the others follow the build. */
@@ -836,8 +898,8 @@ const keepsContext = <Api extends object>(api: Api): api is Api & KeepsContext =
  * sub-agents" section and the base prompt's `rlm.spawn` lines (the builder's `allowRecursion`), the "Generic MCP Connections" section and
  * the poteto-mode line (`guidelines`). In the 14 days to 11-30 the 88 comm threads on us-metal02 ran 0 cells with `rlm.spawn` or an
  * `mcp` call and called poteto_mode 4 times (`python3 ~/work/p467-prompt-slop/comm-brief/measure.py`). The kernel still has `rlm` and
- * `mcp`; only the guide is gone. Prime's builder keeps the base prompt's `rlm.create_session` line and its harness call contract, which
- * still name `rlm.spawn`.
+ * `mcp`; only the guide is gone. The base prompt's `rlm.create_session` paragraph is cut too (`baseCuts`), while its harness call contract
+ * still names `rlm.spawn`.
  */
 async function commRoot(input: PromptInput, context: Context): Promise<boolean> {
   return input.conversationId === ROOT_CONVERSATION_ID && (await threadAgent(input.read, context))?.role === "comm";
