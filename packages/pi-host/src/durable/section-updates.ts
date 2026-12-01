@@ -204,6 +204,13 @@ const UPDATES: Readonly<Record<string, Update>> = {
 };
 export const UPDATED_SECTIONS: ReadonlySet<string> = new Set(Object.keys(UPDATES));
 
+/**
+ * Whether a running context holds the update key of every followed section, as each context does that began with this code. One that
+ * lacks a key began before that section had an update and gets the section whole at each change (`followed`, case 2).
+ */
+export const holdsUpdates = (shown: Readonly<Partial<Record<string, unknown>>>): boolean =>
+  [...UPDATED_SECTIONS].every(key => shown[updateSection(key)] !== undefined);
+
 /** What a request renders for a followed section and for the update section after it; `undefined` leaves a section out. */
 export interface Followed { section: string | undefined; update: string | undefined }
 
@@ -216,7 +223,7 @@ const difference: Difference = (key, held, current) => UPDATES[key]!.changed(hel
  * 1. A context's first request sends `current` and an empty update. pi-ai leaves an empty section out of the prompt text, and its key
  *    then holds its place in the order, so a later change is a patch of that one section.
  * 2. A context whose first entry predates the update sections follows its files as before, the whole section again at each change,
- *    until its next compaction: a section that first appears in the middle of the order makes pi-durable send every section again
+ *    until its next compaction or its next cold request, which moves it (`prime-prompt.ts` moves): a section that first appears in the middle of the order makes pi-durable send every section again
  *    (`planSections`), which in the 3 hours to 19:50Z on 11-29 sent 40 conversations their whole prompt 43 times, 3.3M tokens, when
  *    `repo-skills` first appeared.
  * 3. Otherwise the section stays as the context holds it and the update carries the difference. A section the context began without

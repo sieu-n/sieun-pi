@@ -23,7 +23,7 @@
  * the agent's brief, leave `preamble` and `context` and render as the `thread` and `agent-brief` sections, and the corrections lines a job's
  * task picked leave its block for `corrections-task`. Every other section then reads the same in each thread at the home, and the request
  * sends those first, before a cache breakpoint (`cache-shape.ts` BOX_SECTIONS, HOME_SECTIONS). A context that began with Prime's layout
- * keeps it until its next compaction.
+ * keeps it until its next compaction or its next cold request, which moves it (`primePrompt` moves).
  */
 import { existsSync, opendirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -37,7 +37,7 @@ import { hostRules } from "./scoped-rules.ts";
 import { COMM_BRIEF } from "./room-post.ts";
 import { WORK_BRIEF } from "./work-brief.ts";
 import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, harnessSessionOf, threadAgent, type AgentRef } from "./agent-profile.ts";
-import { BRIEF_SECTION, TASK_CORRECTIONS_SECTION, THREAD_SECTION } from "./cache-shape.ts";
+import { BRIEF_SECTION, coldAt, TASK_CORRECTIONS_SECTION, THREAD_SECTION } from "./cache-shape.ts";
 import { skillsListText } from "./skill-lists.ts";
 import { withFolderFiles, type ContextFile } from "./context-files.ts";
 import { goalObjective } from "./goal.ts";
@@ -45,7 +45,7 @@ import { harnessDelivery, harnessDigest } from "./digest-worker.ts";
 import { RlmChildDoc } from "./children.ts";
 import { contextSummary } from "./context-summary.ts";
 import { digestFlags, HarnessDigestDoc, keptDeliveries, queryText, withDigests } from "./prime-harness.ts";
-import { follower, UPDATED_SECTIONS, updateSection } from "./section-updates.ts";
+import { follower, holdsUpdates, UPDATED_SECTIONS, updateSection } from "./section-updates.ts";
 import { HARNESS_DIGEST_PREFIX, HARNESS_DIGEST_SUFFIX } from "./vendor/prime-harness.ts";
 
 /**
@@ -568,6 +568,8 @@ export interface PrimePromptOptions {
   /** The thread the registry serves: its file for "Conversation log:", its name for a child's lines, its cwd when a conversation has none. */
   thread?: { id: string; file: string; name: () => string; cwd: string; harness?: () => Harness | undefined };
   log?: (line: string) => void;
+  /** The clock that says whether a request is cold (`primePrompt` moves); default Date.now. */
+  now?: () => number;
 }
 
 /**
@@ -630,6 +632,8 @@ export interface PromptAt {
   shown?: Partial<Record<string, unknown>>;
   /** Build the harness digest of a root conversation too, which a thread sends as a message before each turn's input rather than as a section. */
   rootDigest?: boolean;
+  /** The request moves a context that began with Prime's layout to the shared-first one (`primePrompt` moves), so its parts are cut as a new context's are. */
+  moves?: boolean;
 }
 
 /**
@@ -659,7 +663,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     ...(brief ? { agentBrief: brief } : {}),
     depth,
     // A context whose base prompt still names the thread keeps Prime's layout, so its sections stay the bytes the cache holds for it.
-    ownLast: !(typeof shown.preamble === "string" && shown[THREAD_SECTION] === undefined && (!at.thread || shown.preamble.includes(at.thread.file))),
+    ownLast: at.moves || !(typeof shown.preamble === "string" && shown[THREAD_SECTION] === undefined && (!at.thread || shown.preamble.includes(at.thread.file))),
     ...(comm ? { comm, brief: COMM_BRIEF } : {}),
     ...(depth === 0 && at.agent?.role === "work" ? { brief: WORK_BRIEF } : {}),
     ...(rootJob ? { rootJob } : {}),
@@ -734,6 +738,7 @@ export function primePrompt(options: PrimePromptOptions): Extension {
       ...(task ? { task } : {}),
       ...place,
       shown: input.shown,
+      ...(await moves(input, context) ? { moves: true } : {}),
     }));
     return new Map(built.map(part => [part.key, part.text]));
   };
@@ -751,17 +756,18 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     if (key === "harness" && input.conversationId === ROOT_CONVERSATION_ID) return undefined;
     if (PINNED_SECTIONS.has(key) && input.shown[key] !== undefined && !(COMM_REBUILT.has(key) && await commRoot(input, context))) return input.shown[key];
     const current = (await build(input, context)).get(key);
-    return UPDATED_SECTIONS.has(key) ? followed(key, input.shown, current).section : current;
+    return UPDATED_SECTIONS.has(key) ? followed(key, await compared(input, context), current).section : current;
   };
   const renderUpdate = (key: PromptKey) => async (input: PromptInput, context: Context): Promise<string | undefined> =>
-    followed(key, input.shown, (await build(input, context)).get(key)).update;
+    followed(key, await compared(input, context), (await build(input, context)).get(key)).update;
   /**
    * The `corrections-new` section of a conversation whose corrections block is pinned. Three cases keep it out or empty.
    * 1. A comm thread's root rebuilds its short block at each request, so it needs none.
    * 2. A request that sends the block itself, the first of a context, sends the section empty: pi-ai leaves an empty section out of the
    *    prompt text, and the key then holds its place after `corrections`, so a later change is a patch of one section.
-   * 3. A context whose baseline predates this section gets none until its next compaction: pi-durable re-sends every section when one
-   *    appears in the middle of the order (`planSections`), which is the whole prompt again, 150 KB for a job on 11-30.
+   * 3. A context whose baseline predates this section gets none until its next compaction or the request that moves it (`moves`):
+   *    pi-durable re-sends every section when one appears in the middle of the order (`planSections`), which is the whole prompt
+   *    again, 150 KB for a job on 11-30.
    * A job's lines are compared without its task: the brief-dependent lines sit in its block already and no ledger change adds one.
    */
   const firstLine = (text: string): string => text.split("\n", 1)[0]!;
@@ -769,7 +775,7 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     if (await commRoot(input, context)) return undefined;
     const held = input.shown.corrections;
     if (held === undefined) return (await build(input, context)).has("corrections") ? "" : undefined;
-    const shown = input.shown[NEW_CORRECTIONS_SECTION];
+    const shown = input.shown[NEW_CORRECTIONS_SECTION] ?? (await moves(input, context) ? "" : undefined);
     if (shown === undefined) return undefined;
     const ledger = ledgerNow(options.ledgerDir ?? chatDataDir(options.agentDir));
     if (!ledger) return shown;
@@ -817,8 +823,8 @@ export function primePrompt(options: PrimePromptOptions): Extension {
  * and 19.7 MB with no compaction, read them all in the digest hook, about 130 ms of pi-host's loop per request on a copy rig
  * (~/work/pi-host-stalls/l-untracked/report.md).
  */
-type KeepsContext = HookApi & { context(conversationId: ConversationId, context: Context): Promise<ContextView> };
-const keepsContext = (api: HookApi): api is KeepsContext => typeof (api as { context?: unknown }).context === "function";
+type KeepsContext = { context(conversationId: ConversationId, context: Context): Promise<ContextView> };
+const keepsContext = <Api extends object>(api: Api): api is Api & KeepsContext => typeof (api as { context?: unknown }).context === "function";
 
 /**
  * Whether the request is a comm thread's root conversation. A comm thread talks in its room and hands each task to its work thread, with no

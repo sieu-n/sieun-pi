@@ -66,8 +66,18 @@ export function viewableImages(messages: readonly Message[]): readonly Message[]
 export const COLD_MS = 65 * 60_000;
 
 /**
+ * Whether a request at `now` finds the cache gone: it comes COLD_MS or more after the newest assistant message. A transcript with no
+ * assistant message is not cold. Such a request writes its whole prefix again, so the fold below and the move of a context to the
+ * current layout (`prime-prompt.ts` moves) both happen there.
+ */
+export function coldAt(messages: readonly Message[], now: number): boolean {
+  const last = messages.findLast(message => message.role === "assistant");
+  return last !== undefined && now - last.timestamp >= COLD_MS;
+}
+
+/**
  * The index before which system messages fold: the newest assistant message that followed the one before it by COLD_MS or more, or the
- * end of the transcript when this request comes COLD_MS or more after the newest assistant message; 0 when there is none.
+ * end of the transcript when this request is cold (`coldAt`); 0 when there is none.
  */
 export function foldPoint(messages: readonly Message[], now: number): number {
   let point = 0;
@@ -77,8 +87,7 @@ export function foldPoint(messages: readonly Message[], now: number): number {
     if (last !== undefined && message.timestamp - last >= COLD_MS) point = index;
     last = message.timestamp;
   });
-  if (last !== undefined && now - last >= COLD_MS) point = messages.length;
-  return point;
+  return coldAt(messages, now) ? messages.length : point;
 }
 
 /** The transcript with every system message before `foldPoint` folded into the leading one; the same array when nothing folds. */
