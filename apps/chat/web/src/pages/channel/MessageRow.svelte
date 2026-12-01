@@ -30,6 +30,7 @@
   import DeletePostDialog from "./DeletePostDialog.svelte";
   import MemberPicker from "./MemberPicker.svelte";
   import type { MemberTarget } from "./membership";
+  import { directory } from "./directory.svelte";
   import ForwardCard from "./ForwardCard.svelte";
   import ForwardDialog from "./ForwardDialog.svelte";
   import PostEditor from "./PostEditor.svelte";
@@ -135,7 +136,8 @@
   let deleting = $state(false);
   /**
    * His post that reached no agent opens the room's member picker from its line, and the server gives a member that joins the post. The
-   * row reads the room's members when the pointer reaches the button, as a profile card warms, so the click opens the picker at once.
+   * room's members come from the page's kept room list, so the click opens the picker at once. A walk's test room is not in that list,
+   * so its row reads the room when the pointer reaches the button.
    */
   const unheardIn = $derived(message?.unheard && !pending ? room : null);
   let adding = $state(false);
@@ -145,8 +147,14 @@
   function warmAdd(): Promise<void> {
     const id = unheardIn;
     if (!id) return Promise.resolve();
+    const agentsOf = (members: readonly { principal: { id: string } }[]) => members.flatMap((m) => (m.principal.id === "owner" ? [] : [m.principal.id]));
+    const listed = directory.room(id);
+    if (listed) {
+      addTarget = { kind: "room", room: id, name: listed.name, members: agentsOf(listed.members), test: false };
+      return Promise.resolve();
+    }
     return (addRead ??= api.header(id).then((head) => {
-      addTarget = { kind: "room", room: id, name: head.summary.name, members: head.members.flatMap((m) => (m.principal.id === "owner" ? [] : [m.principal.id])), test: head.test === true };
+      addTarget = { kind: "room", room: id, name: head.summary.name, members: agentsOf(head.members), test: head.test === true };
     }));
   }
   async function openAdd() {
@@ -609,7 +617,7 @@
 
 <Lightbox src={lightbox} onclose={() => (lightbox = null)} />
 {#if editable && room}<DeletePostDialog bind:open={deleting} {room} post={item.id} text={item.text} />{/if}
-{#if adding && addTarget}<MemberPicker bind:open={adding} anchor={addAnchor} target={addTarget} refresh={() => {}} placement="bottom-start" />{/if}
+{#if adding && addTarget}<MemberPicker bind:open={adding} anchor={addAnchor} target={addTarget} refresh={() => {}} placement="top-start" />{/if}
 {#if forwarding && reactable && room}<ForwardDialog subject={{ kind: "post", room, item: reactable }} onclose={() => ((forwarding = false), dropBar())} />{/if}
 
 <style>
