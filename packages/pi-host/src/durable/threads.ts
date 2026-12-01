@@ -46,7 +46,7 @@ import type { DurableRules } from "./rules.ts";
 import type { PoolLabels } from "./pool-labels.ts";
 import { AGENT_REF_DOC, applyAgentRole, parseAgentRef, threadAgent } from "./agent-profile.ts";
 import { InputDropped, jobChain, RlmChildDoc } from "./children.ts";
-import { commExtension, noteHanded, noteHeard, type CommHost, type CommSubmit } from "./comm.ts";
+import { commExtension, noteHanded, noteHeard, RoomEditsDoc, type CommHost, type CommSubmit } from "./comm.ts";
 import { drainGate } from "./drain-gate.ts";
 import { deliverHarnessDigest, type PrimePromptOptions } from "./prime-prompt.ts";
 import { liveRetry, retrySince, retryingText } from "./retrying.ts";
@@ -699,6 +699,7 @@ export class DurableThreads {
         return (await open.harness.commit(tx => tx.entry(entry as EntryId), context))?.model?.[0] as Message | undefined;
       },
       name: thread => this.index.get(thread)?.name ?? thread,
+      edited: async (work, room) => (await (await this.thread(work)).harness.snapshot(RoomEditsDoc, ROOT_CONVERSATION_ID, context))?.rooms[room] ?? 0,
       abort: thread => this.abort(thread),
       closing: () => this.closing,
     };
@@ -707,7 +708,7 @@ export class DurableThreads {
   /**
    * An agent message from one thread's root to another's. A comm thread's message to its agent's work thread becomes a `comm.hand` task of
    * the comm thread, which admits it and sends the work-done notice when it settles; a message to a comm thread from its work thread is
-   * counted there, so that notice goes out only when the work thread wrote nothing back. A walk's test agent's message goes only to a
+   * counted there, so that notice goes out only when the work thread wrote nothing back and edited no post of the comm thread's room. A walk's test agent's message goes only to a
    * thread whose own `agent.ref` names a test agent, read from the target's file with nothing submitted to it (`rlm.ts` testReach).
    */
   private async sendRoot(from: string, to: string, input: CommSubmit): Promise<unknown> {

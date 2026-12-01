@@ -6,8 +6,9 @@
  * 2. While the work thread runs a slow turn, a status turn of the comm thread reads it with agent_observe (status, messages, live rlm
  *    child with its progress note), and the work conversation's entries and inputs do not change; stop_work then ends the work turn.
  * 3. A task the comm thread hands the work thread with agent_message.send that settles with no reply sends the comm thread one
- *    `[work-done: no-reply ...]` input, a task the work thread reported on sends none, a hand-over cut by a pi-host restart sends its
- *    notice once, and hand-overs whose runs end on the same answer or the same text send one notice.
+ *    `[work-done: no-reply ...]` input, a task the work thread reported on sends none, a task it answered with an edit of a post in the
+ *    comm thread's room sends none, a hand-over cut by a pi-host restart sends its notice once, and hand-overs whose runs end on the same
+ *    answer or the same text send one notice.
  * 4. A second comm thread of the agent, for a Solo room, gets the group instructions, hands the same work thread tasks, and gets the notice
  *    of its own hand-over while the DM comm thread gets none; a report the work thread sends it by the name in the task's header counts as
  *    its reply.
@@ -22,7 +23,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { AgentDoc, ROOT_CONVERSATION_ID, type CommitPublication, type EntryRecord } from "@earendil-works/pi-durable";
 import { testPython } from "@sieun-pi/pi-rlm/test-helpers";
 import { AgentRoleDoc, COMM_REMOVED_TOOLS, commInstructions, JOB_REMOVED_TOOLS, parseAgentRef, STOP_WORK_TOOL, workInstructions } from "../../src/durable/agent-profile.ts";
-import { CommHandedDoc, HAND_TASK } from "../../src/durable/comm.ts";
+import { CommHandedDoc, HAND_TASK, noteEdited } from "../../src/durable/comm.ts";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
@@ -296,6 +297,37 @@ test("a handed task that settles with no reply sends the comm thread one work-do
     const settled = await threads.thread(ids.comm);
     await settled.harness.waitForIdle(context);
     assert.equal((await notices(threads)).length, 1, "the reported task sends no notice");
+  } finally {
+    await threads.shutdown();
+  }
+});
+
+test("an edit the work thread got through on a post of the comm thread's room counts as its report, so the hand-over sends no notice (p467, 12-01)", { timeout: 240_000 }, async () => {
+  // The work thread edits the answer into the comm thread's post, takes 👀 off and sends no report (`workInstructions`). In the 14 days to
+  // 11-30, 21 of its 249 one-line reports left in the hand-over's own run, where this notice would now wake the comm thread in their place.
+  const threads = threadsIn("edited");
+  const edit = async (room: string) => (await threads.thread(ids.work)).harness.commit(tx => noteEdited(tx, room), context);
+  const workRequests = async () => (await rootEntries(threads, ids.work)).filter(entry => (entry.model?.[0] as Message | undefined)?.role === "assistant").length;
+  try {
+    await pair(threads);
+    // edit_message counts an edit in the root of the thread that made it (room-tools.ts); the work thread's turn makes one here.
+    await ask(threads, ids.comm, "do the long page");
+    await until("the work thread's long cell", async () => (await workRequests()) >= 1);
+    await edit("dm_vent");
+    await until("the hand-over to end", async () => (await handsLive(threads)) === 0);
+    await (await threads.thread(ids.comm)).harness.waitForIdle(context);
+    assert.deepEqual(await notices(threads), [], "the task the work thread answered with an edit sends no notice");
+
+    // An edit of a post in another room answers another comm thread, so this hand-over still gets its notice.
+    const before = await workRequests();
+    await ask(threads, ids.comm, "do the long page");
+    await until("the work thread's second long cell", async () => (await workRequests()) > before);
+    await edit("ch_1a2b3c4d");
+    const [notice] = await until("the work-done notice", async () => {
+      const found = await notices(threads);
+      return found.length ? found : undefined;
+    });
+    assert.equal(notice!.text, "[work-done: no-reply agent:vent]\n\nLast assistant text: long page built");
   } finally {
     await threads.shutdown();
   }

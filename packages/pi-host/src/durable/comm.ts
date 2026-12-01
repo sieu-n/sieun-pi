@@ -8,7 +8,8 @@
  * does for a child (`children.ts` `rlm.deliver`):
  *
  * 1. `[work-done: no-reply agent:<work name>]` with the first 2,000 characters of the work thread's last text, when the work thread sent the
- *    comm thread no agent message since the task started.
+ *    comm thread no agent message and got no edit through on a post in the comm thread's room since the task started. An edit of the comm
+ *    thread's post is how the work thread hands back an answer (`agent-profile.ts` `workInstructions`), so it counts as its report.
  * 2. `[work-done: cancelled agent:<work name>]` when the input was aborted, such as by `stop_work`, under the same condition.
  * 3. `[work-failed agent:<work name>]` with the error whenever the input failed, as Prime's `[child-failed ...]` goes out even after a reply.
  *
@@ -21,7 +22,8 @@ import type { Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import {
-  defineDoc, defineExtension, defineTask, defineTool, ROOT_CONVERSATION_ID, type Extension, type SettledSubmissionRecord, type SubmissionId, type Task, type Tx,
+  defineDoc, defineExtension, defineTask, defineTool, ROOT_CONVERSATION_ID, type DocumentReader, type Extension, type SettledSubmissionRecord, type SubmissionId, type Task,
+  type Tx,
 } from "@earendil-works/pi-durable";
 import { label, PREVIEW } from "../../../pi-rlm/src/pi/children.ts";
 import { STOP_WORK_TOOL, threadAgent } from "./agent-profile.ts";
@@ -44,6 +46,8 @@ export interface CommHost {
   /** A settled input's answer entry in `thread`, as its message. */
   answer(thread: string, entry: number): Promise<Message | undefined>;
   name(thread: string): string;
+  /** How many edits the thread `work` got through on posts of `room` (`RoomEditsDoc`). */
+  edited(work: string, room: string): Promise<number>;
   abort(thread: string): Promise<void>;
   /** Whether pi-host is shutting down, when a call to another thread fails because its file closed and the task must wait for the restart. */
   closing(): boolean;
@@ -64,6 +68,28 @@ export const CommHeardDoc = defineDoc<{ from: Record<string, number> }>({
 export async function noteHeard(tx: Tx, from: string): Promise<void> {
   const doc = await tx.doc(CommHeardDoc, ROOT_CONVERSATION_ID);
   doc.from[from] = (doc.from[from] ?? 0) + 1;
+}
+
+/**
+ * How many `edit_message` calls of this thread went through, by the room of the edited post (`room-tools.ts`). A work thread answers a
+ * handed task by editing the comm thread's post, so a hand-over compares its room's count before and after, as it does `comm.heard`.
+ * In the 14 days to 11-30 a work thread sent its comm thread 249 agent messages that only said an edit was in, and they started 235 comm
+ * turns, 47 of them cold, for $105.24 (~/work/p467-prompt-slop/edit-report/REPORT.md).
+ */
+export const RoomEditsDoc = defineDoc<{ rooms: Record<string, number> }>({
+  kind: "room.edits",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({ rooms: {} }),
+  checkpointWhen: () => true,
+});
+
+/** Counts one edit that went through on a post of `room`, in the root of the thread that made it. */
+export async function noteEdited(tx: Tx, room: string): Promise<void> {
+  const doc = await tx.doc(RoomEditsDoc, ROOT_CONVERSATION_ID);
+  doc.rooms[room] = (doc.rooms[room] ?? 0) + 1;
 }
 
 /** When this comm thread last handed its work thread a task, by pi-host's clock; a post later in that turn is refused (`comm-guard.ts`). */
@@ -97,10 +123,11 @@ export const CommNoticedDoc = defineDoc<{ from: Record<string, { requestId: stri
 });
 
 export type HandInput = { work: string } & CommSubmit;
+/** `edited` is the work thread's edit count for this room at the hand-over; a task from before 12-01 and one whose read failed have none. */
 type HandState =
   | { phase: "deliver" }
-  | { phase: "wait"; submission: SubmissionId; heard: number }
-  | { phase: "report"; submission?: SubmissionId; answer?: number; heard: number; status: "done" | "unanswered"; text: string; reason?: string; error?: string };
+  | { phase: "wait"; submission: SubmissionId; heard: number; edited?: number }
+  | { phase: "report"; submission?: SubmissionId; answer?: number; heard: number; edited?: number; status: "done" | "unanswered"; text: string; reason?: string; error?: string };
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -123,7 +150,15 @@ async function across<T>(host: CommHost, signal: AbortSignal, run: () => Promise
 
 export const HAND_TASK = "comm.hand";
 
-/** The notice a settled hand-over sends the comm thread, or none when the work thread already wrote back. */
+/** The work thread's edit count for the room of the comm thread this task runs in, or undefined when the thread is no comm thread or the read failed. */
+async function editedNow(host: CommHost, runtime: Pick<DocumentReader, "snapshot"> & { signal: AbortSignal }, work: string, ctx: Context): Promise<number | undefined> {
+  const ref = await threadAgent(runtime, ctx);
+  if (ref?.role !== "comm") return undefined;
+  const read = await across(host, runtime.signal, () => host.edited(work, ref.room));
+  return "value" in read ? read.value : undefined;
+}
+
+/** The notice a settled hand-over sends the comm thread, or none when the work thread already wrote back or edited a post of the comm thread's room. */
 export function workNotice(name: string, s: { status: "done" | "unanswered"; text: string; reason?: string; error?: string }, replied: boolean): string | undefined {
   const who = `agent:${label(name)}`;
   const cancelled = s.status === "unanswered" && /abort|withdraw/i.test(s.reason ?? "");
@@ -142,10 +177,12 @@ function handTask(host: CommHost): Task<HandInput, HandState, null, object> {
       deliver: async (task, runtime, ctx) => {
         const { work, text, requestId, whenBusy, entry } = task.input;
         const heard = await runtime.memo<number>("heard", (await runtime.snapshot(CommHeardDoc, ROOT_CONVERSATION_ID, ctx))?.from[work] ?? 0, ctx);
+        const edited = await runtime.memo<number | null>("edited", await editedNow(host, runtime, work, ctx) ?? null, ctx);
         const sent = await across(host, runtime.signal, () => host.submit(work, { text, requestId, whenBusy, entry }));
         await runtime.commit(() => ({
           status: "running",
-          checkpoint: "value" in sent ? { phase: "wait", submission: sent.value.submission, heard } : { phase: "report", heard, status: "unanswered", text: "", error: sent.error },
+          checkpoint: "value" in sent ? { phase: "wait", submission: sent.value.submission, heard, ...(edited === null ? {} : { edited }) }
+            : { phase: "report", heard, status: "unanswered", text: "", error: sent.error },
         }), ctx);
       },
       wait: async (task, runtime, ctx) => {
@@ -162,7 +199,7 @@ function handTask(host: CommHost): Task<HandInput, HandState, null, object> {
         await runtime.commit(() => ({
           status: "running",
           checkpoint: {
-            phase: "report", submission: s.submission, heard: s.heard, status: settled.status, text: textOfMessage(answer),
+            phase: "report", submission: s.submission, heard: s.heard, ...(s.edited === undefined ? {} : { edited: s.edited }), status: settled.status, text: textOfMessage(answer),
             ...(settled.status === "done" ? { answer: settled.answer as number } : {}),
             ...(settled.status === "unanswered" ? { reason: settled.reason } : {}), ...(error ? { error } : {}),
           },
@@ -172,7 +209,9 @@ function handTask(host: CommHost): Task<HandInput, HandState, null, object> {
         const s = task.state.checkpoint;
         const work = task.input.work;
         const heard = (await runtime.snapshot(CommHeardDoc, ROOT_CONVERSATION_ID, ctx))?.from[work] ?? 0;
-        const notice = workNotice(host.name(work), s, heard > s.heard);
+        // An edit the work thread got through on a post of this room since the hand-over carried its answer, so it is the report.
+        const edited = s.edited === undefined ? undefined : await editedNow(host, runtime, work, ctx);
+        const notice = workNotice(host.name(work), s, heard > s.heard || (s.edited !== undefined && edited !== undefined && edited > s.edited));
         // Hand-overs steered into one run of the work thread settle on its one answer, and a later run can end on the same text: on 11-23
         // agent factory's #sw-factory-build comm thread got the same no-reply text for 2 to 6 hand-overs at once. One notice per text goes out.
         const requestId = `n:${work}:${s.answer !== undefined ? `a${s.answer}` : s.submission ?? `task-${runtime.taskId}`}`;

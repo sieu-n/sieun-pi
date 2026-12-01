@@ -24,6 +24,7 @@
 import { Type } from "typebox";
 import { defineExtension, defineTool, ROOT_CONVERSATION_ID, type Extension } from "@earendil-works/pi-durable";
 import type { ChatApp } from "./chat-app.ts";
+import { noteEdited } from "./comm.ts";
 import { crammedEdit, relayEdit } from "./comm-guard.ts";
 import { closingControl, forMeTools } from "./for-me.ts";
 import { laterTools, MESSAGE_ID } from "./later.ts";
@@ -126,6 +127,9 @@ export function roomTools(app: ChatApp, thread: string): Extension {
             const blank = await shipImages(app, thread, args.text, context.abortSignal);
             if (blank) return { output: text(blank.replace(/^Not sent:/, "Not edited:")), isError: true };
             const answer = await app.editPost(thread, { message: args.message_id, text: args.text }, context.abortSignal);
+            // A work thread's edit of the comm thread's post carries its answer, so the hand-over counts it as the report (`comm.ts`).
+            const room = answer.room;
+            if (room) await api.commit(tx => noteEdited(tx, room), context);
             return { output: text(answer.text), ...await closingControl(true, api, context) };
           } catch (error) {
             if (context.abortSignal?.aborted) throw error;

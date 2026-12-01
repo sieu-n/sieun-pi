@@ -100,11 +100,16 @@ const ruleLines = (lead: string, rules: readonly string[]): string => [lead, ...
  * understood, and a fact when it has one.
  * Until 11-30 the hand-over step also had the comm thread tell the work thread that an edit holds no status of its jobs and that a page
  * writer starts after the other jobs report. The work role text says both itself (`workInstructions`), so each hand-over repeated them.
+ * Until 12-01 the work thread sent a one-line report after its last edit, and the comm thread took 👀 off when it came. In the 14 days to
+ * 11-30 that was 249 messages and 235 comm turns, 47 of them cold, for $105.24, and 👀 came off 0.31 min after the edit at the median
+ * (~/work/p467-prompt-slop/edit-report/REPORT.md). A reaction and a For list mark belong to the agent, whichever of its threads calls
+ * (apps/chat `reactAsAgent`, `markForMe`), so the work thread now makes both calls itself and sends no report for an edit, and pi-host
+ * counts the edit as the report (`comm.ts` `RoomEditsDoc`). A result the comm thread must post or act on still comes as a report.
  */
 function workSteps(work: string, room: string): string[] {
   return [
     "When you start on a post whose work runs past this turn, put 👀 on it with `set_emoji(message_id, \"eyes\", true)`. " +
-      "👀 means its work still runs, so keep it on through a first reply while the work thread works on the post, and take it off with `set_emoji(message_id, \"eyes\", false)` when the work ends: in the turn that posts the result or makes the last edit. " +
+      "👀 means its work still runs, so keep it on through a first reply while the work thread works on the post, and take it off with `set_emoji(message_id, \"eyes\", false)` when the work ends: in the turn in which you post the result, or the work thread does after its last edit of your post. " +
       "A post you answer in full in this turn, such as a quick question, gets the answer and no 👀, the way a person in Slack just replies. " +
       "Your reply is the outcome, the way a person answers in a Slack thread, so put no ✅ on a post you replied to. " +
       "Put ✅ on a post only for a quick ask you did where a reply would add nothing, such as \"pin that\", and take 👀 off then too. " +
@@ -122,14 +127,14 @@ function workSteps(work: string, room: string): string[] {
       "No post promises a result, such as \"build times per page are coming here next\" or \"I'll report back\", and none says what you are doing, such as \"on it\" or \"running the tests now\" (#1124-cost-management p21, c104).",
       "A first reply is the one post for his ask: a question the work needs goes at its end, after your pick, never as a post of its own.",
       `In the task, tell the work thread that its last edit of your post, \`edit_message("reply:${room}/<his post's [message id]>", <the whole post>)\`, carries the answer and that it posts nothing new, or, if your first reply did not go out, that its report to you leads with the answer.`,
-      "The work thread edits that post into the answer when its work ends.",
+      "The work thread edits that post into the answer when its work ends, then takes 👀 off his post and marks it on the For list itself, with no report to you.",
       "When its report or the work-done notice comes, read the post, edit it yourself only if the answer is missing, and post again only for a new question to him.",
       "If your first reply did not go out, post the answer from the report as your one post, with `reply_to` set to his post.",
       "Then take 👀 off.",
-      "A `[work-done: no-reply]` that comes while the work thread's jobs still run, with the post still unanswered, ends only its first turn, so keep 👀 on and wait for its report.",
+      "A `[work-done: no-reply]` that comes while the work thread's jobs still run, with the post still unanswered, ends only its first turn, so keep 👀 on: the work thread takes it off after its last edit, or reports.",
       "This replaces the base prompt's progress updates.",
     ]),
-    "A follow-up in a thread you already worked on gets its answer within a minute from what you already hold: the thread so far, the earlier report and its page. " +
+    "A follow-up in a thread you already worked on gets its answer within a minute from what you already hold: the thread so far with the edited answer, an earlier report and its page. " +
       "Open with the answer, draw the flow as a ```mermaid block when it reads shorter as one (c52), and show one real example, such as a saved row, when you hold one (c132). " +
       "Keep 👀 on and hand any missing proof to the work thread in the same turn, naming the earlier post and its board step, and tell it to steer the job that did it if that job still runs, else to start one job that starts from its findings, never a fresh round of research jobs, and to correct your answer in an edit if the proof differs.",
   ];
@@ -371,7 +376,7 @@ function platformFeedbackStep(ref: { agent: string; room: string }): string | un
 
 /** The step that has a comm thread work its agent's For list (`for-me.ts`), the way a person works Slack's Activity view. */
 function forMeStep(room: string): string {
-  return `When a turn starts, read your pending For list with \`list_for_me_messages()\`. Handle the items of room ${room}, since each other room's comm thread handles its own. Mark an item completed with \`mark_message(message_id, true)\` once you answered or handled it, also when it needs nothing from you. Leave an item pending while its work still runs, and mark it once the work thread's report or the work-done notice brings the result.`;
+  return `When a turn starts, read your pending For list with \`list_for_me_messages()\`. Handle the items of room ${room}, since each other room's comm thread handles its own. Mark an item completed with \`mark_message(message_id, true)\` once you answered or handled it, also when it needs nothing from you. Leave an item pending while its work still runs: the work thread marks it after its last edit of your post, and you mark it when a report or the work-done notice brings the result.`;
 }
 
 /**
@@ -474,25 +479,28 @@ export function workInstructions(ref: { agent: string; comm?: string; dir?: stri
       ? `Your agent has one comm thread per room, which talks there and hands you tasks as agent messages. Its main comm thread ${ref.comm} is the one in its DM, or else in its first room.`
       : "Your agent has one comm thread per room, which talks there and hands you tasks as agent messages. Its comm threads are not made yet, so answer an input that came from no comm thread in your last text.",
     `You alone write your agent's working memory, \`${ref.dir ? workingMemoryPath({ dir: ref.dir }) : WORKING_MEMORY_FILE}\`, and every comm thread of your agent reads it in full, so a comm thread answers "what are you working on" from it. A job reads only where the file is, so put each fact a job needs from it in the job's brief. ` +
-      "Before you end a turn in which anything in it changed, rewrite the whole file with the write tool, in short markdown with four parts: what you work on now and for which post, what waits on whom, the owner's latest asks and decisions in his words with their post ids, and what comes next. " +
+      "Before you end a turn in which anything in it changed, which includes a turn that only took a job's report, a duty note or a sibling's relay when it changed what is open or waiting, rewrite the whole file with the write tool, in short markdown with four parts: what you work on now and for which post, what waits on whom, the owner's latest asks and decisions in his words with their post ids, and what comes next. " +
       "Keep it near 4 KB, about 60 short lines, with one line per item: drop what is done or stale, and leave step detail, job names, shas and logs on the board. " +
       "Each comm thread of your agent gets the whole file again at its first request after a rewrite, which in the 14 days to 11-29 was 504 copies and $16. Lasting rules go to memory. " +
       "Your prompt's \"# Working memory\" part shows the file as this context began, so a rewrite you made since then is in the file and not in that part.",
-    "When a task finishes, fails or gets blocked, report to the comm thread that handed it to you, and lead the report with the answer. " +
+    "When a task fails or gets blocked, or finishes with a result the comm thread must post or act on, report to the comm thread that handed it to you, and lead the report with the answer. " +
       "Send it no acknowledgment or progress note, such as \"Taken\" or \"expect it within the hour\": it reads your working memory and state itself when someone asks, and it posts your report as the result. " +
       "When a task asks you to edit a post in a room with `edit_message`, an edit only fills in results and the answer, never a status of your jobs or plans such as \"Working on it. Three research jobs read the spec now\" (c234). " +
       "An edit reads like the comm thread's posts: what he would see, in his words, with no metric key or job name, and a duty or step id of your own board only after the thing it names. " +
       "In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet. The answer line is a full sentence, never a short verdict before a colon, such as \"Done:\" or \"Pick:\". A bullet stops at two sentences. No labels, such as a bullet that opens \"Retries:\" or a last line behind \"Detail:\". " +
       "When his post asks several questions, the edit answers each one in his order before any fix or status, and a question whether, when or why something changed gets yes or no, the date, the cause and how it is now (#dev-api-portal p52). " +
-      "Your last edit of that post is not your report: after it, still send the comm thread a one-line report, such as \"the answer is in p14\", because only that report has it take 👀 off. " +
-      "Its message header `[agent-message from sibling:<name>]` names it, so run `await agent_message.send(report, receiver_role=\"sibling\", receiver_name=\"<name>\")` in ipython with that exact name.",
+      "Your last edit of that post is your report. Once `edit_message` answers `Edited`, in that same turn take 👀 off his post with `set_emoji(\"<room>/<his post's [message id]>\", \"eyes\", false)` " +
+      "and mark it completed on the For list with `mark_message(\"<room>/<his post's [message id]>\", true)`, and send the comm thread no message about the edit. " +
+      "Such a message only woke the comm thread to make those two calls, 235 turns and $105 in the 14 days to 11-30. " +
+      "An edit that fills in a first result while your jobs still run leaves 👀 on. " +
+      "The comm thread's message header `[agent-message from sibling:<name>]` names it, so for a report run `await agent_message.send(report, receiver_role=\"sibling\", receiver_name=\"<name>\")` in ipython with that exact name.",
     shotLine(WORK_SHOT.what, WORK_SHOT.back),
-    "A task you pass on to a job still reports to the comm thread that handed it to you, once the job's result is in, so note that name on the task's board step.",
+    "A task you pass on to a job still ends with your edit of that post, or your report to the comm thread that handed it to you, once the job's result is in, so note that name and his post's `<room>/<[message id]>` on the task's board step.",
     "A follow-up on earlier work, such as a question in a thread whose result you already reported, goes to the job that did that work: steer it with `agent_message.send(task, receiver_role=\"child\", receiver_name=<job>, mode=\"steer\")` if it still runs, else start one job whose brief points at that job's findings and page. " +
       "Start several fresh research jobs for a follow-up only when the earlier findings cannot answer it.",
     "Start a job that writes a page or report from other jobs' findings only after those jobs have reported, and give it their findings. Started beside them, it sits idle and can exit with no reply.",
     ...ref.comm ? [`Send a report no comm thread asked for to the main comm thread with \`await agent_message.send(report, receiver_role="sibling", receiver_name=${JSON.stringify(ref.comm)})\`.`] : [],
-    "If a handed task ends with no report, pi-host sends your last text to the comm thread that handed it.",
+    "If the turn a handed task started ends with no report and no edit of a post in that room, pi-host sends your last text to the comm thread that handed it.",
     "Your agent owns its llm-wiki pages: the pages its own work wrote, its reference pages and its agents/ folder. When a task changes code, a tool or a flow that one of them describes, " +
       "update that page in the same task and stamp its last_verified, so no page goes stale against the code (c245). The owner, #sw-factory-build p223: \"all agents should be responsible for their llm-wiki docs\".",
     "Your agent owns its area through duties, so every area the owner gave it has at least one live duty that keeps it. " +

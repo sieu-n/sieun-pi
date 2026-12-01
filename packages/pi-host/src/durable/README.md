@@ -103,12 +103,12 @@ H->>C: comm.hand task, background
 C->>W: admit the task (request id agentmsg:<id>)
 W-->>C: optional report with agent_message.send
 W->>H: the input settles
-H->>C: [work-done: no-reply agent:<work name>] unless W reported
+H->>C: [work-done: no-reply agent:<work name>] unless W reported or edited a post of C's room
 ```
 
 1. A comm thread's `agent_message.send` to its agent's work thread commits a background `comm.hand` task in the comm thread's root, which admits the task to the work thread and waits for that input to settle.
-2. A work thread's agent message to its comm thread is counted in the comm root's `comm.heard` document, and the hand-over compares that count with the one it read before it admitted the task.
-3. When the input settles and the work thread sent no agent message since, the comm root gets `[work-done: no-reply agent:<work name>]` with the first 2,000 characters of the last text, or `[work-done: cancelled agent:<work name>]` for an aborted input, as an `agent.message` entry `{from: <work thread>, via: "work.done"}` with `whenBusy: "steer"` and request id `n:<work thread>:<submission>`.
+2. A work thread's agent message to its comm thread is counted in the comm root's `comm.heard` document, and the hand-over compares that count with the one it read before it admitted the task. An `edit_message` call that went through is counted by room in the calling root's `room.edits` document, and the hand-over compares the work thread's count for its own room the same way, because the work thread hands back an answer by editing the comm thread's post and sends no report for it.
+3. When the input settles and the work thread sent no agent message and edited no post of that room since, the comm root gets `[work-done: no-reply agent:<work name>]` with the first 2,000 characters of the last text, or `[work-done: cancelled agent:<work name>]` for an aborted input, as an `agent.message` entry `{from: <work thread>, via: "work.done"}` with `whenBusy: "steer"` and request id `n:<work thread>:<submission>`.
 4. A failed input sends `[work-failed agent:<work name>]` with the error even after a report, as Prime's `[child-failed ...]` does.
 5. The task survives a restart: a phase cut by the shutdown reruns, and the request ids keep the task and the notice once. A call to the work thread that fails because pi-host is shutting down holds the phase until the comm file closes, so it never ends the task.
 6. `stop_work` aborts the work thread's root conversation. It is a deferred tool that only the comm role loads, and it refuses in any other thread.
@@ -117,7 +117,7 @@ H->>C: [work-done: no-reply agent:<work name>] unless W reported
 
 A comm thread posts a result, an answer or a question, never a relay of its own work. `comm-guard.ts` checks each `tell_owner` and `send_message` call of a comm thread's root before it runs (a `ToolTask` hook in `prime-chat.ts`), and a refusal comes back as the call's error.
 
-1. The hand-over notes its time in the comm root's `comm.handed` document, in the commit that creates the `comm.hand` task. A post in the same turn, after the turn's input arrived, is refused unless it asks a question with no relay words, because the agent's 👀 on the post (set with `set_emoji`, as its role text asks) shows it is on it and the result comes once, from the work thread's report or the work-done notice.
+1. The hand-over notes its time in the comm root's `comm.handed` document, in the commit that creates the `comm.hand` task. A post in the same turn, after the turn's input arrived, is refused unless it asks a question with no relay words, because the agent's 👀 on the post (set with `set_emoji`, as its role text asks) shows it is on it and the result comes once, as the work thread's edit of the post or from its report.
 2. A post with hand-over words (`relay-line.ts`: "I passed it to the job", "I'll post the link once it's done") is refused on any turn.
 3. A post with progress words ("The vent thread is now listing every panel") is refused on a turn the owner did not start, and allowed on his turn, where it answers his status question.
 

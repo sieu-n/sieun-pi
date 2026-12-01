@@ -204,7 +204,8 @@ test("the work thread, which writes the file, and a root job keep the text their
 
 test("the work thread's role text names the file and has it rewrite it, and a comm thread answers status from it first", () => {
   const work = workInstructions({ agent: "ag_vent", comm: "c-1", dir: "/agents/vent" });
-  assert.match(work, /You alone write your agent's working memory, `\/agents\/vent\/working-memory\.md`[\s\S]*Before you end a turn in which anything in it changed, rewrite the whole file/);
+  // On 12-01 API portal's file was 22 hours old after 70 turn ends, which it took as board-only updates (~/work/p467-prompt-slop/for-agents/working-memory-age.md).
+  assert.match(work, /You alone write your agent's working memory, `\/agents\/vent\/working-memory\.md`[\s\S]*Before you end a turn in which anything in it changed, which includes a turn that only took a job's report, a duty note or a sibling's relay when it changed what is open or waiting, rewrite the whole file/);
   assert.match(work, /every comm thread of your agent reads it in full[^\n]* A job reads only where the file is, so put each fact a job needs from it in the job's brief\. /);
   assert.match(work, /Keep it near 4 KB[\s\S]*leave step detail, job names, shas and logs on the board/);
   const comm = commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w-1" });

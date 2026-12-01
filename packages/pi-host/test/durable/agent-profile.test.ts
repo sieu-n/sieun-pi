@@ -16,7 +16,7 @@ import { AgentDoc, ROOT_CONVERSATION_ID, type AgentState, type EntryRecord } fro
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { PRIME_BASE_PROMPT } from "@sieun-pi/pi-family/preamble";
 import { WORK_BRIEF } from "../../src/durable/work-brief.ts";
-import { agentHarnessDir, AgentRoleDoc, briefFile, commInstructions, conversationHarnessDir, MODEL_POST, parseAgentRef, roleFields, ROOM_EXAMPLES, SHARED_STYLE_TEXT, workInstructions, type AppliedRole } from "../../src/durable/agent-profile.ts";
+import { agentHarnessDir, AgentRoleDoc, briefFile, commInstructions, conversationHarnessDir, MODEL_POST, parseAgentRef, PLATFORM_AGENT, roleFields, ROOM_EXAMPLES, SHARED_STYLE_TEXT, workInstructions, type AppliedRole } from "../../src/durable/agent-profile.ts";
 import { threadHarnessDir } from "../../src/durable/prime-harness.ts";
 import { commPostRefusal } from "../../src/durable/comm-guard.ts";
 import { relayWords } from "../../src/durable/relay-line.ts";
@@ -264,7 +264,50 @@ test("a room post answers first, breaks into lines and keeps the agent's process
     assert.ok(work.includes(words), words);
     assert.ok(commInstructions({ agent: "ag_vent", room: "ch_1a2b3c4d", work: "w1" }).includes(words), words);
   }
-  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /because only that report has it take 👀 off\. /);
+});
+
+test("after its last edit the work thread takes 👀 off and marks the For item itself, and each comm text says so and waits for no report (p467, 12-01)", () => {
+  // In the 14 days to 11-30 a work thread sent its comm thread 249 one-line reports after an edit of its own. They started 235 comm turns,
+  // 47 of them cold, for $105.24, and the turn took 👀 off and marked the item (~/work/p467-prompt-slop/edit-report/REPORT.md).
+  const work = workInstructions({ agent: "ag_vent", comm: "c1" });
+  assert.match(work, /Your last edit of that post is your report\. Once `edit_message` answers `Edited`, in that same turn take 👀 off his post with `set_emoji\("<room>\/<his post's \[message id\]>", "eyes", false\)` and mark it completed on the For list with `mark_message\("<room>\/<his post's \[message id\]>", true\)`, and send the comm thread no message about the edit\. /);
+  assert.match(work, /An edit that fills in a first result while your jobs still run leaves 👀 on\. /);
+  assert.match(work, /When a task fails or gets blocked, or finishes with a result the comm thread must post or act on, report to the comm thread that handed it to you, and lead the report with the answer\. /);
+  // pi-host's notice follows the same rule (`comm.ts` workNotice, and comm.test.ts "an edit the work thread got through ...").
+  assert.match(work, /\nIf the turn a handed task started ends with no report and no edit of a post in that room, pi-host sends your last text to the comm thread that handed it\.\n/);
+  assert.doesNotMatch(work, /one-line report|only that report|is not your report/);
+
+  // Every comm sentence that names a report, by a part of it. The two texts drift when a comm sentence counts on a report the work thread
+  // no longer sends, so a sentence that is not listed fails with its text until someone reads it against the work text.
+  const known = [
+    "post nothing that only reports the hand-over:",
+    "or \"I'll report back\", and none says what you are doing",
+    "or, if your first reply did not go out, that its report to you leads with the answer.",
+    "then takes 👀 off his post and marks it on the For list itself, with no report to you.",
+    "- When its report or the work-done notice comes, read the post, edit it yourself only if the answer is missing",
+    "- If your first reply did not go out, post the answer from the report as your one post",
+    "the work thread takes it off after its last edit, or reports.",
+    "the work thread marks it after its last edit of your post, and you mark it when a report or the work-done notice brings the result.",
+    "the thread so far with the edited answer, an earlier report and its page.",
+    "It checks the fix with a blind fresh session (c84) and reports.",
+  ];
+  for (const agent of ["ag_vent", PLATFORM_AGENT.id]) {
+    for (const room of ["dm_vent", "ch_1a2b3c4d", "so_1a2b3c4d"]) {
+      const comm = commInstructions({ agent, room, work: "w1" });
+      // The work thread's two calls name his post by the id the comm thread puts in the task.
+      assert.ok(comm.includes(`edit_message("reply:${room}/<his post's [message id]>", <the whole post>)`), room);
+      for (const said of [
+        "when the work ends: in the turn in which you post the result, or the work thread does after its last edit of your post. ",
+        "\n- The work thread edits that post into the answer when its work ends, then takes 👀 off his post and marks it on the For list itself, with no report to you.\n",
+        "so keep 👀 on: the work thread takes it off after its last edit, or reports.\n",
+        "Leave an item pending while its work still runs: the work thread marks it after its last edit of your post, and you mark it when a report or the work-done notice brings the result.",
+      ]) assert.ok(comm.includes(said), `${agent} ${room}: ${said}`);
+      assert.doesNotMatch(comm, /wait for its report|until (the work thread|it) reports|once the work thread's report/, room);
+      const named = comm.split(/(?<=[.:])\s+|\n/).filter(sentence => /\breports?\b/.test(sentence));
+      assert.ok(named.length >= 9, `${agent} ${room}: ${named.length} sentences name a report`);
+      for (const sentence of named) assert.ok(known.some(part => sentence.includes(part)), `${agent} ${room}: a comm sentence that names a report is not in the list: ${sentence}`);
+    }
+  }
 });
 
 /** The sw-factory skill's reference files as one text, where the pairs the role text no longer shows are kept. */

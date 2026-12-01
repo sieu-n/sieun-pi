@@ -114,10 +114,13 @@ export class ChatApp {
     return { text: typeof body?.text === "string" ? body.text : `${change.emoji} is ${change.on ? "on" : "off"} ${change.message}.` };
   }
 
-  /** Replaces the text of one of this thread's agent's own room posts (`POST /api/threads/:id/edits`); the answer's `text` names the post. */
-  async editPost(thread: string, change: { message: string; text: string }, signal?: AbortSignal): Promise<{ text: string }> {
-    const body = await this.call<{ text?: unknown }>("POST", this.thread(thread, "edits"), change, signal);
-    return { text: typeof body?.text === "string" ? body.text : `Edited ${change.message}.` };
+  /**
+   * Replaces the text of one of this thread's agent's own room posts (`POST /api/threads/:id/edits`); the answer's `text` names the post
+   * and `room` is the post's room, which the edit count of a hand-over reads (`comm.ts` `RoomEditsDoc`).
+   */
+  async editPost(thread: string, change: { message: string; text: string }, signal?: AbortSignal): Promise<{ text: string; room?: string }> {
+    const body = await this.call<{ text?: unknown; room?: unknown }>("POST", this.thread(thread, "edits"), change, signal);
+    return { text: typeof body?.text === "string" ? body.text : `Edited ${change.message}.`, ...(typeof body?.room === "string" && body.room ? { room: body.room } : {}) };
   }
 
   /**

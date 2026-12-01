@@ -4,7 +4,7 @@
  * error, so the model reads why and ends the turn.
  *
  * 1. A post with relay words in the turn that handed the work thread a task (`CommHandedDoc`, written by `threads.ts` `sendRoot`) is refused.
- *    The agent's 👀 on the post shows it is on it, and the result comes once, from the work thread's report or the work-done notice. On
+ *    The agent's 👀 on the post shows it is on it, and the result comes once, as the work thread's edit of the post or from its report. On
  *    11-03 vent's comm thread handed the panel list over and then posted "The vent thread is now listing every panel, ...", and the agent
  *    factory comm thread answered the owner's complaint about that line with "Got it, ..." and "The agent factory work thread is building
  *    all five now, ...", both after its hand-over in the same turn. Until 11-21 the rule also refused any such post with no question and
@@ -74,7 +74,7 @@ export function commPostRefusal(text: string, turn: CommPostTurn): string | unde
   const relay = relayWords(text);
   if (turn.handed && relay) {
     return `Not sent: "${relay.words}" reports the hand-over you made in this turn, and your 👀 on the post already shows that you are on it. ` +
-      "Take that line out and send the rest now: what you understood he wants and any fact you already know (c224). Post the result once the work thread's report or the [work-done ...] notice brings it.";
+      "Take that line out and send the rest now: what you understood he wants and any fact you already know (c224). The work thread edits the result into your post, or reports it for you to post.";
   }
   if (relay?.kind === "handoff") {
     return `Not sent: "${relay.words}" announces a hand-over or a result to come. Your 👀 on the post already shows that the work runs, so take ` +
