@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { wholeHello } from "../channel/whole-hello.ts";
 import { card, listJobs, openAgents, type Agent } from "./helpers.ts";
 
 /**
@@ -24,8 +25,9 @@ test("a hello sent in parts shows each card's whole job count, and no short coun
   await page.routeWebSocket(/\/api\/live/, (ws) => {
     const server = ws.connectToServer();
     ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      const event = JSON.parse(String(message)) as Json;
+    // A fresh page's hello is a first cut (server/hello-lists.ts `firstCut`); the proxy splits the whole lists, as a hello carried them before.
+    server.onMessage(wholeHello(server, (message) => {
+      const event = JSON.parse(message) as Json;
       // The proxy plays the job list from the hello on: a job another spec starts or ends meanwhile would change a card's count.
       if (event.type === "job" || event.type === "job_removed") return;
       if (event.type !== "hello" || event.parts) return ws.send(message);
@@ -41,7 +43,7 @@ test("a hello sent in parts shows each card's whole job count, and no short coun
       for (const part of rest.slice(0, -1)) ws.send(JSON.stringify({ type: "list_part", ...part }));
       void held.then(() => ws.send(JSON.stringify({ type: "list_part", ...rest.at(-1) })));
       cards = event.agents!.map((agent) => ({ id: agent.id, name: agent.name, jobs: jobsOf(agent.id).length }));
-    });
+    }));
   });
   /** A card's count line, such as "3 jobs, 1 working". */
   const whole = (jobs: number) => new RegExp(`^${jobs} ${jobs === 1 ? "job" : "jobs"}(,|$)`);
