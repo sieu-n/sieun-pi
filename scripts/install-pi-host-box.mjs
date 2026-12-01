@@ -48,6 +48,21 @@ const LABEL = "com.sieun.pi-host";
 const UNIT = "pi-host.service";
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "NODE_PATH"].includes(key)));
 
+/** agent factory's work thread, the one thread that installs pi-host (skills/sw-factory/SKILL.md). */
+const INSTALLER_THREAD = "72ba1ed2-e04e-4284-a4da-3547edb6a3d9";
+const NOT_INSTALLER = "install-pi-host-box: only agent factory's work thread installs pi-host. Push your commit and send its sha to your parent.";
+
+/**
+ * Whether `vars` come from a pi-host job or from a thread other than agent factory's work thread. pi-host tags each thread's kernels and
+ * `bash` calls with LC_PRIME_SESSION=<thread>@<host> and PI_HOST_THREAD, and a job's also with LC_PRIME_JOB and its own PI_HOST_CONVERSATION
+ * (packages/pi-host/src/durable/owner-tag.ts, rlm.ts). A Prime chat's kernel carries its own LC_PRIME_SESSION. A check wake of the work
+ * thread, which apps/chat runs, carries the thread tag alone, and the owner's terminal carries none, so both install.
+ */
+function notInstaller(vars) {
+  const threads = [vars.LC_PRIME_SESSION?.split("@")[0], vars.PI_HOST_THREAD].filter(Boolean);
+  return Boolean(vars.LC_PRIME_JOB) || (vars.PI_HOST_CONVERSATION ?? "1") !== "1" || threads.some(thread => thread !== INSTALLER_THREAD);
+}
+
 function run(command, args, cwd, capture = false) {
   const result = spawnSync(command, args, { cwd, env, encoding: "utf8", stdio: ["ignore", capture ? "pipe" : process.stderr, process.stderr] });
   if (result.error) throw result.error;
@@ -508,6 +523,10 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     process.exitCode = stale.length ? 1 : 0;
   } else if (values.help) {
     console.log("usage: node scripts/install-pi-host-box.mjs [--ref origin/main] [--repo <checkout>] [--home <dir>] [--node <node>] [--chat-url <url>] [--prepare-only] [--checks-only] [--no-restart] | --verify-loaded");
+  } else if (!values["checks-only"] && notInstaller(process.env)) {
+    // Hard limit, a destructive action on shared state (AGENTS.md c98): a restart cuts every agent's running turn on the box, and on 11-30 a devops guy job's --no-restart installs left `current` naming a release nothing ran for 5 h.
+    console.error(NOT_INSTALLER);
+    process.exitCode = 2;
   } else {
     try {
       console.log(JSON.stringify(await installPiHost({ ref: values.ref, repo: values.repo, home: values.home, node: values.node, chatUrl: values["chat-url"], prepareOnly: values["prepare-only"], checksOnly: values["checks-only"], restart: !values["no-restart"] }), null, 2));
