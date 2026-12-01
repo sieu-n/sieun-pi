@@ -96,32 +96,47 @@ test("approve moves trash copies with a backup and a log line, a second approve 
   assert.equal(undone.counts.pending, 6);
 });
 
-test("a git copy goes in a commit of only its path; a failed push keeps the commit; the Mac copy follows it; undo commits it back", async t => {
+test("a git copy lands on origin as a commit of only its path; another session's staged file, live hunk and local commit stay out; the Mac copy follows it; undo lands the restore", async t => {
   const { review, set } = rig(t);
   const repo = join(set.root, "repo");
-  writeFileSync(join(repo, "README.md"), "another session's edit\n");
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args]).toString().trim();
+  const tip = () => git("ls-remote", "origin", "refs/heads/main").split("\t")[0]!;
+  const before = tip();
+  writeFileSync(join(repo, "NOTES.md"), "another session's local commit\n");
+  git("add", "NOTES.md");
+  git("commit", "-q", "-m", "another session's local commit");
+  const local = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, "README.md"), "another session's staged edit\n");
+  git("add", "README.md");
+  const skillFile = join(repo, "skills/old-helper/SKILL.md");
+  const committed = readFileSync(skillFile, "utf8");
+  writeFileSync(skillFile, committed + "\nanother session's live hunk\n");
+
   const result = await review.decide({ set: "t", id: "skill:old-helper", action: "approve" });
-  const local = result.item.copyRows.find(copy => copy.box === "us-metal02")!;
-  const mac = result.item.copyRows.find(copy => copy.box === "mac")!;
-  assert.equal(local.how, "git");
-  assert.equal(local.state, "applied");
-  assert.match(local.note ?? "", /Push failed/);
+  const copy = result.item.copyRows.find(row => row.box === "us-metal02")!;
+  const mac = result.item.copyRows.find(row => row.box === "mac")!;
+  assert.equal(copy.how, "git");
+  assert.equal(copy.state, "applied", copy.note ?? "");
   assert.equal(mac.how, "follows-git");
   assert.equal(mac.state, "applied");
-  const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args]).toString().trim();
-  assert.equal(git("ls-files", "--", "skills/old-helper"), "");
-  assert.equal(git("show", "--name-only", "--format=", "HEAD"), "skills/old-helper/SKILL.md", "the commit holds only the skill's path");
-  assert.equal(git("status", "--porcelain", "--", "README.md"), "M README.md", "another session's edit stays out of the commit");
-  const commit = git("rev-parse", "HEAD");
-  assert.ok(moves(set).some(line => line.commit === commit));
-  assert.match(mac.note ?? "", new RegExp(commit.slice(0, 8)));
+  const removed = tip();
+  assert.equal(git("rev-parse", `${removed}^`), before, "the commit sits on origin's tip, not on the local commit");
+  assert.equal(git("diff", "--name-status", before, removed), "D\tskills/old-helper/SKILL.md", "the commit holds only the skill's path");
+  assert.throws(() => execFileSync("git", ["-C", join(set.root, "origin.git"), "cat-file", "-e", local], { stdio: "ignore" }), "the local commit stays local");
+  assert.equal(git("rev-parse", "HEAD"), local, "the branch ref stays put");
+  assert.equal(git("diff", "--cached", "--name-only"), "README.md", "the staged file stays staged and out of the commit");
+  assert.ok(!existsSync(skillFile));
+  assert.ok(moves(set).some(line => line.commit === removed));
+  assert.match(mac.note ?? "", new RegExp(removed.slice(0, 8)));
 
   const undone = await review.undo({ set: "t", id: "skill:old-helper" });
-  assert.equal(git("ls-files", "--", "skills/old-helper"), "skills/old-helper/SKILL.md");
-  assert.match(git("log", "-1", "--format=%s"), /restore skills\/old-helper/);
-  assert.ok(undone.item.copyRows.every(copy => copy.state === "undone"));
+  assert.ok(undone.item.copyRows.every(row => row.state === "undone"));
+  const restored = tip();
+  assert.equal(git("diff", "--name-only", removed, restored), "skills/old-helper/SKILL.md");
+  assert.equal(git("show", `${restored}:skills/old-helper/SKILL.md`), committed.trim(), "the restore commit holds the committed text, not the hunk");
+  assert.match(readFileSync(skillFile, "utf8"), /another session's live hunk/, "the hunk is back on disk from the backup");
   await review.undo({ set: "t", id: "skill:old-helper" });
-  assert.match(git("log", "-1", "--format=%s"), /restore skills\/old-helper/, "a second undo made no commit");
+  assert.equal(tip(), restored, "a second undo landed nothing");
 });
 
 test("a harness note leaves its store under the lock with a backup, and undo puts the entry back", async t => {

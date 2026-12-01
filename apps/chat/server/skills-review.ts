@@ -5,9 +5,9 @@
  *
  * An item is one skill name, or one plugin for Claude Code and Codex plugin skills, with every copy of it on every box. It exists when one
  * of its copies has the verdict remove or merge. Approve carries out each copy's action from where the copy lives (`ReviewHow`): `trash`
- * moves the folder into the set's trash, `git` removes it from its checkout with a commit of only that path and pushes, `harness` deletes the
- * entry from its store under pi-harness's lock, and `fold-job` hands the fold to agent factory's work thread. A Mac copy waits in the set's
- * Mac queue and runs over ssh. Every step writes one line to `<state dir>/moves.jsonl` and keeps a backup, which Undo restores from.
+ * moves the folder into the set's trash, `git` removes it with a commit of only that path that server/git-land.ts builds on origin's tip and
+ * pushes, `harness` deletes the entry from its store under pi-harness's lock, and `fold-job` hands the fold to agent factory's work thread.
+ * A Mac copy waits in the set's Mac queue and runs over ssh. Every step writes one line to `<state dir>/moves.jsonl` and keeps a backup, which Undo restores from.
  * Approve and Undo converge: a second click finds each copy where the first left it and does nothing more.
  *
  * A set is one inventory plus the folder that holds its decisions (`state.json`), Mac queue, backups and log. `live` reads the real
@@ -19,6 +19,7 @@ import { appendFile, cp, mkdir, readFile, rename, rm, symlink, writeFile } from 
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { NotFound } from "./app.ts";
+import { land, writeMissing } from "./git-land.ts";
 import type { DiskResult, DiskStep, DiskSteps } from "./skills-db.ts";
 import { Skills } from "./skills.ts";
 import { writeFixtureSet } from "./skills-review-fixture.ts";
@@ -817,21 +818,13 @@ export class SkillsReview {
     const lines = [
       `chore(skills): remove ${rel} (skills review)`, "",
       `The owner approved it in the skills review app on sw factory, set ${set.name}, item ${item}.`, ...(op.row.reason ? [`Reason: ${op.row.reason}`] : []),
-      // sieun-pi's commit-msg hook refuses a commit that deletes more than 20 tracked files unless it says so on purpose.
+      // sieun-pi's pre-push hook refuses a pushed commit that deletes more than 20 tracked files unless it says so on purpose.
       ...(files.length > 20 ? ["", `Deletes: ${files.length} files on purpose`] : []),
     ];
-    try {
-      await git(repo, ["rm", "-r", "-q", "--", rel]);
-      await git(repo, ["commit", "-q", "-m", lines.join("\n"), "--", rel]);
-    } catch (error) {
-      await git(repo, ["reset", "-q", "--", rel]).catch(() => undefined);
-      await git(repo, ["checkout", "--", rel]).catch(() => undefined);
-      throw error;
-    }
-    op.commit = await git(repo, ["rev-parse", "HEAD"]);
+    op.commit = await land(repo, { path: rel, remove: true }, lines.join("\n"));
     await rm(op.row.dir, { recursive: true, force: true });
     op.state = "applied";
-    op.note = await git(repo, ["push", "-q", "origin", "HEAD"]).then(() => null, error => `Push failed, so commit ${op.commit!.slice(0, 8)} stays local: ${message(error)}`);
+    op.note = op.commit ? null : `Origin had already dropped ${rel}, so no commit was needed.`;
   }
 
   private async undoGit(set: ReviewSet, item: string, op: Op): Promise<void> {
@@ -839,19 +832,14 @@ export class SkillsReview {
     const rel = op.rel!;
     const refused = this.outside(set, op.row.dir, repo);
     if (refused) throw new Error(refused);
-    const tracked = await git(repo, ["ls-files", "--", rel]);
-    if (!tracked) {
-      if (op.commit) await git(repo, ["checkout", `${op.commit}^`, "--", rel]);
-      if (op.backup && existsSync(op.backup)) await cp(op.backup, op.row.dir, { recursive: true, force: false, errorOnExist: false });
-      await git(repo, ["add", "--", rel]);
-    }
-    const staged = await run("git", ["-C", repo, "diff", "--cached", "--quiet", "--", rel]).then(() => false, () => true);
     op.note = null;
-    if (staged) {
-      await git(repo, ["commit", "-q", "-m", `chore(skills): restore ${rel} (skills review undo)\n\nThe owner undid item ${item} in the skills review app on sw factory, set ${set.name}.`, "--", rel]);
-      const sha = await git(repo, ["rev-parse", "HEAD"]);
-      op.note = await git(repo, ["push", "-q", "origin", "HEAD"]).then(() => null, error => `Push failed, so restore commit ${sha.slice(0, 8)} stays local: ${message(error)}`);
-    }
+    if (op.commit) {
+      const text = `chore(skills): restore ${rel} (skills review undo)\n\nThe owner undid item ${item} in the skills review app on sw factory, set ${set.name}.`;
+      await land(repo, { path: rel, from: `${op.commit}^` }, text);
+    } else op.note = `No removal commit to revert, so only the folder on disk came back.`;
+    // The backup is the folder as it was on disk, another session's uncommitted edits included, which go back on disk and stay out of the commit.
+    if (op.backup && existsSync(op.backup)) await cp(op.backup, op.row.dir, { recursive: true, force: false, errorOnExist: false });
+    if (op.commit) await writeMissing(repo, `${op.commit}^`, rel);
     op.state = "undone";
   }
 

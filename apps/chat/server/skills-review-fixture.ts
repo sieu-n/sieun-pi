@@ -1,6 +1,6 @@
 /**
  * A throwaway skills review set (server/skills-review.ts) for tests, the fixture server and a walk on live :5184: skill folders under one
- * root, an inventory.json in the shape scripts/skills-inventory.py writes, a harness store and a `git init` repo with no remote, all inside
+ * root, an inventory.json in the shape scripts/skills-inventory.py writes, a harness store and a `git init` repo with a bare origin, all inside
  * that root, and `<review dir>/sets/<name>.json` naming them. Nothing in it points outside the root, so approving any of its items touches
  * only throwaway files. scripts/skills-review-fixture.mjs runs it from the shell.
  *
@@ -73,13 +73,17 @@ export function writeFixtureSet(dir: string, opts: { reviewDir: string; name?: s
   file(join(repo, "README.md"), "The fixture repo.\n");
   file(join(repo, "skills/old-helper/SKILL.md"), helper);
   const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
-  git("init", "-q");
+  const origin = join(root, "origin.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin], { stdio: ["ignore", "pipe", "pipe"] });
+  git("init", "-q", "-b", "main");
+  git("remote", "add", "origin", origin);
   git("config", "user.name", "skills review fixture");
   git("config", "user.email", "fixture@example.invalid");
   git("config", "commit.gpgsign", "false");
   git("config", "core.hooksPath", "/dev/null");
   git("add", "-A");
   git("commit", "-q", "-m", "fixture repo");
+  git("push", "-q", "-u", "origin", "main");
   const sha = git("rev-parse", "HEAD");
   const change = { repo, sha, at, author: "skills review fixture", subject: "fixture repo" };
   add({ name: "old-helper", dir: join(repo, "skills/old-helper"), family: "repo:fixture", group: "repo fixture", verdict: "remove", reason: "A helper for a build step the repo dropped.", how: "repo .agents/skills (fixture)", text: helper, lastChange: change });
