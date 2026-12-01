@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -200,6 +200,48 @@ test("a loop held under 500 ms writes no line", async () => {
     block(300);
     await tick();
     assert.deepEqual(lines, []);
+  } finally {
+    stalls.stop();
+  }
+});
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+test("a loop held over 50 ms counts in the day's over50 with no stall, and over50Cpu leaves out a thread that slept", async () => {
+  const file = join(root, "gaps", "loop-stalls.json");
+  const stalls = new LoopStalls({ log: () => {}, file });
+  try {
+    for (let i = 0; i < 3; i++) {
+      await tick();
+      block(300);
+    }
+    await tick();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    await tick();
+  } finally {
+    stalls.stop();
+  }
+  const day = readCounts(file).days[today()];
+  // Box load adds gaps of its own, so each count has a floor. The sleep is a gap the thread spent off a CPU, so it is in over50 alone.
+  assert.ok((day?.over50Cpu ?? 0) >= 3, `three busy holds of 300 ms: ${JSON.stringify(day)}`);
+  assert.ok((day?.over50 ?? 0) >= (day?.over50Cpu ?? 0) + 1, `and one sleep of 300 ms: ${JSON.stringify(day)}`);
+});
+
+test("a counted gap reaches the file after saveMs with no stall and no stop, and a day an older release wrote keeps its counts", async () => {
+  const file = join(root, "gaps-saved", "loop-stalls.json");
+  mkdirSync(join(root, "gaps-saved"));
+  const before = { over500: 7, over1s: 2, totalMs: 9000, longestMs: 3000, byCause: { durable_entries: { count: 7, over1s: 2, totalMs: 9000, longestMs: 3000 } } };
+  writeFileSync(file, JSON.stringify({ days: { [today()]: before } }));
+  const stalls = new LoopStalls({ log: () => {}, file, saveMs: 100 });
+  try {
+    await tick();
+    block(200);
+    await new Promise(resolve => setTimeout(resolve, 600));
+    const day = readCounts(file).days[today()];
+    assert.ok((day?.over50 ?? 0) >= 1, `the file holds the gap: ${JSON.stringify(day)}`);
+    // Under box load the 200 ms hold can pass 500 ms and count as a stall of its own, so the old counts are a floor.
+    assert.deepEqual(day?.byCause.durable_entries, before.byCause.durable_entries);
+    assert.ok((day?.over500 ?? 0) >= before.over500, JSON.stringify(day));
   } finally {
     stalls.stop();
   }

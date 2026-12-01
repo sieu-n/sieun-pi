@@ -9,6 +9,9 @@
  * in `<data dir>/loop-stalls.json` for today and the 2 days before it, so a duty reads them across restarts. With a `StallProfiler`, the
  * line also names the functions that ran on CPU in the gap, for the stalls no tracked work explains (`stall-profile.ts`), and the count
  * goes under the function that held the loop for half the gap or more, before any tracked work.
+ *
+ * A gap over GAP_MS adds one to the day's `over50`, with no line: a hold of 30 to 60 ms never reaches the 500 ms line, and on 12-01 the
+ * counts could not say whether d3c9f6795's smaller scan chunks changed anything on the live loop.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -63,10 +66,21 @@ export function noteLine(text: string): void {
 }
 
 interface CauseCount { count: number; over1s: number; totalMs: number; longestMs: number }
-interface DayCount { over500: number; over1s: number; totalMs: number; longestMs: number; byCause: Record<string, CauseCount> }
+/**
+ * `over50` counts the ticks that ran over GAP_MS late, stalls included, and `over50Cpu` those of them in which the loop thread itself ran
+ * on a CPU for over GAP_MS, so a hold by our code reads apart from a thread that waited for a core. A day counted before 12-01 has neither.
+ */
+interface DayCount { over500: number; over1s: number; totalMs: number; longestMs: number; over50?: number; over50Cpu?: number; byCause: Record<string, CauseCount> }
 export interface StallCounts { days: Record<string, DayCount> }
 
 const KEEP_DAYS = 2;
+/**
+ * The stall goal is no loop turn over 50 ms (`loopSlices` in durable/rlm.ts). The timer runs every 50 ms, so it counts every hold over
+ * 100 ms and only some of the holds between 50 and 100 ms: one that starts right after a tick delays the next tick by little.
+ */
+const GAP_MS = 50;
+/** How long a changed `over50` waits for its write, so a restart with no shutdown loses a minute of gaps at most. A stall writes at once. */
+const SAVE_MS = 60_000;
 const dayOf = (at: number): string => new Date(at).toISOString().slice(0, 10);
 
 function isCause(value: unknown): value is CauseCount {
@@ -79,6 +93,7 @@ function isDay(value: unknown): value is DayCount {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
   return ["over500", "over1s", "totalMs", "longestMs"].every(key => typeof v[key] === "number")
+    && ["over50", "over50Cpu"].every(key => v[key] === undefined || typeof v[key] === "number")
     && typeof v.byCause === "object" && v.byCause !== null && Object.values(v.byCause).every(isCause);
 }
 
@@ -120,6 +135,8 @@ export interface LoopStallOptions {
   /** A gap over this many ms is a stall. */
   thresholdMs?: number;
   intervalMs?: number;
+  /** How long a counted gap waits for its write to `file`. */
+  saveMs?: number;
   /** Samples the loop's call stacks, so a stall line names the functions that ran in it; `stop` stops it too. */
   profiler?: StallProfiler;
 }
@@ -128,6 +145,9 @@ export class LoopStalls {
   readonly counts: StallCounts;
   private readonly threshold: number;
   private readonly interval: number;
+  private readonly saveEvery: number;
+  /** When a gap was counted that `file` does not hold yet. */
+  private unsaved: number | undefined;
   private last = performance.now();
   /** The loop thread's CPU time at the last tick, so a stall says how much of it the thread ran and how much it waited for a core. */
   private cpu = process.threadCpuUsage();
@@ -139,6 +159,7 @@ export class LoopStalls {
   constructor(private readonly options: LoopStallOptions) {
     this.threshold = options.thresholdMs ?? 500;
     this.interval = options.intervalMs ?? 50;
+    this.saveEvery = options.saveMs ?? SAVE_MS;
     this.counts = options.file ? readCounts(options.file) : { days: {} };
     this.gcObserver.observe({ entryTypes: ["gc"] });
     this.timer = setInterval(() => this.tick(), this.interval);
@@ -153,6 +174,13 @@ export class LoopStalls {
     const cpuMs = (cpu.user + cpu.system - this.cpu.user - this.cpu.system) / 1000;
     this.last = now;
     this.cpu = cpu;
+    if (gap > GAP_MS) {
+      const day = this.day();
+      day.over50 = (day.over50 ?? 0) + 1;
+      if (cpuMs > GAP_MS) day.over50Cpu = (day.over50Cpu ?? 0) + 1;
+      this.unsaved ??= now;
+    }
+    if (this.unsaved !== undefined && now - this.unsaved >= this.saveEvery) this.save();
     if (gap > this.threshold) {
       // The gc observer hears of a pause in the gap only on a later turn, so the line is written one turn on, with the work as it is now.
       const all = [...ended, ...inFlight];
@@ -186,15 +214,25 @@ export class LoopStalls {
     this.count(cpuHolder(profile, gap) ?? ran[0]?.type ?? (lastLine && lastLine.at >= from - this.interval ? "untracked, see last log line" : "untracked"), gap);
   }
 
-  private count(cause: string, gap: number): void {
+  /** Today's counts, after the days older than KEEP_DAYS went. */
+  private day(): DayCount {
     const today = dayOf(Date.now());
-    const day = this.counts.days[today] ??= { over500: 0, over1s: 0, totalMs: 0, longestMs: 0, byCause: {} };
+    const oldest = dayOf(Date.parse(today) - KEEP_DAYS * 86_400_000);
+    for (const key of Object.keys(this.counts.days)) if (key < oldest) delete this.counts.days[key];
+    return this.counts.days[today] ??= { over500: 0, over1s: 0, totalMs: 0, longestMs: 0, byCause: {} };
+  }
+
+  private count(cause: string, gap: number): void {
+    const day = this.day();
     const byCause = day.byCause[cause] ??= { count: 0, over1s: 0, totalMs: 0, longestMs: 0 };
     const over1s = gap > 1000 ? 1 : 0;
     day.over500 += 1; day.over1s += over1s; day.totalMs += ms(gap); day.longestMs = Math.max(day.longestMs, ms(gap));
     byCause.count += 1; byCause.over1s += over1s; byCause.totalMs += ms(gap); byCause.longestMs = Math.max(byCause.longestMs, ms(gap));
-    const oldest = dayOf(Date.parse(today) - KEEP_DAYS * 86_400_000);
-    for (const key of Object.keys(this.counts.days)) if (key < oldest) delete this.counts.days[key];
+    this.save();
+  }
+
+  private save(): void {
+    this.unsaved = undefined;
     if (!this.options.file) return;
     try {
       const temp = `${this.options.file}.${process.pid}.tmp`;
@@ -208,6 +246,7 @@ export class LoopStalls {
 
   stop(): void {
     clearInterval(this.timer);
+    if (this.unsaved !== undefined) this.save();
     this.gcObserver.disconnect();
     this.options.profiler?.stop();
   }
