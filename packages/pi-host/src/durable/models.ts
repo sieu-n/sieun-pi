@@ -59,8 +59,8 @@ function withPrimeModels(inner: Provider, agentDir: string | undefined): Provide
   };
 }
 
-/** A thread's model and thinking level when none is named, while Prime's settings.json names none (c221, 2026-11-10). */
-export const FALLBACK_DEFAULTS: { model: ModelRef; thinkingLevel: ModelThinkingLevel } = { model: { provider: "anthropic", modelId: "claude-fable-5-2" }, thinkingLevel: "medium" };
+/** A thread's model and thinking level when none is named, while Prime's settings.json names none: Opus 5.5 at high (c31; c221's Fable 5.2 is retired). */
+export const FALLBACK_DEFAULTS: { model: ModelRef; thinkingLevel: ModelThinkingLevel } = { model: { provider: "anthropic", modelId: "claude-opus-5-5" }, thinkingLevel: "high" };
 const THINKING_LEVELS: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /**
@@ -78,6 +78,13 @@ export function primeDefaults(agentDir: string | undefined): { model: ModelRef; 
     thinkingLevel: typeof level === "string" && THINKING_LEVELS.includes(level) ? level as ModelThinkingLevel : FALLBACK_DEFAULTS.thinkingLevel,
   };
 }
+
+/**
+ * The model and thinking level a job starts on when its start names none, for `rlm.spawn` and the subagent tool alike: the host's default
+ * (`primeDefaults`), never the model of the thread that starts it. On 11-30 agent factory's work thread ran Fable 5.2, which the owner picked
+ * for it, and 221 of its 225 sessions that day were jobs that took Fable from it, $4,156 at list price (p483).
+ */
+export const jobDefaults = (agentDir: string | undefined = process.env.PI_CODING_AGENT_DIR): { model: ModelRef; thinkingLevel: ModelThinkingLevel } => primeDefaults(agentDir);
 
 export interface DurableModelsOptions {
   /** The agent dir whose auth.json pi-pool's `adopt-logins` reads, and whose models.json sets each model's window (prime-compaction.ts). */

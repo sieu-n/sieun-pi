@@ -14,7 +14,7 @@ import type { DurableThreads, SubmitInput } from "./threads.ts";
 
 export const DURABLE_COMMANDS = new Set([
   "durable_threads", "durable_create", "durable_submit", "durable_wait", "durable_watch", "durable_unwatch", "durable_abort", "durable_tree",
-  "durable_entries", "durable_search", "durable_doc_get", "durable_doc_put", "durable_set", "durable_import", "durable_ticket",
+  "durable_entries", "durable_search", "durable_doc_get", "durable_doc_put", "durable_set", "durable_job_set", "durable_import", "durable_ticket",
   "durable_feed", "durable_feed_stop", "durable_feed_read", "durable_index_read", "durable_complete",
 ]);
 
@@ -200,6 +200,14 @@ export class DurableCommands {
             ...(typeof command.archived === "boolean" ? { archived: command.archived } : {}),
             ...(optStr(command, "cwd") === undefined ? {} : { cwd: optStr(command, "cwd")! }),
             ...(command.jobs === true ? { jobs: true } : {}),
+          }) });
+        }
+        case "durable_job_set": {
+          const model = modelRef(command.model);
+          const conversation = optNum(command, "conversation");
+          if (conversation === undefined) throw new Error("durable_job_set needs conversation");
+          return done({ job: await this.threads.setJob(str(command, "thread"), conversation, {
+            ...(model ? { model } : {}), ...(optStr(command, "thinkingLevel") ? { thinkingLevel: optStr(command, "thinkingLevel") as ModelThinkingLevel } : {}),
           }) });
         }
         case "durable_import": {

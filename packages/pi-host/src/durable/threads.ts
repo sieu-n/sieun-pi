@@ -1235,15 +1235,36 @@ export class DurableThreads {
       const conversation = await open.harness.conversation(record.id, context);
       const model = conversation ? (await conversation.agent(context)).model : undefined;
       if (!conversation || model?.provider !== old.provider || model.modelId !== old.modelId) continue;
-      await conversation.configure({ ...(change.model ? { model: change.model } : {}), ...(change.thinkingLevel ? { thinkingLevel: change.thinkingLevel } : {}) }, context);
-      // rlm.list_subagents reads a job's model and thinking from its RlmChildDoc.
-      if ((await open.harness.snapshot(RlmChildDoc, record.id, context))?.id) {
-        await open.harness.commit(async tx => {
-          const doc = await tx.doc(RlmChildDoc, record.id);
-          if (change.model) doc.model = `${change.model.provider}/${change.model.modelId}`;
-          if (change.thinkingLevel) doc.thinking = change.thinkingLevel;
-        }, context);
-      }
+      await this.configureJob(open, record.id, change);
+    }
+  }
+
+  /**
+   * Sets one job conversation's model or thinking level, which its next request uses; a request already sent finishes on the old one. The
+   * thread's root and its other jobs keep theirs. Before this, apps/chat sent a job's PATCH to `set`, which moved the root: on 12-01 at
+   * 05:59 KST 43 PATCHes that asked for Opus 5.5 on agent factory's jobs moved its work thread off the owner's Fable 5.2, and every job kept Fable (p483).
+   */
+  async setJob(id: string, conversation: number, change: { model?: ModelRef; thinkingLevel?: ModelThinkingLevel }): Promise<{ model: string | null; thinkingLevel: string | null }> {
+    if (conversation === ROOT_CONVERSATION_ID) throw new Error(`conversation ${conversation} is the thread's root; set the thread instead`);
+    const open = await this.thread(id);
+    const job = await open.harness.conversation(conversation as ConversationId, context);
+    if (!job) throw new Error(`thread ${id} has no conversation ${conversation}`);
+    await this.configureJob(open, conversation as ConversationId, change);
+    const agent = await job.agent(context);
+    return { model: agent.model ? `${agent.model.provider}/${agent.model.modelId}` : null, thinkingLevel: agent.thinkingLevel ?? null };
+  }
+
+  private async configureJob(open: OpenThread, conversation: ConversationId, change: { model?: ModelRef; thinkingLevel?: ModelThinkingLevel }): Promise<void> {
+    const job = await open.harness.conversation(conversation, context);
+    if (!job) return;
+    await job.configure({ ...(change.model ? { model: change.model } : {}), ...(change.thinkingLevel ? { thinkingLevel: change.thinkingLevel } : {}) }, context);
+    // rlm.list_subagents reads a job's model and thinking from its RlmChildDoc.
+    if ((await open.harness.snapshot(RlmChildDoc, conversation, context))?.id) {
+      await open.harness.commit(async tx => {
+        const doc = await tx.doc(RlmChildDoc, conversation);
+        if (change.model) doc.model = `${change.model.provider}/${change.model.modelId}`;
+        if (change.thinkingLevel) doc.thinking = change.thinkingLevel;
+      }, context);
     }
   }
 

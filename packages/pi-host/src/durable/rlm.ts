@@ -66,7 +66,7 @@ import type { UsageRow } from "./index-db.ts";
 import { goalModule } from "./goal.ts";
 import { heartbeatModule } from "./heartbeat.ts";
 import { mcpModule, primeMcp } from "./mcp.ts";
-import { primeDefaults } from "./models.ts";
+import { jobDefaults } from "./models.ts";
 import { refineModule } from "./refine.ts";
 import { stablePath } from "./release-path.ts";
 import { ownerTag } from "./owner-tag.ts";
@@ -954,9 +954,9 @@ export class DurableRlm {
       throw new Error(`a child named ${JSON.stringify(name)} already exists; pick another name or delete it first`);
     }
     const harness = this.harnessOf(slot.thread);
-    const parentAgent = await (await harness.conversation(slot.conversation as ConversationId, context))?.agent(context);
-    // A job runs its parent's model and thinking level unless named, as a Prime job does; a parent without one gets Prime's default (models.ts).
-    let model: ModelRef | undefined = parentAgent?.model ?? primeDefaults(this.options.agentDir).model;
+    // A job runs the host's job default unless named, whatever its parent runs (models.ts `jobDefaults`).
+    const defaults = jobDefaults(this.options.agentDir);
+    let model: ModelRef = defaults.model;
     if (typeof kwargs.model === "string") {
       const [provider, ...rest] = kwargs.model.split("/");
       const ref = { provider: provider!, modelId: rest.join("/") };
@@ -964,8 +964,7 @@ export class DurableRlm {
       if (!ref.modelId || (models && !models.getModel(ref.provider, ref.modelId))) throw new Error(`model ${kwargs.model} is not in the catalog; pick one from rlm.find_models()`);
       model = ref;
     }
-    if (!model) throw new Error("rlm.spawn needs a parent model or model=");
-    const thinking = typeof kwargs.thinking === "string" ? kwargs.thinking : parentAgent?.thinkingLevel ?? primeDefaults(this.options.agentDir).thinkingLevel;
+    const thinking = typeof kwargs.thinking === "string" ? kwargs.thinking : defaults.thinkingLevel;
     const id = `sub-${randomBytes(4).toString("hex")}`;
     const parentName = slot.conversation === ROOT_CONVERSATION_ID ? slot.thread.name() : (await harness.snapshot(RlmChildDoc, slot.conversation as ConversationId, context))?.name ?? slot.session;
     const brief = await this.withPostImages(slot, prompt, "brief");

@@ -46,7 +46,7 @@ test("a models.json entry of a model the catalog lacks wins over pi-host's shipp
 });
 
 test("pi-host's default model and thinking level are Prime's settings.json ones, read again when the file changes", () => {
-  assert.deepEqual(primeDefaults(agentDir("none", {})), { model: { provider: "anthropic", modelId: "claude-fable-5-2" }, thinkingLevel: "medium" });
+  assert.deepEqual(primeDefaults(agentDir("none", {})), { model: { provider: "anthropic", modelId: "claude-opus-5-5" }, thinkingLevel: "high" });
   const path = agentDir("settings", { settings: { defaultProvider: "openai-codex", defaultModel: "gpt-6.1-sol", defaultThinkingLevel: "xhigh" } });
   assert.deepEqual(primeDefaults(path), { model: { provider: "openai-codex", modelId: "gpt-6.1-sol" }, thinkingLevel: "xhigh" });
   writeFileSync(join(path, "settings.json"), JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-fable-5-2", defaultThinkingLevel: "medium" }) + "\n");
