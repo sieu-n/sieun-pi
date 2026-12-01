@@ -10,11 +10,12 @@
  *    and the thread keeps the call as the model wrote it.
  * 2. `afterTool` emits `tool_result`, and a handler's `content`, such as a repo guard note, replaces the result's output.
  * 3. A handler that throws is logged and skipped, so a guard bug fails open as it does in Prime.
- * 4. `afterTool` then adds each path-scoped `.claude/rules` file the call's paths bring into its context for the first time
- *    (`scoped-rules.ts`), with the same pi context, so an ipython cell's paths are read in the kernel's cwd. A failure there is logged and
- *    the result goes out without the rule.
+ * 4. `afterTool` then adds each path-scoped `.claude/rules` file the call's writes bring into its context for the first time
+ *    (`scoped-rules.ts`), with the same pi context, so an ipython cell's paths are read in the kernel's cwd. `beforeTool` notes when the
+ *    call started, which tells a file the call wrote from one it read. A failure there is logged and the result goes out without the rule.
  */
 import { defineExtension, hook, ToolTask, type Extension, type Harness, type ToolExecutionResult } from "@earendil-works/pi-durable";
+import { harnessSessionOf } from "./agent-profile.ts";
 import { artifactDirOf, sessionOf } from "./children.ts";
 import { loadPiExtension, piContext, type LoadedPiExtension } from "./pi-extensions.ts";
 import { scopedRules } from "./scoped-rules.ts";
@@ -47,10 +48,14 @@ export class DurableRules {
 
   /** The hooks one thread's conversations select. */
   extension(thread: RulesThread): Extension {
+    // When each running call started, and up to when each conversation's write journal was read (`scoped-rules.ts` CallRun).
+    const started = new Map<string, number>();
+    const journalRead = new Map<number, number>();
     return defineExtension({
       name: RULES_EXTENSION,
       hooks: [hook(ToolTask, {
         beforeTool: async (call, api) => {
+          started.set(`${api.conversationId}:${call.id}`, Date.now());
           const event = { type: "tool_call", toolName: call.name, toolCallId: call.id, input: structuredClone(call.arguments ?? {}) };
           for (const verdict of await this.loaded.emit("tool_call", event, this.context(thread, api.conversationId))) {
             const block = verdict as { block?: boolean; reason?: string } | undefined;
@@ -68,7 +73,13 @@ export class DurableRules {
           }
           const guarded = output === result.output ? result : { ...result, output };
           const harness = thread.harness?.();
-          const ruled = harness && await scopedRules(harness, call, guarded, api, ctx, context).catch(error => {
+          const key = `${api.conversationId}:${call.id}`;
+          const since = started.get(key);
+          started.delete(key);
+          const conversation = api.conversationId as unknown as number;
+          const run = since === undefined ? undefined : { since, session: harnessSessionOf(thread.id, conversation), journalSince: Math.min(since, journalRead.get(conversation) ?? since) };
+          if (since !== undefined && call.name === "ipython") journalRead.set(conversation, Date.now());
+          const ruled = harness && run && await scopedRules(harness, call, guarded, api, ctx, run, context).catch(error => {
             this.log?.(`scoped rules for ${call.name} ${call.id} failed: ${error instanceof Error ? error.message : String(error)}`);
             return undefined;
           });

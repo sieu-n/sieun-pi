@@ -163,6 +163,9 @@ test("one instance serves many contexts when each call passes the files its own 
 	assert.deepEqual(read(one), [join(repo, ".claude", "rules", "testing.md")]);
 	assert.deepEqual(read(one), [], "the call added the file to the set it was given");
 	assert.deepEqual(read(new Set()), [join(repo, ".claude", "rules", "testing.md")], "another context's set is its own");
+	const picked = rules.rulesFor([join(repo, "apps/web/src/page.svelte")], ctx, new Set()).map((rule) => rule.body);
+	assert.deepEqual(picked, ["WEB-RULE-BODY"], "rulesFor matches the paths the caller picked, such as only the files a call wrote");
+	assert.deepEqual(rules.touched("bash", { command: "cat src/main.ts tests/nope.py" }, ctx), [join(repo, "src/main.ts")]);
 });
 
 test("with follow an edited, added or removed rule file is read again, and without it the session keeps the text it first read", () => {

@@ -29,7 +29,9 @@ That cwd tracking is sieun-rules' code, so `src/pi/index.ts` imports it from the
 
 A durable thread runs no pi agent loop, so pi-host calls `SessionRules` itself, with one instance for every thread.
 Its `rules` section holds `startup`'s text.
-`packages/pi-host/src/durable/scoped-rules.ts` calls `newRules` after each tool call with the set of files that conversation holds, which it keeps in a document per conversation and clears at a compaction.
+After each tool call `packages/pi-host/src/durable/scoped-rules.ts` passes `rulesFor` the files the call wrote, so a scoped rule loads at a context's first write under its paths and never for a read.
+A written file is one the call names whose change time is at or after the call's start, or one the kernel's write journal names for an ipython cell.
+The files a conversation holds are in a document per conversation, which a compaction clears.
 The rule goes on the result as a diagnostic, because pi-durable cuts a result's output at 50 KB.
 That instance is made with `follow`, so an edited, added or removed rule file is read again at the next call, and a new context gets the files as they are now.
 

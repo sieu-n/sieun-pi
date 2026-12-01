@@ -1,13 +1,14 @@
 /**
- * A durable thread gets a path-scoped `.claude/rules` file the first time one of its conversations touches a matching path
- * (`scoped-rules.ts`, board step p467). Before it pi-host loaded only the unscoped files: in the 14 days to 11-29, 695 jobs touched
- * apps/crawler-v3 in auto-sns-agent and none got app-crawler-v3.md (~/work/p467-prompt-slop/rule-files/use.md).
+ * A durable thread gets a path-scoped `.claude/rules` file the first time one of its conversations writes a file the rule's paths match,
+ * and never for a read (`scoped-rules.ts`, board step p467). Before it pi-host loaded only the unscoped files: in the 14 days to 11-29,
+ * 2,004 of 2,928 conversations named a path one of auto-sns-agent's 19 scoped files matches and none got the file
+ * (~/work/p467-prompt-slop/rule-files/use.md).
  *
  * The fixture repo holds one unscoped rule, one rule scoped to the .ts files under src and one scoped to the big folder that is 45 KB,
  * near the 50 KB pi-durable keeps of a result's output.
  */
 import { strict as assert } from "node:assert";
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -46,6 +47,8 @@ const BIG_RULE = `${"Never read a platform without the paid proxy. ".repeat(1000
 function repo(name: string): string {
   const cwd = join(dir, name);
   for (const folder of [".claude/rules", ".git", "src", "docs", "big"]) mkdirSync(join(cwd, folder), { recursive: true });
+  // The mark of a shared checkout, where a kernel journals its writes (sieun-rules kernel-journal.py).
+  writeFileSync(join(cwd, ".git/agent-shared-checkout"), `${cwd}\n`);
   writeFileSync(join(cwd, "AGENTS.md"), "# Repo rules\n\nRun npm test before a commit.\n");
   writeFileSync(join(cwd, ".claude/rules/always.md"), "Always name the file you changed.\n");
   writeFileSync(join(cwd, ".claude/rules/ts.md"), "---\npaths:\n  - 'src/**/*.ts'\n---\n\nUse strict types.\n");
@@ -61,6 +64,9 @@ const ruleText = (cwd: string, file: string, glob: string, body: string) =>
   `Contents of ${join(cwd, ".claude/rules", file)} (rule from .claude/rules, loaded because this session touched a file matching ${glob}). Follow it:\n\n${body}`;
 const tsRule = (cwd: string, body = "Use strict types.") => `<harness>\n[info] ${ruleText(cwd, "ts.md", "src/**/*.ts", body)}\n</harness>`;
 const rulesIn = (text: string) => text.split("(rule from .claude/rules").length - 1;
+const write = (path: string, content: string) => fauxToolCall("write", { path, content });
+const edit = (path: string, oldText: string, newText: string) => fauxToolCall("edit", { path, edits: [{ oldText, newText }] });
+const round = (...calls: ReturnType<typeof fauxToolCall>[]) => fauxAssistantMessage(calls, { stopReason: "toolUse" });
 
 let rules: DurableRules;
 before(async () => { rules = await DurableRules.load(); });
@@ -113,36 +119,55 @@ async function thread(id: string, cwd: string, steps: Step[], options: { child?:
   return { harness: open, root, requests, ask, entries, held };
 }
 
-test("a read of a matching path adds the scoped rule to that result once, a second read adds nothing, and the request after it sends the same system message and the same earlier messages", async () => {
+test("a read adds nothing, the first write under a rule's path adds the rule to that result once, and the request after it sends the same system message and the same earlier messages", async () => {
   const cwd = repo("once");
   const t = await thread("5c0ed000-0000-4000-8000-0000000000a1", cwd, [
-    () => call("read", { path: "docs/readme.md" }),
     () => call("read", { path: "src/a.ts" }),
-    () => call("read", { path: join(cwd, "src/b.ts") }),
-    () => call("bash", { command: "wc -l src/a.ts" }),
+    () => call("bash", { command: "wc -l src/a.ts && cat src/b.ts" }),
+    () => round(write("docs/notes.md", "# Notes\n")),
+    () => round(edit("src/a.ts", "a = 1", "a = 2")),
+    () => round(write(join(cwd, "src/c.ts"), "export const c = 3;\n")),
+    () => call("bash", { command: "sed -i s/2/4/ src/b.ts" }),
   ]);
   const out = await t.ask("go");
-  assert.equal(out.length, 4);
-  assert.equal(rulesIn(out[0]!.text), 0, "a path no scoped rule matches adds nothing");
-  assert.equal(out[1]!.text, `export const a = 1;\n${tsRule(cwd)}`, "the rule follows the file's text, as claude-rules renders it, in the harness's own tags");
-  assert.equal(rulesIn(out[2]!.text) + rulesIn(out[3]!.text), 0, "a second read and a bash command that names a matching file add nothing");
+  assert.equal(out.length, 6);
+  assert.equal(out[0]!.text, "export const a = 1;\n", "a read of a matching file adds nothing");
+  assert.equal(rulesIn(out[1]!.text), 0, "nor does a shell command that only reads matching files");
+  assert.equal(rulesIn(out[2]!.text), 0, "nor a write no scoped rule matches");
+  assert.ok(out[3]!.text.endsWith(`${tsRule(cwd)}`) && !out[3]!.isError, out[3]!.text);
+  assert.equal(rulesIn(out[3]!.text), 1, "the edit's result ends with the rule, as claude-rules renders it, in the harness's own tags");
+  assert.equal(rulesIn(out[4]!.text) + rulesIn(out[5]!.text), 0, "a second write and a shell write under the same rule add nothing");
+  assert.equal(readFileSync(join(cwd, "src/b.ts"), "utf8"), "export const b = 4;\n");
   assert.deepEqual(await t.held(), ["ts.md"]);
 
-  const [, before, afterwards, last] = t.requests as [Message[], Message[], Message[], Message[]];
-  const system = JSON.stringify(sectionsOf(before));
-  assert.match(sectionsOf(before).rules!, /Always name the file you changed\./, "the unscoped rule is in the rules section");
+  const [, , , before, afterwards, last] = t.requests as Message[][];
+  const system = JSON.stringify(sectionsOf(before!));
+  assert.match(sectionsOf(before!).rules!, /Always name the file you changed\./, "the unscoped rule is in the rules section");
   assert.doesNotMatch(system, /Use strict types\./, "and the scoped one is in no section");
-  for (const request of [afterwards, last]) assert.equal(JSON.stringify(sectionsOf(request)), system, "the request after the rule sends the same system sections");
-  assert.equal(JSON.stringify(afterwards.slice(0, before.length)), JSON.stringify(before), "every earlier message is byte for byte the same");
-  assert.equal(JSON.stringify(last.slice(0, afterwards.length)), JSON.stringify(afterwards), "and the result that carries the rule stays the same in later requests");
+  for (const request of [afterwards!, last!]) assert.equal(JSON.stringify(sectionsOf(request)), system, "the request after the rule sends the same system sections");
+  assert.equal(JSON.stringify(afterwards!.slice(0, before!.length)), JSON.stringify(before), "every earlier message is byte for byte the same");
+  assert.equal(JSON.stringify(last!.slice(0, afterwards!.length)), JSON.stringify(afterwards), "and the result that carries the rule stays the same in later requests");
   assert.equal((await t.entries()).filter(entry => entry.kind === "pi.system").length, 1, "no system entry was written for the rule");
   await t.harness.close(context);
 });
 
-test("two calls of one round that match the same file carry the rule once between them", async () => {
+test("a shell command that writes a file it names loads the rule, and one that fails to write loads none", async () => {
+  const cwd = repo("shell");
+  const t = await thread("5c0ed000-0000-4000-8000-0000000000aa", cwd, [
+    () => round(edit("src/a.ts", "no such text", "x")),
+    () => call("bash", { command: "printf 'export const d = 4;\\n' > src/d.ts" }),
+  ]);
+  const out = await t.ask("go");
+  assert.equal(out[0]!.isError, true);
+  assert.equal(rulesIn(out[0]!.text), 0, "an edit that changed nothing");
+  assert.equal(out[1]!.text, tsRule(cwd), "a redirect into a new file under src");
+  await t.harness.close(context);
+});
+
+test("two calls of one round that write under the same rule carry it once between them", async () => {
   const cwd = repo("round");
   const t = await thread("5c0ed000-0000-4000-8000-0000000000a2", cwd, [
-    () => fauxAssistantMessage([fauxToolCall("read", { path: "src/a.ts" }), fauxToolCall("read", { path: "src/b.ts" }), fauxToolCall("bash", { command: "cat src/a.ts" })], { stopReason: "toolUse" }),
+    () => round(edit("src/a.ts", "a = 1", "a = 2"), write("src/c.ts", "export const c = 3;\n"), fauxToolCall("bash", { command: "sed -i s/2/5/ src/b.ts" })),
   ]);
   const out = await t.ask("go");
   assert.equal(out.length, 3);
@@ -151,43 +176,43 @@ test("two calls of one round that match the same file carry the rule once betwee
   await t.harness.close(context);
 });
 
-test("a rule of 45 KB reaches the model whole beside a file read of 21 KB, and the file's text stays whole", async () => {
+test("a rule of 45 KB reaches the model whole beside 21 KB of the command's own output, and that output stays whole", async () => {
   const cwd = repo("big");
-  const t = await thread("5c0ed000-0000-4000-8000-0000000000a3", cwd, [() => call("read", { path: "big/data.txt" })]);
+  const t = await thread("5c0ed000-0000-4000-8000-0000000000a3", cwd, [() => call("bash", { command: "cp big/data.txt big/copy.txt && cat big/copy.txt" })]);
   const [result] = await t.ask("go");
-  assert.ok(result!.text.startsWith(`${"0123456789".repeat(7)}\n`.repeat(300)), "the file's 21,300 bytes come first, uncut");
+  assert.ok(result!.text.startsWith(`${"0123456789".repeat(7)}\n`.repeat(300)), "the command's 21,300 bytes come first, uncut");
   assert.ok(result!.text.endsWith(`${ruleText(cwd, "big.md", "big/**", BIG_RULE)}\n</harness>`), "the 45 KB rule follows to its last line");
   assert.doesNotMatch(result!.text, /Output truncated/);
   await t.harness.close(context);
 });
 
-test("another conversation of the same thread gets the rule on its own first read", async () => {
+test("another conversation of the same thread gets the rule on its own first write", async () => {
   const cwd = repo("child");
   const t = await thread("5c0ed000-0000-4000-8000-0000000000a4", cwd, [
-    () => call("read", { path: "src/a.ts" }),
+    () => round(edit("src/a.ts", "a = 1", "a = 2")),
     () => call("subagent", { task: "child task" }),
-  ], { child: [() => call("read", { path: "src/a.ts" }), () => call("read", { path: "src/b.ts" })] });
+  ], { child: [() => call("read", { path: "src/a.ts" }), () => round(edit("src/b.ts", "b = 2", "b = 3"))] });
   await t.ask("go");
-  const childId = await until("the child's two reads", async () => {
+  const childId = await until("the child's two calls", async () => {
     const conversations = await t.harness.commit(async tx => (await tx.scanConversations({}, 10)).items, context);
     const id = conversations.find(conversation => conversation.id !== ROOT_CONVERSATION_ID)?.id as number | undefined;
     return id !== undefined && results(await t.entries(id)).length === 2 ? id : undefined;
   });
   const child = results(await t.entries(childId));
-  assert.equal(child[0]!.text, `export const a = 1;\n${tsRule(cwd)}`, "the child holds no rule the root loaded");
-  assert.equal(rulesIn(child[1]!.text), 0);
+  assert.equal(child[0]!.text, "export const a = 2;\n", "the child's read loads nothing");
+  assert.ok(child[1]!.text.endsWith(`${tsRule(cwd)}`), "and its write loads the rule the root already holds");
   assert.deepEqual([await t.held(), await t.held(childId)], [["ts.md"], ["ts.md"]], "each conversation keeps its own list");
   await until("the root's turn for the child's answer", async () => t.requests.length >= 4);
   await t.harness.close(context);
 });
 
-test("after a compaction the rule loads again on the next matching read", async () => {
+test("after a compaction the rule loads again on the next matching write", async () => {
   const cwd = repo("compaction");
   const t = await thread("5c0ed000-0000-4000-8000-0000000000a5", cwd, [
-    () => call("read", { path: "src/a.ts" }),
+    () => round(edit("src/a.ts", "a = 1", "a = 2")),
     () => say("done"),
-    () => call("read", { path: "src/b.ts" }),
-    () => call("read", { path: "src/a.ts" }),
+    () => round(edit("src/b.ts", "b = 2", "b = 3")),
+    () => round(edit("src/a.ts", "a = 2", "a = 3")),
   ]);
   await t.ask("go");
   await t.harness.commit(async tx => {
@@ -195,7 +220,7 @@ test("after a compaction the rule loads again on the next matching read", async 
   }, context);
   const out = await t.ask("again");
   assert.equal(out.length, 3);
-  assert.equal(out[1]!.text, `export const b = 2;\n${tsRule(cwd)}`, "the new context no longer holds the first result, so the rule comes again");
+  assert.ok(out[1]!.text.endsWith(`${tsRule(cwd)}`), "the new context no longer holds the first result, so the rule comes again");
   assert.equal(rulesIn(out[2]!.text), 0);
   assert.deepEqual(await t.held(), ["ts.md"], "the entry from before the compaction is gone from the list");
   await t.harness.close(context);
@@ -204,9 +229,10 @@ test("after a compaction the rule loads again on the next matching read", async 
 test("a comm thread's root gets no scoped rule, as it gets no rules section", async () => {
   const cwd = repo("comm");
   const ref = { agent: "ag_vent", dir: join(dir, "agents", "vent"), role: "comm", room: "ch_1a2b3c4d", work: "w1" };
-  const t = await thread("5c0ed000-0000-4000-8000-0000000000a6", cwd, [() => call("read", { path: "src/a.ts" })], { ref });
+  const t = await thread("5c0ed000-0000-4000-8000-0000000000a6", cwd, [() => round(edit("src/a.ts", "a = 1", "a = 2"))], { ref });
   const out = await t.ask("go");
-  assert.equal(out[0]!.text, "export const a = 1;\n");
+  assert.equal(out[0]!.isError, false, out[0]!.text);
+  assert.equal(rulesIn(out[0]!.text), 0);
   assert.equal(sectionsOf(t.requests[0]!).rules ?? "", "");
   assert.deepEqual(await t.held(), []);
   await t.harness.close(context);
@@ -219,8 +245,8 @@ test("an edited rule file reaches the next context without a restart, and a runn
   const input = { agentDir: join(dir, "agent"), cwd, bundledSkillsDir: join(dir, "bundled"), ledgerDir: join(dir, "agent", "browser-chat"), depth: 0, messagesPath: "/threads/one.sqlite" };
   const rulesOf = async () => (await primePromptParts(input)).find(part => part.key === "rules")!.text;
   assert.match(await rulesOf(), /Always name the file you changed\./);
-  const first = await thread("5c0ed000-0000-4000-8000-0000000000a7", cwd, [() => call("read", { path: "src/a.ts" })]);
-  assert.equal((await first.ask("go"))[0]!.text, `export const a = 1;\n${tsRule(cwd)}`);
+  const first = await thread("5c0ed000-0000-4000-8000-0000000000a7", cwd, [() => round(edit("src/a.ts", "a = 1", "a = 2"))]);
+  assert.ok((await first.ask("go"))[0]!.text.endsWith(`${tsRule(cwd)}`));
 
   writeFileSync(join(cwd, ".claude/rules/always.md"), always("Always name the file and the line you changed."));
   writeFileSync(join(cwd, ".claude/rules/ts.md"), "---\npaths:\n  - 'src/**/*.ts'\n---\n\nUse strict types and no enum.\n");
@@ -236,31 +262,33 @@ test("an edited rule file reaches the next context without a restart, and a runn
   assert.match(systems[1]!["rules-new"]!, /Always name the file and the line you changed\./);
   assert.doesNotMatch(systems[1]!["rules-new"]!, /Fixture rule 6 /, "the rules that did not change are not sent again");
   await first.harness.close(context);
-  const second = await thread("5c0ed000-0000-4000-8000-0000000000a8", cwd, [() => call("read", { path: "src/a.ts" }), () => call("read", { path: "docs/readme.md" })]);
+  const second = await thread("5c0ed000-0000-4000-8000-0000000000a8", cwd, [() => round(edit("src/a.ts", "a = 2", "a = 3")), () => round(write("docs/readme.md", "# Fixture, shorter\n"))]);
   const out = await second.ask("go");
-  assert.equal(out[0]!.text, `export const a = 1;\n${tsRule(cwd, "Use strict types and no enum.")}`);
-  assert.equal(out[1]!.text, `# Fixture\n<harness>\n[info] ${ruleText(cwd, "docs.md", "docs/**", "Keep docs short.")}\n</harness>`, "a rule file added while the host runs loads too");
+  assert.ok(out[0]!.text.endsWith(`${tsRule(cwd, "Use strict types and no enum.")}`), out[0]!.text);
+  assert.ok(out[1]!.text.endsWith(`<harness>\n[info] ${ruleText(cwd, "docs.md", "docs/**", "Keep docs short.")}\n</harness>`), "a rule file added while the host runs loads too");
   await second.harness.close(context);
 });
 
-test("an ipython cell's relative path is read in the kernel's cwd, and a thread at home outside the repo gets the repo's unscoped rule with it", async () => {
+test("an ipython cell that reads loads nothing, one that writes through a name an earlier cell set loads the rule from the kernel's write journal, and a thread at home outside the repo gets the repo's unscoped rule with it", async () => {
   await testPython();
   const rlm = await DurableRlm.load(rlmOptions(dir));
   const cwd = repo("kernel");
   const id = "5c0ed000-0000-4000-8000-0000000000a9";
   try {
     const t = await thread(id, cwd, [
-      () => cell("x = 'src/a.ts'\nprint('no file here')"),
-      () => cell(`import os\nos.chdir(${JSON.stringify(cwd)})\nprint('moved')`),
-      () => cell("print(open('src/a.ts').read())"),
+      () => cell(`import os\nos.chdir(${JSON.stringify(cwd)})\ntarget = os.path.join('src', 'b' + '.ts')\nprint(open('src/a.ts').read())`),
+      () => cell("print(open('src/a.ts').read(), len(open('.claude/rules/ts.md').read()))"),
+      () => cell("open(target, 'w').write('export const b = 3;\\n')\nprint('wrote')"),
+      () => cell("open('src/a.ts', 'w').write('export const a = 9;\\n')\nprint('wrote again')"),
     ], { rlm, threadCwd: dir });
     const out = await t.ask("go");
-    assert.equal(out.length, 3);
-    assert.equal(rulesIn(out[0]!.text), 0, "src/a.ts is no file in the thread's cwd, where the kernel started");
-    assert.equal(rulesIn(out[1]!.text), 0, out[1]!.text);
-    assert.match(out[2]!.text, /export const a = 1;/);
+    assert.equal(out.length, 4);
+    assert.match(out[1]!.text, /export const a = 1;/);
+    assert.equal(rulesIn(out[0]!.text) + rulesIn(out[1]!.text), 0, "two cells that read a matching file in the kernel's cwd");
+    assert.equal(readFileSync(join(cwd, "src/b.ts"), "utf8"), "export const b = 3;\n");
     assert.ok(out[2]!.text.includes(`[info] ${ruleText(cwd, "ts.md", "src/**/*.ts", "Use strict types.")}`), out[2]!.text);
     assert.ok(out[2]!.text.includes(`[info] Contents of ${join(cwd, ".claude/rules/always.md")} (rule from .claude/rules). Follow it:\n\nAlways name the file you changed.`), "the repo's unscoped rule, which this thread's rules section lacks");
+    assert.equal(rulesIn(out[3]!.text), 0, "a later write the cell spells adds nothing more");
     assert.deepEqual((await t.held()).sort(), ["always.md", "ts.md"]);
     await t.harness.close(context);
   } finally {

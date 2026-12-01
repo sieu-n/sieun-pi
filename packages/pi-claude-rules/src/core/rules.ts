@@ -250,11 +250,21 @@ export class SessionRules {
 		this.appended = new Set();
 	}
 
+	/** The files a tool call names (`touchedPaths`), with an ipython cell read in this session's kernel cwd. */
+	touched(toolName: string, input: Input, ctx: Ctx): string[] {
+		return touchedPaths(toolName, input, ctx.cwd ?? process.cwd(), this.kernel, ctx);
+	}
+
 	/**
 	 * Rules a tool call's paths bring in that the context does not hold yet, which are then added to `appended`. `appended` is the files
 	 * the context holds from earlier calls: the session's own set, or the set a host keeps for the context that made the call.
 	 */
 	newRules(toolName: string, input: Input, ctx: Ctx, appended: Set<string> = this.appendedSet(ctx)): Rule[] {
+		return this.rulesFor(this.touched(toolName, input, ctx), ctx, appended);
+	}
+
+	/** `newRules` for paths the caller picked, such as only the files a call wrote. */
+	rulesFor(paths: readonly string[], ctx: Ctx, appended: Set<string>): Rule[] {
 		const cwd = ctx.cwd ?? process.cwd();
 		const start = this.startup(cwd).files;
 		const out = new Map<string, Rule>();
@@ -265,7 +275,7 @@ export class SessionRules {
 				if (!rule.paths || rule.paths.some((re) => re.test(rel))) out.set(rule.file, rule);
 			}
 		};
-		for (const path of touchedPaths(toolName, input, cwd, this.kernel, ctx)) {
+		for (const path of paths) {
 			const root = this.rootOf(dirname(path));
 			const rel = relative(root ?? this.home, path).split(sep).join("/");
 			if (!rel) continue;
