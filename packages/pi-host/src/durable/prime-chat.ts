@@ -61,6 +61,7 @@ import { SEARCH_HISTORY_TOOL } from "../../../pi-history/src/pi/index.ts";
 import { threadAgent, type AgentRef } from "./agent-profile.ts";
 import { leanHistory } from "./cache-shape.ts";
 import { roundEndsTurn, TOLD, toldText } from "./turn-end.ts";
+import { shipImages } from "./local-images.ts";
 import { speak } from "./speak.ts";
 import { ChatApp } from "./chat-app.ts";
 import { CommHandedDoc } from "./comm.ts";
@@ -389,6 +390,9 @@ async function tellOwner(chat: PrimeChat, thread: ChatThread, params: unknown, a
   // A room post's cap and note on length (`room-post.ts`), which a guard from before them leaves at a Prime chat's.
   const result = guard.tellOwner(params as TellInput, { ...turn, long: ROOM_LONG });
   if (result.kind === "refused") throw new Error(result.text);
+  // An image the post embeds by path must show in the room, also from a thread on another box (`local-images.ts`).
+  const blank = result.text === TOLD ? await shipImages(chat.app, thread.id, String((params as TellInput).text ?? ""), context.abortSignal) : undefined;
+  if (blank) throw new Error(blank);
   // A post that goes out is posted now, after the read-before-send check, so the answer names it (`speak.ts`).
   const spoke = result.text === TOLD ? await speak(chat.app, thread.id, api.conversationId, api.callId, context.abortSignal) : undefined;
   if (spoke && "held" in spoke) throw new Error(spoke.held);

@@ -15,6 +15,7 @@
 import { Type } from "typebox";
 import { defineExtension, defineTool, type Extension } from "@earendil-works/pi-durable";
 import type { ChatApp } from "./chat-app.ts";
+import { shipImages } from "./local-images.ts";
 import { speak } from "./speak.ts";
 
 export const SEND_MESSAGE_TOOL = "send_message";
@@ -49,7 +50,9 @@ const sendMessage = (description: string, chat?: { app: ChatApp; thread: string 
       }),
       // A rerun after a crash sends nothing twice: the feed and apps/chat's speak both key the post by the call's id.
       replay: "safe",
-      execute: async (_args, api, context) => {
+      execute: async (args, api, context) => {
+        const blank = chat ? await shipImages(chat.app, chat.thread, args.text, context.abortSignal) : undefined;
+        if (blank) return { output: [{ type: "text", text: blank }], isError: true };
         const spoke = chat ? await speak(chat.app, chat.thread, api.conversationId, api.callId, context.abortSignal) : undefined;
         if (spoke && "held" in spoke) return { output: [{ type: "text", text: spoke.held }], isError: true };
         return { output: [{ type: "text", text: spoke ? `Sent as ${spoke.posted}.` : SEND_MESSAGE_RESULT }] };

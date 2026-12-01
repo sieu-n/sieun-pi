@@ -485,6 +485,10 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     route("POST", "/api/threads/:id/post-images", async (_r, p, _q, body) => app.postImagesAsAgent(p.id!, ((await body()) ?? {}) as { text?: unknown; ids?: unknown })),
     // One such file's bytes as base64, which pi-host on another box copies to its own disk before its line names the copy.
     route("GET", "/api/threads/:id/post-image", async (_r, p, q) => app.postImageAsAgent(p.id!, q.get("file"))),
+    // The image files a post's text embeds by path, which a thread's pi-host checks before a send or an edit, and one part of such a file
+    // from a thread on another box, which this server keeps so the post draws it (box-images.ts).
+    route("POST", "/api/threads/:id/local-images", async (_r, p, _q, body) => app.localImagesAsAgent(p.id!, ((await body()) ?? {}) as { text?: unknown })),
+    route("POST", "/api/threads/:id/local-image", async (_r, p, _q, body) => app.localImagePartAsAgent(p.id!, ((await body()) ?? {}) as Record<string, unknown>)),
     // An agent's read_post (later-agents.ts `read`), as its thread; the message id goes in the query, since a room-qualified one holds a slash.
     route("GET", "/api/threads/:id/post", async (_r, p, q) => app.readAsAgent(p.id!, q.get("message") ?? undefined)),
     // An agent's save_message, remind_me and list_saved_messages (later-agents.ts), as its thread.
@@ -1204,7 +1208,7 @@ async function handle(app: App, table: Route[], req: IncomingMessage, res: Serve
     return await serveWeb(app, path, res);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const status = error instanceof PoolError || error instanceof ReactionError || error instanceof LaterError ? error.status : isHostAway(error) ? 503
+    const status = error instanceof PoolError || error instanceof ReactionError || error instanceof LaterError || error instanceof LocalImageError ? error.status : isHostAway(error) ? 503
       : error instanceof NotFound || error instanceof EntryMissing ? 404 : error instanceof EntryExists || error instanceof SkillsStepFailed ? 409
       : error instanceof BadRequest || error instanceof CwdRefused || /^(No |A |An |Dates|around|after|.* is not in (#|Solo "))/.test(message) ? 400 : 500;
     refuse(app, table, req, res, status, message, status === 500 && error instanceof Error ? error.stack : undefined);

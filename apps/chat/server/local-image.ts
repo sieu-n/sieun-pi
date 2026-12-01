@@ -5,6 +5,7 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, isAbsolute, join } from "node:path";
+import { boxCopy } from "./box-images.ts";
 
 const IMAGE_TYPES: Record<string, string> = {
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
@@ -19,7 +20,7 @@ export class LocalImageError extends Error {
 }
 
 /** The file's first bytes match the type its name says, so a renamed text file or key is never served as an image. */
-function hasSignature(bytes: Buffer, mimeType: string): boolean {
+export function hasSignature(bytes: Buffer, mimeType: string): boolean {
   switch (mimeType) {
     case "image/png": return bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
     case "image/jpeg": return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
@@ -47,8 +48,9 @@ export const matches = (header: string | undefined, tag: string): boolean =>
 /** The image file a path names, checked as GET /api/local-image serves it, with its strong tag and before any read of its bytes. */
 export type LocalImageFile = { path: string; mimeType: string; size: number; mtimeMs: number; tag: string };
 
+/** A path another box's agent embedded reads that box's copy first (box-images.ts), so the post shows the file the agent saw. */
 export async function localImageFile(path: string): Promise<LocalImageFile> {
-  const expanded = path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path;
+  const expanded = boxCopy(path) ?? (path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path);
   if (!isAbsolute(expanded) || expanded.includes("\0")) throw new LocalImageError(400, "Give an absolute image path.");
   let file: string;
   try {

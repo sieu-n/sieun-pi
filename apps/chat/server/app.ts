@@ -5,7 +5,7 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync, statSync, watch
 import { rm } from "node:fs/promises";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { dirname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { StopTimes } from "./stop-times.ts";
 import type { IncomingMessage } from "node:http";
@@ -89,6 +89,8 @@ import { QueueWatch, waitingPlace } from "./queue.ts";
 import { webEntry } from "./web-entry.ts";
 import { isImage, isModelImage, uploadExtension, withFileNotes } from "./files.ts";
 import { namedImages, type PostImages } from "./post-images.ts";
+import { copyState, localImagePaths, useBoxCopies, writePart, type LocalImageState } from "./box-images.ts";
+import { hasSignature, LocalImageError, localImageFile, MAX_LOCAL_IMAGE_BYTES } from "./local-image.ts";
 import { fileImageSize, imageSize, withSize } from "./image-size.ts";
 import { askNoticeOf, noticeOf, noticeReason } from "./notices.ts";
 import { readDropped, SpentTests } from "./spent-tests.ts";
@@ -253,6 +255,7 @@ export class App {
     part("state and caches");
     this.ownerSettings = new OwnerSettingsStore(this.store, settings => this.broadcast({ type: "owner_settings", settings }));
     mkdirSync(this.store.imagePath(""), { recursive: true });
+    useBoxCopies(join(config.dataDir, "box-images"));
     this.agentStore = new AgentStore(config.dataDir, this.records);
     readDropped(this.store, this.agentStore);
     part("agents and rooms");
@@ -1351,6 +1354,41 @@ export class App {
     const path = name ? this.store.imagePath(name) : "";
     if (!path || !existsSync(path) || !statSync(path).isFile()) throw new NotFound(`No uploaded file ${file ?? ""}.`);
     return { file: name, data: readFileSync(path).toString("base64") };
+  }
+
+  /**
+   * The image files a post's text embeds by path, as the thread's pi-host asks before it posts or edits (box-images.ts): for a thread on
+   * this box, whether this box reads each file; for a thread on another box, the copy this server holds of each, which the sender updates.
+   */
+  async localImagesAsAgent(thread: string, input: { text?: unknown }): Promise<{ files: LocalImageState[] }> {
+    if (typeof input.text !== "string") throw new LocalImageError(400, "An image check carries the post's text as text.");
+    const box = this.routing?.boxOf(thread) ?? this.config.box;
+    const files: LocalImageState[] = [];
+    for (const path of localImagePaths(input.text)) {
+      if (box !== this.config.box) files.push(copyState(box, path));
+      else files.push(await localImageFile(path).then(() => ({ path, state: "here" as const }), (error: unknown) => {
+        if (error instanceof LocalImageError) return { path, state: "missing" as const, error: error.message };
+        throw error;
+      }));
+    }
+    return { files };
+  }
+
+  /** One part of an embedded image file from a thread on another box (box-images.ts `writePart`). */
+  localImagePartAsAgent(thread: string, input: { path?: unknown; size?: unknown; mtimeMs?: unknown; offset?: unknown; data?: unknown }): { have: number; done: boolean } {
+    const box = this.routing?.boxOf(thread) ?? this.config.box;
+    if (box === this.config.box) throw new LocalImageError(400, `Thread ${thread} runs on ${box}, the chat server's own box, which reads its files where they are.`);
+    const { path, size, mtimeMs, offset, data } = input;
+    if (typeof path !== "string" || !localImagePaths(path).includes(path)) throw new LocalImageError(400, "An image part names an absolute or ~/ path to a PNG, JPEG, GIF or WebP file as path.");
+    const whole = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+    if (!whole(size) || !whole(mtimeMs) || !whole(offset) || typeof data !== "string") throw new LocalImageError(400, "An image part is { path, size, mtimeMs, offset, data }, with data as base64.");
+    if (size > MAX_LOCAL_IMAGE_BYTES) throw new LocalImageError(413, "Image files over 25 MiB do not show.");
+    const type = ({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" } as Record<string, string>)[extname(path).toLowerCase()]!;
+    try {
+      return writePart(box, { path, size, mtimeMs, offset, data }, bytes => (hasSignature(bytes, type) ? undefined : "the file is not the image type its name says."));
+    } catch (error) {
+      throw new LocalImageError(409, error instanceof Error ? error.message : String(error));
+    }
   }
 
   /** An agent's list_saved_messages (later-agents.ts `listText`). */

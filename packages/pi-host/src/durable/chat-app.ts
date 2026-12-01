@@ -16,6 +16,11 @@ export const DEFAULT_CHAT_URL = "http://127.0.0.1:5184";
 /** apps/chat's CheckInView (web/src/lib/api/types.ts): `everyMs` is the interval it runs at, and `planEveryMs` the setting while a board with no open step runs daily. */
 export interface CheckInView { everyMs: number; planEveryMs?: number; paused: boolean; pausedUntil: number | "forever" | null; nextAt: number | null; lastAt: number | null }
 export interface OtherAsk { chat: string; id: string; text: string; at: string }
+/** What apps/chat holds of one image file a post embeds by path (apps/chat box-images.ts `LocalImageState`). */
+export type LocalImageState =
+  | { path: string; state: "here" }
+  | { path: string; state: "missing"; error: string }
+  | { path: string; state: "copy"; have?: { size: number; mtimeMs: number } };
 /** apps/chat's answer to a speak (rooms.ts `SpeakAnswer`). */
 export type SpeakAnswer = { kind: "posted"; room: string; id: string } | { kind: "held"; text: string } | { kind: "unknown" };
 
@@ -127,6 +132,17 @@ export class ChatApp {
   async roomMember(thread: string, change: { room: string; agent: string; member: boolean }, signal?: AbortSignal): Promise<{ text: string }> {
     const body = await this.call<{ text?: unknown }>("POST", this.thread(thread, "members"), change, signal);
     return { text: typeof body?.text === "string" ? body.text : `${change.agent} is ${change.member ? "in" : "out of"} ${change.room}.` };
+  }
+
+  /** The image files `text` embeds by path, as apps/chat holds them for this thread's box (`POST /api/threads/:id/local-images`, `local-images.ts`). */
+  async localImages(thread: string, text: string, signal?: AbortSignal): Promise<LocalImageState[]> {
+    const body = await this.call<{ files?: unknown }>("POST", this.thread(thread, "local-images"), { text }, signal);
+    return Array.isArray(body?.files) ? body.files as LocalImageState[] : [];
+  }
+
+  /** One part of such a file's bytes, as base64, for apps/chat's copy of it (`POST /api/threads/:id/local-image`). */
+  async localImagePart(thread: string, part: { path: string; size: number; mtimeMs: number; offset: number; data: string }, signal?: AbortSignal): Promise<void> {
+    await this.call("POST", this.thread(thread, "local-image"), part, signal);
   }
 
   /** Sets this thread's agent's Later item for a post (`POST /api/threads/:id/later`); the answer's `text` is the tool's result line. */

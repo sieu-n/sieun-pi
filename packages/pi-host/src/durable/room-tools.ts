@@ -27,6 +27,7 @@ import type { ChatApp } from "./chat-app.ts";
 import { crammedEdit, relayEdit } from "./comm-guard.ts";
 import { closingControl, forMeTools } from "./for-me.ts";
 import { laterTools, MESSAGE_ID } from "./later.ts";
+import { shipImages } from "./local-images.ts";
 import { readPostTools } from "./read-post.ts";
 import { CAP_LINE } from "./room-post.ts";
 import { searchTools } from "./search-messages.ts";
@@ -122,6 +123,8 @@ export function roomTools(app: ChatApp, thread: string): Extension {
           const crammed = crammedEdit(args.text.trim(), heldCrammed);
           if (crammed) return { output: text(crammed), isError: true };
           try {
+            const blank = await shipImages(app, thread, args.text, context.abortSignal);
+            if (blank) return { output: text(blank.replace(/^Not sent:/, "Not edited:")), isError: true };
             const answer = await app.editPost(thread, { message: args.message_id, text: args.text }, context.abortSignal);
             return { output: text(answer.text), ...await closingControl(true, api, context) };
           } catch (error) {

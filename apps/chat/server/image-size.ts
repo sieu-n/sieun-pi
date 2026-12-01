@@ -8,6 +8,7 @@ import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ImageRef, LocalImageSizes } from "../web/src/lib/api/types.ts";
+import { boxCopy } from "./box-images.ts";
 
 export type ImageSize = { width: number; height: number };
 
@@ -108,7 +109,7 @@ export function fileImageSize(path: string): ImageSize | undefined {
  * An absolute or `~/` image path in a post's text, as `![alt](/abs/shot.png)` or a bare path links it (web/src/lib/ui/markdown.ts
  * `imageSource`); a slash after a letter, a colon or another slash is part of a URL, not the start of a path.
  */
-const LOCAL_IMAGE = /(?<![\w.:/~-])(?:~\/|\/(?!\/))[^\s()<>[\]"'`|]*?\.(?:png|jpe?g|gif|webp)(?!\w|\.\w)/gi;
+export const LOCAL_IMAGE = /(?<![\w.:/~-])(?:~\/|\/(?!\/))[^\s()<>[\]"'`|]*?\.(?:png|jpe?g|gif|webp)(?!\w|\.\w)/gi;
 /** Sizes read before, by path, size and change time, so a post's next read stats each file and reads no header. */
 const localSizes = new Map<string, ImageSize | null>();
 
@@ -116,7 +117,7 @@ const localSizes = new Map<string, ImageSize | null>();
 export function localImageSizes(text: string): { imageSizes?: LocalImageSizes } {
   let sizes: LocalImageSizes | undefined;
   for (const [path] of text.matchAll(LOCAL_IMAGE)) {
-    const file = path.startsWith("~/") ? join(homedir(), path.slice(1)) : path;
+    const file = boxCopy(path) ?? (path.startsWith("~/") ? join(homedir(), path.slice(1)) : path);
     let key: string;
     try {
       const info = statSync(file);
