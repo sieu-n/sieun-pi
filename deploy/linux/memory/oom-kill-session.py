@@ -5,7 +5,7 @@ earlyoom kills one process per pick, so a session of thousands of small forks wo
 recursive agent command held 11,017 bash processes when the box ran out of RAM and swap. oom-protect.py writes that
 session's id to MARK_FILE and sets every process in it to 1000, which forks inherit, so earlyoom's pick comes from it.
 This hook kills only processes that are in that session and still carry 1000, so a stale file or a reused id kills
-nothing. It runs as earlyoom's user, with earlyoom's CAP_KILL.
+nothing. earlyoom runs as root (earlyoom-root.conf), so this hook holds CAP_KILL from the unit's bounding set.
 """
 import os
 import signal

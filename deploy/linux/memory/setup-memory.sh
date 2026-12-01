@@ -33,6 +33,7 @@ install -m 755 "$here/oom-kill-session.py" /usr/local/lib/oom-protect/oom-kill-s
 install -m 644 "$here/earlyoom.default" /etc/default/earlyoom
 install -d /etc/systemd/system/earlyoom.service.d
 install -m 644 "$here/earlyoom-limits.conf" /etc/systemd/system/earlyoom.service.d/limits.conf
+install -m 644 "$here/earlyoom-root.conf" /etc/systemd/system/earlyoom.service.d/root.conf
 systemctl daemon-reload
 systemctl enable earlyoom >/dev/null
 systemctl restart earlyoom
