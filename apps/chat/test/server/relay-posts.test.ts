@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { accountWait, firstModelAnswer, NO_ACCOUNT_ERRORS, relayPosts, silentPosts, SLOT_HANDLE_ID } from "../../scripts/duties/relay-posts.ts";
+import { accountWait, firstModelAnswer, firstReplyLight, NO_ACCOUNT_ERRORS, relayPosts, silentPosts, SLOT_HANDLE_ID, UNHEARD_WINDOW_MS, unheardPosts } from "../../scripts/duties/relay-posts.ts";
+import { CARD_LIGHTS } from "../../web/src/lib/api/shared/duty.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "apps-chat-relay-posts-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -73,7 +74,8 @@ test("the helper writes n, the count, its lights and one flagged row per relay p
   });
   const output = JSON.parse(readFileSync(out, "utf8")) as { n: Record<string, number>; metrics: Record<string, number>; lights: { label: string; value: unknown; color: string }[]; flagged: { kind: string; sig: string; excerpt: string }[] };
   assert.equal(output.metrics.relay_posts_24h, 6);
-  assert.deepEqual(output.lights.slice(0, 2).map(one => [one.label, one.value, one.color]), [["relay posts in his rooms, 24 h", 6, "red"], ["his posts with no first reply in 3 min", "not measured", "amber"]]);
+  assert.deepEqual(output.lights.slice(0, 2).map(one => [one.label, one.value, one.color]), [["relay posts in his rooms, 24 h", 6, "red"], ["his posts that got no first reply", "not measured", "amber"]]);
+  assert.ok(output.lights.length <= CARD_LIGHTS, `a duty card draws ${CARD_LIGHTS} lights (c133) and the helper prints ${output.lights.length}: fold one into another in relay-posts.ts`);
   assert.equal(output.n.agent_posts_24h, 8, "its n is the agent posts read: the 7 of the last day and the one 30 h old");
   assert.deepEqual(output.flagged.filter(f => f.kind.startsWith("relay_")).map(f => [f.kind, f.sig]), [
     ["relay_handoff", "ch_real:p4"], ["relay_progress", "ch_ask:p5"], ["relay_progress", "ch_ask:p6"], ["relay_handoff", "ch_ask:p7"],
@@ -185,7 +187,9 @@ test("the helper counts the silent posts as no_first_reply_3min_24h, flags each,
   assert.ok(!mine.some(f => f.sig === "ch_quiet:p5:reply"), "a post that waited for the model is no finding");
   assert.equal(output.metrics.no_first_reply_3min_24h, mine.length);
   assert.ok(output.metrics.owner_posts_24h! >= mine.length);
-  assert.deepEqual([output.lights.at(-1)!.value, output.lights.at(-1)!.color], ["not measured", "amber"], "a thread file with no tasks to read gives no account wait, and none read is not measured");
+  assert.deepEqual([output.lights[1]!.label, output.lights[1]!.value, output.lights[1]!.color],
+    ["his posts that got no first reply", `${mine.length}: ${mine.length} silent, account waits not measured, no agent heard not measured`, "red"],
+    "a thread file with no tasks to read gives no account wait, and the posts are older than the 14 days of the no-agent count");
 });
 
 /**
@@ -251,11 +255,91 @@ test("the helper counts his posts that waited over a minute for a model account,
   const output = JSON.parse(readFileSync(out, "utf8")) as { n: Record<string, number>; metrics: Record<string, number>; lights: { label: string; value: unknown; target: string; color: string }[]; flagged: { kind: string; room?: string; post?: string; excerpt: string }[] };
   assert.equal(output.metrics.waited_for_account_1min_24h, 1, "the 20 min wait counts, the turn that answered in 30 s and the test room's post do not");
   assert.equal(output.n.waited_for_account_1min_24h, 2);
-  assert.deepEqual(output.lights.at(-1), { label: "his posts that waited over a minute for a model account, 24 h", value: "1, longest 20.0 min", target: "at most 0", color: "red" });
+  // No agent posted in the room, so both posts are silent too, and the one that waited counts once.
+  assert.deepEqual(output.lights[1], { label: "his posts that got no first reply", value: "2: 2 silent, 1 waited for an account (longest 20.0 min), 0 no agent heard in 14 days", target: "at most 0", color: "red" });
+  assert.equal(output.metrics.no_agent_heard_14d, 0, "both posts of the real room reached vent");
+  assert.equal(output.lights.length, CARD_LIGHTS);
   const items = output.flagged.filter(f => f.kind === "account_wait");
   assert.deepEqual(items.map(f => [f.room, f.post]), [["ch_wait", "p1"]]);
   assert.match(items[0]!.excerpt, /^1 of his 2 posts waited over a minute for a model account\. The longest is #ch_wait p1 to vent, 20\.0 min: post 1\. .*tell devops guy/);
   assert.equal(output.metrics.waited_for_model_24h, undefined);
+});
+
+/**
+ * Posts no agent heard: on 11-30 #ops-playground had no agent member, and his p13, a root post that named nobody, and p14 under it sat 14
+ * hours, while his posts in p1's thread had reached devops guy, which p1 named.
+ */
+const heard = mkdtempSync(join(tmpdir(), "apps-chat-no-agent-heard-"));
+after(() => rmSync(heard, { recursive: true, force: true }));
+const DAY = 24 * HOUR;
+mkdirSync(join(heard, "rooms"));
+writeFileSync(join(heard, "agents.json"), readFileSync(join(dir, "agents.json")));
+writeFileSync(join(heard, "rooms.json"), JSON.stringify({ v: 1, feed: {}, rooms: [
+  room("ch_empty", { members: [] }), room("ch_named"), room("ch_stale", { members: [] }), room("ch_walk", { test: true, members: [] }), room("ch_old", { archived: true, members: [] }),
+  { id: "so_done", kind: "solo", name: "done", agenda: "done", createdAt: NOW - 100 * HOUR, archived: false, closedAt: NOW - HOUR, members: [member("ag_vent")] },
+  { id: "dm_vent", kind: "dm", agent: "ag_vent", createdAt: 0, archived: false },
+] }));
+const none = { deliveries: [] };
+writeFileSync(join(heard, "rooms", "ch_empty.jsonl"), [
+  // p1 named vent, which answered, and his reply in that thread reached it.
+  said("ch_empty", 1, "owner", NOW - 30 * HOUR),
+  said("ch_empty", 2, "ag_vent", NOW - 30 * HOUR + MIN, { threadRoot: "p1", answers: "p1" }),
+  said("ch_empty", 3, "owner", NOW - 29 * HOUR, { threadRoot: "p1" }),
+  // A new root post that named nobody, and his reply under it.
+  said("ch_empty", 4, "owner", NOW - 14 * HOUR, none),
+  said("ch_empty", 5, "owner", NOW - 14 * HOUR + MIN, { ...none, threadRoot: "p4" }),
+].join(""));
+writeFileSync(join(heard, "rooms", "ch_named.jsonl"), [
+  // His reply named an agent, which carries the thread so far.
+  said("ch_named", 1, "owner", NOW - 3 * HOUR, none),
+  said("ch_named", 2, "owner", NOW - 3 * HOUR + MIN, { threadRoot: "p1" }),
+  // An agent answered in its thread.
+  said("ch_named", 3, "owner", NOW - 2 * HOUR, { ...none, threadRoot: "p1" }),
+  said("ch_named", 4, "ag_vent", NOW - 2 * HOUR + MIN, { threadRoot: "p1" }),
+  // A deleted post and a job's test send are not his to be heard.
+  said("ch_named", 5, "owner", NOW - HOUR, { ...none, threadRoot: "p1", deletedAt: NOW - HOUR + MIN }),
+  said("ch_named", 6, "owner", NOW - HOUR, { ...none, threadRoot: "p1", testSend: { by: "job", reason: "walk", at: NOW - HOUR } }),
+].join(""));
+writeFileSync(join(heard, "rooms", "ch_stale.jsonl"), said("ch_stale", 1, "owner", NOW - 15 * DAY, none));
+for (const id of ["ch_walk", "ch_old", "so_done"]) writeFileSync(join(heard, "rooms", `${id}.jsonl`), said(id, 1, "owner", NOW - HOUR, none));
+writeFileSync(join(heard, "rooms", "dm_vent.jsonl"), said("dm_vent", 1, "owner", NOW - HOUR, { deliveries: undefined }));
+
+test("his posts no agent heard are those of the 14 days in a real open channel or Solo room that reached none and that no later post brought to one", () => {
+  const { findings, ownerPosts } = unheardPosts(heard, NOW, UNHEARD_WINDOW_MS);
+  assert.deepEqual(findings.map(f => [f.room, f.post, f.members]), [["ch_empty", "p4", 0], ["ch_empty", "p5", 0]]);
+  assert.equal(ownerPosts, 7, "the 4 of ch_empty and the 3 of ch_named: the deleted post, the test send, the 15 days old one and the test, archived, closed and DM rooms' count as none");
+  assert.deepEqual(unheardPosts(heard, NOW - 14 * HOUR + 30_000, UNHEARD_WINDOW_MS).findings.map(f => f.post), ["p4"], "a room reads as it stood at the run's time");
+  assert.deepEqual(unheardPosts(heard, NOW - 2 * HOUR + 30_000, UNHEARD_WINDOW_MS).findings.map(f => [f.room, f.post]), [["ch_empty", "p4"], ["ch_empty", "p5"], ["ch_named", "p3"]], "before the agent's answer in its thread, his reply that reached none counts");
+});
+
+test("the helper counts his posts no agent heard as no_agent_heard_14d and names the rooms, the posts and the newest in one item", () => {
+  const out = join(heard, "out.json");
+  execFileSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../../scripts/duties/relay-posts.ts"), "--data-dir", heard, "--threads-dir", join(heard, "threads"), "--now", new Date(NOW).toISOString()],
+    { env: { ...process.env, OUTPUT_FILE: out } });
+  const output = JSON.parse(readFileSync(out, "utf8")) as { n: Record<string, number>; metrics: Record<string, number>; lights: { label: string; value: unknown; target: string; color: string }[]; flagged: { kind: string; room?: string; post?: string; excerpt: string }[] };
+  assert.equal(output.metrics.no_agent_heard_14d, 2);
+  assert.equal(output.n.no_agent_heard_14d, 7);
+  // ch_named p2 reached vent, whose first post in its thread came an hour later, so it is the one silent post.
+  assert.deepEqual(output.lights[1], { label: "his posts that got no first reply", value: "3: 1 silent, account waits not measured, 2 no agent heard in 14 days", target: "at most 0", color: "red" });
+  assert.equal(output.lights.length, CARD_LIGHTS);
+  const items = output.flagged.filter(f => f.kind === "no_agent_heard");
+  assert.deepEqual(items.map(f => [f.room, f.post]), [["ch_empty", "p5"]]);
+  assert.match(items[0]!.excerpt, /^2 of his 7 posts in channels and Solo rooms in 14 days went to no agent, and no later post brought them to one: #ch_empty p4, p5 \(the room has no agent member\)\. The newest is #ch_empty p5, 14\.0 h old: post 5\. .*Add the agent/);
+});
+
+test("his posts that got no first reply are one light: red with any post and each part named, green at 0 of posts read, amber for a part not read", () => {
+  const read = { silent: 0, silentOf: 40, account: 0, accountOf: 38, nobody: 0, nobodyOf: 458 };
+  const target = "at most 0";
+  const label = "his posts that got no first reply";
+  assert.deepEqual(firstReplyLight({ posts: 0, ...read }), { label, value: 0, target, color: "green" });
+  assert.deepEqual(firstReplyLight({ posts: 3, ...read, silent: 3 }), { label, value: "3: 3 silent, 0 waited for an account, 0 no agent heard in 14 days", target, color: "red" });
+  assert.deepEqual(firstReplyLight({ posts: 54, ...read, account: 54, longestMs: 162.7 * 60_000 }),
+    { label, value: "54: 0 silent, 54 waited for an account (longest 162.7 min), 0 no agent heard in 14 days", target, color: "red" });
+  assert.deepEqual(firstReplyLight({ posts: 2, ...read, nobody: 2 }), { label, value: "2: 0 silent, 0 waited for an account, 2 no agent heard in 14 days", target, color: "red" });
+  assert.deepEqual(firstReplyLight({ posts: 5, ...read, silent: 2, account: 3, longestMs: 90_000, nobody: 1 }).value, "5: 2 silent, 3 waited for an account (longest 1.5 min), 1 no agent heard in 14 days",
+    "a silent post that also waited for an account is one post");
+  assert.deepEqual(firstReplyLight({ posts: 0, ...read, accountOf: 0 }), { label, value: "0, account waits not measured", target, color: "amber" }, "0 over nothing is no pass");
+  assert.deepEqual(firstReplyLight({ posts: 0, ...read, silentOf: 0, accountOf: 0, nobodyOf: 0 }), { label, value: "not measured", target, color: "amber" });
 });
 
 const POOL_PROVIDER = join(import.meta.dirname, "../../../../packages/pi-pool/src/durable/pool-provider.ts");

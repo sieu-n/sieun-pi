@@ -24,6 +24,9 @@
  *    still on its way stops. Its unarchive brings it back with the same memberships.
  * 8. A test room (`test: true`) wakes only test agents, so a walk's post or a test agent's @mention there starts no turn of a real agent,
  *    member or not. Until 11-29 a blind test agent's "@agent factory" in its test channel woke the real agent factory, which answered there.
+ * 9. An owner post that wakes nobody, such as a root post that names no one in a channel with no agent member, reads `unheard` on the page
+ *    until a later post brings it to an agent (unheard.ts). A member that joins and wakes on every post gets each such post, oldest first,
+ *    under a line with its age (`hand`), so his post needs no second send.
  */
 import { randomUUID } from "node:crypto";
 import type {
@@ -43,7 +46,8 @@ import { pinnedSection, pinOf } from "./pins.ts";
 import { forwardPart, withForward } from "./forward.ts";
 import type { ForwardedPost } from "../web/src/lib/api/types.ts";
 import { localImageSizes } from "./image-size.ts";
-import { agedPost, agentPostParts, answerThread, CONTEXT_CLIP, CONTEXT_POSTS, queuedNote, keepSeen, readFeedThread, readSeen, speakNow, type FeedSide, type SpeakAnswer, type Spoken } from "./rooms.ts";
+import { agedPost, agentPostParts, answerThread, CONTEXT_CLIP, CONTEXT_POSTS, latePost, queuedNote, keepSeen, readFeedThread, readSeen, speakNow, type FeedSide, type SpeakAnswer, type Spoken } from "./rooms.ts";
+import { inChannel, unheard } from "./unheard.ts";
 import { readMark, threadMarks, threadRead, type ReadMark, type Store } from "./store.ts";
 import { OWNER, type Threads } from "./threads.ts";
 
@@ -95,8 +99,6 @@ export interface GroupDeps {
 
 type Draft = Omit<RoomPost, "id" | "seq" | "room" | "deliveries"> & { hops: number };
 
-/** A post the channel itself shows: a root post, or a thread reply also sent to the channel. */
-const inChannel = (post: RoomPost): boolean => !post.threadRoot || post.alsoInChannel === true;
 /**
  * A thread reply he has not read (#sw-factory-build p282): another's, not deleted and after its thread's read point, whether he is in the
  * thread or not. One also sent to the channel reads with the room as well, where its own row shows.
@@ -414,7 +416,28 @@ export class GroupRooms {
     const now = Date.now();
     const added = [...new Set(agents.map(given => this.memberId(given)))].filter(agent => !row.members.some(m => m.agent === agent));
     for (const agent of added) row.members.push({ agent, wakeOn: wakeOn ?? "all", addedAt: now } satisfies RoomMember);
-    return { room: this.memberChanged(row, added.map(agent => ({ at: now, agent, by, change: "added" }))), added };
+    const room = this.memberChanged(row, added.map(agent => ({ at: now, agent, by, change: "added" })));
+    if ((wakeOn ?? "all") === "all") this.hand(row, added);
+    return { room, added };
+  }
+
+  /**
+   * Gives the members that just joined the owner's posts no agent heard (rule 9), oldest first, as if they had been in the room when he
+   * wrote them: one delivery each, marked `late` so its input opens with the post's age. A member that takes no post here, such as an
+   * archived agent or a real agent in a test room, gets none.
+   */
+  private hand(row: GroupRoom, agents: AgentId[]): void {
+    if (refusal(row)) return;
+    const targets = agents.filter(agent => this.active(row, agent));
+    const all = this.store.postsOf(row.id);
+    const posts = all.filter(post => unheard(all, post, row.kind));
+    if (!targets.length || !posts.length) return;
+    const now = Date.now();
+    for (const post of posts) {
+      this.store.set(post, { deliveries: targets.map(target => ({ target, state: "sending" as const, attempts: 0, at: now, requestId: `d:${row.id}:${post.id}:${target}`, late: true as const })) });
+    }
+    this.emit(row, posts);
+    for (const target of targets) void (async () => { for (const post of posts) await this.deliver(post, target); })();
   }
 
   /**
@@ -594,10 +617,15 @@ export class GroupRooms {
     const named = draft.mentions ?? [];
     const thread = draft.threadRoot === undefined ? undefined : this.involved(row, draft.threadRoot);
     const hears = (m: RoomMember) => named.includes(m.agent) || (thread ? thread.has(m.agent) : m.wakeOn === "all");
-    const active = (agent: string) => { const record = this.deps.agents.record(agent); return record !== undefined && !record.archived && (!row.test || record.test === true); };
     const woken = row.members.filter(m => hears(m)).map(m => m.agent);
     const outside = [...named, ...(thread ?? [])].filter((agent): agent is AgentId => !row.members.some(m => m.agent === agent));
-    return [...new Set([...woken, ...outside])].filter(agent => agent !== "owner" && agent !== draft.author && active(agent));
+    return [...new Set([...woken, ...outside])].filter(agent => agent !== "owner" && agent !== draft.author && this.active(row, agent));
+  }
+
+  /** Whether the agent takes posts in the room: registered, not archived, and in a test room a test agent (rules 7 and 8). */
+  private active(row: GroupRoom, agent: string): boolean {
+    const record = this.deps.agents.record(agent);
+    return record !== undefined && !record.archived && (!row.test || record.test === true);
   }
 
   /**
@@ -675,12 +703,13 @@ export class GroupRooms {
       const now = Date.now();
       const text = bundle
         ? this.bundleText(row, members, missed, record.host, now, record.id)
-        : delivery.waited ? agedPost(this.envelope(row, post, missed, record.id), post.at, record.host, now) : this.envelope(row, post, missed, record.id);
+        : delivery.waited ? agedPost(this.envelope(row, post, missed, record.id), post.at, record.host, now)
+        : delivery.late ? latePost(this.envelope(row, post, missed, record.id), post.at, roomLabel(row), now) : this.envelope(row, post, missed, record.id);
       const requestId = bundle?.requestId ?? delivery.requestId;
       const result = await this.deps.host.submit(thread, { text, ...(images.length ? { images } : {}), requestId, ...from });
       set(d => ({
         target, state: "delivered", attempts: d.attempts + 1, at: Date.now(), requestId: d.requestId, submission: result.submission, thread,
-        ...(d.waited ? { waited: true as const } : {}), ...(d.bundle ? { bundle: d.bundle } : {}),
+        ...(d.waited ? { waited: true as const } : {}), ...(d.late ? { late: true as const } : {}), ...(d.bundle ? { bundle: d.bundle } : {}),
       }));
       this.deps.events.submitted(thread, result);
     } catch (error) {
@@ -979,6 +1008,11 @@ export class GroupRooms {
       if (post.threadRoot) ids.add(post.threadRoot);
       if (post.answers) ids.add(post.answers);
     }
+    // His earlier posts that no agent had heard until one of these brought them to an agent go again, without `unheard`.
+    if (posts.some(p => p.author !== "owner" || p.deliveries?.length)) {
+      const sent = new Set(posts.map(p => p.id));
+      for (const p of all) if (!ids.has(p.id) && unheard(all, p, row.kind, sent) && !unheard(all, p, row.kind)) ids.add(p.id);
+    }
     const items = all.filter(p => ids.has(p.id)).map(p => this.item(row, p, all));
     this.deps.events.items(row.id, items);
     this.deps.events.conversations([this.summary(row)]);
@@ -1012,6 +1046,7 @@ export class GroupRooms {
       ...(post.author === "owner" ? { requestId: post.requestId } : agentPostParts(this.deps.threads, post)),
       ...(replies.length ? { thread: { replies: replies.length, lastAt: replies.at(-1)!.at, lastSeq: replies.at(-1)!.seq, authors, ...(unread ? { unread } : {}) } } : {}),
       deliveries: (post.deliveries ?? []).map(d => this.publicDelivery(row, post, d, all)), ...reactionsOf(id => this.deps.threads.principal(id), post),
+      ...(!refusal(row) && unheard(all, post, row.kind) ? { unheard: true as const } : {}),
       ...doneOf(post), ...pinOf(id => this.deps.threads.principal(id), post), ...postState(post), ...this.laterOf(post),
       ...forwardPart(post),
     };

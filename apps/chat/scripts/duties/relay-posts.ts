@@ -25,6 +25,13 @@
  * post that `silentPosts` calls `waited` because only the first model answer was late has no count of its own, since that also holds a
  * turn the model refused and a call that hung.
  *
+ * It also counts his posts that no agent heard: `no_agent_heard_14d` is his posts of the last 14 days in a real channel or Solo room that
+ * reached no agent and that no later post brought to one (server/unheard.ts `unheard`, the rule behind the page's "No agent heard this"
+ * line), and the target is 0. On 11-30 #ops-playground had no agent member, and his p13 and p14 there, a root post that named nobody and
+ * his reply under it, sat 14 hours (~/work/p480-account-wait/no-agent-heard.md). Its one `no_agent_heard` item names each room with its
+ * posts and the newest post. It needs no model call, and `asks_unanswered_30d` below never sees these posts, since that reads only a post
+ * that went to an agent.
+ *
  * It also counts his asks that never got their answer (owner's words, #vent-dev p35, 11-03, and p43, 11-30: "hello?"): `asks_unanswered_30d`
  * is his posts of the last 30 days, older than `ASK_AGE_MS`, that asked an agent for work or an answer and have none in their thread or in a
  * later post of those agents in the room, and the target is 0. `open-asks.ts` has one model call read each post with its thread and keeps the verdicts in `ASK_VERDICTS_FILE`, so a run
@@ -35,8 +42,14 @@
  * ask (`answeredElsewhere`), and the target is 0: a post with no reply target lands where the feed's default puts it (server/rooms.ts `readFeedEntry`).
  *
  * Its output's `n` gives the counts it read: the agent posts, the owner posts that needed a reply, his posts whose account wait a thread
- * file on this box gave, and the asks that have a verdict, so `asks_unanswered_30d` at 0 with no verdict reads not measured. `lights`
- * gives the five numbers with a colour each.
+ * file on this box gave, his posts in channels and Solo rooms, and the asks that have a verdict, so `asks_unanswered_30d` at 0 with no
+ * verdict reads not measured.
+ *
+ * `lights` is four lights, the most a duty card draws (`CARD_LIGHTS`, c133): the relay posts, his posts that got no first reply, his
+ * asks with no answer, and his asks answered in another thread. "His posts that got no first reply" folds three counts into one light
+ * (`firstReplyLight`), since each is a post of his that got nothing back: the silent ones, those that waited for a model account, which
+ * is the main cause of a late first reply, and those no agent heard. Its value names each part, it is red at any count over 0, and the
+ * three numbers stay apart in `metrics` and `n`. Each part keeps its own flagged items, which say which post and what to do.
  *
  * The duty's definition is relay-posts.duty.json beside this file: its name, text and helper line. From apps/chat, this sets the live duty to it:
  *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat scripts/duties/relay-posts.duty.json)}" http://127.0.0.1:5184/api/agents/ag_agent-factory/duties
@@ -56,7 +69,9 @@ import { parseArgs } from "node:util";
 import { asks } from "../../../../packages/pi-host/src/durable/comm-guard.ts";
 import { relayWords } from "../../../../packages/pi-host/src/durable/relay-line.ts";
 import { AgentStore, type RoomPost } from "../../server/agent-store.ts";
-import { light } from "./light.ts";
+import { unheard } from "../../server/unheard.ts";
+import type { Light } from "../../web/src/lib/api/shared/duty.ts";
+import { light, targetWords } from "./light.ts";
 import { answeredElsewhere, askLight, asksOf, ELSEWHERE_WINDOW_MS, judgeAsks, type AskJudge } from "./open-asks.ts";
 
 export interface RelayFinding { room: string; post: string; author: string; at: number; kind: string; words: string; text: string }
@@ -228,6 +243,32 @@ export function accountWaits(dir: string, now: number, windowMs: number, waitOf:
   return { findings: findings.sort((a, b) => a.at - b.at), ownerPosts };
 }
 
+/** How far back his posts that no agent heard count: the 14 days the account wait's numbers were read over (wait-numbers.md). */
+export const UNHEARD_WINDOW_MS = 14 * 86_400_000;
+
+export interface UnheardFinding { room: string; post: string; at: number; members: number; text: string }
+
+/**
+ * The owner posts of the window ending at `now`, in every real channel and Solo room that takes posts, that no agent heard
+ * (server/unheard.ts), oldest first, each with how many agent members its room has, and how many posts of his those rooms held in the
+ * window. A room is read as it stood at `now`.
+ */
+export function unheardPosts(dir: string, now: number, windowMs: number): { findings: UnheardFinding[]; ownerPosts: number } {
+  const store = new AgentStore(dir);
+  const findings: UnheardFinding[] = [];
+  let ownerPosts = 0;
+  for (const room of store.rooms.rooms) {
+    if (room.kind === "dm" || room.archived || (room.kind === "solo" && room.closedAt !== undefined) || store.isTest(room.id)) continue;
+    const posts = store.postsOf(room.id).filter(post => post.at <= now);
+    for (const post of posts) {
+      if (post.author !== "owner" || post.testSend || post.deletedAt !== undefined || post.at < now - windowMs) continue;
+      ownerPosts++;
+      if (unheard(posts, post, room.kind)) findings.push({ room: room.id, post: post.id, at: post.at, members: room.members.length, text: post.text });
+    }
+  }
+  return { findings: findings.sort((a, b) => a.at - b.at), ownerPosts };
+}
+
 /**
  * The owner posts of every real room in the window ending at `now` that had no first reply `FIRST_REPLY_MS` after his post, and how many
  * owner posts that needed a reply the window held. A reply is an agent post that `answers` his post, or one after it in its thread (in its
@@ -259,6 +300,34 @@ export function silentPosts(dir: string, now: number, windowMs: number, modelAt:
     findings.push({ ...base, kind: waited ? "waited" : "silent" });
   }
   return { findings: findings.sort((a, b) => a.at - b.at), ownerPosts };
+}
+
+/** The three counts of his posts that got nothing back, each with how many posts it was read over, 0 when it could not be read. */
+export interface FirstReplyParts {
+  /** His posts in any of the three, counted once. */
+  posts: number;
+  silent: number; silentOf: number;
+  account: number; accountOf: number; longestMs?: number;
+  nobody: number; nobodyOf: number;
+}
+
+/**
+ * The one light for his posts that got no first reply: "54: 0 silent, 54 waited for an account (longest 162.7 min), 0 no agent heard in
+ * 14 days". It is red when any post counts. With none it is green at 0, or amber when a part could not be read, which its value names,
+ * since 0 over nothing is no pass.
+ */
+export function firstReplyLight(parts: FirstReplyParts): Light {
+  const label = "his posts that got no first reply";
+  const target = targetWords("<=", 0);
+  const texts = [
+    parts.silentOf ? `${parts.silent} silent` : "silent not measured",
+    parts.accountOf ? `${parts.account} waited for an account${parts.account && parts.longestMs !== undefined ? ` (longest ${(parts.longestMs / 60_000).toFixed(1)} min)` : ""}` : "account waits not measured",
+    parts.nobodyOf ? `${parts.nobody} no agent heard in ${UNHEARD_WINDOW_MS / 86_400_000} days` : "no agent heard not measured",
+  ];
+  const missing = [parts.silentOf, parts.accountOf, parts.nobodyOf].filter(of => !of).length;
+  if (missing === 3) return { label, value: "not measured", target, color: "amber" };
+  if (parts.posts) return { label, value: `${parts.posts}: ${texts.join(", ")}`, target, color: "red" };
+  return missing ? { label, value: `0, ${texts.filter(text => text.endsWith("not measured")).join(", ")}`, target, color: "amber" } : { label, value: 0, target, color: "green" };
 }
 
 /**
@@ -293,6 +362,10 @@ if (isMain(import.meta.url)) {
   const account = accountWaits(dir, now, windowMs, (thread, submission, from) => accountWait(join(threadsDir, `${thread}.sqlite`), submission, from, now));
   const longest = account.findings.toSorted((a, b) => b.waitMs - a.waitMs);
   const minutes = (ms: number): string => `${(ms / 60_000).toFixed(1)} min`;
+  const nobody = unheardPosts(dir, now, UNHEARD_WINDOW_MS);
+  const byRoom = new Map<string, UnheardFinding[]>();
+  for (const f of nobody.findings) byRoom.set(f.room, [...(byRoom.get(f.room) ?? []), f]);
+  const nobodyRooms = [...byRoom];
   const store = new AgentStore(dir);
   const nameOf = (author: string): string => (author === "owner" ? "owner" : store.agentOf(author)?.name ?? author);
   const roomName = (id: string): string => {
@@ -308,25 +381,30 @@ if (isMain(import.meta.url)) {
     { deadline: started + Number(values["judge-ms"] ?? ASK_JUDGE_MS), parallel: Number(values.parallel ?? ASK_PARALLEL), nameOf });
   const open = asks.filter(ask => judged.rows[ask.key]?.verdict === "open");
   const days = (ms: number): string => `${(ms / 86_400_000).toFixed(1)} days`;
+  const hours = (ms: number): string => `${(ms / 3_600_000).toFixed(1)} h`;
   const elsewhere = answeredElsewhere(asks, judged.rows, now);
   const output = {
-    n: { agent_posts_24h: agentPosts, owner_posts_24h: quiet.ownerPosts, waited_for_account_1min_24h: account.ownerPosts, asks_unanswered_30d: asks.length - judged.unsorted.length, answers_elsewhere_48h: elsewhere.read },
+    n: {
+      agent_posts_24h: agentPosts, owner_posts_24h: quiet.ownerPosts, waited_for_account_1min_24h: account.ownerPosts, no_agent_heard_14d: nobody.ownerPosts,
+      asks_unanswered_30d: asks.length - judged.unsorted.length, answers_elsewhere_48h: elsewhere.read,
+    },
     metrics: {
       relay_posts_24h: findings.length, agent_posts_24h: agentPosts,
       no_first_reply_3min_24h: silent.length, waited_for_account_1min_24h: account.findings.length, owner_posts_24h: quiet.ownerPosts,
+      no_agent_heard_14d: nobody.findings.length,
       asks_unanswered_30d: open.length, asks_unsorted: judged.unsorted.length, asks_read_30d: asks.length, ask_model_calls: judged.called,
       answers_elsewhere_48h: elsewhere.found.length,
     },
     // The numbers as lights (`light.ts`), the headline first.
     lights: [
       light("relay posts in his rooms, 24 h", findings.length, "<=", 0, "", agentPosts),
-      light("his posts with no first reply in 3 min", silent.length, "<=", 0, "", quiet.ownerPosts),
+      firstReplyLight({
+        posts: new Set([...silent, ...account.findings, ...nobody.findings].map(f => `${f.room}:${f.post}`)).size,
+        silent: silent.length, silentOf: quiet.ownerPosts, account: account.findings.length, accountOf: account.ownerPosts,
+        ...(longest[0] ? { longestMs: longest[0].waitMs } : {}), nobody: nobody.findings.length, nobodyOf: nobody.ownerPosts,
+      }),
       askLight(open.length, asks.length - judged.unsorted.length, judged.unsorted.length),
       light(`his asks answered in another thread, ${ELSEWHERE_WINDOW_MS / 3600_000} h`, elsewhere.found.length, "<=", 0, "", elsewhere.read),
-      {
-        ...light("his posts that waited over a minute for a model account, 24 h", account.findings.length, "<=", 0, "", account.ownerPosts),
-        ...(longest[0] ? { value: `${account.findings.length}, longest ${minutes(longest[0].waitMs)}` } : {}),
-      },
     ],
     flagged: [
       ...longest.slice(0, 1).map(f => ({
@@ -335,6 +413,13 @@ if (isMain(import.meta.url)) {
           `${minutes(f.waitMs)}${f.waiting ? " and still waiting" : ""}: ${f.text.slice(0, 120)}. ` +
           (longest.length > 1 ? `Then ${longest.slice(1, 5).map(one => `${roomName(one.room)} ${one.post} to ${nameOf(one.agent)}, ${minutes(one.waitMs)}`).join("; ")}. ` : "") +
           "No agent's text causes this wait, and the accounts are devops guy's and the owner's to fix (c250). Check that the page showed him under such a post that its agent waits for an account, and tell devops guy this count and the longest wait.",
+      })),
+      ...nobody.findings.slice(-1).map(f => ({
+        kind: "no_agent_heard", at: f.at, sig: "posts:no-agent-heard", room: f.room, post: f.post, agents: [],
+        excerpt: `${nobody.findings.length} of his ${nobody.ownerPosts} posts in channels and Solo rooms in ${UNHEARD_WINDOW_MS / 86_400_000} days went to no agent, and no later post brought them to one: ` +
+          `${nobodyRooms.map(([room, posts]) => `${roomName(room)} ${posts.map(one => one.post).join(", ")}${posts[0]!.members ? "" : " (the room has no agent member)"}`).join("; ")}. ` +
+          `The newest is ${roomName(f.room)} ${f.post}, ${hours(now - f.at)} old: ${f.text.slice(0, 200)}. ` +
+          "The page shows \"No agent heard this\" under each. Add the agent whose work the post is about to the room as a member that wakes on every post, which gives it these posts, or answer him there.",
       })),
       ...open.map(ask => ({
         kind: "ask_unanswered", at: ask.post.at, sig: `${ask.key}:ask`, room: ask.room, post: ask.post.id, agents: ask.to,

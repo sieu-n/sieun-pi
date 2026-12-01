@@ -94,6 +94,11 @@ export function agedPost(text: string, at: number, box: string, now: number): st
   return `[written ${ago(now - at)} ago at ${clock(at, now)}; the chat server held it while ${box} was offline]\n\n${text}`;
 }
 
+/** A post no agent heard when the owner wrote it opens with its age for the member that joined `room` later and got it (group-rooms.ts `hand`). */
+export function latePost(text: string, at: number, room: string, now: number): string {
+  return `[written ${ago(now - at)} ago at ${clock(at, now)}; no agent in ${room} got it then, and it comes to you because you joined now]\n\n${text}`;
+}
+
 /** The posts of one bundle in one input: a line that says how many, then each under its place and age, as agent-outbox.ts `bundleText`. */
 export function bundlePosts(posts: readonly Pick<RoomPost, "at" | "text">[], box: string, now: number): string {
   return [`[${posts.length} posts the owner wrote while ${box} was offline go together in this one input, oldest first]`,

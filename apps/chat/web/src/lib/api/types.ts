@@ -435,6 +435,11 @@ export type Item =
        */
       thread?: { replies: number; lastAt: Ms; lastSeq?: number; authors: Principal[]; unread?: number };
       deliveries: Delivery[];
+      /**
+       * The owner's post in a channel or Solo room that reached no agent, and that no later post brought to one (server/unheard.ts). The
+       * page says so under it and offers the member picker; a member that joins gets the post, and the mark goes.
+       */
+      unheard?: true;
       /** An owner send `r:<requestId>` that has not shown as an entry yet. */
       pending?: boolean;
       /** A pending send's state; the page shows Sending…, nothing once sent, and Not delivered with Retry when failed. */

@@ -79,6 +79,8 @@ export interface RoomDelivery {
   away?: string;
   /** The delivery waited for an offline box, so its input opens with its age. */
   waited?: true;
+  /** The post reached no agent when the owner wrote it and went to this member when it joined the room, so its input opens with its age. */
+  late?: true;
   /**
    * The waiting posts that go to the agent as one input, oldest first, saved on each member before the submit: `requestId` is
    * `b:<first post id>:<agent id>`, so a retry sends the same members under the same key, which pi-host keeps once.

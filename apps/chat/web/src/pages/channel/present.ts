@@ -52,6 +52,12 @@ export function deliveryText(delivery: Delivery, post: { mentions: readonly stri
   }
 }
 
+/**
+ * Under the owner's post in a channel or Solo room that reached no agent (Item `unheard`), as Slackbot says under a mention of someone
+ * outside the channel and offers to add them. Its button opens the room's member picker, and an agent he adds there gets the post.
+ */
+export const NO_AGENT_HEARD = { text: "No agent heard this", action: "Add an agent" } as const;
+
 /** Mention targets for Markdown: every agent and channel by lower-case name, and the owner as the lime self chip. */
 export function mentionContext(agents: readonly AgentSummary[], channels: readonly Pick<Room, "id" | "name">[], ownerName: string): MarkdownContext["mentions"] {
   const map = new Map<string, { id: string; kind: "person" | "agent" | "channel"; self?: boolean }>();

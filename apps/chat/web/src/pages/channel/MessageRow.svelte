@@ -28,13 +28,15 @@
   import StepLine from "./StepLine.svelte";
   import ThreadPill from "./ThreadPill.svelte";
   import DeletePostDialog from "./DeletePostDialog.svelte";
+  import MemberPicker from "./MemberPicker.svelte";
+  import type { MemberTarget } from "./membership";
   import ForwardCard from "./ForwardCard.svelte";
   import ForwardDialog from "./ForwardDialog.svelte";
   import PostEditor from "./PostEditor.svelte";
   import { setPin } from "./pins";
   import { previewText } from "$pages/agents/agents-model";
   import { offlineText } from "$pages/agents/host-badge";
-  import { avatarKind, avatarOf, deliveryText, isOwn, placeText, QUIET_TURN, runningTool } from "./present";
+  import { avatarKind, avatarOf, deliveryText, isOwn, NO_AGENT_HEARD, placeText, QUIET_TURN, runningTool } from "./present";
 
   type Props = {
     item: Exclude<Item, { kind: "system" }>;
@@ -131,6 +133,35 @@
   const deleted = $derived(message?.deleted ?? false);
   let editing = $state(false);
   let deleting = $state(false);
+  /**
+   * His post that reached no agent opens the room's member picker from its line, and the server gives a member that joins the post. The
+   * row reads the room's members when the pointer reaches the button, as a profile card warms, so the click opens the picker at once.
+   */
+  const unheardIn = $derived(message?.unheard && !pending ? room : null);
+  let adding = $state(false);
+  let addAnchor = $state<HTMLButtonElement>();
+  let addTarget = $state.raw<MemberTarget | null>(null);
+  let addRead: Promise<void> | undefined;
+  function warmAdd(): Promise<void> {
+    const id = unheardIn;
+    if (!id) return Promise.resolve();
+    return (addRead ??= api.header(id).then((head) => {
+      addTarget = { kind: "room", room: id, name: head.summary.name, members: head.members.flatMap((m) => (m.principal.id === "owner" ? [] : [m.principal.id])), test: head.test === true };
+    }));
+  }
+  async function openAdd() {
+    try {
+      await warmAdd();
+      adding = true;
+    } catch (error) {
+      addRead = undefined;
+      toast.error(error instanceof Error ? error.message : "Could not read the room's members");
+    }
+  }
+  /** A closed picker reads the members again at its next open, since an add elsewhere may have changed them. */
+  $effect(() => {
+    if (!adding) addRead = undefined;
+  });
   let rowEl = $state<HTMLElement>();
 
   /** The Up arrow in an empty composer opens the owner's last post in the same conversation in its editor, as in Slack. */
@@ -386,6 +417,12 @@
     <p class="send-state sending" data-send-state="sending" title={message?.sendError ?? ""}>Sending…</p>
   {:else if sendState === "sent"}
     <p class="send-state sent" data-send-state="sent" title="The agent has it and reads it when its turn allows."><Icon name="check" size={12} /><span>Sent</span></p>
+  {:else if unheardIn}
+    <p class="send-state unheard" role="status" data-unheard>
+      <span>{NO_AGENT_HEARD.text}</span>
+      <span aria-hidden="true">·</span>
+      <button type="button" bind:this={addAnchor} aria-haspopup="dialog" aria-expanded={adding} onpointerenter={() => void warmAdd().catch(() => (addRead = undefined))} onclick={() => void openAdd()} data-testid="add-agent">{NO_AGENT_HEARD.action}</button>
+    </p>
   {/if}
   {#if turn?.stop || turn?.error}
     <p class="note danger" role="status">{turn.stop === "aborted" ? "Response stopped" : turn.error || "The answer failed"}</p>
@@ -572,6 +609,7 @@
 
 <Lightbox src={lightbox} onclose={() => (lightbox = null)} />
 {#if editable && room}<DeletePostDialog bind:open={deleting} {room} post={item.id} text={item.text} />{/if}
+{#if adding && addTarget}<MemberPicker bind:open={adding} anchor={addAnchor} target={addTarget} refresh={() => {}} placement="bottom-start" />{/if}
 {#if forwarding && reactable && room}<ForwardDialog subject={{ kind: "post", room, item: reactable }} onclose={() => ((forwarding = false), dropBar())} />{/if}
 
 <style>
