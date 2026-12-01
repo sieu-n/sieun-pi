@@ -54,6 +54,8 @@ Colors, chart series (`--chart-series-1` to `4`), type, radii, shadows, spacing,
 | `Markdown` | Sanitized markdown with code blocks (language, Copy, a fold past 20 lines), tables with a sticky header, GitHub callouts, task lists, `<details>` folds, wiki, job, thread and file path pills, board id chips, mentions, GitHub cards, web links with the site icon, images with a lightbox, mermaid drawn when it scrolls near, and a streaming caret. | `text`, `inline`, `context`, `streaming`, `onartifact`, `onboardid`, `onmention` |
 | `Mermaid` | One mermaid diagram in the design tokens of the current color mode; a parse error goes to `onerror`, or shows with the source. | `source`, `onerror` |
 | `Lightbox` | A full-screen image view. | `src`, `alt`, `onclose` |
+| `AttachedFile` | An attached image as a 64 px thumb, or a file as a `FileCard`, with its upload drawn over it: a ring while it runs and a refresh mark when it failed, where a tap uploads it again. Its x and the retry take a 44 px finger target on a touch screen. | `src`, `name`, `mimeType`, `size`, `upload` from upload-progress.svelte.ts `uploadOf`, `onretry`, `onremove` |
+| `UploadRing` | The ring alone, a `<progress>` drawn as an arc, or the failed mark, for a sent message's image. | `state`, `name`, `size` |
 
 `renderMarkdown(text, context)` and `renderInline(text, context)` return the same HTML as strings, for places that cannot mount a component. The context names the chat's board ids (`board`) and the mention targets (`mentions`), and only those turn into chips.
 

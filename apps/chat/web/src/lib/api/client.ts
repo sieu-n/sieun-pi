@@ -23,6 +23,7 @@ import type { SavedLayout, SidebarLayout } from "./types.ts";
 import type { ConversationPrefs, PrefsPatch } from "./types.ts";
 import { pageReloading } from "./reload.ts";
 import { shrink } from "./shrink.ts";
+import { setShown, setUpload, track } from "./upload-progress.svelte.ts";
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -516,11 +517,11 @@ export function dropAhead(wait: Wait): void {
  * it, posts its error with its timing (`recordTiming`), so the server's log holds every failure the page shows, such as a Not delivered send.
  * A GET read ahead or refresh goes through the lane; every other call is one he waits on, and so is a refresh asked as his write answered.
  */
-function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, wait?: Wait, safeTwice = false): Promise<T> {
+function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, wait?: Wait, safeTwice = false, progress?: Progress): Promise<T> {
   if (refetch() && wait?.background === "shown") wait.background = undefined;
   const repeat = method === "GET" || safeTwice || deduped(body);
   if (wait?.background && method === "GET") return laned(wait, path, (own, asked) => send<T>(method, path, body, either(own, signal), wait, repeat, asked));
-  return waited(() => send<T>(method, path, body, signal, wait, repeat), method !== "GET");
+  return waited(() => send<T>(method, path, body, signal, wait, repeat, undefined, progress), method !== "GET");
 }
 
 /**
@@ -530,7 +531,34 @@ function call<T>(method: string, path: string, body?: unknown, signal?: AbortSig
  * at worst leaves a file no post names). Every other write goes once: a create (an agent, a room, a memory entry, a reminder note), a list
  * change (board ops, a duty run or set, skills moves) and a write whose answer is its Undo (Mark all as read, a For mark of many).
  */
-const twice = <T>(method: string, path: string, body?: unknown, wait?: Wait): Promise<T> => call<T>(method, path, body, undefined, wait, true);
+const twice = <T>(method: string, path: string, body?: unknown, wait?: Wait, progress?: Progress): Promise<T> => call<T>(method, path, body, undefined, wait, true, progress);
+
+/** The bytes of a Blob body sent so far, of all of them, for a call whose upload the page draws (`attach`). */
+type Progress = (sent: number, total: number) => void;
+
+/** What `send` reads of an answer, from fetch or from the XMLHttpRequest of a call with `Progress`. */
+type Answer = { status: number; text: string; header: (name: string) => string | null };
+
+/**
+ * A Blob body whose sent bytes the page draws goes through XMLHttpRequest, since fetch tells the page nothing until the answer: on the owner's
+ * phone link, 0.35 MB/s up at a 230 ms round trip on 12-01, a 6 MB photo showed no change for about 17 s. A network error rejects as fetch
+ * does, with a TypeError, so `send` tries it again as it would a fetch. Same-origin, it sends the page's cookies, so it takes the page's
+ * connection rather than the owner's own one (`ownConnection`).
+ */
+function xhr(method: string, path: string, body: Blob, signal: AbortSignal | undefined, progress: Progress): Promise<Answer> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open(method, path);
+    request.setRequestHeader("content-type", body.type || "application/octet-stream");
+    request.upload.onprogress = (e) => progress(e.loaded, e.lengthComputable ? e.total : body.size);
+    request.onload = () => resolve({ status: request.status, text: request.responseText, header: (name) => request.getResponseHeader(name) });
+    request.onerror = () => reject(new TypeError(`${method} ${path} did not reach the server`));
+    request.onabort = () => reject(signal?.reason ?? new DOMException("The upload was stopped", "AbortError"));
+    signal?.addEventListener("abort", () => request.abort(), { once: true });
+    progress(0, body.size);
+    request.send(body);
+  });
+}
 
 /** A signal that aborts when either does: the lane's stop or the caller's own deadline. */
 const either = (a: AbortSignal | undefined, b: AbortSignal | undefined): AbortSignal | undefined => (a && b ? AbortSignal.any([a, b]) : a ?? b);
@@ -615,7 +643,7 @@ if (typeof window !== "undefined") {
  * `repeat` says it may run twice (`call`: a GET, a send, a `twice` write), so a release shows the owner a slower answer and no error. Its
  * timing line counts from the first try and holds only the last try's outcome.
  */
-async function send<T>(method: string, path: string, body: unknown, signal: AbortSignal | undefined, wait: Wait | undefined, repeat: boolean, asked?: number): Promise<T> {
+async function send<T>(method: string, path: string, body: unknown, signal: AbortSignal | undefined, wait: Wait | undefined, repeat: boolean, asked?: number, progress?: Progress): Promise<T> {
   const first = performance.now();
   const again = async (tries: number): Promise<boolean> => {
     const ms = tryAgainIn(tries);
@@ -627,24 +655,28 @@ async function send<T>(method: string, path: string, body: unknown, signal: Abor
   for (let tries = 1; ; tries++) {
     const started = performance.now();
     if (wait) wait.sent = started;
-    let response: Response;
-    let text: string;
+    let response: Answer;
     try {
-      response = await fetch(path, {
-        method,
-        headers: body === undefined ? {} : { "content-type": blob ? body.type || "application/octet-stream" : "application/json" },
-        ...(body === undefined ? {} : { body: blob ? body : JSON.stringify(body) }),
-        ...(signal ? { signal } : {}),
-        ...(wait?.background && method === "GET" && !(wait.background === "shown" && wait.first) ? { priority: "low" as const } : {}),
-        ...(ownConnection && !wait?.background ? { credentials: "omit" as const } : {}),
-      });
-      text = await response.text();
+      if (blob && progress) response = await xhr(method, path, body, signal, progress);
+      else {
+        const fetched = await fetch(path, {
+          method,
+          headers: body === undefined ? {} : { "content-type": blob ? body.type || "application/octet-stream" : "application/json" },
+          ...(body === undefined ? {} : { body: blob ? body : JSON.stringify(body) }),
+          ...(signal ? { signal } : {}),
+          ...(wait?.background && method === "GET" && !(wait.background === "shown" && wait.first) ? { priority: "low" as const } : {}),
+          ...(ownConnection && !wait?.background ? { credentials: "omit" as const } : {}),
+        });
+        response = { status: fetched.status, text: await fetched.text(), header: (name) => fetched.headers.get(name) };
+      }
     } catch (error) {
       if (signal?.aborted) throw error;
       if (await again(tries)) continue;
       recordTiming(method, path, 0, started, error instanceof Error ? `${error.name}: ${error.message}` : String(error), wait, asked, first);
       throw error;
     }
+    const { text } = response;
+    const ok = response.status >= 200 && response.status < 300;
     let value: unknown;
     let error: string | undefined;
     try {
@@ -654,10 +686,10 @@ async function send<T>(method: string, path: string, body: unknown, signal: Abor
     }
     const said = (value as { error?: string } | undefined)?.error;
     if (response.status === 502 && said === undefined && await again(tries)) continue;
-    const failure = response.ok ? error : said ?? error ?? `${method} ${path} failed with ${response.status}`;
+    const failure = ok ? error : said ?? error ?? `${method} ${path} failed with ${response.status}`;
     recordTiming(method, path, response.status, started, failure, wait, asked, first);
-    if (failure !== undefined) throw response.ok ? new Error(failure) : new ApiError(response.status, failure);
-    const mark = response.headers.get(EVENTS_HEADER) ?? undefined;
+    if (failure !== undefined) throw ok ? new Error(failure) : new ApiError(response.status, failure);
+    const mark = response.header(EVENTS_HEADER) ?? undefined;
     if (wait) wait.events = wait.events === undefined ? mark : olderMark(wait.events, mark);
     if (method === "GET") answered(path, value);
     return value as T;
@@ -680,7 +712,7 @@ export const requestId = (): string => (globalThis.crypto?.randomUUID?.() ?? `${
  * A file the owner attached, an image or any other file. Its bytes, a PNG as a smaller WebP when that pays (`shrink`), go to POST /api/uploads the moment it is
  * attached, while he types, so the send names only the ref. `preview` shows it before the upload ends, `file` is what he attached, and
  * `ref()` is that upload, started again after a failure. The thumbnail and the sent message show without the upload, so its line is
- * background (`Wait`).
+ * background (`Wait`). The upload's sent bytes and its failure go to upload-progress.svelte.ts under `preview`, which both draw.
  */
 export interface Attached { preview: string; mimeType: string; file: Blob; ref: () => Promise<ImageRef>; name?: string; size?: number }
 
@@ -694,17 +726,31 @@ export function attachedFacts(file: Blob): Pick<Attached, "mimeType" | "name" | 
   return mimeType.startsWith("image/") ? { mimeType } : { mimeType, name: file instanceof File ? file.name : "file", size: file.size };
 }
 
+/** A HEIC or HEIF photo, as an iPhone's camera roll gives it, which only Safari draws. */
+const heic = (file: Blob): boolean => /^image\/hei[cf]/.test(file.type) || (file instanceof File && /\.hei[cf]$/i.test(file.name));
+
 export function attach(file: Blob): Attached {
   const smaller = shrink(file, roundTripMs());
   const facts = attachedFacts(file);
+  const preview = URL.createObjectURL(file);
   let upload: Promise<ImageRef> | undefined;
-  const ref = (): Promise<ImageRef> => (upload ??= smaller.then(({ blob, encodeMs }) =>
-    api.upload(blob, { background: "shown", ...(encodeMs === undefined ? {} : { encodeMs }) }, facts.name)).catch((error: unknown) => {
+  const ref = (): Promise<ImageRef> => (upload ??= smaller.then(({ blob, encodeMs }) => {
+    setUpload(preview, { kind: "sending", sent: 0, total: blob.size });
+    const progress: Progress = (sent, total) => setUpload(preview, { kind: "sending", sent, total });
+    return api.upload(blob, { background: "shown", ...(encodeMs === undefined ? {} : { encodeMs }) }, facts.name, progress);
+  }).then((image) => {
+    setUpload(preview, { kind: "done" });
+    return image;
+  }, (error: unknown) => {
     upload = undefined;
+    setUpload(preview, { kind: "failed", error: error instanceof Error ? error.message : String(error) });
     throw error;
   }));
+  track(preview, () => void ref().catch(() => undefined), file.size);
+  // The thumb and the sent message draw the JPEG that shrink.ts makes of a HEIC photo, under the same preview key.
+  if (heic(file)) void smaller.then(({ blob }) => (blob.type === "image/jpeg" ? setShown(preview, URL.createObjectURL(blob)) : undefined));
   void ref().catch(() => undefined);
-  return { preview: URL.createObjectURL(file), file, ref, ...facts };
+  return { preview, file, ref, ...facts };
 }
 
 /**
@@ -889,7 +935,7 @@ export const api = {
   /** A tool step's output, which a page leaves out until the owner opens it. */
   stepOutput: (ref: StepOutputRef) => call<{ output: string }>("GET", `/api/c/${enc(ref.conversation)}/output/${ref.entry}`),
   /** Keeps an attached file's bytes on the server; a send names the ref it answers (`attach`). A file that is not an image passes its `name`. */
-  upload: (file: Blob, wait?: Wait, name?: string) => twice<ImageRef>("POST", `/api/uploads${query({ name })}`, file, wait),
+  upload: (file: Blob, wait?: Wait, name?: string, progress?: Progress) => twice<ImageRef>("POST", `/api/uploads${query({ name })}`, file, wait, progress),
   send: (id: ConversationId, request: SendRequest, wait?: Wait) => call<SendResult>("POST", `/api/c/${enc(id)}/send`, request, undefined, wait),
   /** Tries a pending send that failed again now. */
   retrySend: (id: ConversationId, requestId: string) => twice<SendResult>("POST", `/api/c/${enc(id)}/send/${enc(requestId)}/retry`),

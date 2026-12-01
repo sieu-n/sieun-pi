@@ -5,7 +5,8 @@
   import { emojiOf, searchEmoji } from "$lib/api/shared/emoji";
   import AvatarStack from "$lib/ui/AvatarStack.svelte";
   import Checkbox from "$lib/ui/Checkbox.svelte";
-  import FileCard from "$lib/ui/FileCard.svelte";
+  import AttachedFile from "$lib/ui/AttachedFile.svelte";
+  import { forget, shownOf, uploadOf } from "$lib/api/upload-progress.svelte";
   import IconButton from "$lib/ui/IconButton.svelte";
   import Picker from "$lib/ui/Picker.svelte";
   import Popover from "$lib/ui/Popover.svelte";
@@ -308,7 +309,10 @@
 
   function removeAttachment(index: number) {
     const [gone] = attachments.splice(index, 1);
-    if (gone) URL.revokeObjectURL(gone.image.preview);
+    if (gone) {
+      forget(gone.image.preview);
+      URL.revokeObjectURL(gone.image.preview);
+    }
     attachments = [...attachments];
   }
 
@@ -420,14 +424,7 @@
   {#if attachments.length}
     <div class="attachments">
       {#each attachments as a, index (a.image.preview)}
-        {#if a.image.mimeType.startsWith("image/")}
-          <div class="thumb">
-            <img src={a.image.preview} alt={a.file.name} />
-            <span class="remove"><IconButton icon="close" label="Remove {a.file.name}" size="xs" variant="glass" onclick={() => removeAttachment(index)} /></span>
-          </div>
-        {:else}
-          <FileCard name={a.file.name} mimeType={a.image.mimeType} size={a.file.size} onremove={() => removeAttachment(index)} />
-        {/if}
+        <AttachedFile src={shownOf(a.image.preview)} name={a.file.name} mimeType={a.image.mimeType} size={a.file.size} upload={uploadOf(a.image.preview)} onremove={() => removeAttachment(index)} />
       {/each}
     </div>
   {/if}
@@ -603,22 +600,10 @@
     gap: 8px;
     padding: 0 6px;
   }
-  .thumb {
-    position: relative;
-    width: 64px;
-    height: 64px;
-    border-radius: 12px;
-    overflow: hidden;
-    border: 1px solid var(--border-standard);
-  }
-  .thumb img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-  .remove {
-    position: absolute;
-    top: 2px;
-    right: 2px;
+  /* Room for each x's 44 px finger target (lib/ui AttachedFile.svelte) between two thumbs. */
+  @media (pointer: coarse) {
+    .attachments {
+      gap: 12px;
+    }
   }
 </style>

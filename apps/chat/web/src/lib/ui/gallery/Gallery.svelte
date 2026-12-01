@@ -43,7 +43,14 @@
     type MenuEntry,
   } from "$lib/ui";
   import Icon from "$lib/ui/Icon.svelte";
+  import AttachedFile from "$lib/ui/AttachedFile.svelte";
+  import UploadRing from "$lib/ui/UploadRing.svelte";
   import { sidePanel } from "$lib/shell/side-panel.svelte";
+  import type { Upload } from "$lib/api/upload-progress.svelte";
+
+  const uploading: Upload = { state: { kind: "sending", sent: 3, total: 10 }, retry: () => toast.show("Uploading again") };
+  const refused: Upload = { state: { kind: "failed", error: "disk full" }, retry: () => toast.show("Uploading again") };
+  const photo = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 3'%3E%3Crect width='4' height='3' fill='%2388a'/%3E%3Ccircle cx='3' cy='1' r='.5' fill='%23ddc'/%3E%3C/svg%3E";
 
   let tab = $state("one");
   let seg = $state("all");
@@ -193,6 +200,12 @@ flowchart LR
       <SystemLine members={[{ id: "a", name: "Honey" }]} text="Honey was added by you" />
       <Bubble><Markdown text={md} context={mdContext} onartifact={(t) => toast.show(`open ${t}`)} onboardid={(id) => toast.show(`board ${id}`)} /></Bubble>
       <Bubble><Markdown text="Still writing the answer" streaming /></Bubble>
+      <div class="row" data-gallery="attachments">
+        <AttachedFile src={photo} name="beach.jpg" mimeType="image/jpeg" upload={uploading} onremove={() => toast.show("Removed")} />
+        <AttachedFile src={photo} name="cart.jpg" mimeType="image/jpeg" upload={refused} onremove={() => toast.show("Removed")} />
+        <AttachedFile src="" name="report.pdf" mimeType="application/pdf" size={482_000} upload={uploading} onremove={() => toast.show("Removed")} />
+        <UploadRing state={uploading.state} name="a sent image" />
+      </div>
     </div>
   </section>
 

@@ -6,6 +6,9 @@
   import Icon from "$lib/ui/Icon.svelte";
   import IconButton from "$lib/ui/IconButton.svelte";
   import FileCard from "$lib/ui/FileCard.svelte";
+  import AttachedFile from "$lib/ui/AttachedFile.svelte";
+  import UploadRing from "$lib/ui/UploadRing.svelte";
+  import { shownOf, uploadOf, type Upload } from "$lib/api/upload-progress.svelte";
   import Lightbox from "$lib/ui/Lightbox.svelte";
   import Menu from "$lib/ui/Menu.svelte";
   import type { MenuEntry } from "$lib/ui/menu";
@@ -112,6 +115,8 @@
   const sent = $derived(turn?.sent ?? null);
   const pictures = $derived(item.images.filter((image) => image.mimeType.startsWith("image/")));
   const files = $derived(item.images.filter((image) => !image.mimeType.startsWith("image/")));
+  /** A tap on a sending message's failed image: the whole send again once it shows Not delivered, else only that upload. */
+  const uploadAgain = (upload: Upload) => (sendState === "failed" ? onretrysend?.(item) : upload.retry());
   const hasBubble = $derived(!!item.text || (turn ? turn.steps.length > 0 || live : item.images.length === 0 && !message?.forward));
   const toolNow = $derived(turn ? runningTool(turn.steps) : null);
   const stepLabel = $derived(liveLabel ?? (toolNow ? `Running ${toolNow}` : null));
@@ -381,12 +386,15 @@
     <div class="images">
       {#each pictures as image, index (image.url + index)}
         {@const sized = sizedImage(image.url, IMAGE_WIDTH.attached)}
-        <button type="button" class="image" aria-label="View image {index + 1}" onclick={() => (lightbox = image.url)}>
+        {@const upload = uploadOf(image.url)}
+        {@const busy = upload && upload.state.kind !== "done" ? upload.state : undefined}
+        <button type="button" class="image" class:uploading={!!busy} data-upload={upload?.state.kind} aria-label={busy?.kind === "failed" ? `Upload image ${index + 1} again` : `View image ${index + 1}`} onclick={() => (busy?.kind === "failed" && upload ? uploadAgain(upload) : (lightbox = shownOf(image.url)))}>
           {#if image.width && image.height}
-            <img class="sized" src={BLANK_IMAGE} data-src={sized?.src ?? image.url} data-srcset={sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" width={image.width} height={image.height} style:--w={image.width} style:--h={image.height} />
+            <img class="sized" src={BLANK_IMAGE} data-src={sized?.src ?? shownOf(image.url)} data-srcset={sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" width={image.width} height={image.height} style:--w={image.width} style:--h={image.height} />
           {:else}
-            <img class="unsized" src={BLANK_IMAGE} data-src={sized?.src ?? image.url} data-srcset={sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" />
+            <img class="unsized" src={BLANK_IMAGE} data-src={sized?.src ?? shownOf(image.url)} data-srcset={sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" />
           {/if}
+          {#if busy}<span class="upload"><UploadRing state={busy} name="image {index + 1}" /></span>{/if}
         </button>
       {/each}
     </div>
@@ -394,7 +402,12 @@
   {#if files.length}
     <div class="files">
       {#each files as file, index (file.url + index)}
-        <FileCard name={file.name ?? "file"} mimeType={file.mimeType} size={file.size} href={file.url.startsWith("/api/uploads/") ? file.url : undefined} />
+        {@const upload = uploadOf(file.url)}
+        {#if upload && upload.state.kind !== "done"}
+          <AttachedFile src={file.url} name={file.name ?? "file"} mimeType={file.mimeType} size={file.size} {upload} onretry={() => uploadAgain(upload)} />
+        {:else}
+          <FileCard name={file.name ?? "file"} mimeType={file.mimeType} size={file.size} href={file.url.startsWith("/api/uploads/") ? file.url : undefined} />
+        {/if}
       {/each}
     </div>
   {/if}
@@ -774,6 +787,24 @@
     display: block;
     max-width: 280px;
     max-height: 280px;
+  }
+  /* A sending message's image while its upload runs or failed (lib/api/upload-progress.svelte.ts): dimmed, with the ring over its middle. */
+  .image.uploading {
+    position: relative;
+    cursor: default;
+  }
+  .image.uploading[data-upload="failed"] {
+    cursor: pointer;
+  }
+  .image.uploading img {
+    opacity: 0.6;
+  }
+  .upload {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
   }
   /* An image whose size the server read from its header draws its box at the shown size before its bytes arrive, so the rows below never move. */
   .image img.sized {
