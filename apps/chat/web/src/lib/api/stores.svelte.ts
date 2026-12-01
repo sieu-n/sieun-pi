@@ -6,7 +6,7 @@
  * lands; nothing waits on the network before the composer takes the next message. An attached image shows from its preview while its
  * upload ends, and the post names the uploaded ref.
  */
-import { api, ApiError, attach, attachedFacts, dropAhead, isSoloRoom, reads, reportNotDelivered, roomOf, shownRef, takeOver, type Attached, type Read, type Wait } from "./client.ts";
+import { afterOwnCalls, api, ApiError, attach, attachedFacts, dropAhead, isSoloRoom, reads, reportNotDelivered, roomOf, shownRef, takeOver, type Attached, type Read, type Wait } from "./client.ts";
 import { heldBoards, kept, restoreKept, STORED as KEPT_CACHE, type Kept } from "./kept.svelte.ts";
 import { agentStatusAfter } from "./agent-status.ts";
 import { heldImages } from "./held-images.ts";
@@ -455,7 +455,14 @@ class Global {
    * A big hello and the items of its `list_part` messages so far, with the number still to come (server/app.ts `helloMessages`). The lists,
    * and `ready`, wait for the last part, so no count shows a list that is half there.
    */
-  private parts: { hello: Extract<LiveEvent, { type: "hello" }>; left: number; jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[] } | undefined;
+  private parts: { hello: Extract<LiveEvent, { type: "hello" | "lists" }>; left: number; jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[] } | undefined;
+
+  /**
+   * Set while the lists are a hello's first cut (`rest`): the page asks for the whole lists once his own calls are done (`afterOwnCalls`),
+   * so the 600 KB they were on the wire on 12-01 never share his link with the first screen's calls. A later hello that holds the lists, or
+   * the `lists` answer, ends it.
+   */
+  private restDue = false;
 
   /** The job and conversation rows that events changed since the lists were last built (list-burst.ts). */
   private readonly jobBurst = new Burst<AgentSummary>("first");
@@ -526,16 +533,30 @@ class Global {
 
   /** Takes the hello's whole lists, from one message or joined from its parts. */
   private takeHello(event: Extract<LiveEvent, { type: "hello" }>): void {
-    this.takeLists(event);
+    this.takeLists(event, !event.rest);
     this.ready = true;
     liveJobsAhead(this.jobs);
+    this.restDue = !!event.rest;
+    if (this.restDue) afterOwnCalls(() => {
+      if (this.restDue) live.askLists();
+    });
+  }
+
+  /** Takes the whole lists a `lists` command brought after a first cut. */
+  private takeRest(event: Extract<LiveEvent, { type: "lists" }>): void {
+    if (!this.restDue) return;
+    this.restDue = false;
+    this.offered = undefined;
+    this.takeLists(event, true);
+    liveJobsAhead(this.jobs);
+    for (const listener of this.settled) listener();
   }
 
   /**
    * Merges the hello's buckets into the held lists. Only the buckets it changed lose their digests, and those buckets go to IndexedDB later,
    * in idle time (hello-keep.ts), so this task digests and copies nothing.
    */
-  private takeLists(event: Extract<LiveEvent, { type: "hello" }>): void {
+  private takeLists(event: Pick<Extract<LiveEvent, { type: "hello" }>, "jobs" | "conversations" | "times" | "partial">, keep: boolean): void {
     // The hello's lists are newer than any row an event before it brought.
     this.jobBurst.clear();
     this.conversationBurst.clear();
@@ -551,8 +572,11 @@ class Global {
     this.offered = undefined;
     this.sinceHello = { held: { jobs, conversations, times: event.times }, touched: new Set() };
     // IndexedDB holds the buckets of the hello before, so a bucket the events changed since goes there too.
-    keepBuckets("jobs", jobs, jobsChanged && stored ? bucketsDiffering(stored.jobs, jobs, jobsChanged) : undefined);
-    keepBuckets("conversations", conversations, conversationsChanged && stored ? bucketsDiffering(stored.conversations, conversations, conversationsChanged) : undefined);
+    // A first cut stays out of IndexedDB, so a load before its rest came opens with a first cut again.
+    if (keep) {
+      keepBuckets("jobs", jobs, jobsChanged && stored ? bucketsDiffering(stored.jobs, jobs, jobsChanged) : undefined);
+      keepBuckets("conversations", conversations, conversationsChanged && stored ? bucketsDiffering(stored.conversations, conversations, conversationsChanged) : undefined);
+    }
     this.jobs = untimed("jobs", jobs.items, event.times).sort(newestFirst);
     this.conversations = untimed("conversations", conversations.items, event.times);
   }
@@ -587,8 +611,9 @@ class Global {
     if (this.started) return;
     this.started = true;
     live.holding(() => {
-      const lists = (this.offered = this.heldNow());
-      return { ...(lists ? { jobs: lists.jobs.held(), conversations: lists.conversations.held() } : {}), boards: boardsParam(heldBoards()) };
+      // A page that holds no lists, or only a first cut, asks for the first screen's rows first, with the threads its address opens.
+      const lists = (this.offered = this.restDue ? undefined : this.heldNow());
+      return { ...(lists ? { jobs: lists.jobs.held(), conversations: lists.conversations.held() } : { first: "1", open: openedThreads() }), boards: boardsParam(heldBoards()) };
     });
     live.on(event => {
       switch (event.type) {
@@ -611,9 +636,14 @@ class Global {
           for (const conversation of event.conversations) parts.conversations.push(conversation);
           if (--parts.left > 0) break;
           this.parts = undefined;
-          this.takeHello({ ...parts.hello, jobs: parts.jobs, conversations: parts.conversations });
+          if (parts.hello.type === "lists") this.takeRest({ ...parts.hello, jobs: parts.jobs, conversations: parts.conversations });
+          else this.takeHello({ ...parts.hello, jobs: parts.jobs, conversations: parts.conversations });
           break;
         }
+        case "lists":
+          this.parts = event.parts ? { hello: event, left: event.parts, jobs: [...event.jobs], conversations: [...event.conversations] } : undefined;
+          if (!this.parts) this.takeRest(event);
+          break;
         case "sidebar":
           this.sidebar = event.sidebar;
           syncMarked(event.sidebar);
@@ -727,6 +757,14 @@ export const me = {
     return global.me;
   },
 };
+
+/** The conversation and the side thread the page's address opens (`#/c/<id>?thread=<job>`), which a first cut of the lists carries. */
+function openedThreads(): string[] {
+  const route = /^#\/c\/([^?/]+)(?:\?(.*))?/.exec(location.hash);
+  if (!route) return [];
+  const thread = new URLSearchParams(route[2] ?? "").get("thread");
+  return [decodeURIComponent(route[1]!), ...(thread && !/^p\d+$/.test(thread) ? [thread] : [])];
+}
 
 /** Solo threads, channels and DMs for the sidebar, live. */
 export const sidebar = {

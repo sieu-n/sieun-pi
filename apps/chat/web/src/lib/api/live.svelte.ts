@@ -126,7 +126,7 @@ class Live {
    */
   private closedByServer = false;
   /** What the page holds of the hello's lists, sent with each try so the hello carries only what changed (shared/hello-buckets.ts). */
-  private held: () => Record<string, string> = () => ({});
+  private held: () => Record<string, string | readonly string[]> = () => ({});
   /** The live items of each watched thread as the socket brought them, which an `items_delta` changes (shared/item-delta.ts). */
   private readonly liveItems = new LiveItems(conversation => this.send({ type: "items", conversation }));
   /** The reads on their way over the open socket, by id. */
@@ -176,7 +176,7 @@ class Live {
     if (this.trying) this.forget(this.trying);
     const url = new URL("/api/live", location.href);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    for (const [name, value] of Object.entries(this.held())) url.searchParams.set(name, value);
+    for (const [name, value] of Object.entries(this.held())) for (const one of typeof value === "string" ? [value] : value) url.searchParams.append(name, one);
     // This build reads a change of a thread's live items as what changed (`items_delta`); a socket that does not ask gets each list whole.
     url.searchParams.set("items", "delta");
     // This build reads a sidebar change as its rows (`sidebar_rows`, stores.svelte.ts); a socket that does not ask gets each one whole.
@@ -313,8 +313,13 @@ class Live {
   }
 
   /** Names what the page holds of the hello's lists for each try to open the socket. */
-  holding(held: () => Record<string, string>): void {
+  holding(held: () => Record<string, string | readonly string[]>): void {
     this.held = held;
+  }
+
+  /** Asks for the whole jobs and conversations lists after a hello that carried their first cut (`rest`). */
+  askLists(): void {
+    this.send({ type: "lists" });
   }
 
   /**

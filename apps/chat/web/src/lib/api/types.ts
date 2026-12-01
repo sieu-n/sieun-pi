@@ -159,7 +159,7 @@ export interface ConversationSummary {
   hidden?: "closed" | "left";
 }
 
-/** The owner's sidebar choices for one room, in the server's state.json under `sidebar`. */
+/** The owner's choices for one room, in the server's state.json under `sidebar`: the sidebar's, and a room's Open threads filter. */
 export interface ConversationPrefs {
   starred?: true;
   muted?: true;
@@ -1151,8 +1151,15 @@ export type LiveEvent =
   | {
     type: "hello"; me: Me; sidebar: Sidebar; agents: AgentSummary[]; jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[]; times: ThreadTimes;
     partial?: Partial<Record<"jobs" | "conversations", number[]>>; parts?: number; events: EventsSent;
+    /**
+     * The lists are a first cut, for a page that held none (`/api/live?first=1`): rooms, runs not at rest and the opened thread's rows. The
+     * page asks for the whole lists with a `lists` command once his calls are done (server/hello-lists.ts `firstCut`).
+     */
+    rest?: true;
   }
-  /** More items of the hello's lists, in their order; the page takes the lists once the hello's last part came. */
+  /** The whole lists a `lists` command asked for, with `parts` more `list_part` messages, as a hello carries them. */
+  | { type: "lists"; jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[]; times: ThreadTimes; parts?: number }
+  /** More items of the hello's or the `lists` lists, in their order; the page takes the lists once the last part came. */
   | { type: "list_part"; jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[] }
   /**
    * The whole sidebar after a change, to a socket that did not ask for rows, and to every socket for a change rows can not say, which
@@ -1252,6 +1259,8 @@ export type LiveCommand =
   | { type: "items"; conversation: ConversationId }
   /** Asks for a `pong`. A page that has heard nothing for a while sends it, and drops the socket when no answer comes (live.svelte.ts). */
   | { type: "ping" }
+  /** The whole jobs and conversations lists after a hello with `rest`, answered as a `lists` event and its `list_part` messages. */
+  | { type: "lists" }
   /**
    * Reads a GET route over the socket; the server answers with `answer` and the same `id` (live.svelte.ts `read`). `tag` is the answer the
    * page keeps (shared/answer-tag.ts), which the server answers with `same` when its body has it.

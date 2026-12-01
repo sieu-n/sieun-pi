@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { bucketOf } from "../../web/src/lib/api/shared/hello-buckets.ts";
 import { tag } from "./helpers.ts";
+import { wholeHello } from "./whole-hello.ts";
 
 /**
  * A burst of `job` and `conversation` events must not hold back the room the page has open. Until 11-29 the page built its whole jobs or
@@ -52,8 +53,7 @@ test("a post to the open room that comes inside a burst of 1,000 job and 1,000 c
   await page.routeWebSocket(/\/api\/live/, (ws) => {
     const server = ws.connectToServer();
     ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      const text = String(message);
+    server.onMessage(wholeHello(server, (text) => {
       const event = JSON.parse(text) as Json;
       if (event.type === "hello") {
         const hello = event as Hello;
@@ -65,7 +65,7 @@ test("a post to the open room that comes inside a burst of 1,000 job and 1,000 c
       }
       if (state.holding && event.type === "items" && event.conversation === room) return void state.held.push(text);
       ws.send(text);
-    });
+    }));
   });
 
   await page.addInitScript(() => {

@@ -63,7 +63,7 @@ import { answerTag } from "../web/src/lib/api/shared/answer-tag.ts";
 import { eventMark, type EventsSent } from "../web/src/lib/api/shared/event-marks.ts";
 import { PARTIAL_LISTS, type PartialList } from "../web/src/lib/api/shared/hello-buckets.ts";
 import type { HeapSampler } from "./heap-report.ts";
-import { helloLists, type HelloBase, type HelloLists } from "./hello-lists.ts";
+import { firstCut, helloLists, type HelloBase, type HelloLists } from "./hello-lists.ts";
 import { PageEvents } from "./page-events.ts";
 import { boardDelta, boardKey, boardStep, parseBoardsParam } from "../web/src/lib/api/shared/board-delta.ts";
 import { openNotes, openNotesDelta } from "../web/src/lib/api/shared/board-notes.ts";
@@ -2188,8 +2188,11 @@ export class App {
       // The hello's sidebar is the one every page holds from here on, so the rows of the next change follow it on this page too.
       const sidebar = this.sidebarNow(built, ask);
       client.greeted = true;
-      const lists = helloLists(held, { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello);
-      for (const message of helloMessages({ type: "hello", me: this.me(), sidebar, agents: this.threads.agents(), events }, lists, this.helloPartChars)) {
+      const whole = helloLists(held, { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello);
+      // A page that holds no lists yet gets the first screen's rows now and asks for the rest once his calls are done (`lists`).
+      const first = held.get("first") === "1" && !whole.partial;
+      const lists = first ? firstCut(whole, this.hello.base!, held.getAll("open")) : whole;
+      for (const message of helloMessages({ type: "hello", me: this.me(), sidebar, agents: this.threads.agents(), events, ...(first ? { rest: true as const } : {}) }, lists, this.helloPartChars)) {
         if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);
       }
     });
@@ -2210,6 +2213,12 @@ export class App {
 
   private async command(client: Client, command: LiveCommand): Promise<void> {
     if (command.type === "ping") return this.send1(client, { type: "pong" });
+    if (command.type === "lists") {
+      // The whole lists after a first cut (`firstCut`), in order with the events, so they are newer than every event before them.
+      const lists = helloLists(new URLSearchParams(), { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello);
+      for (const message of helloMessages({ type: "lists" }, lists, this.helloPartChars)) if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);
+      return;
+    }
     if (command.type === "boards") {
       for (const [chat, key] of parseBoardsParam(command.held)) client.boards.set(chat, key);
       return;
@@ -2391,7 +2400,9 @@ export const HELLO_PART_CHARS = 128 * 1024;
  * part of the items and `parts`, the number of `list_part` messages that follow it with the rest, in list order, which the page joins
  * before it takes the lists (stores.svelte.ts). The item JSON comes from `helloLists` (hello-lists.ts), so no item is stringified again here.
  */
-export function helloMessages(head: Pick<Extract<LiveEvent, { type: "hello" }>, "type" | "me" | "sidebar" | "agents" | "events">, lists: HelloLists, budget: number): string[] {
+export function helloMessages(
+  head: Pick<Extract<LiveEvent, { type: "hello" }>, "type" | "me" | "sidebar" | "agents" | "events" | "rest"> | { type: "lists" }, lists: HelloLists, budget: number,
+): string[] {
   const empty = (): Record<PartialList, string[]> => ({ jobs: [], conversations: [] });
   const parts = [empty()];
   let size = 0;

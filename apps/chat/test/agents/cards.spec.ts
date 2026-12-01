@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { agentPage, agentsFilter, agentsSidebar, archiveAgent, card, grid, listAgents, listJobs, newAgentButton, openAgents, roomOf, uniqueName, type Agent } from "./helpers.ts";
+import { wholeHello } from "../channel/whole-hello.ts";
 
 // Chrome drops in-flight dev-server loads with ERR_NETWORK_CHANGED when the box's interfaces change, so one rerun covers that.
 test.describe.configure({ retries: 1 });
@@ -175,7 +176,7 @@ async function ownGrid(page: Page): Promise<{ agents: Promise<Json[]>; jobs: Pro
     /** How many `list_part` messages of this socket's hello are still to come, and whether that hello is the first one. */
     let left = 0;
     let own = false;
-    server.onMessage((message) => {
+    server.onMessage(wholeHello(server, (message) => {
       const event = JSON.parse(String(message)) as Json;
       if (HELD.has(event.type as string)) return;
       if (event.type !== "hello" && !(event.type === "list_part" && left)) return ws.send(message);
@@ -191,7 +192,7 @@ async function ownGrid(page: Page): Promise<{ agents: Promise<Json[]>; jobs: Pro
         // A socket that opens again gets the first hello again, whole, so the page's lists stay the ones the test read.
         void lists.then(() => first.forEach((kept) => ws.send(kept)));
       }
-    });
+    }));
     ws.onMessage((message) => server.send(message));
   });
   return { agents: lists.then((held) => held.agents), jobs: lists.then((held) => held.jobs), send: (event) => socket!.send(JSON.stringify(event)), address: () => socket!.url() };

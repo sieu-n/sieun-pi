@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { bucketOf } from "../../web/src/lib/api/shared/hello-buckets.ts";
 import { tag } from "./helpers.ts";
+import { wholeHello } from "./whole-hello.ts";
 
 /**
  * An event that changes one row of the jobs or conversations list builds no Map of the whole list. Under a shot of his Mac's memory
@@ -43,8 +44,7 @@ test("100 job, conversation, times and status events into lists of 5,000 rows bu
   await page.routeWebSocket(/\/api\/live/, (ws) => {
     const server = ws.connectToServer();
     ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      const text = String(message);
+    server.onMessage(wholeHello(server, (text) => {
       const event = JSON.parse(text) as Json;
       if (event.type !== "hello") return ws.send(text);
       const hello = event as Hello;
@@ -53,7 +53,7 @@ test("100 job, conversation, times and status events into lists of 5,000 rows bu
       const jobs = padded(hello.jobs, hello.partial?.jobs, (n) => job(n, state.agent!));
       const conversations = padded(hello.conversations, hello.partial?.conversations, (n) => conversation(n, state.agent!));
       ws.send(JSON.stringify({ ...hello, jobs, conversations }));
-    });
+    }));
   });
 
   await page.addInitScript(() => {
