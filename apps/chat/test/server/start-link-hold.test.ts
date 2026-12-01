@@ -64,6 +64,23 @@ test("a box that last answered an hour ago reads away from the start", async () 
   assert.equal((await macLinkAfterStart(3_600_000)).state, "away");
 });
 
+test("a box presumed up that never says hello is saved away, so the next start reads it away", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "apps-chat-start-link-"));
+  try {
+    mkdirSync(join(dataDir, "relay"), { recursive: true });
+    writeFileSync(join(dataDir, "relay", "mac.json"), JSON.stringify({ feedAfter: 0, lastContactAt: Date.now() - 5_000 }));
+    const relay = new RelayHost({ box: "mac", url: await deadUrl(), token: "t", dataDir, redialWait: () => 50 });
+    assert.equal(relay.wasUpWithin(120_000), true);
+    relay.presumeUp(50);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await relay.close();
+    const next = new RelayHost({ box: "mac", url: await deadUrl(), token: "t", dataDir, redialWait: () => 50 });
+    assert.equal(next.wasUpWithin(120_000), false);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("a box the server before read away as it stopped reads away from the start since its last answer, though that was 40 s ago", async () => {
   const link = await macLinkAfterStart(40_000, true);
   assert.deepEqual({ state: link.state, since: link.since }, { state: "away", since: link.contact });

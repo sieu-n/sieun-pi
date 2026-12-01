@@ -261,6 +261,7 @@ export class RelayHost implements Host {
       if (!this.presumed) return;
       this.presumed = false;
       if (this.ready) return;
+      this.save({ away: true });
       for (const listener of this.listeners) {
         try {
           listener(this.state());
