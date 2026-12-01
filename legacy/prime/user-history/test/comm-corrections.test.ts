@@ -27,9 +27,17 @@ test("a comm thread's block holds every rule in force whose theme says it is abo
   assert.match(commLedgerPrompt(ledger).split("\n")[0]!, /^\[corrections\] The owner's corrections that bind your posts and hand-overs/);
 });
 
-test("a comm thread's block holds each of a job's rules but the work rules, with or without a post theme", () => {
+test("a comm thread's block holds each of a job's rules but the work rules and COMM_SKIPS, with or without a post theme", () => {
   const ledger: Ledger = { corrections: [...JOB_RULES].map(id => rule(id, `Rule ${id}.`, ["vendor"])) };
-  assert.deepEqual(ids(ledger), [...JOB_RULES].filter(id => !WORK_RULES.has(id)).sort());
+  assert.deepEqual(ids(ledger), [...JOB_RULES].filter(id => !WORK_RULES.has(id) && !COMM_SKIPS.has(id)).sort());
+});
+
+// d10 on 12-02: c50 and c257 repeat global rules 8 and 12, which a comm thread reads with both ids, and c261 is global rule 11, which
+// 940b71e6a took away from comm threads. A job still reads all three.
+test("a comm thread's block leaves out c50, c257 and c261, even with a post theme, and a job still reads them", () => {
+  const ledger: Ledger = { corrections: ["c50", "c257", "c261"].map(id => rule(id, `Rule ${id}.`, ["post"])).concat(rule("c62", "Never be the blocker.")) };
+  assert.deepEqual(ids(ledger), ["c62"]);
+  assert.deepEqual(jobLedgerPrompt(ledger).split("\n").slice(1).map(line => line.split(" ")[1]).sort(), ["c257", "c261", "c50", "c62"]);
 });
 
 // d10 on 12-02 read c20 (a wiki article by its own subagent), c31 (the model a spawn names) and c210 (how the wip 👀 was built) in vent's

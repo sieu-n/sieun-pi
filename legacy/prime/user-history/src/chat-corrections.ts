@@ -460,8 +460,10 @@ export const COMM_THEMES: ReadonlySet<string> = new Set(["post", "reply"]);
 /**
  * Rules with a `COMM_THEMES` word that a comm thread does not act on: c210 says how the wip 👀 was built (the prompt asks for it, the server
  * sets none), and comm role step 8 already tells the thread to put 👀 on and take it off. d10 found it in vent's comm block on 12-02.
+ * c50 and c257 repeat global rules 8 and 12, which a comm thread reads with both ids, and c261 is global rule 11, which a comm thread goes
+ * without since 940b71e6a (d10, 12-02: in 6,772 comm messages c50 was named 0 times and c257 3 times).
  */
-export const COMM_SKIPS: ReadonlySet<string> = new Set(["c210"]);
+export const COMM_SKIPS: ReadonlySet<string> = new Set(["c210", "c50", "c257", "c261"]);
 /**
  * Whether a comm thread's block holds the rule's line: one of a job's rules other than `WORK_RULES`, or a rule with a `COMM_THEMES` word,
  * and in both cases none of `COMM_SKIPS` by its own id or a merged one.

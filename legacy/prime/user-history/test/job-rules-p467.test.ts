@@ -31,10 +31,12 @@ test("a job's block prints c4 for a ledger that folded c270 into it", () => {
   assert.deepEqual(shown(commLedgerPrompt(ledger)), []);
 });
 
-test("a comm thread's block holds c257 and c261 with no post theme, and not c49 or the rules about work it hands on", () => {
-  const ledger: Ledger = { corrections: ["c49", "c257", "c261", "c230", "c193", "c103", "c4", "c37", "c79", "c61"].map(id => rule(id)) };
+// On 12-02 (d10) c257 and c261 left the comm block: global rule 12 gives a comm thread c257 with its id, and 940b71e6a took rule 11 (c261)
+// away from comm threads.
+test("a comm thread's block holds no c257, c261, c49 or rule about work it hands on", () => {
+  const ledger: Ledger = { corrections: ["c49", "c257", "c261", "c230", "c193", "c103", "c4", "c37", "c79", "c61", "c62"].map(id => rule(id)) };
   const block = commLedgerPrompt(ledger);
-  assert.deepEqual(shown(block), ["c257", "c261"]);
+  assert.deepEqual(shown(block), ["c62"]);
   assert.match(block.split("\n")[0]!, /c37: nothing goes out[^;]*; c79: never ask a vendor's support for help/);
 });
 
