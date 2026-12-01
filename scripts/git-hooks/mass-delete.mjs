@@ -63,20 +63,22 @@ export function checkCommit(cwd, commit) {
   return reason && refusal("pre-push", `commit ${commit.slice(0, 9)}`, reason, deleted);
 }
 
-/** pre-push: every commit the push sends that the remote lacks. Input lines are `<local ref> <local sha> <remote ref> <remote sha>`. */
-export function checkPush(cwd, remote, input) {
-  const problems = [];
+/** Every commit the push sends that the remote lacks. Input lines are `<local ref> <local sha> <remote ref> <remote sha>`. */
+export function pushedCommits(cwd, remote, input) {
+  const commits = [];
   for (const line of input.split("\n").filter(Boolean)) {
     const [, local, , remoteSha] = line.split(" ");
     if (ZERO.test(local)) continue;
     const known = !ZERO.test(remoteSha) && spawnSync("git", ["cat-file", "-e", `${remoteSha}^{commit}`], { cwd }).status === 0;
     const range = known ? [local, `^${remoteSha}`] : [local, "--not", `--remotes=${remote}`];
-    for (const commit of git(["rev-list", ...range], cwd).split("\n").filter(Boolean)) {
-      const problem = checkCommit(cwd, commit);
-      if (problem) problems.push(problem);
-    }
+    commits.push(...git(["rev-list", ...range], cwd).split("\n").filter(Boolean));
   }
-  return problems;
+  return commits;
+}
+
+/** pre-push: the delete check over every pushed commit. */
+export function checkPush(cwd, remote, input) {
+  return pushedCommits(cwd, remote, input).map((commit) => checkCommit(cwd, commit)).filter(Boolean);
 }
 
 function main([mode, arg]) {

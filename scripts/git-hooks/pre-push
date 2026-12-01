@@ -1,2 +1,2 @@
 #!/bin/sh
-exec node "$(dirname "$0")/mass-delete.mjs" pre-push "$1"
+exec node "$(dirname "$0")/push-checks.mjs" "$1"
