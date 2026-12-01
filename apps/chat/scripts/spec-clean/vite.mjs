@@ -1,6 +1,6 @@
 // Builds or serves a release folder's web client with the overlay's web/ files swapped in, writing only under the run's own folder.
 // node vite.mjs build <outDir> <cacheDir> | node vite.mjs serve <port> <cacheDir>, run from the release's apps/chat/web.
-import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { cssImports } from "./css-imports.mjs";
@@ -21,6 +21,14 @@ const swapped = new Map([...overlay.files].filter(([path]) => path.startsWith("w
 const clean = id => id.split("?")[0];
 const css = cssImports(swapped);
 /**
+ * The checkout's web folder, for a package the overlay's web/package.json adds: the release's node_modules lacks it until a release runs
+ * npm ci with the new lock, so a bare import of a package the release lacks resolves as if the checkout's web/src imported it.
+ */
+const checkoutWeb = process.env.SPEC_CLEAN_REPO ? join(process.env.SPEC_CLEAN_REPO, "apps/chat/web") : null;
+const packageOf = source => source.split("/").slice(0, source.startsWith("@") ? 2 : 1).join("/");
+const addedPackage = source => checkoutWeb && /^[@\w]/.test(source) && !source.includes(":")
+  && !existsSync(join(web, "node_modules", packageOf(source))) && existsSync(join(checkoutWeb, "node_modules", packageOf(source)));
+/**
  * Loads each swapped file from its source, resolves an import of a file the overlay adds that the release lacks, and points a CSS file's
  * @import of a swapped file at its source (css-imports.mjs).
  */
@@ -28,6 +36,7 @@ const overlayPlugin = {
   name: "spec-clean-overlay",
   enforce: "pre",
   resolveId(source, importer) {
+    if (addedPackage(source)) return this.resolve(source, join(checkoutWeb, "src/main.ts"), { skipSelf: true });
     const base = source.startsWith("/") ? source : source.startsWith(".") && importer ? resolve(clean(importer), "..", source) : null;
     if (!base) return null;
     return ["", ".ts", ".js", ".svelte", ".svelte.ts"].map(ext => base + ext).find(path => swapped.has(path)) ?? null;
@@ -44,7 +53,9 @@ const overlayPlugin = {
   },
 };
 
-const inline = { ...config, configFile: false, root: web, cacheDir, plugins: [overlayPlugin, ...(config.plugins ?? [])] };
+/** A worker bundle gets only `worker.plugins`, so without the overlay there a swapped worker file was built from the release's copy. */
+const worker = { ...config.worker, plugins: () => [overlayPlugin, ...(config.worker?.plugins?.() ?? [])] };
+const inline = { ...config, configFile: false, root: web, cacheDir, plugins: [overlayPlugin, ...(config.plugins ?? [])], worker };
 if (command === "build") {
   await build({ ...inline, logLevel: "warn", build: { ...config.build, outDir: target, emptyOutDir: true } });
   // vite copies web/public as it is and runs no plugin over it, so a swapped public file goes into the build by hand.
