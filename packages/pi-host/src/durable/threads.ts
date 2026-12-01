@@ -40,6 +40,7 @@ import { jobTitle } from "./job-title.ts";
 import { peekDoc } from "./doc-peek.ts";
 import { chunkScans } from "./chunked-scan.ts";
 import { LiveTasks } from "./pool-wait.ts";
+import { accountWaitIn, type AccountWait } from "./account-wait.ts";
 import { FirstEntries } from "./first-entry.ts";
 import { loopSlices, rlmChildName, testReach, type DurableRlm, type PiRootView, type RlmThread, type RootRow } from "./rlm.ts";
 import type { DurableRules } from "./rules.ts";
@@ -107,6 +108,8 @@ export interface ThreadInfo extends ThreadRow {
   status: ThreadStatus;
   /** "retrying since HH:MM: <error kind>" (KST) while a run of the open file has retried a transient error past 5 minutes (`retrying.ts`). */
   retrying?: string;
+  /** While the row reads sleeping because its own turn waits for a model account: since when, in ms (`account-wait.ts`). */
+  accountWaitSince?: number;
 }
 
 /** One `durable_threads` answer to a cursor: every row with `full`, else the rows that changed and the ids that left the list. */
@@ -315,6 +318,8 @@ export class DurableThreads {
    * not read yet. `statusOf` reads them as asleep.
    */
   private readonly onlyWaits = new Set<string>();
+  /** The last account wait read of each sleeping thread, which a failed read keeps. */
+  private readonly accountWaits = new Map<string, AccountWait>();
   private retrySeq = 0;
   /** This process's id in `listSince` cursors: the retrying flags live only in memory, so a cursor from another process reads every row. */
   private readonly boot = randomUUID();
@@ -413,7 +418,7 @@ export class DurableThreads {
   }
 
   list(options: { archived?: boolean } = {}): ThreadInfo[] {
-    return this.index.list(options).map(row => this.withRetry({ ...row, status: this.statusOf(row) }));
+    return this.index.list(options).map(row => this.shown(row));
   }
 
   /**
@@ -441,7 +446,7 @@ export class DurableThreads {
     const removed = changed.gone.filter(id => !rows.has(id));
     for (const row of [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt)) {
       if (options.archived !== undefined && row.archived !== options.archived) removed.push(row.id);
-      else threads.push(this.withRetry({ ...row, status: this.statusOf(row) }));
+      else threads.push(this.shown(row));
     }
     return { threads, removed, cursor: next, full: false };
   }
@@ -470,7 +475,7 @@ export class DurableThreads {
   info(id: string): ThreadInfo {
     const row = this.index.get(id);
     if (!row) throw new Error(`No durable thread ${id}`);
-    return this.withRetry({ ...row, status: this.statusOf(row) });
+    return this.shown(row);
   }
 
   /**
@@ -501,10 +506,23 @@ export class DurableThreads {
     for (const watcher of open.watchers) watcher.sink({ type: "status", status, ...(open.wake.at === undefined ? {} : { wakeAt: open.wake.at }) });
   }
 
-  /** The row with the retrying flag of its longest-retrying conversation, when one has retried past `RETRY_FLAG_MS`. */
-  private withRetry(info: ThreadInfo): ThreadInfo {
-    const text = this.retryingOf(info.id);
-    return text ? { ...info, retrying: text } : info;
+  /**
+   * The row as a list shows it: its status, the retrying flag of its longest-retrying conversation once one has retried past
+   * `RETRY_FLAG_MS`, and while it sleeps, its own turn's account wait read from its file.
+   */
+  private shown(row: ThreadRow): ThreadInfo {
+    const status = this.statusOf(row);
+    const text = this.retryingOf(row.id);
+    const wait = this.accountWaitOf(row.id, status);
+    return { ...row, status, ...(text ? { retrying: text } : {}), ...(wait ? { accountWaitSince: wait.since } : {}) };
+  }
+
+  private accountWaitOf(id: string, status: ThreadStatus): AccountWait | undefined {
+    const read = status === "sleeping" ? accountWaitIn(this.fileOf(id)) : null;
+    if (read === undefined) return this.accountWaits.get(id);
+    if (read) this.accountWaits.set(id, read);
+    else this.accountWaits.delete(id);
+    return read ?? undefined;
   }
 
   private retryingOf(id: string): string | undefined {
