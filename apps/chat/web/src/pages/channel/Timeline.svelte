@@ -377,20 +377,22 @@
     focusPost(list[list.indexOf(row) + by]);
   }
 
+  const menuOrDialogOpen = () => !!document.querySelector("[role=menu], dialog[open]");
+
   /**
    * Slack's message keys. Shift+Tab from this feed's composer focuses the post focused last, else the newest; Up and Down move between
    * posts; and a single key acts on the focused post, else the one under the pointer: E edit, R react, T thread, A save for later, M remind
    * me, U mark unread, Delete delete. MessageRow takes the `postkey` event and cancels it when the key did something.
    */
   function postKeys(e: KeyboardEvent) {
-    if (e.defaultPrevented || composing(e) || !scroller || document.querySelector("[role=menu], dialog[open]")) return;
+    if (e.defaultPrevented || composing(e) || !scroller) return;
     const target = e.target instanceof Element ? e.target : null;
     if (e.key === "Tab" && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
       const box = target?.closest("[data-testid=composer-input]");
       if (!box || !root?.parentElement?.contains(box)) return;
       const list = posts();
       const row = lastFocused && list.includes(lastFocused) ? lastFocused : list.at(-1);
-      if (!row) return;
+      if (!row || menuOrDialogOpen()) return;
       e.preventDefault();
       focusPost(row);
       return;
@@ -399,14 +401,14 @@
     const focusedRow = target?.closest<HTMLElement>(POSTS) ?? null;
     if (focusedRow && !scroller.contains(focusedRow)) return;
     if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-      if (!focusedRow || focusedRow !== target) return;
+      if (!focusedRow || focusedRow !== target || menuOrDialogOpen()) return;
       e.preventDefault();
       void stepFocus(focusedRow, e.key === "ArrowUp" ? -1 : 1);
       return;
     }
     if (e.repeat) return;
     const key = e.key === "Backspace" ? "Delete" : e.key.length === 1 ? e.key.toLowerCase() : e.key;
-    if (!POST_KEYS.has(key)) return;
+    if (!POST_KEYS.has(key) || menuOrDialogOpen()) return;
     // A post focused from the keyboard wins; after a click, the post under the pointer does, as the mouse has moved on.
     const keyed = focusedRow === target && focusedRow?.matches(":focus-visible") ? focusedRow : null;
     const row = keyed ?? scroller.querySelector<HTMLElement>(`${POSTS}:hover`) ?? focusedRow;

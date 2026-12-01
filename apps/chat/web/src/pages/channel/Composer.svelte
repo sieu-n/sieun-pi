@@ -120,6 +120,15 @@
   });
   /** The caret's last place in the box, so the emoji button inserts there while focus sits in the picker's search field. */
   let lastRange: Range | null = null;
+  /** Text typed into the node `formats` was read at has those formats, so its selectionchange skips activeFormats. */
+  let formatsAt: Node | null = null;
+  let typedInto: Node | null = null;
+
+  function caretText(): Text | null {
+    const selection = document.getSelection();
+    const node = selection?.isCollapsed && selection.rangeCount ? selection.getRangeAt(0).startContainer : null;
+    return node instanceof Text && box?.contains(node) ? node : null;
+  }
   let emojiOpen = $state(false);
   let emojiButton = $state<HTMLButtonElement>();
 
@@ -137,7 +146,10 @@
       if (document.activeElement !== box) return;
       saveCaret();
       updateQuery();
-      formats = activeFormats(box!);
+      const at = caretText();
+      if (!at || at !== typedInto || at !== formatsAt) formats = activeFormats(box!);
+      formatsAt = at;
+      typedInto = null;
     };
     document.addEventListener("selectionchange", onSelection);
     return () => document.removeEventListener("selectionchange", onSelection);
@@ -204,6 +216,7 @@
 
   /** Slack turns a whole `:name:` into its emoji as the closing colon is typed. */
   function oninput(e: Event) {
+    typedInto = e instanceof InputEvent && (e.inputType === "insertText" || e.inputType === "insertCompositionText") ? caretText() : null;
     if (box && e instanceof InputEvent && e.inputType === "insertText" && e.data === ":") {
       const before = textBeforeCaret(box)?.text ?? "";
       const name = closedEmojiName(before, before.length);
@@ -253,6 +266,7 @@
     applyFormat(box, kind);
     sync();
     formats = activeFormats(box);
+    formatsAt = null;
   }
 
   /** Runs after the dialog has closed, since the page behind an open modal dialog takes no focus or edit. */
