@@ -10,7 +10,7 @@ import { engineReports, snapshotTree } from '../scripts/wiki-health.mjs';
 // 2026-11-03: the pages left auto-sns-agent's git for ~/.pi/wiki/content, and the d4 precheck failed with "git archive exited 128:
 // pathspec 'apps/llm-wiki/content' did not match any files". wiki-health now measures a copy of the content root on disk, which no
 // git repo holds.
-test('the health snapshot copies the curated pages of a content root in no git repo, without sessions or big files', (t) => {
+test('the health snapshot copies the curated pages of a content root in no git repo, without sessions, agents/ or big files', (t) => {
 	const content = mkdtempSync(path.join(tmpdir(), 'wiki-health-content-'));
 	t.after(() => rmSync(content, { recursive: true, force: true }));
 	const put = (rel, text) => {
@@ -23,6 +23,7 @@ test('the health snapshot copies the curated pages of a content root in no git r
 	put('sessions/2026/11/03/0000-x/index.html', '<h1>log</h1>\n');
 	put('experiments/e/data/big.json', 'x'.repeat(1_100_000));
 	put('.wiki/wiki.db', 'db');
+	put('agents/old/jobs/2026/11/30/x/check_tmp/page.html', '<h1>job output</h1>\n');
 	put('apps/b.html', '<!--wiki {"title":"B","description":"d","kind":"reference","last_verified":"2026-11-01T00:00Z","source_refs":["apps/llm-wiki/content/apps/b-data/run.py","apps/llm-wiki/content/apps/b-data/.gitignore"]}-->\n<h1>B</h1>\n');
 	put('apps/b-data/run.py', 'x = 1\n');
 	put('apps/b-data/.gitignore', '*.csv\n');
@@ -31,7 +32,7 @@ test('the health snapshot copies the curated pages of a content root in no git r
 	const copy = path.join(root, 'apps/llm-wiki/content');
 	assert.ok(existsSync(path.join(copy, 'apps/a.html')));
 	assert.ok(existsSync(path.join(copy, 'index.html')));
-	for (const gone of ['sessions', 'apps/llm-wiki/content/sessions', 'experiments/e/data/big.json', '.wiki']) assert.ok(!existsSync(path.join(copy, gone)), gone);
+	for (const gone of ['sessions', 'apps/llm-wiki/content/sessions', 'experiments/e/data/big.json', '.wiki', 'agents']) assert.ok(!existsSync(path.join(copy, gone)), gone);
 	const repo = mkdtempSync(path.join(tmpdir(), 'wiki-health-repo-'));
 	t.after(() => rmSync(repo, { recursive: true, force: true }));
 	const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);

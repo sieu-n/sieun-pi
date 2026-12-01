@@ -39,5 +39,10 @@ test('a curated link into agents/ is dead only when the real agents mount lacks 
 	assert.deepEqual(lint.brokenLinks.map((f) => f.target).sort(), [LOG, DEEP, GONE].sort(), 'the snapshot report sees no agents/ mount');
 	const dead = deadLinksOf(lint.brokenLinks, (p) => p === 'projects/p.html', agents);
 	assert.deepEqual(dead.map((f) => f.target), [GONE]);
+	// The content root's own agents/ folder, which the snapshot leaves out, still holds old job logs the wiki serves.
+	const oldRoot = mkdtempSync(path.join(tmpdir(), 'wiki-health-old-agents-'));
+	t.after(() => rmSync(oldRoot, { recursive: true, force: true }));
+	put(oldRoot, GONE.slice('agents/'.length), '<h1>old log</h1>\n');
+	assert.deepEqual(deadLinksOf(lint.brokenLinks, (p) => p === 'projects/p.html', agents, oldRoot), []);
 	assert.deepEqual(lint.sessionLinks.map((f) => f.target), [DEEP]);
 });

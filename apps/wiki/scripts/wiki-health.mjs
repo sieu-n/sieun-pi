@@ -8,12 +8,12 @@
  * pages cite come from the wiki config (src/lib/wiki-config.mjs), so it runs from any directory.
  * The link rules live in the engine (wiki-lint.ts, wiki-stale.ts) and the writing rules in prose-lint.mjs;
  * this script runs those and adds metadata, views, duplicate candidates and log signals.
- * Every page rule reads a hard-linked snapshot of the content root on disk (snapshotTree), where the page API writes.
+ * Every page rule reads a snapshot of the content root on disk (snapshotTree), where the page API writes.
  * An input it could not read is named in `errors` and its facts are null.
  */
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants as osConstants, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { kstDayFolder, kstWallClock } from '../src/lib/kst.mjs';
@@ -322,19 +322,22 @@ function run(file, args, options) {
 }
 
 /**
- * A fixed view for the engine reports: every top folder and file of the content root `content` except `sessions/` and the
- * dot folders, hard-linked into a new folder under `content/.wiki` (the same file system, so no data is copied), and the
- * @code mirror docs at HEAD of `mirrorRepo` beside them. Session folders stay out, because no curated-page rule reads them
- * and the engine would index 93 GiB of them; a nested one, such as the `apps/llm-wiki/content/sessions/` that two writes with a
- * disk prefix made on 2026-10-18, is no curated page either. Until 2026-11 this unpacked the content as committed at HEAD of auto-sns-agent;
- * the pages left that repo, and the page API is the one writer, so the disk is the record.
+ * A fixed view for the engine reports: every top folder and file of the content root `content` except `sessions/`, `agents/` and
+ * the dot folders, copied into a new temp folder, and the @code mirror docs at HEAD of `mirrorRepo` beside them. Session folders
+ * stay out, because no curated-page rule reads them and the engine would index 93 GiB of them; a nested one, such as the
+ * `apps/llm-wiki/content/sessions/` that two writes with a disk prefix made on 2026-10-18, is no curated page either. agents/ stays
+ * out for the same reason (the engine lint skips it as archival), and deadLinksOf reads links into it on disk: on 2026-12-01 its
+ * 21,624 files under 1 MB held 7.6 of the snapshot's 7.8 GB, wiki page writers that ran this at once filled the /tmp tmpfs of
+ * us-metal02 to 78 GB by 15:38Z, and rsync hit "Disk quota exceeded". Until 2026-11 this unpacked the content as committed at HEAD of
+ * auto-sns-agent; the pages left that repo, and the page API is the one writer, so the disk is the record. The folder name carries
+ * the pid, so sweepSnapshots removes the folder of a run that a SIGKILL ended.
  */
 export function snapshotTree(content = CONTENT, mirrorRepo = wikiConfig().mirrorDir) {
-	const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'wiki-health-')));
+	const root = realpathSync(mkdtempSync(path.join(tmpdir(), `wiki-health-${process.pid}-`)));
 	try {
 		const into = path.join(root, SNAPSHOT_REL);
 		mkdirSync(into, { recursive: true });
-		run('rsync', ['-a', `--max-size=${SNAPSHOT_MAX_FILE}`, '--exclude=sessions/', '--exclude=/.*', `${content}/`, `${into}/`]);
+		run('rsync', ['-a', `--max-size=${SNAPSHOT_MAX_FILE}`, '--exclude=sessions/', '--exclude=/agents/', '--exclude=/.*', `${content}/`, `${into}/`]);
 		if (mirrorRepo) {
 			const git = (args) => run('git', args, { cwd: mirrorRepo });
 			const list = (buf) => String(buf).split('\0').filter(Boolean);
@@ -348,6 +351,30 @@ export function snapshotTree(content = CONTENT, mirrorRepo = wikiConfig().mirror
 		throw error;
 	}
 	return root;
+}
+
+/** A snapshot folder `wiki-health-<pid>-XXXXXX` or a prose-lint file `wiki-health-prose-<pid>.json`, by the pid of the run that made it. */
+const RUN_TEMP = /^wiki-health-(?:prose-)?(\d+)[-.]/;
+
+function alive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return error.code === 'EPERM';
+	}
+}
+
+/** Removes the temp files of wiki-health runs whose process is gone, such as one a SIGKILL ended, and returns their names. */
+export function sweepSnapshots(dir = tmpdir()) {
+	const swept = [];
+	for (const name of readdirSync(dir)) {
+		const pid = Number(RUN_TEMP.exec(name)?.[1]);
+		if (!pid || pid === process.pid || alive(pid)) continue;
+		rmSync(path.join(dir, name), { recursive: true, force: true });
+		swept.push(name);
+	}
+	return swept;
 }
 
 /**
@@ -858,13 +885,15 @@ export function engineReports(root, repo = REPO, rel = SNAPSHOT_REL) {
 
 /**
  * The broken links of the engine report that are dead links of curated pages. The report runs on the snapshot with no agents/
- * mount, so a link into agents/ is dead only when its target is missing from the real mount `agentsDir`; on 2026-11-21 a link
- * from projects/symphony-orchestration/adoption.html to a job log that answered 200 read as dead. Session folders stay out of
+ * mount, so a link into agents/ is dead only when its target is missing from the real mount `agentsDir` and from the agents/
+ * folder the content root still holds (`contentAgents`, which the snapshot leaves out); on 2026-11-21 a link from
+ * projects/symphony-orchestration/adoption.html to a job log that answered 200 read as dead. Session folders stay out of
  * the snapshot, and links into them are not counted here.
  */
-export function deadLinksOf(brokenLinks, isCuratedSource, agentsDir = wikiConfig().mounts.agents) {
+export function deadLinksOf(brokenLinks, isCuratedSource, agentsDir = wikiConfig().mounts.agents, contentAgents = path.join(CONTENT, 'agents')) {
 	const inAgents = (target) =>
-		Boolean(agentsDir) && target.startsWith('agents/') && existsSync(path.join(agentsDir, target.slice('agents/'.length)));
+		target.startsWith('agents/') &&
+		[agentsDir, contentAgents].some((dir) => Boolean(dir) && existsSync(path.join(dir, target.slice('agents/'.length))));
 	return brokenLinks.filter((f) => isCuratedSource(f.path) && !f.target.startsWith('sessions/') && !inAgents(f.target));
 }
 
@@ -953,11 +982,21 @@ function itemsFor(kind, rows, toItem) {
 
 async function main() {
 	const args = parseArgs(process.argv.slice(2));
-	const root = snapshotTree();
+	sweepSnapshots();
+	let root = null;
+	const drop = () => root && rmSync(root, { recursive: true, force: true });
+	// Without a listener Node exits at once on these and skips the finally. A listener runs only when no sync step holds the event
+	// loop, so a run that gets SIGTERM during the engine report still finishes it, then removes the snapshot.
+	for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'])
+		process.once(signal, () => {
+			drop();
+			process.exit(128 + osConstants.signals[signal]);
+		});
+	root = snapshotTree();
 	try {
 		process.stdout.write(`${JSON.stringify(await measure(args, root, SNAPSHOT_REL), null, 1)}\n`);
 	} finally {
-		rmSync(root, { recursive: true, force: true });
+		drop();
 	}
 }
 
@@ -1137,7 +1176,8 @@ async function measure(args, root, rel) {
 	};
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// The real path, because a run through a symlinked checkout, such as ~/Documents/Github/sieun-pi on us-metal02, printed nothing and exited 0.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
 	main().catch((error) => {
 		console.error(`wiki-health: ${error.stack ?? error.message}`);
 		process.exit(1);
