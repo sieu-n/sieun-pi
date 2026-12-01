@@ -10,7 +10,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { AgentSummary, BoardOp, BoardRow, BoardView, BoardWrite, ChatBoard, CheckInPatch, CheckInView, DutyAction, ForYouItem, PlanItem } from "../web/src/lib/api/types.ts";
-import { applyBoardOp, BOARD_PREFIX, emptyBoard, idsTop, needsGo, nextIds, parseBoard, parseBoardOps, stepGo } from "../web/src/lib/api/shared/chat-board.ts";
+import { applyBoardOp, BOARD_PREFIX, BoardError, dropHold, emptyBoard, idsTop, needsGo, nextIds, parseBoard, parseBoardOps, stepGo } from "../web/src/lib/api/shared/chat-board.ts";
 import { snoozed, waitingAsks } from "../web/src/lib/api/shared/snooze.ts";
 import { newestAskFirst } from "../web/src/lib/api/shared/board-lists.ts";
 import { boardDelta, boardKey, boardStep } from "../web/src/lib/api/shared/board-delta.ts";
@@ -361,6 +361,9 @@ export class Boards {
       board = { ...result.board, lastIds: { p: Math.max(given.p, top.p), t: Math.max(given.t, top.t) } };
       summaries.push(result.summary);
     }
+    // After the ops ran, so a refused op answers with its own reason first; nothing is stored yet.
+    const held = dropHold(before ?? emptyBoard(now), ops, actor);
+    if (held) throw new BoardError("held", held);
     // The write answers once it is stored on this server; pi-host gets it behind, in order (`putBoards`).
     const { put, kept } = this.keep(chat, board);
     this.changed(chat, board, this.remember(chat, board));

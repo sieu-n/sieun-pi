@@ -178,7 +178,11 @@ export interface OwnerTodo {
 }
 export interface ChatBoard { v: 2; rev: number; plan: PlanItem[]; todos: OwnerTodo[]; updatedAt: string;
   /** The highest plan and todo numbers the board has given (`idsTop`), so a removed item's id never goes to a new one. */
-  lastIds?: { p: number; t: number } }
+  lastIds?: { p: number; t: number };
+  /** The open asks the agent removed or checked off before the owner answered them, each with the why it sent (`dropHold`), from the last 14 days. */
+  dropped?: DroppedAsk[] }
+/** An ask of the agent's that it removed (`todo_remove`) or checked off (`todo_update` done) with no answer from the owner, and its why. */
+export interface DroppedAsk { id: string; text: string; how: "removed" | "checked"; why: string; at: string }
 export type BoardActor = "agent" | "owner";
 /** The gate fields a plan op can set: `go` only to "needed" (it never clears), `kind` and `requirements` (null clears them on plan_update). */
 type GateInput = { go?: "needed"; kind?: "build"; requirements?: Requirement[] };
@@ -191,8 +195,8 @@ export type BoardOp =
       waitFor?: string | null; go?: "needed"; kind?: "build" | null; requirements?: Requirement[] | null; target?: GoalTarget | null; duty?: string | null }
   | { op: "plan_remove"; id: string }
   | { op: "todo_add"; text: string; choices?: string[]; step?: string; links?: ArtifactLink[] }
-  | { op: "todo_update"; id: string; text?: string; done?: boolean; reply?: string | null; links?: ArtifactLink[]; choices?: string[] | null; remindAt?: string | null }
-  | { op: "todo_remove"; id: string };
+  | { op: "todo_update"; id: string; text?: string; done?: boolean; reply?: string | null; links?: ArtifactLink[]; choices?: string[] | null; remindAt?: string | null; why?: string }
+  | { op: "todo_remove"; id: string; why?: string };
 
 export interface ThreadSnapshot {
   kind: "live" | "saved";

@@ -29,7 +29,7 @@ test("stuck steps and gaps sum over agents, each listed with why", () => {
     { agent: { id: "ag_vent", name: "vent" }, steps: { open: 2, stuck: [{ id: "p9", text: "Rotate the key", status: "todo", job: "key rotation" }], gaps: [] } },
     { agent: { id: "ag_mcp", name: "mcp" }, steps: { open: 0, stuck: [], gaps: [] } },
   ]);
-  assert.deepEqual(out.counts, { open_steps_all: 5, stuck_steps_all: 2, goal_gaps_all: 1 });
+  assert.deepEqual(out.counts, { open_steps_all: 5, stuck_steps_all: 2, goal_gaps_all: 1, asks_dropped_unanswered_24h: 0 });
   assert.deepEqual(out.stuck, { label: "open steps nobody moves or holds for the owner", value: 2, target: "at most 0", color: "red" });
   assert.deepEqual(out.gaps, { label: "open goals short of their target with no live job", value: 1, target: "at most 0", color: "red" });
   assert.deepEqual(out.flagged.map(flag => [flag.kind, flag.sig]), [["stuck_step", "ag_seo/p143"], ["goal_gap", "ag_seo/p2"], ["stuck_step", "ag_vent/p9"]]);
@@ -37,6 +37,14 @@ test("stuck steps and gaps sum over agents, each listed with why", () => {
   assert.match(out.flagged[2]!.excerpt, /job key rotation not at work/);
   const none = agentBoards([]);
   assert.deepEqual([none.stuck, none.gaps].map(each => [each.value, each.color]), [["not measured", "amber"], ["not measured", "amber"]], "a run that read no agent measured nothing");
+});
+
+test("an ask an agent dropped unanswered in 24 h is counted and listed with its why, an older one is not", () => {
+  const ask = (id: string, at: number) => ({ id, text: "Which model should my jobs run on?", how: "removed" as const, why: "He picked Fable in the DM.", at: new Date(at).toISOString() });
+  const out = agentBoards([{ agent: { id: "ag_factory", name: "agent factory" }, steps: { open: 0, stuck: [], gaps: [] }, dropped: [ask("t13", NOW - 2 * HOUR), ask("t9", NOW - 2 * DAY)] }], NOW);
+  assert.equal(out.counts.asks_dropped_unanswered_24h, 1);
+  assert.deepEqual(out.flagged.map(flag => [flag.kind, flag.sig]), [["ask_dropped", "ag_factory/t13/dropped"]]);
+  assert.match(out.flagged[0]!.excerpt, /^agent factory removed t13 "Which model should my jobs run on\?" at 11-24 07:00 KST before the owner answered it, saying "He picked Fable in the DM\."$/);
 });
 
 /** A run of the new shape at `at`. */

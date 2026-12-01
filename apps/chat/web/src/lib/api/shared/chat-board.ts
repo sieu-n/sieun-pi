@@ -4,8 +4,8 @@ import { JARGON_HINT, jargonTerms } from "./reply-lint.ts";
 import { hasDoneLine, keepDoneLine, upkeepWords } from "./upkeep-title.ts";
 import { VENDOR_SUPPORT_ERROR, vendorSupportAsk } from "./vendor-support.ts";
 import { preApprovalText, releaseGo, type PreApproval } from "./release-go.ts";
-import { REQUIREMENT_STATUSES, type ArtifactLink, type BoardActor, type BoardOp, type ChatBoard, type GoalTarget, type OwnerTodo, type PlanItem, type PlanItemInput, type PlanStatus,
-  type Requirement, type RequirementStatus } from "./types.ts";
+import { REQUIREMENT_STATUSES, type ArtifactLink, type BoardActor, type BoardOp, type ChatBoard, type DroppedAsk, type GoalTarget, type OwnerTodo, type PlanItem, type PlanItemInput,
+  type PlanStatus, type Requirement, type RequirementStatus } from "./types.ts";
 
 /** The chat board reducer, shared by the `chat_board` tool (agent) and `POST api/threads/<id>/board` (owner). Pure and browser-safe. */
 
@@ -70,7 +70,7 @@ export function walkGoal(goal: PlanItem, visit: (item: PlanItem) => void): void 
   down(goal);
 }
 
-export type BoardErrorKind = "invalid" | "forbidden" | "unknown";
+export type BoardErrorKind = "invalid" | "forbidden" | "unknown" | "held";
 export class BoardError extends Error {
   // No parameter property: message-limit-check.ts loads this file through steer-wait.ts under plain node, which only strips types.
   readonly kind: BoardErrorKind;
@@ -552,9 +552,14 @@ export function parseBoardOp(value: unknown): BoardOp {
         if (typeof value.remindAt !== "string" || !Number.isFinite(Date.parse(value.remindAt))) invalid("remindAt must be an ISO time, such as 2026-11-23T00:00:00.000Z.");
         op.remindAt = new Date(value.remindAt).toISOString();
       }
+      const why = optStr(value.why, "why")?.trim(); if (why) op.why = why;
       return op;
     }
-    case "todo_remove": return { op: "todo_remove", id: id(value.id) };
+    case "todo_remove": {
+      const op: BoardOp = { op: "todo_remove", id: id(value.id) };
+      const why = optStr(value.why, "why")?.trim(); if (why) op.why = why;
+      return op;
+    }
     default: return invalid(`op must be one of ${BOARD_OP_NAMES.join(", ")}.`);
   }
 }
@@ -758,12 +763,15 @@ export function applyBoardOp(board: ChatBoard, op: BoardOp, actor: BoardActor, n
       else if (op.reply !== undefined && op.reply !== todo.reply) { next.reply = op.reply; next.answeredBy = "owner"; parts.push(parts.length ? `answered: ${op.reply}` : `answered ${label()}: ${op.reply}`); }
       if (op.remindAt === null) { delete next.remindAt; if (todo.remindAt) parts.push(`removed the reminder on ${label()}`); }
       else if (op.remindAt !== undefined && op.remindAt !== todo.remindAt) { next.remindAt = op.remindAt; parts.push(`set a reminder on ${label()} for ${op.remindAt}, so it leaves For you until then`); }
-      return done({ todos: board.todos.map(entry => entry.id === op.id ? next : entry) }, parts.length ? parts.join(" and ") : `left ${quote(todo.text)} as it was`,
+      const kept = actor === "agent" ? keptDrop(board, op, now) : null;
+      return done({ todos: board.todos.map(entry => entry.id === op.id ? next : entry), ...(kept ? { dropped: kept.dropped } : {}) },
+        (parts.length ? parts.join(" and ") : `left ${quote(todo.text)} as it was`) + (kept?.line ?? ""),
         actor === "agent" && (op.text !== undefined && op.text !== todo.text || op.links !== undefined || newChoices) ? todoFlags(next) : []);
     }
     case "todo_remove": {
       const todo = board.todos.find(entry => entry.id === op.id) ?? unknown("todo", op.id);
-      return done({ todos: board.todos.filter(entry => entry.id !== op.id) }, `removed the todo ${quote(todo.text)}`);
+      const kept = actor === "agent" ? keptDrop(board, op, now) : null;
+      return done({ todos: board.todos.filter(entry => entry.id !== op.id), ...(kept ? { dropped: kept.dropped } : {}) }, `removed the todo ${quote(todo.text)}${kept?.line ?? ""}`);
     }
   }
 }
@@ -854,6 +862,61 @@ export function releaseClosedAsks(before: ChatBoard, after: ChatBoard, chatId: s
 
 /** What the reducer says when the agent writes a todo's answer. */
 export const AGENT_REPLY_ERROR = "Only the owner answers a todo; the agent cannot write or clear an answer. Ask with a todo and let the owner answer it on the board.";
+
+/**
+ * Whether a todo is an ask of the agent's that the owner has not answered: the agent added it, it is not checked off and it has no reply. The
+ * owner answers on the board (a reply or a tapped choice) or checks it off, which is how chat-guard.ts `droppedTodos` reads "answered" too.
+ */
+export const unansweredAsk = (todo: OwnerTodo): boolean => todo.from === "agent" && !todo.done && !todo.reply?.trim();
+
+/** The unanswered ask (`unansweredAsk`) an op removes or checks off, with how; null for any other op or todo. */
+export function droppedAsk(board: ChatBoard, op: BoardOp): { todo: OwnerTodo; how: DroppedAsk["how"] } | null {
+  const how = op.op === "todo_remove" ? "removed" : op.op === "todo_update" && op.done === true ? "checked" : null;
+  const todo = how && "id" in op ? board.todos.find(entry => entry.id === op.id) : undefined;
+  return how && todo && unansweredAsk(todo) ? { todo, how } : null;
+}
+
+/** Whether two todo texts ask the same question in other words: they share at least 2 area words (`areaWords`) and half of the shorter text's. */
+export function sameAsk(a: string, b: string): boolean {
+  const left = areaWords(a), right = areaWords(b);
+  const shared = [...left].filter(word => right.has(word)).length;
+  return shared >= 2 && shared * 2 >= Math.min(left.size, right.size);
+}
+
+/** How long the board keeps a dropped ask (`ChatBoard.dropped`): d7's readings look back 14 days (scripts/duties/duty-health.ts `redAgain`). */
+export const DROPPED_KEEP_MS = 14 * 86_400_000;
+
+/**
+ * The hold on an agent's call that removes or checks off an open ask the owner has not answered (`droppedAsk`), or null. An op with a `why`
+ * goes through, and so does one whose call adds a todo that asks the same question (`sameAsk`), a reword. A soft hold (c98): the same op sent
+ * again with a one-sentence why is saved, and the board keeps the why in `dropped`, which d7 counts (scripts/duties/agent-boards.ts).
+ * On 12-01 agent factory removed its t13, which asked which model its jobs run on, because ledger rule c31 seemed to answer it, and the owner
+ * answered it later with no cost in front of him. The same rule as text in the board skill's references/owner.md kept the todo in 0 of 3
+ * fresh agents, none of which opened the file (~/work/skill-route-261201/rule-b/results.md).
+ */
+export function dropHold(board: ChatBoard, ops: readonly BoardOp[], actor: BoardActor): string | null {
+  if (actor !== "agent") return null;
+  const added = ops.flatMap(op => op.op === "todo_add" ? [op.text] : []);
+  const held = ops.flatMap(op => {
+    const drop = "why" in op && op.why ? null : droppedAsk(board, op);
+    return drop && !added.some(text => sameAsk(text, drop.todo.text)) ? [drop.todo] : [];
+  });
+  if (!held.length) return null;
+  const which = held.map(todo => `${todo.id} ${quote(todo.text)}`).join(" and ");
+  return `Held, and nothing in this call was saved: ${which} ${held.length === 1 ? "asks" : "ask"} the owner, and he has not answered. ` +
+    "An ask stays on For you until he answers it. To take it off anyway, send the same op again with a \"why\" of one sentence that says why he " +
+    "no longer needs to answer; the board saves it and keeps the why for the daily check. To reword an ask, add the new todo in the same call.";
+}
+
+/** The board's `dropped` list with the ask an agent's op drops with a why (`droppedAsk`), and the summary's note on it; null for any other op. */
+function keptDrop(board: ChatBoard, op: BoardOp, now: string): { dropped: DroppedAsk[]; line: string } | null {
+  const drop = droppedAsk(board, op);
+  const why = "why" in op ? op.why : undefined;
+  if (!drop || !why) return null;
+  const since = Date.parse(now) - DROPPED_KEEP_MS;
+  const dropped = [...(board.dropped ?? []).filter(entry => Date.parse(entry.at) >= since), { id: drop.todo.id, text: drop.todo.text, how: drop.how, why, at: now }];
+  return { dropped, line: `; it was open with no answer, so the board keeps the why ${quote(why)} for the daily check` };
+}
 
 /*
  * The owner's go and the requirements check (W50, frontend bro 10-09): a design the owner picked on the demo reached production as if it were
