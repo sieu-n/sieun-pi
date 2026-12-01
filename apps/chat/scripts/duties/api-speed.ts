@@ -592,9 +592,14 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
   if (typing.p90 !== undefined) metrics.typing_p90_ms = typing.p90;
   metrics.typing_keys = typing.keys;
   if (typing.slowFramesPerMin !== undefined) metrics.scroll_slow_frames_per_min = typing.slowFramesPerMin;
+  // A failed send of his reads first, red, in his words, and the wait moves into the headline's target text; the label stays, so the
+  // card's bars of past runs still find the headline by it (duty-view.ts lightRows).
+  const wait = light("slowest api p90", metrics.slowest_api_p90_ms, "<=", TARGETS.slowestMs, " ms");
+  const failedCount = metrics.failed_sends_24h;
+  const headline = failedCount > 0 ? { ...wait, value: `${failedCount} of your sends failed`, target: `${wait.target}; the wait reads ${wait.value}`, color: "red" as const } : wait;
   return {
     lights: [
-      light("slowest api p90", metrics.slowest_api_p90_ms, "<=", TARGETS.slowestMs, " ms"),
+      headline,
       light("thread open p90", metrics.thread_open_p90_ms, "<=", TARGETS.threadOpenMs, " ms"),
       light("⌘K search p90", metrics.search_p90_ms, "<=", TARGETS.searchMs, " ms"),
       light("his typing delay p90", metrics.typing_p90_ms, "<=", TARGETS.typingMs, " ms", typing.keys),

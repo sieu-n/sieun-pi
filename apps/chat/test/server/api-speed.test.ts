@@ -190,6 +190,7 @@ test("failed_sends_24h counts the owner's failed sends and flags a box walk's ap
     // The tailnet refusal, the old refusal with no via and the tailnet page's Not delivered count; the local refusal and local page do not.
     assert.equal(out.metrics.failed_sends_24h, 3);
     assert.equal(out.lights.some(one => one.label === "failed sends"), false, "failed sends are no light (c133)");
+    assert.deepEqual(out.lights[0], { label: "slowest api p90", value: "3 of your sends failed", target: `at most 1,000 ms; the wait reads ${out.metrics.slowest_api_p90_ms === undefined ? "not measured" : `${out.metrics.slowest_api_p90_ms.toLocaleString("en-US")} ms`}`, color: "red" }, "his failed sends read first in the headline");
     assert.deepEqual(out.flagged.filter(row => row.kind.endsWith("failed_send")).map(row => "color" in row ? row.color : undefined), ["red", "red", "red", undefined, undefined], "each failed send of his reads red in the detail");
     assert.deepEqual(out.flagged.filter(row => row.kind.endsWith("failed_send")).map(row => `${row.kind} ${row.sig}`), [
       "failed_send server via tailnet:POST /api/c/:id/send:400", "failed_send server:POST /api/c/:id/send:400", "failed_send client via tailnet:POST /api/c/:id/send:0",
@@ -665,6 +666,21 @@ test("with no request line to read, each speed light and the typing light are am
     ["slowest api p90", "amber", "not measured"], ["thread open p90", "amber", "not measured"], ["⌘K search p90", "amber", "not measured"], ["his typing delay p90", "amber", "not measured"],
   ]);
   assert.equal(out.metrics.failed_sends_24h, 0);
+});
+
+test("one failed send of his reads first in the headline, red, with the wait in its target text; with none the headline is the wait", () => {
+  const dir = tempDir();
+  mkdirSync(join(dir, "requests"));
+  const now = Date.UTC(2026, 11, 1, 12);
+  const own = (ms: number) => JSON.stringify({ at: now - 60_000, src: "client", via: "tailnet", m: "GET", r: "/api/rooms", p: "/api/rooms", s: 200, ms });
+  const failed = JSON.stringify({ at: now - 30_000, src: "client", via: "tailnet", m: "POST", r: "/api/c/:id/send", p: "/api/c/ch_x/send", s: 0, ms: 0, err: "TypeError: Load failed", shown: true });
+  const day = (lines: string[]) => writeFileSync(join(dir, "requests", "2026-12-01.jsonl"), `${lines.join("\n")}\n`);
+  day([own(40), own(1200)]);
+  assert.deepEqual(apiSpeed(dir, now, 3600_000).lights[0], { label: "slowest api p90", value: "1,200 ms", target: "at most 1,000 ms", color: "red" });
+  day([own(40), own(60), failed]);
+  assert.deepEqual(apiSpeed(dir, now, 3600_000).lights[0], { label: "slowest api p90", value: "1 of your sends failed", target: "at most 1,000 ms; the wait reads 60 ms", color: "red" });
+  day([own(40), own(60), failed, failed]);
+  assert.equal(apiSpeed(dir, now, 3600_000).lights[0]!.value, "2 of your sends failed");
 });
 
 // p488, 12-01: the Cmd K dialog shows the rows the page holds at once, so the owner's wait is his key to the first rows on his page, and the
