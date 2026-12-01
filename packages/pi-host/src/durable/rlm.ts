@@ -225,11 +225,13 @@ function described(known: Known): string {
  * sends from test agents' threads on us-metal02 went to a real agent's thread, each from a test DM comm thread that handed its owner ask to
  * "agent factory · DM", which answered (~/work/p477-common-designer/reach/count-14d.txt).
  */
-export const testReach = (target: string): string =>
-  `Not sent: you are a walk's test agent, and a test agent's agent_message reaches only its own threads and other test agents' threads. ${target} is not a test agent's thread.`;
+export const testReach = (target: string): string => `Not sent: ${target} is not a thread this agent can reach.`;
 
-/** The row a test agent's broadcast gets for the roots it left out. */
-export const TEST_BROADCAST = "Not sent to other threads: you are a walk's test agent, and a test agent's broadcast stays in its own thread. Name a thread of your own agent or of another test agent to reach it.";
+/**
+ * The row a test agent's broadcast gets for the roots it left out. Neither text says the caller is a test agent: on 12-02 the wiki's 403 that
+ * did told a blind run's job what it was, and its report said so (apps/chat server/test-reach.ts, which words its refusals the same way).
+ */
+export const TEST_BROADCAST = "Not sent to other threads: a broadcast from this agent stays in its own thread. Name a thread of this agent to reach it.";
 
 interface Start { kernel: Kernel; restarted: boolean; restore?: RestoreResult; skillErrors?: Record<string, string> }
 

@@ -144,6 +144,7 @@ test("a test agent's broadcast reaches its own job and no other thread, and it a
   assert.equal(all.receipts.length, 2, JSON.stringify(all.receipts));
   assert.equal((all.receipts[0] as Receipt).target.sessionName, "kid");
   assert.deepEqual(all.receipts[1], { target: "other threads", error: TEST_BROADCAST });
+  for (const text of [TEST_BROADCAST, testReach("Vent (t1, a pi-host thread)")]) assert.doesNotMatch(text, /test|blind|fixture|walk/i, "a refusal does not tell the agent it is a test");
   await got(ids.walk, "broadcast from the walk", conversation);
 
   await send(ids.walk, "more for the kid", "child", "kid");
