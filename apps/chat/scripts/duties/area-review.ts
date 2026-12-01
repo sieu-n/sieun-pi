@@ -55,7 +55,7 @@ import { liveTestsReview, runWebChecks, webCheckReview } from "./web-checks.ts";
 const DAY_MS = 86_400_000;
 
 interface Flag { kind: string; at?: number; sig?: string; excerpt: string; host?: string; answeredBy?: string | null }
-interface Correction { id: string; status?: string; rule: string; at?: string; chat?: { id?: string; name?: string } }
+interface Correction { id: string; status?: string; rule: string; at?: string; chat?: { id?: string; name?: string }; mergedFrom?: readonly { id: string }[] }
 interface AgentRow { id: string; slug: string; name: string; room?: string; workThread?: string; comm?: Record<string, string>; host?: string; takenOver?: readonly TakenOver[] }
 interface MemoryEntry { title?: string; content?: string; updated_at?: string }
 interface Post { author?: string; text?: string; at?: number; mentions?: string[]; id?: string; threadRoot?: string; answers?: string; testSend?: unknown }
@@ -66,19 +66,20 @@ export interface AreaReview { metrics: Record<string, number>; flagged: Flag[] }
  * One counts when its chat is one of the agent's threads (`threads`: work thread, comm threads and aliased jobs, whatever the agent was
  * called then), when its chat's name is the agent's name or a room form of it, or when the agent's record says it took the chat over
  * (`takenOver`): every correction of an ended chat, or the named ids of one that still lives. On 12-01 Crawler guy and the designer read 0,
- * since their 28 and 32 corrections sit under Crawler VP and frontend bro, the Prime chats they took over.
+ * since their 28 and 32 corrections sit under Crawler VP and frontend bro, the Prime chats they took over. A taken id the ledger merged into
+ * another correction (`mergedFrom`) brings that one along: the merge of 12-01 06:31Z moved 12 of their ids into corrections of other chats.
  */
 export function agentCorrections(ledger: readonly Correction[], agent: { name: string; threads?: readonly string[]; takenOver?: readonly TakenOver[] }): Correction[] {
   const prefix = `${agent.name} · `;
   const threads = new Set(agent.threads ?? []);
-  const taken = new Map((agent.takenOver ?? []).map(one => [one.chat, one.ids ? new Set(one.ids) : "all" as const]));
+  const wholeChats = new Set((agent.takenOver ?? []).filter(one => !one.ids).map(one => one.chat));
+  const takenIds = new Set((agent.takenOver ?? []).flatMap(one => one.ids ?? []));
   return ledger.filter(c => {
     if (c.status === "retired") return false;
     const { id, name } = c.chat ?? {};
-    if (id && threads.has(id)) return true;
+    if (id && (threads.has(id) || wholeChats.has(id))) return true;
     if (name && (name === agent.name || name.startsWith(prefix))) return true;
-    const took = id ? taken.get(id) : undefined;
-    return took === "all" || !!took?.has(c.id);
+    return [c.id, ...(c.mergedFrom ?? []).map(m => m.id)].some(one => takenIds.has(one));
   });
 }
 

@@ -121,7 +121,7 @@ test("runAreaReview counts the corrections of the agent's threads by id, its nam
   const dir = mkdtempSync(join(tmpdir(), "area-review-taken-"));
   const db = new DatabaseSync(join(dir, "chat.sqlite"));
   db.exec("CREATE TABLE agents_agents (id TEXT PRIMARY KEY, body TEXT); CREATE TABLE agents_aliases (thread TEXT PRIMARY KEY, ord INTEGER, agent, body TEXT); CREATE TABLE posts (room TEXT, ord INTEGER, body TEXT)");
-  const takenOver = [{ chat: "vp-chat" }, { chat: "bro-chat", ids: ["c4"] }];
+  const takenOver = [{ chat: "vp-chat" }, { chat: "bro-chat", ids: ["c4", "c40"] }];
   db.prepare("INSERT INTO agents_agents VALUES (?, ?)").run("ag_crawler-guy", JSON.stringify({
     id: "ag_crawler-guy", slug: "crawler-guy", name: "Crawler guy", room: "dm_crawler-guy", workThread: "work", comm: { "ch_1": "comm-1" }, takenOver,
   }));
@@ -137,12 +137,13 @@ test("runAreaReview counts the corrections of the agent's threads by id, its nam
     { id: "c6", rule: "of the ended chat", chat: chat("vp-chat", "Crawler VP") },
     { id: "c7", rule: "retired", status: "retired", chat: chat("vp-chat", "Crawler VP") },
     { id: "c8", rule: "another agent's", chat: chat("y", "vent") },
+    { id: "c9", rule: "took in a taken id when the ledger merged it", chat: chat("z", "another chat"), mergedFrom: [{ id: "c40" }] },
   ];
   writeFileSync(join(dir, "ledger.json"), JSON.stringify({ corrections: ledger }));
   mkdirSync(join(dir, "agents", "crawler-guy"), { recursive: true });
   const review = await runAreaReview({ agent: "ag_crawler-guy", db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "ledger.json"), box: "", ideal: join(dir, "no-ideal.json"), ownChecks: {} });
-  assert.equal(review.metrics.corrections_read, 5);
-  assert.deepEqual(review.flagged.filter(flag => flag.kind === "correction_unsaved").map(flag => flag.sig), ["c1", "c2", "c3", "c4", "c6"]);
+  assert.equal(review.metrics.corrections_read, 6);
+  assert.deepEqual(review.flagged.filter(flag => flag.kind === "correction_unsaved").map(flag => flag.sig), ["c1", "c2", "c3", "c4", "c6", "c9"]);
   assert.equal(agentCorrections(ledger, { name: "Crawler guy" }).length, 1, "with no threads and no takenOver only the name counts");
 });
 
