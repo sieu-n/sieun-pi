@@ -26,7 +26,6 @@
  */
 import { appendFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { waitForJobs } from "./blind-cleanup-wait.mjs";
 
 const { values } = parseArgs({ options: { rooms: { type: "string" }, cwd: { type: "string" }, task: { type: "string" }, question: { type: "string" }, host: { type: "string" }, out: { type: "string" }, server: { type: "string" } } });
 const server = values.server ?? "http://127.0.0.1:5184";
@@ -244,8 +243,6 @@ let lines;
 try {
   lines = await Promise.all(kinds.map(runRoom));
 } finally {
-  // Stopgap for the pi-host freeze of 12-01 (p494), to be removed once its fix is installed: no archive lands on a job under 60 s old.
-  await waitForJobs(server, [agent.id]);
   await call("PATCH", `/api/c/${agent.thread}`, { archived: true }).catch(e => console.error(`archive agent: ${e}`));
   for (const room of channels) await call("PATCH", `/api/rooms/${room}`, { archived: true }).catch(e => console.error(`archive room: ${e}`));
 }

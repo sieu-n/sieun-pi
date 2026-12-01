@@ -26,7 +26,6 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { DatabaseSync } from "node:sqlite";
-import { waitForJobs } from "./blind-cleanup-wait.mjs";
 
 const { values } = parseArgs({ options: { cwd: { type: "string" }, out: { type: "string" }, server: { type: "string" }, keep: { type: "boolean" } } });
 const server = values.server ?? "http://127.0.0.1:5184";
@@ -196,8 +195,6 @@ try {
 } finally {
   if (values.out) appendFileSync(values.out, `${JSON.stringify(line)}\n`);
   if (!values.keep) {
-    // Stopgap for the pi-host freeze of 12-01 (p494), to be removed once its fix is installed: no archive lands on a job under 60 s old.
-    await waitForJobs(server, [agent.id]);
     const left = await record().catch(() => undefined);
     if (left?.thread && !left.archived) await archive(`/api/c/${left.thread}`);
     await archive(`/api/rooms/${channel}`);

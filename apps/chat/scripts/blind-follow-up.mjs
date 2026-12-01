@@ -33,7 +33,6 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { DatabaseSync } from "node:sqlite";
-import { waitForJobs } from "./blind-cleanup-wait.mjs";
 import { FIRST_REPLY_S, grade, OPEN_ITEM } from "./blind-follow-up-checks.mjs";
 
 const { values } = parseArgs({ options: { cwd: { type: "string" }, host: { type: "string" }, out: { type: "string" }, server: { type: "string" }, "threads-dir": { type: "string" }, keep: { type: "boolean" }, set: { type: "string" }, "poll-ms": { type: "string" }, "tail-ms": { type: "string" } } });
@@ -321,8 +320,6 @@ try {
 } finally {
   if (values.out) appendFileSync(values.out, `${JSON.stringify(line)}\n`);
   if (!values.keep) {
-    // Stopgap for the pi-host freeze of 12-01 (p494), to be removed once its fix is installed: no archive lands on a job under 60 s old.
-    await waitForJobs(server, [agent.id]);
     const thread = (await record().catch(() => undefined))?.thread;
     if (thread) await call("PATCH", `/api/c/${thread}`, { archived: true }).catch(e => console.error(`archive agent: ${e}`));
     await call("PATCH", `/api/rooms/${room}`, { archived: true }).catch(e => console.error(`archive room: ${e}`));
