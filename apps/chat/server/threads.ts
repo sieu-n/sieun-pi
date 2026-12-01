@@ -163,6 +163,9 @@ export class Threads {
    * A watched job conversation's newest run start or end, with the count of list reads begun when it came: `heard` for a tree node. A read
    * that began before it brings an older tree. On 12-01 nine job rows in 952 s on live said working 215 to 342 ms after the job's idle
    * status event and stayed so 0.9 to 3.2 s, until the next read (~/work/p445-agents-reds/flips/after3-short-rows.txt).
+   * The event also changes the tree held here at once (`hearRun`): a list read reads many trees and yields before it sends its rows, and
+   * with only the read's own tree corrected, 6 job rows of one thread said working 14 to 538 ms after their idle status event on 12-01
+   * from 11:43Z, each for one read (after4-short-rows.txt).
    */
   private readonly heardRuns = new Map<ConversationId, { status: TreeNode["status"]; read: number }>();
   /** Each thread's last change sent to its host, which its next change waits for. */
@@ -586,6 +589,21 @@ export class Threads {
       out[at] = { ...node, status: heard.status };
     });
     return out;
+  }
+
+  /**
+   * Takes a watched job conversation's run start or end: an older list read's tree gives way to it (`heardNodes`), and the tree held now
+   * says it too, so rows built before the next read agree with the status event the page already has.
+   */
+  private hearRun(id: ConversationId, thread: string, conversation: number, status: TreeNode["status"]): void {
+    this.heardRuns.set(id, { status, read: this.listReadsBegun });
+    const tree = this.trees.get(thread);
+    const at = tree ? tree.nodes.findIndex(node => node.id === conversation) : -1;
+    if (!tree || at < 0 || tree.nodes[at]!.status === status) return;
+    const nodes = [...tree.nodes];
+    nodes[at] = { ...nodes[at]!, status };
+    this.trees.set(thread, { updatedAt: tree.updatedAt, nodes });
+    this.forget(new Set([thread]), []);
   }
 
   /** A listed thread's own run status (`statusOf`). */
@@ -1498,7 +1516,7 @@ export class Threads {
     for (const agentEvent of event.events as AgentEvent[]) {
       switch (agentEvent.type) {
         case "run_start":
-          if (live.conversation !== 1) this.heardRuns.set(id, { status: "running", read: this.listReadsBegun });
+          if (live.conversation !== 1) this.hearRun(id, live.thread, live.conversation, "running");
           if (!live.running) {
             live.running = true;
             changed = true;
@@ -1506,7 +1524,7 @@ export class Threads {
           }
           break;
         case "run_end":
-          if (live.conversation !== 1) this.heardRuns.set(id, { status: "idle", read: this.listReadsBegun });
+          if (live.conversation !== 1) this.hearRun(id, live.thread, live.conversation, "idle");
           live.running = false;
           live.runningTools.clear();
           changed = true;
