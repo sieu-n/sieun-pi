@@ -133,6 +133,25 @@ function inputText(entry: EntryRecord): string {
   return typeof content === "string" ? content : (content ?? []).flatMap(b => (b.type === "text" ? [b.text] : [])).join("\n");
 }
 
+/** pi-host's COLD_MS (cache-shape.ts): after this long with no request, `leanHistory` may leave a comm thread's earlier turns out. */
+export const HELD_MS = 65 * 60_000;
+
+/**
+ * The replies of a thread, before the post `reader` gets now, that it holds: those it wrote or got and that nobody edited since, while it
+ * got a post of the thread within HELD_MS. Its thread ran in that time, so its earlier turns are whole back to a post that came with
+ * the full thread so far. The root stays, since it holds the ask. From 11-30 16:00Z to 12-01 19:46Z, 425 of the 439 lines of 80 such
+ * blocks were posts their thread already had (~/work/p467-prompt-slop/rows/thread-block/measure.py).
+ */
+export function held(thread: readonly RoomPost[], rootId: string, reader: AgentId, now: number): Set<string> {
+  const got = (p: RoomPost): number | undefined => p.author === reader ? p.at : p.deliveries?.find(d => d.target === reader && d.state === "delivered")?.at;
+  const warm = thread.some(p => p.author !== reader && now - (got(p) ?? -Infinity) < HELD_MS);
+  if (!warm) return new Set();
+  return new Set(thread.filter(p => {
+    const at = got(p);
+    return p.id !== rootId && at !== undefined && !(p.editedAt !== undefined && p.editedAt > at);
+  }).map(p => p.id));
+}
+
 /** A Solo room's default name: the agenda's first line, cut at a word near 48 characters. */
 function nameFromAgenda(agenda: string): string {
   const line = agenda.trim().split("\n")[0]!.trim();
@@ -703,8 +722,8 @@ export class GroupRooms {
       const now = Date.now();
       const text = bundle
         ? this.bundleText(row, members, missed, record.host, now, record.id)
-        : delivery.waited ? agedPost(this.envelope(row, post, missed, record.id), post.at, record.host, now)
-        : delivery.late ? latePost(this.envelope(row, post, missed, record.id), post.at, roomLabel(row), now) : this.envelope(row, post, missed, record.id);
+        : delivery.waited ? agedPost(this.envelope(row, post, missed, record.id, now), post.at, record.host, now)
+        : delivery.late ? latePost(this.envelope(row, post, missed, record.id, now), post.at, roomLabel(row), now) : this.envelope(row, post, missed, record.id, now);
       const requestId = bundle?.requestId ?? delivery.requestId;
       const result = await this.deps.host.submit(thread, { text, ...(images.length ? { images } : {}), requestId, ...from });
       set(d => ({
@@ -744,7 +763,7 @@ export class GroupRooms {
    */
   private bundleText(row: GroupRoom, members: RoomPost[], missed: RoomPost[], box: string, now: number, reader: AgentId): string {
     return [`[${members.length} posts in ${roomLabel(row)} waited while ${box} was offline and go together in this one input, oldest first]`,
-      ...members.map((p, index) => `${agedPost(this.envelope(row, p, index === 0 ? missed : [], reader), p.at, box, now).replace(/^\[written /, `[${index + 1} of ${members.length}, written `)}`)].join("\n\n");
+      ...members.map((p, index) => `${agedPost(this.envelope(row, p, index === 0 ? missed : [], reader, now), p.at, box, now).replace(/^\[written /, `[${index + 1} of ${members.length}, written `)}`)].join("\n\n");
   }
 
   /**
@@ -805,10 +824,10 @@ export class GroupRooms {
   /**
    * The text a member reads: `[<label> · post <seq> from <author>[ (owner)] · hops <n>]`, a blank line and the post. A Solo room's label
    * carries its agenda and members; a channel root post adds the root posts its target missed, and a channel post or any thread reply adds a
-   * line that names its thread and up to five earlier posts of the thread. Each of those context lines ends with the post's reactions (reactions.ts `reactionsLine`) and the reader's own save
+   * line that names its thread and up to five earlier posts of the thread, less the replies `reader` holds (`held`). Each of those context lines ends with the post's reactions (reactions.ts `reactionsLine`) and the reader's own save
    * of it (later-agents.ts `laterLine`).
    */
-  envelope(row: GroupRoom, post: RoomPost, missed: RoomPost[] = [], reader?: AgentId): string {
+  envelope(row: GroupRoom, post: RoomPost, missed: RoomPost[] = [], reader?: AgentId, now = Date.now()): string {
     const author = this.deps.threads.principal(post.author);
     const label = row.kind === "channel"
       ? `#${row.name}`
@@ -835,7 +854,8 @@ export class GroupRooms {
       // The root and the last few posts: on 11-25 a long thread's lines lost its root post, which held the ask (fable auditor's findings).
       const all = this.store.postsOf(row.id).filter(p => (p.id === rootId || p.threadRoot === rootId) && p.seq < post.seq && p.deletedAt === undefined);
       const tail = all.slice(-CONTEXT_POSTS);
-      const thread = all[0]?.id === rootId && tail[0]?.id !== rootId ? [all[0], ...tail] : tail;
+      const holds = reader ? held(all, rootId, reader, now) : new Set<string>();
+      const thread = (all[0]?.id === rootId && tail[0]?.id !== rootId ? [all[0], ...tail] : tail).filter(p => !holds.has(p.id));
       if (thread.length) lines.push("", "(thread so far)", ...thread.map(context));
     }
     lines.push(...pinnedSection(this.store.postsOf(row.id), context));
