@@ -9,6 +9,7 @@
   import SidebarRow from "$lib/shell/SidebarRow.svelte";
   import SidebarSection from "$lib/shell/SidebarSection.svelte";
   import { folds } from "$lib/shell/folds.svelte";
+  import { whileShown } from "$lib/shell/NavPage.svelte";
   import { hrefFor, router } from "$lib/router.svelte";
   import { boardMenu, boards, needsYou } from "./boards.svelte";
   import { boardHref } from "./chips";
@@ -16,8 +17,9 @@
   boards.start();
 
   const open = $derived(router.route.page === "board" ? (router.route.rest[0] ?? null) : null);
+  const list = whileShown(() => boards.rows);
   /** A hidden board stays out of the list, except while it is the one open. */
-  const rows = $derived((boards.rows ?? []).filter(row => !row.hidden || row.chatId === open));
+  const rows = $derived((list.value ?? []).filter(row => !row.hidden || row.chatId === open));
   const sections = $derived([
     { id: "needs-you", label: "Needs you", rows: rows.filter(needsYou) },
     { id: "boards", label: "Boards", rows: rows.filter(row => !needsYou(row)) },
@@ -36,7 +38,7 @@
   {#each sections as section (section.id)}
     {@const key = `board:${section.id}`}
     {@const folded = folds.isFolded(key)}
-    {#if section.rows.length || (section.id === "boards" && boards.rows && !rows.length)}
+    {#if section.rows.length || (section.id === "boards" && list.value && !rows.length)}
       <SidebarSection
         id={section.id}
         label={section.label}

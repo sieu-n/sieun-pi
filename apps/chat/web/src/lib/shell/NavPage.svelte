@@ -1,7 +1,28 @@
 <script lang="ts" module>
+  import { getContext } from "svelte";
+
   /** Whether the sidebar a SidebarFrame draws is the one on the screen, for a sidebar the shell keeps mounted behind another. */
   export const NAV_PAGE = Symbol("nav-page");
   export type NavPageState = { readonly active: boolean };
+
+  /**
+   * `read()` while the sidebar that calls this is on the screen, and its last value while the shell keeps that sidebar hidden, so a hidden
+   * sidebar reads no store and changes no node. It reads again in the update that shows the sidebar, so the first frame back is current.
+   */
+  export function whileShown<T>(read: () => T): { readonly value: T } {
+    const page = getContext<NavPageState | undefined>(NAV_PAGE);
+    let last: { value: T } | undefined;
+    const value = $derived.by(() => {
+      if (last && page && !page.active) return last.value;
+      last = { value: read() };
+      return last.value;
+    });
+    return {
+      get value() {
+        return value;
+      },
+    };
+  }
 </script>
 
 <script lang="ts">

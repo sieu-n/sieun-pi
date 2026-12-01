@@ -5,6 +5,7 @@
   import SidebarFrame from "$lib/shell/SidebarFrame.svelte";
   import SidebarRow from "$lib/shell/SidebarRow.svelte";
   import SidebarSection from "$lib/shell/SidebarSection.svelte";
+  import { whileShown } from "$lib/shell/NavPage.svelte";
   import { folds } from "$lib/shell/folds.svelte";
   import { agentFromRoute, agentGroups, agentOfRoute, agentsFilterFromParams, dotOf } from "./agents-model";
   import { agentMenu } from "./agent-actions.svelte";
@@ -13,7 +14,7 @@
 
   /** The agent whose page is open, also while one of its jobs is open. */
   const selected = $derived(router.route.page === "agents" ? agentOfRoute(agentFromRoute(router.route.rest), jobs.list) : null);
-  const groups = $derived(agentGroups(agents.list));
+  const groups = whileShown(() => agentGroups(agents.list));
   const frame = $derived(!agents.ready ? "loading" : connection.connected ? "ready" : "offline");
   const onGrid = $derived(router.route.page === "agents" && !router.route.rest.length);
   const archivedView = $derived(onGrid && agentsFilterFromParams(router.route.params) === "archived");
@@ -40,7 +41,7 @@
   </div>
 
   {#if agents.ready}
-    {#each groups as group (group.id)}
+    {#each groups.value as group (group.id)}
       {@const key = `agents:${group.id}`}
       {@const folded = folds.isFolded(key)}
       <SidebarSection
