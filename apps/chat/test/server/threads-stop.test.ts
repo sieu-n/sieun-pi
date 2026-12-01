@@ -74,3 +74,34 @@ test("a burst of first-send scan saves writes the cache once, and a stop writes 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a start on a saved thread list builds its summaries under the boxes' links, so its first list read finds no box moved", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "first-links-"));
+  const events = new Proxy({}, { get: () => () => {} }) as ThreadEvents;
+  try {
+    const host = new FixtureHost();
+    const made = await host.create({ name: "kept" });
+    const store = new Store(dir);
+    store.saveCache("threads", { threads: [made], trees: [] });
+    const agentStore = new Proxy({ droppedThreads: new Set<string>(), droppedIds: new Set<string>() }, {
+      get: (target, name) => (name in target ? target[name as keyof typeof target] : () => undefined),
+    });
+    const records = new Proxy({ store: agentStore }, {
+      get: (target, name) => name === "store" ? target.store
+        : name === "list" ? () => [{ id: "ag_mac", host: "mac", workThread: "t-mac", room: "dm_mac", comm: {} }]
+        : name === "link" ? (box: string) => (box === "mac" ? { state: "away", since: 0 } : { state: "up", since: 0 })
+        : name === "dropUntitled" ? () => []
+        : name === "fileSpawned" ? async () => []
+        : () => undefined,
+    }) as unknown as Threads["agentRecords"];
+    const threads = new Threads(host, store, events, "test-box");
+    threads.agentRecords = records;
+    await threads.start(60_000);
+    await threads.poll();
+    assert.equal(threads.summaryWork.hosts, 0, "a box away at the start is no box gone away");
+    threads.stop();
+    await drained();
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

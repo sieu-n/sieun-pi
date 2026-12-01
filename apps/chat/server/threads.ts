@@ -254,6 +254,9 @@ export class Threads {
       this.trees.delete(id);
       this.listChanged = "threads";
     }
+    // The cached list's summaries are built under the boxes' links as they read now, so the first list read finds no link moved; built under
+    // no links, each start counted the boxes it saw as a box gone away or back and built every agent's summaries twice.
+    this.hostLinks = this.hostStates();
     if (this.list.size) this.sentAsListed();
     const first = this.poll();
     if (!this.list.size) await first;
