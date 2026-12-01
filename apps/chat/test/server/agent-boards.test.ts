@@ -10,9 +10,10 @@ import {
   wikiClutter,
   type Ask,
 } from "../../scripts/duties/agent-boards.ts";
-import { blindChecks, dutiesNotKept, dutyColors, lightReads, readPastProblems, readReturns, redAgain, replay, returnsOf, type PastProblem } from "../../scripts/duties/duty-health.ts";
+import { blindChecks, dutiesNotKept, dutyColors, lastCalls, lightReads, readPastProblems, readReturns, redAgain, replay, returnsOf, type PastProblem } from "../../scripts/duties/duty-health.ts";
 import type { DutyRow, DutyRun, DutySchedule, Light } from "../../web/src/lib/api/shared/duty.ts";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -588,6 +589,38 @@ test("a helper that failed in the newest run and a run its job left unanswered w
   assert.match(out.flagged[0]!.excerpt, /devops guy d1 "CI": its helper failed in the run of 11-24 08:00 KST: exit 1: TypeError: fetch failed/);
   assert.match(out.flagged[1]!.excerpt, /devops guy d17 "Vendor bills": its job Vendor bills duty 261122-090000 has not answered the run of 11-23 06:00 KST, 27 h ago, and the next run is due/);
   assert.deepEqual([dutiesNotKept([], NOW).light.value, dutiesNotKept([], NOW).light.color], ["not measured", "amber"]);
+});
+
+test("a job with a model call after its run started counts as unanswered only when no call came after the newest run that reached it and the next run is due", () => {
+  const at = NOW - HOUR;
+  const job = (id: string) => ({ id, name: `${id} duty 261129-063010` });
+  const calls: Record<string, number | null> = {
+    // agent factory's d2 job e39b76ee on 12-02: it worked after its last run and sent no report in 50 h.
+    "j-works": NOW - HOUR / 2,
+    // It worked after its start, then waited for a seat since the newest run reached it.
+    "j-waits": at - 2 * HOUR, "j-stalled": at - 2 * HOUR,
+    // fable auditor's d1 job on 12-02: only failed calls, which leave no usage row with output.
+    "j-never": null,
+  };
+  const reached = (id: string, nextAt: number): DutyRow => ({ ...duty(id, id, 0), nextAt, runs: [ran(at, { job: job(`j-${id}`), sent: true }), ran(at - 24 * HOUR, { job: job(`j-${id}`), sent: true }), ran(at - 49 * HOUR, { job: { ...job(`j-${id}`), submission: 11 } })] });
+  const rows = [reached("works", NOW - HOUR), reached("waits", NOW + HOUR), reached("stalled", NOW - HOUR), { ...duty("never", "never", 0), nextAt: NOW - HOUR, runs: [ran(at - 3 * HOUR, { job: { ...job("j-never"), submission: 11 } })] }];
+  const out = dutiesNotKept([{ agent: { id: "ag_agent-factory", name: "agent factory" }, duties: rows }], NOW, id => calls[id]);
+  assert.deepEqual(out.flagged.map(flag => flag.sig), ["ag_agent-factory/stalled/job/j-stalled", "ag_agent-factory/never/job/j-never"]);
+  assert.equal(out.counts.duty_runs_unanswered, 2);
+  const unread = dutiesNotKept([{ agent: { id: "ag_agent-factory", name: "agent factory" }, duties: rows }], NOW);
+  assert.equal(unread.counts.duty_runs_unanswered, 4, "with no call read, each job that sent no report and is due counts, as before");
+});
+
+test("lastCalls reads each job's newest model call with output from the index's usage rows, and null for an index it cannot read", () => {
+  const dir = mkdtempSync(join(tmpdir(), "last-calls-"));
+  const file = join(dir, "index.sqlite");
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE usage (thread TEXT, conversation INTEGER, entry_id INTEGER, model TEXT, at INTEGER, input INTEGER, output INTEGER)");
+  const add = db.prepare("INSERT INTO usage VALUES (?, 1, ?, 'm', ?, 1, ?)");
+  add.run("j1", 1, 100, 50); add.run("j1", 2, 300, 0); add.run("j1", 3, 200, 7); add.run("j2", 4, 400, 0);
+  db.close();
+  assert.deepEqual([...lastCalls(file, ["j1", "j2", "j3", "j1"])!], [["j1", 200], ["j2", null], ["j3", null]]);
+  assert.equal(lastCalls(join(dir, "none", "index.sqlite"), ["j1"]), null);
 });
 
 test("each agent's red and amber duties are listed in one item, red first, with how long each has shown that colour", () => {

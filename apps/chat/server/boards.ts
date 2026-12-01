@@ -861,13 +861,15 @@ export class Boards {
    */
   /**
    * Whether any conversation of a job's thread got a model answer at or after `since`: an assistant message or a tool result in its newest
-   * entries. A read that fails counts as a call, so the run sends its lights as before.
+   * entries. A failed call (stopReason "error") is no answer: on 12-02 fable auditor's d1 job held only pi-pool token errors from 00:41 KST
+   * and waited 3 h for an account slot, and its 03:41 run still went to it. A read that fails counts as a call, so the run sends its lights as
+   * before.
    */
   private async calledSince(job: string, since: number): Promise<boolean> {
     try {
       for (const node of await this.host.tree(job)) {
         const page = await this.host.entries(job, { conversation: node.id, limit: 20 });
-        if (page.entries.some(entry => entry.model?.some(m => (m.role === "assistant" || m.role === "toolResult") && (m.timestamp ?? 0) >= since))) return true;
+        if (page.entries.some(entry => entry.model?.some(m => (m.role === "toolResult" || (m.role === "assistant" && m.stopReason !== "error")) && (m.timestamp ?? 0) >= since))) return true;
       }
       return false;
     } catch (error) {

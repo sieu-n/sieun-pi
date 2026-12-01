@@ -16,6 +16,7 @@
  */
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { worst, type DutyRow, type DutyRun, type Light } from "../../web/src/lib/api/shared/duty.ts";
 import type { Flag } from "./agent-boards.ts";
 import { light } from "./light.ts";
@@ -200,9 +201,13 @@ export function redAgain(reads: readonly AgentDuties[], sorted: SortedReturns = 
  * - run_unanswered: the newest run that started a job has no answer from it (its job is not `reported`), and the next run is due: a later
  *   run came, or `nextAt` passed. The job's status does not matter. Until 12-01 this counted only a job that read working over a day, and 15
  *   of 16 Fable duty jobs that had left a run unanswered for 22 to 26 h read sleeping, so the light stayed green (p483).
+ *   A job that sends no report but made a model call after its run started works on it, so `lastCall` (the job's newest model call with
+ *   output) moves the test to the newest run that reached the job: it counts only when no call came after that run and the run after it is
+ *   due. On 12-02 agent factory's d2 job e39b76ee read unanswered for 50 h while it closed steps and fixed specs every night. A job with no
+ *   call since its start, or a `lastCall` that could not be read (undefined), keeps the test above.
  * They are agent factory's to fix in the shared duty code or text, and put no agent off the pattern.
  */
-export function dutiesNotKept(reads: readonly AgentDuties[], now = Date.now()): Reading {
+export function dutiesNotKept(reads: readonly AgentDuties[], now = Date.now(), lastCall: (job: string) => number | null | undefined = () => undefined): Reading {
   const flagged: Flag[] = [];
   let failed = 0;
   let unanswered = 0;
@@ -218,7 +223,10 @@ export function dutiesNotKept(reads: readonly AgentDuties[], now = Date.now()): 
         flagged.push({ kind: "helper_failed", sig: `${agent.id}/${row.duty.id}/helper`, excerpt: `${about}: its helper failed in the run of ${kst(newest.at)} KST: ${squash(newest.error).slice(0, 200)}` });
       }
       const start = row.runs.find(run => run.job && !run.sent);
-      const due = start && (start !== newest || (row.nextAt !== null && row.nextAt <= now));
+      const called = start?.job ? lastCall(start.job.id) : undefined;
+      // The newest run that reached the start's job, by its start or by a send of its lights.
+      const judged = start?.job && typeof called === "number" && called >= start.at ? row.runs.find(run => run.job?.id === start.job!.id) ?? start : start;
+      const due = judged && (judged !== newest || (row.nextAt !== null && row.nextAt <= now)) && !(typeof called === "number" && called >= judged.at);
       if (start?.job && due && !start.job.reported) {
         unanswered += 1;
         flagged.push({ kind: "run_unanswered", sig: `${agent.id}/${row.duty.id}/job/${start.job.id}`, excerpt: `${about}: its job ${start.job.name} has not answered the run of ${kst(start.at)} KST, ${Math.round((now - start.at) / 3_600_000)} h ago, and the next run is due` });
@@ -230,6 +238,25 @@ export function dutiesNotKept(reads: readonly AgentDuties[], now = Date.now()): 
     counts: { helpers_failed: failed, duty_runs_unanswered: unanswered, duties_with_a_run: duties },
     flagged,
   };
+}
+
+/**
+ * Each job's newest model call with output, from the usage rows of pi-host's index (packages/pi-host/src/durable/index-db.ts), over every
+ * conversation of its thread, subagents included; a job with none maps to null. A failed call writes a row with 0 output, so it is left
+ * out. Null when the index cannot be read, so `dutiesNotKept` keeps its test by reports alone.
+ */
+export function lastCalls(indexFile: string, jobs: readonly string[]): Map<string, number | null> | null {
+  try {
+    const db = new DatabaseSync(indexFile, { readOnly: true });
+    try {
+      const newest = db.prepare("SELECT max(at) AS at FROM usage WHERE thread = ? AND output > 0");
+      return new Map([...new Set(jobs)].map(job => [job, (newest.get(job) as { at: number | null } | undefined)?.at ?? null] as const));
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
 }
 
 /**

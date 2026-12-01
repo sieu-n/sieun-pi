@@ -45,8 +45,8 @@
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { CARD_LIGHTS, gapMs, type DutyRow, type Light } from "../../web/src/lib/api/shared/duty.ts";
-import { agentHomes, homeReads } from "./agent-homes.ts";
-import { blindChecks, dutiesNotKept, dutyColors, kst, readPastProblems, readReturns, redAgain, replay, type Reading } from "./duty-health.ts";
+import { agentHomes, homeReads, INDEX_FILE } from "./agent-homes.ts";
+import { blindChecks, dutiesNotKept, dutyColors, kst, lastCalls, readPastProblems, readReturns, redAgain, replay, type Reading } from "./duty-health.ts";
 import { light } from "./light.ts";
 import { isMain } from "./main-module.ts";
 import { realAgents } from "./real-agents.ts";
@@ -637,7 +637,8 @@ if (isMain(import.meta.url)) {
     if (strayPast.length) throw new Error(`${pastFile} names ${strayPast.map(problem => `"${problem.agent}" (${problem.id})`).join(", ")}, which is no agent: use an id or name from GET /api/agents`);
     const blind = blindChecks(await Promise.all(past.map(async problem => ({ ...problem, replayed: await replay(problem.replay, dirname(pastFile)) }))), agents);
     const again = redAgain(reads, readReturns(returnsFile), now);
-    const kept = dutiesNotKept(reads, now);
+    const calls = lastCalls(INDEX_FILE, reads.flatMap(read => read.duties.flatMap(row => row.runs.flatMap(run => run.job ? [run.job.id] : []))));
+    const kept = dutiesNotKept(reads, now, job => calls ? calls.get(job) ?? null : undefined);
     const colors = dutyColors(reads);
     const homes = agentHomes(await homeReads({ server, agents, now }));
     const stateFile = process.env.STATE_FILE;

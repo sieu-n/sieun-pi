@@ -34,6 +34,10 @@ const stopped: number[] = [];
 const answer = (job: string, at: number): void => {
   host().append(host().threadsById.get(job)!, 1, { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "working" }], timestamp: at }] });
 };
+/** A failed model call in a job's root conversation at `at`, as pi-pool's token errors leave while the job waits for an account slot. */
+const failed = (job: string, at: number): void => {
+  host().append(host().threadsById.get(job)!, 1, { kind: "pi.assistant", model: [{ role: "assistant", content: [], stopReason: "error", errorMessage: "pi-pool: the token hook gave no token (lock_wait_timeout)", timestamp: at }] });
+};
 const jobsOf = (duty: string): string[] => [...host().threadsById.values()].filter(thread => thread.row.name.startsWith(`Duty ${duty} duty `)).map(thread => thread.row.id);
 
 const RED: Light = { label: "slowest api p90 ms", value: 1305, target: "at most 1000", color: "red" };
@@ -55,6 +59,8 @@ before(async () => {
   // d8's last job has sat since its run with no model turn, as agent factory's Fable duty jobs did from 11-29 to 12-01, with a sub-job that waits too.
   const stuck = host().addThread({ id: "job-stuck", name: "Duty d8 job", status: "running", createdAt: now - 3 * HOUR });
   answer("job-stuck", now - 2 * HOUR);
+  // Its only entry after the run is a failed call, which is no turn (fable auditor's d1 job on 12-02).
+  failed("job-stuck", now - HOUR / 2);
   stuck.running.set(1, { stop: () => stopped.push(1) });
   const child = host().addChild(stuck, 1, "a sub-job", now - 2 * HOUR, "running");
   stuck.running.set(child.id, { stop: () => stopped.push(child.id) });
