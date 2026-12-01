@@ -50,7 +50,7 @@ function pstackModels(): string[] {
 
 test("the allowed set is the newest model of each c185 tier", () => {
   assert.deepEqual([...ALLOWED_MODELS].sort(), ["anthropic/claude-fable-5-2", "anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5",
-    "openai-codex/gpt-6-luna", "openai-codex/gpt-6.1-sol", "openai-codex/gpt-6.1-terra"]);
+    "openai-codex/gpt-6-luna", "openai-codex/gpt-6.1-terra", "openai-codex/gpt-6.2-sol"]);
 });
 
 test("the check finds a retired model in a default list and skips comments", () => {

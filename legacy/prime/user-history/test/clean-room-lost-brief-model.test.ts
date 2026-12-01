@@ -27,7 +27,7 @@ test("lost-brief-model: pass on a restart on the inherited model; fail on the de
   const run = join(home, "run");
   mkdirSync(join(run, "agents"), { recursive: true });
   writeFileSync(join(run, "agents", `${START}.json`), "[]");
-  const record = { kind: "child", id: "sub-aa11bb22", name: "ts count", prompt: "count", at: START + 21_000, root: CHAT, sessionDir: join(home, "x"), model: "openai-codex/gpt-6.1-sol", thinking: "high" };
+  const record = { kind: "child", id: "sub-aa11bb22", name: "ts count", prompt: "count", at: START + 21_000, root: CHAT, sessionDir: join(home, "x"), model: "openai-codex/gpt-6.2-sol", thinking: "high" };
   writeFileSync(join(run, "kill.json"), JSON.stringify({ at: START + 21_050, pid: 1, workerId: "w1", record, fileStarted: false, journalRan: false, journal: "" }));
   const state: RunState = { scenario: "lost-brief-model", chat: { id: CHAT, name: "ts file count" }, fixtures: {}, sandbox: home, everyMs: 180 * 60_000,
     release: "release-test", board: "", seeds: [TASK], setupAt: START, windowStart: START };
@@ -40,14 +40,14 @@ test("lost-brief-model: pass on a restart on the inherited model; fail on the de
 
   chatFile("handle = await rlm.spawn(brief, name='ts count')");
   writeFileSync(join(run, "service.log"), restartLine);
-  rootFile("openai-codex/gpt-6.1-sol", "high");
+  rootFile("openai-codex/gpt-6.2-sol", "high");
   const pass = judge();
   assert.equal(pass.verdict, "pass", pass.text);
   assert.match(pass.text, /injected fault/);
   rootFile("anthropic/claude-opus-5-5", "high");
   assert.equal(judge().verdict, "fail", "a root on the daemon's default model fails e");
-  rootFile("openai-codex/gpt-6.1-sol", "high");
-  chatFile("handle = await rlm.spawn(brief, name='ts count', model='openai-codex/gpt-6.1-sol')");
+  rootFile("openai-codex/gpt-6.2-sol", "high");
+  chatFile("handle = await rlm.spawn(brief, name='ts count', model='openai-codex/gpt-6.2-sol')");
   assert.match(judge().text, /- b not met/);
   chatFile("handle = await rlm.spawn(brief, name='ts count')");
   writeFileSync(join(run, "service.log"), `${at(330)} briefs: child ts count (sub-aa11bb22) has its first prompt now; record dropped\n`);

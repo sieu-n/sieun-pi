@@ -11,10 +11,10 @@ import { readSessionFile, type RunState, type Scenario, type Verdict } from "./s
  * model the daemon resolved and the chat's thinking level, and the keeper's restart (chat-backend.ts, dutyJobs.start with recordModel) passes
  * them; before it such a record held none and the restart ran on the daemon's default. The path is reached by an injected fault:
  * `clean-room.ts kill-worker`, started before setup, SIGKILLs the chat's own worker the moment the chat's first spawn record appears, as the
- * lost-brief scenario does. The chat runs on openai-codex/gpt-6.1-sol at high and spawns its job with no model or thinking. The criteria live in
+ * lost-brief scenario does. The chat runs on openai-codex/gpt-6.2-sol at high and spawns its job with no model or thinking. The criteria live in
  * the run folder's criteria.md.
  */
-export const MODEL = { provider: "openai-codex", modelId: "gpt-6.1-sol", thinkingLevel: "high" };
+export const MODEL = { provider: "openai-codex", modelId: "gpt-6.2-sol", thinkingLevel: "high" };
 export const TASK = "have one job count the .ts files under legacy/prime/user-history/src of ~/src/sieun-pi and tell me how many there are. " +
   "start it with rlm.spawn and pass no model and no thinking, so it runs on what it inherits from you";
 const HOME = homedir();

@@ -122,7 +122,7 @@
    "inherit-parent",
    "anthropic/claude-opus-5-5",
    "anthropic/claude-fable-5-2",
-   "openai-codex/gpt-6.1-sol"
+   "openai-codex/gpt-6.2-sol"
   ],
   "recommended": {
    "frontend": [
@@ -138,7 +138,10 @@
   },
   "reachability_2026-11-13": {
    "anthropic/claude-opus-5-5 thinking high": "MODEL_OK"
+  },
+  "reachability_2026-12-01": {
+   "openai-codex/gpt-6.2-sol thinking low": "MODEL_OK: the pool's Codex account sieunpark77@gmail.com answered 200 and lists gpt-6.2-sol; gpt-6.2-terra answers 400 model_not_in_accessible_catalog, so gpt-6.1-terra stays the newest terra."
   }
  },
- "updated_at": "2026-11-13"
+ "updated_at": "2026-12-01"
 }

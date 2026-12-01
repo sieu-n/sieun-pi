@@ -16,7 +16,7 @@
 
 	// ENRICH_VISUAL_MODEL in apps/crawler-v3/src/settings.py first; the crawler's release gate (enrichment/client.py
 	// RELEASE_MODELS) refuses every model but the newest of each tier.
-	const MODELS = ['gpt-6-luna', 'gpt-6.1-sol', 'gpt-6.1-terra'];
+	const MODELS = ['gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.1-terra'];
 
 	let username = $state('essenherb');
 	let model = $state(MODELS[0]);
