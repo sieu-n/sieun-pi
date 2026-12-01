@@ -557,8 +557,9 @@ export default async function run(ctx) {
         const result = { engine: version, page: pageAge, load, arm: name || undefined, client: client ?? undefined, busyFrames: busy.length, loadBefore: loadAvg(), started: new Date().toISOString() };
         results.push(result);
         try {
-          // A busy load runs rounds back to back for the recording's minutes; quiet runs 2 rounds and worst 1, after its own bursts.
-          const rounds = load === "busy" ? Math.max(1, Math.floor((busyMinutes * 60) / 38)) : load === "quiet" ? 2 : 1;
+          // A busy load runs rounds back to back for the recording's minutes; quiet runs 2 rounds (6 in an -ab run, so each arm gets as
+          // many quiet rounds as busy ones to count) and worst 1, after its own bursts.
+          const rounds = load === "busy" ? Math.max(1, Math.floor((busyMinutes * 60) / 38)) : load === "quiet" ? (ab ? 6 : 2) : 1;
           result.serverWebAtStart = await web();
           result.rounds = await measureLoad(page, load, {
             busy, jobs, rounds, cdp, traceFile,
