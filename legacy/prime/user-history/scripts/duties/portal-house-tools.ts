@@ -30,8 +30,10 @@ export const REFUSAL_STATUSES = [401, 402, 403, 409, 429] as const;
  * is paused (the crawler's sender_paused, which the portal answers as account_paused) or the person has not accepted the first message
  * (recipient_request_pending, answered as recipient_pending), and d3's daily probe meets both and moves on to the next recipient.
  * scrape_blocked is the platform blocking one read, which the crawler logs with the platform's own status, such as Instagram's 403.
+ * timeline_hidden is a page whose posts the platform hides from logged-out readers, and login_required is a platform's login wall on one
+ * read: on 12-01 2 Facebook profile_reels reads under org_virev_websearch got 403 timeline_hidden and d1 read 1 failing check for 24 h.
  */
-export const PLATFORM_ANSWERS = ["sender_paused", "account_paused", "recipient_request_pending", "recipient_pending", "scrape_blocked"] as const;
+export const PLATFORM_ANSWERS = ["sender_paused", "account_paused", "recipient_request_pending", "recipient_pending", "scrape_blocked", "timeline_hidden", "login_required"] as const;
 /** Vent's per-workspace crawl switch answers 503 with this code (apps/api-portal crawl-paused.ts), the 11-22 to 11-25 refusal. */
 export const CRAWL_PAUSED = "crawl_paused";
 const CLICKHOUSE = "estate_ch_prod";
