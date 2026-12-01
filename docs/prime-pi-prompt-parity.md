@@ -1,6 +1,7 @@
 # Prime and pi prompt parity
 
-A pi thread now gets the system prompt of a Prime browser chat, built by Prime's own code from the same files.
+A pi thread's system prompt is built by Prime's own code from the same files a Prime browser chat reads.
+Since 2026-11-30 it is no longer the same text: pi-host cuts it per kind of thread, so a comm thread, a work thread and a job each read their own brief, skills list and corrections block (the section table below names each difference).
 Before this change a pi thread's whole system prompt was Prime's three-line preamble (268 bytes) and its tool list.
 A Prime chat's system prompt is about 51 KB, and Prime sends about 75 KB more as messages: the repo's `.claude/rules`, the harness digest and the corrections block.
 
