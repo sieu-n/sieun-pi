@@ -144,6 +144,10 @@
     <p class="snoozed t-caption" data-snoozed>Snoozed until {whenLabel(remindAt)}</p>
   {/if}
 
+  {#if ask.withdrawn && !ask.done}
+    <p class="snoozed t-caption" data-withdrawn>The chat withdrew this ask. {ask.withdrawn.why}</p>
+  {/if}
+
   {#if replying}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="reply-box" onkeydown={replyKey}>

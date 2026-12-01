@@ -496,6 +496,12 @@ export class App {
     });
     this.later.onChange(({ item, removed }) => this.agentLater.syncWake(item, removed));
     this.boards.wakeHooks = { expand: text => this.agentLater.expand(text), delivered: text => this.agentLater.delivered(text) };
+    // An agent's board op that takes an open ask off names the owner's answer by a message id that read_post takes, in any room it reads.
+    this.boards.ownerPost = (thread, message) => {
+      const { room, post } = this.agentMessage(thread, message, "chat_board", true);
+      if (post.author !== "owner") throw new ReactionError(400, `${room}/p${post.seq} is not the owner's post; "answered" names his post or DM that answered the ask.`);
+      return `${room}/p${post.seq}`;
+    };
     if (routing) {
       // A check wake of a thread on another box runs its check there.
       this.boards.checkOn = thread => {

@@ -175,14 +175,15 @@ export interface OwnerTodo {
   links?: ArtifactLink[];
   /** The owner's Remind me on it, an ISO time: For you hides the open todo until then (`snoozed`) and lists it again after. */
   remindAt?: string;
+  /**
+   * The agent took this ask back before he answered it (chat-board.ts `withdraws`): its one-sentence why and when (ISO). The ask stays open on For
+   * you with the why under it until he answers, dismisses or removes it, which clears this.
+   */
+  withdrawn?: { why: string; at: string };
 }
 export interface ChatBoard { v: 2; rev: number; plan: PlanItem[]; todos: OwnerTodo[]; updatedAt: string;
   /** The highest plan and todo numbers the board has given (`idsTop`), so a removed item's id never goes to a new one. */
-  lastIds?: { p: number; t: number };
-  /** The open asks the agent removed or checked off before the owner answered them, each with the why it sent (`dropHold`), from the last 14 days. */
-  dropped?: DroppedAsk[] }
-/** An ask of the agent's that it removed (`todo_remove`) or checked off (`todo_update` done) with no answer from the owner, and its why. */
-export interface DroppedAsk { id: string; text: string; how: "removed" | "checked"; why: string; at: string }
+  lastIds?: { p: number; t: number } }
 export type BoardActor = "agent" | "owner";
 /** The gate fields a plan op can set: `go` only to "needed" (it never clears), `kind` and `requirements` (null clears them on plan_update). */
 type GateInput = { go?: "needed"; kind?: "build"; requirements?: Requirement[] };
@@ -195,8 +196,14 @@ export type BoardOp =
       waitFor?: string | null; go?: "needed"; kind?: "build" | null; requirements?: Requirement[] | null; target?: GoalTarget | null; duty?: string | null }
   | { op: "plan_remove"; id: string }
   | { op: "todo_add"; text: string; choices?: string[]; step?: string; links?: ArtifactLink[] }
-  | { op: "todo_update"; id: string; text?: string; done?: boolean; reply?: string | null; links?: ArtifactLink[]; choices?: string[] | null; remindAt?: string | null; why?: string }
-  | { op: "todo_remove"; id: string; why?: string };
+  | ({ op: "todo_update"; id: string; text?: string; done?: boolean; reply?: string | null; links?: ArtifactLink[]; choices?: string[] | null; remindAt?: string | null } & DropFields)
+  | ({ op: "todo_remove"; id: string } & DropFields);
+/**
+ * What an agent's remove or check-off of an open ask the owner has not answered carries: `answered`, his post or DM that answered it (a message
+ * id the server checks is his, then stores as `<room>/p<n>`), which takes the ask off, or else `why`, one sentence he reads under the ask it
+ * withdraws (chat-board.ts `withdraws`).
+ */
+type DropFields = { why?: string; answered?: string };
 
 export interface ThreadSnapshot {
   kind: "live" | "saved";

@@ -29,8 +29,8 @@
  *    ~/work/agent-duties/past-problems.json, `--past <file>`).
  * 6. Agents whose jobs build outside their home (agent-homes.ts `agentHomes`), from the commits their jobs made in 24 h.
  * 7. Open goals short of their target that no live job owns (`agentBoards`), from the same `GET /api/agents/:id/steps`.
- * Under light 2 it also counts the open asks each agent removed or checked off in 24 h before the owner answered them, with the why the
- * board made it send (the board's `dropped`, chat-board.ts `dropHold`), one `ask_dropped` item each.
+ * Under light 2 it also counts the asks an agent withdrew that still wait on the owner (`OwnerTodo.withdrawn`, chat-board.ts `withdraws`), one
+ * `ask_withdrawn` item each with the agent's why.
  *
  * A card shows four lights (c133), so `lights` holds the headline and the three worst of the other six, red before amber before green
  * (`cardLights`), and `more` holds the other three for the duty's job.
@@ -44,7 +44,6 @@
  * The output is `{ lights, more, counts, flagged }`, the first light the headline. Without OUTPUT_FILE it prints to stdout.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import type { DroppedAsk } from "../../web/src/lib/api/shared/types.ts";
 import { CARD_LIGHTS, gapMs, type DutyRow, type Light } from "../../web/src/lib/api/shared/duty.ts";
 import { agentHomes, homeReads } from "./agent-homes.ts";
 import { blindChecks, dutiesNotKept, dutyColors, kst, readPastProblems, readReturns, redAgain, replay, type Reading } from "./duty-health.ts";
@@ -458,17 +457,17 @@ export interface Flag { kind: string; sig: string; item?: string; excerpt: strin
  * The agents' boards as their steps read: a light for the open steps nobody moves or holds for the owner and one for the open goals short
  * of their target that no live job owns, each amber when no agent was read.
  */
-export function agentBoards(agents: readonly { agent: Agent; steps: Steps; dropped?: readonly DroppedAsk[] }[], now = Date.now()): { stuck: Light; gaps: Light; counts: Record<string, number>; flagged: Flag[] } {
+export function agentBoards(agents: readonly { agent: Agent; steps: Steps; withdrawn?: readonly WithdrawnAsk[] }[]): { stuck: Light; gaps: Light; counts: Record<string, number>; flagged: Flag[] } {
   const flagged: Flag[] = [];
   let open = 0;
   let stuck = 0;
   let gaps = 0;
-  let asksDropped = 0;
-  for (const { agent, steps, dropped = [] } of agents) {
-    for (const ask of dropped.filter(entry => now - Date.parse(entry.at) < DAY_MS)) {
-      asksDropped += 1;
-      flagged.push({ kind: "ask_dropped", sig: `${agent.id}/${ask.id}/dropped`, item: ask.id,
-        excerpt: `${agent.name} ${ask.how} ${ask.id} "${ask.text.slice(0, 120)}" at ${kst(Date.parse(ask.at))} KST before the owner answered it, saying "${ask.why.slice(0, 200)}"` });
+  let asksWithdrawn = 0;
+  for (const { agent, steps, withdrawn = [] } of agents) {
+    for (const ask of withdrawn) {
+      asksWithdrawn += 1;
+      flagged.push({ kind: "ask_withdrawn", sig: `${agent.id}/${ask.id}/withdrawn`, item: ask.id,
+        excerpt: `${agent.name} withdrew ${ask.id} "${(ask.text ?? "").slice(0, 120)}" at ${kst(Date.parse(ask.withdrawn.at))} KST, and it still waits on the owner: "${ask.withdrawn.why.slice(0, 200)}"` });
     }
     open += steps.open;
     stuck += steps.stuck.length;
@@ -482,7 +481,7 @@ export function agentBoards(agents: readonly { agent: Agent; steps: Steps; dropp
   return {
     stuck: light("open steps nobody moves or holds for the owner", stuck, "<=", 0, "", agents.length),
     gaps: light("open goals short of their target with no live job", gaps, "<=", 0, "", agents.length),
-    counts: { open_steps_all: open, stuck_steps_all: stuck, goal_gaps_all: gaps, asks_dropped_unanswered_24h: asksDropped },
+    counts: { open_steps_all: open, stuck_steps_all: stuck, goal_gaps_all: gaps, asks_withdrawn_open: asksWithdrawn },
     flagged,
   };
 }
@@ -503,7 +502,12 @@ export function cardLights(readings: readonly Light[]): { lights: Light[]; more:
 
 /** An agent's board as GET /board returns it, the fields `planOpenSince` and `pauseReason` read. */
 interface BoardStep { id?: string; text?: string; note?: string; status?: string; updatedAt?: string; children?: BoardStep[] }
-interface BoardRead { updatedAt?: string; plan?: BoardStep[]; todos?: { text?: string; note?: string }[]; dropped?: DroppedAsk[] }
+interface BoardRead { updatedAt?: string; plan?: BoardStep[]; todos?: { id?: string; text?: string; note?: string; done?: boolean; withdrawn?: { why: string; at: string } }[] }
+/** An open ask an agent withdrew (`OwnerTodo.withdrawn`): it stays on For you with the why until the owner answers or dismisses it. */
+type WithdrawnAsk = { id: string; text?: string; withdrawn: { why: string; at: string } };
+/** The board's open asks its agent withdrew. */
+const withdrawnAsks = (board: BoardRead | undefined): WithdrawnAsk[] =>
+  (board?.todos ?? []).flatMap(todo => todo.id && todo.withdrawn && !todo.done ? [{ id: todo.id, text: todo.text, withdrawn: todo.withdrawn }] : []);
 
 /** The step statuses that keep a plan open (server/check-in-job.ts `planHasOpenStep`). */
 const OPEN_STEP = new Set(["todo", "doing", "blocked"]);
@@ -600,7 +604,7 @@ if (isMain(import.meta.url)) {
     const known = new Set((await get<Agent[]>(server, "/api/agents?archived=1")).flatMap(agent => [agent.id, agent.name]));
     const stray = sorted.standing.filter(entry => !known.has(entry.agent));
     if (stray.length) throw new Error(`${asksFile} gives ${stray.map(entry => `${entry.ref} to "${entry.agent}"`).join(", ")}, which names no agent: use an id or name from GET /api/agents`);
-    const reads = await Promise.all(agents.map(async (agent): Promise<AgentRead & { steps: Steps; dropped: DroppedAsk[] }> => {
+    const reads = await Promise.all(agents.map(async (agent): Promise<AgentRead & { steps: Steps; withdrawn: WithdrawnAsk[] }> => {
       const [board, duties, folder, checkIn, steps, turnAt] = await Promise.all([
         get<{ board?: BoardRead }>(server, `/api/agents/${agent.id}/board`).then(answer => answer.board),
         get<{ duties: DutyRow[] }>(server, `/api/agents/${agent.id}/duties`).then(answer => answer.duties),
@@ -613,14 +617,14 @@ if (isMain(import.meta.url)) {
           .then(answer => answer.items.findLast(item => item.kind === "turn" && !item.live)?.at ?? null) : null,
       ]);
       return {
-        agent, duties, checkIn, steps, dropped: board?.dropped ?? [], stuck: steps.stuck.length, turnAt, workingAt: folder?.workingMemory?.exists ? folder.workingMemory.modifiedAt ?? null : null, boardAt: board?.updatedAt ? Date.parse(board.updatedAt) : null, planOpenAt: planOpenSince(board),
+        agent, duties, checkIn, steps, withdrawn: withdrawnAsks(board), stuck: steps.stuck.length, turnAt, workingAt: folder?.workingMemory?.exists ? folder.workingMemory.modifiedAt ?? null : null, boardAt: board?.updatedAt ? Date.parse(board.updatedAt) : null, planOpenAt: planOpenSince(board),
         pauseReasons: Object.fromEntries(duties.filter(pausedDuty).flatMap(row => { const reason = pauseReason(row, board); return reason ? [[row.duty.id, reason]] : []; })),
         // An unread folder leaves its brief unknown: the agent keeps its area and its asks wait for a run that reads the brief.
         ...folder ? { brief: folder.brief?.text ?? "", asks: asksTo(store, agent, folder.brief?.text?.trim() ? folder.brief.modifiedAt ?? 0 : 0, sorted.standing.filter(entry => entry.agent === agent.id || entry.agent === agent.name)) } : { brief: "(its folder did not answer)", asks: [] },
       };
     }));
     const pattern = agentPattern(reads, readAreas(areasFile), now, sorted);
-    const boards = agentBoards(reads, now);
+    const boards = agentBoards(reads);
     // Every agent that is not archived keeps its folder, an away one too; GET /api/agents lists no test agent.
     const live = realAgents(await get<Agent[]>(server, "/api/agents"));
     // A test agent at work now, such as d3's memory-recall agents during its run, is no leftover; one idle for a day is.

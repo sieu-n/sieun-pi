@@ -4,8 +4,8 @@ import { JARGON_HINT, jargonTerms } from "./reply-lint.ts";
 import { hasDoneLine, keepDoneLine, upkeepWords } from "./upkeep-title.ts";
 import { VENDOR_SUPPORT_ERROR, vendorSupportAsk } from "./vendor-support.ts";
 import { preApprovalText, releaseGo, type PreApproval } from "./release-go.ts";
-import { REQUIREMENT_STATUSES, type ArtifactLink, type BoardActor, type BoardOp, type ChatBoard, type DroppedAsk, type GoalTarget, type OwnerTodo, type PlanItem, type PlanItemInput,
-  type PlanStatus, type Requirement, type RequirementStatus } from "./types.ts";
+import { REQUIREMENT_STATUSES, type ArtifactLink, type BoardActor, type BoardOp, type ChatBoard, type GoalTarget, type OwnerTodo, type PlanItem, type PlanItemInput, type PlanStatus,
+  type Requirement, type RequirementStatus } from "./types.ts";
 
 /** The chat board reducer, shared by the `chat_board` tool (agent) and `POST api/threads/<id>/board` (owner). Pure and browser-safe. */
 
@@ -70,7 +70,7 @@ export function walkGoal(goal: PlanItem, visit: (item: PlanItem) => void): void 
   down(goal);
 }
 
-export type BoardErrorKind = "invalid" | "forbidden" | "unknown" | "held";
+export type BoardErrorKind = "invalid" | "forbidden" | "unknown";
 export class BoardError extends Error {
   // No parameter property: message-limit-check.ts loads this file through steer-wait.ts under plain node, which only strips types.
   readonly kind: BoardErrorKind;
@@ -402,6 +402,12 @@ function choices(value: unknown): string[] {
   if (!Array.isArray(value)) invalid("choices must be a list of answers, your recommendation first.");
   return value.map(choice => str(choice, "choice").trim());
 }
+/** A drop's `why` (one sentence, shown under an ask it withdraws) and `answered` (the owner's message id the server checks), each trimmed. */
+function dropFields(value: Record<string, unknown>): { why?: string; answered?: string } {
+  const why = optStr(value.why, "why")?.trim();
+  const answered = optStr(value.answered, "answered")?.trim();
+  return { ...(why ? { why } : {}), ...(answered ? { answered } : {}) };
+}
 
 /**
  * A review ask with nothing to open (c32 repeat, owner 10-14: "is any other tabs ready for review? keep listing them in FOR YOU with the links i
@@ -545,6 +551,8 @@ export function parseBoardOp(value: unknown): BoardOp {
       const list = links(value.links); if (list) op.links = list;
       if (value.choices === null) op.choices = null; else if (value.choices !== undefined) op.choices = choices(value.choices);
       if (value.done !== undefined) { if (typeof value.done !== "boolean") invalid("done must be true or false."); op.done = value.done; }
+      // A todo has no status; "dropped", which an agent sends as for a step, checks it off.
+      if (value.status !== undefined) { if (value.status !== "dropped") invalid("A todo has no status; check it off with done true, or take it off with todo_remove."); op.done = true; }
       if (value.reply === null) op.reply = null;
       else if (value.reply !== undefined) op.reply = str(value.reply, "reply");
       if (value.remindAt === null) op.remindAt = null;
@@ -552,14 +560,9 @@ export function parseBoardOp(value: unknown): BoardOp {
         if (typeof value.remindAt !== "string" || !Number.isFinite(Date.parse(value.remindAt))) invalid("remindAt must be an ISO time, such as 2026-11-23T00:00:00.000Z.");
         op.remindAt = new Date(value.remindAt).toISOString();
       }
-      const why = optStr(value.why, "why")?.trim(); if (why) op.why = why;
-      return op;
+      return Object.assign(op, dropFields(value));
     }
-    case "todo_remove": {
-      const op: BoardOp = { op: "todo_remove", id: id(value.id) };
-      const why = optStr(value.why, "why")?.trim(); if (why) op.why = why;
-      return op;
-    }
+    case "todo_remove": return { op: "todo_remove", id: id(value.id), ...dropFields(value) };
     default: return invalid(`op must be one of ${BOARD_OP_NAMES.join(", ")}.`);
   }
 }
@@ -577,7 +580,7 @@ const quote = (text: string) => `"${text.length > 80 ? text.slice(0, 79) + "…"
  * then has one "Saved, but ..." line per soft flag: a soft target passed (`softFlags`, the plan or todo count), a c32 todo, a c47 wait, an
  * upkeep title or a new open item with no done line.
  */
-export function applyBoardOp(board: ChatBoard, op: BoardOp, actor: BoardActor, now: string, newId: (kind: IdKind) => string): { board: ChatBoard; summary: string } {
+export function applyBoardOp(board: ChatBoard, op: BoardOp, actor: BoardActor, now: string, newId: (kind: IdKind) => string, call: BoardCall = {}): { board: ChatBoard; summary: string } {
   if (actor === "owner" && !OWNER_OPS.has(op.op)) throw new BoardError("forbidden", "The owner adds, changes and removes steps and todos; only the agent replaces the whole plan (plan_set).");
   // Summaries are written lowercase ("checked ...") and voiced here: "Owner checked ..." for the owner, "Checked ..." for the agent.
   const voice = (sentence: string) => actor === "owner" ? `Owner ${sentence}` : sentence[0]!.toUpperCase() + sentence.slice(1);
@@ -757,21 +760,28 @@ export function applyBoardOp(board: ChatBoard, op: BoardOp, actor: BoardActor, n
       const label = () => parts.length ? "it" : quote(next.text);
       // A reply that is one of the offered choices is a tap: "chose X for Q", which also covers the check that comes with it.
       const chose = op.reply !== undefined && op.reply !== null && op.reply !== todo.reply && todo.choices?.includes(op.reply) === true;
-      if (op.done !== undefined && op.done !== todo.done) { next.done = op.done; if (!(chose && op.done)) parts.push(`${op.done ? "checked" : "unchecked"} ${label()}`); }
+      if (withdraws(todo, op, actor, call)) { next.withdrawn = withdrawal(todo, op, now); parts.push(withdrawnText(todo)); }
+      else if (op.done !== undefined && op.done !== todo.done) {
+        next.done = op.done;
+        if (!(chose && op.done)) parts.push(`${op.done ? "checked" : "unchecked"} ${label()}${op.done && op.answered ? ` after the owner's answer ${op.answered}` : ""}`);
+      }
+      // His check, reopen, answer or dismiss on the page settles an ask the agent withdrew; its why goes with it.
+      if (actor === "owner" && next.withdrawn && (op.done !== undefined || op.reply)) delete next.withdrawn;
       if (op.reply === null) { delete next.reply; delete next.answeredBy; if (todo.reply) parts.push(`cleared the answer on ${label()}`); }
       else if (chose) { next.reply = op.reply!; next.answeredBy = "owner"; parts.push(`chose ${quote(op.reply!)} for ${quote(next.text)}`); }
       else if (op.reply !== undefined && op.reply !== todo.reply) { next.reply = op.reply; next.answeredBy = "owner"; parts.push(parts.length ? `answered: ${op.reply}` : `answered ${label()}: ${op.reply}`); }
       if (op.remindAt === null) { delete next.remindAt; if (todo.remindAt) parts.push(`removed the reminder on ${label()}`); }
       else if (op.remindAt !== undefined && op.remindAt !== todo.remindAt) { next.remindAt = op.remindAt; parts.push(`set a reminder on ${label()} for ${op.remindAt}, so it leaves For you until then`); }
-      const kept = actor === "agent" ? keptDrop(board, op, now) : null;
-      return done({ todos: board.todos.map(entry => entry.id === op.id ? next : entry), ...(kept ? { dropped: kept.dropped } : {}) },
-        (parts.length ? parts.join(" and ") : `left ${quote(todo.text)} as it was`) + (kept?.line ?? ""),
+      return done({ todos: board.todos.map(entry => entry.id === op.id ? next : entry) }, parts.length ? parts.join(" and ") : `left ${quote(todo.text)} as it was`,
         actor === "agent" && (op.text !== undefined && op.text !== todo.text || op.links !== undefined || newChoices) ? todoFlags(next) : []);
     }
     case "todo_remove": {
       const todo = board.todos.find(entry => entry.id === op.id) ?? unknown("todo", op.id);
-      const kept = actor === "agent" ? keptDrop(board, op, now) : null;
-      return done({ todos: board.todos.filter(entry => entry.id !== op.id), ...(kept ? { dropped: kept.dropped } : {}) }, `removed the todo ${quote(todo.text)}${kept?.line ?? ""}`);
+      if (withdraws(todo, op, actor, call)) {
+        const withdrawn = withdrawal(todo, op, now);
+        return done({ todos: board.todos.map(entry => entry.id === op.id ? { ...todo, withdrawn } : entry) }, withdrawnText(todo));
+      }
+      return done({ todos: board.todos.filter(entry => entry.id !== op.id) }, `removed the todo ${quote(todo.text)}${op.answered ? ` after the owner's answer ${op.answered}` : ""}`);
     }
   }
 }
@@ -869,13 +879,6 @@ export const AGENT_REPLY_ERROR = "Only the owner answers a todo; the agent canno
  */
 export const unansweredAsk = (todo: OwnerTodo): boolean => todo.from === "agent" && !todo.done && !todo.reply?.trim();
 
-/** The unanswered ask (`unansweredAsk`) an op removes or checks off, with how; null for any other op or todo. */
-export function droppedAsk(board: ChatBoard, op: BoardOp): { todo: OwnerTodo; how: DroppedAsk["how"] } | null {
-  const how = op.op === "todo_remove" ? "removed" : op.op === "todo_update" && op.done === true ? "checked" : null;
-  const todo = how && "id" in op ? board.todos.find(entry => entry.id === op.id) : undefined;
-  return how && todo && unansweredAsk(todo) ? { todo, how } : null;
-}
-
 /** Whether two todo texts ask the same question in other words: they share at least 2 area words (`areaWords`) and half of the shorter text's. */
 export function sameAsk(a: string, b: string): boolean {
   const left = areaWords(a), right = areaWords(b);
@@ -883,40 +886,44 @@ export function sameAsk(a: string, b: string): boolean {
   return shared >= 2 && shared * 2 >= Math.min(left.size, right.size);
 }
 
-/** How long the board keeps a dropped ask (`ChatBoard.dropped`): d7's readings look back 14 days (scripts/duties/duty-health.ts `redAgain`). */
-export const DROPPED_KEEP_MS = 14 * 86_400_000;
+/** Whether an op removes a todo or checks it off. */
+const dropsTodo = (op: BoardOp): op is Extract<BoardOp, { op: "todo_remove" | "todo_update" }> => op.op === "todo_remove" || (op.op === "todo_update" && op.done === true);
+
+/** The ids of the unanswered asks a call drops while it adds a todo that asks the same question (`sameAsk`): a reword, which goes through. */
+export function rewordedAsks(board: ChatBoard, ops: readonly BoardOp[]): Set<string> {
+  const added = ops.flatMap(op => op.op === "todo_add" ? [op.text] : []);
+  return new Set(ops.flatMap(op => {
+    const todo = dropsTodo(op) ? board.todos.find(entry => entry.id === op.id) : undefined;
+    return todo && unansweredAsk(todo) && added.some(text => sameAsk(text, todo.text)) ? [todo.id] : [];
+  }));
+}
+
+/** What an agent's call may do with an open ask: drop those it rewords (`rewordedAsks`). An op that names the owner's answer drops its own ask. */
+export interface BoardCall { reworded?: ReadonlySet<string> }
 
 /**
- * The hold on an agent's call that removes or checks off an open ask the owner has not answered (`droppedAsk`), or null. An op with a `why`
- * goes through, and so does one whose call adds a todo that asks the same question (`sameAsk`), a reword. A soft hold (c98): the same op sent
- * again with a one-sentence why is saved, and the board keeps the why in `dropped`, which d7 counts (scripts/duties/agent-boards.ts).
- * On 12-01 agent factory removed its t13, which asked which model its jobs run on, because ledger rule c31 seemed to answer it, and the owner
- * answered it later with no cost in front of him. The same rule as text in the board skill's references/owner.md kept the todo in 0 of 3
- * fresh agents, none of which opened the file (~/work/skill-route-261201/rule-b/results.md).
+ * Whether an agent's op withdraws an ask instead of dropping it: it removes or checks off an open ask the owner has not answered
+ * (`unansweredAsk`), names no answer of his (`answered`, checked by the server) and adds no reword in the same call. The ask stays open on For
+ * you with the agent's why under it (`OwnerTodo.withdrawn`) until he answers, dismisses or removes it, and no later op of the agent takes it
+ * off. On 12-01 agent factory removed its t13 before he answered it, and a hold that let the same op through with a why kept the ask in 0 of 3
+ * fresh agents, each of which sent a why citing c31 within 4 s (~/work/skill-route-261201/rule-b/results.md).
  */
-export function dropHold(board: ChatBoard, ops: readonly BoardOp[], actor: BoardActor): string | null {
-  if (actor !== "agent") return null;
-  const added = ops.flatMap(op => op.op === "todo_add" ? [op.text] : []);
-  const held = ops.flatMap(op => {
-    const drop = "why" in op && op.why ? null : droppedAsk(board, op);
-    return drop && !added.some(text => sameAsk(text, drop.todo.text)) ? [drop.todo] : [];
-  });
-  if (!held.length) return null;
-  const which = held.map(todo => `${todo.id} ${quote(todo.text)}`).join(" and ");
-  return `Held, and nothing in this call was saved: ${which} ${held.length === 1 ? "asks" : "ask"} the owner, and he has not answered. ` +
-    "An ask stays on For you until he answers it. To take it off anyway, send the same op again with a \"why\" of one sentence that says why he " +
-    "no longer needs to answer; the board saves it and keeps the why for the daily check. To reword an ask, add the new todo in the same call.";
+function withdraws(todo: OwnerTodo, op: BoardOp, actor: BoardActor, call: BoardCall): boolean {
+  return actor === "agent" && dropsTodo(op) && unansweredAsk(todo) && !op.answered && !call.reworded?.has(todo.id);
 }
 
-/** The board's `dropped` list with the ask an agent's op drops with a why (`droppedAsk`), and the summary's note on it; null for any other op. */
-function keptDrop(board: ChatBoard, op: BoardOp, now: string): { dropped: DroppedAsk[]; line: string } | null {
-  const drop = droppedAsk(board, op);
-  const why = "why" in op ? op.why : undefined;
-  if (!drop || !why) return null;
-  const since = Date.parse(now) - DROPPED_KEEP_MS;
-  const dropped = [...(board.dropped ?? []).filter(entry => Date.parse(entry.at) >= since), { id: drop.todo.id, text: drop.todo.text, how: drop.how, why, at: now }];
-  return { dropped, line: `; it was open with no answer, so the board keeps the why ${quote(why)} for the daily check` };
+/** The withdrawal of `todo` for `op`; an op with no why is refused, since the why is what he reads under the ask. */
+function withdrawal(todo: OwnerTodo, op: { why?: string }, now: string): NonNullable<OwnerTodo["withdrawn"]> {
+  if (!op.why) {
+    invalid(`${todo.id} asks the owner and he has not answered, so it stays on his For you. To withdraw it, send the op again with a "why" of one ` +
+      "sentence, which he reads under the ask. If he answered in a post or DM, name it with \"answered\": his message id, such as dm_vent/p12 or the [message id: ...] value.");
+  }
+  return { why: op.why, at: now };
 }
+
+/** The summary of a withdrawal, in the agent's voice. */
+const withdrawnText = (todo: OwnerTodo) => `withdrew ${todo.id} ${quote(todo.text)}: it stays open on the owner's For you with your why under it until he ` +
+  "answers or dismisses it, and no op of yours takes it off. Go on with the work, and do not send it again";
 
 /*
  * The owner's go and the requirements check (W50, frontend bro 10-09): a design the owner picked on the demo reached production as if it were

@@ -10,7 +10,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { AgentSummary, BoardOp, BoardRow, BoardView, BoardWrite, ChatBoard, CheckInPatch, CheckInView, DutyAction, ForYouItem, PlanItem } from "../web/src/lib/api/types.ts";
-import { applyBoardOp, BOARD_PREFIX, BoardError, dropHold, emptyBoard, idsTop, needsGo, nextIds, parseBoard, parseBoardOps, stepGo } from "../web/src/lib/api/shared/chat-board.ts";
+import { applyBoardOp, BOARD_PREFIX, emptyBoard, rewordedAsks, idsTop, needsGo, nextIds, parseBoard, parseBoardOps, stepGo } from "../web/src/lib/api/shared/chat-board.ts";
 import { snoozed, waitingAsks } from "../web/src/lib/api/shared/snooze.ts";
 import { newestAskFirst } from "../web/src/lib/api/shared/board-lists.ts";
 import { boardDelta, boardKey, boardStep } from "../web/src/lib/api/shared/board-delta.ts";
@@ -204,6 +204,8 @@ export class Boards {
   whenBoxUp?: (box: string, after: number) => Promise<void>;
   /** What a due wake's text becomes before it goes out, and what runs once it went out: Remind me's agent reminders (later-agents.ts). */
   wakeHooks?: Pick<ThreadWakeOptions, "expand" | "delivered">;
+  /** The owner's post a message id names, as `<room>/p<n>`, read from thread `thread`'s rooms (app.ts); it throws for an id that names no post of his. */
+  ownerPost?: (thread: string, message: string) => string;
   /** Where the owner's `[board]` line goes: the app's outbox, which keeps it on disk until pi-host takes it. */
   sends: Pick<Outbox, "submit"> = { submit: async (thread, input, after) => (await after, this.host.submit(thread, input)) };
 
@@ -342,7 +344,9 @@ export class Boards {
     // A step a job thread adds with no owner is that job's: on 11-26 and 11-27 gpt guy's Area review duty jobs added goals p11 and p17 with no
     // job, and d9 counted them stuck while their child jobs worked, until gpt guy named the duty threads on them by hand.
     const job = actor === "agent" ? this.jobThread(id, chat) : undefined;
-    const ops: BoardOp[] = parseBoardOps(raw).map(op => job && op.op === "plan_add" && !op.job?.trim() && !op.sessionId ? { ...op, job: job.name, sessionId: job.id } : op);
+    // An agent's op that names the owner's answer to an ask names a post of his, stored as `<room>/p<n>` (`ownerPost`); any other id is refused.
+    const ops: BoardOp[] = parseBoardOps(raw).map(op => job && op.op === "plan_add" && !op.job?.trim() && !op.sessionId ? { ...op, job: job.name, sessionId: job.id } : op)
+      .map(op => (op.op === "todo_remove" || op.op === "todo_update") && op.answered ? { ...op, answered: actor === "agent" ? this.ownerAnswer(id, op.answered) : op.answered } : op);
     const now = new Date().toISOString();
     let mark = performance.now();
     const read = await this.board(chat);
@@ -353,17 +357,15 @@ export class Boards {
     const before = this.unput.get(chat) ?? (this.cache.has(chat) ? this.cache.get(chat)!.board : read);
     let board = before ?? emptyBoard(now);
     const summaries: string[] = [];
+    const call = { reworded: rewordedAsks(board, ops) };
     // Each write keeps the highest ids the board has given (`lastIds`), as Prime's board store does, so a removed id never goes to a new item.
     for (const op of ops) {
       const given = idsTop(board);
-      const result = applyBoardOp(board, op, actor, now, nextIds(board));
+      const result = applyBoardOp(board, op, actor, now, nextIds(board), call);
       const top = idsTop(result.board);
       board = { ...result.board, lastIds: { p: Math.max(given.p, top.p), t: Math.max(given.t, top.t) } };
       summaries.push(result.summary);
     }
-    // After the ops ran, so a refused op answers with its own reason first; nothing is stored yet.
-    const held = dropHold(before ?? emptyBoard(now), ops, actor);
-    if (held) throw new BoardError("held", held);
     // The write answers once it is stored on this server; pi-host gets it behind, in order (`putBoards`).
     const { put, kept } = this.keep(chat, board);
     this.changed(chat, board, this.remember(chat, board));
@@ -384,6 +386,12 @@ export class Boards {
     if (split) split.journal = performance.now() - mark;
     const step = before && typeof base === "string" && base === boardKey(before) ? boardStep(before, board) : null;
     return step ? { delta: boardDelta(base as string, board, [step]), awaitingGo: awaitingGo(board), summaries } : { board, awaitingGo: awaitingGo(board), summaries };
+  }
+
+  /** The owner's post an agent's `answered` names (`ownerPost`), or a refusal of the whole call. */
+  private ownerAnswer(thread: string, message: string): string {
+    if (!this.ownerPost) throw new Error("This server cannot read posts, so it cannot check the owner's answer an op names.");
+    return this.ownerPost(thread, message);
   }
 
   /** The root job thread aliased to the agent whose board `chat` is, when `id` names one: not the work thread, a comm thread or the agent. */
