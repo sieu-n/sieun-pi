@@ -56,7 +56,7 @@ test("a follow-up whose answer came after the first minute and got no 👀 fails
 
 type Post = { id: string; seq: number; at: number; text: string; kind: "message"; author: { id: string; name: string }; threadRoot?: string; answers?: string; thread?: boolean; reactions: { emoji: string; by: { id: string; name: string }[] }[] };
 
-/** A fake chat server with one test agent: 👀 and a reply on the task, 👀 off 300 ms later, and the follow-up's whole answer at once with no 👀. */
+/** A fake chat server with one test agent: 👀 and a reply on the task, 👀 off 1 s later, and the follow-up's whole answer at once with no 👀. */
 async function fakeServer() {
   const agent = { id: "ag_blind", name: "blind follow" };
   const posts: Post[] = [];
@@ -70,7 +70,7 @@ async function fakeServer() {
     if (!task) {
       task = item;
       setTimeout(() => { item.reactions = [{ emoji: "👀", by: [agent] }]; item.thread = true; post(TASK_REPLY, agent, { answers: item.id, threadRoot: item.id }); }, 50);
-      setTimeout(() => { item.reactions = []; }, 300);
+      setTimeout(() => { item.reactions = []; }, 1_000);
       return;
     }
     setTimeout(() => post(ANSWER, agent, { answers: item.id, threadRoot: task!.id }), 50);
