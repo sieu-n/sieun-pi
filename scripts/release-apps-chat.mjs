@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prune } from "./release-prune.mjs";
 import { owesRestart } from "./release-unit-start.mjs";
-import { baseOf, changedTests, check, checkTests, http1FetchCheck, parsers, rangeOf, recordTestReds } from "./release-checks.mjs";
+import { baseOf, changedTests, check, checkTests, http1FetchCheck, liveLine, parsers, rangeOf, recordTestReds } from "./release-checks.mjs";
 
 const USAGE = `usage: node scripts/release-apps-chat.mjs <commit|release-id> [--rollback] [--no-restart] [--repo <dir>]
        node scripts/release-apps-chat.mjs <commit> --checks-only
@@ -35,7 +35,7 @@ file with the commit of the released range that last changed it (scripts/release
 The tests stop no release. Once the release serves, the command lets go of the lock and runs, in the release folder, the
 apps/chat/test/**/*.test.ts files that changed since the release before or that import or name a file that did. Its last lines list each
 test file the range broke, with its failing test and the commit that last changed it, each file that was red on the release before too,
-each file that flaked and each that passed when run alone; then "live, with N red test file(s) and M that flaked" and exit 0. The same list is in
+each file that flaked and each that passed when run alone; then "live, with N red test file(s) and M that flaked: <file> red from this range, <file> red before this range" and exit 0. The same list is in
 <release folder>/test-reds.json ("done": false while the tests run) and as one line per release in ~/work/apps-chat-release-tests/last.jsonl.
 --checks-only runs the gates and those tests in a copy of any commit of this checkout, pushed or not, takes no lock, builds, flips and
 starts nothing, and exits 1 on a failed gate or a test file the commit broke, so a job can run them before its push. When the release's deploy/linux service or socket unit differs from ~/.config/systemd/user, it
@@ -284,7 +284,7 @@ async function testsAfter(repo, home, name, before, sha) {
     const { base, ...tests } = changedTestRun(repo, home, tree, checkEnv(checkRoot()), before, sha);
     const journal = join(process.env.APPS_CHAT_RELEASE_HOME ? home : join(homedir(), "work/apps-chat-release-tests"), "last.jsonl");
     const reds = await recordTestReds({ ...tests, file: join(tree, "test-reds.json"), journal, sha, base });
-    log(`${name} is live, with ${reds.failedAlone.length} red test file(s) and ${reds.flaked.length} that flaked`);
+    log(liveLine(name, reds));
   } catch (error) {
     log(`${name} is live, and its tests did not run: ${error.message}`);
   } finally {

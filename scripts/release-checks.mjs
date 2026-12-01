@@ -146,8 +146,8 @@ export function check({ name, command, args, cwd, env, parse, tree, repo, range,
  * and read as red before the range. A file the release before does not hold, and any file that fails alone when there is no `baseline`,
  * counts as broken by the range after its one alone run.
  *
- * Returns { ran, failedAlone: [{ file, test, commit, subject, since, load }], passedAlone: [file], passedAloneRuns: { [file]: { run: 1, load } },
- * flaked: [{ file, test, load, before }] }, each file as a path of the repo, `commit` and `subject` the commit of `range` that last changed
+ * Returns { ran, files, failedAlone: [{ file, test, commit, subject, since, load }], passedAlone: [file], passedAloneRuns: { [file]: { run: 1, load } },
+ * flaked: [{ file, test, load, before }] }, `files` the test files it ran, each file as a path of the repo, `commit` and `subject` the commit of `range` that last changed
  * the file or null, `load` the box's 1-minute load at each alone run in the new folder, in order, and `before` "failed" or "passed" for
  * what the release before did with a file that flaked.
  */
@@ -158,13 +158,13 @@ export async function testReds({ tests, name, baseline, secondRunAfterMs = SECON
     if (error && !(error instanceof CheckFailed)) throw error;
     return error;
   };
-  const reds = { ran: tests.length, failedAlone: [], passedAlone: [], passedAloneRuns: {}, flaked: [] };
+  const inRepo = file => relative(rest.tree, resolve(rest.cwd, file));
+  const reds = { ran: tests.length, files: tests.map(inRepo), failedAlone: [], passedAlone: [], passedAloneRuns: {}, flaked: [] };
   process.stderr.write(`${name}: ${tests.length} test file(s) to run for ${rest.range}\n`);
   if (!tests.length) return reds;
   const firstLoad = boxLoad();
   const failure = await run(tests, name);
   if (!failure) return reds;
-  const inRepo = file => relative(rest.tree, resolve(rest.cwd, file));
   const red = (file, failed, since, load) => {
     const [commit, subject] = git(rest.repo, ["log", "-1", "--format=%h%x09%s", rest.range, "--", inRepo(file)]).split("\t");
     reds.failedAlone.push({ file: inRepo(file), test: failed.tests.get(file) ?? "its run failed and named no test", commit: commit || null, subject: subject ?? null, since, load });
@@ -206,13 +206,23 @@ export function redsLines({ name, range, scope, repo, baseline }, reds) {
   const before = reds.failedAlone.filter(red => red.since === "before");
   const lines = [`${name}: ${reds.ran} test file(s) ran for ${range}: ${broken.length} broken by the range, ${before.length} red before it, ${reds.flaked.length} flaked, ${reds.passedAlone.length} passed alone.`];
   if (broken.length) lines.push(`${broken.length} test file(s) broken by ${range}${baseline ? `: each fails alone, and ${baseline.sha.slice(0, 7)}, the release before, passes it or does not hold it` : ""}:`,
-    ...broken.flatMap(red => [`  ${red.file} ${red.test}${loads(red.load)}`, `    ${red.commit ? `last changed by ${red.commit} ${red.subject}` : `not changed in ${range}, so a file it reads changed`}`]));
+    ...broken.flatMap(red => [`  ${red.file}, red from this range: ${red.test}${loads(red.load)}`, `    ${red.commit ? `last changed by ${red.commit} ${red.subject}` : `not changed in ${range}, so a file it reads changed`}`]));
   if (broken.some(red => !red.commit)) lines.push(`Commits of ${range} under ${scope.join(", ")}:`, ...git(repo, ["log", "--format=%h %s", range, "--", ...scope]).split("\n").map(line => `  ${line}`));
-  if (before.length) lines.push(`${before.length} test file(s) red before this release, on ${baseline.sha.slice(0, 7)} too:`, ...before.map(red => `  ${red.file} ${red.test}${loads(red.load)}`));
+  if (before.length) lines.push(`${before.length} test file(s) red before this release, on ${baseline.sha.slice(0, 7)} too:`, ...before.map(red => `  ${red.file}, red before this range: ${red.test}${loads(red.load)}`));
   if (reds.flaked.length) lines.push(`${reds.flaked.length} test file(s) flaked: failed alone once and passed alone on a second run:`,
     ...reds.flaked.map(flake => `  ${flake.file} ${flake.test}: failed alone at load ${flake.load[0] ?? "unknown"}, passed alone at load ${flake.load[1] ?? "unknown"}${flake.before === "failed" ? ", and failed once on the release before too" : ""}`));
   if (reds.passedAlone.length) lines.push(`${reds.passedAlone.length} test file(s) failed beside the other files and passed alone:`, ...reds.passedAlone.map(file => `  ${file} passed alone${loads(reds.passedAloneRuns?.[file]?.load)}`));
   return lines;
+}
+
+/**
+ * The last line of a live release's test run, which names each red file and whether its range made it red or it was red before, so the job
+ * that released reads which red it fixes and which it sends to its parent. On 12-01 a release's log ended "live, with 3 red test file(s)",
+ * two of them red before its range, and its job told nobody; they stood red on main for a day.
+ */
+export function liveLine(release, reds) {
+  const named = reds.failedAlone.map(red => `${red.file} red ${red.since === "before" ? "before" : "from"} this range`);
+  return `${release} is live, with ${reds.failedAlone.length} red test file(s) and ${reds.flaked.length} that flaked${named.length ? `: ${named.join(", ")}` : ""}`;
 }
 
 /** Runs `tests` as a gate: it rejects with CheckFailed, whose message is `redsLines`, when the range broke a file. */
@@ -225,14 +235,15 @@ export async function checkTests(options) {
 }
 
 /**
- * Runs `tests` for a release that is live already and records the reds: `file` holds { sha, base, range, at, ran, failedAlone, passedAlone,
- * passedAloneRuns, flaked, done }, with "done": false and empty lists while the tests run, so a reader can tell a run that has not ended from one with no red, and
+ * Runs `tests` for a release that is live already and records the reds: `file` holds { sha, base, range, at, ran, files, failedAlone, passedAlone,
+ * passedAloneRuns, flaked, done }, `files` the test files it ran, which lets a reader of the journal tell a file a later release ran green
+ * from one no release ran since it failed (web-checks.ts `parseFlakeHistory`), with "done": false and empty lists while the tests run, so a reader can tell a run that has not ended from one with no red, and
  * `journal` gets one line per release, the last 20 kept. Returns the reds; a failing test rejects nothing.
  */
 export async function recordTestReds({ file, journal, sha, base, ...options }) {
-  const record = (reds, done) => ({ sha, base, range: options.range, at: new Date().toISOString(), ran: reds.ran, failedAlone: reds.failedAlone, passedAlone: reds.passedAlone, passedAloneRuns: reds.passedAloneRuns, flaked: reds.flaked, done });
+  const record = (reds, done) => ({ sha, base, range: options.range, at: new Date().toISOString(), ran: reds.ran, files: reds.files, failedAlone: reds.failedAlone, passedAlone: reds.passedAlone, passedAloneRuns: reds.passedAloneRuns, flaked: reds.flaked, done });
   const write = body => { try { writeFileSync(`${file}.${process.pid}`, `${JSON.stringify(body, null, 1)}\n`); renameSync(`${file}.${process.pid}`, file); } catch (error) { process.stderr.write(`${file}: ${error.message}\n`); } };
-  write(record({ ran: options.tests.length, failedAlone: [], passedAlone: [], passedAloneRuns: {}, flaked: [] }, false));
+  write(record({ ran: options.tests.length, files: [], failedAlone: [], passedAlone: [], passedAloneRuns: {}, flaked: [] }, false));
   const reds = await testReds(options);
   const done = record(reds, true);
   write(done);

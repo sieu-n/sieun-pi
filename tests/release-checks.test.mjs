@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { baseOf, changedTests, check, CheckFailed, checkTests, parsers, rangeOf, recordTestReds, redsLines, testReds } from "../scripts/release-checks.mjs";
+import { baseOf, changedTests, check, CheckFailed, checkTests, liveLine, parsers, rangeOf, recordTestReds, redsLines, testReds } from "../scripts/release-checks.mjs";
 
 const dirs = [];
 after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
@@ -100,7 +100,7 @@ test("the reds split into files the range broke, files red on the release before
   const started = Date.now();
   const reds = await testReds({ ...suite, tests, secondRunAfterMs: 1500 });
   assert.ok(Date.now() - started >= 1500, "the second alone run waits for its time");
-  assert.deepEqual(withoutLoad(reds), { ran: 7, passedAlone: ["app/test/once.test.mjs"], passedAloneRuns: { "app/test/once.test.mjs": 1 },
+  assert.deepEqual(withoutLoad(reds), { ran: 7, files: tests.map(test => `app/${test}`), passedAlone: ["app/test/once.test.mjs"], passedAloneRuns: { "app/test/once.test.mjs": 1 },
     flaked: [{ file: "app/test/late.test.mjs", test: "fails on its first two runs here", before: "failed" },
       { file: "app/test/twice.test.mjs", test: "fails on its first two runs", before: "passed" }], failedAlone: [
       { file: "app/test/added.test.mjs", test: "fails", commit: null, subject: null, since: "range" },
@@ -120,15 +120,18 @@ test("the reds split into files the range broke, files red on the release before
   assert.deepEqual(redsLines(suite, fixed), [
     `suite: 6 test file(s) ran for ${range}: 2 broken by the range, 1 red before it, 2 flaked, 1 passed alone.`,
     `2 test file(s) broken by ${range}: each fails alone, and ${before}, the release before, passes it or does not hold it:`,
-    "  app/test/added.test.mjs fails (box load 200)", `    not changed in ${range}, so a file it reads changed`,
-    "  app/test/broken.test.mjs fails (box load 280, then 250)", `    not changed in ${range}, so a file it reads changed`,
+    "  app/test/added.test.mjs, red from this range: fails (box load 200)", `    not changed in ${range}, so a file it reads changed`,
+    "  app/test/broken.test.mjs, red from this range: fails (box load 280, then 250)", `    not changed in ${range}, so a file it reads changed`,
     `Commits of ${range} under app:`, `  ${second.slice(0, 7)} a becomes a string`,
-    `1 test file(s) red before this release, on ${before} too:`, "  app/test/red.test.mjs fails",
+    `1 test file(s) red before this release, on ${before} too:`, "  app/test/red.test.mjs, red before this range: fails",
     "2 test file(s) flaked: failed alone once and passed alone on a second run:",
     "  app/test/twice.test.mjs fails on its first two runs: failed alone at load 283, passed alone at load 190",
     "  app/test/late.test.mjs fails on its first two runs here: failed alone at load 194, passed alone at load 72, and failed once on the release before too",
     "1 test file(s) failed beside the other files and passed alone:", "  app/test/once.test.mjs passed alone (box load 120)",
   ]);
+  assert.equal(liveLine("release-abc1234", fixed), "release-abc1234 is live, with 3 red test file(s) and 2 that flaked: " +
+    "app/test/added.test.mjs red from this range, app/test/broken.test.mjs red from this range, app/test/red.test.mjs red before this range");
+  assert.equal(liveLine("release-abc1234", { failedAlone: [], flaked: [] }), "release-abc1234 is live, with 0 red test file(s) and 0 that flaked");
 });
 
 test("a failing file names the commit of the range that last changed it, and with no release before it counts as broken by the range", async () => {
@@ -142,7 +145,7 @@ test("a failing file names the commit of the range that last changed it, and wit
   assert.deepEqual(withoutLoad(await testReds(suite)).failedAlone, [{ file: "app/test/a.test.ts", test: "a is a number", commit: third.slice(0, 7), subject: "the a test fails", since: "range" }]);
   await assert.rejects(checkTests(suite), error => {
     assert.ok(error instanceof CheckFailed);
-    assert.match(error.message, new RegExp(`1 test file\\(s\\) broken by ${suite.range}:\n  app/test/a\\.test\\.ts a is a number \\(box load \\d+\\)\n    last changed by ${third.slice(0, 7)} the a test fails$`));
+    assert.match(error.message, new RegExp(`1 test file\\(s\\) broken by ${suite.range}:\n  app/test/a\\.test\\.ts, red from this range: a is a number \\(box load \\d+\\)\n    last changed by ${third.slice(0, 7)} the a test fails$`));
     return true;
   });
   assert.notEqual(second, third);
@@ -166,8 +169,8 @@ test("a live release's reds go to test-reds.json, not done while the tests run, 
     `test("the file says not done", () => { const now = JSON.parse(readFileSync(${JSON.stringify(file)}, "utf8")); assert.deepEqual([now.done, now.failedAlone, now.passedAlone, now.ran], [false, [], [], 3]); });\n`);
   const reds = await recordTestReds({ ...suite, secondRunAfterMs: 0, tests: ["test/red.test.mjs", "test/ok.test.mjs", "test/reads.test.mjs"], file, journal, sha: second, base: first });
   const written = JSON.parse(readFileSync(file, "utf8"));
-  assert.deepEqual(Object.keys(written), ["sha", "base", "range", "at", "ran", "failedAlone", "passedAlone", "passedAloneRuns", "flaked", "done"]);
-  assert.deepEqual({ ...written, at: "", failedAlone: withoutLoad(written).failedAlone }, { sha: second, base: first, range, at: "", ran: 3, passedAlone: [], passedAloneRuns: {}, flaked: [], done: true,
+  assert.deepEqual(Object.keys(written), ["sha", "base", "range", "at", "ran", "files", "failedAlone", "passedAlone", "passedAloneRuns", "flaked", "done"]);
+  assert.deepEqual({ ...written, at: "", failedAlone: withoutLoad(written).failedAlone }, { sha: second, base: first, range, at: "", ran: 3, files: ["app/test/red.test.mjs", "app/test/ok.test.mjs", "app/test/reads.test.mjs"], passedAlone: [], passedAloneRuns: {}, flaked: [], done: true,
     failedAlone: [{ file: "app/test/red.test.mjs", test: "fails", commit: null, subject: null, since: "before" }] });
   assert.equal(written.failedAlone[0].load.length, 2);
   assert.deepEqual(reds.failedAlone, written.failedAlone);
