@@ -88,6 +88,18 @@ export interface PictureAgent {
   archived?: boolean;
 }
 
+const assignments = new Map<string, Assignment>();
+/**
+ * The one assignment object of a color and a symbol. An avatar draws again when its assignment is another object, so two builds of
+ * the map give an agent whose color and symbol stayed the same object.
+ */
+function assignment(color: number, mark: SymbolName): Assignment {
+  const key = `${color} ${mark}`;
+  let held = assignments.get(key);
+  if (!held) assignments.set(key, (held = { swatch: SWATCHES[color]!, symbol: mark }));
+  return held;
+}
+
 /**
  * Each agent's color and symbol, different from every other agent's while the list has no more agents than SWATCHES has colors. Agents
  * take them oldest first, each the first free color from where its id's hash points and the first free symbol of `symbolChoices`, so a
@@ -109,7 +121,7 @@ export function assignPictures(list: readonly PictureAgent[]): Map<string, Assig
     const mark = choices.find((choice) => !symbols.has(choice)) ?? choices[0]!;
     colors.add(color);
     symbols.add(mark);
-    assigned.set(agent.id, { swatch: SWATCHES[color]!, symbol: mark });
+    assigned.set(agent.id, assignment(color, mark));
   }
   return assigned;
 }

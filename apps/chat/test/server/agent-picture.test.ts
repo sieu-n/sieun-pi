@@ -116,6 +116,13 @@ test("an archived agent a live event adds to the page's list changes no live age
   for (const agent of archived) assert.equal(after.get(agent.id), undefined, agent.name);
 });
 
+test("an agent whose color and symbol stayed keeps one assignment object through every build", () => {
+  // An avatar clones a new picture when its assignment is another object (web/src/lib/ui/Avatar.svelte), so equal values are not enough.
+  const before = assignPictures(LIVE);
+  const after = assignPictures([...LIVE.map((agent) => ({ ...agent })), { id: "ag_new-crawler", name: "crawler two", createdAt: Date.now() }]);
+  for (const agent of LIVE) assert.equal(after.get(agent.id), before.get(agent.id), agent.name);
+});
+
 test("the symbol style draws the assigned symbol and color", () => {
   const assigned = assignPictures(LIVE).get("ag_vp-of-gtm")!;
   const svg = pictureSvg("symbol", "ag_vp-of-gtm", "VP of GTM", assigned);
