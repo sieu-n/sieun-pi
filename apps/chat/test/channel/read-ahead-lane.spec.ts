@@ -227,8 +227,10 @@ async function heldHits(page: Page, q: string): Promise<{ hits: string[]; around
 
 // On 11-28 at 10:23 UTC his page read the pages around 21 Cmd K hits, 10 of them in one channel, 12 s after he picked a hit and the
 // palette closed: his calls held the lane, and the closed palette still listed its rows (work/p324-dup-reads).
+// A search looks in channels and DMs unless he picks a place (171cee09b, 11-30). There the fixture has 1 hit for "board" and 5 for "relay",
+// in 2 rooms, and these tests need at least 2 hits.
 test("a closed Cmd K palette drops the queued reads of its hits", async ({ page }) => {
-  const { around, release } = await heldHits(page, "board");
+  const { around, release } = await heldHits(page, "relay");
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-search-palette]")).toBeHidden();
   await page.waitForTimeout(300);
@@ -240,7 +242,7 @@ test("a closed Cmd K palette drops the queued reads of its hits", async ({ page 
 });
 
 test("a picked Cmd K hit reads only its own page", async ({ page }) => {
-  const { hits, around, release } = await heldHits(page, "board");
+  const { hits, around, release } = await heldHits(page, "relay");
   const palette = page.locator("[data-search-palette]");
   const picked = palette.locator('[data-key^="hit:"]').first();
   await picked.click();
