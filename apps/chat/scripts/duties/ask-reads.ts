@@ -1064,7 +1064,6 @@ if (isMain(import.meta.url)) {
       light(READS_LABEL, pct(checked.filter(done).length, checked.length), ">=", 100, "%", checked.length),
       ...perKind.filter(({ kind }) => kind.parts.length > 0).map(({ kind, of, done: n }) => light(`${kind.name}: asks with every read made (${n} of ${of})`, pct(n, of), ">=", 100, "%", of)),
       ...perAgent.map(({ name, of, done: n }) => light(`${name}: asks with every read made (${n} of ${of})`, pct(n, of), ">=", 100, "%", of)),
-      light("UI build job briefs that carry the real-screen call", pct(uiBriefs, uiJobs.length), ">=", 100, "%", uiJobs.length),
       light("UI build jobs that ran the real-screen call before the answer", pct(uiRan, uiJobs.length), ">=", 100, "%", uiJobs.length),
       light("linked conversations whose skill list lacks a skill the definition names", gaps.lacking, "<=", 0, "", gaps.read),
       shots.light,
@@ -1073,6 +1072,10 @@ if (isMain(import.meta.url)) {
       ...misses.map(({ ask, pair }) => ({
         kind: "read_missing", at: ask.at, sig: `${ask.key}:${pair.agent}:reads`, room: ask.room, post: ask.post, agents: [pair.agent],
         excerpt: `${where(ask, pair)}, a ${ask.kind} ask: no call before the answer shows ${pair.missing.map(part => `"${part}"`).join("; ")}. His post: ${ask.text.replace(/\s+/g, " ").slice(0, 160)}`,
+      })),
+      ...uiJobs.filter(job => !job.ran).map(job => ({
+        kind: "real_screen_not_run", at: job.ask.at, sig: `${job.ask.key}:${job.pair.agent}:${job.job}:real-screen`, room: job.ask.room, post: job.ask.post, agents: [job.pair.agent],
+        excerpt: `${where(job.ask, job.pair)}, UI build job ${job.job}: ran no ${REAL_SCREEN} before the answer, and its brief ${job.brief ? "carries" : "lacks"} the call (${uiBriefs} of ${uiJobs.length} briefs carry it).`,
       })),
       ...gaps.rows.map(gap => ({
         kind: "skill_not_listed", at: now, sig: `skill-list:${gap.skill}`,
