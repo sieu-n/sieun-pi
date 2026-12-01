@@ -10,7 +10,8 @@
  *    reuses that node_modules as hard links (Linux) or clones (APFS); any other folder gets `npm ci --ignore-scripts`.
  * 2. It boots the release on a temp socket with temp session, data and durable dirs, and asks `durable_threads` there. When the box runs
  *    pi-host-relay, it also starts the release's relay with the node of the relay's unit or plist, on 127.0.0.1 scratch ports in front of that
- *    temp socket, and asks `/v1/health`. Either check failing leaves `current` and both services as they were.
+ *    temp socket, and asks `/v1/health`. It then has the release build a prompt for each thread kind (`promptBootCheck`). Any of the three
+ *    failing leaves `current` and both services as they were.
  * 3. It writes the unit or plist, points `current` at the release and restarts the service a few seconds later from a detached process, so
  *    a pi-host thread that runs this command can still answer before its host restarts. Durable threads resume after the restart.
  * 4. On Linux it starts the release's tests in a unit of their own, pi-host-tests-<sha7>-<time>: the pi-host test files that reach a file
@@ -308,6 +309,22 @@ async function bootCheck(release, node, home, chatUrl, relay) {
   }
 }
 
+/**
+ * Runs the release's own prompt check (packages/pi-host/src/durable/prompt-boot-check.ts): two requests on a scratch thread of each kind,
+ * with a model that answers "ok", against this box's agent dir. A release that throws while it builds a prompt, or sends a request with
+ * no system prompt, fails here and the install switches nothing: `durable_threads` builds no prompt, and on 12-01 origin/main threw a
+ * ReferenceError in primePrompt for 100 s that the boot check would have passed. Null for a release from before the check.
+ */
+function promptBootCheck(release, node, home) {
+  const script = "pi-host/src/durable/prompt-boot-check.ts";
+  if (!existsSync(join(release, "packages", script))) return null;
+  const started = Date.now();
+  const result = spawnSync(node, ["--import", "tsx", script, "--agent-dir", join(home, ".prime/agent")], { cwd: join(release, "packages"), env, encoding: "utf8" });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`the release builds no prompt (exit ${result.signal ?? result.status}):\n${`${result.stdout}${result.stderr}`.slice(-3000)}`);
+  return { ms: Date.now() - started, kinds: Object.keys(JSON.parse(result.stdout.trim().split("\n").at(-1))).join(", ") };
+}
+
 const present = path => { try { lstatSync(path); return true; } catch { return false; } };
 
 function flip(paths, release) {
@@ -376,6 +393,8 @@ export async function installPiHost({ repo = checkout, ref = "origin/main", home
     const relay = relayNode(home, platform);
     const boot = await bootCheck(release, node, home, chatUrl, relay);
     process.stderr.write(`boot check: answered durable_threads in ${boot.ms} ms; ${boot.relay ? `pi-host-relay answered /v1/health in ${boot.relay.ms} ms` : "no pi-host-relay on this box"}\n`);
+    const prompts = promptBootCheck(release, node, home);
+    process.stderr.write(prompts ? `boot check: built a prompt for each thread kind in ${prompts.ms} ms (${prompts.kinds})\n` : "boot check: this release has no prompt check\n");
     if (prepareOnly) return { sha, release, boot, prepared: true };
     mkdirSync(dirname(paths.unitFile), { recursive: true });
     mkdirSync(dirname(paths.log), { recursive: true });
