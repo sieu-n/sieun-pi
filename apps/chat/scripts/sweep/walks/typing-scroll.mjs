@@ -601,8 +601,16 @@ const EMPTY_PAGE = `<!doctype html><meta charset="utf-8"><body style="margin:0;f
  * (every animation and transition off), `aged-1x` (1 device pixel a px) and `aged-hidden-sidebar` (the sidebar not drawn). Two rounds
  * of 200 keys and 10 s of scroll each.
  */
-async function frames(ctx, { webkit, out, room, nav, busy, jobs, loadAvg, web, save }) {
-  const cases = [
+async function frames(ctx, { webkit, out, label, room, nav, busy, jobs, loadAvg, web, save }) {
+  // -frameswhy: which part of the aged page makes WebKit repaint so much per key and per scroll frame, with each case's paint rects.
+  const why = /-frameswhy/.test(label);
+  const cases = why ? [
+    { name: "aged", scale: 2 },
+    { name: "aged-no-backdrop", scale: 2, css: "*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}" },
+    { name: "aged-no-sticky", scale: 2, css: '[data-testid="timeline"] .day{position:static!important}' },
+    { name: "aged-no-animation", scale: 2, css: "*,*::before,*::after{animation:none!important;transition:none!important}" },
+    { name: "aged-hidden-sidebar", scale: 2, css: '[data-testid="sidebar"]{display:none!important}' },
+  ] : [
     { name: "control-empty", empty: true, scale: 2 },
     { name: "aged", scale: 2 },
     { name: "aged-no-animation", scale: 2, css: "*,*::before,*::after{animation:none!important;transition:none!important}" },
@@ -647,11 +655,40 @@ async function frames(ctx, { webkit, out, room, nav, busy, jobs, loadAvg, web, s
         await settle(page, 3000, 30_000);
         result.pageWeb = await page.evaluate(() => [...document.scripts].find(s => s.type === "module" && s.src)?.getAttribute("src"));
       }
+      // WebKit's Timeline gives each Paint record with the quad it painted, in CSS px.
+      const painted = [];
+      let phase = "before";
+      if (why && !one.empty) {
+        const impl = page._connection.toImpl(page);
+        const wk = (impl.delegate ?? impl._delegate)._session;
+        const walk = (record, at) => {
+          if (record.type === "Paint") {
+            const q = record.data?.clip ?? [];
+            const xs = [q[0], q[2], q[4], q[6]], ys = [q[1], q[3], q[5], q[7]];
+            painted.push([phase, Date.now(), Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]);
+          }
+          for (const child of record.children ?? []) walk(child, at);
+        };
+        wk.on("Timeline.eventRecorded", ({ record }) => walk(record));
+        await wk.send("Timeline.enable");
+        await wk.send("Timeline.start", {});
+        result.paintPhases = () => painted;
+      }
       await together.at(one.name, "measure");
       result.loadBefore = loadAvg();
       result.started = new Date().toISOString();
       result.serverWebAtStart = await web();
-      result.rounds = await measureLoad(page, "busy", { busy, jobs, rounds, onRound: raw => writeFileSync(join(out, `typing-scroll-frames-${one.name}.jsonl`), JSON.stringify(raw) + "\n", { flag: "a" }) });
+      // In -frameswhy the first round is quiet, so a key's paint is the key's own, and the second is busy.
+      if (why) {
+        for (const load of ["quiet", "busy"]) {
+          phase = load;
+          const [scored] = await measureLoad(page, load, { busy, jobs, rounds: 1, onRound: raw => writeFileSync(join(out, `typing-scroll-frames-${one.name}.jsonl`), JSON.stringify({ load, ...raw }) + "\n", { flag: "a" }) });
+          (result.rounds ??= []).push(scored);
+        }
+        phase = "after";
+        writeFileSync(join(out, `typing-scroll-paints-${one.name}.json`), JSON.stringify(painted));
+        delete result.paintPhases;
+      } else result.rounds = await measureLoad(page, "busy", { busy, jobs, rounds, onRound: raw => writeFileSync(join(out, `typing-scroll-frames-${one.name}.jsonl`), JSON.stringify(raw) + "\n", { flag: "a" }) });
       result.ended = new Date().toISOString();
       result.loadAfter = loadAvg();
       result.serverWebAtEnd = await web();
