@@ -28,7 +28,7 @@ Four cases look alike and are not.
 1. "When you list options, explain the most interesting one properly" (p97) was said to agent factory, but it is how every agent writes, so it is rule 11 of the sw-factory skill, the options rule. Agent factory keeps its own case in memory as well.
 2. c195 came from one app screen, but it holds for every screen of that app, so it goes into that repo's rules and not into the job's memory.
 3. A rule about one agent's product, such as how vent triages an alert, stays in that agent's memory even when it is strict and repeated.
-4. When a general rule moves out of an agent's memory into a skill, rewrite the entry as the agent's own case and keep it, never delete it. On 11-20 a move deleted seo's copied-cookies incident and search-product-misc's c226 and c191 entries, and the next d3 memory run found all three lost from their ideal in `~/work/agent-memory/ideal.json`.
+4. When a general rule moves out of an agent's memory into a skill, rewrite the entry as the agent's own case and keep it, never delete it. `references/evidence.md` has the 11-20 move that lost three entries.
 
 To decide, ask whether another agent or repo would make the same mistake. If yes, the lesson is general and goes into a skill or an AGENTS rule.
 A global prompt note is never the place for a general standard, because a note reaches only the digest, ranks out of sight among a hundred others and gets no review in a commit.
@@ -62,10 +62,11 @@ A skill goes bad as later edits add to it, so hold every edit to these lines.
 
 1. Find the skill that owns the area and read it in full, so the rule lands in its section.
    In a skill, an AGENTS.md, a CLAUDE.md or a brief, put the rules that break something when missed first, then the map of the area, then pointers to other files, and when a rule must sit past the first 6,000 characters, name its section in the file's first paragraph.
-   A fresh agent reads a long file only through its first 6,000 to 9,000 characters: in the p432 blind runs of 11-29 agents piped a 45,000 character skill through `head -c 6000`, the agent of run 7 never reached a landing page rule deep in it, and the agent of run 8 reached it only after the first paragraph named its section (`~/work/p432-ui-section-rule/runs.json`).
+   `references/evidence.md` has the p432 blind runs behind this order.
 2. Make the smallest change, usually one numbered line with the owner's words and the post or correction id. Never make a new skill for one rule (c99).
 3. Change code defaults and tool text first when they carry the behavior, and the skill second (c130).
 4. Commit only your file with `git commit -m "<what agents now do>" -- skills/<name>/SKILL.md` in the one checkout, then push to `main`.
+   Batch edits to `config/AGENTS.md` into one commit, because each version of the file is resent whole to every context that began before pi-host's section updates (13 versions in 14 days, 546 resends). A trim that keeps or moves every instruction needs no before-and-after blind arm, and a draft that drops or changes an instruction goes to the owning agent line by line first.
 5. Only a work thread or a job edits and commits. A comm thread has no edit tool, so it hands the rule to its work thread, and a rule about how agents write in a room goes to agent factory.
 6. The change is done when a blind fresh session, given the owner's real kind of ask with no steering, follows the rule (c84). Run the same ask before the change too, because in the p447 runs of 11-30 24 of 24 fresh agents already passed with no rule, and a pass after the change alone shows nothing. The sw-factory skill has the scripts for room behavior.
 
