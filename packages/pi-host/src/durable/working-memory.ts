@@ -55,7 +55,7 @@ export function workingMemoryText(agent: string, path: string, file: WorkingFile
   if (!file) return `# Working memory\n\nAgent ${agent} has no working memory yet. Its work thread writes it to ${path} after its turns.`;
   if (reader === "job") {
     return "# Working memory\n\n" +
-      `Agent ${agent}'s working memory is the file ${file.path}: what the agent works on now across its rooms, what it waits on and the owner's latest asks, rewritten by its work thread after each of its turns and last written ${minute(file.modifiedAt)} when this job began. ` +
+      `Agent ${agent}'s working memory is the file ${file.path}: what the agent works on now across its rooms, what it waits on and the owner's latest asks, rewritten by its work thread after each of its turns and last written ${minute(file.modifiedAt)} when this context began. ` +
       "Its text is not in this prompt. Open the file when your task needs the agent's current state, and check a fact from it before you act on it, because it may be stale.";
   }
   return [

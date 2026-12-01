@@ -123,7 +123,7 @@ export default function historyExtension(pi: ExtensionAPI): void {
             required: ["op"],
           },
         },
-        check_in: { type: "object", description: "pause (\"1h\", \"tomorrow\", null resumes) and/or every_minutes (a whole number of minutes; 120 is the usual interval, and the owner sets a shorter one on his page)." },
+        check_in: { type: "object", description: "pause (\"1h\", \"tomorrow\", null resumes) and/or every_minutes (a whole number of minutes; leave it out to keep the board's default, and the owner sets another on his page)." },
       },
     },
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {

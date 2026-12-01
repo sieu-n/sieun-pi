@@ -156,9 +156,14 @@ export function nextDelivery(input: {
   if (!latest) return { after: input.after, at: input.now, text: full, digest, stateFingerprint };
   if (delta === undefined && latest.stateFingerprint !== stateFingerprint) return { after: input.after, at: input.now, text: full, digest, stateFingerprint, stacked: true };
   const recallText = recall.length ? [`Agent ${input.agent}'s memory entries that match this input:`, ...recall.map(entry => agentLine(entry))].join("\n") : "";
-  const text = HARNESS_DIGEST_DELTA_PREFIX + [recallText, delta ?? ""].filter(Boolean).join("\n\n") + HARNESS_DIGEST_DELTA_SUFFIX;
+  // An agent's recall is no change, and keepRecent may have dropped the digest, so it leaves out Prime's line about the digest above.
+  const text = memory && !delta ? RECALL_PREFIX + recallText + HARNESS_DIGEST_DELTA_SUFFIX
+    : HARNESS_DIGEST_DELTA_PREFIX + [recallText, delta ?? ""].filter(Boolean).join("\n\n") + HARNESS_DIGEST_DELTA_SUFFIX;
   return { after: input.after, at: input.now, text, digest, stateFingerprint, stacked: true };
 }
+
+/** The head of an agent's recall update: Prime's first line, which prompt-view.ts and prompt-sample.ts match on, and no claim of a change. */
+export const RECALL_PREFIX = "[harness-digest update]\n\n<harness_update>\n";
 
 const AGENT_LINE = /^- \[agent:([^\]]+)\] .*$/gm;
 /**

@@ -17,7 +17,7 @@ import { fauxAssistantMessage, fauxProvider, getCurrentSystemPrompt, type Messag
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { ContextView, EntryRecord } from "@earendil-works/pi-durable";
 import { messageIdNote } from "../../../../legacy/prime/user-history/src/shared/chat-feed.ts";
-import { digestFlags, digestQueryTerms, formatDigest, memoryQuery, mergedHarnessState, nearestLocal, nextDelivery, placeDeliveries, threadHarnessDir, withDigests, type DigestDelivery } from "../../src/durable/prime-harness.ts";
+import { digestFlags, digestQueryTerms, formatDigest, memoryQuery, mergedHarnessState, nearestLocal, nextDelivery, placeDeliveries, RECALL_PREFIX, threadHarnessDir, withDigests, type DigestDelivery } from "../../src/durable/prime-harness.ts";
 import { withTurnWrappers } from "../../src/durable/prime-chat.ts";
 import { roomIdNote } from "../../src/durable/room-post.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
@@ -130,7 +130,8 @@ test("an input brings only the agent's memory entries that match its own words, 
   const update = s.next("Turn on the GeoNode top-up so reads go on past 250 GB? It buys 50 GB for $38.50.", [s.first]);
   assert.deepEqual(s.sent(update), ["geonode_terms"], "the one entry on the input's subject, with no fill up to a count");
   assert.ok(update);
-  assert.ok(update.text.startsWith(`${HARNESS_DIGEST_DELTA_PREFIX}Agent test agent's memory entries that match this input:\n- [agent:geonode_terms] `));
+  assert.ok(update.text.startsWith(`${RECALL_PREFIX}Agent test agent's memory entries that match this input:\n- [agent:geonode_terms] `));
+  assert.doesNotMatch(update.text, /changed after the harness digest above/, "a recall is no change, and the context may hold no digest");
   assert.doesNotMatch(update.text, /New refinements:|Totals now:/);
 
   // A context that holds no entry line, so only the match decides. One shared word is no match, however rare the word.

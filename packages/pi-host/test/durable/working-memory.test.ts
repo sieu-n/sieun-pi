@@ -118,7 +118,7 @@ test("a thread of the agent reads the whole file as its last section, a rewrite 
     await ask(work.id, "delegate");
     const child = await until("the child's request", () => children[0]);
     const prompt = getCurrentSystemPrompt(child);
-    const line = /# Working memory\n\nAgent vent's working memory is the file (\S+): [^\n]* last written \d{4}-\d\d-\d\d \d\d:\d\dZ when this job began\. Its text is not in this prompt\. Open the file when your task needs the agent's current state, and check a fact from it before you act on it, because it may be stale\./.exec(prompt);
+    const line = /# Working memory\n\nAgent vent's working memory is the file (\S+): [^\n]* last written \d{4}-\d\d-\d\d \d\d:\d\dZ when this context began\. Its text is not in this prompt\. Open the file when your task needs the agent's current state, and check a fact from it before you act on it, because it may be stale\./.exec(prompt);
     assert.equal(line?.[1], f.file, "a job inside the work thread reads what the file is, its path and when it was written");
     assert.doesNotMatch(prompt, /<working_memory>|Waiting on the Mac relay/, "and none of its text");
     assert.match(getCurrentSystemPrompt(roots.at(-1)!), /<working_memory>\n# Working on\n\n- Waiting on the Mac relay to answer\.\n<\/working_memory>/, "the work thread that started it reads the file");
