@@ -6,7 +6,7 @@ Status: built. Phases 1 to 6 are live, and section 2 lists the tools as built.
 
 1. An **Agent** is a shared template, not a thread. It is a folder holding a name, a brief (its responsibility), skills, a home directory, a host and a model. It has one board and one memory, and every thread that works for it shares them.
 2. A **Room** is where people and agents talk: a DM (the owner and one agent), a Channel, or a Solo room (a group chat of invited agents around one agenda). The chat server stores every room message, as Slack does, and no message is a projection of a pi thread.
-3. Each (agent, room) pair has its own **comm thread**: a thin pi thread that reads the room and speaks only through `tell_owner` (`send_message` is its alias). It does no real work. It reads the agent's working memory and board, and the work thread's live state with `agent_observe`, and it hands work to the agent's work thread or steers it with `agent_message`.
+3. Each (agent, room) pair has its own **comm thread**: a thin pi thread that reads the room and speaks only through `tell_owner`. It does no real work. It reads the agent's working memory and board, and the work thread's live state with `agent_observe`, and it hands work to the agent's work thread or steers it with `agent_message`.
 4. The agent's **work** happens in its main work thread and the subagents and jobs that thread starts. Work threads never talk to people; they report to the comm thread, and the comm thread decides whether the owner needs to hear it.
 5. "So what is status?" asked mid-work starts a turn in the comm thread only. That turn reads the work thread's state and answers, and the worker's context never sees the question.
 6. The sidebar shows Solo rooms, Channels and DMs, and the DMs list holds agents only. Work threads, comm threads and jobs open from the Agents page and from job pills, never from the sidebar.
@@ -218,7 +218,7 @@ Phase 4 built these calls from Prime's own tools, and the table at the end of ph
 
 | Tool or call | Comm | Work | Job | Implemented in |
 |---|---|---|---|---|
-| `tell_owner` (`send_message` is its alias) | yes | no, also before its comm thread exists | yes | Prime's chat tool with its guard (`legacy/prime/user-history/src/chat-guard.ts`), installed by `packages/pi-host/src/durable/registry.ts` |
+| `tell_owner` | yes | no, also before its comm thread exists | yes | Prime's chat tool with its guard (`legacy/prime/user-history/src/chat-guard.ts`), installed by `packages/pi-host/src/durable/registry.ts` |
 | `agent_message.send` in ipython | hands work over or steers | reports to the comm thread | reports to its parent | pi-host `durable/rlm.ts`; a comm-to-work message becomes a `comm.hand` task (`durable/threads.ts`, `durable/comm.ts`) |
 | `agent_observe` in ipython | reads the work thread | yes | yes | pi-host `durable/rlm.ts`, read in process with no input to the thread it reads |
 | `stop_work` | yes | no | no | `durable/comm.ts`, a tool only comm threads load |

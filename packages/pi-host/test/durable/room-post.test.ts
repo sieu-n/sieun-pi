@@ -32,8 +32,8 @@ test("a comm thread's brief is its own short list: what it does itself, and noth
   assert.doesNotMatch(text, /rlm\.spawn|Start a job|start a job|goes to a job|\bsubagent|poteto|heartbeat|move-thread-host|5180|git\.md|jobs\.md/);
   assert.doesNotMatch(text, /This session is a chat|This replaces|in its own tell_owner|second tell_owner|in its own message|Other text shows only in the fold/);
   // No bullet names a tool the comm filter takes beside the coding tools.
-  assert.deepEqual(COMM_REMOVED_TOOLS.slice(4), ["list_saved_messages", "poteto_mode"]);
-  assert.doesNotMatch(text, /list_saved_messages|poteto_mode/);
+  assert.deepEqual(COMM_REMOVED_TOOLS.slice(4), ["list_saved_messages", "poteto_mode", "send_message"]);
+  assert.doesNotMatch(text, /list_saved_messages|poteto_mode|send_message/);
   // What a comm thread acted on in 14 days and no other text of its request says (~/work/p467-prompt-slop/comm-brief/bullets.md).
   for (const kept of [
     /Do only minute-long read-only look-ups yourself, such as a file, the board, a work report, a room's posts or `attach_image`, and hand anything longer to the work thread\./,

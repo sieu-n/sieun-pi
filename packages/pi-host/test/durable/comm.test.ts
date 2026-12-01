@@ -160,14 +160,14 @@ test("an agent.ref sets the root's tools and instructions for its role in its co
     const comm = { agent: "ag_vent", dir: folder, role: "comm", room: "dm_vent", work: "w-1" } as const;
     await threads.docPut(thread.id, "agent.ref", comm);
     assert.deepEqual((({ tools, modelTools, instructions }) => ({ tools, modelTools, instructions }))(await state()), {
-      tools: { remove: ["write", "edit", "bash", "subagent", "list_saved_messages", "poteto_mode"] }, modelTools: { add: [STOP_WORK_TOOL] }, instructions: commInstructions(comm),
+      tools: { remove: ["write", "edit", "bash", "subagent", "list_saved_messages", "poteto_mode", "send_message"] }, modelTools: { add: [STOP_WORK_TOOL] }, instructions: commInstructions(comm),
     });
     assert.deepEqual(changes.sort(), ["agent.role", "chat.doc", "pi.agent"], "the ref, the agent and pi-host's record change in one commit");
     const tools = await offered();
     for (const name of COMM_REMOVED_TOOLS) assert.ok(!tools.includes(name), name);
     assert.ok(tools.includes(STOP_WORK_TOOL) && tools.includes("read"), tools.join(", "));
-    // The role text names stop_work, so that tool stays, and it names neither tool the filter takes beside the coding tools.
-    for (const room of ["dm_vent", "ch_1a2b3c4d"]) assert.doesNotMatch(commInstructions({ ...comm, room }), /list_saved_messages|poteto_mode/, room);
+    // The role text names stop_work, so that tool stays, and it names none of the tools the filter takes beside the coding tools.
+    for (const room of ["dm_vent", "ch_1a2b3c4d"]) assert.doesNotMatch(commInstructions({ ...comm, room }), /list_saved_messages|poteto_mode|send_message/, room);
     assert.match(commInstructions(comm), /comm thread in room dm_vent[\s\S]*receiver_name="w-1"[\s\S]*stop_work[\s\S]*c117[\s\S]*tell_owner/);
     for (const room of ["dm_vent", "so_1a2b3c4d", "ch_1a2b3c4d"]) {
       assert.match(commInstructions({ ...comm, room }), /When you hand a task over, name his post's \[message id\] in the task, and post nothing that only reports the hand-over[\s\S]*the one post for his ask: a question the work needs goes at its end/, room);
