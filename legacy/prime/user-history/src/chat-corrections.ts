@@ -56,7 +56,11 @@ export interface Handoff { to: string; topics: string[]; with?: string[]; env?: 
 export interface Ledger { corrections: Correction[] }
 
 /** A new correction from the owner. */
-/** `notRepeatOf`: ids the calling chat says this is no repeat of; the match skips them. */
+/**
+ * `notRepeatOf`: ids the calling chat says this is no repeat of. A call that names one is a new rule, never a theme match on another record:
+ * on 11-23 Crawler VP's four calls with the owner's media words each named one id, and the match moved the repeat between c229 and c230,
+ * the two records of theme "crawler egress", and left c229 reopened.
+ */
 export interface CorrectionInput { words: string; rule: string; theme: string[]; enforcedBy: Enforcement; ref: string; handoff?: Handoff; notRepeatOf?: string[] }
 /** A fix that landed, a retired rule or a reworded rule: the entry's rule, theme, enforcement, ref, status or handoff change; an absent field stays as it is. */
 export interface CorrectionFix { id: string; rule?: string; theme?: string[]; enforcedBy?: Enforcement; ref?: string; status?: CorrectionStatus; handoff?: Handoff }
@@ -107,14 +111,12 @@ export const ruleOverlap = (rule: string, entry: Correction): number => shared(r
 
 /**
  * The entry a new rule repeats, any status: its theme matches (`themeOverlap`) and its rule line shares two key words with that entry's rule
- * and theme (`ruleOverlap`). Of those, the one sharing the most theme words, the newest on a tie. `skip` holds ids the chat said it is no
- * repeat of.
+ * and theme (`ruleOverlap`). Of those, the one sharing the most theme words, the newest on a tie.
  */
-export function matchCorrection(ledger: Ledger, theme: readonly string[], rule: string, skip: ReadonlySet<string> = new Set()): Correction | undefined {
+export function matchCorrection(ledger: Ledger, theme: readonly string[], rule: string): Correction | undefined {
   let best: Correction | undefined;
   let bestShared = 0;
   for (const entry of ledger.corrections) {
-    if (skip.has(entry.id)) continue;
     const count = themeOverlap(theme, entry.theme);
     if (count > 0 && ruleOverlap(rule, entry) >= 2 && count >= bestShared) { best = entry; bestShared = count; }
   }
@@ -182,7 +184,7 @@ export function applyCorrection(ledger: Ledger, call: CorrectionCall, chat: Chat
     entry.repeats = kept;
     if (!kept.length && entry.status === "reopened") entry.status = "active";
   }
-  const earlier = matchCorrection(ledger, input.theme, input.rule, skip);
+  const earlier = skip.size ? undefined : matchCorrection(ledger, input.theme, input.rule);
   const known = earlier ? (recorded(earlier) ? earlier : undefined) : ledger.corrections.find(recorded);
   if (known) return { kind: "known", entry: known };
   if (earlier) {
@@ -304,7 +306,7 @@ export function correctionResult(outcome: CorrectionOutcome): string {
       `The earlier fix (${entry.enforcedBy}: ${entry.ref}) did not hold. Make the smallest change that gets agents to follow the rule: first a ` +
       `brief, skill or prompt line where agents read it before they act, and a code gate only when measured repeats show the text did not hold, ` +
       `with those repeats named in the fix (c81). When the fix lands call ${CORRECTION_TOOL} with id "${entry.id}", its enforcedBy and the ref. ` +
-      `If the owner gave a different rule, call ${CORRECTION_TOOL} again with notRepeatOf "${entry.id}", which takes this repeat back.`;
+      `If the owner gave a different rule, call ${CORRECTION_TOOL} again with notRepeatOf "${entry.id}", which takes this repeat back and records a new rule.`;
   }
 }
 
