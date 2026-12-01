@@ -93,7 +93,7 @@ test("the Prime sections are byte for byte what prime-agent's buildSystemPrompt 
   assert.equal(await primeSystemPrompt({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 0, bundledSkillsDir: f.bundled }), chat);
   // A chat's job: a depth 1 child with job_reply and poteto-mode, and pi-host's line on the units and containers its end stops (p481).
   const job = prime.buildSystemPrompt({ ...common, selectedTools: ["ipython", "job_reply", "poteto_mode"], rlmDepth: 1, rlmParentAgent: "fixture chat",
-    promptGuidelines: [`${jobReplyGuideline({ chat: "fixture chat", root: false }, "t-1")} ${JOB_UNITS_LINE}`, persona] });
+    promptGuidelines: [...jobReplyGuideline({ chat: "fixture chat", root: false }, "t-1"), JOB_UNITS_LINE, persona] });
   assert.equal(await primeSystemPrompt({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 1, parentName: "fixture chat", session: "t-1", bundledSkillsDir: f.bundled }), job);
   // The pi tool set: Prime's builder leaves out its REPL parts, as for a Prime session without ipython.
   const piTools = prime.buildSystemPrompt({ ...common, selectedTools: ["read", "bash", "edit", "write"], promptGuidelines: [...CHAT_BRIEF, persona], rlmDepth: 0 });

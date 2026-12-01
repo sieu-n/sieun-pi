@@ -28,7 +28,7 @@ test("a job's end deletes the scratch folders its job line named for its session
   write(join(job, `${jobId}.jsonl`));
   write(join(job, "sub-1", `${childId}.jsonl`));
   write(join(job, "sub-2", `${busyId}.jsonl`));
-  assert.ok(jobReplyGuideline({ chat: "Pinterest index", root: false }, jobId).includes(`under ~/scratch/${jobId}/, your own folder`));
+  assert.ok(jobReplyGuideline({ chat: "Pinterest index", root: false }, jobId).join("\n").includes(`under ~/scratch/${jobId}/, your own folder`));
   assert.equal(jobScratch(jobId, home), join(scratch, jobId));
   write(join(scratch, jobId, "tree", "package.json"));
   write(join(scratch, childId, "rig", "daemon.log"));

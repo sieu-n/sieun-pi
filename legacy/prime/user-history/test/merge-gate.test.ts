@@ -172,7 +172,7 @@ test("merge gate: while the c74 standing go is on, the brief and the duty job br
   assert.ok(git.includes("`releaseGo.preapproval`") && !git.includes("(c49)"), "git.md names the switch and holds no c49 rule while c74 is on");
   assert.ok(CHAT_BRIEF.some(line => line.includes("references/git.md before a sieun-pi commit, release, merge or push")));
   // Global rule 8 of config/AGENTS.md, which every job loads, holds c269, c154, c214, c74 and c50, so since 12-02 (duty d10) a job's own lines repeat none of them.
-  const job = jobReplyGuideline({ chat: "slack green guy", root: false }, "01a14210-4e7d-72c3-aa67-e3d476f4e728");
+  const job = jobReplyGuideline({ chat: "slack green guy", root: false }, "01a14210-4e7d-72c3-aa67-e3d476f4e728").join("\n");
   assert.ok(!job.includes(MERGE_RULE_SHORT) && !job.includes(preApprovalText(C74)), "job reply guideline holds no release rule");
   assert.doesNotMatch(job, /staging land|\((?:c269|c154|c214|c74|c50)\b/, "job reply guideline cites none of global rule 8's release ids");
   assert.equal(MERGE_RULE_SHORT, `Never ask the owner to confirm a staging land or a staging deploy. ${preApprovalText(C74)}`);

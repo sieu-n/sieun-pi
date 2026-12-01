@@ -470,7 +470,7 @@ function guidanceParts(body: string, brief: ReadonlySet<string>): Draft[] {
   const group = (bullet: string): string => {
     const line = text(bullet);
     if (runs.at(-1)?.group === "writing" || line.startsWith(writing)) return "writing";
-    if (line.startsWith("You are a job of the chat") || line.startsWith("Work in poteto-mode:")) return "job";
+    if (runs.at(-1)?.group === "job" || line.startsWith("You are a job of the chat") || line.startsWith("Work in poteto-mode:")) return "job";
     return chat ? "brief" : "tools";
   };
   const runs: { group: string; lines: string[] }[] = [];

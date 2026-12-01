@@ -85,20 +85,21 @@ test("the root of an agent's job thread is built as a job, and a work root and a
   assert.equal(job.session, "t1", "its scratch folder is the one its thread's end deletes (rlm.ts endJob)");
   assert.equal(job.spawns, undefined);
   const jobText = await text(job);
-  assert.equal(jobText.guidance, guidance([rootJobGuideline("vent", "t1"), persona(f.agentDir)]));
+  assert.equal(jobText.guidance, guidance([...rootJobGuideline("vent", "t1"), persona(f.agentDir)]));
   assert.equal(jobText.corrections, `${JOB_BLOCK}\n- c31 Jobs run on the chat's model.`, "a job's block: the rules that bind jobs, c31 of the fixture's two");
   assert.match(jobText.preamble!, /Recursive agent depth: 0\n/);
   assert.match(Object.values(jobText).join("\n"), /Keep the crawler running\./, "the agent's brief stays");
   assert.doesNotMatch(jobText.guidance!, /This session is a chat|tell_owner/);
 
   // Every sentence of the report line is about a job in its own thread, and the rest is what a child job reads.
-  const line = rootJobGuideline("vent", "t1");
+  const [line, ...rest] = rootJobGuideline("vent", "t1");
   assert.ok(line.startsWith("You are a job of the agent vent, in a thread of your own. No conversation is your parent, so `receiver_role=\"parent\"` reaches nobody. "));
   assert.match(line, /A duty or check-in brief asks for send_message: the chat server passes what you send with it to the agent's work thread when your turn ends\./);
   assert.match(line, /reports to the thread its brief names, with `await agent_message\.send\(report, receiver_role="sibling", receiver_name=<that thread's name>\)`\./);
-  assert.match(line, /Do not message the owner from this job: put what needs him in your report or on a For you todo\. /);
-  assert.ok(line.endsWith(jobWorkLines("t1")) && jobReplyGuideline({ chat: "c", root: false }, "t1").endsWith(jobWorkLines("t1")), "both kinds of job share the lines after the report line");
-  assert.match(jobWorkLines("t1"), /under ~\/scratch\/t1\/, your own folder/);
+  assert.match(line, /Do not message the owner from this job: put what needs him in your report or on a For you todo\.$/);
+  assert.deepEqual(rest, jobWorkLines("t1"), "both kinds of job share the lines after the report line");
+  assert.deepEqual(jobReplyGuideline({ chat: "c", root: false }, "t1").slice(1), jobWorkLines("t1"));
+  assert.match(jobWorkLines("t1")[0]!, /under ~\/scratch\/t1\/, your own folder/);
   assert.doesNotMatch(line, /job of the chat|send your report first with/);
 
   // A work root and a comm root: the input a root got before, each with the brief of its kind (work-brief.test.ts, room-post.test.ts).
@@ -124,7 +125,7 @@ test("the rules that cannot be undone are in what a job root gets (c37, c193, c2
     { conversationId: 1 as never, cwd: f.cwd, agent: { agent: "ag_vent", dir: f.folder, role: "job" } }));
   const text = Object.fromEntries(parts.map(part => [part.key, part.text]));
   assert.match(text.corrections!, /c37: nothing goes out without the owner's ok on a For you todo/, "no outside send, in the corrections block");
-  assert.match(text.guidance!, /Never copy the repo \(a clone, a `git archive` export, a worktree or a copy of the checkout\) to run a test or check; [^.]* \(c193\)\./, "no repo copy, in the job lines");
+  assert.match(text.guidance!, /Never copy the repo \(a clone, a `git archive` export, a worktree or a copy of the checkout\) to run a test or check \(c193\)\./, "no repo copy, in the job lines");
   assert.match(text.context!, /No crawl or platform read leaves without a paid proxy[\s\S]*c229, c230\)/, "no crawl without the paid proxy, in config/AGENTS.md rule 9");
   assert.match(text.context!, /Never change the owner's keychain, his login items or his running apps on his Mac over ssh[\s\S]*\(c237\)/, "nothing on his Mac, in config/AGENTS.md rule 6");
 });
@@ -174,7 +175,7 @@ test("a job thread goes without the tools that speak to the owner from before it
     await threads.docPut(duty.id, "agent.ref", ref);
     assert.deepEqual(await role(duty.id), { tools: { remove: [...JOB_REMOVED_TOOLS] }, applied: { remove: [...JOB_REMOVED_TOOLS] } });
     const first = await ask(duty.id, "# The Uptime duty of vent\n\nCheck the crawler.");
-    assert.ok(first.includes(guidance([rootJobGuideline("vent", duty.id), persona(f.agentDir)])), "the job's lines, with its own scratch folder");
+    assert.ok(first.includes(guidance([...rootJobGuideline("vent", duty.id), persona(f.agentDir)])), "the job's lines, with its own scratch folder");
     assert.ok(first.includes(`${JOB_BLOCK}\n- c31 Jobs run on the chat's model.`));
     assert.doesNotMatch(first, /This session is a chat|The owner's corrections in force/);
     // A rule that binds jobs reaches it in the update section, and a rule a job's block does not list stays out, as for a child job.
@@ -183,7 +184,7 @@ test("a job thread goes without the tools that speak to the owner from before it
     const second = await ask(duty.id, "The Uptime run of 07:05 KST read:\n- green uptime: 100");
     assert.ok(second.includes(`${NEW_CORRECTIONS_LEAD}\n- c62 Never be the blocker.`));
     assert.doesNotMatch(second, /c901/);
-    assert.ok(second.includes(guidance([rootJobGuideline("vent", duty.id), persona(f.agentDir)])), "its pinned lines stay");
+    assert.ok(second.includes(guidance([...rootJobGuideline("vent", duty.id), persona(f.agentDir)])), "its pinned lines stay");
 
     // A job whose ref came after its first request, as a job thread from before 11-30 did, began as a chat: it keeps the chat's brief and
     // the chat's block, and a new correction reaches it in the chat block's lines, but it loses the eight tools at its next request. Until

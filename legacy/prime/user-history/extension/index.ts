@@ -293,7 +293,7 @@ export default function historyExtension(pi: ExtensionAPI): void {
   // The marker is written once, at the first session_start of a flagged root, and read back on every later start. Children (depth > 0) inherit
   // the flag and the active tool list through the runtime config, so they drop the tool. Any error fails open.
   let marked = false;
-  // A job of a chat (a direct subagent, or a root the chat started with rlm.create_session) gets job_reply, whose one guideline puts "how to
+  // A job of a chat (a direct subagent, or a root the chat started with rlm.create_session) gets job_reply, whose guidelines put "how to
   // report" in its base prompt even when the chat's brief left it out. A root's name may land after session_start, so its first prompt looks
   // again. Any error fails open: no tool.
   let job: ChatJobOf | null = null;
@@ -332,9 +332,9 @@ export default function historyExtension(pi: ExtensionAPI): void {
       name: JOB_REPLY_TOOL,
       label: "Report to the chat",
       description: "Shows how this job reports to its chat.",
-      promptGuidelines: [guideline],
+      promptGuidelines: guideline,
       parameters: { type: "object", properties: {} },
-      async execute() { return { content: [{ type: "text", text: guideline }], details: undefined }; },
+      async execute() { return { content: [{ type: "text", text: guideline.join("\n") }], details: undefined }; },
     });
   };
   // A chat, each job of it and every subagent under them work in poteto-mode and write to the unslop skill: one tool whose guidelines are the

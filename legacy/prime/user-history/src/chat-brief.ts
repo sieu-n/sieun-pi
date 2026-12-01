@@ -177,32 +177,33 @@ export function jobFolders(session: string, home: string, disk = RIG_DISK): stri
   return [jobScratch(session, home), ...existsSync(disk) ? [jobRigScratch(session, disk)] : []];
 }
 
-export function jobReplyGuideline(job: ChatJobOf, session: string): string {
+/** A job's guideline bullets: its report line, then `jobWorkLines`, one rule per bullet. */
+export function jobReplyGuideline(job: ChatJobOf, session: string): string[] {
   const send = job.root ? `await agent_message.send(report, receiver_role="sibling", receiver_name="${job.chat}")` : `await agent_message.send(report, receiver_role="parent")`;
-  return `You are a job of the chat${job.chat ? ` ${job.chat}` : ""}. When you finish, fail or get blocked, send your report first with \`${send}\`, ` +
-    `and lead it with the answer. ${jobWorkLines(session)}`;
+  return [`You are a job of the chat${job.chat ? ` ${job.chat}` : ""}. When you finish, fail or get blocked, send your report first with \`${send}\`, ` +
+    "and lead it with the answer.", ...jobWorkLines(session)];
 }
 
 /**
- * The lines of a job's guideline that hold however it reports: its scratch and rig folders, no repo copy (c193), what to record with
- * board.own, no unbacked cap, and English (c159). `jobReplyGuideline` puts them after a chat job's report line, and pi-host puts them after
- * the report line of an agent's job that runs in its own thread (prime-prompt.ts `rootJobGuideline`). Until 12-02 they opened with
- * MERGE_RULE_SHORT, which repeated global rule 8 of config/AGENTS.md (c269, c154, c214, c74, c50) that every job also loads (duty d10).
+ * The bullets of a job's guideline that hold however it reports: its scratch and rig folders, what to record with board.own, no repo copy
+ * (c193), no unbacked cap, and English (c159). `jobReplyGuideline` puts them after a chat job's report line, and pi-host puts them after
+ * the report line of an agent's job that runs in its own thread (prime-prompt.ts `rootJobGuideline`). Until 12-02 they were one bullet of
+ * 266 words, and before that they opened with MERGE_RULE_SHORT, which repeated global rule 8 of config/AGENTS.md (duty d10).
  */
-export function jobWorkLines(session: string): string {
-  const scratch = jobScratch(session);
-  return "Put every scratch tree, rig and data copy you or your subagents make to throw away " +
-    `under ${scratch}/, your own folder, which your end deletes once no process ` +
-    "uses it; never put one in a wiki session folder or under ~/.prime/agent/session-artifacts. " +
-    (existsSync(RIG_DISK) ? `Put a database rig's data folder (ClickHouse, Postgres, Kafka) and a data copy under ${jobRigScratch(session)}/ instead, ` +
-      "which your end deletes too, and run the rig's container with `--user \"$(id -u):$(id -g)\"` so your end can delete what it writes. " : "") +
-    "Never copy the repo (a clone, a `git archive` export, a worktree or a copy of the checkout) to run a test or check; run it in the " +
-    "existing checkout, scoped to the files you changed, or leave it to CI (c193). Commit through a private index, which needs no tree copy. " +
-    "Record a throwaway path outside your folder and each `systemd-run` unit with `board.own(path, unit=...)`, and keep reports, evidence and " +
-    "helpers other jobs run under ~/work/<job>/ or the repo, never in your scratch folder. " +
-    `No cap, throttle, timeout, rate or caution line without a measurement, a vendor limit or an incident cited next to the number; remove unbacked ones. ` +
-    "Work, reason and write in English, including reports, logs, files, commits, docs and wiki pages, even pages made for the owner; quote the " +
-    "owner's words as-is; replies to the owner are in English too, even when he writes in Korean, unless he asks for Korean (c159).";
+export function jobWorkLines(session: string): string[] {
+  return [
+    `Put every scratch tree, rig and data copy you or your subagents make to throw away under ${jobScratch(session)}/, your own folder. ` +
+      "Your end deletes it once no process uses it. Never put one in a wiki session folder or under ~/.prime/agent/session-artifacts.",
+    "Keep reports, evidence and helpers other jobs run under ~/work/<job>/ or the repo, never in your scratch folder.",
+    ...existsSync(RIG_DISK) ? [`Put a database rig's data folder (ClickHouse, Postgres, Kafka) and a data copy under ${jobRigScratch(session)}/ instead, ` +
+      "which your end deletes too. Run the rig's container with `--user \"$(id -u):$(id -g)\"` so your end can delete what it writes."] : [],
+    "Record a throwaway path outside your folder and each `systemd-run` unit with `board.own(path, unit=...)`.",
+    "Never copy the repo (a clone, a `git archive` export, a worktree or a copy of the checkout) to run a test or check (c193). " +
+      "Run it in the existing checkout, scoped to the files you changed, or leave it to CI. Commit through a private index, which needs no tree copy.",
+    "No cap, throttle, timeout, rate or caution line without a measurement, a vendor limit or an incident cited next to the number; remove unbacked ones.",
+    "Work, reason and write in English, including reports, logs, files, commits, docs and wiki pages, even pages made for the owner. " +
+      "Quote the owner's words as-is. Replies to the owner are in English too, even when he writes in Korean, unless he asks for Korean (c159).",
+  ];
 }
 
 /**

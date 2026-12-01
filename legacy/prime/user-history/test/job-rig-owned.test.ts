@@ -18,9 +18,9 @@ test("a job's end deletes its rig folder on /drive2, and the job line names it",
   const job = join(home, ".prime", "agent", "session-artifacts", "01a14fdc-74a4-767c-966e-cbfad7382eff", "sub-5fff75c1");
   const write = (file: string) => { mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, "x"); return file; };
   write(join(job, `${jobId}.jsonl`));
-  assert.ok(jobReplyGuideline({ chat: "ops guy", root: false }, jobId).includes(`under ${join(rigs, jobId)}/ instead`));
-  assert.ok(jobReplyGuideline({ chat: "ops guy", root: false }, jobId).includes("Never copy the repo"), "c193, 10-28: copying the repo to test must be banned");
-  assert.ok(!/export|worktree where/i.test(jobReplyGuideline({ chat: "ops guy", root: false }, jobId).replace("a `git archive` export, a worktree", "")), "no line tells a job to make an export");
+  assert.ok(jobReplyGuideline({ chat: "ops guy", root: false }, jobId).join("\n").includes(`under ${join(rigs, jobId)}/ instead`));
+  assert.ok(jobReplyGuideline({ chat: "ops guy", root: false }, jobId).join("\n").includes("Never copy the repo"), "c193, 10-28: copying the repo to test must be banned");
+  assert.ok(!/export|worktree where/i.test(jobReplyGuideline({ chat: "ops guy", root: false }, jobId).join("\n").replace("a `git archive` export, a worktree", "")), "no line tells a job to make an export");
   assert.deepEqual(jobFolders(jobId, home), [join(home, "scratch", jobId), join(rigs, jobId)]);
   write(join(rigs, jobId, "q-cut", "data", "store", "part.bin"));
   const other = write(join(rigs, otherId, "q-cut", "data", "store", "part.bin"));

@@ -138,7 +138,7 @@ test("a thread an agent's thread starts with rlm.create_session reads as that ag
     const job = await until("the started thread's first request", async () => [...seen.keys()].find(id => id !== work));
     assert.deepEqual(await threads.docGet(job, "agent.ref"), { agent: "ag_vent", dir: folder, role: "job" }, "the ref apps/chat would write (agent-folder.ts agentRef)");
     const prompt = seen.get(job)!;
-    assert.ok(prompt.includes(`- ${rootJobGuideline("vent", job)}\n`), "the job's lines, with the scratch folder of its own thread");
+    assert.ok(prompt.includes(`${rootJobGuideline("vent", job).map(line => `- ${line}\n`).join("")}`), "the job's lines, with the scratch folder of its own thread");
     assert.match(prompt, /\[corrections\] The owner's corrections that bind jobs, live from the ledger/);
     assert.doesNotMatch(prompt, /This session is a chat|The owner's corrections in force/);
     assert.match(prompt, /Recursive agent depth: 0\n/);
