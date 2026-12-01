@@ -1400,6 +1400,9 @@ export class Threads {
    * and build the sidebar. A run's start sends working and its end sends another status, so no start or end is dropped.
    */
   private sendStatus(id: ConversationId, live: LiveConversation, status: RunStatus): void {
+    // A run that ended with a board.wake pending sleeps, as its list row says (`jobStatus`). An idle here left the page's row idle under the
+    // list's sleeping, and each hello after held its bucket as changed (p486, test/server/wake-status-event.test.ts).
+    if (status === "idle" && this.waking.has(wakeSession(live.thread, live.conversation))) status = "sleeping";
     if (live.sent === status) return;
     live.sent = status;
     this.events.status(id, status);
