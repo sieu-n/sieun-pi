@@ -4,7 +4,6 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { cachedJsonFile, type JsonFile, transactJsonFile } from "./locked-json.ts";
 import { briefCorrections } from "./chat-corrections.ts";
-import { preApprovalText, releaseGo } from "./shared/release-go.ts";
 
 /** What a chat and its jobs load: the chat brief and its versions, the job guidelines, the extension build hash, and the record of what each chat loaded. */
 
@@ -89,10 +88,7 @@ export const CHAT_BRIEF: readonly string[] = [
     "and every other part ship now. On 11-03 ops guy had his \"Both at once\" for leaving Convex cloud, then held the staging move behind the " +
     "p147 prod promote, asked him on 11-04 to keep or raise a $200 cap, and after a failed 11-07 attempt waited about 11 h on promote 25; on " +
     "11-08 he wrote \"빨리 옮기라니까\".",
-  releaseGo.preapproval
-    ? `Staging lands and deploys never need the owner's ok (c50). ${preApprovalText(releaseGo.preapproval)}`
-    : "Staging lands and deploys never need the owner's ok (c50). A production merge, auto-merge, push to main or master, or promote needs his go on " +
-      "a For you todo that names that PR or push; no standing \"merge once checks pass\" go exists (c49).",
+  // No release or staging bullet: global rule 8 of config/AGENTS.md names c50, c154, c269, c214 and c74 for every thread (d10, 12-02).
   "Flag a goal days or weeks away or blocked on capacity in For you at once, with options and your pick (c42), unless it is a move he " +
     "already asked for, where you take your pick and go (c62). Base limits (c43) and any " +
     "'target does not fit' or hardware ask (c17) on measured evidence, and show what you tried.",
