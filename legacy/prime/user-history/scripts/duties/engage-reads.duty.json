@@ -27,7 +27,7 @@
     },
     {
       "key": "deep_walk_ok_pct",
-      "label": "Logged-in walks back 365 days that reached the end, last 24 h, over those plus error stops plus open walks stuck on an error past one cadence",
+      "label": "Logged-in walks back 365 days that reached the end, last 7 days, over those plus error stops plus open walks stuck on an error past one cadence",
       "op": ">=",
       "target": 99,
       "unit": "%"

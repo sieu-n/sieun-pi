@@ -48,7 +48,9 @@ const DUTY_FILE = join(dirname(fileURLToPath(import.meta.url)), "engage-reads.du
  * - deep_walk_ok_pct >= 99: the owner, 10-09, "reliable logged-in apis including pagination api for up to years". Measured 10-14 02:30Z on
  *   prod: of the 365-day collab walks, 8,960 of 8,978 in the last 72 h reached their end (99.8%), by UTC day 10-12 5,259 of 5,259 and 10-13
  *   3,664 of 3,681 (99.5%). The target is the 72 h value rounded down to a whole percent. The metric is the walks that reached their end
- *   over those plus the error stops plus the stuck walks. An error stop is a walk that ended on an error in the last 24 h. A stuck walk is
+ *   over those plus the error stops plus the stuck walks, over the walks that ended in the last 7 days, because each watched brand walks its
+ *   year once and new brands came at about 2 a day by 11-30 (prod: 9,536 of 10,025 tagged targets done, 29 walks ended 11-24 to 11-30, 0 on
+ *   11-30), and with no walk in the window the metric is unmeasured. An error stop is a walk that ended on an error. A stuck walk is
  *   an open walk whose last chunk ended on an error and that started more than one cadence ago, at any age, so it lowers the metric every
  *   run until it moves on: on 10-19 the metric read 100% while 32 open walks sat on cursor_provenance_missing. The run detail
  *   deep_walks_open_stuck counts them. An open walk that errored and started inside one cadence is retrying, so it is left out, and the
@@ -591,9 +593,10 @@ export function report(data: EngageData, dutyMetrics: readonly DutyMetric[]): Pr
     const retrying = Object.entries(data.deepWalks.retrying);
     const errorStops = sum(stops);
     const total = data.deepWalks.reached + errorStops + sum(stuck);
-    metrics.deep_walk_ok_pct = total ? round1(100 * data.deepWalks.reached / total) : 100;
+    // No walk in the window is no evidence: the metric stays unset, so it reads the placeholder (11-30: 0 ended in 24 h and it read 100).
+    if (total) metrics.deep_walk_ok_pct = round1(100 * data.deepWalks.reached / total);
     metrics.deep_walks_open_stuck = sum(stuck);
-    flagged.push({ at, kind: "deep_walks", excerpt: (`365-day logged-in collab walks in the last 24 h: ${fmt(data.deepWalks.reached)} reached their end, ${errorStops} stopped on an error${errorStops ? ` (${list(stops)})` : ""}; `
+    flagged.push({ at, kind: "deep_walks", excerpt: (`365-day logged-in collab walks in the last 7 days: ${fmt(data.deepWalks.reached)} reached their end, ${errorStops} stopped on an error${errorStops ? ` (${list(stops)})` : ""}; `
       + `${sum(stuck)} open walks are stuck, their last chunk ended on an error and they started more than one cadence ago${stuck.length ? ` (${list(stuck)})` : ""}; `
       + `profile_not_found and fleet_exhausted are not pagination errors and are left out${left.length ? ` (${list(left)})` : ""}`
       + (retrying.length ? `; ${sum(retrying)} open walks inside their first cadence are retrying after an error: ${list(retrying)}` : "")).slice(0, 900) });
@@ -622,7 +625,7 @@ export function report(data: EngageData, dutyMetrics: readonly DutyMetric[]): Pr
     metrics[metric.key] = missValue(metric);
     replaced.push(metric.key);
   }
-  if (replaced.length) flagged.push({ at, kind: "unmeasured", excerpt: `A source failed, so these read the placeholder ${UNMEASURED} (negative for an at-least target), not a measure: ${replaced.join(", ")}. Fix the read each source_error line names.`.slice(0, 300) });
+  if (replaced.length) flagged.push({ at, kind: "unmeasured", excerpt: `These read the placeholder ${UNMEASURED} (negative for an at-least target), not a measure: ${replaced.join(", ")}. A failed source has a source_error line to fix; deep_walk_ok_pct also reads it when no walk ended in 7 days.`.slice(0, 300) });
   return { metrics, flagged, ...Object.keys(lastEventAt).length ? { lastEventAt, windowMs: { prod_capacity_pages_day: CAPACITY_WINDOW_MS } } : {} };
 }
 
@@ -689,7 +692,7 @@ export function rosterChangesOf(rows: Record<string, unknown>[]): RosterChange[]
   });
 }
 /**
- * The deep collab walks on prod: watch_targets kind tagged (the logged-in usertags route) at depth 365. A walk done in the duty's 24 h window
+ * The deep collab walks on prod: watch_targets kind tagged (the logged-in usertags route) at depth 365. A walk done in the duty's 7-day window
  * is reached when it ended since or exhausted, and an error stop under its walk_end otherwise. An open walk whose last chunk errored is
  * stuck when it started (walk_since plus depth_days, as walk_since is the first deep claim minus depth_days) more than one cadence ago, at
  * any last run time, and retrying when it started inside one cadence and its last chunk ran in the window. The cadence is _interval in
@@ -711,7 +714,7 @@ select case when walk_done_at is null then case when past_cadence then 'stuck' e
     when last_outcome = 'gone' then 'profile_not_found' else coalesce(nullif(walk_end, ''), 'error') end as code,
   count(*) as walks
 from walks
-where walk_done_at > now() - interval '24 hours'
+where walk_done_at > now() - interval '7 days'
   or (walk_done_at is null and walk_since is not null and last_outcome = 'error' and (past_cadence or last_run_at > now() - interval '24 hours'))
 group by 1, 2;`;
 

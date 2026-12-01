@@ -29,6 +29,13 @@ test("a retrying walk inside its first cadence and a stuck walk on a non-paginat
   assert.equal(out.metrics.deep_walks_open_stuck, 0);
 });
 
+test("a window with no walk leaves deep_walk_ok_pct unmeasured, not 100", () => {
+  // d1 12-01 00:00Z: 0 walks ended in 24 h and the metric read 100%.
+  const out = report({ now: NOW, errors: [], deepWalks: deepWalksOf("") }, [METRIC]);
+  assert.ok(out.metrics.deep_walk_ok_pct! < 0);
+  assert.match(out.flagged!.find(flag => flag.kind === "unmeasured")!.excerpt, /deep_walk_ok_pct/);
+});
+
 test("deepWalksOf refuses a class it does not know", () => {
   assert.throws(() => deepWalksOf("reading\tpermanent_error\t4\n"), /unexpected line/);
 });
