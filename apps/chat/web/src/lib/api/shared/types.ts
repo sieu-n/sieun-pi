@@ -498,9 +498,13 @@ export type PoolConfig = Readonly<Record<string, number>>;
 /** `priority` is the thread's pool class, null with no thread or when the pool does not say. */
 /**
  * One read of the account pool. `absent` says this box has no pi-pool CLI, as a compose dev instance whose pi-host takes an API key: the page then
- * shows no account chip, since no account is in use.
+ * shows no account chip, since no account is in use. `model` is the model the thread runs on, in a read that names a thread: its chip names
+ * that model's provider when its caller holds no model of the thread, as a channel's page does for a test agent.
  */
-export interface AccountsView { sessionId: string | null; checkedAt: string; providers: PoolProvider[]; poolConfig: PoolConfig | null; priority?: PoolPriority | null; notice?: string; absent?: true }
+export interface AccountsView {
+  sessionId: string | null; checkedAt: string; providers: PoolProvider[]; poolConfig: PoolConfig | null; priority?: PoolPriority | null; notice?: string; absent?: true;
+  model?: { provider: string; id: string; label: string };
+}
 export type AccountAction = { action: "use"; provider: string; account: string; id: string; newSession?: boolean } | { action: "follow"; provider: string; id: string }
   | { action: "pin"; provider: string; account: string } | { action: "unpin"; provider: string } | { action: "switch"; provider: string }
   | { action: "recheck"; provider: string } | { action: "resets"; provider: string; account?: string } | { action: "reset"; provider: string; account: string; grant?: string }

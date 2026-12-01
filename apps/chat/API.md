@@ -276,7 +276,7 @@ Pages call the server through `web/src/lib/api` (`import { api, timeline, agents
 
 | Call | Endpoint | Returns |
 |---|---|---|
-| `accountsApi.view({thread, model, fresh})` | `GET /api/accounts?thread=&model=&fresh=1` | `AccountsView` of the thread's tree, or of no thread; `sessionId` is the tree and `priority` its class. |
+| `accountsApi.view({thread, model, fresh})` | `GET /api/accounts?thread=&model=&fresh=1` | `AccountsView` of the thread's tree, or of no thread; `sessionId` is the tree and `priority` its class. With a thread, `model` is the model the thread runs on, and a read with no `model` reads the pool for it. |
 | `accountsView({thread, model}, fresh)` (views.ts) | `GET /api/accounts/views?thread=&model=&thread=&model=` | `{views: AccountsView[]}`, one per `thread` and `model` pair in the order asked, each as `GET /api/accounts` answers it; the account chips asked for in one task go as this one call. |
 | `accountsApi.action(action)` | `POST /api/accounts` | An `AccountAction` (`use`, `follow`, `pin`, `unpin`, `switch`, `disable`, `enable`, `remove`, `resets`, `reset`, `recheck`); `use` and `follow` name the thread in `id`. It answers that thread's `AccountsView`, or the pool's with the action's `notice`. |
 | `accountsApi.priority(thread, priority)` | `POST /api/accounts/priority` | `{thread, priority}` with high, normal or low; the thread's `AccountsView`. |

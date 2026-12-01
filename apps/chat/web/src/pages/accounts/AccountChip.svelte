@@ -16,7 +16,7 @@
 
   /**
    * The account a thread draws on, with its usage meters. `thread` is any sw factory id (a conversation, an agent or a DM room) and `model`
-   * the thread's model, for its provider and its per-model window. A click opens the account picker, and a pick runs `use` or `follow` on
+   * the thread's model, for its provider and its per-model window; with none the chip takes the one the server read (`shown`). A click opens the account picker, and a pick runs `use` or `follow` on
    * the thread. With `onchoose` there is no thread yet: the chip holds `choice` for a new agent or chat and runs nothing. `agent` names whose
    * account it is where the room does not, as in a channel header: the chip leads with the agent's avatar and its tip and picker name it.
    */
@@ -41,9 +41,14 @@
   let anchor = $state<HTMLElement>();
 
   const modelId = $derived(model?.id ?? null);
-  const modelText = $derived(model ? `${model.id} ${model.label}` : null);
+  /**
+   * The thread's model: the caller's, else the one the server read for the thread (AccountsView `model`). A channel's page holds no card of
+   * a test member, and on 12-01 its chip of a member on Codex named the pool's first provider, "No Claude account".
+   */
+  const shown = $derived(model ?? view?.model ?? null);
+  const modelText = $derived(shown ? `${shown.id} ${shown.label}` : null);
   const choosing = $derived(onchoose !== undefined);
-  const provider = $derived(view ? threadProvider(view.providers, model?.provider) : undefined);
+  const provider = $derived(view ? threadProvider(view.providers, shown?.provider) : undefined);
   const providerName = $derived(provider ? PROVIDER_LABEL[provider.provider] : null);
   const choosingManual = $derived(choosing && choice !== null && choice.provider === provider?.provider);
   const selection = $derived(choosing ? undefined : provider?.resolution?.selection);

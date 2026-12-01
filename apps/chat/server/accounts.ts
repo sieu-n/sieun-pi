@@ -204,13 +204,22 @@ export function accountRoutes<R>(app: App, route: (method: string, path: string,
   const refreshes = new UsageRefreshes();
   const names = new AccountNames(join(app.config.dataDir, "account-names.json"));
   const accountsView = async (tree: string | null, model: string | null, fresh: boolean): Promise<AccountsView> => names.apply(await poolView(tree, model, fresh));
+  /**
+   * The view of a sw factory thread, with the model the thread runs on as its header and its card name it. A caller that asks with no model,
+   * as a channel's page does for a member whose card it holds none of, reads the pool for that model, and its chip names that provider.
+   */
+  const threadView = async (thread: string | null, asked: string | null, fresh: boolean): Promise<AccountsView> => {
+    if (!thread) return accountsView(null, asked, fresh);
+    const tree = poolTree(app, thread);
+    const model = app.threads.agent(thread)?.model ?? null;
+    return { ...await accountsView(tree, asked ?? model?.id ?? null, fresh), ...(model ? { model } : {}) };
+  };
   return [
     route("GET", "/api/pool", handled(async () => noPool() ?? names.apply(await listAccounts(null)))),
     route("GET", "/api/accounts", handled(async (_r, _p, q) => {
       const absent = noPool();
       if (absent) return absent;
-      const thread = q.get("thread");
-      return accountsView(thread ? poolTree(app, thread) : null, optional(q.get("model") || null, "model", 256), q.get("fresh") === "1");
+      return threadView(q.get("thread") || null, optional(q.get("model") || null, "model", 256), q.get("fresh") === "1");
     })),
     // The pools of several threads at once, in the order asked: a channel header shows one account chip per agent member, and on 11-28 an
     // open of #1124-cost-management read GET /api/accounts three times at once, one round trip each (work/p324-dup-reads/live/r3).
@@ -219,7 +228,7 @@ export function accountRoutes<R>(app: App, route: (method: string, path: string,
       const threads = q.getAll("thread");
       const models = q.getAll("model");
       if (absent) return { views: threads.map(() => absent) };
-      return { views: await Promise.all(threads.map((thread, i) => accountsView(thread ? poolTree(app, thread) : null, optional(models[i] || null, "model", 256), false))) };
+      return { views: await Promise.all(threads.map((thread, i) => threadView(thread || null, optional(models[i] || null, "model", 256), false))) };
     })),
     route("POST", "/api/accounts/name", handled(async (req, _p, _q, body) => {
       const input = await object(body);
