@@ -33,7 +33,7 @@ import { bundledSkillsDir, primePackageDir } from "@sieun-pi/pi-family/paths";
 import { defineExtension, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, section, type ContextView, type ConversationId, type Extension, type Harness, type HookApi, type PromptInput } from "@earendil-works/pi-durable";
 import { BRIEF_CORRECTIONS, CHAT_BRIEF, jobReplyGuideline, jobWorkLines, personaGuideline, skillBody, WRITING_SKILL, writingGuideline } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
 import { briefCorrections, commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, parseLedger, type Ledger } from "../../../../legacy/prime/user-history/src/chat-corrections.ts";
-import { SessionRules } from "../../../pi-claude-rules/src/core/rules.ts";
+import { hostRules } from "./scoped-rules.ts";
 import { COMM_BRIEF } from "./room-post.ts";
 import { WORK_BRIEF } from "./work-brief.ts";
 import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, harnessSessionOf, threadAgent, type AgentRef } from "./agent-profile.ts";
@@ -453,14 +453,6 @@ function ownLast(parts: PromptPart[], other: PromptPart[]): { shared: PromptPart
   ] };
 }
 
-/**
- * claude-rules for every thread, made at the first prompt so its user rules come from the HOME of that moment. Since 5ae38e2c the
- * constructor takes the home that holds the user rules; without it `startup` threw and every thread lost its rules section until 11-20.
- */
-let claudeRules: SessionRules | undefined;
-const sessionRules = (): SessionRules =>
-  claudeRules ??= new SessionRules({ cellStart: () => "", cellSteps: (code, start) => [{ code, cwd: start }] }, homedir());
-
 /** The parts Prime sends as messages rather than in its system prompt, in the order they reach the model there, then the unslop skill's text. */
 async function extraParts(input: PrimePromptInput, tools: readonly string[], { skills, repoSkills, writing }: Resources, prime: PrimeModules): Promise<PromptPart[]> {
   const out: PromptPart[] = [];
@@ -470,7 +462,9 @@ async function extraParts(input: PrimePromptInput, tools: readonly string[], { s
   // claude-rules' context hook puts the cwd repo's unscoped .claude/rules first in every request.
   let rules: string | null = null;
   try {
-    rules = sessionRules().startup(input.cwd).text;
+    // The host's one claude-rules (`scoped-rules.ts`), which reads a rule file again once it changes. Since 5ae38e2c its constructor takes the
+    // home that holds the user rules; without it `startup` threw and every thread lost its rules section until 11-20.
+    rules = hostRules().startup(input.cwd).text;
   } catch {
     rules = null;
   }

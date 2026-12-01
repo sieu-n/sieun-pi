@@ -293,7 +293,8 @@ A model without that support gets the whole system prompt rebuilt, which is one 
 | A thread rename | a child conversation's `preamble` (its `guidance` is pinned) | |
 | The chat brief, the poteto line, the corrections ledger | none: these are pinned to the text the conversation first got | pinned until compaction |
 | The global or local harness store | none: a `[harness-digest update]` message goes before the next input, after the history | the same update, at the next turn |
-| `.claude/rules` | none until pi-host restarts (read once per repo, as claude-rules reads it once per session) | once per session |
+| `.claude/rules` | a new context reads the files as they are now; a running one gets `rules-new` with the changed lines (before 12-01: none until pi-host restarted) | once per session |
+| A path-scoped `.claude/rules` file | none: it goes on the result of the first tool call of a context that touches a matching path, as a diagnostic (`scoped-rules.ts`) | appended to that tool result |
 
 The builder keeps what it loaded until a file it read changes. It checks about 100 file stamps per request, and a request with pinned sections builds in about 3 ms.
 A thread from before this change keeps its first system message, the old preamble, and gets every new section in one update at its next request.

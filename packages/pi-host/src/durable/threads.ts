@@ -599,7 +599,7 @@ export class DurableThreads {
         registry: threadRegistry(prompt, chat, {
           thread: { id, file }, comm: comm.extension,
           ...(this.options.rlm ? { rlm: this.options.rlm.extension(this.rlmThread(id, file, name, cwd, () => openHarness, models)) } : {}),
-          ...(this.options.rules ? { rules: this.options.rules.extension({ id, file, name, cwd }) } : {}),
+          ...(this.options.rules ? { rules: this.options.rules.extension({ id, file, name, cwd, harness: () => openHarness }) } : {}),
           gate: this.gate,
         }),
         env: threadEnv(id, cwd),

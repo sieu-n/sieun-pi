@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { CUSTOM_TYPE, globRegex, register } from "../src/core/rules.ts";
+import { CUSTOM_TYPE, globRegex, register, SessionRules } from "../src/core/rules.ts";
 import { kernelCwd, sessionCwd } from "../src/pi/index.ts";
 import { cellStart, cellSteps } from "../../sieun-rules/src/kernel-cwd.ts";
 
@@ -153,4 +153,39 @@ test("next to sieun-rules the entry follows a cell's os.chdir with sieun-rules' 
 	}
 	assert.deepEqual(sessionCwd.cellSteps("os.chdir('apps')\nopen('x')", "/repo"), [{ code: "os.chdir('apps')\nopen('x')", cwd: "/repo" }]);
 	assert.equal(sessionCwd.cellStart({ cwd: "/repo" }), "/repo");
+});
+
+test("one instance serves many contexts when each call passes the files its own context holds", () => {
+	const rules = new SessionRules({ cellStart, cellSteps }, nohome);
+	const ctx = { cwd: repo };
+	const read = (held) => rules.newRules("read", { path: "src/a.test.ts" }, ctx, held).map((rule) => rule.file);
+	const one = new Set();
+	assert.deepEqual(read(one), [join(repo, ".claude", "rules", "testing.md")]);
+	assert.deepEqual(read(one), [], "the call added the file to the set it was given");
+	assert.deepEqual(read(new Set()), [join(repo, ".claude", "rules", "testing.md")], "another context's set is its own");
+});
+
+test("with follow an edited, added or removed rule file is read again, and without it the session keeps the text it first read", () => {
+	const root = mkdtempSync(join(tmpdir(), "claude-rules-follow-"));
+	test.after(() => rmSync(root, { recursive: true, force: true }));
+	mkdirSync(join(root, ".claude", "rules"), { recursive: true });
+	mkdirSync(join(root, "src"));
+	writeFileSync(join(root, "src", "a.ts"), "");
+	writeFileSync(join(root, ".claude", "rules", "always.md"), "FIRST-BODY\n");
+	const once = new SessionRules({ cellStart, cellSteps }, nohome);
+	const following = new SessionRules({ cellStart, cellSteps }, nohome, { follow: true });
+	const first = following.startup(root);
+	assert.match(once.startup(root).text, /FIRST-BODY/);
+	assert.equal(following.startup(root), first, "unchanged files give the same start-up object");
+
+	writeFileSync(join(root, ".claude", "rules", "always.md"), "SECOND-BODY, which is longer\n");
+	writeFileSync(join(root, ".claude", "rules", "src.md"), "---\npaths: src/**\n---\nSRC-BODY\n");
+	assert.match(once.startup(root).text, /FIRST-BODY/);
+	assert.deepEqual(once.newRules("read", { path: "src/a.ts" }, { cwd: root }, new Set()), []);
+	assert.match(following.startup(root).text, /SECOND-BODY/);
+	assert.doesNotMatch(following.startup(root).text, /FIRST-BODY/);
+	assert.deepEqual(following.newRules("read", { path: "src/a.ts" }, { cwd: root }, new Set()).map((rule) => rule.body), ["SRC-BODY"]);
+
+	rmSync(join(root, ".claude", "rules", "always.md"));
+	assert.equal(following.startup(root).text, null);
 });

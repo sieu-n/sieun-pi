@@ -10,10 +10,14 @@
  *    and the thread keeps the call as the model wrote it.
  * 2. `afterTool` emits `tool_result`, and a handler's `content`, such as a repo guard note, replaces the result's output.
  * 3. A handler that throws is logged and skipped, so a guard bug fails open as it does in Prime.
+ * 4. `afterTool` then adds each path-scoped `.claude/rules` file the call's paths bring into its context for the first time
+ *    (`scoped-rules.ts`), with the same pi context, so an ipython cell's paths are read in the kernel's cwd. A failure there is logged and
+ *    the result goes out without the rule.
  */
-import { defineExtension, hook, ToolTask, type Extension, type ToolExecutionResult } from "@earendil-works/pi-durable";
+import { defineExtension, hook, ToolTask, type Extension, type Harness, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { artifactDirOf, sessionOf } from "./children.ts";
 import { loadPiExtension, piContext, type LoadedPiExtension } from "./pi-extensions.ts";
+import { scopedRules } from "./scoped-rules.ts";
 
 export const RULES_EXTENSION = "sieun-rules";
 
@@ -23,15 +27,17 @@ export interface RulesThread {
   file: string;
   name: () => string;
   cwd: () => string;
+  /** The thread's open Harness, which keeps the scoped rule files each conversation holds; without it no scoped rule loads. */
+  harness?: () => Harness | undefined;
 }
 
 export class DurableRules {
-  private constructor(readonly loaded: LoadedPiExtension) {}
+  private constructor(readonly loaded: LoadedPiExtension, private readonly log?: (line: string) => void) {}
 
   /** Loads sieun-rules' extension once for the host, as Prime loads it once per session. */
   static async load(options: { log?: (line: string) => void } = {}): Promise<DurableRules> {
     const rules = (await import("../../../sieun-rules/src/index.ts")) as { default: (pi: never) => unknown };
-    return new DurableRules(await loadPiExtension(rules.default, options.log ? { log: options.log } : {}));
+    return new DurableRules(await loadPiExtension(rules.default, options.log ? { log: options.log } : {}), options.log);
   }
 
   private context(thread: RulesThread, conversation: number): Record<string, unknown> {
@@ -52,14 +58,21 @@ export class DurableRules {
           }
           return undefined;
         },
-        afterTool: async (call, result, api) => {
+        afterTool: async (call, result, api, context) => {
           const event = { type: "tool_result", toolName: call.name, toolCallId: call.id, input: call.arguments ?? {}, content: result.output, isError: result.isError === true };
+          const ctx = this.context(thread, api.conversationId);
           let output = result.output;
-          for (const changed of await this.loaded.emit("tool_result", { ...event }, this.context(thread, api.conversationId))) {
+          for (const changed of await this.loaded.emit("tool_result", { ...event }, ctx)) {
             const content = (changed as { content?: unknown } | undefined)?.content;
             if (Array.isArray(content)) output = content as ToolExecutionResult["output"];
           }
-          return output === result.output ? undefined : { ...result, output };
+          const guarded = output === result.output ? result : { ...result, output };
+          const harness = thread.harness?.();
+          const ruled = harness && await scopedRules(harness, call, guarded, api, ctx, context).catch(error => {
+            this.log?.(`scoped rules for ${call.name} ${call.id} failed: ${error instanceof Error ? error.message : String(error)}`);
+            return undefined;
+          });
+          return ruled ?? (guarded === result ? undefined : guarded);
         },
       })],
     });

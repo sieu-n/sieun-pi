@@ -25,6 +25,14 @@ That cwd tracking is sieun-rules' code, so `src/pi/index.ts` imports it from the
 
 `CLAUDE_RULES=off` turns the extension off for a process. A load error goes to the global-rules log.
 
+## In a pi-host durable thread
+
+A durable thread runs no pi agent loop, so pi-host calls `SessionRules` itself, with one instance for every thread.
+Its `rules` section holds `startup`'s text.
+`packages/pi-host/src/durable/scoped-rules.ts` calls `newRules` after each tool call with the set of files that conversation holds, which it keeps in a document per conversation and clears at a compaction.
+The rule goes on the result as a diagnostic, because pi-durable cuts a result's output at 50 KB.
+That instance is made with `follow`, so an edited, added or removed rule file is read again at the next call, and a new context gets the files as they are now.
+
 ## Cost
 
 auto-sns-agent's seven unscoped rules are 49,917 characters. On 10-25 two `prime-agent -p` runs in that checkout on claude-opus-5-5, with `CLAUDE_RULES=off` and without it, wrote 15,128 and 34,042 cache tokens on their first call, so the rules cost 18,914 tokens, written once per session and read from cache after that. Reading a file under `apps/crawler-v3` appends `app-crawler-v3.md`, which is 92,269 characters on its own.

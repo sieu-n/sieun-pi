@@ -87,19 +87,24 @@ export function globRegex(glob: string): RegExp {
 	}
 }
 
-/** Every .md file under <root>/.claude/rules, subfolders and links included, in path order. */
-export function readRules(root: string): Rule[] {
-	const files: string[] = [];
+/** Every .md file under <root>/.claude/rules, subfolders and links included, in path order, each with its size and change time. */
+function ruleFiles(root: string): { path: string; stamp: string }[] {
+	const files: { path: string; stamp: string }[] = [];
 	const walk = (dir: string) => {
 		for (const name of readdirSync(dir).sort()) {
 			const path = join(dir, name);
 			const stat = statSync(path, { throwIfNoEntry: false });
 			if (stat?.isDirectory()) walk(path);
-			else if (stat?.isFile() && name.endsWith(".md")) files.push(path);
+			else if (stat?.isFile() && name.endsWith(".md")) files.push({ path, stamp: `${path}:${stat.size}:${stat.mtimeMs}` });
 		}
 	};
 	walk(join(root, ".claude", "rules"));
-	return files.map((file) => parseRule(file, readFileSync(file, "utf8")));
+	return files;
+}
+
+/** The rules of <root>/.claude/rules, in path order. */
+export function readRules(root: string): Rule[] {
+	return ruleFiles(root).map(({ path }) => parseRule(path, readFileSync(path, "utf8")));
 }
 
 export function render(rule: Rule): string {
@@ -147,24 +152,35 @@ export function touchedPaths(toolName: string, input: Input, sessionCwd: string,
 type Entry = { type?: string; customType?: string; data?: unknown };
 type Ctx = { cwd?: string; sessionManager?: { getBranch?(): Entry[] } };
 
-/** One session's rules: the start-up message, and which appended rules its context still holds. */
+/** No rules, as one value, so two reads of a folder without rule files compare equal. */
+const NONE: Rule[] = [];
+
+/**
+ * One session's rules: the start-up message, and which appended rules its context still holds. A host that serves many contexts, as
+ * pi-host does, keeps one instance with `follow` set and passes each context's own set to `newRules`.
+ */
 export class SessionRules {
 	private roots = new Map<string, string | null>();
-	private rules = new Map<string, Rule[]>();
-	private prefix: { cwd: string; text: string | null; files: Set<string> } | null = null;
+	private rules = new Map<string, { stamp: string; rules: Rule[] }>();
+	private prefix: { cwd: string; text: string | null; files: Set<string>; from: readonly Rule[][] } | null = null;
 	private appended: Set<string> | null = null;
 	private kernel: KernelCwd;
 	private home: string;
+	private follow: boolean;
 
-	/** `home` holds the user rules in `.claude/rules`. */
-	constructor(kernel: KernelCwd, home: string) {
+	/**
+	 * `home` holds the user rules in `.claude/rules`. With `follow`, a rule file that was edited, added or removed is read again at the
+	 * next call. Without it a repo's files are read once, so one session's start-up text never changes.
+	 */
+	constructor(kernel: KernelCwd, home: string, options: { follow?: boolean } = {}) {
 		this.kernel = kernel;
 		this.home = home;
+		this.follow = options.follow === true;
 	}
 
 	/** The user rules, which apply in every repo. */
 	userRules(): Rule[] {
-		return statSync(join(this.home, ".claude", "rules"), { throwIfNoEntry: false })?.isDirectory() ? this.rulesOf(this.home) : [];
+		return statSync(join(this.home, ".claude", "rules"), { throwIfNoEntry: false })?.isDirectory() ? this.rulesOf(this.home) : NONE;
 	}
 
 	/** The nearest folder at or above `dir` that holds .claude/rules. */
@@ -191,24 +207,31 @@ export class SessionRules {
 	/** Read through the real path, so a repo reached through a link, such as /Users/sieunpark on us-metal02, is one repo. */
 	rulesOf(root: string): Rule[] {
 		const real = realpathSync(root);
-		let rules = this.rules.get(real);
-		if (!rules) this.rules.set(real, (rules = readRules(real)));
+		const kept = this.rules.get(real);
+		if (kept && !this.follow) return kept.rules;
+		const files = ruleFiles(real);
+		const stamp = files.map((file) => file.stamp).join("\n");
+		if (kept?.stamp === stamp) return kept.rules;
+		const rules = files.map(({ path }) => parseRule(path, readFileSync(path, "utf8")));
+		this.rules.set(real, { stamp, rules });
 		return rules;
 	}
 
-	/** The unscoped rules of the session cwd's repo, read once so the text stays the same for the whole session. */
+	/** The unscoped rules of the session cwd's repo, read once so the text stays the same for the whole session, or until a file changes with `follow`. */
 	startup(cwd: string): { text: string | null; files: Set<string> } {
-		if (this.prefix?.cwd === cwd) return this.prefix;
+		if (!this.follow && this.prefix?.cwd === cwd) return this.prefix;
 		const root = this.rootOf(cwd);
-		const always = root ? this.rulesOf(root).filter((rule) => !rule.paths) : [];
+		const from = [root ? this.rulesOf(root) : NONE, this.userRules()];
+		if (this.prefix?.cwd === cwd && this.prefix.from.every((rules, at) => rules === from[at])) return this.prefix;
+		const always = from[0]!.filter((rule) => !rule.paths);
 		const files = new Set(always.map((rule) => rule.file));
-		const user = this.userRules().filter((rule) => !rule.paths && !files.has(rule.file));
+		const user = from[1]!.filter((rule) => !rule.paths && !files.has(rule.file));
 		const parts = [
 			always.length ? `Project rules from ${join(realpathSync(root!), ".claude", "rules")} that apply to all work in this repo:\n\n${always.map(render).join("\n\n")}` : "",
 			user.length ? `User rules from ${join(realpathSync(this.home), ".claude", "rules")} that apply in every repo:\n\n${user.map(render).join("\n\n")}` : "",
 		].filter(Boolean);
 		for (const rule of user) files.add(rule.file);
-		this.prefix = { cwd, text: parts.length ? parts.join("\n\n") : null, files };
+		this.prefix = { cwd, text: parts.length ? parts.join("\n\n") : null, files, from };
 		return this.prefix;
 	}
 
@@ -227,11 +250,13 @@ export class SessionRules {
 		this.appended = new Set();
 	}
 
-	/** Rules a tool call's paths bring in that the context does not hold yet. */
-	newRules(toolName: string, input: Input, ctx: Ctx): Rule[] {
+	/**
+	 * Rules a tool call's paths bring in that the context does not hold yet, which are then added to `appended`. `appended` is the files
+	 * the context holds from earlier calls: the session's own set, or the set a host keeps for the context that made the call.
+	 */
+	newRules(toolName: string, input: Input, ctx: Ctx, appended: Set<string> = this.appendedSet(ctx)): Rule[] {
 		const cwd = ctx.cwd ?? process.cwd();
 		const start = this.startup(cwd).files;
-		const appended = this.appendedSet(ctx);
 		const out = new Map<string, Rule>();
 		const user = this.userRules();
 		const add = (rules: Rule[], rel: string) => {
