@@ -35,6 +35,24 @@ for (const where of ["thread", "channel"] as const) {
   });
 }
 
+/** A 2 x 2 PNG, which shrink.ts leaves as it is. */
+const png = { name: "dot.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGNwmHABiBggFAArTgaBPNS2YAAAAABJRU5ErkJggg==", "base64") };
+
+test("a PDF attached beside a photo has a card as tall as the photo's 64 px thumb, as before p493", async ({ page }) => {
+  await open(page, `#/c/${FRONTEND}`);
+  const box = conversation(page);
+  await box.locator('input[type="file"]').setInputFiles([png, pdf]);
+  const thumb = box.locator(".attachments img[alt='dot.png']");
+  const card = box.locator(".attachments [data-testid=file-card]");
+  await expect(thumb).toBeVisible();
+  await expect(card).toContainText("report.pdf");
+  const [t, c] = [(await thumb.boundingBox())!, (await card.boundingBox())!];
+  expect(c.height).toBe(64);
+  expect(c.y).toBe(t.y - 1);
+  await box.getByRole("button", { name: "Remove report.pdf" }).click();
+  await box.getByRole("button", { name: "Remove dot.png" }).click();
+});
+
 test("a 60 MB file uploads whole and posts as a card", async ({ page, request }, info) => {
   // setInputFiles takes a buffer of up to 50 MB, so a bigger file goes in by its path.
   const file = info.outputPath("recording.mov");

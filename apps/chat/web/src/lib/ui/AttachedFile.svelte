@@ -44,6 +44,10 @@
   .attachment {
     position: relative;
   }
+  /* The card fills the wrapper's height, so beside a 64 px thumb in the composer's row it is 64 px tall, as when it sat in the row itself. */
+  .attachment:not(.image) {
+    display: flex;
+  }
   .thumb {
     width: 64px;
     height: 64px;
