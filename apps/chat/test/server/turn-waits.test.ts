@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { ConversationHeader, LiveEvent, WaitingAgent } from "../../web/src/lib/api/types.ts";
 import type { DurableThread } from "../../server/host/types.ts";
+import { waitingPlace } from "../../server/queue.ts";
 import { rowWait, TurnWaits, type KeptWaits } from "../../server/turn-waits.ts";
 import { start, until, type LiveClient, type Running } from "./helpers.ts";
 
@@ -69,6 +70,12 @@ describe("a thread's own turn waits while its listed row sleeps with an account 
     assert.deepEqual(saved.at(-1), []);
     assert.deepEqual(waits.follow([row("a", "idle")]), [], "the list read that follows finds nothing new");
   });
+});
+
+test("the server sends a page only a queued place: an owner mark the run has not taken is none (12-01 18:43 KST, a Mac test agent's DM)", () => {
+  assert.equal(waitingPlace({ state: "marked" }), undefined);
+  assert.deepEqual(waitingPlace({ state: "queued", position: 1, total: 2 }), { state: "queued", position: 1, total: 2 });
+  assert.equal(waitingPlace({ state: "working", kind: "owner" }), undefined);
 });
 
 describe("a room names who waits for a model account", () => {
