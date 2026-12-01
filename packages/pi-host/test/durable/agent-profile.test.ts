@@ -272,7 +272,10 @@ test("after its last edit the work thread takes 👀 off and marks the For item 
   // In the 14 days to 11-30 a work thread sent its comm thread 249 one-line reports after an edit of its own. They started 235 comm turns,
   // 47 of them cold, for $105.24, and the turn took 👀 off and marked the item (~/work/p467-prompt-slop/edit-report/REPORT.md).
   const work = workInstructions({ agent: "ag_vent", comm: "c1" });
-  assert.match(work, /Your last edit of that post is your report\. Once `edit_message` answers `Edited`, in that same turn take 👀 off his post with `set_emoji\("<room>\/<his post's \[message id\]>", "eyes", false\)` and mark it completed on the For list with `mark_message\("<room>\/<his post's \[message id\]>", true\)`, and send the comm thread no message about the edit\. /);
+  // The two calls come in a later request than the edit. In the 12-01 blind set the reply lint refused the first `edit_message` in 6 of 6
+  // runs, and one low run sent the edit, `set_emoji` and `mark_message` in one request: 👀 was off and the item marked 6.3 s before the
+  // answer was in (~/work/p467-prompt-slop/edit-report/blind/blind-results.md).
+  assert.match(work, /Your last edit of that post is your report\. Once `edit_message` answers `Edited`, in a later call of that same turn and never in one batch with the edit, take 👀 off his post with `set_emoji\("<room>\/<his post's \[message id\]>", "eyes", false\)` and mark it completed on the For list with `mark_message\("<room>\/<his post's \[message id\]>", true\)`, and send the comm thread no message about the edit\. /);
   assert.match(work, /An edit that fills in a first result while your jobs still run leaves 👀 on\. /);
   assert.match(work, /When a task fails or gets blocked, or finishes with a result the comm thread must post or act on, report to the comm thread that handed it to you, and lead the report with the answer\. /);
   // pi-host's notice follows the same rule (`comm.ts` workNotice, and comm.test.ts "an edit the work thread got through ...").
