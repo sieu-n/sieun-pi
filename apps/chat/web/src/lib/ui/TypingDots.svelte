@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { seen } from "./seen";
+
   type Props = {
     /** working: staggered fade loop. waiting: the three dots breathe together. */
     mode?: "working" | "waiting";
@@ -6,10 +8,13 @@
     size?: number;
   };
   let { mode = "working", label, size = 4 }: Props = $props();
+  /** WebKit draws the whole window for every frame of a running animation, also one scrolled out of view, so dots out of view hold still. */
+  let shown = $state(true);
+  const play = $derived(shown ? undefined : "paused");
 </script>
 
-<span class="dots {mode}" style:--d="{size}px" role={label ? "status" : undefined} aria-label={label}>
-  <i></i><i></i><i></i>
+<span class="dots {mode}" style:--d="{size}px" role={label ? "status" : undefined} aria-label={label} use:seen={(next) => (shown = next)}>
+  <i style:animation-play-state={play}></i><i style:animation-play-state={play}></i><i style:animation-play-state={play}></i>
 </span>
 
 <style>

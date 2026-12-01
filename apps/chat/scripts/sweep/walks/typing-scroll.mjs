@@ -63,8 +63,11 @@ export function meter({ tauri = true, own = false } = {}) {
   const T = (window.__ts = { on: false, apis: [], wheels: 0, drop: false, injecting: false, frames: [], gaps: [], ticks: 0, keys: [], msgs: [], calls: [], long: [], timing: [], muts: [], writes: [], dropped: 0, injected: 0, sockets: new Set(), slowCalls: new Map(), key: -1 });
   const after = (start, done) => queueMicrotask(() => queueMicrotask(() => done(now() - start)));
 
-  const frame = () => { if (T.on) T.frames.push(now()); raf(frame); };
+  // `T.still` ends this loop, so a page left alone draws only what it draws by itself (-frameshop); `T.loop()` starts it again.
+  let looping = true;
+  const frame = () => { if (T.on) T.frames.push(now()); if (T.still) looping = false; else raf(frame); };
   raf(frame);
+  T.loop = () => { T.still = false; if (!looping) { looping = true; raf(frame); } };
   let last = now();
   setInterval(() => { const t = now(); if (T.on) { T.ticks++; if (t - last > 20) T.gaps.push([last, t]); } last = t; }, 10);
   add.call(window, "wheel", () => { if (T.on) T.wheels++; }, { capture: true, passive: true });
@@ -581,6 +584,7 @@ export default async function run(ctx) {
   }
 
   if (/-paint/.test(label)) return paints(ctx, { chromium, webkit, out, room, nav, busy: busyOf("after"), jobs, loadAvg, web });
+  if (/-frameshop/.test(label)) return hop(ctx, { chromium, webkit, out, label, room, nav, busy: busyOf("after"), loadAvg, web });
   if (/-frames/.test(label)) return frames(ctx, { webkit, out, label, room, nav, busy: busyOf("after"), jobs, loadAvg, web, save: (cases) => writeFileSync(join(out, "typing-scroll.json"), JSON.stringify({ label, room, mode: "frames", cases }, null, 1)) });
   for (const engine of engines) {
     for (const pageAge of pages) {
@@ -719,6 +723,227 @@ async function frames(ctx, { webkit, out, label, room, nav, busy, jobs, loadAvg,
     }
   }));
   save(results);
+}
+
+/** The sidebar's working dots held still, the case the -frameshop run sets beside the page as it is. */
+const HOP_PAUSED = "[data-sidebar-row] .working i{animation-play-state:paused!important}";
+
+/**
+ * One page per endless animation of apps/chat/web, each with the component's own CSS on a window of text, so a frame that repaints more
+ * than the animated box shows as Paint area: the sidebar's hop (SidebarRow.svelte), TypingDots' fade and breathe, Spinner's spin, the
+ * streaming caret (prose.css), Skeleton's shimmer and UploadRing's turn.
+ */
+const ISO_PAGES = (() => {
+  const text = "<p>row of text in the window, as long as a short post of the room, painted once and never again</p>".repeat(60);
+  const dots = (mode, keyframes) => `<span class="dots ${mode}" style="--d:3px"><i></i><i></i><i></i></span><style>.dots{display:inline-flex;align-items:center;gap:calc(var(--d)*.75);height:16px;color:#1d4ed8}.dots i{width:var(--d);height:var(--d);border-radius:50%;background:currentColor}${keyframes}</style>`;
+  const pages = {
+    hop: `<a class="row" href="#"><span class="label">a working row</span><span class="trail"><span class="working">${dots("working", "")}</span></span></a><style>.row{display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;width:240px}.label{flex:1}.trail{display:inline-flex}.working{display:inline-flex;align-items:center;height:16px;padding:0 6px;border-radius:9px 9px 9px 3px;background:#dbeafe;overflow:clip}.working i{animation:hop 1.2s ease-in-out infinite}.working i:nth-child(2){animation-delay:.15s}.working i:nth-child(3){animation-delay:.3s}@keyframes hop{0%,60%,100%{transform:translateY(0);opacity:.55}30%{transform:translateY(-2px);opacity:1}}</style>`,
+    fade: dots("working", ".working i{animation:fade 1.4s ease-in-out infinite}.working i:nth-child(2){animation-delay:.2s}.working i:nth-child(3){animation-delay:.4s}@keyframes fade{0%,80%,100%{opacity:.25}40%{opacity:1}}"),
+    breathe: dots("waiting", ".waiting i{animation:breathe 2.4s ease-in-out infinite}@keyframes breathe{0%,100%{opacity:.3}50%{opacity:.9}}"),
+    spin: `<span class="spinner"></span><style>.spinner{display:inline-block;width:12px;height:12px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;opacity:.7;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}</style>`,
+    caret: `<div class="prose streaming"><p>the agent writes its reply</p></div><style>.prose.streaming>:last-child::after{content:"";display:inline-block;width:2px;height:1.1em;margin-left:2px;vertical-align:-.2em;background:currentColor;animation:caret 1s steps(1) infinite}@keyframes caret{50%{opacity:0}}</style>`,
+    shimmer: `<span class="skeleton"></span><style>.skeleton{display:block;width:300px;height:14px;border-radius:8px;background:linear-gradient(90deg,#eee 0%,#ddd 50%,#eee 100%);background-size:200% 100%;animation:shimmer 1.6s ease-in-out infinite}@keyframes shimmer{from{background-position:100% 0}to{background-position:-100% 0}}</style>`,
+    ring: `<progress class="ring"></progress><style>.ring{width:26px;height:26px;border:0;border-radius:50%;appearance:none;background:conic-gradient(#111 25%,#ddd 0);mask-image:radial-gradient(transparent calc(50% - 3px),black calc(50% - 2.5px));animation:turn 1s linear infinite}.ring::-webkit-progress-bar,.ring::-webkit-progress-value{background:none}@keyframes turn{to{rotate:1turn}}</style>`,
+  };
+  return Object.entries(pages).map(([name, part]) => ({ name: `iso-${name}`, html: `<!doctype html><meta charset="utf-8"><body style="margin:0;font:15px system-ui"><div id="anim" style="position:absolute;left:200px;top:300px">${part}</div>${text}</body>` }));
+})();
+
+/**
+ * Runs in the page: the place of each working row, then the first one scrolled into the sidebar's view when it lies outside it, and the
+ * running `hop` animations and the box of each working bubble after that.
+ */
+function hopState() {
+  const row = document.querySelector("[data-sidebar-row][data-working]");
+  const sidebar = document.querySelector('[data-testid="sidebar"]')?.getBoundingClientRect();
+  const workingAt = [...document.querySelectorAll("[data-sidebar-row][data-working]")].map(el => Math.round(el.getBoundingClientRect().y));
+  if (row) { const r = row.getBoundingClientRect(); if (r.top < 0 || r.bottom > innerHeight) row.scrollIntoView({ block: "center" }); }
+  const hops = document.getAnimations().filter(one => /(^|-)hop$/.test(one.animationName ?? "") && one.playState === "running").length;
+  const boxes = [...document.querySelectorAll("[data-sidebar-row] span.working")].map(el => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(v => Math.round(v * 10) / 10); });
+  return { hops, boxes, workingAt, sidebarBottom: sidebar ? Math.round(sidebar.bottom) : null };
+}
+
+/**
+ * The -frameshop run: what the working dots of a sidebar row cost (p495, hop). The dots hop with a transform and an opacity that never
+ * end, and the Mac memory job saw the rig's WebKit draw the whole window 72 to 79 times a second while one row worked. Cases run side by
+ * side at the same seconds, one browser each, in WebKit and in Chromium: `running` (the page as it is), `paused` (the dots held still,
+ * HOP_PAUSED) and their -again copies, whose gap is the spread at the same seconds. Each case first sits 5 s with nothing focused and
+ * records what the engine draws: WebKit's Timeline records with each Paint's quad and its layer tree with compositing reasons, Chromium's
+ * trace (Paint, RasterTask, DrawFrame) and its layers with their compositing reasons. Then 6 busy rounds under the busy replay and 6 quiet
+ * rounds, 200 keys and 10 s of scroll each. -frameshopidle sits on the fresh page and measures no rounds. <sweep data>/p495/hop-<label>.json,
+ * when there, adds cases: { "<case>": "<css>" }.
+ */
+async function hop(ctx, { chromium, webkit, out, label, room, nav, busy, loadAvg, web }) {
+  const idleOnly = /-frameshopidle/.test(label);
+  const plan = join(dirname(dirname(out)), "p495", `hop-${label}.json`);
+  const cases = [
+    { name: "running" },
+    { name: "paused", css: HOP_PAUSED },
+    { name: "running-again" },
+    { name: "paused-again", css: HOP_PAUSED },
+    ...Object.entries(existsSync(plan) ? JSON.parse(readFileSync(plan, "utf8")) : {}).map(([name, css]) => ({ name, css })),
+    ...(idleOnly ? ISO_PAGES : []),
+  ];
+  const rounds = Number(process.env.WALK_FRAMES_ROUNDS ?? 6);
+  const results = [];
+  const save = () => writeFileSync(join(out, "typing-scroll.json"), JSON.stringify({ label, room, mode: "hop", results }, null, 1));
+  const together = new Together();
+  const all = [webkit, chromium].flatMap(engine => cases.map(one => ({ engine, ...one, key: `${engine.name()}-${one.name}` })));
+  for (const one of all) together.join(one.key);
+  await Promise.all(all.map(async (one) => {
+    const isWebkit = one.engine === webkit;
+    const result = { engine: one.engine.name(), case: one.name, css: one.css };
+    results.push(result);
+    const browser = await one.engine.launch(isWebkit ? { headless: true } : { headless: true, args: ["--ignore-certificate-errors"] });
+    try {
+      result.version = browser.version();
+      const context = await browser.newContext({ viewport: { width: 1512, height: 945 }, deviceScaleFactor: 2, ignoreHTTPSErrors: true });
+      context.setDefaultTimeout(60_000);
+      await context.route("**/*", route_ => (route_.request().method() === "GET" ? route_.continue() : route_.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true}' })));
+      await context.addInitScript(meter, { tauri: true, own: true });
+      const page = await context.newPage();
+      const impl = page._connection.toImpl(page);
+      const delegate = impl.delegate ?? impl._delegate;
+      if (one.html) {
+        await page.goto(`data:text/html,${encodeURIComponent(one.html)}`);
+        await sleep(2000);
+      } else {
+        await page.goto(`${ctx.base}/#/${room}`);
+        await page.getByRole("navigation").first().waitFor();
+        await settle(page, 5000, 120_000);
+        try {
+          if (isWebkit) await delegate._session.send("Network.disable");
+          else await delegate._mainFrameSession._client.send("Network.disable");
+        } catch (error) { result.networkOff = String(error).slice(0, 120); }
+        if (!idleOnly) for (const route of nav.compressed) await go(page, route).catch(() => {});
+        await go(page, room);
+        await composer(page).waitFor();
+        if (one.css) await page.addStyleTag({ content: one.css });
+        await settle(page, 3000, 30_000);
+        result.pageWeb = await page.evaluate(() => [...document.scripts].find(s => s.type === "module" && s.src)?.getAttribute("src"));
+      }
+
+      // Paint records and their phase, by this process's clock.
+      const painted = [];
+      let phase = "setup";
+      let wk, cdp;
+      if (isWebkit) {
+        wk = delegate._session;
+        const records = [];
+        const walk = (record) => {
+          records.push(record.type);
+          if (record.type === "Composite") records.push(["compositeMs", (record.endTime - record.startTime) * 1000]);
+          if (record.type === "Paint") {
+            const q = record.data?.clip ?? [];
+            const xs = [q[0], q[2], q[4], q[6]], ys = [q[1], q[3], q[5], q[7]];
+            painted.push([phase, Date.now(), Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]);
+          }
+          for (const child of record.children ?? []) walk(child);
+        };
+        wk.on("Timeline.eventRecorded", ({ record }) => { if (phase === "idle") walk(record); else if (record.type === "Paint" || record.children?.length) walk(record); });
+        result.recordTypes = () => {
+          const by = {};
+          for (const type of records) if (Array.isArray(type)) by[type[0]] = Math.round(((by[type[0]] ?? 0) + type[1]) * 10) / 10; else by[type] = (by[type] ?? 0) + 1;
+          records.length = 0;
+          return by;
+        };
+        await wk.send("Timeline.enable");
+        await wk.send("Timeline.start", {});
+      } else cdp = await context.newCDPSession(page);
+
+      await together.at(one.key, "idle");
+      await page.evaluate(() => document.activeElement?.blur?.());
+      await page.mouse.move(1200, 120);
+      const state = await page.evaluate(hopState);
+      // The page script's own animation frame loop stops while the page sits, so only the page's own work draws a frame.
+      await page.evaluate(() => { if (window.__ts) window.__ts.still = true; });
+      await sleep(1000);
+      result.idle = { loadBefore: loadAvg(), at: new Date().toISOString(), ...state };
+      phase = "idle";
+      if (isWebkit) {
+        result.recordTypes();
+        await sleep(5000);
+        phase = "after-idle";
+        result.idle.records = result.recordTypes();
+        const { root } = await wk.send("DOM.getDocument", {});
+        const { layers } = await wk.send("LayerTree.layersForNode", { nodeId: root.nodeId });
+        result.idle.layers = [];
+        for (const layer of layers) {
+          let node = "(no node)", reasons = {};
+          try {
+            const { object } = await wk.send("DOM.resolveNode", { nodeId: layer.nodeId });
+            node = (await wk.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: nodeName.toString(), returnByValue: true })).result.value;
+          } catch { /* node gone */ }
+          try { reasons = (await wk.send("LayerTree.reasonsForCompositingLayer", { layerId: layer.layerId })).compositingReasons; } catch { /* layer gone */ }
+          result.idle.layers.push({ size: `${Math.round(layer.compositedBounds.width)}x${Math.round(layer.compositedBounds.height)}`, at: `${Math.round(layer.bounds.x)},${Math.round(layer.bounds.y)}`, paintCount: layer.paintCount, reasons: Object.keys(reasons).filter(key => reasons[key]), node });
+        }
+      } else {
+        const events = [];
+        cdp.on("Tracing.dataCollected", ({ value }) => events.push(...value));
+        const done = new Promise(resolve => cdp.once("Tracing.tracingComplete", resolve));
+        await cdp.send("Tracing.start", { categories: "devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.frame,cc,viz,benchmark", transferMode: "ReportEvents" });
+        await sleep(5000);
+        await cdp.send("Tracing.end");
+        await done;
+        phase = "after-idle";
+        const count = {};
+        for (const e of events) if (/^(Paint|RasterTask|DrawFrame|CompositeLayers|BeginMainThreadFrame|Commit|Layerize|PaintImage|UpdateLayer|DirectRenderer::DrawFrame)$/.test(e.name) && e.ph !== "e") count[e.name] = (count[e.name] ?? 0) + 1;
+        result.idle.events = count;
+        result.idle.paints = events.filter(e => e.name === "Paint").map(e => ({ node: e.args?.data?.nodeName, clip: e.args?.data?.clip, layerId: e.args?.data?.layerId, ms: e.dur ? Math.round(e.dur / 10) / 100 : undefined }));
+        result.idle.rasterMs = Math.round(events.filter(e => e.name === "RasterTask" && e.ph === "X").reduce((sum, e) => sum + (e.dur ?? 0), 0) / 1000);
+        await cdp.send("DOM.getDocument", { depth: -1 });
+        let tree = [];
+        cdp.on("LayerTree.layerTreeDidChange", ({ layers }) => { if (layers) tree = layers; });
+        await cdp.send("LayerTree.enable");
+        for (let n = 0; n < 20 && !tree.length; n++) { await page.evaluate(() => document.documentElement.toggleAttribute("data-layer-read")); await sleep(100); }
+        result.idle.layers = [];
+        for (const layer of tree.filter(l => l.drawsContent)) {
+          let reasons = [], node = "(no node)";
+          try { reasons = (await cdp.send("LayerTree.compositingReasons", { layerId: layer.layerId })).compositingReasonIds ?? []; } catch { /* layer gone */ }
+          if (layer.backendNodeId) try {
+            const { object } = await cdp.send("DOM.resolveNode", { backendNodeId: layer.backendNodeId });
+            node = (await cdp.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: nodeName.toString(), returnByValue: true })).result.value;
+          } catch { /* node gone */ }
+          result.idle.layers.push({ size: `${Math.round(layer.width)}x${Math.round(layer.height)}`, at: `${Math.round(layer.offsetX)},${Math.round(layer.offsetY)}`, paintCount: layer.paintCount, reasons, node });
+        }
+        await cdp.send("LayerTree.disable");
+      }
+      result.idle.paints ??= painted.filter(p => p[0] === "idle").map(p => p.slice(2).map(v => Math.round(v * 10) / 10));
+      await page.evaluate(() => window.__ts?.loop());
+      save();
+      ctx.mark(`typing-scroll:hop:${one.key} idle hops ${result.idle.hops}`);
+
+      if (!idleOnly) {
+        for (const load of ["busy", "quiet"]) {
+          await together.at(one.key, load);
+          phase = `${load}-r0`;
+          const scored = await measureLoad(page, load, {
+            busy, rounds,
+            onRound: async (raw, _scored, n) => {
+              const state = await page.evaluate(hopState);
+              writeFileSync(join(out, `typing-scroll-hop-${one.key}.jsonl`), JSON.stringify({ load, round: n, phase, hops: state.hops, loadAvg: loadAvg(), ...raw }) + "\n", { flag: "a" });
+              phase = `${load}-r${n + 1}`;
+            },
+          });
+          (result.rounds ??= {})[load] = scored;
+          result[`${load}Load`] = loadAvg();
+          save();
+        }
+        writeFileSync(join(out, `typing-scroll-hop-paints-${one.key}.json`), JSON.stringify(painted.filter(p => p[0] !== "idle")));
+      }
+      result.loadAfter = loadAvg();
+      result.ended = new Date().toISOString();
+      result.serverWebAtEnd = await web();
+    } catch (error) {
+      result.error = String(error?.stack ?? error).split("\n").slice(0, 4).join(" | ");
+    } finally {
+      together.leave(one.key);
+      delete result.recordTypes;
+      save();
+      ctx.mark(`typing-scroll:hop:${one.key}${result.error ? ` ${result.error}` : ""}`);
+      await browser.close();
+    }
+  }));
+  save();
 }
 
 /** Runs in the page with `this` a layer's or a painted node: its tag, classes and the styles that can make it paint or give it a layer. */
