@@ -176,7 +176,7 @@ test("c249: each agent with an area keeps a 3-hourly board push that runs on tim
   ], [], NOW);
   assert.deepEqual(out.counts, {
     agents_off_pattern: 2, common_duties_missing: 2, common_duties_late: 1, empty_runs: 1,
-    agents_uncovered: 0, areas_uncovered: 0, agents_without_area: 1, duties_paused: 0, duties_overdue: 0, agents_new_duties: 0, asks_unheld: 0, asks_unsorted: 0, pauses_stale: 0,
+    agents_uncovered: 0, areas_uncovered: 0, agents_without_area: 1, duties_paused: 0, duties_overdue: 0, agents_new_duties: 0, asks_unheld: 0, asks_unsorted: 0, pauses_stale: 0, working_memory_stale: 0,
   });
   assert.deepEqual(out.light, { label: "agents not keeping their duties", value: 2, target: "at most 0", color: "red" });
   assert.deepEqual(out.flagged.filter(flag => flag.kind !== "no_area").map(flag => [flag.kind, flag.sig]), [
@@ -263,6 +263,22 @@ test("an ongoing ask after the brief that no duty names is unheld, and a pause i
   assert.deepEqual(out.flagged.filter(flag => ["ask_unheld", "pause_stale"].includes(flag.kind)).map(flag => flag.sig), ["ag_mcp/ask/dm_mcp p4", "ag_crawler-guy/d6/pause"]);
   assert.match(out.flagged.find(flag => flag.kind === "ask_unheld")!.excerpt, /ongoing ask dm_mcp p4 \(msg mwaaaaaa\)/);
   assert.match(out.flagged.find(flag => flag.kind === "pause_stale")!.excerpt, /d6 "Meta Ads crawl" has been paused 45 h for "d6 stays paused until the paid proxy is back\."; check whether that still holds/);
+});
+
+test("a working memory over 12 h older than the work thread's last turn flags once and puts its agent off the pattern", () => {
+  const read = (id: string, workingAt: number | null, extra: { hostState?: string } = {}) =>
+    ({ agent: { id: `ag_${id}`, name: id, ...extra }, brief: id, duties: [duty("d1", "Watch", 1)], workingAt, turnAt: NOW });
+  const out = agentPattern([
+    read("api-portal", NOW - 22.2 * HOUR),
+    read("vent", NOW - 8.2 * HOUR),
+    read("designer", NOW - 30 * HOUR, { hostState: "away" }),
+    // No file: the comm thread's prompt carries no working memory, so nothing old reaches its answers.
+    read("mcp", null),
+  ], [], NOW);
+  assert.deepEqual(out.flagged.filter(flag => flag.kind === "working_memory_stale").map(flag => flag.excerpt), [
+    "api-portal's working memory was written 22.2 h before its work thread's last turn; message its work thread to rewrite the file from its board",
+  ]);
+  assert.deepEqual([out.counts.working_memory_stale, out.counts.agents_off_pattern], [1, 1]);
 });
 
 test("an item first listed a day or more ago says since when, and one that left and came back starts again", () => {

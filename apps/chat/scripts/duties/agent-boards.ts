@@ -14,7 +14,9 @@
  *    a post in neither list is listed as `ask_unsorted` for d7's job to sort (`SortedAsks`). An agent with no brief, no area and no ask has
  *    no area and is left out: on 11-26 feature probe had no brief, steps, jobs or owner post, and said it owns nothing. A board push is
  *    late when the check-in has no run in 2 of its intervals, counted from the later of its last run and the time its plan got an open
- *    step (`planOpenSince`), and empty when the board holds stuck steps and has not changed in 24 h.
+ *    step (`planOpenSince`), and empty when the board holds stuck steps and has not changed in 24 h. An agent is off the pattern too when
+ *    its working-memory.md is over 12 h older than its work thread's newest finished turn (`WORKING_MEMORY_LAG_MS`), because its comm
+ *    threads answer "what are you working on" from that file.
  * 2. Open steps nobody moves or holds for the owner (`agentBoards`), by his rule in #sw-factory-build p205 (11-24, msg mwtu5kfz: "all
  *    board items should be either user-bottlenecked or actively being worked on"). It reads each agent's `GET /api/agents/:id/steps`,
  *    which counts by the same rule as the check-in (server/check-in-job.ts `checkInPrecheck`): a step is moved while its own job is at
@@ -159,6 +161,10 @@ export interface AgentRead {
   asks?: readonly Ask[];
   /** Per paused duty id, the sentence of the agent's board or the duty's text that gives the pause's reason (`pauseReason`). */
   pauseReasons?: Readonly<Record<string, string>>;
+  /** When its working-memory.md was last written, from GET /folder; null when the file is missing. */
+  workingAt?: number | null;
+  /** When its work thread's newest finished turn started, from GET /api/c/<thread>/items; null when the page holds no finished turn. */
+  turnAt?: number | null;
 }
 /** An owner post to an agent: `ref` is "#room pN", `ids` the Prime message ids its inputs carried, which an agent quotes as "msg <id>". */
 export interface Ask { ref: string; ids: readonly string[]; at: number; text: string }
@@ -233,8 +239,15 @@ export function stalePause(pause: { since: number; reason?: string }, now: numbe
   return now - pause.since > (pause.reason && PAUSE_CONDITION.test(pause.reason) ? DAY_MS : 7 * DAY_MS);
 }
 
+/**
+ * How far an agent's working-memory.md may fall behind its work thread's newest finished turn. Set from
+ * ~/work/p467-prompt-slop/for-agents/working-memory-age.md (12-01 09:36Z): 6 of 16 agents were 7 to 22.2 h behind, and their comm threads
+ * answered "what are you working on" from the old file.
+ */
+export const WORKING_MEMORY_LAG_MS = 12 * 3_600_000;
+
 /** The kinds of item that put an agent off the pattern of c249. */
-const OFF_PATTERN_KINDS = new Set(["uncovered_agent", "duty_paused", "duty_overdue", "common_missing", "common_late", "empty_run", "ask_unheld", "pause_stale"]);
+const OFF_PATTERN_KINDS = new Set(["uncovered_agent", "duty_paused", "duty_overdue", "common_missing", "common_late", "empty_run", "ask_unheld", "pause_stale", "working_memory_stale"]);
 
 /**
  * Agent factory's meta check of c249: every live agent with an area keeps a 3-hourly board push (its check-in) and a daily "Area review"
@@ -258,9 +271,16 @@ export function agentPattern(agents: readonly AgentRead[], areas: readonly Agent
   let unheld = 0;
   const unsorted = new Map<string, { ask: Ask; reached: string[] }>();
   let stale = 0;
+  let behind = 0;
   const everyDuty = agents.flatMap(({ agent, duties }) => duties.map(row => ({ ...row, agent })));
-  for (const { agent, duties, checkIn, stuck = 0, boardAt, planOpenAt, asks = [], pauseReasons = {} } of agents) {
+  for (const { agent, duties, checkIn, stuck = 0, boardAt, planOpenAt, asks = [], pauseReasons = {}, workingAt, turnAt } of agents) {
     const flag = (kind: string, key: string, excerpt: string) => flagged.push({ kind, sig: `${agent.id}/${key}`, item: agent.id, excerpt: `${agent.name}: ${excerpt}` });
+    // A missing file is not stale: the comm thread's prompt then carries no working memory to answer from.
+    if (agent.hostState !== "away" && typeof workingAt === "number" && typeof turnAt === "number" && turnAt - workingAt > WORKING_MEMORY_LAG_MS) {
+      behind += 1;
+      flagged.push({ kind: "working_memory_stale", sig: `${agent.id}/working-memory`, item: agent.id,
+        excerpt: `${agent.name}'s working memory was written ${((turnAt - workingAt) / 3_600_000).toFixed(1)} h before its work thread's last turn; message its work thread to rewrite the file from its board` });
+    }
     for (const ask of asks) {
       // A one-time post is dropped, and a standing ask counts only for the agent the sorted file names, not for every member of its room.
       const entry = sortedAs(ask, sorted.standing);
@@ -321,7 +341,7 @@ export function agentPattern(agents: readonly AgentRead[], areas: readonly Agent
     light: light("agents not keeping their duties", off, "<=", 0, "", agents.length),
     counts: {
       agents_off_pattern: off, common_duties_missing: missing, common_duties_late: late, empty_runs: empty, ...coverage.counts,
-      asks_unheld: unheld, asks_unsorted: unsorted.size, pauses_stale: stale,
+      asks_unheld: unheld, asks_unsorted: unsorted.size, pauses_stale: stale, working_memory_stale: behind,
     },
     flagged,
   };
@@ -572,16 +592,19 @@ if (isMain(import.meta.url)) {
     const stray = sorted.standing.filter(entry => !known.has(entry.agent));
     if (stray.length) throw new Error(`${asksFile} gives ${stray.map(entry => `${entry.ref} to "${entry.agent}"`).join(", ")}, which names no agent: use an id or name from GET /api/agents`);
     const reads = await Promise.all(agents.map(async (agent): Promise<AgentRead & { steps: Steps }> => {
-      const [board, duties, folder, checkIn, steps] = await Promise.all([
+      const [board, duties, folder, checkIn, steps, turnAt] = await Promise.all([
         get<{ board?: BoardRead }>(server, `/api/agents/${agent.id}/board`).then(answer => answer.board),
         get<{ duties: DutyRow[] }>(server, `/api/agents/${agent.id}/duties`).then(answer => answer.duties),
         // A folder on a box that is away answers 503 (5180 designer's Mac at 06:33 KST 11-26, right after a chat release): read it as unknown.
-        get<{ brief?: { text?: string; modifiedAt?: number | null } }>(server, `/api/agents/${agent.id}/folder`).catch(() => null),
+        get<{ brief?: { text?: string; modifiedAt?: number | null }; workingMemory?: { exists?: boolean; modifiedAt?: number | null } }>(server, `/api/agents/${agent.id}/folder`).catch(() => null),
         get<PushRead>(server, `/api/agents/${agent.id}/check-in`),
         get<Steps>(server, `/api/agents/${agent.id}/steps`),
+        // The agent's `updatedAt` also moves with its jobs and with no turn at all: at 09:37Z on 12-01 mcp's read 0.2 h old and its last turn 11.4 h.
+        agent.thread ? get<{ items: { kind: string; at: number; live?: boolean }[] }>(server, `/api/c/${agent.thread}/items?limit=40`)
+          .then(answer => answer.items.findLast(item => item.kind === "turn" && !item.live)?.at ?? null) : null,
       ]);
       return {
-        agent, duties, checkIn, steps, stuck: steps.stuck.length, boardAt: board?.updatedAt ? Date.parse(board.updatedAt) : null, planOpenAt: planOpenSince(board),
+        agent, duties, checkIn, steps, stuck: steps.stuck.length, turnAt, workingAt: folder?.workingMemory?.exists ? folder.workingMemory.modifiedAt ?? null : null, boardAt: board?.updatedAt ? Date.parse(board.updatedAt) : null, planOpenAt: planOpenSince(board),
         pauseReasons: Object.fromEntries(duties.filter(pausedDuty).flatMap(row => { const reason = pauseReason(row, board); return reason ? [[row.duty.id, reason]] : []; })),
         // An unread folder leaves its brief unknown: the agent keeps its area and its asks wait for a run that reads the brief.
         ...folder ? { brief: folder.brief?.text ?? "", asks: asksTo(store, agent, folder.brief?.text?.trim() ? folder.brief.modifiedAt ?? 0 : 0, sorted.standing.filter(entry => entry.agent === agent.id || entry.agent === agent.name)) } : { brief: "(its folder did not answer)", asks: [] },
