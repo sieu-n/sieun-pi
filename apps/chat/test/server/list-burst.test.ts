@@ -20,8 +20,11 @@ function burstOf(where: "first" | "last", list: Row[], ops: Op[]): Row[] {
   const burst = new Burst<Row>(where);
   const held = new Map(list.map(row => [row.id, row]));
   for (const op of ops) "put" in op ? burst.put(op.put, held) : burst.remove(op.remove);
-  const out = burst.apply(list);
+  const out = burst.apply(list, held);
   assert.equal(burst.size, 0);
+  // The rows by id took the same changes: they are the built list's rows and no others (web/src/lib/api/indexed-list.svelte.ts).
+  assert.equal(held.size, out.length);
+  for (const row of out) assert.equal(held.get(row.id), row);
   return out;
 }
 

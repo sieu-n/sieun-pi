@@ -19,6 +19,7 @@ import { answerTag } from "./shared/answer-tag.ts";
 import { ReadAhead, type Ahead } from "./read-ahead.ts";
 import { bucketsDiffering, HELLO_BUCKET_CACHE, HeldList, heldNow, keepBuckets, keptLists, OLD_RECORD, type HelloHeld } from "./hello-keep.ts";
 import { Burst } from "./list-burst.ts";
+import { IndexedList } from "./indexed-list.svelte.ts";
 import { timeOnto, withTime } from "./shared/row-times.ts";
 import { linksOnto } from "./shared/host-links.ts";
 import { mergeBuckets, untimed, type Timed } from "./shared/hello-buckets.ts";
@@ -383,16 +384,40 @@ class Global {
   me = $state<Me | null>(null);
   sidebar = $state.raw<Sidebar | null>(null);
   agents = $state.raw<AgentSummary[]>([]);
-  jobs = $state.raw<AgentSummary[]>([]);
-  conversations = $state.raw<ConversationSummary[]>([]);
+  /** The jobs and the conversations with their rows by id, which take an event's change by its ids (indexed-list.svelte.ts). */
+  private readonly jobList = new IndexedList<AgentSummary>();
+  private readonly conversationList = new IndexedList<ConversationSummary>();
   readonly agentsById = $derived(indexBy(this.agents));
-  readonly jobsById = $derived(indexBy(this.jobs));
-  readonly conversationsById = $derived(indexBy(this.conversations));
+  get jobs(): AgentSummary[] {
+    return this.jobList.rows;
+  }
+  /** A whole list, as a hello or a box's link change brings it. A change of a few rows goes through `jobList` and builds no Map. */
+  set jobs(list: AgentSummary[]) {
+    this.jobList.set(list);
+  }
+  get conversations(): ConversationSummary[] {
+    return this.conversationList.rows;
+  }
+  set conversations(list: ConversationSummary[]) {
+    this.conversationList.set(list);
+  }
+  get jobsById(): ReadonlyMap<string, AgentSummary> {
+    return this.jobList.byId;
+  }
+  get conversationsById(): ReadonlyMap<string, ConversationSummary> {
+    return this.conversationList.byId;
+  }
   /**
    * The threads of the agents and jobs on a box the chat server has no link to (`hostState` away), each with its box and when the box last
    * answered. The box answers no read of them, so the page asks for none until the box is back.
    */
-  readonly awayThreads = $derived(new Map([...this.agents, ...this.jobs].filter(run => run.hostState === "away").map((run): [string, AwayBox] => [run.thread, { box: run.host, seenAt: run.hostSeenAt }])));
+  readonly awayThreads = $derived.by(() => {
+    const away = new Map<string, AwayBox>();
+    for (const list of [this.agents, this.jobs]) {
+      for (const run of list) if (run.hostState === "away") away.set(run.thread, { box: run.host, seenAt: run.hostSeenAt });
+    }
+    return away;
+  });
   readonly jobsByAgent = $derived.by(() => {
     const out = new Map<string, AgentSummary[]>();
     for (const job of this.jobs) {
@@ -451,10 +476,10 @@ class Global {
     if (!this.ready) return;
     if (!this.jobBurst.size && !this.conversationBurst.size) return;
     if (this.jobBurst.size) {
-      this.jobs = this.jobBurst.apply(this.jobs);
+      this.jobList.apply(this.jobBurst);
       liveJobsAhead(this.jobs);
     }
-    if (this.conversationBurst.size) this.conversations = this.conversationBurst.apply(this.conversations);
+    if (this.conversationBurst.size) this.conversationList.apply(this.conversationBurst);
     for (const listener of this.settled) listener();
   }
 
@@ -674,8 +699,10 @@ class Global {
           const moves = (row: { status: RunStatus } | undefined) => row !== undefined && row.status !== status;
           if (agent || moves(this.jobBurst.row(id, this.jobsById)) || moves(this.conversationBurst.row(id, this.conversationsById))) this.settle();
           this.agents = withStatus(this.agents, agent, agent ? agentStatusAfter(status, agent.id, this.jobs) : status);
-          this.jobs = withStatus(this.jobs, this.jobsById.get(id), status);
-          this.conversations = withStatus(this.conversations, this.conversationsById.get(id), status);
+          const job = this.jobsById.get(id);
+          if (job && job.status !== status) this.jobList.swap(job, { ...job, status });
+          const conversation = this.conversationsById.get(id);
+          if (conversation && conversation.status !== status) this.conversationList.swap(conversation, { ...conversation, status });
           boardsAhead(this.agents);
           if (this.jobsById.has(id)) liveJobsAhead(this.jobs);
           break;

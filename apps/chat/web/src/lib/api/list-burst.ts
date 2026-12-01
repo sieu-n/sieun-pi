@@ -48,11 +48,23 @@ export class Burst<T extends Keyed> {
     this.added.clear();
   }
 
-  /** The list with every row put and removed since the last build, in one pass, and nothing held after it. */
-  apply(list: readonly T[]): T[] {
+  /**
+   * The list with every row put and removed since the last build, in one pass, and nothing held after it. `byId` is the list's rows by
+   * id, which takes the same changes, so it holds the returned list's rows without a build of its own (indexed-list.svelte.ts).
+   */
+  apply(list: readonly T[], byId?: Map<string, T>): T[] {
     const kept: T[] = [];
-    for (const row of list) if (!this.removed.has(row.id)) kept.push(this.replaced.get(row.id) ?? row);
+    for (const row of list) {
+      if (this.removed.has(row.id)) {
+        byId?.delete(row.id);
+        continue;
+      }
+      const next = this.replaced.get(row.id);
+      if (next) byId?.set(row.id, next);
+      kept.push(next ?? row);
+    }
     const added = [...this.added.values()];
+    for (const row of added) byId?.set(row.id, row);
     this.clear();
     return this.where === "first" ? [...added.reverse(), ...kept] : [...kept, ...added];
   }
