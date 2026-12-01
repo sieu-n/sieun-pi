@@ -119,15 +119,19 @@
     background: var(--affordance-prominent);
     color: var(--text-on-prominent);
   }
-  .primary:hover {
-    background: var(--affordance-prominent-hover);
+  @media (hover: hover) {
+    .primary:hover {
+      background: var(--affordance-prominent-hover);
+    }
   }
   .accent {
     background: var(--affordance-accent-prominent);
     color: var(--text-on-accent);
   }
-  .accent:hover {
-    background: var(--affordance-accent-prominent-hover);
+  @media (hover: hover) {
+    .accent:hover {
+      background: var(--affordance-accent-prominent-hover);
+    }
   }
   .accent:active {
     background: var(--affordance-accent-prominent-pressed);
@@ -137,15 +141,19 @@
     border-color: var(--border-standard);
     color: var(--text-standard);
   }
-  .outline:hover {
-    background: var(--surface-inset);
+  @media (hover: hover) {
+    .outline:hover {
+      background: var(--surface-inset);
+    }
   }
   .ghost {
     background: transparent;
     color: var(--text-standard);
   }
-  .ghost:hover {
-    background: var(--affordance-ghost-hover);
+  @media (hover: hover) {
+    .ghost:hover {
+      background: var(--affordance-ghost-hover);
+    }
   }
   .ghost:active {
     background: var(--affordance-ghost-pressed);
@@ -156,15 +164,19 @@
     padding-inline: 4px;
     height: auto;
   }
-  .plain:hover {
-    color: var(--text-standard);
+  @media (hover: hover) {
+    .plain:hover {
+      color: var(--text-standard);
+    }
   }
   .danger {
     background: var(--border-danger);
     color: #fff;
   }
-  .danger:hover {
-    filter: brightness(0.95);
+  @media (hover: hover) {
+    .danger:hover {
+      filter: brightness(0.95);
+    }
   }
   .label {
     overflow: hidden;

@@ -83,14 +83,10 @@
       background-color var(--duration-fast) var(--ease-standard),
       color var(--duration-fast) var(--ease-standard);
   }
-  .icon-btn:hover:not(:disabled) {
-    color: var(--text-standard);
-  }
   .icon-btn:disabled {
     opacity: 0.45;
     cursor: default;
   }
-  .ghost:hover:not(:disabled),
   .ghost[aria-pressed="true"] {
     background: var(--affordance-ghost-hover);
   }
@@ -104,7 +100,6 @@
     color: var(--text-chrome-subtle);
     border-radius: var(--radius-pill);
   }
-  .chrome:hover:not(:disabled),
   .chrome[aria-pressed="true"] {
     background: var(--bg-chrome-selected);
   }
@@ -112,24 +107,36 @@
     border-color: var(--border-standard);
     background: var(--surface-panel);
   }
-  .outline:hover:not(:disabled) {
-    background: var(--surface-inset);
-  }
   .accent {
     background: var(--affordance-accent-prominent);
     color: var(--text-on-accent);
     border-radius: 50%;
-  }
-  .accent:hover:not(:disabled) {
-    background: var(--affordance-accent-prominent-hover);
-    color: var(--text-on-accent);
   }
   .primary {
     background: var(--affordance-prominent);
     color: var(--text-on-prominent);
     border-radius: 50%;
   }
-  .primary:hover:not(:disabled) {
-    color: var(--text-on-prominent);
+  /* A tap leaves :hover on the button it hit, so only a pointer that hovers gets the hover look. */
+  @media (hover: hover) {
+    .icon-btn:hover:not(:disabled) {
+      color: var(--text-standard);
+    }
+    .ghost:hover:not(:disabled) {
+      background: var(--affordance-ghost-hover);
+    }
+    .chrome:hover:not(:disabled) {
+      background: var(--bg-chrome-selected);
+    }
+    .outline:hover:not(:disabled) {
+      background: var(--surface-inset);
+    }
+    .accent:hover:not(:disabled) {
+      background: var(--affordance-accent-prominent-hover);
+      color: var(--text-on-accent);
+    }
+    .primary:hover:not(:disabled) {
+      color: var(--text-on-prominent);
+    }
   }
 </style>
