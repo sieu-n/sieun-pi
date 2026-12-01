@@ -83,6 +83,40 @@ export function parseHtmlMeta(content: string): WikiMeta {
 	return meta;
 }
 
+/**
+ * The top-level keys the `<!--wiki {json}-->` block of a page names more than once, in order of their second use.
+ * JSON.parse keeps the last value of a repeated key, so a writer who edits the first copy changes nothing a reader sees.
+ * On 2026-12-01 apps/search/chat-operator.html held two `last_verified` keys: v110 moved the first one, the stale engine
+ * read the second (2026-11-24), and the page kept reading stale.
+ */
+export function duplicateMetaKeys(content: string): string[] {
+	const text = META_COMMENT.exec(content)?.[1] ?? '';
+	const seen = new Set<string>();
+	const repeated = new Set<string>();
+	let depth = 0;
+	for (let i = 0; i < text.length; i += 1) {
+		const c = text[i];
+		if (c === '{' || c === '[') depth += 1;
+		else if (c === '}' || c === ']') depth -= 1;
+		else if (c === '"') {
+			let end = i + 1;
+			while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+			const token = text.slice(i, end + 1);
+			i = end;
+			if (depth !== 1 || text.slice(end + 1).trimStart()[0] !== ':') continue;
+			let key: string;
+			try {
+				key = JSON.parse(token) as string;
+			} catch {
+				continue;
+			}
+			if (seen.has(key)) repeated.add(key);
+			seen.add(key);
+		}
+	}
+	return [...repeated];
+}
+
 /** Strip the wiki meta comment so it never reaches the rendered output. */
 export function stripHtmlMeta(content: string): string {
 	return content

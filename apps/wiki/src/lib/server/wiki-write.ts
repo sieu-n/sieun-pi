@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { getContentRoot, getWikiIndex, indexWrittenPage, normalizeLinkTarget, normalizeRequestedPath, PAGE_READ_LIMIT, readLimitFor, type WikiIndex } from './wiki';
-import { extractHtmlTitle, META_COMMENT, parseHtmlMeta } from './wiki-html';
+import { duplicateMetaKeys, extractHtmlTitle, META_COMMENT, parseHtmlMeta } from './wiki-html';
 import { hubsLinking, isCuratedPath, missingHubRow, isRetiredStatus, retiredLinksAdded, titleMatchesH1 } from './wiki-lint';
 import { addRevision, currentVersion } from './wiki-store';
 import { deadLinkReason, deadLinksAdded, updatedFill, withMetaKey } from '../../../scripts/page-gate.mjs';
@@ -295,6 +295,14 @@ async function commitPageLocked(input: {
 					`you genuinely mean to delete the tail.`,
 			);
 	}
+	const repeated = gatedFile(rel) ? duplicateMetaKeys(input.content) : [];
+	if (repeated.length)
+		throw new WriteError(
+			422,
+			`refusing ${rel}: its <!--wiki {json}--> front matter holds the key${repeated.length > 1 ? 's' : ''} ` +
+				`"${repeated.join('", "')}" more than once, and JSON.parse keeps only the last copy, so an edit of an earlier ` +
+				`copy changes nothing the wiki reads. Keep one copy of each key`,
+		);
 	const numbered = renumberedPage(rel, input.content);
 	// A write of the bytes already stored logs no revision. On 2026-11-04 golden-and-release v71 and v72 had one hash.
 	if (exists && numbered.content === before) return unchangedWrite(rel, before);
