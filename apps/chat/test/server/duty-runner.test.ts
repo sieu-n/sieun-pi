@@ -1,7 +1,8 @@
 /**
  * A duty run on its primitives: the helper's lights are saved as the run, and the run starts one job with the duty's text and the lights,
  * whatever the lights read. A run while the duty's last job still works sends that job the lights as one message and starts no second job,
- * and a run while that job got no model turn since the run before starts a fresh job and ends the old one.
+ * and a run while that job got no model turn since the run before starts a fresh job and ends the old one. A job's send_message reaches the
+ * work thread from any turn, once each, and its final text never does.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/duty-runner.test.ts
  */
 import assert from "node:assert/strict";
@@ -11,7 +12,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { TimelinePage } from "../../web/src/lib/api/types.ts";
 import type { Duty, DutyRow, DutyRun, Light } from "../../web/src/lib/api/shared/duty.ts";
-import type { DutyFile } from "../../server/boards.ts";
+import { settledEntries, type DutyFile } from "../../server/boards.ts";
 import { FIXTURE_AGENTS as agents, FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
 import type { FixtureHost } from "../../server/host/fixture.ts";
 import { start, until, type Running } from "./helpers.ts";
@@ -70,6 +71,7 @@ before(async () => {
       duty("d3", `echo "Error: the source did not answer" >&2; exit 3`), duty("d4"), duty("d5", writes({ lights: [RED] })),
       duty("d6", `cd ${work} && pwd > where && node -e 'require("fs").writeFileSync("node", process.execPath)' && ${writes({ lights: [] })}`),
       duty("d7", writes({ metrics: { up: 1 } })), duty("d8", writes({ lights: [RED] })),
+      { ...duty("d9"), text: `"keep d9 quiet" (owner)\nWait for the sub-job.` },
     ],
     runs: {
       d5: [{ at: now - HOUR, trigger: "schedule", ms: 900, lights: [RED], job: { id: "job-busy", name: "Duty d5 job", submission: 1, reported: true } }],
@@ -105,6 +107,51 @@ test("the job's report reaches the agent's work thread as a [duty] message, and 
   const [record] = runsOf("d1");
   await until(() => s.get<TimelinePage>(`/api/c/${ids.vent}/items?limit=200`), page => page.items.some(item => item.kind === "message" && item.text.startsWith("[duty d1]") && item.author.id === record!.job!.id));
   await until(() => Promise.resolve(runsOf("d1")[0]!.job), job => job?.reported === true);
+});
+
+test("a job whose first turn waits on a sub-job posts nothing, and its later turn's send reaches the work thread once (d10, 12-02)", async () => {
+  const boards = s.app.boards as unknown as { reportDutyJob(chat: string, duty: { id: string }, job: string, submission: number): Promise<void>; relaying: Set<string>; relayedTo: Map<string, number> };
+  const reports = (): string[] => host().threadsById.get(ids.vent)!.entries.flatMap(entry => entry.kind !== "agent.message" ? [] : (entry.model ?? []).flatMap(message =>
+    message.role === "user" && typeof message.content !== "string" ? message.content.flatMap(part => part.type === "text" && part.text.startsWith("[duty d9] ") ? [part.text] : []) : []));
+  const previous = host().beforeSubmit;
+  // The brief's first turn starts a sub-job that still works when the turn ends, as fable auditor's d6 job did on 12-02.
+  host().beforeSubmit = (thread, input) => {
+    if (input.text?.startsWith("# The Duty d9 duty")) host().addChild(host().threadsById.get(thread)!, 1, "a sub-job", Date.now(), "running");
+    return previous?.(thread, input);
+  };
+  try {
+    await run("d9");
+    const [record] = await ran("d9");
+    const job = record!.job!.id;
+    const thread = host().threadsById.get(job)!;
+    await until(async () => thread.submissions.get(record!.job!.submission!)?.status, status => status === "done");
+    await until(async () => boards.relaying.has(job), going => !going);
+    assert.deepEqual(reports(), [], "the quiet first turn's final text stays in the job");
+    assert.equal(runsOf("d9")[0]!.job!.reported, undefined, "a job whose sub-job works has not ended");
+
+    const later = await host().submit(job, { text: "The sub-job fixed the relay; report it." });
+    await host().wait(job, later.submission);
+    thread.nodes.find(node => node.name === "a sub-job")!.status = "idle";
+    await boards.reportDutyJob(agents.vent, { id: "d9" }, job, record!.job!.submission!);
+    const posted = reports();
+    assert.deepEqual(posted, ['[duty d9] Got it. You said: "The sub-job fixed the relay; report it.".', "[duty d9] I checked the canary and the relay, and both answer."], "one input per send of the later turn");
+    assert.equal(runsOf("d9")[0]!.job!.reported, true);
+    // A restart reads the job from its start again, and the request ids keep each send to one input.
+    boards.relayedTo.delete(job);
+    await boards.reportDutyJob(agents.vent, { id: "d9" }, job, record!.job!.submission!);
+    assert.deepEqual(reports(), posted);
+  } finally {
+    host().beforeSubmit = previous;
+  }
+});
+
+test("settledEntries holds back a send_message call that has no result yet, and keeps one that never ran", () => {
+  const call = (id: number, callId: string) => ({ id, conversationId: 1, kind: "pi.assistant", model: [{ role: "assistant" as const, content: [{ type: "toolCall" as const, id: callId, name: "send_message", arguments: { text: "done" } }], timestamp: 0 }] });
+  const result = (id: number, callId: string) => ({ id, conversationId: 1, kind: "pi.tool-result", model: [{ role: "toolResult" as const, toolCallId: callId, toolName: "send_message", content: [{ type: "text" as const, text: "Sent." }], timestamp: 0 }] });
+  const text = (id: number) => ({ id, conversationId: 1, kind: "pi.assistant", model: [{ role: "assistant" as const, content: [{ type: "text" as const, text: "ok" }], timestamp: 0 }] });
+  assert.deepEqual(settledEntries([text(1), call(2, "a")]).map(entry => entry.id), [1]);
+  assert.deepEqual(settledEntries([text(1), call(2, "a"), result(3, "a")]).map(entry => entry.id), [1, 2, 3]);
+  assert.deepEqual(settledEntries([call(2, "a"), text(3)]).map(entry => entry.id), [2, 3]);
 });
 
 test("a run whose lights are all green still starts a job", async () => {
@@ -186,7 +233,7 @@ test("a helper runs with /bin/sh in the agent's home, with the server's node fir
 
 test("GET /duties lists each duty with its next run, its runs newest first, and no run going", async () => {
   const rows = (await s.get<{ duties: DutyRow[] }>(`/api/threads/${ids.vent}/duties`)).duties;
-  assert.deepEqual(rows.map(row => row.duty.id), ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8"]);
+  assert.deepEqual(rows.map(row => row.duty.id), ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9"]);
   const d5 = rows.find(row => row.duty.id === "d5")!;
   assert.deepEqual(Object.keys(d5).sort(), ["duty", "nextAt", "running", "runs"]);
   assert.equal(d5.runs.length, 3);

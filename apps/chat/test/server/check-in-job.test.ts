@@ -128,9 +128,9 @@ test("a due check-in files one job under the agent, sends nothing into the work 
   assert.deepEqual(jobsOf(busy), [job.name]);
   assert.equal(workInputs.some(input => input.requestId?.startsWith("checkin:")), false);
   await until(async () => dutyFile(busy).checkIn?.job?.reported, reported => reported === true);
-  const reports = workInputs.filter(input => input.thread === busy.thread && input.requestId === `checkin-report:${job.id}`);
-  assert.equal(reports.length, 1);
-  assert.ok(reports[0]!.text.startsWith("[check-in] "));
+  const reports = workInputs.filter(input => input.thread === busy.thread && input.requestId?.startsWith(`checkin-report:${job.id}:`));
+  assert.equal(reports.length, 2, "one input per send_message call of the job");
+  assert.ok(reports.every(report => report.text.startsWith("[check-in] ")));
   const details = readdirSync(join(s.app.boards.dir(busy.id), "check-ins"));
   assert.equal(details.length, 1);
   const [run] = (await s.get<CheckInView>(`/api/agents/${busy.id}/check-in`)).runs!;
@@ -267,7 +267,7 @@ test("a check-in job that ends on a plain answer posts nothing to the work threa
     await s.app.boards.tick(at);
     const job = (await until(async () => dutyFile(busy).checkIn?.job, value => value !== undefined && value.id !== before))!;
     await until(async () => dutyFile(busy).checkIn?.job?.reported, reported => reported === true);
-    assert.equal(workInputs.some(input => input.requestId === `checkin-report:${job.id}`), false);
+    assert.equal(workInputs.some(input => input.requestId?.startsWith(`checkin-report:${job.id}`)), false);
   } finally {
     host.sendMessage = true;
   }

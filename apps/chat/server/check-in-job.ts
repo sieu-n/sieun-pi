@@ -275,7 +275,7 @@ export function checkInJobBrief({ agent, workThread, job, at, prompt, detail, bo
         "in a few plain sentences that name at most 2 step ids in a paragraph, and the other steps by a few words of their title: on 10-18 the " +
         "12:40 steer to a gaps job listed four step ids in one paragraph, which the job had to look up on the board.",
       `${CHECK_IN_REPORT} Send it with send_message, and the chat server posts it to the agent's ` +
-        "work thread as a `[check-in]` note when your turn ends; your final answer stays in this job, so when nothing needs the agent, send nothing.",
+        "work thread as a `[check-in]` note from any turn; your final answer stays in this job, so when nothing needs the agent, send nothing.",
     ].map(line => `- ${line}`).join("\n"),
   ].join("\n\n") + "\n";
 }

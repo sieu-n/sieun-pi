@@ -22,7 +22,8 @@ import type { ChatAgent } from "../web/src/lib/api/shared/types.ts";
 import type { Agents } from "./agents.ts";
 import { BOARD_PUSH_EVERY_MS, hostFolder, liveAppDir } from "./common-duties.ts";
 import { checkInDetail, checkInIdle, checkInJobBrief, checkInLights, checkInJobName, checkInPrecheck, checkInPrompt, datedName, planEveryMs, planHasOpenStep } from "./check-in-job.ts";
-import { isHostAway, type DurableThread, type Host, type HostAway } from "./host/types.ts";
+import { isHostAway, type DurableThread, type EntryRecord, type Host, type HostAway } from "./host/types.ts";
+import { sentMessages, speaks } from "./timeline.ts";
 import { readJson, type Store } from "./store.ts";
 import type { BoardWriteStore } from "./board-writes-db.ts";
 import type { DutyStore } from "./duties-db.ts";
@@ -53,6 +54,18 @@ export function workingJobs(summaries: readonly AgentSummary[], waking: Readonly
     }
   }
   return names;
+}
+
+/**
+ * `entries` before a send that still runs: a speaking call with no result in the newest entry that is not a tool result, as timeline.ts
+ * `speakingCalls` reads an open call. A call with no result and later entries after it never ran, so it holds nothing back.
+ */
+export function settledEntries(entries: readonly EntryRecord[]): EntryRecord[] {
+  const results = new Set(entries.flatMap(entry => entry.model?.[0]?.role === "toolResult" && entry.model[0].toolCallId ? [entry.model[0].toolCallId] : []));
+  const last = entries.findLast(entry => entry.model?.[0]?.role !== "toolResult");
+  const content = last?.model?.[0]?.role === "assistant" ? last.model[0].content : undefined;
+  const open = Array.isArray(content) && content.some(block => speaks(block) && block.type === "toolCall" && !results.has(block.id));
+  return open ? entries.filter(entry => entry.id < last!.id) : [...entries];
 }
 
 /**
@@ -851,8 +864,12 @@ export class Boards {
   private readonly dutyRuns = new Map<string, Promise<void>>();
   /** Aborted when this server stops, which ends each helper wait without a record (`resumeHelpers`). */
   private stopping = new AbortController();
-  /** Duty jobs whose first turn this process still waits on (`reportDutyJob`), so a thread list read before their submit cannot read them as ended. */
+  /** Duty jobs whose first turn this process still waits on (`relaySends`), so a thread list read before their submit cannot read them as ended. */
   private readonly waiting = new Set<string>();
+  /** Duty and check-in jobs whose sends `relaySends` reads now, so a tick starts one read per job. */
+  private readonly relaying = new Set<string>();
+  /** The entry of each job's root conversation that `relaySends` read up to; after a restart it reads from the start, and request ids keep each send to one input. */
+  private readonly relayedTo = new Map<string, number>();
 
   /**
    * Whether a duty's or check-in's job still works: it or a subagent under it works or waits on a wake (`workingJobs`), this server still waits
@@ -1135,43 +1152,64 @@ export class Boards {
     return run;
   }
 
-  /**
-   * Posts what the duty job sent with send_message to the chat, as one input; a job that never called it posts its final answer. Nothing
-   * sent, or "nothing to report", posts nothing.
-   */
+  /** Passes what the duty job sent with send_message to the chat (`relaySends`), and marks the run's job `reported` once the job ended. */
   private async reportDutyJob(chat: string, duty: Pick<Duty, "id">, job: string, submission: number): Promise<void> {
-    this.waiting.add(job);
+    if (this.relaying.has(job)) return;
+    this.relaying.add(job);
     try {
-      await this.deliverReport(chat, duty.id, job, submission);
+      if (!(await this.relaySends(chat, job, submission, `duty ${duty.id}`, "duty-report"))) return;
+      const file = this.file(chat);
+      const run = file.runs[duty.id]?.find(entry => entry.job?.id === job && entry.job.submission === submission);
+      if (run?.job && !run.job.reported) {
+        run.job.reported = true;
+        this.save(chat, file);
+      }
     } catch (error) {
       this.log(`duty ${chat}/${duty.id}: its job's report did not reach the chat: ${String(error)}`);
     } finally {
-      this.waiting.delete(job);
-      await this.threads.refresh().catch(() => undefined);
+      this.relaying.delete(job);
     }
   }
 
   /**
-   * Sends the job's report to the chat once its first turn settled and marks the run's job `reported`. The request id makes a second send land
-   * once, so the tick sends it again when a restart of this server cut `reportDutyJob` off: on 11-22 the fable auditor's first sweep report
-   * was lost that way while its job waited for a Fable slot across two apps/chat releases.
+   * Passes each message a duty or check-in job sent with send_message, in any of its turns, to the work thread as one `[<tag>]` input, and
+   * says whether the job has ended with every send passed. Its final text stays in the job. Until 12-02 only the first turn's text went:
+   * in 14 days 146 of 719 duty inputs were a "waiting on subagents" line whose later report reached nobody, and 182 an "I sent nothing" text
+   * (~/work/d10-261202b/work-fable-auditor.md). The tick calls it again until the job ended, and the request id per call makes a send that
+   * a restart of this server passes again land once: on 11-22 the fable auditor's first sweep report was lost across two releases.
    */
-  private async deliverReport(chat: string, dutyId: string, job: string, submission: number): Promise<void> {
-    const settled = await this.host.wait(job, submission);
-    const text = (await this.threads.said(job, 1, settled)).map(m => m.text).join("\n\n");
-    if (text.trim() && !/^nothing to report\.?$/i.test(text.trim())) {
-      await this.host.submit(this.threadOf(chat), { text: `[duty ${dutyId}] ${text}`, whenBusy: "followUp", requestId: `duty-report:${job}`, entry: { kind: "agent.message", data: { from: job, via: `duty ${dutyId}` } } });
+  private async relaySends(chat: string, job: string, submission: number, tag: string, key: string): Promise<boolean> {
+    this.waiting.add(job);
+    try {
+      await this.host.wait(job, submission);
+    } finally {
+      this.waiting.delete(job);
     }
-    const file = this.file(chat);
-    const run = file.runs[dutyId]?.find(entry => entry.job?.id === job && entry.job.submission === submission);
-    if (run?.job && !run.job.reported) {
-      run.job.reported = true;
-      this.save(chat, file);
+    await this.threads.poll();
+    // Read before the entries, so an ended job's every send is among them.
+    const ended = this.threads.thread(job)?.status === "failed" || (await this.jobEnded(job));
+    const read: EntryRecord[] = [];
+    for (let after = this.relayedTo.get(job) ?? 0; ;) {
+      const page = await this.host.entries(job, { conversation: 1, after, limit: 200, lean: true });
+      read.push(...page.entries);
+      if (!page.more || !page.entries.length) break;
+      after = page.entries.at(-1)!.id;
     }
+    const done = settledEntries(read);
+    for (const sent of sentMessages(done)) {
+      if (/^nothing to report\.?$/i.test(sent.text)) continue;
+      await this.host.submit(this.threadOf(chat), {
+        text: `[${tag}] ${sent.text}`, whenBusy: "followUp", requestId: `${key}:${job}:${sent.id}`, entry: { kind: "agent.message", data: { from: job, via: tag } },
+      });
+    }
+    if (done.length) this.relayedTo.set(job, done.at(-1)!.id);
+    const all = ended && done.length === read.length;
+    if (all) this.relayedTo.delete(job);
+    return all;
   }
 
   /**
-   * Whether a check-in job has ended: its thread is listed and idle with no wake set on it, in pi-host or in this server's wakes, and every
+   * Whether a duty or check-in job has ended: its thread is listed and idle with no wake set on it, in pi-host or in this server's wakes, and every
    * conversation of its tree is idle, read from pi-host now.
    */
   private async jobEnded(job: string): Promise<boolean> {
@@ -1340,13 +1378,13 @@ export class Boards {
   }
 
   /**
-   * Posts what the check-in job sent with send_message to the work thread as one `[check-in]` input; nothing sent, or "nothing to report",
-   * posts nothing. Its final answer stays in the job, as a Prime check-in job reports only through agent_message: on 11-22 the fable
-   * auditor's job ended on "Nothing changed", and posting that answer cost the work thread a turn that said "Nothing to change on the board".
-   * The request id lets a second send after a restart land once (`tick`).
+   * Posts what the check-in job sent with send_message to the work thread as `[check-in]` inputs (`relaySends`). Its final answer stays in
+   * the job, as a Prime check-in job reports only through agent_message: on 11-22 the fable auditor's job ended on "Nothing changed", and
+   * posting that answer cost the work thread a turn that said "Nothing to change on the board".
    */
   private async reportCheckIn(chat: string, job: { id: string; submission: number }): Promise<void> {
-    this.waiting.add(job.id);
+    if (this.relaying.has(job.id)) return;
+    this.relaying.add(job.id);
     try {
       for (;;) {
         try {
@@ -1362,8 +1400,7 @@ export class Boards {
     } catch (error) {
       this.log(`check-in ${chat.slice(0, 8)}: its job's report did not reach the work thread: ${String(error)}`);
     } finally {
-      this.waiting.delete(job.id);
-      await this.threads.refresh().catch(() => undefined);
+      this.relaying.delete(job.id);
     }
   }
 
@@ -1378,11 +1415,7 @@ export class Boards {
   }
 
   private async sendCheckInReport(chat: string, job: { id: string; submission: number }): Promise<void> {
-    const settled = await this.host.wait(job.id, job.submission);
-    const text = (await this.threads.sent(job.id, 1, settled)).map(m => m.text).join("\n\n");
-    if (text.trim() && !/^nothing to report\.?$/i.test(text.trim())) {
-      await this.host.submit(this.threadOf(chat), { text: `[check-in] ${text}`, whenBusy: "followUp", requestId: `checkin-report:${job.id}`, entry: { kind: "agent.message", data: { from: job.id, via: "check-in" } } });
-    }
+    if (!(await this.relaySends(chat, job.id, job.submission, "check-in", "checkin-report"))) return;
     const file = this.file(chat);
     if (file.checkIn?.job?.id === job.id) {
       file.checkIn.job.reported = true;
@@ -1516,8 +1549,8 @@ export class Boards {
       const failed = failedJobs.get(chat);
       const state = this.checkInState(chat, file);
       const last = state?.job;
-      // A check-in job's report that a restart of this server cut off goes now, under the same request id, so it lands once.
-      if (last?.submission !== undefined && !last.reported && !this.waiting.has(last.id)) void this.reportCheckIn(chat, { id: last.id, submission: last.submission });
+      // A check-in job that has not ended passes its new sends; one a restart of this server cut off goes under the same request id, so it lands once.
+      if (last?.submission !== undefined && !last.reported && !this.relaying.has(last.id)) void this.reportCheckIn(chat, { id: last.id, submission: last.submission });
       if (last?.reported && !last.archived) void this.archiveCheckIn(chat, last.id);
       if (state && !this.checkIns.has(chat)) {
         // The last board read sets the interval (`checkIn`); a board never read is read now, so one with no open step waits a day.
@@ -1534,9 +1567,9 @@ export class Boards {
         const runs = file.runs[duty.id] ?? [];
         const start = file.starts?.[duty.id];
         if (start && start.retryAt <= now) void this.retryDutyStart(chat, duty.id);
-        // The newest job a run started reports under the same request id as before the restart, so its report lands once.
+        // The newest job a run started passes its new sends until it ended, each under the same request id as before a restart, so it lands once.
         const started = keepRuns(runs).find(run => run.job && !run.sent)?.job;
-        if (started?.submission !== undefined && !started.reported && !this.waiting.has(started.id) && this.threads.thread(started.id)) {
+        if (started?.submission !== undefined && !started.reported && !this.relaying.has(started.id) && this.threads.thread(started.id)) {
           void this.reportDutyJob(chat, duty, started.id, started.submission);
         }
         if (failed) void this.archiveFailedJobs(chat, duty, runs, failed);

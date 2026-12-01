@@ -324,13 +324,13 @@ function mcpServers(agentDir: string): string[] {
 /**
  * The guideline of an agent's job that runs in its own thread: how it reports, then the lines every job gets (`jobWorkLines`). It is a root
  * conversation, so a chat job's line, which sends the report to `receiver_role="parent"`, names a parent it does not have. apps/chat starts
- * a duty or check-in job with a brief that asks for send_message and passes what the job sent to the agent's work thread when its turn
- * ends (apps/chat/server/boards.ts `deliverReport`, `sendCheckInReport`). A thread that starts a job with rlm.create_session is its sibling.
+ * a duty or check-in job with a brief that asks for send_message and passes each message the job sends, in any turn, to the agent's work
+ * thread (apps/chat/server/boards.ts `relaySends`). A thread that starts a job with rlm.create_session is its sibling.
  */
 export function rootJobGuideline(agent: string, session: string): string[] {
   return [`You are a job of the agent${agent ? ` ${agent}` : ""}, in a thread of your own. No conversation is your parent, so \`receiver_role="parent"\` reaches nobody. ` +
     "When you finish, fail or get blocked, report the way your brief says, and lead the report with the answer. " +
-    "A duty or check-in brief asks for send_message: the chat server passes what you send with it to the agent's work thread when your turn ends. " +
+    "A duty or check-in brief asks for send_message: the chat server passes each message you send with it, in any turn, to the agent's work thread, and your final text stays in this job. " +
     "A job that another thread started with rlm.create_session reports to the thread its brief names, with " +
     "`await agent_message.send(report, receiver_role=\"sibling\", receiver_name=<that thread's name>)`. " +
     "Do not message the owner from this job: put what needs him in your report or on a For you todo.", ...jobWorkLines(session)];

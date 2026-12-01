@@ -94,7 +94,7 @@ test("the root of an agent's job thread is built as a job, and a work root and a
   // Every sentence of the report line is about a job in its own thread, and the rest is what a child job reads.
   const [line, ...rest] = rootJobGuideline("vent", "t1");
   assert.ok(line.startsWith("You are a job of the agent vent, in a thread of your own. No conversation is your parent, so `receiver_role=\"parent\"` reaches nobody. "));
-  assert.match(line, /A duty or check-in brief asks for send_message: the chat server passes what you send with it to the agent's work thread when your turn ends\./);
+  assert.match(line, /A duty or check-in brief asks for send_message: the chat server passes each message you send with it, in any turn, to the agent's work thread, and your final text stays in this job\./);
   assert.match(line, /reports to the thread its brief names, with `await agent_message\.send\(report, receiver_role="sibling", receiver_name=<that thread's name>\)`\./);
   assert.match(line, /Do not message the owner from this job: put what needs him in your report or on a For you todo\.$/);
   assert.deepEqual(rest, jobWorkLines("t1"), "both kinds of job share the lines after the report line");
