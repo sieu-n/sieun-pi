@@ -23,7 +23,7 @@ after(async () => {
   await s.close();
 });
 
-test("a job's run that ends with a board.wake pending sends sleeping, as its list row says", async () => {
+test("a job's run that ends with a board.wake pending sends sleeping, as its job and conversation rows say", async () => {
   const job = ids.cutover;
   live.watch(job);
   await live.waitFor(e => e.type === "status" && e.conversation === job);
@@ -39,6 +39,9 @@ test("a job's run that ends with a board.wake pending sends sleeping, as its lis
     const row = (await s.get<{ id: string; status: string }[]>("/api/jobs")).find(j => j.id === job);
     assert.equal(row?.status, "sleeping", "the list row reads the wake");
     assert.equal(statuses().at(-1), row?.status, `the run's end sent ${JSON.stringify(ended)}`);
+    // Its conversation row reads it too, or a page that took the event holds a row the hello sends again at each reconnect.
+    const conversation = (await s.get<{ id: string; status: string }[]>("/api/conversations")).find(c => c.id === job);
+    assert.equal(conversation?.status, "sleeping", "the conversation row reads the wake");
   } finally {
     for (const kept of s.app.boards.db.wakes.list()) if (kept.wake.session === made.wake.session && kept.wake.note === made.wake.note) await s.app.boards.db.wakes.remove(kept.id);
   }

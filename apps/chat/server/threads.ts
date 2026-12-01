@@ -1189,7 +1189,9 @@ export class Threads {
     const record = this.agentRecords?.ofWorkThread(row.id);
     const comm = this.agentRecords?.ofComm(row.id);
     const working = agents.filter(a => a.status === "working").map(a => ({ id: a.id, name: a.name }));
-    const status = this.rowStatus(row);
+    // A pending board.wake makes the thread sleeping, as its job row and its run's status event say (`jobStatus`, `sendStatus`); with
+    // `rowStatus` here a page that took the event held sleeping where this row read idle, and each hello sent that bucket again (p486).
+    const status = this.jobStatus(row.id, 1, row.status);
     const solo = !record && !comm && meta.kind !== "job";
     const parent = record ? record.room : comm ? comm.room : meta.kind === "job" ? root.parent?.id : undefined;
     return {
