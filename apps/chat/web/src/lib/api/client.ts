@@ -720,14 +720,18 @@ export interface Attached { preview: string; mimeType: string; file: Blob; ref: 
 export const shownRef = (url: string, a: Pick<Attached, "mimeType" | "name" | "size">): ImageRef =>
   a.name === undefined ? { url, mimeType: a.mimeType } : { url, mimeType: a.mimeType, name: a.name, size: a.size ?? 0 };
 
-/** What `attach` takes a Blob's type, name and size as: a File with no type is a file, a Blob with none a pasted image. */
+/** A HEIC or HEIF photo, as an iPhone's camera roll gives it, which only Safari draws; some pickers give it no type, only its name. */
+const heic = (file: Blob): boolean => /^image\/hei[cf]/.test(file.type) || (file instanceof File && /\.hei[cf]$/i.test(file.name));
+
+/**
+ * What `attach` takes a Blob's type, name and size as: a File with no type is a file, a Blob with none a pasted image. A HEIC photo is the
+ * JPEG shrink.ts uploads in its place, so it shows and posts as an image and never as a file card.
+ */
 export function attachedFacts(file: Blob): Pick<Attached, "mimeType" | "name" | "size"> {
+  if (heic(file)) return { mimeType: "image/jpeg" };
   const mimeType = file.type || (file instanceof File ? "application/octet-stream" : "image/png");
   return mimeType.startsWith("image/") ? { mimeType } : { mimeType, name: file instanceof File ? file.name : "file", size: file.size };
 }
-
-/** A HEIC or HEIF photo, as an iPhone's camera roll gives it, which only Safari draws. */
-const heic = (file: Blob): boolean => /^image\/hei[cf]/.test(file.type) || (file instanceof File && /\.hei[cf]$/i.test(file.name));
 
 export function attach(file: Blob): Attached {
   const smaller = shrink(file, roundTripMs());

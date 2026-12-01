@@ -118,3 +118,15 @@ test("a sent message whose upload fails shows it on the image, and a tap there u
   await expect(landed.locator("[data-upload-ring]")).toHaveCount(0);
   await expect(box.getByText("Not delivered")).toHaveCount(0);
 });
+
+test("a HEIC photo a picker gives with no type attaches as an image, not as a file card", async ({ page }) => {
+  await open(page, `#/c/${FRONTEND}`);
+  const box = conversation(page);
+  await composerInput(box).evaluate((el) => {
+    const data = new DataTransfer();
+    data.items.add(new File(["not a real heic"], "IMG_2929.HEIC", { type: "" }));
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await expect(box.locator(".attachments .thumb")).toHaveCount(1);
+  await expect(box.locator(".attachments [data-testid=file-card]")).toHaveCount(0);
+});
