@@ -10,14 +10,16 @@
 //
 // An arm can also start its browser with Malloc=1, which makes WebKit's fastMalloc hand every allocation to the C library, and with
 // the shim ~/work/p466-mac-memory/webkit/shim/wkmalloc.c preloaded, which counts live allocations by size class and samples them
-// with call stacks. That gives the bytes in live allocations, which WebKit's own allocator can not be asked for.
+// with call stacks ("shim": another build of it under <sweep data>/p466/wk, "watch": its WKM_WATCH size ranges). That gives the bytes in live allocations, which WebKit's own allocator can not be asked for.
 //
 // The plan is <sweep data>/p466/wk/<label>.json:
 //   { "arms": [ { "name", "mode": "bare" | "pw" | "pw-reads", "client": "<folder under <sweep data>/clients>", "malloc": true,
 //       "window": { "width", "height", "scale" }, "start": "<route>", "phases": [ <phase> ... ] } ] }
 // A phase is { "name", "routes": [...], "laps": n, "rest": ms, "markEvery": laps, "markRest": ms } (the routes in order, n times, a
 // mark after a lap's rest and, before a mark, the mark's rest), { "name", "idle": ms, "every": ms } (marks while nothing is opened)
-// or { "name", "reload": true }. With "snap" a phase's last mark also asks the shim for its sample of live allocations, as the
+// or { "name", "reload": true, "routes": [...], "gap": ms } (a reload; with routes it opens each, waits the gap and reloads while the
+// page is still busy with them) or { "name", "stale": true, "routes": [...], "gap": ms } (the page's own reload for a new build: the
+// page is told it runs an older build and its socket is closed, so the next hello makes it reload by lib/api/reload.ts). With "snap" a phase's last mark also asks the shim for its sample of live allocations, as the
 // marks fresh, reloaded and done always do, and with "snap": "all" each of its marks does.
 // "hooks": { "<name>": "<function source>" } of an arm runs each function in the page before the page's own code, for counters and
 // switches; hooks.mjs beside this file holds the ones the p466 runs used.
@@ -104,8 +106,22 @@ function driver(plan) {
   Object.assign(window, { __TAURI_INTERNALS__: {} });
   // A build of the front's own runs another entry script than the server names, so the page would call itself stale and reload once
   // out of focus. lib/api/stale.ts finds its entry script with this selector, and with none found it says nothing.
+  // A "stale" phase turns that around for one reload: the page then finds an entry script the server does not name, calls itself
+  // stale at the next hello and reloads by its own path (App.svelte's stale effect, lib/api/reload.ts tryReload).
   const find = Document.prototype.querySelector;
-  Document.prototype.querySelector = function (selector) { return selector === 'script[type="module"][src]' ? null : find.call(this, selector); };
+  let stale = false;
+  Document.prototype.querySelector = function (selector) {
+    if (selector !== 'script[type="module"][src]') return find.call(this, selector);
+    return stale ? { getAttribute: () => "/assets/index-an-older-build.js" } : null;
+  };
+  const sockets = new Set();
+  const Socket = window.WebSocket;
+  window.WebSocket = class extends Socket {
+    constructor(...args) {
+      super(...args);
+      sockets.add(this);
+    }
+  };
   const send = window.fetch;
   window.fetch = (input, init) => {
     const method = String(init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
@@ -128,8 +144,10 @@ function driver(plan) {
   };
   const state = JSON.parse(sessionStorage.getItem("wk-drive") ?? '{"phase":0,"lap":0,"navs":0,"loads":0}');
   const save = () => sessionStorage.setItem("wk-drive", JSON.stringify(state));
-  // A hook of the plan can add its own counts to every mark (window.__wkCounts) and act after one (window.__wkAfterMark).
+  // A hook of the plan can add its own counts to every mark (window.__wkCounts), read what it needs a wait for before one
+  // (window.__wkBeforeMark) and act after one (window.__wkAfterMark).
   const mark = async (tag, extra = {}) => {
+    await window.__wkBeforeMark?.(tag);
     await send(`/__mark?${new URLSearchParams({ tag, navs: state.navs, loads: state.loads, hash: location.hash, elements: document.querySelectorAll("*").length, images: document.images.length, w: innerWidth, h: innerHeight, dpr: devicePixelRatio, ...(window.__wkCounts?.() ?? {}), ...extra })}`).then(answer => answer.text(), () => "");
     await window.__wkAfterMark?.(tag, extra);
   };
@@ -160,7 +178,32 @@ function driver(plan) {
     await mark(state.loads === 1 ? "fresh" : "reloaded");
     for (; state.phase < plan.phases.length; state.phase++, state.lap = 0, save()) {
       const phase = plan.phases[state.phase];
+      if (phase.stale) {
+        // The page's own reload for a new build. It reloads when it is hidden or out of focus and nothing holds it (reload.ts), so
+        // the page reads as out of focus here, and a closed socket brings the hello whose `me` the stale check reads.
+        for (const route of phase.routes ?? []) {
+          location.hash = `/${route}`;
+          state.navs++;
+          await sleep(phase.gap ?? 300);
+        }
+        state.phase++;
+        save();
+        stale = true;
+        Document.prototype.hasFocus = () => false;
+        for (const socket of sockets) socket.close();
+        await sleep(phase.wait ?? 60_000);
+        // Still here: the page did not reload itself. The mark says so and a plain reload goes on with the plan.
+        await mark("not-reloaded");
+        location.reload();
+        return;
+      }
       if (phase.reload) {
+        // With routes, the reload comes `gap` ms after each open, while the page still reads and writes what the open asked for.
+        for (const route of phase.routes ?? []) {
+          location.hash = `/${route}`;
+          state.navs++;
+          await sleep(phase.gap ?? 300);
+        }
         state.phase++;
         save();
         location.reload();
@@ -326,7 +369,7 @@ class Arm {
     const env = { ...process.env };
     if (this.spec.malloc) {
       mkdirSync(this.shimDir, { recursive: true });
-      Object.assign(env, { Malloc: "1", LD_PRELOAD: join(this.data, "p466", "wk", "wkmalloc.so"), WKM_DIR: this.shimDir, ...(this.spec.sample !== undefined ? { WKM_SAMPLE: String(this.spec.sample) } : {}) });
+      Object.assign(env, { Malloc: "1", LD_PRELOAD: join(this.data, "p466", "wk", this.spec.shim ?? "wkmalloc.so"), WKM_DIR: this.shimDir, ...(this.spec.sample !== undefined ? { WKM_SAMPLE: String(this.spec.sample) } : {}), ...(this.spec.watch ? { WKM_WATCH: this.spec.watch } : {}) });
     }
     Object.assign(env, this.spec.env ?? {});
     const before = new Set(tree(process.pid));
