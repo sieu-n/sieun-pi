@@ -139,6 +139,94 @@ test("a git copy lands on origin as a commit of only its path; another session's
   assert.equal(tip(), restored, "a second undo landed nothing");
 });
 
+/** A stub of auto-sns-agent's commit.mjs and whose.mjs in the fixture repo: it logs its args and commits the named paths on the branch, as the real one does, with no push. */
+const COMMIT_STUB = `import { appendFileSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+const args = process.argv.slice(2);
+appendFileSync(".git/commit-calls.jsonl", JSON.stringify(args) + "\\n");
+const messages = [], paths = [];
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "-m") messages.push(args[++i]);
+  else if (args[i] === "--session") i++;
+  else paths.push(args[i]);
+}
+const env = { ...process.env, GIT_INDEX_FILE: ".git/stub-index" };
+const git = (a, e = process.env) => execFileSync("git", a, { env: e, encoding: "utf8" }).trim();
+const head = git(["rev-parse", "HEAD"]);
+git(["read-tree", head], env);
+for (const p of paths) git(existsSync(p) ? ["add", "--", p] : ["update-index", "--force-remove", "--", p], env);
+const commit = git(["commit-tree", git(["write-tree"], env), "-p", head, "-m", messages.join("\\n\\n")]);
+git(["update-ref", "refs/heads/main", commit, head]);
+process.stdout.write("Committed " + paths.length + " file(s) as " + commit.slice(0, 9) + " on main\\n");
+`;
+const WHOSE_STUB = `process.stdout.write("skills/old-helper/SKILL.md  another-session\\n");\n`;
+
+function repoRule(set: FixtureSet, files: Record<string, string>): { git: (...args: string[]) => string; tip: () => string; repo: string } {
+  const repo = join(set.root, "repo");
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args]).toString().trim();
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(repo, path, ".."), { recursive: true });
+    writeFileSync(join(repo, path), text);
+  }
+  git("add", "--", ...Object.keys(files));
+  git("commit", "-q", "-m", "the repo's own commit rule");
+  git("push", "-q", "origin", "main");
+  return { git, repo, tip: () => git("ls-remote", "origin", "refs/heads/main").split("\t")[0]! };
+}
+
+test("a checkout with scripts/repo/agent/commit.mjs commits through it with only the skill's paths and never pushes; a path with another session's work is refused", async t => {
+  const { review, set } = rig(t);
+  const { git, repo, tip } = repoRule(set, { "scripts/repo/agent/commit.mjs": COMMIT_STUB, "scripts/repo/agent/whose.mjs": WHOSE_STUB });
+  const pushed = tip();
+  const skillFile = join(repo, "skills/old-helper/SKILL.md");
+  const committed = readFileSync(skillFile, "utf8");
+  const calls = () => existsSync(join(repo, ".git/commit-calls.jsonl")) ? readFileSync(join(repo, ".git/commit-calls.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]) : [];
+
+  writeFileSync(skillFile, committed + "\nanother session's live hunk\n");
+  const refused = await review.decide({ set: "t", id: "skill:old-helper", action: "approve" });
+  const first = refused.item.copyRows.find(row => row.box === "us-metal02")!;
+  assert.equal(first.state, "failed");
+  assert.match(first.note ?? "", /skills\/old-helper\/SKILL\.md hold uncommitted work \(whose\.mjs: .*another-session\)/);
+  assert.equal(refused.item.copyRows.find(row => row.box === "mac")!.state, "failed", "the Mac copy waits for the checkout copy");
+  assert.match(readFileSync(skillFile, "utf8"), /live hunk/, "the dirty folder stays as it was");
+  assert.equal(calls().length, 0);
+
+  writeFileSync(skillFile, committed);
+  const head = git("rev-parse", "HEAD");
+  const result = await review.decide({ set: "t", id: "skill:old-helper", action: "approve" });
+  const copy = result.item.copyRows.find(row => row.box === "us-metal02")!;
+  assert.equal(copy.state, "applied", copy.note ?? "");
+  assert.match(copy.note ?? "", /push unit pushes it/);
+  const [call] = calls();
+  assert.deepEqual(call!.filter((_, i) => call![i - 1] !== "-m" && call![i] !== "-m"), ["--session", "skills-review", "skills/old-helper/SKILL.md"]);
+  assert.match(call![call!.indexOf("-m") + 1]!, /^chore\(skills\): remove skills\/old-helper/);
+  assert.equal(git("rev-parse", "HEAD^"), head);
+  assert.equal(git("diff", "--name-status", head, "HEAD"), "D\tskills/old-helper/SKILL.md");
+  assert.equal(tip(), pushed, "nothing was pushed");
+  assert.ok(!existsSync(skillFile));
+
+  await review.undo({ set: "t", id: "skill:old-helper" });
+  assert.equal(calls().length, 2);
+  assert.equal(readFileSync(skillFile, "utf8"), committed);
+  assert.equal(git("diff", "--name-only", "HEAD~2", "HEAD"), "", "the restore commit puts the tree back");
+  assert.equal(tip(), pushed, "undo pushed nothing either");
+});
+
+test("a checkout with scripts/merge-pr.sh refuses the step with one plain line and changes nothing", async t => {
+  const { review, set } = rig(t);
+  const { git, repo, tip } = repoRule(set, { "scripts/merge-pr.sh": "#!/bin/sh\nexit 1\n" });
+  const pushed = tip();
+  const head = git("rev-parse", "HEAD");
+  const result = await review.decide({ set: "t", id: "skill:old-helper", action: "approve" });
+  const copy = result.item.copyRows.find(row => row.box === "us-metal02")!;
+  assert.equal(copy.state, "failed");
+  assert.equal(copy.note, "A skill change in repo reaches main only through a pull request merged with scripts/merge-pr.sh, and the skills review opens none, so nothing changed.");
+  assert.equal(result.item.copyRows.find(row => row.box === "mac")!.state, "failed");
+  assert.ok(existsSync(join(repo, "skills/old-helper/SKILL.md")));
+  assert.equal(git("rev-parse", "HEAD"), head);
+  assert.equal(tip(), pushed);
+});
+
 test("a harness note leaves its store under the lock with a backup, and undo puts the entry back", async t => {
   const { review, set } = rig(t);
   const store = () => JSON.parse(readFileSync(join(set.harnessStore, "harness_state.json"), "utf8")) as { entries: { memory: Record<string, { content: string }> } };

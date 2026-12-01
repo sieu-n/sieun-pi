@@ -77,6 +77,8 @@ type Op = {
   backup: string | null; repo: string | null; rel: string | null; commit: string | null;
   /** A skills DB delete, whose goal is that nothing sits at the path, so a path already gone ends the step as done. */
   absentOk?: boolean;
+  /** For `follows-git`, the copy id of the checkout copy whose commit this one waits for. */
+  follows?: string;
 };
 
 type ItemRecord = { status: ItemStatus; decision: ReviewDecision | null; stamp: string | null; ops: Record<string, Op> };
@@ -195,6 +197,48 @@ function checkoutOf(path: string): string | null {
 async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await run("git", ["-C", cwd, ...args], { maxBuffer: 64 * 1024 * 1024 });
   return stdout.trim();
+}
+
+/**
+ * How a checkout takes a skills review commit, by that repo's own rule. auto-sns-agent commits only through its commit.mjs and never pushes its
+ * dev branch, whose push unit does (its repo/git-workflow skill). slack-green changes main, its prod, only through a pull request merged with
+ * scripts/merge-pr.sh (its AGENTS.md, c214), which the review does not open. sieun-pi and any other checkout land through a private index on
+ * origin (server/git-land.ts).
+ */
+type GitWay = "commit-script" | "pull-request" | "land";
+const COMMIT_SCRIPT = "scripts/repo/agent/commit.mjs";
+const WHOSE_SCRIPT = "scripts/repo/agent/whose.mjs";
+/** The actor commit.mjs records for the review's commits, since the chat server runs in no agent session. */
+const REVIEW_ACTOR = "skills-review";
+
+function gitWayOf(repo: string): GitWay {
+  if (existsSync(join(repo, COMMIT_SCRIPT))) return "commit-script";
+  if (existsSync(join(repo, "scripts/merge-pr.sh"))) return "pull-request";
+  return "land";
+}
+
+const pullRequestOnly = (repo: string): string =>
+  `A skill change in ${basename(repo)} reaches main only through a pull request merged with scripts/merge-pr.sh, and the skills review opens none, so nothing changed.`;
+
+/** Refuses a path that holds another session's uncommitted work, naming its owner from whose.mjs, because that work stays with its owner. */
+async function refuseDirty(repo: string, rel: string): Promise<void> {
+  const { stdout } = await run("git", ["-C", repo, "status", "--porcelain", "-z", "--no-renames", "--", rel], { maxBuffer: 16 * 1024 * 1024 });
+  const dirty = stdout.split("\0").filter(Boolean).map(entry => entry.slice(3));
+  if (!dirty.length) return;
+  const owners = existsSync(join(repo, WHOSE_SCRIPT))
+    ? await run(process.execPath, [join(repo, WHOSE_SCRIPT), rel], { cwd: repo, maxBuffer: 16 * 1024 * 1024 }).then(({ stdout }) => stdout.trim().split("\n").slice(0, 5).join("; "), error => message(error))
+    : "";
+  throw new Error(`${dirty.join(", ")} hold uncommitted work${owners ? ` (whose.mjs: ${owners})` : ""}, so ${rel} stays until that work is committed or dropped.`);
+}
+
+/** Commits `paths` as they are on disk with the checkout's commit.mjs, one -m per paragraph, and returns the sha it prints. It pushes nothing. */
+async function commitScript(repo: string, paths: string[], paragraphs: string[]): Promise<string | null> {
+  const args = [join(repo, COMMIT_SCRIPT), "--session", REVIEW_ACTOR, ...paragraphs.flatMap(text => ["-m", text]), ...paths];
+  const { stdout } = await run(process.execPath, args, { cwd: repo, maxBuffer: 64 * 1024 * 1024 }).catch((error: unknown) => {
+    throw new Error(`${COMMIT_SCRIPT} refused: ${message(error)}`);
+  });
+  const sha = /landed on .* at ([0-9a-f]{7,40})/.exec(stdout)?.[1] ?? /Committed \d+ file\(s\) as ([0-9a-f]{7,40})/.exec(stdout)?.[1];
+  return sha ? git(repo, ["rev-parse", "--verify", "-q", `${sha}^{commit}`]).catch(() => null) : null;
 }
 
 const quote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
@@ -337,7 +381,7 @@ export class SkillsReview {
           if (target.action === "keep") continue;
           const plan = plans.get(row.id)!;
           const next: Op = { row, how: plan.how, action: target.action, foldInto: target.foldInto, state: "pending", note: null, at: now(), backup: null, repo: plan.repo, rel: plan.rel, commit: null };
-          if (plan.how === "follows-git") next.commit = record.ops[plan.follows ?? ""]?.commit ?? null;
+          if (plan.how === "follows-git") Object.assign(next, { commit: record.ops[plan.follows ?? ""]?.commit ?? null, follows: plan.follows });
           record.ops[row.id] = next;
           await this.apply(loaded.set, body.id, record, next);
           await this.saveState(loaded.set, state);
@@ -404,7 +448,7 @@ export class SkillsReview {
           backup: null, repo: plan?.repo ?? null, rel: plan?.rel ?? null, commit: null, ...(step.kind === "place" ? { place: { mode: step.mode, from: step.from } } : {}),
           ...(step.kind === "delete" ? { absentOk: true } : {}),
         };
-        if (how === "follows-git") op.commit = record.ops[plan?.follows ?? ""]?.commit ?? null;
+        if (how === "follows-git") Object.assign(op, { commit: record.ops[plan?.follows ?? ""]?.commit ?? null, follows: plan?.follows });
         record.ops[row.id] = op;
         await this.apply(loaded.set, item, record, op);
         await this.saveState(loaded.set, state);
@@ -701,6 +745,8 @@ export class SkillsReview {
       if (op.how === "place") await (op.row.box === set.box ? this.applyPlace(set, op) : this.queueMac(set, item, op, "apply"));
       else if (op.how === "fold-job") await this.applyFold(set, item, op);
       else if (op.how === "follows-git") {
+        const lead = record.ops[op.follows ?? ""];
+        if (lead?.state === "failed") throw new Error(`The copy on ${lead.row.box} that this one follows failed: ${lead.note}`);
         op.state = "applied";
         op.note = `The Mac's checkout drops ${op.rel} when it pulls${op.commit ? ` ${op.commit.slice(0, 8)}` : " the commit that removes it"}.`;
         op.backup = null;
@@ -803,6 +849,8 @@ export class SkillsReview {
     const rel = op.rel!;
     const refused = this.outside(set, op.row.dir, repo);
     if (refused) throw new Error(refused);
+    const way = gitWayOf(repo);
+    if (way === "pull-request") throw new Error(pullRequestOnly(repo));
     const backup = op.backup!;
     const files = (await git(repo, ["ls-files", "--", rel])).split("\n").filter(Boolean);
     if (!files.length) {
@@ -810,21 +858,33 @@ export class SkillsReview {
       op.state = "applied";
       return;
     }
+    if (way === "commit-script") await refuseDirty(repo, rel);
     if (existsSync(op.row.dir)) {
       await rm(backup, { recursive: true, force: true });
       await mkdir(dirname(backup), { recursive: true });
       await cp(op.row.dir, backup, { recursive: true });
     }
-    const lines = [
-      `chore(skills): remove ${rel} (skills review)`, "",
-      `The owner approved it in the skills review app on sw factory, set ${set.name}, item ${item}.`, ...(op.row.reason ? [`Reason: ${op.row.reason}`] : []),
+    const paragraphs = [
+      `chore(skills): remove ${rel} (skills review)`,
+      [`The owner approved it in the skills review app on sw factory, set ${set.name}, item ${item}.`, ...(op.row.reason ? [`Reason: ${op.row.reason}`] : [])].join("\n"),
       // sieun-pi's pre-push hook refuses a pushed commit that deletes more than 20 tracked files unless it says so on purpose.
-      ...(files.length > 20 ? ["", `Deletes: ${files.length} files on purpose`] : []),
+      ...(files.length > 20 ? [`Deletes: ${files.length} files on purpose`] : []),
     ];
-    op.commit = await land(repo, { path: rel, remove: true }, lines.join("\n"));
-    await rm(op.row.dir, { recursive: true, force: true });
+    if (way === "land") {
+      op.commit = await land(repo, { path: rel, remove: true }, paragraphs.join("\n\n"));
+      await rm(op.row.dir, { recursive: true, force: true });
+      op.note = op.commit ? null : `Origin had already dropped ${rel}, so no commit was needed.`;
+    } else {
+      await rm(op.row.dir, { recursive: true, force: true });
+      try {
+        op.commit = await commitScript(repo, files, paragraphs);
+      } catch (error) {
+        if (existsSync(backup)) await cp(backup, op.row.dir, { recursive: true, force: false, errorOnExist: false });
+        throw error;
+      }
+      op.note = `Committed on ${await git(repo, ["symbolic-ref", "-q", "--short", "HEAD"])} with ${COMMIT_SCRIPT}; the checkout's push unit pushes it.`;
+    }
     op.state = "applied";
-    op.note = op.commit ? null : `Origin had already dropped ${rel}, so no commit was needed.`;
   }
 
   private async undoGit(set: ReviewSet, item: string, op: Op): Promise<void> {
@@ -832,14 +892,20 @@ export class SkillsReview {
     const rel = op.rel!;
     const refused = this.outside(set, op.row.dir, repo);
     if (refused) throw new Error(refused);
+    const way = gitWayOf(repo);
+    if (way === "pull-request") throw new Error(pullRequestOnly(repo));
     op.note = null;
-    if (op.commit) {
-      const text = `chore(skills): restore ${rel} (skills review undo)\n\nThe owner undid item ${item} in the skills review app on sw factory, set ${set.name}.`;
-      await land(repo, { path: rel, from: `${op.commit}^` }, text);
-    } else op.note = `No removal commit to revert, so only the folder on disk came back.`;
-    // The backup is the folder as it was on disk, another session's uncommitted edits included, which go back on disk and stay out of the commit.
+    const paragraphs = [`chore(skills): restore ${rel} (skills review undo)`, `The owner undid item ${item} in the skills review app on sw factory, set ${set.name}.`];
+    if (op.commit && way === "land") await land(repo, { path: rel, from: `${op.commit}^` }, paragraphs.join("\n\n"));
+    if (!op.commit) op.note = "No removal commit to revert, so only the folder on disk came back.";
+    // The backup is the folder as it was on disk, another session's uncommitted edits included, which go back on disk and stay out of a land.
     if (op.backup && existsSync(op.backup)) await cp(op.backup, op.row.dir, { recursive: true, force: false, errorOnExist: false });
     if (op.commit) await writeMissing(repo, `${op.commit}^`, rel);
+    if (op.commit && way === "commit-script") {
+      const files = (await git(repo, ["ls-tree", "-r", "--name-only", "--full-tree", `${op.commit}^`, "--", rel])).split("\n").filter(Boolean);
+      const sha = await commitScript(repo, files, paragraphs);
+      op.note = sha ? `Restored in ${sha.slice(0, 8)} with ${COMMIT_SCRIPT}; the checkout's push unit pushes it.` : null;
+    }
     op.state = "undone";
   }
 
