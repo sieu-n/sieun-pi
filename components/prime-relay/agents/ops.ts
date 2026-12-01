@@ -38,7 +38,8 @@ export function runCheck(command: string, timeoutMs: number, session?: string, t
     execFile("sh", ["-c", command], { cwd: homedir(), timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env }, (error, stdout, stderr) => {
       const output = `${stdout}${stderr}`.slice(-CHECK_TAIL);
       const code = !error ? 0 : typeof error.code === "number" ? error.code : null;
-      resolve({ ok: !error, code, output: error && !output.trim() ? error.message : output });
+      // A silent failing check printed Node's "Command failed: sh -c <command>", repeating the command in 300 of 374 deadline wakes (d10, 12-02).
+      resolve({ ok: !error, code, output: error && !output.trim() ? (code === null ? error.message : `exit ${code}`) : output });
     });
   });
 }

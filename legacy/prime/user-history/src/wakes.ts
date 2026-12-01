@@ -344,7 +344,9 @@ export function runCheck(command: string, timeoutMs: number, session?: string, t
     const env = { ...own, PATH: PATH_WITH_LOCAL, ...session ? checkOwner(session) : {}, ...tags };
     hostExecFile("sh", ["-c", command], { cwd: homedir(), timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env }, (error, stdout, stderr) => {
       const output = `${stdout}${stderr}`.slice(-CHECK_TAIL);
-      resolve({ ok: !error, output: error && !output.trim() ? error.message : output });
+      // A silent failing check printed Node's "Command failed: sh -c <command>", repeating the command in 300 of 374 deadline wakes (d10, 12-02).
+      const silent = error && typeof error.code === "number" ? `exit ${error.code}` : error?.message;
+      resolve({ ok: !error, output: error && !output.trim() ? silent ?? "" : output });
     });
   });
 }

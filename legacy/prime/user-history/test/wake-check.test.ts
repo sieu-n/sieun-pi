@@ -58,6 +58,11 @@ test("a time wake tells a polling job about check wakes, and a check runs in sh 
   assert.equal(parseWake({ session, on: { ...check, every: 0 }, note: "", since: START }), null);
   assert.deepEqual(await runCheck("echo ok; exit 0", 10_000), { ok: true, output: "ok\n" });
   assert.equal((await runCheck("echo no; exit 3", 10_000)).ok, false);
+  // A silent failing check names its exit code, not Node's "Command failed: sh -c <command>"; a timeout keeps Node's message.
+  assert.deepEqual(await runCheck("exit 1", 10_000), { ok: false, output: "exit 1" });
+  const slow = await runCheck("sleep 5", 200);
+  assert.equal(slow.ok, false);
+  assert.match(slow.output, /Command failed/);
 });
 
 // 11-15 to 11-17: crawler ops train's check wakes started train-ship-pNNNN units with `-E LC_PRIME_SESSION`, the chat service had no such

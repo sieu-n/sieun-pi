@@ -206,6 +206,8 @@ test("file ops stay inside agentsDir, and check runs a shell command from home",
   assert.equal((await server.call("file_put", { path: join(agentsDir, "ag_test", "brief.md"), delete: true })).ok, true);
   const check = await server.call("check", { command: "echo hi; exit 3", timeoutMs: 10_000 });
   assert.deepEqual(check.data, { ok: false, code: 3, output: "hi\n" });
+  // A silent failing check names its exit code instead of Node's "Command failed: sh -c <command>".
+  assert.deepEqual((await server.call("check", { command: "exit 1", timeoutMs: 10_000 })).data, { ok: false, code: 1, output: "exit 1" });
   assert.equal((await server.call("box_info", {})).data.box, "testbox");
   await server.close();
 });
