@@ -403,7 +403,7 @@ function opensOf(raw: unknown): OpenPaint[] | undefined {
     const { ms: took, room, drew, hid, load, files } = (one ?? {}) as Record<string, unknown>;
     if (!(ms(took) && oneOf(room, ["channel", "dm", "thread", "other"] as const) && oneOf(drew, ["kept", "server"] as const) && (hid === undefined || ms(hid))
       && (load === undefined ? files === undefined : load === true && ms(files)))) return undefined;
-    out.push({ ms: Math.round(took), room, drew, ...(hid ? { hid: Math.round(Math.min(hid, took)) } : {}), ...(load ? { load, files: Math.round(files as number) } : {}) });
+    out.push({ ms: Math.round(took), room, drew, ...(hid ? { hid: Math.round(Math.min(hid, took)) } : {}), ...(load === true ? { load: true as const, files: Math.round(files as number) } : {}) });
   }
   return out;
 }
