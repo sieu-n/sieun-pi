@@ -41,9 +41,15 @@ export type RoomKind = "channel" | "dm" | "thread" | "other";
  */
 export type OpenPaint = { ms: number; room: RoomKind; drew: "kept" | "server"; hid?: number; load?: true; files?: number };
 
-/** The bytes the page fetched of its own /assets/ files so far, from Resource Timing: 0 when the browser's cache held every one. */
-const fetchedFiles = (): number => Math.round(performance.getEntriesByType("resource")
-  .reduce((sum, entry) => sum + (new URL(entry.name, location.href).pathname.startsWith("/assets/") ? (entry as PerformanceResourceTiming).transferSize || 0 : 0), 0));
+/**
+ * The body bytes the page fetched of its own /assets/ files so far, from Resource Timing: 0 when the browser's cache held every one. A file
+ * counts its encoded body only when some bytes crossed the network, since WebKit 27.2 gave a cached module a 300 B transferSize with no body
+ * and Chromium gives a cached file its body size with a transferSize of 0 (~/work/p486-first-screen/rig, 12-02).
+ */
+const fetchedFiles = (): number => Math.round(performance.getEntriesByType("resource").reduce((sum, entry) => {
+  const timing = entry as PerformanceResourceTiming;
+  return sum + (new URL(entry.name, location.href).pathname.startsWith("/assets/") && timing.transferSize > 0 ? timing.encodedBodySize || 0 : 0);
+}, 0));
 
 /** One minute in which the owner typed or scrolled, as the page posts it (server/request-log.ts `InputDelay` reads it). */
 export type InputMinute = {
