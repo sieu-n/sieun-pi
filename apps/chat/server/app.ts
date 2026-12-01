@@ -1588,8 +1588,8 @@ export class App {
     const target = this.threads.registered(input.agent.trim());
     if (!target) throw new ReactionError(404, `No agent ${input.agent}; name a registered agent by its id, such as ag_vent, or its name.`);
     const where = roomLabel(row);
-    if (record.test && !row.test) throw new ReactionError(400, memberRefusal(`${where} is not a test room.`));
-    if (record.test && !target.test) throw new ReactionError(400, memberRefusal(`${target.name} is not a test agent.`));
+    if (record.test && !row.test) throw new ReactionError(400, memberRefusal(`this agent cannot change who is in ${where}.`));
+    if (record.test && !target.test) throw new ReactionError(400, memberRefusal(`this agent cannot add or remove ${target.name}.`));
     if (input.member) {
       const { added } = this.addMembers(row.id, [target.id], undefined, record.id);
       const text = added.length ? `Added ${target.name} to ${where}; it hears every post there from now on.` : `${target.name} is already in ${where}; nothing changed.`;

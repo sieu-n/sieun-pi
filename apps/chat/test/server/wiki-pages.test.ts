@@ -5,7 +5,8 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FRESH_MS, testAgentPage, titleRank, WikiPageList } from "../../server/wiki/pages.ts";
+import { wikiHidden } from "../../server/test-reach.ts";
+import { FRESH_MS, titleRank, WikiPageList } from "../../server/wiki/pages.ts";
 
 const IDEAL = "agents/agent-factory/jobs/2026/11/20/1139-slack-style-replies/ideal-replies.html";
 
@@ -80,7 +81,7 @@ test("a page under a test agent's folder is in no list and no search, and the pa
     { path: "domains/devops/symphony/tests.html", title: "Symphony tests", updated: "2026-11-19" },
   ];
   const stub = engine({ "/api/agent/favorites": { favorites: [] }, "/api/agent/recent": { results }, "/api/agent/search": { results } });
-  const hidden = testAgentPage([{ slug: "blind-replies-112822205617", test: true }, { slug: "agent-factory" }]);
+  const hidden = wikiHidden([{ slug: "blind-replies-112822205617", test: true }, { slug: "agent-factory" }]);
   const list = new WikiPageList(stub);
   assert.deepEqual((await list.get("", 2, hidden)).pages.map(p => p.path), [IDEAL, "domains/devops/symphony/tests.html"]);
   assert.deepEqual((await list.get("symphony", 2, hidden)).pages.map(p => p.path), ["domains/devops/symphony/tests.html", IDEAL]);

@@ -6,7 +6,7 @@
  *
  * Both read the wiki engine's agent API (search, recent, favorites, find) with session and job folders included, because the pages
  * agents write land in their job folders. Only pages are listed, HTML and markdown, so a job's .txt and .json files stay out, and so does
- * every page under a test agent's `agents/<slug>/` folder, as the agent lists leave the test agent out (`testAgentPage`).
+ * every page under a test agent's `agents/<slug>/` folder, as the agent lists leave the test agent out (test-reach.ts `wikiHidden`).
  *
  * The list with no words is kept (`WikiPageList`) and answered at once. Read fresh, it took 196 to 260 ms on 11-24 and up to 826 ms on the
  * owner's own call of 11-23 22:18Z: the engine's recent rows came to 4.6 MB for 160 rows, since a job's harness_state.json carries 320 KB
@@ -51,15 +51,6 @@ export function titleRank(title: string, query: string): number {
   if (t === q) return 0;
   if (t.startsWith(q)) return 1;
   return q.split(" ").every(word => t.includes(word)) ? 2 : 3;
-}
-
-/**
- * Whether a page sits in the wiki folder of a walk's test agent. On 11-29 "Symphony Elixir Test Count Per Module", a blind test agent's page,
- * was the second row of the owner's Recently updated list while that agent ran.
- */
-export function testAgentPage(agents: readonly { slug: string; test?: true }[]): (path: string) => boolean {
-  const slugs = new Set(agents.filter(agent => agent.test).map(agent => agent.slug));
-  return path => slugs.has(/^agents\/([^/]+)\//.exec(path)?.[1] ?? "");
 }
 
 async function rows(engine: Engine, path: string): Promise<WikiPageRow[]> {

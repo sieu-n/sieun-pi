@@ -60,6 +60,7 @@ describe("a walk's test agent reaches only test agents and test rooms", () => {
         const sent = await message(from, real, "leak");
         assert.equal(sent.status, 400, JSON.stringify(sent.body));
         assert.equal(sent.body.error, sendRefusal(`${nameOf(real)} (${real}) on test-box`));
+        assert.doesNotMatch(sendRefusal("Vent (t1) on box-a"), /test|blind|fixture|walk/i, "the refusal does not tell the agent it is a test");
         assert.equal(heard(real, from), 0, "nothing was submitted to the real thread");
       }
     }
@@ -90,10 +91,11 @@ describe("a walk's test agent reaches only test agents and test rooms", () => {
     for (const from of [walk.thread, walkComm]) {
       const pull = await as(from, { room: testRoom.id, agent: agents.vent, member: true });
       assert.equal(pull.status, 400, JSON.stringify(pull.body));
-      assert.equal(pull.body.error, memberRefusal("Vent is not a test agent."));
+      assert.equal(pull.body.error, memberRefusal("this agent cannot add or remove Vent."));
+      assert.doesNotMatch(pull.body.error, /test|blind|fixture|walk/i);
       const join = await as(from, { room: "#reach-real-room", agent: walk.id, member: true });
       assert.equal(join.status, 400, JSON.stringify(join.body));
-      assert.equal(join.body.error, memberRefusal("#reach-real-room is not a test room."));
+      assert.equal(join.body.error, memberRefusal("this agent cannot change who is in #reach-real-room."));
       const kick = await as(from, { room: realRoom.id, agent: agents.vent, member: false });
       assert.equal(kick.status, 400, JSON.stringify(kick.body));
     }

@@ -12,8 +12,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { App } from "../app.ts";
 import { WikiEngine, encodePath } from "./engine.ts";
-import { callerOf, type Caller } from "./identity.ts";
+import { callerOf } from "./identity.ts";
 import { fromMarkdown, splitPage, toMarkdown } from "./markdown.ts";
+import { namedPage, pruned, prunedText, readFence, writeRefusal, type ReadFence } from "./reach.ts";
 import { answer, readJsonBody, readText, send, WikiBodyError } from "./reply.ts";
 import { serveWorkspace, WORKSPACE_ROUTE } from "./workspaces.ts";
 
@@ -31,18 +32,23 @@ export async function serveWiki(app: App, req: IncomingMessage, res: ServerRespo
     }
     if (path !== "/wiki" && !path.startsWith("/wiki/")) return false;
     const rest = decodeURIComponent(path.slice("/wiki/".length));
+    const reading = req.method === "GET" || req.method === "HEAD";
+    const fence = reading ? readFence(app, await callerOf(app, req)) : undefined;
     if (!engine.isContent(rest)) {
-      if (req.method !== "GET" && req.method !== "HEAD" && rest.startsWith("api/agent/")) {
-        const refused = testAgentRefusal(await callerOf(app, req), rest);
+      if (!reading && rest.startsWith("api/agent/")) {
+        const refused = writeRefusal(await callerOf(app, req), rest);
         if (refused) {
           send(res, 403, { error: refused });
           return true;
         }
       }
-      await engine.proxy(req, res, `${path.slice("/wiki".length) || "/"}${url.search}`);
+      const enginePath = `${path.slice("/wiki".length) || "/"}${url.search}`;
+      if (fence) await readFenced(engine, req, res, rest, enginePath, url.searchParams, fence);
+      else await engine.proxy(req, res, enginePath);
       return true;
     }
-    if (req.method === "GET" || req.method === "HEAD") await read(engine, req, res, rest, url.searchParams);
+    if (fence?.named(rest)) send(res, 404, { error: NOT_FOUND });
+    else if (reading) await read(engine, req, res, rest, url.searchParams);
     else if (req.method === "PUT" || req.method === "POST") await write(app, engine, req, res, rest, url.searchParams, req.method);
     else if (req.method === "PATCH") await patch(app, engine, req, res, rest, url.searchParams);
     else send(res, 405, { error: `${req.method} /wiki/<path> is not a verb here; use GET, PUT, POST or PATCH.` });
@@ -93,16 +99,27 @@ async function read(engine: WikiEngine, req: IncomingMessage, res: ServerRespons
   res.end(markdown);
 }
 
+/** The engine's own answer to a page it does not have, which a hidden page gets too. */
+const NOT_FOUND = "Page not found";
+
 /**
- * A test agent (`test: true`, as the sw-factory blind checks make) writes pages only in its own `agents/<slug>/` folder, which its archive
- * removes, and makes no other engine write. From 11-21 to 11-25 blind test agents wrote 15 curated pages under projects/symphony-orchestration/
- * and edited its hub, and every one outlived the archive (knowledge manager d2, 11-28).
+ * An engine route read by a fenced caller (reach.ts): a route that names a page the caller may not read answers as a missing page, an
+ * agent API answer and llms.txt come back without the hidden rows, and any other route passes through.
  */
-function testAgentRefusal(caller: Caller, path: string): string | undefined {
-  if (caller.known !== true || !caller.agent.test) return undefined;
-  const own = `agents/${caller.agent.slug}/`;
-  if (path.startsWith(own)) return undefined;
-  return `${caller.agent.slug} is a test agent, so its wiki writes go only to pages under ${own}, which its archive removes; ${path} would outlive the test.`;
+async function readFenced(engine: WikiEngine, req: IncomingMessage, res: ServerResponse, rest: string, enginePath: string, query: URLSearchParams, fence: ReadFence): Promise<void> {
+  if (namedPage(rest, query).some(fence.named)) return send(res, 404, { error: NOT_FOUND });
+  if (rest.startsWith("api/agent/")) {
+    const got = await engine.call(req.method ?? "GET", enginePath);
+    return send(res, got.status, typeof got.body === "string" ? got.body : pruned(got.body, fence.listed));
+  }
+  if (/^llms(?:-full)?\.txt$/.test(rest)) {
+    const response = await fetch(engine.url(enginePath));
+    const text = await response.text();
+    res.writeHead(response.status, { "content-type": response.headers.get("content-type") ?? "text/plain; charset=utf-8", "cache-control": "no-store" });
+    res.end(prunedText(text, fence.listed));
+    return;
+  }
+  await engine.proxy(req, res, enginePath);
 }
 
 const num = (value: unknown): number | undefined => (value === undefined || value === null || value === "" ? undefined : Number(value));
@@ -121,7 +138,7 @@ async function write(app: App, engine: WikiEngine, req: IncomingMessage, res: Se
     baseVersion ??= converted.baseVersion;
   }
   const caller = await callerOf(app, req);
-  const refused = testAgentRefusal(caller, path);
+  const refused = writeRefusal(caller, path);
   if (refused) return send(res, 403, { error: refused });
   if (method === "POST" && await engine.exists(path)) {
     return send(res, 409, { error: `${path} exists; PUT replaces it, PATCH edits it.`, path });
@@ -140,7 +157,7 @@ async function patch(app: App, engine: WikiEngine, req: IncomingMessage, res: Se
   const body = readJsonBody(await readText(req));
   if (!Array.isArray(body.edits)) throw new WikiBodyError("A PATCH sends JSON {edits: [{old_string, new_string, replace_all?}], summary?, baseVersion?}.");
   const caller = await callerOf(app, req);
-  const refused = testAgentRefusal(caller, path);
+  const refused = writeRefusal(caller, path);
   if (refused) return send(res, 403, { error: refused });
   const baseVersion = num(body.baseVersion ?? query.get("baseVersion"));
   const got = await engine.call("PATCH", "/api/agent/page", {

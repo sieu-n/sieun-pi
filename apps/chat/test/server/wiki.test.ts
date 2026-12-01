@@ -125,9 +125,13 @@ test("a test agent writes only under its own agents/<slug>/ folder, so no curate
   const miss = JSON.stringify({ edits: [{ old_string: "no such text in this page", new_string: "x" }] });
   const curated = await fetch(`${server.base}/wiki/${HUB}`, { method: "PATCH", headers: as, body: miss });
   assert.equal(curated.status, 403, await curated.clone().text());
-  assert.match((await curated.json() as { error: string }).error, /test agent/);
+  const refusal = (await curated.json() as { error: string }).error;
+  assert.equal(refusal, `This agent may not write ${HUB}; its pages go under agents/${slug}/.`);
+  // On 12-02 the old 403, "<slug> is a test agent, so ...", told a blind run's job what it was, and its report said so.
+  assert.doesNotMatch(refusal.replace(slug, "<slug>"), /test|blind|fixture/i, "the refusal does not name the run as a test");
   const engineWrite = await fetch(`${server.base}/wiki/api/agent/supersede`, { method: "POST", headers: as, body: JSON.stringify({ path: HUB, by: HUB }) });
   assert.equal(engineWrite.status, 403);
+  assert.doesNotMatch(((await engineWrite.json()) as { error: string }).error.replace(slug, "<slug>"), /test|blind|fixture/i);
   // Seven blind test agents opened a folder in sessions/ this way from 11-25 to 11-27, when their own job folder answered 403, and a
   // search for "symphony test coverage" listed their pages until 11-29.
   const session = await fetch(`${server.base}/wiki/api/agent/sessions`, { method: "POST", headers: as, body: JSON.stringify({ slug: "symphony-test-coverage", goal: "Measure test coverage", agent: slug }) });
@@ -139,6 +143,42 @@ test("a test agent writes only under its own agents/<slug>/ folder, so no curate
   assert.equal(notebook.body.path, `agents/${slug}/work/`, "its own workspace is under its folder");
   const own = await fetch(`${server.base}/wiki/agents/${slug}/no-page.html`, { method: "PATCH", headers: as, body: miss });
   assert.notEqual(own.status, 403, "a write in its own folder reaches the engine, which finds no page there");
+  const folder = notebook.body.path.replace(/\/$/, "");
+  {
+    const logged = await fetch(`${server.base}/wiki/api/agent/sessions/${folder}/log`, { method: "POST", headers: as, body: JSON.stringify({ summary: "A log line in its own folder." }) });
+    assert.notEqual(logged.status, 403, "wiki.log on a session of its own folder reaches the engine");
+  }
+});
+
+test("a test agent's wiki reads find only its own folder and the curated pages, and a real agent's find no test agent's page", { skip }, async () => {
+  // On 12-02 a blind run's job ran wiki.search("symphony"), got the folders of two other live runs of its ask and read one's answer page.
+  const made = await Promise.all(["wiki reach one", "wiki reach two"].map(name => server.send<{ id: string; thread: string }>("POST", "/api/agents", { name, test: true })));
+  const slugs = made.map(m => server.app.agents.store.agents.agents.find(record => record.id === m.body.id)!.slug);
+  const words = ["quokkaplume", "marmotlantern"];
+  const pages = slugs.map(slug => `agents/${slug}/answer.html`);
+  for (const [i, m] of made.entries()) {
+    const put = await fetch(`${server.base}/wiki/${pages[i]}`, { method: "PUT", headers: { "x-pi-conversation": m.body.thread }, body: `<h1>Answer ${words[i]}</h1>\n<p>The ${words[i]} answer.</p>` });
+    assert.equal(put.status, 201, await put.clone().text());
+  }
+  const realAgent = { "x-pi-conversation": job };
+  const paths = async (headers: Record<string, string>, route: string): Promise<string> => JSON.stringify(await (await fetch(`${server.base}/wiki/api/agent/${route}`, { headers })).json());
+  const one = { "x-pi-conversation": made[0]!.body.thread };
+  await until(() => paths(one, `search?q=${words[0]}&includeSessions=true`), got => got.includes(pages[0]!));
+  // The engine has indexed both pages, as the owner's own read shows.
+  await until(() => paths({ "sec-fetch-site": "same-origin" }, `search?q=${words[1]}&includeSessions=true`), got => got.includes(pages[1]!));
+  for (const route of [`search?q=${words[1]}&includeSessions=true`, `grep?pattern=${words[1]}`, "find?glob=agents/**&includeSessions=true", "recent?limit=200&includeSessions=true", "tree?path=agents&depth=2", "graph", `context-pack?q=${words[1]}`]) {
+    assert.ok(!(await paths(one, route)).includes(slugs[1]!), `a test agent's ${route.split("?")[0]} shows another test agent's folder`);
+    const real = await paths(realAgent, route);
+    assert.ok(!real.includes(slugs[0]!) && !real.includes(slugs[1]!), `a real agent's ${route.split("?")[0]} shows a test agent's folder`);
+  }
+  for (const read of [`${pages[1]}?format=md`, pages[1], `api/agent/page?path=${pages[1]}`, `raw/${pages[1]}`, `api/agent/history?path=${pages[1]}`]) {
+    const got = await fetch(`${server.base}/wiki/${read}`, { headers: one });
+    assert.equal(got.status, 404, `a test agent reads another test agent's page at /wiki/${read}`);
+    assert.doesNotMatch(await got.text(), /test|blind|fixture/i);
+  }
+  assert.equal((await fetch(`${server.base}/wiki/${pages[0]}?format=md`, { headers: one })).status, 200, "a test agent reads its own page");
+  assert.equal((await fetch(`${server.base}/wiki/${HUB}?format=md`, { headers: one })).status, 200, "a test agent reads a curated page");
+  assert.equal((await fetch(`${server.base}/wiki/${pages[1]}?format=md`, { headers: realAgent })).status, 200, "a real agent reads a test agent's page it names");
 });
 
 test("GET /api/pages lists a real agent's page and leaves out a test agent's, with and without words", { skip }, async () => {

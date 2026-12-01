@@ -45,7 +45,8 @@ import { accountRoutes, PoolError } from "./accounts.ts";
 import { chatDbRoutes } from "./chat-db-routes.ts";
 import { serveWiki } from "./wiki/routes.ts";
 import { WikiEngine } from "./wiki/engine.ts";
-import { testAgentPage, WikiPageList } from "./wiki/pages.ts";
+import { WikiPageList } from "./wiki/pages.ts";
+import { wikiHidden } from "./test-reach.ts";
 import { sharedIn } from "./wiki/shared.ts";
 import { WORKSPACE_ROUTE } from "./wiki/workspaces.ts";
 import { answering, compressibleFile, KeptJson, listedEntries, sendCompressed, sendFileCompressed, sendKeptJson, warmKeptJson } from "./compress.ts";
@@ -571,7 +572,7 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       throw error instanceof SearchFilterError ? new BadRequest(error.message) : error;
     })),
     route("GET", "/api/search/recent", async (_r, _p, q) => app.search.recent({ after: num(q.get("after")), limit: num(q.get("limit")) })),
-    route("GET", "/api/pages", async (_r, _p, q) => wikiPages.get(q.get("q") ?? "", num(q.get("limit")), testAgentPage(app.agents.list()))),
+    route("GET", "/api/pages", async (_r, _p, q) => wikiPages.get(q.get("q") ?? "", num(q.get("limit")), wikiHidden(app.agents.list()))),
     route("GET", "/api/pages/shared", async (_r, _p, q) => sharedIn({
       rooms: () => [...app.groups.rows().map(row => row.id), ...app.agents.list().map(record => record.room)],
       postsOf: room => app.agentStore.postsOf(room), isTest: room => app.agentStore.isTest(room),

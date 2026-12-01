@@ -11,11 +11,24 @@
  */
 import type { AgentStore } from "./agent-store.ts";
 
-export const sendRefusal = (target: string): string =>
-  `Not sent: you are a walk's test agent, and a test agent's agent_message reaches only its own threads and other test agents' threads. ${target} is not a test agent's thread.`;
+/**
+ * The refusals read as any agent's would and never say the caller is a test agent: on 12-02 the wiki's 403 told a blind run's job it was
+ * "a test agent", and its report said so (~/work/p467-prompt-slop/role-text/blind/blind-results.md, "After 5bfd46d1f").
+ */
+export const sendRefusal = (target: string): string => `Not sent: ${target} is not a thread this agent can reach.`;
 
-export const memberRefusal = (why: string): string =>
-  `Nothing changed: you are a walk's test agent, and a test agent's set_room_member changes only test agents in test rooms. ${why}`;
+export const memberRefusal = (why: string): string => `Nothing changed: ${why}`;
+
+/**
+ * Which wiki pages a caller's reads leave out: every page in a test agent's `agents/<slug>/` folder, except the caller's own folder when
+ * the caller is that test agent (`own`). wiki/routes.ts applies it to every read an agent makes through /wiki, and GET /api/pages to the
+ * owner's Cmd K, where on 11-29 a blind test agent's page was the second row of his Recently updated list. On 12-02 a blind run's job ran `wiki.search("symphony")`, got the folders of two other live runs of its ask and read one's
+ * answer page before its own edit, so that run was void (blind-results.md, "After 5bfd46d1f", run 8).
+ */
+export function wikiHidden(agents: readonly { slug: string; test?: true }[], own?: string): (path: string) => boolean {
+  const slugs = new Set(agents.filter(agent => agent.test && agent.slug !== own).map(agent => agent.slug));
+  return path => slugs.has(/^\/*agents\/([^/]+)(?:\/|$)/.exec(path)?.[1] ?? "");
+}
 
 /**
  * What a walk's test agent's search reads: the entries of its own work thread and job threads, the posts of its own DM and of the test
