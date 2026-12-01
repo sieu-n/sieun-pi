@@ -23,6 +23,8 @@ class Theme {
   private apply(): void {
     const dark = this.mode === "dark" || (this.mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.dataset.colorMode = dark ? "dark" : "light";
+    // The installed app's title bar takes the page's theme color, so it matches the top bar in either mode.
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--bg-app").trim());
   }
 }
 

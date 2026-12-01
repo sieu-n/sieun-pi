@@ -1,7 +1,7 @@
 // Builds or serves a release folder's web client with the overlay's web/ files swapped in, writing only under the run's own folder.
 // node vite.mjs build <outDir> <cacheDir> | node vite.mjs serve <port> <cacheDir>, run from the release's apps/chat/web.
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { cssImports } from "./css-imports.mjs";
 import { overlayFromEnv } from "./overlay.mjs";
@@ -47,6 +47,12 @@ const overlayPlugin = {
 const inline = { ...config, configFile: false, root: web, cacheDir, plugins: [overlayPlugin, ...(config.plugins ?? [])] };
 if (command === "build") {
   await build({ ...inline, logLevel: "warn", build: { ...config.build, outDir: target, emptyOutDir: true } });
+  // vite copies web/public as it is and runs no plugin over it, so a swapped public file goes into the build by hand.
+  const publicDir = join(web, "public");
+  for (const [path, source] of swapped) if (path.startsWith(publicDir + "/")) {
+    mkdirSync(dirname(join(target, relative(publicDir, path))), { recursive: true });
+    copyFileSync(source, join(target, relative(publicDir, path)));
+  }
   const unread = css.unread();
   if (unread.length) {
     console.error(`spec-clean: the build read no overlay source for ${unread.join(", ")}, so it holds the release's copy or none. A CSS file that only another CSS file's @import reaches is swapped when that importer is a module of the build.`);

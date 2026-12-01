@@ -59,6 +59,7 @@ type Route = { method: string; path: string; pattern: RegExp; keys: string[]; ha
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".json": "application/json", ".woff2": "font/woff2", ".ico": "image/x-icon",
+  ".webmanifest": "application/manifest+json",
 };
 /** The most a JSON body reads into memory; POST /api/uploads streams its file to disk instead and takes any size (App.upload). */
 const MAX_BODY = 40 * 1024 * 1024;
