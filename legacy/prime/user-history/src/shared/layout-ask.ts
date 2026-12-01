@@ -42,17 +42,41 @@ const LINK = /\bwiki:\S+|https?:\/\/\S+/giu;
 /** Words of a brief or step that build the options as screens: a variant fork or switch, 5180 variants, a 5180 link or one builder per option. */
 const BUILDS = /variant:fork|\bfork\b|\bv\.[a-z][\w-]*=|:1?5180\b|\b5180\s+variants?\b|\bswitchable\b|\bone\s+builder\s+per\b|\bbuild\s+(?:each|every|all)\b/iu;
 
-/** The words that ask the owner to pick a layout, or null: a layout (or a screen and a way to arrange it), a pick or choices, and no 5180 link. */
+/** A sentence, cut at its end mark or a line break, so a pick is read beside the options it names. */
+const SENTENCE = /[^.?!\n]+[.?!]*/gu;
+/** The chat's own pick as a noun ("my pick is", "with a pick"), which asks him nothing. */
+const OWN_PICK = /\b(?:my|our|a|the)\s+pick\b/giu;
+/** Inline code, such as `layouts.ex`, which names a file or a symbol rather than a screen. */
+const CODE = /`[^`\n]*`/gu;
+
+/**
+ * The words that ask the owner to pick between layouts, or null. It needs two or more options for a screen: todo choices or lettered options
+ * with a layout word, a sentence that asks a pick and names a layout or a way to arrange the screen, or one sentence that offers two ways to
+ * arrange it. A text with a 5180 link or a shot shows him the screens. On 12-01 a reply read "Got it, you want one page on how Symphony ...
+ * Or should they go straight into Linear?", and "one page" with an "or ...?" two sentences later was refused in 4 of 6 blind runs.
+ */
 export function layoutPickInWords(text: string, choices: readonly string[] = [], links: readonly string[] = []): string | null {
-  const all = [text, ...choices].join("\n");
-  if (SCREEN_LINK.test([all, ...links].join(" "))) return null;
-  const pick = choices.length >= 2 || PICK.test(all) || LETTERED.test(all);
+  const raw = [text, ...choices].join("\n");
+  if (SCREEN_LINK.test([raw, ...links].join(" ")) || SHOTS.test(raw)) return null;
+  const all = raw.replace(CODE, " ").replace(LINK, " ");
+  const options = choices.length >= 2 || LETTERED.test(all);
+  const asks = (sentence: string): boolean => { const said = sentence.replace(OWN_PICK, " "); return PICK.test(said) || EITHER.test(said); };
+  const sentences = all.match(SENTENCE) ?? [];
   const layout = LAYOUT.exec(all);
-  if (layout && (SCREEN.test(all) || UI_PART.test(all))) return pick ? layout[0] : null;
-  const arranged = ARRANGEMENT.exec(all);
+  if (layout && (SCREEN.test(all) || UI_PART.test(all))) {
+    const picked = sentences.map(sentence => asks(sentence) ? LAYOUT.exec(sentence) : null).find(Boolean);
+    if (picked || options) return (picked ?? layout)[0];
+  }
   // The arrangement word itself, such as "cards", is no proof of a screen, so the screen word is looked for in the rest of the text.
-  const rest = arranged ? all.replace(arranged[0], " ") : "";
-  return arranged && (SCREEN.test(rest) || UI_PART.test(rest)) && (pick || EITHER.test(all)) ? arranged[0] : null;
+  const onScreen = (word: string): boolean => { const rest = all.replace(word, " "); return SCREEN.test(rest) || UI_PART.test(rest); };
+  const picked = sentences.map(sentence => asks(sentence) ? ARRANGEMENT.exec(sentence) : null).find(match => match && onScreen(match[0]));
+  if (picked) return picked[0];
+  const arranged = options ? ARRANGEMENT.exec(all) : null;
+  if (arranged && onScreen(arranged[0])) return arranged[0];
+  // "a profile-first card or a posts-first card. Which do you want?": two ways in one sentence, and the question after it.
+  const offered = sentences.map(sentence => [...new Set([...sentence.matchAll(new RegExp(ARRANGEMENT.source, "giu"))].map(match => match[0]))])
+    .find(ways => ways.length >= 2 && onScreen(ways[0]!));
+  return offered && (options || sentences.some(asks)) ? offered[0]! : null;
 }
 
 /**
@@ -63,9 +87,11 @@ export function layoutPickInWords(text: string, choices: readonly string[] = [],
 export function designPageForScreens(text: string, links: readonly string[] = []): string | null {
   const all = [text, ...links].join("\n");
   if (SCREEN_LINK.test(all) || !PAGE.test(all) || SHOTS.test(all)) return null;
-  const said = text.replace(LINK, " ");
+  const said = text.replace(LINK, " ").replace(CODE, " ");
   const design = DESIGN.exec(said);
-  if (design) return SCREEN.test(said) || LAYOUT.test(said) || SCREEN_ITSELF.test(said) ? design[0] : null;
+  // The design word is no proof of a screen ("layouts" is also a layout word), so the screen is looked for in the rest of the text.
+  const rest = design ? said.replace(design[0], " ") : said;
+  if (design) return SCREEN.test(rest) || LAYOUT.test(rest) || SCREEN_ITSELF.test(rest) ? design[0] : null;
   const plan = PLAN.exec(said);
   return plan && SCREEN_ITSELF.test(said) ? plan[0] : null;
 }

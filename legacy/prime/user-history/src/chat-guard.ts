@@ -495,6 +495,10 @@ const CAUTIOUS_MARK = "Not sent, it keeps or asks about a cautious setting";
 const LAYOUT_WORDS_MARK = "Not sent, it asks him to pick a layout from words";
 const CACHE_SPLIT_MARK = "Not sent, it counts tokens or prices model calls with no cache split";
 const DESIGN_PAGE_MARK = "Not sent, it hands him a design page for a screen";
+/** The head of the note a sent reply carries when a c124 check read it (`tellOwner` `note`); the caller adds it below its own answer. */
+export const C124_NOTE = "Sent. One check to act on next:";
+/** Whether a tell_owner answer says the message went out: `told the owner` alone, or with a c124 note below it. */
+export const toldOwner = (text: string): boolean => text === TELL_OWNER_DONE || text.startsWith(`${TELL_OWNER_DONE}\n\n${C124_NOTE}`);
 /** Every `wiki:` link a text holds as written, with trailing sentence punctuation left out (markdown.ts reads bare targets the same way). */
 const WIKI_TOKEN = /(?<![\w-])wiki:[^\s<>()[\]`"'*]+/g;
 export const wikiLinks = (text: string): string[] =>
@@ -625,11 +629,11 @@ export function tellTurn(messages: readonly ThreadMessage[]): TellTurn {
       const text = told.get(message.toolCallId);
       if (text) resent.add(text);
     }
-    if (message.role === "toolResult" && message.toolName === TELL_OWNER_TOOL && messageText(message) === TELL_OWNER_DONE && calls.has(message.toolCallId)) sent.push(calls.get(message.toolCallId)!);
-    if (message.role === "toolResult" && message.toolName === TELL_OWNER_TOOL && messageText(message) === TELL_OWNER_DONE && told.has(message.toolCallId)) {
+    if (message.role === "toolResult" && message.toolName === TELL_OWNER_TOOL && toldOwner(messageText(message)) && calls.has(message.toolCallId)) sent.push(calls.get(message.toolCallId)!);
+    if (message.role === "toolResult" && message.toolName === TELL_OWNER_TOOL && toldOwner(messageText(message)) && told.has(message.toolCallId)) {
       for (const [key, values] of versionLinks(told.get(message.toolCallId)!)) versions.set(key, new Set([...versions.get(key) ?? [], ...values]));
     }
-    if (message.role === "toolResult" && message.toolName === TELL_OWNER_TOOL && messageText(message) === TELL_OWNER_DONE && doneAbout.has(message.toolCallId)) {
+    if (message.role === "toolResult" && message.toolName === TELL_OWNER_TOOL && toldOwner(messageText(message)) && doneAbout.has(message.toolCallId)) {
       done.push(doneAbout.get(message.toolCallId)!);
     }
   }
@@ -687,9 +691,9 @@ export function tellTurn(messages: readonly ThreadMessage[]): TellTurn {
  * (`cacheBlindTokenClaim`) is refused once the same way, since on 10-22 a chat told him "99.7% of recorded tokens are input" to argue for
  * shorter history and he answered "check what a Cached read is." (c157). A text that hands him a design or plan page for a screen with no 5180
  * link (`designPageForScreens`) is refused once the same way, since on 10-19 the chat sent him the Campaigns final plan page while its fork
- * already rendered (c124).
+ * already rendered (c124). On a turn his message started the two c124 checks send the post and return their advice as `note` (c224, c98).
  */
-export function tellOwner(input: TellInput, turn: TellTurn, now = Date.now(), pageExists = localWikiPages()): { kind: "sent" | "refused" | "held"; text: string } {
+export function tellOwner(input: TellInput, turn: TellTurn, now = Date.now(), pageExists = localWikiPages()): { kind: "sent" | "refused" | "held"; text: string; note?: string } {
   const told = typeof input.text === "string" ? input.text.trim() : "";
   if (!told) return { kind: "refused", text: "nothing to tell: give text" };
   if (turn.byOwner === false && (turn.tells ?? 0) > 1) return { kind: "refused", text: `${turn.tells} tell_owner calls in one step on a turn ` +
@@ -790,15 +794,18 @@ export function tellOwner(input: TellInput, turn: TellTurn, now = Date.now(), pa
       "and it goes out (c72, c98)." };
     const asked = turn.resent?.has(told) || ownerAskedForPage(turn.ownerText);
     const layout = asked ? null : layoutPickInWords(told);
-    if (layout) return { kind: "refused", text: `${LAYOUT_WORDS_MARK} ("${layout}") with no 5180 link. ${LAYOUT_WORDS_FIX}. If he asked for ` +
-      "these choices in words, send the very same text again and it goes out (c98)." };
-    const page = asked ? null : designPageForScreens(told);
-    if (page) return { kind: "refused", text: `${DESIGN_PAGE_MARK} ("${page}") with no 5180 link. ${DESIGN_PAGE_FIX}. If he asked for this ` +
-      "page, send the very same text again and it goes out (c98)." };
+    const page = asked || layout ? null : designPageForScreens(told);
+    // On a turn his message started the c124 checks only advise, since he wants that reply within about a minute (c224) and a word match is no
+    // proof: on 12-01 "one page" refused the first reply in 4 of 6 blind runs. A post on a turn he did not start, such as one a job's report
+    // woke, is still refused once, as on 10-28.
+    const c124 = layout ? `${LAYOUT_WORDS_MARK} ("${layout}") with no 5180 link. ${LAYOUT_WORDS_FIX}` :
+      page ? `${DESIGN_PAGE_MARK} ("${page}") with no 5180 link. ${DESIGN_PAGE_FIX}` : null;
+    if (c124 && turn.byOwner !== true) return { kind: "refused", text: `${c124}. If he asked for these choices or this page in words, send the ` +
+      "very same text again and it goes out (c98)." };
     const blind = turn.resent?.has(told) ? null : cacheBlindTokenClaim(told);
     if (blind) return { kind: "refused", text: `${CACHE_SPLIT_MARK} ("${blind}"). ${CACHE_SPLIT_FIX}. If the cache split does not apply, ` +
       "send the very same text again and it goes out (c98)." };
-    return { kind: "sent", text: TELL_OWNER_DONE };
+    return c124 ? { kind: "sent", text: TELL_OWNER_DONE, note: `${C124_NOTE} ${c124.replace(/^Not sent, it/, "It")}.` } : { kind: "sent", text: TELL_OWNER_DONE };
   }
 if (!named(input.why)) return { kind: "refused", text: "why is required on a turn the owner did not start. Call tell_owner again " +
     "with why (done, decision, blocker, answer or update) and about, or update the board and end the turn if it is only an update." };

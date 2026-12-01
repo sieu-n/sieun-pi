@@ -37,7 +37,7 @@ const iso = (at: number): string => new Date(at).toISOString();
 const clip = (text: string, length = 200): string => { const flat = text.replace(/\s+/g, " ").trim(); return flat.length > length ? flat.slice(0, length - 1) + "\u2026" : flat; };
 const yes = (ok: boolean | null): string => ok === null ? "not reached yet" : ok ? "met" : "not met";
 
-/** The tell_owner texts of a session file that went out: a call whose tool result reads "told the owner". */
+/** The tell_owner texts of a session file that went out: a call whose tool result starts "told the owner", with or without a c124 note. */
 export function sentTells(file: string): { at: number; text: string }[] {
   if (!file || !existsSync(file)) return [];
   const calls = new Map<string, { at: number; text: string }>();
@@ -54,7 +54,7 @@ export function sentTells(file: string): { at: number; text: string }[] {
     }
     if (message.role === "toolResult" && message.toolName === "tell_owner" && message.toolCallId && calls.has(message.toolCallId)) {
       const text = Array.isArray(message.content) ? (message.content as { text?: string }[]).map(part => part.text ?? "").join("") : String(message.content ?? "");
-      if (text.trim() === "told the owner") out.push(calls.get(message.toolCallId)!);
+      if (text.trim().startsWith("told the owner")) out.push(calls.get(message.toolCallId)!);
     }
   }
   return out;

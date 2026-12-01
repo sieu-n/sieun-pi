@@ -396,7 +396,9 @@ async function tellOwner(chat: PrimeChat, thread: ChatThread, params: unknown, a
   // A post that goes out is posted now, after the read-before-send check, so the answer names it (`speak.ts`).
   const spoke = result.text === TOLD ? await speak(chat.app, thread.id, api.conversationId, api.callId, context.abortSignal) : undefined;
   if (spoke && "held" in spoke) throw new Error(spoke.held);
-  return text([spoke ? `${TOLD}, posted as ${spoke.posted}.` : result.text]);
+  // A c124 check that only advises on his own turn (chat-guard.ts `note`) puts its advice below the answer, which still reads as posted (`toldText`).
+  const note = result.note ? `\n\n${result.note}` : "";
+  return text([`${spoke ? `${TOLD}, posted as ${spoke.posted}.` : result.text}${note}`]);
 }
 
 const REPLAY: Record<string, "safe" | "unsafe"> = {

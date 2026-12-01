@@ -12,12 +12,14 @@ import type { ThreadMessage } from "../src/shared/types.ts";
 const at = (clock: string): number => Date.parse(`2026-10-28T${clock}Z`);
 const owner = (text: string): ThreadMessage => ({ role: "user", content: [{ type: "text", text }], timestamp: at("02:24:00") }) as ThreadMessage;
 const wake = { role: "custom", customType: "agent_message", content: "[job] swipe build reported", timestamp: at("02:53:06") } as unknown as ThreadMessage;
+/** The chat's turn on his message, settled with no reply before the job's report woke it. */
+const settled = { role: "assistant", content: [], stopReason: "stop", timestamp: at("02:24:30") } as unknown as ThreadMessage;
 const anyPage = (): boolean => true;
 /** What tell_owner answers on a wake-up after the owner's message, or on his own turn. */
 const tell = (text: string, ownerText = "swip는 좀 재편이 필요해", ownerTurn = false, why = "decision") =>
-  tellOwner({ text, why, about: "Swipe" }, tellTurn(ownerTurn ? [owner(ownerText)] : [owner(ownerText), wake]), Date.now(), anyPage);
+  tellOwner({ text, why, about: "Swipe" }, tellTurn(ownerTurn ? [owner(ownerText)] : [owner(ownerText), settled, wake]), Date.now(), anyPage);
 
-test("a layout or design pick in words is refused once in every phrasing, not only with the word layout", () => {
+test("a layout or design pick in words is read in every phrasing, refused once on a wake-up and advised on his own turn", () => {
   for (const [text, ownerTurn] of [
     ["Should the Watchlist rows be cards or a table? My pick is cards.", false],
     ["For New campaign, one long page or steps with a progress bar? I'd go with one long page.", false],
@@ -27,20 +29,23 @@ test("a layout or design pick in words is refused once in every phrasing, not on
     ["I can do it two ways, a profile-first card or a posts-first card. Which do you want?", true],
   ] as const) {
     const out = tell(text, undefined, ownerTurn, ownerTurn ? "answer" : "decision");
-    assert.equal(out.kind, "refused", text);
-    assert.match(out.text, /pick a layout from words.*c124/s, text);
+    assert.equal(out.kind, ownerTurn ? "sent" : "refused", text);
+    assert.match(ownerTurn ? out.note ?? "" : out.text, /pick a layout from words.*c124/s, text);
   }
 });
 
-test("the 10-19 Campaigns final plan page and other design pages for a screen are refused once with the 5180 link to send instead", () => {
+test("the 10-19 Campaigns final plan page and other design pages for a screen get the 5180 link to send instead", () => {
   for (const text of [
     "The Campaigns final plan is up, with the derived stages, every screen's data source in the real Convex schema, and each new table or " +
       "field marked. Eight builders are on it now. wiki:sessions/2026/10/19/1732-campaigns-final/decision",
     "The Swipe redesign page is ready, with what each control does and the new card. wiki:sessions/2026/10/28/1128-swipe-purpose-redesign/swipe.html",
   ]) {
     const out = tell(text, "campaigns final 어떻게 돼가?", true, "answer");
-    assert.equal(out.kind, "refused", text);
-    assert.match(out.text, /design page for a screen.*c124.*localhost:5180/s, text);
+    assert.equal(out.kind, "sent", text);
+    assert.match(out.note ?? "", /design page for a screen.*c124.*localhost:5180/s, text);
+    const woke = tell(text, "campaigns final 어떻게 돼가?", false, "done");
+    assert.equal(woke.kind, "refused", text);
+    assert.match(woke.text, /design page for a screen.*c124.*localhost:5180/s, text);
   }
 });
 
@@ -49,7 +54,7 @@ test("a design page goes out when he asked for a page, and on a resend", () => {
   assert.deepEqual(tell(page, "write me a doc with the inbox directions first, I want to read before you build"), { kind: "sent", text: TELL_OWNER_DONE });
   const first = tell(page, "inbox feels cluttered, rethink it");
   assert.equal(first.kind, "refused");
-  const again = [owner("inbox feels cluttered, rethink it"), wake,
+  const again = [owner("inbox feels cluttered, rethink it"), settled, wake,
     { role: "assistant", content: [{ type: "toolCall", id: "a1", name: "tell_owner", arguments: { text: page, why: "decision", about: "Swipe" } }], stopReason: "toolUse", timestamp: at("02:53:20") } as unknown as ThreadMessage,
     { role: "toolResult", toolCallId: "a1", toolName: "tell_owner", content: [{ type: "text", text: first.text }], isError: true, timestamp: at("02:53:20") } as ThreadMessage];
   assert.deepEqual(tellOwner({ text: page, why: "decision", about: "Swipe" }, tellTurn(again), Date.now(), anyPage), { kind: "sent", text: TELL_OWNER_DONE });

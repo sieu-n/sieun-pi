@@ -180,7 +180,8 @@ export default function historyExtension(pi: ExtensionAPI): void {
       } catch { /* no board read, so no todo holds the message */ }
       const result = guard.tellOwner(params as TellInput, turn);
       if (result.kind === "refused") throw new Error(result.text);
-      return { content: [{ type: "text", text: result.text }], details: undefined };
+      // A c124 check that only advises on his own turn sends the message and puts its advice below the answer (chat-guard.ts `toldOwner`).
+      return { content: [{ type: "text", text: result.note ? `${result.text}\n\n${result.note}` : result.text }], details: undefined };
     },
   });
   // Same directory as the chat server: the agent-chat-data-dir flag, else AGENT_CHAT_DATA_DIR, else <agentDir>/browser-chat. pi-host beside
