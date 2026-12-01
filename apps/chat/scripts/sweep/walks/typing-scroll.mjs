@@ -513,7 +513,9 @@ export default async function run(ctx) {
   const room = process.env.WALK_ROOM ?? "c/ch_14ad7a70";
   // An -ab run puts two builds side by side, each in a browser of its own at the same moments: <sweep data>/p495/ab.json names them,
   // { "<arm>": "<client folder>" }, and busy-<arm>.jsonl, when there, is the recording in the form that build asks the socket for.
-  const ab = /-ab$/.test(label) ? JSON.parse(readFileSync(join(data, "p495", "ab.json"), "utf8")) : null;
+  // p495/ab-<label>.json, when there, is that run's own plan, so two jobs' runs never share one file.
+  const ownPlan = join(data, "p495", `ab-${label}.json`);
+  const ab = /-ab$/.test(label) ? JSON.parse(readFileSync(existsSync(ownPlan) ? ownPlan : join(data, "p495", "ab.json"), "utf8")) : null;
   const arms = ab ? Object.entries(ab) : [["", null]];
   const busyOf = (arm) => {
     const own = join(data, "p495", `busy-${arm}.jsonl`);
