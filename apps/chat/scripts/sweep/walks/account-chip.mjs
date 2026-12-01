@@ -66,7 +66,8 @@ async function one(browser, ctx, ask, result, shot) {
   const header = page.locator("section.conversation").first();
   const chips = header.getByTestId("account-chip");
   const chipOf = agent => chips.and(page.locator(`[data-agent="${agent}"]`));
-  const text = async chip => (await chip.textContent())?.replace(/\s+/g, " ").trim() ?? "";
+  /** A chip's words as drawn, "Auto No Codex account": its mode and its account name, without the name its avatar holds for a screen reader. */
+  const text = async chip => (await chip.locator(".mode, .name").allTextContents()).map(part => part.trim()).join(" ");
   /** The server's own read of a member with no model named, as the channel's page asks it: the model it says and that provider's account. */
   const server = async agent => {
     const view = await (await fetch(`${ctx.base}/api/accounts?thread=${agent}`)).json();
@@ -98,7 +99,7 @@ async function one(browser, ctx, ask, result, shot) {
     await chips.first().waitFor();
     await page.waitForTimeout(1500);
     steps.dm = { chips: await chips.count(), text: await text(chips.first()) };
-    steps.same = steps.dm.text.replace(/^Auto |^Manual /, "") === steps.channel.codex.text.replace(/^Auto |^Manual /, "");
+    steps.same = steps.dm.text === steps.channel.codex.text;
     await page.screenshot({ path: `${shot}-dm.png` });
   } finally {
     result.refused = [...new Set(refused)];
