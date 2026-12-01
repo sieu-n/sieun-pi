@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
 import { createServer, get } from "node:http";
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scopedPlan } from "./release-chat-scope.mjs";
+import { releasesInUse } from "./release-prune.mjs";
 
 const USAGE = `usage: node scripts/release-chat.mjs <commit|release-id> [--rollback] [--no-kickstart] [--repo <dir>]
 
@@ -729,33 +730,13 @@ async function kickstart(home, before = null) {
   throw new StartFailed(`the chat on ${id} ${failure}, so current went back to ${back}${again ? `, and the chat on ${back} ${again} too` : ", which runs again"}`);
 }
 
-/** The text of every running process that can name a folder: its cwd, exe, command line, open files and mapped files (/proc), else its command line and cwd (ps, lsof). */
-function processText() {
-  if (existsSync("/proc/self/maps")) {
-    const parts = [];
-    const read = fn => { try { parts.push(fn()); } catch {} };
-    for (const pid of readdirSync("/proc").filter(name => /^\d+$/.test(name))) {
-      const dir = join("/proc", pid);
-      read(() => readlinkSync(join(dir, "cwd")));
-      read(() => readlinkSync(join(dir, "exe")));
-      read(() => readFileSync(join(dir, "cmdline"), "utf8").replaceAll("\0", " "));
-      read(() => readFileSync(join(dir, "maps"), "utf8"));
-      read(() => { for (const fd of readdirSync(join(dir, "fd"))) read(() => readlinkSync(join(dir, "fd", fd))); });
-    }
-    return parts.join("\n");
-  }
-  const out = (command, args) => spawnSync(command, args, { encoding: "utf8" }).stdout ?? "";
-  return out("ps", ["-axww", "-o", "command="]) + out("lsof", ["-nP", "-a", "-d", "cwd", "-Fn"]);
-}
-
 /**
  * Deletes each release folder except current, the release current named before this flip (the rollback target), the release the chat was last
  * started on, the release of each waiting release's commit and any folder a running process names, and each build scratch whose release process
  * is gone. On us-metal02 on 10-18 the folder held 118 releases of 15 MB each (1.5 GB) that nothing ran, and 1.3 GB of them came in that day.
  */
 function prune(home, keep) {
-  const prefix = realpathSync(home).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const used = new Set([...processText().matchAll(new RegExp(`${prefix}/([^/\\s]+)`, "g"))].map(match => match[1]));
+  const used = releasesInUse(home);
   const started = (() => { try { return JSON.parse(readText(join(home, STARTED))).id; } catch { return null; } })();
   const kept = new Set([...keep, started, ...waiting(home).map(entry => `release-${entry.sha.slice(0, 7)}`)]);
   for (const name of readdirSync(home)) {

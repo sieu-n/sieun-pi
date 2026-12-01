@@ -38,6 +38,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { changedTestsCheck, startTestsAfter } from "./pi-host-release-tests.mjs";
+import { newest, prune } from "./release-prune.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEP_DIRS = [".", "packages", "legacy/prime/user-history"];
@@ -350,6 +351,16 @@ function delayedRestart(platform, sha7, unitFile, delaySec = 5) {
   return `systemctl --user restart ${UNIT} in ${delaySec} s`;
 }
 
+const RELEASE_NAME = /^release-[0-9a-f]{7,40}$/;
+
+/**
+ * Removes each release folder of `root` except `keep`, the 6 newest and any a live process uses (`releasesInUse`). On us-metal02 on 12-01
+ * ~/.local/share/pi-host held 181 old releases (20 GB), because no install removed one.
+ */
+export function pruneReleases(root, keep) {
+  return prune(root, RELEASE_NAME, [...keep, ...newest(root, RELEASE_NAME, 6)]);
+}
+
 const readText = path => { try { return readFileSync(path, "utf8"); } catch { return undefined; } };
 const linkOf = path => { try { return readlinkSync(path); } catch { return undefined; } };
 
@@ -402,6 +413,8 @@ export async function installPiHost({ repo = checkout, ref = "origin/main", home
     const previous = present(paths.current) ? readlinkSync(paths.current) : undefined;
     writeFileSync(paths.unitFile, unit);
     flip(paths, release);
+    const held = pruneReleases(paths.root, [`release-${sha7}`, previous].filter(Boolean));
+    if (held.length) process.stderr.write(`kept ${held.join(", ")}, since a live process still uses it; a later install removes it\n`);
     const restarted = restart ? delayedRestart(platform, sha7, paths.unitFile) : "not restarted (--no-restart)";
     const tests = startTestsAfter(repo, release, previous && join(paths.root, previous));
     return { sha, release, previous, unitFile: paths.unitFile, socket: paths.socket, boot, restarted, tests };
