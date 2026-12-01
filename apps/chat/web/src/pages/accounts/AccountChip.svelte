@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { ModelRef } from "$lib/api";
   import type { AccountsView, NewChatAccount } from "$lib/api/shared/types.ts";
   import Avatar from "$lib/ui/Avatar.svelte";
@@ -85,7 +86,8 @@
   async function load(id: string | null, forModel: string | null, fresh = false): Promise<void> {
     try {
       const next = await accountsView({ thread: id, model: forModel }, fresh);
-      if (id === threadId && forModel === modelId) {
+      // A read with no model answers the thread's own, which serves the header that names it since.
+      if (id === threadId && (forModel === modelId || (forModel === null && next.model?.id === modelId))) {
         view = next;
         failed = false;
       }
@@ -100,13 +102,26 @@
    */
   const threadId = $derived(thread);
 
-  /** The pool has no live event, so the chip reads it again every `READ_AGAIN_MS` while the page shows. */
+  /** The thread the shown `view` was read for. */
+  let viewThread: string | null = null;
+
+  /**
+   * The pool has no live event, so the chip reads it again every `READ_AGAIN_MS` while the page shows. A DM's chip shows before the room's
+   * header and reads with no model, and the server answers the thread's model: when the header then names that model, the chip keeps its
+   * answer. Before, the chip waited for the header and read after it, and said "Account" until then: on 12-01 a WebKit walk of a Mac
+   * agent's DM read the header at 3.2 s and the pool at 6.7 s (~/work/p491-mac-account-line/probe2.mjs).
+   */
   $effect(() => {
     const id = threadId;
     const forModel = modelId;
-    view = null;
-    failed = false;
-    void load(id, forModel);
+    const held = untrack(() => view);
+    const keep = held !== null && viewThread === id && forModel !== null && held.model?.id === forModel;
+    if (!keep) {
+      view = null;
+      failed = false;
+      viewThread = id;
+      void load(id, forModel);
+    }
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") void load(id, forModel, true);
     }, READ_AGAIN_MS);

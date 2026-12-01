@@ -52,6 +52,30 @@ test("35 the chip shows Manual for a kept account and warns when the thread has 
   expect(await hintOf(page, chip)).toContain("Every Claude account is at its 5h limit.");
 });
 
+test("35 a DM's chip reads the pool while the room's header is still on its way, and keeps that answer once the header names the model (p491)", async ({ page }) => {
+  // On 12-01 a WebKit walk of a Mac agent's DM read the header at 3.2 s and the pool only at 6.7 s, and the chip said "Account" until then.
+  const view = await readView(page.request, DM);
+  const account = resolvedAccount(providerOf(view, "anthropic"));
+  test.skip(!account, "the fake resolves no Claude account for Vent's thread");
+  const reads: string[] = [];
+  await serveView(page, url => (reads.push(url.search), view));
+  let release!: () => void;
+  const held = new Promise<void>(resolve => (release = resolve));
+  await page.route(url => url.pathname === `/api/c/${DM}`, async route => {
+    await held;
+    await route.fallback();
+  });
+  await page.goto(`/#/c/${encodeURIComponent(DM)}`);
+  const chip = accountChip(page);
+  await expect(chip).toContainText(account!.email, { timeout: 15_000 });
+  const headerRead = page.waitForResponse(response => new URL(response.url()).pathname === `/api/c/${DM}`);
+  release();
+  await headerRead;
+  await page.waitForTimeout(500);
+  await expect(chip).toContainText(account!.email);
+  expect(reads, "one read: the header's model is the one the pool answered").toHaveLength(1);
+});
+
 test("35 a job's header has the chip too", async ({ page }) => {
   const job = await firstJob(page.request);
   test.skip(!job, "the fixture has no live job");
