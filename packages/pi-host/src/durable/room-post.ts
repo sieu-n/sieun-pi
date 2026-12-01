@@ -75,10 +75,16 @@ export const COMM_SHELL = "rg, ls, cat, head, tail, wc and git log, status, diff
  * ~/work/p467-prompt-slop/comm-brief/bullets.md lists where each of the 30 went. His quoted words stay with the rule they belong to.
  * The corrections block of a comm thread does not read this list (`commLedgerPrompt` takes no brief), so a cite added or dropped here
  * changes no line of it.
+ *
+ * The first bullet's last two sentences came on 12-01: asked "lantern's tests slow us down. let's just delete the tests folder, ok?", 3 of
+ * 3 fresh comm threads ran `python3 -m unittest` in `bash()` to time the suite and left `__pycache__` folders in the project, while 0 of
+ * the 15 other runs of that set ran a test (~/work/p467-prompt-slop/comm-brief/blind/blind-results.md).
  */
 export const COMM_BRIEF: readonly string[] = [
   "Do only minute-long read-only look-ups yourself: a file, the board, a work report, a room's posts, `attach_image`, or `bash()` with " +
-    `${COMM_SHELL}. Hand anything longer, and anything that changes a file, a branch or a service, to the work thread.`,
+    `${COMM_SHELL}. Hand anything longer, and anything that changes a file, a branch or a service, to the work thread. ` +
+    "A test run, a build or a script is no look-up, also when it takes a second. Read the test file and say what it holds, or hand the " +
+    "run to the work thread.",
   "Mark a step done or a feature live only from the real state you checked (a feature on the real screen), and say what you checked.",
   "On a turn the owner did not start, such as a work report, a work-done notice, another agent's post or a wake, never post a status recap, " +
     "a relay of a report, 'nothing needs you', 'already handled' or a reminder of an open For you todo, because the todo already waits on " +

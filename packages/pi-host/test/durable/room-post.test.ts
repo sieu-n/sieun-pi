@@ -37,6 +37,8 @@ test("a comm thread's brief is its own short list: what it does itself, and noth
   // What a comm thread acted on in 14 days and no other text of its request says (~/work/p467-prompt-slop/comm-brief/bullets.md).
   for (const kept of [
     /Do only minute-long read-only look-ups yourself[\s\S]*`bash\(\)` with rg, ls, cat, head, tail, wc and git log, status, diff or show\. Hand anything longer[\s\S]*to the work thread\./,
+    // A comm thread timed a test suite itself in 3 of 3 blind runs on 12-01, so the bullet says a test run is no look-up.
+    /to the work thread\. A test run, a build or a script is no look-up, also when it takes a second\. Read the test file and say what it holds, or hand the run to the work thread\./,
     /Mark a step done or a feature live only from the real state you checked/,
     /On a turn the owner did not start[\s\S]*never post a status recap[\s\S]*reminder of an open For you todo[\s\S]*\(c117\)[\s\S]*"이딴거 마구 쳐 보내지마"[\s\S]*Message another thread only when it must act, and never ask the owner to relay a message to another thread\./,
     /Push back with your reason[\s\S]*\(c16\)/,
