@@ -8,13 +8,16 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ownerTag, UNIT_TAG_DIR } from "../../src/durable/owner-tag.ts";
+import { stablePath } from "../../src/durable/release-path.ts";
 import { threadEnv } from "../../src/durable/registry.ts";
 
 const THREAD = "39ca7bbb-37a8-47e5-a06a-d6cea515b3cc";
 
+// p518 (12-02): since 789fc13fd (11-26) the PATH names the shim through pi-host/current, which differs from UNIT_TAG_DIR only inside an
+// installed release folder, so the release's own run of this file was red on 87d7270 and green in the checkout.
 test("a kernel's env names its thread and short host, and puts the unit-tag shim first on PATH", () => {
   assert.deepEqual(ownerTag(THREAD, "/venv/bin:/usr/bin", ":", "us-metal02.tail0c093d.ts.net"),
-    { LC_PRIME_SESSION: `${THREAD}@us-metal02`, PATH: `${UNIT_TAG_DIR}:/venv/bin:/usr/bin` });
+    { LC_PRIME_SESSION: `${THREAD}@us-metal02`, PATH: `${stablePath(UNIT_TAG_DIR)}:/venv/bin:/usr/bin` });
 });
 
 test("the shim passes LC_PRIME_SESSION to the next systemd-run on PATH, and adds nothing without it", () => {
@@ -60,7 +63,7 @@ test("a command a thread's bash tool runs gets the thread's owner tag and the un
     const result = await env.exec(`printf '%s\\n' "$LC_PRIME_SESSION" "$(command -v systemd-run)" "$PWD"`,
       { env: {}, inheritEnv: true, onOutput: text => { out += text; } }, BACKGROUND_CONTEXT);
     assert.ok(result.ok && result.value.exitCode === 0, out);
-    assert.deepEqual(out.trim().split("\n"), [`${THREAD}@${hostname().split(".")[0]}`, join(UNIT_TAG_DIR, "systemd-run"), dir]);
+    assert.deepEqual(out.trim().split("\n"), [`${THREAD}@${hostname().split(".")[0]}`, join(stablePath(UNIT_TAG_DIR), "systemd-run"), dir]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
