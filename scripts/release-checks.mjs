@@ -235,6 +235,20 @@ export async function checkTests(options) {
 }
 
 /**
+ * A release's test run cut down to the test files `named`, repo paths that match `pattern`, for a file the daily review reads red because no
+ * release has run it since it failed: a release runs only the tests its range reaches. scripts/pi-host-release-tests.mjs and
+ * scripts/release-apps-chat.mjs take the list as --tests and pass the result to `recordTestReds`. It runs on the live release with the
+ * release before as `baseline`, which the review needs as the journal line's base (web-checks.ts parseTestReds), writes `redsFile` beside
+ * the install's test-reds.json, and its line's `files` clears each named file that passes (web-checks.ts parseFlakeHistory).
+ */
+export function namedTestRun(run, named, dir, pattern, sha) {
+  const wrong = named.filter(path => !pattern.test(path));
+  if (!named.length || wrong.length) throw new Error(`--tests takes repo paths of test files under ${dir}, such as ${dir}/test/x.test.ts: ${wrong.join(", ") || "none named"}`);
+  if (!run.baseline) throw new Error("--tests needs --before <release folder>, the release before the live one");
+  return { ...run, name: `named tests on ${sha.slice(0, 7)}`, tests: named.map(path => relative(dir, path)), range: rangeOf(null, sha), redsFile: "test-reds-named.json" };
+}
+
+/**
  * Runs `tests` for a release that is live already and records the reds: `file` holds { sha, base, range, at, ran, files, failedAlone, passedAlone,
  * passedAloneRuns, flaked, done }, `files` the test files it ran, which lets a reader of the journal tell a file a later release ran green
  * from one no release ran since it failed (web-checks.ts `parseFlakeHistory`), with "done": false and empty lists while the tests run, so a reader can tell a run that has not ended from one with no red, and

@@ -29,7 +29,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { baseOf, changedTests, checkTests, liveLine, rangeOf, recordTestReds } from "./release-checks.mjs";
+import { baseOf, changedTests, checkTests, liveLine, namedTestRun, rangeOf, recordTestReds } from "./release-checks.mjs";
 
 const ROOTS = ["packages", "legacy/prime/user-history/src", "apps/chat/server", "components/prime-relay"];
 const TEST = /^packages\/pi-host\/test\/.+\.test\.ts$/;
@@ -51,11 +51,13 @@ function testEnv(root) {
 /** What a run of the tests that reach a file changed between the release folder `before` and `sha` takes, in the folder `tree` that holds `sha`. */
 function changedTestRun(repo, tree, before, sha, env, named) {
   const beforeSha = before && shaOf(before);
-  const from = named ? null : baseOf(repo, beforeSha, sha);
+  const baseline = beforeSha ? { tree: before, cwd: join(before, "packages/pi-host"), sha: beforeSha } : undefined;
+  const common = { cwd: join(tree, "packages/pi-host"), env, tree, repo, scope: ["packages", "legacy/prime/user-history/src"], baseline };
+  if (named) return namedTestRun(common, named, "packages/pi-host", TEST, sha);
+  const from = baseOf(repo, beforeSha, sha);
   const range = rangeOf(from, sha);
-  const tests = (named ?? changedTests(repo, tree, ".", from, sha, ROOTS, TEST)).map(test => relative("packages/pi-host", test));
-  return { name: `pi-host tests of the files changed in ${range}`, tests, cwd: join(tree, "packages/pi-host"), env, tree, repo, range, scope: ["packages", "legacy/prime/user-history/src"],
-    baseline: beforeSha ? { tree: before, cwd: join(before, "packages/pi-host"), sha: beforeSha } : undefined };
+  const tests = changedTests(repo, tree, ".", from, sha, ROOTS, TEST).map(test => relative("packages/pi-host", test));
+  return { ...common, name: `pi-host tests of the files changed in ${range}`, tests, range };
 }
 
 /** Runs the changed tests of `sha` in its export `tree` as a gate, for --checks-only: it rejects with CheckFailed when the commit broke a test file. */
@@ -75,7 +77,8 @@ export async function testsAfter(repo, release, before, journal = join(homedir()
   const root = join("/tmp", `x${process.pid}`);
   try {
     const run = changedTestRun(repo, release, before, sha, testEnv(root), named);
-    const reds = await recordTestReds({ ...run, file: join(release, named ? "test-reds-named.json" : "test-reds.json"), journal, sha, base: run.baseline?.sha ?? null });
+    const { redsFile = "test-reds.json", ...tests } = run;
+    const reds = await recordTestReds({ ...tests, file: join(release, redsFile), journal, sha, base: run.baseline?.sha ?? null });
     process.stderr.write(`${liveLine(basename(release), reds)}\n`);
     return reds;
   } finally {
@@ -103,9 +106,6 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   const { values } = parseArgs({ options: { release: { type: "string" }, before: { type: "string" }, repo: { type: "string", default: resolve(dirname(fileURLToPath(import.meta.url)), "..") }, tests: { type: "string" } } });
   if (!values.release) { console.error("usage: node scripts/pi-host-release-tests.mjs --release <release folder> [--before <release folder>] [--repo <checkout>] [--tests <repo path>,...]"); process.exit(2); }
   const named = values.tests?.split(",").filter(Boolean);
-  if (named?.some(test => !TEST.test(test))) { console.error(`--tests takes repo paths of pi-host test files, such as packages/pi-host/test/durable/comm.test.ts: ${values.tests}`); process.exit(2); }
-  // The review reads a journal line only with a release before as its base (web-checks.ts parseTestReds), and a red file runs there too.
-  if (named && !values.before) { console.error("--tests needs --before <release folder>, the release before the live one"); process.exit(2); }
   try {
     await testsAfter(values.repo, resolve(values.release), values.before && resolve(values.before), undefined, named);
   } catch (error) {

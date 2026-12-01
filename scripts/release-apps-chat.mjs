@@ -6,10 +6,11 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prune } from "./release-prune.mjs";
 import { owesRestart } from "./release-unit-start.mjs";
-import { baseOf, changedTests, check, checkTests, http1FetchCheck, liveLine, parsers, rangeOf, recordTestReds } from "./release-checks.mjs";
+import { baseOf, changedTests, check, checkTests, http1FetchCheck, liveLine, namedTestRun, parsers, rangeOf, recordTestReds } from "./release-checks.mjs";
 
 const USAGE = `usage: node scripts/release-apps-chat.mjs <commit|release-id> [--rollback] [--no-restart] [--repo <dir>]
        node scripts/release-apps-chat.mjs <commit> --checks-only
+       node scripts/release-apps-chat.mjs --tests <repo path>,... --before <release folder or id>
 
 Builds ~/.local/share/sieun-pi-apps-chat/release-<sha7> from the commit, points current at it and reloads the systemd user unit
 sieun-pi-apps-chat.service (apps/chat on 127.0.0.1:5184), whose server hands the port held by sieun-pi-apps-chat.socket to a successor on the new
@@ -37,6 +38,9 @@ apps/chat/test/**/*.test.ts files that changed since the release before or that 
 test file the range broke, with its failing test and the commit that last changed it, each file that was red on the release before too,
 each file that flaked and each that passed when run alone; then "live, with N red test file(s) and M that flaked: <file> red from this range, <file> red before this range" and exit 0. The same list is in
 <release folder>/test-reds.json ("done": false while the tests run) and as one line per release in ~/work/apps-chat-release-tests/last.jsonl.
+--tests runs the named test files on the live release instead of a range, with --before, the release before it, as the baseline, takes no lock
+and changes no release. It writes <release folder>/test-reds-named.json and a journal line whose "files" clears each named file that passes
+from the daily review's red light, for a file no release ran since it failed (scripts/release-checks.mjs namedTestRun).
 --checks-only runs the gates and those tests in a copy of any commit of this checkout, pushed or not, takes no lock, builds, flips and
 starts nothing, and exits 1 on a failed gate or a test file the commit broke, so a job can run them before its push. When the release's deploy/linux service or socket unit differs from ~/.config/systemd/user, it
 installs it, runs daemon-reload and restarts the unit instead of a reload, and it removes the socket unit when the release has none. Then it checks
@@ -66,9 +70,15 @@ function parseArgs(argv) {
     else if (arg === "--no-restart") options.restart = false;
     else if (arg === "--checks-only") options.checksOnly = true;
     else if (arg === "--repo") options.repo = resolve(argv[++i] ?? "");
+    else if (arg === "--tests") options.tests = (argv[++i] ?? "").split(",").filter(Boolean);
+    else if (arg === "--before") options.before = argv[++i];
     else if (arg === "-h" || arg === "--help") { console.log(USAGE); process.exit(0); }
     else if (arg.startsWith("-") || options.target) throw new UsageError(`unexpected argument ${arg}`);
     else options.target = arg;
+  }
+  if (options.tests) {
+    if (options.target || !options.before) throw new UsageError("--tests takes no commit and needs --before <release folder or id>");
+    return options;
   }
   if (!options.target) throw new UsageError("name the commit to release");
   return options;
@@ -269,24 +279,26 @@ async function gates(repo, home, tree, env, sha) {
  * (`testReds` in scripts/release-checks.mjs). The tests run with the real HOME, where the search tests find Meilisearch and the prompt
  * tests pi-host's release: on 11-29 19 test files failed with a private HOME and passed with the real one.
  */
-function changedTestRun(repo, home, tree, env, before, sha) {
+function changedTestRun(repo, home, tree, env, before, sha, named) {
   const { from, range, baseline } = comparedWith(repo, home, before, sha);
-  const changed = changedTests(repo, tree, "apps/chat", from, sha, ["server", "scripts", "test", "web/src"]).filter(test => test !== "test/server/fixture.test.ts");
-  for (const test of changed.filter(test => NEEDS_CHECKOUT.has(test))) log(`${test} changed or reads a changed file and does not run in a release, because ${NEEDS_CHECKOUT.get(test)}; run it in the checkout`);
-  return { name: `tests of the files changed in ${range}`, tests: changed.filter(test => !NEEDS_CHECKOUT.has(test)), cwd: join(tree, "apps/chat"), env: { ...env, HOME: homedir() },
-    tree, repo, range, scope: ["apps/chat"], baseline, base: baseline?.sha ?? null };
+  const common = { cwd: join(tree, "apps/chat"), env: { ...env, HOME: homedir() }, tree, repo, scope: ["apps/chat"], baseline, base: baseline?.sha ?? null };
+  const run = named ? namedTestRun(common, named, "apps/chat", /^apps\/chat\/test\/.+\.test\.ts$/, sha)
+    : { ...common, name: `tests of the files changed in ${range}`, range,
+      tests: changedTests(repo, tree, "apps/chat", from, sha, ["server", "scripts", "test", "web/src"]).filter(test => test !== "test/server/fixture.test.ts") };
+  for (const test of run.tests.filter(test => NEEDS_CHECKOUT.has(test))) log(`${test} changed or reads a changed file and does not run in a release, because ${NEEDS_CHECKOUT.get(test)}; run it in the checkout`);
+  return { ...run, tests: run.tests.filter(test => !NEEDS_CHECKOUT.has(test)) };
 }
 
 /**
  * Runs the changed files' tests of the release `name`, which serves already, and records their reds in its test-reds.json and in
  * last.jsonl (`recordTestReds`). It fails no release: the last line says how many test files are red.
  */
-async function testsAfter(repo, home, name, before, sha) {
+async function testsAfter(repo, home, name, before, sha, named) {
   const tree = join(home, name);
   try {
-    const { base, ...tests } = changedTestRun(repo, home, tree, checkEnv(checkRoot()), before, sha);
+    const { base, redsFile = "test-reds.json", ...tests } = changedTestRun(repo, home, tree, checkEnv(checkRoot()), before, sha, named);
     const journal = join(process.env.APPS_CHAT_RELEASE_HOME ? home : join(homedir(), "work/apps-chat-release-tests"), "last.jsonl");
-    const reds = await recordTestReds({ ...tests, file: join(tree, "test-reds.json"), journal, sha, base });
+    const reds = await recordTestReds({ ...tests, file: join(tree, redsFile), journal, sha, base });
     log(liveLine(name, reds));
   } catch (error) {
     log(`${name} is live, and its tests did not run: ${error.message}`);
@@ -432,6 +444,12 @@ async function main() {
   const options = parseArgs(process.argv.slice(2));
   const home = process.env.APPS_CHAT_RELEASE_HOME ?? join(homedir(), ".local/share/sieun-pi-apps-chat");
   mkdirSync(home, { recursive: true });
+  if (options.tests) {
+    const live = liveRelease(home);
+    if (!live) throw new UsageError(`no release is live in ${home}`);
+    await testsAfter(options.repo, home, live, options.before, releaseCommit(options.repo, join(home, live)), options.tests);
+    return;
+  }
   const prebuilt = options.rollback && RELEASE_NAME.test(options.target) && existsSync(join(home, options.target, "release.json"));
   const sha = prebuilt ? releaseCommit(options.repo, join(home, options.target)) ?? options.target : git(options.repo, ["rev-parse", "--verify", "--quiet", `${options.target}^{commit}`]);
   if (!sha) throw new UsageError(`${options.target} is not a commit in ${options.repo}`);
