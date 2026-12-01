@@ -108,6 +108,8 @@ export interface KernelOptions {
   onExit?(reason: string): void;
   /** How long an aborted cell may take to stop before `execute` returns and leaves it running. */
   interruptGraceMs?: number;
+  /** An argv prefix the kernel runs under, such as pi-host's read-only fence for a test agent (`test-fence.ts`). */
+  wrap?: readonly string[];
 }
 
 /** Where a relayed kernel listens, and what the relay asks pi-host to reopen after a detach. */
@@ -223,7 +225,7 @@ function logTail(path: string): string {
 async function startRelay(options: KernelOptions, relay: RelayOptions): Promise<Socket> {
   mkdirSync(dirname(relay.socket), { recursive: true, mode: 0o700 });
   const log = openSync(relay.logPath, "a");
-  const argv = [options.python, RELAY_SCRIPT, "--socket", relay.socket, "--", options.python, "-m", "rlm.repl"];
+  const argv = [...options.wrap ?? [], options.python, RELAY_SCRIPT, "--socket", relay.socket, "--", options.python, "-m", "rlm.repl"];
   const viaSystemd = await hasSystemdRun();
   const [cmd, ...args] = viaSystemd ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${relay.unit}`, ...argv] : argv;
   const child = spawn(cmd!, args, { cwd: options.cwd, env: options.env, stdio: ["ignore", log, log], detached: true });
@@ -365,7 +367,8 @@ export class Kernel {
 
   /** A kernel on this process's own stdio, which ends with this process. */
   static spawn(options: KernelOptions): Kernel {
-    const proc = spawn(options.python, ["-m", "rlm.repl"], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] });
+    const [cmd, ...args] = [...options.wrap ?? [], options.python, "-m", "rlm.repl"];
+    const proc = spawn(cmd!, args, { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] });
     return new Kernel(options, processLink(proc), false);
   }
 

@@ -14,6 +14,39 @@ while [ -n "$rest" ]; do
     && ! grep -qF "# sieun-pi systemd-run shim." "$dir/systemd-run" 2>/dev/null && { real=$dir/systemd-run; break; }
 done
 [ -n "$real" ] || { echo "systemd-run: command not found" >&2; exit 127; }
+# A walk's test agent's kernel and bash tool carry PI_HOST_FENCE, the argv that keeps real checkouts read-only (test-fence.ts), one word a
+# line. A service unit starts from the user manager, outside that namespace, so its command runs under the same argv; a --scope unit runs
+# in the caller's namespace and keeps it. On us-metal02 `-p ReadOnlyPaths=` did not stop a user unit's write under ~/src (12-01).
+if [ -n "${PI_HOST_FENCE:-}" ]; then
+  at=0 i=0 skip="" scope=""
+  for a in "$@"; do
+    i=$((i + 1))
+    if [ -n "$skip" ]; then skip=""; continue; fi
+    case $a in
+      --) at=$((i + 1)); break ;;
+      --scope) scope=1 ;;
+      --host|--machine|--unit|--property|--description|--slice|--expand-environment|--service-type|--uid|--gid|--nice|--working-directory|\
+      --root-directory|--setenv|--json|--job-mode|--background|--path-property|--socket-property|--on-active|--on-boot|--on-startup|\
+      --on-unit-active|--on-unit-inactive|--on-calendar|--timer-property|-[HMupE]) skip=1 ;;
+      -*) ;;
+      *) at=$i; break ;;
+    esac
+  done
+  if [ "$at" -gt 0 ] && [ "$at" -le $# ] && [ -z "$scope" ]; then
+    n=$# i=0 ifs=$IFS
+    set -f
+    IFS='
+'
+    for a in "$@"; do
+      i=$((i + 1))
+      [ "$i" -eq "$at" ] && set -- "$@" $PI_HOST_FENCE
+      set -- "$@" "$a"
+    done
+    IFS=$ifs
+    set +f
+    shift "$n"
+  fi
+fi
 # LC_PRIME_JOB (<thread id>:<job>/<job>/<conversation>, owner-tag.ts) names the job that started the unit, and pi-host stops the unit when
 # that job finishes (thread-units.ts). A unit that must run on after its job finished is started with UNIT_OUTLIVES_JOB=<why> in the
 # command's environment; it then stops when the job is removed or the job above it ends.

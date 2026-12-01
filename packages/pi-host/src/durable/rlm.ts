@@ -70,6 +70,7 @@ import { jobDefaults } from "./models.ts";
 import { refineModule } from "./refine.ts";
 import { stablePath } from "./release-path.ts";
 import { ownerTag } from "./owner-tag.ts";
+import { fenceArgv, fenceEnv, testFence } from "./test-fence.ts";
 import { track } from "../loop-stall.ts";
 import { hostApi } from "../api.ts";
 import type { Scheduler } from "../scheduler.ts";
@@ -440,6 +441,8 @@ export class DurableRlm {
     const sep = process.platform === "win32" ? ";" : ":";
     const env = baseEnv();
     const agent = await threadAgent(slot.thread.harness(), context);
+    // A test agent's kernel, and every bash() child of it, runs with the real checkouts read-only (`test-fence.ts`).
+    const fence = testFence(agent);
     Object.assign(env, {
       PYTHONPATH: [...[RUNTIME_SRC, ...skills.map(s => s.src)].map(stablePath), env.PYTHONPATH].filter(Boolean).join(sep),
       PYTHONUNBUFFERED: "1",
@@ -447,6 +450,7 @@ export class DurableRlm {
       RLM_SESSION_DIR: slot.artifactDir,
       RLM_HARNESS_STATE_DIR: conversationHarnessDir(slot.thread, slot.conversation, agent),
       ...(agent?.test ? { RLM_GLOBAL_HARNESS_STATE_DIR: testGlobalHarnessDir(agent, getGlobalHarnessStateDir(this.options.agentDir)) } : {}),
+      ...(fence ? fenceEnv(fence) : {}),
       RLM_DEPTH: String(depth),
       RLM_MAX_DEPTH: String(this.maxDepth),
       PI_CODING_AGENT_DIR: this.options.agentDir,
@@ -469,7 +473,7 @@ export class DurableRlm {
       this.log(`${slot.session}: kernel start slow: ${line}`);
     };
     kernel = await Kernel.relay({
-      python, cwd, env, stderrLogPath: join(slot.artifactDir, "kernel-stderr.log"),
+      python, cwd, env, ...(fence ? { wrap: fenceArgv(fence) } : {}), stderrLogPath: join(slot.artifactDir, "kernel-stderr.log"),
       onHostRequest: request => track(request.type, harnessSessionOf(slot.thread.id, slot.conversation), () => this.hostRequest(slot, request)),
       onDisplay: data => this.onBashActivity(slot, data[BASH_ACTIVITY]),
       interruptGraceMs: Number(process.env.PI_RLM_INTERRUPT_GRACE_MS ?? 3000),

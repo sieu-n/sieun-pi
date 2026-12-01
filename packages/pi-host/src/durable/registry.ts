@@ -13,6 +13,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { Preamble } from "./open.ts";
 import { ownerTag } from "./owner-tag.ts";
+import { FencedEnv, fenceEnv, type Fence } from "./test-fence.ts";
 import { primeChat, type ChatThread, type PrimeChat } from "./prime-chat.ts";
 import { primePrompt, type PrimePromptOptions } from "./prime-prompt.ts";
 import { roomTools } from "./room-tools.ts";
@@ -65,11 +66,18 @@ export function threadRegistry(prompt?: PrimePromptOptions, chat?: { chat: Prime
 /**
  * The environment a conversation's tools run in: the host's machine, in the conversation's cwd or else the thread's cwd at that call, with the
  * thread's owner tag. On 11-20 the unit blind-replies-run4, which an agent factory thread started from its `bash` tool, named no owner,
- * because only the thread's kernel had the tag.
+ * because only the thread's kernel had the tag. A test agent's thread gets its read-only fence (`test-fence.ts`).
  */
-export const threadEnv = (threadId: string, defaultCwd: () => string, jobs?: (conversation: number) => Promise<readonly number[]>) =>
-  async (target: { cwd?: string; conversationId?: number }) => new NodeExecutionEnv({
-    cwd: target.cwd ?? defaultCwd(),
-    // With the conversation's job tag (`owner-tag.ts`), so a unit a job's `bash` tool starts stops with the job, as its kernel's do.
-    shellEnv: ownerTag(threadId, process.env.PATH ?? "", delimiter, undefined, target.conversationId === undefined ? [] : await jobs?.(target.conversationId) ?? []),
-  });
+export const threadEnv = (threadId: string, defaultCwd: () => string, jobs?: (conversation: number) => Promise<readonly number[]>, fence?: () => Promise<Fence | undefined>) =>
+  async (target: { cwd?: string; conversationId?: number }) => {
+    const fenced = await fence?.();
+    const options = {
+      cwd: target.cwd ?? defaultCwd(),
+      // With the conversation's job tag (`owner-tag.ts`), so a unit a job's `bash` tool starts stops with the job, as its kernel's do.
+      shellEnv: {
+        ...ownerTag(threadId, process.env.PATH ?? "", delimiter, undefined, target.conversationId === undefined ? [] : await jobs?.(target.conversationId) ?? []),
+        ...(fenced ? fenceEnv(fenced) : {}),
+      },
+    };
+    return fenced ? new FencedEnv(options, fenced) : new NodeExecutionEnv(options);
+  };

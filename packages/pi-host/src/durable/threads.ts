@@ -46,6 +46,7 @@ import { loopSlices, rlmChildName, testReach, type DurableRlm, type PiRootView, 
 import type { DurableRules } from "./rules.ts";
 import type { PoolLabels } from "./pool-labels.ts";
 import { AGENT_REF_DOC, applyAgentRole, parseAgentRef, threadAgent } from "./agent-profile.ts";
+import { testFence } from "./test-fence.ts";
 import { InputDropped, jobChain, RlmChildDoc } from "./children.ts";
 import { commExtension, noteHanded, noteHeard, RoomEditsDoc, type CommHost, type CommSubmit } from "./comm.ts";
 import { drainGate } from "./drain-gate.ts";
@@ -631,7 +632,7 @@ export class DurableThreads {
             jobs.catch(() => chains.delete(conversation));
           }
           return jobs ?? Promise.resolve([]);
-        }),
+        }, async () => testFence(openHarness && await threadAgent(openHarness, context))),
         ...(this.options.settings === undefined ? {} : { settings: this.options.settings(id) }),
         onWake: next => {
           wake = next;
