@@ -24,7 +24,7 @@ import { readLatest, writeJsonLater } from "../disk.ts";
 import type { Kept } from "../kept-json.ts";
 import {
   completeCallMs, HostAway, threadPageOf, type CompleteAnswer, type CompleteRequest, type CreateOptions, type DurableEvent, type DurableThread, type EntriesQuery, type EntryRecord, type Host, type Ping,
-  type SubmissionRecord, type Submitted, type SubmitInput, type ThreadPage, type Ticket, type TreeNode,
+  type JobModel, type SubmissionRecord, type Submitted, type SubmitInput, type ThreadPage, type Ticket, type TreeNode,
 } from "./types.ts";
 
 /** The same answer limit PiHost gives a pi-host command. */
@@ -591,6 +591,9 @@ export class RelayHost implements Host {
   }
   async set(thread: string, patch: { name?: string; model?: string; thinkingLevel?: string; archived?: boolean; cwd?: string }): Promise<DurableThread> {
     return ((await this.call("durable_set", { thread, ...patch })) as { thread: DurableThread }).thread;
+  }
+  async setJob(thread: string, conversation: number, patch: { model?: string; thinkingLevel?: string }): Promise<JobModel> {
+    return ((await this.call("durable_job_set", { thread, conversation, ...patch })) as { job: JobModel }).job;
   }
   /** Runs a wake's shell check on the box, tagged with the `session` (a thread id) whose wake it is. */
   async check(command: string, timeoutMs: number, session?: string): Promise<BoxCheck> {

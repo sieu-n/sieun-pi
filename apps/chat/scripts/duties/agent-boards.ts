@@ -20,7 +20,7 @@
  *    which counts by the same rule as the check-in (server/check-in-job.ts `checkInPrecheck`): a step is moved while its own job is at
  *    work, a subagent of it works or it sleeps on a board.wake, and held while an open For you todo links it or it waits on the owner's
  *    go. On 11-24, by that rule, 7 of 44 open steps had neither a live owner nor an open For you todo (~/work/duty-and-nudge/part3-lazy.md).
- * 3. Duties the duty system did not keep (duty-health.ts `dutiesNotKept`): a helper that failed, or a duty job at work over a day.
+ * 3. Duties the duty system did not keep (duty-health.ts `dutiesNotKept`): a helper that failed, or a run its job left unanswered when the next was due.
  * 4. Lights that turned red again (duty-health.ts `redAgain`), settled by the sorted-returns file (RETURNS_FILE, default
  *    ~/work/agent-duties/returns.json, `--returns <file>`).
  * 5. Past problems a helper would still miss (duty-health.ts `blindChecks`), from the past-problems file (PAST_FILE, default
@@ -601,7 +601,7 @@ if (isMain(import.meta.url)) {
     if (strayPast.length) throw new Error(`${pastFile} names ${strayPast.map(problem => `"${problem.agent}" (${problem.id})`).join(", ")}, which is no agent: use an id or name from GET /api/agents`);
     const blind = blindChecks(await Promise.all(past.map(async problem => ({ ...problem, replayed: await replay(problem.replay, dirname(pastFile)) }))), agents);
     const again = redAgain(reads, readReturns(returnsFile), now);
-    const kept = dutiesNotKept(reads, new Map((await get<{ id: string; status: string }[]>(server, "/api/jobs")).map(job => [job.id, job.status])), now);
+    const kept = dutiesNotKept(reads, now);
     const colors = dutyColors(reads);
     const homes = agentHomes(await homeReads({ server, agents, now }));
     const stateFile = process.env.STATE_FILE;

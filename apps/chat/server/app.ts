@@ -1698,10 +1698,20 @@ export class App {
     // pi-host archives only a root thread, so the archive of a job inside a thread is the chat server's own flag.
     const jobArchive = conversation !== 1 && patch.archived !== undefined;
     if (jobArchive) this.threads.setJobArchived(thread, conversation, patch.archived!);
+    // A job's model goes to that job conversation alone (`host.setJob`), never to the thread: on 12-01 at 05:59 KST 43 PATCHes of
+    // agent factory's jobs went to `set` and moved its work thread off the Fable 5.2 the owner had set, while each job kept Fable (p483).
+    const jobModel = conversation !== 1 && (patch.model !== undefined || patch.thinkingLevel !== undefined);
+    if (jobModel) {
+      if (patch.model !== undefined && !MODELS.models.some(m => `${m.provider}/${m.id}` === patch.model)) throw new Error(`A job runs only a model this chat offers, and ${patch.model} is not one.`);
+      await this.host.setJob(thread, conversation, {
+        ...(patch.model !== undefined ? { model: patch.model } : {}), ...(patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel } : {}),
+      }).catch(error => { throw new Error(`A job's model did not change: ${error instanceof Error ? error.message : String(error)}`); });
+      void this.threads.refresh().catch(() => undefined);
+    }
     const set = {
       ...(patch.name !== undefined ? { name: patch.name } : {}), ...(patch.archived !== undefined && !jobArchive ? { archived: patch.archived } : {}),
       ...(patch.cwd !== undefined ? { cwd: projectCwd(this.config, patch.cwd) } : {}),
-      ...(patch.model !== undefined ? { model: patch.model } : {}), ...(patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel } : {}),
+      ...(patch.model !== undefined && !jobModel ? { model: patch.model } : {}), ...(patch.thinkingLevel !== undefined && !jobModel ? { thinkingLevel: patch.thinkingLevel } : {}),
     };
     const known = patch.model === undefined || MODELS.models.some(m => `${m.provider}/${m.id}` === patch.model);
     if (!Object.keys(set).length) void this.threads.poll();

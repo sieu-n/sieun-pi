@@ -536,31 +536,34 @@ test("a light that turned red again twice after a green run is a returning probl
   assert.deepEqual([redAgain([], undefined, NOW).light.value, redAgain([], undefined, NOW).light.color], ["not measured", "amber"]);
 });
 
-test("a helper that failed in the newest run and a duty job still working a day after its start are duties the duty system did not keep", () => {
+test("a helper that failed in the newest run and a run its job left unanswered when the next was due are duties the duty system did not keep, whatever the job's status", () => {
   const at = NOW - HOUR;
   const JOB = { id: "j-long", name: "Vendor bills duty 261122-090000" };
   const out = dutiesNotKept([{
     agent: { id: "ag_devops-guy", name: "devops guy" },
     duties: [
-      { ...duty("d1", "CI", 0), runs: [ran(at, { error: "exit 1: TypeError: fetch failed", job: { id: "j1", name: "CI duty" } }), ran(at - DAY, { lights: [lit("red checks", "green")] })] },
+      { ...duty("d1", "CI", 0), runs: [ran(at, { error: "exit 1: TypeError: fetch failed", job: { id: "j1", name: "CI duty", submission: 11, reported: true } }), ran(at - DAY, { lights: [lit("red checks", "green")] })] },
       // The helper failed a day ago and works again.
       { ...duty("d2", "Deploys", 0), runs: [ran(at, { lights: [lit("failed deploys", "green")] }), ran(at - DAY, { error: "exit 2" })] },
-      // devops guy's d17 from 11-25: one job, and two later runs that only sent it their lights.
-      { ...duty("d17", "Vendor bills", 0), runs: [ran(at, { job: JOB, sent: true }), ran(at - 20 * HOUR, { job: JOB, sent: true }), ran(at - 26 * HOUR, { job: JOB })] },
-      // The same job id on a run under a day ago, a job that ended, and a job that sleeps on a wake.
-      { ...duty("d18", "Fresh", 0), runs: [ran(at, { job: { id: "j-fresh", name: "Fresh duty" } })] },
-      { ...duty("d19", "Ended", 0), runs: [ran(at, { job: { id: "j-ended", name: "Ended duty" }, sent: true }), ran(at - 30 * HOUR, { job: { id: "j-ended", name: "Ended duty" } })] },
-      { ...duty("d20", "Asleep", 0), runs: [ran(at - 30 * HOUR, { job: { id: "j-asleep", name: "Asleep duty" } })] },
+      // devops guy's d17 from 11-25: one job that never answered, and two later runs that only sent it their lights.
+      { ...duty("d17", "Vendor bills", 0), runs: [ran(at, { job: JOB, sent: true }), ran(at - 20 * HOUR, { job: JOB, sent: true }), ran(at - 26 * HOUR, { job: { ...JOB, submission: 11 } })] },
+      // A job that answered its run and later took lights, a run whose next is not due yet, and agent factory's d1 job of 11-30, which
+      // read sleeping on a Fable slot 25 h after its run and was due again (p483).
+      { ...duty("d18", "Answered", 0), runs: [ran(at, { job: { id: "j-done", name: "Answered duty" }, sent: true }), ran(at - 30 * HOUR, { job: { id: "j-done", name: "Answered duty", submission: 11, reported: true } })] },
+      { ...duty("d19", "Fresh", 0), nextAt: NOW + HOUR, runs: [ran(at, { job: { id: "j-fresh", name: "Fresh duty", submission: 11 } })] },
+      { ...duty("d20", "Asleep", 0), nextAt: NOW - HOUR, runs: [ran(at - 25 * HOUR, { job: { id: "j-asleep", name: "Asleep duty", submission: 11 } })] },
       { ...duty("d21", "Paused", 0, true), runs: [ran(at, { error: "exit 1" })] },
       duty("d22", "Never ran", 0),
     ],
-  }], new Map([["j1", "working"], [JOB.id, "working"], ["j-fresh", "working"], ["j-ended", "idle"], ["j-asleep", "sleeping"]]), NOW);
-  assert.deepEqual(out.counts, { helpers_failed: 1, duty_jobs_working_over_a_day: 1, duties_with_a_run: 6 });
-  assert.deepEqual(out.light, { label: "duties with a failed helper or a job at work over a day", value: 2, target: "at most 0", color: "red" });
-  assert.deepEqual(out.flagged.map(flag => [flag.kind, flag.sig, flag.item]), [["helper_failed", "ag_devops-guy/d1/helper", undefined], ["job_working_over_a_day", "ag_devops-guy/d17/job/j-long", undefined]], "no agent goes off the pattern for them");
+  }], NOW);
+  assert.deepEqual(out.counts, { helpers_failed: 1, duty_runs_unanswered: 2, duties_with_a_run: 6 });
+  assert.deepEqual(out.light, { label: "duties with a failed helper or a run its job left unanswered", value: 3, target: "at most 0", color: "red" });
+  assert.deepEqual(out.flagged.map(flag => [flag.kind, flag.sig, flag.item]), [
+    ["helper_failed", "ag_devops-guy/d1/helper", undefined], ["run_unanswered", "ag_devops-guy/d17/job/j-long", undefined], ["run_unanswered", "ag_devops-guy/d20/job/j-asleep", undefined],
+  ], "no agent goes off the pattern for them");
   assert.match(out.flagged[0]!.excerpt, /devops guy d1 "CI": its helper failed in the run of 11-24 08:00 KST: exit 1: TypeError: fetch failed/);
-  assert.match(out.flagged[1]!.excerpt, /devops guy d17 "Vendor bills": its job Vendor bills duty 261122-090000 still reads working, 27 h after the run of 11-23 06:00 KST started it/);
-  assert.deepEqual([dutiesNotKept([], new Map(), NOW).light.value, dutiesNotKept([], new Map(), NOW).light.color], ["not measured", "amber"]);
+  assert.match(out.flagged[1]!.excerpt, /devops guy d17 "Vendor bills": its job Vendor bills duty 261122-090000 has not answered the run of 11-23 06:00 KST, 27 h ago, and the next run is due/);
+  assert.deepEqual([dutiesNotKept([], NOW).light.value, dutiesNotKept([], NOW).light.color], ["not measured", "amber"]);
 });
 
 test("each agent's red and amber duties are listed in one item, red first, with how long each has shown that colour", () => {

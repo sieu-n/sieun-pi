@@ -26,8 +26,9 @@ const FIRST_INPUT_SCAN = 20;
 export const isAgentId = (id: string): boolean => id.startsWith("ag_");
 
 /**
- * The model and thinking level a thread made for an agent runs on, its comm threads and duty jobs: the work thread's own, so an agent the
- * owner put on another model, such as a Fable 5.2 advisor, answers and judges on it too; Opus 5.5 at high thinking (c31) when the row is unknown.
+ * The model and thinking level an agent's comm threads run on: the work thread's own, so an agent the owner put on another model, such as a
+ * Fable 5.2 advisor, answers on it too; Opus 5.5 at high thinking (c31) when the row is unknown. Its duty and check-in jobs name no model and
+ * run the host's job default (pi-host models.ts `jobDefaults`, p483).
  */
 export const threadModel = (work: DurableThread | undefined): { model: string; thinkingLevel: string } =>
   work?.provider && work.modelId ? { model: `${work.provider}/${work.modelId}`, thinkingLevel: work.thinkingLevel || DEFAULT_THINKING } : { model: DEFAULT_MODEL, thinkingLevel: DEFAULT_THINKING };

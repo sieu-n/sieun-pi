@@ -7,7 +7,7 @@ import { connect, type Socket } from "node:net";
 import type { IndexRead } from "../../../../packages/pi-host/src/durable/index-db.ts";
 import {
   completeCallMs, threadPageOf, type CompleteAnswer, type CompleteRequest, type CreateOptions, type DurableEvent, type DurableThread, type EntriesQuery, type EntryRecord, type Host, type SubmissionRecord,
-  type Submitted, type SubmitInput, type ThreadPage, type Ticket, type TreeNode,
+  type JobModel, type Submitted, type SubmitInput, type ThreadPage, type Ticket, type TreeNode,
 } from "./types.ts";
 
 type Pending = { resolve: (data: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
@@ -226,6 +226,9 @@ export class PiHost implements Host {
   }
   async set(thread: string, patch: { name?: string; model?: string; thinkingLevel?: string; archived?: boolean; cwd?: string }): Promise<DurableThread> {
     return ((await this.call("durable_set", { thread, ...patch })) as { thread: DurableThread }).thread;
+  }
+  async setJob(thread: string, conversation: number, patch: { model?: string; thinkingLevel?: string }): Promise<JobModel> {
+    return ((await this.call("durable_job_set", { thread, conversation, ...patch })) as { job: JobModel }).job;
   }
   async ping(): Promise<{ ok: true; version: string } | { ok: false; error: string }> {
     try {

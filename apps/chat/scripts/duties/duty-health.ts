@@ -6,7 +6,7 @@
  *
  * 1. `blindChecks`: real past problems (the past-problems file) that the owning agent's helper would still miss, each proved by a replay.
  * 2. `redAgain`: lights that turned red again after a green run, 2 or more times in 14 days.
- * 3. `dutiesNotKept`: duties the duty system did not keep, with a helper that failed in the newest run or a job still at work a day after its start.
+ * 3. `dutiesNotKept`: duties the duty system did not keep, with a helper that failed in the newest run or a run its job left unanswered when the next was due.
  * 4. `dutyColors`: per agent, the duties whose newest run shows red or amber, a list with no light of its own.
  *
  * Each reading is a number with its items, which d7's job reads. No code acts on one.
@@ -197,14 +197,15 @@ export function redAgain(reads: readonly AgentDuties[], sorted: SortedReturns = 
 /**
  * Reading 3, duties the duty system did not keep, per duty that is not paused and has a run:
  * - helper_failed: the helper of its newest run failed, so the card shows no number and the job got the error alone.
- * - job_working_over_a_day: the job its newest run names still reads working in `jobs` (GET /api/jobs, job id to status) over a day after
- *   the run that started it, so every run since only sent it lights.
+ * - run_unanswered: the newest run that started a job has no answer from it (its job is not `reported`), and the next run is due: a later
+ *   run came, or `nextAt` passed. The job's status does not matter. Until 12-01 this counted only a job that read working over a day, and 15
+ *   of 16 Fable duty jobs that had left a run unanswered for 22 to 26 h read sleeping, so the light stayed green (p483).
  * They are agent factory's to fix in the shared duty code or text, and put no agent off the pattern.
  */
-export function dutiesNotKept(reads: readonly AgentDuties[], jobs: ReadonlyMap<string, string>, now = Date.now()): Reading {
+export function dutiesNotKept(reads: readonly AgentDuties[], now = Date.now()): Reading {
   const flagged: Flag[] = [];
   let failed = 0;
-  let long = 0;
+  let unanswered = 0;
   let duties = 0;
   for (const { agent, duties: rows } of reads) {
     for (const row of rows) {
@@ -216,17 +217,17 @@ export function dutiesNotKept(reads: readonly AgentDuties[], jobs: ReadonlyMap<s
         failed += 1;
         flagged.push({ kind: "helper_failed", sig: `${agent.id}/${row.duty.id}/helper`, excerpt: `${about}: its helper failed in the run of ${kst(newest.at)} KST: ${squash(newest.error).slice(0, 200)}` });
       }
-      const job = newest.job;
-      const started = job && row.runs.filter(run => run.job?.id === job.id).at(-1)!.at;
-      if (job && started !== undefined && jobs.get(job.id) === "working" && now - started > DAY_MS) {
-        long += 1;
-        flagged.push({ kind: "job_working_over_a_day", sig: `${agent.id}/${row.duty.id}/job/${job.id}`, excerpt: `${about}: its job ${job.name} still reads working, ${Math.round((now - started) / 3_600_000)} h after the run of ${kst(started)} KST started it` });
+      const start = row.runs.find(run => run.job && !run.sent);
+      const due = start && (start !== newest || (row.nextAt !== null && row.nextAt <= now));
+      if (start?.job && due && !start.job.reported) {
+        unanswered += 1;
+        flagged.push({ kind: "run_unanswered", sig: `${agent.id}/${row.duty.id}/job/${start.job.id}`, excerpt: `${about}: its job ${start.job.name} has not answered the run of ${kst(start.at)} KST, ${Math.round((now - start.at) / 3_600_000)} h ago, and the next run is due` });
       }
     }
   }
   return {
-    light: light("duties with a failed helper or a job at work over a day", failed + long, "<=", 0, "", duties),
-    counts: { helpers_failed: failed, duty_jobs_working_over_a_day: long, duties_with_a_run: duties },
+    light: light("duties with a failed helper or a run its job left unanswered", failed + unanswered, "<=", 0, "", duties),
+    counts: { helpers_failed: failed, duty_runs_unanswered: unanswered, duties_with_a_run: duties },
     flagged,
   };
 }

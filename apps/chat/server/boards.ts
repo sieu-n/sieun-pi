@@ -19,7 +19,7 @@ import { cardRow, type DutyCardRow } from "../web/src/lib/api/shared/duty-card.t
 import { clearHelper, dutyBrief, dutyJobName, helperRun, isDutyJobName, lightsMessage, runStamp, type HelperLaunch } from "./duty-run.ts";
 import { fromOldFile, type OldDuty, type OldRun } from "./duty-convert.ts";
 import type { ChatAgent } from "../web/src/lib/api/shared/types.ts";
-import { threadModel, type Agents } from "./agents.ts";
+import type { Agents } from "./agents.ts";
 import { BOARD_PUSH_EVERY_MS, hostFolder, liveAppDir } from "./common-duties.ts";
 import { checkInDetail, checkInIdle, checkInJobBrief, checkInLights, checkInJobName, checkInPrecheck, checkInPrompt, datedName, planEveryMs, planHasOpenStep } from "./check-in-job.ts";
 import { isHostAway, type DurableThread, type Host } from "./host/types.ts";
@@ -1021,8 +1021,8 @@ export class Boards {
     let job = start.job;
     try {
       if (!job) {
-        // The job runs on its chat's model, so a Fable advisor's sweep judges on Fable and every Opus agent's duty stays on Opus.
-        const made = await this.threads.create({ name: start.name, ...threadModel(this.threads.thread(this.threadOf(chat))), ...(start.cwd ? { cwd: start.cwd } : {}) }, made => {
+        // It names no model, so it runs the host's job default (pi-host models.ts `jobDefaults`), whatever its agent's work thread runs (p483).
+        const made = await this.threads.create({ name: start.name, ...(start.cwd ? { cwd: start.cwd } : {}) }, made => {
           this.store.state.threads[made.id] = { kind: "job", parent: chat };
           this.store.saveState([made.id]);
           this.agents.alias(made.id, chat);
@@ -1255,7 +1255,8 @@ export class Boards {
     let submitted: { submission: number };
     try {
       if (!job) {
-        job = await this.threads.create({ name, ...threadModel(work), ...(work?.cwd ? { cwd: work.cwd } : {}) }, made => {
+        // On the host's job default, as a duty job (`startDutyJob`).
+        job = await this.threads.create({ name, ...(work?.cwd ? { cwd: work.cwd } : {}) }, made => {
           this.store.state.threads[made.id] = { kind: "job", parent: chat };
           this.store.saveState([made.id]);
           this.agents.alias(made.id, chat);

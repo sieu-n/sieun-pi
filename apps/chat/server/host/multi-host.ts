@@ -17,7 +17,7 @@ import { readJson } from "../store.ts";
 import { join } from "node:path";
 import { RelayHost, type LinkState } from "./relay-host.ts";
 import type {
-  CompleteAnswer, CompleteRequest, CreateOptions, DurableEvent, DurableThread, EntriesQuery, EntryRecord, Host, Ping, SubmissionRecord, Submitted, SubmitInput, Ticket, TreeNode,
+  CompleteAnswer, CompleteRequest, CreateOptions, DurableEvent, DurableThread, EntriesQuery, EntryRecord, Host, JobModel, Ping, SubmissionRecord, Submitted, SubmitInput, Ticket, TreeNode,
 } from "./types.ts";
 
 /** The routes' file, which also names their rows in chat.sqlite (kept-json.ts HOST_ROUTES_KIND). */
@@ -266,6 +266,10 @@ export class MultiHost implements Host {
   async set(thread: string, patch: { name?: string; model?: string; thinkingLevel?: string; archived?: boolean; cwd?: string }): Promise<DurableThread> {
     const box = this.boxOf(thread);
     return { ...(await this.boxes.get(box)!.host.set(thread, patch)), box };
+  }
+
+  setJob(thread: string, conversation: number, patch: { model?: string; thinkingLevel?: string }): Promise<JobModel> {
+    return this.boxes.get(this.boxOf(thread))!.host.setJob(thread, conversation, patch);
   }
 
   async ping(): Promise<Ping> {

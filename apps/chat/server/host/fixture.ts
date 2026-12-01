@@ -21,7 +21,7 @@ import { listingCheck } from "../about-listing.ts";
 import { DEFAULT_MODEL } from "../config.ts";
 import type { IndexRead } from "../../../../packages/pi-host/src/durable/index-db.ts";
 import type { EntryRow } from "../search-engine.ts";
-import type { ContentBlock, CreateOptions, DurableEvent, DurableThread, EntryRecord, Host, Message, SubmissionRecord, Submitted, SubmitInput, Ticket, TreeNode } from "./types.ts";
+import type { ContentBlock, CreateOptions, DurableEvent, DurableThread, EntryRecord, Host, JobModel, Message, SubmissionRecord, Submitted, SubmitInput, Ticket, TreeNode } from "./types.ts";
 import type { UsageRange, UsageSums, UsageTotal } from "../usage-store.ts";
 
 interface FakeThread {
@@ -500,6 +500,13 @@ export class FixtureHost implements Host, UsageSums {
     }
     thread.row.updatedAt = this.now();
     return { ...thread.row };
+  }
+
+  async setJob(id: string, conversation: number, patch: { model?: string; thinkingLevel?: string }): Promise<JobModel> {
+    const node = this.get(id).nodes.find(n => n.id === conversation);
+    if (!node || conversation === 1) throw new Error(`thread ${id} has no job conversation ${conversation}`);
+    if (patch.model) node.model = patch.model;
+    return { model: node.model, thinkingLevel: patch.thinkingLevel ?? null };
   }
 
   async ping(): Promise<{ ok: true; version: string }> {

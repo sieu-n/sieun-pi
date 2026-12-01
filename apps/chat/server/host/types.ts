@@ -97,6 +97,8 @@ export interface SubmitInput {
 export const isBusy = (error: unknown): boolean => error instanceof Error && /\bConversation \d+ is busy\b/.test(error.message);
 
 /** `thread` is the new thread's uuid: a create sent again with it answers the thread the first one made instead of making another. */
+/** A job conversation's model, as `provider/id`, and thinking level after `setJob`. */
+export interface JobModel { model: string | null; thinkingLevel: string | null }
 export interface CreateOptions { thread?: string; name?: string; model?: string; thinkingLevel?: string; cwd?: string; box?: string }
 
 export type Ping = ({ ok: true; version: string } | { ok: false; error: string }) & { boxes?: Record<string, { ok: true; version: string } | { ok: false; error: string }> };
@@ -165,6 +167,8 @@ export interface Host {
   docPut(thread: string, name: string, value: unknown, opts?: { newerOnly?: boolean }): Promise<void>;
   /** `cwd` moves the thread: pi-host runs its next request's tools, prompt and kernels there. */
   set(thread: string, patch: { name?: string; model?: string; thinkingLevel?: string; archived?: boolean; cwd?: string }): Promise<DurableThread>;
+  /** Sets one job conversation's model or thinking level from its next request on; the thread's root and other jobs keep theirs. */
+  setJob(thread: string, conversation: number, patch: { model?: string; thinkingLevel?: string }): Promise<JobModel>;
   /** True while the host answers; a host over several boxes adds each box's answer. */
   ping(): Promise<Ping>;
   close(): Promise<void>;
