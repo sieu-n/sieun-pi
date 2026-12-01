@@ -54,6 +54,7 @@ import type { ForwardedPost } from "../web/src/lib/api/types.ts";
 import { Rooms, type SpeakAnswer } from "./rooms.ts";
 import { movedNote, movedPosts, readMoved } from "./moved.ts";
 import { applyPrefs, withPrefs } from "./sidebar-prefs.ts";
+import { noSidebarChange, sidebarRows } from "../web/src/lib/api/shared/sidebar-rows.ts";
 import { parseLayout } from "../web/src/lib/api/shared/sidebar-layout.ts";
 import { answerTag } from "../web/src/lib/api/shared/answer-tag.ts";
 import { eventMark, type EventsSent } from "../web/src/lib/api/shared/event-marks.ts";
@@ -126,7 +127,13 @@ const OWN_RELAY_WAIT_MS = 30_000;
 
 /** `watching` maps each conversation a page watches to the thread conversations that watch holds open. */
 /** `boards` is the `boardKey` of each board the page holds, as its socket's `boards=` named it and each board event since left it. */
-type Client = { socket: WebSocket; watching: Map<ConversationId, ConversationId[]>; req: IncomingMessage | undefined; boards: Map<string, string> };
+type Client = {
+  socket: WebSocket; watching: Map<ConversationId, ConversationId[]>; req: IncomingMessage | undefined; boards: Map<string, string>;
+  /** The socket asked for a sidebar change as its rows (`/api/live?sidebar=rows`). A page loaded before 11-30 reads only whole sidebars. */
+  rows: boolean;
+  /** Its hello went, so it holds the sidebar every page holds (`App.sidebarNow`). */
+  greeted?: true;
+};
 
 /**
  * Runs a GET route for a page over its live socket (`LiveCommand` read), as http.ts answers it over HTTP; http.ts `serve` sets it. A
@@ -192,7 +199,10 @@ export class App {
   private sidebarTimer?: NodeJS.Timeout;
   /** Stops About's reads of each relay box on its link up and each hour (about.ts `watchAbout`). */
   private aboutStop?: () => void;
-  private lastSidebar = "";
+  /** The sidebar every page holds since its hello: the one the last hello or sidebar event left it with (`sidebarNow`). */
+  private sidebarHeld?: Sidebar;
+  /** How many sidebars were asked for to send, and which of them read the For you count the held one carries. */
+  private readonly sidebarAsks = { count: 0, held: 0 };
   /** Each DM room's summary as last sent, so a room event goes out only when its row changed. */
   private roomCache = new Map<string, string>();
   /** The `ensureComms` pass going now, and the one queued behind it, so passes run one at a time. */
@@ -881,13 +891,41 @@ export class App {
   private sidebarSoon(): void {
     this.sidebarTimer ??= setTimeout(() => {
       this.sidebarTimer = undefined;
-      void this.sidebar().then(sidebar => {
-        const json = JSON.stringify(sidebar);
-        if (json === this.lastSidebar) return;
-        this.lastSidebar = json;
-        this.broadcast({ type: "sidebar", sidebar });
-      });
+      const ask = ++this.sidebarAsks.count;
+      void this.sidebar().then(sidebar => this.sidebarNow(sidebar, ask));
     }, 150);
+  }
+
+  /**
+   * Makes a sidebar just built the one every page holds. A page whose hello went gets what changed since the one before: its rows to a
+   * socket that asked for rows, and the whole sidebar to any other, and to every socket when rows can not say the change (`sidebarRows`).
+   * An equal sidebar sends nothing. A socket still waiting for its hello gets nothing here, since its hello carries the sidebar as it is then.
+   * Sidebars come here in the order their rows were built (`sidebar`), a hello's among them, so each page holds the one a change follows.
+   * A sidebar's For you count is read before its rows, so one asked for earlier than the held one (`ask`) may carry an older count and
+   * keeps the held one's. Answers the sidebar as the pages hold it, which a hello carries.
+   * On 11-30 a status flip of one row sent every page the whole sidebar: 35 events of 18 KB, 640 KB, in one minute on live :5184, and
+   * the rows that changed came to 0.6 to 2.3 KB an event (~/work/p466-mac-memory/sidebar-rows/measure.md).
+   */
+  private sidebarNow(built: Sidebar, ask: number): Sidebar {
+    const held = this.sidebarHeld;
+    const sidebar = held && ask < this.sidebarAsks.held ? { ...built, forYou: held.forYou } : built;
+    this.sidebarAsks.held = Math.max(ask, this.sidebarAsks.held);
+    const change = held ? sidebarRows(held, sidebar) : null;
+    if (held && change && noSidebarChange(change)) return held;
+    this.sidebarHeld = sidebar;
+    if (!held) return sidebar;
+    const whole: LiveEvent = { type: "sidebar", sidebar };
+    const rows: LiveEvent | undefined = change ? { type: "sidebar_rows", ...change } : undefined;
+    this.counted((rows ?? whole).type);
+    const rowsJson = rows && JSON.stringify(rows);
+    let wholeJson: string | undefined;
+    for (const client of this.clients) {
+      if (!client.greeted || client.socket.readyState !== WebSocket.OPEN) continue;
+      client.socket.send(rowsJson && client.rows ? rowsJson : (wholeJson ??= JSON.stringify(whole)));
+    }
+    // What a page that asked for rows got; the whole sidebar when the change has no rows form.
+    this.toEveryPage.sent((rows ?? whole).type, (rowsJson ?? (wholeJson ??= JSON.stringify(whole))).length);
+    return sidebar;
   }
 
   // Conversations
@@ -2013,11 +2051,15 @@ export class App {
 
   private connect(socket: WebSocket, req?: IncomingMessage): void {
     const held = new URL(req?.url ?? "/", "http://x").searchParams;
-    const client: Client = { socket, watching: new Map(), req, boards: parseBoardsParam(held.get("boards")) };
+    const client: Client = { socket, watching: new Map(), req, boards: parseBoardsParam(held.get("boards")), rows: held.get("sidebar") === "rows" };
     this.clients.add(client);
     // The counts as the socket joins: it gets every event sent from here on.
     const events: EventsSent = { boot: this.sent.boot, last: { ...this.sent.last } };
-    void this.sidebar().then(sidebar => {
+    const ask = ++this.sidebarAsks.count;
+    void this.sidebar().then(built => {
+      // The hello's sidebar is the one every page holds from here on, so the rows of the next change follow it on this page too.
+      const sidebar = this.sidebarNow(built, ask);
+      client.greeted = true;
       const lists = helloLists(held, { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello);
       for (const message of helloMessages({ type: "hello", me: this.me(), sidebar, agents: this.threads.agents(), events }, lists, this.helloPartChars)) {
         if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);

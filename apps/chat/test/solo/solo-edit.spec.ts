@@ -97,8 +97,10 @@ test("the Solo section stays with an empty hint and a New Solo room row when no 
   await page.routeWebSocket(/\/api\/live/, (ws) => {
     const server = ws.connectToServer();
     server.onMessage((message) => {
-      const event = JSON.parse(String(message)) as { type: string; sidebar?: { solo: unknown[] } };
+      const event = JSON.parse(String(message)) as { type: string; sidebar?: { solo: unknown[] }; order?: { solo?: string[] } };
       if (event.sidebar) event.sidebar.solo = [];
+      // A change's rows go into the lists the page holds, so only a new order could put a Solo room back.
+      if (event.type === "sidebar_rows") delete event.order?.solo;
       ws.send(JSON.stringify(event));
     });
   });

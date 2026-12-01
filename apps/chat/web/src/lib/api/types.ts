@@ -12,6 +12,7 @@ import type { SavedSettings } from "./shared/owner-settings.ts";
 import type { ThreadTimes, Timed } from "./shared/hello-buckets.ts";
 import type { EventsSent } from "./shared/event-marks.ts";
 import type { JobFilter } from "./shared/agent-jobs.ts";
+import type { SidebarRows } from "./shared/sidebar-rows.ts";
 
 export type { BoardOp, ChatBoard, CheckInPause, CheckInView, ChatAgent, OwnerTodo, PlanItem, PlanStatus, AccountsView, MachineView } from "./shared/types.ts";
 export type { DutyRow } from "./shared/duty.ts";
@@ -1145,7 +1146,17 @@ export type LiveEvent =
   }
   /** More items of the hello's lists, in their order; the page takes the lists once the hello's last part came. */
   | { type: "list_part"; jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[] }
+  /**
+   * The whole sidebar after a change, to a socket that did not ask for rows, and to every socket for a change rows can not say, which
+   * the server makes none of today (shared/sidebar-rows.ts `sidebarRows`).
+   */
   | { type: "sidebar"; sidebar: Sidebar }
+  /**
+   * A sidebar change to a socket that asked for rows (`/api/live?sidebar=rows`): its rows, each list's new order, the count and the layout, which
+   * the page puts on the sidebar it holds from its hello and the events since (shared/sidebar-rows.ts `sidebarAfter`). On 11-30 a status
+   * flip of one row sent every page the whole sidebar, 18 KB, 35 times in one minute.
+   */
+  | ({ type: "sidebar_rows" } & SidebarRows)
   /** The owner's status, notification setting or recent searches changed in some browser (server/owner-settings.ts). */
   | { type: "owner_settings"; settings: SavedSettings }
   | { type: "agent"; agent: AgentSummary }

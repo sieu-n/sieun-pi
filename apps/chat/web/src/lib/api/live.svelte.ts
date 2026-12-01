@@ -174,6 +174,8 @@ class Live {
     const url = new URL("/api/live", location.href);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     for (const [name, value] of Object.entries(this.held())) url.searchParams.set(name, value);
+    // This build reads a sidebar change as its rows (`sidebar_rows`, stores.svelte.ts); a socket that does not ask gets each one whole.
+    url.searchParams.set("sidebar", "rows");
     let socket: WebSocket;
     try {
       socket = new WebSocket(url);

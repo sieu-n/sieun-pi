@@ -29,6 +29,7 @@ function idsIn(event: LiveEvent): string[] {
     case "status": return [event.conversation];
     case "board": case "duties": return [event.chatId];
     case "sidebar": return [...event.sidebar.solo, ...event.sidebar.channels, ...event.sidebar.dms].map(c => c.id);
+    case "sidebar_rows": return [...(event.rows ?? []).map(c => c.id), ...Object.values(event.order ?? {}).flat()];
     default: return [];
   }
 }

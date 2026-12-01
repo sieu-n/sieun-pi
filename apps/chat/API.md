@@ -338,7 +338,7 @@ The page's wiki pickers read the engine through two routes of their own (`server
 | Store | What it holds |
 |---|---|
 | `me.value` | `Me`: the owner, the box, fixture mode, the wiki base URL. |
-| `sidebar.value` | `Sidebar`, replaced on each `sidebar` event. |
+| `sidebar.value` | `Sidebar`, replaced on each `sidebar` event and on each `sidebar_rows` event, whose rows go onto the one before. |
 | `agents.list`, `agents.byId(id)` | `AgentSummary[]`, upserted on each `agent` event and on `status`. |
 | `conversations.list`, `conversations.byId(id)` | `ConversationSummary[]`, upserted on each `conversation` event. |
 | `forYou.items`, `forYou.count` | Every todo, refetched on each board change, and the open count. |
@@ -359,7 +359,8 @@ The page's wiki pickers read the engine through two routes of their own (`server
 |---|---|---|
 | `hello` | the tab that connected | Sent once on connect: me, the sidebar, agents, jobs and conversations. A tab that sends the digests of what it holds gets only the buckets that changed, named in `partial` (`shared/hello-buckets.ts`). A hello whose list items pass 128 KB carries the first part of them and `parts`, the count of `list_part` messages that follow at once with the rest, and the tab takes the lists after the last one (`helloMessages` in `server/app.ts`). The socket's `boards=` names the `boardKey` of each board the tab keeps, for the `board` event. `events` is `{boot, last}`: the server's count of sent events as the socket joined, at the last event of each type. Each `/api` answer names the count as the server began it in its `x-live-events` header, `<boot>:<count>`, so a tab knows with no read whether an answer it read before the socket joined missed an event (`shared/event-marks.ts`). |
 | `list_part` | the tab that connected | One more part of a big hello's jobs and conversations, sent right after it. The hello's `parts` says how many come. |
-| `sidebar` | every tab | The sidebar changed. |
+| `sidebar` | tabs that did not ask for rows, and every tab when rows can not say the change | The sidebar changed: the whole `Sidebar`. A tab asks for rows with `sidebar=rows` on the socket's address, as `lib/api/live.svelte.ts` does, and then gets this event only for a change `sidebar_rows` has no field for, which the server makes none of today. |
+| `sidebar_rows` | tabs that asked for rows | The sidebar changed: `rows`, the rows that changed or came new, each whole; `order`, for each of `solo`, `channels` and `dms` that a row joined, left or moved in, its ids in the new order, where a row the list names no more is gone; `forYou` when the count changed; and `layout` when the owner saved one. The tab puts them on the sidebar it holds from its hello and the events since (`shared/sidebar-rows.ts` `sidebarAfter`), which gives the `Sidebar` that `GET /api/sidebar` answers. Each hello's sidebar is the one the next change follows, and a socket gets no sidebar event before its hello. On 11-30 the whole sidebar was 18 KB and a status flip of one row sent it to every tab, 35 times in one minute. |
 | `owner_settings` | every tab | The owner's status, notification setting or recent searches changed in some browser. |
 | `agent` | every tab | A registered agent's card changed. |
 | `agent_removed` | every tab | A registered agent left the list. |

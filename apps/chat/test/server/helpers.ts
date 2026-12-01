@@ -28,7 +28,8 @@ export interface Running {
   host: FixtureHost | PiHost;
   get<T = any>(path: string): Promise<T>;
   send<T = any>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }>;
-  live(): Promise<LiveClient>;
+  /** `query` goes on the socket's address, such as `?sidebar=rows`, which a page sends (web/src/lib/api/live.svelte.ts). */
+  live(query?: string): Promise<LiveClient>;
   close(): Promise<void>;
 }
 
@@ -100,8 +101,8 @@ function client(base: string, sockets: WebSocket[]) {
       const response = await fetch(base + path, { method, headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
       return { status: response.status, body: await response.json() };
     },
-    async live(): Promise<LiveClient> {
-      const socket = new WebSocket(`${base.replace(/^http/, "ws")}/api/live`);
+    async live(query = ""): Promise<LiveClient> {
+      const socket = new WebSocket(`${base.replace(/^http/, "ws")}/api/live${query}`);
       sockets.push(socket);
       const events: LiveEvent[] = [];
       const waiters: { match: (event: LiveEvent) => boolean; resolve: (event: LiveEvent) => void }[] = [];

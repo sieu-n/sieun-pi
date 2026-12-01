@@ -21,6 +21,7 @@ import { HELLO_BUCKET_CACHE, HeldList, keepBuckets, keptLists, OLD_RECORD } from
 import { Burst } from "./list-burst.ts";
 import { mergeBuckets, untimed, type Timed } from "./shared/hello-buckets.ts";
 import { boardAfterDelta, boardKey, boardsParam } from "./shared/board-delta.ts";
+import { sidebarAfter } from "./shared/sidebar-rows.ts";
 import { SvelteMap } from "svelte/reactivity";
 import type {
   AgentId, AgentSummary, AwayBox, BoardOp, BoardView, ConversationHeader, ConversationId, ConversationSummary, ImageRef, Item, Me,
@@ -561,6 +562,16 @@ class Global {
           this.forYouCount = event.sidebar.forYou;
           roomsAhead(event.sidebar);
           break;
+        case "sidebar_rows": {
+          // The rows of a change, put on the sidebar this socket's hello and its events since left here. The server sends none before the hello.
+          if (!this.sidebar) break;
+          const next = sidebarAfter(this.sidebar, event);
+          this.sidebar = next;
+          syncMarked(next);
+          this.forYouCount = next.forYou;
+          roomsAhead(next);
+          break;
+        }
         case "agent":
           this.agents = upsert(this.agents, event.agent);
           boardsAhead(this.agents);

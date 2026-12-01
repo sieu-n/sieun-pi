@@ -1,6 +1,6 @@
 /**
  * A walk's test Solo room (POST /api/rooms with test: true) never reaches the owner's sidebar: GET /api/sidebar leaves it out from the moment
- * it is made, and no `sidebar`, `conversation` or `room` live event names it. Only the page that has the room open shows its row (2c6a16cb).
+ * it is made, and no `sidebar`, `sidebar_rows`, `conversation` or `room` live event names it. Only the page that has the room open shows its row (2c6a16cb).
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/test-room-sidebar.test.ts
  */
 import assert from "node:assert/strict";
@@ -28,7 +28,7 @@ describe("a test Solo room and the owner's sidebar", () => {
     // The sidebar event goes out 150 ms after a change (app.ts `sidebarSoon`); wait past it.
     await new Promise(resolve => setTimeout(resolve, 600));
     assert.equal(listed(await s.get<Sidebar>("/api/sidebar")), false, "after the agenda post");
-    const named = live.events.filter(e => (e.type === "sidebar" || e.type === "conversation" || e.type === "room") && JSON.stringify(e).includes(room));
+    const named = live.events.filter(e => (e.type === "sidebar" || e.type === "sidebar_rows" || e.type === "conversation" || e.type === "room") && JSON.stringify(e).includes(room));
     assert.deepEqual(named.map(e => e.type), []);
     live.close();
   });
