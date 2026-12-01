@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { chatUrlFor, installPiHost, layout, plist, relayBootCheck, relayNode, serviceEnv, systemdUnit } from "../scripts/install-pi-host-box.mjs";
+import { chatCheck, chatUrlFor, darwinRestart, installPiHost, layout, loadedEnvDiff, plist, plistEnv, relayBootCheck, relayNode, serviceEnv, systemdUnit } from "../scripts/install-pi-host-box.mjs";
 import { startTestsAfter } from "../scripts/pi-host-release-tests.mjs";
 
 const dirs = [];
@@ -87,6 +87,38 @@ test("a Mac install points PI_HOST_CHAT_URL at the agent relay's chat proxy", ()
   assert.equal(chatUrlFor(home, "linux"), undefined);
   const rendered = plist(layout(home, "darwin"), "/usr/local/bin/node", serviceEnv(home, "/usr/local/bin/node", chatUrlFor(home, "darwin")));
   assert.match(rendered, /<key>PI_HOST_CHAT_URL<\/key><string>http:\/\/127\.0\.0\.1:7799<\/string>/);
+});
+
+test("a Mac restart loads the plist again, and an install finds a running service that lacks a plist variable", () => {
+  const script = darwinRestart("gui/501", "/Users/x/Library/LaunchAgents/com.sieun.pi-host.plist", 5);
+  assert.doesNotMatch(script, /kickstart/, "kickstart -k keeps the variables launchd loaded at the last bootstrap");
+  assert.match(script, /launchctl bootout gui\/501\/com\.sieun\.pi-host.*launchctl bootstrap gui\/501 '\/Users\/x\/Library\/LaunchAgents\/com\.sieun\.pi-host\.plist'$/);
+  const vars = serviceEnv("/Users/x", "/Users/x/.hermes/node/bin/node", "http://127.0.0.1:7792");
+  // `launchctl print` of the Mac's pi-host on 12-01 11:40Z, after a kickstart -k of a plist that set PI_HOST_CHAT_URL since 11-23.
+  const printed = (chat) => `gui/501/com.sieun.pi-host = {\n\tactive count = 1\n\tenvironment = {\n\t\tOSLogRateLimit => 64\n${
+    Object.entries(vars).filter(([name]) => chat || name !== "PI_HOST_CHAT_URL").map(([name, value]) => `\t\t${name} => ${value}`).join("\n")}\n\t\tXPC_SERVICE_NAME => com.sieun.pi-host\n\t}\n\n\tdomain = gui/501 [100018]\n}`;
+  assert.deepEqual(loadedEnvDiff(printed(false), vars), ["PI_HOST_CHAT_URL"]);
+  assert.deepEqual(loadedEnvDiff(printed(true), vars), []);
+  assert.deepEqual(loadedEnvDiff("", vars), [], "a job launchd has not loaded gets its variables at the bootstrap");
+  assert.deepEqual(plistEnv(plist(layout("/Users/x", "darwin"), "/Users/x/.hermes/node/bin/node", vars)), vars, "the plist's variables are the ones compared");
+});
+
+test("the boot check's chat call fails an install whose chat address answers nothing or an error", async () => {
+  const { createServer: http } = await import("node:http");
+  const server = http((req, res) => { res.writeHead(req.url === "/api/me" ? 200 : 404, { "content-type": "application/json" }); res.end("{}"); });
+  await new Promise(done => server.listen(0, "127.0.0.1", done));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    assert.equal(typeof (await chatCheck(url)).ms, "number");
+    server.close();
+    await new Promise(done => setTimeout(done, 50));
+    await assert.rejects(chatCheck(url), new RegExp(`the chat address ${url} did not answer GET /api/me`));
+  } finally { server.close(); }
+  const refusing = http((_req, res) => { res.writeHead(503, { "content-type": "application/json" }); res.end('{"error":"the relay has no live link to the chat server"}'); });
+  await new Promise(done => refusing.listen(0, "127.0.0.1", done));
+  try {
+    await assert.rejects(chatCheck(`http://127.0.0.1:${refusing.address().port}`), /answered GET \/api\/me with 503: .*no live link/);
+  } finally { refusing.close(); }
 });
 
 test("the relay boot check reads the relay's node from its unit or plist, and skips a box with no relay", () => {

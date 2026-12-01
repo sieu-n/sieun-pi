@@ -336,13 +336,76 @@ function flip(paths, release) {
   renameSync(next, paths.current);
 }
 
+/**
+ * The macOS restart: bootout, then bootstrap from the plist on disk. `launchctl kickstart -k` restarts the definition launchd loaded at the
+ * last bootstrap, so a plist change never reached the process: the plist has set PI_HOST_CHAT_URL since 11-23 (0a4d489ff), the Mac's pi-host ran
+ * without it until 12-01 12:09Z, and 50 room tool calls of Mac threads from 11-25 answered "fetch failed" (set_emoji 13, tell_owner 11,
+ * edit_message 9, mark_message 5, search_messages 4, list_for_me_messages 4, chat_board 2, read_post 2).
+ */
+export function darwinRestart(domain, unitFile, delaySec) {
+  return `sleep ${delaySec}; launchctl bootout ${domain}/${LABEL} 2>/dev/null; ` +
+    `n=0; while launchctl print ${domain}/${LABEL} >/dev/null 2>&1 && [ $n -lt 60 ]; do sleep 0.5; n=$((n+1)); done; ` +
+    `launchctl bootstrap ${domain} ${shellQuote(unitFile)}`;
+}
+
+/** The restart, then `--verify-loaded`, whose line goes to `log`: the job that installs reads it, and the next install refuses to skip. */
+const darwinRestartChecked = (domain, unitFile, delaySec, log) =>
+  `${darwinRestart(domain, unitFile, delaySec)}; sleep 2; ${shellQuote(process.execPath)} ${shellQuote(fileURLToPath(import.meta.url))} --verify-loaded >> ${shellQuote(log)} 2>&1`;
+
+/** The EnvironmentVariables of a launchd plist, as `plist` writes them. */
+export function plistEnv(text) {
+  const block = /<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/.exec(text)?.[1] ?? "";
+  return Object.fromEntries([...block.matchAll(/<key>([^<]+)<\/key>\s*<string>([^<]*)<\/string>/g)].map(m => [m[1], m[2].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&")]));
+}
+
+/** The launchd jobs whose loaded variables must match their plist: pi-host and the agent relay beside it. */
+const LOADED_JOBS = [LABEL, "com.sieun.pi-host-relay"];
+
+/**
+ * Each of `LOADED_JOBS` whose loaded variables differ from its plist on disk, as `<label>: <names>`; empty when all match. A job with no
+ * plist is skipped.
+ */
+export function staleJobs(home, uid = userInfo().uid) {
+  return LOADED_JOBS.flatMap(label => {
+    const text = readText(join(home, `Library/LaunchAgents/${label}.plist`));
+    if (text === undefined) return [];
+    const diff = loadedEnvDiff(spawnSync("launchctl", ["print", `gui/${uid}/${label}`], { encoding: "utf8" }).stdout ?? "", plistEnv(text));
+    return diff.length ? [`${label}: ${diff.join(", ")}`] : [];
+  });
+}
+
+/**
+ * One real call through the chat address the service will use, `GET /api/me`, so an install whose PI_HOST_CHAT_URL reaches no chat server
+ * fails before it switches: the Mac's pi-host ran on an address that answered nothing until 12-01 (`darwinRestart`).
+ */
+export async function chatCheck(chatUrl) {
+  const started = Date.now();
+  let response;
+  try {
+    response = await fetch(new URL("/api/me", chatUrl), { signal: AbortSignal.timeout(15_000) });
+  } catch (error) {
+    throw new Error(`the chat address ${chatUrl} did not answer GET /api/me: ${error.cause?.message ?? error.message}`);
+  }
+  if (!response.ok) throw new Error(`the chat address ${chatUrl} answered GET /api/me with ${response.status}: ${(await response.text()).slice(0, 300)}`);
+  return { ms: Date.now() - started };
+}
+
+/**
+ * The service variables launchd's loaded definition lacks or holds with another value, from `launchctl print`; empty when they match or
+ * when the job is not loaded, which the bootstrap then loads from the plist.
+ */
+export function loadedEnvDiff(printed, vars) {
+  const block = /\n\tenvironment = \{\n([\s\S]*?)\n\t\}/.exec(printed)?.[1];
+  if (block === undefined) return [];
+  const loaded = new Map([...block.matchAll(/^\t\t(\S+) => (.*)$/gm)].map(m => [m[1], m[2]]));
+  return Object.entries(vars).filter(([name, value]) => loaded.get(name) !== value).map(([name]) => name);
+}
+
 /** Restarts the service a few seconds after this process ends, from a process in its own session, so a caller inside pi-host still answers. */
-function delayedRestart(platform, sha7, unitFile, delaySec = 5) {
+function delayedRestart(platform, sha7, unitFile, restartLog, delaySec = 5) {
   if (platform === "darwin") {
-    const domain = `gui/${userInfo().uid}`;
-    const script = `sleep ${delaySec}; launchctl print ${domain}/${LABEL} >/dev/null 2>&1 && launchctl kickstart -k ${domain}/${LABEL} || launchctl bootstrap ${domain} ${shellQuote(unitFile)}`;
-    spawn("/bin/sh", ["-c", script], { detached: true, stdio: "ignore" }).unref();
-    return `launchctl kickstart -k ${domain}/${LABEL} in ${delaySec} s`;
+    spawn("/bin/sh", ["-c", darwinRestartChecked(`gui/${userInfo().uid}`, unitFile, delaySec, restartLog)], { detached: true, stdio: "ignore" }).unref();
+    return `launchctl bootout and bootstrap of ${LABEL} in ${delaySec} s; --verify-loaded writes to ${restartLog}`;
   }
   run("systemctl", ["--user", "daemon-reload"], "/");
   run("systemctl", ["--user", "enable", UNIT], "/");
@@ -387,7 +450,10 @@ export async function installPiHost({ repo = checkout, ref = "origin/main", home
     writeFileSync(join(lock, "owner.json"), JSON.stringify({ pid: process.pid, sha, startedAt: new Date().toISOString() }) + "\n");
     const vars = serviceEnv(home, node, chatUrl);
     const unit = platform === "darwin" ? plist(paths, node, vars) : systemdUnit(paths, node, vars);
-    if (!prepareOnly && existsSync(release) && linkOf(paths.current) === `release-${sha7}` && readText(paths.unitFile) === unit) {
+    // On macOS the running service may still have an older plist's variables (`darwinRestart`), which only a bootstrap loads.
+    const stale = platform === "darwin" && !socket ? loadedEnvDiff(spawnSync("launchctl", ["print", `gui/${userInfo().uid}/${LABEL}`], { encoding: "utf8" }).stdout ?? "", vars) : [];
+    if (stale.length) process.stderr.write(`launchd's loaded ${LABEL} lacks or differs in ${stale.join(", ")}; installing again to load the plist\n`);
+    if (!prepareOnly && !stale.length && existsSync(release) && linkOf(paths.current) === `release-${sha7}` && readText(paths.unitFile) === unit) {
       try {
         const started = Date.now();
         const { response } = await request(paths.socket, { type: "durable_threads" }, 30_000);
@@ -404,6 +470,10 @@ export async function installPiHost({ repo = checkout, ref = "origin/main", home
     const relay = relayNode(home, platform);
     const boot = await bootCheck(release, node, home, chatUrl, relay);
     process.stderr.write(`boot check: answered durable_threads in ${boot.ms} ms; ${boot.relay ? `pi-host-relay answered /v1/health in ${boot.relay.ms} ms` : "no pi-host-relay on this box"}\n`);
+    if (chatUrl) {
+      const chat = await chatCheck(chatUrl);
+      process.stderr.write(`boot check: ${chatUrl} answered GET /api/me in ${chat.ms} ms\n`);
+    }
     const prompts = promptBootCheck(release, node, home);
     process.stderr.write(prompts ? `boot check: built a prompt for each thread kind in ${prompts.ms} ms (${prompts.kinds})\n` : "boot check: this release has no prompt check\n");
     if (prepareOnly) return { sha, release, boot, prepared: true };
@@ -415,7 +485,7 @@ export async function installPiHost({ repo = checkout, ref = "origin/main", home
     flip(paths, release);
     const held = pruneReleases(paths.root, [`release-${sha7}`, previous].filter(Boolean));
     if (held.length) process.stderr.write(`kept ${held.join(", ")}, since a live process still uses it; a later install removes it\n`);
-    const restarted = restart ? delayedRestart(platform, sha7, paths.unitFile) : "not restarted (--no-restart)";
+    const restarted = restart ? delayedRestart(platform, sha7, paths.unitFile, join(paths.root, "restart.log")) : "not restarted (--no-restart)";
     const tests = startTestsAfter(repo, release, previous && join(paths.root, previous));
     return { sha, release, previous, unitFile: paths.unitFile, socket: paths.socket, boot, restarted, tests };
   } finally {
@@ -426,10 +496,15 @@ export async function installPiHost({ repo = checkout, ref = "origin/main", home
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({ options: {
     ref: { type: "string", default: "origin/main" }, repo: { type: "string", default: checkout }, home: { type: "string", default: homedir() }, node: { type: "string", default: process.execPath },
-    "chat-url": { type: "string" }, "prepare-only": { type: "boolean", default: false }, "checks-only": { type: "boolean", default: false }, "no-restart": { type: "boolean", default: false }, help: { type: "boolean" },
+    "chat-url": { type: "string" }, "prepare-only": { type: "boolean", default: false }, "checks-only": { type: "boolean", default: false }, "no-restart": { type: "boolean", default: false }, "verify-loaded": { type: "boolean", default: false }, help: { type: "boolean" },
   } });
-  if (values.help) {
-    console.log("usage: node scripts/install-pi-host-box.mjs [--ref origin/main] [--repo <checkout>] [--home <dir>] [--node <node>] [--chat-url <url>] [--prepare-only] [--checks-only] [--no-restart]");
+  if (values["verify-loaded"]) {
+    // Each launchd job's loaded variables against its plist; exit 1 names the jobs and variables a bootout and bootstrap would load.
+    const stale = process.platform === "darwin" ? staleJobs(values.home) : [];
+    console.log(`${new Date().toISOString()} ${stale.length ? `loaded variables differ from the plist: ${stale.join("; ")}` : "loaded variables match the plists"}`);
+    process.exitCode = stale.length ? 1 : 0;
+  } else if (values.help) {
+    console.log("usage: node scripts/install-pi-host-box.mjs [--ref origin/main] [--repo <checkout>] [--home <dir>] [--node <node>] [--chat-url <url>] [--prepare-only] [--checks-only] [--no-restart] | --verify-loaded");
   } else {
     try {
       console.log(JSON.stringify(await installPiHost({ ref: values.ref, repo: values.repo, home: values.home, node: values.node, chatUrl: values["chat-url"], prepareOnly: values["prepare-only"], checksOnly: values["checks-only"], restart: !values["no-restart"] }), null, 2));
