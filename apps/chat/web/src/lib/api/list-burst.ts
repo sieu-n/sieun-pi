@@ -51,9 +51,20 @@ export class Burst<T extends Keyed> {
   /**
    * The list with every row put and removed since the last build, in one pass, and nothing held after it. `byId` is the list's rows by
    * id, which takes the same changes, so it holds the returned list's rows without a build of its own (indexed-list.svelte.ts).
+   *
+   * The rows go into one array made at the length the list can reach. Until 12-02 they were pushed onto an empty array and then spread
+   * into the result, so each build cost the engine a block at every step of the pushed array's growth and one more for the spread. A
+   * page of live :5184 that nobody touched built a list that way 37 times a minute, at 5,566 jobs and 7,880 conversations
+   * (~/work/p466-mac-memory/webkit, run p466wk-push). test/server/list-burst.test.ts and test/channel/list-index.spec.ts fail on an
+   * array grown by push.
    */
   apply(list: readonly T[], byId?: Map<string, T>): T[] {
-    const kept: T[] = [];
+    const added = [...this.added.values()];
+    const out = new Array<T>(list.length + added.length);
+    // New rows of a newest-first list go before the held ones, the last that came first.
+    const front = this.where === "first" ? added.length : 0;
+    for (let at = 0; at < front; at++) out[at] = added[front - 1 - at]!;
+    let at = front;
     for (const row of list) {
       if (this.removed.has(row.id)) {
         byId?.delete(row.id);
@@ -61,11 +72,13 @@ export class Burst<T extends Keyed> {
       }
       const next = this.replaced.get(row.id);
       if (next) byId?.set(row.id, next);
-      kept.push(next ?? row);
+      out[at++] = next ?? row;
     }
-    const added = [...this.added.values()];
+    if (!front) for (const row of added) out[at++] = row;
     for (const row of added) byId?.set(row.id, row);
+    // Rows that left make the list shorter than the array was made for.
+    out.length = at;
     this.clear();
-    return this.where === "first" ? [...added.reverse(), ...kept] : [...kept, ...added];
+    return out;
   }
 }

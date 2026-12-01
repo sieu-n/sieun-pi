@@ -61,3 +61,31 @@ test("any 200 puts and removes over a few ids end as one event at a time ends, 3
     assert.deepEqual(burstOf("last", list, ops), oneByOneLast(list, ops), `round ${round}, new rows last`);
   }
 });
+
+test("a build of a list of 5,000 rows grows no array by push: the rows go into one array made at its length", () => {
+  const list = Array.from({ length: 5000 }, (_, i) => ({ id: `job${i}`, v: 0 }));
+  const held = new Map(list.map(row => [row.id, row]));
+  const burst = new Burst<Row>("first");
+  for (let i = 0; i < 40; i++) burst.put({ id: `job${i * 100}`, v: 1 }, held);
+  burst.put({ id: "new", v: 1 }, held);
+  burst.remove("job7");
+  // An array pushed past 1,000 entries got a block from the engine at each step of its growth, which is what this build must not cost.
+  const push = Array.prototype.push;
+  let grown = 0;
+  Array.prototype.push = function (this: unknown[], ...rows: unknown[]) {
+    const before = this.length;
+    const length = push.apply(this, rows);
+    if (before < 1000 && length >= 1000) grown++;
+    return length;
+  };
+  let out: Row[];
+  try {
+    out = burst.apply(list, held);
+  } finally {
+    Array.prototype.push = push;
+  }
+  assert.equal(grown, 0, "arrays grown by push past 1,000 entries in one build");
+  assert.equal(out.length, 5000);
+  assert.deepEqual(out.slice(0, 3).map(row => row.id), ["new", "job0", "job1"]);
+  assert.equal(out.includes(undefined as unknown as Row), false, "the list has no hole");
+});

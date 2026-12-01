@@ -14,12 +14,15 @@ import { wholeHello } from "./whole-hello.ts";
  * The proxy gives the page lists of the live size, as list-burst.spec.ts does. The page then takes 25 rounds of a `job`, a
  * `conversation`, a `times` and a `status` event on its live socket, 50 ms apart so each gets a build of the lists of its own, then two
  * new jobs and one that leaves. A Map counts as built when it is made from 1,000 or more entries or grows to 1,000.
+ *
+ * A build of a list also grew its array by push until 12-02, a block at each step of the growth: a page of live :5184 that nobody
+ * touched did that 37 times a minute (run p466wk-push). The same events must grow no array by push past 1,000 entries.
  */
 type Json = Record<string, unknown> & { type: string };
 type Row = Record<string, unknown> & { id: string };
 type Agent = { id: string; name: string; avatar: unknown; host: string; archived: boolean };
 type Hello = Json & { agents: Agent[]; jobs: Row[]; conversations: Row[]; partial?: { jobs?: number[]; conversations?: number[] } };
-type Feed = { socket?: WebSocket; maps: number };
+type Feed = { socket?: WebSocket; maps: number; pushed: number };
 
 const ROWS = 5000;
 const ROUNDS = 25;
@@ -57,7 +60,7 @@ test("100 job, conversation, times and status events into lists of 5,000 rows bu
   });
 
   await page.addInitScript(() => {
-    const feed: Feed = { maps: 0 };
+    const feed: Feed = { maps: 0, pushed: 0 };
     (window as unknown as { listIndex: Feed }).listIndex = feed;
     // `new Map(entries)` fills the Map through `set` too, and a subclass such as Svelte's map has a `size` of its own.
     const sizeOf = Object.getOwnPropertyDescriptor(Map.prototype, "size")!.get!;
@@ -67,6 +70,14 @@ test("100 job, conversation, times and status events into lists of 5,000 rows bu
       put.call(this, key, value);
       if (before === 999 && sizeOf.call(this) === 1000) feed.maps++;
       return this;
+    };
+    // An array pushed past 1,000 entries: the engine gave it a block at each step of its growth (list-burst.ts `apply` until 12-02).
+    const push = Array.prototype.push;
+    Array.prototype.push = function (this: unknown[], ...rows: unknown[]) {
+      const before = this.length;
+      const length = push.apply(this, rows);
+      if (before < 1000 && length >= 1000) feed.pushed++;
+      return length;
     };
     const Real = WebSocket;
     (window as unknown as { WebSocket: unknown }).WebSocket = class extends Real {
@@ -95,16 +106,18 @@ test("100 job, conversation, times and status events into lists of 5,000 rows bu
 
   const built = await page.evaluate(async (list) => {
     const feed = (window as unknown as { listIndex: Feed }).listIndex;
-    const before = feed.maps;
+    const before = { maps: feed.maps, pushed: feed.pushed };
     for (const frame of list) {
       feed.socket!.dispatchEvent(new MessageEvent("message", { data: frame }));
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
-    return feed.maps - before;
+    return { maps: feed.maps - before.maps, pushed: feed.pushed - before.pushed };
   }, frames.map((frame) => JSON.stringify(frame)));
-  console.log(`list-index: ${frames.length} events into lists of ${ROWS} rows built ${built} Maps of 1,000 or more entries`);
-  expect(built, `Maps of 1,000 or more entries built by ${frames.length} events`).toBe(0);
+  console.log(`list-index: ${frames.length} events into lists of ${ROWS} rows built ${built.maps} Maps of 1,000 or more entries and grew ${built.pushed} arrays by push past 1,000 entries`);
+  expect(built.maps, `Maps of 1,000 or more entries built by ${frames.length} events`).toBe(0);
+  // Each event here gets a build of the lists of its own, and no build grows its list by push.
+  expect(built.pushed, `arrays grown by push past 1,000 entries by ${frames.length} events`).toBe(0);
 
   // The events are in the lists: the agent's card counts its jobs with the two new ones and without the one that left, and the 25 that work.
   await page.goto("/#/agents");
