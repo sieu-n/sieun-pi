@@ -25,16 +25,15 @@ export function wholeHello(server: { send: (message: string) => void }, pass: (m
     }
     if (type === "lists" || (type === "list_part" && held.lists)) {
       const part = JSON.parse(text) as Json;
-      if (type === "lists") {
-        held.lists = part;
-        held.parts = (part.parts as number | undefined) ?? 0;
-      } else held.parts -= 1;
+      const lists = type === "lists" ? part : held.lists!;
+      held.lists = lists;
+      held.parts = type === "lists" ? ((part.parts as number | undefined) ?? 0) : held.parts - 1;
       held.jobs.push(...(part.jobs as unknown[]));
       held.conversations.push(...(part.conversations as unknown[]));
       if (held.parts > 0) return;
       const { rest: _rest, parts: _parts, ...head } = held.hello;
       const queue = held.queue;
-      const whole = { ...head, jobs: held.jobs, conversations: held.conversations, times: held.lists.times };
+      const whole = { ...head, jobs: held.jobs, conversations: held.conversations, times: lists.times };
       held = undefined;
       pass(JSON.stringify(whole));
       for (const one of queue) pass(one);
