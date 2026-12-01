@@ -5,7 +5,7 @@ Open this file when a page opened in a browser you did not expect, or when you w
 ## Social platforms
 
 The box Chrome has no paid proxy, so under owner rule c230 it refuses Instagram, TikTok, YouTube, Facebook, LinkedIn, X, Threads, Douyin, Xiaohongshu, Google search and Bing and their page-code hosts (`packages/sieun-rules/src/platform-hosts.json`, which the kernel guard reads too).
-Image and video files on the platforms' CDNs are the one exception, and they load straight from the CDN with no login and no proxy (#dev-app-search-prospect p63 and p65). That list is sirocco's `MEDIA_HOSTS`, copied by `packages/sieun-rules/scripts/sync-platform-hosts.py`.
+Image and video files on the platforms' CDNs are the one exception, and they load straight from the CDN with no login and no proxy (#dev-app-search-prospect p63 and p65). The host file is a copy of sirocco's `hosts.json`, made by `packages/sieun-rules/scripts/sync-platform-hosts.py`.
 `box/platforms.mjs` blocks each such page, redirect, subresource and Node `fetch` and raises an error that names c230 and the crawler API.
 
 ## On a Linux box

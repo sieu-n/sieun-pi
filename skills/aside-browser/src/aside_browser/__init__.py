@@ -855,32 +855,27 @@ LOGIN_HOSTS = re.compile(
 )
 # Owner rule c230 (2026-11-20): no crawl or platform read leaves our servers without a paid proxy, and the box Chrome has none, so it
 # refuses platform hosts and their subdomains. open_tab() refuses them here before a runner starts. box/platforms.mjs and the kernel
-# guard read the same list. Owner rule c230 exception (#dev-app-search-prospect p63 and p65, 11-24): image and video files load straight
-# from the platforms' CDNs (sirocco MEDIA_HOSTS), except their page-code hosts such as static.cdninstagram.com (sirocco _CODE_HOST).
+# guard read the same list, a copy of sirocco's hosts.json. Owner rule c230 exception (#dev-app-search-prospect p63 and p65, 11-24):
+# image and video files load straight from the platforms' CDNs, except their page-code hosts such as static.cdninstagram.com.
 with open(os.path.join(BOX_DIR, "..", "..", "..", "packages", "sieun-rules", "src", "platform-hosts.json"), encoding="utf-8") as _hosts:
     _PLATFORM_LIST = json.load(_hosts)
-PLATFORM_SUFFIXES: tuple[str, ...] = tuple(_PLATFORM_LIST["platform_suffixes"])
-PLATFORM_FIXED: tuple[str, ...] = tuple(_PLATFORM_LIST["platform_fixed"])
-MEDIA_HOSTS: tuple[str, ...] = tuple(_PLATFORM_LIST["media_hosts"])
-_CODE_HOST = re.compile(f"(?:{_PLATFORM_LIST['code_host_label']})")
-_SEARCH_HOST = re.compile(_PLATFORM_LIST["search_host"])
+_CODE_LABEL = re.compile(f"(?:{_PLATFORM_LIST['code_label']})")
 
 
-def _under(host: str, names: tuple[str, ...]) -> bool:
-    return any(host == n or host.endswith("." + n) for n in names)
+def _covers(entry: dict, host: str) -> bool:
+    return host == entry["host"] or (entry["match"] == "suffix" and host.endswith("." + entry["host"]))
 
 
 def platform_host(url: str) -> bool:
-    """Whether url is a platform read, in the crawler's order: a media host passes unless it serves page code, else a platform suffix,
-    a fixed platform host or a Google search host is one."""
+    """Whether url is a platform read by sirocco's hosts.json rule: under a media entry only a page-code host is one; else a host a
+    platform entry covers is one."""
     try:
         host = (urlsplit(url or "").hostname or "").rstrip(".").lower()
     except ValueError:
         return False
-    labels = host.split(".")
-    if _under(host, MEDIA_HOSTS):
-        return len(labels) > 2 and bool(_CODE_HOST.fullmatch(labels[0]))
-    return _under(host, PLATFORM_SUFFIXES) or host in PLATFORM_FIXED or bool(_SEARCH_HOST.fullmatch(host))
+    if any(_covers(e, host) for e in _PLATFORM_LIST["media"]):
+        return bool(_CODE_LABEL.fullmatch(host.split(".")[0]))
+    return any(_covers(e, host) for e in _PLATFORM_LIST["platform"])
 
 
 def _platform_refusal(url: str) -> AsideError:

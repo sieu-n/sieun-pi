@@ -2,27 +2,24 @@
 // without a paid proxy. The box Chrome has no paid proxy, so it refuses every platform host and its subdomains at four layers:
 // Chrome's host resolver (every request of every frame, worker and context), CDP Fetch on each page (a clear
 // net::ERR_BLOCKED_BY_CLIENT), page.goto (an error naming c230), and Node's DNS lookup in the runner (fetch, http and
-// Playwright's page.request). The kernel guard (packages/sieun-rules/src/kernel-guard.py) and aside_browser read the same list.
+// Playwright's page.request). The kernel guard (packages/sieun-rules/src/kernel-guard.py) and aside_browser read the same list, a copy of
+// sirocco's hosts.json.
 // Owner rule c230 exception (#dev-app-search-prospect p63 and p65, 11-24): image and video files load straight from the platforms'
-// CDNs. The media hosts and the page-code label come from sirocco's MEDIA_HOSTS and _CODE_HOST, so static.cdninstagram.com,
-// which serves script bundles, stays refused.
+// CDNs, except their page-code hosts such as static.cdninstagram.com, which serve script bundles.
 import dns from "node:dns";
 import fs from "node:fs";
 
 const LIST = JSON.parse(fs.readFileSync(new URL("../../../packages/sieun-rules/src/platform-hosts.json", import.meta.url), "utf8"));
-export const PLATFORM_SUFFIXES = LIST.platform_suffixes;
-export const PLATFORM_FIXED = LIST.platform_fixed;
-export const MEDIA_HOSTS = LIST.media_hosts;
-const CODE_HOST = new RegExp(`^(?:${LIST.code_host_label})$`);
-const SEARCH_HOST = new RegExp(`^(?:${LIST.search_host})$`);
-const under = (host, names) => names.some((n) => host === n || host.endsWith(`.${n}`));
+export const PLATFORM = LIST.platform;
+export const MEDIA = LIST.media;
+const CODE_LABEL = new RegExp(`^(?:${LIST.code_label})$`);
+const covers = (entry, host) => host === entry.host || (entry.match === "suffix" && host.endsWith(`.${entry.host}`));
 
-/** The crawler's order: a media host passes unless it serves page code, else a platform suffix, fixed host or Google search host is refused. */
+/** sirocco's hosts.json rule: under a media entry only a page-code host is a platform read; else a host a platform entry covers is one. */
 export const isPlatformHost = (host) => {
   const h = String(host || "").toLowerCase().replace(/\.$/, "");
-  const labels = h.split(".");
-  if (under(h, MEDIA_HOSTS)) return labels.length > 2 && CODE_HOST.test(labels[0]);
-  return under(h, PLATFORM_SUFFIXES) || PLATFORM_FIXED.includes(h) || SEARCH_HOST.test(h);
+  if (MEDIA.some((e) => covers(e, h))) return CODE_LABEL.test(h.split(".")[0]);
+  return PLATFORM.some((e) => covers(e, h));
 };
 
 export function isPlatformUrl(url) {
@@ -38,19 +35,16 @@ export const refusal = (url) => Object.assign(
   { code: "C230_REFUSED" },
 );
 
-// Chrome skips every MAP for a host an EXCLUDE matches, and its * also matches dots. So the resolver refuses the platform suffixes,
-// the fixed hosts and www.google.* except a media host under them (us.tiktok.com), and CDP Fetch, goto and Node's lookup below
-// refuse page-code hosts under a media name, such as static.cdninstagram.com, and a Google search host by the exact rule.
-const EXCLUDED = MEDIA_HOSTS.filter((m) => under(m, PLATFORM_SUFFIXES));
+// Chrome skips every MAP for a host an EXCLUDE matches, and its * also matches dots. So the resolver refuses the platform entries
+// except a media entry under one (us.tiktok.com), and CDP Fetch, goto and Node's lookup below refuse page-code hosts under a media
+// entry, such as static.cdninstagram.com, by the exact rule.
+const EXCLUDED = MEDIA.filter((m) => PLATFORM.some((p) => p.match === "suffix" && covers(p, m.host)));
 export const CHROME_ARGS = [`--host-resolver-rules=${[
-  ...PLATFORM_SUFFIXES.flatMap((h) => [`MAP ${h} ~NOTFOUND`, `MAP *.${h} ~NOTFOUND`]),
-  ...PLATFORM_FIXED.map((h) => `MAP ${h} ~NOTFOUND`),
-  "MAP www.google.* ~NOTFOUND",
-  ...EXCLUDED.flatMap((m) => [`EXCLUDE ${m}`, `EXCLUDE *.${m}`]),
+  ...PLATFORM.flatMap((e) => (e.match === "suffix" ? [`MAP ${e.host} ~NOTFOUND`, `MAP *.${e.host} ~NOTFOUND`] : [`MAP ${e.host} ~NOTFOUND`])),
+  ...EXCLUDED.flatMap((e) => [`EXCLUDE ${e.host}`, `EXCLUDE *.${e.host}`]),
 ].join(", ")}`];
 
-const PATTERNS = [...PLATFORM_SUFFIXES, ...MEDIA_HOSTS].flatMap((h) => [`*://${h}*`, `*://*.${h}*`])
-  .concat(PLATFORM_FIXED.map((h) => `*://${h}*`), ["*://google.*", "*://www.google.*"])
+const PATTERNS = [...PLATFORM, ...MEDIA].flatMap((e) => (e.match === "suffix" ? [`*://${e.host}*`, `*://*.${e.host}*`] : [`*://${e.host}*`]))
   .map((urlPattern) => ({ urlPattern, requestStage: "Request" }));
 const BLOCKED = /ERR_BLOCKED_BY_CLIENT|ERR_NAME_NOT_RESOLVED|ERR_TUNNEL_CONNECTION_FAILED/;
 

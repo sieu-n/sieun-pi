@@ -1,5 +1,5 @@
 {
-  "_about": "Hosts every platform-host check agrees on: kernel-guard.py, platform.ts, skills/aside-browser box/platforms.mjs and aside_browser.platform_host.",
+  "_about": "Hosts every platform-host check agrees on under sirocco hosts.json's rule: kernel-guard.py, platform.ts, skills/aside-browser box/platforms.mjs and aside_browser.platform_host.",
   "refused": [
     "www.instagram.com",
     "instagram.com",
@@ -32,12 +32,12 @@
     "www.bing.com",
     "bing.com",
     "www.google.com",
-    "www.google.co.kr",
-    "www.google.de",
-    "google.com",
     "consent.google.com",
     "play.google.com",
-    "news.google.com"
+    "news.google.com",
+    "api16-normal-c-useast1a.tiktokv.com",
+    "www.fb.com",
+    "static.licdn.com"
   ],
   "passes": [
     "scontent-icn2-1.cdninstagram.com",
@@ -64,6 +64,8 @@
     "box.com",
     "notinstagram.com",
     "instagram.com.evil.test",
-    "www.google.evil.test"
+    "www.google.evil.test",
+    "www.google.de",
+    "video.twimg.com"
   ]
 }

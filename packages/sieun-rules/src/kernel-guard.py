@@ -181,29 +181,27 @@ class SendRefused(Exception):
 # Owner rule c230 (11-20, "NEVER EVER FUCKING RUN WITHOUT PROXY JUST STOP FOR NOW"): no crawl or platform read leaves from our own
 # address. Python resolves a host only for a direct connection, so a lookup of a platform host is a direct read, while a read through
 # a proxy resolves only the proxy. Image and video CDN hosts pass (p63, p65, 11-24), and so do company sites, which are on no list (c272).
-# platform-hosts.json is the one list, which aside-browser's box Chrome reads too; its media half comes from sirocco's MEDIA_HOSTS.
+# platform-hosts.json is a copy of sirocco's one host list (hosts.json), which platform.ts and aside-browser's box Chrome read too.
 with open(os.path.join(HERE, "platform-hosts.json"), encoding="utf-8") as _hosts:
     PLATFORM_LIST = json.load(_hosts)
-CODE_HOST = re.compile(f"(?:{PLATFORM_LIST['code_host_label']})")
-SEARCH_HOST = re.compile(PLATFORM_LIST["search_host"])
+CODE_LABEL = re.compile(f"(?:{PLATFORM_LIST['code_label']})")
 
 
-def under(host: str, names) -> bool:
-    return any(host == name or host.endswith("." + name) for name in names)
+def covers(entry: dict, host: str) -> bool:
+    return host == entry["host"] or (entry["match"] == "suffix" and host.endswith("." + entry["host"]))
 
 
 def platform_host(host) -> bool:
-    """Whether a direct read of `host` is a platform read, in the crawler's order: a media host (sirocco is_media_host) passes unless it
-    serves page code (sirocco is_code_host), and otherwise a platform suffix, a fixed platform host or a Google search host is refused."""
+    """Whether a direct read of `host` is a platform read, by sirocco's hosts.json rule (sirocco.egress.host_kind): under a media entry,
+    only a page-code host is one; else a host a platform entry covers is one."""
     if isinstance(host, (bytes, bytearray)):
         host = host.decode("latin-1")
     if not isinstance(host, str):
         return False
     host = host.strip().rstrip(".").lower()
-    labels = host.split(".")
-    if under(host, PLATFORM_LIST["media_hosts"]):
-        return len(labels) > 2 and bool(CODE_HOST.fullmatch(labels[0]))
-    return under(host, PLATFORM_LIST["platform_suffixes"]) or host in PLATFORM_LIST["platform_fixed"] or bool(SEARCH_HOST.fullmatch(host))
+    if any(covers(entry, host) for entry in PLATFORM_LIST["media"]):
+        return bool(CODE_LABEL.fullmatch(host.split(".")[0]))
+    return any(covers(entry, host) for entry in PLATFORM_LIST["platform"])
 
 
 class PlatformReadRefused(Exception):

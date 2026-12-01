@@ -1,55 +1,259 @@
 {
-  "list_source": "Crawler guy's wiki page domains/platform-apis/platform-read-hosts.html v2 (2026-12-01), until sirocco holds one host list",
-  "platform_suffixes": [
-    "instagram.com",
-    "tiktok.com",
-    "youtube.com",
-    "youtu.be",
-    "facebook.com",
-    "threads.com",
-    "threads.net",
-    "x.com",
-    "twitter.com",
-    "xiaohongshu.com",
-    "rednote.com",
-    "xhslink.com",
-    "douyin.com",
-    "iesdouyin.com",
-    "linkedin.com",
-    "bing.com"
+  "copied_from": "auto-sns-agent packages/sirocco/src/sirocco/hosts.json at dev/sieun 57e852c004",
+  "about": [
+    "The one list of platform read hosts and media hosts (AGENTS rule 9, c229, c230; owner p63 mwto3ob0, p65 mwto4rot).",
+    "Classify a lowercased host with no trailing dot in this order, as sirocco.egress.host_kind does.",
+    "1. A host under a media entry whose first label fully matches code_label serves page code: a platform read.",
+    "2. Else a host under a media entry is media: fetched from the box with no proxy and no login.",
+    "3. Else a host under a platform entry is a platform read: only through the crawler's paid proxy.",
+    "4. Else it is no platform read.",
+    "A suffix entry covers the host itself and every name ending in '.' plus it; an exact entry covers only itself.",
+    "Every media entry is suffix, because renders refuse media hosts by CDP URL pattern (sirocco wire/http/render.py).",
+    "apps/crawler-v3/tests/unit/test_platform_hosts.py fails when a crawler surface names a host this file lacks."
   ],
-  "platform_fixed": [
-    "cdn.syndication.twimg.com",
-    "abs.twimg.com",
-    "ttwid.bytedance.com",
-    "consent.google.com",
-    "play.google.com",
-    "news.google.com"
+  "code_label": "static|abs|fe-static|fe-(?:[a-z]+-)?s\\d+",
+  "code_label_note": "The first label of a page code host: static.cdninstagram.com, static.xx.fbcdn.net, fe-static.xhscdn.com, fe-platform-s10.rednotecdn.com, fe-s10.rednotecdn.com and fe-picasso-s10.rednotecdn.com, whose scripts a signer render loads while it refuses their pictures (us-metal02 2026-11-30, 3.0 MB of scripts per cold /explore load). Xiaohongshu's fe-video-qc video host does not match.",
+  "platform": [
+    {
+      "host": "instagram.com",
+      "match": "suffix",
+      "platform": "instagram"
+    },
+    {
+      "host": "tiktok.com",
+      "match": "suffix",
+      "platform": "tiktok"
+    },
+    {
+      "host": "tiktokv.com",
+      "match": "suffix",
+      "platform": "tiktok",
+      "note": "TikTok's app API hosts."
+    },
+    {
+      "host": "youtube.com",
+      "match": "suffix",
+      "platform": "youtube"
+    },
+    {
+      "host": "youtu.be",
+      "match": "suffix",
+      "platform": "youtube"
+    },
+    {
+      "host": "facebook.com",
+      "match": "suffix",
+      "platform": "facebook"
+    },
+    {
+      "host": "fb.com",
+      "match": "suffix",
+      "platform": "facebook",
+      "note": "Facebook's short domain."
+    },
+    {
+      "host": "threads.com",
+      "match": "suffix",
+      "platform": "threads"
+    },
+    {
+      "host": "threads.net",
+      "match": "suffix",
+      "platform": "threads"
+    },
+    {
+      "host": "x.com",
+      "match": "suffix",
+      "platform": "x"
+    },
+    {
+      "host": "twitter.com",
+      "match": "suffix",
+      "platform": "x"
+    },
+    {
+      "host": "cdn.syndication.twimg.com",
+      "match": "exact",
+      "platform": "x"
+    },
+    {
+      "host": "abs.twimg.com",
+      "match": "exact",
+      "platform": "x",
+      "note": "X's page code host."
+    },
+    {
+      "host": "xiaohongshu.com",
+      "match": "suffix",
+      "platform": "xiaohongshu"
+    },
+    {
+      "host": "rednote.com",
+      "match": "suffix",
+      "platform": "xiaohongshu"
+    },
+    {
+      "host": "xhslink.com",
+      "match": "suffix",
+      "platform": "xiaohongshu"
+    },
+    {
+      "host": "douyin.com",
+      "match": "suffix",
+      "platform": "douyin"
+    },
+    {
+      "host": "iesdouyin.com",
+      "match": "suffix",
+      "platform": "douyin"
+    },
+    {
+      "host": "ttwid.bytedance.com",
+      "match": "exact",
+      "platform": "douyin",
+      "note": "Douyin's guest ttwid cookie POST."
+    },
+    {
+      "host": "linkedin.com",
+      "match": "suffix",
+      "platform": "linkedin"
+    },
+    {
+      "host": "www.google.com",
+      "match": "exact",
+      "platform": "google",
+      "note": "Search, /url, /sorry and generate_204. The rest of google.com (Docs, Drive, accounts) stays open."
+    },
+    {
+      "host": "consent.google.com",
+      "match": "exact",
+      "platform": "google"
+    },
+    {
+      "host": "play.google.com",
+      "match": "exact",
+      "platform": "google"
+    },
+    {
+      "host": "news.google.com",
+      "match": "exact",
+      "platform": "google"
+    },
+    {
+      "host": "bing.com",
+      "match": "suffix",
+      "platform": "bing"
+    }
   ],
-  "search_host": "(?:www\\.)?google\\.(?:com|[a-z]{2}|co\\.[a-z]{2}|com\\.[a-z]{2})",
-  "media_hosts": [
-    "fbcdn.net",
-    "cdninstagram.com",
-    "tiktokcdn.com",
-    "tiktokcdn-us.com",
-    "tiktokcdn-eu.com",
-    "byteimg.com",
-    "ibyteimg.com",
-    "douyinpic.com",
-    "douyinstatic.com",
-    "douyinvod.com",
-    "zjcdn.com",
-    "ytimg.com",
-    "ggpht.com",
-    "googleusercontent.com",
-    "licdn.com",
-    "xhscdn.com",
-    "rednotecdn.com",
-    "pbs.twimg.com",
-    "video.twimg.com",
-    "ttcdn-us.com",
-    "us.tiktok.com"
-  ],
-  "code_host_label": "static|abs|fe-static|fe-(?:[a-z]+-)?s\\d+",
-  "media_source": "auto-sns-agent packages/sirocco/src/sirocco/egress.py MEDIA_HOSTS and _CODE_HOST at origin/staging 19151e7643"
+  "media": [
+    {
+      "host": "fbcdn.net",
+      "match": "suffix",
+      "platform": "facebook"
+    },
+    {
+      "host": "cdninstagram.com",
+      "match": "suffix",
+      "platform": "instagram"
+    },
+    {
+      "host": "tiktokcdn.com",
+      "match": "suffix",
+      "platform": "tiktok"
+    },
+    {
+      "host": "tiktokcdn-us.com",
+      "match": "suffix",
+      "platform": "tiktok"
+    },
+    {
+      "host": "tiktokcdn-eu.com",
+      "match": "suffix",
+      "platform": "tiktok"
+    },
+    {
+      "host": "byteimg.com",
+      "match": "suffix",
+      "platform": "tiktok"
+    },
+    {
+      "host": "ibyteimg.com",
+      "match": "suffix",
+      "platform": "tiktok"
+    },
+    {
+      "host": "ttcdn-us.com",
+      "match": "suffix",
+      "platform": "tiktok"
+    },
+    {
+      "host": "us.tiktok.com",
+      "match": "suffix",
+      "platform": "tiktok",
+      "note": "TikTok's mp4 host as its embed read names it (v16-webapp-prime.us.tiktok.com, 2026-10-31); media wins over the tiktok.com platform entry."
+    },
+    {
+      "host": "douyinpic.com",
+      "match": "suffix",
+      "platform": "douyin"
+    },
+    {
+      "host": "douyinstatic.com",
+      "match": "suffix",
+      "platform": "douyin"
+    },
+    {
+      "host": "douyinvod.com",
+      "match": "suffix",
+      "platform": "douyin"
+    },
+    {
+      "host": "zjcdn.com",
+      "match": "suffix",
+      "platform": "douyin"
+    },
+    {
+      "host": "ytimg.com",
+      "match": "suffix",
+      "platform": "youtube"
+    },
+    {
+      "host": "ggpht.com",
+      "match": "suffix",
+      "platform": "youtube"
+    },
+    {
+      "host": "googleusercontent.com",
+      "match": "suffix",
+      "platform": "youtube"
+    },
+    {
+      "host": "licdn.com",
+      "match": "suffix",
+      "platform": "linkedin"
+    },
+    {
+      "host": "xhscdn.com",
+      "match": "suffix",
+      "platform": "xiaohongshu"
+    },
+    {
+      "host": "rednotecdn.com",
+      "match": "suffix",
+      "platform": "xiaohongshu",
+      "note": "Xiaohongshu on www.rednote.com: notes on sns-web-i10, avatars on sns-avatar-qc, an XHR PNG on fe-picasso-s10 (us-metal02 2026-11-30, a signer render of /explore)."
+    },
+    {
+      "host": "pbs.twimg.com",
+      "match": "suffix",
+      "platform": "x",
+      "note": "X's picture host. cdn.syndication.twimg.com answers tweet JSON (the API portal's crawl.x.tweet), a platform read that keeps the proxy."
+    },
+    {
+      "host": "video.twimg.com",
+      "match": "suffix",
+      "platform": "x",
+      "note": "X's video host."
+    }
+  ]
 }

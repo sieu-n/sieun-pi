@@ -8,28 +8,21 @@ import { SHELLS, effective, expandVars, lex, shellScript, stripHeredocs } from "
  * own address without the paid proxy. On 11-19 to 11-25 seo's jobs read YouTube, TikTok and Instagram from us-metal02 through yt-dlp,
  * curl and httpx, and no guard refused one. This rule refuses a shell fetcher (curl, wget, yt-dlp, gallery-dl and the like) aimed at a
  * platform host with no proxy flag and no proxy variable. kernel-guard.py refuses the same hosts at the DNS lookup of a Python process,
- * and aside-browser's box Chrome reads the same platform-hosts.json. Image and video CDN hosts and company sites (c272) pass.
+ * and aside-browser's box Chrome reads the same platform-hosts.json, a copy of sirocco's hosts.json. Image and video CDN hosts and company sites (c272) pass.
  * Hard limit: the owner set this stop himself (c230), and it guards an outside action that got 23 of 24 accounts suspended on 11-19.
  */
-type HostList = {
-	platform_suffixes: string[];
-	platform_fixed: string[];
-	search_host: string;
-	media_hosts: string[];
-	code_host_label: string;
-};
+type HostEntry = { host: string; match: "suffix" | "exact" };
+type HostList = { platform: HostEntry[]; media: HostEntry[]; code_label: string };
 
 const LIST: HostList = JSON.parse(readFileSync(new URL("./platform-hosts.json", import.meta.url), "utf8"));
-const CODE_HOST = new RegExp(`^(?:${LIST.code_host_label})$`);
-const SEARCH_HOST = new RegExp(`^(?:${LIST.search_host})$`);
-const under = (host: string, names: readonly string[]): boolean => names.some((n) => host === n || host.endsWith(`.${n}`));
+const CODE_LABEL = new RegExp(`^(?:${LIST.code_label})$`);
+const covers = (entry: HostEntry, host: string): boolean => host === entry.host || (entry.match === "suffix" && host.endsWith(`.${entry.host}`));
 
-/** The crawler's order: a media host passes unless it serves page code, else a platform suffix, fixed host or Google search host is one. */
+/** sirocco's hosts.json rule (sirocco.egress.host_kind): under a media entry only a page-code host is a platform read; else a host a platform entry covers is one. */
 export function isPlatformHost(host: string): boolean {
 	const h = host.toLowerCase().replace(/\.$/, "");
-	const labels = h.split(".");
-	if (under(h, LIST.media_hosts)) return labels.length > 2 && CODE_HOST.test(labels[0]);
-	return under(h, LIST.platform_suffixes) || LIST.platform_fixed.includes(h) || SEARCH_HOST.test(h);
+	if (LIST.media.some((e) => covers(e, h))) return CODE_LABEL.test(h.split(".")[0]);
+	return LIST.platform.some((e) => covers(e, h));
 }
 
 const FETCHERS = new Set(["curl", "wget", "yt-dlp", "yt_dlp", "youtube-dl", "gallery-dl", "gallery_dl", "http", "https", "xh", "xhs", "aria2c", "lynx", "w3m"]);

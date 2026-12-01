@@ -21,8 +21,8 @@ const PAGES = {
   "/": () => [200, {}, "<!doctype html><title>normal</title>"],
   "/redirect": () => [302, { location: "http://www.tiktok.com/landing" }, ""],
   "/to-instagram": () => [302, { location: "http://www.instagram.com/" }, ""],
-  "/embed": () => [200, {}, '<!doctype html><title>embed</title><img src="http://www.instagram.com/a.png"><script src="http://abs.twimg.com/s.js"></script><iframe src="http://www.youtube.com/embed/x"></iframe>'],
-  "/media": () => [200, {}, '<!doctype html><title>media</title><img src="http://scontent-icn2-1.cdninstagram.com/v/t51.2885-15/a.jpg"><img src="http://instagram.ficn2-2.fna.fbcdn.net/v/t51.2885-15/b.jpg"><script src="http://static.cdninstagram.com/rsrc.php/a.js"></script><img src="http://p16-sign-va.tiktokcdn.com/a.jpeg"><img src="http://scontent.fccp1-1.fna.fbcdn.net/v/t39.30808-6/a.jpg">'],
+  "/embed": () => [200, {}, '<!doctype html><title>embed</title><img src="http://www.instagram.com/a.png"><script src="http://abs.twimg.com/s.js"></script><iframe src="http://www.youtube.com/embed/x"></iframe><img src="http://www.rednote.com/a.png"><img src="http://www.google.com/search?q=x"><img src="http://www.bing.com/search?q=x">'],
+  "/media": () => [200, {}, '<!doctype html><title>media</title><img src="http://scontent-icn2-1.cdninstagram.com/v/t51.2885-15/a.jpg"><img src="http://instagram.ficn2-2.fna.fbcdn.net/v/t51.2885-15/b.jpg"><script src="http://static.cdninstagram.com/rsrc.php/a.js"></script><img src="http://p16-sign-va.tiktokcdn.com/a.jpeg"><img src="http://scontent.fccp1-1.fna.fbcdn.net/v/t39.30808-6/a.jpg"><img src="http://i.ytimg.com/vi/x/a.jpg"><img src="http://media.licdn.com/dms/image/a.jpg"><img src="http://sns-webpic-qc.xhscdn.com/a.jpg"><img src="http://pbs.twimg.com/media/a.jpg">'],
 };
 
 /** A Chrome wrapper that keeps the runner's own --host-resolver-rules first and then maps every other host to the local server. */
@@ -60,7 +60,7 @@ function startBox(env) {
 
 const RULES = new URL("../../../packages/sieun-rules/", import.meta.url);
 const LIST = JSON.parse(fs.readFileSync(new URL("src/platform-hosts.json", RULES), "utf8"));
-const PLATFORMS = [...LIST.platform_suffixes, ...LIST.platform_fixed];
+const PLATFORMS = LIST.platform.map((e) => e.host);
 const CASES = JSON.parse(fs.readFileSync(new URL("test/platform-host-cases.json", RULES), "utf8"));
 const MEDIA = ["scontent-icn2-1.cdninstagram.com/v/t51.2885-15/a.jpg", "p16-sign-va.tiktokcdn.com/a.jpeg"];
 const platformHits = () => hits.filter((h) => !MEDIA.includes(h) && PLATFORMS.some((p) => new RegExp(`(^|\\.)${p.replace(/\./g, "\\.")}(:|/)`).test(h)));
@@ -96,6 +96,8 @@ test("chrome: openTab and page.goto of a platform URL are refused under c230", a
   assert.match(String(direct.error), /c230/);
   const goto = await box.run(`await openTab("http://normal.test/"); await page.goto("http://instagram.com/reels/")`);
   assert.match(String(goto.error), /c230/);
+  for (const url of ["http://www.rednote.com/explore", "http://www.google.com/search?q=virev", "http://www.bing.com/search?q=virev"])
+    assert.match(String((await box.run(`await openTab(${JSON.stringify(url)})`)).error), /c230/, url);
   assert.deepEqual(platformHits(), []);
 });
 
@@ -114,13 +116,16 @@ test("chrome: platform subresources and frames never load, and the page does", a
   assert.deepEqual(platformHits(), []);
 });
 
-test("chrome: media files on the Instagram, Facebook and TikTok CDNs load, and static.cdninstagram.com stays refused", async () => {
+test("chrome: media files on the Instagram, Facebook, TikTok, YouTube, LinkedIn, Xiaohongshu and X CDNs load, and static.cdninstagram.com stays refused", async () => {
   const msg = await box.run(`await openTab("http://normal.test/"); const failed = {};
     page.on("requestfailed", (r) => { failed[new URL(r.url()).hostname] = r.failure().errorText; });
     await page.goto("http://normal.test/media"); await sleep(1000); console.log(JSON.stringify(failed))`);
   assert.equal(msg.error, undefined);
   const failed = JSON.parse(msg.out);
   for (const hit of MEDIA) assert.ok(hits.includes(hit), hit);
+  // A media file loads unless Chrome's HSTS preload list sends it out as https, where it fails TLS against the local http server.
+  for (const host of ["i.ytimg.com", "media.licdn.com", "sns-webpic-qc.xhscdn.com", "pbs.twimg.com"])
+    assert.ok(hits.some((h) => h.startsWith(`${host}/`)) || failed[host] === "net::ERR_SSL_PROTOCOL_ERROR", `${host}: ${failed[host]}`);
   // fbcdn.net is on Chrome's HSTS preload list, so the request goes out as https and fails TLS against the local http server.
   for (const host of ["instagram.ficn2-2.fna.fbcdn.net", "scontent.fccp1-1.fna.fbcdn.net"]) assert.equal(failed[host], "net::ERR_SSL_PROTOCOL_ERROR", host);
   assert.match(failed["static.cdninstagram.com"], /BLOCKED_BY_CLIENT|NAME_NOT_RESOLVED/);
@@ -134,8 +139,9 @@ test("hosts: the shared cases agree, and Chrome's rules exclude the CDN media ho
   assert.deepEqual(CASES.refused.filter((h) => !isPlatformHost(h)), []);
   assert.deepEqual(CASES.passes.filter((h) => isPlatformHost(h)), []);
   assert.match(CHROME_ARGS[0], /MAP \*\.instagram\.com ~NOTFOUND/);
-  assert.match(CHROME_ARGS[0], /MAP ttwid\.bytedance\.com ~NOTFOUND, .*MAP www\.google\.\* ~NOTFOUND, EXCLUDE us\.tiktok\.com, EXCLUDE \*\.us\.tiktok\.com$/);
-  assert.doesNotMatch(CHROME_ARGS[0], /cdninstagram|fbcdn|googleusercontent/);
+  assert.match(CHROME_ARGS[0], /MAP ttwid\.bytedance\.com ~NOTFOUND, .*MAP www\.google\.com ~NOTFOUND, .*MAP \*\.bing\.com ~NOTFOUND/);
+  assert.match(CHROME_ARGS[0], /EXCLUDE us\.tiktok\.com, EXCLUDE \*\.us\.tiktok\.com$/);
+  assert.doesNotMatch(CHROME_ARGS[0], /cdninstagram|fbcdn|googleusercontent|ytimg|licdn|xhscdn|pbs\.twimg/);
 });
 
 test("node: the runner's fetch, page.request and a fetch redirect refuse platform hosts", async () => {
