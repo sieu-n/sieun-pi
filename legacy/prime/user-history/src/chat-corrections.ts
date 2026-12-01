@@ -394,11 +394,12 @@ export const READ_RULE = "Read one in full with board.corrections(\"c12\") in Py
  * A chat's rules, reopened first then newest: each one that neither its brief names nor landed code or a test holds, one short line each
  * (`shortLine`), with no count cut (owner 10-18: every arbitrary limit is a soft cap). A reopened rule always shows, and so does a rule
  * that took in a record this block would show: in p467's planned merge, c72 takes in c71 and c100, so without this a work thread would
- * lose 11 lines across 8 kept records that the brief names or code holds. Null with none.
+ * lose 11 lines across 8 kept records that the brief names or code holds. The brief names a kept record also by an id a merge folded into
+ * it (`namesRule`): a work thread's role text cites c234, which c207 took in. Null with none.
  */
 export function ledgerPrompt(ledger: Ledger, brief: ReadonlySet<string>): string | null {
-  const shows = (record: Pick<Correction, "id" | "status" | "enforcedBy" | "ref">): boolean => record.status === "reopened" || !(brief.has(record.id) || landed(record));
-  const shown = liveRules(ledger).filter(entry => shows(entry) || (entry.mergedFrom ?? []).some(shows));
+  const shows = (record: Pick<Correction, "id" | "status" | "enforcedBy" | "ref">, named: boolean): boolean => record.status === "reopened" || !(named || landed(record));
+  const shown = liveRules(ledger).filter(entry => shows(entry, namesRule(brief, entry)) || (entry.mergedFrom ?? []).some(record => shows(record, brief.has(record.id))));
   if (!shown.length) return null;
   return [`[corrections] The owner's corrections in force, live from the ledger. ${READ_RULE}`, ...shown.map(shortLine)].join("\n");
 }
@@ -414,19 +415,21 @@ export const NEW_RULES_HEADER = "[corrections update] The owner recorded or reop
  */
 export function newRulesPrompt(ledger: Ledger, held: { after: number; since: string; shown: ReadonlySet<string> }, brief: ReadonlySet<string>): string | null {
   const rules = ledger.corrections.filter(entry => entry.status === "reopened" ? Date.parse(lastAt(entry)) > Date.parse(held.since) && !held.shown.has(entry.id)
-    : entry.status !== "retired" && correctionNumber(entry.id) > held.after && !(brief.has(entry.id) || landed(entry)))
+    : entry.status !== "retired" && correctionNumber(entry.id) > held.after && !(namesRule(brief, entry) || landed(entry)))
     .sort((a, b) => correctionNumber(a.id) - correctionNumber(b.id));
   return rules.length ? [`${NEW_RULES_HEADER} ${READ_RULE}`, ...rules.map(shortLine)].join("\n") : null;
 }
 
 /**
  * The rules about work a comm thread hands to its work thread, so only a job reads them: no crawl without the paid proxy (c230), nothing on
- * the owner's Mac (c103) and signing in yourself (c4, which holds c270). On 11-30 (p467) a job read the first two in no list. c4 joined on
- * 12-01: of 28 jobs that reached a vendor sign-in from 11-17 to 12-01, 9 asked the owner to sign in and 5 stopped at the prompt. c193 left
- * the same day, because a job's fixed line (chat-brief.ts `jobWorkLines`) states it with its id and sieun-rules `repo-copy.ts` refuses the
- * copy. ~/work/p467-prompt-slop/job-rules-swap/REPORT.md has the counts.
+ * the owner's Mac (c103), signing in yourself (c4, which holds c270), a wiki article by its own subagent (c20) and the model a spawn names
+ * (c31). On 11-30 (p467) a job read the first two in no list. c4 joined on 12-01: of 28 jobs that reached a vendor sign-in from 11-17 to
+ * 12-01, 9 asked the owner to sign in and 5 stopped at the prompt. c193 left the same day, because a job's fixed line (chat-brief.ts
+ * `jobWorkLines`) states it with its id and sieun-rules `repo-copy.ts` refuses the copy. ~/work/p467-prompt-slop/job-rules-swap/REPORT.md
+ * has the counts. c20 and c31 joined on 12-02 (d10), because a comm thread writes no wiki page and starts no job or subagent, and vent's and
+ * devops guy's comm blocks still held both lines.
  */
-export const WORK_RULES: ReadonlySet<string> = new Set(["c230", "c103", "c4"]);
+export const WORK_RULES: ReadonlySet<string> = new Set(["c230", "c103", "c4", "c20", "c31"]);
 export const OUTSIDE_ACTION_RULE = "Before any outside action (an email, a ticket or support reply, a customer message, a post) check these rules; " +
   "c37: nothing goes out without the owner's ok on a For you todo; c79: never ask a vendor's support for help, and never ask the owner to approve that.";
 /**
@@ -451,9 +454,17 @@ export function jobLedgerPrompt(ledger: Ledger | null, brief: string = ""): stri
  * check as if he knew it) was in 0 of 212 comm threads a day after he gave it, and c232, c233 and c234 never were.
  */
 export const COMM_THEMES: ReadonlySet<string> = new Set(["post", "reply"]);
-/** Whether a comm thread's block holds the rule's line: one of a job's rules other than `WORK_RULES`, or a rule with a `COMM_THEMES` word. */
-export const forComm = (entry: Pick<Correction, "id" | "theme" | "mergedFrom">): boolean => ruleIds(entry).some(id => JOB_RULES.has(id) && !WORK_RULES.has(id)) ||
-  entry.theme.some(word => COMM_THEMES.has(word));
+/**
+ * Rules with a `COMM_THEMES` word that a comm thread does not act on: c210 says how the wip 👀 was built (the prompt asks for it, the server
+ * sets none), and comm role step 8 already tells the thread to put 👀 on and take it off. d10 found it in vent's comm block on 12-02.
+ */
+export const COMM_SKIPS: ReadonlySet<string> = new Set(["c210"]);
+/**
+ * Whether a comm thread's block holds the rule's line: one of a job's rules other than `WORK_RULES`, or a rule with a `COMM_THEMES` word,
+ * and in both cases none of `COMM_SKIPS` by its own id or a merged one.
+ */
+export const forComm = (entry: Pick<Correction, "id" | "theme" | "mergedFrom">): boolean => !namesRule(COMM_SKIPS, entry) &&
+  (ruleIds(entry).some(id => JOB_RULES.has(id) && !WORK_RULES.has(id)) || entry.theme.some(word => COMM_THEMES.has(word)));
 /**
  * The rules a sw factory comm thread reads as short lines: a job's rules plus the ones about how a reply to the owner reads and when it goes
  * out (`forComm`), since a comm thread writes in rooms and hands all other work to its work thread (pi-host `prime-prompt.ts` `commRoot`).
@@ -550,8 +561,12 @@ export function heavyComputeRuleLine(brief: string): string | null {
  * (#1128-api-portal-v2-dev p75) and for few strong mechanisms (c258).
  */
 
-/** A brief about sieun-pi's chat web client (apps/chat/web, served on :5184 and :5185 in dev), which keeps its own shared parts in web/src/lib/ui. */
-const CHAT_WEB_SURFACE = /apps\/chat\/web|\bapps\/chat\b[^.\n]{0,40}\bweb\b|\bnew chat app\b|\bchat web client\b|:518[45]\b/i;
+/**
+ * A brief about sieun-pi's chat web client (apps/chat/web, served on :5184 and :5185 in dev), which keeps its own shared parts in web/src/lib/ui.
+ * A port counts bare or with a `/#` page route, and not as the start of a path such as `/api/` or `/wiki/`: every duty, check-in and job brief
+ * names its board at http://127.0.0.1:5184/api/threads/..., and from 12-01 to 12-02 that sent this line to 37 of 66 root jobs (d10).
+ */
+const CHAT_WEB_SURFACE = /apps\/chat\/web|\bapps\/chat\b[^.\n]{0,40}\bweb\b|\bnew chat app\b|\bchat web client\b|:518[45](?!\d|\/(?!#))/i;
 const CHAT_WEB_WORK = /\b(?:pages?|screens?|views?|layouts?|top ?bar|sidebars?|buttons?|menus?|pickers?|dialogs?|popovers?|tabs?|panels?|filters?|inputs?|toasts?|settings|components?|redesign\w*|restyl\w*|styling|polish\w*)\b/i;
 const NAMES_CHAT_WEB_PARTS = /(?:web\/src\/|\$)lib\/ui\b|lib\/ui\/README/i;
 export const CHAT_WEB_RULE_LINE = "- c78 This job reads as UI work on sieun-pi's chat web client (apps/chat/web), so take every button, menu, picker, " +

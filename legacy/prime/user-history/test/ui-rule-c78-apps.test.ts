@@ -43,6 +43,18 @@ test("a chat web client brief that names lib/ui, or touches no screen, gets no c
   assert.equal(chatWebRuleLine(SEARCH_APP), null);
 });
 
+// From the designer agent's 12-01 job brief: a 5180 page job that reads and writes its board and duties through the :5184 API.
+const BOARD_API_BRIEF = "Walk the onboarding and Home pages of 5180 against staging. 4. Update d1's text: GET http://127.0.0.1:5184/api/agents/ag_5180-designer/duties/d1, " +
+  "then report with curl -X POST -H content-type:application/json http://127.0.0.1:5184/api/threads/<your own thread id>/agent-message. " +
+  "The first step's page is https://us-metal02-dev.tail0c093d.ts.net:5184/wiki/agents/designer/jobs/2026/12/01/walk.";
+
+test("a brief that names :5184 only in a board, duty or wiki URL gets no c78 line, and a page route on the port still counts", () => {
+  assert.equal(chatWebRuleLine(BOARD_API_BRIEF), null);
+  assert.doesNotMatch(jobLedgerPrompt(null, BOARD_API_BRIEF), /^- c78 /m);
+  assert.equal(chatWebRuleLine("The settings page at http://127.0.0.1:5185/#/settings shows two Save buttons; keep one."), CHAT_WEB_RULE_LINE);
+  assert.equal(chatWebRuleLine("On :5184 the Agents page drops its filter row; put it back."), CHAT_WEB_RULE_LINE);
+});
+
 // The app repo's design skills are in every session's skill list (sieun-pi config/settings.shared.json `skills`), which is the one trigger for
 // reading them: a second one in the job's block went to 15 briefs that were no UI work out of 22 (~/work/p443-ui-line/replay.mjs).
 test("a UI brief for an auto-sns-agent app, by 5180 or by apps/search, gets no c48 line", () => {

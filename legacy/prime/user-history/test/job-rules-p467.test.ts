@@ -7,7 +7,7 @@
 // fixed line, and c37 and c79 in the first line of the block. ~/work/p467-prompt-slop/job-rules-swap/REPORT.md has the use counts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyCorrection, commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, parseCorrectionCall, parseLedger, type Correction, type Ledger } from "../src/chat-corrections.ts";
+import { applyCorrection, commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, newRulesPrompt, parseCorrectionCall, parseLedger, type Correction, type Ledger } from "../src/chat-corrections.ts";
 
 const CHAT = { id: "chat", name: "chat" };
 const AT = "2026-11-30T10:00:00.000Z";
@@ -54,6 +54,20 @@ test("a kept record stays out of the work block when each record it took in was 
   for (const id of ["c43", "c47"]) applyCorrection(ledger, parseCorrectionCall({ id, mergeInto: "c72" }), CHAT, AT);
   applyCorrection(ledger, parseCorrectionCall({ id: "c72", status: "active" }), CHAT, AT);
   assert.equal(ledgerPrompt(ledger, brief), null);
+});
+
+// d10 on 12-02: a work thread's role text cites c234, which c207 took in, so the block held c207 though the text it reads states it.
+test("a brief that names a merged id holds the kept record, in the work block and in the update notice", () => {
+  const ledger: Ledger = { corrections: [rule("c207"), rule("c234"), rule("c61")] };
+  applyCorrection(ledger, parseCorrectionCall({ id: "c234", mergeInto: "c207" }), CHAT, AT);
+  applyCorrection(ledger, parseCorrectionCall({ id: "c207", status: "active" }), CHAT, AT);
+  const brief = new Set(["c234"]);
+  assert.deepEqual(shown(ledgerPrompt(ledger, brief)), ["c61"]);
+  assert.deepEqual(shown(ledgerPrompt(ledger, new Set())), ["c207", "c61"]);
+  assert.deepEqual(shown(newRulesPrompt(ledger, { after: 200, since: AT, shown: new Set() }, brief)), []);
+  assert.deepEqual(shown(newRulesPrompt(ledger, { after: 200, since: AT, shown: new Set() }, new Set())), ["c207"]);
+  applyCorrection(ledger, parseCorrectionCall({ id: "c207", status: "reopened" }), CHAT, AT);
+  assert.deepEqual(shown(ledgerPrompt(ledger, brief)), ["c207", "c61"], "a reopened record always shows");
 });
 
 test("a merge carries the folded record's own merged ids, and the ledger file keeps them", () => {

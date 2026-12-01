@@ -4,7 +4,7 @@
 // says it is about posts, and the tool's answer says whether comm threads read a rule.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyCorrection, COMM_THEMES, commLedgerPrompt, correctionResult, JOB_RULES, parseCorrectionCall, WORK_RULES, type Correction, type Ledger } from "../src/chat-corrections.ts";
+import { applyCorrection, COMM_SKIPS, COMM_THEMES, commLedgerPrompt, correctionResult, JOB_RULES, jobLedgerPrompt, parseCorrectionCall, WORK_RULES, type Correction, type Ledger } from "../src/chat-corrections.ts";
 
 const AT = "2026-11-29T19:50:00.000Z";
 const CHAT = { id: "chat", name: "chat" };
@@ -30,6 +30,21 @@ test("a comm thread's block holds every rule in force whose theme says it is abo
 test("a comm thread's block holds each of a job's rules but the work rules, with or without a post theme", () => {
   const ledger: Ledger = { corrections: [...JOB_RULES].map(id => rule(id, `Rule ${id}.`, ["vendor"])) };
   assert.deepEqual(ids(ledger), [...JOB_RULES].filter(id => !WORK_RULES.has(id)).sort());
+});
+
+// d10 on 12-02 read c20 (a wiki article by its own subagent), c31 (the model a spawn names) and c210 (how the wip 👀 was built) in vent's
+// comm block. A comm thread writes no wiki page, starts no job and is told to react by its role text, so none of the three is in its block.
+test("a comm thread's block leaves out c20, c31 and c210, also under a merged id, and a job still reads c20 and c31", () => {
+  const ledger: Ledger = { corrections: [rule("c20", "Wiki articles.", ["wiki"]), rule("c31", "Opus 5.5.", ["model", "pin", "job"]),
+    rule("c210", "The wip emoji is not hard-coded.", ["sw", "factory", "room", "post"], "reopened"), rule("c18", "Replies read like Slack.", ["reply"])] };
+  assert.deepEqual(ids(ledger), ["c18"]);
+  assert.deepEqual(commLedgerPrompt(ledger).split("\n").slice(1).filter(line => /^- c(?:20|31|210) /.test(line)), []);
+  assert.deepEqual(jobLedgerPrompt(ledger).split("\n").slice(1).map(line => line.split(" ")[1]).sort(), ["c18", "c20", "c31"]);
+  for (const id of ["c20", "c31"]) assert.ok(WORK_RULES.has(id) && JOB_RULES.has(id), id);
+  assert.ok(COMM_SKIPS.has("c210"));
+  const kept = rule("c300", "A kept rule about posts.", ["post"]);
+  kept.mergedFrom = [{ id: "c210", status: "active", enforcedBy: "brief", ref: "brief" }];
+  assert.deepEqual(ids({ corrections: [kept] }), []);
 });
 
 test("the tool's answer to a new rule says whether comm threads read it, and a fix call with a theme puts it into their block", () => {
