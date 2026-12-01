@@ -62,15 +62,15 @@ test("a page that names the digests it holds gets no first cut", async () => {
   live.close();
 });
 
-test("a DM's first cut keeps its agent's jobs of the last three days by each job's own time, not its thread's", () => {
+test("a DM's first cut keeps its agent's jobs of the last day by each job's own time, not its thread's", () => {
   const now = 1_800_000_000_000;
   const thread = "0f1e9997-0000-4000-8000-000000000001";
   const job = (n: number, updatedAt: number) => ({
     id: `${thread}:${n}`, kind: "job", name: `job ${n}`, status: "idle", thread, conversation: n, archived: false, createdAt: updatedAt, updatedAt, preview: "", rooms: [],
     agent: { id: "ag_one", name: "one" },
   });
-  // The thread moved a minute ago, with its newest job; the older job ended four days ago.
-  const jobs = [job(2, now - 60_000), job(3, now - 4 * 86_400_000)];
+  // The thread moved a minute ago, with its newest job; the older job ended two days ago.
+  const jobs = [job(2, now - 60_000), job(3, now - 2 * 86_400_000)];
   const kept: { base?: HelloBase } = {};
   const lists = helloLists(new URLSearchParams(), { jobs: jobs as never, conversations: [] }, kept);
   const cut = firstCut(lists, kept.base!, ["dm_one"], now);

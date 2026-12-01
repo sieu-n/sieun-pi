@@ -145,13 +145,16 @@ export function helloLists(held: URLSearchParams, lists: { jobs: readonly AgentS
 /** A run status at rest, whose row the first screen does not need (`firstCut`). */
 const atRest = (status: unknown): boolean => status === "idle" || status === "failed";
 
-/** How far back the first cut keeps the at-rest jobs of the agent whose DM opens, whose names a post's `job:` links show as pills. */
-const OPEN_AGENT_JOBS_MS = 3 * 86_400_000;
+/**
+ * How far back the first cut keeps the at-rest jobs of the agent whose DM opens, whose names a post's `job:` links show as pills. On 12-01
+ * all 1,198 of agent factory's jobs had run in the last three days, and 228 in the last day.
+ */
+const OPEN_AGENT_JOBS_MS = 86_400_000;
 
 /**
  * The first cut of a whole hello for a page that holds no lists yet (`/api/live?first=1`): every room, DM and solo conversation, the rows
  * of every run not at rest, every row of the threads the page opens (`open`, conversation ids) and, when one is a DM, its agent's jobs of
- * the last three days. The page asks for the rest with a `lists` command once his own calls are done. On 12-01 a fresh page's whole hello
+ * the last day. The page asks for the rest with a `lists` command once his own calls are done. On 12-01 a fresh page's whole hello
  * was 5.8 MB of JSON and 625 KB on the wire (5,524 jobs, 7,837 conversations): at 2.5 Mbit/s it held the link 2 s, and his first calls
  * waited about 330 ms behind it (~/work/p497-own-calls). Without the lists a hello was 17 KB on the wire, and with this cut about 40 KB.
  */
