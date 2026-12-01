@@ -58,6 +58,8 @@ test("an upload the browser goes offline for shows failed on the sent image, and
   await expect(image).toHaveAttribute("data-upload", "failed");
   await expect(image.locator("[data-upload-ring=failed]")).toBeVisible();
   await expect(box.getByText("Not delivered")).toHaveCount(0);
+  const line = box.locator("[data-message-id^='r:']").filter({ hasText: text }).locator("[data-send-state=sending]");
+  await expect(line).toHaveText("Waiting for connection…");
 
   await context.setOffline(false);
   const landed = box.locator("[data-message-id]:not([data-message-id^='r:'])").filter({ hasText: text });

@@ -118,6 +118,8 @@
   const files = $derived(item.images.filter((image) => !image.mimeType.startsWith("image/")));
   /** A tap on a sending message's failed image: the whole send again once it shows Not delivered, else only that upload. */
   const uploadAgain = (upload: Upload) => (sendState === "failed" ? onretrysend?.(item) : upload.retry());
+  /** A send whose upload stopped on a lost link waits for the link and then goes (client.ts `attach`), so its line says so in place of Sending…. */
+  const linkWait = $derived(sendState === "sending" && item.images.some((image) => uploadOf(image.url)?.state.kind === "failed"));
   const hasBubble = $derived(!!item.text || (turn ? turn.steps.length > 0 || live : item.images.length === 0 && !message?.forward));
   const toolNow = $derived(turn ? runningTool(turn.steps) : null);
   const stepLabel = $derived(liveLabel ?? (toolNow ? `Running ${toolNow}` : null));
@@ -437,7 +439,7 @@
       {/if}
     </p>
   {:else if sendState === "sending"}
-    <p class="send-state sending" data-send-state="sending" title={message?.sendError ?? ""}>Sending…</p>
+    <p class="send-state sending" data-send-state="sending" title={message?.sendError ?? ""}>{linkWait ? "Waiting for connection…" : "Sending…"}</p>
   {:else if sendState === "sent"}
     <p class="send-state sent" data-send-state="sent" title="The agent has it and reads it when its turn allows."><Icon name="check" size={12} /><span>Sent</span></p>
   {:else if unheardIn}
