@@ -1,0 +1,95 @@
+import { expect, test, type WebSocketRoute } from "@playwright/test";
+
+/**
+ * The Cmd K dialog stays mounted while closed. On live build b02ca11 it still built its rows for every live event, which filtered and sorted
+ * all 5,616 conversations about 77 times a minute on a page nobody touched (~/work/p466-mac-memory/webkit/idle-f1.txt, p495). The page runs
+ * on the vite dev server here, so each array's stack names the module that built it.
+ */
+const mod = process.platform === "darwin" ? "Meta" : "Control";
+const EXTRA = 5600;
+const BIG = 1000;
+
+test.use({ baseURL: `http://127.0.0.1:${process.env.CHAT_WEB_PORT ?? 5187}` });
+
+declare global {
+  interface Window { searchArrays: number }
+}
+
+const extra = (n: number, at: number) => ({
+  id: `closed-dialog-${n}`,
+  kind: (["solo", "channel", "dm", "job"] as const)[n % 4],
+  name: `closed dialog ${n}`,
+  status: "idle",
+  archived: n % 7 === 0,
+  lastActivityAt: at,
+  preview: `preview ${n}`,
+  unread: 0,
+  hasNew: false,
+  working: [],
+});
+
+test("a closed Cmd K builds no array of every conversation per live event, and opens on the same Recent activity rows", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.addInitScript(({ big }) => {
+    window.searchArrays = 0;
+    for (const name of ["filter", "map", "sort", "slice", "flatMap", "concat"] as const) {
+      const own = Array.prototype[name] as (...args: unknown[]) => unknown;
+      Object.defineProperty(Array.prototype, name, {
+        configurable: true,
+        writable: true,
+        value(this: unknown[], ...args: unknown[]) {
+          if (this.length >= big && new Error().stack?.includes("/src/pages/search/")) window.searchArrays += 1;
+          return own.apply(this, args);
+        },
+      });
+    }
+  }, { big: BIG });
+  let socket: WebSocketRoute | undefined;
+  const start = Date.now() - 60_000;
+  await page.routeWebSocket(/\/api\/live/, ws => {
+    const server = ws.connectToServer();
+    socket = ws;
+    ws.onMessage(message => server.send(message));
+    server.onMessage(message => {
+      const text = String(message);
+      if (!text.startsWith('{"type":"hello"')) return ws.send(message);
+      const hello = JSON.parse(text) as { conversations: unknown[] };
+      for (let n = 0; n < EXTRA; n++) hello.conversations.push(extra(n, start - Math.floor(n / 3) * 1000));
+      ws.send(JSON.stringify(hello));
+    });
+  });
+  await page.goto("/#/c/ch_general");
+  await expect(page.getByTestId("timeline").first()).toBeVisible({ timeout: 20_000 });
+  const listed = () => page.evaluate(async () => {
+    const { conversations } = await import(/* @vite-ignore */ "/src/lib/api/index.ts");
+    return conversations.list.length;
+  });
+  await expect.poll(listed, { timeout: 15_000 }).toBeGreaterThan(EXTRA);
+  await page.waitForTimeout(500);
+
+  await page.evaluate(() => (window.searchArrays = 0));
+  const later = Date.now() + 60_000;
+  for (let n = 0; n < 100; n++) {
+    const one = (n * 37) % EXTRA;
+    const pairSharesTime = later + Math.floor(n / 2) * 1000;
+    socket!.send(JSON.stringify({ type: "conversation", conversation: extra(one, pairSharesTime) }));
+    await page.waitForTimeout(20);
+    socket!.send(JSON.stringify({ type: "status", conversation: `closed-dialog-${one}`, status: n % 2 ? "idle" : "working" }));
+    await page.waitForTimeout(20);
+  }
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => window.searchArrays)).toBe(0);
+
+  await page.keyboard.press(`${mod}+k`);
+  const recent = page.locator('[data-search-palette] [data-group="Recent activity"] [data-search-result]');
+  await expect(recent).toHaveCount(4);
+  const { shown, expected } = await page.evaluate(async () => {
+    const { conversations } = await import(/* @vite-ignore */ "/src/lib/api/index.ts");
+    const rows = [...document.querySelectorAll('[data-search-palette] [data-group="Recent activity"] [data-search-result]')];
+    const live = conversations.list.filter((one: { archived: boolean }) => !one.archived);
+    const newest = live.sort((a: { lastActivityAt: number }, b: { lastActivityAt: number }) => b.lastActivityAt - a.lastActivityAt).slice(0, 4);
+    return { shown: rows.map(row => row.getAttribute("data-key")), expected: newest.map((one: { id: string }) => `conversation:${one.id}`) };
+  });
+  expect(shown).toEqual(expected);
+  expect(expected.every(key => key.startsWith("conversation:closed-dialog-"))).toBe(true);
+});

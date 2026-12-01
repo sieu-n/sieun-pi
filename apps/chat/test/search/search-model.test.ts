@@ -4,7 +4,7 @@ import { snippetPieces } from "../../web/src/pages/search/match.ts";
 import { NO_FILTERS, readFilters } from "../../web/src/pages/search/filters.ts";
 import { shortAge } from "../../web/src/pages/search/hit-view.ts";
 import { inChannels, namedChannel } from "../../web/src/pages/search/in-channels.ts";
-import { channelMatches, NO_HITS, peopleMatches } from "../../web/src/pages/search/search-model.ts";
+import { channelMatches, newestLive, NO_HITS, peopleMatches } from "../../web/src/pages/search/search-model.ts";
 import { answered, buildGroups, distinctRecent, RECENT_SEARCHES, recentKey, SEE_ALL, type Conversation, type Hit, type Person, type RecentSearch, type SearchInput } from "../../web/src/pages/search/search-model.ts";
 
 const conversations: Conversation[] = [
@@ -29,6 +29,20 @@ test("an empty field shows a slim search-here row and the 4 newest live conversa
     "This conversation: Search in #pi-cutover",
     "Recent activity: pi-cutover, frontend bro, Vent, hosts relay job",
   ]);
+});
+
+test("the newest live conversations are the ones a stable sort by activity puts first, ties in list order", () => {
+  for (let round = 0; round < 200; round++) {
+    const list: Conversation[] = Array.from({ length: round % 40 }, (_, n) => ({
+      id: `r${n}`,
+      kind: "solo",
+      name: `r${n}`,
+      lastActivityAt: n % 5 ? Math.floor(Math.random() * 6) : undefined,
+      archived: Math.random() < 0.2,
+    }));
+    const sorted = list.filter(one => !one.archived).sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
+    for (const count of [1, 4, 10]) assert.deepEqual(newestLive(list, count).map(one => one.id), sorted.slice(0, count).map(one => one.id));
+  }
 });
 
 test("plain text leads with See all results, then at most 3 chats, agents and channels in one ranked group, live before archived", () => {

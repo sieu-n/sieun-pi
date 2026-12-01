@@ -190,6 +190,22 @@ function pagesGroup(input: SearchInput, text: string): Group[] {
 }
 
 const activity = (conversation: Conversation) => conversation.lastActivityAt ?? 0;
+
+/** The `count` live conversations with the newest activity, newest first and in list order on a tie, as a stable sort gives, in one pass. */
+export function newestLive(conversations: readonly Conversation[], count: number): Conversation[] {
+  const top: Conversation[] = [];
+  for (const conversation of conversations) {
+    if (conversation.archived) continue;
+    const at = activity(conversation);
+    if (top.length === count && at <= activity(top[count - 1]!)) continue;
+    let place = top.length;
+    while (place > 0 && activity(top[place - 1]!) < at) place--;
+    top.splice(place, 0, conversation);
+    if (top.length > count) top.pop();
+  }
+  return top;
+}
+
 const kindDetail: Record<ConversationKind, string> = { solo: "Chat", channel: "Channel", dm: "Direct message", job: "Job" };
 
 function conversationRow(conversation: Conversation, needle: string): Row {
@@ -432,11 +448,7 @@ export function buildGroups(input: SearchInput): Group[] {
     : [];
 
   if (!text) {
-    const recent = input.conversations
-      .filter(conversation => !conversation.archived)
-      .sort((a, b) => activity(b) - activity(a))
-      .slice(0, RECENT_ROWS)
-      .map(conversation => ({ ...conversationRow(conversation, ""), ...(conversation.preview ? { detail: conversation.preview } : {}) }));
+    const recent = newestLive(input.conversations, RECENT_ROWS).map(conversation => ({ ...conversationRow(conversation, ""), ...(conversation.preview ? { detail: conversation.preview } : {}) }));
     const searches = recentSearchRows(input);
     return [...thisConversation, ...(searches.length ? [{ label: RECENT_SEARCHES, rows: searches }] : []), { label: "Recent activity", rows: recent, empty: "No recent activity yet." }];
   }

@@ -261,7 +261,7 @@
   }
 
   const groups = $derived(
-    buildGroups({
+    !open ? [] : buildGroups({
       text,
       filters,
       current: router.conversationId ?? undefined,
