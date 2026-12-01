@@ -236,6 +236,10 @@ test("a pass past its warning budget logs the overrun, finishes both boxes and s
   await writeFile(join(dir, "hosts.json"), JSON.stringify({ hosts: [{ name: "slowbox", hostname: "slowbox-host", address: "127.0.0.1", relayPort: (relay.address() as AddressInfo).port, token: "file:token" }] }));
   const saved = { ...process.env };
   Object.assign(process.env, { HOME: home, TMPDIR: dir, PATH: `${bin}:/usr/bin:/bin`, PYTHON: python, PRIME_AGENT_BIN: join(bin, "prime-agent"), SIEUN_PI_HOSTS: join(dir, "hosts.json") });
+  // The chat service runs this pass with no Prime session. A run from an agent kernel inherits RLM_SESSION_DIR, which turns on the
+  // sieun-rules transcript guard in the Python child, and with HOME on this test box the guard refused the script's read of the local
+  // transcript, so the local cut read as empty and got no continue (seen 12-02).
+  delete process.env.RLM_SESSION_DIR;
   const warnings: string[] = [];
   try {
     const report = await runScript(["--direct"], undefined, 300, line => warnings.push(line));
