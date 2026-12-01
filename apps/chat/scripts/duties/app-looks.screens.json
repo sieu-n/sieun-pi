@@ -117,7 +117,7 @@
     {
      "name": "Datasets",
      "path": "/dashboard/datasets",
-     "expect": "Datasets"
+     "expect": "New dataset"
     },
     {
      "name": "MCP",

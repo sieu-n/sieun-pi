@@ -29,7 +29,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   DESIGN_WORDS, givenRules, heldBy, looksOutput, needsSignIn, notRendered, offShapes, oneLine, ownerPosts, QUOTE_WORDS, quotedRun, repeatsOf, rulesIn, shapeKey, sortNotes,
-  strictFindings, uiPosts, unheldNotes, wrongSource, type DesignRule, type NotesFile, type OwnerPost, type ScreenRead, type ScreensFile, type Shape,
+  parseNotesFile, strictFindings, uiPosts, unheldNotes, wrongSource, type DesignRule, type NotesFile, type OwnerPost, type ScreenRead, type ScreensFile, type Shape,
 } from "../../scripts/duties/app-looks.ts";
 
 const duties = fileURLToPath(new URL("../../scripts/duties/", import.meta.url));
@@ -158,6 +158,11 @@ test("the skill holds a post it quotes, a post under a listed note whose words i
   assert.equal(heldBy(short, skill, notes), null, "its note is listed, and the skill does not hold the note's words yet");
   assert.match(heldBy(post("ch_a", "p93", "apps ㄱㄱ"), skill, notes)!, /not a design note/);
   assert.deepEqual(unheldNotes([bento, short, logos], skill, notes).map(one => one.id), ["p60"]);
+});
+
+test("a notes file in another form fails with its file name, and a missing not_design list reads as empty", () => {
+  assert.throws(() => parseNotesFile({ notes: [{ id: "p13", room: "#dev-ops-admin", words: "absolutely horrendous" }] }, "notes.json"), /notes\.json: notes\[0\] lacks/);
+  assert.deepEqual(parseNotesFile({ notes: [{ id: "a", posts: ["ch_a/p1"], words: "w", rule: "r", match: ["x"] }] }, "notes.json").not_design, []);
 });
 
 const RULES: DesignRule[] = [

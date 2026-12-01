@@ -104,6 +104,25 @@ export interface Finding { file: string; test: string; first: string }
 export interface Note { id: string; posts: string[]; words: string; rule: string; match: string[] }
 export interface NotesFile { notes: Note[]; not_design: { post: string; why: string }[] }
 
+/**
+ * The notes file, checked where it is read. On 12-02 the designer's sorting job had rewritten it in its own form, with no `posts` or
+ * `match`, and the run died on "Cannot read properties of undefined (reading 'includes')" with both note lights not measured.
+ */
+export function parseNotesFile(raw: unknown, file: string): NotesFile {
+  const fail = (what: string): never => { throw new Error(`${file}: ${what}, in the form {"notes":[{"id","posts":["<room id>/<post id>"],"words","rule","match":["a|b"]}],"not_design":[{"post","why"}]}`); };
+  const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === "string");
+  if (typeof raw !== "object" || raw === null) return fail("not a JSON object");
+  const { notes = [], not_design: notDesign = [] } = raw as { notes?: unknown; not_design?: unknown };
+  if (!Array.isArray(notes) || !Array.isArray(notDesign)) return fail("notes or not_design is not a list");
+  notes.forEach((note: Partial<Note>, at) => {
+    if (typeof note?.id !== "string" || !strings(note.posts) || !strings(note.match)) fail(`notes[${at}] lacks a string id, a posts list or a match list`);
+  });
+  notDesign.forEach((row: { post?: unknown; why?: unknown }, at) => {
+    if (typeof row?.post !== "string" || typeof row.why !== "string") fail(`not_design[${at}] lacks a string post or why`);
+  });
+  return { notes: notes as Note[], not_design: notDesign as NotesFile["not_design"] };
+}
+
 // ── The screens ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Why a screen did not render, or null when it did. A page that asks for a sign-in is read apart (`needsSignIn`). */
@@ -513,13 +532,14 @@ if (isMain(import.meta.url)) {
     const kindsFile = values.kinds ?? join(homedir(), "work/ask-reads/kinds.json");
     const kinds = readJson<{ kinds?: Record<string, { kind?: string }> }>(kindsFile, {}).kinds ?? {};
     const warnings = existsSync(kindsFile) ? [] : [`the kinds file ${kindsFile} is missing, so his UI posts were found by DESIGN_WORDS alone`];
-    const listed = readJson<Partial<NotesFile>>(values.notes ?? join(homedir(), "work/designer/design-notes.json"), {});
+    const notesFile = values.notes ?? join(homedir(), "work/designer/design-notes.json");
+    const listed = parseNotesFile(readJson<unknown>(notesFile, {}), notesFile);
     const otherRooms = file.otherRooms.map(row => row.room);
     const ui = uiPosts(posts, kinds, otherRooms);
     const ruleCounts = Object.fromEntries(rules.map(rule => [rule.key, 0]));
     for (const post of uiPosts(month, kinds, otherRooms)) for (const key of rulesIn(rules, post.text)) ruleCounts[key]!++;
     notes = {
-      read: posts.length, ui, ...sortNotes(ui, skill, { notes: listed.notes ?? [], not_design: listed.not_design ?? [] }, rules, corrections), ruleCounts,
+      read: posts.length, ui, ...sortNotes(ui, skill, listed, rules, corrections), ruleCounts,
       ...repeatsError ? { repeatsError } : {}, inTestRooms: read.inTestRooms.filter(inWindow).length, ...month.length ? { newest: month.reduce((a, b) => (b.at > a.at ? b : a)) } : {}, warnings,
     };
   } catch (error) {
