@@ -15,6 +15,7 @@ import type { JobFilter } from "./shared/agent-jobs.ts";
 import type { SidebarRows } from "./shared/sidebar-rows.ts";
 import type { ItemsDelta } from "./shared/item-delta.ts";
 import type { RowTimes } from "./shared/row-times.ts";
+import type { BoxLinks } from "./shared/host-links.ts";
 
 export type { BoardOp, ChatBoard, CheckInPause, CheckInView, ChatAgent, OwnerTodo, PlanItem, PlanStatus, AccountsView, MachineView } from "./shared/types.ts";
 export type { DutyRow } from "./shared/duty.ts";
@@ -1170,6 +1171,11 @@ export type LiveEvent =
    * `job` or `conversation` event. On 12-01 such rows were 890 of the 1,174 KB those three types sent a page in 120 s.
    */
   | ({ type: "times" } & RowTimes)
+  /**
+   * Each box's link, when one changed, to a socket that asked with `hosts=boxes` (shared/host-links.ts): the page puts it on the rows of
+   * each box, and the rows whose link alone changed do not come whole. Until 12-01 a pi-host restart sent every job row of its box again.
+   */
+  | { type: "hosts"; boxes: BoxLinks }
   /** The owner's status, notification setting or recent searches changed in some browser (server/owner-settings.ts). */
   | { type: "owner_settings"; settings: SavedSettings }
   | { type: "agent"; agent: AgentSummary }

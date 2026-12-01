@@ -112,6 +112,35 @@ test("an agent that worked when the Mac went away reads Paused with the Mac's la
   expect(failed.filter((line) => line.includes("503"))).toEqual([]);
 });
 
+test("a hosts event dims an agent's Mac badge while the Mac is away and lights it again once it is back, with no row of the agent sent", async ({ page }) => {
+  const agent = await newAgent(page, "spec mac hosts");
+  const move = (summary: Json): Json => (summary.id === agent.id ? { ...summary, host: "mac", hostState: "up" } : summary);
+  let send: (event: Json) => void = () => {};
+  let asked = "";
+  await page.routeWebSocket(/\/api\/live/, (ws) => {
+    asked = ws.url();
+    const server = ws.connectToServer();
+    send = (event) => ws.send(JSON.stringify(event));
+    server.onMessage((message) => {
+      const event = JSON.parse(String(message)) as Json;
+      if (event.type === "hello") ws.send(JSON.stringify({ ...event, agents: (event.agents as Json[]).map(move) }));
+      else if (event.type === "agent") ws.send(JSON.stringify({ ...event, agent: move(event.agent as Json) }));
+      else ws.send(String(message));
+    });
+    ws.onMessage((message) => server.send(message));
+  });
+  await page.goto("/#/agents");
+  const badge = page.locator(`[role="gridcell"][data-agent-id="${agent.id}"]`).getByTestId("host-badge");
+  await expect(badge).toHaveText("Mac", { timeout: 20_000 });
+  expect(new URL(asked).searchParams.get("hosts")).toBe("boxes");
+  send({ type: "hosts", boxes: { mac: { state: "away", seenAt: Date.now() - 5 * 60_000 } } });
+  await expect(badge).toHaveText("Mac · away");
+  await expect(badge).toHaveAttribute("title", /^Runs on Mac, which is offline, last seen /);
+  send({ type: "hosts", boxes: { mac: { state: "up" } } });
+  await expect(badge).toHaveText("Mac");
+  await expect(badge).not.toHaveAttribute("data-away", "true");
+});
+
 test("a DM post that waits on an away box reads Queued, Mac is offline instead of Not delivered", async ({ page }) => {
   const agent = await newAgent(page, "spec mac queued", true);
   const text = uniqueName("a post for the away Mac");

@@ -57,6 +57,7 @@ import { applyPrefs, withPrefs } from "./sidebar-prefs.ts";
 import { noSidebarChange, sidebarRows } from "../web/src/lib/api/shared/sidebar-rows.ts";
 import type { ItemsDelta } from "../web/src/lib/api/shared/item-delta.ts";
 import { rowTimes } from "../web/src/lib/api/shared/row-times.ts";
+import type { BoxLinks } from "../web/src/lib/api/shared/host-links.ts";
 import { parseLayout } from "../web/src/lib/api/shared/sidebar-layout.ts";
 import { answerTag } from "../web/src/lib/api/shared/answer-tag.ts";
 import { eventMark, type EventsSent } from "../web/src/lib/api/shared/event-marks.ts";
@@ -150,6 +151,8 @@ type Client = {
   rows: boolean;
   /** The socket asked for the rows whose time alone moved as their ids (`/api/live?times=ids`). A page loaded before 12-01 reads only whole rows. */
   times: boolean;
+  /** The socket asked for each box's link as one `hosts` event (`/api/live?hosts=boxes`), in place of the rows whose link alone changed. */
+  hosts?: true;
   /** Its hello went, so it holds the sidebar every page holds (`App.sidebarNow`). */
   greeted?: true;
   /**
@@ -371,6 +374,8 @@ export class App {
       },
       conversations: changed => this.conversationsChanged(changed),
       times: moved => this.rowsMoved(moved),
+      hosts: boxes => this.hostsMoved(boxes),
+      hostRows: moved => this.hostRowsMoved(moved),
       items: (conversation, items, change) => {
         if (change) this.itemsChanged(conversation, items, change);
         this.outbox.reconcile(conversation, items);
@@ -832,6 +837,31 @@ export class App {
     }
     // A Solo room's row in the sidebar carries its thread's time.
     if (moved.agents.length || moved.conversations.length) this.sidebarSoon();
+  }
+
+  /**
+   * Each box's link, at a thread list read where one changed, to a socket that asked for it, which puts it on the rows of the box it holds
+   * (shared/host-links.ts); the rows whose link alone changed then go whole only to the other sockets (`hostRowsMoved`). At the 12-01
+   * 11:39:46Z pi-host restart the 7,361 job rows of us-metal02 went whole to every page about 7 times, 32 MB.
+   */
+  private hostsMoved(boxes: BoxLinks): void {
+    const json = JSON.stringify({ type: "hosts", boxes } satisfies LiveEvent);
+    this.counted("hosts");
+    this.toEveryPage.sent("hosts", json.length);
+    for (const client of this.clients) if (client.hosts && client.socket.readyState === WebSocket.OPEN) client.socket.send(json);
+  }
+
+  /** The agent and job rows of a thread list read whose box's link alone changed, each whole to a socket that did not ask for `hosts`. */
+  private hostRowsMoved(moved: MovedRows): void {
+    // No page gets a row about a walk's test agent (`broadcast`).
+    const whole = [...moved.agents.map(agent => ({ type: "agent" as const, agent })), ...moved.jobs.map(job => ({ type: "job" as const, job }))].filter(event => !this.aboutTest(event));
+    for (const event of whole) this.counted(event.type);
+    let json: string[] | undefined;
+    for (const client of this.clients) {
+      if (client.hosts || client.socket.readyState !== WebSocket.OPEN) continue;
+      for (const one of (json ??= whole.map(event => JSON.stringify(event)))) client.socket.send(one);
+    }
+    if (moved.agents.length) this.sidebarSoon();
   }
 
   /**
@@ -2143,6 +2173,7 @@ export class App {
     const held = new URL(req?.url ?? "/", "http://x").searchParams;
     const client: Client = { socket, watching: new Map(), req, boards: parseBoardsParam(held.get("boards")), rows: held.get("sidebar") === "rows", times: held.get("times") === "ids" };
     if (held.get("items") === "delta") client.deltas = true;
+    if (held.get("hosts") === "boxes") client.hosts = true;
     this.clients.add(client);
     // The counts as the socket joins: it gets every event sent from here on.
     const events: EventsSent = { boot: this.sent.boot, last: { ...this.sent.last } };

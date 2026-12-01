@@ -16,6 +16,8 @@ import { TailCache } from "./tail-cache.ts";
 import { wakeSession, wakeTarget } from "./wakes.ts";
 import { buildItems, earliest, entryOf, firstSendIn, isInput, openSendIn, itemIdFor, sentMessages, speaks, speaksThroughSendMessage, stepOutputOf, type TimelineContext } from "./timeline.ts";
 import { itemsDelta, type ItemsDelta } from "../web/src/lib/api/shared/item-delta.ts";
+import type { BoxLinks } from "../web/src/lib/api/shared/host-links.ts";
+import type { LinkState } from "./host/relay-host.ts";
 
 export const OWNER: Principal = { id: "owner", kind: "owner", name: "You", avatar: { initials: "Me", hue: 210 } };
 
@@ -116,6 +118,10 @@ export interface ThreadEvents {
   conversations(changed: ConversationSummary[]): void;
   /** The rows of a list read whose time alone moved, which `agents`, `jobList` and `conversations` then leave out. */
   times(moved: MovedRows): void;
+  /** Each box's link as the rows carry it, at a list read where one changed, before that read's rows (`boxLinks`, shared/host-links.ts). */
+  hosts(boxes: BoxLinks): void;
+  /** The agent and job rows of a list read whose `hostState` and `hostSeenAt` alone moved, which `agents` and `jobList` then leave out. */
+  hostRows(moved: MovedRows): void;
   /**
    * A watched conversation's live items, built again after an entry landed or its run started or ended. `change` says what differs from
    * the list its watchers hold, and is absent when nothing does or no watcher has a list yet.
@@ -188,7 +194,7 @@ export class Threads {
   /** The thread whose summaries `buildAgentsOf` builds now, which each such read is kept for (`reads`). */
   private building?: string;
   /** The box links the summaries were built under (`hostStates`); none before the first build. */
-  private keyLinks?: ReadonlyMap<string, string>;
+  private keyLinks?: ReadonlyMap<string, LinkState | undefined>;
   /** The agent records' store's save count at the last look for a room change (`forgetRooms`), and each agent's rooms as its summary read them. */
   private keyRooms = -1;
   private readonly roomSigs = new Map<string, string>();
@@ -197,7 +203,9 @@ export class Threads {
   /** Each thread's conversation rows (`rowConversations`), kept while its summaries stay the same object. */
   private readonly convRows = new Map<string, { out: AgentSummary[]; rows: ConversationSummary[] }>();
   /** The link state of each box that holds a thread or an agent, read at each thread list read, the same object while no link changes (`hostStates`). */
-  private hostLinks: ReadonlyMap<string, string> = new Map();
+  private hostLinks: ReadonlyMap<string, LinkState | undefined> = new Map();
+  /** The JSON of the box links the last `hosts` event sent (`boxLinks`). */
+  private linksSent?: string;
   /**
    * What changed since the list cache was last saved (`saveListCache`): "threads" for a thread made, gone, renamed or archived or a tree
    * changed, which a list read saves at once, and "rows" for any other field, which only the stop saves. Saving the whole list at each read
@@ -504,11 +512,18 @@ export class Threads {
     // object the last read compared. Most reads are such; until 11-29 each still listed the 1,919 agents and made a map of their
     // rows, part of the 3 MB a second the list read allocated with nobody on a page (~/work/p155-sweep/rig-split.md).
     this.summariesFresh();
+    // A page that asked for the box links puts them on its rows before this read's rows come (shared/host-links.ts).
+    const links = this.boxLinks();
+    if (links !== this.linksSent) {
+      this.linksSent = links;
+      this.events.hosts(JSON.parse(links) as BoxLinks);
+    }
     const moved = this.summariesMoved || this.rebuiltAll;
     this.summariesMoved = false;
     if (moved) {
       const timeOnly: MovedRows = { agents: [], jobs: [], conversations: [] };
-      const agents = diff(this.agentCache, this.agents({ archived: true }), timeOnly.agents);
+      const hostOnly: MovedRows = { agents: [], jobs: [], conversations: [] };
+      const agents = diff(this.agentCache, this.agents({ archived: true }), timeOnly.agents, hostOnly.agents);
       this.agentCache = agents.cache;
       if (agents.changed.length || agents.removed.length) this.events.agents(agents.changed, agents.removed);
       await yieldLoop();
@@ -517,13 +532,14 @@ export class Threads {
       const compared = this.rebuiltAll ? new Set([...this.list.keys(), ...this.jobCache.keys(), ...this.convCache.keys()]) : new Set([...this.rebuilt, ...changed]);
       this.rebuiltAll = false;
       this.rebuilt.clear();
-      const jobs = diffThreads(this.jobCache, compared, thread => this.threadJobs(thread), { field: "updatedAt", rows: timeOnly.jobs });
+      const jobs = diffThreads(this.jobCache, compared, thread => this.threadJobs(thread), { field: "updatedAt", rows: timeOnly.jobs }, hostOnly.jobs);
       if (jobs.changed.length || jobs.removed.length) this.events.jobList(jobs.changed.sort(newestFirst), jobs.removed);
       await yieldLoop();
       const conversations = diffThreads(this.convCache, compared, thread => this.rowsOfThread(thread), { field: "lastActivityAt", rows: timeOnly.conversations });
       // A row that leaves the list (a thread an agent claimed) sends the sidebar again too.
       if (conversations.changed.length || conversations.removed.length) this.events.conversations(conversations.changed);
       if (timeOnly.agents.length || timeOnly.jobs.length || timeOnly.conversations.length) this.events.times(timeOnly);
+      if (hostOnly.agents.length || hostOnly.jobs.length) this.events.hostRows(hostOnly);
     }
     for (const live of this.live.values()) {
       const status = this.statusOfConversation(live.thread, live.conversation);
@@ -575,7 +591,15 @@ export class Threads {
 
   /** Whether the chat server has no link to the box that holds the thread, so the row and tree it lists are that box's last answer. */
   away(row: DurableThread | undefined): boolean {
-    return !!row && this.agentRecords?.link(row.box ?? this.box)?.state === "away";
+    return !!row && this.linkOf(row.box ?? this.box)?.state === "away";
+  }
+
+  /**
+   * A box's link as the last thread list read took it (`hostStates`), which the rows and the `hosts` event both carry, so a page that puts
+   * the event on its rows holds the rows the server sends; a box that read has not seen yet reads its link now.
+   */
+  private linkOf(box: string): LinkState | undefined {
+    return this.hostLinks.has(box) ? this.hostLinks.get(box) : this.agentRecords?.link(box);
   }
 
   /** A tree as a list read brought it, with each job node at the status its run's newest start or end said when that came after the read began. */
@@ -679,7 +703,7 @@ export class Threads {
       const record = this.agentRecords?.record(id);
       const row = record && this.list.get(record.workThread);
       if (!record) return undefined;
-      return row ? this.agentsOf(row)[0] : agentSummary(record, { tree: [], jobs: [], comm: this.commRows(record) }, { model: null, rooms: this.roomsOf(record.id), link: this.agentRecords?.link(record.host) });
+      return row ? this.agentsOf(row)[0] : agentSummary(record, { tree: [], jobs: [], comm: this.commRows(record) }, { model: null, rooms: this.roomsOf(record.id), link: this.linkOf(record.host) });
     }
     const { thread, conversation } = parseConversationId(id);
     const row = this.list.get(thread);
@@ -910,17 +934,30 @@ export class Threads {
   }
 
   /** Each box that holds an agent or a listed thread with its link state, which their summaries and statuses carry. */
-  private hostStates(): ReadonlyMap<string, string> {
+  private hostStates(): ReadonlyMap<string, LinkState | undefined> {
     const records = this.agentRecords;
     if (!records) return this.hostLinks;
-    const links = new Map<string, string>();
-    for (const record of records.list()) links.set(record.host, records.link(record.host)?.state ?? "");
+    const links = new Map<string, LinkState | undefined>();
+    for (const record of records.list()) links.set(record.host, records.link(record.host));
     for (const row of this.list.values()) {
       const box = row.box ?? this.box;
-      if (!links.has(box)) links.set(box, records.link(box)?.state ?? "");
+      if (!links.has(box)) links.set(box, records.link(box));
     }
-    const same = links.size === this.hostLinks.size && [...links].every(([box, state]) => this.hostLinks.get(box) === state);
+    const same = links.size === this.hostLinks.size && [...links].every(([box, link]) => this.hostLinks.has(box) && sameLink(this.hostLinks.get(box), link));
     return same ? this.hostLinks : links;
+  }
+
+  /**
+   * Each box's link as the rows carry it (shared/host-links.ts), as JSON with the boxes in name order. An away link's time moves only when
+   * the box goes away again, since the relay keeps it from that moment (relay-host.ts `setLink`), so a box sends it once per change.
+   */
+  private boxLinks(): string {
+    const boxes: BoxLinks = {};
+    for (const box of [...this.hostLinks.keys()].sort()) {
+      const link = this.hostLinks.get(box);
+      boxes[box] = !link ? null : link.state === "away" ? { state: "away", seenAt: link.since } : { state: "up" };
+    }
+    return JSON.stringify(boxes);
   }
 
   /**
@@ -939,10 +976,11 @@ export class Threads {
     this.keyLinks = after;
     if (!before) return "all";
     for (const box of new Set([...before.keys(), ...after.keys()])) {
-      const was = before.get(box) ?? "";
-      const now = after.get(box) ?? "";
-      if (was === now) continue;
-      if ((was === "away") !== (now === "away")) away.add(box);
+      const was = before.get(box);
+      const now = after.get(box);
+      if (sameLink(was, now)) continue;
+      // A box that went away again carries its new last answer on every row (`hostSeenAt`).
+      if ((was?.state === "away") !== (now?.state === "away") || now?.state === "away") away.add(box);
       else moved.add(box);
     }
     return { moved, away };
@@ -970,7 +1008,7 @@ export class Threads {
     if (record) this.reads("records", record.id);
     const host = row.box ?? this.box;
     // A job and a thread no agent holds name their box's link only while it is away, which the pages read to ask that box for nothing.
-    const gone = this.away(row) ? hostFields(this.agentRecords?.link(host)) : {};
+    const gone = this.away(row) ? hostFields(this.linkOf(host)) : {};
     const root: AgentSummary = record
       ? agentSummary(record, {
         row, tree: this.tree(row.id),
@@ -979,7 +1017,7 @@ export class Threads {
           return this.list.has(id) ? [this.list.get(id)!] : [];
         }),
         comm: this.commRows(record), away: thread => this.away(thread),
-      }, { model: rootModel, rooms: this.roomsOf(record.id), link: this.agentRecords!.link(record.host) })
+      }, { model: rootModel, rooms: this.roomsOf(record.id), link: this.linkOf(record.host) })
       : {
         id: row.id, kind: meta.kind, name: row.name || "Untitled", avatar: avatarOf(row.name || row.id), model: rootModel,
         thinkingLevel: (row.thinkingLevel as ThinkingLevel) ?? null, status: meta.kind === "job" ? this.jobStatus(row.id, 1, row.status) : this.rowStatus(row),
@@ -1632,7 +1670,7 @@ export function jsonOf(value: object): string {
  * compares the threads whose summaries were built again only: comparing every job and conversation row took about 30 ms of each 2 s read on
  * 11-24.
  */
-function diffThreads<T extends { id: string }>(cache: Map<string, Map<string, string>>, threads: Iterable<string>, rowsOf: (thread: string) => T[], time?: TimeOnly<T>): { changed: T[]; removed: string[] } {
+function diffThreads<T extends { id: string }>(cache: Map<string, Map<string, string>>, threads: Iterable<string>, rowsOf: (thread: string) => T[], time?: TimeOnly<T>, host?: T[]): { changed: T[]; removed: string[] } {
   const changed: T[] = [];
   const removed: string[] = [];
   for (const thread of threads) {
@@ -1642,7 +1680,7 @@ function diffThreads<T extends { id: string }>(cache: Map<string, Map<string, st
       const text = jsonOf(row);
       next.set(row.id, text);
       const was = before?.get(row.id);
-      if (was !== text) (time && onlyTimeMoved(was, text, row, time.field) ? time.rows : changed).push(row);
+      if (was !== text) (time && onlyTimeMoved(was, text, row, time.field) ? time.rows : host && onlyHostMoved(was, text, row) ? host : changed).push(row);
     }
     for (const id of before?.keys() ?? []) if (!next.has(id)) removed.push(id);
     if (next.size) cache.set(thread, next);
@@ -1668,13 +1706,27 @@ function onlyTimeMoved(was: string | undefined, now: string, row: object, field:
   return typeof before === "number" && JSON.stringify({ ...row, [field]: before }) === was;
 }
 
-function diff(cache: ReadonlyMap<AgentId, string>, list: AgentSummary[], moved?: AgentSummary[]): { changed: AgentSummary[]; removed: AgentId[]; cache: Map<AgentId, string> } {
+/** Whether `row`, whose JSON is `now`, differs from the row `was` is the JSON of in its box's link alone (`hostState`, `hostSeenAt`). */
+function onlyHostMoved(was: string | undefined, now: string, row: object): boolean {
+  if (was === undefined || (!was.includes('"hostState"') && !now.includes('"hostState"'))) return false;
+  const { hostState: _was, hostSeenAt: _wasSeen, ...before } = JSON.parse(was) as Record<string, unknown>;
+  const { hostState: _now, hostSeenAt: _nowSeen, ...after } = row as Record<string, unknown>;
+  return JSON.stringify(before) === JSON.stringify(after);
+}
+
+/** Whether two reads of a box's link give its rows the same fields: the same state, and for an away box the same last answer. */
+function sameLink(a: LinkState | undefined, b: LinkState | undefined): boolean {
+  return a?.state === b?.state && (a?.state !== "away" || a.since === b?.since);
+}
+
+function diff(cache: ReadonlyMap<AgentId, string>, list: AgentSummary[], moved?: AgentSummary[], host?: AgentSummary[]): { changed: AgentSummary[]; removed: AgentId[]; cache: Map<AgentId, string> } {
   const next = new Map(list.map(a => [a.id, jsonOf(a)]));
   const changed = list.filter(a => {
     const [was, now] = [cache.get(a.id), next.get(a.id)!];
     if (was === now) return false;
-    if (!moved || !onlyTimeMoved(was, now, a, "updatedAt")) return true;
-    moved.push(a);
+    if (moved && onlyTimeMoved(was, now, a, "updatedAt")) moved.push(a);
+    else if (host && onlyHostMoved(was, now, a)) host.push(a);
+    else return true;
     return false;
   });
   return { changed, removed: [...cache.keys()].filter(id => !next.has(id)), cache: next };

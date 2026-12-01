@@ -183,6 +183,8 @@ class Live {
     url.searchParams.set("sidebar", "rows");
     // And rows whose time alone moved as their ids under the new time (`times`, shared/row-times.ts).
     url.searchParams.set("times", "ids");
+    // And a box's link as one `hosts` event, in place of every row of the box again (shared/host-links.ts).
+    url.searchParams.set("hosts", "boxes");
     let socket: WebSocket;
     try {
       socket = new WebSocket(url);

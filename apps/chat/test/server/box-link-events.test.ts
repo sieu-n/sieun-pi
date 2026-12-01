@@ -8,6 +8,9 @@
  * down and closed it (components/prime-relay/agents/link.ts), and the server read each such hello as the link up (server/host/relay-host.ts),
  * so the box went up and away 5 times in 4 s, and each change ran a thread list read (server/app.ts `onLink`).
  *
+ * The rest was the rows: a page now asks with `hosts=boxes` and gets one `hosts` event per change, the links of every box, which it puts on
+ * the rows it holds (web/src/lib/api/shared/host-links.ts), and the rows whose link alone changed go whole only to a socket that did not ask.
+ *
  * Here an agent on the box "mac" holds JOBS jobs, behind a fake relay (test/server/fake-relay.ts).
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/box-link-events.test.ts
  */
@@ -25,7 +28,9 @@ import { MultiHost } from "../../server/host/multi-host.ts";
 import { RelayHost } from "../../server/host/relay-host.ts";
 import type { LinkState } from "../../server/host/relay-host.ts";
 import { serve } from "../../server/http.ts";
-import type { AgentSummary, LiveEvent } from "../../web/src/lib/api/types.ts";
+import { untimed } from "../../web/src/lib/api/shared/hello-buckets.ts";
+import { linksOnto } from "../../web/src/lib/api/shared/host-links.ts";
+import type { AgentSummary, AwayBox, LiveEvent } from "../../web/src/lib/api/types.ts";
 import { FakeRelay } from "./fake-relay.ts";
 import { until } from "./helpers.ts";
 
@@ -34,6 +39,13 @@ const TOKEN = "test-token";
 const JOBS = 300;
 /** The links the relay takes and closes with pi-host down, as it did 4 times in 4 s at the 11:39:46Z restart. */
 const DOWN_HELLOS = 4;
+/** The times the Mac's link drops and comes back in the event test. */
+const ROUNDS = 3;
+/**
+ * The most text the rounds may send a page that asked, as a multiple of one `hosts` event per change: the event itself, and room for the
+ * few rows that change for another reason, such as the agent's sidebar row. The same changes whole were every row of the box each time.
+ */
+const EVENT_TIMES = 3;
 
 let dataDir: string;
 let relay: FakeRelay;
@@ -43,6 +55,8 @@ let server: ReturnType<typeof serve>;
 let base: string;
 let agent: AgentSummary;
 const sockets: WebSocket[] = [];
+/** The events every socket got, which `settled` waits to stop growing. */
+let received = 0;
 
 /** A page's socket, with every event it got and its JSON length. */
 interface Socket { events: { event: LiveEvent; chars: number }[] }
@@ -54,6 +68,7 @@ async function live(query: string): Promise<Socket> {
   socket.on("message", data => {
     const text = String(data);
     out.events.push({ event: JSON.parse(text) as LiveEvent, chars: text.length });
+    received += 1;
   });
   await new Promise(resolve => socket.once("open", resolve));
   await until(async () => out.events.some(e => e.event.type === "hello"), Boolean);
@@ -123,11 +138,131 @@ test("while the box's pi-host restarts, its relay's hellos that say pi-host is d
   await until(async () => relay.downHellos, n => n >= DOWN_HELLOS);
   relay.piHostDown = undefined;
   await until(async () => remote.state().state, state => state === "up");
-  await app.threads.refresh();
-  await app.threads.refresh();
+  await settled();
   const sent = tally(page, from);
   t.diagnostic(`${relay.downHellos} hellos with pi-host down; link changes ${changes.join(", ")}; page got ${sent.chars} characters: ${shown(sent)}`);
   assert.deepEqual(changes, ["away", "up"], "one change away and one back");
   const jobs = sent.kinds.get("job")?.n ?? 0;
   assert.ok(jobs <= 2 * JOBS, `${jobs} job events for ${JOBS} jobs: each hello with pi-host down sent the box's rows again`);
+});
+
+/** The agents and jobs a page holds, built from its socket's events as stores.svelte.ts `Global` builds them. */
+class Page {
+  agents: AgentSummary[] = [];
+  jobs: AgentSummary[] = [];
+  private taken = 0;
+  private ready = false;
+  private parts: { hello: Extract<LiveEvent, { type: "hello" }>; left: number } | undefined;
+  constructor(readonly name: string, readonly socket: Socket) {}
+
+  take(): void {
+    for (const { event } of this.socket.events.slice(this.taken)) {
+      if (event.type === "hello") {
+        this.agents = event.agents;
+        this.parts = event.parts ? { hello: { ...event, jobs: [...event.jobs] }, left: event.parts } : undefined;
+        if (!this.parts) this.lists(event);
+      } else if (event.type === "list_part" && this.parts) {
+        this.parts.hello.jobs.push(...event.jobs);
+        if (--this.parts.left === 0) this.lists(this.parts.hello);
+      } else if (event.type === "agent") this.agents = [event.agent, ...this.agents.filter(a => a.id !== event.agent.id)];
+      else if (event.type === "agent_removed") this.agents = this.agents.filter(a => a.id !== event.id);
+      else if (event.type === "job") this.jobs = [event.job, ...this.jobs.filter(j => j.id !== event.job.id)];
+      else if (event.type === "job_removed") this.jobs = this.jobs.filter(j => j.id !== event.id);
+      else if (event.type === "times") {
+        const ids = new Set(event.ids);
+        const at = (row: AgentSummary) => (ids.has(row.id) ? { ...row, updatedAt: event.at } : row);
+        this.agents = this.agents.map(at);
+        this.jobs = this.jobs.map(at);
+      } else if (event.type === "hosts" && this.ready) {
+        this.agents = linksOnto(this.agents, event.boxes, "agent").list;
+        this.jobs = linksOnto(this.jobs, event.boxes, "job").list;
+      }
+    }
+    this.taken = this.socket.events.length;
+  }
+
+  private lists(hello: Extract<LiveEvent, { type: "hello" }>): void {
+    this.jobs = untimed("jobs", hello.jobs, hello.times);
+    this.ready = true;
+  }
+
+  /** stores.svelte.ts `awayThreads`: the threads whose box has no link, each with its box and its last answer. */
+  away(): Map<string, AwayBox> {
+    return new Map([...this.agents, ...this.jobs].filter(run => run.hostState === "away").map((run): [string, AwayBox] => [run.thread, { box: run.host, seenAt: run.hostSeenAt }]));
+  }
+}
+
+const byId = (rows: readonly AgentSummary[]): Record<string, AgentSummary> => Object.fromEntries([...rows].sort((a, b) => (a.id < b.id ? -1 : 1)).map(row => [row.id, row]));
+
+/** The agent's card and its jobs as the server answers them now. */
+async function answered(): Promise<{ agents: Record<string, AgentSummary>; jobs: Record<string, AgentSummary> }> {
+  const agents = await call<AgentSummary[]>("GET", "/api/agents");
+  const jobs = await call<AgentSummary[]>("GET", "/api/jobs?archived=1");
+  return { agents: byId(agents.filter(a => a.id === agent.id)), jobs: byId(jobs.filter(j => j.agent?.id === agent.id)) };
+}
+
+/** Each page's card and jobs of the agent, and their JSON, equal the server's, so the row order in each is the server's too. */
+async function sameAsServer(pages: Page[], when: string): Promise<{ away: number }> {
+  await settled();
+  const now = await answered();
+  assert.equal(Object.keys(now.jobs).length, JOBS);
+  for (const page of pages) {
+    page.take();
+    const held = { agents: byId(page.agents.filter(a => a.id === agent.id)), jobs: byId(page.jobs.filter(j => j.agent?.id === agent.id)) };
+    assert.deepEqual(held, now, `${when}: the rows of ${page.name} differ from the server's`);
+    for (const id of Object.keys(now.jobs)) assert.equal(JSON.stringify(held.jobs[id]), JSON.stringify(now.jobs[id]), `${when}: ${id} holds its fields in another order, so its hello bucket's digest differs`);
+  }
+  const [mine, old] = pages.map(page => page.away());
+  assert.deepEqual(mine, old, `${when}: the pages read other threads away`);
+  return { away: mine!.size };
+}
+
+/** One list read after the link's change, and one more, so every row the change moved has gone out, and each socket has taken it. */
+async function settled(): Promise<void> {
+  await app.threads.refresh();
+  await app.threads.refresh();
+  let last = -1;
+  await until(async () => {
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const now = received;
+    const quiet = now === last;
+    last = now;
+    return quiet;
+  }, Boolean);
+}
+
+test("a box that goes away and comes back ROUNDS times sends a page that asked one small event per change, and its rows equal whole rows'", async t => {
+  const page = new Page("the page that asked for hosts", await live("?sidebar=rows&times=ids&hosts=boxes"));
+  const old = new Page("the page that did not", await live("?sidebar=rows&times=ids"));
+  const pages = [page, old];
+  const from = [page.socket.events.length, old.socket.events.length];
+  await sameAsServer(pages, "before");
+  const seen = new Set<number>();
+  for (let round = 1; round <= ROUNDS; round++) {
+    relay.drop(true);
+    await until(async () => remote.state().state, state => state === "away");
+    await settled();
+    const away = await sameAsServer(pages, `round ${round}, away`);
+    assert.equal(away.away, 1, "the agent's work thread, which holds its card and its jobs, reads away");
+    const seenAt = page.agents.find(a => a.id === agent.id)!.hostSeenAt!;
+    assert.ok(seenAt > 0 && !seen.has(seenAt), `round ${round}: the card says when the Mac last answered, a new time each round`);
+    seen.add(seenAt);
+    // While the box stays away, a list read sends neither page anything about it: its last answer does not move.
+    const quiet = [page.socket.events.length, old.socket.events.length];
+    await settled();
+    await settled();
+    assert.deepEqual([page.socket.events.length, old.socket.events.length], quiet, "list reads while the box stays away send nothing");
+    relay.down = false;
+    await until(async () => remote.state().state, state => state === "up");
+    await settled();
+    const back = await sameAsServer(pages, `round ${round}, back`);
+    assert.equal(back.away, 0);
+  }
+  const mine = tally(page.socket, from[0]!);
+  const theirs = tally(old.socket, from[1]!);
+  const hosts = mine.kinds.get("hosts");
+  t.diagnostic(`${ROUNDS} rounds: the page that asked got ${mine.chars} characters: ${shown(mine)}; the other got ${theirs.chars}: ${shown(theirs)}`);
+  assert.equal(hosts?.n, 2 * ROUNDS, "one hosts event per change of the link");
+  assert.ok(mine.chars <= 2 * ROUNDS * EVENT_TIMES * (hosts!.chars / hosts!.n), `${mine.chars} characters for ${2 * ROUNDS} changes: rows went whole (${shown(mine)})`);
+  assert.equal(mine.kinds.get("job")?.n ?? 0, 0, "no job row whose link alone changed");
 });

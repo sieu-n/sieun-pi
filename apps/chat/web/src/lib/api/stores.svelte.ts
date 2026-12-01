@@ -20,6 +20,7 @@ import { ReadAhead, type Ahead } from "./read-ahead.ts";
 import { bucketsDiffering, HELLO_BUCKET_CACHE, HeldList, heldNow, keepBuckets, keptLists, OLD_RECORD, type HelloHeld } from "./hello-keep.ts";
 import { Burst } from "./list-burst.ts";
 import { timeOnto, withTime } from "./shared/row-times.ts";
+import { linksOnto } from "./shared/host-links.ts";
 import { mergeBuckets, untimed, type Timed } from "./shared/hello-buckets.ts";
 import { boardAfterDelta, boardKey, boardsParam } from "./shared/board-delta.ts";
 import { sidebarAfter } from "./shared/sidebar-rows.ts";
@@ -643,6 +644,25 @@ class Global {
           timeOnto(this.jobBurst, this.jobsById, "updatedAt", event);
           timeOnto(this.conversationBurst, this.conversationsById, "lastActivityAt", event);
           if (this.jobBurst.size || this.conversationBurst.size) this.settleSoon();
+          break;
+        }
+        case "hosts": {
+          // A box's link changed (shared/host-links.ts): each row of the box takes it as if it had come whole, so awayThreads, the box badge
+          // and a paused run's status read it. Before the first whole hello the page holds no list, and that hello's rows carry the links.
+          if (!this.ready) break;
+          this.settle();
+          const agents = linksOnto(this.agents, event.boxes, "agent");
+          if (agents.ids.length) {
+            this.agents = agents.list;
+            boardsAhead(agents.list);
+            roomsAhead();
+          }
+          const jobs = linksOnto(this.jobs, event.boxes, "job");
+          if (jobs.ids.length) {
+            for (const id of jobs.ids) this.sinceHello?.touched.add(id);
+            this.jobs = jobs.list;
+            liveJobsAhead(this.jobs);
+          }
           break;
         }
         case "status": {
