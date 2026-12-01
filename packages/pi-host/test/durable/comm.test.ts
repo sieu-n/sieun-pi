@@ -285,8 +285,9 @@ test("a handed task that settles with no reply sends the comm thread one work-do
     });
     assert.equal(notice!.text, "[work-done: no-reply agent:vent]\n\nLast assistant text: page built");
     assert.deepEqual(notice!.data, { from: ids.work, via: "work.done" });
-    const handed = inputs(await rootEntries(threads, ids.work)).find(input => input.text.endsWith("build the page"));
+    const handed = inputs(await rootEntries(threads, ids.work)).find(input => input.text.includes("\n\nbuild the page\n\n"));
     assert.deepEqual(handed?.data, { from: ids.comm, via: "agent_message" });
+    assert.match(handed!.text, /\n\nbuild the page\n\nHis post \[message id: [0-9a-z]+\], word for word:\n> do the page$/u, "the hand-over carries his post, which it does not quote (p507)");
     const asked = (await rootEntries(threads, ids.comm)).map(entry => entry.model?.[0] as (Message & { timestamp: number }) | undefined)
       .find(message => message?.role === "user" && textOf(message.content as never) === "do the page")!;
     const handedAt = (await (await threads.thread(ids.comm)).harness.snapshot(CommHandedDoc, ROOT_CONVERSATION_ID, context))?.at ?? 0;
@@ -394,8 +395,9 @@ test("a Solo room's comm thread hands the same work thread tasks, gets its own n
       return found.length ? found : undefined;
     });
     assert.equal(notice!.text, "[work-done: no-reply agent:vent]\n\nLast assistant text: ok");
-    const handed = inputs(await rootEntries(threads, ids.work)).find(input => input.text.endsWith("build the room page"));
-    assert.equal(handed?.text, `[agent-message from sibling:${ROOM_COMM}]\n\nbuild the room page`);
+    const handed = inputs(await rootEntries(threads, ids.work)).find(input => input.text.includes("\n\nbuild the room page\n\n"));
+    assert.equal(handed?.text.split("\n\nHis post [message id: ")[0], `[agent-message from sibling:${ROOM_COMM}]\n\nbuild the room page`);
+    assert.match(handed!.text, /\], word for word:\n> do the room page$/u, "a Solo room's hand-over carries his post too (p507)");
     assert.deepEqual(handed?.data, { from: ids.room, via: "agent_message" });
     await until("the room hand-over to end", async () => (await roomHands()) === 0);
 
