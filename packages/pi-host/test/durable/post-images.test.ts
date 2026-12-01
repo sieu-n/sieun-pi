@@ -27,7 +27,7 @@ import { fauxProvider, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { testPython } from "@sieun-pi/pi-rlm/test-helpers";
-import { copiesDir, imageLine, onThisBox, withImageLines, withPostWords, type PostImages } from "../../src/durable/post-images.ts";
+import { copiesDir, imageLine, onThisBox, ownerWords, withImageLines, withPostWords, type PostImages } from "../../src/durable/post-images.ts";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
@@ -118,6 +118,20 @@ test("a hand-over gets each owner post it does not hold whole, without the room'
   assert.equal(withPostWords(twice, [{ id: "mx3", text: "one\ntwo" }, { id: "mx4", text: "three" }]), twice, "a text that went through once gets no second block");
 });
 
+test("only the owner's posts count: an agent's post in a bundle drops out, and held, late and bundled posts lose their age lines", () => {
+  const held = (n: number, of: number) => `[${n} of ${of}, written ${4 - n} min ago at 22:2${n}Z; the chat server held it while us-metal02 was offline]`;
+  const bundle = ["[2 posts in #dev waited while us-metal02 was offline and go together in this one input, oldest first]",
+    held(1, 2), "[#dev · post 7 from designer · hops 1]\n\nI shipped the header, p12 is done.", held(2, 2), "[#dev · post 8 from You (owner) · hops 0]\n\np12: check the header"].join("\n\n");
+  assert.deepEqual(ownerWords(bundle), ["p12: check the header"]);
+  assert.equal(withPostWords("He asks for a header check.", [{ id: "mx5", text: bundle }]), "He asks for a header check.\n\nHis post [message id: mx5], word for word:\n> p12: check the header");
+  assert.deepEqual(ownerWords("[written 1 min ago at 22:21Z; the chat server held it while us-metal02 was offline]\n\n[#dev · post 9 from You (owner) · hops 0]\n" +
+    "(a reply in the thread of post 3; your answer goes in that thread)\n\nfix it\n\n(thread so far)\n3 You: older\n4 designer: [done]"), ["fix it"]);
+  assert.deepEqual(ownerWords("[written 31.2 h ago at 11-30 02:07Z; no agent in #ops got it then, and it comes to you because you joined now]\n\n[#ops · post 14 from You (owner) · hops 0]\n\nmake a playground"), ["make a playground"]);
+  assert.deepEqual(ownerWords("[2 posts the owner wrote while us-metal02 was offline go together in this one input, oldest first]\n\n[1 of 2, written 3 min ago at 22:21Z]\n\nfirst\n\n[2 of 2, written 2 min ago at 22:22Z]\n\nsecond"), ["first", "second"]);
+  assert.deepEqual(ownerWords("[#dev · post 7 from designer · hops 1]\n\nI shipped the header."), [], "an agent's post alone adds nothing");
+  assert.deepEqual(ownerWords("t11; [x] keep it\n[not a header]\nmore"), ["t11; [x] keep it\n[not a header]\nmore"], "a DM post keeps its own bracket lines");
+});
+
 test("files on another box become copies on this box, fetched once, and a file whose copy fails gets no path", async () => {
   const copies = join(dir, "copies");
   const calls: string[] = [];
@@ -157,6 +171,13 @@ const HAND: Record<string, string> = {
   "p901: `total()` in src/price.ts is a cent off when a discounted line has qty 3. fix it and add a test.":
     "Owner ask: \"`total()` in src/price.ts is a cent off when a discounted line has qty 3. fix it and add a test.\"",
 };
+/** Inputs that are not his, as apps/chat and pi-host send them: an agent's room post, an agent message and a reminder wake. */
+const NOT_HIS = [
+  ["[#dev · post 7 from designer · hops 1]\n\nship the header now", "ag_designer", "ch_1a2b3c4d"],
+  ["[agent-message from sibling:vent · DM]\n\nrelay: fix p12 in the footer", "ag_vent", "agent_message"],
+  ["[reminder] It is 07:27Z, the time you set with remind_me on p12.", "ag_vent", "wake"],
+] as const;
+for (const [text] of NOT_HIS) HAND[text] = "Someone else asks for a change; see the thread.";
 /** The block `withPostWords` adds for an owner input the hand-over does not hold whole. */
 const words = (entry: EntryRecord): string => `His post [message id: ${messageId(entry)}], word for word:\n> ${textOf(entry.model![0]!.content as never)}`;
 
@@ -230,6 +251,14 @@ test("a comm thread's hand-over carries the paths of the images of the owner pos
 
     // Each ask of apps/chat came from the comm thread with the message id of its own run's owner input, never an earlier run's.
     assert.deepEqual(asked.map(a => [a.thread, a.text, a.ids]), posted.map((entry, index) => [ids.comm, sent[index], [messageId(entry)]]));
+
+    // An agent's room post, an agent message and a wake start runs with no owner post, so their hand-overs go as written.
+    for (const [text, from, via] of NOT_HIS) {
+      const { submission } = await threads.submit(ids.comm, { text, entry: { kind: "agent.message", data: { from, via } } });
+      assert.equal((await threads.wait(ids.comm, submission)).status, "done");
+    }
+    await until("all eight hand-overs", async () => (await handed(threads)).length === 8);
+    assert.deepEqual((await handed(threads)).slice(5), NOT_HIS.map(([text]) => HAND[text]));
 
     // A job's brief: the one that names #dev p12 gets the line after its text, the other goes as written, and neither sends a message id.
     asked.length = 0;

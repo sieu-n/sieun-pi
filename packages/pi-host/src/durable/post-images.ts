@@ -13,7 +13,7 @@
  * `post-images.ts`). The line passes data and stops there: nothing checks that the file was opened, and a text goes out unchanged when
  * apps/chat gives no answer.
  *
- * A hand-over carries his words the same way. In the 14 days to 12-01, 175 of 500 hand-overs to a work thread left out at least one owner
+ * A hand-over carries his words the same way. In the 14 days to 12-01, 173 of 500 hand-overs to a work thread left out at least one owner
  * post of their run word for word, and a blind set of 12-02 posted "p901: `total()` ... fix it and add a test." and got 12 of 12
  * hand-overs that quoted it without "p901:", so no work thread saw the step id and each named its test after a step p1 of its own
  * (~/work/p507-handover-keeps-step-id/REPORT.md). So `withPostWords` adds each owner post of the comm thread's run that a hand-over to its
@@ -131,15 +131,43 @@ const plain = (text: string): string =>
   text.replace(/^> ?/gmu, "").replace(/[\u2018\u2019]/gu, "'").replace(/[\u201c\u201d]/gu, "\"").replace(/\s+/gu, " ").trim();
 
 /**
- * `text` with a block at its end for each input whose own words (`ownWords`, without a room post's header and the thread under it) the
- * text does not hold whole, each line quoted; the same text when it holds them all.
+ * A line that opens one post of an input: a room post's header, or the age line of a post that waited or came late, alone or in a bundle
+ * (apps/chat `group-rooms.ts` `envelope` and `bundleText`, `rooms.ts` `agedPost`, `latePost` and `bundlePosts`).
+ */
+const POST_LINE = /^\[(?:[^\n]* · post \d+ from [^\n]* · hops \d+|(?:\d+ of \d+, )?written [^\n]*|\d+ posts [^\n]*)\]$/u;
+const ROOM_HEAD = / · post \d+ from [^\n]* · hops \d+\]$/u;
+const OWNER_HEAD = / \(owner\) · hops \d+\]$/u;
+
+/**
+ * The owner's own words in a `pi.user` input, one piece per post: without a header, its notes and the thread or channel under a post
+ * (`ownWords`). A room post another agent wrote has its own header and drops out, because a bundle of posts that waited for a box goes
+ * as one owner input when any of them is his (`group-rooms.ts` `deliver`). An agent's post alone, an agent message and a wake come as
+ * `agent.message` entries, which `turnInputs` never reads.
+ */
+export function ownerWords(text: string): string[] {
+  const posts: string[][] = [[]];
+  for (const line of text.split("\n")) {
+    if (POST_LINE.test(line)) posts.push([line]);
+    else posts.at(-1)!.push(line);
+  }
+  return posts.flatMap(lines => {
+    if (ROOM_HEAD.test(lines[0] ?? "") && !OWNER_HEAD.test(lines[0]!)) return [];
+    const words = ownWords(lines.join("\n")).trim();
+    return words ? [words] : [];
+  });
+}
+
+/**
+ * `text` with a block at its end for each input whose own words (`ownerWords`) the text does not hold whole, each line quoted; the same
+ * text when it holds them all.
  */
 export function withPostWords(text: string, inputs: readonly TurnInput[]): string {
   const held = plain(text);
   const blocks = inputs.flatMap(input => {
-    const words = ownWords(input.text).trim();
-    if (!words || held.includes(plain(words))) return [];
-    return [`His post [message id: ${input.id}], word for word:\n${words.split("\n").map(line => `> ${line}`.trimEnd()).join("\n")}`];
+    const missing = ownerWords(input.text).filter(words => !held.includes(plain(words)));
+    if (!missing.length) return [];
+    const quoted = missing.map(words => words.split("\n").map(line => `> ${line}`.trimEnd()).join("\n")).join("\n>\n");
+    return [`His post [message id: ${input.id}], word for word:\n${quoted}`];
   });
   return blocks.length ? `${text}\n\n${blocks.join("\n\n")}` : text;
 }
