@@ -194,7 +194,7 @@ export function jobWorkLines(session: string): string[] {
   return [
     `Put every scratch tree, rig and data copy you or your subagents make to throw away under ${jobScratch(session)}/, your own folder. ` +
       "Your end deletes it once no process uses it. Never put one in a wiki session folder or under ~/.prime/agent/session-artifacts.",
-    "Keep reports, evidence and helpers other jobs run under ~/work/<job>/ or the repo, never in your scratch folder.",
+    "Put reports and evidence in your `wiki.workspace()` folder, link it in your report, and keep helpers in ~/work/<job>/.",
     ...existsSync(RIG_DISK) ? [`Put a database rig's data folder (ClickHouse, Postgres, Kafka) and a data copy under ${jobRigScratch(session)}/ instead, ` +
       "which your end deletes too. Run the rig's container with `--user \"$(id -u):$(id -g)\"` so your end can delete what it writes."] : [],
     "Record a throwaway path outside your folder and each `systemd-run` unit with `board.own(path, unit=...)`.",
