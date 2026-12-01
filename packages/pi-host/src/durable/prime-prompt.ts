@@ -688,6 +688,34 @@ export function promptTools(env: NodeJS.ProcessEnv = process.env): PromptTools {
  */
 export function primePrompt(options: PrimePromptOptions): Extension {
   const builds = new WeakMap<object, Promise<Map<PromptKey, string>>>();
+  /**
+   * Whether this request moves its context to the layout a context that starts now gets: an update section after each followed section
+   * (`section-updates.ts`) and the thread's own lines after the shared sections (`ownLast`). A context from before either one keeps its
+   * layout while its cache is warm, and gets a changed file as the whole section again: in the 1.2 hours after the install of 10:51Z on
+   * 11-30, such contexts got 990,004 resent tokens per hour in jobs and 398,979 in work threads, against 410 tokens per change in a
+   * context begun after it (~/work/p467-prompt-slop/live/measure.json).
+   *
+   * A cold request (`coldAt`) moves it. That request writes its whole prefix to the cache again, and `cache-shape.ts` folds every system
+   * entry before it into the leading system message, so the sections in the new order add no write, and a later request finds the same
+   * fold from the assistant timestamps. A warm context is never moved, since a changed leading message would write its history again.
+   * pi-durable stores the move as the entries its order change gives (`planSections`): one that removes every section and one that
+   * holds them all. The pinned sections keep their text, and the base prompt keeps the depth and the parent it states.
+   * The measure of how long old contexts live and how often they turn cold is ~/work/p467-prompt-slop/old-contexts/REPORT.md.
+   */
+  const moving = new WeakMap<object, Promise<boolean>>();
+  const moves = (input: PromptInput, context: Context): Promise<boolean> => {
+    let pending = moving.get(input);
+    if (!pending) {
+      const old = typeof input.shown.preamble === "string" && !(input.shown[THREAD_SECTION] !== undefined && holdsUpdates(input.shown));
+      pending = old && keepsContext(input.read)
+        ? input.read.context(input.conversationId, context).then(view => coldAt(view.messages, (options.now ?? Date.now)()))
+        : Promise.resolve(false);
+      moving.set(input, pending);
+    }
+    return pending;
+  };
+  /** What the followed sections of a request are compared with: nothing for a context that moves, as for one that starts. */
+  const compared = async (input: PromptInput, context: Context): Promise<PromptInput["shown"]> => await moves(input, context) ? {} : input.shown;
   const parts = async (input: PromptInput, context: Context): Promise<Map<PromptKey, string>> => {
     const thread = options.thread;
     const agent = await threadAgent(input.read, context);
