@@ -50,13 +50,15 @@
 {/if}
 
 <style>
-  /* The toaster spans the window less 16 px a side and centers its toasts: placed from the middle with left 50%, it had only half the
-     window to fit in, and in a narrow pane a toast wrapped into a tall round blob. */
+  /* The toaster has the window less 16 px a side to fit in and sits in its middle: placed from the middle with left 50%, it had only half
+     the window, and in a narrow pane a toast wrapped into a tall round blob. It is as wide as its widest toast, because the top layer
+     gives it a compositing layer of its own size: across the window that was 1480 x 102, 2.3 MB of pixels at 2 device pixels a px, for
+     as long as a toast stays, such as the one that says a new version is out. */
   .toaster {
     position: fixed;
     inset: auto 16px 24px 16px;
-    width: auto;
-    margin: 0;
+    width: fit-content;
+    margin: 0 auto;
     padding: 0;
     border: none;
     background: transparent;

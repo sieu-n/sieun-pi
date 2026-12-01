@@ -161,6 +161,13 @@
     border-radius: 9px 9px 9px 3px;
     background: var(--accent-4);
     color: var(--accent-link);
+    /*
+     * The dots hop with a transform, so each has a compositing layer, and a browser cannot tell where a moving layer ends: it gives what it
+     * paints after one a layer too. On 11-30 that was 18.2 MB of pixels on a sidebar that does not scroll and 2.6 MB on the owner's in
+     * Chromium, at 1512 x 945 and 2 device pixels a px. The bubble clips the dots, so the hop ends at its edge. `contain: paint` and
+     * `content-visibility` do the same and draw the third dot 1 px to the right.
+     */
+    overflow: clip;
   }
   .working :global(i) {
     animation: hop 1.2s ease-in-out infinite;
@@ -189,8 +196,14 @@
   .selected .working {
     background: var(--surface-panel);
   }
+  /* The hover button lies over the bubble. The row is its own stacking context and the bubble paints last in it, so nothing is painted over the dots' layers. */
   .item {
     position: relative;
+    isolation: isolate;
+  }
+  .item .working {
+    position: relative;
+    z-index: 1;
   }
   .actions {
     position: absolute;
