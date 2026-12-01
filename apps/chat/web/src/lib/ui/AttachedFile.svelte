@@ -20,19 +20,24 @@
   let { src, name, mimeType, size, upload, onretry, onremove }: Props = $props();
 
   const image = $derived(mimeType.startsWith("image/"));
-  const state = $derived(upload && upload.state.kind !== "done" ? upload.state : undefined);
+  const busy = $derived(upload && upload.state.kind !== "done" ? upload.state : undefined);
+  /**
+   * The src the img has drawn. Until then the thumb is a plain tile under the ring: a HEIC photo, which Chrome and Firefox cannot draw, shows
+   * there as a broken image until its JPEG comes from shrink.ts.
+   */
+  let drawn = $state<string>();
 </script>
 
-<div class="attachment" class:image class:busy={!!state} data-attachment data-upload={upload?.state.kind}>
+<div class="attachment" class:image class:busy={!!busy} data-attachment data-upload={upload?.state.kind}>
   {#if image}
-    <div class="thumb"><img {src} alt={name} /></div>
+    <div class="thumb"><img {src} alt={name} class:drawn={drawn === src} onload={(e) => (drawn = e.currentTarget.getAttribute("src") ?? undefined)} /></div>
   {:else}
     <FileCard {name} {mimeType} {size} />
   {/if}
-  {#if state}
-    <span class="state"><UploadRing {state} {name} size={image ? 32 : 36} /></span>
+  {#if busy}
+    <span class="state"><UploadRing state={busy} {name} size={image ? 32 : 36} /></span>
   {/if}
-  {#if state?.kind === "failed" && upload}
+  {#if busy?.kind === "failed" && upload}
     <button type="button" class="retry" aria-label="Upload {name} again" onclick={onretry ?? upload.retry}></button>
   {/if}
   {#if onremove}
@@ -54,12 +59,16 @@
     border-radius: 12px;
     overflow: hidden;
     border: 1px solid var(--border-standard);
+    background: var(--surface-inset);
   }
   .thumb img {
     width: 100%;
     height: 100%;
     object-fit: cover;
     transition: opacity var(--duration-fast) var(--ease-standard);
+  }
+  .thumb img:not(.drawn) {
+    visibility: hidden;
   }
   .busy .thumb img {
     opacity: 0.6;

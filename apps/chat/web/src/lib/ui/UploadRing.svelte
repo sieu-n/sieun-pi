@@ -14,7 +14,11 @@
   const percent = $derived(percentOf(state));
 </script>
 
-{#if state.kind === "sending"}
+{#if state.kind === "preparing"}
+  <span class="upload-ring" style:--size="{size}px" data-upload-ring="preparing">
+    <progress class="ring" aria-label="Preparing {name}"></progress>
+  </span>
+{:else if state.kind === "sending"}
   <span class="upload-ring" style:--size="{size}px" data-upload-ring="sending">
     <progress class="ring" value={percent} max="100" aria-label="Uploading {name}" style:--value={percent}></progress>
   </span>
@@ -53,6 +57,21 @@
   .ring::-moz-progress-bar {
     background: none;
   }
+  /* No value yet, while the page makes the JPEG: a quarter arc that turns (modern-web-guidance spinner), slower under reduced motion. */
+  .ring:indeterminate {
+    background: conic-gradient(var(--text-standard) 25%, var(--affordance-subtle) 0);
+    animation: upload-ring-turn 1s linear infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ring:indeterminate {
+      animation-duration: 6s;
+    }
+  }
+  @keyframes upload-ring-turn {
+    to {
+      rotate: 1turn;
+    }
+  }
   .failed {
     color: var(--border-danger);
   }
@@ -60,6 +79,9 @@
     .ring {
       forced-color-adjust: none;
       background: conic-gradient(CanvasText calc(var(--value) * 1%), Canvas 0);
+    }
+    .ring:indeterminate {
+      background: conic-gradient(CanvasText 25%, Canvas 0);
     }
   }
 </style>

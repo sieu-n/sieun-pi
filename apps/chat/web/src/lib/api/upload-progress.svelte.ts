@@ -5,7 +5,12 @@
  */
 import { SvelteMap } from "svelte/reactivity";
 
+/**
+ * `preparing` runs from the pick until the bytes start (`attach`): shrink.ts making the JPEG, which for a HEIC photo took 7.9 to 11.8 s
+ * in the walk of 12-01 (~/work/p493-phone-upload/walk/after.md, item 6).
+ */
 export type UploadState =
+  | { kind: "preparing" }
   | { kind: "sending"; sent: number; total: number }
   | { kind: "failed"; error: string }
   | { kind: "done" };
@@ -31,8 +36,8 @@ export const shownOf = (preview: string): string => uploads.get(preview)?.shown 
 export const percentOf = (state: UploadState): number =>
   state.kind === "sending" ? (state.total > 0 ? Math.min(100, Math.round((state.sent / state.total) * 100)) : 0) : state.kind === "done" ? 100 : 0;
 
-export function track(preview: string, retry: () => void, total: number, abort?: () => void): void {
-  uploads.set(preview, { state: { kind: "sending", sent: 0, total }, retry, ...(abort ? { abort } : {}) });
+export function track(preview: string, retry: () => void, abort?: () => void): void {
+  uploads.set(preview, { state: { kind: "preparing" }, retry, ...(abort ? { abort } : {}) });
 }
 
 export function setUpload(preview: string, state: UploadState): void {
