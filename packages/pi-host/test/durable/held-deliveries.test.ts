@@ -46,6 +46,12 @@ before(async () => {
     let body = "";
     request.on("data", chunk => (body += chunk));
     request.on("end", () => {
+      // Only a POST to the wakes route sets a wake. Since d682c45b6 a spawn also posts to post-images for the brief's images, and
+      // this chat took that for a wake with no conversation, so the wake the test sent reached no job.
+      if (request.method === "POST" && !url.pathname.endsWith("/wakes")) {
+        response.end("{}");
+        return;
+      }
       if (request.method === "POST") {
         const arm = JSON.parse(body) as { conversation: number; note: string };
         const wake = { thread, conversation: arm.conversation, note: arm.note };
