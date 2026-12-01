@@ -20,6 +20,7 @@ import { agentHarnessDir, AgentRoleDoc, briefFile, commInstructions, conversatio
 import { threadHarnessDir } from "../../src/durable/prime-harness.ts";
 import { commPostRefusal } from "../../src/durable/comm-guard.ts";
 import { relayWords } from "../../src/durable/relay-line.ts";
+import { COMM_BRIEF, COMM_SHELL } from "../../src/durable/room-post.ts";
 import { EDIT_MESSAGE_DESCRIPTION } from "../../src/durable/room-tools.ts";
 import { primeModules, primePromptParts, primeResources } from "../../src/durable/prime-prompt.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
@@ -226,7 +227,7 @@ test("a room post answers first, breaks into lines and keeps the agent's process
     assert.doesNotMatch(text, /A first reply gives the answer/);
     assert.match(text, /A checklist lists only results he cares about, each with its result, and you fill them in by editing that post with `edit_message`\./);
     assert.match(text, /\n- A question to him leads with your own pick \(dm_agent-factory p54: "follow-up question 물어도 돼 괜찮아 대신 primary suggestion은 꼭 두고"\)\.\n/);
-    assert.match(text, /\n- Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post \(c224, #dev-search-general p4: "이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해"\)\.\n- That first reply is one plain sentence that shows you got it, with what he wants in your own words, and on the next line a fact you know now when the look found one\.\n/);
+    assert.match(text, /\n- Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post \(c224, #dev-search-general p4: "이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해"\)\.\n- That first reply is one plain sentence that shows you got it, with what he wants in your own words, as in "got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work", and on the next line a fact you know now when the look found one\.\n/);
     assert.match(text, /\n- In the task, tell the work thread that its last edit of your post, `edit_message\("reply:[a-z0-9_]+\/<his post's \[message id\]>", <the whole post>\)`, carries the answer and that it posts nothing new, or, if your first reply did not go out, that its report to you leads with the answer\.\n/);
     // The work role text holds what an edit may carry and when a page writer starts, so the hand-over no longer repeats them in every task.
     assert.doesNotMatch(text, /never a status of its jobs or plans|starts only after those jobs report/);
@@ -254,6 +255,15 @@ test("a room post answers first, breaks into lines and keeps the agent's process
   assert.match(EDIT_MESSAGE_DESCRIPTION, /Use it to correct or complete a post[\s\S]*never a status of jobs or plans\. You can edit only your own posts/);
   assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /an edit only fills in results and the answer, never a status of your jobs or plans/);
   assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /Start a job that writes a page or report from other jobs' findings only after those jobs have reported/);
+  // In the blind set of 12-01 the work thread wrote 3 of 5 edited answers to a four-part ask as label bullets with no answer line,
+  // and two more edits opened "Done:" and "Pick:". The comm text held these rules and the work text did not.
+  const work = workInstructions({ agent: "ag_vent", comm: "c1" });
+  assert.match(work, /In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet\. The answer line is a full sentence, never a short verdict before a colon, such as "Done:" or "Pick:"\. A bullet stops at two sentences\. No labels, such as a bullet that opens "Retries:" or a last line behind "Detail:"\. /);
+  // The work thread reads each of these rules in the words the comm thread reads.
+  for (const words of ["ut the answer on its own line and each further point on its own line or `- ` bullet", "The answer line is a full sentence, never a short verdict before a colon", "A bullet stops at two sentences", "No labels, such as "]) {
+    assert.ok(work.includes(words), words);
+    assert.ok(commInstructions({ agent: "ag_vent", room: "ch_1a2b3c4d", work: "w1" }).includes(words), words);
+  }
   assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /because only that report has it take 👀 off\. /);
 });
 
@@ -396,11 +406,32 @@ test("a DM and a group room get each shared step from one source, and the step o
   for (const room of ["dm_vent", "ch_1a2b3c4d", "so_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
     // A comm thread has the read tool and ipython: 37 of 74 channel comm threads ran bash() in the 14 days to 11-29.
-    assert.match(text, /You can open a file with the read tool and run a command with `bash\(\)` in ipython, to answer or to take a first look\. You change no file and start no subagent: that work goes to the work thread, so you have no write, edit, bash or subagent tool\./);
+    // A comm thread has the read tool and ipython for look-ups, and a test or a build goes to the work thread: 11 of 84 fresh comm threads
+    // ran a test file themselves on 12-01 while the line said "run a command".
+    assert.ok(text.includes(`You can open a file with the read tool and look things up with \`bash()\` in ipython, using ${COMM_SHELL}, to answer or to take a first look. You change no file, run no test or build and start no subagent: that work goes to the work thread, so you have no write, edit, bash or subagent tool.`));
     assert.doesNotMatch(text, /You do not edit files|opens? no file|cannot open a file/);
   }
   assert.match(commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w1" }), /is a notice from pi-host, not the owner's turn\. Tell the owner about it only when he asked for that result or it needs his decision \(c117\)\. Otherwise end the turn without a message\./);
   assert.match(commInstructions({ agent: "ag_vent", room: "ch_1a2b3c4d", work: "w1" }), /is a notice from pi-host\. Tell the room about it only when the owner or a member asked for that result or it needs the owner's decision \(c117\)\. Otherwise end the turn without a message\./);
+});
+
+test("the files line stops no look-up the comm brief lists, so a comm thread still answers \"which Python version does it need?\" from the file (p467, 12-01)", () => {
+  // The blind ask files-version: 6 of 6 fresh comm threads read the project's file and answered in one post with no hand-over.
+  const lookUps = COMM_BRIEF[0]!.split(" Hand anything longer")[0]!;
+  assert.ok(lookUps.endsWith(`a file, the board, a work report, a room's posts, \`attach_image\`, or \`bash()\` with ${COMM_SHELL}.`), lookUps);
+  for (const room of ["dm_vent", "ch_1a2b3c4d", "so_1a2b3c4d"]) {
+    const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    const line = text.slice(text.indexOf("You can open a file with the read tool"), text.indexOf("so you have no write, edit, bash or subagent tool."));
+    const [can, cannot] = line.split(" You change no file");
+    // What it can do: open the file and run each command of the brief's list, to answer.
+    assert.match(can!, /open a file with the read tool/);
+    assert.ok(can!.includes(`\`bash()\` in ipython, using ${COMM_SHELL}, to answer`), can);
+    // What it sends to the work thread names no look-up of the brief: no read, and no command of the list.
+    assert.equal(cannot, ", run no test or build and start no subagent: that work goes to the work thread, ");
+    for (const word of ["open", "read", "look", ...COMM_SHELL.split(/, | and | or /)]) assert.doesNotMatch(cannot!, new RegExp(`\\b${word}\\b`), word);
+    // A test and a build are in no look-up the brief lists.
+    assert.doesNotMatch(lookUps, /\btests?\b|\bbuilds?\b/);
+  }
 });
 
 test("an answer to an older post names it with reply_to and quotes nothing (owner, #dev-app-search-prospect p33, 11-21)", () => {

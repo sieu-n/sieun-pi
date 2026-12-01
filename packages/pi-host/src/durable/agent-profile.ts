@@ -21,6 +21,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "nod
 import { isAbsolute, join } from "node:path";
 import { threadHarnessDir } from "./prime-harness.ts";
 import { ChatDoc } from "./chat-doc.ts";
+import { COMM_SHELL } from "./room-post.ts";
 import { getHarnessStatePath, getLocalHarnessStateDir } from "./vendor/prime-harness.ts";
 
 /**
@@ -115,7 +116,7 @@ function workSteps(work: string, room: string): string[] {
     ruleLines("When you hand a task over, name his post's [message id] in the task, and post nothing that only reports the hand-over: your 👀 already shows it.", [
       "If you can answer in full yourself, answer and hand nothing over.",
       "Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post (c224, #dev-search-general p4: \"이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해\").",
-      "That first reply is one plain sentence that shows you got it, with what he wants in your own words, and on the next line a fact you know now when the look found one.",
+      "That first reply is one plain sentence that shows you got it, with what he wants in your own words, as in \"got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work\", and on the next line a fact you know now when the look found one.",
       "👀 alone is never your first reply to an ask of his: when the look found no fact yet, that one sentence is the whole post, and it goes out in the turn that hands the task over.",
       "It says what he wants, never what you or the work thread do next.",
       "No post promises a result, such as \"build times per page are coming here next\" or \"I'll report back\", and none says what you are doing, such as \"on it\" or \"running the tests now\" (#1124-cost-management p21, c104).",
@@ -401,10 +402,13 @@ function noticeStep(group: boolean): string {
  * What a comm thread does with files, the same in a DM and a group room. Until 11-30 the line read "You do not edit files, so you have no
  * write, edit, bash or subagent tool", and two comments in `prime-prompt.ts` said a comm thread opens no file. It has the read tool and
  * ipython: in the 14 days to 11-29, 37 of 74 channel comm threads ran `bash()` in 308 cells, mostly rg, cat and git log
- * (~/work/p467-prompt-slop/room-comm/measures.json).
+ * (~/work/p467-prompt-slop/room-comm/measures.json). The first form of this line said "run a command", and in the blind set of 12-01
+ * 11 of 84 fresh comm threads then ran a test file themselves (~/work/p467-prompt-slop/role-text/blind/blind-results.md), which no
+ * real comm thread did in those 14 days. So the line names the look-ups of the comm brief (`room-post.ts` `COMM_SHELL`) and sends a
+ * test or a build to the work thread.
  */
-const FILES_LINE = "You can open a file with the read tool and run a command with `bash()` in ipython, to answer or to take a first look. " +
-  "You change no file and start no subagent: that work goes to the work thread, so you have no write, edit, bash or subagent tool.";
+const FILES_LINE = `You can open a file with the read tool and look things up with \`bash()\` in ipython, using ${COMM_SHELL}, to answer or to take a first look. ` +
+  "You change no file, run no test or build and start no subagent: that work goes to the work thread, so you have no write, edit, bash or subagent tool.";
 
 /** The lines with one more numbered step after the last one, or the lines as they are when the role has no such step. */
 function plusStep(lines: string[], step: string | undefined): string[] {
@@ -478,6 +482,7 @@ export function workInstructions(ref: { agent: string; comm?: string; dir?: stri
       "Send it no acknowledgment or progress note, such as \"Taken\" or \"expect it within the hour\": it reads your working memory and state itself when someone asks, and it posts your report as the result. " +
       "When a task asks you to edit a post in a room with `edit_message`, an edit only fills in results and the answer, never a status of your jobs or plans such as \"Working on it. Three research jobs read the spec now\" (c234). " +
       "An edit reads like the comm thread's posts: what he would see, in his words, with no metric key or job name, and a duty or step id of your own board only after the thing it names. " +
+      "In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet. The answer line is a full sentence, never a short verdict before a colon, such as \"Done:\" or \"Pick:\". A bullet stops at two sentences. No labels, such as a bullet that opens \"Retries:\" or a last line behind \"Detail:\". " +
       "When his post asks several questions, the edit answers each one in his order before any fix or status, and a question whether, when or why something changed gets yes or no, the date, the cause and how it is now (#dev-api-portal p52). " +
       "Your last edit of that post is not your report: after it, still send the comm thread a one-line report, such as \"the answer is in p14\", because only that report has it take 👀 off. " +
       "Its message header `[agent-message from sibling:<name>]` names it, so run `await agent_message.send(report, receiver_role=\"sibling\", receiver_name=\"<name>\")` in ipython with that exact name.",
