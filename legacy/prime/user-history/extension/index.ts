@@ -29,6 +29,7 @@ import { withMessageCheck } from "../src/message-limit-check.ts";
 import { movedReason, movedTo } from "../src/moved-copy.ts";
 import { endLoadWait, loadWaitNote } from "../src/load-wait.ts";
 import { recordPrompt } from "../src/prompt-capture.ts";
+import { PROMPT_BREAKS_LOG, promptBreak, promptShape, type PromptShape } from "../src/prompt-breaks.ts";
 import { shortCache, withShortCache } from "../src/cache-ttl.ts";
 import { onUpstreamPi } from "../src/pi-runtime.ts";
 import { SHARED_LEDGER_REFUSAL, sharedDataDir, sharedLedgerOnly } from "../src/shared-data-dir.ts";
@@ -194,6 +195,8 @@ export default function historyExtension(pi: ExtensionAPI): void {
   // loads last, so this is the request as sent. The JSON is built here; the file write runs after the request leaves.
   // A subagent's requests carry the parent name its first load saw (src/parent-label.ts). This hook runs before every request, wakes included.
   let parentLabel: string | null | undefined;
+  // The previous request's cache prefix, so a request that changes an earlier message writes one line to logs/prompt-breaks.jsonl.
+  let lastShape: PromptShape | null = null;
   pi.on("before_provider_request", (event, ctx) => {
     let payload = event.payload;
     if (depthOf(ctx.sessionManager.getHeader()) > 0) try {
@@ -210,6 +213,12 @@ export default function historyExtension(pi: ExtensionAPI): void {
       const short = withShortCache(payload);
       if (short) payload = short;
     } catch { /* the TTL Prime set */ }
+    try {
+      const shape = promptShape(payload, Date.now());
+      const broke = shape && lastShape ? promptBreak(ctx.sessionManager.getSessionId(), lastShape, shape) : null;
+      if (shape) lastShape = shape;
+      if (broke) void appendFile(join(getAgentDir(), "logs", PROMPT_BREAKS_LOG), `${JSON.stringify(broke)}\n`).catch(() => {});
+    } catch { /* no break check this call */ }
     try {
       void recordPrompt(dataDir(), { capturedAt: new Date().toISOString(), sessionId: ctx.sessionManager.getSessionId(),
         sessionFile: ctx.sessionManager.getSessionFile() ?? null, provider: ctx.model?.provider ?? "", model: ctx.model?.id ?? "", payload });
