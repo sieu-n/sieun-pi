@@ -1,5 +1,5 @@
 {
-  "copied_from": "auto-sns-agent packages/sirocco/src/sirocco/hosts.json at dev/sieun 57e852c004",
+  "copied_from": "auto-sns-agent packages/sirocco/src/sirocco/hosts.json at dev/sieun d8c9ce96eb",
   "about": [
     "The one list of platform read hosts and media hosts (AGENTS rule 9, c229, c230; owner p63 mwto3ob0, p65 mwto4rot).",
     "Classify a lowercased host with no trailing dot in this order, as sirocco.egress.host_kind does.",
@@ -152,6 +152,12 @@
       "platform": "facebook"
     },
     {
+      "host": "fbsbx.com",
+      "match": "suffix",
+      "platform": "facebook",
+      "note": "Facebook and Instagram attachment media, such as lookaside.fbsbx.com/ig_messaging_cdn DM pictures."
+    },
+    {
       "host": "cdninstagram.com",
       "match": "suffix",
       "platform": "instagram"
@@ -226,6 +232,12 @@
       "host": "googleusercontent.com",
       "match": "suffix",
       "platform": "youtube"
+    },
+    {
+      "host": "googlevideo.com",
+      "match": "suffix",
+      "platform": "youtube",
+      "note": "YouTube's video stream host (rr*---sn-*.googlevideo.com)."
     },
     {
       "host": "licdn.com",
