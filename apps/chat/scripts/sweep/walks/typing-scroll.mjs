@@ -30,7 +30,7 @@
 //
 // Run it through Komodo, as every use of the rig:   SWEEP_REPS=1 sh ~/work/p155-sweep/run.sh <label> ../walks/typing-scroll
 // The label picks the part: <label> runs everything (about 60 minutes); <label>-webkit or <label>-chromium one engine; -fresh one page.
-// <label>-ab puts the two builds <sweep data>/p495/ab.json names side by side on the old page, one browser a build, each load started at
+// -busy measures only the busy load. <label>-ab puts the two builds <sweep data>/p495/ab.json names side by side on the old page, one browser a build, each load started at
 // the same moment in both, the busy recording in the form each build's socket asks for (busy-<arm>.jsonl).
 // It writes runs/<label>/typing-scroll-<engine>-<page>-<load>.json (raw stamps) and typing-scroll.json (the numbers per cell).
 import { createRequire } from "node:module";
@@ -523,7 +523,8 @@ export default async function run(ctx) {
   const jobs = await (await fetch(`${ctx.base}/api/jobs?archived=1`)).json();
   const engines = /-webkit/.test(label) ? [webkit] : /-chromium/.test(label) ? [chromium] : [webkit, chromium];
   const pages = /-fresh/.test(label) ? ["fresh"] : /-old/.test(label) || ab ? ["old"] : ["fresh", "old"];
-  const loads = (process.env.WALK_LOADS ?? (ab ? "busy,worst7,worst2,quiet" : "quiet,busy,worst7,worst2")).split(",");
+  // -busy in the label measures the busy load alone.
+  const loads = (process.env.WALK_LOADS ?? (/-busy/.test(label) ? "busy" : ab ? "busy,worst7,worst2,quiet" : "quiet,busy,worst7,worst2")).split(",");
   const busyMinutes = Number(process.env.WALK_BUSY_MIN ?? 5);
   const results = [];
   const save = () => writeFileSync(join(out, "typing-scroll.json"), JSON.stringify({ label, room, ab, jobs: jobs.length, results }, null, 1));
@@ -577,6 +578,8 @@ export default async function run(ctx) {
     }
   }
 
+  if (/-paint/.test(label)) return paints(ctx, { chromium, webkit, out, room, nav, busy: busyOf("after"), jobs, loadAvg, web });
+  if (/-frames/.test(label)) return frames(ctx, { webkit, out, label, room, nav, busy: busyOf("after"), jobs, loadAvg, web, save: (cases) => writeFileSync(join(out, "typing-scroll.json"), JSON.stringify({ label, room, mode: "frames", cases }, null, 1)) });
   for (const engine of engines) {
     for (const pageAge of pages) {
       const together = ab ? new Together() : undefined;
@@ -585,4 +588,242 @@ export default async function run(ctx) {
     }
   }
   save();
+}
+
+/** The control page of the -frames run: one contenteditable and a tall scroll box, under the same test ids the rounds use. */
+const EMPTY_PAGE = `<!doctype html><meta charset="utf-8"><body style="margin:0;font:15px system-ui">
+<div data-testid="timeline" style="height:780px;overflow-y:auto">${"<p>row of text in the scroll box, as long as a short post</p>".repeat(400)}</div>
+<div data-testid="composer-input" contenteditable="true" style="height:80px;border:1px solid #ccc;margin:8px"></div></body>`;
+
+/**
+ * The -frames run: what the time a key waits for its frame in WebKit belongs to. Cases side by side at the same seconds under the same
+ * busy replay, one browser each: `control-empty` (a blank page with one contenteditable, the rig's own floor), `aged`, `aged-no-animation`
+ * (every animation and transition off), `aged-1x` (1 device pixel a px) and `aged-hidden-sidebar` (the sidebar not drawn). Two rounds
+ * of 200 keys and 10 s of scroll each.
+ */
+async function frames(ctx, { webkit, out, room, nav, busy, jobs, loadAvg, web, save }) {
+  const cases = [
+    { name: "control-empty", empty: true, scale: 2 },
+    { name: "aged", scale: 2 },
+    { name: "aged-no-animation", scale: 2, css: "*,*::before,*::after{animation:none!important;transition:none!important}" },
+    { name: "aged-1x", scale: 1 },
+    { name: "aged-hidden-sidebar", scale: 2, css: '[data-testid="sidebar"]{display:none!important}' },
+  ];
+  const rounds = Number(process.env.WALK_FRAMES_ROUNDS ?? 2);
+  const together = new Together();
+  for (const one of cases) together.join(one.name);
+  const results = [];
+  await Promise.all(cases.map(async (one) => {
+    const result = { case: one.name, css: one.css, scale: one.scale };
+    results.push(result);
+    const browser = await webkit.launch({ headless: true });
+    try {
+      result.engine = `webkit ${browser.version()}`;
+      let page;
+      if (one.empty) {
+        const context = await browser.newContext({ viewport: { width: 1512, height: 945 }, deviceScaleFactor: one.scale });
+        await context.addInitScript(meter, { tauri: false });
+        page = await context.newPage();
+        // A data: URL, so the page script runs in this document: setContent's document.open drops every window listener, the key
+        // stamps' too (frames1 read 0 keys on the control).
+        await page.goto(`data:text/html,${encodeURIComponent(EMPTY_PAGE)}`);
+      } else {
+        const context = await browser.newContext({ viewport: { width: 1512, height: 945 }, deviceScaleFactor: one.scale, ignoreHTTPSErrors: true });
+        context.setDefaultTimeout(60_000);
+        await context.route("**/*", route_ => (route_.request().method() === "GET" ? route_.continue() : route_.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true}' })));
+        await context.addInitScript(meter, { tauri: true, own: true });
+        page = await context.newPage();
+        await page.goto(`${ctx.base}/#/${room}`);
+        await page.getByRole("navigation").first().waitFor();
+        await settle(page, 5000, 120_000);
+        try {
+          const impl = page._connection.toImpl(page);
+          await (impl.delegate ?? impl._delegate)._session.send("Network.disable");
+        } catch (error) { result.networkOff = String(error).slice(0, 120); }
+        for (const route of nav.compressed) await go(page, route).catch(() => {});
+        await go(page, room);
+        await composer(page).waitFor();
+        if (one.css) await page.addStyleTag({ content: one.css });
+        await settle(page, 3000, 30_000);
+        result.pageWeb = await page.evaluate(() => [...document.scripts].find(s => s.type === "module" && s.src)?.getAttribute("src"));
+      }
+      await together.at(one.name, "measure");
+      result.loadBefore = loadAvg();
+      result.started = new Date().toISOString();
+      result.serverWebAtStart = await web();
+      result.rounds = await measureLoad(page, "busy", { busy, jobs, rounds, onRound: raw => writeFileSync(join(out, `typing-scroll-frames-${one.name}.jsonl`), JSON.stringify(raw) + "\n", { flag: "a" }) });
+      result.ended = new Date().toISOString();
+      result.loadAfter = loadAvg();
+      result.serverWebAtEnd = await web();
+    } catch (error) {
+      result.error = String(error?.stack ?? error).split("\n").slice(0, 4).join(" | ");
+      together.leave(one.name);
+    } finally {
+      together.leave(one.name);
+      save(results);
+      ctx.mark(`typing-scroll:frames:${one.name}${result.error ? ` ${result.error}` : ` keys p50 ${result.rounds?.[0]?.typing?.p50} p90 ${result.rounds?.[0]?.typing?.p90}`}`);
+      await browser.close();
+    }
+  }));
+  save(results);
+}
+
+/** Runs in the page with `this` a layer's or a painted node: its tag, classes and the styles that can make it paint or give it a layer. */
+function nodeName() {
+  const el = this.nodeType === 1 ? this : this.parentElement ?? document.documentElement;
+  if (!el) return "#document";
+  const style = getComputedStyle(el);
+  const names = (typeof el.className === "string" ? el.className : el.className?.baseVal ?? "").split(/\s+/).filter(name => name && !/^(svelte|s)-/.test(name)).slice(0, 3);
+  const why = [];
+  if (style.position === "sticky" || style.position === "fixed") why.push(style.position);
+  if (/auto|scroll/.test(style.overflowY)) why.push(`scrolls ${el.scrollHeight}`);
+  if (style.willChange !== "auto") why.push(`will-change ${style.willChange}`);
+  if (style.backdropFilter && style.backdropFilter !== "none") why.push("backdrop-filter");
+  if (style.maskImage && style.maskImage !== "none") why.push("mask");
+  if (style.opacity !== "1") why.push(`opacity ${style.opacity}`);
+  if (style.animationName !== "none") why.push(`animation ${style.animationName.replace(/svelte-\w+-/g, "")}`);
+  const bg = style.backgroundColor;
+  why.push(`bg ${bg}`);
+  const under = el.closest("[data-testid]")?.getAttribute("data-testid");
+  return `${el.tagName.toLowerCase()}${names.length ? `.${names.join(".")}` : ""} [${why.join(", ")}]${under ? ` in ${under}` : ""}`;
+}
+
+/**
+ * The -paint run: how many pixels each key and each scroll frame repaints on his aged page, and in which layer. Chromium reports each
+ * painted layer's clip (CDP LayerTree.layerPainted) and the layer tree with compositing reasons; WebKit reports Paint records with their
+ * clip quads through its inspector's Timeline domain, and the paint count of each layer (LayerTree.layersForNode). Each engine: 200 keys
+ * and 10 s of scroll on the quiet page, then the same under the busy replay.
+ */
+async function paints(ctx, { chromium, webkit, out, room, nav, busy, jobs, loadAvg, web }) {
+  const results = [];
+  const save = () => writeFileSync(join(out, "typing-scroll-paint.json"), JSON.stringify({ room, results }, null, 1));
+  const W = 1512 * 945;
+  for (const engine of [chromium, webkit]) {
+    const browser = await engine.launch(engine === chromium ? { headless: true, args: ["--ignore-certificate-errors"] } : { headless: true });
+    const result = { engine: `${engine.name()} ${browser.version()}`, phases: {} };
+    results.push(result);
+    try {
+      const opened = await openPage(engine === webkit, browser, ctx.base, room);
+      const { page } = opened;
+      for (const route of nav.compressed) await go(page, route).catch(() => {});
+      await go(page, room);
+      await composer(page).waitFor();
+      await settle(page, 3000, 30_000);
+      result.serverWeb = await web();
+      result.loadBefore = loadAvg();
+      // Paint events, stamped by this process's clock, and the phase they fall in.
+      const painted = [];
+      let phase = "idle";
+      const name = new Map();
+      let describeNode;
+      let layersNow = async () => [];
+      if (engine === chromium) {
+        const cdp = opened.cdp;
+        await cdp.send("DOM.getDocument", { depth: -1 });
+        await cdp.send("LayerTree.enable");
+        let layers = [];
+        cdp.on("LayerTree.layerTreeDidChange", ({ layers: list }) => { if (list) layers = list; });
+        cdp.on("LayerTree.layerPainted", ({ layerId, clip }) => painted.push({ phase, layerId, w: clip.width, h: clip.height, x: clip.x, y: clip.y }));
+        describeNode = async (backendNodeId) => {
+          try {
+            const { object } = await cdp.send("DOM.resolveNode", { backendNodeId });
+            return (await cdp.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: nodeName.toString(), returnByValue: true })).result.value;
+          } catch { return "(node gone)"; }
+        };
+        layersNow = async () => {
+          const out_ = [];
+          for (const layer of layers.filter(one => one.drawsContent).sort((a, b) => b.width * b.height - a.width * a.height).slice(0, 15)) {
+            let reasons = [];
+            try { reasons = (await cdp.send("LayerTree.compositingReasons", { layerId: layer.layerId })).compositingReasonIds ?? []; } catch { /* layer gone */ }
+            const node = layer.backendNodeId ? await describeNode(layer.backendNodeId) : "(no node)";
+            name.set(layer.layerId, node);
+            out_.push({ layerId: layer.layerId, size: `${Math.round(layer.width)}x${Math.round(layer.height)}`, at: `${Math.round(layer.offsetX)},${Math.round(layer.offsetY)}`, paintCount: layer.paintCount, scrolls: !!layer.scrollRects?.length, sticky: !!layer.stickyPositionConstraint, reasons, node });
+          }
+          return { total: layers.length, drawing: layers.filter(one => one.drawsContent).length, biggest: out_ };
+        };
+      } else {
+        const impl = page._connection.toImpl(page);
+        const wk = (impl.delegate ?? impl._delegate)._session;
+        const walk = (record) => {
+          if (record.type === "Paint" && record.data?.clip) {
+            const q = record.data.clip;
+            const xs = [q[0], q[2], q[4], q[6]], ys = [q[1], q[3], q[5], q[7]];
+            painted.push({ phase, layerId: "webkit", w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys), x: Math.min(...xs), y: Math.min(...ys) });
+          } else if (record.type === "Paint") painted.push({ phase, layerId: "webkit", w: record.data?.width ?? 0, h: record.data?.height ?? 0, x: record.data?.x ?? 0, y: record.data?.y ?? 0, raw: Object.keys(record.data ?? {}).join(",") });
+          for (const child of record.children ?? []) walk(child);
+        };
+        wk.on("Timeline.eventRecorded", ({ record }) => walk(record));
+        try { await wk.send("Timeline.enable"); await wk.send("Timeline.start", {}); } catch (error) { result.timelineError = String(error).slice(0, 200); }
+        await wk.send("LayerTree.enable").catch(() => {});
+        layersNow = async () => {
+          try {
+            const { root } = await wk.send("DOM.getDocument", {});
+            const { layers } = await wk.send("LayerTree.layersForNode", { nodeId: root.nodeId });
+            const list = [];
+            for (const layer of layers.sort((a, b) => b.compositedBounds.width * b.compositedBounds.height - a.compositedBounds.width * a.compositedBounds.height).slice(0, 15)) {
+              let node = "(no node)";
+              try {
+                const { object } = await wk.send("DOM.resolveNode", { nodeId: layer.nodeId });
+                node = (await wk.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: nodeName.toString(), returnByValue: true })).result.value;
+              } catch { /* node gone */ }
+              list.push({ layerId: layer.layerId, size: `${Math.round(layer.compositedBounds.width)}x${Math.round(layer.compositedBounds.height)}`, paintCount: layer.paintCount, mb: Math.round((layer.memory ?? 0) / 104857.6) / 10, node });
+            }
+            return { total: layers.length, biggest: list };
+          } catch (error) { return { error: String(error).slice(0, 160) }; }
+        };
+      }
+      result.layersBefore = await layersNow();
+      for (const load of ["quiet", "busy"]) {
+        await page.evaluate(() => { window.__ts.drop = true; });
+        if (load === "busy") await playBusy(page, busy);
+        await sleep(1500);
+        const input = composer(page);
+        await input.click();
+        await page.evaluate(() => { window.__ts.on = true; });
+        await page.evaluate(take);
+        phase = `${load}-typing`;
+        await page.keyboard.type(TEXT, { delay: KEY_DELAY_MS });
+        await sleep(400);
+        const typing = await page.evaluate(take);
+        phase = `${load}-between`;
+        await input.press("ControlOrMeta+a");
+        await input.press("Backspace");
+        phase = `${load}-scroll`;
+        const scrolling = await scroll(page);
+        phase = `${load}-after`;
+        const frames = scrolling.frames.filter(at => at >= scrolling.scrollFrom && at <= scrolling.scrollTo).length;
+        const keys = typing.keys.length;
+        const sum = (which) => {
+          const list = painted.filter(one => one.phase === which);
+          const byLayer = new Map();
+          for (const one of list) {
+            const key = one.layerId;
+            const s = byLayer.get(key) ?? byLayer.set(key, { paints: 0, px2: 0, biggest: "" , big: 0 }).get(key);
+            s.paints++; s.px2 += one.w * one.h;
+            if (one.w * one.h > s.big) { s.big = one.w * one.h; s.biggest = `${Math.round(one.w)}x${Math.round(one.h)} at ${Math.round(one.x)},${Math.round(one.y)}`; }
+          }
+          return { paints: list.length, px2: Math.round(list.reduce((a, one) => a + one.w * one.h, 0)), byLayer: [...byLayer].sort((a, b) => b[1].px2 - a[1].px2).slice(0, 8).map(([layerId, s]) => ({ layerId, paints: s.paints, px2: Math.round(s.px2), biggest: s.biggest })) };
+        };
+        const t = sum(`${load}-typing`), sc = sum(`${load}-scroll`);
+        result.phases[load] = {
+          keys, frames,
+          typing: { ...t, px2PerKey: Math.round(t.px2 / Math.max(1, keys)), windowsPerKey: Math.round((t.px2 / Math.max(1, keys) / W) * 1000) / 1000 },
+          scroll: { ...sc, px2PerFrame: Math.round(sc.px2 / Math.max(1, frames)), windowsPerFrame: Math.round((sc.px2 / Math.max(1, frames) / W) * 1000) / 1000, moved: scrolling.moved },
+          keyDelay: (() => { const d = typing.keys.filter(k => k.paint !== undefined).map(k => k.paint - k.ts).sort((a, b) => a - b); return { n: d.length, p50: d[Math.floor(d.length / 2)], p90: d[Math.floor(d.length * 0.9)] }; })(),
+        };
+        result.layers = await layersNow();
+        await page.evaluate(() => { window.__ts.on = false; window.__ts.drop = false; });
+        save();
+      }
+      // Names for the layers that painted, in Chromium, from the last tree.
+      if (engine === chromium) for (const phaseResult of Object.values(result.phases)) for (const part of [phaseResult.typing, phaseResult.scroll]) for (const one of part.byLayer) one.node = name.get(one.layerId) ?? "(not among the 15 biggest)";
+      result.loadAfter = loadAvg();
+    } catch (error) {
+      result.error = String(error?.stack ?? error).split("\n").slice(0, 4).join(" | ");
+    } finally {
+      save();
+      ctx.mark(`typing-scroll:paint:${engine.name()}${result.error ? ` ${result.error}` : ""}`);
+      await browser.close();
+    }
+  }
 }
