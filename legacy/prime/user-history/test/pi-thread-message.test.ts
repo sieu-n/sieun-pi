@@ -128,6 +128,10 @@ test("11-26: an alert bridge notice to a pi-host thread is one durable_submit wi
     assert.notEqual(host.submits[0]!.requestId, host.submits[1]!.requestId);
     assert.equal(await sendNotice(found, "01a11d24-ac9b-757d-ac51-9b2b7598782f", "[alert] x"), false);
     assert.equal(host.submits.length, 2);
+    // 12-01: prime-sync's block watch tells the thread whose job wrote a file a pull stops on, under its own name.
+    assert.equal(await sendNotice(found, VENT, "[prime-sync] x", { id: "prime-sync", name: "prime-sync" }), true);
+    assert.deepEqual([host.submits[2]!.text, host.submits[2]!.entry], ["[agent-message from prime-sync]\n\n[prime-sync] x",
+      { kind: "agent.message", data: { from: "prime-sync", via: "prime-sync" } }]);
   } finally {
     host.server.close();
     await rm(dir, { recursive: true, force: true });

@@ -1,4 +1,5 @@
-"""Journals each write this Python process makes into a shared auto-sns-agent checkout, so that repo's commit.mjs can refuse a commit that would sweep in another session's bytes.
+"""Journals each write this Python process makes into a shared auto-sns-agent checkout, so that repo's commit.mjs can refuse a commit that would sweep in another session's bytes,
+and into a sieun-pi checkout prime-sync marks, so its block watch can tell the session that wrote a file a pull stops on.
 
 auto-sns-agent's scripts/repo/agent/commit.mjs stages whole files and refuses a path another live session wrote since its last commit, but only
 Claude Code's Write and Edit hook filled the journal it reads. The edit skill (Path.write_text in the kernel), open() in a cell and Mac jobs that
@@ -12,7 +13,8 @@ scp into us-metal02's checkout left no record, and on 10-29 three commits (250b0
 A record is {"session_id", "path", "tool": "prime-kernel", "ts", "blob", "tool_use_id": null} in <root>/.cache/agent-writes/<UTC day>/<session>.jsonl,
 or under $AGENT_WRITES_ROOT. `path` is relative to the checkout and `blob` is the file's blob id as `git hash-object <path>` gives it after the write, so a .gitattributes
 filter, text or eol attribute counts as commit.mjs counts it. A checkout is
-the nearest folder D above the file's realpath with a .git folder whose .git/agent-shared-checkout names D on its first line. The session id is
+the nearest folder D above the file's realpath with a .git folder whose .git/agent-shared-checkout or .git/agent-write-journal names D on its
+first line. The session id is
 the last /session-artifacts/<id>/harness in RLM_HARNESS_STATE_DIR, else CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or PI_HOST_SESSION_ID when only one
 is set, as in journal.mjs agentId; with none this file records nothing. pi-host sets PI_HOST_SESSION_ID for a durable thread's kernel, whose
 harness dir is its agent's store and names no session. The prelude in kernel-guard.ts runs it once per kernel, a Prime one or a pi-host
@@ -53,6 +55,10 @@ SESSION = session_id()
 WRITES_ROOT = os.environ.get("AGENT_WRITES_ROOT")
 SKIPPED = {".git", ".cache", "node_modules", "__pycache__"}
 MARKER = os.path.join(".git", "agent-shared-checkout")
+# A checkout whose .git/agent-write-journal names it gets the journal with none of the shared-checkout rules, which auto-sns-agent's git shim
+# applies to every checkout the first marker names. prime-sync writes it in each box's sieun-pi checkout, so its block watch can name the
+# session that wrote a file a pull stops on: on 12-01 a pi-host job's edit of apps/chat/server/app.ts left no record anywhere.
+JOURNAL_MARKER = os.path.join(".git", "agent-write-journal")
 roots: dict = {}
 near: dict = {}
 WRITING = frozenset("wax+")
@@ -74,11 +80,15 @@ def checkout_of(folder: str):
     current = folder
     while current not in roots:
         walked.append(current)
-        try:
-            with open(os.path.join(current, MARKER), encoding="utf-8") as handle:
-                named = handle.readline().strip()
-        except (OSError, ValueError):
-            named = ""
+        named = ""
+        for marker in (MARKER, JOURNAL_MARKER):
+            try:
+                with open(os.path.join(current, marker), encoding="utf-8") as handle:
+                    named = handle.readline().strip()
+            except (OSError, ValueError):
+                continue
+            if named:
+                break
         if named and os.path.isdir(os.path.join(current, ".git")) and named == current:
             roots[current] = current
             break
@@ -499,6 +509,8 @@ def push_red_owed(folder: str) -> bool:
 
 
 def take_local(root: str) -> None:
+    if not os.path.exists(os.path.join(root, SAVE_CHECK)):
+        return
     folder = check_dir(root)
     # A finished result is claimed even while a later save's runner is live, as auto-sns-agent 03891509aa's take does: on 11-03 session
     # 01a19e2d's red sat in result.json from 05:03Z for 44 min while the runner of its later commits held running/.

@@ -11,7 +11,9 @@
 5. Global harness entries (harness_state.json) and the corrections ledger (browser-chat/corrections.json)
    merge three ways with the private state repo, one file per entry, and the newer side wins a clash.
 6. When the checkout has not followed main for 10 min, the session that wrote a blocking path hears of it, and at 30 min the AI harness chat gets a todo.
-   A live runtime install lock counts as a block too, and a lock whose owner is gone is removed (held_lock).
+   A live runtime install lock counts as a block too, and a lock whose owner is gone is removed (held_lock). The writer comes from the
+   checkout's write journal, which this run turns on with .git/agent-write-journal, or from a Prime tool call that writes the path; a
+   pi-host thread or job hears through pi-host, and a path with no writer found is logged as unknown and told to nobody.
 
 Prime and the chat only read local files, so this run writes them in place, the way each of them writes:
 harness_state.json by atomic replace, the ledger under the chat's <file>.lock directory.
@@ -343,7 +345,7 @@ def retry_pending(checkout: Path, host: str) -> list[str]:
             item["told"] = bool(found) and send(found[0], f"[prime-sync] {host}'s sieun-pi checkout {checkout} moved to GitHub main, but your live edit "
                                                          f"of {rel} clashes with main's change to it, so the file still holds the old base plus your edit. "
                                                          f"Merge main's change into it before you commit it, or the commit undoes main's change. Log: {SHARE / 'sync.log'}")
-            notes.append(f"{rel} still clashes with main" + (f"; told session {found[0][:8]}" if item["told"] else ""))
+            notes.append(f"{rel} still clashes with main; {told_note(found, item['told'])}")
     write_pending(pending)
     return notes
 
@@ -1014,6 +1016,7 @@ def watch_block(report: dict, config: dict, paths: list[str]) -> None:
                                                        f"and the run stops on it ({code[:300]}). Please commit it or put it back to HEAD. "
                                                        f"prime-sync never drops it on its own. Log: {SHARE / 'sync.log'}")
                 owners[rel] = {"session": found and found[0], "told": told}
+                report.setdefault("watch", []).append(f"{rel} blocks the pull; {told_note(found, told)}")
         if now - state["since"] >= FORYOU_S and not state.get("todo"):
             state["todo"] = ask_owner(config, minutes, code, owners)
     write_atomic(path, json.dumps(state).encode(), 0o644)
@@ -1037,7 +1040,43 @@ def daemon_reader() -> list[str] | None:
     return [node, str(script)] if node and script else None
 
 
+def told_note(found: tuple[str, float] | None, told: bool) -> str:
+    if not found:
+        return "its writer is unknown, so nobody was told"
+    return f"told session {found[0]}" if told else f"session {found[0]} wrote it but could not be told"
+
+
+# pi-host keeps each durable thread in <id>.sqlite here, and a kernel journals as PI_HOST_SESSION_ID: the thread id for its own
+# conversation and <thread>-<conversation> for a job (pi-host agent-profile.ts harnessSessionOf). Prime's daemon knows neither (c93).
+PI_HOST_THREADS = Path(os.environ.get("PRIME_SYNC_PI_HOST_THREADS") or HOME / ".prime/agent/pi-host/durable/threads")
+PI_HOST_JOB = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-(\d+)")
+
+
+def pi_notice() -> tuple[list[str], Path | None] | None:
+    """(`node --import tsx pi-thread-message.ts notice`, its folder) from the first root that has it with its tsx, or PRIME_SYNC_PI_NOTICE's command."""
+    if os.environ.get("PRIME_SYNC_PI_NOTICE"):
+        return [os.environ["PRIME_SYNC_PI_NOTICE"]], None
+    node = next((str(p) for p in (HOME / ".local/node/bin/node", HOME / ".local/bin/node") if p.exists()), None) or shutil.which("node")
+    folder = next((root / "legacy/prime/user-history" for root in READER_ROOTS
+                   if (root / "legacy/prime/user-history/src/pi-thread-message.ts").is_file() and (root / "legacy/prime/user-history/node_modules/tsx").is_dir()), None)
+    return ([node, "--import", "tsx", str(folder / "src/pi-thread-message.ts"), "notice"], folder) if node and folder else None
+
+
 def send(session: str, text: str) -> bool:
+    """Tells a Prime session through its daemon, and a pi-host thread or a job's thread through pi-host. True once it was handed over."""
+    job = PI_HOST_JOB.fullmatch(session)
+    if job or (PI_HOST_THREADS / f"{session}.sqlite").exists():
+        notice = pi_notice()
+        thread = job.group(1) if job else session
+        message = f"{text}\n\nThe write came from your job {thread}:{job.group(2)}, so pass this on to it." if job else text
+        if not notice:
+            return False
+        try:
+            result = subprocess.run(notice[0], input=json.dumps({"to": thread, "message": message, "from": {"id": "prime-sync", "name": "prime-sync"}}).encode(),
+                                    capture_output=True, timeout=READER_S, cwd=notice[1])
+            return json.loads(result.stdout.decode().strip().splitlines()[-1]).get("delivered") is True
+        except (OSError, subprocess.TimeoutExpired, ValueError, IndexError, AttributeError):
+            return False
     reader = daemon_reader()
     command, timeout, tries = ([*reader, "send", session, text], READER_S, 1) if reader else ([PRIME_BIN, "send", session, text], 60, 2)
     try:
@@ -1074,8 +1113,52 @@ def ask_owner(config: dict, minutes: int, code: str, owners: dict) -> str | None
     return found.group(1) if found else None
 
 
+# kernel-journal.py (packages/sieun-rules) records each Python write into a checkout whose .git/agent-write-journal names it, Prime and
+# pi-host kernels alike, as {"session_id", "path", "ts", "blob"} lines in <checkout>/.cache/agent-writes/<UTC day>/<session>.jsonl.
+JOURNAL_MARKER = "agent-write-journal"
+
+
+def mark_journal(checkout: Path) -> list[str]:
+    """Writes .git/agent-write-journal so kernels journal their writes here. A kernel reads it at its first write into the checkout."""
+    marker, real = checkout / ".git" / JOURNAL_MARKER, os.path.realpath(checkout)
+    if not marker.parent.is_dir():
+        return []
+    try:
+        if marker.read_text().split("\n", 1)[0] == real:
+            return []
+    except OSError:
+        pass
+    marker.write_text(real + "\n")
+    return [f"marked {real} for the write journal"]
+
+
+def journal_writes(checkout: Path, rel: str, mtime: float) -> list[tuple[str, float, str | None]]:
+    """(session, time, blob) of each journal record of rel from the UTC days of the file's mtime and two seconds later."""
+    root = Path(os.environ.get("AGENT_WRITES_ROOT") or checkout / ".cache/agent-writes")
+    found = []
+    for day in sorted({time.strftime("%Y-%m-%d", time.gmtime(at)) for at in (mtime, mtime + 2)}):
+        for file in sorted((root / day).glob("*.jsonl")):
+            try:
+                lines = file.read_bytes().splitlines()
+            except OSError:
+                continue
+            for raw in lines:
+                if rel.encode() not in raw:
+                    continue
+                try:
+                    row = json.loads(raw)
+                    if row["path"] == rel and isinstance(row["session_id"], str):
+                        found.append((row["session_id"], float(row["ts"]) / 1000, row.get("blob")))
+                except (ValueError, KeyError, TypeError):
+                    continue
+    return found
+
+
 def writer(checkout: Path, rel: str) -> tuple[str, float] | None:
-    """(session id, call time) of the newest Prime tool call that names rel at or before the file's mtime, preferring one that writes it.
+    """(session id, write time) of the session that last wrote rel, or None when nothing names a write of it.
+    A journal record whose blob is the file's bytes wins. Otherwise the newest journal record or Prime tool call that writes rel at or before
+    the file's mtime does. A tool call that only names the path counts for nothing: on 12-01 a pi-host job's edit of apps/chat/server/app.ts
+    was told to the AI harness chat 01a1164b, whose 11-13 agent_message had named the file, the newest Prime call that did.
     A transcript is <session id>.jsonl under TRANSCRIPTS/sessions or session-artifacts, and only one written since the file was can hold the call.
     A "commit <sha>" path is looked up by its sha and the commit's time."""
     needle = rel.split(" ", 1)[1] if rel.startswith("commit ") else rel
@@ -1084,6 +1167,18 @@ def writer(checkout: Path, rel: str) -> tuple[str, float] | None:
     except (OSError, RuntimeError, ValueError):
         mtime = time.time()
     best: dict = {}
+
+    def consider(session: str, at: float, exact: bool) -> None:
+        if (exact or at <= mtime + 2) and (exact, at) > best.get("key", (False, 0)):
+            best.update(key=(exact, at), session=session)
+
+    if not rel.startswith("commit "):
+        try:
+            disk = disk_state(checkout, rel)
+        except RuntimeError:
+            disk = None
+        for session, at, blob in journal_writes(checkout, rel, mtime):
+            consider(session, at, bool(disk and blob and blob == disk[1]))
     for top in ("sessions", "session-artifacts"):
         for folder, _dirs, files in os.walk(TRANSCRIPTS / top):
             for name in files:
@@ -1106,15 +1201,10 @@ def writer(checkout: Path, rel: str) -> tuple[str, float] | None:
                         calls = [c for c in row["message"]["content"] if c.get("type") in ("toolCall", "tool_use")]
                     except (ValueError, KeyError, TypeError, AttributeError):
                         continue
-                    if at > mtime + 2:
-                        continue
                     for call in calls:
                         args = json.dumps(call.get("arguments", call.get("input")))
-                        if needle not in args:
-                            continue
-                        key = (call.get("name") == "edit" or bool(WRITES.search(args)), at)
-                        if key > best.get("key", (False, 0)):
-                            best = {"key": key, "session": name[:-6]}
+                        if needle in args and (call.get("name") == "edit" or WRITES.search(args)):
+                            consider(name[:-6], at, False)
     return (best["session"], best["key"][1]) if best else None
 
 
@@ -1128,7 +1218,8 @@ def run() -> dict:
         except BlockingIOError:
             report["skipped"] = "another run holds run.lock"
             return report
-        steps = [("index", lambda: heal_index(config["checkout"])),
+        steps = [("journal", lambda: mark_journal(config["checkout"])),
+                 ("index", lambda: heal_index(config["checkout"])),
                  ("code", lambda: pull_checkout(config["checkout"])),
                  ("pending", lambda: retry_pending(config["checkout"], config["host"])),
                  ("runtime", lambda: follow_runtime(config["checkout"], HOME, config["agentDir"], config.get("runtimeInstaller"))),
@@ -1158,7 +1249,7 @@ def run() -> dict:
         before = {}
     again = str(report.get("links")).startswith("skipped: ") and report.get("links") == before.get("links")
     write_atomic(SHARE / "status.json", (json.dumps(report, indent=2) + "\n").encode(), 0o644)
-    if any(report.get(key) for key in ("index", "pending", "runtime", "links", "settings", "modes", "state") if not (key == "links" and again)) or str(report.get("code")).startswith(("pulled", "rebased", "skipped", "alert")) \
+    if any(report.get(key) for key in ("journal", "index", "pending", "runtime", "links", "settings", "modes", "state", "watch") if not (key == "links" and again)) or str(report.get("code")).startswith(("pulled", "rebased", "skipped", "alert")) \
             or str(report.get("bundle")).startswith("built") or "error" in json.dumps(report):
         with open(SHARE / "sync.log", "a") as log:
             log.write(json.dumps(report) + "\n")

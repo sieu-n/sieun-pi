@@ -247,12 +247,13 @@ export async function sendAlert(found: readonly Route[], thread: string, message
 /**
  * Sends one of the alert bridge's own notices (an escalation, a tell, a watchdog line or an uptime page) to `session` when it is a live pi-host
  * thread, and answers false when no route lists it, so the caller hands the notice to the agent outbox. Since 11-26 these go to devops guy, a
- * pi-host thread, which Prime's agent outbox cannot reach. Each notice is one send, so its request id is new each time.
+ * pi-host thread, which Prime's agent outbox cannot reach. Each notice is one send, so its request id is new each time. prime-sync's block
+ * watch sends its notice to the thread that wrote a file a pull stops on as `from` "prime-sync", through this file's `notice` command.
  */
-export async function sendNotice(found: readonly Route[], session: string, message: string): Promise<boolean> {
+export async function sendNotice(found: readonly Route[], session: string, message: string, from = { id: "alert-bridge", name: "alert bridge" }): Promise<boolean> {
   const row = (await listThreads(found)).find(row => row.thread.id === session);
   if (!row) return false;
-  await submit(row.route, session, `${header("alert bridge", undefined)}\n\n${message}`, `notice:${randomUUID()}`, { from: "alert-bridge", via: "alert-bridge" });
+  await submit(row.route, session, `${header(from.name, undefined)}\n\n${message}`, `notice:${randomUUID()}`, { from: from.id, via: from.id });
   return true;
 }
 
@@ -302,7 +303,10 @@ export async function threadNames(found: readonly Route[]): Promise<Map<string, 
   return new Map((await listThreads(found)).map(row => [row.thread.id, row.thread.name]));
 }
 
-/** `node pi-thread-message.ts siblings|send` with {} or {from: {id, name}, to, message, id} on stdin prints the answer or {error}. */
+/**
+ * `node pi-thread-message.ts siblings|send|notice` with {}, {from: {id, name}, to, message, id} or {from: {id, name}, to, message} on stdin
+ * prints the answer or {error}. `notice` answers {delivered: false} when no route lists the thread `to`, and never goes through the outbox.
+ */
 async function cli(op: string): Promise<unknown> {
   const input = JSON.parse(readFileSync(0, "utf8") || "{}") as Record<string, unknown>;
   const found = await routes();
@@ -310,6 +314,10 @@ async function cli(op: string): Promise<unknown> {
   if (op === "send") {
     const from = input.from as { id: string; name: string };
     return await sendToThread(found, { from, to: String(input.to), message: String(input.message), id: String(input.id) });
+  }
+  if (op === "notice") {
+    const from = input.from as { id: string; name: string };
+    return { delivered: await sendNotice(found, String(input.to), String(input.message), { id: String(from.id), name: String(from.name) }) };
   }
   throw new Error(`Unknown op ${op}.`);
 }

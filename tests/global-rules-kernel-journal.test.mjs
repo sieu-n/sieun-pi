@@ -98,6 +98,21 @@ Path(${JSON.stringify(join(checkout, "src/anon.ts"))}).write_text("x")
   assert.ok(!existsSync(join(plain, ".cache")));
 });
 
+test("a checkout marked only by .git/agent-write-journal, as prime-sync marks sieun-pi, journals a pi-host job's write (12-01)", () => {
+  const sieunPi = join(root, "sieun-pi");
+  mkdirSync(join(sieunPi, "apps/chat/server"), { recursive: true });
+  spawnSync("git", ["init", "-q", sieunPi]);
+  writeFileSync(join(sieunPi, ".git/agent-write-journal"), `${sieunPi}\n`);
+  const job = "72ba1ed2-e04e-4284-a4da-3547edb6a3d9-455154";
+  kernel(`
+from pathlib import Path
+Path(${JSON.stringify(join(sieunPi, "apps/chat/server/app.ts"))}).write_text("export const app = 1;\\n")
+`, { RLM_HARNESS_STATE_DIR: join(home, ".pi/agent/agents/agent-factory/harness"), PI_HOST_SESSION_ID: job });
+  const day = new Date().toISOString().slice(0, 10);
+  const records = readFileSync(join(sieunPi, ".cache/agent-writes", day, `${job}.jsonl`), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(records.map((r) => [r.session_id, r.path, r.blob]), [[job, "apps/chat/server/app.ts", hashObject(join(sieunPi, "apps/chat/server/app.ts"))]]);
+});
+
 test("os.replace and os.rename into the checkout record the destination with its blob after the move", () => {
   reset();
   kernel(`

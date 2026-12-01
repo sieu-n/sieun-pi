@@ -541,6 +541,54 @@ with open(runtime / "history.jsonl", "a") as log:
         self.assertIn('"todo_update", "id": "t7", "done": true', calls.read_text())
         self.assertEqual(json.loads((box / ".local/share/prime-sync/blocked.json").read_text()), {})
 
+    def test_a_clash_is_told_to_the_pi_host_job_the_journal_names_and_to_nobody_when_no_write_is_found(self):
+        # 12-01 09:52Z: a pi-host job's live edit of apps/chat/server/app.ts was told to the AI harness chat 01a1164b, whose 11-13
+        # agent_message only named the file, because no journal covered sieun-pi and a Prime call that names a path counted as its writer.
+        box = self.box("box", [], [])
+        checkout = box / "src/sieun-pi"
+        rels = ("apps/chat/server/app.ts", "apps/chat/server/threads.ts")
+        for rel in rels:
+            (self.seed / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.seed / rel).write_text("a\nb\nc\n")
+        self.commit(self.seed, "add the chat server")
+        self.sync(box)
+        for rel in rels:
+            (checkout / rel).write_text("a\nb\njob c\n")
+            (self.seed / rel).write_text("a\nb\nmain c\n")
+        self.commit(self.seed, "main changes line c")
+
+        job = "72ba1ed2-e04e-4284-a4da-3547edb6a3d9-455154"
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        record = {"session_id": job, "path": rels[0], "tool": "prime-kernel", "ts": int(os.lstat(checkout / rels[0]).st_mtime * 1000),
+                  "blob": git("-C", str(checkout), "hash-object", rels[0]), "tool_use_id": None}
+        (checkout / ".cache/agent-writes" / day).mkdir(parents=True)
+        (checkout / ".cache/agent-writes" / day / f"{job}.jsonl").write_text(json.dumps(record) + "\n")
+        chat = "01a1164b-4a2d-742d-b27a-82f086ed0200"
+        call = {"type": "toolCall", "name": "ipython", "arguments": {"code": "await agent_message.send('the wiki page is stale against your "
+                f"apps/chat/server/app.ts and apps/chat/server/threads.ts changes', receiver_role='child')"}}
+        (box / ".prime/agent/sessions").mkdir(parents=True)
+        (box / ".prime/agent/sessions" / f"{chat}.jsonl").write_text(
+            json.dumps({"timestamp": "2026-11-13T03:34:52.957Z", "message": {"content": [call]}}) + "\n")
+
+        calls, notices = self.root / "calls.txt", self.root / "notices.txt"
+        prime, pi = self.root / "prime.sh", self.root / "pi-notice.sh"
+        prime.write_text(f"#!/bin/sh\necho \"$@\" >> {calls}\n")
+        pi.write_text(f"#!/bin/sh\ncat >> {notices}\necho >> {notices}\necho '{{\"delivered\": true}}'\n")
+        for stub in (prime, pi):
+            stub.chmod(0o755)
+        env = {"PRIME_SYNC_BLOCK_ALERT_S": "0", "PRIME_SYNC_PRIME_BIN": str(prime), "PRIME_SYNC_PI_NOTICE": str(pi),
+               "PRIME_SYNC_PI_HOST_THREADS": str(self.root / "no-threads")}
+        report = self.sync(box, env=env)
+        self.assertIn("left apps/chat/server/app.ts, apps/chat/server/threads.ts as they were", report["code"])
+        self.assertEqual(report["pending"], [f"{rels[0]} still clashes with main; told session {job}",
+                                             f"{rels[1]} still clashes with main; its writer is unknown, so nobody was told"])
+        self.assertFalse(calls.exists())
+        sent = [json.loads(line) for line in notices.read_text().splitlines() if line]
+        self.assertEqual([(n["to"], n["from"]["name"]) for n in sent], [("72ba1ed2-e04e-4284-a4da-3547edb6a3d9", "prime-sync")])
+        self.assertIn(f"your live edit of {rels[0]} clashes with main's change", sent[0]["message"])
+        self.assertIn("your job 72ba1ed2-e04e-4284-a4da-3547edb6a3d9:455154", sent[0]["message"])
+        self.assertEqual((checkout / ".git/agent-write-journal").read_text(), f"{os.path.realpath(checkout)}\n")
+
     def test_a_main_that_drops_the_tree_is_refused_with_an_alert(self):
         # 5557c587a on 10-18: a private index built from an empty tree kept one new file and deleted the other 712.
         box = self.box("box", [], [])
