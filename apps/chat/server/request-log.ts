@@ -256,10 +256,18 @@ export class RequestLog {
   constructor(readonly dir: string, private readonly log: (line: string) => void = () => {}) {}
 
   write(timing: RequestTiming): void {
-    const day = dayOf(timing.at);
     const round = (ms: number | undefined) => (ms === undefined ? undefined : Math.round(ms * 10) / 10);
-    const line = `${JSON.stringify({ ...timing, ms: round(timing.ms), firstRows: round(timing.firstRows), body: round(timing.body), run: round(timing.run), stall: timing.stall ? round(timing.stall) : undefined,
-      split: timing.split && Object.fromEntries(Object.entries(timing.split).map(([part, ms]) => [part, round(ms)])) })}\n`;
+    this.append(timing.at, `${JSON.stringify({ ...timing, ms: round(timing.ms), firstRows: round(timing.firstRows), body: round(timing.body), run: round(timing.run), stall: timing.stall ? round(timing.stall) : undefined,
+      split: timing.split && Object.fromEntries(Object.entries(timing.split).map(([part, ms]) => [part, round(ms)])) })}\n`);
+  }
+
+  /** One minute of the owner's typing and scrolling, in the same file as the request lines. */
+  writeInput(input: InputDelay): void {
+    this.append(input.at, `${JSON.stringify(input)}\n`);
+  }
+
+  private append(at: number, line: string): void {
+    const day = dayOf(at);
     this.pending = this.pending.then(async () => {
       if (day !== this.day) {
         this.day = day;
@@ -316,4 +324,43 @@ export function clientTimings(body: unknown): ClientTiming[] {
     ...(typeof hid === "number" && Number.isFinite(hid) && hid > 0 ? { hid: Math.min(hid, ms) } : {}),
     ...(typeof why === "string" && /^[\w.,:+-]{1,200}$/.test(why) ? { why } : {}),
   }));
+}
+
+export type RoomKind = "channel" | "dm" | "thread" | "other";
+
+/**
+ * One minute in which the owner typed in a composer or scrolled a message list, as his page measured it (web input-delay.ts) and posted it in
+ * POST /api/timings `input`: each key's ms from its keydown to the frame after it painted, the scroll frames and how many took over 50 ms,
+ * the main thread's gaps over 50 ms, the page's age in hours, the room kind, the engine and whether Event Timing gave the keys' times. The
+ * server adds `keys` and the key p50, p90 and worst from `keyMs`. The speed duty reads `keyMs` of every line as "his typing delay p90"
+ * (api-speed.ts). On 12-01 he asked "why is typing/scrolling often laggy" (#sw-factory-build p292).
+ */
+export interface InputDelay {
+  at: number; src: "input"; id: string; via?: ClientVia;
+  keys: number; keyP50?: number; keyP90?: number; keyMax?: number; keyMs: number[];
+  frames: number; slowFrames: number; slowMs: number; frameMax: number; gaps: number; gapMax: number;
+  ageH: number; room: RoomKind; page: "visible" | "hidden"; engine: "webkit" | "chromium" | "other"; tauri: boolean; form: "event" | "raf";
+}
+
+const ms = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const oneOf = <T extends string>(value: unknown, all: readonly T[]): value is T => all.includes(value as T);
+
+/** The minutes of a POST /api/timings body's `input`, each with every field checked; a minute with a bad field is dropped whole. */
+export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via">[] {
+  const input = (body as { input?: unknown } | null)?.input;
+  if (!Array.isArray(input)) return [];
+  return input.flatMap(raw => {
+    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form } = (raw ?? {}) as Record<string, unknown>;
+    if (!(typeof id === "string" && /^[\w.-]{1,40}$/.test(id) && Array.isArray(keyMs) && keyMs.every(ms) && [frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH].every(ms)
+      && oneOf(room, ["channel", "dm", "thread", "other"] as const) && oneOf(page, ["visible", "hidden"] as const) && oneOf(engine, ["webkit", "chromium", "other"] as const)
+      && typeof tauri === "boolean" && oneOf(form, ["event", "raf"] as const))) return [];
+    const keys = (keyMs as number[]).map(Math.round);
+    const sorted = [...keys].sort((a, b) => a - b);
+    const at = (q: number) => sorted[Math.max(0, Math.ceil(q * sorted.length) - 1)];
+    return [{
+      id, keys: keys.length, ...(keys.length ? { keyP50: at(0.5), keyP90: at(0.9), keyMax: sorted.at(-1) } : {}), keyMs: keys,
+      frames: frames as number, slowFrames: slowFrames as number, slowMs: slowMs as number, frameMax: frameMax as number, gaps: gaps as number, gapMax: gapMax as number,
+      ageH: ageH as number, room, page, engine, tauri, form,
+    }];
+  });
 }

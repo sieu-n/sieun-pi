@@ -40,7 +40,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { PageEventsReport } from "../../server/page-events.ts";
-import type { RequestTiming } from "../../server/request-log.ts";
+import type { InputDelay, RequestTiming } from "../../server/request-log.ts";
 import { parseStarts, RESTART_WINDOW_MS, restartHits } from "../restart-walk-hits.ts";
 import type { Item } from "../../web/src/lib/api/types.ts";
 import { light } from "./light.ts";
@@ -117,6 +117,48 @@ export function readTimings(dir: string, now: number, windowMs: number): Request
     }
   }
   return out;
+}
+
+/**
+ * The minutes of typing and scrolling the pages measured in the window (request-log.ts `InputDelay`), each id once. They sit in the request
+ * log's files beside the request lines, which `readTimings` skips since they carry no status.
+ */
+export function readInputDelays(dir: string, now: number, windowMs: number): InputDelay[] {
+  const logDir = join(dir, "requests");
+  if (!existsSync(logDir)) return [];
+  const from = now - windowMs;
+  const out: InputDelay[] = [];
+  const taken = new Set<string>();
+  for (const name of readdirSync(logDir).filter(name => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)).sort()) {
+    if (Date.parse(name.slice(0, 10)) + 86_400_000 < from) continue;
+    for (const line of readFileSync(join(logDir, name), "utf8").split("\n")) {
+      if (!line.includes('"src":"input"')) continue;
+      try {
+        const input = JSON.parse(line) as InputDelay;
+        if (input.src !== "input" || !(input.at >= from && input.at <= now) || !Array.isArray(input.keyMs) || taken.has(input.id)) continue;
+        taken.add(input.id);
+        out.push(input);
+      } catch { /* a torn last line */ }
+    }
+  }
+  return out;
+}
+
+/**
+ * His typing delay and scroll frames over the window: the p90 of every key of his own devices' minutes, so a minute of 200 keys weighs
+ * 200 times a minute of one, and the frames over 50 ms a minute in the minutes he scrolled. A box browser's minute, such as a walk's, counts
+ * nowhere. With no key of his the typing value is unset, so its light reads not measured.
+ */
+export function typingDelay(inputs: readonly InputDelay[]): { keys: number; minutes: number; p90?: number; max?: number; scrollMinutes: number; slowFramesPerMin?: number; forms: Record<string, number>; engines: Record<string, number> } {
+  const own = inputs.filter(input => input.via === "tailnet");
+  const keys = own.flatMap(input => input.keyMs).sort((a, b) => a - b);
+  const scrolled = own.filter(input => input.frames > 0);
+  const tally = (pick: (input: InputDelay) => string) => Object.fromEntries([...new Set(own.map(pick))].map(value => [value, own.filter(input => pick(input) === value).reduce((sum, input) => sum + input.keyMs.length, 0)]));
+  return {
+    keys: keys.length, minutes: own.length, ...(keys.length ? { p90: percentile(keys, 0.9), max: keys.at(-1)! } : {}), scrollMinutes: scrolled.length,
+    ...(scrolled.length ? { slowFramesPerMin: Math.round((scrolled.reduce((sum, input) => sum + input.slowFrames, 0) / scrolled.length) * 10) / 10 } : {}),
+    forms: tally(input => input.form), engines: tally(input => `${input.engine}${input.tauri ? " in the Mac app" : ""}`),
+  };
 }
 
 /** A line some view waited on, or showed at once: a call that reached the server and was neither a read ahead nor a Not delivered line. */
@@ -451,8 +493,9 @@ const SLOW_CALL_ROWS = 5;
  * 297 KB, and 341 and 641 KB a minute in two reads before it; over the next 110 minutes it got 17.5 KB a minute
  * (~/work/p466-mac-memory/times-event/measure.md). 300 KB is the least of those whole-row reads, so those rows, the `jobs` event or the
  * held statuses coming back read red.
+ * 50 ms for his typing delay p90 is the p495 target (12-01): RAIL's budget for the work after an input, so a key shows within 100 ms (web.dev/rail).
  */
-export const TARGETS = { slowestMs: 1000, searchMs: 260, threadOpenMs: 200, failedSends: 0, idlePageKbPerMin: 300 };
+export const TARGETS = { slowestMs: 1000, searchMs: 260, threadOpenMs: 200, failedSends: 0, idlePageKbPerMin: 300, typingMs: 50 };
 
 /**
  * The owner's own waits of SLOW_CALL_MS or more in the window that the p90 of their route does not show: the slowest of each route, with
@@ -493,9 +536,10 @@ const PAGE_EVENTS_MINUTES = 10;
  */
 /**
  * The helper's output; `n` is the count of request log lines it read in the window. The lights are his slowest route's p90 (the headline),
- * the ⌘K search p90, the thread open p90 and his failed calls; a speed with no call, estimate or probe to read is amber.
- * With `pageEvents`, the answer of GET /api/debug/events or null when it did not read, a fifth light gives the JSON text a minute the
- * server sent every open page since its start, amber while the server is under PAGE_EVENTS_MINUTES old; a replay passes none.
+ * the thread open p90, the ⌘K search p90 and his typing delay p90 (`typingDelay`), one headline and 3 lights (c133); a speed with no call,
+ * estimate or probe to read is amber, and so is a window with no key of his. His failed calls and, with `pageEvents` (the answer of GET
+ * /api/debug/events, null when it did not read, none in a replay), the JSON text a minute the server sent every open page since its start,
+ * are metrics with flagged rows, and each adds a red light only while it is off its target.
  */
 export function apiSpeed(dir: string, now: number, windowMs: number, probes: readonly Probe[] = [], restarts: readonly number[] = [], pageEvents?: PageEventsReport | null) {
   const all = readTimings(dir, now, Math.max(windowMs, LOOKBACK_MS));
@@ -544,18 +588,28 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
     return slowestWait && frozenBehind(slowestWait, late);
   };
   const freezes = loopFreezes(timings, restarts);
+  const typing = typingDelay(readInputDelays(dir, now, windowMs));
+  if (typing.p90 !== undefined) metrics.typing_p90_ms = typing.p90;
+  metrics.typing_keys = typing.keys;
+  if (typing.slowFramesPerMin !== undefined) metrics.scroll_slow_frames_per_min = typing.slowFramesPerMin;
+  const failedLight = light("failed sends", metrics.failed_sends_24h, "<=", TARGETS.failedSends);
+  const idleLight = pageEvents === undefined ? undefined : light("idle page KB a minute", metrics.idle_page_kb_per_min, "<=", TARGETS.idlePageKbPerMin, " KB", sent && sent.minutes >= PAGE_EVENTS_MINUTES ? sent.events : 0);
   return {
     lights: [
       light("slowest api p90", metrics.slowest_api_p90_ms, "<=", TARGETS.slowestMs, " ms"),
-      light("⌘K search p90", metrics.search_p90_ms, "<=", TARGETS.searchMs, " ms"),
       light("thread open p90", metrics.thread_open_p90_ms, "<=", TARGETS.threadOpenMs, " ms"),
-      light("failed sends", metrics.failed_sends_24h, "<=", TARGETS.failedSends),
-      ...(pageEvents === undefined ? [] : [light("idle page KB a minute", metrics.idle_page_kb_per_min, "<=", TARGETS.idlePageKbPerMin, " KB", sent && sent.minutes >= PAGE_EVENTS_MINUTES ? sent.events : 0)]),
+      light("⌘K search p90", metrics.search_p90_ms, "<=", TARGETS.searchMs, " ms"),
+      light("his typing delay p90", metrics.typing_p90_ms, "<=", TARGETS.typingMs, " ms", typing.keys),
+      ...(failedLight.color === "red" ? [failedLight] : []),
+      ...(idleLight?.color === "red" ? [idleLight] : []),
     ],
     n: timings.length,
     metrics,
     slowest,
-    metricSources: Object.fromEntries(Object.entries({ slowest: slowest[0], search, messages, replies, send }).flatMap(([key, speed]) => (speed ? [[key, `${speed.route}: ${speed.source}${key === "search" ? firstRowsNote : ""}`]] : []))),
+    metricSources: Object.fromEntries([
+      ...Object.entries({ slowest: slowest[0], search, messages, replies, send }).flatMap(([key, speed]) => (speed ? [[key, `${speed.route}: ${speed.source}${key === "search" ? firstRowsNote : ""}`]] : [])),
+      ["typing", `the owner's devices, ${typing.keys} keys in ${typing.minutes} minutes of the composer, by timing form ${JSON.stringify(typing.forms)} and engine ${JSON.stringify(typing.engines)}${typing.max === undefined ? "" : `, the worst ${typing.max} ms`}; scroll frames over 50 ms a minute over his ${typing.scrollMinutes} minutes of scrolling`],
+    ]),
     network: net,
     routes: speeds,
     flagged: [

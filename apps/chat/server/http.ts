@@ -39,7 +39,7 @@ import { decideBody, ReviewRefused, SkillsReview, undoBody } from "./skills-revi
 import { SkillsDb, SkillsRefused, SkillsStepFailed } from "./skills-db.ts";
 import { fixtureScanner, writeSkillsDbFixture } from "./skills-db-fixture.ts";
 import type { InstallBody } from "../web/src/lib/api/shared/skills.ts";
-import { type ClientVia, clientTimings, LoopStalls, queryOf, RequestLog } from "./request-log.ts";
+import { type ClientVia, clientTimings, inputDelays, LoopStalls, queryOf, RequestLog } from "./request-log.ts";
 import { MemoryLog, memoryNow, traceGc } from "./heap-report.ts";
 import { StallProfiler } from "../../../packages/pi-host/src/stall-profile.ts";
 import { accountRoutes, PoolError } from "./accounts.ts";
@@ -1149,15 +1149,19 @@ const uaOf = (req: IncomingMessage): { ua?: string } => {
 async function takeTimings(table: Route[], requests: RequestLog, log: (line: string) => void, req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
     const at = Date.now();
-    const sent = clientTimings(await readBody(req));
+    const body = await readBody(req);
+    const sent = clientTimings(body);
     const samples = sent.filter(sample => sample.id === undefined || requests.firstTake(sample.id, at));
     const via = viaOf(req);
+    const minutes = inputDelays(body);
+    const fresh = minutes.filter(minute => requests.firstTake(minute.id, at));
+    for (const minute of fresh) requests.writeInput({ at, src: "input", ...minute, via });
     for (const sample of samples) {
       const r = routeLabel(table, sample.m, sample.p);
       requests.write({ at, src: "client", ...sample, r, via });
       if (sample.err !== undefined) log(`client ${sample.m} ${r} ${sample.p} ${sample.shown ? "Not delivered" : sample.s || "unreached"} (${via}): ${sample.err}`);
     }
-    json(res, 200, { taken: samples.length, again: sent.length - samples.length });
+    json(res, 200, { taken: samples.length + fresh.length, again: sent.length - samples.length + minutes.length - fresh.length });
   } catch (error) {
     json(res, 400, { error: error instanceof Error ? error.message : String(error) });
   }
