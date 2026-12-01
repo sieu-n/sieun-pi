@@ -438,6 +438,7 @@ def owners(table):
         found.append({"pid": pid, "ppid": ppid, "started": start, "bytes": footprint(pid), "command": command(args),
                       "sessionDir": env_value(env, "RLM_SESSION_DIR"), "harnessSession": (harness(env) or ("", ""))[1] or None,
                       "lcSession": env_value(env, "LC_PRIME_SESSION"), "ownerUnit": env_value(env, "PRIME_OWNER_UNIT"), "sshFrom": ssh.split()[0] if ssh else None,
+                      "lcJob": env_value(env, "LC_PRIME_JOB"), "outlivesJob": bool(env_value(env, "UNIT_OUTLIVES_JOB")),
                       "prime": bool(PRIME.search(text)), "shared": bool(SHARED.search(text)), "cgroup": cgroup_of(pid), "cwd": linux_link(pid, "cwd")})
     return found
 

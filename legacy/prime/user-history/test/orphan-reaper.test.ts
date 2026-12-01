@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { ENDED_FOR_MS, KILL_AFTER_MS, REAP_EVERY_MS, type Group, type ProcRow, type Verdict, containerGroups, decide, describe, groupProcesses, hostMatcher, leftParent, missedByReaper, ownerOf, piThreadRow, readUnitHolds, readVerdicts, reader, stopGroups, unitFileNames, unitOf, verdict } from "../src/orphan-reaper.ts";
+import { ENDED_FOR_MS, KILL_AFTER_MS, REAP_EVERY_MS, type Group, type ProcRow, type Verdict, containerGroups, decide, describe, groupProcesses, hostMatcher, kernelScopes, leftParent, missedByReaper, ownerOf, piThreadRow, readUnitHolds, readVerdicts, reader, stopGroups, unitFileNames, unitOf, verdict } from "../src/orphan-reaper.ts";
 
 const JOB = "01a183f7-0a0b-725c-984d-d59f150e6420";
 const LIVE = "01a190a3-1b2e-74ad-88ca-f217e0f956a8";
@@ -415,4 +415,93 @@ test("an orphan_unknown line names why its owner read as unknown", () => {
   const walk: Group = { key: "unit:funnel-walk.service", unit: "funnel-walk.service", root: 1, pids: [1], bytes: 0, started: 0, command: "node walk-server.mjs", owners: [{ session: JOB, host: "mac" }] };
   const line = describe(walk, 0, new Map<string, Verdict>([[`mac/${JOB}`, { state: "unknown", why: "mac did not answer: timeout" }]]));
   assert.match(line, /unread \(mac did not answer: timeout\)/);
+});
+
+// p481 (11-30): p466dd-fix0.service, the fixture server of a job of the pi-host thread 72ba1ed2, ran 15 h after its job, held as its
+// thread's, and a thread lives for weeks. A transient unit now names the jobs it was started in, and the reaper judges it by them.
+test("a pi-host job's transient unit is judged by its job: stopped an hour after the job ended, while its thread lives on", async () => {
+  const thread = "72ba1ed2-e04e-4284-a4da-3547edb6a3d9";
+  const tag = { lcSession: `${thread}@us-metal02`, lcJob: `${thread}:362058/379971` };
+  const inUnit = row(90, 4578, "node server/main.ts --fixture", { cgroup: `${USER}/p466dd-fix0.service`, ...tag });
+  assert.deepEqual(ownerOf(inUnit, hosts, "us-metal02"), { session: thread, host: "us-metal02", job: { jobs: [362058, 379971], outlives: false } });
+  assert.deepEqual(ownerOf({ ...inUnit, lcJob: "01a183f7-0a0b-725c-984d-d59f150e6420:5" }, hosts, "us-metal02"), { session: thread, host: "us-metal02" }, "a job tag of another thread adds nothing");
+  assert.deepEqual(ownerOf({ ...inUnit, lcJob: null, outlivesJob: true }, hosts, "us-metal02"), { session: thread, host: "us-metal02", outlives: true }, "what a root conversation started to outlive it");
+  const groups = group([
+    inUnit,
+    row(91, 4578, "node server/main.ts --fixture", { cgroup: `${USER}/p466px-keep.service`, ...tag, outlivesJob: true }),
+    row(92, 4578, "node release.mjs", { cgroup: `${USER}/p466dd-release.service`, lcSession: tag.lcSession, lcJob: `${thread}:362058/380008` }),
+    row(93, 4578, "node suite.mjs", { cgroup: `${USER}/root-suite.service`, lcSession: tag.lcSession }),
+    row(94, 1, "python -m http.server", tag),
+  ]);
+  const asked: string[] = [];
+  const now = 20_000_000;
+  const verdicts = await readVerdicts(groups, { here: "us-metal02", home: "/nonexistent", dataDir: "/nonexistent/chat", now, remote: async () => "",
+    list: async () => JSON.stringify({ sessions: [] }), piThread: async () => ({ archived: false, updatedAt: now }),
+    piJob: async (id, jobs, outlives) => {
+      asked.push(`${id}:${jobs.join("/")}${outlives ? "+" : ""}`);
+      if (outlives) return { state: "live", why: "it was started to outlive job 379971" };
+      return jobs.at(-1) === 379971 ? { state: "ended", at: now - ENDED_FOR_MS - 1, why: "job 379971 has no task left" } : { state: "live", why: "job 380008 has a rlm.deliver task that is not over" };
+    } });
+  assert.deepEqual(asked, [`${thread}:362058/379971`, `${thread}:362058/379971+`, `${thread}:362058/380008`]);
+  const decision = decide(groups, verdicts, now);
+  assert.deepEqual(decision.stop.map(entry => entry.unit ?? `pid ${entry.root}`), ["p466dd-fix0.service", "pid 94"], "a detached process of the ended job stops with its unit");
+  assert.deepEqual(decision.held.map(entry => entry.group.unit).sort(), ["p466dd-release.service", "p466px-keep.service", "root-suite.service"]);
+  assert.match(describe(decision.stop[0]!, now, verdicts), /owner 72ba1ed2-e04e-4284-a4da-3547edb6a3d9 job 362058\/379971 on us-metal02 ended/);
+});
+
+test("a pi-host job's unit falls back to its thread when the job does not read, and ends with an archived thread", async () => {
+  const thread = "72ba1ed2-e04e-4284-a4da-3547edb6a3d9";
+  const owner = { session: thread, host: "us-metal02", job: { jobs: [5], outlives: false } };
+  const groups: Group[] = [{ key: "unit:x.service", unit: "x.service", root: 1, pids: [1], bytes: 0, started: 0, command: "", owners: [owner] }];
+  const context = { here: "us-metal02", home: "/nonexistent", dataDir: "/nonexistent/chat", now: 9_000_000, remote: async () => "", list: async () => JSON.stringify({ sessions: [] }) };
+  const unread = await readVerdicts(groups, { ...context, piThread: async () => ({ archived: false, updatedAt: 1_000 }), piJob: async () => null });
+  assert.equal(unread.get(`us-metal02/${thread}:5`)?.state, "live", "held as its live thread's");
+  const failed = await readVerdicts(groups, { ...context, piThread: async () => ({ archived: false, updatedAt: 1_000 }), piJob: async () => { throw new Error("database is locked"); } });
+  assert.equal(failed.get(`us-metal02/${thread}:5`)?.state, "live");
+  const archived = await readVerdicts(groups, { ...context, piThread: async () => ({ archived: true, updatedAt: 2_000 }), piJob: async () => ({ state: "live", why: "x" }) });
+  assert.deepEqual(archived.get(`us-metal02/${thread}:5`), { state: "ended", at: 2_000, why: "its thread is archived" });
+});
+
+// 11-30: a `vite.mjs serve` whose env named no session ran 25.8 h in the kernel scope of the job 72ba1ed2:363976, which rlm.delete_subagent
+// had removed 10 h before, and `node /tmp/upg-test.mjs child` of the job thread c3ee453c listened on every address 15.7 h after its last run.
+test("a process in a pi-host kernel's scope takes that kernel's conversation, and a thread that is a job ends with its last task", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "orphan-reaper-scopes-"));
+  try {
+    const thread = "72ba1ed2-e04e-4284-a4da-3547edb6a3d9";
+    const jobThread = "c3ee453c-674e-4e37-b1ab-3f104bdba502";
+    const relay = (id: string, conversation: number) => `# transient\n[Unit]\nDescription=[systemd-run] /venv/bin/python kernel_relay.py --socket /run/user/1001/pi-rlm/kernel-${id}-${conversation}.sock -- /venv/bin/python -m rlm.repl\n`;
+    await writeFile(join(dir, "pi-rlm-kernel-72ba1ed2-mx27elfi.scope"), relay(thread, 363976));
+    await writeFile(join(dir, "pi-rlm-kernel-c3ee453c-mx2t9fnl.scope"), relay(jobThread, 1));
+    await writeFile(join(dir, "app-chrome-1.scope"), "[Unit]\nDescription=Chrome\n");
+    const scopes = await kernelScopes(dir);
+    assert.deepEqual([...scopes], [["pi-rlm-kernel-72ba1ed2-mx27elfi.scope", { thread, conversation: 363976 }], ["pi-rlm-kernel-c3ee453c-mx2t9fnl.scope", { thread: jobThread, conversation: 1 }]]);
+    assert.deepEqual([...await kernelScopes(join(dir, "none"))], []);
+    const groups = groupProcesses([...base,
+      row(95, 4578, "node spec-clean/vite.mjs serve 41703", { cgroup: `${USER}/pi-rlm-kernel-72ba1ed2-mx27elfi.scope` }),
+      row(96, 4578, "node /tmp/upg-test.mjs child", { cgroup: `${USER}/pi-rlm-kernel-c3ee453c-mx2t9fnl.scope`, lcSession: `${jobThread}@us-metal02` }),
+      row(97, 4578, "node other.mjs", { cgroup: `${USER}/app-chrome-1.scope` }),
+    ], new Set(), hosts, "us-metal02", scopes);
+    assert.deepEqual(groups.map(entry => entry.owners), [[{ session: thread, host: "us-metal02", job: { jobs: [363976], outlives: false } }], [{ session: jobThread, host: "us-metal02" }], []]);
+    const now = 20_000_000;
+    const context = { here: "us-metal02", home: "/nonexistent", dataDir: "/nonexistent/chat", now, remote: async () => "", list: async () => JSON.stringify({ sessions: [] }),
+      piThread: async () => ({ archived: false, updatedAt: now }), piJob: async () => ({ state: "ended" as const, at: now - 2 * ENDED_FOR_MS, why: "job 363976 was removed" }) };
+    const ended = await readVerdicts(groups, { ...context, piRootJob: async id => id === jobThread ? { state: "ended", at: now - 2 * ENDED_FOR_MS, why: "the job thread has no task left" } : null });
+    assert.deepEqual(decide(groups, ended, now).stop.map(entry => entry.root), [95, 96]);
+    const working = await readVerdicts(groups, { ...context, piRootJob: async () => ({ state: "live", why: "its conversation 1 has a pi.generation task that is not over" }) });
+    assert.deepEqual(decide(groups, working, now).stop.map(entry => entry.root), [95], "a job thread that works holds its processes, as a work thread does (null)");
+    const chat = await readVerdicts(groups, { ...context, piRootJob: async () => null });
+    assert.deepEqual(decide(groups, chat, now).stop.map(entry => entry.root), [95]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a container's labels name the pi-host job that started it", () => {
+  const thread = "72ba1ed2-e04e-4284-a4da-3547edb6a3d9";
+  const groups = containerGroups([
+    { Name: "/p224-rig", State: { Pid: 0 }, Config: { Image: "playwright", Labels: { "ai.virev.owner": `${thread}@us-metal02`, "ai.virev.job": `${thread}:5469` } }, HostConfig: { RestartPolicy: { Name: "no" } } },
+    { Name: "/kept-rig", State: { Pid: 0 }, Config: { Image: "playwright", Labels: { "ai.virev.owner": `${thread}@us-metal02`, "ai.virev.job": `${thread}:5469`, "ai.virev.outlives-job": "the parent walks it" } }, HostConfig: { RestartPolicy: { Name: "" } } },
+  ], hosts, "us-metal02");
+  assert.deepEqual(groups.map(entry => [entry.container, entry.owners]), [
+    ["p224-rig", [{ session: thread, host: "us-metal02", job: { jobs: [5469], outlives: false } }]],
+    ["kept-rig", [{ session: thread, host: "us-metal02", job: { jobs: [5469], outlives: true } }]],
+  ]);
 });

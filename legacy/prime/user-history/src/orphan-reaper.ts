@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { jobLive, livePaths } from "./job-live.ts";
+import { parseJobTag, piJobState, piRootJobState, type PiJobState } from "./pi-job.ts";
 import { fileArchived } from "./session-file-end.ts";
 
 /**
@@ -25,6 +26,14 @@ import { fileArchived } from "./session-file-end.ts";
  * ai.virev.owner that the sieun-rules docker shim (unit-env/docker) adds to each `docker run` and `docker create`. On 11-13 the ClickHouse rig
  * fh-ch-test still held 1.3 GiB, 3 days after the follower-history job 01a1c526 started it and 7 h after that job was deleted. A container with a
  * restart policy is a standing service, such as the auto-sns-agent compose stack or the slack-green runners, and is never in a group.
+ *
+ * A pi-host thread is the owner's chat and lives for weeks, so what a job of it started is judged by the job: a unit's, a detached process's
+ * and a container's tags also name LC_PRIME_JOB, the jobs it was started in (`pi-job.ts`), and it stops once that job has ended over
+ * ENDED_FOR_MS ago, while the thread lives on. On 11-30 the fixture server p466dd-fix0.service of a job of thread 72ba1ed2 had run 15 h,
+ * held as its thread's. A process with no tag of its own that sits in a kernel's scope `pi-rlm-kernel-*.scope` takes that kernel's
+ * conversation (`kernelScopes`): a `vite.mjs serve` with a cleared env ran 25.8 h in the scope of a job removed 10 h before. A pi-host
+ * thread that is itself a job, started with rlm.create_session or by a duty, ends when it has no task and no wake left (`piRootJobState`),
+ * since nothing archives it: `node /tmp/upg-test.mjs child` of the job thread c3ee453c listened on every address for 15.7 h after its run.
  */
 
 /** How long an owner must have ended before its processes stop: the 1 h mac-management asked for on 10-31 after the 47811 driver ran 2 days. */
@@ -45,10 +54,20 @@ export interface ProcRow {
   prime: boolean; shared: boolean; cgroup: string | null; cwd: string | null;
   /** PRIME_OWNER_UNIT: the unit that started a transient unit no session owns, such as take-in.service for a land queue's convex-save-check runner. */
   ownerUnit?: string | null;
+  /** LC_PRIME_JOB, the pi-host jobs a process was started in, and whether its env carries UNIT_OUTLIVES_JOB (`pi-job.ts`). */
+  lcJob?: string | null;
+  outlivesJob?: boolean;
 }
 
 /** The session a group's env names: `dir` is its RLM_SESSION_DIR when it ran on this box, `host` the box its kernel runs on. */
-export interface Owner { session: string; host: string; dir?: string }
+/**
+ * `job` is set for what a pi-host thread's job started: the jobs its tag names, and whether it was started to outlive its own job.
+ * `outlives` marks what a thread's root conversation started with UNIT_OUTLIVES_JOB, which stays until the thread is archived.
+ */
+export interface Owner { session: string; host: string; dir?: string; job?: { jobs: number[]; outlives: boolean }; outlives?: boolean }
+/** The label of the pi-host job that started a container, and of one started to outlive it (pi-host unit-tag/docker). */
+export const JOB_LABEL = "ai.virev.job";
+export const OUTLIVES_LABEL = "ai.virev.outlives-job";
 /** `container` names a Docker container group, which has no pids of its own to signal and stops with `docker stop`. */
 export interface Group { key: string; unit?: string; container?: string; root: number; pids: number[]; bytes: number; started: number | null; command: string; owners: Owner[] }
 
@@ -84,7 +103,7 @@ const hasUnitFile = (unit: string, files: ReadonlySet<string>): boolean => files
  * The groups of processes that no Prime process, shared service or unit with a unit file holds. `unitFiles` are the names
  * `systemctl --user list-unit-files` prints; a service without one is a transient systemd-run unit and is one group.
  */
-export function groupProcesses(rows: readonly ProcRow[], unitFiles: ReadonlySet<string>, hostOf: (address: string) => string, here: string): Group[] {
+export function groupProcesses(rows: readonly ProcRow[], unitFiles: ReadonlySet<string>, hostOf: (address: string) => string, here: string, scopes: KernelScopes = new Map()): Group[] {
   const byPid = new Map(rows.map(row => [row.pid, row]));
   const service = (row: ProcRow): string | null => { const unit = unitOf(row.cgroup); return unit?.endsWith(".service") ? unit : null; };
   // An owner named komodo:<stack>/<service> is a Komodo-managed container, such as komodo:box-services/ci-cache, which has no unit file.
@@ -118,23 +137,49 @@ export function groupProcesses(rows: readonly ProcRow[], unitFiles: ReadonlySet<
     group.pids.push(row.pid);
     group.bytes += row.bytes ?? 0;
     if (row.started !== null && (group.started === null || row.started < group.started)) { group.started = row.started; group.command = row.command; group.root = row.pid; }
-    const owner = ownerOf(row, hostOf, here);
-    if (owner && !group.owners.some(known => known.session === owner.session && known.host === owner.host)) group.owners.push(owner);
+    const owner = ownerOf(row, hostOf, here, scopes.get(unitOf(row.cgroup) ?? ""));
+    if (owner && !group.owners.some(known => ownerKey(known) === ownerKey(owner))) group.owners.push(owner);
     groups.set(key, group);
   }
   return [...groups.values()];
 }
 
 /** The owner a process's env names: its RLM_SESSION_DIR, the session of RLM_HARNESS_STATE_DIR, or LC_PRIME_SESSION from the box its ssh came from. */
-export function ownerOf(row: ProcRow, hostOf: (address: string) => string, here: string): Owner | null {
+/**
+ * A pi-host job's tag LC_PRIME_JOB adds the job to the thread the tag names. `scope` is the kernel whose scope the process sits in, if any:
+ * it names the thread of a process with no tag, and the job of one whose tag names only the thread.
+ */
+export function ownerOf(row: ProcRow, hostOf: (address: string) => string, here: string, scope?: KernelScope): Owner | null {
   // A pi-host thread's kernel dir (`pi-host/durable/session-artifacts/<uuid>-<pid>`) names no Prime transcript, so its LC_PRIME_SESSION tag decides:
   // on 11-04 four convex-save-check runners of two live pi-host threads read as orphan_unknown through that dir.
   const prime = row.sessionDir !== null && row.sessionDir.includes("/session-artifacts/") && !row.sessionDir.includes("/pi-host/durable/");
   if (prime && row.sshFrom === null) return { session: sessionOfDir(row.sessionDir!) ?? "", host: here, dir: row.sessionDir! };
   if (row.harnessSession && UUID.test(row.harnessSession) && row.sshFrom === null) return { session: row.harnessSession, host: here };
   const tag = /^([0-9a-f-]{36})(?:@(.+))?$/.exec(row.lcSession ?? "");
-  if (tag && UUID.test(tag[1]!)) return { session: tag[1]!, host: tag[2] ? hostOf(tag[2]) : row.sshFrom ? hostOf(row.sshFrom) : here };
-  return null;
+  const scoped = scope && scope.conversation > 1 ? { thread: scope.thread, jobs: [scope.conversation] } : null;
+  if (!tag || !UUID.test(tag[1]!)) return scope ? { session: scope.thread, host: here, ...scoped ? { job: { jobs: scoped.jobs, outlives: false } } : {} } : null;
+  const named = parseJobTag(row.lcJob);
+  const job = named?.thread === tag[1] ? named : scoped?.thread === tag[1] ? scoped : null;
+  return { session: tag[1]!, host: tag[2] ? hostOf(tag[2]) : row.sshFrom ? hostOf(row.sshFrom) : here,
+    ...job ? { job: { jobs: job.jobs, outlives: row.outlivesJob === true } } : row.outlivesJob ? { outlives: true } : {} };
+}
+
+/** A kernel's scope: the thread and the conversation its relay socket names. */
+export interface KernelScope { thread: string; conversation: number }
+export type KernelScopes = ReadonlyMap<string, KernelScope>;
+
+/**
+ * The pi-host kernel scopes on this box by unit name, from the files systemd keeps for transient units (`dir`), whose Description holds the
+ * relay's command with `--socket .../kernel-<thread id>-<conversation>.sock` (pi-host thread-units.ts reads the same files).
+ */
+export async function kernelScopes(dir = join(process.env.XDG_RUNTIME_DIR ?? "", "systemd", "transient")): Promise<Map<string, KernelScope>> {
+  const scopes = new Map<string, KernelScope>();
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    if (!name.startsWith("pi-rlm-kernel-") || !name.endsWith(".scope")) continue;
+    const found = /^Description=.*kernel-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-(\d+)\.sock/m.exec(await readFile(join(dir, name), "utf8").catch(() => ""));
+    if (found) scopes.set(name, { thread: found[1]!, conversation: Number(found[2]) });
+  }
+  return scopes;
 }
 
 export const OWNER_LABEL = "ai.virev.owner";
@@ -153,7 +198,8 @@ export function containerGroups(containers: readonly InspectedContainer[], hostO
     if (!label || (restart !== "" && restart !== "no")) return [];
     const dir = label.startsWith("/");
     const owner = ownerOf({ pid: 0, ppid: 0, started: null, bytes: null, command: "", sessionDir: dir ? label : null, harnessSession: null, lcSession: dir ? null : label,
-      sshFrom: null, prime: false, shared: false, cgroup: null, cwd: null }, hostOf, here);
+      sshFrom: null, prime: false, shared: false, cgroup: null, cwd: null,
+      lcJob: container.Config?.Labels?.[JOB_LABEL] ?? null, outlivesJob: Boolean(container.Config?.Labels?.[OUTLIVES_LABEL]) }, hostOf, here);
     if (!owner) return [];
     const name = container.Name.replace(/^\//, "");
     const pid = container.State?.Pid ?? 0;
@@ -223,7 +269,7 @@ export function decide(groups: readonly Group[], verdicts: ReadonlyMap<string, V
   return decision;
 }
 
-export const ownerKey = (owner: Owner): string => `${owner.host}/${owner.session}`;
+export const ownerKey = (owner: Owner): string => `${owner.host}/${owner.session}${owner.job ? `:${owner.job.jobs.join("/")}` : ""}${owner.job?.outlives || owner.outlives ? "+" : ""}`;
 
 /** When a stopped group became due as decide() reads it: a parent-only worker ENDED_FOR_MS after its start, any other group ENDED_FOR_MS after its last owner ended. */
 export function dueAt(group: Group, verdicts: ReadonlyMap<string, Verdict>): number | null {
@@ -299,8 +345,12 @@ async function dirSession(dir: string, home: string): Promise<{ session: string;
 /** `list` prints a host's `prime-agent list --json` (the sessions its daemon holds), `remote` runs a shell command on another host. */
 /** `piThread` reads a pi-host thread's row from its durable index, null when no thread has that id. */
 /** `archived` reads whether a saved session file is archived (session-file-end.ts), null when it does not read. */
+/** `piJob` reads whether the jobs of a pi-host thread on this box still work (`pi-job.ts` `piJobState`), null when the thread's file or a job's record is missing. */
 export interface ReadContext { here: string; home: string; dataDir: string; now: number; list: (host: string) => Promise<string>; remote: (host: string, command: string) => Promise<string>;
-  piThread: (id: string) => Promise<PiThread | null>; archived?: (file: string) => boolean | null }
+  piThread: (id: string) => Promise<PiThread | null>; archived?: (file: string) => boolean | null;
+  piJob?: (thread: string, jobs: readonly number[], outlives: boolean) => Promise<PiJobState | null>;
+  /** Whether a pi-host thread that is itself a job still works (`pi-job.ts` `piRootJobState`); null for any other thread. */
+  piRootJob?: (thread: string) => Promise<PiJobState | null> }
 export interface PiThread { archived: boolean; updatedAt: number }
 
 /** The roster reads one d2 run shares: each host's resident sessions, whether a top-level session is archived, and whether a session is about to run. */
@@ -358,12 +408,28 @@ export async function readVerdicts(groups: Group[], context: ReadContext, read: 
       facts = await boxFacts(found, owner.dir, context, read);
     } else {
       if (verdicts.has(ownerKey(owner))) continue;
-      try { facts = owner.host === context.here ? await boxFactsById(owner.session, context, read) : await remoteFacts(owner, context, read); }
+      const job = owner.job && owner.host === context.here ? await jobVerdict(owner, context) : null;
+      if (job) { verdicts.set(ownerKey(owner), job); continue; }
+      try { facts = owner.host === context.here ? await boxFactsById(owner.session, context, read, owner.outlives === true) : await remoteFacts(owner, context, read); }
       catch (error) { verdicts.set(ownerKey(owner), { state: "unreachable", why: `${owner.host} did not answer: ${error instanceof Error ? error.message.slice(0, 160) : String(error)}` }); continue; }
     }
     verdicts.set(ownerKey(owner), await settle(facts, owner.session, context));
   }
   return verdicts;
+}
+
+/**
+ * The verdict of a unit a pi-host job on this box started: ended with its archived thread, else as its jobs read (`pi-job.ts`). Null when
+ * the thread or a job is not found or does not read, and the unit is then judged by its thread, which holds it.
+ */
+async function jobVerdict(owner: Owner, context: ReadContext): Promise<Verdict | null> {
+  if (!owner.job || !context.piJob) return null;
+  try {
+    const thread = await context.piThread(owner.session);
+    if (!thread) return null;
+    if (thread.archived) return { state: "ended", at: thread.updatedAt, why: "its thread is archived" };
+    return await context.piJob(owner.session, owner.job.jobs, owner.job.outlives);
+  } catch { return null; }
 }
 
 const settle = async (facts: SessionFacts, session: string, context: ReadContext): Promise<Verdict> => {
@@ -404,10 +470,13 @@ export async function readUnitHolds(groups: readonly Group[], context: ReadConte
     const record = await readFile(join(dir, "owned.json"), "utf8").then(text => JSON.parse(text) as { units?: unknown }, () => null);
     const named = Array.isArray(record?.units) ? record.units.filter((unit): unit is string => typeof unit === "string" && units.has(unit) && !holds.has(unit)) : [];
     if (!named.length) continue;
-    const thread = dirname(dir) === piRoot ? PI_DIR.exec(basename(dir))?.[1] : undefined;
+    const pi = dirname(dir) === piRoot ? PI_DIR.exec(basename(dir)) : null;
+    const thread = pi?.[1];
     const found = thread ? null : await dirSession(dir, context.home);
     const session = thread ?? found?.session;
     if (!session) continue;
+    // A job of a pi-host thread that recorded the unit holds it only while the job works, since its thread is live for weeks.
+    if (thread && Number(pi![2]) > 1 && (await context.piJob?.(thread, [Number(pi![2])], false).catch(() => null))?.state === "ended") continue;
     const state = await settle(found ? await boxFacts(found, dir, context, read) : await boxFactsById(session, context, read), session, context);
     if (state.state === "live") for (const unit of named) holds.set(unit, `${session} recorded ${unit} with board.own and is live: ${state.why}`);
   }
@@ -415,7 +484,7 @@ export async function readUnitHolds(groups: readonly Group[], context: ReadConte
 }
 
 /** A pi-host thread's kernel dir, `<thread id>-<conversation>`; on 11-20 d2 listed p106-fx-new.service as orphan_unknown although the live thread 28350de8 had recorded it there. */
-const PI_DIR = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-\d+$/;
+const PI_DIR = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-(\d+)$/;
 const piArtifacts = (home: string): string => join(home, ".prime", "agent", "pi-host", "durable", "session-artifacts");
 const piOwnedDirs = async (root: string): Promise<string[]> => (await Promise.all((await readdir(root).catch(() => [] as string[])).filter(name => PI_DIR.test(name))
   .map(name => stat(join(root, name, "owned.json")).then(() => join(root, name), () => null)))).filter((dir): dir is string => dir !== null).sort();
@@ -435,14 +504,18 @@ export async function ownedDirs(root: string): Promise<string[]> {
 }
 
 /** A box session known only by id (RLM_HARNESS_STATE_DIR, or LC_PRIME_SESSION with no RLM_SESSION_DIR): a top-level chat or a job found in the full list. */
-async function boxFactsById(session: string, context: ReadContext, read: Reader): Promise<SessionFacts> {
+async function boxFactsById(session: string, context: ReadContext, read: Reader, outlives = false): Promise<SessionFacts> {
   const row = (await read.roster(context.here)).get(session);
   const top = join(context.home, ".prime", "agent", "sessions", `${session}.jsonl`);
   const topAt = await mtime(top);
   if (topAt !== null) return { rosterStatus: row?.rosterStatus, topLevel: true, ...row ? {} : archiveOf(top, read), endedAt: topAt };
   // A pi-host thread (LC_PRIME_SESSION from pi-host's rlm.ts) is the owner's chat like a top-level Prime chat: live until it is archived.
   const thread = await context.piThread(session);
-  if (thread) return { topLevel: true, archived: thread.archived, endedAt: thread.updatedAt };
+  if (thread) {
+    // A thread that is a job ends when its last task and wake are gone, unless what it started was marked to outlive it.
+    const job = thread.archived || outlives ? null : await context.piRootJob?.(session).catch(() => null);
+    return job?.state === "ended" ? { topLevel: false, endedAt: job.at } : { topLevel: true, archived: thread.archived, endedAt: thread.updatedAt };
+  }
   return { rosterStatus: row?.rosterStatus, topLevel: false, endedAt: null };
 }
 
@@ -455,6 +528,29 @@ async function remoteFacts(owner: Owner, context: ReadContext, { roster }: Reade
   const line = listing.split("\n").find(entry => entry.trim());
   const [seconds, file] = line ? line.trim().split(" ") : [];
   return { rosterStatus: row?.rosterStatus, topLevel: file?.startsWith("sessions/") ?? false, endedAt: seconds ? Number(seconds) * 1000 : null };
+}
+
+/** The new chat on this box, where a pi-host thread's kernel sets its board.wakes (pi-host chat-app.ts DEFAULT_CHAT_URL). */
+const PI_CHAT_URL = process.env.PI_HOST_CHAT_URL || "http://127.0.0.1:5184";
+
+/**
+ * Why a pi-host job whose tasks are all over is still live: a board.wake that the chat has not sent waits for it or for a job above it,
+ * so its next run is to come, or the chat did not say. pi-host holds such a job's delivery open, so this read only matters for a job
+ * whose delivery was lost or closed early, as three were on 11-30 at 10:52Z when the chat timed out on pi-host's own wake reads. Null
+ * when the chat answers that no wake waits.
+ */
+async function wakeHeld(thread: string, jobs: readonly number[]): Promise<PiJobState | null> {
+  for (const job of jobs) {
+    try {
+      const response = await fetch(`${PI_CHAT_URL}/api/threads/${thread}/wakes?conversation=${job}`, { signal: AbortSignal.timeout(15_000) });
+      const body = response.ok ? await response.json() as { wakes?: unknown } : null;
+      if (!body || !Array.isArray(body.wakes)) return { state: "live", why: `the chat did not say whether a board.wake waits for job ${job} (HTTP ${response.status})` };
+      if (body.wakes.length) return { state: "live", why: `a board.wake waits for job ${job}` };
+    } catch (error) {
+      return { state: "live", why: `the chat did not say whether a board.wake waits for job ${job}: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
+  return null;
 }
 
 /** A thread's row in pi-host's durable index (packages/pi-host/src/durable/index-db.ts), read only; null with no index or no such thread. */
@@ -515,7 +611,7 @@ const age = (group: Group, now: number): string => group.started === null ? "?" 
 const mb = (bytes: number): string => `${Math.round(bytes / 1048576)} MB`;
 /** A group's line; an owner whose verdict is unknown carries its why, because the 11-04 10:17 d2 run listed a live Mac job's walk server as orphan_unknown with no cause to read. */
 export function describe(group: Group, now: number, verdicts?: ReadonlyMap<string, Verdict>): string {
-  const owners = group.owners.map(owner => { const read = verdicts?.get(ownerKey(owner)); return `${owner.session} on ${owner.host}${read?.state === "ended" ? ` ended ${new Date(read.at).toISOString().slice(5, 16)}Z` : read?.state === "unknown" || read?.state === "unreachable" ? ` unread (${read.why})` : ""}`; });
+  const owners = group.owners.map(owner => { const read = verdicts?.get(ownerKey(owner)); return `${owner.session}${owner.job ? ` job ${owner.job.jobs.join("/")}` : ""} on ${owner.host}${read?.state === "ended" ? ` ended ${new Date(read.at).toISOString().slice(5, 16)}Z` : read?.state === "unknown" || read?.state === "unreachable" ? ` unread (${read.why})` : ""}`; });
   return `${group.container ? `container ${group.container}:` : `${group.unit ?? `pid ${group.root}`}: ${group.pids.length} processes,`} ${mb(group.bytes)}, ${age(group, now)}, ${group.command.slice(0, 120)}${owners.length ? `; owner ${owners.join(", ")}` : "; no owner signal"}`;
 }
 
@@ -542,8 +638,8 @@ function heldHandler(pid: number, rows: readonly ProcRow[], byPid: ReadonlyMap<n
 }
 
 export async function readOrphans(context: ReadContext, hostOf: (address: string) => string): Promise<{ rows: ProcRow[]; reading: Reading }> {
-  const [rows, unitFiles] = await Promise.all([readProcesses(), readUnitFiles()]);
-  const groups = [...groupProcesses(rows, unitFiles, hostOf, context.here), ...await readContainerGroups(hostOf, context.here)];
+  const [rows, unitFiles, scopes] = await Promise.all([readProcesses(), readUnitFiles(), kernelScopes()]);
+  const groups = [...groupProcesses(rows, unitFiles, hostOf, context.here, scopes), ...await readContainerGroups(hostOf, context.here)];
   const owned = groups.filter(group => group.owners.length);
   const read = reader(context);
   const [verdicts, holds] = await Promise.all([readVerdicts(owned, context, read), readUnitHolds(groups, context, read)]);
@@ -559,5 +655,13 @@ export async function readOrphans(context: ReadContext, hostOf: (address: string
 export const defaultContext = (here: string, now: number): ReadContext => {
   const remote = (host: string, command: string): Promise<string> => run("ssh", ["-o", "BatchMode=yes", host, command]);
   return { here, home: homedir(), dataDir: join(homedir(), ".prime", "agent", "browser-chat"), now, remote, piThread: async id => piThreadRow(join(homedir(), ".prime", "agent", "pi-host", "durable", "index.sqlite"), id),
+    piJob: async (thread, jobs, outlives) => {
+      const state = piJobState(join(homedir(), ".prime", "agent", "pi-host", "durable", "threads", `${thread}.sqlite`), jobs, outlives);
+      return state?.state === "ended" && !/was removed/.test(state.why) ? await wakeHeld(thread, jobs) ?? state : state;
+    },
+    piRootJob: async thread => {
+      const state = piRootJobState(join(homedir(), ".prime", "agent", "pi-host", "durable", "threads", `${thread}.sqlite`));
+      return state?.state === "ended" ? await wakeHeld(thread, [1]) ?? state : state;
+    },
     list: host => host === here ? run("prime-agent", ["list", "--json"]) : remote(host, "~/.local/share/prime-agent/bin/prime-agent list --json") };
 };
