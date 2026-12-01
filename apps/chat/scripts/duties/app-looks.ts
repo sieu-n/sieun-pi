@@ -31,8 +31,11 @@
  *     A 0 from a run in which a screen was not read is amber and says how many. The app rail is left out (`SHAPES`): every app draws it
  *     from one file, @virev/ui/rail/AppRail.svelte, and demo.virev.ai's pinned copy of it was 11 commits behind on 11-30, so the portal's
  *     rail rows read as off shape. The same lag holds for any shared part changed after the demo's pin, which d1's third light dates.
- * A light with nothing behind it is amber "not measured": the chat database did not read, no screen rendered, or the reference drew no
- * control.
+ * A light with nothing behind it is amber "not measured" with a source_error item: the chat database or the skill did not read, the
+ * database holds no real room or no post of his in 30 days (`wrongSource`), the corrections ledger did not read (the repeats light), no
+ * screen rendered, or the reference drew no control. A true 0 over 0 posts stays green and says so in a no_owner_posts item, with his
+ * newest post and the count of posts under his name in test rooms: on 12-01 the first live run read 0 and 0 green while chat.sqlite held
+ * 111 owner posts of the window, every one a walk's post in a test room.
  *
  * In the output and no light:
  *   screen_not_rendered items (`notRendered`): the page answered 400 or more, also when the browser then drew it, as the dev portal's API
@@ -71,6 +74,7 @@ import { holds } from "./memory-ideal.ts";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DAY_MS = 86_400_000;
 const KST_MS = 9 * 3_600_000;
+const kstTime = (at: number): string => new Date(at + KST_MS).toISOString().slice(5, 16).replace("T", " ");
 /** A week of mornings to look back over. A hand run's folder on 11-30 held 25 shots in 3.0 to 3.8 MB. */
 const KEPT_RUNS = 7;
 /**
@@ -232,27 +236,46 @@ export function sortNotes(ui: readonly OwnerPost[], skill: string, notes: NotesF
   return { unheld: unheldNotes(ui.filter(post => !repeated.has(post)), skill, notes), repeats, notInSkill };
 }
 
-/** The owner's posts since `since` in rooms that are no test and no archived room, read from chat.sqlite as area-review.ts reads it. */
-export function ownerPosts(dbPath: string, since: number): OwnerPost[] {
+/** What one read of chat.sqlite gave: his posts in real rooms, how many real rooms there are, and his posts in test rooms, which walks write under his name. */
+export interface PostsRead { posts: OwnerPost[]; realRooms: number; inTestRooms: OwnerPost[] }
+
+/**
+ * The owner's posts since `since`, read from chat.sqlite as area-review.ts reads it. A real room is no test and no archived room. A walk
+ * posts as the owner in its own test room, so those posts are kept apart: on 12-01 the 24 h to 15:02 KST held 111 posts under his name,
+ * all in test rooms, and 0 in a real room, where his newest post was 28 h old.
+ */
+export function ownerPosts(dbPath: string, since: number): PostsRead {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    const out: OwnerPost[] = [];
-    const read = db.prepare("SELECT body FROM posts WHERE room = ? ORDER BY ord DESC");
+    const out: PostsRead = { posts: [], realRooms: 0, inTestRooms: [] };
+    const read = db.prepare("SELECT body FROM posts WHERE room = ?");
     for (const { id, body } of db.prepare("SELECT id, body FROM rooms_rooms").all() as { id: string; body: string }[]) {
       const room = JSON.parse(body) as { name?: string; kind?: string; test?: boolean; archived?: boolean };
-      if (room.test || room.archived) continue;
+      if (room.archived && !room.test) continue;
+      if (!room.test) out.realRooms++;
       for (const row of read.iterate(id) as Iterable<{ body: string }>) {
         const post = JSON.parse(row.body) as { id?: string; author?: string; text?: string; at?: number; deletedAt?: number; testSend?: unknown };
-        if (typeof post.at !== "number") continue;
-        if (post.at < since) break;
-        if (post.author !== "owner" || post.deletedAt !== undefined || post.testSend || !post.id) continue;
-        out.push({ room: id, roomName: room.name ? `#${room.name}` : id, id: post.id, at: post.at, text: post.text ?? "" });
+        if (typeof post.at !== "number" || post.at < since || post.author !== "owner" || post.deletedAt !== undefined || !post.id) continue;
+        const one = { room: id, roomName: room.name ? `#${room.name}` : id, id: post.id, at: post.at, text: post.text ?? "" };
+        if (room.test || post.testSend) out.inTestRooms.push(one);
+        else out.posts.push(one);
       }
     }
     return out;
   } finally {
     db.close();
   }
+}
+
+/**
+ * Why a read is not the live chat's rooms, or null when it is: it holds no real room, or no post of his in a real room in the last
+ * RULE_COUNT_DAYS days. The live database held 566 such posts on 12-01, so 0 in 30 days is a wrong or empty file, never a quiet month.
+ * Without this an empty database read as 0 notes, and both note lights were green over nothing.
+ */
+export function wrongSource(read: PostsRead, dbPath: string): string | null {
+  if (!read.realRooms) return `${dbPath} holds no room that is not a test or archived room, so it is not the live chat's database`;
+  if (!read.posts.length) return `${dbPath} holds no post of his in a real room in the last ${RULE_COUNT_DAYS} days (${read.realRooms} real rooms read), so it is not the live chat's database`;
+  return null;
 }
 
 /** The skill's text as an agent loads it: SKILL.md and each references/*.md of the folder. */
@@ -266,7 +289,15 @@ export function skillText(dir: string): string {
 
 export interface Looks {
   reads: readonly ScreenRead[];
-  notes: { read: number; ui: OwnerPost[]; unheld: OwnerPost[]; repeats: Repeat[]; notInSkill: string[]; ruleCounts?: Record<string, number> } | { error: string };
+  notes: {
+    read: number; ui: OwnerPost[]; unheld: OwnerPost[]; repeats: Repeat[]; notInSkill: string[]; ruleCounts?: Record<string, number>;
+    /** Why the repeats were not counted, when the corrections ledger, which dates most rules, did not read. */
+    repeatsError?: string;
+    /** His posts of the window in test rooms, and his newest post in a real room, so a count over 0 posts can be checked. */
+    inTestRooms?: number; newest?: OwnerPost;
+    /** A source with a stand-in that the lights still hold on, such as a missing kinds file. */
+    warnings?: string[];
+  } | { error: string };
   /** Why the walk read no screen, when the box browser did not start or stopped. */
   walkError?: string;
   /** The strict run of the rules' apps/search tests; absent when the run was left out. */
@@ -288,12 +319,17 @@ export function looksOutput(looks: Looks): { lights: Light[]; n: number; metrics
   const shapeLight = light("control shapes virev.ai draws nowhere, outside virev.ai", shapes.off.length, "<=", 0, "", compared);
   const lights: Light[] = [
     light("his UI notes of the last day not in the virev-design skill", "error" in notes ? undefined : notes.unheld.length, "<=", 0),
-    light("his UI notes of the last day that repeat a rule he already gave", "error" in notes ? undefined : notes.repeats.length, "<=", 0),
+    light("his UI notes of the last day that repeat a rule he already gave", "error" in notes || notes.repeatsError ? undefined : notes.repeats.length, "<=", 0),
     shapeLight.color === "green" && missed ? { ...shapeLight, value: `0, with ${missed} screen${missed === 1 ? "" : "s"} not read`, color: "amber" } : shapeLight,
   ];
   const line = (post: OwnerPost): string => `${post.roomName} ${post.id}: ${post.text.replace(/\s+/g, " ").slice(0, 300)}`;
   const flagged: Flag[] = [
     ..."error" in notes ? [{ kind: "source_error", excerpt: `his posts were not read: ${notes.error}` }] : [
+      ...notes.repeatsError ? [{ kind: "source_error", excerpt: `his repeated rules were not counted: ${notes.repeatsError}` }] : [],
+      ...(notes.warnings ?? []).map((excerpt): Flag => ({ kind: "source_error", excerpt })),
+      ...notes.read === 0 ? [{ kind: "no_owner_posts", excerpt: `He wrote no post in a real room in the 24 h window, so both note counts are 0 over 0 posts. ` +
+        `${notes.newest ? `His newest post in a real room is ${notes.newest.roomName} ${notes.newest.id} of ${kstTime(notes.newest.at)} KST. ` : ""}` +
+        `${notes.inTestRooms ?? 0} posts under his name in the window are in test rooms, which walks write.` }] : [],
       ...notes.unheld.map((post): Flag => ({ kind: "design_note", at: post.at, sig: `${post.room}/${post.id}`, excerpt: line(post) })),
       ...notes.repeats.map(({ post, rules }): Flag => ({ kind: "design_rule_repeat", at: post.at, sig: `${post.room}/${post.id}`, excerpt: `repeats ${rules.join(", ")}. ${line(post)}` })),
       ...notes.notInSkill.map((key): Flag => ({ kind: "rule_not_in_skill", sig: key, excerpt: `he repeated the rule ${key}, and the virev-design skill does not hold its phrase` })),
@@ -313,7 +349,10 @@ export function looksOutput(looks: Looks): { lights: Light[]; n: number; metrics
   return {
     lights, n: reads.length + ("error" in notes ? 0 : notes.read),
     metrics: {
-      ..."error" in notes ? {} : { ui_notes_unheld: notes.unheld.length, ui_notes_repeated: notes.repeats.length, ui_notes_24h: notes.ui.length, owner_posts_24h: notes.read, rules_not_in_skill: notes.notInSkill.length },
+      ..."error" in notes ? {} : {
+        ui_notes_unheld: notes.unheld.length, ...notes.repeatsError ? {} : { ui_notes_repeated: notes.repeats.length }, ui_notes_24h: notes.ui.length, owner_posts_24h: notes.read,
+        owner_posts_in_test_rooms_24h: notes.inTestRooms ?? 0, rules_not_in_skill: notes.notInSkill.length,
+      },
       screens: reads.length, screens_not_rendered: failed.length, screens_need_sign_in: locked.length,
       reference_controls: shapes.referenceControls, reference_shapes: shapes.reference.size, off_shapes: shapes.off.length,
       off_shape_controls: shapes.off.reduce((sum, row) => sum + row.controls.length, 0),
@@ -462,16 +501,30 @@ if (isMain(import.meta.url)) {
   let notes: Looks["notes"];
   try {
     const skill = skillText(values.skill ?? join(repo, ".agents/skills/workflows/virev-design"));
-    const month = ownerPosts(values.db ?? join(process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"), "chat.sqlite"), now - RULE_COUNT_DAYS * DAY_MS).filter(post => post.at <= now);
-    const posts = month.filter(post => post.at >= now - DAY_MS);
-    const corrections = readJson<{ corrections?: Correction[] }>(values.ledger ?? join(homedir(), ".prime/agent/browser-chat/corrections.json"), {}).corrections ?? [];
-    const kinds = readJson<{ kinds?: Record<string, { kind?: string }> }>(values.kinds ?? join(homedir(), "work/ask-reads/kinds.json"), {}).kinds ?? {};
+    const dbPath = values.db ?? join(process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"), "chat.sqlite");
+    const inWindow = (post: OwnerPost): boolean => post.at <= now && post.at >= now - DAY_MS;
+    const read = ownerPosts(dbPath, now - RULE_COUNT_DAYS * DAY_MS);
+    const wrong = wrongSource(read, dbPath);
+    if (wrong) throw new Error(wrong);
+    const month = read.posts.filter(post => post.at <= now);
+    const posts = month.filter(inWindow);
+    // The ledger dates most rules, so without it a repeat of a rule only the ledger holds would not count: the repeats light is not measured.
+    const ledgerFile = values.ledger ?? join(homedir(), ".prime/agent/browser-chat/corrections.json");
+    const ledger = existsSync(ledgerFile) ? (JSON.parse(readFileSync(ledgerFile, "utf8")) as { corrections?: Correction[] }).corrections : undefined;
+    const repeatsError = ledger?.length ? undefined : `the corrections ledger ${ledgerFile} ${ledger ? "holds no correction" : "is missing"}`;
+    const corrections = ledger ?? [];
+    const kindsFile = values.kinds ?? join(homedir(), "work/ask-reads/kinds.json");
+    const kinds = readJson<{ kinds?: Record<string, { kind?: string }> }>(kindsFile, {}).kinds ?? {};
+    const warnings = existsSync(kindsFile) ? [] : [`the kinds file ${kindsFile} is missing, so his UI posts were found by DESIGN_WORDS alone`];
     const listed = readJson<Partial<NotesFile>>(values.notes ?? join(homedir(), "work/designer/design-notes.json"), {});
     const otherRooms = file.otherRooms.map(row => row.room);
     const ui = uiPosts(posts, kinds, otherRooms);
     const ruleCounts = Object.fromEntries(rules.map(rule => [rule.key, 0]));
     for (const post of uiPosts(month, kinds, otherRooms)) for (const key of rulesIn(rules, post.text)) ruleCounts[key]!++;
-    notes = { read: posts.length, ui, ...sortNotes(ui, skill, { notes: listed.notes ?? [], not_design: listed.not_design ?? [] }, rules, corrections), ruleCounts };
+    notes = {
+      read: posts.length, ui, ...sortNotes(ui, skill, { notes: listed.notes ?? [], not_design: listed.not_design ?? [] }, rules, corrections), ruleCounts,
+      ...repeatsError ? { repeatsError } : {}, inTestRooms: read.inTestRooms.filter(inWindow).length, ...month.length ? { newest: month.reduce((a, b) => (b.at > a.at ? b : a)) } : {}, warnings,
+    };
   } catch (error) {
     notes = { error: errorText(error) };
   }

@@ -12,12 +12,16 @@
  * 6. A note repeats a rule when it matches the rule's patterns and the rule was given before it, by a ledger correction in force or by
  *    its phrase in the skill. A repeat is no unheld note, and a post the notes file sorts is no repeat.
  * 7. The strict run's report gives each failed test as a finding, and a listed test file with no result is no reading.
- * 8. The screens file names a path and words for every screen, each rule of the rules file has patterns that compile, and the duty file's
+ * 8. A source that does not read never reads as a green 0: a missing database, a database with no real room or no post of his in 30
+ *    days, and a missing skill turn both note lights amber with a source_error item, and a missing ledger turns the repeats light amber.
+ *    A true 0, when he wrote nothing in a real room in the window, stays green and names his newest post and the test rooms' count.
+ * 9. The screens file names a path and words for every screen, each rule of the rules file has patterns that compile, and the duty file's
  *    helper line runs this script.
  * Run: cd apps/chat && node --test --test-force-exit --test-isolation=none test/server/app-looks.test.ts
  */
 import { strict as assert } from "node:assert";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -25,7 +29,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   DESIGN_WORDS, givenRules, heldBy, looksOutput, needsSignIn, notRendered, offShapes, oneLine, ownerPosts, QUOTE_WORDS, quotedRun, repeatsOf, rulesIn, shapeKey, sortNotes,
-  strictFindings, uiPosts, unheldNotes, type DesignRule, type NotesFile, type OwnerPost, type ScreenRead, type ScreensFile, type Shape,
+  strictFindings, uiPosts, unheldNotes, wrongSource, type DesignRule, type NotesFile, type OwnerPost, type ScreenRead, type ScreensFile, type Shape,
 } from "../../scripts/duties/app-looks.ts";
 
 const duties = fileURLToPath(new URL("../../scripts/duties/", import.meta.url));
@@ -206,24 +210,119 @@ test("the strict run's report gives each failed test as a finding, and a listed 
   assert.deepEqual(strictFindings(report, ["tests/unit/no-filler.test.ts", "tests/unit/boxed-sections.test.ts"]), { error: "vitest wrote no result for tests/unit/boxed-sections.test.ts" });
 });
 
-test("ownerPosts reads his posts of the window from real rooms of chat.sqlite", () => {
-  const file = join(dir, "chat.sqlite");
+/** A chat.sqlite with the two tables the helper reads. Each room is [id, name, flags], each post [room, id, author, text, at, more]. */
+function chatDb(name: string, roomRows: [string, string, object?][], postRows: [string, string, string, string, number, object?][]): string {
+  const file = join(dir, name);
   const db = new DatabaseSync(file);
   db.exec("CREATE TABLE rooms_rooms (id TEXT PRIMARY KEY, ord INTEGER, kind, body TEXT); CREATE TABLE posts (room TEXT, id TEXT, ord INTEGER, seq INTEGER, body TEXT)");
-  const room = db.prepare("INSERT INTO rooms_rooms VALUES (?, ?, ?, ?)");
-  room.run("ch_a", 1, "channel", JSON.stringify({ name: "dev-a", kind: "channel" }));
-  room.run("ch_t", 2, "channel", JSON.stringify({ name: "walk", kind: "channel", test: true }));
-  room.run("ch_o", 3, "channel", JSON.stringify({ name: "old", kind: "channel", archived: true }));
+  const room = db.prepare("INSERT INTO rooms_rooms VALUES (?, ?, 'channel', ?)");
+  roomRows.forEach(([id, roomName, flags], ord) => room.run(id, ord, JSON.stringify({ name: roomName, kind: "channel", ...flags })));
   const add = db.prepare("INSERT INTO posts VALUES (?, ?, ?, 0, ?)");
-  add.run("ch_a", "p1", 1, JSON.stringify({ id: "p1", author: "owner", text: "too old", at: 100 }));
-  add.run("ch_a", "p2", 2, JSON.stringify({ id: "p2", author: "owner", text: "container ugly", at: 2000 }));
-  add.run("ch_a", "p3", 3, JSON.stringify({ id: "p3", author: "ag_x", text: "done", at: 2100 }));
-  add.run("ch_a", "p4", 4, JSON.stringify({ id: "p4", author: "owner", text: "gone", at: 2200, deletedAt: 2300 }));
-  add.run("ch_a", "p5", 5, JSON.stringify({ kind: "system", text: "x joined" }));
-  add.run("ch_t", "p1", 1, JSON.stringify({ id: "p1", author: "owner", text: "a walk's post", at: 2000 }));
-  add.run("ch_o", "p1", 1, JSON.stringify({ id: "p1", author: "owner", text: "archived", at: 2000 }));
+  postRows.forEach(([roomId, id, author, text, postAt, more], ord) => add.run(roomId, id, ord, JSON.stringify({ id, author, text, at: postAt, ...more })));
   db.close();
-  assert.deepEqual(ownerPosts(file, 1000), [{ room: "ch_a", roomName: "#dev-a", id: "p2", at: 2000, text: "container ugly" }]);
+  return file;
+}
+
+test("ownerPosts reads his posts of the window from real rooms and keeps a walk's posts in test rooms apart", () => {
+  const file = chatDb("rooms.sqlite", [["ch_a", "dev-a"], ["ch_t", "walk", { test: true }], ["ch_o", "old", { archived: true }]], [
+    ["ch_a", "p1", "owner", "too old", 100],
+    ["ch_a", "p2", "owner", "container ugly", 2000],
+    ["ch_a", "p3", "ag_x", "done", 2100],
+    ["ch_a", "p4", "owner", "gone", 2200, { deletedAt: 2300 }],
+    ["ch_a", "p5", "owner", "a test send", 2400, { testSend: { by: "walk" } }],
+    ["ch_t", "p1", "owner", "a walk's post", 2000],
+    ["ch_o", "p1", "owner", "archived", 2000],
+  ]);
+  const read = ownerPosts(file, 1000);
+  assert.deepEqual(read.posts, [{ room: "ch_a", roomName: "#dev-a", id: "p2", at: 2000, text: "container ugly" }]);
+  assert.equal(read.realRooms, 1);
+  assert.deepEqual(read.inTestRooms.map(one => `${one.room}/${one.id}`), ["ch_a/p5", "ch_t/p1"]);
+  assert.equal(wrongSource(read, file), null);
+  assert.match(wrongSource({ posts: [], realRooms: 0, inTestRooms: read.inTestRooms }, file)!, /holds no room that is not a test or archived room/);
+  assert.match(wrongSource({ posts: [], realRooms: 43, inTestRooms: read.inTestRooms }, file)!, /holds no post of his in a real room in the last 30 days \(43 real rooms read\)/);
+});
+
+test("a missing ledger leaves the repeats light not measured, and a true 0 over 0 posts names his newest post", () => {
+  const reads = [screen("virev.ai", "Find", true, [shape(6, 32, 12)]), screen("Blog", "Home", false, [shape(6, 32, 12)])];
+  const noLedger = looksOutput({ reads, notes: { read: 5, ui: [], unheld: [], repeats: [], notInSkill: [], repeatsError: "the corrections ledger /x/corrections.json is missing", warnings: ["the kinds file /x/kinds.json is missing, so his UI posts were found by DESIGN_WORDS alone"] } });
+  assert.deepEqual(noLedger.lights.map(one => [one.value, one.color]), [[0, "green"], ["not measured", "amber"], [0, "green"]]);
+  assert.equal("ui_notes_repeated" in noLedger.metrics, false);
+  assert.deepEqual(noLedger.flagged.map(flag => [flag.kind, flag.excerpt.slice(0, 44)]), [
+    ["source_error", "his repeated rules were not counted: the cor"], ["source_error", "the kinds file /x/kinds.json is missing, so "],
+  ]);
+  const quiet = looksOutput({ reads, notes: { read: 0, ui: [], unheld: [], repeats: [], notInSkill: [], inTestRooms: 111, newest: post("ch_019df6e1", "p37", "can you go throughout the database", Date.parse("2026-11-30T02:14:03Z")) } });
+  assert.deepEqual(quiet.lights.map(one => [one.value, one.color]), [[0, "green"], [0, "green"], [0, "green"]]);
+  assert.equal(quiet.metrics.owner_posts_in_test_rooms_24h, 111);
+  assert.equal(quiet.flagged[0]!.kind, "no_owner_posts");
+  assert.match(quiet.flagged[0]!.excerpt, /His newest post in a real room is #ch_019df6e1 p37 of 11-30 11:14 KST\. 111 posts under his name in the window are in test rooms/);
+});
+
+/** The script as the duty runner starts it, with no walk and no tests, against the files of `at`. */
+function runHelper(args: Record<string, string>): { lights: { label: string; value: number | string; color: string }[]; metrics: Record<string, number>; flagged: { kind: string; excerpt: string }[] } {
+  const output = join(dir, `out-${Math.random().toString(36).slice(2)}.json`);
+  const run = spawnSync(process.execPath, [join(duties, "app-looks.ts"), "--no-walk", "--no-tests", "--now", "2026-12-01T06:02:00Z", ...Object.entries(args).flatMap(([key, value]) => [`--${key}`, value])],
+    { encoding: "utf8", env: { ...process.env, OUTPUT_FILE: output } });
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(readFileSync(output, "utf8")) as ReturnType<typeof runHelper>;
+}
+
+test("run as a script, a source that does not read turns the note lights amber, and only a true 0 is green", () => {
+  const now = Date.parse("2026-12-01T06:02:00Z"), hour = 3_600_000;
+  const skill = join(dir, "virev-design");
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(skill, "SKILL.md"), "Never build fat-as-fuck containers.\n");
+  const ledger = join(dir, "corrections.json");
+  writeFileSync(ledger, JSON.stringify({ corrections: [{ id: "c48", at: "2026-10-12T05:00:00Z", status: "active" }] }));
+  const kindsFile = join(dir, "kinds.json");
+  writeFileSync(kindsFile, JSON.stringify({ v: 1, kinds: {} }));
+  const files = { skill, ledger, kinds: kindsFile, notes: join(dir, "no-notes.json") };
+  const noteLights = (out: ReturnType<typeof runHelper>) => out.lights.slice(0, 2).map(one => [one.value, one.color]);
+  const errors = (out: ReturnType<typeof runHelper>) => out.flagged.filter(flag => flag.kind === "source_error").map(flag => flag.excerpt);
+  const NOT_MEASURED = [["not measured", "amber"], ["not measured", "amber"]];
+
+  // No database at the path, as with a data dir that is not the live chat's.
+  const missing = runHelper({ ...files, db: join(dir, "absent", "chat.sqlite") });
+  assert.deepEqual(noteLights(missing), NOT_MEASURED);
+  assert.match(errors(missing)[0]!, /^his posts were not read: /);
+  assert.equal("owner_posts_24h" in missing.metrics, false);
+
+  // A database with rooms and no post of his: every walk's post is in a test room.
+  const empty = runHelper({ ...files, db: chatDb("empty.sqlite", [["ch_a", "dev-a"], ["ch_t", "walk", { test: true }]], [["ch_t", "p1", "owner", "the sidebar is ugly", now - hour]]) });
+  assert.deepEqual(noteLights(empty), NOT_MEASURED);
+  assert.match(errors(empty)[0]!, /holds no post of his in a real room in the last 30 days \(1 real rooms read\), so it is not the live chat's database/);
+
+  // A database with only test rooms.
+  const walks = runHelper({ ...files, db: chatDb("walks.sqlite", [["ch_t", "walk", { test: true }]], [["ch_t", "p1", "owner", "the sidebar is ugly", now - hour]]) });
+  assert.deepEqual(noteLights(walks), NOT_MEASURED);
+  assert.match(errors(walks)[0]!, /holds no room that is not a test or archived room/);
+
+  const rows: [string, string, string, string, number][] = [
+    ["ch_a", "p1", "owner", "container ugly fat bad.", now - 2 * hour],
+    ["ch_a", "p2", "owner", "hover animations on the sidebar icons", now - 3 * hour],
+    ["ch_a", "p3", "owner", "is the API up?", now - 4 * hour],
+    ["ch_t", "p1", "owner", "the sidebar is ugly", now - hour],
+  ];
+  const live = chatDb("live.sqlite", [["ch_a", "dev-a"], ["ch_t", "walk", { test: true }]], rows);
+  const read = runHelper({ ...files, db: live });
+  assert.deepEqual(noteLights(read), [[1, "red"], [1, "red"]], "p2 is not in the skill, p1 repeats less_padding, p3 is no UI note, and the walk's post is not his");
+  assert.deepEqual([read.metrics.owner_posts_24h, read.metrics.ui_notes_24h, read.metrics.owner_posts_in_test_rooms_24h], [3, 2, 1]);
+
+  // The skill folder is missing, as on a box without the app repo.
+  const noSkill = runHelper({ ...files, db: live, skill: join(dir, "no-such-skill") });
+  assert.deepEqual(noteLights(noSkill), NOT_MEASURED);
+  assert.match(errors(noSkill)[0]!, /^his posts were not read: .*SKILL\.md/);
+
+  // The ledger is missing: the notes count, and the repeats do not.
+  const noLedger = runHelper({ ...files, db: live, ledger: join(dir, "no-ledger.json"), kinds: join(dir, "no-kinds.json") });
+  assert.deepEqual(noteLights(noLedger), [[1, "red"], ["not measured", "amber"]]);
+  assert.match(errors(noLedger).join("\n"), /his repeated rules were not counted: the corrections ledger .*no-ledger\.json is missing\n.*no-kinds\.json is missing/);
+
+  // He wrote nothing in a real room in the window: a true 0, green, with his newest post named.
+  const quietDb = chatDb("quiet.sqlite", [["ch_a", "dev-a"], ["ch_t", "walk", { test: true }]], [["ch_a", "p9", "owner", "container ugly fat bad.", now - 28 * hour], ["ch_t", "p1", "owner", "the sidebar is ugly", now - hour]]);
+  const quiet = runHelper({ ...files, db: quietDb });
+  assert.deepEqual(noteLights(quiet), [[0, "green"], [0, "green"]]);
+  assert.deepEqual(errors(quiet), []);
+  assert.match(quiet.flagged.find(flag => flag.kind === "no_owner_posts")!.excerpt, /He wrote no post in a real room in the 24 h window.*#dev-a p9 of 11-30 11:02 KST\. 1 posts under his name/);
 });
 
 test("the screens file names every screen, each rule's patterns compile, and the duty file's helper line runs this script", () => {
