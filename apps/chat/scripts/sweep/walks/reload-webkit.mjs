@@ -109,8 +109,20 @@ async function one(browser, base, api, hidden, mark) {
     if (!whole) return null;
     const patches = records.filter(k => k.cache === "timeline.patch" && k.value.page === room && k.value.gen === whole.gen).map(k => k.value).sort((a, b) => a.seq - b.seq);
     let page = whole;
+    // An item after a record of what changed in it (web/src/lib/api/shared/item-delta.ts `itemAfter`).
+    const after = (item, delta) => {
+      const next = { ...item, ...delta.set };
+      for (const key of delta.unset ?? []) delete next[key];
+      for (const [key, [, added]] of Object.entries(delta.text ?? {})) next[key] += added;
+      for (const [key, change] of Object.entries(delta.list ?? {})) {
+        next[key] = next[key].slice(0, change.length);
+        for (const [place, value] of change.at) next[key][place] = value;
+      }
+      return next;
+    };
     for (const patch of patches) {
       if (patch.rest) page = { ...patch.rest, items: page.items };
+      else if (patch.delta) page = { ...page, items: page.items.map(item => (item.id === patch.delta.id ? after(item, patch.delta) : item)) };
       else page = { ...page, items: page.items.some(item => item.id === patch.item.id) ? page.items.map(item => (item.id === patch.item.id ? patch.item : item)) : [...page.items, patch.item] };
     }
     return page;

@@ -15,6 +15,7 @@ import { agentSummary, hostFields, isAgentId, isRoomId, rootRetrying, type Agent
 import { TailCache } from "./tail-cache.ts";
 import { wakeSession, wakeTarget } from "./wakes.ts";
 import { buildItems, earliest, entryOf, firstSendIn, isInput, openSendIn, itemIdFor, sentMessages, speaks, speaksThroughSendMessage, stepOutputOf, type TimelineContext } from "./timeline.ts";
+import { itemsDelta, type ItemsDelta } from "../web/src/lib/api/shared/item-delta.ts";
 
 export const OWNER: Principal = { id: "owner", kind: "owner", name: "You", avatar: { initials: "Me", hue: 210 } };
 
@@ -88,10 +89,15 @@ interface LiveConversation {
   runningTools: Set<string>;
   /** The last status sent for the conversation (`sendStatus`): none before its first one, and none after a watch answer that differs from it. */
   sent?: RunStatus;
+  /** The live items as last numbered (`liveList`), which each watching page holds and the next change follows; none before the first watch answer. */
+  shown?: LiveList;
   stop?: () => Promise<void>;
   watchers: number;
   ready: Promise<void>;
 }
+
+/** A watched conversation's live items with the number of this version of the list, which no other list of this server has. */
+export interface LiveList { rev: number; items: Item[] }
 
 /** What `Threads.change` sends a thread's host without waiting for it: every field of `Host.set` but the folder, which the host checks. */
 export interface ThreadChange { name?: string; model?: string; thinkingLevel?: string; archived?: boolean }
@@ -110,7 +116,11 @@ export interface ThreadEvents {
   conversations(changed: ConversationSummary[]): void;
   /** The rows of a list read whose time alone moved, which `agents`, `jobList` and `conversations` then leave out. */
   times(moved: MovedRows): void;
-  items(conversation: ConversationId, items: Item[]): void;
+  /**
+   * A watched conversation's live items, built again after an entry landed or its run started or ended. `change` says what differs from
+   * the list its watchers hold, and is absent when nothing does or no watcher has a list yet.
+   */
+  items(conversation: ConversationId, items: Item[], change?: ItemsDelta): void;
   /** A watched conversation's own run status, each time it differs from the last one sent for it (`Threads.sendStatus`). */
   status(conversation: ConversationId, status: RunStatus): void;
 }
@@ -242,6 +252,8 @@ export class Threads {
 
   private refreshing?: Promise<void>;
   private cached = "";
+  /** The live item lists numbered so far (`liveList`). One count for every conversation, so a watch that starts again never reuses a number. */
+  private lists = 0;
   /** Thread creates in flight (`create`); a thread list read meanwhile holds back each thread it has not listed before. */
   private creating = 0;
 
@@ -1379,7 +1391,8 @@ export class Threads {
 
   // Live side
 
-  async watch(id: ConversationId): Promise<{ items: Item[]; status: RunStatus }> {
+  /** Starts a watch of the conversation and answers its status. The app reads its items with `liveItems` at the moment it sends them. */
+  async watch(id: ConversationId): Promise<{ status: RunStatus }> {
     let live = this.live.get(id);
     if (!live) {
       const { thread, conversation } = parseConversationId(id);
@@ -1396,7 +1409,19 @@ export class Threads {
     const status = live.running ? "working" : this.statusOfConversation(live.thread, live.conversation);
     // The page that asked holds this status. When it is not the last one sent, the pages differ, so the next status goes to all of them.
     if (live.sent !== status) live.sent = undefined;
-    return { items: buildItems(live.recent, this.context(live.thread, live.conversation, live)), status };
+    return { status };
+  }
+
+  /**
+   * A watched conversation's live items as they are now, numbered, for a page that starts to watch it or missed a change. When they
+   * differ from the list the other watchers hold, as after a job's status moved with no entry, those get the change first.
+   */
+  liveItems(id: ConversationId): LiveList | undefined {
+    const live = this.live.get(id);
+    if (!live) return undefined;
+    const { list, change } = this.liveList(live);
+    if (change) this.events.items(id, list.items, change);
+    return list;
   }
 
   async unwatch(id: ConversationId): Promise<void> {
@@ -1514,7 +1539,24 @@ export class Threads {
   }
 
   private emitItems(id: ConversationId, live: LiveConversation): void {
-    this.events.items(id, buildItems(live.recent, this.context(live.thread, live.conversation, live)));
+    const { list, change } = this.liveList(live);
+    this.events.items(id, list.items, change);
+  }
+
+  /**
+   * Builds a watched conversation's live items and numbers the list when it differs from the last one numbered. The change names both
+   * numbers, so a page applies it only to the list it was made from (shared/item-delta.ts). A running turn is one item with every step
+   * so far, and each step sent it whole: on 12-01 a socket that watched the 82 working conversations of live :5184 got 6,571 KB of
+   * `items` in 5 minutes, 3,463 KB of it one work thread's list 72 times at up to 86 KB, for 18 new steps of 6.6 KB
+   * (~/work/p466-mac-memory/p466-turn-steps/live-before.txt).
+   */
+  private liveList(live: LiveConversation): { list: LiveList; change?: ItemsDelta } {
+    const items = buildItems(live.recent, this.context(live.thread, live.conversation, live));
+    const shown = live.shown;
+    const change = shown && itemsDelta(shown.items, items);
+    if (shown && !change) return { list: shown };
+    const list = live.shown = { rev: (this.lists += 1), items };
+    return { list, ...(shown && change ? { change: { base: shown.rev, rev: list.rev, ...change } } : {}) };
   }
 }
 

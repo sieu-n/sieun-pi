@@ -13,6 +13,7 @@ import type { ThreadTimes, Timed } from "./shared/hello-buckets.ts";
 import type { EventsSent } from "./shared/event-marks.ts";
 import type { JobFilter } from "./shared/agent-jobs.ts";
 import type { SidebarRows } from "./shared/sidebar-rows.ts";
+import type { ItemsDelta } from "./shared/item-delta.ts";
 import type { RowTimes } from "./shared/row-times.ts";
 
 export type { BoardOp, ChatBoard, CheckInPause, CheckInView, ChatAgent, OwnerTodo, PlanItem, PlanStatus, AccountsView, MachineView } from "./shared/types.ts";
@@ -1181,7 +1182,19 @@ export type LiveEvent =
       type: "items"; conversation: ConversationId; items: Item[]; /** Ids to drop, such as a pending send that landed or was discarded. */ removed?: string[];
       /** A channel's or Solo room's count of open threads after the change (`ConversationHeader.openThreads`). */
       openThreads?: number;
+      /**
+       * On a thread's live items, the whole list: the number the server gave this version of it, which the next `items_delta` names as
+       * its `base` (server/threads.ts `liveList`).
+       */
+      rev?: number;
     }
+  /**
+   * To a socket that asked for changes (`/api/live?items=delta`): what changed in a watched thread's live items since the list numbered
+   * `base`, which is now the list `rev` (shared/item-delta.ts). A running turn is one item with every step so far, and a new step comes as
+   * that step. A page that holds another list than `base` sends the `items` command and gets the list whole. A socket that did not ask
+   * gets each change as a whole `items` event.
+   */
+  | ({ type: "items_delta"; conversation: ConversationId } & ItemsDelta)
   | { type: "status"; conversation: ConversationId; status: RunStatus }
   /** Only to tabs that watch it: the run's place in pi-pool's turn queue while it waits, then null once it works or ends. */
   | { type: "queue"; conversation: ConversationId; place: TurnPlace | null }
@@ -1229,6 +1242,8 @@ export type LiveCommand =
    */
   | { type: "watch"; conversation: ConversationId; after?: string }
   | { type: "unwatch"; conversation: ConversationId }
+  /** Asks for a watched thread's live items whole, as an `items` event with `rev`, after an `items_delta` that follows a list the page does not hold. */
+  | { type: "items"; conversation: ConversationId }
   /** Asks for a `pong`. A page that has heard nothing for a while sends it, and drops the socket when no answer comes (live.svelte.ts). */
   | { type: "ping" }
   /**

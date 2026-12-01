@@ -384,6 +384,7 @@ The page's wiki pickers read the engine through two routes of their own (`server
 | `skills` | every tab | A skills scan started or ended, after its inventory is parsed. |
 | `skills-review` | every tab | A skills review item or the set's Mac queue changed; `id` is null for a queue change. |
 | `items` | tabs that watch the conversation | New or changed items, and in `removed` the ids to drop, such as a pending send that landed or was discarded. A channel's or Solo room's event carries `openThreads`, the room's count of open threads after the change. |
+| `items_delta` | tabs that watch the thread and asked for changes | A watched thread's live items changed, as what changed since the list the server numbered `base`: `ids`, every item of the list now in order; `items`, each new item whole; and `deltas`, for each changed item its `set` and `unset` fields, the characters added to a `text` field and the new or changed elements of a `list` field by place (`shared/item-delta.ts`). The list is now `rev`. A running turn is one item with every step so far, so a new step comes as that step. A tab asks with `items=delta` on the socket's address, as `lib/api/live.svelte.ts` does, and gets each list's number as `rev` on the `items` event that answers its `watch`. A tab that holds another list than `base` sends the `items` command. A tab that did not ask gets each change as a whole `items` event with `rev`. `GET /api/debug/events` counts neither form, since it counts only what goes to every tab; `node apps/chat/scripts/live-items.mjs <seconds> delta` counts both on a socket that watches the working threads. |
 | `queue` | tabs that watch the conversation | The run's place in pi-pool's turn queue while it waits, then null once it works or ends. |
 | `waits` | tabs that watch the room | The agents whose turn for the room waits for a model account, each with `since`, at the watch's start and at each change; empty once none waits. |
 | `for_me` | tabs that watch `for:<agent id>` | The agent's For list changed, with its new pending count. |
@@ -395,6 +396,7 @@ The page's wiki pickers read the engine through two routes of their own (`server
 |---|---|---|
 | `watch` | `conversation`, `after` | Starts `items`, `queue` and, for a room, `waits` for a conversation. `after` is the newest item id the tab holds, so a reconnect gets what it missed, and the thread's pending sends. `for:<agent id>` watches that agent's For list. |
 | `unwatch` | `conversation` | Stops them. |
+| `items` | `conversation` | Asks for a watched thread's live items whole, which come as an `items` event with `rev`. A tab sends it after an `items_delta` whose `base` is not the list it holds, so a change it missed never leaves a turn short. |
 | `ping` | none | Asks for a `pong`. A tab that has heard nothing for a while sends it, and drops the socket when no answer comes. |
 | `read` | `id`, `path` | Runs a GET route over the socket, which answers with `answer` and the same `id`. |
 | `boards` | `held` | Names boards the tab read after its socket opened, in the `boards=` form, so their next `board` event is a `delta`. |

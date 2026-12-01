@@ -6,7 +6,8 @@
  * pi-pool's account slot with no place in that queue ("account wait long" 30 s, "account wait 12 min" since 12 minutes before the send),
  * "rich" answers with `richReply`, which uses
  * every format the chat renders, and "broken diagram" answers with a mermaid block that does not parse. "reply to p3" sets the answer's
- * `reply_to` to that post, as an agent that answers an older post than its turn's does.
+ * `reply_to` to that post, as an agent that answers an older post than its turn's does. "run 50 tool steps" works through that many
+ * tool calls before it answers, each a thought, a bash call and its result, as a work thread's long turn does.
  *
  * The agents answer as pi-host's agents do, through `send_message` (packages/pi-host/src/durable/send-message.ts): each message is one call
  * and its "Sent." result, the plain answer is two calls (one in a channel or Solo room, whose header opens `[#` or `[Solo "`), and a message
@@ -287,6 +288,21 @@ export class FixtureHost implements Host, UsageSums {
     return this.ticketOf(this.get(id), conversation);
   }
 
+  /**
+   * One tool step of a running turn, as pi-host writes it: the model's entry with a thought and a bash call, the call's start, and its
+   * result entry with the call's end. The step is about 400 characters in the turn's item, as a step of a live work thread was on 12-01
+   * (105 steps in 41.5 KB, ~/work/p466-mac-memory/p466-turn-steps/live-before.txt).
+   */
+  toolStep(thread: FakeThread, conversation: number, step: number): void {
+    const callId = `call_${randomUUID().slice(0, 8)}`;
+    const command = `rg -n "relay ${step}" packages/pi-host/src/durable --glob "*.ts" | head -${step}`;
+    const thought = `Step ${step}: the relay log names the box that dropped the link, so the next read is the durable inbox of that box, then the send key the canary used, and the unit's last restart.`;
+    this.append(thread, conversation, { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "thinking", thinking: thought }, { type: "toolCall", id: callId, name: "bash", arguments: { command } }], provider: "anthropic", model: "claude-opus-5-5", usage: USAGE(60), stopReason: "toolUse", timestamp: this.now() }] });
+    this.emit(thread, { type: "events", conversation, events: [{ type: "tool_execution_start", toolCallId: callId, toolName: "bash", args: { command } }] });
+    const result = this.append(thread, conversation, { kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: callId, toolName: "bash", content: [{ type: "text", text: `relay.ts:${step}: the link to the box closed and opened again` }], isError: false, timestamp: this.now() }] });
+    this.emit(thread, { type: "events", conversation, events: [{ type: "tool_execution_end", toolCallId: callId, toolName: "bash", entry: result }] });
+  }
+
   /** Streams an answer word by word as message_update events, then appends it. */
   async answer(thread: FakeThread, conversation: number, submission: SubmissionRecord, text: string, reply?: string, aborted = false): Promise<void> {
     const node = thread.nodes.find(n => n.id === conversation)!;
@@ -317,6 +333,11 @@ export class FixtureHost implements Host, UsageSums {
       child.status = "idle";
       this.append(thread, conversation, { kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: callId, toolName: "subagent", content: [{ type: "text", text: result }], details: { conversationId: child.id }, isError: false, timestamp: this.now() }] });
       this.emit(thread, { type: "events", conversation, events: [{ type: "tool_execution_end", toolCallId: callId, toolName: "subagent" }] });
+    }
+    const toolSteps = Number(/\brun (\d+) tool steps\b/i.exec(text)?.[1] ?? 0);
+    for (let step = 1; step <= toolSteps && !stopped; step++) {
+      this.toolStep(thread, conversation, step);
+      if (this.wordMs) await sleep(this.wordMs);
     }
     let sent = "";
     this.emit(thread, { type: "events", conversation, events: [{ type: "message_start", message: { role: "assistant", content: [], timestamp: this.now() } }] });

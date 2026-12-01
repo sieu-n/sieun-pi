@@ -55,6 +55,7 @@ import { Rooms, type SpeakAnswer } from "./rooms.ts";
 import { movedNote, movedPosts, readMoved } from "./moved.ts";
 import { applyPrefs, withPrefs } from "./sidebar-prefs.ts";
 import { noSidebarChange, sidebarRows } from "../web/src/lib/api/shared/sidebar-rows.ts";
+import type { ItemsDelta } from "../web/src/lib/api/shared/item-delta.ts";
 import { rowTimes } from "../web/src/lib/api/shared/row-times.ts";
 import { parseLayout } from "../web/src/lib/api/shared/sidebar-layout.ts";
 import { answerTag } from "../web/src/lib/api/shared/answer-tag.ts";
@@ -138,6 +139,11 @@ type Client = {
   times: boolean;
   /** Its hello went, so it holds the sidebar every page holds (`App.sidebarNow`). */
   greeted?: true;
+  /**
+   * The socket asked for a change of a thread's live items as what changed (`/api/live?items=delta`). A page loaded before 12-01 reads
+   * only whole items.
+   */
+  deltas?: true;
 };
 
 /**
@@ -352,8 +358,8 @@ export class App {
       },
       conversations: changed => this.conversationsChanged(changed),
       times: moved => this.rowsMoved(moved),
-      items: (conversation, items) => {
-        this.toWatchers(conversation, { type: "items", conversation, items });
+      items: (conversation, items, change) => {
+        if (change) this.itemsChanged(conversation, items, change);
         this.outbox.reconcile(conversation, items);
         // A watched DM watches the thread its feed reads too, so a new speaking call posts without waiting for the next thread list read.
         const comm = this.agents.ofComm(conversation);
@@ -2126,6 +2132,7 @@ export class App {
   private connect(socket: WebSocket, req?: IncomingMessage): void {
     const held = new URL(req?.url ?? "/", "http://x").searchParams;
     const client: Client = { socket, watching: new Map(), req, boards: parseBoardsParam(held.get("boards")), rows: held.get("sidebar") === "rows", times: held.get("times") === "ids" };
+    if (held.get("items") === "delta") client.deltas = true;
     this.clients.add(client);
     // The counts as the socket joins: it gets every event sent from here on.
     const events: EventsSent = { boot: this.sent.boot, last: { ...this.sent.last } };
@@ -2211,12 +2218,22 @@ export class App {
         if (page.items.length) this.send1(client, { type: "items", conversation: command.conversation, items: page.items });
       }
       client.watching.set(command.conversation, [command.conversation]);
-      const live = await this.threads.watch(command.conversation);
-      this.outbox.reconcile(command.conversation, live.items);
-      const items: Item[] = [...live.items, ...this.outbox.items(command.conversation)];
-      if (items.length) this.send1(client, { type: "items", conversation: command.conversation, items });
-      this.send1(client, { type: "status", conversation: command.conversation, status: live.status });
+      const { status } = await this.threads.watch(command.conversation);
+      // The list is read at the send, with no wait between, so every change numbered after it reaches this socket after it.
+      const live = this.threads.liveItems(command.conversation);
+      if (live) {
+        this.outbox.reconcile(command.conversation, live.items);
+        const items: Item[] = [...live.items, ...this.outbox.items(command.conversation)];
+        // A socket that reads changes needs the list's number to follow them, an empty list's too.
+        if (items.length || client.deltas) this.send1(client, { type: "items", conversation: command.conversation, items, rev: live.rev });
+      }
+      this.send1(client, { type: "status", conversation: command.conversation, status });
       this.send1(client, { type: "queue", conversation: command.conversation, place: this.queues.place(command.conversation) });
+    } else if (command.type === "items") {
+      // The page holds no list the last change follows, so it gets the list whole. A conversation it watches through a room has none.
+      if (!client.watching.get(command.conversation)?.includes(command.conversation)) return;
+      const live = this.threads.liveItems(command.conversation);
+      if (live) this.send1(client, { type: "items", conversation: command.conversation, items: live.items, rev: live.rev });
     } else if (command.type === "unwatch") {
       const targets = client.watching.get(command.conversation);
       if (!targets) return;
@@ -2291,6 +2308,22 @@ export class App {
     this.counted(event.type);
     const json = JSON.stringify(event);
     for (const client of this.clients) if (client.watching.has(conversation) && client.socket.readyState === WebSocket.OPEN) client.socket.send(json);
+  }
+
+  /**
+   * A thread's live items changed (`Threads.liveList`): what changed to each watching socket that asked for changes, and the whole list
+   * to any other. Both count as `items`, the event a page's reads are compared with (shared/event-marks.ts).
+   */
+  private itemsChanged(conversation: ConversationId, items: Item[], change: ItemsDelta): void {
+    this.counted("items");
+    let delta: string | undefined;
+    let whole: string | undefined;
+    for (const client of this.clients) {
+      if (!client.watching.has(conversation) || client.socket.readyState !== WebSocket.OPEN) continue;
+      client.socket.send(client.deltas
+        ? (delta ??= JSON.stringify({ type: "items_delta", conversation, ...change } satisfies LiveEvent))
+        : (whole ??= JSON.stringify({ type: "items", conversation, items, rev: change.rev } satisfies LiveEvent)));
+    }
   }
 }
 

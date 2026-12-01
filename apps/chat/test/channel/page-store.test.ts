@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { KeptPage } from "../../web/src/lib/api/page-db.ts";
-import { foldPatches, pageWrite, PageStore, patchCache } from "../../web/src/lib/api/page-store.ts";
+import { foldPatches, keyOfPatch, pageWrite, PageStore, patchCache } from "../../web/src/lib/api/page-store.ts";
 
 type Item = { id: string; text: string };
 type Page = { items: Item[]; older?: string; header: { name: string; members: string[] } };
@@ -124,6 +124,98 @@ test("an item that changes 300 times writes its own bytes each time, and the pag
   assert.deepEqual(reloaded(db), shown);
 });
 
+/** A running turn as a timeline holds it: one item whose steps, text and counters grow with each step. */
+type Turn = { id: string; kind: "turn"; live: boolean; text: string; steps: { kind: string; text: string; status?: string }[]; usage: { output: number } };
+type TurnPage = { items: (Item | Turn)[]; header: { name: string } };
+const turnStore = (db: ReturnType<typeof fakeDb>) => new PageStore<TurnPage>(NAME, db, () => `g${(gens += 1)}`);
+const turnReloaded = (db: ReturnType<typeof fakeDb>) => turnStore(db).restore(db.all()).find(kept => kept.key === "job")?.value;
+/** The turn after one more step: a thought, a tool call that runs, and the call before it now done. */
+const stepped = (turn: Turn, step: number): Turn => ({
+  ...turn, text: `${turn.text}${turn.text ? "\n\n" : ""}Sent line ${step}.`, usage: { output: turn.usage.output + 60 },
+  steps: [
+    ...turn.steps.map((one, at) => (at === turn.steps.length - 1 && one.status === "running" ? { ...one, status: "done" } : one)),
+    { kind: "thinking", text: `Step ${step}: the relay log names the box that dropped the link, so the next read is the durable inbox of that box. `.repeat(2) },
+    { kind: "tool", text: `rg -n "relay ${step}" packages/pi-host/src/durable --glob "*.ts"`, status: "running" },
+  ],
+});
+const patchPuts = (db: ReturnType<typeof fakeDb>, from: number) => db.log.slice(from).filter(entry => entry.op === "put" && entry.cache === PATCHES);
+
+test("a turn that grows by 200 steps writes each step once and the turn whole a few times, under 4 times its bytes, and every reload shows it whole", () => {
+  const db = fakeDb();
+  const pages = turnStore(db);
+  let turn: Turn = { id: "t2", kind: "turn", live: true, text: "", steps: [], usage: { output: 0 } };
+  let shown: TurnPage = { items: [item("e1"), item("e2"), turn], header: { name: "a job" } };
+  pages.save("job", shown);
+  const from = db.log.length;
+  let wholeEachStep = 0;
+  let most = 0;
+  for (let step = 1; step <= 200; step++) {
+    turn = stepped(turn, step);
+    shown = { ...shown, items: [...shown.items.slice(0, -1), turn] };
+    pages.save("job", shown);
+    wholeEachStep += JSON.stringify(turn).length;
+    most = Math.max(most, db.keys(PATCHES).length);
+    if (step % 20 === 0 || step < 5) assert.deepEqual(turnReloaded(db), shown, `a reload after step ${step}`);
+  }
+  turn = { ...turn, live: false, steps: turn.steps.map(one => (one.status === "running" ? { ...one, status: "done" } : one)) };
+  shown = { ...shown, items: [...shown.items.slice(0, -1), turn] };
+  pages.save("job", shown);
+  assert.deepEqual(turnReloaded(db), shown, "a reload after the turn's end");
+  const wrote = db.since(from);
+  const size = JSON.stringify(turn).length;
+  const wholes = patchPuts(db, from).filter(entry => entry.key === "job\u0000t2").length;
+  const summary = `a turn that grew to ${size} bytes in 200 steps wrote ${wrote.bytes} bytes in ${wrote.puts} puts, ${wholes} of them the turn whole, with at most ${most} records at once; the turn whole at each step would be ${wholeEachStep}`;
+  console.log(`page store: ${summary}`);
+  assert.deepEqual(wrote.caches, [PATCHES], "the page is never written whole for a turn that grows");
+  assert.ok(wrote.bytes < size * 4, summary);
+  assert.ok(wholes <= 12, summary);
+  // A load reads every record, so the changes kept are those since the turn was last written whole: at most half its steps here.
+  assert.ok(most <= 102, summary);
+  // The store a load made goes on with changes, and dropping the page drops every record of it.
+  const after = turnStore(db);
+  const [kept] = after.restore(db.all());
+  const mark = db.log.length;
+  after.save("job", kept!.value);
+  assert.equal(db.since(mark).puts, 0);
+  const more = { ...kept!.value, items: [...kept!.value.items.slice(0, -1), stepped(kept!.value.items.at(-1) as Turn, 201)] };
+  after.save("job", more);
+  assert.ok(db.since(mark).bytes < 1_000, `one more step after a reload wrote ${db.since(mark).bytes} bytes`);
+  assert.deepEqual(turnReloaded(db), more);
+  after.forget("job");
+  assert.deepEqual(db.keys(PATCHES), []);
+});
+
+test("a change record that never reached the disk leaves the turn as it was before it, never with a step missing in the middle, and the next save writes the page whole", () => {
+  const db = fakeDb();
+  const pages = turnStore(db);
+  let turn: Turn = { id: "t2", kind: "turn", live: true, text: "", steps: [], usage: { output: 0 } };
+  let shown: TurnPage = { items: [item("e1"), item("e2"), turn], header: { name: "a job" } };
+  pages.save("job", shown);
+  const versions: Turn[] = [];
+  const changes = (): string[] => db.keys(PATCHES).filter(key => key.startsWith("job\u0000t2\u0000"));
+  // Steps until the turn's newest three records are changes; it is written whole in between.
+  for (let step = 1; changes().length < 3; step++) {
+    assert.ok(step < 100, "a turn that grows gets change records");
+    turn = stepped(turn, step);
+    versions.push(turn);
+    shown = { ...shown, items: [...shown.items.slice(0, -1), turn] };
+    pages.save("job", shown);
+  }
+  const bySeq = changes().sort((a, b) => Number(a.split("\u0000")[2]) - Number(b.split("\u0000")[2]));
+  // The record before the last two is lost.
+  db.drop(PATCHES, bySeq.at(-3)!);
+  const back = turnReloaded(db)!;
+  const got = back.items.at(-1) as Turn;
+  assert.deepEqual(got, versions.at(-4), "the turn as it was before the lost change");
+  const after = turnStore(db);
+  const [kept] = after.restore(db.all());
+  const mark = db.log.length;
+  after.save("job", shown);
+  assert.deepEqual(db.since(mark).caches, [NAME]);
+  assert.deepEqual(turnReloaded(db), shown);
+  assert.equal(kept!.key, "job");
+});
+
 test("a header that changes with each post writes the header and the post, and the page whole only once half its items have a patch", () => {
   const db = fakeDb();
   const pages = store(db);
@@ -230,7 +322,7 @@ test("pageWrite and foldPatches change neither the page nor what they were given
   assert.equal(patches?.kind, "patches");
   assert.equal(whole!.written.order.length, 10, "the first write's state stays as it was");
   const records: KeptPage[] = [{ cache: NAME, key: "room", at: 1, value: whole!.kind === "whole" ? whole!.value : undefined }];
-  const patchRecords: KeptPage[] = patches!.kind === "patches" ? patches!.patches.map((patch, at) => ({ cache: PATCHES, key: `room\u0000${"item" in patch ? patch.item.id : ""}`, at: 2 + at, value: patch })) : [];
+  const patchRecords: KeptPage[] = patches!.kind === "patches" ? patches!.patches.map((patch, at) => ({ cache: PATCHES, key: keyOfPatch(patch), at: 2 + at, value: patch })) : [];
   const folded = foldPatches<Page>(records, patchRecords);
   assert.deepEqual(folded.pages.map(kept => kept.value), [next]);
   assert.deepEqual(folded.stale, []);

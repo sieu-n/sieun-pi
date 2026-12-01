@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
-import type { LiveEvent } from "../../web/src/lib/api/types.ts";
+import type { LiveCommand, LiveEvent } from "../../web/src/lib/api/types.ts";
 import { App } from "../../server/app.ts";
 import { fixtureFolders, readConfig, type WikiEngineConfig } from "../../server/config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
@@ -37,6 +37,8 @@ export interface LiveClient {
   events: LiveEvent[];
   /** `after` names the newest post the page holds, as a page that comes back names it. */
   watch(conversation: string, after?: string): void;
+  /** Sends any command, as a page's socket does. */
+  send(command: LiveCommand): void;
   waitFor<E extends LiveEvent>(match: (event: LiveEvent) => event is E, timeoutMs?: number): Promise<E>;
   waitFor(match: (event: LiveEvent) => boolean, timeoutMs?: number): Promise<LiveEvent>;
   close(): void;
@@ -120,6 +122,7 @@ function client(base: string, sockets: WebSocket[]) {
       return {
         events,
         watch: (conversation: string, after?: string) => socket.send(JSON.stringify({ type: "watch", conversation, ...(after ? { after } : {}) })),
+        send: (command: LiveCommand) => socket.send(JSON.stringify(command)),
         waitFor: (match: (event: LiveEvent) => boolean, timeoutMs = 20_000) => {
           const seen = events.find(match);
           if (seen) return Promise.resolve(seen);

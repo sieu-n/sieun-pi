@@ -11,6 +11,7 @@
  */
 import { ApiError, RIDE_OUT_MS, retryNow } from "./client.ts";
 import { holdsEvents, type EventsSent } from "./shared/event-marks.ts";
+import { LiveItems } from "./shared/item-delta.ts";
 import type { ConversationId, LiveCommand, LiveEvent } from "./types.ts";
 
 /**
@@ -126,6 +127,8 @@ class Live {
   private closedByServer = false;
   /** What the page holds of the hello's lists, sent with each try so the hello carries only what changed (shared/hello-buckets.ts). */
   private held: () => Record<string, string> = () => ({});
+  /** The live items of each watched thread as the socket brought them, which an `items_delta` changes (shared/item-delta.ts). */
+  private readonly liveItems = new LiveItems(conversation => this.send({ type: "items", conversation }));
   /** The reads on their way over the open socket, by id. */
   private reads = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   private readId = 0;
@@ -174,6 +177,8 @@ class Live {
     const url = new URL("/api/live", location.href);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     for (const [name, value] of Object.entries(this.held())) url.searchParams.set(name, value);
+    // This build reads a change of a thread's live items as what changed (`items_delta`); a socket that does not ask gets each list whole.
+    url.searchParams.set("items", "delta");
     // This build reads a sidebar change as its rows (`sidebar_rows`, stores.svelte.ts); a socket that does not ask gets each one whole.
     url.searchParams.set("sidebar", "rows");
     // And rows whose time alone moved as their ids under the new time (`times`, shared/row-times.ts).
@@ -206,6 +211,8 @@ class Live {
       this.offline = undefined;
       this.downSince = undefined;
       this.connected = true;
+      // Each watch answers its list whole on the new socket, and the lists of the last one may have missed a change.
+      this.liveItems.clear();
       for (const [conversation, watch] of this.watches) this.send({ type: "watch", conversation, ...(watch.after() ? { after: watch.after()! } : {}) });
       retryNow();
       for (const opener of this.openers) opener();
@@ -222,6 +229,13 @@ class Live {
       if (event.type === "hello") {
         this.greeted = true;
         this.eventsSent = event.events;
+      }
+      if (event.type === "items" && event.rev !== undefined) this.liveItems.whole(event.conversation, event.rev, event.items);
+      else if (event.type === "items_delta") {
+        // The stores read the changed items whole, as an `items` event; each step the change left alone is the object they hold.
+        const items = this.liveItems.changed(event.conversation, event);
+        if (!items?.length) return;
+        event = { type: "items", conversation: event.conversation, items };
       }
       for (const listener of this.listeners) listener(event);
     };
@@ -349,6 +363,7 @@ class Live {
       watch.count -= 1;
       if (watch.count > 0) return;
       this.watches.delete(conversation);
+      this.liveItems.forget(conversation);
       this.send({ type: "unwatch", conversation });
     };
   }
