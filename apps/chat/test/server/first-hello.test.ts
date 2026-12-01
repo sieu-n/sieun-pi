@@ -9,6 +9,7 @@ import { after, before, test } from "node:test";
 import type { LiveEvent } from "../../web/src/lib/api/types.ts";
 import { untimed } from "../../web/src/lib/api/shared/hello-buckets.ts";
 import { FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
+import { firstCut, helloLists, type HelloBase } from "../../server/hello-lists.ts";
 import { start, type LiveClient, type Running } from "./helpers.ts";
 
 type Row = { id: string; status: string; kind?: string; thread?: string };
@@ -59,4 +60,20 @@ test("a page that names the digests it holds gets no first cut", async () => {
   const hello = (await live.waitFor(e => e.type === "hello")) as Extract<LiveEvent, { type: "hello" }>;
   assert.equal(hello.rest, undefined);
   live.close();
+});
+
+test("a DM's first cut keeps its agent's jobs of the last three days by each job's own time, not its thread's", () => {
+  const now = 1_800_000_000_000;
+  const thread = "0f1e9997-0000-4000-8000-000000000001";
+  const job = (n: number, updatedAt: number) => ({
+    id: `${thread}:${n}`, kind: "job", name: `job ${n}`, status: "idle", thread, conversation: n, archived: false, createdAt: updatedAt, updatedAt, preview: "", rooms: [],
+    agent: { id: "ag_one", name: "one" },
+  });
+  // The thread moved a minute ago, with its newest job; the older job ended four days ago.
+  const jobs = [job(2, now - 60_000), job(3, now - 4 * 86_400_000)];
+  const kept: { base?: HelloBase } = {};
+  const lists = helloLists(new URLSearchParams(), { jobs: jobs as never, conversations: [] }, kept);
+  const cut = firstCut(lists, kept.base!, ["dm_one"], now);
+  assert.deepEqual(cut.jobs.map(json => (JSON.parse(json) as { id: string }).id), [`${thread}:2`]);
+  assert.deepEqual(firstCut(lists, kept.base!, [], now).jobs, []);
 });

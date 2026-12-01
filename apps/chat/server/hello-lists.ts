@@ -163,10 +163,11 @@ export function firstCut(lists: HelloLists, base: HelloBase, open: readonly stri
     return list.json.filter((_, at) => {
       const held = list.items.get(list.ids[at]!);
       if (!held) return true;
-      const row = held.item as Keyed & { status?: unknown; kind?: unknown; agent?: { id?: string } };
+      const row = held.item as Keyed & { status?: unknown; kind?: unknown; agent?: { id?: string }; updatedAt?: number };
       if (threads.has(held.thread) || !atRest(row.status)) return true;
       if (name === "conversations" && row.kind !== "job") return true;
-      return !!row.agent?.id && agents.has(row.agent.id) && now - (base.times[held.thread] ?? 0) < OPEN_AGENT_JOBS_MS;
+      // A job's own time: its thread's is the agent's work thread's, which moves with every job of that agent.
+      return !!row.agent?.id && agents.has(row.agent.id) && now - (row.updatedAt ?? 0) < OPEN_AGENT_JOBS_MS;
     });
   };
   return { jobs: keep("jobs"), conversations: keep("conversations"), times: lists.times };
