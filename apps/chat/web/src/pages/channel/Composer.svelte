@@ -598,9 +598,11 @@
   /* A thumb needs 44 x 44 px targets (WCAG 2.5.5). IconButton sets its size inline, so these win with !important. The formatting bar
      no longer fits a phone's width at that size and scrolls sideways. */
   @media (pointer: coarse) {
+    /* 6 px sides and bottom, as with a mouse: the 44 px Send circle in the corner then clears the 25 px rounded border by 6 px at its
+       edges and about 7.7 px across the curve. At 2 px it sat on the border. */
     .composer {
       gap: 4px;
-      padding: 4px 2px 2px;
+      padding: 4px 6px 6px;
     }
     /* iOS Safari zooms the page into a focused field whose text is under 16 px. */
     .input {

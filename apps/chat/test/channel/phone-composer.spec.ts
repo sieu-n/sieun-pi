@@ -87,6 +87,44 @@ async function sixPhotosInOneRow(page: Page): Promise<void> {
   await expect(thumbs).toHaveCount(5);
 }
 
+/**
+ * How far the Send circle keeps from the inside of the composer's border: the gap to the right and bottom edges, and the smallest gap to
+ * the rounded corner it sits in, sampled along the curve.
+ */
+async function sendClearance(page: Page): Promise<{ right: number; bottom: number; corner: number }> {
+  await open(page, `#/c/${FRONTEND}`);
+  const composer = conversation(page).getByTestId("composer");
+  const send = composer.getByTestId("send");
+  await expect(send).toBeVisible();
+  return composer.evaluate((box, button) => {
+    const outer = box.getBoundingClientRect();
+    const style = getComputedStyle(box);
+    const border = parseFloat(style.borderRightWidth);
+    const curve = parseFloat(style.borderBottomRightRadius) - border;
+    const circle = button.getBoundingClientRect();
+    const r = circle.width / 2;
+    const right = outer.right - border - circle.right;
+    const bottom = outer.bottom - parseFloat(style.borderBottomWidth) - circle.bottom;
+    const arc = { x: outer.right - border - curve, y: outer.bottom - border - curve };
+    const centre = { x: circle.right - r, y: circle.bottom - r };
+    let corner = Infinity;
+    for (let step = 0; step <= 90; step++) {
+      const angle = (step * Math.PI) / 180;
+      const x = arc.x + curve * Math.cos(angle);
+      const y = arc.y + curve * Math.sin(angle);
+      corner = Math.min(corner, Math.hypot(x - centre.x, y - centre.y) - r);
+    }
+    return { right, bottom, corner };
+  }, await send.elementHandle());
+}
+
+async function sendClearsCorner(page: Page): Promise<void> {
+  const gap = await sendClearance(page);
+  expect(gap.right, "Send to the right edge").toBeGreaterThanOrEqual(5);
+  expect(gap.bottom, "Send to the bottom edge").toBeGreaterThanOrEqual(5);
+  expect(gap.corner, "Send to the rounded corner").toBeGreaterThanOrEqual(5);
+}
+
 async function staysAboveKeyboard(page: Page, pan: number): Promise<void> {
   await open(page, `#/c/${FRONTEND}`);
   const box = conversation(page);
@@ -130,6 +168,10 @@ test.describe("on a phone", () => {
     expect(await composerInput(conversation(page)).evaluate((el) => getComputedStyle(el).fontSize)).toBe("16px");
   });
 
+  test("the 44 px Send circle sits inside the rounded border with a gap on every side", async ({ page }) => {
+    await sendClearsCorner(page);
+  });
+
   test("the attachments and Send stay above the keyboard", async ({ page }) => {
     await staysAboveKeyboard(page, 0);
   });
@@ -165,6 +207,7 @@ test("in WebKit on an iPhone the photo button, the keyboard inset, the Aa button
     await staysAboveKeyboard(await context.newPage(), 0);
     await formatBarBehindToggle(await context.newPage());
     await sixPhotosInOneRow(await context.newPage());
+    await sendClearsCorner(await context.newPage());
     const page = await context.newPage();
     await open(page, `#/c/${FRONTEND}`);
     expect(await composerInput(conversation(page)).evaluate((el) => getComputedStyle(el).fontSize)).toBe("16px");
