@@ -1,21 +1,38 @@
-import { expect, test, type Page } from "@playwright/test";
-import { archiveAgent, card, listAgents, newAgentButton, openAgents, uniqueName } from "./helpers.ts";
+import { expect, test as base, type Page } from "@playwright/test";
+import { agentPage, archiveAgent, card, listAgents, newAgentButton, openAgents, uniqueName } from "./helpers.ts";
+
+/**
+ * A fixture archives the agents a test made, which the test names in `made` as it learns their ids. A `finally` in the test body ran only
+ * after a test timeout had closed the request context, and its error replaced the test's own: on 12-01 the first test's 30 s timeout
+ * showed only "apiRequestContext.patch: Target page, context or browser has been closed" (~/work/p445-agents-reds/runs/last-10.log).
+ */
+const test = base.extend<{ made: string[] }>({
+  made: async ({ request }, use) => {
+    const ids: string[] = [];
+    await use(ids);
+    for (const id of ids) await archiveAgent(request, id);
+  },
+});
 
 // Chrome drops in-flight dev-server loads with ERR_NETWORK_CHANGED when the box's interfaces change, so one rerun covers that.
 test.describe.configure({ retries: 1 });
 
 interface Projects { projects: { path: string; name: string }[]; default: string | null; home: string }
+type Json = Record<string, unknown>;
 
 const panel = (page: Page) => page.getByTestId("agent-config");
 const project = (page: Page) => panel(page).locator('[data-fact="cwd"]');
+const projectsRead = (page: Page) => page.waitForResponse((answer) => new URL(answer.url()).pathname === "/api/projects" && answer.ok());
 
-test("a new agent runs in the project picked in the dialog, and its panel moves it to another one", async ({ page, request }) => {
-  const list = (await (await request.get("/api/projects")).json()) as Projects;
+test("a new agent runs in the project picked in the dialog, and its panel moves it to another one", async ({ page, request, made }) => {
+  await openAgents(page);
+  // The folder the dialog starts on is checked against the list the dialog itself read: the default is the folder most agents run in
+  // (server/projects.ts), which other specs' agents can change after a list read before the load.
+  const read = projectsRead(page);
+  await newAgentButton(page).click();
+  const list = (await (await read).json()) as Projects;
   test.skip(list.projects.length < 2, "needs two project folders on this server");
   const [first, second] = list.projects as [Projects["projects"][0], Projects["projects"][0]];
-
-  await openAgents(page);
-  await newAgentButton(page).click();
   const dialog = page.getByRole("dialog", { name: "Create agent" });
   const picker = dialog.getByRole("combobox", { name: "Project folder" });
   await expect(picker).toHaveValue(list.default!);
@@ -26,34 +43,89 @@ test("a new agent runs in the project picked in the dialog, and its panel moves 
   await expect(dialog).toHaveCount(0);
   await expect(page).toHaveURL(/#\/c\/dm_[^/?]+$/);
   const id = `ag_${decodeURIComponent(page.url().split("#/c/")[1]!).slice(3)}`;
+  made.push(id);
 
-  try {
-    await openAgents(page);
-    await card(page, { id }).click({ position: { x: 40, y: 120 } });
-    await expect(project(page)).toHaveAttribute("data-project", "yes");
-    await expect(project(page).locator("code")).toHaveAttribute("title", second.path);
-    await expect(project(page).getByText("No project", { exact: true })).toHaveCount(0);
+  // The agent's page opens by its address. A click at a point of its card can land on another card when the grid sorts under it, and
+  // cards.spec.ts covers the click.
+  await page.goto(`/#/agents/${encodeURIComponent(id)}`);
+  await expect(agentPage(page)).toHaveAttribute("data-agent-id", id);
+  await expect(project(page)).toHaveAttribute("data-project", "yes");
+  await expect(project(page).locator("code")).toHaveAttribute("title", second.path);
+  await expect(project(page).getByText("No project", { exact: true })).toHaveCount(0);
 
-    await project(page).getByRole("button", { name: "Change project folder" }).click();
-    await project(page).getByRole("combobox", { name: "Project folder" }).selectOption(first.path);
-    await project(page).getByRole("button", { name: "Move" }).click();
-    await expect(page.getByText("Its next turn runs in the new folder")).toBeVisible();
-    await expect(project(page).locator("code")).toHaveAttribute("title", first.path);
-    const config = (await (await request.get(`/api/agents/${encodeURIComponent(id)}/config`)).json()) as { runs: { cwd: string; project: boolean } };
-    expect(config.runs).toMatchObject({ cwd: first.path, project: true });
+  await project(page).getByRole("button", { name: "Change project folder" }).click();
+  await project(page).getByRole("combobox", { name: "Project folder" }).selectOption(first.path);
+  await project(page).getByRole("button", { name: "Move" }).click();
+  await expect(page.getByText("Its next turn runs in the new folder")).toBeVisible();
+  await expect(project(page).locator("code")).toHaveAttribute("title", first.path);
+  const config = (await (await request.get(`/api/agents/${encodeURIComponent(id)}/config`)).json()) as { runs: { cwd: string; project: boolean } };
+  expect(config.runs).toMatchObject({ cwd: first.path, project: true });
 
-    await project(page).getByRole("button", { name: "Change project folder" }).click();
-    await project(page).getByRole("combobox", { name: "Project folder" }).selectOption({ label: "Other folder…" });
-    await project(page).getByRole("textbox", { name: "Project folder path" }).fill(list.home);
-    await project(page).getByRole("button", { name: "Move" }).click();
-    await expect(project(page).getByRole("alert")).toContainText("home folder");
-    await expect(project(page).locator("code")).toHaveAttribute("title", first.path);
-  } finally {
-    await archiveAgent(request, id);
-  }
+  await project(page).getByRole("button", { name: "Change project folder" }).click();
+  await project(page).getByRole("combobox", { name: "Project folder" }).selectOption({ label: "Other folder…" });
+  await project(page).getByRole("textbox", { name: "Project folder path" }).fill(list.home);
+  await project(page).getByRole("button", { name: "Move" }).click();
+  await expect(project(page).getByRole("alert")).toContainText("home folder");
+  await expect(project(page).locator("code")).toHaveAttribute("title", first.path);
 });
 
-test("where no agent runs in a listed folder yet, the dialog asks for a pick and makes the agent in the picked folder", async ({ page, request }) => {
+/** Proxies /api/live. Once `drive()` ran, the server's own status and card events are held back, and `send` puts the test's on the socket. */
+async function socketOf(page: Page) {
+  let socket: { send: (message: string) => void } | undefined;
+  let driving = false;
+  const cards = new Map<string, Json>();
+  await page.routeWebSocket(/\/api\/live/, (ws) => {
+    socket = ws;
+    const server = ws.connectToServer();
+    server.onMessage((message) => {
+      const event = JSON.parse(String(message)) as Json;
+      if (event.type === "hello") for (const agent of event.agents as Json[]) cards.set(agent.id as string, agent);
+      if (event.type === "agent") cards.set((event.agent as Json).id as string, event.agent as Json);
+      if (!driving || (event.type !== "status" && event.type !== "agent")) ws.send(message);
+    });
+    ws.onMessage((message) => server.send(message));
+  });
+  return { drive: () => { driving = true; }, card: (id: string) => cards.get(id), send: (event: Json) => socket!.send(JSON.stringify(event)) };
+}
+
+// Until 12-01 the Change form closed at every new card of its agent: at each model call of a busy agent, and when a new agent's comm
+// thread was made, 343 to 1,314 ms after the create in a folder run (prompt.spec.ts). The first test's pick then waited its whole 30 s for
+// a list that was gone, in 1 of 10 folder runs. This test opens the form and sends both changes over the socket.
+test("the Change form of an agent's project folder stays open while the agent's card changes", async ({ page, request, made }) => {
+  const list = (await (await request.get("/api/projects")).json()) as Projects;
+  test.skip(list.projects.length < 2, "needs two project folders on this server");
+  // No test agent: the page's live list, which gives the panel its card, leaves those out.
+  const agent = (await (await request.post("/api/agents", { data: { name: uniqueName("spec move form") } })).json()) as { id: string };
+  made.push(agent.id);
+  const live = await socketOf(page);
+  await page.goto(`/#/agents/${encodeURIComponent(agent.id)}`);
+  const change = project(page).getByRole("button", { name: "Change project folder" });
+  await expect(change).toBeVisible({ timeout: 20_000 });
+  await expect.poll(() => live.card(agent.id)?.id, { message: "the page's socket named the agent" }).toBe(agent.id);
+  const current = await project(page).locator("code").getAttribute("title");
+  const other = list.projects.find((folder) => folder.path !== current)!;
+  live.drive();
+
+  await change.click();
+  const picker = project(page).getByRole("combobox", { name: "Project folder" });
+  await expect(picker).toBeEnabled();
+
+  live.send({ type: "status", conversation: agent.id, status: "working" });
+  await expect(panel(page).locator(".line")).toHaveAttribute("data-status", "working");
+  await expect(picker, "the form is open after a status event").toBeVisible();
+
+  live.send({ type: "agent", agent: { ...live.card(agent.id)!, status: "idle", preview: "its comm thread is made" } });
+  await expect(panel(page).locator(".line")).toHaveAttribute("data-status", "idle");
+  await expect(picker, "the form is open after a new card").toBeVisible();
+
+  await picker.selectOption(other.path);
+  await project(page).getByRole("button", { name: "Move" }).click();
+  await expect(page.getByText("Its next turn runs in the new folder")).toBeVisible();
+  await expect(project(page).locator("code")).toHaveAttribute("title", other.path);
+  await expect(picker).toHaveCount(0);
+});
+
+test("where no agent runs in a listed folder yet, the dialog asks for a pick and makes the agent in the picked folder", async ({ page, request, made }) => {
   const list = (await (await request.get("/api/projects")).json()) as Projects;
   test.skip(list.projects.length < 2, "needs two project folders on this server");
   const second = list.projects[1]!;
@@ -75,12 +147,9 @@ test("where no agent runs in a listed folder yet, the dialog asks for a pick and
   await expect(dialog).toHaveCount(0);
   await expect(page).toHaveURL(/#\/c\/dm_[^/?]+$/);
   const id = `ag_${decodeURIComponent(page.url().split("#/c/")[1]!).slice(3)}`;
-  try {
-    const config = (await (await request.get(`/api/agents/${encodeURIComponent(id)}/config`)).json()) as { runs: { cwd: string } };
-    expect(config.runs.cwd).toBe(second.path);
-  } finally {
-    await archiveAgent(request, id);
-  }
+  made.push(id);
+  const config = (await (await request.get(`/api/agents/${encodeURIComponent(id)}/config`)).json()) as { runs: { cwd: string } };
+  expect(config.runs.cwd).toBe(second.path);
 });
 
 test("an agent in the home folder is flagged as no project in its Brief", async ({ page, request }) => {
