@@ -18,6 +18,7 @@
     "apps/chat/web/src/lib/api",
     "apps/chat/scripts/duties/light.ts",
     "apps/chat/server/usage-store.ts",
+    "apps/chat/server/skill-bloat.ts",
     "apps/wiki/src/lib",
     "apps/wiki/scripts/read-cap.mjs",
     "scripts/git-hooks/no-headless.mjs",
