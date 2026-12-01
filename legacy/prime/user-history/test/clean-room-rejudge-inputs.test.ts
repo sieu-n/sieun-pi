@@ -13,6 +13,20 @@ import { TASK } from "../scripts/clean-room/carried-wait.ts";
 import type { ArchiveManifest, SupplementManifest } from "../scripts/clean-room/run-archive.ts";
 
 const HERE = join(import.meta.dirname, "..");
+
+/**
+ * Lays out a runtime the way a release folder is: legacy/prime/user-history holds the package, components/user-history links to it, and utils
+ * links to the repo's, so clean-room.ts's first import of ../../../../../utils/http1-fetch/http1-fetch.mjs resolves as it does in a release.
+ * Returns the components/user-history path.
+ */
+function runtimeLayout(code: string): string {
+  const real = join(code, "legacy", "prime", "user-history");
+  mkdirSync(real, { recursive: true });
+  mkdirSync(join(code, "components"));
+  symlinkSync("../legacy/prime/user-history", join(code, "components", "user-history"));
+  symlinkSync(join(HERE, "../../../utils"), join(code, "utils"));
+  return join(code, "components", "user-history");
+}
 const run$ = promisify(execFile);
 const CHAT = "01a16e1d-6592-73c6-9a96-81184bf35e5a";
 const JOB = "01a16e8a-0000-7000-8000-000000000002";
@@ -256,7 +270,7 @@ test("rejudge maps every absolute path in run.json into the sealed copy, so a ju
     const state = JSON.parse(readFileSync(join(fx.run, "run.json"), "utf8")) as Record<string, unknown>;
     writeFileSync(join(fx.run, "run.json"), JSON.stringify({ ...state, sandbox: outside, board: join(fx.data, "boards", "seed.json") }));
     const file = await archive(fx);
-    const code = join(fx.root, "code", "components", "user-history");
+    const code = runtimeLayout(join(fx.root, "code"));
     cpSync(join(HERE, "scripts/clean-room"), join(code, "scripts/clean-room"), { recursive: true });
     for (const part of ["src", "node_modules", "package.json", "tsconfig.json"]) symlinkSync(join(HERE, part), join(code, part));
     const judgeFile = join(code, "scripts/clean-room/carried-wait.ts");

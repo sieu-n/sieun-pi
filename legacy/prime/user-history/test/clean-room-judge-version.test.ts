@@ -17,10 +17,24 @@ const OLD_JUDGE = `\n  return { verdict: "pass", text: "# old judge: pass\\n" };
 const NEW_JUDGE = `\n  return { verdict: "fail", text: \`# Clean-room run \${run.split("/").at(-1)}: fail\\n\\nnew judge read \${files(join(run, "agents")).length} agents snapshots ` +
   "and ${readSession(state.chat.id, [state.chat.id]).length} chat events, window end ${new Date(now).toISOString()}\\n` };";
 
+/**
+ * Lays out a runtime the way a release folder is: legacy/prime/user-history holds the package, components/user-history links to it, and utils
+ * links to the repo's, so clean-room.ts's first import of ../../../../../utils/http1-fetch/http1-fetch.mjs resolves as it does in a release.
+ * Returns the components/user-history path.
+ */
+function runtimeLayout(code: string): string {
+  const real = join(code, "legacy", "prime", "user-history");
+  mkdirSync(real, { recursive: true });
+  mkdirSync(join(code, "components"));
+  symlinkSync("../legacy/prime/user-history", join(code, "components", "user-history"));
+  symlinkSync(join(HERE, "../../../utils"), join(code, "utils"));
+  return join(code, "components", "user-history");
+}
+
 /** A copy of this package's clean-room scripts, with links to the rest, that a test can change while a collect of it runs. */
 /** The body goes first in carried-wait.ts's judge, so it returns before the real judge runs. */
 function codeCopy(root: string): { dir: string; judge(body: string): void } {
-  const dir = join(root, "code", "components", "user-history");
+  const dir = runtimeLayout(join(root, "code"));
   cpSync(join(HERE, "scripts/clean-room"), join(dir, "scripts/clean-room"), { recursive: true });
   for (const part of ["src", "node_modules", "package.json", "tsconfig.json"]) symlinkSync(join(HERE, part), join(dir, part));
   const file = join(dir, "scripts/clean-room/carried-wait.ts");
