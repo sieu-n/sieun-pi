@@ -492,14 +492,18 @@ class Global {
 
   /** The list events taken so far, which tells a frame whether one came since the frame before it. */
   private arrived = 0;
+  /** Whether an event that waits for no quiet frame came since the last build (`settleSoon`). */
+  private prompt = false;
 
   /**
    * Builds the lists at the first frame with no list event since the frame before it, so a single event shows at the next frame and a
    * burst is built once it is through. When the events keep coming, it builds `LIST_BUILD_GAP_MS` after the burst's first event. A page
-   * that draws no frames, hidden or behind another window, builds on that timer alone.
+   * that draws no frames, hidden or behind another window, builds on that timer alone. A `prompt` event, a row's status, waits for no
+   * quiet frame: the lists are built at the next frame, the one that would have shown it when a status built them at once.
    */
-  private settleSoon(): void {
+  private settleSoon(prompt = false): void {
     this.arrived += 1;
+    if (prompt) this.prompt = true;
     if (this.settling) return;
     this.settling = true;
     let frame = 0;
@@ -507,10 +511,11 @@ class Global {
       cancelAnimationFrame(frame);
       clearTimeout(timer);
       this.settling = false;
+      this.prompt = false;
       this.settle();
     };
     const atQuietFrame = (seen: number) => {
-      frame = requestAnimationFrame(() => (this.arrived === seen ? build() : atQuietFrame(this.arrived)));
+      frame = requestAnimationFrame(() => (this.prompt || this.arrived === seen ? build() : atQuietFrame(this.arrived)));
     };
     atQuietFrame(this.arrived);
     const timer = setTimeout(build, LIST_BUILD_GAP_MS);
@@ -725,10 +730,25 @@ class Global {
           this.sinceHello?.touched.add(id);
           // A split agent's DM status counts its comm thread too, so only its work thread's own status moves the agent's.
           const agent = this.agents.find(a => a.id === id || a.thread === id || (a.room === id && !a.comm?.length));
-          // A status that changes a row, or an agent's, which reads its jobs, goes onto the lists as the events before it left them.
-          const moves = (row: { status: RunStatus } | undefined) => row !== undefined && row.status !== status;
-          if (agent || moves(this.jobBurst.row(id, this.jobsById)) || moves(this.conversationBurst.row(id, this.conversationsById))) this.settle();
-          this.agents = withStatus(this.agents, agent, agent ? agentStatusAfter(status, agent.id, this.jobs) : status);
+          if (!agent) {
+            // A row's status goes onto the lists at the next frame, with the rows the events around it changed (`settleSoon`), and
+            // `settle` then reads the live jobs ahead. Until 12-02 it built both lists at once and copied each of them once more to put
+            // the status in: 31.6 whole-list copies a minute on a page of live :5184 that nobody touched, at 5,566 jobs and 7,880
+            // conversations (~/work/p466-mac-memory/webkit, run p466wk-push). The thread he watches reads its status from the event
+            // itself (`Timeline`), and what reads the lists outside a draw builds them first (`now`, `heldNow`).
+            // test/channel/status-burst.spec.ts counts the lists made and times the status to the screen.
+            const job = this.jobBurst.row(id, this.jobsById);
+            const conversation = this.conversationBurst.row(id, this.conversationsById);
+            const moved = (job !== undefined && job.status !== status) || (conversation !== undefined && conversation.status !== status);
+            if (job && job.status !== status) this.jobBurst.put({ ...job, status }, this.jobsById);
+            if (conversation && conversation.status !== status) this.conversationBurst.put({ ...conversation, status }, this.conversationsById);
+            if (moved) this.settleSoon(true);
+            boardsAhead(this.agents);
+            break;
+          }
+          // An agent's status reads its jobs at once, so it goes onto the lists as the events before it left them.
+          this.settle();
+          this.agents = withStatus(this.agents, agent, agentStatusAfter(status, agent.id, this.jobs));
           const job = this.jobsById.get(id);
           if (job && job.status !== status) this.jobList.swap(job, { ...job, status });
           const conversation = this.conversationsById.get(id);
