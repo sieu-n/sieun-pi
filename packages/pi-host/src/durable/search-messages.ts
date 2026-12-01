@@ -23,7 +23,7 @@ export const SEARCH_MESSAGES_DESCRIPTION =
   "that kind of room, its posts and the replies in their threads, and place threads for only the replies, such as an answer given under " +
   "a post. Use in when you know the one room or job, from when you know who wrote it, and after or " +
   "before for dates. With in, query \"*\" lists every post of that room. The total is the exact count for the filters. Each hit says where it sits, such as reply in thread p85 or tool output " +
-  "bash in job <name>, and ends with its id and link; a post's id works in set_emoji, edit_message and save_message. To read more of a " +
+  "bash in job <name>, and ends with its id and link. To read more of a " +
   "hit, such as a tool's whole output, search again narrowly with full: true. For a Prime chat on :5182 or thinking, use search_history.";
 
 /** The places `GET /api/search` takes as `place` (apps/chat/server/search.ts SEARCH_PLACES, contract ~/work/p474-search-filters/contract.md). */
