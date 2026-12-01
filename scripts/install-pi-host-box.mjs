@@ -328,7 +328,8 @@ function delayedRestart(platform, sha7, unitFile, delaySec = 5) {
   }
   run("systemctl", ["--user", "daemon-reload"], "/");
   run("systemctl", ["--user", "enable", UNIT], "/");
-  run("systemd-run", ["--user", `--unit=pi-host-restart-${sha7}-${Date.now()}`, "--collect", `--on-active=${delaySec}`, "systemctl", "--user", "restart", UNIT], "/");
+  // Without the tag of the job that runs the install (pi-host owner-tag.ts LC_PRIME_JOB): the restart must happen also when that job ends first.
+  run("env", ["-u", "LC_PRIME_JOB", "systemd-run", "--user", `--unit=pi-host-restart-${sha7}-${Date.now()}`, "--collect", `--on-active=${delaySec}`, "systemctl", "--user", "restart", UNIT], "/");
   return `systemctl --user restart ${UNIT} in ${delaySec} s`;
 }
 

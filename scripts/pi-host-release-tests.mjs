@@ -82,7 +82,8 @@ export function startTestsAfter(repo, release, before, platform = process.platfo
   const unit = `pi-host-tests-${basename(release).replace(/^release-/, "")}-${Date.now()}`;
   const log = join(release, "test-reds.log");
   const command = `exec ${JSON.stringify(process.execPath)} scripts/pi-host-release-tests.mjs --release ${JSON.stringify(release)} --before ${JSON.stringify(before)} --repo ${JSON.stringify(repo)} > ${JSON.stringify(log)} 2>&1`;
-  const started = spawnSync("systemd-run", ["--user", `--unit=${unit}`, "--collect", `--working-directory=${release}`, "-E", `PATH=${process.env.PATH}`, "-E", `HOME=${homedir()}`, "sh", "-c", command],
+  // The unit is the release's, so it drops the tag of the job that ran the install (pi-host owner-tag.ts LC_PRIME_JOB), whose end would stop it.
+  const started = spawnSync("env", ["-u", "LC_PRIME_JOB", "systemd-run", "--user", `--unit=${unit}`, "--collect", `--working-directory=${release}`, "-E", `PATH=${process.env.PATH}`, "-E", `HOME=${homedir()}`, "sh", "-c", command],
     { encoding: "utf8" });
   if (started.status !== 0) { process.stderr.write(`pi-host tests did not start: ${(started.stderr || started.error?.message || "").trim()}\n`); return null; }
   return { unit: `${unit}.service`, log, reds: join(release, "test-reds.json") };
