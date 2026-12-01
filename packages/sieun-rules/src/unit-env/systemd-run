@@ -54,5 +54,9 @@ if [ -n "${RLM_SESSION_DIR:-}" ]; then
 fi
 # LC_PRIME_SESSION (<session id>@<host>, set by kernel-own.py) names the session that started the unit, also for a Mac job's unit started over
 # ssh, where ~/.bashrc puts this folder first on PATH. The d2 orphan reaper stops a unit once that session ended (user-history orphan-reaper.ts).
+# LC_PRIME_JOB names the pi-host job that started the unit and UNIT_OUTLIVES_JOB=<why> marks a unit that runs on after its job finished
+# (pi-host unit-tag/systemd-run, which says the same): in a pi-host kernel this shim is first on PATH, and the two shims never both run.
+[ -n "${UNIT_OUTLIVES_JOB:-}" ] && set -- -E UNIT_OUTLIVES_JOB "$@"
+[ -n "${LC_PRIME_JOB:-}" ] && set -- -E LC_PRIME_JOB "$@"
 [ -n "${LC_PRIME_SESSION:-}" ] && set -- -E LC_PRIME_SESSION "$@"
 exec "$real" "$@"

@@ -1,0 +1,46 @@
+#!/bin/sh
+# sieun-pi docker shim. Each shim skips every docker on PATH with this line, so two shims never exec each other.
+# A container's processes run under containerd-shim with none of the thread's tags in their env, so nothing tied a container to the pi-host
+# job that started it. On 11-30 the rig container p224-rig, which a duty job of agent factory started with `docker run` from its bash tool,
+# had run 26 h with no connection and carried no owner label, since only a kernel has sieun-rules' docker shim (unit-env/docker) on PATH.
+# pi-host puts this folder first on the PATH of each kernel and each bash tool call (owner-tag.ts), and this file adds three labels to each
+# `docker run` and `docker create`: ai.virev.owner=<LC_PRIME_SESSION>, ai.virev.job=<LC_PRIME_JOB> and, for a command started with
+# UNIT_OUTLIVES_JOB=<why>, ai.virev.outlives-job=<why>. pi-host stops a labelled container when its job finishes or is removed
+# (thread-units.ts), and the d2 orphan reaper stops one whose job ended (legacy/prime/user-history/src/orphan-reaper.ts).
+here=$(cd "$(dirname "$0")" && pwd -P)
+real=""
+rest=$PATH
+while [ -n "$rest" ]; do
+  dir=${rest%%:*}
+  case $rest in *:*) rest=${rest#*:} ;; *) rest="" ;; esac
+  [ -n "$dir" ] && [ -x "$dir/docker" ] && [ "$(cd "$dir" 2>/dev/null && pwd -P)" != "$here" ] \
+    && ! grep -qF "# sieun-pi docker shim." "$dir/docker" 2>/dev/null && { real=$dir/docker; break; }
+done
+[ -n "$real" ] || { echo "docker: command not found" >&2; exit 127; }
+[ -n "${LC_PRIME_SESSION:-}" ] || exec "$real" "$@"
+# The labels go right after the run or create word: past the global options (and their values) and an optional `container`.
+at=0 i=0 skip="" sub=""
+for arg in "$@"; do
+  i=$((i + 1))
+  if [ -n "$skip" ]; then skip=""; continue; fi
+  case $arg in
+    --config|-c|--context|-H|--host|-l|--log-level|--tlscacert|--tlscert|--tlskey) skip=1 ;;
+    -*) ;;
+    container) [ -z "$sub" ] && sub=container || break ;;
+    run|create) at=$i; break ;;
+    *) break ;;
+  esac
+done
+[ "$at" -gt 0 ] || exec "$real" "$@"
+n=$# i=0
+for arg in "$@"; do
+  i=$((i + 1))
+  set -- "$@" "$arg"
+  if [ "$i" -eq "$at" ]; then
+    set -- "$@" --label "ai.virev.owner=$LC_PRIME_SESSION"
+    [ -n "${LC_PRIME_JOB:-}" ] && set -- "$@" --label "ai.virev.job=$LC_PRIME_JOB"
+    [ -n "${UNIT_OUTLIVES_JOB:-}" ] && set -- "$@" --label "ai.virev.outlives-job=$UNIT_OUTLIVES_JOB"
+  fi
+done
+shift "$n"
+exec "$real" "$@"

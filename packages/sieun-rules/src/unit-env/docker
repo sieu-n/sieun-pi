@@ -35,7 +35,12 @@ n=$# i=0
 for arg in "$@"; do
   i=$((i + 1))
   set -- "$@" "$arg"
-  [ "$i" -eq "$at" ] && set -- "$@" --label "ai.virev.owner=$owner"
+  if [ "$i" -eq "$at" ]; then
+    set -- "$@" --label "ai.virev.owner=$owner"
+    # The pi-host job that started the container, and the mark of one started to outlive it (pi-host unit-tag/docker, which says the same).
+    [ -n "${LC_PRIME_JOB:-}" ] && set -- "$@" --label "ai.virev.job=$LC_PRIME_JOB"
+    [ -n "${UNIT_OUTLIVES_JOB:-}" ] && set -- "$@" --label "ai.virev.outlives-job=$UNIT_OUTLIVES_JOB"
+  fi
 done
 shift "$n"
 exec "$real" "$@"

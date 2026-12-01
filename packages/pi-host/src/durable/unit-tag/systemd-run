@@ -14,5 +14,10 @@ while [ -n "$rest" ]; do
     && ! grep -qF "# sieun-pi systemd-run shim." "$dir/systemd-run" 2>/dev/null && { real=$dir/systemd-run; break; }
 done
 [ -n "$real" ] || { echo "systemd-run: command not found" >&2; exit 127; }
+# LC_PRIME_JOB (<thread id>:<job>/<job>/<conversation>, owner-tag.ts) names the job that started the unit, and pi-host stops the unit when
+# that job finishes (thread-units.ts). A unit that must run on after its job finished is started with UNIT_OUTLIVES_JOB=<why> in the
+# command's environment; it then stops when the job is removed or the job above it ends.
+[ -n "${UNIT_OUTLIVES_JOB:-}" ] && set -- -E UNIT_OUTLIVES_JOB "$@"
+[ -n "${LC_PRIME_JOB:-}" ] && set -- -E LC_PRIME_JOB "$@"
 [ -n "${LC_PRIME_SESSION:-}" ] && set -- -E LC_PRIME_SESSION "$@"
 exec "$real" "$@"

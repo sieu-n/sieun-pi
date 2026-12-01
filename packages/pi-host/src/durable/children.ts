@@ -7,7 +7,8 @@
  * `subagent` tool (`subagent.ts`) both start children this way.
  */
 import type { Message, TextContent } from "@earendil-works/pi-ai";
-import { defineDoc, defineExtension, defineTask, ROOT_CONVERSATION_ID, type ConversationId, type Extension, type TaskId } from "@earendil-works/pi-durable";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { defineDoc, defineExtension, defineTask, ROOT_CONVERSATION_ID, type ConversationId, type Extension, type Harness, type TaskId } from "@earendil-works/pi-durable";
 import { dirname, join } from "node:path";
 import { label, PREVIEW } from "../../../pi-rlm/src/pi/children.ts";
 import { track } from "../loop-stall.ts";
@@ -19,6 +20,23 @@ export const sessionOf = (thread: string, conversation: number): string => `${th
 /** Where a conversation's kernel snapshot and relay log live, next to the thread files; its harness store is `conversationHarnessDir`'s. */
 export const artifactDirOf = (threadFile: string, thread: string, conversation: number): string =>
   join(dirname(dirname(threadFile)), "session-artifacts", sessionOf(thread, conversation));
+
+/**
+ * The jobs a conversation sits in, from the job the root spawned down to the conversation itself; none for the root. A conversation's owner
+ * never changes, so a caller may keep the answer. It reads one record per level, where a scan of every conversation of agent factory's
+ * work thread read 995 records on 11-30.
+ */
+export function jobChain(harness: Harness, conversation: number): Promise<number[]> {
+  if (conversation === ROOT_CONVERSATION_ID) return Promise.resolve([]);
+  return harness.commit(async tx => {
+    const jobs: number[] = [];
+    for (let at: number | undefined = conversation; at !== undefined && at !== ROOT_CONVERSATION_ID && jobs.length < 64;) {
+      jobs.unshift(at);
+      at = (await tx.conversation(at as ConversationId))?.owner?.conversationId;
+    }
+    return jobs;
+  }, BACKGROUND_CONTEXT);
+}
 
 /**
  * A wake or heartbeat for a job conversation that was removed or does not exist: `DurableThreads.submit` admits nothing, logs one line and
@@ -93,6 +111,12 @@ export const childWork = new Map<string, (conversation: number, signal: AbortSig
  * with none never holds its children for a wake.
  */
 export const childWakes = new Map<string, (conversation: number, signal: AbortSignal) => Promise<boolean>>();
+/**
+ * Per thread, what runs when a delivery reports a child done, after the hold found no `bash()` handle, subagent or wake of it left: the stop
+ * of the units the child started (`rlm.ts` `jobFinished`). It runs before the report commits, so a pi-host that dies in between runs it
+ * again. A child that failed or was cancelled keeps its units, since its parent may send it on.
+ */
+export const childEnded = new Map<string, (conversation: number) => Promise<void>>();
 /**
  * How long a child held for a wake sleeps before its wakes are read again. apps/chat's wake ticker beats every 30 s (legacy wakes.ts
  * `TICK_MS`), so a wake goes out no sooner than that.
@@ -237,6 +261,8 @@ export const DeliverTask = defineTask<DeliverInput, DeliverState, null>({
       const status: RlmChild["status"] = cancelled ? "cancelled" : failed ? "error" : "done";
       const error = failed ? s.error || s.reason || "the child's run ended without an answer" : "";
       const name = label(doc?.name || task.input.name);
+      // Before the notice, so a parent that hears its child is done finds the child's units stopped.
+      if (status === "done" && !doc?.deleted) await childEnded.get(task.input.thread)?.(s.child);
       let notice: string | undefined;
       if (doc?.deleted) notice = undefined;
       else if (failed) notice = `[child-failed child:${name}]\n\n${error}`;

@@ -14,6 +14,11 @@
  * 11-29 the end of a blind run archived 37 threads at 16:54:24Z and 39 at 17:03:25Z, and the manager started no unit on the box for 40 s
  * and for 118 s: 22 kernel relays waited 11 to 81 s for their scope, and pi-rlm gave up on at least 6 sessions' kernels after 30 s. Twelve such
  * calls at once held three scopes asked for meanwhile 4.6 to 8.5 s, until all three started in the same 0.2 s.
+ *
+ * A job's units stop sooner, by the job tag `LC_PRIME_JOB=<thread id>:<job>/<job>/<conversation>` (`owner-tag.ts`), since a thread lives for
+ * weeks: when the job finishes, which is when its `rlm.deliver` task reports it done and so never at a turn's end while a `bash()` handle,
+ * a subagent or a `board.wake` of it is still out (`children.ts` `childEnded`), and when it or a job above it is removed with
+ * `rlm.delete_subagent` (`jobUnitsOf`, `stopJobUnits`).
  */
 import { execFile } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
@@ -37,6 +42,64 @@ export function unitsOf(files: readonly UnitFile[], thread: string): string[] {
     : id.endsWith(".service") && valuesOf(text, "Environment").some(value => tag.test(value))).map(file => file.id);
 }
 
+/** How a job ended: its delivery reported it done, or `rlm.delete_subagent` removed it or a job above it. */
+export type JobEnd = "finished" | "removed";
+
+/** Whether a job tag `<thread>:<job>/<job>/<conversation>` names `conversation` of `thread`: as the starter itself (`own`), or as a job above it. */
+function inJob(tag: string, thread: string, conversation: number): "own" | "above" | null {
+  const found = new RegExp(`^${thread}:(?:\\d+/)*${conversation}(/[\\d/]+)?$`).exec(tag);
+  return found ? found[1] === undefined ? "own" : "above" : null;
+}
+
+/** What a job's end stops of the things it started: all of them, except its own ones marked to outlive it when the job only finished. */
+const endsWith = (at: "own" | "above" | null, outlives: boolean, end: JobEnd): boolean => at !== null && !(end === "finished" && at === "own" && outlives);
+
+/**
+ * The transient services among `files` that the job `conversation` of `thread` or a job under it started: the ones whose job tag names the
+ * conversation anywhere in its chain. A unit started with `UNIT_OUTLIVES_JOB=<why>` stays when the job that started it finishes, and goes
+ * when that job is removed or when a job above it finishes or is removed. `removed` are the conversations whose kernels were closed for
+ * good, and their kernel scopes are among the units, with whatever a cell left running in them: on 11-30 a `vite.mjs serve` ran 25.8 h in
+ * the scope of the job 72ba1ed2:363976, which `rlm.delete_subagent` had removed 10 h before.
+ */
+export function jobUnitsOf(files: readonly UnitFile[], thread: string, conversation: number, end: JobEnd, removed: readonly number[] = []): string[] {
+  const tag = /(?:^|[\s"])LC_PRIME_JOB=([^\s"]+)/;
+  const outlives = /(?:^|[\s"])UNIT_OUTLIVES_JOB=[^\s"]/;
+  return files.filter(({ id, text }) => {
+    if (kernelScope(id, thread)) return removed.some(gone => valuesOf(text, "Description").some(command => command.includes(`kernel-${thread}-${gone}.sock`)));
+    if (!id.endsWith(".service")) return false;
+    const environment = valuesOf(text, "Environment");
+    const found = environment.map(value => tag.exec(value)?.[1]).find(Boolean);
+    return endsWith(found ? inJob(found, thread, conversation) : null, environment.some(value => outlives.test(value)), end);
+  }).map(file => file.id);
+}
+
+/** A running container as `docker inspect` prints it, with the fields read here. */
+export interface Container { Name: string; Config?: { Labels?: Readonly<Record<string, string>> | null }; HostConfig?: { RestartPolicy?: { Name?: string } } }
+/**
+ * The labels the docker shims put on each `docker run` and `docker create` of a thread (`unit-tag/docker`, sieun-rules `unit-env/docker`):
+ * the thread's owner tag, the job tag, and the mark of a container started with `UNIT_OUTLIVES_JOB=<why>`.
+ */
+export const OWNER_LABEL = "ai.virev.owner";
+export const JOB_LABEL = "ai.virev.job";
+export const OUTLIVES_LABEL = "ai.virev.outlives-job";
+
+const named = (container: Container): string => container.Name.replace(/^\//, "");
+/** A container with a restart policy is a standing service, as the d2 orphan reaper reads it, and no end stops it. */
+const standing = (container: Container): boolean => !["", "no"].includes(container.HostConfig?.RestartPolicy?.Name ?? "");
+
+/** The containers among `containers` that the job `conversation` of `thread` or a job under it started, by the rule of `jobUnitsOf`. */
+export function jobContainersOf(containers: readonly Container[], thread: string, conversation: number, end: JobEnd): string[] {
+  return containers.filter(container => {
+    const labels = container.Config?.Labels ?? {};
+    return !standing(container) && endsWith(inJob(labels[JOB_LABEL] ?? "", thread, conversation), Boolean(labels[OUTLIVES_LABEL]), end);
+  }).map(named);
+}
+
+/** The containers among `containers` that any conversation of `thread` started. */
+export function threadContainersOf(containers: readonly Container[], thread: string): string[] {
+  return containers.filter(container => !standing(container) && (container.Config?.Labels?.[OWNER_LABEL] ?? "").startsWith(`${thread}@`)).map(named);
+}
+
 /** The transient unit files in `dir` that can be the thread's: the kernel scopes that carry the start of its id, and every service. */
 export async function readUnitFiles(dir: string, thread: string): Promise<UnitFile[]> {
   const names = await readdir(dir).catch(() => [] as string[]);
@@ -54,7 +117,46 @@ function systemctl(args: readonly string[]): Promise<{ ok: boolean; output: stri
  */
 export async function stopThreadUnits(thread: string, dir = join(process.env.XDG_RUNTIME_DIR ?? "", "systemd", "transient")): Promise<string[]> {
   if (process.platform !== "linux" || !process.env.XDG_RUNTIME_DIR) return [];
-  const units = unitsOf(await readUnitFiles(dir, thread), thread);
+  return stopActive(unitsOf(await readUnitFiles(dir, thread), thread));
+}
+
+/**
+ * Stops the transient services a job and the jobs under it started on this box, and the kernel scopes of the `removed` conversations
+ * (`jobUnitsOf`), and returns the ones it stopped.
+ */
+export async function stopJobUnits(thread: string, conversation: number, end: JobEnd, removed: readonly number[] = [], dir = join(process.env.XDG_RUNTIME_DIR ?? "", "systemd", "transient")): Promise<string[]> {
+  if (process.platform !== "linux" || !process.env.XDG_RUNTIME_DIR) return [];
+  return stopActive(jobUnitsOf(await readUnitFiles(dir, thread), thread, conversation, end, removed));
+}
+
+function docker(args: readonly string[]): Promise<{ ok: boolean; output: string }> {
+  return new Promise(resolve => execFile("docker", [...args], { maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => resolve({ ok: !error, output: stdout })));
+}
+
+/** The running containers that carry an owner label, as `docker inspect` prints them; none on a box with no docker. */
+async function labelledContainers(): Promise<Container[]> {
+  const ids = (await docker(["ps", "-q", "--filter", `label=${OWNER_LABEL}`])).output.split("\n").filter(Boolean);
+  if (!ids.length) return [];
+  const listed = await docker(["inspect", ...ids]);
+  try { return listed.ok ? JSON.parse(listed.output) as Container[] : []; } catch { return []; }
+}
+
+/** Runs `docker stop` on each container of `pick`, all at once, and returns the ones it stopped. A stop keeps the container's volumes and bind mounts. */
+async function stopContainers(pick: (containers: readonly Container[]) => string[]): Promise<string[]> {
+  const names = pick(await labelledContainers());
+  const stopped = await Promise.all(names.map(async name => (await docker(["stop", name])).ok ? name : null));
+  return stopped.filter((name): name is string => name !== null);
+}
+
+/** Stops the containers a job and the jobs under it started on this box (`jobContainersOf`), and returns the ones it stopped. */
+export const stopJobContainers = (thread: string, conversation: number, end: JobEnd): Promise<string[]> =>
+  stopContainers(containers => jobContainersOf(containers, thread, conversation, end));
+
+/** Stops the containers the thread's conversations started on this box, for an archive, and returns the ones it stopped. */
+export const stopThreadContainers = (thread: string): Promise<string[]> => stopContainers(containers => threadContainersOf(containers, thread));
+
+/** Stops the units among `units` that run, with one `is-active` call for all of them and one `stop` per running unit. */
+async function stopActive(units: readonly string[]): Promise<string[]> {
   if (!units.length) return [];
   const states = (await systemctl(["is-active", "--", ...units])).output.split("\n");
   const stopped: string[] = [];

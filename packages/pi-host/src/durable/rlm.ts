@@ -52,10 +52,10 @@ import { enabled } from "../../../sieun-rules/src/log.ts";
 import { agentName, conversationHarnessDir, dropAgentRole, harnessSessionOf, testGlobalHarnessDir, threadAgent } from "./agent-profile.ts";
 import { getGlobalHarnessStateDir } from "./vendor/prime-harness.ts";
 import { CHAT_URL_ENV, ChatApp, DEFAULT_CHAT_URL } from "./chat-app.ts";
-import { agentIdOf, artifactDirOf, childWakes, childWork, DeliverTask, RlmChildDoc, sessionOf, textOfMessage, type RlmChild } from "./children.ts";
+import { agentIdOf, artifactDirOf, childEnded, childWakes, childWork, DeliverTask, jobChain, RlmChildDoc, sessionOf, textOfMessage, type RlmChild } from "./children.ts";
 import { childTitle } from "./job-title.ts";
 import { durableTool, loadPiExtension, type PiTool, type PiToolResult } from "./pi-extensions.ts";
-import { stopThreadUnits } from "./thread-units.ts";
+import { stopJobContainers, stopJobUnits, stopThreadContainers, stopThreadUnits, type JobEnd } from "./thread-units.ts";
 import { attachedPaths, noteOpened } from "./shots-opened.ts";
 import { copiesDir, onThisBox, turnInputs, withImageLines } from "./post-images.ts";
 import { piThreadHeader } from "./prime-roots.ts";
@@ -291,6 +291,11 @@ export async function loadIpythonTool(): Promise<PiTool> {
  * starts. The prelude goes to the kernel only, so the thread keeps the cell as the model wrote it. `GLOBAL_RULES_GUARD=off` turns it off.
  */
 const guardOn = (): boolean => enabled("GLOBAL_RULES_GUARD");
+/** Whether a fetch failed because nothing listens at the address, as on a box with no chat; a timeout or a dropped socket is not that. */
+const refused = (error: unknown): boolean => {
+  const cause = (error as { cause?: { code?: unknown; errors?: readonly { code?: unknown }[] } } | undefined)?.cause;
+  return cause?.code === "ECONNREFUSED" || (cause?.errors?.length ? cause.errors.every(each => each.code === "ECONNREFUSED") : false);
+};
 
 /** Kills a relay a previous pi-host left for this socket and waits until it is gone. */
 async function killLeftover(socket: string): Promise<boolean> {
@@ -350,6 +355,7 @@ export class DurableRlm {
     this.threads.set(thread.id, thread);
     childWork.set(thread.id, (conversation, signal) => this.workDone(thread.id, conversation, signal));
     childWakes.set(thread.id, (conversation, signal) => this.wakePending(thread.id, conversation, signal));
+    childEnded.set(thread.id, conversation => this.stopUnits(thread.id, conversation, "finished"));
     return defineExtension({
       name: RLM_EXTENSION,
       tools: [durableTool(this.tool, {
@@ -437,7 +443,7 @@ export class DurableRlm {
     Object.assign(env, {
       PYTHONPATH: [...[RUNTIME_SRC, ...skills.map(s => s.src)].map(stablePath), env.PYTHONPATH].filter(Boolean).join(sep),
       PYTHONUNBUFFERED: "1",
-      ...ownerTag(slot.thread.id, [binDir, env.PATH].filter(Boolean).join(sep), sep),
+      ...ownerTag(slot.thread.id, [binDir, env.PATH].filter(Boolean).join(sep), sep, undefined, await jobChain(this.harnessOf(slot.thread), slot.conversation)),
       RLM_SESSION_DIR: slot.artifactDir,
       RLM_HARNESS_STATE_DIR: conversationHarnessDir(slot.thread, slot.conversation, agent),
       ...(agent?.test ? { RLM_GLOBAL_HARNESS_STATE_DIR: testGlobalHarnessDir(agent, getGlobalHarnessStateDir(this.options.agentDir)) } : {}),
@@ -655,6 +661,7 @@ export class DurableRlm {
     this.threads.delete(threadId);
     childWork.delete(threadId);
     childWakes.delete(threadId);
+    childEnded.delete(threadId);
     for (const key of this.summaries.keys()) if (key.startsWith(`${threadId}:`)) this.summaries.delete(key);
     await Promise.all(this.modules.map(module => module.closeThread?.(threadId).catch(() => undefined)));
   }
@@ -824,8 +831,11 @@ export class DurableRlm {
   /**
    * Whether the conversation has a `board.wake` that apps/chat has not sent yet, which keeps a child running as Prime holds it. The kernel arms
    * a wake at the chat its `PI_HOST_CHAT_URL` names, so this asks the same chat. A chat that fails to answer after it answered once is
-   * restarting, as an apps/chat release does, so it holds the child until the next read; one that never answered, as on a box with no chat,
-   * holds nothing. On 11-20 a read during a release of :5184 failed and pi-host reported the job 'skills viewer' done with two wakes pending.
+   * restarting, as an apps/chat release does, so it holds the child until the next read. So does one that has not answered yet when the read
+   * fails any other way than a refused connection: on 11-30 the pi-host that started at 10:51Z timed out on 91 wake reads in its first hour,
+   * while the chat was busy with the same restart, and reported three jobs done whose wakes were pending, among them p473-unread-replies,
+   * which worked on for four hours. Only a chat that refuses the connection and never answered, as on a box with no chat, holds nothing.
+   * On 11-20 a read during a release of :5184 failed and pi-host reported the job 'skills viewer' done with two wakes pending.
    */
   private async wakePending(threadId: string, conversation: number, signal: AbortSignal): Promise<boolean> {
     try {
@@ -834,8 +844,25 @@ export class DurableRlm {
       return pending;
     } catch (error) {
       this.log(`${threadId}:${conversation}: the chat's wakes were not read: ${error instanceof Error ? error.message : String(error)}`);
-      return this.chatAnswered;
+      return this.chatAnswered || !refused(error);
     }
+  }
+
+  /**
+   * Stops the units a job and the jobs under it started with `systemd-run` and the containers they started with `docker run`
+   * (`thread-units.ts` `stopJobUnits`, `stopJobContainers`), when its delivery reports it done (`childEnded`) and when
+   * `rlm.delete_subagent` removes it. `removed` are the conversations whose kernels the removal closed, whose kernel scopes stop too with
+   * what a cell left running in them. A failure is logged and fails neither.
+   */
+  private async stopUnits(threadId: string, conversation: number, end: JobEnd, removed: readonly number[] = []): Promise<void> {
+    const failed = (what: string) => (error: unknown): string[] => {
+      this.log(`${threadId}:${conversation}: its ${what} were not read: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    };
+    const [units, containers] = await Promise.all([
+      stopJobUnits(threadId, conversation, end, removed).catch(failed("units")), stopJobContainers(threadId, conversation, end).catch(failed("containers")),
+    ]);
+    if (units.length || containers.length) this.log(`${threadId}:${conversation} ${end}: stopped ${[...units, ...containers.map(name => `container ${name}`)].join(", ")}`);
   }
 
   private async submit(thread: RlmThread, input: RlmSubmit): Promise<unknown> {
@@ -861,11 +888,7 @@ export class DurableRlm {
   }
 
   async depthOf(thread: RlmThread, conversation: number): Promise<number> {
-    if (conversation === ROOT_CONVERSATION_ID) return 0;
-    const parents = new Map((await this.records(thread)).map(record => [record.id as number, record.owner?.conversationId as number | undefined]));
-    let depth = 0;
-    for (let at: number | undefined = conversation; at !== undefined && at !== ROOT_CONVERSATION_ID && depth < 64; at = parents.get(at)) depth++;
-    return depth;
+    return (await jobChain(this.harnessOf(thread), conversation)).length;
   }
 
   /** The rlm children of a conversation that are not deleted, oldest first. */
@@ -1022,12 +1045,15 @@ export class DurableRlm {
     await this.closeSlot(slot.thread.id, child.id);
     const parents = new Map((await this.records(slot.thread)).map(record => [record.id as number, record.owner?.conversationId as number | undefined]));
     const under = (id: number) => { for (let at = parents.get(id), n = 0; at !== undefined && n < 64; at = parents.get(at), n++) if (at === child.id) return true; return false; };
+    const closed: number[] = [];
     for (const id of [child.id, ...[...parents.keys()].filter(under)]) {
       void this.forget(slot.thread.id, id);
       if (id !== child.id && (await harness.snapshot(LiveDoc, id as ConversationId, context))?.run) continue;
       if (id !== child.id) await this.closeSlot(slot.thread.id, id);
+      closed.push(id);
       await this.endJob(slot.thread.id, slot.thread.file, id);
     }
+    await this.stopUnits(slot.thread.id, child.id, "removed", closed);
     return { ...row, status: "completed", active_session_id: null };
   }
 
@@ -1093,7 +1119,8 @@ export class DurableRlm {
       this.log(`${threadId}: its units were not read: ${error instanceof Error ? error.message : String(error)}`);
       return [];
     });
-    if (units.length) this.log(`${threadId} archived: stopped ${units.join(", ")}`);
+    const containers = await stopThreadContainers(threadId).catch(() => [] as string[]);
+    if (units.length || containers.length) this.log(`${threadId} archived: stopped ${[...units, ...containers.map(name => `container ${name}`)].join(", ")}`);
     const prefix = `${threadId}-`;
     const dir = join(dirname(dirname(threadFile)), "session-artifacts");
     for (const entry of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {

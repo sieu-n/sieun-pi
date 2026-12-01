@@ -45,7 +45,7 @@ import { loopSlices, rlmChildName, testReach, type DurableRlm, type PiRootView, 
 import type { DurableRules } from "./rules.ts";
 import type { PoolLabels } from "./pool-labels.ts";
 import { AGENT_REF_DOC, applyAgentRole, parseAgentRef, threadAgent } from "./agent-profile.ts";
-import { InputDropped, RlmChildDoc } from "./children.ts";
+import { InputDropped, jobChain, RlmChildDoc } from "./children.ts";
 import { commExtension, noteHanded, noteHeard, type CommHost, type CommSubmit } from "./comm.ts";
 import { drainGate } from "./drain-gate.ts";
 import { deliverHarnessDigest, type PrimePromptOptions } from "./prime-prompt.ts";
@@ -594,6 +594,7 @@ export class DurableThreads {
       const prompt = this.options.prompt && { ...this.options.prompt, thread: { id, file, name, get cwd() { return cwd(); }, harness: () => openHarness }, log: (line: string) => this.log(`${id} ${line}`) };
       const comm = commExtension(this.commHost(id));
       const models = this.options.models(id);
+      const chains = new Map<number, Promise<number[]>>();
       const harness = await Harness.open(storage, {
         models,
         registry: threadRegistry(prompt, chat, {
@@ -602,7 +603,16 @@ export class DurableThreads {
           ...(this.options.rules ? { rules: this.options.rules.extension({ id, file, name, cwd, harness: () => openHarness }) } : {}),
           gate: this.gate,
         }),
-        env: threadEnv(id, cwd),
+        env: threadEnv(id, cwd, conversation => {
+          // A conversation's job chain never changes, so it is read once for the job tag of all its `bash` tool calls (`owner-tag.ts`).
+          let jobs = chains.get(conversation);
+          if (!jobs && openHarness) {
+            jobs = jobChain(openHarness, conversation);
+            chains.set(conversation, jobs);
+            jobs.catch(() => chains.delete(conversation));
+          }
+          return jobs ?? Promise.resolve([]);
+        }),
         ...(this.options.settings === undefined ? {} : { settings: this.options.settings(id) }),
         onWake: next => {
           wake = next;
