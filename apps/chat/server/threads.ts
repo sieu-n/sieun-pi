@@ -1115,8 +1115,21 @@ export class Threads {
    * Threads tab listed "release handover race" under Finished while it slept on a check wake.
    */
   private jobStatus(thread: string, conversation: number, status: ThreadStatus): RunStatus {
-    const waits = status === "idle" && this.waking.has(wakeSession(thread, conversation));
+    const waits = status === "idle" && this.waitsOnWake(thread, conversation);
     return statusOf(waits ? "sleeping" : status, this.away(this.list.get(thread)));
+  }
+
+  /**
+   * Whether an idle conversation waits on a pending board.wake of its own and so reads sleeping, in its list row (`jobStatus`) and in the
+   * status event its run's end sends (`sendStatus`) alike: a job conversation, or the root of a job thread. An agent's own work thread
+   * does not. Its card and its row read the thread's row as pi-host gives it (`agentStatus`, `rowStatus`), and a wake it holds is a
+   * check it set for later, not a run that is on: on 12-01 15 of 17 agents held one. The status event took the label for a work thread
+   * too from c02791d2f on, so the page showed such an agent Waiting, in the sidebar's Working section, until a card of it came: 33 times
+   * on 9 agents in 952 s on 12-01 from 14:15Z, up to 358 s at a time (~/work/p445-agents-reds/flips/after5-wake-label.txt).
+   */
+  private waitsOnWake(thread: string, conversation: number): boolean {
+    if (!this.waking.has(wakeSession(thread, conversation))) return false;
+    return conversation !== 1 || (this.meta(thread).kind === "job" && !this.agentRecords?.ofWorkThread(thread));
   }
 
   /** Unread for a thread: it changed after the owner's read mark and its run has ended. */
@@ -1516,7 +1529,7 @@ export class Threads {
   private sendStatus(id: ConversationId, live: LiveConversation, status: RunStatus): void {
     // A run that ended with a board.wake pending sleeps, as its list row says (`jobStatus`). An idle here left the page's row idle under the
     // list's sleeping, and each hello after held its bucket as changed (p486, test/server/wake-status-event.test.ts).
-    if (status === "idle" && this.waking.has(wakeSession(live.thread, live.conversation))) status = "sleeping";
+    if (status === "idle" && this.waitsOnWake(live.thread, live.conversation)) status = "sleeping";
     if (live.sent === status) return;
     live.sent = status;
     this.events.status(id, status);
