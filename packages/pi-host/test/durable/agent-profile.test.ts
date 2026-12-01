@@ -16,7 +16,7 @@ import { AgentDoc, ROOT_CONVERSATION_ID, type AgentState, type EntryRecord } fro
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { PRIME_BASE_PROMPT } from "@sieun-pi/pi-family/preamble";
 import { WORK_BRIEF } from "../../src/durable/work-brief.ts";
-import { agentHarnessDir, AgentRoleDoc, briefFile, commInstructions, conversationHarnessDir, MODEL_POST, parseAgentRef, PLATFORM_AGENT, roleFields, ROOM_EXAMPLES, SHARED_STYLE_TEXT, workInstructions, type AppliedRole } from "../../src/durable/agent-profile.ts";
+import { agentHarnessDir, AgentRoleDoc, briefFile, commInstructions, conversationHarnessDir, MODEL_POST, parseAgentRef, PLATFORM_AGENT, roleFields, ROOM_EXAMPLES, SHARED_STYLE_TEXT, WORK_REMOVED_TOOLS, workInstructions, type AppliedRole } from "../../src/durable/agent-profile.ts";
 import { threadHarnessDir } from "../../src/durable/prime-harness.ts";
 import { commPostRefusal } from "../../src/durable/comm-guard.ts";
 import { relayWords } from "../../src/durable/relay-line.ts";
@@ -184,14 +184,15 @@ test("every agent keeps two common duties, the 3-hourly check-in and the daily A
 
 test("a group comm thread, like a DM one, ends every turn with no text, since the room shows only its posts (p128 trace, 11-21)", () => {
   const group = commInstructions({ agent: "ag_search-product-misc", room: "ch_4c388a00", work: "w1" });
-  assert.match(group, /The room shows nothing else you write, so end every turn with no text, also after a post, a reaction or a hand-over, and never sum up[\s\S]*replaces the base prompt's "state your final answer": in this room your last message after your tool calls is empty/);
+  assert.match(group, /The room shows nothing else you write, so end every turn with no text, also after a post, a reaction or a hand-over, and never sum up what you did\./);
+  assert.doesNotMatch(group, /state your final answer/, "the comm preamble no longer holds Prime's final answer line, so the role text names none");
   assert.match(commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w1" }), /End a turn that posts nothing, such as one your reaction answers, with no text/);
 });
 
 test("a work thread names a channel comm thread as its main one when its agent has no DM comm thread, and keeps no tell_owner (p128 trace, 11-21)", () => {
   const ref = { agent: "ag_search-product-misc", dir: "/a/search-product-misc", role: "work" as const, comm: "5d50e997" };
   const fields = roleFields(ref);
-  assert.deepEqual(fields.tools, { remove: ["tell_owner"] });
+  assert.deepEqual(fields.tools, { remove: [...WORK_REMOVED_TOOLS] });
   assert.match(fields.instructions ?? "", /no tell_owner tool/);
   assert.match(fields.instructions ?? "", /Send it no acknowledgment or progress note/);
   assert.match(fields.instructions ?? "", /main comm thread 5d50e997 is the one in its DM, or else in its first room[\s\S]*to the main comm thread with `await agent_message\.send\(report, receiver_role="sibling", receiver_name="5d50e997"\)`/);
@@ -200,7 +201,7 @@ test("a work thread names a channel comm thread as its main one when its agent h
 
 test("a new agent's work thread holds the work role before its comm thread exists, so its first turn has no tell_owner (d3 recall, 11-22)", () => {
   const fields = roleFields({ agent: "ag_vent", dir: "/a/vent", role: "work" });
-  assert.deepEqual(fields.tools, { remove: ["tell_owner"] });
+  assert.deepEqual(fields.tools, { remove: [...WORK_REMOVED_TOOLS] });
   assert.match(fields.instructions ?? "", /You are agent ag_vent's work thread\. You do not talk with people, so you have no tell_owner tool[\s\S]*comm threads are not made yet, so answer an input that came from no comm thread in your last text/);
   assert.doesNotMatch(fields.instructions ?? "", /receiver_name="undefined"|main comm thread/);
 });
@@ -465,8 +466,8 @@ test("a DM and a group room get each shared step from one source, and the step o
 
 test("the files line stops no look-up the comm brief lists, so a comm thread still answers \"which Python version does it need?\" from the file (p467, 12-01)", () => {
   // The blind ask files-version: 6 of 6 fresh comm threads read the project's file and answered in one post with no hand-over.
-  const lookUps = COMM_BRIEF[0]!.split(" Hand anything longer")[0]!;
-  assert.ok(lookUps.endsWith(`a file, the board, a work report, a room's posts, \`attach_image\`, or \`bash()\` with ${COMM_SHELL}.`), lookUps);
+  const lookUps = COMM_BRIEF[0]!.split(", and hand anything longer")[0]!;
+  assert.ok(lookUps.endsWith("such as a file, the board, a work report, a room's posts or `attach_image`"), lookUps);
   for (const room of ["dm_vent", "ch_1a2b3c4d", "so_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
     const line = text.slice(text.indexOf("You can open a file with the read tool"), text.indexOf("so you have no write, edit, bash or subagent tool."));

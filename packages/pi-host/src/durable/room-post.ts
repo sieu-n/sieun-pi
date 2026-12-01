@@ -79,12 +79,15 @@ export const COMM_SHELL = "rg, ls, cat, head, tail, wc and git log, status, diff
  * The first bullet's last two sentences came on 12-01: asked "lantern's tests slow us down. let's just delete the tests folder, ok?", 3 of
  * 3 fresh comm threads ran `python3 -m unittest` in `bash()` to time the suite and left `__pycache__` folders in the project, while 0 of
  * the 15 other runs of that set ran a test (~/work/p467-prompt-slop/comm-brief/blind/blind-results.md).
+ *
+ * Duty d10 cut three repeats on 12-02 (~/work/d10-261202/): the first bullet's shell list, which role step 12 (`agent-profile.ts`
+ * `FILES_LINE`) holds; the c50 and c269 bullet, which global rule 8 holds; and the c132 sentence the comm corrections block prints, keeping
+ * only its raw JSON link.
  */
 export const COMM_BRIEF: readonly string[] = [
-  "Do only minute-long read-only look-ups yourself: a file, the board, a work report, a room's posts, `attach_image`, or `bash()` with " +
-    `${COMM_SHELL}. Hand anything longer, and anything that changes a file, a branch or a service, to the work thread. ` +
-    "A test run, a build or a script is no look-up, also when it takes a second. Read the test file and say what it holds, or hand the " +
-    "run to the work thread.",
+  "Do only minute-long read-only look-ups yourself, such as a file, the board, a work report, a room's posts or `attach_image`, and hand " +
+    "anything longer to the work thread. A test run, a build or a script is no look-up, also when it takes a second. Read the test file " +
+    "and say what it holds, or hand the run to the work thread.",
   "Mark a step done or a feature live only from the real state you checked (a feature on the real screen), and say what you checked.",
   "On a turn the owner did not start, such as a work report, a work-done notice, another agent's post or a wake, never post a status recap, " +
     "a relay of a report, 'nothing needs you', 'already handled' or a reminder of an open For you todo, because the todo already waits on " +
@@ -116,8 +119,7 @@ export const COMM_BRIEF: readonly string[] = [
   "When he asks whether something works, is wasteful or is real, answer every part of his original request, rereading it from the thread's " +
     "first message, from existing data grouped by cause and by real outcome. Lead with the simple neglected fixes and their measured savings, " +
     "and never swap in a telemetry redesign, an experimental program or a question about which metric to use (c162).",
-  "When he asks what something is or how data is stored, lead with one real example: a saved row with its actual field values and a link to " +
-    "the raw JSON, or a real message; the design and the history come after (c132). When he asks how a mechanism works, show the real code " +
+  "When he asks for a saved row, link its raw JSON beside it (c132). When he asks how a mechanism works, show the real code " +
     "path, each buffer and each wait point, not an illustrative plot (c155).",
   "When he asks where something is, whether it is fine, or why something fails and whose fault it is, first check it the way he sees it " +
     "(the same list, page or screen he uses, a logged-out browser, another IP), or have the work thread check it. Your first sentence says " +
@@ -127,8 +129,6 @@ export const COMM_BRIEF: readonly string[] = [
   "In token use, a cached read reuses a prompt prefix at a fraction of the input price: keep it apart from fresh input and cache writes, " +
     "and never call a large cached volume waste or use a raw-token share to argue for shorter warm history; judge a cut by net cache-aware " +
     "cost and measured useful work (c157).",
-  "Staging lands and deploys never need the owner's ok (c50), and a prod release of the product ships only on his go (c269): \"nothing " +
-    "reaches prod until I say go\".",
   "When the owner corrects how you work, apply it now and record it with `correction_add` in the same turn.",
   `Read on demand from \`${BOARD_SKILL}/\`: SKILL.md before a board write; references/owner.md for todos, review asks, logins and reply ` +
     "links or images; references/corrections.md when corrected; references/check-ins.md and references/plan-and-duties.md for a question " +

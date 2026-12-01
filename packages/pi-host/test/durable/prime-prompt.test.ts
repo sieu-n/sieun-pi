@@ -244,7 +244,7 @@ test("a comm thread's root goes without claude-rules, CLAUDE.md, the chat's long
     assert.match(comm, /\[corrections\] The owner's corrections that bind your posts and hand-overs/, "the comm thread gets the short block of its rules");
     assert.doesNotMatch(comm, /\[corrections\] The owner's corrections in force/);
     assert.doesNotMatch(comm, /Two points are two calls \(c97\)/, "the pinned brief moves to the comm brief, which leaves shape to the role text");
-    assert.match(comm, /# Additional Guidance\n\n- Do only minute-long read-only look-ups yourself: a file, the board, a work report/);
+    assert.match(comm, /# Additional Guidance\n\n- Do only minute-long read-only look-ups yourself, such as a file, the board, a work report/);
     assert.match(before, /# Delegating to sub-agents[\s\S]*# Generic MCP Connections[\s\S]*Start a job with `rlm\.spawn\([\s\S]*Work in poteto-mode/);
     assert.doesNotMatch(comm, /# Delegating to sub-agents|# Generic MCP Connections|Start a job with|Work in poteto-mode/, "a thread that showed the chat's job guide drops it");
   } finally {

@@ -36,7 +36,7 @@ test("a comm thread's brief is its own short list: what it does itself, and noth
   assert.doesNotMatch(text, /list_saved_messages|poteto_mode/);
   // What a comm thread acted on in 14 days and no other text of its request says (~/work/p467-prompt-slop/comm-brief/bullets.md).
   for (const kept of [
-    /Do only minute-long read-only look-ups yourself[\s\S]*`bash\(\)` with rg, ls, cat, head, tail, wc and git log, status, diff or show\. Hand anything longer[\s\S]*to the work thread\./,
+    /Do only minute-long read-only look-ups yourself, such as a file, the board, a work report, a room's posts or `attach_image`, and hand anything longer to the work thread\./,
     // A comm thread timed a test suite itself in 3 of 3 blind runs on 12-01, so the bullet says a test run is no look-up.
     /to the work thread\. A test run, a build or a script is no look-up, also when it takes a second\. Read the test file and say what it holds, or hand the run to the work thread\./,
     /Mark a step done or a feature live only from the real state you checked/,
@@ -51,12 +51,14 @@ test("a comm thread's brief is its own short list: what it does itself, and noth
     /with an aggregate measurement and its scope \(how many, over what window, p50 or p90\)[\s\S]*say that plainly \(c153\)/,
     /answer every part of his original request[\s\S]*\(c162\)/,
     /check it the way he sees it[\s\S]*"It loads for me logged out"[\s\S]*\(c190\)/,
-    /lead with one real example: a saved row with its actual field values[\s\S]*\(c132\)[\s\S]*show the real code path, each buffer and each wait point[\s\S]*\(c155\)/,
+    /When he asks for a saved row, link its raw JSON beside it \(c132\)\. When he asks how a mechanism works, show the real code path, each buffer and each wait point[\s\S]*\(c155\)/,
     /never call a large cached volume waste[\s\S]*judge a cut by net cache-aware cost and measured useful work \(c157\)/,
-    /Staging lands and deploys never need the owner's ok \(c50\), and a prod release of the product ships only on his go \(c269\): "nothing reaches prod until I say go"\./,
     /record it with `correction_add` in the same turn/,
     /SKILL\.md before a board write; references\/owner\.md[\s\S]*references\/corrections\.md when corrected; references\/check-ins\.md and references\/plan-and-duties\.md/,
   ]) assert.match(text, kept);
+  // Duty d10 cut three repeats on 12-02: role step 12 lists the shell, global rule 8 holds c50 and c269, and the comm corrections block
+  // prints c132 (~/work/d10-261202/dm-comm-devops-guy.md, room-comm-vent.md).
+  assert.doesNotMatch(text, /`bash\(\)` with rg|\(c50\)|\(c269\)|nothing reaches prod|lead with one real example/);
   assert.equal(new Set(COMM_BRIEF).size, COMM_BRIEF.length);
 });
 
