@@ -145,6 +145,50 @@ test("a post's hover bar, once shown and faded out again, holds no layer and no 
   await expect(bar.getByRole("button", { name: "Reply in thread" })).toBeVisible();
 });
 
+/**
+ * While the room is scrolled up, "Jump to latest" shows over the bottom of the list. In WebKit, the Mac app's engine, it repainted on every
+ * key typed in the composer: its glass fill blurred what lay under it (backdrop-filter), and a box placed with position: absolute repaints
+ * on every layout of its containing block, which each key makes. The pill is now the opaque outline button alone, as Slack's "Jump to
+ * recent", fixed and tied to the feed's edges by anchor(); on his aged page in WebKit 27.2 that cut the keys that repaint it from 0.56 to
+ * 0.02 a key (p495, ~/work/p495-typing-scroll-lag/p495-fix-jump-pill).
+ */
+test("with the room scrolled up, the Jump to latest pill shows centered over the feed's bottom, with no blur, placed by anchor()", async ({ page, request }) => {
+  const word = Math.random().toString(36).slice(2, 8);
+  const room = (await (await request.post("/api/rooms", { data: { kind: "channel", name: `jump-${word}`, members: [], test: true } })).json()) as { id: string };
+  const long = "a post long enough to wrap onto a second line of the room, so that thirty of them make the list scroll well past one window ".repeat(2);
+  for (let n = 1; n <= 30; n++) expect((await request.post(`/api/c/${room.id}/send`, { data: { text: `${n} ${long}`, requestId: crypto.randomUUID() } })).ok()).toBe(true);
+  await open(page, `#/c/${room.id}`);
+  await expect(page.locator("section.conversation [data-message-id]")).toHaveCount(30);
+  const jump = page.getByRole("button", { name: "Jump to latest" });
+  await page.getByTestId("composer-input").first().click();
+  // The pill shows only after a scroll by hand, so the wheel moves the list.
+  await page.getByTestId("timeline").hover();
+  await expect(async () => {
+    await page.mouse.wheel(0, -600);
+    await expect(jump).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 10_000 });
+  await page.keyboard.type("typed while the room is scrolled up", { delay: 20 });
+  await expect(jump).toBeVisible();
+
+  const pill = page.locator(".timeline > .jump");
+  const blurred = await pill.evaluate((el) => [el, ...el.querySelectorAll("*")].filter((one) => !["", "none"].includes(getComputedStyle(one).backdropFilter)).length);
+  expect(blurred, "parts of the Jump to latest pill with backdrop-filter").toBe(0);
+  expect(await pill.evaluate((el) => getComputedStyle(el).position), "a box placed with position: absolute repaints with every key in WebKit").toBe("fixed");
+  await expect(async () => {
+    const feed = (await page.getByTestId("timeline").first().boundingBox())!;
+    const box = (await jump.boundingBox())!;
+    expect(Math.abs(box.x + box.width / 2 - (feed.x + feed.width / 2)), "pill centered over the feed").toBeLessThanOrEqual(2);
+    expect(Math.abs(feed.y + feed.height - 12 - (box.y + box.height)), "pill 12 px above the feed's bottom").toBeLessThanOrEqual(2);
+  }).toPass({ timeout: 5_000 });
+  await expect(async () => {
+    const blurs = (await drawnLayers(page)).filter((layer) => layer.reasons.includes("BackdropFilter"));
+    expect(blurs.map((layer) => `${layer.element} ${layer.size} (${layer.reasons})`), "layers that blur what lies under them").toEqual([]);
+  }).toPass({ timeout: 15_000 });
+
+  await jump.click();
+  await expect(jump).toBeHidden();
+});
+
 test("a toast that stays holds a layer of its own size, not one across the window", async ({ page }) => {
   // Another web build's name in the hello reads as a new release, whose toast stays until the page reloads (test/shell/toaster.spec.ts).
   await page.routeWebSocket(/\/api\/live/, (ws) => {

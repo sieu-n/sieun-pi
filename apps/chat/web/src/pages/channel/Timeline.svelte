@@ -107,6 +107,8 @@
   let scroller = $state<HTMLElement>();
   let stick = true;
   let showJump = $state(false);
+  const uid = $props.id();
+  const feedAnchor = `--feed-${uid}`;
   let flashId = $state<string | null>(null);
   let focused: string | undefined;
 
@@ -436,7 +438,7 @@
       <button type="button" class="fresh-read" onclick={onmarkread}>Mark as read</button>
     </div>
   {/if}
-  <div class="feed" bind:this={scroller} {onscroll} data-testid="timeline">
+  <div class="feed" bind:this={scroller} {onscroll} data-testid="timeline" style:anchor-name={feedAnchor}>
     {#if loading}
       <div class="state"><LoadingText text="Loading messages…" /></div>
     {:else if away && !items.length}
@@ -530,7 +532,7 @@
       </div>
     {/if}
   </div>
-  <div class="jump" class:visible={showJump}>
+  <div class="jump" class:visible={showJump} style:position-anchor={feedAnchor}>
     <Button variant="outline" size="sm" icon="arrow-down" onclick={jump} tabindex={showJump ? 0 : -1}>Jump to latest</Button>
   </div>
 </div>
@@ -753,8 +755,6 @@
     left: 50%;
     z-index: 3;
     border-radius: var(--radius-capsule);
-    background: var(--popover-glass-fill);
-    backdrop-filter: blur(8px);
     box-shadow: var(--shadow-sm);
     opacity: 0;
     visibility: hidden;
@@ -763,6 +763,18 @@
       opacity var(--duration-fast) var(--ease-standard),
       transform var(--duration-fast) var(--ease-enter),
       visibility 0s var(--duration-fast);
+  }
+  /*
+   * WebKit repaints an absolutely positioned box on every layout of its containing block, and each key in the composer lays out the whole
+   * page, so the pill repainted on every key while it showed. A fixed box tied to the feed's edges by anchor() is laid out by the view and
+   * does not repaint with the composer.
+   */
+  @supports (anchor-name: --a) {
+    .jump {
+      position: fixed;
+      left: anchor(center);
+      bottom: calc(anchor(bottom) + 12px);
+    }
   }
   .jump.visible {
     opacity: 1;
