@@ -172,7 +172,7 @@ const PAGE_ROWS = 3;
 /** The pages the palette asks GET /api/pages for, which the "See all" row counts up to. */
 export const PAGES_ASKED = 20;
 
-/** The Pages group: the wiki pages whose title or words match, as Slack lists the canvases a search finds above its messages. */
+/** The Pages group: the wiki pages whose title or words match, under the messages (`buildGroups`). */
 function pagesGroup(input: SearchInput, text: string): Group[] {
   const pages = input.pages ?? [];
   if (!pages.length) return [];
@@ -462,5 +462,7 @@ export function buildGroups(input: SearchInput): Group[] {
     .sort((a, b) => Number(a.archived) - Number(b.archived))
     .slice(0, NAMED_ROWS)
     .map(one => one.row);
-  return [seeAll(input), ...thisConversation, ...(named.length ? [{ label: "Conversations", rows: named }] : []), ...pagesGroup(input, text), messages];
+  // Pages go under the messages: their answer comes in its own request at least 150 ms after the key, and above the messages it pushed the
+  // message rows down 125 px under the pointer in a rig walk on live on 12-01 (p488). He searches for messages first (#sw-factory-build p284).
+  return [seeAll(input), ...thisConversation, ...(named.length ? [{ label: "Conversations", rows: named }] : []), messages, ...pagesGroup(input, text)];
 }

@@ -101,27 +101,8 @@
   /** The wiki pages that match what is typed (GET /api/pages), asked beside the messages; a search with filters or in one conversation lists none. */
   let pages = $state<readonly WikiPageRow[]>([]);
   const pagesQuery = $derived(open && !hasFilters(filters) && !prompt(text)?.kind ? searchText(text) : "");
-  /**
-   * Pages that came while the selection or the pointer was on a message row, drawn once it leaves the messages or at the next key. The
-   * Pages group sits above Messages, and on 12-01 its answer, 0.5 s after the key, moved the message rows down 5 rows in a rig walk on
-   * live (~/work/p155-sweep/runs/p488-before), under a pointer that may be on its way to one of them (p488).
-   */
-  let pagesHeld = $state<readonly WikiPageRow[] | undefined>();
-  const onMessage = (): boolean => !!active?.startsWith("hit:") || !!list?.querySelector("[data-search-result][data-key^='hit:']:hover");
-  function showPages(next: readonly WikiPageRow[]) {
-    if (untrack(onMessage)) pagesHeld = next;
-    else pages = next;
-  }
-  $effect(() => {
-    void active;
-    if (pagesHeld && !untrack(onMessage)) {
-      pages = pagesHeld;
-      pagesHeld = undefined;
-    }
-  });
   $effect.pre(() => {
     const q = pagesQuery;
-    pagesHeld = undefined;
     if (!q) {
       pages = [];
       return;
@@ -130,7 +111,7 @@
     const controller = new AbortController();
     const wait = setTimeout(() => {
       api.pages({ q, limit: PAGES_ASKED }, { signal: controller.signal }).then(
-        answer => showPages(answer.pages),
+        answer => (pages = answer.pages),
         () => {
           if (!controller.signal.aborted) pages = [];
         },

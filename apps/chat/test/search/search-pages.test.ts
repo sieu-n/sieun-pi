@@ -12,13 +12,13 @@ const IDEAL = "agents/agent-factory/jobs/2026/11/20/1139-slack-style-replies/ide
 const page = (path: string, title: string) => ({ path, title, description: null, updated: "2026-11-20" });
 const base: SearchInput = { text: "", filters: NO_FILTERS, sort: "relevance", conversations: [], people: [], messages: { state: "idle" }, now: new Date(2026, 10, 22) };
 
-test("typed words list up to 3 matching pages between the conversations and the messages", () => {
+test("typed words list up to 3 matching pages under the messages", () => {
   const groups = buildGroups({
     ...base,
     text: "ideal slack replies",
     pages: [page(IDEAL, "Ideal Slack replies in sw factory rooms"), page("domains/devops/agent-memory.html", "Agent memory")],
   });
-  assert.deepEqual(groups.map(group => group.label), ["All results", "Pages", "Messages"]);
+  assert.deepEqual(groups.map(group => group.label), ["All results", "Messages", "Pages"]);
   const pages = groups.find(group => group.label === "Pages")!;
   assert.deepEqual(pages.rows.map(row => [row.label, row.detail, row.action]), [
     ["Ideal Slack replies in sw factory rooms", "agent factory job · slack style replies", { type: "wiki", path: IDEAL }],

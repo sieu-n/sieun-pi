@@ -150,8 +150,8 @@ test("arrow keys move the highlight, Enter opens the hit at its message", async 
   const hits = palette(page).locator("[role=group][aria-label='Messages'] [data-search-result]");
   const first = await palette(page).locator("[data-search-result]").first().getAttribute("id");
   await expect(field(page)).toHaveAttribute("aria-activedescendant", first!);
-  const rows = await palette(page).locator("[data-search-result]").count();
-  const index = rows - (await hits.count());
+  const firstHit = await hits.first().getAttribute("id");
+  const index = await palette(page).locator("[data-search-result]").evaluateAll((rows, id) => rows.findIndex(row => row.id === id), firstHit);
   for (let i = 0; i < index; i += 1) await page.keyboard.press("ArrowDown");
   await expect(field(page)).toHaveAttribute("aria-activedescendant", (await hits.first().getAttribute("id"))!);
   const response = await page.request.get(`/api/search?q=migration&place=channels,dms&limit=1`);

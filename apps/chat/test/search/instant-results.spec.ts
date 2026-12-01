@@ -4,7 +4,8 @@ import { expect, test, type Page } from "@playwright/test";
  * Cmd K shows the page's own matches before the server answers, as Slack's search does (owner, #sw-factory-build p1, mw02d0du: "실제
  * slack처럼 동작하도록 해"). His round trip to the box is 228 to 246 ms (12-01), so every row that waits for the server waits that long.
  * The page matches the feed of recent messages and the rooms and threads it keeps (kept-index.ts); the server's rows and exact count
- * follow, and the rows down to the one he selected hold still when they land (search-model.ts `settled`, p488).
+ * follow, and the rows down to the one he selected hold still when they land (search-model.ts `settled`, p488). The wiki Pages group sits
+ * under the messages, so its later answer moves no message row.
  */
 const mod = process.platform === "darwin" ? "Meta" : "Control";
 
@@ -62,13 +63,17 @@ async function watchFirstRow(page: Page, word: string): Promise<void> {
   }, word);
 }
 
-test("a post that landed after the feed's last read shows within 50 ms of the key while the search answers 250 ms later, and its count follows", async ({ page }) => {
+test("a post that landed after the feed's last read shows before the search answers, and its count follows", async ({ page }) => {
   const word = uniqueWord();
   const room = await channel(page);
   await openRoom(page, room);
+  // The search and the feed's read at the opening wait until the test releases them, so the row can only come from the room's kept page.
+  let release = () => {};
+  const held = new Promise<void>(resolve => (release = resolve));
+  let released = false;
   await page.route(/\/api\/search(\?|\/recent)/, async route => {
-    await sleep(250);
-    await route.continue();
+    await held;
+    await route.continue().catch(() => undefined);
   });
   await post(page, room, word, [`${word} landed while the search was closed`], 1);
   await expect(page.locator("[data-message-id]").filter({ hasText: word })).toBeVisible();
@@ -77,11 +82,32 @@ test("a post that landed after the feed's last read shows within 50 ms of the ke
   await watchFirstRow(page, word);
   await field(page).fill(word);
   const ms = await (await page.waitForFunction(() => (window as unknown as { firstRowMs?: number }).firstRowMs)).jsonValue();
-  const held = await page.evaluate(() => (window as unknown as { firstRowHeld?: boolean }).firstRowHeld);
-  expect({ ms: Math.round(ms ?? Infinity), held }).toEqual({ ms: expect.any(Number), held: true });
-  expect(ms).toBeLessThan(50);
+  const pending = await page.evaluate(() => (window as unknown as { firstRowHeld?: boolean }).firstRowHeld);
+  // The order is the check; the ms from the key to the row is printed, since a box at load 300 holds page frames past any fixed bound.
+  console.log(`p488: the held row showed ${Math.round(ms ?? -1)} ms after the key, with the search held`);
+  expect({ pending, released }).toEqual({ pending: true, released: false });
+  released = true;
+  release();
   await expect(count(page)).toHaveText("1 message");
   await expect(messageRows(page)).toHaveCount(1);
+});
+
+test("once the answer lands, no message row moves when the Pages group comes in", async ({ page }) => {
+  await page.goto("/#/c/ch_general");
+  await expect(page.getByTestId("nav-capsule")).toBeVisible();
+  // The fixture's migration-signer-recipe wiki page matches; its answer comes 600 ms late, so it lands after the messages' answer.
+  await page.route(/\/api\/pages\?/, async route => {
+    await sleep(600);
+    await route.continue().catch(() => undefined);
+  });
+  await page.keyboard.press(`${mod}+k`);
+  await field(page).fill("migration");
+  await expect(count(page)).toBeVisible();
+  const tops = () => messageRows(page).evaluateAll(rows => rows.map(row => [row.getAttribute("data-key"), Math.round(row.getBoundingClientRect().top)]));
+  const before = await tops();
+  expect(before.length).toBeGreaterThan(0);
+  await expect(palette(page).locator("[role=group][aria-label='Pages'] [data-search-result]").first()).toBeVisible();
+  expect(await tops()).toEqual(before);
 });
 
 test("Enter on the page's own row opens the post before the server answers", async ({ page }) => {

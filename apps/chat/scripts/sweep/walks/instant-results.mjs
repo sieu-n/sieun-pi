@@ -88,6 +88,8 @@ async function one(browser, ctx, shot) {
           pending: !!document.querySelector("[data-search-palette] [data-testid=search-pending]"),
           first: group?.querySelector("[data-search-result]")?.getAttribute("data-key") ?? "",
           y: Math.round(group?.querySelector("[data-search-result]")?.getBoundingClientRect().top ?? -1),
+          tops: count && group ? [...group.querySelectorAll("[data-search-result]")].slice(0, 30).map(row => `${row.getAttribute("data-key")}@${Math.round(row.getBoundingClientRect().top)}`) : [],
+          pages: !!document.querySelector("[data-search-palette] [role=group][aria-label='Pages']"),
         });
         if (log.frames.length < 20000) requestAnimationFrame(tick);
       };
@@ -103,7 +105,19 @@ async function one(browser, ctx, shot) {
     const last = log.frames.at(-1);
     // Whether the first message row of the final words changed, or moved on the screen, after it first showed: a jump under the pointer.
     const shown = log.frames.filter(f => f.text === query && f.rows > 0);
-    out.queries[query] = { keys: perKey(log), count: last.count, rows: last.rows, firstRowChanged: new Set(shown.map(f => f.first)).size > 1, firstRowYs: [...new Set(shown.map(f => f.y))] };
+    // After the answer's count shows, each message row's top must hold, also when the Pages group comes in.
+    const answered = log.frames.filter(f => f.text === query && f.count);
+    const firstTop = new Map();
+    const moved = new Set();
+    for (const frame of answered) for (const one of frame.tops) {
+      const [key, top] = one.split("@");
+      if (!firstTop.has(key)) firstTop.set(key, top);
+      else if (firstTop.get(key) !== top) moved.add(`${key} ${firstTop.get(key)}->${top}`);
+    }
+    out.queries[query] = {
+      keys: perKey(log), count: last.count, rows: last.rows, firstRowChanged: new Set(shown.map(f => f.first)).size > 1, firstRowYs: [...new Set(shown.map(f => f.y))],
+      pagesShown: last.pages, pagesAfterCount: !!answered[0] && !answered[0].pages && last.pages, movedAfterCount: [...moved],
+    };
     await page.keyboard.press("Escape");
     await page.waitForTimeout(500);
   }
