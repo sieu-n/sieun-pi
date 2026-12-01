@@ -6,8 +6,9 @@ import { loopHold } from "./loop-hold.ts";
 const HOLD_MS = 200;
 /** A hold begins up to 10 ms before the timer is due, and that part is the timer's own interval. */
 const HELD_AT_LEAST_MS = HOLD_MS - 20;
+/** `process.threadCpuUsage` is in Node 23.9 and later, and @types/node 22 does not declare it. */
 const threadCpuMs = (): number => {
-  const used = process.threadCpuUsage();
+  const used = (process as unknown as { threadCpuUsage(): NodeJS.CpuUsage }).threadCpuUsage();
   return (used.user + used.system) / 1000;
 };
 const said = (what: string, hold: { heldMs: number; lateMs: number }): string =>

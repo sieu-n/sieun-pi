@@ -10,9 +10,8 @@
  */
 import { strict as assert } from "node:assert";
 import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
-import { performance } from "node:perf_hooks";
 import { after, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
@@ -23,6 +22,7 @@ import { openNodeSqliteDatabase, openNodeSqliteStorage } from "@earendil-works/p
 import { CHUNK_BYTES, chunkScans } from "../../src/durable/chunked-scan.ts";
 import { threadHarnessDir } from "../../src/durable/prime-harness.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
+import { loopHold } from "../loop-hold.ts";
 import { MODEL } from "./crash-scenario.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "pi-host-context-reads-"));
@@ -32,7 +32,7 @@ process.env.PI_TELEMETRY = "0";
 process.env.HOME = join(scratch, "home");
 mkdirSync(process.env.HOME);
 
-/** The stall goal's bound for a cheap command is 300 ms; a 10 ms timer here may run at most 100 ms late. */
+/** The stall goal's bound for a cheap command is 300 ms; a 10 ms timer here may run at most 100 ms late, the thread's wait for a CPU left out. */
 const LATE_MS = 100;
 const ENTRIES = 300;
 /** 300 entries of 240 KB: 72 MB, as 5d50e997's root holds entries up to 11.6 MB, and three pages of pi-durable's context scan. */
@@ -61,25 +61,11 @@ test("a context read of 72 MB gives the loop a turn between small reads, and eve
     await addEntries(harness, ENTRIES, TEXT);
     const conversation = (await harness.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT))!;
 
-    let lateMs = 0;
-    let last = performance.now();
-    const timer = setInterval(() => {
-      const now = performance.now();
-      lateMs = Math.max(lateMs, now - last - 10);
-      last = now;
-    }, 10);
-    const start = performance.now();
-    let view;
-    try {
-      view = await conversation.context(BACKGROUND_CONTEXT);
-      lateMs = Math.max(lateMs, performance.now() - last - 10);
-    } finally {
-      clearInterval(timer);
-    }
-    console.log(`a context read of ${view.entries.length} entries took ${Math.round(performance.now() - start)} ms; a 10 ms timer ran at most ${Math.round(lateMs)} ms late`);
+    const { value: view, heldMs, lateMs, ms } = await loopHold(() => conversation.context(BACKGROUND_CONTEXT));
+    console.log(`a context read of ${view.entries.length} entries took ${Math.round(ms)} ms; it held the loop at most ${Math.round(heldMs)} ms, and a 10 ms timer ran at most ${Math.round(lateMs)} ms late at load ${loadavg()[0]!.toFixed(0)}`);
     assert.equal(view.entries.length, ENTRIES);
     assert.deepEqual(view.entries.map(entry => entry.id), [...view.entries.map(entry => entry.id)].sort((a, b) => a - b));
-    assert.ok(lateMs < LATE_MS, `a 10 ms timer ran ${Math.round(lateMs)} ms late while one context read parsed ${ENTRIES} entries`);
+    assert.ok(heldMs < LATE_MS, `one context read of ${ENTRIES} entries held the loop ${Math.round(heldMs)} ms (a 10 ms timer ran ${Math.round(lateMs)} ms late)`);
 
     // The same scans through a storage of the same file that reads each page in one call.
     const { storage: chunked } = await openOf(threads, thread.id);
