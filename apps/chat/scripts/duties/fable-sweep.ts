@@ -51,7 +51,8 @@
  * Lights:
  *   "last sweep's report for his DM with no post", the headline, target at most 0 reports. Each sweep checks the sweep before it
  *     (`reportState`): red, 1 report, when that sweep's job sent a report, which is the post for his DM, and the agent's DM holds no
- *     post of the agent's after it. Green when the job sent none or "nothing to report", since nothing met his bar (c241), and when
+ *     post of the agent's after it. Green when the job sent none or its first text says nothing went to his DM (`NOTHING_FOR_HIM`, such as
+ *     "nothing to report"), since nothing met his bar (c241), and when
  *     the post is there. Amber while that job has sent nothing and still works, and "not measured" when what it sent could not be read.
  *     The fresh items of a sweep that reads red or amber are fresh again in this one, so they are in the items file the job reads now.
  *   "minutes since the sweep before", target at most 195, the 180 min schedule plus 15 min.
@@ -465,8 +466,13 @@ export function unraised(state: SweepState): SweepState {
   return { ...state, raised: Object.fromEntries(Object.entries(state.raised ?? {}).filter(([sig]) => !sigs.has(sig))) };
 }
 
-/** A sweep job's answer that nothing met the owner's bar, the words its how-to gives for it. */
-const NOTHING_TO_REPORT = /^nothing to report\.?$/i;
+/**
+ * A sweep job's answer that nothing met the owner's bar: the words its how-to gives ("nothing to report") and the ways its jobs wrote it from
+ * 11-22 to 12-02, such as "Nothing for his DM from the sweeps of ...", "I sent no post to the owner's DM, because nothing in the sweep meets
+ * the bar" and "Nothing needed work in this run, so I sent nothing to the owner". Each of the 30 sweep jobs of those days that sent text
+ * opens with one of these, or with the report itself ("4 things from this sweep, none urgent.").
+ */
+export const NOTHING_FOR_HIM = /^nothing to report\b|^nothing (?:needed work|for (?:his|the owner's) DM)\b|\bsent (?:no post|nothing) to (?:the owner|his DM)|\bsent (?:him|the owner) nothing\b|\bnothing (?:here |in the sweep |in this sweep )?meets (?:the|his) bar\b/i;
 
 /**
  * Whether the sweep before this one passed its findings on. The sweep job's report is the post for the owner's DM, and it sends none, or
@@ -479,12 +485,17 @@ const NOTHING_TO_REPORT = /^nothing to report\.?$/i;
  * marks a job `reported` once its first turn settles, whatever it said, and this function read that mark as a report with no post. The
  * 07:34 KST sweep then read the 04:34 KST sweep as posted from the agent's 04:51 KST reply to the owner in the DM, while that sweep's
  * job had waited for a model account with no turn.
+ * On 12-02 the 00:41 KST sweep read red, 1 report, for the 21:41 KST sweep, whose job had sent "I sent no post to the owner's DM, because
+ * nothing in the sweep meets the bar": only the exact words "nothing to report" counted as nothing, and any follow-up text after them
+ * counted as a report too. Now the first text decides, read with `NOTHING_FOR_HIM`.
  */
 export function reportState(input: { dm: readonly Post[]; agent: string; since: number; job?: { status?: string; said?: readonly string[] } }): "posted" | "nothing" | "waiting" | "unposted" | "unread" {
   const { job } = input;
   if (!job || job.status === "failed") return "unposted";
   if (!job.said) return "unread";
-  if (job.said.some(text => text.trim() && !NOTHING_TO_REPORT.test(text.trim()))) {
+  // The job's first text is its report; later ones are its follow-ups, such as "Saved a memory note" after "nothing to report".
+  const report = job.said.map(text => text.trim()).find(Boolean);
+  if (report && !NOTHING_FOR_HIM.test(report)) {
     return input.dm.some(post => post.author.id === input.agent && post.at > input.since) ? "posted" : "unposted";
   }
   const live = job.status === "working" || job.status === "sleeping" || onAwayBox(job.status);

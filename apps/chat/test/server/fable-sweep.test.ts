@@ -228,6 +228,28 @@ test("a sweep whose job reported nothing at his bar owes no DM post", () => {
   assert.equal(state([], { status: "idle" }), "unread", "what the job sent could not be read");
 });
 
+test("a sweep job's first text that says nothing went to his DM owes no post, in each way its jobs wrote it from 11-22 to 12-02", () => {
+  const since = now - 180 * MIN;
+  const state = (said: string[]) => reportState({ dm: [], agent: "ag_fable-auditor", since, job: { status: "idle", said } });
+  // The 21:41 KST sweep of 12-01, which the 00:41 KST sweep of 12-02 read red, 1 report.
+  assert.equal(state([
+    "I sent no post to the owner's DM, because nothing in the sweep meets the bar. No customer is hurt now, no money is being lost, and no item needs a call only he can make.\n\n- One new item came up in the 21:41 KST sweep, and it went to agent factory.",
+    "Agent factory already knows about its red duty \"Owner style reaches every agent\" and is fixing it, so this needs nothing more from me now.\n\nThe next sweep will check this duty's lights again. Nothing here meets the bar for the owner's DM, so I sent him nothing.",
+  ]), "nothing");
+  for (const first of [
+    "Nothing for his DM from the sweeps of 07:34 to 22:36 KST. One item was still open: his posts 13 and 14 in #ops-playground reached no agent.",
+    "Nothing needed work in this run, so I sent nothing to the owner or to any agent.",
+  ]) assert.equal(state([first]), "nothing", first);
+  assert.equal(state(["nothing to report", "Saved a memory note: jobs on the Mac that retry the token hook timeout mean the Mac is away, and they need no message."]), "nothing",
+    "a follow-up after the report is no report (11-25 22:25 KST)");
+  for (const report of [
+    "4 things from this sweep, none urgent.\n- [thread open walk] finished at 10:42 KST on 11-20 but still reads working.",
+    "A paying customer's username fix still waits on a prod promote, plus three smaller items.",
+    "This sweep is 8 h late, and five duties are off target.",
+    "Your p4 and p5 in #1124-cost-management had no answer after 10 min at 07:20 KST, and Vent counts 37 provider keys outside it.",
+  ]) assert.equal(state([report]), "unposted", report);
+});
+
 test("what a job sent is the send_message texts of its finished turns, and the answer of a turn before its first send_message", () => {
   const items = [{ kind: "turn", text: "The helper read 71 KB." }, { kind: "turn", text: "joined", sent: ["red because the proxy is down", "p4 holds it"] }, { kind: "message", text: "[skill-route]" },
     { kind: "turn", text: "", sent: [] }, { kind: "turn", live: true, sent: ["still typing"] }, { kind: "turn" }];
