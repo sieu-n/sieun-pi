@@ -268,7 +268,7 @@ export function checkInJobBrief({ agent, workThread, job, at, prompt, detail, bo
         // the work thread was told "Nobody owns these" 8 s after the add and started a second job on each.
         (jobsBoardApi ? ` That address is this job's own: a step you add through it with no job is filed under you until you name its job, so the agent is not told that nobody owns it ` +
           `while you write the job's brief. A job you start gets ${jobsBoardApi} in its brief instead.` : ""),
-      "Start a job with `job = await rlm.create_session(brief, name=..., cwd=...)`, then name it on its step with a plan_update that sets job to " +
+      "Start a job as its own session, since it must outlive this check-in job, with `job = await rlm.create_session(brief, name=..., cwd=...)`, then name it on its step with a plan_update that sets job to " +
         "its name and sessionId to `job.session_id`. Message a " +
         `job of the agent with \`httpx.post(${JSON.stringify(steerApi)}, json={"job": job_name, "text": text, "from": ${JSON.stringify(job)}}, timeout=60).json()\`: the server delivers it, ` +
         "and a job whose turn ended takes it as a new turn. Write that message " +
