@@ -151,7 +151,8 @@ export function ownerSaid(words: string, owner: readonly string[]): boolean {
 }
 
 const sameWords = (a: string, b: string): boolean => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
-const nextId = (ledger: Ledger): string => `c${1 + Math.max(0, ...ledger.corrections.map(entry => Number(entry.id.slice(1)) || 0))}`;
+/** One past the highest id a record holds or took in by a merge: on 12-01 a merge removed c274, and the next add got c274 again. */
+const nextId = (ledger: Ledger): string => `c${1 + Math.max(0, ...ledger.corrections.flatMap(ruleIds).map(correctionNumber))}`;
 
 /**
  * Applies one call to the ledger in place. The same verbatim words again (a retried call, a second backfill) change nothing. A theme that

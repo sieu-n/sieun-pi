@@ -34,3 +34,13 @@ test("a call with no notRepeatOf still records a repeat on the record its theme 
   assert.equal(`${outcome.kind} ${outcome.entry.id} ${outcome.entry.status}`, "repeat c230 reopened");
   assert.match(correctionResult(outcome), /notRepeatOf "c230", which takes this repeat back and records a new rule\.$/);
 });
+
+test("a record filed after a merge removed the top record gets a new id, not the merged one's (c274 twice, 12-01)", () => {
+  const book = ledger();
+  const first = applyCorrection(book, parseCorrectionCall({ ...media, notRepeatOf: "c230" }), crawlerVp, "2026-12-01T20:21:47.000Z");
+  assert.equal(`${first.kind} ${first.entry.id}`, "added c231");
+  applyCorrection(book, parseCorrectionCall({ id: "c231", mergeInto: "c230", words }), crawlerVp, "2026-12-01T20:21:50.000Z");
+  const next = applyCorrection(book, parseCorrectionCall({ ...media, words: "another rule", rule: "Some other rule about crawler egress.", notRepeatOf: "c230" }),
+    crawlerVp, "2026-12-01T20:21:54.000Z");
+  assert.equal(`${next.kind} ${next.entry.id}`, "added c232");
+});
