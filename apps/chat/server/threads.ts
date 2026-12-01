@@ -149,6 +149,12 @@ export class Threads {
    * the row's time from before the run ended, and the next read took 1.0 to 1.2 s to put them back (~/work/p445-agents-reds/flips).
    */
   private readonly heard = new Map<string, { status: ThreadStatus; read: number }>();
+  /**
+   * A watched job conversation's newest run start or end, with the count of list reads begun when it came: `heard` for a tree node. A read
+   * that began before it brings an older tree. On 12-01 nine job rows in 952 s on live said working 215 to 342 ms after the job's idle
+   * status event and stayed so 0.9 to 3.2 s, until the next read (~/work/p445-agents-reds/flips/after3-short-rows.txt).
+   */
+  private readonly heardRuns = new Map<ConversationId, { status: TreeNode["status"]; read: number }>();
   /** Each thread's last change sent to its host, which its next change waits for. */
   private readonly changing = new Map<string, Promise<void>>();
   private trees = new Map<string, { updatedAt: number; nodes: TreeNode[] }>();
@@ -427,7 +433,7 @@ export class Threads {
       // 11-24 a removed job, "thread open walk" (28350de8:73), read working 89 h after its run ended.
       if (thread.children > 0 && (!tree || tree.updatedAt !== thread.updatedAt || thread.status === "running" || thread.retrying !== undefined
         || liveNodes(tree.nodes))) {
-        const nodes = await this.host.tree(thread.id).catch(() => tree?.nodes ?? []);
+        const nodes = this.heardNodes(thread.id, await this.host.tree(thread.id).catch(() => tree?.nodes ?? []), reading);
         const same = !!tree && sameNodes(nodes, tree.nodes);
         // A tree read again with the same nodes keeps its node objects, so the thread's summaries stay.
         this.trees.set(thread.id, { updatedAt: thread.updatedAt, nodes: same ? tree.nodes : nodes });
@@ -442,6 +448,7 @@ export class Threads {
     // A row `put` while this read ran is newer than the read's, so it stays, as does a change the host has not answered yet.
     // A row with the same fields as the listed one stays the same object, so its thread's summaries and conversation rows stay (`agentsOf`).
     const renamed: string[] = [];
+    for (const [id, heard] of this.heardRuns) if (heard.read < reading) this.heardRuns.delete(id);
     const threads = listed.map(t => {
       const kept = this.fresh.get(t.id);
       let row = t;
@@ -551,6 +558,19 @@ export class Threads {
   /** Whether the chat server has no link to the box that holds the thread, so the row and tree it lists are that box's last answer. */
   away(row: DurableThread | undefined): boolean {
     return !!row && this.agentRecords?.link(row.box ?? this.box)?.state === "away";
+  }
+
+  /** A tree as a list read brought it, with each job node at the status its run's newest start or end said when that came after the read began. */
+  private heardNodes(thread: string, nodes: TreeNode[], reading: number): TreeNode[] {
+    if (!this.heardRuns.size) return nodes;
+    let out = nodes;
+    nodes.forEach((node, at) => {
+      const heard = node.parent === null ? undefined : this.heardRuns.get(conversationIdOf(thread, node.id));
+      if (!heard || heard.read < reading || heard.status === node.status) return;
+      if (out === nodes) out = [...nodes];
+      out[at] = { ...node, status: heard.status };
+    });
+    return out;
   }
 
   /** A listed thread's own run status (`statusOf`). */
@@ -1450,6 +1470,7 @@ export class Threads {
     for (const agentEvent of event.events as AgentEvent[]) {
       switch (agentEvent.type) {
         case "run_start":
+          if (live.conversation !== 1) this.heardRuns.set(id, { status: "running", read: this.listReadsBegun });
           if (!live.running) {
             live.running = true;
             changed = true;
@@ -1457,6 +1478,7 @@ export class Threads {
           }
           break;
         case "run_end":
+          if (live.conversation !== 1) this.heardRuns.set(id, { status: "idle", read: this.listReadsBegun });
           live.running = false;
           live.runningTools.clear();
           changed = true;
