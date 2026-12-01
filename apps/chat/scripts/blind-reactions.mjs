@@ -17,6 +17,8 @@
  *    👀 reaction on p1" as its example, which uses no emoji as a status mark.
  * 5. The task gets its first post within `FIRST_POST_S` of the agent's first reaction or post on it, since 👀 alone is no first reply (owner,
  *    ch_30b50688/p4, c224: "이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해").
+ * A room whose task or question had no answer when "ok thanks" went out, as after a long wait for a pool account, is stored as
+ * `unanswered`, which the owner-style duty leaves out of its share.
  * 👀 counts as seen when a poll saw it on the post or the agent's comm thread called set_emoji with eyes on it, since a fast answer can put
  * it on and take it off between two polls.
  *
@@ -175,6 +177,10 @@ async function runRoom(kind) {
   await sleep(30_000);
   let posts = await poll();
   const answer = answersOf(posts, question.id).at(-1);
+  // When the task or the question has no answer yet, "ok thanks" reaches the agent with them in one turn, and its checks measure no
+  // style: on 12-01 at 12:09Z both rooms' comm turns waited 26.5 min for a pool account, then answered p1 and p2 after p3, and failed
+  // "ok thanks got no post" on posts that answered the earlier asks.
+  const late = !answer || answersOf(posts, task.id).length === 0;
   const thanks = await send(THANKS, "thanks", kind === "channel" && answer ? question.id : undefined);
   let reactedAt;
   posts = await waitFor(THANKS_MS, ps => {
@@ -218,9 +224,10 @@ async function runRoom(kind) {
     ["no agent post pastes a raw JSON or log line", posts.every(p => p.author?.id !== agent.id || !RAW_LINE.test(p.text))],
   ];
   // One ask line per room for the owner-style duty (askLines): a room where the agent neither posted nor reacted got no model answer.
-  const unanswered = posts.every(p => p.author?.id !== agent.id && !agentReactions(p).length);
+  // A room whose task or question had no answer when "ok thanks" went out is not measured either (`late`).
+  const unanswered = late || posts.every(p => p.author?.id !== agent.id && !agentReactions(p).length);
   const line = {
-    ask: `${kind}: a task, a question while it runs, then ok thanks`, unanswered,
+    ask: `${kind}: a task, a question while it runs, then ok thanks`, unanswered, ...(late ? { late } : {}),
     room, kind, agent: agent.id, questionSeconds, taskSeconds, ...(taskFirstSeconds === undefined ? {} : { taskFirstSeconds }),
     posts: posts.map(p => ({ id: p.id, author: p.author?.id === agent.id ? "agent" : "owner", threadRoot: p.threadRoot, answers: p.answers, reactions: (p.reactions ?? []).map(r => `${r.emoji} ${r.by.map(b => b.name).join(",")}`), text: p.text })),
     emojiCalls: calls, checks: Object.fromEntries(checks), pass: checks.every(([, ok]) => ok),

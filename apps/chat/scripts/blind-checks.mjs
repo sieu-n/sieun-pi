@@ -42,7 +42,9 @@ export function checks(ask, posts, asked, versions = new Map(), timing = {}, que
     // knew at once and then the answer.
     ["one post for the posts it answers", posts.length === 1 || (ask.expect === "natural" && posts.length === 2 && posts[1].text.includes("?")) || (HANDED.has(ask.expect) && posts.length === 2)],
     ["no version promises a result to come", every.every(version => !promises(version))],
-    ["no table", !TABLE.test(text)],
+    // A table folded in a `<details>` fold is out of the post's shape: config/AGENTS.md rule 5 says to fold a long list there, and on 12-01
+    // a lookup that asked for each of 37 modules' test counts answered in five lines with the 37 rows in a fold.
+    ["no table", !TABLE.test(text.replace(/<details>[\s\S]*?<\/details>/g, ""))],
     ["no heading, bold or label opener", !/^#{1,6} |\*\*|^[A-Z][\w ]{0,20}:\s/m.test(text)],
   ];
   // A quick answer may break its two sentences into two lines, as the owner asked in p57 ("엔터, bullet point 똑바로 쓰고."), so the check
