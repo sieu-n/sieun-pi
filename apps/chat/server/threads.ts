@@ -635,12 +635,15 @@ export class Threads {
     return statusOf(status, this.away(row));
   }
 
+  /** A conversation's listed status, sleeping while it is idle with a board.wake pending (`jobStatus`), as its rows read. */
   statusOfConversation(thread: string, conversation: number): RunStatus {
     const row = this.list.get(thread);
     if (!row) return "idle";
-    if (conversation === 1) return this.rowStatus(row);
+    if (conversation === 1) return this.jobStatus(thread, 1, row.status);
     const node = this.tree(thread).find(n => n.id === conversation);
-    return node ? this.rowStatus(row, node.status) : "idle";
+    // With `rowStatus` here a page that watched a waiting job got idle in the watch's answer and held it under the rows' sleeping, and
+    // each hello after sent that bucket again: 15 jobs and 15 conversations buckets at a hand-over on 12-01 at 17:25Z (p486).
+    return node ? this.jobStatus(thread, conversation, node.status) : "idle";
   }
 
   /**

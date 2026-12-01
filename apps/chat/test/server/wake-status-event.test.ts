@@ -42,6 +42,15 @@ test("a job's run that ends with a board.wake pending sends sleeping, as its job
     // Its conversation row reads it too, or a page that took the event holds a row the hello sends again at each reconnect.
     const conversation = (await s.get<{ id: string; status: string }[]>("/api/conversations")).find(c => c.id === job);
     assert.equal(conversation?.status, "sleeping", "the conversation row reads the wake");
+    // And a page that starts to watch it gets sleeping in the watch's answer.
+    const fresh = await s.live("?times=ids&hosts=boxes");
+    try {
+      fresh.watch(job);
+      const answer = await fresh.waitFor((e): e is Status => e.type === "status" && e.conversation === job);
+      assert.equal(answer.status, "sleeping", "the watch's answer reads the wake");
+    } finally {
+      fresh.close();
+    }
   } finally {
     for (const kept of s.app.boards.db.wakes.list()) if (kept.wake.session === made.wake.session && kept.wake.note === made.wake.note) await s.app.boards.db.wakes.remove(kept.id);
   }
