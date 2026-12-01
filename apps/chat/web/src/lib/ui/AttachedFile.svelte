@@ -88,11 +88,12 @@
     outline: 2px solid var(--border-focus);
     outline-offset: 2px;
   }
+  /* 2 px inside the thumb's 1 px border, where the composer drew it before. */
   .remove {
     position: absolute;
     z-index: 1;
-    top: 2px;
-    right: 2px;
+    top: 3px;
+    right: 3px;
   }
   .attachment:not(.image) .remove {
     top: -6px;
