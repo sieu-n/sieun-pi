@@ -10,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { apiSpeed, FILL_CALLS, finding, LOOKBACK_MS, MIN_NETWORK_LINES, openPaints, ownBefore, probeRoutes, probeSpeed, readInputDelays, readLog, readTimings, routeSpeeds, unmeasured } from "../../scripts/duties/api-speed.ts";
+import { apiSpeed, FILL_CALLS, finding, LOOKBACK_MS, MIN_NETWORK_LINES, openPaints, ownBefore, pageLoads, probeRoutes, probeSpeed, readInputDelays, readLog, readTimings, routeSpeeds, unmeasured } from "../../scripts/duties/api-speed.ts";
 import { parseStarts } from "../../scripts/restart-walk-hits.ts";
 import { dayOf, LoopStalls, RequestLog, type RequestTiming } from "../../server/request-log.ts";
 import { StallProfiler } from "../../../../packages/pi-host/src/stall-profile.ts";
@@ -236,7 +236,7 @@ test("the helper reads each metric from the owner's lines, falls back to the ser
   // The network p50 is 20 ms over the owner's 30 lines, so search reads 5 + 20 and send 40 + 20; the walks' 900 and 288 set nothing.
   assert.deepEqual(out.metrics, {
     slowest_api_p90_ms: 2500, search_p90_ms: 25, thread_open_p90_ms_messages: 190, thread_open_p90_ms_replies: 2500, thread_open_call_p90_ms: 2500, send_p90_ms: 60,
-    failed_sends_24h: 0, thread_opens: 0, typing_keys: 0,
+    failed_sends_24h: 0, thread_opens: 0, page_loads: 0, typing_keys: 0,
   });
   assert.deepEqual(out.lights, [
     { label: "slowest api p90", value: "2,500 ms", target: "at most 1,000 ms", color: "red" },
@@ -692,6 +692,9 @@ test("the thread open light reads not measured with no open line, and refreshes 
     minute("o.2", "tailnet", [{ ms: 9_000, room: "dm", drew: "server", hid: 8_700 }]),
     minute("o.2", "tailnet", [{ ms: 50_000, room: "dm", drew: "server" }]),
     minute("w.1", "local", [{ ms: 5_000, room: "channel", drew: "server" }]),
+    minute("o.3", "tailnet", [{ ms: 1_400, room: "channel", drew: "kept", load: true, files: 0 }, { ms: 6_000, room: "dm", drew: "server", load: true, files: 523_000 }]),
+    minute("o.4", "tailnet", [{ ms: 90_000, room: "channel", drew: "kept", hid: 89_000, load: true, files: 310_000 }]),
+    minute("w.2", "local", [{ ms: 9_000, room: "channel", drew: "server", load: true, files: 523_000 }]),
   ].join("\n")}\n`);
   const out = apiSpeed(dir, now, 24 * 3600_000);
   // His 11 opens wait 40 to 640 ms, the hidden one 300: the p90 is the 10th, 300 ms. A repeated minute and a walk's minute count nowhere.
@@ -701,6 +704,11 @@ test("the thread open light reads not measured with no open line, and refreshes 
   assert.equal(out.metrics.thread_open_call_p90_ms, 0, "the call metric stays beside the light");
   assert.match(out.metricSources.threadOpen!, /11 opens from his click or key to their rows on screen, 9 drawn from the page's kept copy and 2 after the server answered, by kind \{"channel":8,"dm":2,"thread":1\}, the worst 640 ms/);
   assert.deepEqual(openPaints([]), { count: 0, kept: 0, server: 0, rooms: {} });
+  // His 3 page loads read 1,400, 6,000 and 1,000 ms (90 s less 89 s hidden) apart from his opens; 2 fetched files; the walk's load counts nowhere.
+  assert.equal(out.metrics.page_loads, 3);
+  assert.equal(out.metrics.page_load_p90_ms, 6_000);
+  assert.match(out.metricSources.pageLoad!, /3 page loads from the navigation's start to the rows of the room they showed, 2 of them fetched some of the page's own files rather than taking all from the browser's cache, the worst 6000 ms/);
+  assert.deepEqual(pageLoads([]), { count: 0, fetched: 0 });
 });
 
 test("readTimings and readInputDelays read the same lines whether handed the log or reading the files", () => {

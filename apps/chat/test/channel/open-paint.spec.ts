@@ -6,11 +6,12 @@ import { open, tag } from "./helpers";
  * frame after its list stops showing Loading, and the page posts it in that minute's `opens` to POST /api/timings, which the speed duty's
  * "thread open p90" light reads (p505). The spec clicks links to 3 channels and to one thread, and holds the third channel's reads 400 ms, so
  * that open shows Loading first and reads `server`, then opens the first channel again, which draws from the page's kept copy. The minute is 4 s here (`__inputDelayMinuteMs`).
+ * The page load of the first address is an open of its own, marked `load` with the bytes of the page's files it fetched (p486).
  */
 const MINUTE_MS = 4000;
 const HOLD_MS = 400;
 
-type Open = { ms: number; room: string; drew: string; hid?: number };
+type Open = { ms: number; room: string; drew: string; hid?: number; load?: true; files?: number };
 type Minute = { id: string; opens?: Open[] };
 
 async function channel(page: Page, name: string): Promise<{ room: string; post: string }> {
@@ -63,9 +64,14 @@ test("three room opens and a thread open reach the request log with their click-
   await clickTo(page, `#/c/${first!.room}`);
   await expect(page.locator(`[data-conversation="${first!.room}"] [data-message-id="${first!.post}"]`)).toBeVisible();
 
-  await expect.poll(() => minutes.flatMap((minute) => minute.opens ?? []).length, { timeout: MINUTE_MS + 15_000 }).toBe(5);
-  const opens = minutes.flatMap((minute) => minute.opens ?? []);
-  console.log(`opens: ${JSON.stringify(opens)}`);
+  await expect.poll(() => minutes.flatMap((minute) => minute.opens ?? []).filter((one) => !one.load).length, { timeout: MINUTE_MS + 15_000 }).toBe(5);
+  const all = minutes.flatMap((minute) => minute.opens ?? []);
+  console.log(`opens: ${JSON.stringify(all)}`);
+  const loads = all.filter((one) => one.load);
+  expect(loads, "the page load of #/c/ch_general is one open").toHaveLength(1);
+  expect(loads[0]).toMatchObject({ room: "channel", load: true });
+  expect(loads[0]!.files! >= 0 && loads[0]!.ms > 0 && loads[0]!.ms < 30_000, `a load of ${loads[0]!.ms} ms that fetched ${loads[0]!.files} bytes`).toBe(true);
+  const opens = all.filter((one) => !one.load);
   expect(opens.map((one) => one.room)).toEqual(["channel", "channel", "thread", "channel", "channel"]);
   for (const one of opens) expect(one.ms >= 0 && one.ms < 10_000, `an open of ${one.ms} ms`).toBe(true);
   expect(opens[3]).toMatchObject({ room: "channel", drew: "server" });

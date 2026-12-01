@@ -166,11 +166,12 @@ export function typingDelay(inputs: readonly InputDelay[]): { keys: number; minu
 /**
  * His opens of a room, DM, thread or reply panel over the window (request-log.ts `OpenPaint`), each from his click or key to the frame
  * after its rows painted, less the ms the page was hidden: their p90 and worst, how many drew from the page's kept copy and how many waited
- * on the server, and the count by kind. A box browser's open counts nowhere. With no open of his the p90 is unset, so the light reads not
- * measured: the calls' own waits read 0 ms for every refresh behind a kept page, and on 12-01 they read 0 ms over 66 opens.
+ * on the server, and the count by kind. A box browser's open counts nowhere, and a page load counts in `pageLoads`. With no open of his
+ * the p90 is unset, so the light reads not measured: the calls' own waits read 0 ms for every refresh behind a kept page, and on 12-01
+ * they read 0 ms over 66 opens.
  */
 export function openPaints(inputs: readonly InputDelay[]): { count: number; p90?: number; max?: number; kept: number; server: number; rooms: Record<string, number> } {
-  const opens = inputs.filter(input => input.via === "tailnet").flatMap(input => input.opens ?? []);
+  const opens = inputs.filter(input => input.via === "tailnet").flatMap(input => input.opens ?? []).filter(open => !open.load);
   const waits = opens.map(open => Math.max(0, open.ms - (open.hid ?? 0))).sort((a, b) => a - b);
   const rooms: Record<string, number> = {};
   for (const open of opens) rooms[open.room] = (rooms[open.room] ?? 0) + 1;
@@ -178,6 +179,18 @@ export function openPaints(inputs: readonly InputDelay[]): { count: number; p90?
     count: waits.length, ...(waits.length ? { p90: percentile(waits, 0.9), max: waits.at(-1)! } : {}),
     kept: opens.filter(open => open.drew === "kept").length, server: opens.filter(open => open.drew === "server").length, rooms,
   };
+}
+
+/**
+ * His page loads that showed a room (request-log.ts `OpenPaint` with `load`), each from the navigation's start to the frame after its rows
+ * painted, less the ms the page was hidden: their p90 and worst, and how many fetched some of the page's own files, as after a release,
+ * rather than taking all of them from the browser's cache. A box browser's load counts nowhere. On 12-02 no log held his first screens
+ * (~/work/p486-first-screen/summary.md).
+ */
+export function pageLoads(inputs: readonly InputDelay[]): { count: number; p90?: number; max?: number; fetched: number } {
+  const loads = inputs.filter(input => input.via === "tailnet").flatMap(input => input.opens ?? []).filter(open => open.load);
+  const waits = loads.map(open => Math.max(0, open.ms - (open.hid ?? 0))).sort((a, b) => a - b);
+  return { count: waits.length, ...(waits.length ? { p90: percentile(waits, 0.9), max: waits.at(-1)! } : {}), fetched: loads.filter(open => (open.files ?? 0) > 0).length };
 }
 
 /** A line some view waited on, or showed at once: a call that reached the server and was neither a read ahead nor a Not delivered line. */
@@ -614,6 +627,9 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
   const opens = openPaints(inputs);
   if (opens.p90 !== undefined) metrics.thread_open_p90_ms = opens.p90;
   metrics.thread_opens = opens.count;
+  const loads = pageLoads(inputs);
+  if (loads.p90 !== undefined) metrics.page_load_p90_ms = loads.p90;
+  metrics.page_loads = loads.count;
   if (typing.p90 !== undefined) metrics.typing_p90_ms = typing.p90;
   metrics.typing_keys = typing.keys;
   if (typing.slowFramesPerMin !== undefined) metrics.scroll_slow_frames_per_min = typing.slowFramesPerMin;
@@ -636,6 +652,7 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
       ...Object.entries({ slowest: slowest[0], search, messages, replies, send }).flatMap(([key, speed]) => (speed ? [[key, `${speed.route}: ${speed.source}${key === "search" ? firstRowsNote : ""}`]] : [])),
       ["threadOpen", `the owner's devices, ${opens.count} opens from his click or key to their rows on screen, ${opens.kept} drawn from the page's kept copy and ${
         opens.server} after the server answered, by kind ${JSON.stringify(opens.rooms)}${opens.max === undefined ? "" : `, the worst ${opens.max} ms`}; thread_open_call_p90_ms is the larger call p90 of messages and replies`],
+      ["pageLoad", `the owner's devices, ${loads.count} page loads from the navigation's start to the rows of the room they showed, ${loads.fetched} of them fetched some of the page's own files rather than taking all from the browser's cache${loads.max === undefined ? "" : `, the worst ${loads.max} ms`}`],
       ["typing", `the owner's devices, ${typing.keys} keys in ${typing.minutes} minutes of the composer, by timing form ${JSON.stringify(typing.forms)} and engine ${JSON.stringify(typing.engines)}${typing.max === undefined ? "" : `, the worst ${typing.max} ms`}; scroll frames over 50 ms a minute over his ${typing.scrollMinutes} minutes of scrolling`],
     ]),
     network: net,

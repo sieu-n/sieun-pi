@@ -16,6 +16,11 @@
  * Loading (`server`) or drew from the page's kept copy at once (`kept`), and how many of its ms the page was hidden. The speed duty's
  * "thread open p90" light reads it (api-speed.ts `openPaints`): before p505 that light counted every refresh behind a kept page as 0 ms,
  * and on 12-01 it read 0 ms over 66 opens, 63 of them such refreshes.
+ *
+ * A page load that shows a room is an open too (`load: true`), timed from the navigation's start, performance's time origin, so the speed
+ * duty reads his first screens apart from his opens (api-speed.ts `pageLoads`). It names in `files` the bytes of the page's own /assets/
+ * files it fetched, 0 when the browser's cache held all of them. On 12-02 a fresh profile took 4.9 to 6.5 s to its first rows at 2.5
+ * Mbit/s and a 300 ms round trip, and 1.1 to 2.5 s with the files cached (~/work/p486-first-screen/summary.md), and no log held his.
  */
 
 import { MESSAGES_VIEWS, parseHash } from "./router.svelte";
@@ -30,8 +35,15 @@ const TICK_MS = 100;
 
 export type RoomKind = "channel" | "dm" | "thread" | "other";
 
-/** One open, as `OpenPaint` in server/request-log.ts reads it: its ms, what it opened, where its rows came from and its hidden ms. */
-export type OpenPaint = { ms: number; room: RoomKind; drew: "kept" | "server"; hid?: number };
+/**
+ * One open, as `OpenPaint` in server/request-log.ts reads it: its ms, what it opened, where its rows came from and its hidden ms, and for a
+ * page load `load` and the bytes of its own files it fetched.
+ */
+export type OpenPaint = { ms: number; room: RoomKind; drew: "kept" | "server"; hid?: number; load?: true; files?: number };
+
+/** The bytes the page fetched of its own /assets/ files so far, from Resource Timing: 0 when the browser's cache held every one. */
+const fetchedFiles = (): number => Math.round(performance.getEntriesByType("resource")
+  .reduce((sum, entry) => sum + (new URL(entry.name, location.href).pathname.startsWith("/assets/") ? (entry as PerformanceResourceTiming).transferSize || 0 : 0), 0));
 
 /** One minute in which the owner typed or scrolled, as the page posts it (server/request-log.ts `InputDelay` reads it). */
 export type InputMinute = {
@@ -286,7 +298,7 @@ function watchOpens(took: (open: OpenPaint) => void): void {
   for (const type of ["click", "keydown"]) document.addEventListener(type, act, { capture: true, passive: true });
   addEventListener("blur", () => (acted = undefined));
 
-  type Waiting = { view: View; thread: boolean; at: number; sawLoading: boolean; hid: number; hiddenAt?: number };
+  type Waiting = { view: View; thread: boolean; at: number; sawLoading: boolean; hid: number; hiddenAt?: number; files?: number };
   let waiting: Waiting | undefined;
   let shown = viewOf(location.hash);
 
@@ -297,7 +309,10 @@ function watchOpens(took: (open: OpenPaint) => void): void {
     painted = undefined;
     if (!done) return;
     const ms = Math.round(performance.now() - done.at);
-    took({ ms, room: kindOf(done.view, done.thread), drew: done.sawLoading ? "server" : "kept", ...(done.hid ? { hid: Math.min(ms, Math.round(done.hid)) } : {}) });
+    took({
+      ms, room: kindOf(done.view, done.thread), drew: done.sawLoading ? "server" : "kept", ...(done.hid ? { hid: Math.min(ms, Math.round(done.hid)) } : {}),
+      ...(done.files === undefined ? {} : { load: true as const, files: done.files }),
+    });
   };
 
   let looking = false;
@@ -316,6 +331,14 @@ function watchOpens(took: (open: OpenPaint) => void): void {
     painted = open;
     channel.port2.postMessage(0);
   };
+
+  // main.ts starts this right after the mount, before the first frame, so the page load's rows paint at the earliest in that frame. A page
+  // a release reloaded while hidden (api/reload.ts) counts as hidden from its start.
+  if (shown) {
+    waiting = { view: shown, thread: false, at: 0, sawLoading: false, hid: 0, files: fetchedFiles(), ...(document.visibilityState === "hidden" ? { hiddenAt: 0 } : {}) };
+    looking = true;
+    requestAnimationFrame(check);
+  }
 
   addEventListener("hashchange", (event) => {
     const next = viewOf(location.hash);
