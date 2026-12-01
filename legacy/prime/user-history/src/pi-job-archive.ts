@@ -11,7 +11,8 @@ import { piConversations, piRootJobState } from "./pi-job.ts";
  * list read of the chat server walked them. `components/session-archive` does the same for Prime's job sessions and reads no pi-host thread.
  *
  * A thread is picked when it is not archived, its role is `job`, no task in its file is left (`piRootJobState`), its newest entry is over
- * IDLE_MS old, and the chat holds no board.wake for any conversation of it. A work, comm or Solo thread is never picked. The archive goes
+ * IDLE_MS old, the chat holds no board.wake for any conversation of it, and no open step of any board names it as its job or session
+ * (`openStepOwners`): a step whose owner was archived would read as owned by a dead thread, and the stuck-step notice handles those. A work, comm or Solo thread is never picked. The archive goes
  * through the chat server's `PATCH /api/c/<thread>`, which has pi-host end the thread, its kernels, units and containers, and keeps the
  * chat's own row in step. An archived thread is unarchived the same way, and its entries stay.
  */
@@ -30,7 +31,9 @@ const JOB_END_MS = 500;
 
 export interface JobThreadSource {
   /** The threads of this box's durable index that are not archived. */
-  threads: () => { id: string; updatedAt: number }[];
+  threads: () => { id: string; name: string; updatedAt: number }[];
+  /** The session ids and job names the open steps of every board name; throws when the chat does not say, and the run then archives nothing. */
+  openStepOwners: () => Promise<StepOwners>;
   /** `piRootJobState` of a thread: null unless it is a job thread. */
   state: (thread: string) => ReturnType<typeof piRootJobState>;
   conversations: (thread: string) => number[];
@@ -39,13 +42,33 @@ export interface JobThreadSource {
   archive: (thread: string) => Promise<void>;
 }
 
+export interface StepOwners { sessions: ReadonlySet<string>; jobs: ReadonlySet<string> }
 export interface EndedJobThread { id: string; endedAt: number }
+
+interface Step { status?: string; job?: string; sessionId?: string; children?: Step[] }
+/** The owners of a board's open steps (todo, doing or blocked), with the steps under each: `sessionId` may name a job inside a thread as `<thread>:<n>`, which counts as the thread. */
+export function stepOwners(plans: readonly (readonly Step[])[]): StepOwners {
+  const sessions = new Set<string>();
+  const jobs = new Set<string>();
+  const walk = (steps: readonly Step[]): void => {
+    for (const step of steps) {
+      if (step.status !== "done" && step.status !== "dropped") {
+        if (step.sessionId) sessions.add(step.sessionId.slice(0, 36));
+        if (step.job?.trim()) jobs.add(step.job.trim());
+      }
+      walk(step.children ?? []);
+    }
+  };
+  for (const plan of plans) walk(plan);
+  return { sessions, jobs };
+}
 
 /** The job threads to archive at `now`, oldest end first. A thread whose file or wakes do not read is left for a later run. */
 export async function endedJobThreads(source: JobThreadSource, now: number, idleMs = IDLE_MS): Promise<EndedJobThread[]> {
   const ended: EndedJobThread[] = [];
+  const owners = await source.openStepOwners();
   for (const row of source.threads()) {
-    if (now - row.updatedAt < idleMs) continue;
+    if (now - row.updatedAt < idleMs || owners.sessions.has(row.id) || owners.jobs.has(row.name.trim())) continue;
     try {
       const state = source.state(row.id);
       if (state?.state !== "ended" || now - state.at < idleMs) continue;
@@ -84,8 +107,19 @@ export function liveJobThreadSource(home = homedir(), chatUrl = process.env.PI_H
       const index = join(durable, "index.sqlite");
       if (!existsSync(index)) return [];
       const db = new DatabaseSync(index, { readOnly: true });
-      try { return (db.prepare("SELECT id, updated_at FROM threads WHERE archived = 0").all() as { id: string; updated_at: number }[]).map(row => ({ id: row.id, updatedAt: Number(row.updated_at) })); }
+      try { return (db.prepare("SELECT id, name, updated_at FROM threads WHERE archived = 0").all() as { id: string; name: string; updated_at: number }[]).map(row => ({ id: row.id, name: row.name, updatedAt: Number(row.updated_at) })); }
       finally { db.close(); }
+    },
+    openStepOwners: async () => {
+      const boards = await call("/api/boards") as { chatId?: unknown }[];
+      if (!Array.isArray(boards)) throw new Error("the chat's answer holds no board list");
+      const plans: Step[][] = [];
+      for (const { chatId } of boards) {
+        if (typeof chatId !== "string") continue;
+        const body = await call(`/api/${chatId.startsWith("ag_") ? "agents" : "threads"}/${encodeURIComponent(chatId)}/board`) as { board?: { plan?: Step[] } | null };
+        plans.push(body.board?.plan ?? []);
+      }
+      return stepOwners(plans);
     },
     state: thread => piRootJobState(file(thread)),
     conversations: thread => piConversations(file(thread)),
