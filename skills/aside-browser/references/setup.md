@@ -37,5 +37,5 @@ Each box test file runs on its own with `node --test --test-force-exit --test-is
 | File | What it checks |
 | --- | --- |
 | `skills/aside-browser/box/http-cache.test.mjs` | It starts the runner twice against a local page and checks that the second start takes the page's immutable file from the disk cache, then drives `http-cache.mjs` with a fake Chrome to check which /api/img and /api/logo answers it keeps. |
-| `skills/aside-browser/box/platforms.test.mjs` | It maps every host to a local server and checks that the runner refuses platform pages on goto, after a redirect and as subresources under c230 while a normal page and Instagram CDN media files load. |
+| `skills/aside-browser/box/platforms.test.mjs` | It maps every host to a local server and checks that the runner refuses platform pages on goto, after a redirect and as subresources under c230 while a normal page and CDN media files on Instagram, Facebook and TikTok load. |
 | `skills/aside-browser/box/leave.test.mjs` | It drives `leave.mjs` with a fake page to check that a box tab's `page.goto` and `page.reload` wait for the page's unanswered Convex writes and stop waiting once its Convex socket closes or the e2e write guard dropped a write. |

@@ -854,29 +854,41 @@ LOGIN_HOSTS = re.compile(
     re.I,
 )
 # Owner rule c230 (2026-11-20): no crawl or platform read leaves our servers without a paid proxy, and the box Chrome has none, so it
-# refuses these hosts and their subdomains (box/platforms.mjs reads the same list). open_tab() refuses them here before a runner starts.
-# Owner rule c230 exception (#dev-app-search-prospect p63 and p65, 11-24): Instagram image and video files load straight from its CDN.
-with open(os.path.join(BOX_DIR, "platform-hosts.json"), encoding="utf-8") as _hosts:
-    PLATFORM_HOSTS: tuple[str, ...] = tuple(json.load(_hosts))
-with open(os.path.join(BOX_DIR, "instagram-media-hosts.json"), encoding="utf-8") as _hosts:
-    INSTAGRAM_MEDIA_HOSTS: tuple[str, ...] = tuple(json.load(_hosts))
-_MEDIA = tuple(re.compile("^" + re.escape(g).replace(r"\*", "[a-z0-9-]+") + "$") for g in INSTAGRAM_MEDIA_HOSTS)
+# refuses platform hosts and their subdomains. open_tab() refuses them here before a runner starts. box/platforms.mjs and the kernel
+# guard read the same list. Owner rule c230 exception (#dev-app-search-prospect p63 and p65, 11-24): image and video files load straight
+# from the platforms' CDNs (sirocco MEDIA_HOSTS), except their page-code hosts such as static.cdninstagram.com (sirocco _CODE_HOST).
+with open(os.path.join(BOX_DIR, "..", "..", "..", "packages", "sieun-rules", "src", "platform-hosts.json"), encoding="utf-8") as _hosts:
+    _PLATFORM_LIST = json.load(_hosts)
+PLATFORM_SUFFIXES: tuple[str, ...] = tuple(_PLATFORM_LIST["platform_suffixes"])
+PLATFORM_FIXED: tuple[str, ...] = tuple(_PLATFORM_LIST["platform_fixed"])
+MEDIA_HOSTS: tuple[str, ...] = tuple(_PLATFORM_LIST["media_hosts"])
+_CODE_HOST = re.compile(f"(?:{_PLATFORM_LIST['code_host_label']})")
+_SEARCH_HOST = re.compile(_PLATFORM_LIST["search_host"])
+
+
+def _under(host: str, names: tuple[str, ...]) -> bool:
+    return any(host == n or host.endswith("." + n) for n in names)
 
 
 def platform_host(url: str) -> bool:
-    """Whether url's host is one of PLATFORM_HOSTS or a subdomain of one, and not an INSTAGRAM_MEDIA_HOSTS host."""
+    """Whether url is a platform read, in the crawler's order: a media host passes unless it serves page code, else a platform suffix,
+    a fixed platform host or a Google search host is one."""
     try:
         host = (urlsplit(url or "").hostname or "").rstrip(".").lower()
     except ValueError:
         return False
-    return any(host == p or host.endswith("." + p) for p in PLATFORM_HOSTS) and not any(m.match(host) for m in _MEDIA)
+    labels = host.split(".")
+    if _under(host, MEDIA_HOSTS):
+        return len(labels) > 2 and bool(_CODE_HOST.fullmatch(labels[0]))
+    return _under(host, PLATFORM_SUFFIXES) or host in PLATFORM_FIXED or bool(_SEARCH_HOST.fullmatch(host))
 
 
 def _platform_refusal(url: str) -> AsideError:
     return AsideError(
         f"aside-box refused {url}: owner rule c230 allows no crawl or platform read from our servers without a paid proxy, "
-        "and the box Chrome has none, so these reads stay stopped. Only Instagram image and video files on "
-        f"{', '.join(INSTAGRAM_MEDIA_HOSTS)} load, with no login and no proxy.",
+        "and the box Chrome has none. Read it through the crawler API, https://crawler.virev.ai/api/live/<platform>/<operation> "
+        "for a known read or /api/crawl/fetch for any URL, or through the paid proxy. Image and video files on the platforms' CDNs "
+        "and company sites load (packages/sieun-rules/src/platform-hosts.json).",
         "Do not route the read around the refusal. Note the blocked step and move on.",
     )
 

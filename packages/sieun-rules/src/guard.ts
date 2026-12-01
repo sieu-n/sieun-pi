@@ -12,10 +12,11 @@ import { judgeHeavyCheck } from "./heavy-check.ts";
 import { judgeKill } from "./kill.ts";
 import { judgeRepoCopy } from "./repo-copy.ts";
 import { judgeWalk } from "./walk.ts";
+import { judgePlatform } from "./platform.ts";
 import { cellStart, cellSteps } from "./kernel-cwd.ts";
 
 export interface Verdict {
-	rule: "sieun-pi" | "send" | "cap" | "pm2" | "browser" | "kill" | "repo-copy" | "walk";
+	rule: "sieun-pi" | "send" | "cap" | "pm2" | "browser" | "kill" | "repo-copy" | "walk" | "platform";
 	command: string;
 	reason: string;
 }
@@ -98,6 +99,7 @@ export function judgeShellText(text: string, cwd: string): Verdict[] {
 		...judgeKill(text),
 		...judgeRepoCopy(text, cwd),
 		...judgeWalk(text, cwd),
+		...judgePlatform(text),
 		...(text.includes("cua-driver") ? judgeCuaShell(text) : []),
 	];
 }

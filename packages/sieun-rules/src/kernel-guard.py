@@ -4,6 +4,7 @@ The tool_call guard reads a cell's text, so it misses a send whose command, URL 
 kernel-guard.ts prepends one line to each ipython cell that runs this file once per kernel. From then on the kernel checks
 each subprocess, HTTP write, SMTP connect and MCP call as it happens, with the tool_call guard's own rules in send-check.ts.
 A call passes when a cell on the stack carries an approved OWNER_OK=<chat id>/<todo id>, the same token the tool_call guard reads.
+It also refuses a DNS lookup of a platform host (owner rule c230, platform-hosts.json), which no token lets through.
 """
 
 import contextvars
@@ -38,7 +39,7 @@ LOCAL = re.compile(r"^(?:localhost|127\.\d+\.\d+\.\d+|::1|0\.0\.0\.0)$")
 SHELL_HINT = re.compile(
     r"curl|wget|https?\b|xhs?\b|mail|smtp|swaks|mutt|himalaya|\bgog\b|\bgmi\b|\bgam\b|\bgyb\b|outlook|sendgrid|resend|postmark"
     r"|zendesk|zcli|freshdesk|intercom|helpscout|\bfront\b|osascript|aside|cua-driver|\bgh\b|\bnode\b|tsx|\bbun\b|deno|npx|\.sh\b|\beval\b"
-    r"|convex|stripe|vercel|\bvc\b",
+    r"|convex|stripe|vercel|\bvc\b|yt[-_]dlp|youtube-dl|gallery[-_]dl|ytsearch|aria2c",
     re.I,
 )
 # A git write, as auto-sns-agent's repo guard reads one (DANGEROUS in its scripts/repo/agent/guards/index.mjs). It goes to that
@@ -175,6 +176,47 @@ def send_target(url: str, body: str = "") -> "str | None":
 
 class SendRefused(Exception):
     """An outside send that the owner has not approved on a For you todo."""
+
+
+# Owner rule c230 (11-20, "NEVER EVER FUCKING RUN WITHOUT PROXY JUST STOP FOR NOW"): no crawl or platform read leaves from our own
+# address. Python resolves a host only for a direct connection, so a lookup of a platform host is a direct read, while a read through
+# a proxy resolves only the proxy. Image and video CDN hosts pass (p63, p65, 11-24), and so do company sites, which are on no list (c272).
+# platform-hosts.json is the one list, which aside-browser's box Chrome reads too; its media half comes from sirocco's MEDIA_HOSTS.
+with open(os.path.join(HERE, "platform-hosts.json"), encoding="utf-8") as _hosts:
+    PLATFORM_LIST = json.load(_hosts)
+CODE_HOST = re.compile(f"(?:{PLATFORM_LIST['code_host_label']})")
+SEARCH_HOST = re.compile(PLATFORM_LIST["search_host"])
+
+
+def under(host: str, names) -> bool:
+    return any(host == name or host.endswith("." + name) for name in names)
+
+
+def platform_host(host) -> bool:
+    """Whether a direct read of `host` is a platform read, in the crawler's order: a media host (sirocco is_media_host) passes unless it
+    serves page code (sirocco is_code_host), and otherwise a platform suffix, a fixed platform host or a Google search host is refused."""
+    if isinstance(host, (bytes, bytearray)):
+        host = host.decode("latin-1")
+    if not isinstance(host, str):
+        return False
+    host = host.strip().rstrip(".").lower()
+    labels = host.split(".")
+    if under(host, PLATFORM_LIST["media_hosts"]):
+        return len(labels) > 2 and bool(CODE_HOST.fullmatch(labels[0]))
+    return under(host, PLATFORM_LIST["platform_suffixes"]) or host in PLATFORM_LIST["platform_fixed"] or bool(SEARCH_HOST.fullmatch(host))
+
+
+class PlatformReadRefused(Exception):
+    """A direct read of a platform host from this machine (owner rule c230)."""
+
+
+def platform_refusal(host: str) -> PlatformReadRefused:
+    return PlatformReadRefused(
+        f"global-rules refused a direct read of {host}: owner rule c230 allows no crawl or platform read from our own address without "
+        "the paid proxy. Read it through the crawler API, https://crawler.virev.ai/api/live/<platform>/<operation> for a known read "
+        "or /api/crawl/fetch for any URL, with X-API-Key=$CRAWLER_VENT_KEY, x-vent-org-id and X-Virev-Caller, or through the paid proxy. "
+        "Image and video CDN hosts and company sites pass (platform-hosts.json)."
+    )
 
 
 def approval() -> str:
@@ -483,7 +525,9 @@ def hook(event: str, args: tuple) -> None:
             on_shell(args[0], None, None)
         elif event == "socket.connect":
             on_connect(args[1])
-    except SendRefused:
+        elif event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyname_ex") and platform_host(args[0]):
+            raise platform_refusal(args[0] if isinstance(args[0], str) else bytes(args[0]).decode("latin-1"))
+    except (SendRefused, PlatformReadRefused):
         raise
     except Exception as error:
         fail_open(error)

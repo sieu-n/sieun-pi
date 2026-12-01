@@ -1,6 +1,6 @@
 // Checks owner rule c230 in the box Chrome: a runner whose Chrome resolves every host to a local server (so no request leaves
 // this host) refuses a platform page on goto, after a redirect and as a subresource, and still loads a normal page; then the
-// runner's Node side refuses platform hosts in fetch, a fetch redirect and http.get. Instagram image and video files on its CDN load
+// runner's Node side refuses platform hosts in fetch, a fetch redirect and http.get. Image and video files on the platforms' CDNs load
 // (c230 exception, p63 and p65), and the wrapper maps each host the runner EXCLUDEs to the local server ahead of the runner's rules.
 // Run with: node --test --test-force-exit --test-isolation=none skills/aside-browser/box/platforms.test.mjs
 import { test, before, after } from "node:test";
@@ -21,7 +21,7 @@ const PAGES = {
   "/": () => [200, {}, "<!doctype html><title>normal</title>"],
   "/redirect": () => [302, { location: "http://www.tiktok.com/landing" }, ""],
   "/to-instagram": () => [302, { location: "http://www.instagram.com/" }, ""],
-  "/embed": () => [200, {}, '<!doctype html><title>embed</title><img src="http://i.ytimg.com/vi/a.jpg"><script src="http://abs.twimg.com/s.js"></script><iframe src="http://www.youtube.com/embed/x"></iframe>'],
+  "/embed": () => [200, {}, '<!doctype html><title>embed</title><img src="http://www.instagram.com/a.png"><script src="http://abs.twimg.com/s.js"></script><iframe src="http://www.youtube.com/embed/x"></iframe>'],
   "/media": () => [200, {}, '<!doctype html><title>media</title><img src="http://scontent-icn2-1.cdninstagram.com/v/t51.2885-15/a.jpg"><img src="http://instagram.ficn2-2.fna.fbcdn.net/v/t51.2885-15/b.jpg"><script src="http://static.cdninstagram.com/rsrc.php/a.js"></script><img src="http://p16-sign-va.tiktokcdn.com/a.jpeg"><img src="http://scontent.fccp1-1.fna.fbcdn.net/v/t39.30808-6/a.jpg">'],
 };
 
@@ -58,8 +58,11 @@ function startBox(env) {
   };
 }
 
-const PLATFORMS = JSON.parse(fs.readFileSync(new URL("./platform-hosts.json", import.meta.url), "utf8"));
-const MEDIA = ["scontent-icn2-1.cdninstagram.com/v/t51.2885-15/a.jpg"];
+const RULES = new URL("../../../packages/sieun-rules/", import.meta.url);
+const LIST = JSON.parse(fs.readFileSync(new URL("src/platform-hosts.json", RULES), "utf8"));
+const PLATFORMS = [...LIST.platform_suffixes, ...LIST.platform_fixed];
+const CASES = JSON.parse(fs.readFileSync(new URL("test/platform-host-cases.json", RULES), "utf8"));
+const MEDIA = ["scontent-icn2-1.cdninstagram.com/v/t51.2885-15/a.jpg", "p16-sign-va.tiktokcdn.com/a.jpeg"];
 const platformHits = () => hits.filter((h) => !MEDIA.includes(h) && PLATFORMS.some((p) => new RegExp(`(^|\\.)${p.replace(/\./g, "\\.")}(:|/)`).test(h)));
 
 before(async () => {
@@ -111,29 +114,28 @@ test("chrome: platform subresources and frames never load, and the page does", a
   assert.deepEqual(platformHits(), []);
 });
 
-test("chrome: media files on both Instagram CDN host shapes load, and static.cdninstagram.com, Facebook's fbcdn and tiktokcdn stay refused", async () => {
+test("chrome: media files on the Instagram, Facebook and TikTok CDNs load, and static.cdninstagram.com stays refused", async () => {
   const msg = await box.run(`await openTab("http://normal.test/"); const failed = {};
     page.on("requestfailed", (r) => { failed[new URL(r.url()).hostname] = r.failure().errorText; });
     await page.goto("http://normal.test/media"); await sleep(1000); console.log(JSON.stringify(failed))`);
   assert.equal(msg.error, undefined);
   const failed = JSON.parse(msg.out);
-  assert.ok(hits.includes(MEDIA[0]), MEDIA[0]);
+  for (const hit of MEDIA) assert.ok(hits.includes(hit), hit);
   // fbcdn.net is on Chrome's HSTS preload list, so the request goes out as https and fails TLS against the local http server.
-  assert.equal(failed["instagram.ficn2-2.fna.fbcdn.net"], "net::ERR_SSL_PROTOCOL_ERROR");
-  for (const host of ["static.cdninstagram.com", "p16-sign-va.tiktokcdn.com", "scontent.fccp1-1.fna.fbcdn.net"]) assert.match(failed[host], /BLOCKED_BY_CLIENT|NAME_NOT_RESOLVED/, host);
+  for (const host of ["instagram.ficn2-2.fna.fbcdn.net", "scontent.fccp1-1.fna.fbcdn.net"]) assert.equal(failed[host], "net::ERR_SSL_PROTOCOL_ERROR", host);
+  assert.match(failed["static.cdninstagram.com"], /BLOCKED_BY_CLIENT|NAME_NOT_RESOLVED/);
   assert.deepEqual(platformHits(), []);
   const api = await box.run(`await openTab("http://www.instagram.com/api/v1/users/web_profile_info/?username=u")`);
   assert.match(String(api.error), /c230/);
 });
 
-test("hosts: only Instagram CDN media hosts pass, and Chrome's rules exclude them", async () => {
-  const { isPlatformUrl, CHROME_ARGS } = await import("./platforms.mjs");
-  for (const url of ["https://scontent-icn2-1.cdninstagram.com/v/t51.2885-15/a.jpg", "https://scontent.cdninstagram.com/v/a.jpg", "https://instagram.ficn2-2.fna.fbcdn.net/o1/v/t16/a.mp4"])
-    assert.equal(isPlatformUrl(url), false, url);
-  for (const url of ["https://instagram.com/", "https://www.instagram.com/api/v1/x", "https://static.cdninstagram.com/a.js", "https://cdninstagram.com/a.jpg",
-    "https://a.scontent-x.cdninstagram.com/a.jpg", "https://scontent.fccp1-1.fna.fbcdn.net/a.jpg", "https://instagram.ficn2-2.xx.fbcdn.net/a.jpg", "https://p16.tiktokcdn.com/a.jpg"])
-    assert.equal(isPlatformUrl(url), true, url);
-  assert.match(CHROME_ARGS[0], /MAP \*\.cdninstagram\.com ~NOTFOUND, .*EXCLUDE scontent-\*\.cdninstagram\.com, EXCLUDE instagram\.f\*\.fna\.fbcdn\.net$/);
+test("hosts: the shared cases agree, and Chrome's rules exclude the CDN media hosts under a platform host", async () => {
+  const { isPlatformHost, CHROME_ARGS } = await import("./platforms.mjs");
+  assert.deepEqual(CASES.refused.filter((h) => !isPlatformHost(h)), []);
+  assert.deepEqual(CASES.passes.filter((h) => isPlatformHost(h)), []);
+  assert.match(CHROME_ARGS[0], /MAP \*\.instagram\.com ~NOTFOUND/);
+  assert.match(CHROME_ARGS[0], /MAP ttwid\.bytedance\.com ~NOTFOUND, .*MAP www\.google\.\* ~NOTFOUND, EXCLUDE us\.tiktok\.com, EXCLUDE \*\.us\.tiktok\.com$/);
+  assert.doesNotMatch(CHROME_ARGS[0], /cdninstagram|fbcdn|googleusercontent/);
 });
 
 test("node: the runner's fetch, page.request and a fetch redirect refuse platform hosts", async () => {
