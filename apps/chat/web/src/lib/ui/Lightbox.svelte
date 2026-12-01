@@ -62,6 +62,8 @@
     margin: 0;
     padding: 48px;
     border: none;
+    /* A definite cell, so the image's max-height of 100% fits a portrait photo inside the window. */
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     place-items: center;
     background: transparent;
     overscroll-behavior: contain;
@@ -104,7 +106,6 @@
      clear of the notch. IconButton sets its size inline, so the size wins with !important. */
   @media (pointer: coarse) {
     .lightbox {
-      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
       padding: 0;
     }
     img {

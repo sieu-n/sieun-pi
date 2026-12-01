@@ -80,7 +80,7 @@ test.describe("on a phone", () => {
   });
 });
 
-test("with a mouse the Lightbox keeps its 48 px margin and 32 px controls, and hover shows the post's action bar", async ({ page, request }) => {
+test("with a mouse a portrait photo fits inside the window, the Lightbox keeps its 48 px margin and 32 px controls, and hover shows the post's action bar", async ({ page, request }) => {
   const { room, word } = await photoRoom(request);
   await open(page, `#/c/${room}`);
   const post = conversation(page).locator(".row").filter({ hasText: word });
@@ -90,6 +90,12 @@ test("with a mouse the Lightbox keeps its 48 px margin and 32 px controls, and h
   const box = page.locator("dialog.lightbox");
   await expect(box).toBeVisible();
   await expect(box).toHaveCSS("padding", "48px");
+  const image = box.locator("img");
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBeGreaterThan(0);
+  const drawn = (await image.boundingBox())!;
+  check(drawn.y, "the portrait photo starts inside the window's 48 px margin").toBeGreaterThanOrEqual(48);
+  check(drawn.y + drawn.height, `the portrait photo draws ${drawn.width} x ${drawn.height} px and ends inside the 900 px window`).toBeLessThanOrEqual(900 - 48);
+  check(drawn.height / drawn.width).toBeCloseTo(1200 / 900, 2);
   for (const name of ["Open original", "Close"]) expect(await box.getByRole("button", { name }).boundingBox()).toMatchObject({ width: 32, height: 32 });
   await request.patch(`/api/rooms/${room}`, { data: { archived: true } });
 });
