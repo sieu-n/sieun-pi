@@ -94,7 +94,8 @@ export interface DutyHost {
   poolHolds?: (tree: string) => Promise<PoolHold | null>;
   /**
    * When pi-pool next gives the tree rooted at `tree` an account on the provider new sessions start on (`treeFreeAt`), in epoch ms, or null
-   * when the pool cannot be read or says nothing. A run beside a held duty job asks it for the chat (`writersWait`); absent: every hand-off goes out.
+   * when the pool cannot be read or says nothing. A run beside a held duty job asks it for the chat (`writersWait`) and for a line-held job's
+   * own tree (`lineWait`); absent: every hand-off goes out.
    */
   writerFreeAt?: (tree: string) => Promise<number | null>;
   /**
@@ -246,6 +247,15 @@ const itemLine = (slice: FlaggedSlice): string => `- ${slice.kind}${slice.item ?
 export function noWriterWords(count: number, until: number): string {
   return `pi-pool gives this chat no account until ${new Date(until).toISOString().slice(11, 16)}Z, so no session can write the ${count} flagged ` +
     `item${count === 1 ? "" : "s"} now; the first run after that hands them to the sessions that made them and to the chat`;
+}
+/**
+ * What a run says when it hands the chat the items of a job pi-pool holds in its line (`IN_POOL_LINE`) until `until`, since the chat has an
+ * account now. On 12-01 pi-pool gave chat 01a1164b an account again at 11:38:00Z, while "wiki dream AI harness developer environment 18:23"
+ * waited in the line to 12:00:00Z. The 11:42Z run handed only that job its 2 new pages and the chat none of the 40 counted pages, though
+ * noWriterWords had told it the first run after the wait would (pi-pool.log, d4-261201-2042.json).
+ */
+export function lineWords(until: number): string {
+  return `pi-pool gives the job no account until ${new Date(until).toISOString().slice(11, 16)}Z while the chat has one, so the chat takes its items`;
 }
 async function readPending(file: string): Promise<PendingStart | null> {
   try { const value = JSON.parse(await readFile(file, "utf8")) as PendingStart; return typeof value?.at === "number" && value.schedule && value.brief ? value : null; }
@@ -1371,14 +1381,18 @@ export class Duties {
       const due = handOff && dueItems.length ? { ...handOff, items: dueItems } : undefined;
       const waitsUntil = previous.held && due && dutyId !== CHECK_IN_DUTY_ID ? await this.writersWait(chatId, dutyId) : null;
       const asked = previous.held && due && dutyId !== CHECK_IN_DUTY_ID && waitsUntil === null ? await this.handToMakers(chatId, dutyId, previous.held, due, brief.duty.name, at) : 0;
+      const lineUntil = previous.held?.why === IN_POOL_LINE && due && dutyId !== CHECK_IN_DUTY_ID && waitsUntil === null ? await this.lineWait(previous.held.job) : null;
       const skipped = (asked ? `${previous.skipped}; asked the sessions that made them to fix ${asked} item${asked === 1 ? "" : "s"}` : previous.skipped) +
-        (waitsUntil === null || !due ? "" : `; ${noWriterWords(due.items.length, waitsUntil)}`);
-      if (previous.working && handOff) {
-        const handed = await this.handOff(chatId, dutyId, previous.working, handOff, brief.duty.name, at);
-        if (handed) return { skipped: `${skipped}; handed it ${plural(handed)}`, handed: previous.working };
+        (waitsUntil === null || !due ? "" : `; ${noWriterWords(due.items.length, waitsUntil)}`) +
+        (lineUntil === null ? "" : `; ${lineWords(lineUntil)}`);
+      const takes = previous.working && lineUntil === null ? previous.working : undefined;
+      if (takes && handOff) {
+        const handed = await this.handOff(chatId, dutyId, takes, handOff, brief.duty.name, at);
+        if (handed) return { skipped: `${skipped}; handed it ${plural(handed)}`, handed: takes };
       }
-      // A held job that takes no hand-off (POOL_PARKED, a quota park) leaves the chat the items no maker works: never asked, or parked by pi-pool.
-      if (previous.held && due && (dutyId === CHECK_IN_DUTY_ID || !previous.working) && waitsUntil === null) {
+      // A held job that takes no hand-off (POOL_PARKED, a quota park, a line wait past POOL_LEAD_MS while the chat has an account) leaves the chat
+      // the items no maker works: never asked, or parked by pi-pool.
+      if (previous.held && due && (dutyId === CHECK_IN_DUTY_ID || !takes) && waitsUntil === null) {
         const left = dutyId === CHECK_IN_DUTY_ID ? due : await this.unmoved(chatId, dutyId, due, previous.held);
         const told = await this.handToChat(chatId, dutyId, previous.held, left, brief.duty.name, at);
         if (told) return { skipped: `${skipped}; handed the chat ${plural(told)}` };
@@ -1533,6 +1547,17 @@ export class Duties {
   private async writeChatTaken(chatId: string, dutyId: string, keys: readonly string[]): Promise<void> {
     await writeFile(this.chatHandedFile(chatId, dutyId), JSON.stringify(keys), { mode: 0o600 })
       .catch(error => this.log(`duty ${chatId.slice(0, 8)}/${dutyId}: write ${dutyId}.chat-handed.json: ${message(error)}`));
+  }
+
+  /**
+   * When pi-pool next gives the held job's own tree an account (`DutyHost.writerFreeAt`), if that is past POOL_LEAD_MS; null when it comes
+   * sooner or the pool says nothing. A run that finds the chat able to write beside such a job hands the chat the items (`lineWords`).
+   */
+  private async lineWait(job: DutyJobRef): Promise<number | null> {
+    const read = this.host.writerFreeAt;
+    if (!read) return null;
+    const freeAt = await read(job.id).catch(error => { this.log(`duty job ${job.name}: read its pi-pool account: ${message(error)}`); return null; });
+    return freeAt !== null && freeAt > this.now() + POOL_LEAD_MS ? freeAt : null;
   }
 
   private makersFile(chatId: string, dutyId: string): string { return join(this.store.chatDir(chatId), `${dutyId}.makers.json`); }
