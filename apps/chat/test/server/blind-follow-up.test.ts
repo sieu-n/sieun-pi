@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { grade } from "../../scripts/blind-follow-up-checks.mjs";
+import { grade, type StoredLine } from "../../scripts/blind-follow-up-checks.mjs";
 
 const SCRIPT = resolve(fileURLToPath(import.meta.url), "../../../scripts/blind-follow-up.mjs");
 const dir = mkdtempSync(join(tmpdir(), "blind-follow-up-"));
@@ -27,8 +27,8 @@ type Check = [string, boolean | null];
 const failed = (checks: Check[]) => checks.filter(([, ok]) => ok === false).map(([name]) => name);
 
 /** A stored line in the shape blind-follow-up.mjs writes, with the follow-up answered `seconds` after it in one version and no 👀 on it. */
-function storedLine(seconds: number, followJobs: string[]) {
-  const eyes = (seen: boolean) => ({ seen, kept: seen, noneAtEnd: true, checklistFirst: false, marks: [] });
+function storedLine(seconds: number, followJobs: string[]): StoredLine {
+  const eyes = (seen: boolean) => ({ seen, kept: seen, noneAtEnd: true });
   return {
     task: { id: "p1", at: 0, eyes: eyes(true) },
     followUp: { id: "p3", at: 600_000, firstReplySeconds: seconds, shape: { answerFirst: true }, eyes: eyes(false) },
