@@ -13,6 +13,12 @@
  * `post-images.ts`). The line passes data and stops there: nothing checks that the file was opened, and a text goes out unchanged when
  * apps/chat gives no answer.
  *
+ * A hand-over carries his words the same way. In the 14 days to 12-01, 175 of 500 hand-overs to a work thread left out at least one owner
+ * post of their run word for word, and a blind set of 12-02 posted "p901: `total()` ... fix it and add a test." and got 12 of 12
+ * hand-overs that quoted it without "p901:", so no work thread saw the step id and each named its test after a step p1 of its own
+ * (~/work/p507-handover-keeps-step-id/REPORT.md). So `withPostWords` adds each owner post of the comm thread's run that a hand-over to its
+ * own work thread does not hold whole, read from the comm thread's own entries.
+ *
  * The files sit on the chat server's box. A thread on another box, such as 5180 designer on the owner's Mac, cannot open that path, so
  * pi-host there copies each file to its own disk first (`onThisBox`, `GET /api/threads/:id/post-image`) and the line names the copy. The
  * bytes come as base64 in JSON, because that box reaches apps/chat through the agent relay's chat proxy, which carries a body as text
@@ -25,6 +31,7 @@ import { basename, dirname, join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import type { ConversationId, Cursor, Harness } from "@earendil-works/pi-durable";
+import { ownWords } from "./prime-harness.ts";
 
 /**
  * One owner post with images, as apps/chat answers it: `where` reads `#<channel name>` or the room's id, and `box` is set when the paths
@@ -91,24 +98,48 @@ export function withImageLines(text: string, rows: readonly PostImages[]): strin
 /** An assistant message that ends a run: any but a tool round or a failed request the pool retries, as apps/chat's read mark takes it (`moved.ts` `readAnswer`). */
 const endsRun = (message: Message): boolean => message.role === "assistant" && !["toolUse", "error"].includes((message as { stopReason?: string }).stopReason ?? "");
 
+/** An owner input of a run: its message id, the base-36 time Prime's `[message id: ...]` note shows, and the text of its entry. */
+export interface TurnInput { id: string; text: string }
+
 /**
- * The message ids of the owner inputs of the conversation's run in progress, oldest first: the base-36 time of each `pi.user` entry since
- * the last assistant message that ended a run, which is the id Prime's `[message id: ...]` note shows and apps/chat keeps on the post
- * (`RoomPost.inputs`). A post that steered the run counts with the post that started it.
+ * The owner inputs of the conversation's run in progress, oldest first: each `pi.user` entry since the last assistant message that ended a
+ * run, whose id apps/chat keeps on the post (`RoomPost.inputs`). A post that steered the run counts with the post that started it.
  */
-export async function turnInputs(harness: Harness, conversation: ConversationId, context: Context): Promise<string[]> {
+export async function turnInputs(harness: Harness, conversation: ConversationId, context: Context): Promise<TurnInput[]> {
   return harness.commit(async tx => {
-    const ids: string[] = [];
+    const inputs: TurnInput[] = [];
     let cursor: Cursor | undefined;
     for (;;) {
       const page = await tx.scanEntries({ conversationId: conversation, order: "descending" }, 50, cursor);
       for (const entry of page.items) {
         const message = entry.model?.[0] as Message | undefined;
-        if (message && endsRun(message)) return ids.reverse();
-        if (entry.kind === "pi.user" && message?.role === "user" && typeof message.timestamp === "number") ids.push(message.timestamp.toString(36));
+        if (message && endsRun(message)) return inputs.reverse();
+        if (entry.kind === "pi.user" && message?.role === "user" && typeof message.timestamp === "number") {
+          const content = message.content;
+          const text = typeof content === "string" ? content : content.flatMap(part => (part.type === "text" ? [part.text] : [])).join("\n");
+          inputs.push({ id: message.timestamp.toString(36), text });
+        }
       }
-      if (!page.next) return ids.reverse();
+      if (!page.next) return inputs.reverse();
       cursor = page.next;
     }
   }, context);
+}
+
+/** A text as a quote of it may read: without `> ` quote marks, with curly quotes straight and each run of white space one space. */
+const plain = (text: string): string =>
+  text.replace(/^> ?/gmu, "").replace(/[\u2018\u2019]/gu, "'").replace(/[\u201c\u201d]/gu, "\"").replace(/\s+/gu, " ").trim();
+
+/**
+ * `text` with a block at its end for each input whose own words (`ownWords`, without a room post's header and the thread under it) the
+ * text does not hold whole, each line quoted; the same text when it holds them all.
+ */
+export function withPostWords(text: string, inputs: readonly TurnInput[]): string {
+  const held = plain(text);
+  const blocks = inputs.flatMap(input => {
+    const words = ownWords(input.text).trim();
+    if (!words || held.includes(plain(words))) return [];
+    return [`His post [message id: ${input.id}], word for word:\n${words.split("\n").map(line => `> ${line}`.trimEnd()).join("\n")}`];
+  });
+  return blocks.length ? `${text}\n\n${blocks.join("\n\n")}` : text;
 }

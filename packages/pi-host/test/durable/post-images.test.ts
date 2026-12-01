@@ -11,8 +11,11 @@
  * 6. Where the files sit on another box than the thread, as for an agent on the owner's Mac, the line names a copy on this box that holds
  *    the image's bytes, one file per image however many texts name it, and never the other box's path or name. A file whose copy fails
  *    gets no path.
+ * 7. A comm thread's hand-over to its work thread that does not hold an owner post of its run whole gets his words after it, each line
+ *    quoted, without a room post's header and the thread under it; one that holds them, a report and a job's brief get none.
  * Of 47 owner asks with an image that a comm thread handed on in the 14 days to 11-30, 0 hand-overs held the file's path and a work thread
- * or job opened the file in 3 (~/work/p454-ask-definition/C.md; owner c259 and c260, #1128-api-portal-v2-dev p66 and p67).
+ * or job opened the file in 3 (~/work/p454-ask-definition/C.md; owner c259 and c260, #1128-api-portal-v2-dev p66 and p67). A blind set of
+ * 12-02 got 12 of 12 hand-overs of "p901: ..." without the step id (~/work/p507-handover-keeps-step-id/REPORT.md).
  */
 import { strict as assert } from "node:assert";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -24,7 +27,7 @@ import { fauxProvider, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { testPython } from "@sieun-pi/pi-rlm/test-helpers";
-import { copiesDir, imageLine, onThisBox, withImageLines, type PostImages } from "../../src/durable/post-images.ts";
+import { copiesDir, imageLine, onThisBox, withImageLines, withPostWords, type PostImages } from "../../src/durable/post-images.ts";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
@@ -98,6 +101,23 @@ test("a line names each post once with its paths and leaves out a path the text 
   assert.equal(withImageLines(once, [SHOT]), once, "a text that went through once gets no second line");
 });
 
+test("a hand-over gets each owner post it does not hold whole, without the room's header and thread, each line quoted", () => {
+  const ask = "p901: `total()` in src/price.ts is a cent off when a discounted line has qty 3. fix it and add a test.";
+  const block = (id: string, words: string) => `His post [message id: ${id}], word for word:\n${words}`;
+  assert.equal(withPostWords("Owner ask: \"`total()` in src/price.ts is a cent off when a discounted line has qty 3. fix it and add a test.\"", [{ id: "mx52b01p", text: ask }]),
+    `Owner ask: "\`total()\` in src/price.ts is a cent off when a discounted line has qty 3. fix it and add a test."\n\n${block("mx52b01p", `> ${ask}`)}`);
+  assert.equal(withPostWords(`Owner's words: "${ask}" Fix it.`, [{ id: "mx52b01p", text: ask }]), `Owner's words: "${ask}" Fix it.`);
+  const post = "[#dev · post 4 from You (owner) · hops 0]\n(reply in the thread of p2)\n\nwhat’s wrong here?\n\nfix   p12 first\n(thread so far)\n[post 2 from vent] earlier text";
+  assert.equal(withPostWords("He asks about p12.", [{ id: "mx1", text: post }]),
+    `He asks about p12.\n\n${block("mx1", "> what’s wrong here?\n>\n> fix   p12 first")}`);
+  assert.equal(withPostWords("His words:\n> what's wrong here?\n> fix p12 first", [{ id: "mx1", text: post }]), "His words:\n> what's wrong here?\n> fix p12 first",
+    "a quote with straight quotes, other spacing and its own quote marks holds them");
+  assert.equal(withPostWords("Look at the image.", [{ id: "mx2", text: "" }]), "Look at the image.", "a post with no words adds no block");
+  const twice = withPostWords("Two asks.", [{ id: "mx3", text: "one\ntwo" }, { id: "mx4", text: "three" }]);
+  assert.equal(twice, `Two asks.\n\n${block("mx3", "> one\n> two")}\n\n${block("mx4", "> three")}`);
+  assert.equal(withPostWords(twice, [{ id: "mx3", text: "one\ntwo" }, { id: "mx4", text: "three" }]), twice, "a text that went through once gets no second block");
+});
+
 test("files on another box become copies on this box, fetched once, and a file whose copy fails gets no path", async () => {
   const copies = join(dir, "copies");
   const calls: string[] = [];
@@ -134,7 +154,11 @@ const HAND: Record<string, string> = {
   "is the footer right? no image": "He asks whether the footer is right. no image",
   "and this one?": `He sent the screen again, it is ${A} and ${B}.`,
   "one more screen": "Look at one more screen while the chat server is down.",
+  "p901: `total()` in src/price.ts is a cent off when a discounted line has qty 3. fix it and add a test.":
+    "Owner ask: \"`total()` in src/price.ts is a cent off when a discounted line has qty 3. fix it and add a test.\"",
 };
+/** The block `withPostWords` adds for an owner input the hand-over does not hold whole. */
+const words = (entry: EntryRecord): string => `His post [message id: ${messageId(entry)}], word for word:\n> ${textOf(entry.model![0]!.content as never)}`;
 
 function commModel(messages: Message[]): ReturnType<typeof say> {
   const { text, answered } = turn(messages);
@@ -186,18 +210,26 @@ test("a comm thread's hand-over carries the paths of the images of the owner pos
 
     await owner("what is wrong with this screen?", [{ data: PNG, mimeType: "image/png" }, { data: PNG, mimeType: "image/png" }]);
     await until("the first hand-over", async () => (await handed(threads)).length === 1);
-    assert.deepEqual(await handed(threads), [`${HAND["what is wrong with this screen?"]}\n\n${LINE}`]);
+    const first = (await rootEntries(threads, ids.comm)).filter(entry => entry.kind === "pi.user");
+    assert.deepEqual(await handed(threads), [`${HAND["what is wrong with this screen?"]}\n\n${words(first[0]!)}\n\n${LINE}`]);
 
     await owner("is the footer right? no image");
     await owner("and this one?", [{ data: PNG, mimeType: "image/png" }]);
     await owner("one more screen", [{ data: PNG, mimeType: "image/png" }]);
-    await until("all four hand-overs", async () => (await handed(threads)).length === 4);
-    assert.deepEqual((await handed(threads)).slice(1), [HAND["is the footer right? no image"], HAND["and this one?"], HAND["one more screen"]]);
+    await owner("p901: `total()` in src/price.ts is a cent off when a discounted line has qty 3. fix it and add a test.", [{ data: PNG, mimeType: "image/png" }]);
+    await until("all five hand-overs", async () => (await handed(threads)).length === 5);
+    const posted = (await rootEntries(threads, ids.comm)).filter(entry => entry.kind === "pi.user");
+    assert.equal(posted.length, 5);
+    // A hand-over that holds his post whole ("one more screen") gets no block, and the step id he led with reaches the work thread.
+    const sent = [
+      `${HAND["what is wrong with this screen?"]}\n\n${words(posted[0]!)}`, `${HAND["is the footer right? no image"]}\n\n${words(posted[1]!)}`,
+      `${HAND["and this one?"]}\n\n${words(posted[2]!)}`, HAND["one more screen"]!, `${HAND[textOf(posted[4]!.model![0]!.content as never)]}\n\n${words(posted[4]!)}`,
+    ];
+    assert.deepEqual((await handed(threads)).slice(1), [sent[1], sent[2], sent[3], `${sent[4]}\n\n${LINE}`]);
+    assert.ok((await handed(threads))[4]!.includes("> p901: `total()`"));
 
     // Each ask of apps/chat came from the comm thread with the message id of its own run's owner input, never an earlier run's.
-    const posted = (await rootEntries(threads, ids.comm)).filter(entry => entry.kind === "pi.user");
-    assert.equal(posted.length, 4);
-    assert.deepEqual(asked.map(a => [a.thread, a.text, a.ids]), posted.map(entry => [ids.comm, HAND[textOf(entry.model![0]!.content as never)], [messageId(entry)]]));
+    assert.deepEqual(asked.map(a => [a.thread, a.text, a.ids]), posted.map((entry, index) => [ids.comm, sent[index], [messageId(entry)]]));
 
     // A job's brief: the one that names #dev p12 gets the line after its text, the other goes as written, and neither sends a message id.
     asked.length = 0;

@@ -57,7 +57,7 @@ import { childTitle } from "./job-title.ts";
 import { durableTool, loadPiExtension, type PiTool, type PiToolResult } from "./pi-extensions.ts";
 import { stopJobContainers, stopJobUnits, stopThreadContainers, stopThreadUnits, type JobEnd } from "./thread-units.ts";
 import { attachedPaths, noteOpened } from "./shots-opened.ts";
-import { copiesDir, onThisBox, turnInputs, withImageLines } from "./post-images.ts";
+import { copiesDir, onThisBox, turnInputs, withImageLines, withPostWords } from "./post-images.ts";
 import { piThreadHeader } from "./prime-roots.ts";
 import { bundledSkillsDir, primeResources } from "./prime-prompt.ts";
 import { CHILD_DROPS } from "./subagent.ts";
@@ -1304,17 +1304,21 @@ export class DurableRlm {
    * `text` on its way down with the paths of the owner's images (`post-images.ts`): a job's brief, the first input of a thread that
    * `rlm.create_session` starts or a message to a job (`brief`) gets a line for each owner post with images that it names, and a comm
    * thread's message to another thread (`hand`) also gets one for each owner post that started its run. Each path is a file on this box,
-   * because where the chat server runs on another box the files are copied here first. Any other sender's `hand` and a text apps/chat
-   * gives no post for go out as they are, as does one whose read failed.
+   * because where the chat server runs on another box the files are copied here first. A comm thread's hand-over to its own work thread
+   * (`to`) also gets the words of each owner post of its run that it does not hold whole (`withPostWords`). Any other sender's `hand` and
+   * a text apps/chat gives no post for go out with no image line, as does one whose read failed.
    */
-  private async withPostImages(slot: Slot, text: string, way: "brief" | "hand"): Promise<string> {
+  private async withPostImages(slot: Slot, said: string, way: "brief" | "hand", to?: string): Promise<string> {
+    let text = said;
     try {
       const harness = this.harnessOf(slot.thread);
-      const comm = way === "hand" && slot.conversation === ROOT_CONVERSATION_ID && (await threadAgent(harness, context))?.role === "comm";
+      const ref = way === "hand" && slot.conversation === ROOT_CONVERSATION_ID ? await threadAgent(harness, context) : undefined;
+      const comm = ref?.role === "comm";
       if (way === "hand" && !comm) return text;
-      const ids = comm ? await turnInputs(harness, ROOT_CONVERSATION_ID as ConversationId, context) : [];
+      const inputs = comm ? await turnInputs(harness, ROOT_CONVERSATION_ID as ConversationId, context) : [];
+      if (ref?.role === "comm" && ref.work === to) text = withPostWords(text, inputs);
       const chat = new ChatApp(this.options.chatUrl ?? process.env[CHAT_URL_ENV] ?? DEFAULT_CHAT_URL);
-      const posts = await chat.postImages(slot.thread.id, { text, ids });
+      const posts = await chat.postImages(slot.thread.id, { text, ids: inputs.map(input => input.id) });
       return withImageLines(text, await onThisBox(posts, copiesDir(slot.thread.file), file => chat.postImage(slot.thread.id, file), line => this.log(`${slot.session}: ${line}`)));
     } catch (error) {
       this.log(`${slot.session} sent a text without its posts' image paths: ${error instanceof Error ? error.message : String(error)}`);
@@ -1324,7 +1328,7 @@ export class DurableRlm {
 
   private async deliver(slot: Slot, self: Member, rel: Relationship, target: Known, said: string, mode: ReturnType<typeof parseMode>) {
     const id = newMessageId();
-    const text = rel === "child" ? await this.withPostImages(slot, said, "brief") : target.root?.kind === "pi" ? await this.withPostImages(slot, said, "hand") : said;
+    const text = rel === "child" ? await this.withPostImages(slot, said, "brief") : target.root?.kind === "pi" ? await this.withPostImages(slot, said, "hand", target.root.id) : said;
     // What the sender is to the target, which names the header as Prime's host builds it; a Prime root also gets the full id to answer to.
     const back = relationship(target.member, self);
     const content = `${target.root?.kind === "prime" ? piThreadHeader(self.name, self.id) : header(self.name, back)}\n\n${text}`;
