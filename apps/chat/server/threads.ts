@@ -96,12 +96,20 @@ interface LiveConversation {
 /** What `Threads.change` sends a thread's host without waiting for it: every field of `Host.set` but the folder, which the host checks. */
 export interface ThreadChange { name?: string; model?: string; thinkingLevel?: string; archived?: boolean }
 
+/**
+ * The agent, job and conversation rows of one list read that differ from the rows the read before sent only in their time, each as it is
+ * now. A page takes them as their ids under the new time (web/src/lib/api/shared/row-times.ts).
+ */
+export interface MovedRows { agents: AgentSummary[]; jobs: AgentSummary[]; conversations: ConversationSummary[] }
+
 export interface ThreadEvents {
   /** Registered agents only. */
   agents(changed: AgentSummary[], removed: AgentId[]): void;
   /** Jobs that work for a registered agent (`jobList`). */
   jobList(changed: AgentSummary[], removed: AgentId[]): void;
   conversations(changed: ConversationSummary[]): void;
+  /** The rows of a list read whose time alone moved, which `agents`, `jobList` and `conversations` then leave out. */
+  times(moved: MovedRows): void;
   items(conversation: ConversationId, items: Item[]): void;
   /** A watched conversation's own run status, each time it differs from the last one sent for it (`Threads.sendStatus`). */
   status(conversation: ConversationId, status: RunStatus): void;
@@ -474,7 +482,8 @@ export class Threads {
     const moved = this.summariesMoved || this.rebuiltAll;
     this.summariesMoved = false;
     if (moved) {
-      const agents = diff(this.agentCache, this.agents({ archived: true }));
+      const timeOnly: MovedRows = { agents: [], jobs: [], conversations: [] };
+      const agents = diff(this.agentCache, this.agents({ archived: true }), timeOnly.agents);
       this.agentCache = agents.cache;
       if (agents.changed.length || agents.removed.length) this.events.agents(agents.changed, agents.removed);
       await yieldLoop();
@@ -483,12 +492,13 @@ export class Threads {
       const compared = this.rebuiltAll ? new Set([...this.list.keys(), ...this.jobCache.keys(), ...this.convCache.keys()]) : new Set([...this.rebuilt, ...changed]);
       this.rebuiltAll = false;
       this.rebuilt.clear();
-      const jobs = diffThreads(this.jobCache, compared, thread => this.threadJobs(thread));
+      const jobs = diffThreads(this.jobCache, compared, thread => this.threadJobs(thread), { field: "updatedAt", rows: timeOnly.jobs });
       if (jobs.changed.length || jobs.removed.length) this.events.jobList(jobs.changed.sort(newestFirst), jobs.removed);
       await yieldLoop();
-      const conversations = diffThreads(this.convCache, compared, thread => this.rowsOfThread(thread));
+      const conversations = diffThreads(this.convCache, compared, thread => this.rowsOfThread(thread), { field: "lastActivityAt", rows: timeOnly.conversations });
       // A row that leaves the list (a thread an agent claimed) sends the sidebar again too.
       if (conversations.changed.length || conversations.removed.length) this.events.conversations(conversations.changed);
+      if (timeOnly.agents.length || timeOnly.jobs.length || timeOnly.conversations.length) this.events.times(timeOnly);
     }
     for (const live of this.live.values()) {
       const status = this.statusOfConversation(live.thread, live.conversation);
@@ -1537,7 +1547,7 @@ export function jsonOf(value: object): string {
  * compares the threads whose summaries were built again only: comparing every job and conversation row took about 30 ms of each 2 s read on
  * 11-24.
  */
-function diffThreads<T extends { id: string }>(cache: Map<string, Map<string, string>>, threads: Iterable<string>, rowsOf: (thread: string) => T[]): { changed: T[]; removed: string[] } {
+function diffThreads<T extends { id: string }>(cache: Map<string, Map<string, string>>, threads: Iterable<string>, rowsOf: (thread: string) => T[], time?: TimeOnly<T>): { changed: T[]; removed: string[] } {
   const changed: T[] = [];
   const removed: string[] = [];
   for (const thread of threads) {
@@ -1546,7 +1556,8 @@ function diffThreads<T extends { id: string }>(cache: Map<string, Map<string, st
     for (const row of rowsOf(thread)) {
       const text = jsonOf(row);
       next.set(row.id, text);
-      if (before?.get(row.id) !== text) changed.push(row);
+      const was = before?.get(row.id);
+      if (was !== text) (time && onlyTimeMoved(was, text, row, time.field) ? time.rows : changed).push(row);
     }
     for (const id of before?.keys() ?? []) if (!next.has(id)) removed.push(id);
     if (next.size) cache.set(thread, next);
@@ -1555,9 +1566,33 @@ function diffThreads<T extends { id: string }>(cache: Map<string, Map<string, st
   return { changed, removed };
 }
 
-function diff(cache: ReadonlyMap<AgentId, string>, list: AgentSummary[]): { changed: AgentSummary[]; removed: AgentId[]; cache: Map<AgentId, string> } {
+/**
+ * Where a diff puts the rows whose `field`, a time, alone differs from the row the cache holds, in place of `changed`. On 12-01 those
+ * were 1,433 of the 1,858 agent, job and conversation rows a list read sent in 120 s on live :5184, since a running job carries its
+ * thread's time (`jobTime`).
+ */
+type TimeOnly<T> = { field: "updatedAt" | "lastActivityAt"; rows: T[] };
+
+/**
+ * Whether `row`, whose JSON is `now`, is the row `was` is the JSON of with another `field` and no other change: the row with the old
+ * time gives the old text. A time keeps its 13 digits, so texts of two lengths are no such pair, which spares most other rows the parse.
+ */
+function onlyTimeMoved(was: string | undefined, now: string, row: object, field: TimeOnly<unknown>["field"]): boolean {
+  if (was === undefined || was.length !== now.length) return false;
+  const before = (JSON.parse(was) as Record<string, unknown>)[field];
+  return typeof before === "number" && JSON.stringify({ ...row, [field]: before }) === was;
+}
+
+function diff(cache: ReadonlyMap<AgentId, string>, list: AgentSummary[], moved?: AgentSummary[]): { changed: AgentSummary[]; removed: AgentId[]; cache: Map<AgentId, string> } {
   const next = new Map(list.map(a => [a.id, jsonOf(a)]));
-  return { changed: list.filter(a => cache.get(a.id) !== next.get(a.id)), removed: [...cache.keys()].filter(id => !next.has(id)), cache: next };
+  const changed = list.filter(a => {
+    const [was, now] = [cache.get(a.id), next.get(a.id)!];
+    if (was === now) return false;
+    if (!moved || !onlyTimeMoved(was, now, a, "updatedAt")) return true;
+    moved.push(a);
+    return false;
+  });
+  return { changed, removed: [...cache.keys()].filter(id => !next.has(id)), cache: next };
 }
 
 /** An entry the page sees at once: an input, an answer with text, or a tell_owner or send_message call, whose message shows the moment it is sent. */

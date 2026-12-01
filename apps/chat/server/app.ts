@@ -55,6 +55,7 @@ import { Rooms, type SpeakAnswer } from "./rooms.ts";
 import { movedNote, movedPosts, readMoved } from "./moved.ts";
 import { applyPrefs, withPrefs } from "./sidebar-prefs.ts";
 import { noSidebarChange, sidebarRows } from "../web/src/lib/api/shared/sidebar-rows.ts";
+import { rowTimes } from "../web/src/lib/api/shared/row-times.ts";
 import { parseLayout } from "../web/src/lib/api/shared/sidebar-layout.ts";
 import { answerTag } from "../web/src/lib/api/shared/answer-tag.ts";
 import { eventMark, type EventsSent } from "../web/src/lib/api/shared/event-marks.ts";
@@ -83,7 +84,7 @@ import { ChatRecords, docKind, type DocSpec } from "./chat-records.ts";
 import { AGENTS, CHANNELS, FOR_ME, ROOMS, STATE } from "./record-kinds.ts";
 import { POSTS } from "./post-log.ts";
 import { readJson, Store, threadMarks, writeJson } from "./store.ts";
-import { modelRef, OWNER, parseConversationId, Threads, type ItemsSplit } from "./threads.ts";
+import { modelRef, OWNER, parseConversationId, Threads, type ItemsSplit, type MovedRows } from "./threads.ts";
 import { threadFileWait, TurnWaits, type KeptWaits } from "./turn-waits.ts";
 import { QueueWatch, waitingPlace } from "./queue.ts";
 import { webEntry } from "./web-entry.ts";
@@ -133,6 +134,8 @@ type Client = {
   socket: WebSocket; watching: Map<ConversationId, ConversationId[]>; req: IncomingMessage | undefined; boards: Map<string, string>;
   /** The socket asked for a sidebar change as its rows (`/api/live?sidebar=rows`). A page loaded before 11-30 reads only whole sidebars. */
   rows: boolean;
+  /** The socket asked for the rows whose time alone moved as their ids (`/api/live?times=ids`). A page loaded before 12-01 reads only whole rows. */
+  times: boolean;
   /** Its hello went, so it holds the sidebar every page holds (`App.sidebarNow`). */
   greeted?: true;
 };
@@ -348,6 +351,7 @@ export class App {
         for (const id of removed) this.broadcast({ type: "job_removed", id });
       },
       conversations: changed => this.conversationsChanged(changed),
+      times: moved => this.rowsMoved(moved),
       items: (conversation, items) => {
         this.toWatchers(conversation, { type: "items", conversation, items });
         this.outbox.reconcile(conversation, items);
@@ -783,6 +787,34 @@ export class App {
   private conversationsChanged(changed: ConversationSummary[]): void {
     for (const conversation of changed) this.broadcast({ type: "conversation", conversation });
     this.sidebarSoon();
+  }
+
+  /**
+   * Rows of one thread list read whose time alone moved: one `times` event for each time, with the rows' ids, to a socket that asked for
+   * them, and each row whole to any other. On 12-01 a page on live :5184 got 1,433 such rows whole in 120 s, about 890 KB of the
+   * 1,174 KB its `job`, `conversation` and `agent` events came to, since each entry a thread writes moves the time of every running job
+   * of it (shared/row-times.ts).
+   */
+  private rowsMoved(moved: MovedRows): void {
+    // No page gets a row about a walk's test agent (`broadcast`).
+    const whole = [
+      ...moved.agents.map(agent => ({ type: "agent" as const, agent })), ...moved.jobs.map(job => ({ type: "job" as const, job })),
+      ...moved.conversations.map(conversation => ({ type: "conversation" as const, conversation })),
+    ].filter(event => !this.aboutTest(event));
+    const times = rowTimes(whole).map(event => JSON.stringify({ type: "times", ...event } satisfies LiveEvent));
+    for (const event of whole) this.counted(event.type);
+    let wholeJson: string[] | undefined;
+    for (const client of this.clients) {
+      if (client.socket.readyState !== WebSocket.OPEN) continue;
+      for (const json of client.times ? times : (wholeJson ??= whole.map(event => JSON.stringify(event)))) client.socket.send(json);
+    }
+    // What a page that asked for the times got.
+    for (const json of times) {
+      this.counted("times");
+      this.toEveryPage.sent("times", json.length);
+    }
+    // A Solo room's row in the sidebar carries its thread's time.
+    if (moved.agents.length || moved.conversations.length) this.sidebarSoon();
   }
 
   /**
@@ -2093,7 +2125,7 @@ export class App {
 
   private connect(socket: WebSocket, req?: IncomingMessage): void {
     const held = new URL(req?.url ?? "/", "http://x").searchParams;
-    const client: Client = { socket, watching: new Map(), req, boards: parseBoardsParam(held.get("boards")), rows: held.get("sidebar") === "rows" };
+    const client: Client = { socket, watching: new Map(), req, boards: parseBoardsParam(held.get("boards")), rows: held.get("sidebar") === "rows", times: held.get("times") === "ids" };
     this.clients.add(client);
     // The counts as the socket joins: it gets every event sent from here on.
     const events: EventsSent = { boot: this.sent.boot, last: { ...this.sent.last } };

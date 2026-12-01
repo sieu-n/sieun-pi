@@ -176,6 +176,8 @@ class Live {
     for (const [name, value] of Object.entries(this.held())) url.searchParams.set(name, value);
     // This build reads a sidebar change as its rows (`sidebar_rows`, stores.svelte.ts); a socket that does not ask gets each one whole.
     url.searchParams.set("sidebar", "rows");
+    // And rows whose time alone moved as their ids under the new time (`times`, shared/row-times.ts).
+    url.searchParams.set("times", "ids");
     let socket: WebSocket;
     try {
       socket = new WebSocket(url);

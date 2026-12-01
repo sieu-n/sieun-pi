@@ -19,6 +19,7 @@ import { answerTag } from "./shared/answer-tag.ts";
 import { ReadAhead, type Ahead } from "./read-ahead.ts";
 import { bucketsDiffering, HELLO_BUCKET_CACHE, HeldList, heldNow, keepBuckets, keptLists, OLD_RECORD, type HelloHeld } from "./hello-keep.ts";
 import { Burst } from "./list-burst.ts";
+import { timeOnto, withTime } from "./shared/row-times.ts";
 import { mergeBuckets, untimed, type Timed } from "./shared/hello-buckets.ts";
 import { boardAfterDelta, boardKey, boardsParam } from "./shared/board-delta.ts";
 import { sidebarAfter } from "./shared/sidebar-rows.ts";
@@ -628,6 +629,22 @@ class Global {
           this.conversationBurst.put(event.conversation, this.conversationsById);
           this.settleSoon();
           break;
+        case "times": {
+          // The time of these rows moved and nothing else of them (shared/row-times.ts), so each takes it where its whole row would go.
+          const agents = withTime(this.agents, event);
+          if (agents !== this.agents) {
+            this.agents = agents;
+            boardsAhead(agents);
+            roomsAhead();
+          }
+          // Before the first whole hello the page holds no job or conversation row to put a time on, and that hello carries it (`settle`).
+          if (!this.ready) break;
+          for (const id of event.ids) this.sinceHello?.touched.add(id);
+          timeOnto(this.jobBurst, this.jobsById, "updatedAt", event);
+          timeOnto(this.conversationBurst, this.conversationsById, "lastActivityAt", event);
+          if (this.jobBurst.size || this.conversationBurst.size) this.settleSoon();
+          break;
+        }
         case "status": {
           const { conversation: id, status } = event;
           this.sinceHello?.touched.add(id);

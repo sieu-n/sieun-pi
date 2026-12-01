@@ -343,8 +343,8 @@ The page's wiki pickers read the engine through two routes of their own (`server
 |---|---|
 | `me.value` | `Me`: the owner, the box, fixture mode, the wiki base URL. |
 | `sidebar.value` | `Sidebar`, replaced on each `sidebar` event and on each `sidebar_rows` event, whose rows go onto the one before. |
-| `agents.list`, `agents.byId(id)` | `AgentSummary[]`, upserted on each `agent` event and on `status`. |
-| `conversations.list`, `conversations.byId(id)` | `ConversationSummary[]`, upserted on each `conversation` event. |
+| `agents.list`, `agents.byId(id)` | `AgentSummary[]`, upserted on each `agent` event and on `status`, with the time of a `times` event on the rows it names. |
+| `conversations.list`, `conversations.byId(id)` | `ConversationSummary[]`, upserted on each `conversation` event, with the time of a `times` event on the rows it names. |
 | `forYou.items`, `forYou.count` | Every todo, refetched on each board change, and the open count. |
 | `connection.connected` | Whether the live socket is open. |
 | `timeline(id, {around})` | `Timeline`: `items`, `older`, `loadOlder()`, `header`, `status`, `queue`, `waits`, `focus`, `send(text, {images, mentions, threadRoot})`, `retrySend(itemId)`, `discardSend(itemId)`, `stop()`, `markRead()`, `openOnly(on)`, which stores the room's Open threads filter, `close()`. |
@@ -371,6 +371,7 @@ The page's wiki pickers read the engine through two routes of their own (`server
 | `job` | every tab | A row of the `GET /api/jobs` list changed. |
 | `job_removed` | every tab | A job left that list. |
 | `conversation` | every tab | A conversation's summary row changed. |
+| `times` | tabs that asked for times | `at` is now the time of each agent, job and conversation row with one of `ids`, `updatedAt` of an agent or a job and `lastActivityAt` of a conversation, and nothing else of those rows changed. A tab asks with `times=ids` on the socket's address, as `lib/api/live.svelte.ts` does, and puts the time on the rows it holds (`shared/row-times.ts`), which gives the rows `GET /api/agents` and `GET /api/jobs` answer. A tab that did not ask gets each row whole as an `agent`, `job` or `conversation` event. A running job carries its thread's time, so each entry a thread writes moves the time of every running job of it: on 12-01 such rows were 1,433 of the 1,858 the three events sent in 120 s. |
 | `status` | every tab | A watched thread's or a room's run status changed; a status the server already sent for it does not go out again. A DM's `status` follows its agent, so the page draws typing dots while the agent works. A tab gets a conversation's status now in the answer to its `watch`. |
 | `board` | every tab | A board changed, with its row in All boards and its asks in For you. A tab that holds the board before the change, as its `boards=`, its `boards` command or the last `board` event left it, gets what changed in `delta` (`shared/board-delta.ts`); any other tab gets the whole `board`. Both come without the notes of done and dropped steps, as `notes=open` reads the board. |
 | `board_row` | every tab | A board's row changed with no board change, such as a check-in's next time or a duty's last verdict. |

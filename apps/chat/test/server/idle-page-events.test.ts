@@ -24,12 +24,12 @@ const ROUNDS = 10;
 const WAKES = 20;
 /**
  * The events a list read of the working thread sends the idle page: the thread's conversation row and its agent's card, whose time and
- * preview moved, and the running job's row as a job and as a conversation, which carry the thread's time. With a status at each wake, as
- * before the fix, a read sends WAKES more.
+ * preview moved, and one `times` event for the running job, whose job row and conversation row carry the thread's time and changed
+ * nothing else (test/server/row-times.test.ts). With a status at each wake, as before the fix, a read sends WAKES more.
  */
-const EVENTS_PER_READ = 4;
-/** The most JSON text one such read may send, in characters: the four rows came to 2,302. */
-const CHARS_PER_READ = 3_000;
+const EVENTS_PER_READ = 3;
+/** The most JSON text one such read may send, in characters: the two rows and the time came to 1,443; with the job's two rows whole they came to 2,302. */
+const CHARS_PER_READ = 2_000;
 /**
  * The most list reads that send the thread's rows: the server's own 2 s read can fall between a round's entry and its wakes, which move
  * the thread's time again, so a round's rows go out at most twice. Six runs sent them 9 to 11 times.
@@ -74,7 +74,8 @@ before(async () => {
   await watcher.waitFor(e => e.type === "status" && e.conversation === ids.frontend);
   setStatus("running");
   await s.app.threads.poll();
-  idle = await s.live();
+  // As a page opens its socket (web/src/lib/api/live.svelte.ts).
+  idle = await s.live("?sidebar=rows&times=ids");
   await idle.waitFor(e => e.type === "hello");
   // The count starts once the server's start and this setup send nothing more: the seeded agents' rooms settle at the first list reads, and
   // the sidebar goes out 150 ms after the change that moved it.
@@ -108,6 +109,7 @@ test("a working agent with jobs sends an idle page its changed rows and nothing 
   console.log(`idle page: ${summary}`);
 
   assert.ok(!events.some(e => (e.type as string) === "jobs"), `no page reads a thread's whole job tree from the socket: ${summary}`);
+  assert.deepEqual(events.flatMap(e => (e.type === "job" ? [e.job.name] : [])), [], `a running job whose time alone moved sends no whole row: ${summary}`);
   const statuses = events.filter((e): e is Extract<LiveEvent, { type: "status" }> => e.type === "status");
   assert.deepEqual(statuses.map(e => `${e.conversation} ${e.status}`), [], "the thread worked the whole time, so no status changed");
   // The page that watches the thread still gets each step as it lands, which its open view draws.
@@ -117,7 +119,8 @@ test("a working agent with jobs sends an idle page its changed rows and nothing 
 
   // The server's own count, which GET /api/debug/events answers on the live box, is what the idle page got.
   assert.equal(server.total.events - from.server.total.events, all.length);
-  assert.equal(Math.round(server.total.kb - from.server.total.kb), Math.round(chars(all) / 1000));
+  // Each of the server's two totals is rounded to 0.1 KB.
+  assert.ok(Math.abs(server.total.kb - from.server.total.kb - chars(all) / 1000) <= 0.11, `${server.total.kb - from.server.total.kb} KB by the server's count, ${chars(all)} characters on the socket`);
   assert.ok(server.byType.every(row => row.type !== "jobs"));
 });
 

@@ -148,8 +148,8 @@ test("Stop sends the abort for that agent", async ({ page, request }) => {
 
 type Json = Record<string, unknown>;
 
-/** The server's events that change a card after the hello: an agent or a job that comes, changes or goes, and a run's status. */
-const HELD = new Set(["agent", "agent_removed", "job", "job_removed", "status"]);
+/** The server's events that change a card after the hello: an agent or a job that comes, changes or goes, a row's new time, and a run's status. */
+const HELD = new Set(["agent", "agent_removed", "job", "job_removed", "times", "status"]);
 
 /**
  * Proxies /api/live and, from its hello on, holds back the server's events that change a card, so the grid keeps the hello's cards in
@@ -158,8 +158,8 @@ const HELD = new Set(["agent", "agent_removed", "job", "job_removed", "status"])
  * (~/work/send-scroll-red/runs/folder-agents-4.log). `agents` are the hello's live agents and `jobs` its live jobs, and `send` puts an
  * event on the page's socket as the server would.
  */
-async function ownGrid(page: Page): Promise<{ agents: Promise<Json[]>; jobs: Promise<Json[]>; send: (event: Json) => void }> {
-  let socket: { send: (message: string) => void } | undefined;
+async function ownGrid(page: Page): Promise<{ agents: Promise<Json[]>; jobs: Promise<Json[]>; send: (event: Json) => void; address: () => string }> {
+  let socket: { send: (message: string) => void; url: () => string } | undefined;
   /** The first hello as the server sent it, with the `list_part` messages a big one comes in (server/app.ts `helloMessages`). */
   const first: string[] = [];
   let whole!: (lists: { agents: Json[]; jobs: Json[] }) => void;
@@ -194,7 +194,7 @@ async function ownGrid(page: Page): Promise<{ agents: Promise<Json[]>; jobs: Pro
     });
     ws.onMessage((message) => server.send(message));
   });
-  return { agents: lists.then((held) => held.agents), jobs: lists.then((held) => held.jobs), send: (event) => socket!.send(JSON.stringify(event)) };
+  return { agents: lists.then((held) => held.agents), jobs: lists.then((held) => held.jobs), send: (event) => socket!.send(JSON.stringify(event)), address: () => socket!.url() };
 }
 
 /** The ids of the grid's cards in their order, once the grid shows the hello's agents. */
@@ -207,6 +207,20 @@ async function heldOrder(page: Page, agents: Promise<Json[]>): Promise<string[]>
   await expect.poll(async () => (await order()).sort()).toEqual(ids);
   return order();
 }
+
+// A row whose time alone moved comes as its id under the new time (web/src/lib/api/shared/row-times.ts): on 12-01 that was 86 of the
+// 133 `agent` events a page on live :5184 got in 120 s, each a whole card of 1.5 KB. The grid orders its cards by that time.
+test("the page asks for row times, and a card whose time alone moved goes first in the grid", async ({ page }) => {
+  const live = await ownGrid(page);
+  await openAgents(page);
+  const ids = await heldOrder(page, live.agents);
+  test.skip(ids.length < 2, "needs two agents");
+  expect(new URL(live.address()).searchParams.get("times")).toBe("ids");
+  const last = ids.at(-1)!;
+  live.send({ type: "times", at: Date.now() + 60_000, ids: [last] });
+  const order = () => grid(page).getByRole("gridcell").evaluateAll((cells) => cells.map((cell) => (cell as HTMLElement).dataset.agentId!));
+  await expect.poll(order).toEqual([last, ...ids.slice(0, -1)]);
+});
 
 test("arrow keys move between cards, Enter opens one's page and back returns to the grid", async ({ page }) => {
   const live = await ownGrid(page);

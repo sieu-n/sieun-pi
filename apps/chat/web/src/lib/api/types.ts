@@ -13,6 +13,7 @@ import type { ThreadTimes, Timed } from "./shared/hello-buckets.ts";
 import type { EventsSent } from "./shared/event-marks.ts";
 import type { JobFilter } from "./shared/agent-jobs.ts";
 import type { SidebarRows } from "./shared/sidebar-rows.ts";
+import type { RowTimes } from "./shared/row-times.ts";
 
 export type { BoardOp, ChatBoard, CheckInPause, CheckInView, ChatAgent, OwnerTodo, PlanItem, PlanStatus, AccountsView, MachineView } from "./shared/types.ts";
 export type { DutyRow } from "./shared/duty.ts";
@@ -1162,6 +1163,12 @@ export type LiveEvent =
    * flip of one row sent every page the whole sidebar, 18 KB, 35 times in one minute.
    */
   | ({ type: "sidebar_rows" } & SidebarRows)
+  /**
+   * To a socket that asked for them (`/api/live?times=ids`): `at` is now the time of each agent, job and conversation row with one of
+   * `ids`, and nothing else of those rows changed (shared/row-times.ts). A socket that did not ask gets each row whole, as an `agent`,
+   * `job` or `conversation` event. On 12-01 such rows were 890 of the 1,174 KB those three types sent a page in 120 s.
+   */
+  | ({ type: "times" } & RowTimes)
   /** The owner's status, notification setting or recent searches changed in some browser (server/owner-settings.ts). */
   | { type: "owner_settings"; settings: SavedSettings }
   | { type: "agent"; agent: AgentSummary }
