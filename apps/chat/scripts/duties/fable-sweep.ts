@@ -11,8 +11,9 @@
  *     earlier reply by one of the thread's agents. A thread reply is owed by the agents its root names or that replied in it, not by every
  *     member the room delivered it to. The 10 min are ten times the about one minute a comm thread takes to ack (c224).
  *   delivery_error: an owner post of the last 3 h whose delivery to an agent failed, still queued after 10 min, or that reached no agent.
- *   job_stuck: a job that reads working whose newest entry, its own or of a job under it (`lastMoved`), is 45 min old or more (sieun-pi
- *     AGENTS.md rule 6 reads that as stalled), listed once per quiet branch at its deepest working job (`jobFindings`), unless
+ *   job_stuck: a job that reads working whose newest entry, its own or of a job under it (`lastMoved`), is 45 min old or more (STALL_MS
+ *     in legacy/prime/user-history/src/shared/stalled-calls.ts reads that as stalled), listed once per quiet branch at its deepest
+ *     working job (`jobFindings`), unless
  *     it waits for a model account (`waitsForAccount`, the one rule every kind reads): its turn, or the turn of a working job under it,
  *     sleeps on pi-pool's account slot, or is in flight while pi-pool holds its thread's tree `pi-durable:<thread>` in an account wait
  *     (`parkedTrees`). Such a job is alive, and `read.poolWaits` counts it. On 11-27 the 07:27, 10:28 and 12:07 KST sweeps listed two such
@@ -25,7 +26,7 @@
  *     the job has ended and the card still reads red.
  *   step_stalled: an open board step with no live job on it, no wait still running, no board.wake the app owes its job or that names it, and
  *     no open owner todo that holds it. A step whose job wrote in the last 45 min still moves, since its parent often closes the step right
- *     after the job reports (the 45 min of rule 6). A step's jobs are the job it names and every subagent under it, since a job that hands
+ *     after the job reports (the 45 min of STALL_MS). A step's jobs are the job it names and every subagent under it, since a job that hands
  *     its work to subagents ends its own turn and reads idle. A step that waits for a model account is no item and `read.stepPoolWaits` counts
  *     it: one of its jobs waits, or none of them moves it and the agent's work thread waits in its own turn, since that thread is the one
  *     that would give the step a job or close it. The 22:31 KST sweep on 11-28 listed five such steps while 1 of 42 Claude accounts took

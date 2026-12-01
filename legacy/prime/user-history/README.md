@@ -127,7 +127,9 @@ npm test               # the incident and owner-rule tests, which every release-
 npm run test:one -- test/x.test.ts  # one or a few files through scripts/test-one.ts, which adds --test-isolation=none for one file
 ```
 
-Both test scripts pass `--test-force-exit`, because `--test-timeout` does not end a file whose tests passed but left a socket, timer or child open, and the runner then waits for it with no output. On 10-19 a raw `node --import tsx --test --test-timeout=60000 test/relink-lost-link.test.ts` sat 85 min that way after its 2 tests passed in 4 s, until d7 flagged it as a hung call.
+Both test scripts pass `--test-force-exit`, because `--test-timeout` does not end a file whose tests passed but left a socket, timer or child open, and the runner then waits for it with no output. On 10-19 a raw `node --import tsx --test --test-timeout=60000 test/relink-lost-link.test.ts` sat 85 min that way after its 2 tests passed in 4 s, until d7 flagged it as a hung call. Three such runs sat 85 to 168 min with no output that day.
+
+`npm run test:one` adds `--test-isolation=none` when it runs one file, because under `--test-force-exit` the default process isolation drops trailing cases from every reporter (nodejs/node#64857). On 10-25 on us-metal02 under Node v26.8.1, 12 concurrent runs of a 125-case file kept as few as 90 cases with the default reporter to a file, 88 with spec to a pipe, 72 with spec to a TTY, 77 with tap and 81 with junit, all with exit 0, while 72 runs with `--test-isolation=none` kept all 125. `npm test` keeps the default isolation, because its files share module state. On 10-25 it failed 24 tests across 22 files under `--test-isolation=none`, while 6 default runs each reported all 1,750 tests.
 
 The service keeps its configuration, instance record, read markers and labels (`labels.json`) under `~/.prime/agent/browser-chat` by default. Use `--data-dir` for a second instance.
 

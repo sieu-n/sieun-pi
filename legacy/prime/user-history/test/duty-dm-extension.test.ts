@@ -217,7 +217,7 @@ test("jars writes each account as the crawler answers it and names its world and
   }
 });
 
-// c229 (11-20): the d1 test jars sat on the box address .244 after all 24 box accounts were suspended on 11-19.
+// c229 (11-20): the d1 test jars sat on the box address .244 after 23 of the 24 box accounts were suspended on 11-19.
 test("browser-jar reads hold each account in its role, and a jar whose exit is not GeoNode or any non-200 throws before a browser opens", async () => {
   const jar = (username: string, proxy_url: string) => new Response(JSON.stringify({ ok: true, data: { world: "prod", username, ig_user_id: "2", cookies: [], user_agent: "ua", valid: true, proxy_url } }));
   const answers: Record<string, () => Response> = {

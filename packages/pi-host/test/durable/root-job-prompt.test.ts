@@ -125,7 +125,7 @@ test("the rules that cannot be undone are in what a job root gets (c37, c193, c2
   const text = Object.fromEntries(parts.map(part => [part.key, part.text]));
   assert.match(text.corrections!, /c37: nothing goes out without the owner's ok on a For you todo/, "no outside send, in the corrections block");
   assert.match(text.guidance!, /Never copy the repo \(a clone, a `git archive` export, a worktree or a copy of the checkout\) to run a test or check; [^.]* \(c193\)\./, "no repo copy, in the job lines");
-  assert.match(text.context!, /No crawl or platform read leaves without a paid proxy[\s\S]*\(c229, c230\)/, "no crawl without the paid proxy, in config/AGENTS.md rule 9");
+  assert.match(text.context!, /No crawl or platform read leaves without a paid proxy[\s\S]*c229, c230\)/, "no crawl without the paid proxy, in config/AGENTS.md rule 9");
   assert.match(text.context!, /Never change the owner's keychain, his login items or his running apps on his Mac over ssh[\s\S]*\(c237\)/, "nothing on his Mac, in config/AGENTS.md rule 6");
 });
 
