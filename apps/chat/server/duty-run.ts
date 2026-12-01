@@ -9,7 +9,7 @@ import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promis
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { gapMs, parseLights, type Duty, type DutyRun, type Light } from "../web/src/lib/api/shared/duty.ts";
+import { gapMs, parseLights, parseRed, type Duty, type DutyRun, type Light } from "../web/src/lib/api/shared/duty.ts";
 
 /** A run's time as the owner's clock reads it: `261130-063000` for file and job names, and "2026-11-30 06:30" for a brief. */
 const KST_MS = 9 * 3600_000;
@@ -144,12 +144,12 @@ export function stderrGist(text: string): string {
 }
 
 /**
- * Waits for a launched helper, in this server process or the next one, and returns the lights of its OUTPUT_FILE; the state file moves
+ * Waits for a launched helper, in this server process or the next one, and returns the lights and red rows of its OUTPUT_FILE; the state file moves
  * forward only on a run whose lights were read. The exit and output files stay until `clearHelper`, which runs after the save that records
  * the run, so a server that stops after the helper ended and before that save leaves the next server process the same result to read. A
  * helper that exits non-zero, reaches its hard stop or writes no lights rejects with what failed; a stop of the server rejects with the abort.
  */
-export async function waitHelper(duty: Pick<Duty, "id">, launch: HelperLaunch, signal?: AbortSignal): Promise<Light[]> {
+export async function waitHelper(duty: Pick<Duty, "id">, launch: HelperLaunch, signal?: AbortSignal): Promise<Pick<DutyRun, "lights" | "red">> {
   const code = await ended(launch, signal);
   const failed = async (words: string): Promise<Error> => {
     const gist = stderrGist(await readFile(launch.stderr, "utf8").catch(() => ""));
@@ -173,7 +173,8 @@ export async function waitHelper(duty: Pick<Duty, "id">, launch: HelperLaunch, s
   await rename(launch.nextState, join(dirname(launch.nextState), `${duty.id}.state.json`)).catch(error => {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   });
-  return lights;
+  const red = parseRed(output);
+  return { lights, ...(red ? { red } : {}) };
 }
 
 /** Deletes a helper's state copy, wrapper, env file and exit file, once the save that records its run went through. */
@@ -200,8 +201,8 @@ export async function helperRun(input: {
       launch = await launchHelper({ ...duty, helper: duty.helper }, input.cwd, input.dir, detail, input.lastRuns, input.tag);
       input.launched?.(launch);
     }
-    const lights = await waitHelper(duty, launch, input.signal);
-    return { at, trigger, ms: Date.now() - started, lights, detail };
+    const reading = await waitHelper(duty, launch, input.signal);
+    return { at, trigger, ms: Date.now() - started, ...reading, detail };
   } catch (error) {
     if (input.signal?.aborted) throw error;
     return { at, trigger, ms: Date.now() - started, lights: [], error: message(error).slice(0, 500), ...(existsSync(detail) ? { detail } : {}) };
@@ -212,11 +213,16 @@ export async function helperRun(input: {
 export const lightLines = (lights: readonly Light[]): string =>
   lights.map(light => `- ${light.color.padEnd(5)} ${light.label}: ${light.value}${light.target ? ` (target ${light.target})` : ""}`).join("\n");
 
-/** What a run read, for its job: the lights and where the helper's full output is, or the helper's error; nothing for a duty with no helper. */
+const redLines = (red: DutyRun["red"]): string[] => !red ? [] : [
+  ...red.rows.map(row => `- red   ${row.kind}: ${row.excerpt}`),
+  ...red.more ? [`and ${red.more} more red ${red.more === 1 ? "row" : "rows"} in the file`] : [],
+];
+
+/** What a run read, for its job: the lights, its red rows and where the helper's full output is, or the helper's error; nothing for a duty with no helper. */
 function readingOf(duty: Pick<Duty, "helper">, run: DutyRun): string {
   if (!duty.helper) return "";
   if (run.error !== undefined) return `The helper failed: ${run.error}. The helper: ${duty.helper}.`;
-  return [...run.lights.length ? [lightLines(run.lights)] : ["The helper printed no lights."], `The helper's full output: ${run.detail}. The helper: ${duty.helper}.`].join("\n");
+  return [...run.lights.length ? [lightLines(run.lights)] : ["The helper printed no lights."], ...redLines(run.red), `The helper's full output: ${run.detail}. The helper: ${duty.helper}.`].join("\n");
 }
 
 /** The brief of the job a duty run starts: the duty's text, this run's lights, and that the job decides what they need. */
@@ -240,5 +246,5 @@ export function lightsMessage(input: { duty: Pick<Duty, "name" | "helper">; run:
   const head = `The ${duty.name} run of ${kstTime(run.at).slice(11)} KST`;
   if (!duty.helper) return `${head} came due while you work. The duty has no helper, so it has no new lights.`;
   if (run.error !== undefined) return `${head}: the helper failed: ${run.error}.`;
-  return `${head} read:\n${run.lights.length ? lightLines(run.lights) : "no lights"}\nFull output: ${run.detail}.`;
+  return [`${head} read:`, run.lights.length ? lightLines(run.lights) : "no lights", ...redLines(run.red), `Full output: ${run.detail}.`].join("\n");
 }

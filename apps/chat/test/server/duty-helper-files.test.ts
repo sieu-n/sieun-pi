@@ -28,10 +28,10 @@ test("a late cleanup of one run's helper leaves the next run's STATE_FILE", asyn
       `fs.writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ lights: [{ label: "runs", value: (seen.runs ?? 0) + 1, color: "green" }] })); }, 300);`;
     const helper = launchable(`node -e '${script}'`);
     const first = await launchHelper(helper, dir, dir, join(dir, "d1-261123-050000.json"), [], "files-1");
-    assert.deepEqual(await waitHelper(helper, first), [{ label: "runs", value: 1, color: "green" }]);
+    assert.deepEqual(await waitHelper(helper, first), { lights: [{ label: "runs", value: 1, color: "green" }] });
     const second = await launchHelper(helper, dir, dir, join(dir, "d1-261123-050001.json"), [], "files-2");
     await clearHelper(first);
-    assert.deepEqual(await waitHelper(helper, second), [{ label: "runs", value: 2, color: "green" }]);
+    assert.deepEqual(await waitHelper(helper, second), { lights: [{ label: "runs", value: 2, color: "green" }] });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -57,7 +57,7 @@ test("a wrapper pid whose cmdline reads empty, as inside its execve, still runs,
       writeFileSync(launch.output, JSON.stringify({ lights: [{ label: "up", value: 1, color: "green" }] }));
       writeFileSync(launch.exit, "0\n");
     }, 300);
-    assert.deepEqual(await waitHelper(duty(), launch), [{ label: "up", value: 1, color: "green" }]);
+    assert.deepEqual(await waitHelper(duty(), launch), { lights: [{ label: "up", value: 1, color: "green" }] });
   } finally {
     holder.kill();
     rmSync(dir, { recursive: true, force: true });

@@ -38,9 +38,13 @@ export interface DutyRun {
   error?: string;
   /** The helper's full output file. */
   detail?: string;
+  /** The helper's first red flagged rows, which the job reads under the lights, and how many more red rows the output file holds. */
+  red?: { rows: RedRow[]; more: number };
   /** The job this run started, or the working job it sent its lights to (`sent`). */
   job?: DutyJobRef; sent?: true;
 }
+/** A red row of a helper's `flagged` list as a job reads it: its kind, or "flagged" without one, and its excerpt. */
+export interface RedRow { kind: string; excerpt: string }
 /** A duty as the page gets it: when it runs next (null while paused), whether a run goes now, and its runs, newest first. */
 export interface DutyRow { duty: Duty & { faultCall?: { command: string; cwd: string } }; nextAt: number | null; running: boolean; runs: DutyRun[] }
 /** What a duties file keeps per board: the duties and each duty's runs, newest first. The server's file adds its own run state. */
@@ -78,6 +82,26 @@ export function parseLights(output: unknown): Light[] {
     if (color !== "red" && color !== "amber" && color !== "green") throw new Error(`${at} (${light.label}): color is red, amber or green`);
     return { label: light.label.trim(), value, ...(target?.trim() ? { target: target.trim() } : {}), color };
   });
+}
+
+// owner rule c80: a duty job's text holds at most 3 items and the detail file's path.
+const RED_ROWS = 3;
+// measured: the longest failed_send excerpt in 1,561 saved helper outputs on 12-01 was 225 characters.
+const EXCERPT_CHARS = 300;
+
+/**
+ * The red rows of a helper's output, `{ "flagged": [ { kind?, color: "red", excerpt } ] }`, the first `RED_ROWS` with each excerpt cut at
+ * `EXCERPT_CHARS`; undefined with none. A row of another colour or with no excerpt stays in the output file alone, and no row fails the run.
+ */
+export function parseRed(output: unknown): DutyRun["red"] {
+  const flagged = isRecord(output) && Array.isArray(output.flagged) ? output.flagged : [];
+  const red = flagged.filter((row): row is Record<string, unknown> & { excerpt: string } => isRecord(row) && row.color === "red" && filled(row.excerpt));
+  if (!red.length) return undefined;
+  const cut = (text: string): string => (text.length > EXCERPT_CHARS ? `${text.slice(0, EXCERPT_CHARS - 1)}…` : text);
+  return {
+    rows: red.slice(0, RED_ROWS).map(row => ({ kind: filled(row.kind) ? row.kind.trim() : "flagged", excerpt: cut(row.excerpt.trim()) })),
+    more: Math.max(0, red.length - RED_ROWS),
+  };
 }
 
 /** The owner's zone, KST: a daily time is a time of his day. */
