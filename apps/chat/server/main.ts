@@ -156,7 +156,7 @@ setTimeout(() => {
   const cpu = process.threadCpuUsage(minuteCpu);
   const w = app!.threads.summaryWork;
   log(`first minute: the loop thread ran ${Math.round((cpu.user + cpu.system) / 1000)} ms on CPU; the summaries were dropped whole ` +
-    `${w.records} times by agent record saves, ${w.state} by thread kind saves and ${w.hosts} by box link changes, and ${w.built} rows took ${Math.round(w.ms)} ms`);
+    `${w.records} times by agent record saves and ${w.state} by thread kind saves, ${w.hosts} boxes went away or came back, and ${w.built} rows took ${Math.round(w.ms)} ms`);
 }, 60_000).unref();
 if (!port.predecessor) {
   try {

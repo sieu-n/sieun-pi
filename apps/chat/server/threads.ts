@@ -694,8 +694,10 @@ export class Threads {
   }
 
   /**
-   * What the summaries cost since the start: how often a save of the agent records or of the thread kinds that named nothing, or a box
-   * link's change, dropped them all, how many thread rows were built and the ms spent on them. main.ts logs it a minute after the listen, where late server lines
+   * What the summaries cost since the start: how often a save of the agent records or of the thread kinds that named nothing dropped them
+   * all, how many boxes went away or came back (each builds its threads' and the agents' summaries again), how many thread rows were built
+   * and the ms spent on them. The first build counts as none of these: it counted as a box link change until 12-01, so the line read 1 even
+   * when no box moved. main.ts logs it a minute after the listen, where late server lines
    * of 11-29 named the room and agent summaries for 93 s of loop stalls between 19:00 and 02:00 KST, most within a minute of a start.
    */
   readonly summaryWork = { records: 0, state: 0, hosts: 0, built: 0, ms: 0 };
@@ -737,12 +739,12 @@ export class Threads {
     const store = this.agentRecords?.store;
     const boxes = this.linksMoved();
     if (boxes === "all") {
-      this.summaryWork.hosts += 1;
       this.keyRooms = store?.version ?? 0;
       this.dropAll();
       return;
     }
     if (boxes.away.size) {
+      this.summaryWork.hosts += boxes.away.size;
       for (const row of this.list.values()) if (boxes.away.has(row.box ?? this.box)) this.drop(row.id);
       for (const record of this.agentRecords?.list() ?? []) this.drop(record.workThread);
     } else if (boxes.moved.size) for (const record of this.agentRecords?.list() ?? []) if (boxes.moved.has(record.host)) this.drop(record.workThread);

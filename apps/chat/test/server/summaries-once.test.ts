@@ -127,3 +127,30 @@ test("a box that goes away builds again the summaries of its threads and of the 
     await s.app.threads.refresh();
   }
 });
+
+test("a start's first build counts as no box link change, and only a box going away or coming back counts", async () => {
+  const fresh = await start();
+  try {
+    await fresh.app.threads.refresh();
+    await fresh.app.threads.refresh();
+    assert.equal(fresh.app.threads.summaryWork.hosts, 0, "the first build is no box change");
+    const record = fresh.app.agents.list().find(r => !r.archived)!;
+    const host = record.host;
+    const link = fresh.app.agents.link;
+    let state: "up" | "away" = "up";
+    record.host = "elsewhere";
+    fresh.app.agents.link = box => (box === "elsewhere" ? { state, since: 0 } : undefined);
+    try {
+      await fresh.app.threads.refresh();
+      assert.equal(fresh.app.threads.summaryWork.hosts, 0, "a box link going from none to up is no box going away");
+      state = "away";
+      await fresh.app.threads.refresh();
+      assert.equal(fresh.app.threads.summaryWork.hosts, 1, "a box that went away counts once");
+    } finally {
+      record.host = host;
+      fresh.app.agents.link = link;
+    }
+  } finally {
+    await fresh.close();
+  }
+});
