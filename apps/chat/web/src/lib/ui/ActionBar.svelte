@@ -24,10 +24,10 @@
     z-index: 2;
     display: flex;
     gap: 2px;
-    padding: 2px;
+    padding: 1px;
+    border: 1px solid var(--border-standard);
     border-radius: var(--radius-row);
-    background: var(--popover-glass-fill);
-    backdrop-filter: blur(8px);
+    background: var(--surface-popover);
     box-shadow: var(--shadow-sm);
     opacity: 0;
     pointer-events: none;

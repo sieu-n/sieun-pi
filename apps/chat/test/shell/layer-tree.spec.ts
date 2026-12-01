@@ -113,6 +113,38 @@ test("an idle room holds one layer of the window's size and no second one, and o
   expect(moving.filter((one) => !one.working)).toEqual([]);
 });
 
+/**
+ * Each post's hover bar mounts on the row's first hover and stays, faded out, after the pointer leaves. On his aged #sw-factory-build page
+ * in Chromium each of them was a layer of 299 x 53 while unseen, because the bar's glass fill blurred what lay under it (backdrop-filter),
+ * and WebKit showed them too (p495, ~/work/p495-typing-scroll-lag/before.md). The bar is now an opaque card with a border, as Slack's.
+ */
+test("a post's hover bar, once shown and faded out again, holds no layer and no blur, and shows on the next hover", async ({ page, request }) => {
+  const word = Math.random().toString(36).slice(2, 8);
+  const room = (await (await request.post("/api/rooms", { data: { kind: "channel", name: `bars-${word}`, members: [], test: true } })).json()) as { id: string };
+  for (const n of [1, 2, 3, 4, 5, 6]) expect((await request.post(`/api/c/${room.id}/send`, { data: { text: `post ${n} of ${word}`, requestId: crypto.randomUUID() } })).ok()).toBe(true);
+  await open(page, `#/c/${room.id}`);
+  const rows = page.locator("section.conversation [data-message-id]");
+  await expect(rows).toHaveCount(6);
+  for (const n of [0, 1, 2, 3, 4, 5]) {
+    await rows.nth(n).hover();
+    await expect(rows.nth(n).locator("[data-action-bar]")).toHaveCSS("opacity", "1");
+  }
+  await page.getByTestId("composer-input").first().hover();
+  await expect(rows.locator("[data-action-bar]")).toHaveCount(6);
+
+  const blurred = await rows.evaluateAll((list) => list.flatMap((row) => [row, ...row.querySelectorAll("*")]).filter((el) => !["", "none"].includes(getComputedStyle(el).backdropFilter)).length);
+  expect(blurred, "parts of a post with backdrop-filter").toBe(0);
+  await expect(async () => {
+    const bars = (await drawnLayers(page)).filter((layer) => layer.element.startsWith("div.bar"));
+    expect(bars.map((layer) => `${layer.element} ${layer.size} (${layer.reasons})`), "layers of hover bars nobody sees").toEqual([]);
+  }).toPass({ timeout: 15_000 });
+
+  await rows.nth(3).hover();
+  const bar = rows.nth(3).locator("[data-action-bar]");
+  await expect(bar).toHaveCSS("opacity", "1");
+  await expect(bar.getByRole("button", { name: "Reply in thread" })).toBeVisible();
+});
+
 test("a toast that stays holds a layer of its own size, not one across the window", async ({ page }) => {
   // Another web build's name in the hello reads as a new release, whose toast stays until the page reloads (test/shell/toaster.spec.ts).
   await page.routeWebSocket(/\/api\/live/, (ws) => {
