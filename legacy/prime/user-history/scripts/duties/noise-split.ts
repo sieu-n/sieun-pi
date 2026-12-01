@@ -46,6 +46,8 @@ export const NOISE_FIXES: readonly { kind: string; fix: string }[] = [
   { kind: "progress on a goal still going", fix: "1462a85d" },
   // The re-ask refusal text fix of 11-24, after ops guy flipped its own pick on t81 and resent the Vercel ask (~/work/tell-owner-pick-flip-resend/replay.md).
   { kind: "repeat of a decision already on For you", fix: "d11f8252" },
+  // The same-sent check of 12-01, after mac-management resent the Mac Wi-Fi blocker AI harness had sent 29 min before with no todo (~/work/tell-owner-sent-blocker/replay.md).
+  { kind: "same blocker another chat already sent as a message with no todo", fix: "076f292a" },
 ];
 
 /** A labelled noise line: `at` is when it went out, `labelled` when the duty run wrote its label (the LABELS row's `at`). */
