@@ -135,7 +135,12 @@ async function watch(data: Data): Promise<void> {
       scripts.set(scriptId, { url, ...(typeof sourceMapURL === "string" && sourceMapURL.startsWith("data:") ? { map: sourceMapURL } : {}) });
     });
     try {
-      await post("Debugger.enable");
+      // Debugger.enable runs on the main thread too, so a main thread inside one native call would hold it with no line written.
+      let late: NodeJS.Timeout | undefined;
+      await Promise.race([
+        post("Debugger.enable"),
+        new Promise((_resolve, reject) => { late = setTimeout(() => reject(new Error(`the main thread took no debugger call within ${PAUSE_WAIT_MS / 1000} s, so it sits in one native call`)), PAUSE_WAIT_MS); }),
+      ]).finally(() => clearTimeout(late));
       const paused = new Promise<Debugger.CallFrame[] | undefined>(resolve => {
         const timer = setTimeout(() => resolve(undefined), PAUSE_WAIT_MS);
         session.once("Debugger.paused", message => { clearTimeout(timer); resolve(message.params.callFrames); });
