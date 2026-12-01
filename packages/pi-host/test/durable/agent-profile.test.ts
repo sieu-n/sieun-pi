@@ -258,9 +258,11 @@ test("a room post answers first, breaks into lines and keeps the agent's process
   // In the blind set of 12-01 the work thread wrote 3 of 5 edited answers to a four-part ask as label bullets with no answer line,
   // and two more edits opened "Done:" and "Pick:". The comm text held these rules and the work text did not.
   const work = workInstructions({ agent: "ag_vent", comm: "c1" });
-  assert.match(work, /In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet\. The answer line is a full sentence, never a short verdict before a colon, such as "Done:" or "Pick:"\. A bullet stops at two sentences\. No labels, such as a bullet that opens "Retries:" or a last line behind "Detail:"\. /);
+  assert.match(work, /In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet\. The answer line is a full sentence, never a short verdict before a colon, such as "Done:" or "Pick:"\. A bullet stops at two sentences, and a further fact goes in a nested `  - ` bullet or is left out\. No labels, such as a bullet that opens "Retries:" or a last line behind "Detail:"\. /);
+  // The check of 12-01 on release-6bee71b: 2 of 3 edits still held a bullet of three or more sentences, and the work text did not say
+  // where the third fact goes.
   // The work thread reads each of these rules in the words the comm thread reads.
-  for (const words of ["ut the answer on its own line and each further point on its own line or `- ` bullet", "The answer line is a full sentence, never a short verdict before a colon", "A bullet stops at two sentences", "No labels, such as "]) {
+  for (const words of ["ut the answer on its own line and each further point on its own line or `- ` bullet", "The answer line is a full sentence, never a short verdict before a colon", "A bullet stops at two sentences", "goes in a nested `  - ` bullet or is left out", "No labels, such as "]) {
     assert.ok(work.includes(words), words);
     assert.ok(commInstructions({ agent: "ag_vent", room: "ch_1a2b3c4d", work: "w1" }).includes(words), words);
   }
