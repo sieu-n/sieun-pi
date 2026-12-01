@@ -394,6 +394,42 @@ with open(runtime / "history.jsonl", "a") as log:
         self.assertEqual((checkout / "lib.ts").read_text(), "a\nmain b\nc\nd\ne\nf\nlive g\n")
         self.assertEqual(self.sync(box)["pending"], [])
 
+    def test_live_edits_on_lines_next_to_mains_change_carry_and_an_overlap_still_clashes(self):
+        # 12-02: git merge-file calls hunks on adjacent lines a conflict, so a live edit of line 5 next to main's edit of line 6 left the file un-moved.
+        box = self.box("box", [], [])
+        checkout = box / "src/sieun-pi"
+        for rel in ("next.ts", "same.ts"):
+            (self.seed / rel).write_text("a\nb\nc\nd\ne\nf\n")
+        self.commit(self.seed, "add next.ts and same.ts")
+        self.sync(box)
+        (checkout / "next.ts").write_text("a\nb\nc\nd\nlive e\nf\n")
+        (checkout / "same.ts").write_text("a\nb\nc\nd\nlive e\nf\n")
+        (self.seed / "next.ts").write_text("a\nb\nc\nd\ne\nmain f\n")
+        (self.seed / "same.ts").write_text("a\nb\nc\nd\nmain e\nf\n")
+        self.commit(self.seed, "main changes the line after the live edit in next.ts and the same line in same.ts")
+        report = self.sync(box)
+        self.assertIn("carried next.ts", report["code"])
+        self.assertIn("left same.ts as they were", report["code"])
+        self.assertEqual((checkout / "next.ts").read_text(), "a\nb\nc\nd\nlive e\nmain f\n")
+        self.assertEqual((checkout / "same.ts").read_text(), "a\nb\nc\nd\nlive e\nf\n")
+        self.assertEqual(git("-C", str(checkout), "status", "--porcelain"), "M next.ts\n M same.ts")
+
+    def test_hunks_that_touch_merge_and_hunks_that_overlap_do_not(self):
+        sync = self.load_sync(self.box("box", [], []))
+        base = b"a\nb\nc\nd\n"
+        cases = [(b"A\nb\nc\nd\n", b"a\nB\nc\nd\n", b"A\nB\nc\nd\n"),
+                 (b"a\nx\nb\nc\nd\n", b"a\nB\nc\nd\n", b"a\nx\nB\nc\nd\n"),
+                 (b"a\nb\nx\nc\nd\n", b"a\nB\nc\nd\n", b"a\nB\nx\nc\nd\n"),
+                 (b"a\nc\nd\n", b"a\nb\nC\nd\n", b"a\nC\nd\n"),
+                 (b"a\nB\nc\nd\n", b"a\nB\nc\nD\n", b"a\nB\nc\nD\n"),
+                 (b"a\nB\nc\nd\n", b"a\nX\nc\nd\n", None),
+                 (b"a\nx\nb\nc\nd\n", b"a\ny\nb\nc\nd\n", None),
+                 (b"a\nB\nC\nd\n", b"a\nb\nX\nd\n", None),
+                 (b"a\nb\nc\nd\n", b"a\nb\nc\nd", b"a\nb\nc\nd")]
+        for mine, theirs, merged in cases:
+            with self.subTest(mine=mine, theirs=theirs):
+                self.assertEqual(sync.merge_lines(base, mine, theirs), merged)
+
     def live_edits_and_main_change(self):
         box = self.box("box", [], [])
         checkout = box / "src/sieun-pi"

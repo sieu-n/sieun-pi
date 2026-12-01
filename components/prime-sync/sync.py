@@ -20,6 +20,7 @@ harness_state.json by atomic replace, the ledger under the chat's <file>.lock di
 """
 from __future__ import annotations
 
+import difflib
 import fcntl
 import hashlib
 import json
@@ -452,7 +453,33 @@ def carry(checkout: Path, rel: str, disk: Entry | None, old: Entry | None, new: 
         theirs.write_bytes(blob(checkout, new[1]))
         merged = subprocess.run(["git", "merge-file", "-p", str(mine), str(base), str(theirs)],
                                 capture_output=True, env=GIT_ENV, timeout=120)
-    return merged.stdout if merged.returncode == 0 else None
+        if merged.returncode == 0:
+            return merged.stdout
+        if not 0 < merged.returncode < 128:
+            return None
+        return merge_lines(base.read_bytes(), mine.read_bytes(), theirs.read_bytes())
+
+
+def merge_lines(base: bytes, mine: bytes, theirs: bytes) -> bytes | None:
+    """Both sides' line edits applied to base, or None when an edit of one side overlaps an edit of the other or both insert at one spot.
+    git merge-file also calls edits on adjacent lines a conflict, and on 12-02 a live edit of line 5 next to main's edit of line 6 kept
+    a file un-moved, so it read as a revert of main's change until the writer merged it by hand."""
+    lines = base.splitlines(keepends=True)
+
+    def edits(side: bytes) -> list[tuple[int, int, list[bytes]]]:
+        other = side.splitlines(keepends=True)
+        return [(i1, i2, other[j1:j2]) for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, lines, other, autojunk=False).get_opcodes() if tag != "equal"]
+
+    out, at, last = [], 0, None
+    for edit in sorted(edits(mine) + edits(theirs), key=lambda e: (e[0], e[1])):
+        if edit == last:
+            continue
+        start, end, text = edit
+        if last is not None and (start < at or (start == end and last[0] == last[1] == start)):
+            return None
+        out += lines[at:start] + text
+        at, last = max(at, end), edit
+    return b"".join(out + lines[at:])
 
 
 def _ancestor(repo: Path, older: str, newer: str) -> bool:
