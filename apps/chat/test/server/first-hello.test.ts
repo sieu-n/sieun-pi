@@ -15,8 +15,9 @@ import { start, type LiveClient, type Running } from "./helpers.ts";
 type Row = { id: string; status: string; kind?: string; thread?: string };
 type Lists = { jobs: Row[]; conversations: Row[] };
 let s: Running;
+const logged: string[] = [];
 before(async () => {
-  s = await start({ wordMs: 0 });
+  s = await start({ wordMs: 0, log: line => logged.push(line) });
 });
 after(async () => {
   await s.close();
@@ -60,6 +61,24 @@ test("a page that names the digests it holds gets no first cut", async () => {
   const hello = (await live.waitFor(e => e.type === "hello")) as Extract<LiveEvent, { type: "hello" }>;
   assert.equal(hello.rest, undefined);
   live.close();
+});
+
+test("each hello logs its characters, list parts, kind and how long the page's last socket lived", async () => {
+  const notes = () => logged.filter(line => line.startsWith("hello ")).map(line => JSON.parse(line.slice(6)) as { chars: number; parts: number; kind: string; lived?: number; via: string });
+  const from = notes().length;
+  const live = await s.live("?lived=5460");
+  const hello = (await live.waitFor(e => e.type === "hello")) as Extract<LiveEvent, { type: "hello" }>;
+  await live.waitFor(() => notes().length > from);
+  const note = notes()[from]!;
+  assert.deepEqual({ parts: note.parts, kind: note.kind, lived: note.lived, via: note.via }, { parts: hello.parts ?? 0, kind: "whole", lived: 5460, via: "local" });
+  assert.ok(note.chars > 1000, `the line counts the hello's characters: ${note.chars}`);
+  live.close();
+  const first = await s.live("?first=1");
+  await first.waitFor(e => e.type === "hello");
+  await first.waitFor(() => notes().length > from + 1);
+  assert.equal(notes()[from + 1]!.kind, "first");
+  assert.equal(notes()[from + 1]!.lived, undefined, "a page's first socket names no last socket");
+  first.close();
 });
 
 test("a DM's first cut keeps its agent's jobs of the last day by each job's own time, not its thread's", () => {

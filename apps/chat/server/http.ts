@@ -7,7 +7,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Server as NetServer, Socket, type AddressInfo } from "node:net";
-import { networkInterfaces } from "node:os";
 import { extname, join, normalize } from "node:path";
 import type { AgentId, ConversationPatch, DutyAction, LaterPatch, MemoryInput, ReadPoint, RoomAfterRemove, RoomInput, RoomPatch, SendRequest } from "../web/src/lib/api/types.ts";
 import { parseDutyInput, parseSchedule } from "../web/src/lib/api/shared/duty.ts";
@@ -39,7 +38,7 @@ import { decideBody, ReviewRefused, SkillsReview, undoBody } from "./skills-revi
 import { SkillsDb, SkillsRefused, SkillsStepFailed } from "./skills-db.ts";
 import { fixtureScanner, writeSkillsDbFixture } from "./skills-db-fixture.ts";
 import type { InstallBody } from "../web/src/lib/api/shared/skills.ts";
-import { type ClientVia, clientTimings, inputDelays, LoopStalls, queryOf, RequestLog } from "./request-log.ts";
+import { clientTimings, inputDelays, LoopStalls, queryOf, RequestLog, viaOf } from "./request-log.ts";
 import { MemoryLog, memoryNow, traceGc } from "./heap-report.ts";
 import { StallProfiler } from "../../../packages/pi-host/src/stall-profile.ts";
 import { accountRoutes, PoolError } from "./accounts.ts";
@@ -1104,19 +1103,6 @@ const netClose = NetServer.prototype.close;
  * on 11-22 the first byte came 0.2 ms after the accept at the median, 1.3 ms at p99 and 4.7 ms at most.
  */
 const SILENT_MS = 100;
-
-/** Whether `address` is one of this box's own, read on each call, since tailscale0 can come up after the server starts. */
-const ownAddress = (address: string): boolean => Object.values(networkInterfaces()).some(list => list?.some(one => one.address === address));
-
-/**
- * Tailscale serve puts the owner's login on a call from any of his nodes, this box too, and the caller's address in X-Forwarded-For. On
- * 11-24 a job's box Chrome opened the tailnet URL at #/c/ch_general, a fixture room, and its three failed opens counted as his (p278).
- */
-const viaOf = (req: IncomingMessage): ClientVia => {
-  if (!req.headers["tailscale-user-login"]) return "local";
-  const from = String(req.headers["x-forwarded-for"] ?? "").split(",")[0]!.trim();
-  return from && ownAddress(from) ? "local" : "tailnet";
-};
 
 /**
  * Whether board ops write an answer on a todo, which the reducer stores as the owner's (`answeredBy: "owner"`) and the send guard reads as

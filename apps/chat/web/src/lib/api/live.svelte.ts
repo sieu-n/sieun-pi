@@ -75,6 +75,8 @@ class Live {
   openedAt = Infinity;
   /** How many times the socket has opened since the page loaded. */
   opens = 0;
+  /** How many ms the last open socket lived, which the next try names as `?lived=` in seconds for the server's hello line (app.ts `helloNote`). */
+  private lived: number | undefined;
   /**
    * Whether the open socket's hello has come. The server sends its hello first and answers each `read` in order after it, so a read before
    * the hello waits on it: after a release's hand-over on 11-28 the new server's first hellos and answers came seconds late, and 4 room
@@ -185,6 +187,7 @@ class Live {
     url.searchParams.set("times", "ids");
     // And a box's link as one `hosts` event, in place of every row of the box again (shared/host-links.ts).
     url.searchParams.set("hosts", "boxes");
+    if (this.lived !== undefined) url.searchParams.set("lived", String(Math.round(this.lived / 1000)));
     let socket: WebSocket;
     try {
       socket = new WebSocket(url);
@@ -280,6 +283,7 @@ class Live {
   }
 
   private lost(wait: number): void {
+    this.lived = performance.now() - this.openedAt;
     this.socket = null;
     this.greeted = false;
     this.askedAt = undefined;

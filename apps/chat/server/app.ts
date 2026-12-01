@@ -64,6 +64,7 @@ import { eventMark, type EventsSent } from "../web/src/lib/api/shared/event-mark
 import { PARTIAL_LISTS, type PartialList } from "../web/src/lib/api/shared/hello-buckets.ts";
 import type { HeapSampler } from "./heap-report.ts";
 import { firstCut, helloLists, type HelloBase, type HelloLists } from "./hello-lists.ts";
+import { type ClientVia, viaOf } from "./request-log.ts";
 import { PageEvents } from "./page-events.ts";
 import { boardDelta, boardKey, boardStep, parseBoardsParam } from "../web/src/lib/api/shared/board-delta.ts";
 import { openNotes, openNotesDelta } from "../web/src/lib/api/shared/board-notes.ts";
@@ -2192,9 +2193,9 @@ export class App {
       // A page that holds no lists yet gets the first screen's rows now and asks for the rest once his calls are done (`lists`).
       const first = held.get("first") === "1" && !whole.partial;
       const lists = first ? firstCut(whole, this.hello.base!, held.getAll("open")) : whole;
-      for (const message of helloMessages({ type: "hello", me: this.me(), sidebar, agents: this.threads.agents(), events, ...(first ? { rest: true as const } : {}) }, lists, this.helloPartChars)) {
-        if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);
-      }
+      const messages = helloMessages({ type: "hello", me: this.me(), sidebar, agents: this.threads.agents(), events, ...(first ? { rest: true as const } : {}) }, lists, this.helloPartChars);
+      for (const message of messages) if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);
+      this.log(helloNote(messages, lists, first, held.get("lived"), req ? viaOf(req) : "local"));
     });
     socket.on("message", data => {
       let command: LiveCommand;
@@ -2394,6 +2395,22 @@ export { modelRef };
  * At 128 KB a part is about 7 ms of that string work at rate 1, and a reload's partial hello of 81 to 146 KB stays one or two messages.
  */
 export const HELLO_PART_CHARS = 128 * 1024;
+
+/**
+ * The journal line of one hello: its characters and `list_part` count, the kind, the buckets a partial hello resent, how many seconds the
+ * page's last socket lived (`?lived=`, web live.svelte.ts) and where the page runs. Until 12-02 no line gave a hello's size with its socket's
+ * age, and a walk's own pages measured hellos only after sockets of 3 to 33 min, since releases came that often (p486).
+ */
+export function helloNote(messages: readonly string[], lists: HelloLists, first: boolean, lived: string | null, via: ClientVia): string {
+  const chars = messages.reduce((sum, message) => sum + message.length, 0);
+  const partial = lists.partial;
+  const seconds = lived === null ? NaN : Number(lived);
+  return `hello ${JSON.stringify({
+    chars, parts: messages.length - 1, kind: first ? "first" : partial ? "partial" : "whole",
+    ...(partial ? { buckets: Object.fromEntries(PARTIAL_LISTS.map(name => [name, partial[name]?.length ?? 0])) } : {}),
+    ...(Number.isFinite(seconds) ? { lived: seconds } : {}), via,
+  })}`;
+}
 
 /**
  * The hello as socket messages. While its lists' items fit in `budget` characters it is one whole hello. Else the hello carries the first

@@ -7,6 +7,8 @@
  * day (`LOOKBACK_MS` in api-speed.ts). An older file is deleted when the day changes.
  */
 import { appendFile, mkdir, readdir, rm } from "node:fs/promises";
+import type { IncomingMessage } from "node:http";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
 import { gcKind, memoryNow } from "./heap-report.ts";
@@ -19,6 +21,19 @@ export type TimingSource = "server" | "client";
  * client's own, so the owner's devices; `local` for a browser on the box itself, such as a job's box Chrome walk.
  */
 export type ClientVia = "tailnet" | "local";
+
+/** Whether `address` is one of this box's own, read on each call, since tailscale0 can come up after the server starts. */
+const ownAddress = (address: string): boolean => Object.values(networkInterfaces()).some(list => list?.some(one => one.address === address));
+
+/**
+ * Tailscale serve puts the owner's login on a call from any of his nodes, this box too, and the caller's address in X-Forwarded-For. On
+ * 11-24 a job's box Chrome opened the tailnet URL at #/c/ch_general, a fixture room, and its three failed opens counted as his (p278).
+ */
+export const viaOf = (req: IncomingMessage): ClientVia => {
+  if (!req.headers["tailscale-user-login"]) return "local";
+  const from = String(req.headers["x-forwarded-for"] ?? "").split(",")[0]!.trim();
+  return from && ownAddress(from) ? "local" : "tailnet";
+};
 
 /**
  * One request: when it ended, who measured it, its method, route pattern (`/api/c/:id/items`), path, status and duration. A client line
