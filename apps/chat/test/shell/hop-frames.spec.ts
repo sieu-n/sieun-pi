@@ -42,13 +42,17 @@ test("a working row's hopping dots move by compositing alone, and hold still whi
   // Nothing else moves: no caret blinks and no hover shows.
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.mouse.move(1200, 120);
-  await page.waitForTimeout(1000);
+  // On a loaded box the page's first tiles may still raster a second after it drew; a hop that rasters never settles, so this still fails.
+  for (const end = Date.now() + 10_000; Date.now() < end && count(await traceIdle(page, 500), "RasterTask") > 0;);
 
   const inView = await traceIdle(page, 2000);
   // Chromium syncs the animation's style on the main thread a few times a second and runs a paint that reuses what it recorded, so a Paint
   // event alone is no repaint. A tile rastered again is.
-  expect(count(inView, "DrawFrame"), "frames the hop drew in 2 s").toBeGreaterThan(10);
-  expect(count(inView, "RasterTask"), "tiles rastered again in 2 s of hopping").toBe(0);
+  const frames = count(inView, "DrawFrame");
+  expect(frames, "frames the hop drew in 2 s").toBeGreaterThan(10);
+  // Other workers' rooms and statuses reach this page's sidebar on the shared fixture and raster a few tiles (9 in a full test/shell run
+  // on 12-02). A hop that rasters does so on every frame.
+  expect(count(inView, "RasterTask"), "tiles rastered again in 2 s of hopping").toBeLessThan(frames / 4);
 
   // A window too short for the row: the sidebar clips it, and the browser draws nothing for dots nobody sees.
   await page.setViewportSize({ width: 1512, height: Math.max(200, Math.floor((await row.boundingBox())!.y) - 40) });
