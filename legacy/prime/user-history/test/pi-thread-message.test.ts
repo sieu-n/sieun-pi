@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { messageCheckPrelude } from "../src/message-limit-check.ts";
-import { chatUrl, pickThread, type Route, routes, sendAlert, sendNotice, sendToThread, threadFaultCall, threadText } from "../src/pi-thread-message.ts";
+import { chatUrl, pickThread, type Route, routes, sendAlert, sendHeld, sendNotice, sendToThread, threadFaultCall, threadNames, threadText } from "../src/pi-thread-message.ts";
 
 const VENT = "230bbdbf-4d84-475f-95d2-63db2f90ca34";
 const FACTORY = "72ba1ed2-e04e-4284-a4da-3547edb6a3d9";
@@ -312,6 +312,40 @@ test("a Mac root's send to a pi-host thread on another box goes through apps/cha
   } finally {
     chat.close();
     app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("11-30: the socket relay.json names is a route while pi-host restarts, so a list fails instead of leaving the box's threads out", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-thread-restart-"));
+  try {
+    const relay = join(dir, "relay.json");
+    const socket = join(dir, "host.sock");
+    await writeFile(relay, JSON.stringify({ piHostSocket: socket }));
+    const env = { PI_HOST_RELAY_CONFIG: relay, PI_AGENT_BUS_BOXES: join(dir, "no-boxes.json") };
+    const found = await routes(env);
+    assert.deepEqual(found.map(route => "socket" in route && route.socket), [socket], "pi-host removed its socket for the restart");
+    await assert.rejects(threadNames(found), /pi-host did not answer .*ENOENT/);
+    await assert.rejects(sendNotice(found, VENT, "[alert] x"), /pi-host did not answer/);
+    assert.deepEqual(await routes({ ...env, PI_HOST_SOCKET: join(dir, "no-pi-host.sock") }), [], "a rig that names a socket no pi-host opens has no pi-host");
+    assert.deepEqual(await routes({ PI_HOST_RELAY_CONFIG: join(dir, "none.json"), PI_AGENT_BUS_BOXES: join(dir, "no-boxes.json"), XDG_RUNTIME_DIR: dir }), []);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a message the agent outbox holds for a pi-host thread is one durable_submit keyed by its entry id, and one for another id answers false", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-thread-message-"));
+  const host = await fakeHost(dir);
+  try {
+    const found = [{ box: "us-metal02", socket: host.socket }];
+    assert.equal(await sendHeld(found, VENT, "[alert] A Grafana rule you own is firing.", "m-cdbe678a"), true);
+    assert.equal(await sendHeld(found, VENT, "[alert] A Grafana rule you own is firing.", "m-cdbe678a"), true);
+    assert.deepEqual(host.submits.map(submit => submit.requestId), ["outbox:m-cdbe678a", "outbox:m-cdbe678a"], "pi-host answers a repeated request id with its first submission");
+    assert.equal(host.submits[0]!.text, "[agent-message from chat service]\n\n[alert] A Grafana rule you own is firing.");
+    assert.deepEqual(host.submits[0]!.entry, { kind: "agent.message", data: { from: "chat-service", via: "agent-outbox" } });
+    assert.equal(await sendHeld(found, "01a11d24-ac9b-757d-ac51-9b2b7598782f", "[wake] x", "m-1"), false);
+    assert.equal(host.submits.length, 2);
+  } finally {
+    host.server.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

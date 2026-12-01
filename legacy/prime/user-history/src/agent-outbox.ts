@@ -5,7 +5,7 @@ import { CLEAN_ROOM_CHATS_FILE } from "./chat-corrections.ts";
 import type { PeerReach } from "./host-reach.ts";
 import { type UpdateWindow, windowEnded } from "./prime-update.ts";
 import type { WriteSlot } from "./daemon-write.ts";
-import { type AgentKind, type Bundled, MAX_BACKOFF_MS, type Obsolete, Outbox, type Sending, type Stored } from "./outbox.ts";
+import { type AgentKind, type Bundled, Closed, MAX_BACKOFF_MS, type Obsolete, Outbox, type Sending, type Stored } from "./outbox.ts";
 import { isSendTimeout, messageAt, QUEUED_PREFIX, sendKey, type TargetState } from "./send-once.ts";
 import { relayNote, type StoppedSubagent, stoppedSubagent } from "./subagent-relay.ts";
 import { slotParkWords, type SlotPark } from "./slot-park.ts";
@@ -84,9 +84,33 @@ export interface AgentOutboxDeps {
   open?: (session: string) => Promise<boolean>;
   /** The daemon's update window a failed send met (`ThreadHub.updateWindow`), or null when the failure is no such window. */
   updateWindow?: (host: string | null, error: unknown) => Promise<UpdateWindow | null>;
+  /**
+   * Submits `text` to `session` through pi-host with the entry's id as its request id when it is a live pi-host thread (src/pi-thread-message.ts
+   * `sendHeld`); false when it is none. Prime's daemon knows no pi-host thread (c93), so a message for one that reached this outbox failed on
+   * every try: on 11-30 four alert bridge tells to the threads of vent, API portal, Crawler guy and devops guy had 1,098 to 6,943 tries.
+   */
+  thread?: (session: string, text: string, entry: string) => Promise<boolean>;
+  /** An entry ended as "failed" after MAX_MISSES failed tries (`OutboxDeps.spent`). */
+  spent?: (entry: Stored, reason: string) => void;
   log: (line: string) => void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * The failed tries after which a message ends as "failed" (`OutboxDeps.maxMisses`), about 8 days at the 245 tries a day of a target no box
+ * has. The most failed tries of a message that still landed were 721 (m-42a4c40d, 10-18, the Mac offline for 6 h at a try each 30 s) and 347
+ * (m-ba332681 to frontend bro on the Mac, 10-23 09:53Z to 10-26 03:21Z). On 11-30 five messages had 1,098 to 6,943 tries each, the oldest
+ * queued on 11-03, with a log line per try and nobody told.
+ */
+export const MAX_MISSES = 2_000;
+
+/** What the box's owner thread reads when a message ended at MAX_MISSES (`AgentOutboxDeps.spent`): its target, its age, why, and how it starts. */
+export function spentText(entry: Pick<Stored, "id" | "threadId" | "at" | "kind" | "text">, reason: string): string {
+  const start = entry.text.replace(/\s+/g, " ").trim();
+  return `[outbox] The chat service's agent outbox ended ${entry.kind ?? "message"} ${entry.id} to ${entry.threadId} as failed, and nothing sends it again: ${reason.replace(/\.?$/, ".")} ` +
+    `It was queued at ${new Date(entry.at).toISOString().slice(0, 16)}Z and starts "${start.slice(0, 200)}${start.length > 200 ? "..." : ""}". ` +
+    "If the target should have taken it, find who sent it to an id that no box has and fix the id there.";
 }
 
 /** The daemon knows no such target, its root did not bring it back, and it is no stopped subagent to reach through its parent. */
@@ -325,31 +349,38 @@ export class AgentOutbox {
           await this.took(entry, merged);
           return this.send(session, entry.id, entry.at, text, host, entry.write);
         };
-        // Since Prime load.3 the send opens a stopped subagent's tree from the spawn ledger, so it goes first even to a child with no worker.
-        if (await this.inTree(session, go) === "sent") return;
-        // A Prime before load.3 answers "gone" for a stopped subagent, which is reached through its parent's rlm handle, and a parent that is
-        // gone too through its own parent.
-        const child = await this.subagent(session);
-        if (child) {
-          await this.deliver(child.parents[0]!, relayNote(child, text), entry.root);
-          await deps.relayed?.(session, this.now()).catch(error => deps.log(`relay: ${session.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`));
-          deps.log(`relay: ${session.slice(0, 8)} (${child.name}) is stopped; its message goes through its parent ${child.parents[0]!.slice(0, 8)}`);
-          return;
-        }
-        if (entry.root && deps.startRoot) {
-          await deps.startRoot(entry.root);
-          await sending();
-          if (await deps.send(session, text, host, entry.write) === "sent") return;
-        }
-        if (host && deps.synced && !deps.synced()) throw new Error(`${host} has not listed its sessions in this run, so ${session.slice(0, 8)} may still be there`);
-        deps.log(`messages: ${session.slice(0, 8)} is not a session the daemon${host ? ` on ${host}` : ""} has or can reopen; message ${entry.id} dropped`);
-        throw new Gone("The daemon has no such session.");
+        const daemon = async (): Promise<"taken" | "gone"> => {
+          // Since Prime load.3 the send opens a stopped subagent's tree from the spawn ledger, so it goes first even to a child with no worker.
+          if (await this.inTree(session, go) === "sent") return "taken";
+          // A Prime before load.3 answers "gone" for a stopped subagent, which is reached through its parent's rlm handle, and a parent that is
+          // gone too through its own parent.
+          const child = await this.subagent(session);
+          if (child) {
+            await this.deliver(child.parents[0]!, relayNote(child, text), entry.root);
+            await deps.relayed?.(session, this.now()).catch(error => deps.log(`relay: ${session.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`));
+            deps.log(`relay: ${session.slice(0, 8)} (${child.name}) is stopped; its message goes through its parent ${child.parents[0]!.slice(0, 8)}`);
+            return "taken";
+          }
+          if (entry.root && deps.startRoot) {
+            await deps.startRoot(entry.root);
+            await sending();
+            if (await deps.send(session, text, host, entry.write) === "sent") return "taken";
+          }
+          if (host && deps.synced && !deps.synced()) throw new Error(`${host} has not listed its sessions in this run, so ${session.slice(0, 8)} may still be there`);
+          return "gone";
+        };
+        const failure: unknown = await daemon().then(end => end === "taken" ? undefined : new Gone("The daemon has no such session."), (error: unknown) => error);
+        if (failure === undefined || await this.toThread(entry, text, failure)) return;
+        if (failure instanceof Gone) deps.log(`messages: ${session.slice(0, 8)} is not a session the daemon${host ? ` on ${host}` : ""} has or can reopen; message ${entry.id} dropped`);
+        throw failure;
       },
       copy: async (entry, since) => {
         const state = await this.copyState(entry, since);
         return state === "busy" ? "unknown" : state;
       },
       final: error => error instanceof Gone ? error.message : null,
+      maxMisses: MAX_MISSES,
+      ...deps.spent ? { spent: deps.spent } : {},
       uncertain: isSendTimeout,
       // A pending-limit refusal is a wait like Full: send() logs it once with its counts, and the Whole system precheck reads that line as detail.
       quiet: error => error instanceof Full || error instanceof Moving || error instanceof UpdateWaited || pendingCounts(error) !== undefined,
@@ -571,6 +602,18 @@ export class AgentOutbox {
    */
   hostFor(session: string, root?: string): string | null {
     return this.deps.hostOf?.(session) ?? (root ? this.deps.hostOf?.(root) : null) ?? null;
+  }
+
+  /**
+   * Hands a message the daemon did not take to pi-host when its target is a live pi-host thread (`AgentOutboxDeps.thread`). False when it is
+   * none or pi-host did not answer, so `failure` stands and the entry is tried again, and for a closed outbox, a wait or a send that timed
+   * out, which only a session the daemon has can cause.
+   */
+  private async toThread(entry: Stored, text: string, failure: unknown): Promise<boolean> {
+    if (!this.deps.thread || failure instanceof Closed || failure instanceof Full || failure instanceof Moving || failure instanceof UpdateWaited || pendingCounts(failure) !== undefined || isSendTimeout(failure)) return false;
+    if (!await this.deps.thread(entry.threadId, text, entry.id).catch(() => false)) return false;
+    this.deps.log(`outbox ${this.where(entry.threadId)}: ${entry.id} went through pi-host, since its target is a pi-host thread (the daemon: ${failure instanceof Error ? failure.message : String(failure)})`);
+    return true;
   }
 
   /** The session's short id, and the box that runs it when that is another box. */

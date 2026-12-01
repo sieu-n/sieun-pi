@@ -51,13 +51,20 @@ export function chatUrl(env: NodeJS.ProcessEnv = process.env): string {
   return `http://127.0.0.1:${typeof port === "number" ? port : 7792}`;
 }
 
-/** This box's pi-host socket when one is there, then every other box in the boxes file. */
+/**
+ * This box's pi-host socket, then every other box in the boxes file. The socket relay.json names is a route even while its file is missing,
+ * so a pi-host that restarts fails the call ("pi-host did not answer") instead of leaving this box out of the list: pi-host removes its
+ * socket for the 4 to 9 s of a restart, and at 04:12:54Z on 11-26, 09:38:39Z on 11-26, 22:15:10Z on 11-27 and 01:27:09Z on 11-30 the alert
+ * bridge read a list with no thread of us-metal02 in that gap, took devops guy's thread 76b58e4d for a Prime session with no board and
+ * queued its tell in the agent outbox, which tried it 1,098 times. A socket from PI_HOST_SOCKET or the runtime dir counts only when its
+ * file is there, since a test rig and a box with no relay.json name a path that no pi-host opens.
+ */
 export async function routes(env: NodeJS.ProcessEnv = process.env): Promise<Route[]> {
   const found: Route[] = [];
   const relaySocket = relayConfig(env).piHostSocket;
-  const socket = env.PI_HOST_SOCKET || (typeof relaySocket === "string" ? relaySocket : "") ||
-    (env.XDG_RUNTIME_DIR ? join(env.XDG_RUNTIME_DIR, "pi-host", "host.sock") : "");
-  if (socket && existsSync(socket)) found.push({ box: await ownBox(), socket });
+  const named = !env.PI_HOST_SOCKET && typeof relaySocket === "string" ? relaySocket : "";
+  const socket = named || env.PI_HOST_SOCKET || (env.XDG_RUNTIME_DIR ? join(env.XDG_RUNTIME_DIR, "pi-host", "host.sock") : "");
+  if (socket && (named || existsSync(socket))) found.push({ box: await ownBox(), socket });
   const file = env.PI_AGENT_BUS_BOXES || join(homedir(), ".config/pi-host-relay/boxes.json");
   if (!existsSync(file)) return found;
   const raw = JSON.parse(readFileSync(file, "utf8")) as { self?: string; boxes?: { name: string; url: string; tokenFile: string }[] };
@@ -246,6 +253,18 @@ export async function sendNotice(found: readonly Route[], session: string, messa
   const row = (await listThreads(found)).find(row => row.thread.id === session);
   if (!row) return false;
   await submit(row.route, session, `${header("alert bridge", undefined)}\n\n${message}`, `notice:${randomUUID()}`, { from: "alert-bridge", via: "alert-bridge" });
+  return true;
+}
+
+/**
+ * Sends a message the chat service's agent outbox holds (src/agent-outbox.ts `AgentOutboxDeps.thread`) to `session` when it is a live pi-host
+ * thread, and answers false when no route lists it. The request id is the outbox entry's, so a try the outbox repeats after pi-host did not
+ * answer lands once.
+ */
+export async function sendHeld(found: readonly Route[], session: string, message: string, entry: string): Promise<boolean> {
+  const row = (await listThreads(found)).find(row => row.thread.id === session);
+  if (!row) return false;
+  await submit(row.route, session, `${header("chat service", undefined)}\n\n${message}`, `outbox:${entry}`, { from: "chat-service", via: "agent-outbox" });
   return true;
 }
 

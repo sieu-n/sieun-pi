@@ -566,6 +566,8 @@ export class AlertBridge {
   private held: ReadonlySet<string> = new Set();
   /** The live pi-host threads by id, with their names, from the last poll that read them. */
   private threads: ReadonlyMap<string, string> = new Map();
+  /** Whether a poll of this run read the thread list. Until one does, no chat can be told from a pi-host thread, so a failed read fails the poll. */
+  private listed = false;
   /** The chats whose send runs now. */
   private readonly handing = new Set<string>();
   /** Each chat's last failed send, until one succeeds. */
@@ -592,9 +594,11 @@ export class AlertBridge {
       const chats = new Set(Object.values(state.rules).filter(rule => !isResolved(rule) || waiting(state, rule, now)).map(rule => rule.chat));
       if (this.deps.threads && chats.size) {
         this.threads = await this.deps.threads.list().catch(error => {
+          if (!this.listed) throw new Error(`pi-host threads: ${message(error)}; this run has read no list yet, so the poll does nothing`);
           this.deps.log(`alerts: pi-host threads: ${message(error)}; kept the last list`);
           return this.threads;
         });
+        this.listed = true;
       }
       for (const chat of chats) (this.threads.has(chat) || (await this.deps.hasBoard?.(chat) ?? true) ? boarded : boardless).add(chat);
       this.firing = new Map(alerts.map(alert => [alertKey(alert), alert]));

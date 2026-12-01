@@ -43,7 +43,7 @@ import { cellHold, messageHold, parkedUntil, readRowSlotPark } from "./slot-park
 import { handOff, handoffSend, handsOffRow, systemPorts } from "./detached-handoff.ts";
 import { unfinishedHandoffs } from "./orphan-services.ts";
 import { readHeldTurns, readTurnSince, threadTurnSince, writeResumePending } from "./held-turns.ts";
-import { routes as piHostRoutes, sendAlert, sendNotice, threadEntries, threadFaultCall, threadNames } from "./pi-thread-message.ts";
+import { routes as piHostRoutes, sendAlert, sendHeld, sendNotice, threadEntries, threadFaultCall, threadNames } from "./pi-thread-message.ts";
 import { recordUnloaded, writeReceipt } from "./unloaded.ts";
 import { quietMinutes } from "./quiet-minutes.ts";
 import { startTmpSweep } from "./tmp-sweep.ts";
@@ -72,7 +72,8 @@ import { startAlertPoll } from "./alert-poll.ts";
 import { startUptimeWatch } from "./uptime-watch.ts";
 import { promptView, sessionFileFor } from "./prompt-view.ts";
 import { boxSessionFile, sessionFileOf, targetStateOf, type TargetState, treeFilesOf } from "./send-once.ts";
-import { AgentOutbox, stopRecords } from "./agent-outbox.ts";
+import { AgentOutbox, spentText, stopRecords } from "./agent-outbox.ts";
+import { OPS_ROUTE } from "./alert-routes.ts";
 import { noticeOutbox } from "./notice-outbox.ts";
 import { relayHops, rowSubagent } from "./subagent-relay.ts";
 import { OwnerOutbox } from "./owner-outbox.ts";
@@ -428,6 +429,11 @@ export async function createChatBackend(options: { socketPath?: string; dataDir?
     synced: () => catalog.hostsSynced(), subagentOf: async session => rowSubagent(await catalog.summary(session)),
     relayed: (session, at) => relays.add(session, at), stopped: stopRecords(dataDir),
     updateWindow: (host, error) => threads.updateWindow(host, error),
+    thread: async (session, text, entry) => sendHeld(await piHostRoutes(), session, text, entry),
+    // A message that ended at MAX_MISSES is told to OPS_ROUTE, except one to OPS_ROUTE itself, whose notice would end the same way.
+    spent: (entry, reason) => {
+      if (entry.threadId !== OPS_ROUTE.session) void noticeTo(OPS_ROUTE.session, spentText(entry, reason), OPS_ROUTE.session).catch(error => dutyLog(`outbox: notice of ${entry.id}: ${error instanceof Error ? error.message : String(error)}`));
+    },
     // Each try goes with the command id of the try before it whose answer never came, so the daemon runs the send once (src/daemon-write.ts).
     send: async (session, text, host, write = {}) => {
       const response = await sendReopening(session, async target => keyedRequest(await (host ? catalog.hostClient(host) : catalog.daemonFor(session)), { type: "send_message", targetActiveSessionId: target, message: text }, write, 30_000),
@@ -463,9 +469,14 @@ export async function createChatBackend(options: { socketPath?: string; dataDir?
       return (await dutyJobs.start(chat, record.name || record.id, text(chat.name), undefined, recordModel(record))).id;
     } });
   // The bridge's escalations, tells, watchdog lines and uptime pages go to a pi-host thread through pi-host and to a Prime session through the
-  // agent outbox: OPS_ROUTE has been devops guy's pi-host thread since 11-26.
+  // agent outbox: OPS_ROUTE has been devops guy's pi-host thread since 11-26. While pi-host does not answer, the notice waits in the agent
+  // outbox, which hands it to pi-host once the thread is listed again (`AgentOutboxDeps.thread`).
   const noticeTo = async (session: string, text: string, root?: string): Promise<"delivered" | "queued"> => {
-    if (await sendNotice(await piHostRoutes(), session, text)) return "delivered";
+    const direct = await sendNotice(await piHostRoutes(), session, text).catch((error: unknown) => {
+      dutyLog(`notice to ${session.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}; the agent outbox holds it`);
+      return false;
+    });
+    if (direct) return "delivered";
     await agentOutbox.deliver(session, text, root);
     return "queued";
   };

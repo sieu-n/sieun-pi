@@ -27,6 +27,8 @@ export interface Stored extends OutboxEntry {
   write?: WriteSlot & { again?: boolean };
   /** When it was delivered or failed; such entries stay to answer a resend of their id and go after `keepMs`. */
   doneAt?: number;
+  /** Its tries that failed with a logged error, counted on disk for `OutboxDeps.maxMisses`; an entry kept before 11-30 counts its attempts. */
+  misses?: number;
   /** Agent messages only: the tree root to start when the daemon knows no such target (src/agent-outbox.ts). */
   root?: string;
   /** Agent messages only: what the sender meant it as, set when it is queued (`AgentKind`); absent reads as "message". */
@@ -86,6 +88,13 @@ export interface OutboxDeps {
   sendBeforeWrite?: boolean;
   /** Plain words when the error is final and the entry fails, null when it is tried again. */
   final(error: unknown): string | null;
+  /**
+   * The failed tries after which an entry ends as "failed" with its last error; absent, it is tried for as long as it takes. A wait the deps
+   * logged (`quiet`) and a hold (`held`) are no failed try.
+   */
+  maxMisses?: number;
+  /** The entry ended as "failed" at `maxMisses`, with why, so its sender or the box's owner can be told. */
+  spent?(entry: Stored, reason: string): void;
   /** Whether a send that failed this way may still have reached the daemon, so it is looked for before a resend; absent means always. */
   uncertain?: (error: unknown) => boolean;
   /** Whether a failure is a wait the deps already logged, so each try of it writes no line; absent means none is. */
@@ -108,7 +117,7 @@ export interface OutboxDeps {
 
 export class OutboxConflict extends Error {}
 /** A delivery that reached `sending()` after the outbox closed; it stays queued for the next start. */
-class Closed extends Error {}
+export class Closed extends Error {}
 
 const KEEP_MS = 7 * 24 * 60 * 60_000;
 
@@ -146,7 +155,7 @@ const backoff = (attempt: number, same = 0) =>
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export function publicEntry(entry: Stored): OutboxEntry {
-  const { images: _images, mode: _mode, fingerprint: _fingerprint, sentAt: _sentAt, doneAt: _doneAt, bundle: _bundle, write: _write, ...shown } = entry;
+  const { images: _images, mode: _mode, fingerprint: _fingerprint, sentAt: _sentAt, doneAt: _doneAt, bundle: _bundle, write: _write, misses: _misses, ...shown } = entry;
   return shown;
 }
 
@@ -194,7 +203,7 @@ export class Outbox {
       return { accepted: true, outbox: publicEntry(held) };
     }
     this.last = Math.max(this.now(), this.last + 1);
-    const entry: Stored = { ...input, imageCount: input.images.length, state: "queued", at: this.last, attempts: 0 };
+    const entry: Stored = { ...input, imageCount: input.images.length, state: "queued", at: this.last, attempts: 0, ...this.deps.maxMisses === undefined ? {} : { misses: 0 } };
     this.entries.set(entry.id, entry);
     const saved = this.save(entry);
     if (this.deps.sendBeforeWrite) {
@@ -332,12 +341,21 @@ export class Outbox {
       const times = !quiet && held?.error === said ? held.times + 1 : 1;
       this.failures.set(current.id, { error: said, times });
       const wait = backoff(current.attempts, times);
+      const max = quiet ? undefined : this.deps.maxMisses;
+      const misses = max === undefined ? undefined : (current.misses ?? current.attempts - 1) + 1;
+      if (misses !== undefined && misses >= max!) {
+        const reason = `${misses} tries failed, and the last said: ${said}`;
+        this.deps.log(`outbox ${this.where(current.threadId)}: ${current.id} try ${current.attempts}: ${said}; it ended as failed, since ${misses} tries failed`);
+        this.deps.spent?.(current, reason);
+        return this.finish({ ...current, misses }, "failed", reason);
+      }
       if (!quiet) {
         this.deps.log(`outbox ${this.where(current.threadId)}: ${current.id} try ${current.attempts}${current.sentAt === undefined ? "" : " (may have gone)"}: ${said}` +
           (wait > MAX_BACKOFF_MS ? ` (the same failure ${times} tries in a row; next try in ${Math.round(wait / 1000)} s)` : ""));
       }
       const { write: slot, ...answered } = current;
-      current = this.update(current.sentAt !== undefined && slot?.id ? { ...current, write: { id: slot.id, ...slot.supervisor ? { supervisor: slot.supervisor } : {} } } : answered, { state: "queued" });
+      current = this.update(current.sentAt !== undefined && slot?.id ? { ...current, write: { id: slot.id, ...slot.supervisor ? { supervisor: slot.supervisor } : {} } } : answered,
+        { state: "queued", ...misses === undefined ? {} : { misses } });
       if (!this.closed && !this.deps.again?.(error)) await this.sleep(wait);
     } finally { this.out.delete(current.threadId); }
   }

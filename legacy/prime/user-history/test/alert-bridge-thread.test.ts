@@ -194,3 +194,15 @@ test("a thread's turn reads from its root entries: a reply after `since` ran, an
   const replied = [{ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "on it" }], stopReason: "stop", timestamp: NOW + 3000 }] }, ...entries];
   assert.deepEqual(entriesTurnSince(replied, NOW), { ran: true, at: NOW + 3000 });
 });
+
+test("11-30: a first poll that cannot read the thread list does nothing, so a thread's rule is never told to it as a Prime session with no board", async () => {
+  const f = await fixture();
+  f.failList(true);
+  f.set([alert()]);
+  await assert.rejects(f.bridge.tick(), /pi-host threads: pi-host did not answer; this run has read no list yet/);
+  assert.deepEqual([f.toThread, f.delivered], [[], []], "pi-host restarted under the chat service's first poll at 09:38:39Z on 11-26");
+  assert.deepEqual(Object.keys((await f.state().catch(() => ({ rules: {} }))).rules), [], "the poll wrote no state, so the fire is new to the next one");
+  f.failList(false); f.at(NOW + 30_000);
+  await f.bridge.tick();
+  assert.deepEqual([f.toThread.map(send => send.thread), f.delivered], [[VENT], []]);
+});
