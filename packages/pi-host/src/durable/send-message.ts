@@ -31,9 +31,9 @@ export const SEND_MESSAGE_DESCRIPTION =
 
 /** send_message beside tell_owner: the same tool for a channel thread's reply or a duty report, and tell_owner for the owner. */
 export const SEND_MESSAGE_ALIAS_DESCRIPTION =
-  "Post one chat message into the channel thread a channel post started, or send the report a duty job's brief asks for with this tool. " +
-  "To speak to the owner in your own chat, call tell_owner instead. Everything else you write is a private working note. " +
-  "Write like a person in a Slack thread, in the owner's language: the answer first, short, one point per message. Two points are two calls. " +
+  "Post one chat message into the channel thread a channel post started, or send the report a duty or check-in brief asks for, which the " +
+  "chat server passes to the agent's work thread. When you have tell_owner, use it to speak to the owner in your own chat. " +
+  "Everything else you write is a private working note. Write like a person in a Slack thread: the answer first, short, one point per message. Two points are two calls. " +
   "If the thread got new posts since you last read it, the call posts nothing and returns them; read them, then send again or rewrite.";
 
 export interface SendMessageArgs { text: string; to?: string }

@@ -195,7 +195,7 @@ export function jobWorkLines(session: string): string[] {
       "which your end deletes too. Run the rig's container with `--user \"$(id -u):$(id -g)\"` so your end can delete what it writes."] : [],
     "Record a throwaway path outside your folder and each `systemd-run` unit with `board.own(path, unit=...)`.",
     "Never copy the repo (a clone, a `git archive` export, a worktree or a copy of the checkout) to run a test or check (c193). " +
-      "Run it in the existing checkout, scoped to the files you changed, or leave it to CI. Commit through a private index, which needs no tree copy.",
+      "Run it in the existing checkout, scoped to the files you changed, or leave it to CI. Commit the repo's own way, such as auto-sns-agent's commit.mjs or a private index in sieun-pi, which needs no tree copy.",
     "No cap, throttle, timeout, rate or caution line without a measurement, a vendor limit or an incident cited next to the number; remove unbacked ones.",
     "Work, reason and write in English, including reports, logs, files, commits, docs and wiki pages, even pages made for the owner. " +
       "Quote the owner's words as-is. Replies to the owner are in English too, even when he writes in Korean, unless he asks for Korean (c159).",
