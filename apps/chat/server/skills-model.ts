@@ -521,6 +521,9 @@ export function deepSections(copies: readonly CopyFact[], roles: ReadonlyMap<str
   return out;
 }
 
+/** A folder with no row that git tracks in another box's checkout: that checkout's branch holds it, and nobody adopts or removes it. */
+export const onOtherBoxBranch = (c: CopyFact, localBox: string | null): boolean => localBox !== null && c.box !== localBox && c.checkout?.tracked === true;
+
 /**
  * What `sw skills check` lists: folders with no row, rows whose git source is gone, installs the disk does not match, and our skills with a
  * deep section their first part never names.
@@ -531,8 +534,7 @@ export function drift(copies: readonly CopyFact[], roles: ReadonlyMap<string, Co
     // A folder in a stale checkout is an old clone no runtime loads, so a skill its repo dropped leaves no drift behind in it.
     // A path git tracks in another box's checkout is that checkout's branch: a skill gets its row from the server's box, and a branch that
     // still holds a skill main dropped, as the Mac's slack-green held 18 on 11-30, loses it at its next merge.
-    const branchOwn = localBox !== null && c.box !== localBox && c.checkout?.tracked === true;
-    if (roles.get(copyId(c)) === "unowned" && !c.stale && !branchOwn) items.push({ kind: "unowned", copyId: copyId(c), box: c.box, path: c.path, name: c.name, fix: ["adopt", "remove"] });
+    if (roles.get(copyId(c)) === "unowned" && !c.stale && !onOtherBoxBranch(c, localBox)) items.push({ kind: "unowned", copyId: copyId(c), box: c.box, path: c.path, name: c.name, fix: ["adopt", "remove"] });
   }
   const gone = goneSkills(skills, copies);
   for (const skill of gone) items.push({ kind: "gone", skillId: skill.id, name: skill.name, fix: ["remove"] });

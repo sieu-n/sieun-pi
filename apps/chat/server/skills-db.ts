@@ -21,7 +21,7 @@ import {
   type SkillScan, type SkillSource, type SkillsChange, type SkillsCheck, type SkillsView, type SkillThresholds, type ThreadKind, type SkillVerdictRow, type UndoBody, skillTexts, toWire,
 } from "../web/src/lib/api/shared/skills.ts";
 import {
-  canonical, changedLines, copyId, deepSections, drift, extraCopies, goneSkills, identifyFolder, installState, lineSet, listings, skillBody, ownerText, parseFacts, parseOwner, plan, roleOf, sameLink, seedOwner, sees, staleCheckouts, staleOrphans, sumUse,
+  canonical, changedLines, copyId, deepSections, drift, extraCopies, goneSkills, identifyFolder, installState, lineSet, listings, onOtherBoxBranch, skillBody, ownerText, parseFacts, parseOwner, plan, roleOf, sameLink, seedOwner, sees, staleCheckouts, staleOrphans, sumUse,
   thresholds, tree, verdicts, type BoxScan, type CopyFact, type FactCopy, type Facts, type FactUse, type InstallRecord, type PathUse, type SkillRecord,
 } from "./skills-model.ts";
 
@@ -941,7 +941,8 @@ export class SkillsDb {
     creditUse(entries, new Map([...use].map(([name, u]) => [name, u.byPath])), box => homes.get(box) ?? null);
     const skills: SkillEntry[] = entries.map(e => ({ ...e, useful: usefulOf(e) }));
     const live = skills.filter(e => !isOldClone(e));
-    const unowned = st.copies.filter(c => st.roles.get(copyId(c)) === "unowned").map(copyView);
+    // The page's "folders no skill owns" list asks for an adopt or a remove, so it leaves out what `sw skills check` leaves out.
+    const unowned = st.copies.filter(c => st.roles.get(copyId(c)) === "unowned" && !onOtherBoxBranch(c, this.config.box)).map(copyView);
     const items = drift(st.copies, st.roles, st.installs, st.states, st.skills, this.config.box);
     const counts: SkillCounts = {
       skills: live.length, copies: st.copies.length, installs: st.installs.length,

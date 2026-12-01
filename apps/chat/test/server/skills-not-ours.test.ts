@@ -193,6 +193,7 @@ test("a box's working copies are no old clones while level with their own branch
   assert.equal(staleAt("/Users/y/src/other/skills/pull-me"), true, "the box's own clone, 40 commits behind its own upstream for over a week");
   assert.deepEqual(rulesOf(db, "git:app/skills/keep").filter(r => r.startsWith("outdated")), []);
   assert.deepEqual(db.check().items, [], "a tracked folder on another box's branch is no drift");
+  assert.deepEqual(db.view(IDLE).unowned.map(c => c.path), [], "and the page's list of folders to adopt or remove leaves it out");
 });
 
 test("a package's new folder gets its row at the scan that first sees it, and a new folder of ours waits for an adopt", t => {
