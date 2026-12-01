@@ -446,9 +446,13 @@ const SLOW_CALL_ROWS = 5;
  * 200 ms for a thread open is the agent factory brief's of 11-03, and no call of his may fail.
  * A page that watched nothing got 3,350 KB of events a minute on live :5184 at 04:50 KST 11-30, 1,720 KB of it `jobs` events no page read
  * and 630 KB a status it held; with the `jobs` event gone it got 1,543 KB a minute at 14:50 KST, 30 KB of it such statuses
- * (~/work/p466-mac-memory/socket-events/before-kinds-1.txt, estimate.jsonl). 1,600 KB is that, so either of the two coming back reads red.
+ * (~/work/p466-mac-memory/socket-events/before-kinds-1.txt, estimate.jsonl). Since 12-01 a row whose time alone moved goes as its id in a
+ * `times` event (e659ab188): while the cards of 12 agents moved, a page got 80 KB a minute at 09:47Z where a socket that took the rows whole got
+ * 297 KB, and 341 and 641 KB a minute in two reads before it; over the next 110 minutes it got 17.5 KB a minute
+ * (~/work/p466-mac-memory/times-event/measure.md). 300 KB is the least of those whole-row reads, so those rows, the `jobs` event or the
+ * held statuses coming back read red.
  */
-export const TARGETS = { slowestMs: 1000, searchMs: 260, threadOpenMs: 200, failedSends: 0, idlePageKbPerMin: 1600 };
+export const TARGETS = { slowestMs: 1000, searchMs: 260, threadOpenMs: 200, failedSends: 0, idlePageKbPerMin: 300 };
 
 /**
  * The owner's own waits of SLOW_CALL_MS or more in the window that the p90 of their route does not show: the slowest of each route, with
