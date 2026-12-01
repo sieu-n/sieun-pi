@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { BoardOp, OwnerTodo } from "$lib/api";
+  import { agents, type BoardOp, type OwnerTodo } from "$lib/api";
   import { Button, Chip, Input, Markdown, Menu, toast } from "$lib/ui";
   import RemindDialog from "$lib/RemindDialog.svelte";
   import { remindedText, remindMenu, whenLabel } from "$lib/remind";
@@ -37,6 +37,8 @@
   let customRemind = $state(false);
 
   const fromChat = $derived(ask.from === "agent");
+  /** Who took the ask back: on sw factory the agent the board is, which he talks to by name; a Prime chat keeps "The chat". */
+  const withdrewBy = $derived(agents.byId(chatId)?.name ?? "The chat");
   const links = $derived((ask.links ?? []).map(linkView));
   /** The reply box keeps its draft under this key, as a conversation's composer does. */
   const draftKey = $derived(`ask.${chatId}.${ask.id}`);
@@ -145,7 +147,7 @@
   {/if}
 
   {#if ask.withdrawn && !ask.done}
-    <p class="snoozed t-caption" data-withdrawn>The chat withdrew this ask. {ask.withdrawn.why}</p>
+    <p class="snoozed t-caption" data-withdrawn>{withdrewBy} withdrew this. {ask.withdrawn.why}</p>
   {/if}
 
   {#if replying}

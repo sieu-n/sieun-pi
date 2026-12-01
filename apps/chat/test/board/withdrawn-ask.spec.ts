@@ -22,7 +22,7 @@ test("a withdrawn ask stays on For you with the agent's why under it, and his Di
   expect(withdrew.ok(), await withdrew.text()).toBe(true);
   await page.goto("/#/c/for-you/ag_vent/t1");
   const detail = page.getByRole("region", { name: "Ask" });
-  await expect(detail.locator("[data-withdrawn]")).toHaveText(`The chat withdrew this ask. ${WHY}`);
+  await expect(detail.locator("[data-withdrawn]")).toHaveText(`Vent withdrew this. ${WHY}`);
   await expect(page.getByRole("list", { name: "For you asks" }).locator("li").filter({ hasText: "Vent" })).toHaveCount(1);
   await shot("withdrawn-ask-chrome.png");
   await detail.getByRole("button", { name: "Dismiss" }).click();
