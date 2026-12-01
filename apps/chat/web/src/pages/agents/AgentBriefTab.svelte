@@ -22,18 +22,20 @@
     return `Its main thread${comms ? ` and its ${plural(comms, "comm thread")}` : ""} run on it, and so do the jobs it starts.`;
   });
 
-  let moving = $state(false);
+  /**
+   * The agent whose Change form is open, so the form shows on that agent's page only and stays open while its card or configuration
+   * changes. Until 12-01 an effect that read `agentId` closed the form: the tab gets its props by spread, so that effect ran at every new
+   * card, and the form closed under the owner at each model call of a busy agent and when a new agent's comm thread was made.
+   */
+  let movingFor = $state<string | null>(null);
+  const moving = $derived(movingFor === agentId);
   let projects = $state<ProjectList | null>(null);
   let nextCwd = $state("");
   let saving = $state(false);
   let moveError = $state("");
-  $effect(() => {
-    void agentId;
-    moving = false;
-  });
   async function startMove() {
     moveError = "";
-    moving = true;
+    movingFor = agentId;
     projects ??= await api.projects().catch(() => ({ projects: [], default: null, home: "" }));
     nextCwd = config.runs.project ? config.runs.cwd : (projects.default ?? "");
   }
@@ -43,7 +45,7 @@
     moveError = "";
     try {
       await api.setAgentCwd(agentId, nextCwd.trim());
-      moving = false;
+      movingFor = null;
       toast.success("Its next turn runs in the new folder");
       await reload();
     } catch (reason) {
@@ -107,7 +109,7 @@
       <div class="move">
         <ProjectPicker {projects} bind:value={nextCwd} disabled={saving || !projects} id="agent-project" />
         <div class="move-actions">
-          <Button size="sm" variant="ghost" onclick={() => (moving = false)} disabled={saving}>Cancel</Button>
+          <Button size="sm" variant="ghost" onclick={() => (movingFor = null)} disabled={saving}>Cancel</Button>
           <Button size="sm" variant="primary" onclick={saveMove} loading={saving} disabled={saving || !nextCwd.trim() || nextCwd.trim() === config.runs.cwd}>Move</Button>
         </div>
         <p class="t-caption meta">Its next turn runs its tools, prompt and Python kernel in this folder.</p>
