@@ -4,6 +4,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -196,6 +197,48 @@ class OomPolicy(unittest.TestCase):
         for unit in ("legacy/prime/deploy/prime-agent-daemon.service", "deploy/linux/sieun-pi-chat.service"):
             service = (ROOT / unit).read_text().split("[Service]", 1)[1].split("\n[", 1)[0]
             self.assertEqual(re.findall(r"^OOMPolicy=(\S+)$", service, re.M), ["continue"], unit)
+
+
+dump_spec = importlib.util.spec_from_file_location("oom_dump", MEM / "oom-dump.py")
+oom_dump = importlib.util.module_from_spec(dump_spec)
+dump_spec.loader.exec_module(oom_dump)
+
+
+class OomDump(unittest.TestCase):
+    def line(self, pid: int, signal: str = "SIGTERM") -> str:
+        # earlyoom 1.9's own line on us-metal02, 12-01 12:03:06Z, with the pid swapped.
+        return (f'sending {signal} to process {pid} uid 1001 "sleep": oom_score 1076, oom_score_adj 200, VmRSS 1 MiB, '
+                f'cmdline "sleep 60"')
+
+    def test_the_first_earlyoom_line_for_a_pid_writes_its_proc_state_and_leaves_it_running(self):
+        sleeper = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        stat = Path(f"/proc/{sleeper.pid}/stat")
+        deadline = time.monotonic() + 5
+        while "(sleep) S " not in stat.read_text() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        with tempfile.TemporaryDirectory() as tmp:
+            seen: dict[int, float] = {}
+            worker = oom_dump.handle(self.line(sleeper.pid), seen, tmp)
+            worker.join(10)
+            self.assertIsNone(oom_dump.handle(self.line(sleeper.pid, "SIGKILL"), seen, tmp))
+            files = os.listdir(tmp)
+            self.assertEqual(len(files), 1)
+            self.assertTrue(files[0].endswith(f"-{sleeper.pid}.txt"))
+            path = Path(tmp) / files[0]
+            self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+            text = path.read_text()
+            for heading in ("## cmdline\nsleep 60", "## status\nName:\tsleep", "VmRSS:", "## smaps_rollup", "Rss:", "## fds ", "## wchan ",
+                            f"{sleeper.pid} sleep S->S | 0 |"):
+                self.assertIn(heading, text)
+            self.assertIsNone(sleeper.poll())
+
+    def test_lines_that_name_no_pick_start_no_dump(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for line in ("mem avail: 120000 of 257000 MiB (46.69%), swap free: 60000 of 65535 MiB (91.55%)", "escalating to SIGKILL after 10.0 seconds"):
+                self.assertIsNone(oom_dump.handle(line, {}, tmp))
+            self.assertEqual(os.listdir(tmp), [])
 
 
 if __name__ == "__main__":
