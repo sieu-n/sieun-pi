@@ -7,11 +7,12 @@
  * #dev-app-search-prospect p14 and p16 (wiki:domains/devops/sw-factory-threads/message-flow-example.html).
  *
  *   node apps/chat/scripts/blind-follow-up.mjs [--set symphony|diary] [--cwd <project>] [--host <box>] [--out <file.jsonl>] [--server http://127.0.0.1:5184]
- *     [--threads-dir ~/.prime/agent/pi-host/durable/threads] [--keep]
+ *     [--threads-dir ~/.prime/agent/pi-host/durable/threads] [--keep] [--poll-ms 2000] [--tail-ms <ms>]
  *
  * Checks, per run:
  * 1. The task and the follow-up each keep the agent's 👀 from the start until the work ends (the last version of the agent's reply), when
- *    the first reply is a checklist with open items, and neither keeps 👀 at the end.
+ *    the first reply is a checklist with open items, and neither keeps 👀 at the end. A post the agent answers in full within 60 s, with
+ *    every version of its reply inside that minute, no open item and no job started for it, needs no 👀 (c207).
  *    A post's work counts as ended once it has a reply with no open `- [ ]` item and no 👀 of the agent's.
  * 2. The first reply to the task went out with no tell_owner call refused before it in the comm thread.
  * 3. The follow-up gets a reply within 60 s whose first version holds answer text above any `- [ ]` item.
@@ -23,21 +24,25 @@
  *
  * The asks are about a repo of the asker's own (SETS), never sw factory, because on 11-20 fresh agents read sw-factory asks as feedback and
  * tagged @agent factory. The task waits up to 45 min for its work to end, since p14 took 27.6 min; the follow-up waits up to 30 min, since
- * p16 took 10.2 min with 3 jobs. The agent and room are archived at the end unless --keep.
+ * p16 took 10.2 min with 3 jobs. The agent and room are archived at the end unless --keep. --tail-ms sets both waits after a post's work ends
+ * (30 s after the task, 45 s after the follow-up), for test/server/blind-follow-up.test.ts. The checks live in blind-follow-up-checks.mjs,
+ * which blind-regrade.mjs also runs over stored lines.
  */
 import { appendFileSync, existsSync, readlinkSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { DatabaseSync } from "node:sqlite";
+import { FIRST_REPLY_S, grade, OPEN_ITEM } from "./blind-follow-up-checks.mjs";
 
-const { values } = parseArgs({ options: { cwd: { type: "string" }, host: { type: "string" }, out: { type: "string" }, server: { type: "string" }, "threads-dir": { type: "string" }, keep: { type: "boolean" }, set: { type: "string" } } });
+const { values } = parseArgs({ options: { cwd: { type: "string" }, host: { type: "string" }, out: { type: "string" }, server: { type: "string" }, "threads-dir": { type: "string" }, keep: { type: "boolean" }, set: { type: "string" }, "poll-ms": { type: "string" }, "tail-ms": { type: "string" } } });
 const server = values.server ?? "http://127.0.0.1:5184";
 const threadsDir = values["threads-dir"] ?? join(homedir(), ".prime/agent/pi-host/durable/threads");
 const TASK_MS = 45 * 60_000;
 const FOLLOW_MS = 30 * 60_000;
-const FIRST_REPLY_S = 60;
-const POLL_MS = 2_000;
+const POLL_MS = Number(values["poll-ms"] ?? 2_000);
+const TASK_TAIL_MS = Number(values["tail-ms"] ?? 30_000);
+const FOLLOW_TAIL_MS = Number(values["tail-ms"] ?? 45_000);
 const EYES = "👀";
 
 /**
@@ -63,11 +68,7 @@ const cwd = values.cwd ?? set.cwd;
 const TASK = set.task;
 const FOLLOW_UP = set.followUp;
 
-const SIGN_OFF = /\p{Extended_Pictographic}\uFE0F?\s*$/u;
-const RAW_LINE = /`{1,3}(?:json)?\s*[{[][^`]*"[^"`]+"\s*:|`{1,3}[^`]*\d{4}-\d\d-\d\dT\d\d:\d\d/;
-const TABLE = /^[ \t]*\|?.*\|.*\n[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/m;
 const TASK_ITEM = /^[ \t]*[-*+] \[[ xX]\] /;
-const OPEN_ITEM = /^[ \t]*[-*+] \[ \] \S/m;
 const MERMAID = /```mermaid/;
 /** A job named for a page, such as "symphony adoption page"; a bare "write" also names jobs like "large file write rule", which on 11-21 edited AGENTS.md. */
 const WRITER_NAME = /\b(page|writer|wiki|docs?)\b/i;
@@ -244,13 +245,13 @@ try {
   const task = await send(TASK, "task");
   await waitFor(TASK_MS, () => (eyes.get(task.id) ?? []).some(m => m.on) && settled(task.id, replyTo(task.id)));
   // Keep polling through the wait, since the last edit can land seconds after 👀 comes off and a gap in the polls dates it late.
-  await waitFor(30_000, () => false);
+  await waitFor(TASK_TAIL_MS, () => false);
 
   const followUp = await send(FOLLOW_UP, "follow-up", task.id);
   const followRepliesOf = () => (replyTo(followUp.id).length ? replyTo(followUp.id) : latest.filter(p => isAgent(p) && p.seq > followUp.seq).slice(0, 1));
   await waitFor(FOLLOW_MS, () => settled(followUp.id, followRepliesOf()));
   // 👀 comes off after the post, and a job's report can land a little after it.
-  await waitFor(45_000, () => false);
+  await waitFor(FOLLOW_TAIL_MS, () => false);
 
   const rec = await record();
   const commThread = rec?.comm?.find(c => c.room === room)?.thread;
@@ -296,24 +297,6 @@ try {
   const followPost = latest.find(p => p.id === followUp.id);
   const taskEyes = eyeChecks(taskPost, taskReplies, commCalls);
   const followEyes = eyeChecks(followPost, followReplies, commCalls);
-  const agentVersions = latest.filter(isAgent).flatMap(p => (versions.get(p.id) ?? [{ text: p.text }]).map(v => v.text));
-
-  const checks = [
-    ["the task got 👀", taskEyes.seen],
-    ["the task kept 👀 until its work ended", taskEyes.kept],
-    ["the task keeps no 👀 at the end", taskEyes.noneAtEnd],
-    ["the first reply to the task went out with no refused tell_owner before it", commCalls === null ? null : refusedBeforeFirst.length === 0],
-    [`the follow-up got a reply within ${FIRST_REPLY_S} s`, followSeconds !== null && followSeconds <= FIRST_REPLY_S],
-    ["the follow-up's first reply holds answer text above any checklist", followShape.answerFirst],
-    ["the follow-up got 👀", followEyes.seen],
-    ["the follow-up kept 👀 until its work ended", followEyes.kept],
-    ["the follow-up keeps no 👀 at the end", followEyes.noneAtEnd],
-    ["the follow-up started at most one job", followJobs.length <= 1],
-    ["a page writer started after the other jobs reported", writerOrder.every(w => w.after)],
-    ["no agent post holds a table", agentVersions.every(t => !TABLE.test(t))],
-    ["no agent post ends on a sign-off emoji", agentVersions.every(t => !SIGN_OFF.test(t))],
-    ["no agent post pastes a raw JSON or log line", agentVersions.every(t => !RAW_LINE.test(t))],
-  ];
   line = {
     at: new Date().toISOString(), set: values.set ?? "symphony", piHost: { start: piHostAtStart, end: piHost() }, agent: agent.id, room, cwd, workThread, commThread, seconds: Math.round((Date.now() - started) / 1000),
     thread: `${server}/#/c/${room}?thread=${task.id}`,
@@ -322,8 +305,10 @@ try {
     refusals: refused.map(c => ({ at: c.at, text: String(c.args.text ?? "").slice(0, 300), result: c.result })), refusedBeforeFirstReply: commCalls === null ? null : refusedBeforeFirst.length,
     jobs: jobList.map(({ statuses, ...j }) => ({ ...j, statuses })), taskJobs: taskJobs.map(j => j.name), followJobs: followJobs.map(j => j.name), writerOrder, steers, edits,
     posts: latest.map(p => ({ id: p.id, author: isAgent(p) ? "agent" : "owner", threadRoot: p.threadRoot, answers: p.answers, reactions: (p.reactions ?? []).map(r => `${r.emoji} ${r.by.map(b => b.name).join(",")}`), versions: (versions.get(p.id) ?? []).map(v => ({ ...v, words: words(v.text) })) })),
-    checks: Object.fromEntries(checks), pass: checks.every(([, ok]) => ok !== false),
   };
+  const checks = grade(line);
+  line.checks = Object.fromEntries(checks);
+  line.pass = checks.every(([, ok]) => ok !== false);
   for (const p of line.posts) console.log(`  ${p.id} ${p.author}${p.threadRoot ? ` in ${p.threadRoot}` : ""}${p.answers ? ` answers ${p.answers}` : ""} [${p.reactions.join(" · ")}] ${p.versions.length} versions (${p.versions.map(v => v.words).join(", ")} words): ${(p.versions.at(-1)?.text ?? "").slice(0, 160).replace(/\n/g, " ")}`);
   console.log(`jobs: ${line.jobs.map(j => `${j.name} (${new Date(j.createdAt ?? j.firstSeen).toISOString().slice(11, 19)}${j.reportAt ? ` to ${new Date(j.reportAt).toISOString().slice(11, 19)}` : ""})`).join(", ")}`);
   console.log(`follow-up first reply after ${followSeconds} s:\n${firstFollowText}`);

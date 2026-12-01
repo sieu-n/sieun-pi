@@ -11,7 +11,8 @@
  * model is called. Run it over the stored replies before a check or a cap changes: from 11-20 to 11-29 a check failed a right reply in
  * 17 of 49 stored failed asks, 8 of them by a count in the wrong unit (list markers counted as words, 35 words a line for his 35 words a
  * sentence), and d4 read red for it on 5 days (~/work/agent-duties/returns-261129/owner-style.md). The timing check is left out for a
- * line stored before blind-replies.mjs wrote `firstPost`.
+ * line stored before blind-replies.mjs wrote `firstPost`. A --out line of blind-follow-up.mjs is graded by blind-follow-up-checks.mjs, and its
+ * JSON line names each check that `flipped` from its stored value.
  *
  * The second form reads labelled pairs of one reply and one failed word-list check (test/server/style-gold-261129.json) `--times` times
  * each and prints how often the reader passed a right reply and kept a real miss, so a change to `READ_RULES`, `READER_SYSTEM` or
@@ -22,6 +23,7 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { checks } from "./blind-checks.mjs";
+import { grade } from "./blind-follow-up-checks.mjs";
 import { confirmFails, gradeQuestions, modelReader, READER_MODEL, READER_SYSTEM, readerPrompt, readVerdict } from "./natural-checks.mjs";
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { read: { type: "boolean" }, gold: { type: "string" }, times: { type: "string" }, model: { type: "string" }, server: { type: "string" } } });
@@ -30,8 +32,19 @@ const server = values.server ?? "http://127.0.0.1:5184";
 const judge = modelReader(server);
 const silent = async () => { throw new Error("no --read, so no model was asked"); };
 
+/** One stored blind-follow-up.mjs line graded again; a line of a run that threw holds no checks and is skipped. */
+function regradeFollowUp(line) {
+  const now = grade(line);
+  return {
+    followUp: line.at, stored: !!line.pass, now: now.every(([, ok]) => ok !== false),
+    failed: now.filter(([, ok]) => ok === false).map(([name]) => name),
+    flipped: now.filter(([name, ok]) => (line.checks[name] ?? line.checks[name.replace(/ or its whole answer within \d+ s$/, "")]) !== ok).map(([name, ok]) => `${name}: ${ok}`),
+  };
+}
+
 /** One stored ask line graded again; null for a summary line or an ask that got no reply. */
 async function regrade(line, read) {
+  if (line.followUp?.eyes && line.checks) return regradeFollowUp(line);
   if (line.ask === undefined || !line.expect || !line.replies?.length) return null;
   const posts = line.replies.map((text, index) => ({ id: `p${index}`, text }));
   const versions = new Map(posts.map((post, index) => [post.id, line.versions?.[index] ?? [post.text]]));
@@ -61,12 +74,12 @@ if (values.gold) {
   for (let at = 0; at < pairs.length; at += 2) await Promise.all(pairs.slice(at, at + 2).map(readPair));
   console.log(JSON.stringify({ model, pairs: pairs.length, times, ...count }));
 } else {
-  const total = { asks: 0, stored: 0, now: 0, changed: 0 };
+  const total = { asks: 0, followUps: 0, stored: 0, now: 0, changed: 0 };
   for (const file of positionals) {
     for (const text of readFileSync(file, "utf8").split("\n").filter(row => row.trim())) {
       const result = await regrade(JSON.parse(text), values.read ? judge : undefined);
       if (!result) continue;
-      total.asks++;
+      total[result.followUp ? "followUps" : "asks"]++;
       total.stored += Number(result.stored);
       total.now += Number(result.now);
       total.changed += Number(result.stored !== result.now);
