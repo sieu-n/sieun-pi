@@ -46,6 +46,7 @@
   import { parseRemind } from "./remind-command";
   import { later as laterStore } from "$lib/later.svelte";
   import { AuthorBoards } from "./author-boards.svelte";
+  import type { AuthorContext, MarkdownContext } from "$lib/ui/markdown";
   import { accountWaitLine, avatarOf, mentionContext, placeText, slotWaitText, type Outgoing } from "./present";
   import { unarchiveAgent } from "$pages/agents/agent-actions.svelte";
   import { dotOf } from "$pages/agents/agents-model";
@@ -236,15 +237,42 @@
   const isHome = (agentId: string): boolean => agentId === boardChat || (!!boardChat && agents.byId(agentId)?.thread === boardChat);
   $effect(() => authorBoards.sync(memberAgents.filter((agentId) => !isHome(agentId))));
   $effect(() => () => authorBoards.close());
-  const jobNames = (agentId: string): string[] => jobs.of(agentId).map((job) => job.name);
-  const authors = $derived(new Map(memberAgents.map((agentId) => [agentId, { board: isHome(agentId) ? boardContext : authorBoards.board(agentId), jobs: jobNames(agentId) }])));
-  const context = $derived({
-    mentions: mentionContext(directory.agents, directory.channels, me.value?.owner.name ?? ""),
-    board: boardContext,
-    jobs: memberAgents.flatMap(jobNames),
-    authors,
-    plain: true,
+  /**
+   * The same lists and Maps while no job name or mention target changes, so a `job`, `times` or `status` event that moves only a job's
+   * status or time gives no post a new context (test/dm/job-names-context.spec.ts).
+   */
+  const heldNames = new Map<string, readonly string[]>();
+  function jobNames(agentId: string): readonly string[] {
+    const list = jobs.of(agentId);
+    const held = heldNames.get(agentId);
+    if (held?.length === list.length && list.every((job, i) => job.name === held[i])) return held;
+    const names = list.map((job) => job.name);
+    heldNames.set(agentId, names);
+    return names;
+  }
+  let heldAuthors = new Map<string, AuthorContext>();
+  const authors = $derived.by(() => {
+    const next = new Map(memberAgents.map((agentId) => [agentId, { board: isHome(agentId) ? boardContext : authorBoards.board(agentId), jobs: jobNames(agentId) }]));
+    const same = next.size === heldAuthors.size && [...next].every(([agentId, own]) => {
+      const held = heldAuthors.get(agentId);
+      return !!held && held.board === own.board && held.jobs === own.jobs;
+    });
+    return same ? heldAuthors : (heldAuthors = next);
   });
+  const roomJobs = $derived.by(() => {
+    const lists = [...authors.values()].map((own) => own.jobs ?? []);
+    return lists.length === 1 ? lists[0]! : lists.flat();
+  });
+  let heldMentions: NonNullable<MarkdownContext["mentions"]> = new Map();
+  const mentions = $derived.by(() => {
+    const next = mentionContext(directory.agents, directory.channels, me.value?.owner.name ?? "")!;
+    const same = next.size === heldMentions.size && [...next].every(([name, hit]) => {
+      const held = heldMentions.get(name);
+      return held?.id === hit.id && held.kind === hit.kind && held.self === hit.self;
+    });
+    return same ? heldMentions : (heldMentions = next);
+  });
+  const context = $derived({ mentions, board: boardContext, jobs: roomJobs, authors, plain: true });
 
   let composer = $state<Composer>();
   let menuOpen = $state(false);

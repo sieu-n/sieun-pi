@@ -10,6 +10,7 @@ import { boardTitles, rememberTitles } from "$pages/board/chips";
  */
 export class AuthorBoards {
   #open = new SvelteMap<string, { board: BoardStore; duties: Kept<{ duties: DutyCardRow[] }>; leave: () => void }>();
+  #made = new Map<string, { board: unknown; duties: unknown; context: NonNullable<AuthorContext["board"]> }>();
 
   /** Keep a board open for each of `ids` and close the rest. */
   sync(ids: readonly string[]): void {
@@ -17,6 +18,7 @@ export class AuthorBoards {
       if (ids.includes(id)) continue;
       this.#leave(open);
       this.#open.delete(id);
+      this.#made.delete(id);
     }
     for (const id of ids) {
       if (this.#open.has(id)) continue;
@@ -30,18 +32,24 @@ export class AuthorBoards {
     open.leave();
   }
 
-  /** The Markdown board context of one agent, once its board has loaded. */
+  /** The Markdown board context of one agent, once its board has loaded: the same object until its board or its duties change. */
   board(id: string): AuthorContext["board"] {
     const open = this.#open.get(id);
     const view = open?.board.view;
     if (!view?.board) return null;
-    const titles = boardTitles(view.board, open?.duties.value?.duties.map((d) => d.duty) ?? []);
+    const duties = open?.duties.value;
+    const made = this.#made.get(id);
+    if (made?.board === view.board && made.duties === duties) return made.context;
+    const titles = boardTitles(view.board, duties?.duties.map((d) => d.duty) ?? []);
     rememberTitles(id, titles);
-    return { chatId: id, titles };
+    const context = { chatId: id, titles };
+    this.#made.set(id, { board: view.board, duties, context });
+    return context;
   }
 
   close(): void {
     for (const open of this.#open.values()) this.#leave(open);
     this.#open.clear();
+    this.#made.clear();
   }
 }
