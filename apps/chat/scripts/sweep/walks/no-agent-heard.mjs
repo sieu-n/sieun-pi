@@ -79,8 +79,8 @@ async function one(browser, ctx, ask, result, shot) {
   };
   const open = async room => {
     await page.goto(`${ctx.base}/#/c/${room}`);
-    await page.locator("section.conversation").waitFor();
-    await page.locator("section.conversation [data-message-id]").first().waitFor();
+    // The room's own section: after a move from another room, the old room's rows stay for a moment.
+    await page.locator(`section.conversation[data-conversation="${room}"] [data-message-id]`).first().waitFor();
     await page.waitForTimeout(800);
   };
   /** Whether each line sits inside its row and on one text line. */
