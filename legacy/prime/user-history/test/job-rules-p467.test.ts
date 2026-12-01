@@ -3,6 +3,8 @@
 // rule (c193) and the Mac rule (c103) in no list. Every job read c49, which c214, c74 and c269 replaced. And a merge folds a record the
 // work block printed into a kept record the chat brief names or code holds, so the work block lost that line: 11 lines across 8 kept
 // records in the planned merge of ledger-merge.md part 1.
+// On 12-01 the job block took c4 (sign in yourself, which holds c270) and lost three lines a job reads elsewhere with their ids: c193 in its
+// fixed line, and c37 and c79 in the first line of the block. ~/work/p467-prompt-slop/job-rules-swap/REPORT.md has the use counts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyCorrection, commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, parseCorrectionCall, parseLedger, type Correction, type Ledger } from "../src/chat-corrections.ts";
@@ -13,14 +15,27 @@ const rule = (id: string, fields: Partial<Correction> = {}): Correction =>
   ({ id, at: AT, chat: CHAT, words: `words ${id}`, rule: `Rule ${id}.`, enforcedBy: "brief", ref: "brief", status: "active", theme: ["other"], repeats: [], ...fields });
 const shown = (block: string | null): string[] => (block ?? "").split("\n").slice(1).map(line => line.split(" ")[1]!).sort();
 
-test("a job's block holds c257, c261, c230, c193 and c103 and no longer c49", () => {
-  const ledger: Ledger = { corrections: ["c49", "c257", "c261", "c230", "c193", "c103", "c61"].map(id => rule(id)) };
-  assert.deepEqual(shown(jobLedgerPrompt(ledger)), ["c103", "c193", "c230", "c257", "c261"]);
+test("a job's block holds c257, c261, c230, c103 and c4, and no longer c49, c193, c37 or c79 as lines", () => {
+  const ledger: Ledger = { corrections: ["c49", "c257", "c261", "c230", "c193", "c103", "c4", "c37", "c79", "c61"].map(id => rule(id)) };
+  const block = jobLedgerPrompt(ledger);
+  assert.deepEqual(shown(block), ["c103", "c230", "c257", "c261", "c4"]);
+  const first = block.split("\n")[0]!;
+  assert.match(first, /c37: nothing goes out without the owner's ok on a For you todo/);
+  assert.match(first, /c79: never ask a vendor's support for help/);
 });
 
-test("a comm thread's block holds c257 and c261 with no post theme, and not c49 or the three rules about work it hands on", () => {
-  const ledger: Ledger = { corrections: ["c49", "c257", "c261", "c230", "c193", "c103", "c61"].map(id => rule(id)) };
-  assert.deepEqual(shown(commLedgerPrompt(ledger)), ["c257", "c261"]);
+test("a job's block prints c4 for a ledger that folded c270 into it", () => {
+  const ledger: Ledger = { corrections: [rule("c4"), rule("c270"), rule("c61")] };
+  applyCorrection(ledger, parseCorrectionCall({ id: "c270", mergeInto: "c4" }), CHAT, AT);
+  assert.deepEqual(shown(jobLedgerPrompt(ledger)), ["c4"]);
+  assert.deepEqual(shown(commLedgerPrompt(ledger)), []);
+});
+
+test("a comm thread's block holds c257 and c261 with no post theme, and not c49 or the rules about work it hands on", () => {
+  const ledger: Ledger = { corrections: ["c49", "c257", "c261", "c230", "c193", "c103", "c4", "c37", "c79", "c61"].map(id => rule(id)) };
+  const block = commLedgerPrompt(ledger);
+  assert.deepEqual(shown(block), ["c257", "c261"]);
+  assert.match(block.split("\n")[0]!, /c37: nothing goes out[^;]*; c79: never ask a vendor's support for help/);
 });
 
 test("a work block prints a kept record the brief names once it took in a record the block printed", () => {
