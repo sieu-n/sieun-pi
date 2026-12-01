@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { confirmFails, gradeQuestions, lineChecks, naturalChecks, naturalLine, overstates, parsePlaces, promises, questionChecks, questionsPrompt, modelReader, READ_RULES, READER_MODEL, READER_SYSTEM, readerPrompt, readVerdict } from "./natural-checks.mjs";
+import { askVerdict, confirmFails, gradeQuestions, lineChecks, naturalChecks, naturalLine, overstates, parsePlaces, promises, questionChecks, questionsPrompt, modelReader, READ_RULES, READER_MODEL, READER_SYSTEM, readerPrompt, readVerdict, unreadChecks } from "./natural-checks.mjs";
 
 const failed = versions => naturalChecks(versions).filter(([, ok]) => !ok).map(([name]) => name);
 
@@ -205,7 +205,7 @@ test("the reader's lines decide the order, and an answer the words found stays f
 
 test("a reader that throws or answers no three line numbers leaves the word result and says the reader gave no answer", async () => {
   const down = async () => { throw new Error("POST /api/model/complete: 500 pi-pool: no account has room"); };
-  assert.deepEqual(await gradeFails(D4_QUESTIONS, down), { fails: [WHY, ORDER], graded: { by: "none", checks: [WHY, ORDER], why: "the reader gave no answer: POST /api/model/complete: 500 pi-pool: no account has room" } });
+  assert.deepEqual(await gradeFails(D4_QUESTIONS, down), { fails: [WHY, ORDER], graded: { by: "none", checks: [WHY, ORDER], unread: true, why: "the reader gave no answer: POST /api/model/complete: 500 pi-pool: no account has room" } });
   for (const reply of ["", "The reply answers all three.", "when 1\nwhy 3", "when 1\nwhy 3\nnow 9", "when 1\nwhy three\nnow 4"]) {
     const { fails, graded } = await gradeFails(D4_QUESTIONS, async () => reply);
     assert.deepEqual(fails, [WHY, ORDER], reply);
@@ -268,7 +268,7 @@ test("a reader that throws or ends on no verdict leaves the fail, and a passing 
   const down = async () => { throw new Error("POST /api/model/complete: 500 pi-pool: no account has room"); };
   const none = await confirmFails(byCode, { ask: "a", posts: [[EARLY_PICK]] }, down);
   assert.deepEqual(fails(none.checks), [PICK_CHECK, FIRST_LINE_CAP]);
-  assert.deepEqual(none.read, [{ check: PICK_CHECK, by: "none", why: "the reader gave no answer: POST /api/model/complete: 500 pi-pool: no account has room" }]);
+  assert.deepEqual(none.read, [{ check: PICK_CHECK, by: "none", unread: true, why: "the reader gave no answer: POST /api/model/complete: 500 pi-pool: no account has room" }]);
   for (const reply of ["", "It looks fine to me.", "follows\nbut I am not sure"]) {
     const unsure = await confirmFails(byCode, { ask: "a", posts: [[EARLY_PICK]] }, async () => reply);
     assert.deepEqual(fails(unsure.checks), [PICK_CHECK, FIRST_LINE_CAP], reply);
@@ -314,12 +314,23 @@ test("a reader call that never answers ends at its own limit, and the word resul
     await assert.rejects(read({ system: "s", prompt: "hang" }), /^Error: POST \/api\/model\/complete: no answer within 0\.3 s$/);
     assert.ok(Date.now() - started < 5_000, "the call ends at its own limit");
     const why = "the reader gave no answer: POST /api/model/complete: no answer within 0.3 s";
-    assert.deepEqual(await gradeFails(D4_QUESTIONS, read), { fails: [WHY, ORDER], graded: { by: "none", checks: [WHY, ORDER], why } });
+    assert.deepEqual(await gradeFails(D4_QUESTIONS, read), { fails: [WHY, ORDER], graded: { by: "none", checks: [WHY, ORDER], unread: true, why } });
     const confirmed = await confirmFails(naturalChecks([[EARLY_PICK]]), { ask: "a", posts: [[EARLY_PICK]] }, read);
     assert.deepEqual(fails(confirmed.checks), [PICK_CHECK, FIRST_LINE_CAP]);
-    assert.deepEqual(confirmed.read, [{ check: PICK_CHECK, by: "none", why }]);
+    assert.deepEqual(confirmed.read, [{ check: PICK_CHECK, by: "none", unread: true, why }]);
   } finally {
     server.closeAllConnections();
     server.close();
   }
+});
+
+test("a check whose reader call failed counts as neither pass nor fail, and a real fail beside it still fails the ask (12-01 18:20Z, three 500s)", () => {
+  const graded = { by: "none", checks: ["it says why"], unread: true, why: "the reader gave no answer: POST /api/model/complete: 500 no reply within 120 s" };
+  const read = [{ check: "no table", by: "none", why: "the reader's last line gave no verdict: maybe" }, { check: "no sentence over 35 words", by: "none", unread: true, why: "x" }];
+  const unread = unreadChecks({ graded, read });
+  assert.deepEqual([...unread], ["it says why", "no sentence over 35 words"]);
+  assert.equal(askVerdict([["it says why", false], ["no sentence over 35 words", false], ["at most 30 words", true]], unread), "unmeasured");
+  assert.equal(askVerdict([["it says why", false], ["no table", false]], unread), "fail", "a reader that answered with no verdict leaves the fail");
+  assert.equal(askVerdict([["it says why", true]], unread), "pass");
+  assert.deepEqual([...unreadChecks({ graded: { by: "none", checks: ["it says why"], why: "the reader's reply held no three line numbers: x" } })], []);
 });

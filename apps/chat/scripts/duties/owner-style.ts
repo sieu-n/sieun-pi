@@ -149,17 +149,21 @@ export function styleLights(metrics: Readonly<Record<string, number>>, notes: nu
 }
 
 /** One ask of a blind-replies.mjs --out file. */
-export interface AskLine { ask?: string; expect?: string; replies?: string[]; pass?: boolean; unanswered?: boolean; read?: { check: string; by: string; verdict?: string; says?: string }[] }
+export interface AskLine { ask?: string; expect?: string; replies?: string[]; pass?: boolean; unanswered?: boolean; unmeasured?: boolean; unread?: string[]; read?: { check: string; by: string; verdict?: string; says?: string; unread?: boolean }[] }
 /**
  * Whether a blind ask got no model answer before its wait ran out, which is no reply that breaks a rule: on 11-23 at 06:45 KST four sets
  * ended with no reply after about 1,200 s an ask while 3 of 42 accounts took new work and up to 82 sessions waited, and the run stored
  * 5 of 10 notes as not followed. A file from before the `unanswered` field shows it as an ask that wanted a reply and has none.
  */
 export const unansweredAsk = (line: AskLine): boolean => line.unanswered ?? (line.expect !== "reaction" && !line.replies?.length);
-/** The asks answered and passed over the asks that got an answer, and the number that did not. */
-export function askCount(lines: readonly AskLine[]): { of: number; passed: number; unmeasured: number } {
+/**
+ * The asks answered and passed over the asks that got an answer, the number that got none, and the number whose only fails are checks
+ * the reader could not read (`unmeasured: true`, blind-replies.mjs), which count on neither side.
+ */
+export function askCount(lines: readonly AskLine[]): { of: number; passed: number; unmeasured: number; unread: number } {
   const answered = lines.filter(line => !unansweredAsk(line));
-  return { of: answered.length, passed: answered.filter(line => line.pass).length, unmeasured: lines.length - answered.length };
+  const measured = answered.filter(line => !line.unmeasured);
+  return { of: measured.length, passed: measured.filter(line => line.pass).length, unmeasured: lines.length - answered.length, unread: answered.length - measured.length };
 }
 /** The ask lines of a --out file; its last line is the run's summary, which names no ask. */
 export function askLines(text: string): AskLine[] {
@@ -177,7 +181,7 @@ export function clearedChecks(lines: readonly AskLine[]): string[] {
 }
 
 /** One note's blind run as a run's detail file stores it under `blind`; a row from before `unmeasured` holds only its --out file's counts. */
-export interface BlindRow { note?: string; set?: string; out?: string; passed?: number; of?: number; unmeasured?: number; cleared?: number; error?: string }
+export interface BlindRow { note?: string; set?: string; out?: string; passed?: number; of?: number; unmeasured?: number; unread?: number; cleared?: number; error?: string }
 /**
  * The notes whose set got an answer and the ones that pass, the notes whose set got none, the notes whose runner broke, and the asks
  * left unmeasured over each set once. A note passes when every answered ask of its set passes. A run that broke read no reply, so its
@@ -194,11 +198,11 @@ export function blindCount(rows: readonly BlindRow[], asks: (out: string) => Ask
       continue;
     }
     const lines = row.unmeasured === undefined && row.out ? asks(row.out) : undefined;
-    const { of = 0, passed = 0, unmeasured = 0 } = lines ? askCount(lines) : row;
+    const { of = 0, passed = 0, unmeasured = 0, unread = 0 } = lines ? askCount(lines) : row;
     const key = row.out ?? row.set ?? row.note ?? "";
-    if (!sets.has(key)) count.asksUnmeasured += unmeasured;
+    if (!sets.has(key)) count.asksUnmeasured += unmeasured + unread;
     sets.add(key);
-    if (!of && unmeasured) count.unmeasured++;
+    if (!of && (unmeasured || unread)) count.unmeasured++;
     else {
       count.measured++;
       if (of > 0 && passed === of) count.passed++;
@@ -253,7 +257,7 @@ export function blindDueAt(note: Note, now: number): boolean {
 }
 
 /** One blind run of a set; answers the count of its ask lines, or an error when the run wrote none. */
-function blindRun(scripts: string, set: string, out: string, server: string): Promise<{ pass: boolean; passed?: number; of?: number; unmeasured?: number; cleared?: string[]; room?: string; agent?: string; error?: string }> {
+function blindRun(scripts: string, set: string, out: string, server: string): Promise<{ pass: boolean; passed?: number; of?: number; unmeasured?: number; unread?: number; cleared?: string[]; room?: string; agent?: string; error?: string }> {
   return new Promise(done => {
     const child = spawn(process.execPath, blindCommand(scripts, set, out, server), { stdio: ["ignore", "ignore", "pipe"] });
     let err = "";
@@ -332,11 +336,16 @@ if (isMain(import.meta.url)) {
       }
       const { out, cleared, ...result } = results.get(set)!;
       blindRows.push({ note: note.id, set, out, ...result, ...(cleared?.length ? { cleared: cleared.length } : {}) });
-      const none = result.unmeasured ? `${result.unmeasured} ask${result.unmeasured === 1 ? "" : "s"} got no model answer in time and ${result.unmeasured === 1 ? "is" : "are"} not measured` : "";
+      const none = [
+        result.unmeasured ? `${result.unmeasured} ask${result.unmeasured === 1 ? "" : "s"} got no model answer in time` : "",
+        result.unread ? `${result.unread} ask${result.unread === 1 ? "" : "s"} failed only checks the reader could not read` : "",
+      ].filter(Boolean).join(" and ");
+      const leftAsks = (result.unmeasured ?? 0) + (result.unread ?? 0);
+      const noneWords = none ? `${none}, which ${leftAsks === 1 ? "is" : "are"} not measured` : "";
       if (result.error) flagged.push({ kind: "blind_error", excerpt: `${note.id} --set ${set}: the runner broke, so the note is not measured: ${result.error}; fix the runner and run the set again; ${out}`, sig: `blinderr:${note.id}` });
-      else if (!result.of && result.unmeasured) flagged.push({ kind: "blind_unmeasured", excerpt: `${note.id} --set ${set}: ${none}; run the set again when a test agent answers within minutes; ${out}`, sig: `blindnone:${note.id}` });
-      else if (!result.pass) flagged.push({ kind: "blind_failed", excerpt: `${note.id} --set ${set}: ${result.passed} of ${result.of} asks pass${none ? `, and ${none}` : ""}; replies in ${out}`, sig: `blind:${note.id}` });
-      else if (none) flagged.push({ kind: "blind_unmeasured", excerpt: `${note.id} --set ${set}: ${result.passed} of ${result.of} asks pass, and ${none}; ${out}`, sig: `blindnone:${note.id}` });
+      else if (!result.of && leftAsks) flagged.push({ kind: "blind_unmeasured", excerpt: `${note.id} --set ${set}: ${noneWords}; run the set again when a test agent answers within minutes; ${out}`, sig: `blindnone:${note.id}` });
+      else if (!result.pass) flagged.push({ kind: "blind_failed", excerpt: `${note.id} --set ${set}: ${result.passed} of ${result.of} asks pass${none ? `, and ${noneWords}` : ""}; replies in ${out}`, sig: `blind:${note.id}` });
+      else if (none) flagged.push({ kind: "blind_unmeasured", excerpt: `${note.id} --set ${set}: ${result.passed} of ${result.of} asks pass, and ${noneWords}; ${out}`, sig: `blindnone:${note.id}` });
     }
   }
   const outAsks = (out: string): AskLine[] | undefined => {
@@ -373,7 +382,7 @@ if (isMain(import.meta.url)) {
     metrics.blind_checks_cleared = [...new Map(blindRows.map(row => [row.set, row.cleared ?? 0])).values()].reduce((sum, n) => sum + n, 0);
   }
   const notes = (n: number): string => `${n} note${n === 1 ? "" : "s"}`;
-  const leftWords = [blind.unmeasured ? `the sets of ${notes(blind.unmeasured)} got no model answer in time` : "", blind.errored ? `the runner broke for ${notes(blind.errored)}` : ""].filter(Boolean).join(" and ");
+  const leftWords = [blind.unmeasured ? `the sets of ${notes(blind.unmeasured)} got no answer in time from the test agent or the reader` : "", blind.errored ? `the runner broke for ${notes(blind.errored)}` : ""].filter(Boolean).join(" and ");
   const blindWords = blind.measured || !left
     ? `${blind.passed} of ${blind.measured} blind runs pass${left ? `, and ${leftWords}, which ${left === 1 ? "is" : "are"} not measured` : ""}`
     : `blind follow not measured, since ${leftWords}` +

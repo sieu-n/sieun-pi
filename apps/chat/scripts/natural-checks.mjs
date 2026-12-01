@@ -98,7 +98,8 @@ export function parsePlaces(reply, lineCount) {
  * first had already started setting it up, and it skipped the per-host agent cap.", a line with no word of `CAUSE`, and failed "it says
  * why" and the order. A reader that throws or returns no three line numbers changes nothing: the word result stands and `graded.by` is
  * "none" with what went wrong, so a miss the reader never read is told from a miss it confirmed.
- * `graded` is `{by: "words"}`, `{by: "model", checks, lines}` or `{by: "none", checks, why}`, where `checks` names what the words missed.
+ * `graded` is `{by: "words"}`, `{by: "model", checks, lines}` or `{by: "none", checks, why}`, where `checks` names what the words missed;
+ * `unread: true` marks a "none" whose call failed or timed out, which `unreadChecks` and `askVerdict` leave unmeasured.
  */
 export async function gradeQuestions(text, judge, ask) {
   const lines = answerLines(text);
@@ -110,7 +111,7 @@ export async function gradeQuestions(text, judge, ask) {
   try {
     reply = await judge({ system: QUESTIONS_SYSTEM, prompt: questionsPrompt(text, ask) });
   } catch (error) {
-    return { checks, graded: { by: "none", checks: missed, why: `the reader gave no answer: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) } };
+    return { checks, graded: { by: "none", checks: missed, unread: true, why: `the reader gave no answer: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) } };
   }
   const read = parsePlaces(String(reply ?? ""), lines.length);
   if (!read) return { checks, graded: { by: "none", checks: missed, why: `the reader's reply held no three line numbers: ${String(reply ?? "").trim().slice(0, 200) || "(empty)"}` } };
@@ -327,7 +328,8 @@ export function modelReader(server, waitMs = READER_WAIT_MS) {
  * `READ_RULES` goes to one model call (`read`, which takes `{system, prompt, model}` and returns the model's text), and the fail stands
  * unless the reader's last line says the reply follows the rule. A reader that throws, or whose last line gives no verdict, changes
  * nothing, so a real miss still fails and a fail the reader never read is told from one it confirmed. Every other check is the code's.
- * `read` is one entry per check the reader was asked: `{check, by: "model", verdict, says}` or `{check, by: "none", why}`.
+ * `read` is one entry per check the reader was asked: `{check, by: "model", verdict, says}` or `{check, by: "none", why}`, the second
+ * with `unread: true` when the call failed or timed out rather than answered with no verdict.
  */
 export async function confirmFails(checks, { ask, posts }, read) {
   const asked = new Map();
@@ -337,7 +339,7 @@ export async function confirmFails(checks, { ask, posts }, read) {
     try {
       reply = await read({ system: READER_SYSTEM, prompt: readerPrompt(name, ask, posts), model: READER_MODEL });
     } catch (error) {
-      asked.set(name, { check: name, by: "none", why: `the reader gave no answer: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) });
+      asked.set(name, { check: name, by: "none", unread: true, why: `the reader gave no answer: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) });
       continue;
     }
     const verdict = readVerdict(reply);
@@ -345,4 +347,19 @@ export async function confirmFails(checks, { ask, posts }, read) {
     asked.set(name, verdict ? { check: name, by: "model", verdict, says } : { check: name, by: "none", why: `the reader's last line gave no verdict: ${says || "(empty)"}` });
   }
   return { checks: checks.map(([name, ok]) => [name, ok || asked.get(name)?.verdict === "follows"]), read: [...asked.values()] };
+}
+/**
+ * The checks of one ask line whose reader call failed or timed out (`unread: true` in `graded` or `read`), so no one read them. From
+ * 18:20Z to 18:37Z on 12-01, while 40 to 58 turns waited for a pool account, POST /api/model/complete answered 500 "no reply within
+ * 120 s" on 3 of 3 calls, and each stored a FAIL on a reply that `blind-regrade.mjs --read` later graded as following the rule.
+ */
+export const unreadChecks = ({ graded, read } = {}) => new Set([...(graded?.unread ? graded.checks ?? [] : []), ...(read ?? []).filter(item => item.unread).map(item => item.check)]);
+/**
+ * One ask's result from its `[name, ok]` checks: "fail" when a check fails that the reader read or never needed, "unmeasured" when every
+ * failed check is one the reader could not read (`unreadChecks`), which counts as neither pass nor fail, and "pass" otherwise.
+ */
+export function askVerdict(checks, unread = new Set()) {
+  const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+  if (!failed.length) return "pass";
+  return failed.every(name => unread.has(name)) ? "unmeasured" : "fail";
 }

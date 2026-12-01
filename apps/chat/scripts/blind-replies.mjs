@@ -23,6 +23,9 @@
  * The checks are blind-checks.mjs `checks`. A check that reads wording by a word list (natural-checks.mjs `READ_RULES`) can fail a right
  * reply, so each such fail goes to `confirmFails`: one model call reads the reply against the rule and the owner's words, and the fail
  * counts only when the reader says the reply breaks the rule. The ask's line then holds `read`, one entry per check the reader was asked.
+ * A check whose reader call failed or timed out is read by no one, so it counts as neither pass nor fail. An ask whose only fails are such
+ * checks is graded once more after the set's last ask, and if the reader fails again its line says `unmeasured: true` with the checks in
+ * `unread`, and the summary's `unread` counts those asks, which `passed` and `of` leave out.
  *
  * Waits: an ask waits up to 20 min for its first answer, since of 45 owner posts in channel threads by 11-20 the agent's first post came
  * at p50 36 s and p90 1,082 s, the slow ones after a hand-over to the work thread. After a post it waits 60 s with no new post before it
@@ -39,7 +42,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { checks, HANDED } from "./blind-checks.mjs";
-import { confirmFails, gradeQuestions, modelReader } from "./natural-checks.mjs";
+import { askVerdict, confirmFails, gradeQuestions, modelReader, unreadChecks } from "./natural-checks.mjs";
 
 const { values } = parseArgs({ options: { asks: { type: "string" }, set: { type: "string" }, cwd: { type: "string" }, host: { type: "string" }, out: { type: "string" }, server: { type: "string" }, "no-reaction": { type: "boolean" },
   "first-ms": { type: "string" }, "quiet-ms": { type: "string" }, "poll-ms": { type: "string" }, "read-ms": { type: "string" } } });
@@ -151,9 +154,9 @@ async function call(method, path, body) {
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 /**
- * The reader of `gradeQuestions` and `confirmFails`: one model call on the chat server's account pool, sent once, on Haiku unless the
- * caller names a model. It throws on any failure, a call with no answer in time included, and the caller then keeps the word result, so
- * a retry through `call` would only hold the run. `--read-ms` shortens its wait for test/server/owner-style.test.ts.
+ * The reader of `gradeQuestions` and `confirmFails`: one model call on the chat server's account pool, on Haiku unless the caller names
+ * a model. It throws on any failure, a call with no answer in time included, and that check is then not measured until the one retry
+ * after the set's last ask. `--read-ms` shortens its wait for test/server/owner-style.test.ts.
  */
 const judge = modelReader(server, values["read-ms"] ? Number(values["read-ms"]) : undefined);
 
@@ -170,6 +173,26 @@ const results = [];
 let group = [];
 /** Set once an ask got no post and no reaction within its first wait; a later ask would wait behind the same turn, so it is not sent. */
 let starved = false;
+/** The asks whose reader call failed on a check that decides them, graded once more after the set's last ask. */
+const retry = [];
+/**
+ * One ask's line from its posts. A check whose reader call failed or timed out (natural-checks.mjs `unreadChecks`) counts as neither
+ * pass nor fail: when only such checks fail, the line says `unmeasured: true` and names them in `unread`, and the summary leaves it out
+ * of `passed` and `of`.
+ */
+async function grade({ ask, text, ids, posts, versions, size, first, firstPost, unanswered, dm, seconds }) {
+  // The answer is the last post, since a first reply that says what he wants may stand above it (c224).
+  const questions = ask.expect === "questions" ? await gradeQuestions(posts.at(-1)?.text ?? "", judge, ask.text) : undefined;
+  const byCode = checks(ask, posts, size, versions, { sign: first, post: firstPost }, questions?.checks);
+  // A word list's fail counts only once the reader has read the reply against the rule; the line's `read` says what it was asked and said.
+  const { checks: result, read } = await confirmFails(byCode, { ask: text, posts: posts.map(p => versions.get(p.id) ?? [p.text]) }, judge);
+  const unread = unreadChecks({ graded: questions?.graded, read });
+  const verdict = askVerdict(result, unread);
+  const missed = result.filter(([name, ok]) => !ok && unread.has(name)).map(([name]) => name);
+  const line = { ask: text, askIds: [...ids], room: dm ? agent.room : room.id, expect: ask.expect, seconds, ...(first === undefined ? {} : { first }), ...(firstPost === undefined ? {} : { firstPost }), replies: posts.map(p => p.text), versions: posts.map(p => versions.get(p.id) ?? [p.text]), checks: Object.fromEntries(result), ...(questions ? { graded: questions.graded } : {}), ...(read.length ? { read } : {}), ...(missed.length ? { unread: missed } : {}), pass: !unanswered && verdict === "pass", ...(unanswered ? { unanswered: true } : !unanswered && verdict === "unmeasured" ? { unmeasured: true } : {}) };
+  console.log(`\n${unanswered || line.unmeasured ? "NOT MEASURED" : line.pass ? "PASS" : "FAIL"} ${text}\n${posts.map(p => `  > ${p.text.replace(/\n/g, "\n    ")}`).join("\n") || "  (no post)"}\n  ${unanswered ? `no post and no reaction within ${line.seconds} s` : result.filter(([, ok]) => !ok).map(([name]) => `${unread.has(name) ? "not read" : "failed"}: ${name}`).join(", ")}${questions && questions.graded.by !== "words" ? `\n  graded: ${JSON.stringify(questions.graded)}` : ""}${read.length ? `\n  read: ${JSON.stringify(read)}` : ""}`);
+  return line;
+}
 const write = line => {
   results.push(line);
   if (values.out) appendFileSync(values.out, `${JSON.stringify({ agent: agent.id, set: values.set ?? "default", ...line })}\n`);
@@ -225,24 +248,22 @@ for (const [index, ask] of asks.entries()) {
     // A natural ask is a research task, and both after runs at 20:39Z on 11-21 still worked on it at 44 min.
     if (Date.now() - started > (ask.expect === "natural" || HANDED.has(ask.expect) ? 3 * FIRST_MS : edited ? 2 * FIRST_MS : FIRST_MS)) break;
   }
-  const text = group.map(g => g.text).join(" / ");
-  // The answer is the last post, since a first reply that says what he wants may stand above it (c224).
-  const questions = ask.expect === "questions" ? await gradeQuestions(posts.at(-1)?.text ?? "", judge, ask.text) : undefined;
   // An ask that wants a reply and got no post and no reaction is not measured; a thanks that got neither is a pass, as before.
   const unanswered = first === undefined && ask.expect !== "reaction";
   if (unanswered) starved = true;
-  const byCode = checks(ask, posts, group.length, versions, { sign: first, post: firstPost }, questions?.checks);
-  // A word list's fail counts only once the reader has read the reply against the rule; the line's `read` says what it was asked and said.
-  const { checks: result, read } = await confirmFails(byCode, { ask: text, posts: posts.map(p => versions.get(p.id) ?? [p.text]) }, judge);
-  const line = { ask: text, askIds: [...ids], room: dm ? agent.room : room.id, expect: ask.expect, seconds: Math.round((Date.now() - started) / 1000), ...(first === undefined ? {} : { first }), ...(firstPost === undefined ? {} : { firstPost }), replies: posts.map(p => p.text), versions: posts.map(p => versions.get(p.id) ?? [p.text]), checks: Object.fromEntries(result), ...(questions ? { graded: questions.graded } : {}), ...(read.length ? { read } : {}), pass: !unanswered && result.every(([, ok]) => ok), ...(unanswered ? { unanswered: true } : {}) };
-  console.log(`\n${unanswered ? "NOT MEASURED" : line.pass ? "PASS" : "FAIL"} ${text}\n${posts.map(p => `  > ${p.text.replace(/\n/g, "\n    ")}`).join("\n") || "  (no post)"}\n  ${unanswered ? `no post and no reaction within ${line.seconds} s` : result.filter(([, ok]) => !ok).map(([name]) => `failed: ${name}`).join(", ")}${questions && questions.graded.by !== "words" ? `\n  graded: ${JSON.stringify(questions.graded)}` : ""}${read.length ? `\n  read: ${JSON.stringify(read)}` : ""}`);
-  write(line);
+  const asked = { ask, text: group.map(g => g.text).join(" / "), ids, posts, versions, size: group.length, first, firstPost, unanswered, dm, seconds: Math.round((Date.now() - started) / 1000) };
+  const line = await grade(asked);
+  // A line whose only fails are checks the reader could not read waits for one more reader call after the set's last ask.
+  if (line.unmeasured) retry.push(asked);
+  else write(line);
   group = [];
 }
-const answered = results.filter(r => !r.unanswered);
-const summary = { room: room.id, root, agent: agent.id, passed: answered.filter(r => r.pass).length, of: answered.length, unmeasured: results.length - answered.length, pass: answered.length > 0 && answered.every(r => r.pass) };
+for (const asked of retry) write({ ...(await grade(asked)), retried: true });
+const answered = results.filter(r => !r.unanswered && !r.unmeasured);
+const unread = results.filter(r => r.unmeasured).length;
+const summary = { room: room.id, root, agent: agent.id, passed: answered.filter(r => r.pass).length, of: answered.length, unmeasured: results.filter(r => r.unanswered).length, ...(unread ? { unread } : {}), pass: answered.length > 0 && answered.every(r => r.pass) };
 if (values.out) appendFileSync(values.out, `${JSON.stringify(summary)}\n`);
-console.log(`\n${!summary.of ? "NOT MEASURED" : summary.pass ? "PASS" : "FAIL"} ${summary.passed}/${summary.of}${summary.unmeasured ? `, ${summary.unmeasured} not measured` : ""}, thread ${server}/#/c/${room.id}?thread=${root}`);
+console.log(`\n${!summary.of ? "NOT MEASURED" : summary.pass ? "PASS" : "FAIL"} ${summary.passed}/${summary.of}${summary.unmeasured ? `, ${summary.unmeasured} not measured` : ""}${unread ? `, ${unread} with a check the reader could not read` : ""}, thread ${server}/#/c/${room.id}?thread=${root}`);
 // Archiving the test agent removes its folder from the wiki's agents/ tree; the room stays for reading the thread link above.
 await call("PATCH", `/api/c/${agent.thread}`, { archived: true }).catch(e => console.error(`archive agent: ${e}`));
 process.exit(!summary.of ? 2 : summary.pass ? 0 : 1);

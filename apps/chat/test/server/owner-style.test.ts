@@ -88,8 +88,8 @@ test("a blind ask with no reply in its wait is not measured, and an answered ask
   const old: AskLine = { ask: "d", expect: "list", replies: [], pass: false };
   const thanks: AskLine = { ask: "ok thanks", expect: "reaction", replies: [], pass: true };
   assert.deepEqual([good, bad, waited, old, thanks].map(unansweredAsk), [false, false, true, true, false]);
-  assert.deepEqual(askCount([good, bad, waited, old, thanks]), { of: 3, passed: 2, unmeasured: 2 });
-  assert.deepEqual(askCount([waited, old]), { of: 0, passed: 0, unmeasured: 2 });
+  assert.deepEqual(askCount([good, bad, waited, old, thanks]), { of: 3, passed: 2, unmeasured: 2, unread: 0 });
+  assert.deepEqual(askCount([waited, old]), { of: 0, passed: 0, unmeasured: 2, unread: 0 });
   assert.deepEqual(askLines(`${JSON.stringify(good)}\n${JSON.stringify(waited)}\n${JSON.stringify({ room: "ch_1", passed: 1, of: 1, unmeasured: 1, pass: true })}\n`), [good, waited]);
 });
 
@@ -100,7 +100,7 @@ test("a word-list fail the reader passed counts as no miss and is quoted for a p
   const kept: AskLine = { ask: "how well do the tests cover it?", expect: "lookup", replies: ["Other findings:\n- a"], pass: false, read: [{ check: "no heading, bold or label opener", by: "model", verdict: "breaks", says: "breaks: Other findings:" }] };
   const unread: AskLine = { ask: "c", expect: "natural", replies: ["x"], pass: false, read: [{ check: "every question comes with the agent's pick", by: "none" }] };
   assert.deepEqual(clearedChecks([read, kept, unread, { ask: "d", expect: "line", replies: ["v26."], pass: true }]), ['"the first version opens with a natural sentence" on "before i ship, can you check: is local main in syn": follows']);
-  assert.deepEqual(askCount([read, kept, unread]), { of: 3, passed: 1, unmeasured: 0 });
+  assert.deepEqual(askCount([read, kept, unread]), { of: 3, passed: 1, unmeasured: 0, unread: 0 });
 });
 
 test("blind follow is over the notes whose set got an answer, and two notes on one set count its unanswered asks once", () => {
@@ -194,7 +194,7 @@ test("blind-replies.mjs marks an ask with no post and no reaction unanswered, se
   const text = readFileSync(out, "utf8");
   const lines = askLines(text);
   assert.deepEqual(lines.map(line => [line.expect, line.unanswered, line.pass]), [["list", true, false], ["line", true, false]]);
-  assert.deepEqual(askCount(lines), { of: 0, passed: 0, unmeasured: 2 });
+  assert.deepEqual(askCount(lines), { of: 0, passed: 0, unmeasured: 2, unread: 0 });
   const summary = JSON.parse(text.trim().split("\n").at(-1)!) as Record<string, unknown>;
   assert.deepEqual({ passed: summary.passed, of: summary.of, unmeasured: summary.unmeasured, pass: summary.pass }, { passed: 0, of: 0, unmeasured: 2, pass: false });
 });
@@ -231,13 +231,13 @@ test("blind-replies.mjs sends a word list's fail to the reader, passes the ask t
     ["list", true, true, [{ check: label, by: "model", verdict: "follows", says: "follows" }]],
     ["line", false, false, [{ check: label, by: "model", verdict: "breaks", says: "breaks: Status:" }]],
   ]);
-  assert.deepEqual(askCount(lines), { of: 2, passed: 1, unmeasured: 0 });
+  assert.deepEqual(askCount(lines), { of: 2, passed: 1, unmeasured: 0, unread: 0 });
   assert.deepEqual(clearedChecks(lines), [`"${label}" on "can you check where this repo stands before i ship": follows`]);
   assert.deepEqual(reads.map(read => read.model), ["anthropic/claude-opus-5-5", "anthropic/claude-opus-5-5"]);
   assert.match(reads[1]!.prompt, /^The rule:\nThe reply has no heading[\s\S]*\n\nThe owner's ask:\nwhich node version does this box run\?\n\nThe reply:\nStatus: v26\.8\.1 runs here\.$/);
 });
 
-test("blind-replies.mjs ends a reader call that never answers at its own limit, and the word list's fail stands", async () => {
+test("blind-replies.mjs ends a reader call that never answers at its own limit, retries it once after the set, and leaves the check unmeasured", async () => {
   const sends: string[] = [];
   let reads = 0;
   const server = createServer((request, response) => {
@@ -262,12 +262,51 @@ test("blind-replies.mjs ends a reader call that never answers at its own limit, 
   const script = resolve(fileURLToPath(import.meta.url), "../../../scripts/blind-replies.mjs");
   const child = spawn(process.execPath, [script, "--asks", join(dir, "hung-asks.json"), "--out", out, "--server", `http://127.0.0.1:${(server.address() as AddressInfo).port}`, "--first-ms", "2000", "--quiet-ms", "200", "--poll-ms", "50", "--read-ms", "150"], { stdio: "ignore" });
   const code = await new Promise<number | null>(done => child.on("close", done));
-  assert.equal(code, 1);
-  assert.equal(reads, 1);
+  assert.equal(code, 2, "no ask is measured, so the run exits as one with no answer");
+  assert.equal(reads, 2, "the reader is asked once in the set and once after it");
   const label = "no heading, bold or label opener";
-  const lines = askLines(readFileSync(out, "utf8")) as (AskLine & { checks: Record<string, boolean> })[];
-  assert.deepEqual(lines.map(line => [line.pass, line.checks[label], line.read]), [[false, false, [{ check: label, by: "none", why: "the reader gave no answer: POST /api/model/complete: no answer within 0.3 s" }]]]);
+  const text = readFileSync(out, "utf8");
+  const lines = askLines(text) as (AskLine & { checks: Record<string, boolean>; retried?: boolean })[];
+  assert.deepEqual(lines.map(line => [line.pass, line.unmeasured, line.unread, line.retried, line.read]), [[false, true, [label], true, [{ check: label, by: "none", unread: true, why: "the reader gave no answer: POST /api/model/complete: no answer within 0.3 s" }]]]);
+  assert.deepEqual(askCount(lines), { of: 0, passed: 0, unmeasured: 0, unread: 1 });
+  const summary = JSON.parse(text.trim().split("\n").at(-1)!) as Record<string, unknown>;
+  assert.deepEqual({ passed: summary.passed, of: summary.of, unread: summary.unread, pass: summary.pass }, { passed: 0, of: 0, unread: 1, pass: false });
+  assert.deepEqual(blindCount([{ note: "plain-words", set: "x", out, ...askCount(lines) }]), { measured: 0, passed: 0, unmeasured: 1, errored: 0, asksUnmeasured: 1 });
   assert.deepEqual(clearedChecks(lines), []);
+});
+
+test("blind-replies.mjs grades an ask whose reader timed out in the set by the reader's answer on the retry", async () => {
+  const sends: string[] = [];
+  let reads = 0;
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", chunk => { body += String(chunk); });
+    request.on("end", () => {
+      const path = `${request.method} ${request.url}`;
+      // The first reader call answers as the route does when no account frees up in time; the retry answers.
+      if (path === "POST /api/model/complete" && ++reads === 1) return void response.writeHead(500, { "content-type": "application/json" }).end(JSON.stringify({ error: "no reply within 120 s" }));
+      const answer = path === "POST /api/agents" ? { id: "ag_blind", room: "dm_blind" }
+        : path === "POST /api/rooms" ? { id: "ch_blind" }
+        : path === "POST /api/c/ch_blind/send" ? (sends.push(String(JSON.parse(body).text)), { item: { id: `p${sends.length}`, seq: sends.length } })
+        : path === "GET /api/c/ch_blind/replies/p1" ? { root: { id: "p1", reactions: [] }, items: sends.map((_, index) => ({ id: `a${index + 1}`, author: { id: "ag_blind" }, answers: `p${index + 1}`, text: "Status: v26.8.1 runs here.", reactions: [] })) }
+        : path === "POST /api/model/complete" ? { text: "breaks: Status:" }
+        : undefined;
+      response.writeHead(answer ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(answer ?? { error: path }));
+    });
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  after(() => { server.closeAllConnections(); server.close(); });
+  const out = join(dir, "retried.jsonl");
+  writeFileSync(join(dir, "retried-asks.json"), JSON.stringify([{ text: "which node version does this box run?", expect: "line" }]));
+  const script = resolve(fileURLToPath(import.meta.url), "../../../scripts/blind-replies.mjs");
+  const child = spawn(process.execPath, [script, "--asks", join(dir, "retried-asks.json"), "--out", out, "--server", `http://127.0.0.1:${(server.address() as AddressInfo).port}`, "--first-ms", "2000", "--quiet-ms", "200", "--poll-ms", "50"], { stdio: "ignore" });
+  const code = await new Promise<number | null>(done => child.on("close", done));
+  assert.equal(code, 1);
+  assert.equal(reads, 2);
+  const label = "no heading, bold or label opener";
+  const lines = askLines(readFileSync(out, "utf8")) as (AskLine & { checks: Record<string, boolean>; retried?: boolean })[];
+  assert.deepEqual(lines.map(line => [line.pass, line.unmeasured, line.retried, line.read]), [[false, undefined, true, [{ check: label, by: "model", verdict: "breaks", says: "breaks: Status:" }]]]);
+  assert.deepEqual(askCount(lines), { of: 1, passed: 0, unmeasured: 0, unread: 0 });
 });
 
 test("his p75 notes run blind-reactions.mjs every day, and each of its rooms is one ask line", () => {
@@ -281,7 +320,7 @@ test("his p75 notes run blind-reactions.mjs every day, and each of its rooms is 
   assert.equal(blindDueAt({ ...note, blind: { none: "no set" } }, now), false);
   const room = (kind: string, pass: boolean, unanswered: boolean) => JSON.stringify({ ask: `${kind}: a task, a question while it runs, then ok thanks`, unanswered, room: kind, kind, pass, checks: {} });
   const text = [room("channel", true, false), room("dm", false, true), JSON.stringify({ agent: "ag_x", rooms: [], pass: false })].join("\n");
-  assert.deepEqual(askCount(askLines(text)), { of: 1, passed: 1, unmeasured: 1 });
+  assert.deepEqual(askCount(askLines(text)), { of: 1, passed: 1, unmeasured: 1, unread: 0 });
 });
 
 test("the helper writes n, the listed notes plus the unsorted candidates it checked", async () => {

@@ -11,7 +11,8 @@
  * model is called. Run it over the stored replies before a check or a cap changes: from 11-20 to 11-29 a check failed a right reply in
  * 17 of 49 stored failed asks, 8 of them by a count in the wrong unit (list markers counted as words, 35 words a line for his 35 words a
  * sentence), and d4 read red for it on 5 days (~/work/agent-duties/returns-261129/owner-style.md). The timing check is left out for a
- * line stored before blind-replies.mjs wrote `firstPost`. A --out line of blind-follow-up.mjs is graded by blind-follow-up-checks.mjs, and its
+ * line stored before blind-replies.mjs wrote `firstPost`. A check whose reader call failed or timed out counts as neither pass nor fail, as in
+ * a live run, and the last line's `storedReaderFails` counts the stored fails that had such a check. A --out line of blind-follow-up.mjs is graded by blind-follow-up-checks.mjs, and its
  * JSON line names each check that `flipped` from its stored value.
  *
  * The second form reads labelled pairs of one reply and one failed word-list check (test/server/style-gold-261129.json) `--times` times
@@ -24,7 +25,7 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { checks } from "./blind-checks.mjs";
 import { grade } from "./blind-follow-up-checks.mjs";
-import { confirmFails, gradeQuestions, modelReader, READER_MODEL, READER_SYSTEM, readerPrompt, readVerdict } from "./natural-checks.mjs";
+import { askVerdict, confirmFails, gradeQuestions, modelReader, READER_MODEL, READER_SYSTEM, readerPrompt, readVerdict, unreadChecks } from "./natural-checks.mjs";
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { read: { type: "boolean" }, gold: { type: "string" }, times: { type: "string" }, model: { type: "string" }, server: { type: "string" } } });
 const server = values.server ?? "http://127.0.0.1:5184";
@@ -52,11 +53,25 @@ async function regrade(line, read) {
   const byCode = checks({ expect: line.expect }, posts, line.askIds?.length || 1, versions, { sign: line.first, post: line.firstPost }, questions?.checks)
     .filter(([name]) => line.firstPost !== undefined || !name.startsWith("a first post within"));
   const confirmed = read ? await confirmFails(byCode, { ask: line.ask, posts: [...versions.values()] }, read) : { checks: byCode, read: [] };
+  const unread = read ? unreadChecks({ graded: questions?.graded, read: confirmed.read }) : new Set();
+  const verdict = askVerdict(confirmed.checks, unread);
   return {
-    ask: line.ask.slice(0, 80), expect: line.expect, stored: !!line.pass, now: confirmed.checks.every(([, ok]) => ok),
+    ask: line.ask.slice(0, 80), expect: line.expect, stored: !!line.pass, now: verdict === "pass", ...(verdict === "unmeasured" ? { unmeasured: true } : {}),
+    ...(!line.pass && storedUnread(line).length ? { storedUnread: storedUnread(line) } : {}),
     failed: [...new Set(confirmed.checks.filter(([, ok]) => !ok).map(([name]) => name))],
     ...(confirmed.read.length ? { read: confirmed.read } : {}), ...(questions && questions.graded.by !== "words" ? { graded: questions.graded } : {}),
   };
+}
+
+/**
+ * The failed checks of a stored line whose reader call gave no answer, as lines from before `unread: true` store it: a `graded` or
+ * `read` entry by "none" whose why starts "the reader gave no answer". From 18:20Z to 18:37Z on 12-01 three such calls ended in 500
+ * "no reply within 120 s", and each stored a FAIL.
+ */
+function storedUnread(line) {
+  const none = item => item?.by === "none" && (item.unread || /^the reader gave no answer/.test(item.why ?? ""));
+  const names = [...(none(line.graded) ? line.graded.checks ?? [] : []), ...(line.read ?? []).filter(none).map(item => item.check)];
+  return [...new Set(names.filter(name => line.checks?.[name] === false))];
 }
 
 if (values.gold) {
@@ -74,7 +89,9 @@ if (values.gold) {
   for (let at = 0; at < pairs.length; at += 2) await Promise.all(pairs.slice(at, at + 2).map(readPair));
   console.log(JSON.stringify({ model, pairs: pairs.length, times, ...count }));
 } else {
-  const total = { asks: 0, followUps: 0, stored: 0, now: 0, changed: 0 };
+  // storedReaderFails counts stored fails with a failed check whose reader call gave no answer, and storedReaderOnly those whose only
+  // failed checks were such; unmeasured counts asks whose only fails today are checks the reader could not read.
+  const total = { asks: 0, followUps: 0, stored: 0, now: 0, changed: 0, unmeasured: 0, storedReaderFails: 0, storedReaderOnly: 0 };
   for (const file of positionals) {
     for (const text of readFileSync(file, "utf8").split("\n").filter(row => row.trim())) {
       const result = await regrade(JSON.parse(text), values.read ? judge : undefined);
@@ -83,6 +100,12 @@ if (values.gold) {
       total.stored += Number(result.stored);
       total.now += Number(result.now);
       total.changed += Number(result.stored !== result.now);
+      total.unmeasured += Number(!!result.unmeasured);
+      if (result.storedUnread) {
+        total.storedReaderFails++;
+        const line = JSON.parse(text);
+        total.storedReaderOnly += Number(Object.entries(line.checks ?? {}).every(([name, ok]) => ok !== false || result.storedUnread.includes(name)));
+      }
       console.log(JSON.stringify({ file, ...result }));
     }
   }
