@@ -12,8 +12,10 @@ import { createServer } from "node:http";
 import { grafanaOtel, type Otel, type Row, type Sample } from "../src/usage/otel.ts";
 
 const duty = JSON.parse(readFileSync(new URL("../scripts/duties/skills-and-tools.duty.json", import.meta.url), "utf8")) as { metrics: DutyMetric[] };
-const targets = Object.fromEntries(Object.keys(WINDOWS).map(key => [key, duty.metrics.find(metric => metric.key === key)!.target])) as Record<CacheMetric, number>;
+// The 1 h share is a d5 reading since 12-02; these window cases still give it its old 90% target, since measureCache flags any share with one.
+const targets = { cache_read_ratio_1h: 90, cache_read_ratio_24h: duty.metrics.find(metric => metric.key === "cache_read_ratio_24h")!.target } satisfies Record<CacheMetric, number>;
 const keys = Object.keys(WINDOWS) as CacheMetric[];
+const judged = keys.filter(key => duty.metrics.some(metric => metric.key === key));
 const tools = { metrics: { checks_failed: 0, owner_fixes: 0 }, flagged: [] };
 
 /** The span a minute query of cache-ratio.ts asks: its first minute's end (`start`) and its last (`end`). */
@@ -49,7 +51,7 @@ test("a window with no Prime series while the box still reports is a miss with t
   }
   const verdict = judge(duty.metrics, withHarness(tools, { metrics: { skills_to_prune: 0, ...cache.metrics }, flagged: cache.flagged }));
   assert.equal(verdict.verdict, "missed");
-  for (const key of keys) assert.equal(verdict.metrics[key]!.met, false);
+  for (const key of judged) assert.equal(verdict.metrics[key]!.met, false);
 });
 
 test("a window with fewer than MIN_CALLS calls is a miss even when its share is high", async () => {
@@ -78,7 +80,7 @@ test("an otel 502 leaves both shares unmeasured, with the reason, and never 0", 
   const verdict = judge(duty.metrics, withHarness(tools, { metrics: { skills_to_prune: 0, ...cache.metrics }, flagged: cache.flagged }));
   assert.equal(verdict.verdict, "error", "an unmeasured metric never counts as met");
   for (const key of keys) assert.equal(verdict.metrics[key], undefined);
-  assert.match(verdict.summary, /not measured: the precheck gave no value for cache_read_ratio_1h, cache_read_ratio_24h \(cache_read_ratio_1h not measured: otel did not answer/);
+  assert.match(verdict.summary, /not measured: the precheck gave no value for cache_break_share_24h, cache_read_ratio_24h \(cache_read_ratio_1h not measured: otel did not answer/);
 });
 
 // On 10-29 at 03:25Z the staging Prometheus timed out on connect, and asking each window again took the d10 precheck to 559 s.

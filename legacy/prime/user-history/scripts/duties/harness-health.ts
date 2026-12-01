@@ -12,6 +12,8 @@ import { readAppended } from "./read-appended.ts";
 import { firstFixLanded, fixRepos, gitCommitTime, harnessDirs, readHarnessFixes, sideLabel, splitLastEvents, splitMetrics, splitRepeats, type HarnessFixes } from "./repeat-split.ts";
 import { grafanaOtel } from "../../src/usage/otel.ts";
 import { measureCache, otelFailure, WINDOWS, type CacheMetric } from "./cache-ratio.ts";
+import { measureBreaks } from "./cache-breaks.ts";
+import { grafanaStore } from "../../src/usage/store.ts";
 import { SMOKE_SESSION, smokeSkills, type SmokeEnv } from "./skill-smoke.ts";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { wikiContentDir } from "../../src/chat-wiki.ts";
@@ -57,8 +59,8 @@ export interface View { path: string; ts: string }
 export interface SkillSmoke { skill: string; pass: boolean; detail?: string }
 export interface HarnessDeps {
   roots: readonly SkillRoot[]; views: (since: string) => Promise<View[]>; dataDir: string; now: number;
-  /** The cache read shares from prod otel (`measureCache`) against the duty's targets. */
-  cache: () => Promise<{ metrics: Partial<Record<CacheMetric, number>>; flagged: FlaggedSlice[] }>;
+  /** The cache read shares from prod otel (`measureCache`) and the break writes' share (`measureBreaks`) against the duty's targets. */
+  cache: () => Promise<{ metrics: Record<string, number>; flagged: FlaggedSlice[] }>;
   /** A chat's owner words and `/refine` commands, for the repeats the owner gave (`repeatsBetween`). */
   history: (chat: string) => Promise<ChatHistory>;
   /** When a commit a correction's ref names landed (`splitRepeats`), undefined for one no repo knows. */
@@ -444,9 +446,15 @@ async function main(): Promise<void> {
   const dataDir = process.env.HARNESS_DATA_DIR || join(homedir(), ".prime/agent/browser-chat");
   // The cache targets live in the Skills and tools duty since Skills and harness merged into it on 10-16.
   const duty = JSON.parse(await readFile(join(import.meta.dirname, "skills-and-tools.duty.json"), "utf8")) as { metrics: { key: string; target: number }[] };
-  const cacheTargets = Object.fromEntries(Object.keys(WINDOWS).map(key => [key, duty.metrics.find(metric => metric.key === key)!.target])) as Record<CacheMetric, number>;
+  // A share the duty lists as a reading, not a metric, has no target (the 1 h share since 12-02).
+  const cacheTargets: Partial<Record<CacheMetric, number>> = Object.fromEntries(duty.metrics.filter(metric => metric.key in WINDOWS).map(metric => [metric.key, metric.target]));
+  const breakTarget = duty.metrics.find(metric => metric.key === "cache_break_share_24h")!.target;
   const python = join(process.env.PRIME_AGENT_KERNEL_VENV || join(homedir(), ".prime/agent/kernel-venv"), "bin/python");
-  const cache = () => measureCache(grafanaOtel(join(dataDir, "grafana-alerts.json")), cacheTargets);
+  const grafana = join(dataDir, "grafana-alerts.json");
+  const cache = async () => {
+    const [shares, breaks] = await Promise.all([measureCache(grafanaOtel(grafana), cacheTargets), measureBreaks(grafanaStore(grafana), breakTarget)]);
+    return { metrics: { ...shares.metrics, ...breaks.metrics }, flagged: [...breaks.flagged, ...shares.flagged] };
+  };
   const macErrors: string[] = [];
   const mac = process.platform === "darwin" ? null : gatedMacReads({ session: macSessionLines, views: macWikiViews }, await macOffline(Date.now()));
   const history = chatHistories(join(homedir(), ".prime/agent/sessions"), mac && mac.session, macErrors);

@@ -127,7 +127,7 @@ export function describeLost(lost: readonly { at: number; why: Lost }[]): string
  * it answered HTTP 502, and both shares read 0, a red duty with a false cause. A window under MIN_CALLS that lost half its minutes or more (`lostMinutes`) has no value
  * and one `source_error` item naming the gap, because on 10-29 at 19:30Z the 1h share read 0 while no Claude account had been usable all hour.
  */
-export async function measureCache(otel: Otel, targets: Record<CacheMetric, number>, now = Date.now()): Promise<{ metrics: Partial<Record<CacheMetric, number>>; flagged: FlaggedSlice[] }> {
+export async function measureCache(otel: Otel, targets: Partial<Record<CacheMetric, number>>, now = Date.now()): Promise<{ metrics: Partial<Record<CacheMetric, number>>; flagged: FlaggedSlice[] }> {
   const end = Math.floor(now / MINUTE) * MINUTE;
   const metrics: Partial<Record<CacheMetric, number>> = {};
   const flagged: FlaggedSlice[] = [];
@@ -145,6 +145,9 @@ export async function measureCache(otel: Otel, targets: Record<CacheMetric, numb
       continue;
     }
     const window = windowShare(tokens, calls);
+    const target = targets[key];
+    // A share with no target is a reading: it prints when measured and flags nothing.
+    if (target === undefined) { if (window.calls >= MIN_CALLS) metrics[key] = window.share; continue; }
     const alsoFailed = window.failures ? ` (${window.failures} more ended in an error)` : "";
     if (window.calls < MIN_CALLS) {
       // A window that lost at least half its minutes to a gap is not measured, and a quiet window with otel and the pool up stays a miss.
@@ -161,8 +164,8 @@ export async function measureCache(otel: Otel, targets: Record<CacheMetric, numb
       continue;
     }
     metrics[key] = window.share;
-    if (window.share >= targets[key]) continue;
-    flagged.push(...window.writers.map(line => ({ kind: key, excerpt: `${window.share}% < ${targets[key]}% over ${window.calls} calls${alsoFailed}; top cache writer ${line}` })));
+    if (window.share >= target) continue;
+    flagged.push(...window.writers.map(line => ({ kind: key, excerpt: `${window.share}% < ${target}% over ${window.calls} calls${alsoFailed}; top cache writer ${line}` })));
   }
   return { metrics, flagged };
 }
