@@ -207,3 +207,36 @@ test("a package's new folder gets its row at the scan that first sees it, and a 
   assert.ok(db.view(IDLE).skills.some(s => s.id === "upstream:claude-plugin:vercel@official/botid"));
   assert.deepEqual(db.check().items.map(i => [i.kind, i.kind === "unowned" && i.path]), [["unowned", mine.path]]);
 });
+
+test("a skill only a linked worktree beside the clone keeps gets no bloated, missing-path or deep-section finding, and the clone's own skill does", t => {
+  const db = open(t);
+  const k = (root: string, over: Record<string, unknown> = {}) => ({
+    root, remote: "https://github.com/o/app", branch: "dev", tracked: true, dirty: 0, unpushed: 0, headAt: now, upstreamAt: now, fetchedAt: now, behind: 0,
+    linked: false, ownBehind: 0, ownUpstreamAt: now, ...over,
+  });
+  const long = (box: string, root: string, name: string, over: Record<string, unknown> = {}) => {
+    const path = `${root}/.claude/skills/${name}`;
+    return copy(box, path, name, body(`${name} at ${root}`), {
+      source: "repo:app", root: `${root}/.claude/skills`, checkout: k(root, over), skillMdBytes: 30_000, deadRefs: ["scripts/doctor.py"],
+      skillMd: `${path}/SKILL.md`, deepSections: { readChars: 6000, sections: [{ heading: "Rollback", offset: 9000 }] }, lastSha: "abc1234",
+    });
+  };
+  db.ingest({
+    generatedAt: now, usageCounted: false, usage: {},
+    boxes: [{ box: BOX, scannedAt: now, ok: true }, { box: "mac", scannedAt: now, ok: true }],
+    copies: [
+      long(BOX, `${HOME}/src/app`, "ours-today"),
+      long("mac", "/Users/y/src/app", "ours-today"),
+      long("mac", "/Users/y/src/app-demo", "april-only", { linked: true, mainRoot: "/Users/y/src/app", branch: "demo", headAt: "2026-04-21T00:00:00Z", ownBehind: null, ownUpstreamAt: null }),
+    ],
+  });
+  const view = db.view(IDLE);
+  const april = view.skills.find(s => s.id === "git:app/.claude/skills/april-only")!;
+  assert.equal(april.copies[0]!.checkout!.stale, false, "the worktree is a working copy, so the old-clone rule does not hide it");
+  assert.deepEqual(april.verdicts.map(v => v.rule).filter(rule => rule === "bloated" || rule === "broken"), []);
+  assert.deepEqual(rulesOf(db, "git:app/.claude/skills/ours-today").filter(r => /^(bloated|broken)/.test(r)).sort(), [
+    `bloated:${BOX}:${HOME}/src/app/.claude/skills/ours-today`, `broken:${BOX}:${HOME}/src/app/.claude/skills/ours-today`,
+  ]);
+  assert.deepEqual(db.check().items.map(i => [i.kind, i.kind === "deep-section" && i.name]), [["deep-section", "ours-today"]]);
+  assert.equal(view.counts.bloated, 1);
+});

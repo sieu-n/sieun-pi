@@ -506,7 +506,8 @@ export function goneSkills(skills: readonly SkillRecord[], copies: readonly Copy
  * The deep-section findings: each skill a git repo of ours holds whose source SKILL.md has `##` sections past the read length that its
  * first part never names. A fresh agent reads a long SKILL.md only through its first 6,000 to 9,000 characters (the measurements stand
  * beside READ_CHARS in scripts/skills-inventory.py), so a rule in such a section reaches nobody. A copy in a stale checkout is an old clone
- * no runtime loads. A file kept as its upstream ships it is listed apart, since c226 forbids editing it. A package's skill and a local
+ * no runtime loads, and one on a branch a linked worktree keeps is the owner's working copy (`onKeptBranch`). A file kept as its upstream
+ * ships it is listed apart, since c226 forbids editing it. A package's skill and a local
  * folder no repo holds are left out: nobody of us commits their text, and on 11-30 the one local hit was ~/.codex/skills/gitbutler on the
  * Mac, which a tool installed.
  */
@@ -515,7 +516,7 @@ export function deepSections(copies: readonly CopyFact[], roles: ReadonlyMap<str
   const out: ReturnType<typeof deepSections> = { ours: [], asShipped: [] };
   for (const c of copies) {
     const skill = byId.get(c.key);
-    if (!c.deepSections || !c.skillMd || c.stale || roles.get(copyId(c)) !== "source" || skill?.source.kind !== "git") continue;
+    if (!c.deepSections || !c.skillMd || c.stale || onKeptBranch(c) || roles.get(copyId(c)) !== "source" || skill?.source.kind !== "git") continue;
     const item: DeepSectionItem = {
       kind: "deep-section", copyId: copyId(c), skillId: skill.id, box: c.box, path: c.path, name: skill.name, owner: skill.owner, file: c.skillMd,
       readChars: c.deepSections.readChars, sections: c.deepSections.sections, commit: c.lastSha ?? null, fix: ["check"],
@@ -615,6 +616,16 @@ export function onItsBranch(c: CopyFact): boolean {
   return c.checkout?.tracked === true && !c.stale;
 }
 
+/**
+ * A folder git tracks in a linked worktree holds a branch its clone keeps beside itself. A skill whose source is such a folder left the
+ * repo's working branch and lives on in that branch alone, so a fix to its text is a commit to the owner's working copy, which is not
+ * ours to change. On 12-01 the Mac's auto-sns-demo worktree (branch demo, last commit in April) stopped reading as an old clone, and its
+ * skills then read 4 bloated and 6 with missing paths, with 13 deep-section items in `sw skills check`.
+ */
+export function onKeptBranch(c: CopyFact): boolean {
+  return c.checkout?.linked === true && c.checkout.tracked === true;
+}
+
 /** Where a thread kind lists a skill: everywhere (`repo` null), or only in threads whose folder is `repo`. */
 export type Listing = { kind: ThreadKind; repo: string | null };
 
@@ -663,7 +674,8 @@ export function verdicts(input: VerdictInput): Map<string, SkillVerdictRow[]> {
     }
     // A package's skill that names a path its package never shipped is the vendor's text (c226): on 11-30 nine of the twelve dead-path
     // notes were on posthog, vercel and superpowers plugin folders and Codex's own skill-creator, which nobody of us edits.
-    if (c.deadRefs.length && byId.has(c.key) && input.canon.get(c.key) === c && !isUpstream(byId.get(c.key)!.source)) {
+    // A text on a branch a linked worktree keeps is the owner's working copy (`onKeptBranch`).
+    if (c.deadRefs.length && byId.has(c.key) && input.canon.get(c.key) === c && !isUpstream(byId.get(c.key)!.source) && !onKeptBranch(c)) {
       add(c.key, { rule: "broken", action: "note", detail: `Names ${c.deadRefs.length} missing paths, such as ${c.deadRefs[0]}.`, copyId: copyId(c), other: null });
     }
   }
@@ -696,7 +708,7 @@ export function verdicts(input: VerdictInput): Map<string, SkillVerdictRow[]> {
       }
       add(skill.id, { rule: "duplicate", action: "remove", detail: `A second folder of ${skill.name} on ${x.copy.box} with the same text; ${copyId(x.kept)} stays.`, copyId: copyId(x.copy), other: copyId(x.kept) }, canTrash(x.copy));
     }
-    if (canon?.bytes != null && canon.bytes > input.limits.bloatBytes && !isUpstream(skill.source)) {
+    if (canon?.bytes != null && canon.bytes > input.limits.bloatBytes && !isUpstream(skill.source) && !onKeptBranch(canon)) {
       const ratio = input.limits.medianBytes ? canon.bytes / input.limits.medianBytes : 0;
       add(skill.id, { rule: "bloated", action: "note", detail: `${canon.bytes.toLocaleString("en-US")} bytes, over the ${input.limits.bloatBytes.toLocaleString("en-US")} a fresh agent reads and ${ratio.toFixed(1)}x the median of our skills (${input.limits.medianBytes.toLocaleString("en-US")} bytes).`, copyId: copyId(canon), other: null });
     }
