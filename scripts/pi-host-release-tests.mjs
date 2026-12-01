@@ -5,7 +5,12 @@
  * does not gate (owner rule c108): on 11-29 on us-metal02, at a load of 180 to 390, the suite's 99 files were not done after 13 min at 16
  * files at once (~/work/p457-loud-checks/a/pi-host-full.time), and no apps/chat release went live for 91 min behind a test stage.
  *
- *   node scripts/pi-host-release-tests.mjs --release <release folder> [--before <release folder>] [--repo <checkout>]
+ *   node scripts/pi-host-release-tests.mjs --release <release folder> [--before <release folder>] [--repo <checkout>] [--tests <repo path>,...]
+ *
+ * --tests runs the named test files on the release instead of its range, for a file the review reads red because no release ran it since
+ * it failed. Run it from the checkout against the live release, in a unit of your own:
+ *   systemd-run --user --unit=pi-host-tests-named --collect --same-dir -E PATH -E HOME sh -c 'node scripts/pi-host-release-tests.mjs \
+ *     --release "$(readlink -f ~/.local/share/pi-host/current)" --tests packages/pi-host/test/durable/comm.test.ts > /tmp/named.log 2>&1'
  *
  * An install starts this command from the new release's own folder, in a systemd unit of its own, once `current` points at the release
  * (`startTestsAfter`), so the relay restart that follows the install command does not wait for the tests. It writes
@@ -43,11 +48,11 @@ function testEnv(root) {
 }
 
 /** What a run of the tests that reach a file changed between the release folder `before` and `sha` takes, in the folder `tree` that holds `sha`. */
-function changedTestRun(repo, tree, before, sha, env) {
+function changedTestRun(repo, tree, before, sha, env, named) {
   const beforeSha = before && shaOf(before);
-  const from = baseOf(repo, beforeSha, sha);
+  const from = named ? null : baseOf(repo, beforeSha, sha);
   const range = rangeOf(from, sha);
-  const tests = changedTests(repo, tree, ".", from, sha, ROOTS, TEST).map(test => relative("packages/pi-host", test));
+  const tests = (named ?? changedTests(repo, tree, ".", from, sha, ROOTS, TEST)).map(test => relative("packages/pi-host", test));
   return { name: `pi-host tests of the files changed in ${range}`, tests, cwd: join(tree, "packages/pi-host"), env, tree, repo, range, scope: ["packages", "legacy/prime/user-history/src"],
     baseline: beforeSha ? { tree: before, cwd: join(before, "packages/pi-host"), sha: beforeSha } : undefined };
 }
@@ -59,13 +64,17 @@ export async function changedTestsCheck(repo, sha, tree, before, platform = proc
   try { await checkTests(changedTestRun(repo, tree, before, sha, testEnv(root))); } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-/** Runs the changed tests of the live release folder `release` against the release folder `before`, and records the reds. Rejects nothing a test did. */
-export async function testsAfter(repo, release, before, journal = join(homedir(), "work/pi-host-release-tests/last.jsonl")) {
+/**
+ * Runs the changed tests of the live release folder `release` against the release folder `before`, and records the reds. Rejects nothing a
+ * test did. `named`, repo paths of test files, runs those files instead, writes test-reds-named.json, and leaves the install's test-reds.json
+ * alone. Its journal line's `files` clears each named file that passes from the review's red light, since a release runs only its range.
+ */
+export async function testsAfter(repo, release, before, journal = join(homedir(), "work/pi-host-release-tests/last.jsonl"), named = undefined) {
   const sha = shaOf(release);
   const root = join("/tmp", `x${process.pid}`);
   try {
-    const run = changedTestRun(repo, release, before, sha, testEnv(root));
-    const reds = await recordTestReds({ ...run, file: join(release, "test-reds.json"), journal, sha, base: run.baseline?.sha ?? null });
+    const run = changedTestRun(repo, release, before, sha, testEnv(root), named);
+    const reds = await recordTestReds({ ...run, file: join(release, named ? "test-reds-named.json" : "test-reds.json"), journal, sha, base: run.baseline?.sha ?? null });
     process.stderr.write(`${liveLine(basename(release), reds)}\n`);
     return reds;
   } finally {
@@ -90,10 +99,12 @@ export function startTestsAfter(repo, release, before, platform = process.platfo
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { release: { type: "string" }, before: { type: "string" }, repo: { type: "string", default: resolve(dirname(fileURLToPath(import.meta.url)), "..") } } });
-  if (!values.release) { console.error("usage: node scripts/pi-host-release-tests.mjs --release <release folder> [--before <release folder>] [--repo <checkout>]"); process.exit(2); }
+  const { values } = parseArgs({ options: { release: { type: "string" }, before: { type: "string" }, repo: { type: "string", default: resolve(dirname(fileURLToPath(import.meta.url)), "..") }, tests: { type: "string" } } });
+  if (!values.release) { console.error("usage: node scripts/pi-host-release-tests.mjs --release <release folder> [--before <release folder>] [--repo <checkout>] [--tests <repo path>,...]"); process.exit(2); }
+  const named = values.tests?.split(",").filter(Boolean);
+  if (named?.some(test => !TEST.test(test))) { console.error(`--tests takes repo paths of pi-host test files, such as packages/pi-host/test/durable/comm.test.ts: ${values.tests}`); process.exit(2); }
   try {
-    await testsAfter(values.repo, resolve(values.release), values.before && resolve(values.before));
+    await testsAfter(values.repo, resolve(values.release), values.before && resolve(values.before), undefined, named);
   } catch (error) {
     process.stderr.write(`${basename(values.release)} is live, and its tests did not run: ${error.message}\n`);
   }
