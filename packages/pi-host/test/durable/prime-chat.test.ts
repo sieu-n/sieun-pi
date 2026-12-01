@@ -605,7 +605,7 @@ test("a job's child conversation is offered the read-only history tools as the r
   assert.match(read[0]!.text, /the cap went from 80 to 120 words/);
   assert.match(read[1]!.text, /^0 of 0 hits\./);
   assert.deepEqual(calls.slice(from).map(call => call.path).filter(path => path.includes("/post?") || path.startsWith("/api/search")),
-    ["/api/threads/child/post?message=dm_vent%2Fp12", "/api/search?q=cap&brief=1&place=threads"]);
+    ["/api/threads/child/post?message=dm_vent%2Fp12", "/api/search?q=cap&brief=1&as=child&place=threads"]);
   assert.equal(textOf(childUsers[0]!.content), "When did the cap change?");
   assert.equal(ROOT_CONVERSATION_ID, 1);
 });
