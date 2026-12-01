@@ -22,7 +22,7 @@ import type { ChatAgent } from "../web/src/lib/api/shared/types.ts";
 import type { Agents } from "./agents.ts";
 import { BOARD_PUSH_EVERY_MS, hostFolder, liveAppDir } from "./common-duties.ts";
 import { checkInDetail, checkInIdle, checkInJobBrief, checkInLights, checkInJobName, checkInPrecheck, checkInPrompt, datedName, planEveryMs, planHasOpenStep } from "./check-in-job.ts";
-import { isHostAway, type DurableThread, type Host } from "./host/types.ts";
+import { isHostAway, type DurableThread, type Host, type HostAway } from "./host/types.ts";
 import { readJson, type Store } from "./store.ts";
 import type { BoardWriteStore } from "./board-writes-db.ts";
 import type { DutyStore } from "./duties-db.ts";
@@ -197,10 +197,11 @@ export class Boards {
   /** The check of a thread's check wake when the thread runs on another box: that box's relay runs it. Undefined runs it here. */
   checkOn: (thread: string) => BoxCheckRun | undefined = () => undefined;
   /**
-   * Settles once the box's link is up, at once if it is up now. A board put that found its box away waits on it instead of a retry each 30 s:
-   * on 11-27 the put for ag_5180-designer failed 2,087 times while the Mac was off the tailnet. Unset, the put retries on `retryWait`.
+   * Settles once the box's link is up from a time later than `after`, the `since` of the HostAway the call got (RelayHost `upAfter`). A board
+   * put that found its box away waits on it instead of a retry each 30 s: on 11-27 the put for ag_5180-designer failed 2,087 times while the
+   * Mac was off the tailnet. Unset, the put retries on `retryWait`.
    */
-  whenBoxUp?: (box: string) => Promise<void>;
+  whenBoxUp?: (box: string, after: number) => Promise<void>;
   /** What a due wake's text becomes before it goes out, and what runs once it went out: Remind me's agent reminders (later-agents.ts). */
   wakeHooks?: Pick<ThreadWakeOptions, "expand" | "delivered">;
   /** Where the owner's `[board]` line goes: the app's outbox, which keeps it on disk until pi-host takes it. */
@@ -444,7 +445,7 @@ export class Boards {
         if (this.putsStopped) return;
         if (isHostAway(error) && this.whenBoxUp) {
           this.log(`board put for ${chat} waits for ${error.box}, offline since ${new Date(error.since).toISOString()}`);
-          await this.untilBoxUp(error.box);
+          await this.untilBoxUp(error);
           continue;
         }
         failures += 1;
@@ -1307,7 +1308,7 @@ export class Boards {
           // A job on a box that is away reports once its link is back, instead of a failed try on each 30 s tick (2 a minute for ag_5180-designer on 11-27).
           if (!isHostAway(error) || !this.whenBoxUp || this.stopping.signal.aborted) throw error;
           this.log(`check-in ${chat.slice(0, 8)}: its job's report waits for ${error.box}, offline since ${new Date(error.since).toISOString()}`);
-          if (!(await this.untilBoxUp(error.box))) return;
+          if (!(await this.untilBoxUp(error))) return;
         }
       }
     } catch (error) {
@@ -1318,13 +1319,13 @@ export class Boards {
     }
   }
 
-  /** Settles true once the box's link is up (`whenBoxUp`), or false when this server stops first. */
-  private untilBoxUp(box: string): Promise<boolean> {
+  /** Settles true once the box's link is up after the call failed (`whenBoxUp`), or false when this server stops first. */
+  private untilBoxUp(away: HostAway): Promise<boolean> {
     const signal = this.stopping.signal;
     return new Promise<boolean>(resolve => {
       const stop = (): void => resolve(false);
       signal.addEventListener("abort", stop, { once: true });
-      void this.whenBoxUp!(box).then(() => (signal.removeEventListener("abort", stop), resolve(true)));
+      void this.whenBoxUp!(away.box, away.since).then(() => (signal.removeEventListener("abort", stop), resolve(true)));
     });
   }
 

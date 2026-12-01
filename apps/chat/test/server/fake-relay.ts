@@ -25,6 +25,8 @@ export class FakeRelay {
   readonly info: BoxInfo;
   /** While true every link is closed as soon as it opens, as when the box is offline. */
   down = false;
+  /** While true the next link gets its hello and the relay's close frame in one write, as a relay whose pi-host restarts sent them on 12-01. */
+  closeAfterHello = false;
   /** Runs before a call is answered; "drop" applies the call and then closes the link without an answer. */
   onCall?: (call: Call) => "drop" | void;
   /** Resolves once the server listens, so `url` has its port. */
@@ -45,7 +47,14 @@ export class FakeRelay {
       this.sockets.add(socket);
       socket.on("close", () => this.sockets.delete(socket));
       socket.on("message", data => void this.onFrame(socket, String(data)));
+      const raw = (socket as unknown as { _socket: { cork(): void; uncork(): void } })._socket;
+      const closing = this.closeAfterHello;
+      this.closeAfterHello = false;
+      if (closing) raw.cork();
       this.send(socket, { type: "hello", protocol: AGENT_RELAY_PROTOCOL, box, version: "fake", piHost: { up: true, version: "fake-pi-host" }, info: this.info });
+      if (!closing) return;
+      socket.close(1011, "pi-host restarts");
+      process.nextTick(() => raw.uncork());
     });
   }
 

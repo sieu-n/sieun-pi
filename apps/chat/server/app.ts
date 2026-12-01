@@ -476,13 +476,7 @@ export class App {
         return relay ? (command, timeoutMs, owner) => relay.check(command, timeoutMs, owner) : undefined;
       };
       for (const relay of routing.relays()) relay.onFeed = row => this.feedRow(row);
-      this.boards.whenBoxUp = box => {
-        const relay = routing.relay(box);
-        if (!relay || relay.state().state === "up") return Promise.resolve();
-        return new Promise(resolve => {
-          const off = relay.onLink(link => link.state === "up" && (off(), resolve()));
-        });
-      };
+      this.boards.whenBoxUp = (box, after) => routing.relay(box)?.upAfter(after) ?? Promise.resolve();
       routing.onLink((box, link) => {
         // A box that is back takes the folder writes that waited for it in the copies, without waiting for the minute's round.
         if (link.state === "up") {

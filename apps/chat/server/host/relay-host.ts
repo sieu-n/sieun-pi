@@ -247,6 +247,22 @@ export class RelayHost implements Host {
     });
   }
 
+  /**
+   * Resolves once the link reads up from a time later than `after`, the `since` of the HostAway a call just got. A link that reads up since
+   * that time or earlier is the one that failed the call, so it waits for the next up.
+   */
+  upAfter(after: number): Promise<void> {
+    const fresh = (link: LinkState): boolean => link.state === "up" && link.since > after;
+    if (fresh(this.state())) return Promise.resolve();
+    return new Promise(resolve => {
+      const off = this.onLink(link => {
+        if (!fresh(link)) return;
+        off();
+        resolve();
+      });
+    });
+  }
+
   /** Calls `listener` on every change between up and away. */
   onLink(listener: (link: LinkState) => void): () => void {
     this.listeners.add(listener);
@@ -510,8 +526,22 @@ export class RelayHost implements Host {
       const pending: Pending = { op, args, timeoutMs, repeatable: repeatable(op, args), sent: false, resolve, reject };
       this.pending.set(id, pending);
       this.write(id, pending);
-      if (!pending.sent) this.fail(id, new HostAway(this.name, this.state().since));
+      if (pending.sent) return;
+      this.closing();
+      this.fail(id, new HostAway(this.name, this.state().since));
     });
+  }
+
+  /**
+   * A socket that got the relay's close frame stays CLOSING, with `ready` still set, until its close event, and a call fails as away there.
+   * The link reads away from that call on, so a caller that waits for the link's next up waits. On 11-30 and 12-01 a pi-host restart sent
+   * hello and close in one read: the check-in reports retried in a loop of promises while the link read up, the close event never ran, and
+   * systemd's watchdog killed the server 70 and 57 s later (~/work/p485-watchdog-kill/causes.md).
+   */
+  private closing(): void {
+    if (!this.ready) return;
+    this.ready = false;
+    this.setLink("away");
   }
 
   private async rewatch(): Promise<void> {
