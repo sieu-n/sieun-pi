@@ -180,7 +180,10 @@ async function archive(repo, sha, into) {
   const lists = "packages/pi-host/src/durable/skill-lists.ts";
   const skillLists = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${lists}`], { env: gitEnv }).status === 0 ? [lists] : [];
   const http1Fetch = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:utils/http1-fetch`], { env: gitEnv }).status === 0 ? ["utils/http1-fetch"] : [];
-  const source = spawn("git", ["-C", repo, "archive", "--format=tar", sha, "apps/chat", "config/allowed-models.ts", "packages/pi-host/src/durable/index-db.ts", "deploy/linux/sieun-pi-apps-chat.service", ...socket, ...skillLists,
+  // test/server/thread-so-far-held.test.ts reads COLD_MS from cache-shape.ts; without it the test failed in every release since 1b4887d (p517).
+  const shape = "packages/pi-host/src/durable/cache-shape.ts";
+  const cacheShape = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${shape}`], { env: gitEnv }).status === 0 ? [shape] : [];
+  const source = spawn("git", ["-C", repo, "archive", "--format=tar", sha, "apps/chat", "config/allowed-models.ts", "packages/pi-host/src/durable/index-db.ts", "deploy/linux/sieun-pi-apps-chat.service", ...socket, ...skillLists, ...cacheShape,
     // scripts/duties/relay-posts.ts counts room posts with pi-host's relay words, the ones its comm guard refuses.
     "packages/pi-host/src/durable/relay-line.ts",
     // It reads an owner post as asking the way the comm guard does (comm-guard.ts asks), so a progress post that answers him is no relay.
