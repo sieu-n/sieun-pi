@@ -23,7 +23,7 @@ import type { SavedLayout, SidebarLayout } from "./types.ts";
 import type { ConversationPrefs, PrefsPatch } from "./types.ts";
 import { pageReloading } from "./reload.ts";
 import { shrink } from "./shrink.ts";
-import { setShown, setUpload, track } from "./upload-progress.svelte.ts";
+import { LinkLost, linkDown, setShown, setUpload, track, whenLinkLost } from "./upload-progress.svelte.ts";
 import { measure } from "./attached-size.svelte.ts";
 
 export class ApiError extends Error {
@@ -627,6 +627,26 @@ const pause = (ms: number, signal: AbortSignal | undefined): Promise<void> => ne
   signal?.addEventListener("abort", done, { once: true });
 });
 
+/** Waits until `retryNow` or the `wake` handed to `own`, or rejects as the signal aborts: an upload's wait for the link (`attach`). */
+const linkBack = (signal: AbortSignal, own: (wake: () => void) => void): Promise<void> => new Promise((resolve, reject) => {
+  const end = () => {
+    waking.delete(wake);
+    signal.removeEventListener("abort", done);
+  };
+  const wake = () => {
+    end();
+    resolve();
+  };
+  const done = () => {
+    end();
+    reject(signal.reason);
+  };
+  if (signal.aborted) return reject(signal.reason);
+  waking.add(wake);
+  own(wake);
+  signal.addEventListener("abort", done, { once: true });
+});
+
 if (typeof window !== "undefined") {
   addEventListener("online", retryNow);
   document.addEventListener("visibilitychange", () => {
@@ -738,12 +758,32 @@ export function attach(file: Blob): Attached {
   const smaller = shrink(file, roundTripMs());
   const facts = attachedFacts(file);
   const preview = URL.createObjectURL(file);
-  let upload: Promise<ImageRef> | undefined;
-  const ref = (): Promise<ImageRef> => (upload ??= smaller.then(({ blob, encodeMs }) => {
-    setUpload(preview, { kind: "sending", sent: 0, total: blob.size });
+  const removed = new AbortController();
+  /** Ends the wait of an upload the lost link stopped, at his tap on its failed thumb. */
+  let tapped: (() => void) | undefined;
+  // An upload the lost link stopped shows failed and goes again once the link is back or he taps it, so the send that waits on it lands.
+  const landed = async (blob: Blob, encodeMs: number | undefined): Promise<ImageRef> => {
     const progress: Progress = (sent, total) => setUpload(preview, { kind: "sending", sent, total });
-    return api.upload(blob, { background: "shown", ...(encodeMs === undefined ? {} : { encodeMs }) }, facts.name, progress);
-  }).then((image) => {
+    for (;;) {
+      const lost = new AbortController();
+      const stop = whenLinkLost(() => lost.abort(new LinkLost()));
+      try {
+        if (linkDown()) throw new LinkLost();
+        setUpload(preview, { kind: "sending", sent: 0, total: blob.size });
+        const wait: Wait = { background: "shown", ...(encodeMs === undefined ? {} : { encodeMs }) };
+        return await api.upload(blob, wait, facts.name, progress, AbortSignal.any([removed.signal, lost.signal]));
+      } catch (error) {
+        if (!(error instanceof LinkLost) || removed.signal.aborted) throw error;
+        setUpload(preview, { kind: "failed", error: error.message });
+      } finally {
+        stop();
+      }
+      await linkBack(removed.signal, wake => (tapped = wake));
+      tapped = undefined;
+    }
+  };
+  let upload: Promise<ImageRef> | undefined;
+  const ref = (): Promise<ImageRef> => (upload ??= smaller.then(({ blob, encodeMs }) => landed(blob, encodeMs)).then((image) => {
     setUpload(preview, { kind: "done" });
     return image;
   }, (error: unknown) => {
@@ -751,7 +791,7 @@ export function attach(file: Blob): Attached {
     setUpload(preview, { kind: "failed", error: error instanceof Error ? error.message : String(error) });
     throw error;
   }));
-  track(preview, () => void ref().catch(() => undefined), file.size);
+  track(preview, () => (tapped ? tapped() : void ref().catch(() => undefined)), file.size, () => removed.abort());
   // The thumb and the sent message draw the JPEG that shrink.ts makes of a HEIC photo, under the same preview key.
   if (heic(file)) void smaller.then(({ blob }) => (blob.type === "image/jpeg" ? setShown(preview, URL.createObjectURL(blob)) : undefined));
   // The sent message's box has the photo's shape from its first frame: the picked file's size now, the uploaded copy's once shrink.ts ends.
@@ -945,7 +985,8 @@ export const api = {
   /** A tool step's output, which a page leaves out until the owner opens it. */
   stepOutput: (ref: StepOutputRef) => call<{ output: string }>("GET", `/api/c/${enc(ref.conversation)}/output/${ref.entry}`),
   /** Keeps an attached file's bytes on the server; a send names the ref it answers (`attach`). A file that is not an image passes its `name`. */
-  upload: (file: Blob, wait?: Wait, name?: string, progress?: Progress) => twice<ImageRef>("POST", `/api/uploads${query({ name })}`, file, wait, progress),
+  upload: (file: Blob, wait?: Wait, name?: string, progress?: Progress, signal?: AbortSignal) =>
+    call<ImageRef>("POST", `/api/uploads${query({ name })}`, file, signal, wait, true, progress),
   send: (id: ConversationId, request: SendRequest, wait?: Wait) => call<SendResult>("POST", `/api/c/${enc(id)}/send`, request, undefined, wait),
   /** Tries a pending send that failed again now. */
   retrySend: (id: ConversationId, requestId: string) => twice<SendResult>("POST", `/api/c/${enc(id)}/send/${enc(requestId)}/retry`),
