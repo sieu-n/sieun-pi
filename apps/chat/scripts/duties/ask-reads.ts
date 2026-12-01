@@ -246,6 +246,20 @@ function holdsPage(text: string, port: string, drivesBrowser: boolean, others: r
 /** The shortest SKILL.md of the seven skills the definition named on 11-30 is 8,090 characters (virev-design), and a path error or a redirect to a file returns under 300. */
 export const SKILL_RESULT_CHARS = 1000;
 
+const LOOP = /\bfor\s+(\w+)\s+in\s+([^;\n]*?)\s*;\s*do\b([^\n]*?)\bdone\b/g;
+
+/**
+ * Whether a shell loop reads the skill with read-skill.mjs, as in `for s in workflows/frontend-implementation stack/sveltekit; do node
+ * scripts/skills/read-skill.mjs $s; done`. The app repo's UI reading list hands builders that form, and on 12-01 the job of #1128 p187 read
+ * frontend-implementation that way and was counted as a miss.
+ */
+function loopReads(text: string, skill: string): boolean {
+  const token = new RegExp(`^(?:[\\w.-]+/)*${escaped(skill)}$`);
+  return [...text.matchAll(LOOP)].some(([, variable, list, body]) =>
+    new RegExp(`read-skill(?:\\.mjs)?["']?\\s+["']?\\$\\{?${variable}\\b`).test(body!) &&
+    list!.split(/\s+/).some(item => token.test(item.replace(/^["']|["']$/g, ""))));
+}
+
 /** Whether the call shows the mark. `addresses` is every address of the definition, for `holdsAddress`. */
 export function callMatches(mark: Mark, call: Call, addresses: readonly string[] = []): boolean {
   switch (mark.how) {
@@ -255,7 +269,7 @@ export function callMatches(mark: Mark, call: Call, addresses: readonly string[]
       if (isText(call) || call.resultChars <= SKILL_RESULT_CHARS) return false;
       const text = withoutSent(call.text);
       const name = `(?<![\\w-])${escaped(mark.skill)}`;
-      return new RegExp(`${name}/(?:SKILL\\.md|references/|playbooks/)|read-skill(?:\\.mjs)?["']?\\s+["']?(?:[\\w.-]+/)*${name}(?![\\w-])`).test(text);
+      return new RegExp(`${name}/(?:SKILL\\.md|references/|playbooks/)|read-skill(?:\\.mjs)?["']?\\s+["']?(?:[\\w.-]+/)*${name}(?![\\w-])`).test(text) || loopReads(text, mark.skill);
     }
     case "address": return !isText(call) && holdsAddress(withoutSent(call.text), mark.text, addresses);
     case "port": {
@@ -553,6 +567,27 @@ function jobLink(kid: Kid, brief: string, piece: Piece, ask: Ask, msg: string | 
   return kid.spawnAt <= piece.hi ? "candidate: spawned in the piece, its brief names neither" : undefined;
 }
 
+/**
+ * The names of running jobs a linked work turn steered with the ask: an `agent_message.send` to a child in a call whose code holds the ask's
+ * message id, or names the post and the room. On 12-01 API portal's work thread added #1128 p188, p196, p202 and p204 to jobs already on the
+ * same page this way, and the check, which linked only jobs whose brief named the ask, counted all four as asks with no reads.
+ */
+export function steered(calls: readonly Call[], ask: Pick<Ask, "room" | "roomName"> & { post: { id: string } }, msg: string | undefined, until: number): string[] {
+  const names: string[] = [];
+  for (const call of calls) {
+    if (call.name !== "ipython" || call.ts > until || !call.text.includes("agent_message.send(")) continue;
+    const named = (msg !== undefined && call.text.includes(msg)) ||
+      (new RegExp(`\\b${ask.post.id}\\b`).test(call.text) && (call.text.includes(ask.room) || call.text.includes(ask.roomName.replace(/^#/, ""))));
+    if (!named) continue;
+    for (const send of call.text.split("agent_message.send(").slice(1)) {
+      if (!/receiver_role\s*=\s*["']child["']/.test(send)) continue;
+      const name = /receiver_name\s*=\s*["']([^"']+)["']/.exec(send)?.[1];
+      if (name && !names.includes(name)) names.push(name);
+    }
+  }
+  return names;
+}
+
 /** Whether a post is in the ask's thread: a DM is one thread, and a channel thread is its root, its replies and any post that names his as the one it answers. */
 const inThread = (ask: Ask, post: RoomPost): boolean =>
   post.room === ask.room && (ask.room.startsWith("dm_") || post.answers === ask.post.id || (post.threadRoot ?? post.id) === (ask.post.threadRoot ?? ask.post.id));
@@ -587,6 +622,10 @@ export function linkAsk(store: AgentStore, threadsDir: string, ask: Ask, agent: 
       const row = { thread: work, conv: kid.conv, name: kid.name ?? `job ${kid.conv}`, how };
       if (how.startsWith("candidate")) candidates.set(kid.conv, row);
       else if (!jobs.has(kid.conv)) jobs.set(kid.conv, row);
+    }
+    for (const name of steered(work.calls(1, piece.lo, piece.turnHi), ask, msg, until)) {
+      const kid = work.kids(1).filter(one => one.name === name && one.spawnAt !== null && one.spawnAt <= piece.turnHi).at(-1);
+      if (kid && !jobs.has(kid.conv)) jobs.set(kid.conv, { thread: work, conv: kid.conv, name, how: "a steer message to it holds the ask's message id" });
     }
   };
   const workPiece = (entry: number, how: string): Piece | undefined => {
@@ -717,10 +756,12 @@ export function checkPair(store: AgentStore, def: Definition, kind: Kind, ask: A
   });
   const missing = parts.filter(part => part.firm && !part.done).map(part => part.part);
   const skills = marksOf(def, "skill");
+  // A comm thread's list holds 8 skills by design (packages/pi-host/src/durable/skill-lists.ts, d01425e1c): it hands build work to the work
+  // thread, so only work threads and jobs are checked.
   const lists = [
     ...link.pieces.map(piece => ({ thread: piece.thread, conversation: piece.conv, kind: piece.kind as ThreadKind, upTo: piece.hi })),
     ...link.jobs.map(job => ({ thread: job.thread, conversation: job.conv, kind: "job" as const, upTo: Infinity })),
-  ].filter((row, at, all) => all.findLastIndex(other => other.thread === row.thread && other.conversation === row.conversation) === at)
+  ].filter((row, at, all) => row.kind !== "comm" && all.findLastIndex(other => other.thread === row.thread && other.conversation === row.conversation) === at)
     .flatMap(row => { const listed = row.thread.skillList(row.conversation, row.upTo); return listed ? [{ ...row, listed }] : []; });
   const skillGaps = lists.map(row => ({ thread: row.thread.id, conversation: row.conversation, kind: row.kind, missing: skills.filter(skill => !row.listed.includes(skill)) })).filter(row => row.missing.length);
   const realScreen = kind.key === "ui_build" ? link.jobs.map(job => ({

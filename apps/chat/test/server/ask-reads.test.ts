@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import {
-  agentsTable, callMatches, haystack, kindSystem, markOf, pageRows, parseDefinition, parseKind, staleRuleKeys, unmarked,
+  agentsTable, callMatches, haystack, kindSystem, markOf, pageRows, parseDefinition, parseKind, staleRuleKeys, steered, unmarked,
   REAL_SCREEN, type Call, type Definition, type Mark,
 } from "../../scripts/duties/ask-reads.ts";
 
@@ -173,6 +173,26 @@ test("a skill read counts only when the call reads the skill's files and gets it
   assert.ok(!callMatches(skill, call("ipython", "print(open('/repo/.agents/skills/old-virev-design/SKILL.md').read())", 8090)), "a skill whose name ends the same is no read");
   const both = "await agent_message.send('read virev-design/SKILL.md', receiver_role='child', receiver_name='w')\nprint(open('/repo/.agents/skills/workflows/virev-design/SKILL.md').read())";
   assert.ok(callMatches(skill, call("ipython", both, 8090)), "a cell that sends a message and reads the skill itself made the read");
+});
+
+test("a shell loop over skill names that runs read-skill.mjs on each reads every skill in its list (#1128 p187, 12-01)", () => {
+  const skill = mark(small, "ui_build", "virev-design");
+  assert.ok(callMatches(skill, call("ipython", "r = await bash('for s in workflows/virev-design stack/sveltekit; do node scripts/skills/read-skill.mjs $s; done')", 30881)));
+  assert.ok(callMatches(skill, call("bash", "for s in stack/sveltekit 'workflows/virev-design'; do node scripts/skills/read-skill.mjs \"$s\"; done", 30881)));
+  assert.ok(!callMatches(skill, call("bash", "for s in workflows/virev-design-old stack/sveltekit; do node scripts/skills/read-skill.mjs $s; done", 30881)), "another skill whose name starts the same is no read");
+  assert.ok(!callMatches(skill, call("bash", "for s in workflows/virev-design; do echo $s; done", 30881)), "a loop that never runs read-skill.mjs is no read");
+  assert.ok(!callMatches(skill, call("bash", "for s in workflows/virev-design; do node scripts/skills/read-skill.mjs $s; done", 212)), "a run that returned an error line is no read");
+});
+
+test("a job the work turn steered with the ask's message id belongs to the ask, and a steer without it does not (#1128 p196, 12-01)", () => {
+  const ask = { room: "ch_f7d79163", roomName: "#1128-api-portal-v2-dev", post: { id: "p196" } };
+  const steer = (text: string, ts = 1): Call => ({ ...call("ipython", text), ts });
+  const send = (body: string, name: string, role = "child") => `a = await agent_message.send("""${body}""", receiver_role="${role}", receiver_name="${name}", mode="steer")`;
+  assert.deepEqual(steered([steer(send("Owner p196 (mx4hahhe): dropdown", "billing tiles clickable"))], ask, "mx4hahhe", Infinity), ["billing tiles clickable"]);
+  assert.deepEqual(steered([steer(`add_ = 'his p196 in #1128-api-portal-v2-dev'\n${send("x", "inventory")}`)], ask, undefined, Infinity), ["inventory"], "the post and the room named outside the send's text");
+  assert.deepEqual(steered([steer(send("Owner p197 (mx4hzzzz)", "billing tiles clickable"))], ask, "mx4hahhe", Infinity), [], "a steer for another post");
+  assert.deepEqual(steered([steer(send("mx4hahhe", "4f9dad47", "sibling"))], ask, "mx4hahhe", Infinity), [], "a message to a sibling is no job");
+  assert.deepEqual(steered([steer(send("mx4hahhe", "late job"), 10)], ask, "mx4hahhe", 5), [], "a steer after the answer's last edit");
 });
 
 test("an address counts in a call that opens it, and never inside a job brief, a message or a post", () => {
