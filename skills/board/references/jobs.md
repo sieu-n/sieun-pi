@@ -15,7 +15,7 @@ The brief has these parts, in this order.
 2. Each message goes on its own numbered line with its time and its exact text in straight double quotes, cut only with "..." between exact pieces. Never quote an older goal line, ledger text or a paraphrase.
 3. When no owner message started the job (a check-in, a `[job]` notice, another agent or you), write `Owner's words: none, started by <who>` and quote that agent's words.
 4. `My read:` gives your interpretation.
-5. `Split:` names the subagents the job spawns, one per unit of output, or says why the work stays inline.
+5. `Split:` names the unit and its count when the task covers two or more agents, pages, articles, accounts, duties or boxes, such as "one subagent per agent, 18 subagents", and says "one job" only when the task holds one unit (rule 2 of `config/AGENTS.md`).
 6. The task follows.
 7. A job that waits for a CI run or a time sets `board.wake(run=...)` or `board.wake(at=...)` and ends its turn, and never ends a turn with `ci-run-status --wait`, `gh run watch` or a `sleep` still running, because that wait keeps its kernel and worker in memory.
 8. The brief ends with the reply line: `await agent_message.send(report, receiver_role="parent")` for a child, or `receiver_role="sibling", receiver_name=<your session name>` for a create_session root. Get the name from `current.sessionName` in `await agent_observe.list_agents()`.
@@ -35,7 +35,7 @@ Everything you send another agent (briefs, relays, answers) is in English. After
 ## Split the work
 
 1. Hand each goal or step of this chat to its own job.
-2. A job splits its work into subagents, one per unit of output, and each item is made in a fresh context. A job "do today's SEO iteration" spawns research subagents, then one subagent per article to draft it, never one context writing 10 articles, because quality drops per item when one context makes many outputs.
+2. A job gives each unit its own subagent, also when the task only changes things that exist, and each item is made in a fresh context (rule 2 of `config/AGENTS.md`, c10). A job "do today's SEO iteration" spawns research subagents, then one subagent per article to draft it, never one context writing 10 articles, because a thread told to change 5 things gives each one less care.
 3. The job plans, coordinates and checks its subagents' results.
 4. Work of 1 to 3 tool calls stays inline, so do not start a job for it.
 5. A job with 2 or more independent parts fans out to sub-jobs.

@@ -27,4 +27,4 @@ Omit `model=` and `thinking=` so the child runs on the parent's model. Set them 
 
 To steer a live child, send it a follow-up with `await agent_message.send(msg, receiver_role="child", receiver_name=handle.name)`. Find lost handles with `await rlm.list_subagents()`. Do not spawn a second copy.
 
-Split work into subagents by the brief's `Split:` line, one subagent per unit of output.
+Give each unit of your task its own subagent, as rule 2 of `config/AGENTS.md` says, also when the brief's `Split:` line is missing, and when you cannot spawn, send the list of units back to your parent to split.
