@@ -533,7 +533,11 @@ export class Threads {
       this.rebuiltAll = false;
       this.rebuilt.clear();
       const jobs = diffThreads(this.jobCache, compared, thread => this.threadJobs(thread), { field: "updatedAt", rows: timeOnly.jobs }, hostOnly.jobs);
-      if (jobs.changed.length || jobs.removed.length) this.events.jobList(jobs.changed.sort(newestFirst), jobs.removed);
+      // A page holds `jobList()`, which leaves archived jobs out, so a row that reads archived now leaves it as a removal. Sent as a row,
+      // it stayed on each page, which held 21 rows the server no longer listed on 12-01 (test/server/archived-job-leaves-page.test.ts).
+      const gone = jobs.changed.filter(job => job.archived).map(job => job.id);
+      const listedJobs = jobs.changed.filter(job => !job.archived);
+      if (listedJobs.length || jobs.removed.length || gone.length) this.events.jobList(listedJobs.sort(newestFirst), [...jobs.removed, ...gone]);
       await yieldLoop();
       const conversations = diffThreads(this.convCache, compared, thread => this.rowsOfThread(thread), { field: "lastActivityAt", rows: timeOnly.conversations });
       // A row that leaves the list (a thread an agent claimed) sends the sidebar again too.
