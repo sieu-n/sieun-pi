@@ -1177,7 +1177,9 @@ async function measure(args, root, rel) {
 }
 
 // The real path, because a run through a symlinked checkout, such as ~/Documents/Github/sieun-pi on us-metal02, printed nothing and exited 0.
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+// The wiki engine imports this file through page-gate.mjs, so a missing argv[1] path must not throw at import.
+const entry = existsSync(process.argv[1] ?? '') ? realpathSync(process.argv[1]) : null;
+if (entry && import.meta.url === pathToFileURL(entry).href) {
 	main().catch((error) => {
 		console.error(`wiki-health: ${error.stack ?? error.message}`);
 		process.exit(1);
