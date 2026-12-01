@@ -8,9 +8,10 @@
  *   node scripts/pi-host-release-tests.mjs --release <release folder> [--before <release folder>] [--repo <checkout>] [--tests <repo path>,...]
  *
  * --tests runs the named test files on the release instead of its range, for a file the review reads red because no release ran it since
- * it failed. Run it from the checkout against the live release, in a unit of your own:
+ * it failed. Run it from the checkout against the live release, with the release before it as --before, in a unit of your own:
  *   systemd-run --user --unit=pi-host-tests-named --collect --same-dir -E PATH -E HOME sh -c 'node scripts/pi-host-release-tests.mjs \
- *     --release "$(readlink -f ~/.local/share/pi-host/current)" --tests packages/pi-host/test/durable/comm.test.ts > /tmp/named.log 2>&1'
+ *     --release "$(readlink -f ~/.local/share/pi-host/current)" --before ~/.local/share/pi-host/release-<sha7> \
+ *     --tests packages/pi-host/test/durable/comm.test.ts > /tmp/named.log 2>&1'
  *
  * An install starts this command from the new release's own folder, in a systemd unit of its own, once `current` points at the release
  * (`startTestsAfter`), so the relay restart that follows the install command does not wait for the tests. It writes
@@ -103,6 +104,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   if (!values.release) { console.error("usage: node scripts/pi-host-release-tests.mjs --release <release folder> [--before <release folder>] [--repo <checkout>] [--tests <repo path>,...]"); process.exit(2); }
   const named = values.tests?.split(",").filter(Boolean);
   if (named?.some(test => !TEST.test(test))) { console.error(`--tests takes repo paths of pi-host test files, such as packages/pi-host/test/durable/comm.test.ts: ${values.tests}`); process.exit(2); }
+  // The review reads a journal line only with a release before as its base (web-checks.ts parseTestReds), and a red file runs there too.
+  if (named && !values.before) { console.error("--tests needs --before <release folder>, the release before the live one"); process.exit(2); }
   try {
     await testsAfter(values.repo, resolve(values.release), values.before && resolve(values.before), undefined, named);
   } catch (error) {
