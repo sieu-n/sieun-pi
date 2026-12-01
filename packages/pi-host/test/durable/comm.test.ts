@@ -9,8 +9,8 @@
  *    `[work-done: no-reply ...]` input, a task the work thread reported on sends none, a task it answered with an edit of a post in the
  *    comm thread's room sends none, a hand-over cut by a pi-host restart sends its notice once, and hand-overs whose runs end on the same
  *    answer or the same text send one notice. A task whose run starts a job sends no notice when that run ends: the notice comes once
- *    when a later run ends with the job over, with that run's text, none comes when a later run reports or edits, and a restart between
- *    the two runs sends it once.
+ *    when the job is over, with the text of the run the job's report or message started and never an owner run's, none comes when a later
+ *    run reports or edits, and a restart between the two runs sends it once.
  * 4. A second comm thread of the agent, for a Solo room, gets the group instructions, hands the same work thread tasks, and gets the notice
  *    of its own hand-over while the DM comm thread gets none; a report the work thread sends it by the name in the task's header counts as
  *    its reply.
@@ -80,10 +80,14 @@ function workModel(messages: Message[]): ReturnType<typeof say> {
   if (text.includes("[child-exited: no-reply child:reported part]")) return answered ? say("sent the part report") : send("report: part done", () => ids.comm);
   if (text.includes("[child-exited: no-reply child:edited part]")) return say("edited page built");
   if (text.includes("[child-exited: no-reply child:part]")) return say("page built from the part");
+  if (text.includes("part halfway")) return say("the part is halfway");
+  if (text.includes("make the halfway part")) {
+    return answered ? say("part made") : cell(`await agent_message.send("part halfway", receiver_role="parent")\nimport os, asyncio\nwhile not os.path.exists(${JSON.stringify(gate.path)}):\n    await asyncio.sleep(0.1)`);
+  }
   if (/make the (reported |edited )?part/.test(text)) {
     return answered ? say("part made") : cell(`import os, asyncio\nwhile not os.path.exists(${JSON.stringify(gate.path)}):\n    await asyncio.sleep(0.1)`);
   }
-  for (const kind of ["job", "reported", "edited"]) {
+  for (const kind of ["job", "reported", "edited", "halfway"]) {
     const part = kind === "job" ? "part" : `${kind} part`;
     if (text.includes(`build the ${kind} page`)) return answered ? say("I started a job for the page") : cell(`await rlm.spawn("make the ${part}", name="${part}")`);
   }
@@ -107,7 +111,7 @@ function commModel(messages: Message[]): ReturnType<typeof say> {
   if (text === "do the report") return answered ? say("handed") : send("write the report", () => ids.work);
   if (text === "do the room page") return answered ? say("handed") : send("build the room page", () => ids.work);
   if (text === "do the room report") return answered ? say("handed") : send("write the room report", () => ids.work);
-  for (const kind of ["job", "reported", "edited"]) if (text === `do the ${kind} page`) return answered ? say("handed") : send(`build the ${kind} page`, () => ids.work);
+  for (const kind of ["job", "reported", "edited", "halfway"]) if (text === `do the ${kind} page`) return answered ? say("handed") : send(`build the ${kind} page`, () => ids.work);
   return say("noted");
 }
 
@@ -453,6 +457,34 @@ test("a handed task whose run starts a job sends no notice when a later run repo
     await until("the edited hand-over to end", async () => (await handsLive(threads)) === 0);
     await (await threads.thread(ids.comm)).harness.waitForIdle(context);
     assert.deepEqual(await notices(threads), [], "a later edit of the comm thread's post is the reply");
+  } finally {
+    await threads.shutdown();
+  }
+});
+
+test("the late notice carries the text of the run a followed job started, never of a later run for an owner input (p467, 12-02)", { timeout: 240_000 }, async () => {
+  // The job reports midway with agent_message, so its end sends the work thread no [child-exited ...] and starts no run; an owner input
+  // ran after the report, and on 715f7514c the notice carried that run's "page built".
+  const threads = threadsIn("job-text");
+  gate.path = join(dir, "gate-halfway");
+  try {
+    await pair(threads);
+    await ask(threads, ids.comm, "do the halfway page");
+    await until("the hand-over to follow the job", () => following(threads));
+    await until("the run the job's message started", () => workSaid(threads, "the part is halfway"));
+    await ask(threads, ids.work, "build the page");
+    assert.ok(await workSaid(threads, "page built"), "an owner input ran after the job's message");
+    assert.deepEqual(await notices(threads), []);
+
+    writeFileSync(gate.path, "");
+    const [notice] = await until("the notice after the job", async () => {
+      const found = await notices(threads);
+      return found.length ? found : undefined;
+    });
+    assert.equal(notice!.text, "[work-done: no-reply agent:vent]\n\nLast assistant text: the part is halfway");
+    await until("the hand-over to end", async () => (await handsLive(threads)) === 0);
+    await (await threads.thread(ids.comm)).harness.waitForIdle(context);
+    assert.equal((await notices(threads)).length, 1);
   } finally {
     await threads.shutdown();
   }

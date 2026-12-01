@@ -48,7 +48,7 @@ import type { PoolLabels } from "./pool-labels.ts";
 import { AGENT_REF_DOC, applyAgentRole, parseAgentRef, threadAgent } from "./agent-profile.ts";
 import { testFence } from "./test-fence.ts";
 import { InputDropped, jobChain, RlmChildDoc, textOfMessage } from "./children.ts";
-import { commExtension, noteHanded, noteHeard, RoomEditsDoc, type CommHost, type CommSubmit } from "./comm.ts";
+import { commExtension, noteHanded, noteHeard, RoomEditsDoc, type CommHost, type CommSubmit, type RootItem } from "./comm.ts";
 import { drainGate } from "./drain-gate.ts";
 import { deliverHarnessDigest, type PrimePromptOptions } from "./prime-prompt.ts";
 import { liveRetry, retrySince, retryingText } from "./retrying.ts";
@@ -289,10 +289,10 @@ function conversationOf(change: CommitChange): number | undefined {
   }
 }
 
-/** Who sent an input entry: the `from` and `via` of an agent message's data, which other inputs lack. */
-function senderOf(data: EntryRecord["data"]): { from?: string; via?: string } {
+/** Who sent an input entry: the `from` of an agent message's data, which other inputs lack. */
+function senderOf(data: EntryRecord["data"]): { from?: string } {
   if (typeof data !== "object" || data === null || Array.isArray(data)) return {};
-  return { ...(typeof data.from === "string" ? { from: data.from } : {}), ...(typeof data.via === "string" ? { via: data.via } : {}) };
+  return typeof data.from === "string" ? { from: data.from } : {};
 }
 
 function usageOf(entry: EntryRecord, thread: string, now: number): UsageRow | undefined {
@@ -760,25 +760,21 @@ export class DurableThreads {
         }
         return jobs;
       },
-      wakes: (work, signal) => this.options.rlm?.wakeIds(work, ROOT_CONVERSATION_ID, signal) ?? Promise.resolve(undefined),
       idle: async (work, idleContext) => (await this.thread(work)).root.waitForIdle(idleContext),
       since: async (work, after) => {
         const open = await this.thread(work);
-        const inputs: { from?: string; via?: string }[] = [];
-        let answer: { entry: number; text: string } | undefined;
-        let latest = after;
+        const items: RootItem[] = [];
         let cursor: Parameters<Conversation["entries"]>[2];
         do {
-          const page = await open.root.entries({ order: "descending", minEntryId: (after + 1) as EntryId }, PAGE_MAX, cursor, context);
+          const page = await open.root.entries({ order: "ascending", minEntryId: (after + 1) as EntryId }, PAGE_MAX, cursor, context);
           for (const entry of page.items) {
-            latest = Math.max(latest, entry.id);
-            const message = entry.model?.[0] as Message | undefined;
-            if (message?.role === "user") inputs.push(senderOf(entry.data));
-            else if (message?.role === "assistant" && !answer) answer = { entry: entry.id, text: textOfMessage(message) };
+            const message = entry.model?.[0] as (Message & { stopReason?: string }) | undefined;
+            if (message?.role === "user") items.push({ kind: "input", entry: entry.id, ...senderOf(entry.data) });
+            else if (message?.role === "assistant" && message.stopReason !== "toolUse") items.push({ kind: "answer", entry: entry.id, text: textOfMessage(message) });
           }
           cursor = page.next;
         } while (cursor !== undefined);
-        return { latest, inputs, ...(answer ? { answer } : {}) };
+        return items;
       },
       watch: (work, jobs, change) => {
         const listener = (changes: readonly CommitChange[]) => {
