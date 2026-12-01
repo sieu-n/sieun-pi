@@ -553,7 +553,7 @@ test("a route the owner called in the window reads over the window's calls alone
   assert.equal(out.metricSources.replies, "GET /api/c/:id/replies/:root: the owner's devices, his newest 4 requests, from 2026-11-22 05:30Z to 2026-11-22 08:30Z, since he made none in the window, 2 of them behind a page the screen already showed (0 ms)");
   // Search: 10 of his in the window are enough, so his 5,000 ms search of the day before counts nowhere.
   assert.equal(out.metrics.search_p90_ms, 108);
-  assert.equal(out.metricSources.search, "GET /api/search: the owner's devices, 10 requests");
+  assert.equal(out.metricSources.search, "GET /api/search: the owner's devices, 10 requests; 0 of them carry firstRows, his key to the first rows on his page, and the rest count the call's ms");
   // Send: no send of his in the log's days, so an estimate that says so.
   assert.match(out.metricSources.send!, /^POST \/api\/c\/:id\/send: an estimate, since the owner made no request of this route in the request log's last 72 h: /);
   // The headline reads the routes he called in the window, each over the window's calls alone: his 8 shown board reads before it no longer
@@ -660,4 +660,36 @@ test("with no request line to read, each speed light is amber and failed sends r
   assert.deepEqual(out.lights.map(one => [one.label, one.color, one.value]), [
     ["slowest api p90", "amber", "not measured"], ["⌘K search p90", "amber", "not measured"], ["thread open p90", "amber", "not measured"], ["failed sends", "green", 0],
   ]);
+});
+
+// p488, 12-01: the Cmd K dialog shows the rows the page holds at once, so the owner's wait is his key to the first rows on his page, and the
+// server call he waited 300 ms p50 for on 11-30 is no longer what he sees first.
+test("the search light reads the key to the first rows on lines that carry firstRows, the call's ms on older lines, and keeps the call's p90 apart", () => {
+  const dir = tempDir();
+  mkdirSync(join(dir, "requests"));
+  const now = Date.UTC(2026, 11, 1, 10);
+  const row = (ms: number, more: Record<string, unknown> = {}) =>
+    JSON.stringify({ at: now - 3600_000, src: "client", via: "tailnet", m: "GET", r: "/api/search", p: "/api/search", s: 200, ms, net: 230, ...more });
+  writeFileSync(join(dir, "requests", "2026-12-01.jsonl"), `${[
+    ...[[300, 5], [310, 6], [320, 7], [330, 8], [340, 9]].map(([ms, firstRows]) => row(ms!, { firstRows })),
+    // Hidden for 60 ms of a call whose rows painted 50 ms after the key: no wait of his is left.
+    row(400, { firstRows: 50, hid: 60 }),
+    ...[100, 110, 120, 130].map(ms => row(ms)),
+    // A box walk's line with firstRows sets no metric.
+    JSON.stringify({ at: now - 3600_000, src: "client", via: "local", m: "GET", r: "/api/search", p: "/api/search", s: 200, ms: 9000, firstRows: 9000 }),
+  ].join("\n")}\n`);
+  const out = apiSpeed(dir, now, 24 * 3600_000);
+  // Waits 0, 5, 6, 7, 8, 9, 100, 110, 120, 130: the p90 is the 9th, 120 ms.
+  assert.equal(out.metrics.search_p90_ms, 120);
+  // The calls' ms less the hidden ms: 100 to 130 and 300 to 340, so the p90 is 340 ms.
+  assert.equal(out.metrics.search_call_p90_ms, 340);
+  assert.equal(out.metricSources.search, "GET /api/search: the owner's devices, 10 requests; 6 of them carry firstRows, his key to the first rows on his page, and the rest count the call's ms");
+  assert.equal(out.lights.find(one => one.label === "⌘K search p90")?.value, "120 ms");
+  assert.equal(out.lights.filter(one => one.label.includes("search")).length, 1, "the call's p90 is no second light");
+
+  // Lines from before the page sent firstRows count the call's ms, and both numbers read the same.
+  writeFileSync(join(dir, "requests", "2026-12-01.jsonl"), `${[100, 110, 120, 130, 300].map(ms => row(ms)).join("\n")}\n`);
+  const old = apiSpeed(dir, now, 24 * 3600_000);
+  assert.deepEqual([old.metrics.search_p90_ms, old.metrics.search_call_p90_ms], [300, 300]);
+  assert.match(old.metricSources.search!, /; 0 of them carry firstRows/);
 });

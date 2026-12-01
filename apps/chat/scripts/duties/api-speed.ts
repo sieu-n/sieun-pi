@@ -19,9 +19,11 @@
  * Reloading lines in the user journal, scripts/restart-walk-hits.ts), each a restart_hit row apart from the failed_send rows.
  * The server writes one line per /api request with its handler time, and the web client posts the time it waited for each call (POST
  * /api/timings), which also holds the wait behind another request on the server's one event loop and on the page's main thread: on 11-03
- * a 3.9 s search made a concurrent replies call take 2.17 s while its handler took 0.01 s. `metricSources` in the output names each
- * number's lines, their count and their first and last time. Sends have no light of their own, since the headline holds them; send_p90_ms
- * stays in the output, and on 11-05 the server's send p90 was 14.9 ms over 525 sends in 24 h.
+ * a 3.9 s search made a concurrent replies call take 2.17 s while its handler took 0.01 s. The ⌘K search light reads, on a line that
+ * carries it, the page's `firstRows`, the owner's key to the first rows on his page, since the dialog shows the rows the page holds before
+ * the server answers (p488, 12-01), and the call's own wait on an older line. search_call_p90_ms keeps the call's p90 with no light.
+ * `metricSources` in the output names each number's lines, their count and their first and last time. Sends have no light of their own,
+ * since the headline holds them; send_p90_ms stays in the output, and on 11-05 the server's send p90 was 14.9 ms over 525 sends in 24 h.
  * The helper also reads GET /api/debug/events, the server's count of the events and JSON text it sent every open page since its start
  * (server/page-events.ts), as the light "idle page KB a minute": what a page that watches no room gets and must parse.
  * The duty's definition is api-speed.duty.json beside this file: its name, text and helper line. From apps/chat, this sets the live duty to it:
@@ -66,7 +68,16 @@ export interface RouteSpeed {
  * an open the owner waited 0 ms for. A read ahead of any view (`bg: "ahead"`) is no wait of his at all, so no speed counts it. The ms
  * the page was hidden (`hid`, request-log.ts) are no wait of his either, as for a page that reloaded hidden after his Mac woke.
  */
-const waitOf = (t: RequestTiming): number => (t.bg === "shown" ? 0 : t.ms - (t.hid ?? 0));
+const callWaitOf = (t: RequestTiming): number => (t.bg === "shown" ? 0 : t.ms - (t.hid ?? 0));
+
+/**
+ * A line's wait, and on a Cmd K search the time from the owner's key to the first rows on his page (`firstRows`, request-log.ts) when the
+ * line carries it, since from p488 on the dialog shows the rows the page holds before the server answers. A search line from before p488
+ * counts the call's ms. The hidden ms come off `firstRows` too, clamped at 0: he typed the key on a visible page, so hidden time inside the
+ * wait is time he looked away, and when the page hid only after the rows painted the wait counts low by at most that hidden time.
+ */
+const waitOf = (t: RequestTiming): number =>
+  t.firstRows !== undefined && t.bg !== "shown" && `${t.m} ${t.r}` === ROUTES.search ? Math.max(0, t.firstRows - (t.hid ?? 0)) : callWaitOf(t);
 
 /** The routes each metric reads, by `<method> <route pattern>`. */
 export const ROUTES = {
@@ -430,8 +441,9 @@ const SLOW_CALL_ROWS = 5;
 /**
  * The targets of the lights. 1 s for his slowest route is Nielsen's limit for keeping the user's flow (nngroup.com, Response Times: The 3
  * Important Limits). He chose to keep the full ⌘K results at about 235 ms from Korea ("Keep about 235 ms, since first matches already show
- * at once", 11-20, msg mwodh95a), and 260 ms is the top of the 228 to 260 ms measured at 200 ms latency. 200 ms for a thread open is the
- * agent factory brief's of 11-03, and no call of his may fail.
+ * at once", 11-20, msg mwodh95a), and 260 ms is the top of the 228 to 260 ms measured at 200 ms latency. Since p488 the search light reads
+ * his key to the first rows on his page where a line carries it, the wait he sees, and the server call's p90 is search_call_p90_ms.
+ * 200 ms for a thread open is the agent factory brief's of 11-03, and no call of his may fail.
  * A page that watched nothing got 3,350 KB of events a minute on live :5184 at 04:50 KST 11-30, 1,720 KB of it `jobs` events no page read
  * and 630 KB a status it held; with the `jobs` event gone it got 1,543 KB a minute at 14:50 KST, 30 KB of it such statuses
  * (~/work/p466-mac-memory/socket-events/before-kinds-1.txt, estimate.jsonl). 1,600 KB is that, so either of the two coming back reads red.
@@ -504,6 +516,13 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
   const metrics: Record<string, number> = {};
   if (slowest.length) metrics.slowest_api_p90_ms = slowest[0]!.p90;
   if (search) metrics.search_p90_ms = search.p90;
+  // The server call he waited for on the same lines of his the search light reads, as the light read it before p488; no light shows it (c133).
+  const ownSearches = ownBefore(timings, Infinity).filter(t => `${t.m} ${t.r}` === ROUTES.search);
+  const searchLines = search?.speed.src !== "tailnet" ? []
+    : ownSearches.length ? ownSearches : before.filter(t => `${t.m} ${t.r}` === ROUTES.search).sort((a, b) => a.at - b.at).slice(-FILL_CALLS);
+  if (searchLines.length) metrics.search_call_p90_ms = percentile(searchLines.map(callWaitOf).sort((a, b) => a - b), 0.9);
+  const firstRowsNote = searchLines.length
+    ? `; ${searchLines.filter(t => t.firstRows !== undefined).length} of them carry firstRows, his key to the first rows on his page, and the rest count the call's ms` : "";
   if (messages) metrics.thread_open_p90_ms_messages = messages.p90;
   if (replies) metrics.thread_open_p90_ms_replies = replies.p90;
   if (messages || replies) metrics.thread_open_p90_ms = Math.max(messages?.p90 ?? 0, replies?.p90 ?? 0);
@@ -532,7 +551,7 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
     n: timings.length,
     metrics,
     slowest,
-    metricSources: Object.fromEntries(Object.entries({ slowest: slowest[0], search, messages, replies, send }).flatMap(([key, speed]) => (speed ? [[key, `${speed.route}: ${speed.source}`]] : []))),
+    metricSources: Object.fromEntries(Object.entries({ slowest: slowest[0], search, messages, replies, send }).flatMap(([key, speed]) => (speed ? [[key, `${speed.route}: ${speed.source}${key === "search" ? firstRowsNote : ""}`]] : []))),
     network: net,
     routes: speeds,
     flagged: [

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { clientTimings, queryOf } from "../../server/request-log.ts";
+import { clientTimings, queryOf, RequestLog } from "../../server/request-log.ts";
 
 // On 11-28 the pages around 10 Cmd K hits in one room logged as 10 reads of /api/c/ch_e6bd8de7/items, since `p` drops the query.
 test("a line names its query's parameters in q, without their values", () => {
@@ -27,4 +30,25 @@ test("a client line keeps a why of item ids and field names and drops any other 
   ] });
   assert.equal(kept!.why, "+p27,p26:thread+deliveries+reactions,-r:53483bfb");
   assert.equal(dropped!.why, undefined);
+});
+
+// p488, 12-01: the page times the owner's key to the first Cmd K rows it paints, which the speed duty's search light reads.
+test("a client line keeps a firstRows of 0 or more ms, rounded like ms on disk, and drops any other firstRows", async () => {
+  const [kept, zero, negative, text, endless] = clientTimings({ samples: [
+    { m: "GET", p: "/api/search", s: 200, ms: 310, firstRows: 12.34 },
+    { m: "GET", p: "/api/search", s: 200, ms: 310, firstRows: 0 },
+    { m: "GET", p: "/api/search", s: 200, ms: 310, firstRows: -3 },
+    { m: "GET", p: "/api/search", s: 200, ms: 310, firstRows: "fast" },
+    { m: "GET", p: "/api/search", s: 200, ms: 310, firstRows: null },
+  ] });
+  assert.deepEqual([kept!.firstRows, zero!.firstRows, negative!.firstRows, text!.firstRows, endless!.firstRows], [12.34, 0, undefined, undefined, undefined]);
+  const dir = mkdtempSync(join(tmpdir(), "apps-chat-first-rows-"));
+  try {
+    const log = new RequestLog(dir);
+    log.write({ at: Date.UTC(2026, 11, 1, 10), src: "client", r: "/api/search", ...kept! });
+    await log.flushed();
+    assert.equal(JSON.parse(readFileSync(join(dir, "2026-12-01.jsonl"), "utf8")).firstRows, 12.3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

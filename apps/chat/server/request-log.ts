@@ -78,6 +78,11 @@ export interface RequestTiming {
    * for a newer build while it is hidden or out of focus (web reload.ts), and its first reads wait in the hidden page's throttled timers.
    */
   hid?: number;
+  /**
+   * On a client line of GET /api/search, the ms from the owner's key that made the request to the first paint of Cmd K message rows for
+   * those words, the page's held rows or the server's answer, whichever came first (web client.ts). The speed duty's search light reads it.
+   */
+  firstRows?: number;
 }
 
 /**
@@ -218,7 +223,7 @@ export interface StallPart extends GcNote { stall: number; stallCpu?: number; st
 
 /** A client sample as POST /api/timings takes it; the server names its route. */
 export interface ClientTiming {
-  id?: string; m: string; p: string; s: number; ms: number; net?: number; enc?: number; stored?: number; err?: string; shown?: true; bg?: "ahead" | "shown"; page?: "visible" | "hidden" | "leaving"; hid?: number; q?: string;
+  id?: string; m: string; p: string; s: number; ms: number; net?: number; enc?: number; stored?: number; err?: string; shown?: true; bg?: "ahead" | "shown"; page?: "visible" | "hidden" | "leaving"; hid?: number; q?: string; firstRows?: number;
   /** What a refresh behind a kept page changed on the screen, which made it his wait: `+p27,p26:thread+deliveries,-p3` (web stores.svelte.ts `changed`). */
   why?: string;
 }
@@ -253,7 +258,7 @@ export class RequestLog {
   write(timing: RequestTiming): void {
     const day = dayOf(timing.at);
     const round = (ms: number | undefined) => (ms === undefined ? undefined : Math.round(ms * 10) / 10);
-    const line = `${JSON.stringify({ ...timing, ms: round(timing.ms), body: round(timing.body), run: round(timing.run), stall: timing.stall ? round(timing.stall) : undefined,
+    const line = `${JSON.stringify({ ...timing, ms: round(timing.ms), firstRows: round(timing.firstRows), body: round(timing.body), run: round(timing.run), stall: timing.stall ? round(timing.stall) : undefined,
       split: timing.split && Object.fromEntries(Object.entries(timing.split).map(([part, ms]) => [part, round(ms)])) })}\n`;
     this.pending = this.pending.then(async () => {
       if (day !== this.day) {
@@ -300,10 +305,11 @@ export function clientTimings(body: unknown): ClientTiming[] {
   return samples.filter((sample): sample is ClientTiming => {
     const { m, p, s, ms } = (sample ?? {}) as Record<string, unknown>;
     return typeof m === "string" && typeof p === "string" && p.startsWith("/api/") && typeof s === "number" && typeof ms === "number" && Number.isFinite(ms) && ms >= 0;
-  }).map(({ id, m, p, s, ms, net, enc, stored, err, shown, bg, page, hid, q, why }) => ({
+  }).map(({ id, m, p, s, ms, net, enc, stored, err, shown, bg, page, hid, q, why, firstRows }) => ({
     ...(typeof id === "string" && id && id.length <= 40 ? { id } : {}), m, p: p.split("?")[0]!, s, ms, ...(typeof net === "number" && Number.isFinite(net) && net >= 0 ? { net } : {}),
     ...(typeof enc === "number" && Number.isFinite(enc) && enc >= 0 ? { enc } : {}),
     ...(typeof stored === "number" && Number.isFinite(stored) && stored >= 0 ? { stored } : {}),
+    ...(typeof firstRows === "number" && Number.isFinite(firstRows) && firstRows >= 0 ? { firstRows } : {}),
     ...(typeof err === "string" && err ? { err: err.slice(0, 500) } : {}), ...(shown === true ? { shown } : {}),
     ...(bg === "ahead" || bg === "shown" ? { bg } : {}), ...(typeof q === "string" && /^[\w.,-]{1,200}$/.test(q) ? { q } : {}),
     ...(page === "visible" || page === "hidden" || page === "leaving" ? { page } : {}),
