@@ -27,6 +27,12 @@ export class FakeRelay {
   down = false;
   /** While true the next link gets its hello and the relay's close frame in one write, as a relay whose pi-host restarts sent them on 12-01. */
   closeAfterHello = false;
+  /**
+   * While set, each link gets a hello that says pi-host is down with this error and then the relay's close, as the relay does while its
+   * pi-host restarts (components/prime-relay/agents/link.ts); `downHellos` counts them.
+   */
+  piHostDown?: string;
+  downHellos = 0;
   /** Runs before a call is answered; "drop" applies the call and then closes the link without an answer. */
   onCall?: (call: Call) => "drop" | void;
   /** Resolves once the server listens, so `url` has its port. */
@@ -42,6 +48,12 @@ export class FakeRelay {
     this.wss.on("connection", (socket, req) => {
       if (this.down || req.headers.authorization !== `Bearer ${this.token}`) {
         socket.terminate();
+        return;
+      }
+      if (this.piHostDown !== undefined) {
+        this.downHellos += 1;
+        this.send(socket, { type: "hello", protocol: AGENT_RELAY_PROTOCOL, box, version: "fake", piHost: { up: false, error: this.piHostDown }, info: this.info });
+        socket.close(1011, `pi-host is down: ${this.piHostDown}`);
         return;
       }
       this.sockets.add(socket);

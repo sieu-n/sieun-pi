@@ -374,6 +374,14 @@ export class RelayHost implements Host {
           return;
         }
         this.hello = frame;
+        // A relay whose pi-host is down says so in its hello and closes the link at once (prime-relay agents/link.ts). Read as up, each
+        // such hello made the box go up and away again: 5 times in 4 s at the 12-01 11:39:46Z pi-host restart, and each change sent every
+        // page every job row of the box whole (test/server/box-link-events.test.ts). The redial stays at its first wait.
+        if (frame.piHost?.up === false) {
+          this.attempt = 0;
+          this.log(`relay ${this.name}: hello says pi-host is down${frame.piHost.error ? ` (${frame.piHost.error})` : ""}, so the link stays away`);
+          return;
+        }
         this.send({ type: "welcome", protocol: AGENT_RELAY_PROTOCOL, feedAfter: this.cursor() });
         this.ready = true;
         this.held = false;
