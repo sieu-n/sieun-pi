@@ -35,7 +35,8 @@ import { macSilent } from "./mac-reach.ts";
  * store_box_swap_used_mb reads the M2 Air store box that hosts local Convex and the dev stores over ssh, with its memory pressure level and
  * its three biggest processes as run detail, and store_box_vm_io_full_pct reads the IO stall of the Docker VM that runs local Convex there.
  * Local Convex schema evals start to pass their 1 s limit over 6,000 MB of swap there (measured 10-13 to 10-27), which is that light's target.
- * The output's `lights` (`uptimeLights`) are the four numbers the card shows. A number the run could not read is amber "not measured":
+ * dev_node_off_pin counts the search and API portal dev servers here that run a Node other than the checkout's `.node-version` (measureDevNode).
+ * The output's `lights` (`uptimeLights`) are the five numbers the card shows. A number the run could not read is amber "not measured":
  * the Mac's servers while it sleeps, its unusable minutes when the watch holds no Mac minute, the store box's swap when ssh fails.
  * local-dev-uptime.duty.json holds the duty's name, text and helper line.
  */
@@ -250,6 +251,56 @@ export async function measureLocalConvex(deps: Pick<UptimeDeps, "exec" | "platfo
   const convex = convexPushStale(parseConvexReading(text), "host");
   if (!convex) return { metrics: {}, flagged: [{ at, kind: "convex_read", excerpt: `Local Convex watcher: no push state or convex/ mtime in the read: ${text.trim().slice(0, 200)}` }] };
   return { metrics: { convex_push_stale: convex.stale ? 1 : 0 }, flagged: [{ at, kind: convex.stale ? "convex_stale" : "convex", excerpt: `Local ${convex.detail}`.slice(0, 300) }] };
+}
+
+/**
+ * The dev servers whose Node must be the one the checkout's `.node-version` pins, which CI, staging and Vercel run: the search app and the API
+ * portal. On 12-01 at 05:43 KST the us-metal02 dev portal ran the agents' own Node 26.12.1, whose fetch offers HTTP/2, and an aborted call on it
+ * ended the process (nodejs/undici#6143), while Node 24 never offers HTTP/2. Since auto-sns-agent 8760fabae, scripts/dev/run-app.mjs runs each
+ * box-dev container under the pinned Node.
+ */
+export const DEV_NODE_PORTS = [5174, 5175] as const;
+
+/**
+ * One shell line that prints `pin <.node-version>` and, per port, `node <port> <version>` of the node process that listens on it (`unread` when
+ * none does). Linux reads the listener's binary from /proc, and macOS from lsof's txt entry, so a node that `node` on PATH would not name still shows.
+ */
+export function devNodeCommand(platform: NodeJS.Platform, repo: string, ports: readonly number[]): string {
+  const pids = platform === "darwin" ? `lsof -nP -iTCP:$p -sTCP:LISTEN -t` : `ss -ltnpH "sport = :$p" | grep -o 'pid=[0-9]*' | cut -d= -f2`;
+  const exe = platform === "darwin" ? `lsof -a -p "$pid" -d txt -Fn | sed -n 's/^n//p' | head -1` : `readlink /proc/$pid/exe`;
+  return `printf 'pin %s\\n' "$(cat "${repo}/.node-version")"; for p in ${ports.join(" ")}; do v=unread; for pid in $(${pids}); do `
+    + `exe=$(${exe}); case "$exe" in */node) v=$("$exe" -v);; esac; done; echo "node $p $v"; done`;
+}
+
+/** Parses devNodeCommand's output into the pinned version and each port's node version, `unread` for a port no node listens on. */
+export function parseDevNode(text: string): { pin: string; nodes: Record<number, string> } {
+  const pin = /^pin (\d+\.\d+\.\d+)\s*$/m.exec(text)?.[1];
+  if (!pin) throw new Error(`no .node-version in the read: ${text.trim().slice(0, 200)}`);
+  return { pin, nodes: Object.fromEntries([...text.matchAll(/^node (\d+) (\S+)\s*$/gm)].map(match => [Number(match[1]), match[2]!])) };
+}
+
+/**
+ * dev_node_off_pin: how many of this host's DEV_NODE_PORTS servers run a Node other than its checkout's `.node-version`. On a Linux host the
+ * Mac's search app is read too, as run detail only: pm2 there starts it with its own ~/.hermes/node, which run-app.mjs does not reach.
+ */
+export async function measureDevNode(deps: Pick<UptimeDeps, "exec" | "platform">, at: number): Promise<{ metrics: Record<string, number>; n: number; flagged: FlaggedSlice[] }> {
+  const flagged: FlaggedSlice[] = [];
+  const where = deps.platform === "darwin" ? "Mac" : "Host";
+  let local: ReturnType<typeof parseDevNode>;
+  try {
+    local = parseDevNode(await deps.exec("sh", ["-c", devNodeCommand(deps.platform, REPO, DEV_NODE_PORTS)]));
+  } catch (error) {
+    return { metrics: {}, n: 0, flagged: [{ at, kind: "dev_node_read", excerpt: `${where} dev Node: read failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) }] };
+  }
+  const read = DEV_NODE_PORTS.filter(port => local.nodes[port] && local.nodes[port] !== "unread");
+  const off = read.filter(port => local.nodes[port] !== `v${local.pin}`);
+  const list = DEV_NODE_PORTS.map(port => `:${port} ${local.nodes[port] ?? "unread"}`).join(", ");
+  flagged.push({ at, kind: off.length ? "dev_node_off_pin" : "dev_node", excerpt: `${where} dev servers run ${list}; .node-version pins ${local.pin}${off.length ? `, so ${off.map(port => `:${port}`).join(" and ")} run another Node than CI and prod` : ""}`.slice(0, 300) });
+  if (deps.platform === "linux") {
+    const mac = await deps.exec("ssh", ["-o", "BatchMode=yes", MAC_HOST, devNodeCommand("darwin", MAC_REPO, [5174])]).then(parseDevNode, () => undefined);
+    if (mac) flagged.push({ at, kind: "mac_dev_node", excerpt: `Mac search app :5174 runs ${mac.nodes[5174] ?? "unread"}; its .node-version pins ${mac.pin} (pm2 starts it with the Mac's own node, outside run-app.mjs)` });
+  }
+  return { metrics: read.length ? { dev_node_off_pin: off.length } : {}, n: read.length, flagged };
 }
 
 /** Each Mac dev server that gave no 200, in plain words, less a crawler API stopped on purpose (crawlerHeld). */
@@ -536,6 +587,7 @@ export function uptimeLights({ metrics, n }: PrecheckOutput): Light[] {
     light("minutes his Mac was unusable, 24 h", metrics.mac_unusable_min, "<=", 0, " min", count("mac_unusable_min")),
     light("Mac dev servers not answering", metrics.mac_servers_not_answering, "<=", 0, "", count("mac_servers_not_answering")),
     light("swap used on the M2 Air store box", metrics.store_box_swap_used_mb, "<=", 6000, " MB", count("store_box_swap_used_mb")),
+    light("dev servers off the .node-version Node", metrics.dev_node_off_pin, "<=", 0, "", count("dev_node_off_pin")),
   ];
 }
 
@@ -547,6 +599,7 @@ export async function measureUptime(deps: UptimeDeps, previous: UptimeState | un
   const mac = measureMac(deps, at, store.then(result => result.crawler, () => undefined)).catch((error: unknown): Awaited<ReturnType<typeof measureMac>> =>
     ({ metrics: {}, n: { mac_unusable_min: 0, mac_servers_not_answering: 0 }, flagged: [{ at, kind: "mac_read", excerpt: `Mac: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) }] }));
   const localConvex = measureLocalConvex(deps, at);
+  const devNode = measureDevNode(deps, at);
   const answers = await Promise.all([{ key: "wiki", url: deps.wiki + "/" }, ...SERVICES].map(async (service): Promise<FlaggedSlice> => {
     const where = target(service, deps.env);
     if ("off" in where) return { at, kind: "by_design", excerpt: `${service.key}: ${where.off}` };
@@ -576,6 +629,9 @@ export async function measureUptime(deps: UptimeDeps, previous: UptimeState | un
   const convexResult = await localConvex;
   Object.assign(metrics, convexResult.metrics);
   flagged.push(...convexResult.flagged);
+  const devNodeResult = await devNode;
+  Object.assign(metrics, devNodeResult.metrics);
+  flagged.push(...devNodeResult.flagged);
   if (metrics.servers_not_answering) {
     const load = await hostLoad(deps).catch((error: unknown) => `unread: ${String(error)}`);
     flagged.push({ at, kind: "mac", excerpt: `${deps.platform === "darwin" ? "Mac" : "Host"} at the probe: load ${load}`.slice(0, 300) });
@@ -583,7 +639,8 @@ export async function measureUptime(deps: UptimeDeps, previous: UptimeState | un
 
   // One count per metric, so a met run on a source that failed reads n = 0 (agent factory's d7 `no_sample_size`, 11-26).
   const n: Record<string, number> & { restarts: number } = { servers_not_answering: answers.filter(answer => answer.kind !== "by_design").length, ...macN,
-    store_box_swap_used_mb: "store_box_swap_used_mb" in metrics ? 1 : 0, convex_push_stale: "convex_push_stale" in metrics ? 1 : 0, restarts: 0 };
+    store_box_swap_used_mb: "store_box_swap_used_mb" in metrics ? 1 : 0, convex_push_stale: "convex_push_stale" in metrics ? 1 : 0,
+    dev_node_off_pin: devNodeResult.n, restarts: 0 };
   const state: UptimeState = { restarts: {} };
   const memory = (where: string, pids: readonly number[], mb: number, extra = "") => {
     metrics.wiki_footprint_mb = mb;

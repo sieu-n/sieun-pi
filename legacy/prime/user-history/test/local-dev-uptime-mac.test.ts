@@ -267,15 +267,16 @@ test("a crawler API whose store box container was stopped on purpose is no miss,
 });
 
 test("the lights read a sleeping Mac's servers and an unread store box as not measured, and the rest as numbers", () => {
-  const awake = uptimeLights({ metrics: { servers_not_answering: 1, mac_unusable_min: 0, mac_servers_not_answering: 0, store_box_swap_used_mb: 2910 },
-    n: { servers_not_answering: 4, mac_unusable_min: 1440, mac_servers_not_answering: 5, store_box_swap_used_mb: 1 }, flagged: [] });
+  const awake = uptimeLights({ metrics: { servers_not_answering: 1, mac_unusable_min: 0, mac_servers_not_answering: 0, store_box_swap_used_mb: 2910, dev_node_off_pin: 0 },
+    n: { servers_not_answering: 4, mac_unusable_min: 1440, mac_servers_not_answering: 5, store_box_swap_used_mb: 1, dev_node_off_pin: 2 }, flagged: [] });
   assert.deepEqual(awake.map(one => [one.label, one.value, one.color]), [
     ["local servers not answering", 1, "red"],
     ["minutes his Mac was unusable, 24 h", "0 min", "green"],
     ["Mac dev servers not answering", 0, "green"],
     ["swap used on the M2 Air store box", "2,910 MB", "green"],
+    ["dev servers off the .node-version Node", 0, "green"],
   ]);
   const asleep = uptimeLights({ metrics: { servers_not_answering: 0, mac_unusable_min: 0, mac_unreachable: 1 },
     n: { servers_not_answering: 4, mac_unusable_min: 600, mac_servers_not_answering: 0, store_box_swap_used_mb: 0 }, flagged: [] });
-  assert.deepEqual(asleep.map(one => [one.value, one.color]), [[0, "green"], ["0 min", "green"], ["not measured", "amber"], ["not measured", "amber"]]);
+  assert.deepEqual(asleep.map(one => [one.value, one.color]), [[0, "green"], ["0 min", "green"], ["not measured", "amber"], ["not measured", "amber"], ["not measured", "amber"]]);
 });
