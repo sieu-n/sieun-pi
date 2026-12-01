@@ -202,7 +202,7 @@ test("a refine run alone puts no update before an agent's next input", () => {
   assert.ok(update!.text.endsWith(HARNESS_DIGEST_DELTA_SUFFIX));
 });
 
-test("a job's digest shows 10 entries in full and the next 30 as title and 200 characters, with no refinement log or call contract, and a work thread's keeps all of it", () => {
+test("a job's digest shows 10 entries in full and the next 30 as title and 200 characters, with no refinement log or call contract, a comm root's drops only those two, and a work thread's keeps all of it", () => {
   const local = join(dir, "job-digest", "harness");
   const minute = (n: number) => new Date(Date.parse("2026-11-29T00:00:00.000Z") + n * 60_000).toISOString();
   const entry = (id: string, title: string, content: string, n: number, scope: "local" | "global" = "local") => ({
@@ -219,7 +219,7 @@ test("a job's digest shows 10 entries in full and the next 30 as title and 200 c
     refinements: [{ id: "refine_1", trigger: "Add one memory", changes: ["create memory:note_44"], evidence: "test", outcome: "Kept", created_at: minute(50) }],
   };
   const flags = digestFlags(PRIME_TOOLS, [{ name: "refine" }]);
-  const digest = (job: boolean) => formatDigest(state, { ...flags, queryTerms: digestQueryTerms(["hello"], []) }, "test agent", { dir: local, query: memoryQuery(["hello"], []) }, job);
+  const digest = (job: boolean, comm = false) => formatDigest(state, { ...flags, queryTerms: digestQueryTerms(["hello"], []) }, "test agent", { dir: local, query: memoryQuery(["hello"], []) }, job, comm);
   const listed = (from: string) => from.match(/^- \[agent:[^\]]+\] .*$/gm) ?? [];
 
   const whole = digest(false);
@@ -247,6 +247,14 @@ test("a job's digest shows 10 entries in full and the next 30 as title and 200 c
   for (const kept of [/^When to call `await refine\.run\(\)`: /m, /^Save to test agent's memory, /m, /^memory: 1\n- \[global:shared_rule\] /m, /^subagent: 0$/m]) assert.match(job, kept);
   const dropped = whole.split("\n").filter(line => !job.split("\n").includes(line));
   assert.ok(dropped.every(line => /^## Agent|^- \[agent:|^- \+6 more|^Call contract: |^recent refinements: 1$|^- \[refine_1\] /.test(line)), dropped.join("\n"));
+
+  // A comm root reads the 40 entries in full as a work thread does, without the refinement log and the call contract.
+  const comm = digest(false, true);
+  assert.deepEqual(listed(comm), listed(whole));
+  assert.doesNotMatch(comm, /recent refinements|refine_1|Call contract: /);
+  assert.deepEqual(whole.split("\n").filter(line => !comm.split("\n").includes(line)).filter(line => !/^Call contract: |^recent refinements: 1$|^- \[refine_1\] /.test(line)), []);
+  const commRoot = nextDelivery({ state, flags, recent: [], agent: "test agent", memoryDir: local, comm: true, input: ["hello"], delivered: [], after: 0, now: Date.parse(minute(60)) });
+  assert.equal(commRoot?.text, HARNESS_DIGEST_PREFIX + comm + HARNESS_DIGEST_SUFFIX);
 
   // Fewer entries than 10: all in full, and the heading says so.
   const few = join(dir, "job-digest-few", "harness");

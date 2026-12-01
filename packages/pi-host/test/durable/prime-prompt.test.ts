@@ -317,6 +317,16 @@ test("a comm thread's root goes without claude-rules, CLAUDE.md, the chat's long
     assert.match(comm, /# Additional Guidance\n\n- Do only minute-long read-only look-ups yourself, such as a file, the board, a work report/);
     assert.match(before, /# Delegating to sub-agents[\s\S]*# Generic MCP Connections[\s\S]*Start a job with `rlm\.spawn\([\s\S]*Work in poteto-mode/);
     assert.doesNotMatch(comm, /# Delegating to sub-agents|# Generic MCP Connections|Start a job with|Work in poteto-mode/, "a thread that showed the chat's job guide drops it");
+
+    // A comm root's first digest has no call contract, which the first thread's digest, sent before it had a role, holds (`formatDigest`).
+    const digestOf = (messages: Message[]) => messages.filter(message => message.role === "user").map(message => textOf(message.content)).find(text => text.startsWith("[harness-digest]\n"));
+    assert.match(digestOf(roots[0]!) ?? "", /\nCall contract: /);
+    const fresh = await threads.create({ name: "vent comm 2" });
+    await threads.docPut(fresh.id, "agent.ref", { agent: "ag_vent", dir: folder, role: "comm", room: "dm_vent", work: "w-1" });
+    await ask(fresh.id, "third");
+    const commDigest = digestOf(roots.at(-1)!);
+    assert.match(commDigest ?? "", /^\[harness-digest\]\n/);
+    assert.doesNotMatch(commDigest!, /Call contract: |recent refinements: /);
   } finally {
     await threads.shutdown();
   }

@@ -545,6 +545,7 @@ async function extraParts(input: PrimePromptInput, tools: readonly string[], { s
     const digest = await harnessDigest({
       agentDir: input.agentDir, ...(input.harnessDir ? { localDir: input.harnessDir } : {}), flags: digestFlags(tools, skills),
       ...(input.query ? { query: input.query } : {}), ...(input.agent ? { agent: input.agent } : {}), ...(input.depth > 0 || input.rootJob ? { job: true } : {}),
+      ...(input.comm ? { comm: true } : {}),
     });
     out.push({ key: "harness", text: HARNESS_DIGEST_PREFIX + digest + HARNESS_DIGEST_SUFFIX, source: "Prime's formatHarnessStateForPrompt (vendor/prime-harness.ts) over <agentDir>/harness and the local store, with the agent's block in an agent's thread (prime-harness.ts formatDigest) (Prime: [harness-digest] message)" });
   }
@@ -955,6 +956,7 @@ export async function deliverHarnessDigest(options: PrimePromptOptions & { threa
     agentDir: options.agentDir, localDir: conversationHarnessDir(options.thread, conversationId, agent), flags: digestFlags(tools, skills),
     input: [input.text], recent: [...summary.recent], goal, delivered: keptDeliveries(summary.head?.id, held),
     after: summary.tail, now, ...(agent ? { agent: agentName(agent) } : {}), ...(agent?.role === "job" ? { job: true } : {}),
+    ...(agent?.role === "comm" ? { comm: true } : {}),
   }, options.log);
   await conversation.commit(async tx => {
     const doc = await tx.doc(HarnessDigestDoc, conversationId);

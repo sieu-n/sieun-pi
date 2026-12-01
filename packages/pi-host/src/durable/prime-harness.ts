@@ -140,6 +140,8 @@ export function nextDelivery(input: {
   memoryDir?: string;
   /** The root of an agent's job thread, whose full digest is a job's (`formatDigest`). */
   job?: boolean;
+  /** The root of an agent's comm thread, whose digest goes without the refinement log and the call contract (`formatDigest`). */
+  comm?: boolean;
 }): DigestDelivery | undefined {
   const stateFingerprint = harnessDigestFingerprint(input.state, input.flags);
   const latest = input.delivered.at(-1);
@@ -151,7 +153,7 @@ export function nextDelivery(input: {
   const delta = !latest || latest.stateFingerprint === stateFingerprint ? undefined
     : memory ? storeDelta(input.state, deliveredTexts, latest.at) : formatHarnessDigestDelta(input.state, deliveredTexts, latest.at);
   if (delta === "" && !recall.length) return undefined;
-  const digest = formatDigest(input.state, { ...input.flags, queryTerms: digestQueryTerms(input.input, input.recent, input.goal) }, input.agent, memory, input.job);
+  const digest = formatDigest(input.state, { ...input.flags, queryTerms: digestQueryTerms(input.input, input.recent, input.goal) }, input.agent, memory, input.job, input.comm);
   const full = HARNESS_DIGEST_PREFIX + digest + HARNESS_DIGEST_SUFFIX;
   if (!latest) return { after: input.after, at: input.now, text: full, digest, stateFingerprint };
   if (delta === undefined && latest.stateFingerprint !== stateFingerprint) return { after: input.after, at: input.now, text: full, digest, stateFingerprint, stacked: true };
@@ -389,12 +391,13 @@ export type AgentMemory = { dir: string; query: MemoryQuery };
  * agent's entries do not compete with hundreds of shared ones for six lines.
  *
  * A job (`job`: a child conversation, or the root of an agent's job thread) gets the shorter digest of `jobLines` and `JOB_FULL_ENTRIES`.
- * The root of a work or comm thread gets the whole one.
+ * The root of a comm thread (`comm`) gets `jobLines` with every agent entry in full, and the root of a work thread gets the whole digest.
  */
-export function formatDigest(state: HarnessState, options: Parameters<typeof formatHarnessStateForPrompt>[1] & {}, agent?: string, memory?: AgentMemory, job = false): string {
+export function formatDigest(state: HarnessState, options: Parameters<typeof formatHarnessStateForPrompt>[1] & {}, agent?: string, memory?: AgentMemory, job = false, comm = false): string {
   const prime = (from: HarnessState): string[] => {
     const lines = formatHarnessStateForPrompt(from, options).split("\n");
-    return job ? jobLines(lines) : lines;
+    // A comm root drops both parts too: 91 comm threads ran 0 refine.run or rlm.spawn cells in 6,772 requests to 12-02 (~/work/d10-261202b/comm-digest-use.py).
+    return job || comm ? jobLines(lines) : lines;
   };
   if (!agent) return prime(state).join("\n").trim();
   const own: HarnessEntry[] = [];
