@@ -19,14 +19,16 @@ import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty
  *   runs lacks, 0 h when it lacks none. The pin is the one `/__demo/health` names, else the committed apps/virev-demo/PIN when 5180 does not
  *   answer. The target is PIN_BEHIND_MAX_H.
  * The walk is a headful aside-browser walk that the duty's job runs and saves to WALK_FILE as a `ParityWalk`, with its shots beside it under
- * parity-walk/<date>/. This script never opens a browser. Both walk lights are amber "not measured" while no walk is saved or the saved one
- * is older than WALK_STALE_MS. A `walk_due` item in `flagged` says the walk is older than WALK_DUE_MS or was taken on another pin, so each
- * daily run walks again.
- * With each walk_due item it names whether staging's onboarding changed since the saved walk's staging revision (`stagingOnboarding`), because
+ * parity-walk/<date>/. This script never opens a browser. A walk is due (`walkDue`) only when 5180 runs another pin than the saved walk's, or
+ * origin/staging landed a commit on ONBOARDING_PATHS or HOME_PATHS since the saved walk's staging revision. Otherwise the saved walk still
+ * describes 5180 whatever its age, so its numbers stand. While no walk is saved or one is due, both walk lights are amber "not measured" and a
+ * `walk_due` item in `flagged` names the reason and its sha. Until 12-01 a walk was due every day, and the designer's 7 days to 12-01 took
+ * 7,221 turns and $440, mostly on these walks.
+ * With each walk_due item it names whether staging's onboarding changed since the saved walk's staging revision (`signUpItem`), because
  * each fresh staging sign-up screens its first campaign's real creator pool, about 4,800 Jev calls a walk on 11-28 from the prepaid balance prod
  * shares, so the walk makes one only per onboarding change set (rule agreed with Search product, misc. on 11-27).
  * The rest of the output is for the duty's job: `metrics` (the three numbers, commits_behind and walk_age_h), `n` (the screens of the walk
- * each walk number was counted over, 0 while it is stale) and `flagged`.
+ * each walk number was counted over, 0 while a walk is due) and `flagged`.
  * It measures 5180 against staging only. How far prod (branch main) and 5174 (the Mac's checkout) trail staging is not read here: on 11-30
  * the Mac's origin/main was a commit 31 h older than GitHub's main, so a count from it would be wrong.
  * The duty's definition is demo-parity.duty.json beside this file: its name, text, schedule and helper line. From this folder on
@@ -43,10 +45,12 @@ export const DEMO_HEALTH_URL = "http://localhost:5180/__demo/health";
 export const PIN_PATHS = ["apps/search", "convex"];
 /** The staging paths of onboarding and the first campaign it files (apps/search/src/lib/onboarding/draft.ts), whose change needs a fresh sign-up. */
 export const ONBOARDING_PATHS = ["apps/search/src/routes/app/welcome", "apps/search/src/routes/api/onboarding", "apps/search/src/lib/onboarding", "convex/search/onboarding"];
-/** The duty runs once a day, so a walk from an earlier day's run is due again; 20 h stays under the 24 h between two daily runs. */
-export const WALK_DUE_MS = 20 * 60 * 60_000;
-/** A walk older than two daily runs means a run's walk failed or never ran, so its numbers say nothing about 5180 now. */
-export const WALK_STALE_MS = 48 * 60 * 60_000;
+/**
+ * The staging paths of Home, /app/dashboards: the 'analytics-home' entry every default view lands on first (apps/search/src/lib/views/hrefs.ts,
+ * convex/search/viewsSeeds.ts), drawn by KeptHome in apps/search/src/lib/dashboards/final, with the Convex reads it calls.
+ */
+export const HOME_PATHS = ["apps/search/src/routes/app/(analytics)/dashboards", "apps/search/src/lib/dashboards", "convex/search/dashboards.ts",
+  "convex/search/dashboardRequests.ts", "convex/search/reportSides.ts"];
 /**
  * The most hours 5180's pin may trail staging. The four pin moves of 11-18, 11-20, 11-22 and 11-25 KST came 1.5, 2.4 and 3.4 days apart,
  * and each pinned a staging land under 8 h old, so the oldest missing land was at most about 89 h old before a move. Only 5180 port metal
@@ -64,12 +68,18 @@ export interface WalkDifference { screen: string; what: string; shot5180?: strin
  * difference's `screen` is onboarding or home. The file may also name `stagingOrg`, the kept org of the staging sign-in walk.
  */
 export interface ParityWalk { at: string; pin: string; staging: string; screens: string[]; onboardingProblems: WalkProblem[]; shippedDifferences: WalkDifference[] }
+/**
+ * What origin/staging landed since the saved walk's staging revision `since`, newest first: `onboarding` on ONBOARDING_PATHS and `home` on
+ * HOME_PATHS. `since` is "" when no walk is saved or its revision is not in the checkout, and `onboarding` then holds only the newest land
+ * on ONBOARDING_PATHS, the change set a fresh sign-up names.
+ */
+export interface StagingLands { since: string; onboarding: string[]; home: string[] }
 /** One thing the run found, for the duty's job. */
 export interface Item { at: number; kind: string; excerpt: string }
 export type ParityMetric = "shipped_differences" | "onboarding_problems" | "pin_behind_h";
 
 /**
- * The duty's lights, the headline first. `screens` is the count of screens the walk numbers were counted over, 0 for no walk or a stale
+ * The duty's lights, the headline first. `screens` is the count of screens the walk numbers were counted over, 0 for no walk or a due
  * one. A number the run did not read is left out of `metrics`, and its light is amber "not measured".
  */
 export function parityLights(metrics: Partial<Record<ParityMetric, number>>, screens = 0): Light[] {
@@ -97,26 +107,37 @@ export function parseWalk(value: unknown): ParityWalk {
   return { at, pin, staging, screens, onboardingProblems: onboardingProblems as WalkProblem[], shippedDifferences: shippedDifferences as WalkDifference[] };
 }
 
-/** The walk numbers and items for a walk read at `now` against the pin 5180 runs (`livePin`, a full sha); `n` is 0 for no walk or a stale one. */
-export function walkReading(walk: ParityWalk | null, livePin: string, now: number): { metrics: Record<string, number>; n: Record<string, number>; flagged: Item[] } {
+/** Why the saved walk no longer describes 5180, in words with the sha that fired, or undefined while it still does. */
+export function walkDue(walk: ParityWalk, livePin: string, staging: StagingLands): string | undefined {
+  const reasons: string[] = [];
+  if (!livePin.startsWith(walk.pin) && !walk.pin.startsWith(livePin.slice(0, walk.pin.length)))
+    reasons.push(`5180's pin moved from ${walk.pin.slice(0, 10)} to ${livePin.slice(0, 10)}`);
+  if (!staging.since) reasons.push(`the saved walk's staging ${walk.staging.slice(0, 10)} is not in this checkout, so staging changes cannot be read`);
+  for (const [area, lands] of [["onboarding", staging.onboarding], ["Home", staging.home]] as const) {
+    if (staging.since && lands.length > 0) reasons.push(`staging landed ${lands.length} commit${lands.length === 1 ? "" : "s"} on ${area} since the saved walk's staging ` +
+      `${staging.since.slice(0, 10)}, the newest ${lands[0]!.slice(0, 10)}`);
+  }
+  return reasons.length > 0 ? reasons.join(", and ") : undefined;
+}
+
+/**
+ * The walk numbers and items for a walk read at `now` against the pin 5180 runs (`livePin`, a full sha) and what staging landed since it;
+ * `n` is 0 for no walk or a due one.
+ */
+export function walkReading(walk: ParityWalk | null, livePin: string, now: number, staging: StagingLands): { metrics: Record<string, number>; n: Record<string, number>; flagged: Item[] } {
   if (!walk) {
     return { metrics: {}, n: { onboarding_problems: 0, shipped_differences: 0 }, flagged: [{ at: now, kind: "walk_due",
       excerpt: `no parity walk saved at ${WALK_FILE} yet, so neither walk number is measured; walk and save it there as a ParityWalk (demo-parity.ts)` }] };
   }
-  const age = now - Date.parse(walk.at);
   const metrics = { onboarding_problems: walk.onboardingProblems.length, shipped_differences: walk.shippedDifferences.length,
-    walk_age_h: Math.round(age / 360_000) / 10 };
-  const screens = age > WALK_STALE_MS ? 0 : walk.screens.length;
+    walk_age_h: Math.round((now - Date.parse(walk.at)) / 360_000) / 10 };
+  const due = walkDue(walk, livePin, staging);
+  const screens = due ? 0 : walk.screens.length;
   const flagged: Item[] = [
     ...walk.onboardingProblems.map(item => ({ at: Date.parse(walk.at), kind: "onboarding_problem", excerpt: `${item.env}, ${item.step}: ${item.what}${item.shot ? ` (${item.shot})` : ""}` })),
     ...walk.shippedDifferences.map(item => ({ at: Date.parse(walk.at), kind: "shipped_difference", excerpt: `${item.screen}: ${item.what}` })),
   ];
-  const otherPin = !livePin.startsWith(walk.pin) && !walk.pin.startsWith(livePin.slice(0, walk.pin.length));
-  if (age > WALK_DUE_MS || otherPin) {
-    const why = [age > WALK_DUE_MS ? `${metrics.walk_age_h} h old` : "", otherPin ? `taken on pin ${walk.pin} while 5180 runs ${livePin.slice(0, 10)}` : ""]
-      .filter(Boolean).join(" and ");
-    flagged.push({ at: now, kind: "walk_due", excerpt: `the last parity walk is ${why}; walk again and save it to ${WALK_FILE}` });
-  }
+  if (due) flagged.push({ at: now, kind: "walk_due", excerpt: `${due}; walk again and save it to ${WALK_FILE}` });
   return { metrics, n: { onboarding_problems: screens, shipped_differences: screens }, flagged };
 }
 
@@ -161,11 +182,17 @@ async function pinLag(pin: string, now: number): Promise<{ metrics: Record<strin
   return { metrics: { pin_behind_h: hours, commits_behind: missing.length }, flagged };
 }
 
-/** A fresh_signup_due item with the newest staging land on ONBOARDING_PATHS since the saved walk's staging revision, else onboarding_unchanged. */
-async function stagingOnboarding(walk: ParityWalk | null, now: number): Promise<Item> {
+/** What origin/staging landed on onboarding and Home since the saved walk's staging revision (`StagingLands`). */
+async function stagingLands(walk: ParityWalk | null): Promise<StagingLands> {
   const since = walk ? await git("rev-parse", "--verify", "--quiet", `${walk.staging}^{commit}`).catch(() => "") : "";
-  const lands = (await git("rev-list", since ? `${since}..origin/staging` : "-1", ...(since ? [] : ["origin/staging"]), "--", ...ONBOARDING_PATHS))
+  const lands = async (paths: string[]) => (await git("rev-list", ...(since ? [`${since}..origin/staging`] : ["-1", "origin/staging"]), "--", ...paths))
     .split("\n").filter(Boolean);
+  return { since, onboarding: await lands(ONBOARDING_PATHS), home: since ? await lands(HOME_PATHS) : [] };
+}
+
+/** A fresh_signup_due item with the newest staging land on ONBOARDING_PATHS since the saved walk's staging revision, else onboarding_unchanged. */
+export function signUpItem(walk: ParityWalk | null, staging: StagingLands, now: number): Item {
+  const { since, onboarding: lands } = staging;
   if (since && lands.length === 0) {
     return { at: now, kind: "onboarding_unchanged", excerpt: `no staging land since the saved walk's staging ${since.slice(0, 10)} touches onboarding, so ` +
       "reuse its staging onboarding screens and problems and walk staging Home through signIn to the kept walk org" };
@@ -186,8 +213,9 @@ if (isMain(import.meta.url)) {
   const live = await livePin(now);
   const lag = await pinLag(live.pin, now);
   const saved = await readWalk();
-  const walk = walkReading(saved, live.pin, now);
-  const signUp = walk.flagged.some(item => item.kind === "walk_due") ? [await stagingOnboarding(saved, now)] : [];
+  const staging = await stagingLands(saved);
+  const walk = walkReading(saved, live.pin, now, staging);
+  const signUp = walk.flagged.some(item => item.kind === "walk_due") ? [signUpItem(saved, staging, now)] : [];
   const metrics = { ...lag.metrics, ...walk.metrics };
   const json = JSON.stringify({ lights: parityLights(metrics, walk.n.shipped_differences), metrics, n: walk.n,
     flagged: [...live.flagged, ...lag.flagged, ...walk.flagged, ...signUp] });
