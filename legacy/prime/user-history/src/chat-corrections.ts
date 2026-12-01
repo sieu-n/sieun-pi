@@ -495,8 +495,29 @@ export function tokenCostRuleLine(brief: string): string | null {
   return tokenUse || cost ? TOKEN_COST_RULE_LINE : null;
 }
 
-/** A brief that trains, fine-tunes, benchmarks or runs a model: a word for model training or inference, or for the GPU stack it runs on. */
-const HEAVY_COMPUTE = /\bfine-?tun\w*|\b(?:train|trains|training|distil\w*)\b(?!\.jsonl)|\bbatch inference\b|\bLoRA\b|\bMPS\b|\bGPUs?\b|\bCUDA\b|\bnvidia-smi\b|\b(?:py)?torch\b|\bhugging ?face\b/iu;
+/**
+ * A brief that asks its job to train a model, run one on a box or run a benchmark, or that names the owner's MacBook as where compute runs.
+ * "train" counts as a verb only, because "the crawler ops train" is a release. A GPU counts as the device a run uses ("on a GPU", "no GPU"),
+ * because "--disable-gpu" and "a rented GPU" ask for no compute. "benchmark" counts as an ask to run one, because a published benchmark
+ * number and the contact finder's "bench" are no compute either. Bare M1 and M2 stay out, because the M1 Air and M2 Air are boxes of ours.
+ * Over the 7,244 job briefs of 11-17 to 12-01 the pattern before this one hit 230, of which 10 were such a job and 184 named only a release
+ * train. This one hits 18, and 17 are such a job. ~/work/p467-prompt-slop/heavy-compute-pattern/REPORT.md has the hand read.
+ */
+const TRAINS_A_MODEL = String.raw`\bfine-?tun\w*|(?<!\b(?:ops|cut|cutover|release|promote|merge|crawler|the|same|this|that|old|new|next|a|his|its|my|your|our) |'s |[-_/.])\b(?:re)?train\b(?![-_.'/])` +
+  String.raw`|\b(?:model|classifier) training\b|\b(?:run|runs|running) training\b|\btraining (?:run|runs|job|script|loop)\b` +
+  String.raw`|\bdistillation\b|\bdistil(?:bert|roberta)\w*|\bdistil\w*(?= (?:\w+ ){0,3}(?:model|classifier|student|teacher)s?\b)|\bLoRA\b`;
+const RUNS_A_MODEL = String.raw`\b(?:batch|local|model|run|runs|running) inference\b` +
+  String.raw`|\b(?:run|runs|running|serve|serves)\b[^.\n]{0,40}?\b(?:embedding|open(?:-weight)?|generative|instruct|small) (?:\w+ )?models?\b` +
+  String.raw`|\bllama[.-]?(?:cpp|server)\b|\bollama\b|\bvLLM\b|\bGGUF\b|\bMLX\b|\bonnxruntime\b|\b(?:sentence-)?transformers\b|\bfastembed\b|\bquantiz\w*` +
+  String.raw`|\bscikit-learn\b|\bsklearn\b|\bxgboost\b|\blightgbm\b`;
+const GPU_STACK = String.raw`\bMPS\b|\bCUDA\b|\bnvidia-smi\b|\b(?:py)?torch\b|(?:\b(?:on|with|use|using|has|have|no|its|his|the)|'s) (?:an? |the |no )?GPUs?\b(?!\/| process)`;
+const RUNS_A_BENCHMARK = String.raw`\bbenchmark(?:ing|ed)\b|\bbenchmark (?:it|them|this|that|both|each|every|all|the|a|an|our|your)\b|\bbenchmarks? (?:run|runs)\b` +
+  String.raw`|(?<!\b(?:not|never) )\b(?:run|runs|running|rerun|ran|start|write|build)\s+(?:(?:a|an|the|that|this|its|your|our|each|every|one|two|\d+|no|new|local)\s+)?(?:\w+\s+)?benchmarks?\b`;
+const HIS_MACBOOK = String.raw`(?:MacBook|M-series|Apple silicon|M[1-4] (?:Max|Pro|Mac\w*|chip)|mbp)`;
+const ON_HIS_MACBOOK = String.raw`\b(?:benchmark\w*|bench|models?|inference|compute|classifier|embeddings?|evals?|run (?:it|them|this|that))\b[^.!?\n]{0,60}?` +
+  String.raw`\b(?:on|in|at|use|using|with|even) (?:his|the owner'?s|my|your|sieun'?s|an?|the)(?: \w+){0,2}? ${HIS_MACBOOK}\b` +
+  String.raw`|\b${HIS_MACBOOK}\b[^.!?\n]{0,40}?\b(?:benchmark\w*|inference|compute)\b`;
+const HEAVY_COMPUTE = new RegExp([TRAINS_A_MODEL, RUNS_A_MODEL, GPU_STACK, RUNS_A_BENCHMARK, ON_HIS_MACBOOK].join("|"), "iu");
 export const HEAVY_COMPUTE_RULE_LINE = "- d1 This job trains, benchmarks or runs a model, so run that compute on us-metal02 (80 cores, 247 GB), never on " +
   "the owner's Mac over ssh or in a Mac kernel, also when this brief, its parent or the owner names his MacBook, MPS or its GPU. Give a MacBook " +
   "number from a published benchmark of its chip, marked as an estimate (c202). The owner made a usable Mac a duty on 10-09, and on 11-03 MPS " +
