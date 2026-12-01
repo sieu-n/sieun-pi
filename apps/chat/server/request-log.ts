@@ -337,10 +337,20 @@ export type RoomKind = "channel" | "dm" | "thread" | "other";
  */
 export interface InputDelay {
   at: number; src: "input"; id: string; via?: ClientVia;
+  /** The opens of a room, DM, thread or reply panel whose rows painted in this minute (`OpenPaint`); a minute with none has no field. */
+  opens?: OpenPaint[];
   keys: number; keyP50?: number; keyP90?: number; keyMax?: number; keyMs: number[];
   frames: number; slowFrames: number; slowMs: number; frameMax: number; gaps: number; gapMax: number;
   ageH: number; room: RoomKind; page: "visible" | "hidden"; engine: "webkit" | "chromium" | "other"; tauri: boolean; form: "event" | "raf";
 }
+
+/**
+ * One open the page timed (web input-delay.ts `watchOpens`): `ms` from the owner's click or key that changed the address to the task after
+ * the frame whose list of that room or panel no longer showed Loading, what kind of room or panel it opened, whether that list showed
+ * Loading first and so waited on the server (`server`) or drew from the page's kept copy (`kept`), and the ms of it the page was hidden.
+ * The speed duty's "thread open p90" light reads `ms - hid` of every open of his (api-speed.ts `openPaints`).
+ */
+export interface OpenPaint { ms: number; room: RoomKind; drew: "kept" | "server"; hid?: number }
 
 const ms = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const oneOf = <T extends string>(value: unknown, all: readonly T[]): value is T => all.includes(value as T);
@@ -350,7 +360,9 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
   const input = (body as { input?: unknown } | null)?.input;
   if (!Array.isArray(input)) return [];
   return input.flatMap(raw => {
-    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form } = (raw ?? {}) as Record<string, unknown>;
+    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form, opens } = (raw ?? {}) as Record<string, unknown>;
+    const paints = opensOf(opens);
+    if (!paints) return [];
     if (!(typeof id === "string" && /^[\w.-]{1,40}$/.test(id) && Array.isArray(keyMs) && keyMs.every(ms) && [frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH].every(ms)
       && oneOf(room, ["channel", "dm", "thread", "other"] as const) && oneOf(page, ["visible", "hidden"] as const) && oneOf(engine, ["webkit", "chromium", "other"] as const)
       && typeof tauri === "boolean" && oneOf(form, ["event", "raf"] as const))) return [];
@@ -360,7 +372,20 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
     return [{
       id, keys: keys.length, ...(keys.length ? { keyP50: at(0.5), keyP90: at(0.9), keyMax: sorted.at(-1) } : {}), keyMs: keys,
       frames: frames as number, slowFrames: slowFrames as number, slowMs: slowMs as number, frameMax: frameMax as number, gaps: gaps as number, gapMax: gapMax as number,
-      ageH: ageH as number, room, page, engine, tauri, form,
+      ageH: ageH as number, room, page, engine, tauri, form, ...(paints.length ? { opens: paints } : {}),
     }];
   });
+}
+
+/** A minute's `opens`, each with every field checked and its ms rounded: none for a minute without the field, undefined when one is wrong. */
+function opensOf(raw: unknown): OpenPaint[] | undefined {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) return undefined;
+  const out: OpenPaint[] = [];
+  for (const one of raw) {
+    const { ms: took, room, drew, hid } = (one ?? {}) as Record<string, unknown>;
+    if (!(ms(took) && oneOf(room, ["channel", "dm", "thread", "other"] as const) && oneOf(drew, ["kept", "server"] as const) && (hid === undefined || ms(hid)))) return undefined;
+    out.push({ ms: Math.round(took), room, drew, ...(hid ? { hid: Math.round(Math.min(hid, took)) } : {}) });
+  }
+  return out;
 }

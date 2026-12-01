@@ -10,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { apiSpeed, FILL_CALLS, finding, LOOKBACK_MS, MIN_NETWORK_LINES, ownBefore, probeRoutes, probeSpeed, readTimings, routeSpeeds, unmeasured } from "../../scripts/duties/api-speed.ts";
+import { apiSpeed, FILL_CALLS, finding, LOOKBACK_MS, MIN_NETWORK_LINES, openPaints, ownBefore, probeRoutes, probeSpeed, readInputDelays, readLog, readTimings, routeSpeeds, unmeasured } from "../../scripts/duties/api-speed.ts";
 import { parseStarts } from "../../scripts/restart-walk-hits.ts";
 import { dayOf, LoopStalls, RequestLog, type RequestTiming } from "../../server/request-log.ts";
 import { StallProfiler } from "../../../../packages/pi-host/src/stall-profile.ts";
@@ -235,12 +235,12 @@ test("the helper reads each metric from the owner's lines, falls back to the ser
   const out = apiSpeed(dir, now, 24 * 3600_000);
   // The network p50 is 20 ms over the owner's 30 lines, so search reads 5 + 20 and send 40 + 20; the walks' 900 and 288 set nothing.
   assert.deepEqual(out.metrics, {
-    slowest_api_p90_ms: 2500, search_p90_ms: 25, thread_open_p90_ms_messages: 190, thread_open_p90_ms_replies: 2500, thread_open_p90_ms: 2500, send_p90_ms: 60,
-    failed_sends_24h: 0, typing_keys: 0,
+    slowest_api_p90_ms: 2500, search_p90_ms: 25, thread_open_p90_ms_messages: 190, thread_open_p90_ms_replies: 2500, thread_open_call_p90_ms: 2500, send_p90_ms: 60,
+    failed_sends_24h: 0, thread_opens: 0, typing_keys: 0,
   });
   assert.deepEqual(out.lights, [
     { label: "slowest api p90", value: "2,500 ms", target: "at most 1,000 ms", color: "red" },
-    { label: "thread open p90", value: "2,500 ms", target: "at most 200 ms", color: "red" },
+    { label: "thread open p90", value: "not measured", target: "at most 200 ms", color: "amber" },
     { label: "⌘K search p90", value: "25 ms", target: "at most 260 ms", color: "green" },
     { label: "his typing delay p90", value: "not measured", target: "at most 50 ms", color: "amber" },
   ]);
@@ -296,7 +296,7 @@ test("a read ahead of any view counts in no speed, and a refresh behind a page t
   const out = apiSpeed(dir, now, 24 * 3600_000);
   assert.equal(out.metrics.thread_open_p90_ms_messages, 0);
   assert.equal(out.metrics.thread_open_p90_ms_replies, 648);
-  assert.equal(out.metrics.thread_open_p90_ms, 648);
+  assert.equal(out.metrics.thread_open_call_p90_ms, 648);
   assert.equal(out.metricSources.messages, "GET /api/c/:id/items: the owner's devices, 10 requests, 9 of them behind a page the screen already showed (0 ms)");
   const items = out.routes.find(s => s.route === "GET /api/c/:id/items")!;
   assert.deepEqual([items.count, items.shown, items.max, items.netP50], [10, 9, 230, 205]);
@@ -360,7 +360,7 @@ test("a network time from too few of the owner's lines sets no metric, and the s
   const one = apiSpeed(dir, now, 15 * 3600_000);
   assert.deepEqual(one.network, { count: 1, p50: 793 });
   assert.equal(one.metrics.search_p90_ms, 105, "one waking call's 793 ms adds to no handler time");
-  assert.equal(one.metrics.thread_open_p90_ms, 22);
+  assert.equal(one.metrics.thread_open_call_p90_ms, 22);
   assert.equal(one.metricSources.search, "GET /api/search: an estimate, since the owner made no request of this route in the request log's last 72 h: the server's handler p90 105 ms over 1 requests alone, since only 1 tailnet requests in the window carry the network time (p50 793 ms) and fewer than 30 set no metric");
   const probe = { route: "GET /api/search", at: now, path: "/api/search?q=duty", ms: [40, 50] };
   assert.equal(probeSpeed(probe, one.network)!.p90, 50, "a probe stands alone the same way");
@@ -666,6 +666,55 @@ test("with no request line to read, each speed light and the typing light are am
     ["slowest api p90", "amber", "not measured"], ["thread open p90", "amber", "not measured"], ["⌘K search p90", "amber", "not measured"], ["his typing delay p90", "amber", "not measured"],
   ]);
   assert.equal(out.metrics.failed_sends_24h, 0);
+});
+
+test("the thread open light reads not measured with no open line, and refreshes behind kept pages never make it green", () => {
+  const dir = tempDir();
+  mkdirSync(join(dir, "requests"));
+  const now = Date.UTC(2026, 11, 1, 18);
+  const call = (r: string, ms: number, bg?: string) =>
+    JSON.stringify({ at: now - 3600_000, src: "client", via: "tailnet", m: "GET", r, p: r.replace(":id", "dm_x").replace(":root", "p1"), s: 200, ms, ...(bg ? { bg } : {}) });
+  // 12-01: 63 of his 66 room and reply opens were refreshes behind a kept page, so the call p90 read 0 ms.
+  const calls = [...Array.from({ length: 63 }, () => call("/api/c/:id/items", 280, "shown")), call("/api/c/:id/items", 284), call("/api/c/:id/replies/:root", 298, "shown")];
+  writeFileSync(join(dir, "requests", "2026-12-01.jsonl"), `${calls.join("\n")}\n`);
+  const none = apiSpeed(dir, now, 24 * 3600_000);
+  assert.equal(none.metrics.thread_open_call_p90_ms, 0);
+  assert.equal(none.metrics.thread_open_p90_ms, undefined);
+  assert.equal(none.metrics.thread_opens, 0);
+  assert.deepEqual(none.lights[1], { label: "thread open p90", value: "not measured", target: "at most 200 ms", color: "amber" });
+
+  const minute = (id: string, via: string, opens: unknown[]) => JSON.stringify({
+    at: now - 600_000, src: "input", id, via, keys: 0, keyMs: [], frames: 0, slowFrames: 0, slowMs: 0, frameMax: 0, gaps: 0, gapMax: 0, ageH: 2, room: "other", page: "visible", engine: "webkit", tauri: true, form: "raf", opens,
+  });
+  const kept = (ms: number, room = "channel") => ({ ms, room, drew: "kept" });
+  writeFileSync(join(dir, "requests", "2026-12-01.jsonl"), `${[...calls,
+    minute("o.1", "tailnet", [...[40, 42, 45, 50, 55, 60, 61, 70].map(ms => kept(ms)), kept(80, "dm"), { ms: 640, room: "thread", drew: "server" }]),
+    minute("o.2", "tailnet", [{ ms: 9_000, room: "dm", drew: "server", hid: 8_700 }]),
+    minute("o.2", "tailnet", [{ ms: 50_000, room: "dm", drew: "server" }]),
+    minute("w.1", "local", [{ ms: 5_000, room: "channel", drew: "server" }]),
+  ].join("\n")}\n`);
+  const out = apiSpeed(dir, now, 24 * 3600_000);
+  // His 11 opens wait 40 to 640 ms, the hidden one 300: the p90 is the 10th, 300 ms. A repeated minute and a walk's minute count nowhere.
+  assert.equal(out.metrics.thread_opens, 11);
+  assert.equal(out.metrics.thread_open_p90_ms, 300);
+  assert.deepEqual(out.lights[1], { label: "thread open p90", value: "300 ms", target: "at most 200 ms", color: "red" });
+  assert.equal(out.metrics.thread_open_call_p90_ms, 0, "the call metric stays beside the light");
+  assert.match(out.metricSources.threadOpen!, /11 opens from his click or key to their rows on screen, 9 drawn from the page's kept copy and 2 after the server answered, by kind \{"channel":8,"dm":2,"thread":1\}, the worst 640 ms/);
+  assert.deepEqual(openPaints([]), { count: 0, kept: 0, server: 0, rooms: {} });
+});
+
+test("readTimings and readInputDelays read the same lines whether handed the log or reading the files", () => {
+  const dir = tempDir();
+  mkdirSync(join(dir, "requests"));
+  const now = Date.UTC(2026, 11, 1, 18);
+  writeFileSync(join(dir, "requests", "2026-12-01.jsonl"), `${[
+    JSON.stringify({ at: now - 1000, src: "client", via: "tailnet", m: "GET", r: "/api/me", p: "/api/me", s: 200, ms: 4 }),
+    JSON.stringify({ at: now - 1000, src: "input", id: "i.1", via: "tailnet", keys: 1, keyMs: [9], frames: 0, slowFrames: 0, slowMs: 0, frameMax: 0, gaps: 0, gapMax: 0, ageH: 1, room: "dm", page: "visible", engine: "webkit", tauri: true, form: "raf" }),
+  ].join("\n")}\n`);
+  const log = readLog(dir, now, 24 * 3600_000);
+  assert.deepEqual(readTimings(dir, now, 24 * 3600_000, log), readTimings(dir, now, 24 * 3600_000));
+  assert.equal(readTimings(dir, now, 24 * 3600_000, log).length, 1, "an input line is no request line");
+  assert.deepEqual(readInputDelays(dir, now, 24 * 3600_000, log).map(input => input.id), ["i.1"]);
 });
 
 test("one failed send of his reads first in the headline, red, with the wait in its target text; with none the headline is the wait", () => {

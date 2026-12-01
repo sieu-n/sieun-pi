@@ -57,6 +57,11 @@ test("inputDelays keeps only minutes whose every field is right", () => {
   for (const bad of [{ keyMs: [3, -1] }, { keyMs: [Number.NaN] }, { keyMs: "3" }, { frames: -1 }, { engine: "gecko" }, { form: "longtask" }, { tauri: "yes" }, { id: "a b" }, { page: "leaving" }])
     assert.deepEqual(inputDelays({ input: [{ ...good, ...bad }] }), [], JSON.stringify(bad));
   assert.deepEqual(inputDelays({ samples: [] }), []);
+  const opens = [{ ms: 212.4, room: "dm", drew: "kept" }, { ms: 900, room: "thread", drew: "server", hid: 1200 }];
+  assert.deepEqual(inputDelays({ input: [{ ...good, opens }] })[0]!.opens, [{ ms: 212, room: "dm", drew: "kept" }, { ms: 900, room: "thread", drew: "server", hid: 900 }], "hidden ms never pass the open's ms");
+  assert.equal("opens" in inputDelays({ input: [{ ...good, opens: [] }] })[0]!, false, "a minute with no open leaves the field out");
+  for (const bad of [{ opens: "1" }, { opens: [{ ms: -1, room: "dm", drew: "kept" }] }, { opens: [{ ms: 5, room: "lobby", drew: "kept" }] }, { opens: [{ ms: 5, room: "dm", drew: "cache" }] }, { opens: [{ ms: 5, room: "dm", drew: "kept", hid: "x" }] }])
+    assert.deepEqual(inputDelays({ input: [{ ...good, ...bad }] }), [], JSON.stringify(bad));
   assert.deepEqual(inputDelays(null), []);
 });
 

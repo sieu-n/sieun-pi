@@ -90,31 +90,38 @@ export const ROUTES = {
 const percentile = (sorted: readonly number[], q: number): number => sorted[Math.max(0, Math.ceil(q * sorted.length) - 1)]!;
 
 /**
+ * The lines of the request log's day files that reach into the window ending at `now`, which `readTimings` and `readInputDelays` both
+ * read: on 12-01 the second read of the same three files took 1,377 ms.
+ */
+export function readLog(dir: string, now: number, windowMs: number): string[] {
+  const logDir = join(dir, "requests");
+  if (!existsSync(logDir)) return [];
+  const from = now - windowMs;
+  return readdirSync(logDir).filter(name => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name) && Date.parse(name.slice(0, 10)) + 86_400_000 >= from).sort()
+    .flatMap(name => readFileSync(join(logDir, name), "utf8").split("\n"));
+}
+
+/**
  * The request log's lines in the window ending at `now`; a line that does not parse is skipped, and so is a server line with status 0, a
  * request the caller dropped. A client line with status 0 stays, since it is a call that never reached the server. A client line whose id
  * the log already holds is the same wait stored twice, so only its first copy counts: the server's own check (RequestLog.firstTake) forgets
  * an id after 1 h and at a restart, and on 11-28 the owner's sleeping Mac posted lines .944 to .946 again 60 min and 17 min after the first.
  */
-export function readTimings(dir: string, now: number, windowMs: number): RequestTiming[] {
-  const logDir = join(dir, "requests");
-  if (!existsSync(logDir)) return [];
+export function readTimings(dir: string, now: number, windowMs: number, log: readonly string[] = readLog(dir, now, windowMs)): RequestTiming[] {
   const from = now - windowMs;
   const out: RequestTiming[] = [];
   const taken = new Set<string>();
-  for (const name of readdirSync(logDir).filter(name => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)).sort()) {
-    if (Date.parse(name.slice(0, 10)) + 86_400_000 < from) continue;
-    for (const line of readFileSync(join(logDir, name), "utf8").split("\n")) {
-      if (!line) continue;
-      try {
-        const timing = JSON.parse(line) as RequestTiming;
-        if (!(timing.at >= from && timing.at <= now && (timing.s > 0 || (timing.src === "client" && timing.err !== undefined)))) continue;
-        if (timing.src === "client" && timing.id !== undefined) {
-          if (taken.has(timing.id)) continue;
-          taken.add(timing.id);
-        }
-        out.push(timing);
-      } catch { /* a torn last line */ }
-    }
+  for (const line of log) {
+    if (!line || line.includes('"src":"input"')) continue;
+    try {
+      const timing = JSON.parse(line) as RequestTiming;
+      if (!(timing.at >= from && timing.at <= now && (timing.s > 0 || (timing.src === "client" && timing.err !== undefined)))) continue;
+      if (timing.src === "client" && timing.id !== undefined) {
+        if (taken.has(timing.id)) continue;
+        taken.add(timing.id);
+      }
+      out.push(timing);
+    } catch { /* a torn last line */ }
   }
   return out;
 }
@@ -123,23 +130,18 @@ export function readTimings(dir: string, now: number, windowMs: number): Request
  * The minutes of typing and scrolling the pages measured in the window (request-log.ts `InputDelay`), each id once. They sit in the request
  * log's files beside the request lines, which `readTimings` skips since they carry no status.
  */
-export function readInputDelays(dir: string, now: number, windowMs: number): InputDelay[] {
-  const logDir = join(dir, "requests");
-  if (!existsSync(logDir)) return [];
+export function readInputDelays(dir: string, now: number, windowMs: number, log: readonly string[] = readLog(dir, now, windowMs)): InputDelay[] {
   const from = now - windowMs;
   const out: InputDelay[] = [];
   const taken = new Set<string>();
-  for (const name of readdirSync(logDir).filter(name => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)).sort()) {
-    if (Date.parse(name.slice(0, 10)) + 86_400_000 < from) continue;
-    for (const line of readFileSync(join(logDir, name), "utf8").split("\n")) {
-      if (!line.includes('"src":"input"')) continue;
-      try {
-        const input = JSON.parse(line) as InputDelay;
-        if (input.src !== "input" || !(input.at >= from && input.at <= now) || !Array.isArray(input.keyMs) || taken.has(input.id)) continue;
-        taken.add(input.id);
-        out.push(input);
-      } catch { /* a torn last line */ }
-    }
+  for (const line of log) {
+    if (!line.includes('"src":"input"')) continue;
+    try {
+      const input = JSON.parse(line) as InputDelay;
+      if (input.src !== "input" || !(input.at >= from && input.at <= now) || !Array.isArray(input.keyMs) || taken.has(input.id)) continue;
+      taken.add(input.id);
+      out.push(input);
+    } catch { /* a torn last line */ }
   }
   return out;
 }
@@ -158,6 +160,23 @@ export function typingDelay(inputs: readonly InputDelay[]): { keys: number; minu
     keys: keys.length, minutes: own.length, ...(keys.length ? { p90: percentile(keys, 0.9), max: keys.at(-1)! } : {}), scrollMinutes: scrolled.length,
     ...(scrolled.length ? { slowFramesPerMin: Math.round((scrolled.reduce((sum, input) => sum + input.slowFrames, 0) / scrolled.length) * 10) / 10 } : {}),
     forms: tally(input => input.form), engines: tally(input => `${input.engine}${input.tauri ? " in the Mac app" : ""}`),
+  };
+}
+
+/**
+ * His opens of a room, DM, thread or reply panel over the window (request-log.ts `OpenPaint`), each from his click or key to the frame
+ * after its rows painted, less the ms the page was hidden: their p90 and worst, how many drew from the page's kept copy and how many waited
+ * on the server, and the count by kind. A box browser's open counts nowhere. With no open of his the p90 is unset, so the light reads not
+ * measured: the calls' own waits read 0 ms for every refresh behind a kept page, and on 12-01 they read 0 ms over 66 opens.
+ */
+export function openPaints(inputs: readonly InputDelay[]): { count: number; p90?: number; max?: number; kept: number; server: number; rooms: Record<string, number> } {
+  const opens = inputs.filter(input => input.via === "tailnet").flatMap(input => input.opens ?? []);
+  const waits = opens.map(open => Math.max(0, open.ms - (open.hid ?? 0))).sort((a, b) => a - b);
+  const rooms: Record<string, number> = {};
+  for (const open of opens) rooms[open.room] = (rooms[open.room] ?? 0) + 1;
+  return {
+    count: waits.length, ...(waits.length ? { p90: percentile(waits, 0.9), max: waits.at(-1)! } : {}),
+    kept: opens.filter(open => open.drew === "kept").length, server: opens.filter(open => open.drew === "server").length, rooms,
   };
 }
 
@@ -485,7 +504,8 @@ const SLOW_CALL_ROWS = 5;
  * Important Limits). He chose to keep the full ⌘K results at about 235 ms from Korea ("Keep about 235 ms, since first matches already show
  * at once", 11-20, msg mwodh95a), and 260 ms is the top of the 228 to 260 ms measured at 200 ms latency. Since p488 the search light reads
  * his key to the first rows on his page where a line carries it, the wait he sees, and the server call's p90 is search_call_p90_ms.
- * 200 ms for a thread open is the agent factory brief's of 11-03, and no call of his may fail.
+ * 200 ms for a thread open is the agent factory brief's of 11-03, read since p505 (12-01) from his click or key to the rows on his screen
+ * (`openPaints`), and no call of his may fail.
  * A page that watched nothing got 3,350 KB of events a minute on live :5184 at 04:50 KST 11-30, 1,720 KB of it `jobs` events no page read
  * and 630 KB a status it held; with the `jobs` event gone it got 1,543 KB a minute at 14:50 KST, 30 KB of it such statuses
  * (~/work/p466-mac-memory/socket-events/before-kinds-1.txt, estimate.jsonl). Since 12-01 a row whose time alone moved goes as its id in a
@@ -536,13 +556,14 @@ const PAGE_EVENTS_MINUTES = 10;
  */
 /**
  * The helper's output; `n` is the count of request log lines it read in the window. The lights are his slowest route's p90 (the headline),
- * the thread open p90, the ⌘K search p90 and his typing delay p90 (`typingDelay`), one headline and 3 lights (c133); a speed with no call,
- * estimate or probe to read is amber, and so is a window with no key of his. His failed calls and, with `pageEvents` (the answer of GET
+ * the thread open p90 (`openPaints`, his click to the rows on screen), the ⌘K search p90 and his typing delay p90 (`typingDelay`), one headline
+ * and 3 lights (c133); a speed with no call, estimate or probe to read is amber, and so is a window with no open or no key of his. His failed calls and, with `pageEvents` (the answer of GET
  * /api/debug/events, null when it did not read, none in a replay), the JSON text a minute the server sent every open page since its start,
  * are metrics with flagged rows and never a light; each failed send of his and each restart hit is a flagged row with `color: "red"`.
  */
-export function apiSpeed(dir: string, now: number, windowMs: number, probes: readonly Probe[] = [], restarts: readonly number[] = [], pageEvents?: PageEventsReport | null) {
-  const all = readTimings(dir, now, Math.max(windowMs, LOOKBACK_MS));
+export function apiSpeed(dir: string, now: number, windowMs: number, probes: readonly Probe[] = [], restarts: readonly number[] = [], pageEvents?: PageEventsReport | null,
+  log: readonly string[] = readLog(dir, now, Math.max(windowMs, LOOKBACK_MS))) {
+  const all = readTimings(dir, now, Math.max(windowMs, LOOKBACK_MS), log);
   const timings = all.filter(t => t.at >= now - windowMs);
   const before = ownBefore(all, now - windowMs);
   const speeds = routeSpeeds(timings);
@@ -573,7 +594,7 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
     ? `; ${searchLines.filter(t => t.firstRows !== undefined).length} of them carry firstRows, his key to the first rows on his page, and the rest count the call's ms` : "";
   if (messages) metrics.thread_open_p90_ms_messages = messages.p90;
   if (replies) metrics.thread_open_p90_ms_replies = replies.p90;
-  if (messages || replies) metrics.thread_open_p90_ms = Math.max(messages?.p90 ?? 0, replies?.p90 ?? 0);
+  if (messages || replies) metrics.thread_open_call_p90_ms = Math.max(messages?.p90 ?? 0, replies?.p90 ?? 0);
   if (send) metrics.send_p90_ms = send.p90;
   metrics.failed_sends_24h = owners.length + hits.length;
   const sent = pageEvents?.total;
@@ -588,7 +609,11 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
     return slowestWait && frozenBehind(slowestWait, late);
   };
   const freezes = loopFreezes(timings, restarts);
-  const typing = typingDelay(readInputDelays(dir, now, windowMs));
+  const inputs = readInputDelays(dir, now, windowMs, log);
+  const typing = typingDelay(inputs);
+  const opens = openPaints(inputs);
+  if (opens.p90 !== undefined) metrics.thread_open_p90_ms = opens.p90;
+  metrics.thread_opens = opens.count;
   if (typing.p90 !== undefined) metrics.typing_p90_ms = typing.p90;
   metrics.typing_keys = typing.keys;
   if (typing.slowFramesPerMin !== undefined) metrics.scroll_slow_frames_per_min = typing.slowFramesPerMin;
@@ -600,7 +625,7 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
   return {
     lights: [
       headline,
-      light("thread open p90", metrics.thread_open_p90_ms, "<=", TARGETS.threadOpenMs, " ms"),
+      light("thread open p90", metrics.thread_open_p90_ms, "<=", TARGETS.threadOpenMs, " ms", opens.count),
       light("⌘K search p90", metrics.search_p90_ms, "<=", TARGETS.searchMs, " ms"),
       light("his typing delay p90", metrics.typing_p90_ms, "<=", TARGETS.typingMs, " ms", typing.keys),
     ],
@@ -609,6 +634,8 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
     slowest,
     metricSources: Object.fromEntries([
       ...Object.entries({ slowest: slowest[0], search, messages, replies, send }).flatMap(([key, speed]) => (speed ? [[key, `${speed.route}: ${speed.source}${key === "search" ? firstRowsNote : ""}`]] : [])),
+      ["threadOpen", `the owner's devices, ${opens.count} opens from his click or key to their rows on screen, ${opens.kept} drawn from the page's kept copy and ${
+        opens.server} after the server answered, by kind ${JSON.stringify(opens.rooms)}${opens.max === undefined ? "" : `, the worst ${opens.max} ms`}; thread_open_call_p90_ms is the larger call p90 of messages and replies`],
       ["typing", `the owner's devices, ${typing.keys} keys in ${typing.minutes} minutes of the composer, by timing form ${JSON.stringify(typing.forms)} and engine ${JSON.stringify(typing.engines)}${typing.max === undefined ? "" : `, the worst ${typing.max} ms`}; scroll frames over 50 ms a minute over his ${typing.scrollMinutes} minutes of scrolling`],
     ]),
     network: net,
@@ -652,11 +679,12 @@ if (isMain(import.meta.url)) {
   const base = values.server ?? process.env.APPS_CHAT_URL ?? "http://127.0.0.1:5184";
   const now = values.now ? Date.parse(values.now) : Date.now();
   const windowMs = Number(values.hours ?? 24) * 3600_000;
-  const all = readTimings(dir, now, Math.max(windowMs, LOOKBACK_MS));
+  const log = readLog(dir, now, Math.max(windowMs, LOOKBACK_MS));
+  const all = readTimings(dir, now, Math.max(windowMs, LOOKBACK_MS), log);
   const timings = all.filter(t => t.at >= now - windowMs);
   const probes = values.now ? [] : await probeRoutes(base, unmeasured(routeSpeeds(timings), ownBefore(all, now - windowMs)), timings);
   const pageEvents = values.now ? undefined : await readPageEvents(base);
-  const json = JSON.stringify(apiSpeed(dir, now, windowMs, probes, readRestarts(now - windowMs - RESTART_WINDOW_MS), pageEvents), null, 1);
+  const json = JSON.stringify(apiSpeed(dir, now, windowMs, probes, readRestarts(now - windowMs - RESTART_WINDOW_MS), pageEvents, log), null, 1);
   if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
   else process.stdout.write(`${json}\n`);
 }

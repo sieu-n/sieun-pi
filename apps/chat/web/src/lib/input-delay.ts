@@ -9,7 +9,16 @@
  * of 16 ms or more, takes the entry's duration, which ends at the frame's presentation; the rest keep the frame measure (`form: "raf"`).
  * A scroll of a message list runs from its first wheel, touchmove or scroll event until 150 ms pass with none, and stamps every frame in it.
  * While a minute is open, a 100 ms timer counts the main thread's gaps over 50 ms; WebKit has no longtask entries.
+ *
+ * An open of a room, DM, thread or reply panel counts from the click or key that changed the address, or from the hashchange when no click
+ * or key came since the last address change while the window had focus, such as a notification's open. It ends in the task after the frame
+ * whose list of that room or panel no longer shows Loading, the same frame measure a key takes. The open says whether that list ever showed
+ * Loading (`server`) or drew from the page's kept copy at once (`kept`), and how many of its ms the page was hidden. The speed duty's
+ * "thread open p90" light reads it (api-speed.ts `openPaints`): before p505 that light counted every refresh behind a kept page as 0 ms,
+ * and on 12-01 it read 0 ms over 66 opens, 63 of them such refreshes.
  */
+
+import { MESSAGES_VIEWS, parseHash } from "./router.svelte";
 
 const COMPOSER = "[data-testid=composer-input]";
 const LIST = "[data-testid=timeline]";
@@ -20,6 +29,9 @@ const SLOW_MS = 50;
 const TICK_MS = 100;
 
 export type RoomKind = "channel" | "dm" | "thread" | "other";
+
+/** One open, as `OpenPaint` in server/request-log.ts reads it: its ms, what it opened, where its rows came from and its hidden ms. */
+export type OpenPaint = { ms: number; room: RoomKind; drew: "kept" | "server"; hid?: number };
 
 /** One minute in which the owner typed or scrolled, as the page posts it (server/request-log.ts `InputDelay` reads it). */
 export type InputMinute = {
@@ -41,6 +53,8 @@ export type InputMinute = {
   engine: "webkit" | "chromium" | "other";
   tauri: boolean;
   form: "event" | "raf";
+  /** The opens whose rows painted in this minute; a minute with none leaves the field out. */
+  opens?: OpenPaint[];
 };
 
 type Minute = {
@@ -55,9 +69,10 @@ type Minute = {
   gapMax: number;
   rooms: Map<RoomKind, number>;
   page: "visible" | "hidden";
+  opens: OpenPaint[];
 };
 
-const freshMinute = (): Minute => ({ keyMs: [], byStamp: new Map(), frames: 0, slowFrames: 0, slowMs: 0, frameMax: 0, gaps: 0, gapMax: 0, rooms: new Map(), page: "visible" });
+const freshMinute = (): Minute => ({ keyMs: [], byStamp: new Map(), frames: 0, slowFrames: 0, slowMs: 0, frameMax: 0, gaps: 0, gapMax: 0, rooms: new Map(), page: "visible", opens: [] });
 
 /**
  * The engine from a feature only it has, since a user agent string can name another: Chromium alone takes `-webkit-app-region`, and WebKit
@@ -133,11 +148,11 @@ export function watchInputDelay(): void {
     minute = undefined;
     if (!done) return;
     const keyMs = done.keyMs.filter(Number.isFinite);
-    if (keyMs.length || done.frames) {
+    if (keyMs.length || done.frames || done.opens.length) {
       unsent.push({
         id: `${pageName}.${++count}`, keyMs, frames: done.frames, slowFrames: done.slowFrames, slowMs: Math.round(done.slowMs), frameMax: Math.round(done.frameMax),
         gaps: done.gaps, gapMax: done.gapMax, ageH: Math.round(performance.now() / 36_000) / 100, room: busiestRoom(done), page: done.page, engine, tauri,
-        form: eventTiming ? "event" : "raf",
+        form: eventTiming ? "event" : "raf", ...(done.opens.length ? { opens: done.opens } : {}),
       });
     }
     if (leaving) post(true);
@@ -227,5 +242,108 @@ export function watchInputDelay(): void {
   };
   for (const type of ["wheel", "touchmove", "scroll"]) document.addEventListener(type, onScroll, { capture: true, passive: true });
 
+  watchOpens((paint) => {
+    open().opens.push(paint);
+    lastInput = performance.now();
+  });
+
   addEventListener("pagehide", () => flush(true));
+}
+
+/** What an address shows that an open waits for: a room's list, or a thread's or reply panel's list beside it. */
+type View = { room: string; thread?: string };
+
+function viewOf(hash: string): View | undefined {
+  const route = parseHash(hash);
+  const head = route.page === "messages" ? route.rest[0] : undefined;
+  if (!head || (MESSAGES_VIEWS as readonly string[]).includes(head)) return undefined;
+  return { room: head, ...(route.params.thread ? { thread: route.params.thread } : {}) };
+}
+
+/** The list an open waits for: the room's own list, outside any thread panel, or the named panel's. */
+function listOf(view: View, thread: boolean): HTMLElement | undefined {
+  if (thread) return document.querySelector<HTMLElement>(`${THREAD}[data-thread="${CSS.escape(view.thread ?? "")}"] ${LIST}`) ?? undefined;
+  const lists = document.querySelectorAll<HTMLElement>(`[data-conversation="${CSS.escape(view.room)}"] ${LIST}`);
+  return [...lists].find(list => !list.closest(THREAD));
+}
+
+/** A Timeline shows Loading as its only `.state` child holding a LoadingText while its first page is not there (Timeline.svelte). */
+const loadingIn = (list: HTMLElement): boolean => !!list.querySelector(":scope > .state > .loading");
+
+function kindOf(view: View, thread: boolean): RoomKind {
+  if (thread) return "thread";
+  const kind = document.querySelector<HTMLElement>(`[data-conversation="${CSS.escape(view.room)}"]`)?.dataset.kind;
+  return kind === "dm" ? "dm" : kind === "channel" ? "channel" : "other";
+}
+
+/**
+ * Times each open of a room or a thread panel (see the top of this file) and hands it to `took` once its rows painted. A new open, or an
+ * address that no longer shows the waited list, drops the one still waiting.
+ */
+function watchOpens(took: (open: OpenPaint) => void): void {
+  let acted: number | undefined;
+  const act = (event: Event) => void (acted = event.timeStamp);
+  for (const type of ["click", "keydown"]) document.addEventListener(type, act, { capture: true, passive: true });
+  addEventListener("blur", () => (acted = undefined));
+
+  type Waiting = { view: View; thread: boolean; at: number; sawLoading: boolean; hid: number; hiddenAt?: number };
+  let waiting: Waiting | undefined;
+  let shown = viewOf(location.hash);
+
+  const channel = new MessageChannel();
+  let painted: Waiting | undefined;
+  channel.port1.onmessage = () => {
+    const done = painted;
+    painted = undefined;
+    if (!done) return;
+    const ms = Math.round(performance.now() - done.at);
+    took({ ms, room: kindOf(done.view, done.thread), drew: done.sawLoading ? "server" : "kept", ...(done.hid ? { hid: Math.min(ms, Math.round(done.hid)) } : {}) });
+  };
+
+  let looking = false;
+  const check = () => {
+    const open = waiting;
+    looking = !!open;
+    if (!open) return;
+    const list = listOf(open.view, open.thread);
+    if (!list || loadingIn(list)) {
+      if (list) open.sawLoading = true;
+      requestAnimationFrame(check);
+      return;
+    }
+    looking = false;
+    waiting = undefined;
+    painted = open;
+    channel.port2.postMessage(0);
+  };
+
+  addEventListener("hashchange", (event) => {
+    const next = viewOf(location.hash);
+    const before = shown;
+    shown = next;
+    const roomOpen = !!next && next.room !== before?.room;
+    const threadOpen = !!next?.thread && !roomOpen && next.thread !== before?.thread;
+    if (!next || (!roomOpen && !threadOpen)) {
+      if (waiting && (next?.room !== waiting.view.room || (waiting.thread && next?.thread !== waiting.view.thread))) waiting = undefined;
+      return;
+    }
+    const at = acted ?? event.timeStamp;
+    acted = undefined;
+    waiting = { view: next, thread: threadOpen, at, sawLoading: false, hid: 0 };
+    if (!looking) {
+      looking = true;
+      requestAnimationFrame(check);
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    const open = waiting;
+    if (!open) return;
+    const now = performance.now();
+    if (document.visibilityState === "hidden") open.hiddenAt = now;
+    else if (open.hiddenAt !== undefined) {
+      open.hid += now - open.hiddenAt;
+      open.hiddenAt = undefined;
+    }
+  });
 }
