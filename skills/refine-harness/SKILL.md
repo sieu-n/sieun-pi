@@ -1,6 +1,6 @@
 ---
 name: refine-harness
-description: "Use when the owner gives feedback, a correction or a decision that should outlast the turn, when you call refine.run, rlm.harness or correction_add, when a [skill-route] notice arrives, and every time you write, edit, remove or install a skill. Says where each lesson goes (agent memory and its wiki page, a skill, an AGENTS rule, the corrections ledger or nowhere), with real cases, exact paths, what a SKILL.md holds, how to edit, add or remove one with the sw skills commands, and the blind check that ends the change."
+description: "Use before you write, edit, remove or install any skill or SKILL.md, also one for another repo or an ask such as \"turn this into a skill\", and when the owner gives feedback, a correction or a decision that should outlast the turn, when you call refine.run, rlm.harness or correction_add, or when a [skill-route] notice arrives. Says what a SKILL.md holds, where each lesson goes (agent memory and its wiki page, a skill, an AGENTS rule, the corrections ledger or nowhere), how to add or remove a skill with the sw skills commands, and the blind check that ends the change."
 ---
 
 # Refine the harness
