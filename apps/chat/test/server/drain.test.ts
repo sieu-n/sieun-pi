@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { after, before, test } from "node:test";
 import WebSocket from "ws";
-import { drain, lingerForwarding, serve } from "../../server/http.ts";
+import { drain, lingerForwarding, passOn, serve } from "../../server/http.ts";
 import { start, type Running } from "./helpers.ts";
 
 let s: Running;
@@ -168,6 +168,9 @@ test("in a hand-over, a call on a kept connection goes to the new server and ans
   while (!received.includes("\r\n\r\n")) await sleep(10);
   const line = await drain(server, 2000, "forward");
   assert.match(line, /keeping 1 connections/);
+  // A live successor listens on the shared socket and says taken, and the old server then closes its listener (handoff.ts, `passOn`). This
+  // successor binds the port itself, so the old server's listener closes first.
+  assert.match(passOn(server).line, /passed 0 held writes and 0 live sockets on/);
   const successor = createServer((req, res) => {
     let body = "";
     req.on("data", chunk => (body += chunk));
@@ -210,7 +213,7 @@ test("in a hand-over, a model call in flight does not hold the drain and still a
     const began = performance.now();
     const line = await drain(server, 2000, "forward");
     assert.ok(performance.now() - began < 1000, `the drain took ${Math.round(performance.now() - began)} ms: ${line}`);
-    assert.match(line, /leaving 1 reads and wiki calls to finish here/);
+    assert.match(line, /1 reads and wiki calls still running here/);
     const answer = await call;
     assert.equal(answer.status, 200);
     assert.equal(((await answer.json()) as { text: string }).text, "done");
