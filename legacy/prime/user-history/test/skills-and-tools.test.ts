@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CALL_TIMEOUT_MS, CHECKS, type Deps, type ExecResult, runChecks, type SearchFix, searchFixStep, toOutput, withHarness } from "../scripts/duties/skills-and-tools.ts";
+import { CALL_TIMEOUT_MS, CHECKS, type Deps, type ExecResult, oversizeSkills, runChecks, type SearchFix, searchFixStep, toOutput, withHarness, withSkillSizes } from "../scripts/duties/skills-and-tools.ts";
 import type { DutyStore } from "../src/chat-duty-store.ts";
 import { parsePrompts } from "../src/sign-in-prompts.ts";
 import { dueAccounts, NO_SEAT, readAuthorizePage } from "../src/claude-grant-renewal.ts";
@@ -63,6 +63,30 @@ test("skill_files resolves a relative settings skill entry against ~/.prime/agen
     exists: async path => path === "/home/sieun/Documents/Github/auto-sns-agent/.agents/skills/workflows/virev-design",
   });
   assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+});
+
+// 11-30: a fold of four skills took poteto-mode's SKILL.md to 12,949 bytes, and only Settings > Skills called it bloated.
+test("an installed SKILL.md over the Skills page's bloat line counts in skills_or_tools_to_fix and is named with its bytes", async () => {
+  const poteto = "/home/sieun/.prime/agent/skills/poteto-mode/SKILL.md";
+  const virev = "/home/sieun/Documents/Github/auto-sns-agent/.agents/skills/workflows/virev-design/SKILL.md";
+  const files: Record<string, string> = {
+    "/home/sieun/.prime/agent/settings.json": JSON.stringify({ skills: ["../../Documents/Github/auto-sns-agent/.agents/skills/workflows/virev-design", "-gone-skill"] }),
+    [poteto]: "x".repeat(12_949),
+    "/home/sieun/.prime/agent/skills/wiki/SKILL.md": "x".repeat(10_413),
+    [virev]: "x".repeat(12_001),
+  };
+  const oversize = await oversizeSkills({
+    ...deps("linux"),
+    list: async folder => folder === "/home/sieun/.prime/agent/skills" ? [{ name: "poteto-mode", kind: "dir" }, { name: "wiki", kind: "dir" }] : [],
+    readFile: async path => { if (path in files) return files[path]!; throw new Error(`ENOENT ${path}`); },
+  });
+  assert.deepEqual(oversize, [{ file: poteto, bytes: 12_949 }, { file: virev, bytes: 12_001 }]);
+  const tools = withHarness(toOutput([], 0), { metrics: { skills_to_prune: 0 }, flagged: [] });
+  const output = withSkillSizes(tools, oversize);
+  assert.equal(output.metrics.skills_or_tools_to_fix, 2);
+  assert.equal(output.metrics.skills_over_size, 2);
+  assert.ok(output.flagged?.some(item => item.item === poteto && item.excerpt.includes("12,949 bytes")), JSON.stringify(output.flagged));
+  assert.equal(withSkillSizes(tools, new Error("no settings")).metrics.skills_or_tools_to_fix, 1);
 });
 
 const modelPolicy = CHECKS.find(check => check.id === "model_policy")!;

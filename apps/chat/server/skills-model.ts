@@ -7,6 +7,7 @@
  * source of the folder it points at.
  */
 import { basename, relative } from "node:path";
+import { BLOAT_BYTES } from "./skill-bloat.ts";
 import {
   HIDDEN_NO_FOLDER, SKILL_RUNTIMES, THREAD_KINDS, type ApplyStep, type CopyRole, type DeepSectionItem, type DriftItem, type InstallState, type SkillOwner, type SkillRuntime, type SkillSight,
   type SkillSource, type SkillThresholds, type SkillTreeNode, type SkillUse30d, type SkillVerdictRow, type ThreadKind,
@@ -308,14 +309,6 @@ export const skillBody = (text: string): string => text.replace(/^---\r?\n[\s\S]
 
 // Thresholds
 
-/**
- * A SKILL.md over this many bytes is bloated: no fresh agent read past it. In the reads counted on 11-30 both real reads of the 41,600
- * character frontend skill stopped by character 12,001, 17 of 18 agents read all of a 7,842 character skill, and agents piped a 45,000
- * character skill through `head -c 6000` (~/work/p468-make-skill/for-skills-job.md, lines 1 and 2). The line was 3 times the median
- * SKILL.md of our skills until 11-30, when it moved from 14,391 to 9,918 bytes in one scan with no skill growing: a checkout that
- * fast-forwarded put 12 small skills into the median. The median still shows beside each size.
- */
-export const BLOAT_BYTES = 12_000;
 /**
  * Two skills under different sources are near-duplicates at this line similarity or more. Over the same-name pairs of the 11-22 scan, the
  * five copies that only lag behind the skill they came from sat at 0.87 to 0.95, the five that grew into their own skills at 0.60 to 0.80,

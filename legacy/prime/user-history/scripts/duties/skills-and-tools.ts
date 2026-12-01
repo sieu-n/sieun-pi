@@ -10,6 +10,7 @@ import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.
 import { PIN_FILE, type PinResult, pinSkillPaths } from "../kernel-skill-paths.ts";
 import { parsePrompts, promptFor, promptsText, promptWords, type SignInPrompt, signInPromptsFile } from "../../src/sign-in-prompts.ts";
 import { CLI_KEY, NO_SEAT, parseRenewal, renewalGap, renewalStateFile } from "../../src/claude-grant-renewal.ts";
+import { BLOAT_BYTES } from "../../../../../apps/chat/server/skill-bloat.ts";
 import { BoardStore } from "../../src/chat-board-store.ts";
 import { OPEN, walk } from "../../src/checkin-steps.ts";
 import { fixLiveReader, type FixLiveness } from "../../src/shared/duty-fixes.ts";
@@ -1106,7 +1107,8 @@ async function liveSearchFix(dataDir: string): Promise<SearchFix | undefined> {
 
 /**
  * The Skills and tools duty's output with the harness check folded in (`--with-harness`): the owner merged Skills and harness into it on 10-16.
- * `skills_or_tools_to_fix` is the headline, every tool check that fails with a fix an agent can make plus every skill to prune; a fail only
+ * `skills_or_tools_to_fix` is the headline, every tool check that fails with a fix an agent can make plus every skill to prune (and, in
+ * `main`, every installed SKILL.md over BLOAT_BYTES from `withSkillSizes`); a fail only
  * the owner can fix counts in `owner_fixes` alone, since on 10-24 pool_codex's Apple sign-in held the headline at 1 for 10 runs that no agent
  * could move. Both outputs' other metrics and flagged items stay. A harness check that failed to run is one flagged item and counts as one to
  * fix, so a broken check never reads green.
@@ -1119,6 +1121,47 @@ export function withHarness(tools: PrecheckOutput, harness: PrecheckOutput | Err
   }
   return { metrics: { ...harness.metrics, ...tools.metrics, skills_or_tools_to_fix: agentFixes + (harness.metrics.skills_to_prune ?? 0) },
     flagged: [...tools.flagged ?? [], ...harness.flagged ?? []] };
+}
+
+/** An installed SKILL.md and its bytes. */
+export interface SkillSize { file: string; bytes: number }
+
+/**
+ * Every installed SKILL.md over BLOAT_BYTES, the line Settings > Skills calls bloated: the folders in ~/.prime/agent/skills and the plain or
+ * `+` skill entries of ~/.prime/agent/settings.json, resolved against ~/.prime/agent as Prime does. On 11-30 a fold of four skills took
+ * poteto-mode to 12,949 bytes, and only the Skills page showed it until agent factory cut it to 11,182 on 12-01.
+ */
+export async function oversizeSkills(deps: Deps): Promise<SkillSize[]> {
+  const root = paths(deps).userSkills;
+  const folders = (await deps.list(root)).filter(entry => entry.kind === "dir" && !entry.name.startsWith(".")).map(entry => join(root, entry.name));
+  const settings = JSON.parse(await deps.readFile(paths(deps).settings)) as { skills?: string[] };
+  const agentDir = dirname(paths(deps).settings);
+  for (const raw of settings.skills ?? []) {
+    if (raw.startsWith("!") || raw.startsWith("-")) continue;
+    const entry = raw.replace(/^\+/, "");
+    folders.push(entry.startsWith("/") ? entry : entry.startsWith("~/") ? join(deps.home, entry.slice(2)) : join(agentDir, entry));
+  }
+  const sizes = await Promise.all(folders.map(async folder => {
+    const file = folder.endsWith(".md") ? folder : join(folder, "SKILL.md");
+    const text = await deps.readFile(file).catch(() => undefined);
+    return text === undefined ? [] : [{ file, bytes: Buffer.byteLength(text) }];
+  }));
+  return sizes.flat().filter(size => size.bytes > BLOAT_BYTES);
+}
+
+/**
+ * The output with each installed SKILL.md over BLOAT_BYTES counted in `skills_or_tools_to_fix` and named in one flagged item; a size scan
+ * that failed counts as one to fix, so a broken scan never reads green.
+ */
+export function withSkillSizes(output: PrecheckOutput, oversize: readonly SkillSize[] | Error): PrecheckOutput {
+  const line = BLOAT_BYTES.toLocaleString("en-US");
+  const flagged: FlaggedSlice[] = oversize instanceof Error
+    ? [{ kind: "skill_size_error", excerpt: `The SKILL.md size scan did not run: ${oversize.message}`.slice(0, 600) }]
+    : oversize.map(({ file, bytes }) => ({ kind: "skill_over_size", item: file,
+      excerpt: `${file} is ${bytes.toLocaleString("en-US")} bytes, over the ${line} bytes Settings > Skills calls bloated. Fix: move its detail into that skill's references/ folder.` }));
+  const toFix = oversize instanceof Error ? 1 : oversize.length;
+  return { ...output, metrics: { ...output.metrics, skills_over_size: oversize instanceof Error ? 0 : oversize.length, skills_or_tools_to_fix: (output.metrics.skills_or_tools_to_fix ?? 0) + toFix },
+    flagged: [...output.flagged ?? [], ...flagged] };
 }
 
 /** Runs harness-health.ts next to the tool checks, with its own output file, and reads what it wrote. */
@@ -1150,7 +1193,8 @@ async function main(): Promise<void> {
   }
   const harness = !only && process.argv.includes("--with-harness") ? runHarness(deps.scratchDir) : null;
   const results = await runChecks(deps, only ? CHECKS.filter(check => only.has(check.id)) : await hostChecks());
-  const output = harness ? withHarness(toOutput(results, deps.now()), await harness) : toOutput(results, deps.now());
+  const output = harness ? withSkillSizes(withHarness(toOutput(results, deps.now()), await harness), await oversizeSkills(deps).catch((error: Error) => error))
+    : toOutput(results, deps.now());
   if (only) await appendFile(process.env.RECHECKS_FILE || join(deps.home, ".prime/agent/browser-chat/duties", RECHECKS_FILE), JSON.stringify(recheckRecord(results, deps.now())) + "\n", { mode: 0o600 });
   const text = JSON.stringify(output, null, 2) + "\n";
   if (process.env.OUTPUT_FILE) await writeFile(process.env.OUTPUT_FILE, text);
