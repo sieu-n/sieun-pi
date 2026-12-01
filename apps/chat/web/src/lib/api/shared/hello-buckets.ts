@@ -5,7 +5,7 @@
  *
  * Many jobs and conversations of a thread share one time: a running job's `updatedAt` is its thread's time, and an idle one keeps the
  * thread's time when it last changed (server/threads.ts `jobTime`). The hello therefore carries each thread's newest job time once in
- * `times`, and an item with that time goes as its `Timed` form, without the time and marked `"@t": 1`.
+ * `times`, and an item with that time goes as its `Timed` form, with the time's key replaced by `"@t": 1` in its place.
  *
  * Each list splits by id into `HELLO_BUCKETS` buckets, and a bucket's digest is FNV-1a over its timed items' JSON in id order. The page
  * sends the digests of the timed items of its last hello when it opens the socket (live.svelte.ts), and the hello carries the items of
@@ -37,24 +37,34 @@ export function threadTimes(jobs: readonly (Keyed & { thread: string; updatedAt:
   return times;
 }
 
-/** The list's items in their `Timed` form. */
+/** `item` with its key `from` renamed `to` and set to `value`, in the same place among its keys. */
+function swapKey(item: Record<string, unknown>, from: string, to: string, value: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key in item) out[key === from ? to : key] = key === from ? value : item[key];
+  return out;
+}
+
+/**
+ * The list's items in their `Timed` form. The mark takes the time's place among the item's keys, and `untimed` puts the time back there,
+ * so an item whose time stops being its thread's has the JSON the server sends of it. A page names digests of the lists it holds
+ * (hello-keep.ts `heldNow`), and with the time put back last an item that left its thread's time differed from the server's in its key
+ * order alone: each run of a thread's job made the next hello send again the buckets of all its idle jobs.
+ */
 export function timed<T extends Keyed>(list: PartialList, items: readonly T[], times: ThreadTimes): Timed<T>[] {
   const field = TIME_FIELD[list];
   return items.map(item => {
     const time = (item as Record<string, unknown>)[field];
     if (time === undefined || times[threadOf(item)] !== time) return item;
-    const { [field]: _time, ...rest } = item as Record<string, unknown>;
-    return { ...rest, "@t": 1 } as Timed<T>;
+    return swapKey(item as Record<string, unknown>, field, "@t", 1) as Timed<T>;
   });
 }
 
-/** The items with each thread's time put back. */
+/** The items with each thread's time put back, where the `"@t"` mark stands. */
 export function untimed<T extends Keyed>(list: PartialList, items: readonly Timed<T>[], times: ThreadTimes): T[] {
   const field = TIME_FIELD[list];
   return items.map(item => {
     if (!("@t" in item)) return item as T;
-    const { "@t": _mark, ...rest } = item;
-    return { ...rest, [field]: times[threadOf(item)] ?? 0 } as unknown as T;
+    return swapKey(item as Record<string, unknown>, "@t", field, times[threadOf(item)] ?? 0) as unknown as T;
   });
 }
 

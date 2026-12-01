@@ -10,7 +10,9 @@
  */
 import { pageDb, type KeptPage } from "./page-db.ts";
 import { holdReload, releaseReload } from "./reload.ts";
-import { bucketDigest, byBucket, HELLO_BUCKETS, PARTIAL_LISTS, type PartialList } from "./shared/hello-buckets.ts";
+import {
+  bucketDigest, bucketOf, byBucket, HELLO_BUCKETS, PARTIAL_LISTS, threadOf, threadTimes, timed, type PartialList, type ThreadTimes, type Timed,
+} from "./shared/hello-buckets.ts";
 
 type Keyed = { readonly id: string };
 
@@ -52,6 +54,45 @@ export class HeldList<T extends Keyed> {
     for (let bucket = 0; bucket < HELLO_BUCKETS; bucket++) out += this.digestOf(bucket);
     return out;
   }
+}
+
+/** The lists of a hello in their timed form, with the thread times it sent. */
+export type HelloHeld<J extends Keyed, C extends Keyed> = { jobs: HeldList<Timed<J>>; conversations: HeldList<Timed<C>>; times: ThreadTimes };
+
+/**
+ * The lists the page holds now, in their timed form under the times its jobs give, as a socket open names them. Digesting both whole
+ * lists took 83 to 131 ms on 12-01 (6,732 jobs, 7,282 conversations, us-metal02 at load 57; ~/work/p486-hello/bench.mts), so a bucket
+ * keeps the digest `last` holds while none of its rows changed since: no event named one of its ids (`touched`), and the time of none of
+ * its rows' threads moved. Its timed items then equal the ones `last` digested.
+ */
+export function heldNow<J extends Keyed & { thread: string; updatedAt: number }, C extends Keyed>(
+  last: HelloHeld<J, C> | undefined, touched: ReadonlySet<string>, jobs: readonly J[], conversations: readonly C[],
+): HelloHeld<J, C> {
+  const times = threadTimes(jobs);
+  const dirty = new Set<number>();
+  if (last) {
+    for (const id of touched) dirty.add(bucketOf(id));
+    const moved = new Set<string>();
+    for (const thread of new Set([...Object.keys(times), ...Object.keys(last.times)])) if (times[thread] !== last.times[thread]) moved.add(thread);
+    if (moved.size) for (const list of [jobs, conversations] as const) for (const row of list) if (moved.has(threadOf(row))) dirty.add(bucketOf(row.id));
+  }
+  const carried = (list: HeldList<Keyed> | undefined) =>
+    last && list ? Array.from({ length: HELLO_BUCKETS }, (_, bucket) => (dirty.has(bucket) ? undefined : list.digestOf(bucket))) : undefined;
+  return {
+    jobs: new HeldList(timed("jobs", jobs, times), carried(last?.jobs)),
+    conversations: new HeldList(timed("conversations", conversations, times), carried(last?.conversations)),
+    times,
+  };
+}
+
+/**
+ * The buckets IndexedDB must take after a hello merged into lists the page built from events: those the hello `changed`, and those whose
+ * digest differs between what IndexedDB holds (`stored`) and the new lists.
+ */
+export function bucketsDiffering(stored: HeldList<Keyed>, next: HeldList<Keyed>, changed: readonly number[]): number[] {
+  const out = new Set(changed);
+  for (let bucket = 0; bucket < HELLO_BUCKETS; bucket++) if (!out.has(bucket) && stored.digestOf(bucket) !== next.digestOf(bucket)) out.add(bucket);
+  return [...out];
 }
 
 const isBucket = (value: unknown): value is KeptBucket => {

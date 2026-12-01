@@ -17,7 +17,7 @@ import { holdReload, releaseReload } from "./reload.ts";
 import { live, UNCHANGED } from "./live.svelte.ts";
 import { answerTag } from "./shared/answer-tag.ts";
 import { ReadAhead, type Ahead } from "./read-ahead.ts";
-import { HELLO_BUCKET_CACHE, HeldList, keepBuckets, keptLists, OLD_RECORD } from "./hello-keep.ts";
+import { bucketsDiffering, HELLO_BUCKET_CACHE, HeldList, heldNow, keepBuckets, keptLists, OLD_RECORD, type HelloHeld } from "./hello-keep.ts";
 import { Burst } from "./list-burst.ts";
 import { mergeBuckets, untimed, type Timed } from "./shared/hello-buckets.ts";
 import { boardAfterDelta, boardKey, boardsParam } from "./shared/board-delta.ts";
@@ -407,10 +407,22 @@ class Global {
   private started = false;
 
   /**
-   * The timed lists of the last hello with their bucket digests, which the next socket open names so its hello carries only the buckets
-   * that changed (shared/hello-buckets.ts); none before the first hello.
+   * The timed lists of the last hello with their bucket digests, as IndexedDB keeps them (hello-keep.ts); none before the first hello or a
+   * restore.
    */
   private lastHello: HeldLists | undefined;
+  /**
+   * The timed lists whose digests the last try to open the socket named (`heldNow`), which the hello's buckets go into. Until 12-01 a try
+   * named the last hello's digests, so the hello sent again every bucket that changed since it, though the events had brought each change
+   * already: a page that kept its socket 1.5 to 4 h got 2.8 to 4.5 MB of hello at the next release hand-over (walks after-2 and after-3,
+   * ~/work/d2-reload-open/handover). A try now names the lists the page holds, built from the events, so the hello sends what the events
+   * missed.
+   */
+  private offered: HeldLists | undefined;
+  /** The last hello's lists with its thread times, and the ids an event named since, from which `heldNow` digests only what changed. */
+  private sinceHello: { held: HelloHeld<AgentSummary, ConversationSummary>; touched: Set<string> } | undefined;
+  /** The lists `heldNow` last made and the lists it made them from, so tries without a list change in between digest nothing again. */
+  private heldMemo: { jobs: readonly AgentSummary[]; conversations: readonly ConversationSummary[]; lists: HeldLists } | undefined;
 
   /**
    * A big hello and the items of its `list_part` messages so far, with the number still to come (server/app.ts `helloMessages`). The lists,
@@ -500,7 +512,8 @@ class Global {
     // The hello's lists are newer than any row an event before it brought.
     this.jobBurst.clear();
     this.conversationBurst.clear();
-    const last = this.lastHello;
+    const last = this.offered;
+    const stored = this.lastHello;
     const jobsChanged = last ? event.partial?.jobs : undefined;
     const conversationsChanged = last ? event.partial?.conversations : undefined;
     const jobs = last && jobsChanged ? last.jobs.next(mergeBuckets(last.jobs.items, jobsChanged, event.jobs), jobsChanged) : new HeldList(event.jobs);
@@ -508,8 +521,11 @@ class Global {
       ? last.conversations.next(mergeBuckets(last.conversations.items, conversationsChanged, event.conversations), conversationsChanged)
       : new HeldList(event.conversations);
     this.lastHello = { jobs, conversations };
-    keepBuckets("jobs", jobs, jobsChanged);
-    keepBuckets("conversations", conversations, conversationsChanged);
+    this.offered = undefined;
+    this.sinceHello = { held: { jobs, conversations, times: event.times }, touched: new Set() };
+    // IndexedDB holds the buckets of the hello before, so a bucket the events changed since goes there too.
+    keepBuckets("jobs", jobs, jobsChanged && stored ? bucketsDiffering(stored.jobs, jobs, jobsChanged) : undefined);
+    keepBuckets("conversations", conversations, conversationsChanged && stored ? bucketsDiffering(stored.conversations, conversations, conversationsChanged) : undefined);
     this.jobs = untimed("jobs", jobs.items, event.times).sort(newestFirst);
     this.conversations = untimed("conversations", conversations.items, event.times);
   }
@@ -525,13 +541,28 @@ class Global {
     this.lastHello = kept as unknown as HeldLists;
   }
 
+  /**
+   * The timed lists a try to open the socket names: before this page's first hello the ones the last page load kept, and after it the lists
+   * the events keep current, in their timed form under the times the jobs give, as the server makes them (server/hello-lists.ts).
+   */
+  private heldNow(): HeldLists | undefined {
+    if (!this.ready) return this.lastHello;
+    this.settle();
+    const memo = this.heldMemo;
+    if (memo?.jobs === this.jobs && memo.conversations === this.conversations) return memo.lists;
+    const { jobs, conversations } = heldNow(this.sinceHello?.held, this.sinceHello?.touched ?? new Set(), this.jobs, this.conversations);
+    const lists = { jobs, conversations };
+    this.heldMemo = { jobs: this.jobs, conversations: this.conversations, lists };
+    return lists;
+  }
+
   start(): void {
     if (this.started) return;
     this.started = true;
-    live.holding(() => ({
-      ...(this.lastHello ? { jobs: this.lastHello.jobs.held(), conversations: this.lastHello.conversations.held() } : {}),
-      boards: boardsParam(heldBoards()),
-    }));
+    live.holding(() => {
+      const lists = (this.offered = this.heldNow());
+      return { ...(lists ? { jobs: lists.jobs.held(), conversations: lists.conversations.held() } : {}), boards: boardsParam(heldBoards()) };
+    });
     live.on(event => {
       switch (event.type) {
         case "hello":
@@ -583,19 +614,23 @@ class Global {
           roomsAhead();
           break;
         case "job":
+          this.sinceHello?.touched.add(event.job.id);
           this.jobBurst.put(event.job, this.jobsById);
           this.settleSoon();
           break;
         case "job_removed":
+          this.sinceHello?.touched.add(event.id);
           this.jobBurst.remove(event.id);
           this.settleSoon();
           break;
         case "conversation":
+          this.sinceHello?.touched.add(event.conversation.id);
           this.conversationBurst.put(event.conversation, this.conversationsById);
           this.settleSoon();
           break;
         case "status": {
           const { conversation: id, status } = event;
+          this.sinceHello?.touched.add(id);
           // A split agent's DM status counts its comm thread too, so only its work thread's own status moves the agent's.
           const agent = this.agents.find(a => a.id === id || a.thread === id || (a.room === id && !a.comm?.length));
           // A status that changes a row, or an agent's, which reads its jobs, goes onto the lists as the events before it left them.
