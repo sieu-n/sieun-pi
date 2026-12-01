@@ -497,7 +497,7 @@ if (isMain(import.meta.url)) {
     }
     // The agent keeps its own row, so each change it made in the last day is listed for agent factory to read; it is no miss.
     for (const change of (want?.changes ?? []).filter(change => Date.parse(change.at) > now - DAY_MS)) {
-      flagged.push({ kind: "ideal_row_changed", excerpt: `${record.slug} changed its row at ${change.at}: ${change.what}, because ${change.why}`.slice(0, 400), sig: `rowchange:${record.slug}:${change.at}:${change.what.slice(0, 40)}` });
+      flagged.push({ kind: "ideal_row_changed", excerpt: `${record.slug} changed its row at ${change.at}: ${change.what}${change.why ? `, because ${change.why}` : " (the changes line has no why, which the row needs)"}`.slice(0, 400), sig: `rowchange:${record.slug}:${change.at}:${change.what.slice(0, 40)}` });
     }
 
     const about = correctionsOf(record, corrections, want?.chats ?? []);
