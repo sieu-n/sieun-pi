@@ -24,7 +24,9 @@ export function keyboardInset(element: HTMLElement): () => void {
   };
   view.addEventListener("resize", schedule);
   view.addEventListener("scroll", schedule);
-  update();
+  // The first read waits for a frame too: read in the attach, innerHeight and the viewport's size forced a layout of 17 to 252 ms inside the
+  // app's mount (test/shell/mount-tasks.spec.ts).
+  schedule();
   return () => {
     cancelAnimationFrame(frame);
     view.removeEventListener("resize", schedule);
