@@ -272,7 +272,7 @@ export const KERNEL_SCOPE = "pi-rlm-kernel-";
 
 /**
  * The cores the KERNEL_SCOPE units used between two rig snapshots, summed by the thread id prefix each unit name carries
- * (pi-rlm kernel.ts names it `pi-rlm-kernel-<first 8 of the session id>-<time>`), with each thread that used none left out. A scope holds a
+ * (pi-rlm kernel.ts names it `pi-rlm-kernel-<first 8 of the session id>-<time>-<4 hex>`), with each thread that used none left out. A scope holds a
  * kernel and the commands its bash() runs, so this is the sw factory thread's own CPU, which no Prime row reports. From 16:45Z to 17:01Z on
  * 11-26 thread 7850f13e's scopes ran tsc and vitest on 10 to 18 cores while no Prime session worked, and d7 read us-metal02 as quiet.
  */

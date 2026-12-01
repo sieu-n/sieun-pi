@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, mkdirSync, openSync, closeSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -606,9 +607,11 @@ export class Kernel {
  * Where a session's kernel relay listens. macOS caps a unix socket path at 104 bytes, and its per-user tmpdir (/var/folders/xx/.../T/) took
  * `kernel-<session id>.sock` past that, so on 10-27 a pi-host session on the Mac failed every cell with "AF_UNIX path too long". Off Linux the
  * socket goes in /tmp/pi-rlm-<uid>, whose path is short on every box.
+ * The scope name ends in 4 random hex digits after the time: at 11:48:42Z on 12-01 two jobs of thread 7850f13e started their kernels in
+ * the same millisecond, both asked for pi-rlm-kernel-7850f13e-mx4mvoki.scope, and systemd-run refused the second ("already loaded").
  */
 export function relayPaths(artifactDir: string, sessionId: string): { socket: string; logPath: string; unit: string } {
   const runtime = process.env.XDG_RUNTIME_DIR && process.platform === "linux" ? join(process.env.XDG_RUNTIME_DIR, "pi-rlm")
     : process.platform === "linux" ? join(tmpdir(), "pi-rlm") : join("/tmp", `pi-rlm-${process.getuid?.() ?? "user"}`);
-  return { socket: join(runtime, `kernel-${sessionId}.sock`), logPath: join(artifactDir, "kernel-relay.log"), unit: `pi-rlm-kernel-${sessionId.slice(0, 8)}-${Date.now().toString(36)}` };
+  return { socket: join(runtime, `kernel-${sessionId}.sock`), logPath: join(artifactDir, "kernel-relay.log"), unit: `pi-rlm-kernel-${sessionId.slice(0, 8)}-${Date.now().toString(36)}-${randomBytes(2).toString("hex")}` };
 }

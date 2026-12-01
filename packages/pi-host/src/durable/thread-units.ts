@@ -1,6 +1,6 @@
 /**
  * The systemd user units that run a durable thread's processes, which an archive stops (`DurableRlm.endThread`):
- * 1. the scope of each kernel relay, `pi-rlm-kernel-<first 8 of the thread id>-<time>.scope` (pi-rlm `relayPaths`), which holds the kernel,
+ * 1. the scope of each kernel relay, `pi-rlm-kernel-<first 8 of the thread id>-<time>-<4 hex>.scope` (pi-rlm `relayPaths`), which holds the kernel,
  *    its `bash()` handles and whatever a cell started in a session of its own;
  * 2. each transient service a kernel or `bash` call of the thread started with `systemd-run`, which carries the thread's owner tag
  *    `LC_PRIME_SESSION=<thread id>@<host>` (`owner-tag.ts`).
