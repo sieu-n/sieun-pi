@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
-import type { AgentId, RoomPost } from "../../server/agent-store.ts";
+import type { RoomPost } from "../../server/agent-store.ts";
+import type { AgentId } from "../../web/src/lib/api/types.ts";
 import { FIXTURE_AGENTS as agents } from "../../server/fixture/seed.ts";
 import { HELD_MS, held } from "../../server/group-rooms.ts";
 import { start, type Running } from "./helpers.ts";
