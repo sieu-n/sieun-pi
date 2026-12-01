@@ -11,10 +11,11 @@ He wants a screen, page, component, chart or other thing a person sees in an app
 - "make sign up screen consistent with normal virev.ai" (#1128-api-portal-v2-dev p2, 11-28)
 - "usage tab - make it like prime-agent chat: group by day/hour/minute, and make chart range selector there too and make this chart be at most top, remove useless headline" (#sw-factory-build p132, 11-22)
 
-Before the answer: the skill `virev-design`, or for sw factory's own client its part list `lib/ui/README.md`; the skill `frontend-design`; the style page `/dev/design` in a browser, or for sw factory's client its `#/ui` page; the real screen of the same kind on `virev.ai` or `localhost:5174`, or for sw factory's client on `:5184`; the real component from `components.md` or from `lib/ui/`; the skill `modern-web-guidance` before the first UI file write; the skill `frontend-implementation` before the first UI file write; before you call it done, `open the screenshot file` of your own screen.
+Before the answer: the skill `virev-design`, or for sw factory's own client its part list `lib/ui/README.md`; the skill `frontend-design`; the real screen of the same kind on `virev.ai` or `localhost:5174`, or for sw factory's client on `:5184`; the real component from `components.md` or from `lib/ui/`, or its design page on `/dev/design` or `#/ui`; the skill `modern-web-guidance` before the first UI file write; the skill `frontend-implementation` before the first UI file write; before you call it done, `open the screenshot file` of your own screen.
 Not firm yet: his earlier feedback on that app with `search_messages` or `search_history`, or `the room's posts`.
 Not in rule 13 yet.
 From: c259, c256, c48, c78, c118, his p74 and p75 of 11-30.
+The style page is no read of its own. His p74 asks for the "code/design page of an actual related component", so the component's file and its design page are alternatives in one part, and the app repo's UI reading list opens the file and asks for no style page since 11-30. Of 6 asks on 12-01, 3 missed only the style page.
 
 ## ui_judge: Judge a screen or a design
 
@@ -23,9 +24,9 @@ He shows or names a screen, a layout or a menu structure and wants an opinion, t
 - "@fable auditor what's your opinion? compared to socialcrawl, guys like this?" (#1128-api-portal-v2-dev p35, 11-29)
 - "다시 생각해봐. what is good primary section definion?" (#dev-ops-admin p20, 11-30)
 
-Before the answer: `open the screenshot file` he shows; the skill `virev-design`, or for sw factory's own client its part list `lib/ui/README.md`; the style page `/dev/design` in a browser, or for sw factory's client its `#/ui` page; the real screen of the same kind on `virev.ai` or `localhost:5174`, or for sw factory's client on `:5184`.
+Before the answer: `open the screenshot file` he shows; the skill `virev-design`, or for sw factory's own client its part list `lib/ui/README.md`; the real screen of the same kind on `virev.ai` or `localhost:5174`, or for sw factory's client on `:5184`.
 Not in rule 13 yet.
-From: c259, c256, c190.
+From: c259, c256, c190. He named no style page for judging, and virev-design's judge step opens the real screen.
 
 ## bug: Something is broken
 
