@@ -1,0 +1,231 @@
+/**
+ * The owner's own typing and scrolling delay, measured on his page and posted once a minute to POST /api/timings as `input`, which the
+ * server writes to the request log (server/request-log.ts `inputDelays`) and the speed duty reads as "his typing delay p90"
+ * (scripts/duties/api-speed.ts). On 12-01 he asked "why is typing/scrolling often laggy" (#sw-factory-build p292), and the only numbers
+ * were a rig's WebKit on a loaded Linux box with CPU painting, not his Mac app's WKWebView.
+ *
+ * A key in the composer counts from its keydown's `timeStamp` until the task after the next frame, a requestAnimationFrame and then a
+ * MessageChannel post, which runs after that frame's paint. Where the engine has Event Timing (`form: "event"`), a key whose entry came, one
+ * of 16 ms or more, takes the entry's duration, which ends at the frame's presentation; the rest keep the frame measure (`form: "raf"`).
+ * A scroll of a message list runs from its first wheel, touchmove or scroll event until 150 ms pass with none, and stamps every frame in it.
+ * While a minute is open, a 100 ms timer counts the main thread's gaps over 50 ms; WebKit has no longtask entries.
+ */
+
+const COMPOSER = "[data-testid=composer-input]";
+const LIST = "[data-testid=timeline]";
+const THREAD = "[data-testid=thread-pane]";
+const SCROLL_END_MS = 150;
+/** A frame or a main-thread gap this long is one the owner can see: three missed frames at 60 Hz. */
+const SLOW_MS = 50;
+const TICK_MS = 100;
+
+export type RoomKind = "channel" | "dm" | "thread" | "other";
+
+/** One minute in which the owner typed or scrolled, as the page posts it (server/request-log.ts `InputDelay` reads it). */
+export type InputMinute = {
+  id: string;
+  /** Each key's delay in ms, in the order typed. */
+  keyMs: number[];
+  /** Frames stamped while a scroll ran, how many took over SLOW_MS, their ms together and the longest. */
+  frames: number;
+  slowFrames: number;
+  slowMs: number;
+  frameMax: number;
+  /** Gaps of the 100 ms timer over SLOW_MS while the minute was open, and the longest. */
+  gaps: number;
+  gapMax: number;
+  /** Hours since the page loaded. */
+  ageH: number;
+  room: RoomKind;
+  page: "visible" | "hidden";
+  engine: "webkit" | "chromium" | "other";
+  tauri: boolean;
+  form: "event" | "raf";
+};
+
+type Minute = {
+  keyMs: number[];
+  /** Each key's index in `keyMs` by its event's timeStamp, which an Event Timing entry's startTime repeats. */
+  byStamp: Map<number, number>;
+  frames: number;
+  slowFrames: number;
+  slowMs: number;
+  frameMax: number;
+  gaps: number;
+  gapMax: number;
+  rooms: Map<RoomKind, number>;
+  page: "visible" | "hidden";
+};
+
+const freshMinute = (): Minute => ({ keyMs: [], byStamp: new Map(), frames: 0, slowFrames: 0, slowMs: 0, frameMax: 0, gaps: 0, gapMax: 0, rooms: new Map(), page: "visible" });
+
+/**
+ * The engine from a feature only it has, since a user agent string can name another: Chromium alone takes `-webkit-app-region`, and WebKit
+ * on the Mac and iOS alone has GestureEvent. Playwright WebKit 27.2 and the box's Chrome 155 both answered so on 12-01.
+ */
+const engineOf = (): InputMinute["engine"] => (CSS.supports("-webkit-app-region", "drag") ? "chromium" : "GestureEvent" in window ? "webkit" : "other");
+
+function roomOf(target: Element): RoomKind {
+  if (target.closest(THREAD)) return "thread";
+  const id = /^#\/c\/([^/?]+)/.exec(location.hash)?.[1] ?? "";
+  return id.startsWith("dm_") ? "dm" : id.startsWith("ch_") ? "channel" : "other";
+}
+
+const busiestRoom = (minute: Minute): RoomKind => [...minute.rooms].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "other";
+
+let started = false;
+
+/** Starts the measuring once; main.ts calls it after the mount. `window.__inputDelayMinuteMs` shortens the minute for a spec. */
+export function watchInputDelay(): void {
+  if (started || typeof window === "undefined") return;
+  started = true;
+  const minuteMs = (window as unknown as { __inputDelayMinuteMs?: number }).__inputDelayMinuteMs ?? 60_000;
+  const pageName = Math.random().toString(36).slice(2, 10);
+  const engine = engineOf();
+  const tauri = "__TAURI_INTERNALS__" in window;
+  const eventTiming = typeof PerformanceObserver === "function" && (PerformanceObserver.supportedEntryTypes ?? []).includes("event");
+  let count = 0;
+  let minute: Minute | undefined;
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
+  let tickTimer: ReturnType<typeof setInterval> | undefined;
+  let lastTick = 0;
+  let lastInput = 0;
+  const unsent: InputMinute[] = [];
+
+  const open = (): Minute => {
+    if (minute) return minute;
+    minute = freshMinute();
+    flushTimer = setTimeout(() => flush(false), minuteMs);
+    lastTick = performance.now();
+    tickTimer = setInterval(tick, TICK_MS);
+    return minute;
+  };
+
+  const tick = () => {
+    const now = performance.now();
+    const gap = now - lastTick - TICK_MS;
+    lastTick = now;
+    if (!minute || document.visibilityState === "hidden" || gap <= SLOW_MS) return;
+    minute.gaps++;
+    minute.gapMax = Math.max(minute.gapMax, Math.round(gap));
+  };
+
+  const post = (beacon: boolean) => {
+    if (!unsent.length) return;
+    const lines = unsent.splice(0);
+    const body = JSON.stringify({ input: lines });
+    if (beacon && navigator.sendBeacon?.("/api/timings", new Blob([body], { type: "application/json" }))) return;
+    void fetch("/api/timings", { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: true })
+      .then(response => (response.status >= 500 ? unsent.unshift(...lines) : undefined), () => unsent.unshift(...lines));
+  };
+
+  const postWhenQuiet = () => {
+    const wait = lastInput + 1000 - performance.now();
+    if (wait > 0) return void setTimeout(postWhenQuiet, wait);
+    if (typeof requestIdleCallback === "function") requestIdleCallback(() => post(false), { timeout: 10_000 });
+    else post(false);
+  };
+
+  const flush = (leaving: boolean) => {
+    clearTimeout(flushTimer);
+    clearInterval(tickTimer);
+    const done = minute;
+    minute = undefined;
+    if (!done) return;
+    const keyMs = done.keyMs.filter(Number.isFinite);
+    if (keyMs.length || done.frames) {
+      unsent.push({
+        id: `${pageName}.${++count}`, keyMs, frames: done.frames, slowFrames: done.slowFrames, slowMs: Math.round(done.slowMs), frameMax: Math.round(done.frameMax),
+        gaps: done.gaps, gapMax: done.gapMax, ageH: Math.round(performance.now() / 36_000) / 100, room: busiestRoom(done), page: done.page, engine, tauri,
+        form: eventTiming ? "event" : "raf",
+      });
+    }
+    if (leaving) post(true);
+    else postWhenQuiet();
+  };
+
+  let roomTarget: Element | undefined;
+  let roomHash = "";
+  let room: RoomKind = "other";
+  const seen = (target: Element, now: number): Minute => {
+    const current = open();
+    if (target !== roomTarget || location.hash !== roomHash) {
+      roomTarget = target;
+      roomHash = location.hash;
+      room = roomOf(target);
+    }
+    current.rooms.set(room, (current.rooms.get(room) ?? 0) + 1);
+    current.page = document.visibilityState === "hidden" ? "hidden" : "visible";
+    lastInput = now;
+    return current;
+  };
+
+  type Waiting = { minute: Minute; index: number; at: number };
+  let waiting: Waiting[] = [];
+  const painted: Waiting[][] = [];
+  const channel = new MessageChannel();
+  channel.port1.onmessage = () => {
+    const now = performance.now();
+    for (const key of painted.shift() ?? []) if (Number.isNaN(key.minute.keyMs[key.index])) key.minute.keyMs[key.index] = Math.round(now - key.at);
+  };
+  const frame = () => {
+    painted.push(waiting);
+    waiting = [];
+    channel.port2.postMessage(0);
+  };
+
+  document.addEventListener("keydown", (event) => {
+    const target = event.target;
+    if (!(target instanceof Element) || !target.closest(COMPOSER)) return;
+    const current = seen(target, performance.now());
+    const index = current.keyMs.push(Number.NaN) - 1;
+    current.byStamp.set(event.timeStamp, index);
+    if (!waiting.length) requestAnimationFrame(frame);
+    waiting.push({ minute: current, index, at: event.timeStamp });
+  }, { capture: true, passive: true });
+
+  if (eventTiming) {
+    new PerformanceObserver((list) => {
+      if (!minute) return;
+      for (const entry of list.getEntries()) {
+        const index = entry.name === "keydown" ? minute.byStamp.get(entry.startTime) : undefined;
+        if (index !== undefined) minute.keyMs[index] = Math.round(entry.duration);
+      }
+    }).observe({ type: "event", durationThreshold: 16 } as PerformanceObserverInit);
+  }
+
+  let scrolling = false;
+  let lastFrame = 0;
+  let lastScroll = 0;
+  let lastList: EventTarget | null = null;
+  const stamp = (at: number) => {
+    const current = minute;
+    if (!current) return void (scrolling = false);
+    const gap = at - lastFrame;
+    lastFrame = at;
+    current.frames++;
+    if (gap > SLOW_MS) {
+      current.slowFrames++;
+      current.slowMs += gap;
+    }
+    current.frameMax = Math.max(current.frameMax, gap);
+    if (performance.now() - lastScroll > SCROLL_END_MS) scrolling = false;
+    else requestAnimationFrame(stamp);
+  };
+  const onScroll = (event: Event) => {
+    const target = event.target;
+    if (target !== lastList) {
+      if (!(target instanceof Element) || !target.closest(LIST)) return;
+      lastList = target;
+    }
+    lastScroll = performance.now();
+    seen(target as Element, lastScroll);
+    if (scrolling) return;
+    scrolling = true;
+    lastFrame = event.timeStamp;
+    requestAnimationFrame(stamp);
+  };
+  for (const type of ["wheel", "touchmove", "scroll"]) document.addEventListener(type, onScroll, { capture: true, passive: true });
+
+  addEventListener("pagehide", () => flush(true));
+}

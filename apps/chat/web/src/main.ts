@@ -9,6 +9,7 @@ import { storeFirstViewAhead } from "./pages/usage/reports";
 import { holdImages } from "$lib/held-images";
 import { warmMarkdown } from "$lib/ui/markdown";
 import { openLinksOutside } from "$lib/shell/desktop";
+import { watchInputDelay } from "$lib/input-delay";
 
 const target = document.getElementById("app");
 if (!target) throw new Error("index.html has no #app element");
@@ -33,3 +34,4 @@ await nextTask();
 export default mount(App, { target });
 openLinksOutside();
 storeFirstViewAhead();
+watchInputDelay();
