@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const USAGE = `usage: node components/prime-relay/install.mjs --ref <commit> [--listen <tailnet ip>] [--port 7790] [--daemon-socket <path>]
 
-Copies relay.mjs, host-stats.ts, rig-cpu.ts, cpu-groups.ts, kernel-read.ts, metrics-push.ts, slim-snapshot.mjs, line-delta.ts, owner-turn.mjs, first-prompt.mjs and sieun-pi's worker-footprint.py from <commit> to ~/.local/share/prime-relay, writes ~/.config/prime-relay/relay.json and a token file when they are missing, adds the default read roots (sessions, session-artifacts, logs, browser-chat/prompts, update-restarts) to it,
+Copies relay.mjs, host-stats.ts, rig-cpu.ts, cpu-groups.ts, kernel-read.ts, metrics-push.ts, slim-snapshot.mjs, line-delta.ts, owner-turn.mjs, first-prompt.mjs and sieun-pi's worker-footprint.py from <commit> to ~/.local/share/prime-relay/components/prime-relay and utils/http1-fetch beside it with npm ci, writes ~/.config/prime-relay/relay.json and a token file when they are missing, adds the default read roots (sessions, session-artifacts, logs, browser-chat/prompts, update-restarts) to it,
 and (re)starts the service: prime-relay.service (systemd --user) on Linux, com.sieun.prime-relay (launchd) on macOS.
 Flags given on the command line overwrite the matching relay.json keys. Prints the health of the running relay.`;
 
@@ -109,20 +109,19 @@ function launchdPlist(node, script) {
 function main() {
   const options = args(process.argv.slice(2));
   const sha = execFileSync("git", ["-C", repo, "rev-parse", "--verify", `${options.ref}^{commit}`], { encoding: "utf8", env: gitEnv }).trim();
-  const show = file => execFileSync("git", ["-C", repo, "show", `${sha}:components/prime-relay/${file}`], { encoding: "utf8", env: gitEnv, maxBuffer: 16 * 1024 * 1024 });
-  const script = join(share, "relay.mjs");
-  writeAtomic(join(share, "host-stats.ts"), show("host-stats.ts"), 0o644);
-  writeAtomic(join(share, "rig-cpu.ts"), show("rig-cpu.ts"), 0o644);
-  writeAtomic(join(share, "cpu-groups.ts"), show("cpu-groups.ts"), 0o644);
-  writeAtomic(join(share, "kernel-read.ts"), show("kernel-read.ts"), 0o644);
-  writeAtomic(join(share, "metrics-push.ts"), show("metrics-push.ts"), 0o644);
-  writeAtomic(join(share, "slim-snapshot.mjs"), show("slim-snapshot.mjs"), 0o644);
-  writeAtomic(join(share, "line-delta.ts"), show("line-delta.ts"), 0o644);
-  writeAtomic(join(share, "owner-turn.mjs"), show("owner-turn.mjs"), 0o644);
-  writeAtomic(join(share, "first-prompt.mjs"), show("first-prompt.mjs"), 0o644);
+  const show = path => execFileSync("git", ["-C", repo, "show", `${sha}:${path}`], { encoding: "utf8", env: gitEnv, maxBuffer: 16 * 1024 * 1024 });
+  // The files keep the repo's layout under share, because relay.mjs imports ../../utils/http1-fetch/http1-fetch.mjs first.
+  const dir = join(share, "components/prime-relay");
+  const script = join(dir, "relay.mjs");
+  for (const file of ["host-stats.ts", "rig-cpu.ts", "cpu-groups.ts", "kernel-read.ts", "metrics-push.ts", "slim-snapshot.mjs", "line-delta.ts", "owner-turn.mjs", "first-prompt.mjs"])
+    writeAtomic(join(dir, file), show(`components/prime-relay/${file}`), 0o644);
   // POST /v1/watch runs sieun-pi's worker footprint helper on this box for the chat service on another box.
-  writeAtomic(join(share, "worker-footprint.py"), execFileSync("git", ["-C", repo, "show", `${sha}:legacy/prime/user-history/src/worker-footprint.py`], { encoding: "utf8", env: gitEnv, maxBuffer: 16 * 1024 * 1024 }), 0o644);
-  writeAtomic(script, show("relay.mjs"), 0o644);
+  writeAtomic(join(dir, "worker-footprint.py"), show("legacy/prime/user-history/src/worker-footprint.py"), 0o644);
+  // http1-fetch.mjs reads undici from its folder's own node_modules.
+  const http1Fetch = join(share, "utils/http1-fetch");
+  for (const file of ["http1-fetch.mjs", "package.json", "package-lock.json"]) writeAtomic(join(http1Fetch, file), show(`utils/http1-fetch/${file}`), 0o644);
+  execFileSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: http1Fetch, env: gitEnv, stdio: ["ignore", "inherit", "inherit"] });
+  writeAtomic(script, show("components/prime-relay/relay.mjs"), 0o644);
   writeAtomic(join(share, "release.json"), `${JSON.stringify({ sha, installedAt: new Date().toISOString() })}\n`, 0o644);
   if (!existsSync(tokenFile)) writeAtomic(tokenFile, `${randomBytes(32).toString("hex")}\n`, 0o600);
   const current = existsSync(configFile) ? JSON.parse(readFileSync(configFile, "utf8")) : {};

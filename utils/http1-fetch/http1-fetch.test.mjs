@@ -1,13 +1,14 @@
 /**
- * pi-host's fetch goes over HTTP/1.1 (src/http1-fetch.ts), because Node's bundled fetch over HTTP/2 spins forever in native code when a
- * request is aborted right after its body ends (nodejs/node#67363). That held pi-host's loop 13 min on 12-01 and grew it to 105.9 GB.
+ * A process that imports http1-fetch.mjs sends its fetch over HTTP/1.1, because Node's bundled fetch over HTTP/2 spins forever in native
+ * code when a request is aborted right after its body ends (nodejs/node#67363). That held pi-host's loop 13 min on 12-01 and grew it to
+ * 105.9 GB. entries.test.mjs checks that each service imports the module.
  *
  * Each case runs a client in a child process against an HTTP/2 TLS server on 127.0.0.1 in this process. The child aborts its POST in
  * the tick after undici calls `end()` on the HTTP/2 stream, before the write that `end()` scheduled. That is the order a socket command
  * can take in pi-host. A held child never runs a timer again, so this process watches its RSS in /proc and kills it at RUNAWAY_MB.
  */
 import assert from "node:assert/strict";
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http2 from "node:http2";
 import { tmpdir } from "node:os";
@@ -15,8 +16,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const FIX = fileURLToPath(new URL("../src/http1-fetch.ts", import.meta.url));
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+const FIX = fileURLToPath(new URL("./http1-fetch.mjs", import.meta.url));
 /** A client sits near 70 MB; the spin passed 1 GB in 5.7 s on an idle box. */
 const RUNAWAY_MB = 512;
 const WATCH_MS = 20_000;
@@ -51,7 +51,7 @@ setInterval(() => console.log("tick"), 100);
 `;
 
 let dir = "";
-let server: http2.Http2SecureServer;
+let server;
 let port = 0;
 
 before(async () => {
@@ -65,8 +65,8 @@ before(async () => {
     req.resume();
     setTimeout(() => { try { res.end("ok"); } catch { /* the client reset it */ } }, 2_000);
   });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  port = (server.address() as { port: number }).port;
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  port = server.address().port;
 });
 
 after(() => {
@@ -74,9 +74,8 @@ after(() => {
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
-interface Run { peakMb: number; output: string; runaway: boolean }
-
-const rssMb = (pid: number): number => {
+/** The child's resident set in MB, read from /proc; 0 once it is gone. */
+const rssMb = pid => {
   try {
     return Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1] ?? 0) / 1024;
   } catch {
@@ -84,23 +83,24 @@ const rssMb = (pid: number): number => {
   }
 };
 
-function runClient(env: Record<string, string>): Promise<Run> {
-  const child: ChildProcess = spawn(process.execPath, ["--import", "tsx", join(dir, "client.mjs"), String(port)], {
+/** Runs the client with `env` and resolves { peakMb, output, runaway } once its loop ticks, it passes RUNAWAY_MB or WATCH_MS ends. */
+function runClient(env) {
+  const child = spawn(process.execPath, [join(dir, "client.mjs"), String(port)], {
     env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
-  child.stdout!.on("data", chunk => { output += chunk; });
-  child.stderr!.on("data", chunk => { output += chunk; });
+  child.stdout.on("data", chunk => { output += chunk; });
+  child.stderr.on("data", chunk => { output += chunk; });
   return new Promise(resolve => {
     let peakMb = 0;
-    const done = (runaway: boolean) => {
+    const done = runaway => {
       clearInterval(watch);
       clearTimeout(stop);
       child.kill("SIGKILL");
       resolve({ peakMb: Math.round(peakMb), output, runaway });
     };
     const watch = setInterval(() => {
-      peakMb = Math.max(peakMb, rssMb(child.pid!));
+      peakMb = Math.max(peakMb, rssMb(child.pid));
       if (peakMb > RUNAWAY_MB) done(true);
       else if ((output.match(/^tick$/gm) ?? []).length >= LIVE_TICKS) done(false);
     }, 50);
@@ -110,17 +110,12 @@ function runClient(env: Record<string, string>): Promise<Run> {
 
 test("Node's own fetch over HTTP/2 spins in empty DATA frames when the abort follows the body's end (nodejs/node#67363)", async () => {
   const run = await runClient({});
-  assert.ok(run.runaway, `the child stayed at ${run.peakMb} MB; if Node fixed nodejs/node#67363, src/http1-fetch.ts can go. Output:\n${run.output}`);
+  assert.ok(run.runaway, `the child stayed at ${run.peakMb} MB; if Node fixed nodejs/node#67363, utils/http1-fetch can go. Output:\n${run.output}`);
 });
 
-test("with http1-fetch.ts, fetch opens no HTTP/2 session and the same abort leaves the loop running", async () => {
+test("with http1-fetch.mjs, fetch opens no HTTP/2 session and the same abort leaves the loop running", async () => {
   const run = await runClient({ HTTP1_FETCH: FIX });
   assert.ok(!run.runaway, `the child passed ${RUNAWAY_MB} MB. Output:\n${run.output}`);
   assert.match(run.output, /result AbortError, http2 sessions 0\n/);
   assert.ok((run.output.match(/^tick$/gm) ?? []).length >= LIVE_TICKS, `the child's loop stopped after the abort. Output:\n${run.output}`);
-});
-
-test("main.ts imports http1-fetch.ts before any other module", () => {
-  const first = /^import\s[^\n]*$/m.exec(readFileSync(MAIN, "utf8"))?.[0];
-  assert.equal(first, 'import "./http1-fetch.ts";');
 });

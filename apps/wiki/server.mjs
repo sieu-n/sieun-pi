@@ -2,6 +2,8 @@
 // The wiki engine's server: the adapter-node build under build/, on 127.0.0.1:5176 by default (WIKI_PORT, WIKI_HOST).
 // The app is built with paths.base '/wiki', and a request whose path lacks it gets it here, inside the server, with no
 // redirect, so old links (:5176/page/..., :5176/raw/...) and agents' POST :5176/api/agent/* keep answering.
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import '../../utils/http1-fetch/http1-fetch.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';

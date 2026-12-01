@@ -9,8 +9,8 @@
  * SIGINT dispose every session, release every lease, remove the socket and exit 0.
  */
 
-// First, so every fetch below goes over HTTP/1.1 (http1-fetch.ts: an aborted HTTP/2 upload held the loop 13 min on 12-01).
-import "./http1-fetch.ts";
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import "../../../utils/http1-fetch/http1-fetch.mjs";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";

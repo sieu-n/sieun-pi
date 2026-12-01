@@ -1,0 +1,12 @@
+{
+  "name": "@sieun-pi/http1-fetch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Imported first by every long-lived Node service of sieun-pi, so its fetch goes over HTTP/1.1 (nodejs/node#67363).",
+  "license": "SEE LICENSE IN ../../NOTICE",
+  "exports": "./http1-fetch.mjs",
+  "dependencies": {
+    "undici": "8.12.4"
+  }
+}

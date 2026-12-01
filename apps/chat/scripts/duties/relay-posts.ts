@@ -60,6 +60,8 @@
  * which flags p35:
  *   node --import tsx scripts/duties/relay-posts.ts --now 2026-11-03T21:53:00Z --rooms ch_181e61a3 --verdicts /tmp/replay.json
  */
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import "../../../../utils/http1-fetch/http1-fetch.mjs";
 import { existsSync, writeFileSync } from "node:fs";
 import { isMain } from "./main-module.ts";
 import { homedir } from "node:os";

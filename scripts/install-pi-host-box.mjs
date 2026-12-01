@@ -5,8 +5,8 @@
  *   node scripts/install-pi-host-box.mjs [--ref origin/main] [--chat-url <url>] [--prepare-only] [--no-restart]
  *   node scripts/install-pi-host-box.mjs --ref <commit> --checks-only
  *
- * 1. It exports the commit to ~/.local/share/pi-host/release-<sha7>, with its own node_modules in the root, packages and
- *    legacy/prime/user-history. A folder whose dependencies and package-lock.json match the current release or the sieun-pi runtime
+ * 1. It exports the commit to ~/.local/share/pi-host/release-<sha7>, with its own node_modules in the root, packages,
+ *    legacy/prime/user-history and utils/http1-fetch, and runs utils/http1-fetch/entries.test.mjs on it. A folder whose dependencies and package-lock.json match the current release or the sieun-pi runtime
  *    reuses that node_modules as hard links (Linux) or clones (APFS); any other folder gets `npm ci --ignore-scripts`.
  * 2. It boots the release on a temp socket with temp session, data and durable dirs, and asks `durable_threads` there. When the box runs
  *    pi-host-relay, it also starts the release's relay with the node of the relay's unit or plist, on 127.0.0.1 scratch ports in front of that
@@ -38,10 +38,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { changedTestsCheck, startTestsAfter } from "./pi-host-release-tests.mjs";
+import { http1FetchCheck } from "./release-checks.mjs";
 import { newest, prune } from "./release-prune.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const DEP_DIRS = [".", "packages", "legacy/prime/user-history"];
+/** utils/http1-fetch holds the undici that each service imports first (utils/http1-fetch/http1-fetch.mjs); a commit before it has none. */
+const DEP_DIRS = [".", "packages", "legacy/prime/user-history", "utils/http1-fetch"];
 const LABEL = "com.sieun.pi-host";
 const UNIT = "pi-host.service";
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "NODE_PATH"].includes(key)));
@@ -181,12 +183,13 @@ async function buildRelease(repo, sha, release, current, home, npmCache, checksO
   run("git", ["archive", "--format=tar", "--output", archive, sha], repo);
   run("tar", ["-xf", archive, "-C", staging], repo);
   rmSync(archive);
-  for (const dir of DEP_DIRS) {
+  for (const dir of DEP_DIRS.filter(dir => existsSync(join(staging, dir, "package.json")))) {
     const target = join(staging, dir);
     const donor = donorModules(home, current, dir, target);
     if (donor) { process.stderr.write(`node_modules in ${dir}: reused from ${donor}\n`); copyModules(donor, join(target, "node_modules")); }
     else { process.stderr.write(`node_modules in ${dir}: npm ci\n`); run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--cache", npmCache], target); }
   }
+  await http1FetchCheck({ repo, sha, tree: staging, env });
   if (checksOnly) {
     try { await changedTestsCheck(repo, sha, staging, present(current) ? realpathSync(current) : undefined); } finally { rmSync(staging, { recursive: true, force: true }); }
     return;

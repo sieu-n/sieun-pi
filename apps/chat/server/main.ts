@@ -2,6 +2,8 @@
  * apps/chat's server: `node --import tsx server/main.ts [--port 5184] [--data-dir ~/.pi/agent/chat] [--socket <pi-host socket>] [--fixture]`.
  * With --fixture it runs on a seeded fake host and data dir, with no pi-host, so pages build and test before the real host is wired.
  */
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import "../../../utils/http1-fetch/http1-fetch.mjs";
 import { mkdtempSync } from "node:fs";
 import { homedir, platform, tmpdir } from "node:os";
 import { join } from "node:path";

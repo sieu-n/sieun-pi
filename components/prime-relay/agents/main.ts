@@ -6,6 +6,8 @@
  *
  *   node components/prime-relay/agents/main.ts ~/.config/pi-host-relay/relay.json
  */
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import "../../../utils/http1-fetch/http1-fetch.mjs";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import { realpathSync } from "node:fs";

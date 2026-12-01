@@ -3,6 +3,8 @@
 //   node components/harness-feed/feed.ts [--once] [--dry-run] [--only <group,...>]
 // Each reader in readers/ reads one signal group from files this box already writes (the chat's browser-chat folder, pi-pool,
 // the Prime daemon, /proc and cgroups) and returns samples. Alloy maps service.name "harness" to job="harness" and adds box.
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import "../../utils/http1-fetch/http1-fetch.mjs";
 import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { homedir, hostname } from "node:os";

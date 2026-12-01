@@ -5,6 +5,8 @@
  *
  *   node --import tsx scripts/job-steer.ts <chat session id> <job name or session id> <message>
  */
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import "../../../../utils/http1-fetch/http1-fetch.mjs";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";

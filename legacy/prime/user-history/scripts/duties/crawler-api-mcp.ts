@@ -1,3 +1,5 @@
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import "../../../../../utils/http1-fetch/http1-fetch.mjs";
 import { execFile } from "node:child_process";
 import { isMain } from "./main-module.ts";
 import { createHash, createHmac, randomBytes } from "node:crypto";

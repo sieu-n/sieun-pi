@@ -33,6 +33,8 @@ export const parsers = {
     const list = output.slice(Math.max(0, output.lastIndexOf("✖ failing tests:")));
     return [...list.matchAll(/^test at (?:file:\/\/)?(.+?):\d+:\d+\n✖ (.*?)(?: \([\d.]+ms\))?$/gm)].map(([, file, what]) => ({ file, what }));
   },
+  /** utils/http1-fetch/entries.test.mjs names each wrong file on its own line: `  apps/x.mjs:12 aborts a fetch ...` or `  apps/main.ts (name) imports ...`. */
+  http1Fetch: output => [...output.matchAll(/^ {2}([\w@.-][\w@./-]*\.[cm]?[jt]s)(?::(\d+))? (.+)$/gm)].map(([, file, line, what]) => ({ file, line: line && Number(line), what })),
 };
 
 /** The box's 1-minute load, the first field of /proc/loadavg, rounded; null where /proc is absent. */
@@ -70,6 +72,19 @@ export function changedTests(repo, tree, dir, from, to, roots, test = /^test\/.+
   if (!from) return [];
   const changed = changedIn(repo, from, to, dir);
   return changed.length ? testsFor(resolve(tree, dir), changed, { roots, test, typesErased: true, name: file => file.split("/").slice(-2).join("/") }) : [];
+}
+
+export const HTTP1_FETCH_TEST = "utils/http1-fetch/entries.test.mjs";
+
+/**
+ * Runs HTTP1_FETCH_TEST on the commit `sha` from its copy `tree`: each long-lived service imports utils/http1-fetch/http1-fetch.mjs first, so
+ * no fetch of ours goes over HTTP/2 (nodejs/node#67363 held pi-host's loop 13 min on 12-01). It rejects with CheckFailed naming each file, and
+ * resolves at once for a commit from before the test.
+ */
+export function http1FetchCheck({ repo, sha, tree, env, range = rangeOf(null, sha) }) {
+  if (!existsSync(join(tree, HTTP1_FETCH_TEST))) return Promise.resolve();
+  return check({ name: "http1 fetch entries", command: process.execPath, args: ["--test", "--test-force-exit", "--test-isolation=none", HTTP1_FETCH_TEST], cwd: tree,
+    env: { ...env, HTTP1_FETCH_REPO: repo, HTTP1_FETCH_SHA: sha }, parse: parsers.http1Fetch, tree, repo, range, scope: ["utils/http1-fetch"] });
 }
 
 function failure({ name, status, output, parse, cwd, tree, repo, range, scope }) {

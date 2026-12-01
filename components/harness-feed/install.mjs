@@ -24,6 +24,8 @@ const label = "com.sieun.harness-feed";
 const plist = join(home, "Library/LaunchAgents", `${label}.plist`);
 const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
 export const PATHS = ["package.json", "components/harness-feed", "components/prime-relay", "legacy/prime/user-history/package.json", "legacy/prime/user-history/src"];
+/** feed.ts and relay.mjs import utils/http1-fetch/http1-fetch.mjs first, which reads undici from that folder's own node_modules. */
+export const HTTP1_FETCH = "utils/http1-fetch";
 
 // How the service runs feed.ts on both boxes: `node --import tsx` with the sieun-pi checkout as its working directory, where tsx resolves
 // from its node_modules. The user-history files the readers import use TypeScript parameter properties, which plain node refuses
@@ -113,8 +115,10 @@ function main() {
   if (!existsSync(release)) {
     const staging = `${release}.tmp-${process.pid}`;
     mkdirSync(staging, { recursive: true });
-    const tar = execFileSync("git", ["-C", repo, "archive", "--format=tar", sha, "--", ...PATHS], { env: gitEnv, maxBuffer: 256 * 1024 * 1024 });
+    const http1Fetch = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${HTTP1_FETCH}`], { env: gitEnv }).status === 0 ? [HTTP1_FETCH] : [];
+    const tar = execFileSync("git", ["-C", repo, "archive", "--format=tar", sha, "--", ...PATHS, ...http1Fetch], { env: gitEnv, maxBuffer: 256 * 1024 * 1024 });
     execFileSync("tar", ["-x", "-C", staging], { input: tar });
+    if (http1Fetch.length) execFileSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: join(staging, HTTP1_FETCH), env: gitEnv, stdio: ["ignore", "inherit", "inherit"] });
     write(join(staging, "release.json"), `${JSON.stringify({ sha, installedAt: new Date().toISOString() })}\n`);
     renameSync(staging, release);
   }

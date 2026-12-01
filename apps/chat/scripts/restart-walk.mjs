@@ -30,6 +30,8 @@
 //   --unit <name>       the server's systemd user unit, whose cgroup and core scope (<unit>-core.scope in agents.slice, where
 //                       cpu-protect moves the main pid) give the server's CPU stall in pressure.jsonl [sieun-pi-apps-chat.service]
 //   --report <out dir>  only rebuild the report of a finished walk from its raw files
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import "../../../utils/http1-fetch/http1-fetch.mjs";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { cpSync, createWriteStream, existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { appendFile, readFile, writeFile } from "node:fs/promises";

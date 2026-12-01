@@ -6,6 +6,8 @@
  * line (msg mwqtp2l1: "정말 훌륭한 메시지였어"), which natural-checks.test.mjs keeps as the target shape.
  */
 
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import "../../../utils/http1-fetch/http1-fetch.mjs";
 import { relayWords } from "../../../packages/pi-host/src/durable/relay-line.ts";
 
 /** A text's words as tell_owner's long check counts them (reply-lint.ts `longReply`), with no list or task marker counted. */

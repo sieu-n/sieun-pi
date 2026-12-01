@@ -5,6 +5,8 @@
 //     [--long] [--imgs=<dir of png> --imgs-per-send=2] [--id=<thread id>] [--open-only] [--out=<file.jsonl>]
 // Without --id it creates a thread named "latency-probe <host> <time>" and archives it on exit (--keep leaves it). 10-18: a 9.9 MB attach snapshot over a
 // ~0.43 MB/s Mac relay made frontend bro's attaches time out at 30 s, and its owner sends never left the box.
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import "../../../../utils/http1-fetch/http1-fetch.mjs";
 import { readFileSync, appendFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";

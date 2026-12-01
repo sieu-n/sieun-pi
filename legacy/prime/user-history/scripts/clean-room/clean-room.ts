@@ -27,6 +27,8 @@
  *   node --import tsx scripts/clean-room/clean-room.ts rejudge --archive <run>.evidence.tar.gz [--supplement <file>.tar.gz ...]   (judges an archived run with this code's judge)
  *   node --import tsx scripts/clean-room/clean-room.ts baseline --scenario checkin-goal-push --before <dir> --out <file>
  */
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import "../../../../../utils/http1-fetch/http1-fetch.mjs";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";

@@ -6,6 +6,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scopedPlan } from "./release-chat-scope.mjs";
+import { http1FetchCheck } from "./release-checks.mjs";
 import { releasesInUse } from "./release-prune.mjs";
 
 const USAGE = `usage: node scripts/release-chat.mjs <commit|release-id> [--rollback] [--no-kickstart] [--repo <dir>]
@@ -23,7 +24,8 @@ until then it makes that restart and installs those units (after --no-kickstart,
 Any other commit that does not descend from the live release's commit is refused, so a late release never rolls back a newer one. --rollback allows it.
 --rollback onto a release folder already built skips the origin check and needs no network, so a known-good release stays usable offline
 or when its commit was rebased off main. --rollback onto a commit not built yet is checked against origin like any release.
-The release folder, which git archive fills with only the commit, runs the scoped checks: the legacy/prime/user-history tests that reach a file
+The release folder, which git archive fills with only the commit, runs utils/http1-fetch/entries.test.mjs, which fails when a service of the
+commit does not import utils/http1-fetch/http1-fetch.mjs first, and the scoped checks: the legacy/prime/user-history tests that reach a file
 changed since the live release's commit (scripts/release-chat-scope.mjs), tsc when a changed file is typed and svelte-check when one is a .svelte
 file, so another session's uncommitted edit in the checkout (--repo) fails no release. A --rollback runs none.
 It then writes the packed client and service bundles, and a boot check starts the service from the folder on a scratch port and data dir,
@@ -398,6 +400,10 @@ async function build(options, home, sha, dir, plan = null) {
     }
     const app = join(scratch, appPath);
     const env = checkEnv(checks);
+    // chat-service-cli.mjs imports utils/http1-fetch/http1-fetch.mjs first, which needs the undici of that folder's own node_modules.
+    if (existsSync(join(scratch, "utils/http1-fetch/package.json")))
+      run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], join(scratch, "utils/http1-fetch"), { ...env, npm_config_cache: join(homedir(), ".npm") });
+    await http1FetchCheck({ repo: options.repo, sha, tree: scratch, env });
     await testScoped(app, plan, env);
     typecheck(app, plan, env);
     // The packed client bundle, so the service start reads it instead of compiling it (6.5 s at a load of 50 on 10-18) while every shell waits.

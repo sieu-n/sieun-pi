@@ -16,7 +16,7 @@ The rules follow scripts/release-apps-chat.mjs.
 2. The commit must be on origin's main, fetched at the start: push it first.
 3. A commit that does not descend from the live release's commit is refused, so a late release never rolls back a newer one; --rollback allows it,
    and --rollback onto a release folder already built skips the origin check.
-The build copies apps/wiki of the commit with git archive, and runs npm ci and npm run build in apps/wiki. After the restart it checks that
+The build copies apps/wiki and utils/http1-fetch of the commit with git archive, runs npm ci in both and npm run build in apps/wiki. After the restart it checks that
 GET http://127.0.0.1:5176/wiki/api/agent/health answers ok, which waits for the first index, that GET /wiki/health names the release's commit,
 and that the container stays up for 8 s with the same start time; when it does not, current goes back to the release before, the container
 restarts again and the command exits 5. WIKI_PORT moves the checks to another port, as it moves the server.
@@ -122,7 +122,9 @@ async function takeLock(home, request) {
 
 async function archive(repo, sha, into) {
   const tar = spawn("tar", ["-x", "-C", into], { stdio: ["pipe", "inherit", "inherit"] });
-  const source = spawn("git", ["-C", repo, "archive", "--format=tar", sha, "apps/wiki"], { stdio: ["ignore", "pipe", "inherit"], env: gitEnv });
+  // server.mjs imports utils/http1-fetch/http1-fetch.mjs first; a commit from before it holds no such folder.
+  const http1Fetch = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:utils/http1-fetch`], { env: gitEnv }).status === 0 ? ["utils/http1-fetch"] : [];
+  const source = spawn("git", ["-C", repo, "archive", "--format=tar", sha, "apps/wiki", ...http1Fetch], { stdio: ["ignore", "pipe", "inherit"], env: gitEnv });
   source.stdout.pipe(tar.stdin);
   const codes = await Promise.all([source, tar].map(child => new Promise(done => child.on("close", done))));
   if (codes.some(code => code !== 0)) throw new Error(`git archive ${sha} | tar -x failed (${codes.join(", ")})`);
@@ -151,6 +153,7 @@ async function build(repo, home, sha) {
     const app = join(work, "apps/wiki");
     const env = checkEnv(join("/tmp", `wiki-release-${process.pid}`));
     run("npm", ["ci", "--no-audit", "--no-fund"], app, { ...env, HOME: homedir() });
+    if (existsSync(join(work, "utils/http1-fetch/package.json"))) run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], join(work, "utils/http1-fetch"), { ...env, HOME: homedir() });
     run("npm", ["run", "--silent", "build"], app, env);
     writeFileSync(join(work, "release.json"), `${JSON.stringify({ sha, builtAt: new Date().toISOString() })}\n`);
     rmSync(dir, { recursive: true, force: true });

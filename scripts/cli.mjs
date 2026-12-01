@@ -37,6 +37,7 @@ try {
     run("uv", ["sync", "--locked"]);
     run("bun", ["install", "--frozen-lockfile"], resolve(root, "skills/poteto-mode/scripts"));
     run("npm", ["ci", "--ignore-scripts"], resolve(root, "legacy/prime/user-history"));
+    run("npm", ["ci", "--ignore-scripts"], resolve(root, "utils/http1-fetch"));
     run("git", ["config", "core.hooksPath", "scripts/git-hooks"]);
   } else {
     process.stdout.write(`sieun-pi (Prime Agent ${lockedPrimeVersion(root)})\n\nCommands: open, chat, hosts, sync, source, develop, check, build, plan, apply, verify, rollback, uninstall, sync-prime-agent\nRun a profile command with --help for options. Install and update never change HOME automatically.\n`);

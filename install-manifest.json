@@ -21,7 +21,8 @@
     "apps/wiki/src/lib",
     "apps/wiki/scripts/read-cap.mjs",
     "scripts/git-hooks/no-headless.mjs",
-    "scripts/install-runtime.mjs"
+    "scripts/install-runtime.mjs",
+    "utils/http1-fetch"
   ],
   "entries": [
     {

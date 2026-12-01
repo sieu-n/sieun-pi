@@ -42,7 +42,7 @@ node packages/pi-history/install.mjs --ref <sha>                     # us-metal0
 node packages/pi-history/install.mjs --ref <sha> --ssh <user@mac>    # the Mac, launchd agent com.sieun.pi-history
 ```
 
-`install.mjs` exports the package at the commit into `~/.local/share/pi-history/release-<sha>` and points `current` at it.
+`install.mjs` exports the package and `utils/http1-fetch` at the commit into `~/.local/share/pi-history/release-<sha>`, runs `npm ci` in `utils/http1-fetch` there and points `current` at the package in it.
 On the Mac it writes the plist from `deploy/` and restarts the launchd agent.
 On us-metal02 the `pi-history` service of the Komodo Stack `box-sieun-pi` (auto-sns-agent `apps/infra/box/compose.sieun-pi.yml`) runs `current`, so the install runs `docker restart box-sieun-pi-pi-history-1`.
 

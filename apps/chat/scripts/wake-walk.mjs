@@ -19,6 +19,8 @@
 //   --label <name>, --out <dir>  [wake-<time>, ~/work/p209-wake/<label>]
 //   --scratch <dir>    the rig's throwaway folder, deleted at the end; put it under your job's own scratch folder [~/scratch/wake-walk-<label>]
 //   --report <out dir> only rebuild the report of a finished walk
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import "../../../utils/http1-fetch/http1-fetch.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";

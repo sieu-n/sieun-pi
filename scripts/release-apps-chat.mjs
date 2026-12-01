@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prune } from "./release-prune.mjs";
 import { owesRestart } from "./release-unit-start.mjs";
-import { baseOf, changedTests, check, checkTests, parsers, rangeOf, recordTestReds } from "./release-checks.mjs";
+import { baseOf, changedTests, check, checkTests, http1FetchCheck, parsers, rangeOf, recordTestReds } from "./release-checks.mjs";
 
 const USAGE = `usage: node scripts/release-apps-chat.mjs <commit|release-id> [--rollback] [--no-restart] [--repo <dir>]
        node scripts/release-apps-chat.mjs <commit> --checks-only
@@ -29,7 +29,8 @@ APPS_CHAT_RELEASE_HOME, APPS_CHAT_RELEASE_UNIT and APPS_CHAT_RELEASE_PORT point 
 rig's release race does (apps/chat/scripts/handoff-rig/release-race.mjs); the defaults are the live ones.
 The build copies the commit with git archive, runs npm ci in apps/chat and apps/chat/web, the gates and npm run build in apps/chat/web.
 The gates run in that copy, which holds only the commit, and a failed one ends the command with exit 1 before anything goes live: the
-server typecheck, test/server/fixture.test.ts and the page type check (npm run check in apps/chat/web). Their last lines name each failing
+test that each service imports utils/http1-fetch/http1-fetch.mjs first, the server typecheck, test/server/fixture.test.ts and the page type
+check (npm run check in apps/chat/web). Their last lines name each failing
 file with the commit of the released range that last changed it (scripts/release-checks.mjs).
 The tests stop no release. Once the release serves, the command lets go of the lock and runs, in the release folder, the
 apps/chat/test/**/*.test.ts files that changed since the release before or that import or name a file that did. Its last lines list each
@@ -178,6 +179,7 @@ async function archive(repo, sha, into) {
   // Skills page's "seen by" rows have one source; a commit from before the lists holds no such file.
   const lists = "packages/pi-host/src/durable/skill-lists.ts";
   const skillLists = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${lists}`], { env: gitEnv }).status === 0 ? [lists] : [];
+  const http1Fetch = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:utils/http1-fetch`], { env: gitEnv }).status === 0 ? ["utils/http1-fetch"] : [];
   const source = spawn("git", ["-C", repo, "archive", "--format=tar", sha, "apps/chat", "config/allowed-models.ts", "packages/pi-host/src/durable/index-db.ts", "deploy/linux/sieun-pi-apps-chat.service", ...socket, ...skillLists,
     // scripts/duties/relay-posts.ts counts room posts with pi-host's relay words, the ones its comm guard refuses.
     "packages/pi-host/src/durable/relay-line.ts",
@@ -202,7 +204,9 @@ async function archive(repo, sha, into) {
     // (src/apps-step-owners.ts) as they are, so the release takes all of src; its package.json makes those files ES modules.
     "legacy/prime/user-history/package.json", "legacy/prime/user-history/src",
     // scripts/duties/app-looks.ts names the types of the box browser and of API portal's sloppy UI read, which the server typecheck resolves.
-    "legacy/prime/user-history/scripts/duties/box-browser.ts", "legacy/prime/user-history/scripts/duties/portal-sloppy-ui.ts"], { stdio: ["ignore", "pipe", "inherit"], env: gitEnv });
+    "legacy/prime/user-history/scripts/duties/box-browser.ts", "legacy/prime/user-history/scripts/duties/portal-sloppy-ui.ts",
+    // server/main.ts imports utils/http1-fetch/http1-fetch.mjs first, and the gates run its entries test on the commit.
+    ...http1Fetch], { stdio: ["ignore", "pipe", "inherit"], env: gitEnv });
   source.stdout.pipe(tar.stdin);
   const codes = await Promise.all([source, tar].map(child => new Promise(done => child.on("close", done))));
   if (codes.some(code => code !== 0)) throw new Error(`git archive ${sha} | tar -x failed (${codes.join(", ")})`);
@@ -243,13 +247,14 @@ function comparedWith(repo, home, live, sha) {
 }
 
 /**
- * The gates of the commit `sha` in its copy `tree`, each of which ends the command on a failure (scripts/release-checks.mjs): the server
- * typecheck, the fixture test and the page type check.
+ * The gates of the commit `sha` in its copy `tree`, each of which ends the command on a failure (scripts/release-checks.mjs): the http1
+ * fetch entries test, the server typecheck, the fixture test and the page type check.
  */
 async function gates(repo, home, tree, env, sha) {
   const app = join(tree, "apps/chat");
   const web = join(app, "web");
   const common = { tree, repo, range: comparedWith(repo, home, liveRelease(home), sha).range, scope: ["apps/chat"] };
+  await http1FetchCheck({ repo, sha, tree, env });
   await check({ ...common, name: "server typecheck", command: "npm", args: ["run", "--silent", "typecheck"], cwd: app, env, parse: parsers.tsc });
   await checkTests({ ...common, name: "fixture test", tests: ["test/server/fixture.test.ts"], cwd: app, env });
   if (existsSync(join(web, "package.json")))
@@ -300,6 +305,7 @@ async function build(repo, home, sha, checksOnly = false) {
     const app = join(work, "apps/chat");
     const env = checkEnv(checkRoot());
     run("npm", ["ci", "--no-audit", "--no-fund"], app, { ...env, HOME: homedir() });
+    if (existsSync(join(work, "utils/http1-fetch/package.json"))) run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], join(work, "utils/http1-fetch"), { ...env, HOME: homedir() });
     const web = join(app, "web");
     const hasWeb = existsSync(join(web, "package.json"));
     if (hasWeb) run("npm", [existsSync(join(web, "package-lock.json")) ? "ci" : "install", "--no-audit", "--no-fund"], web, { ...env, HOME: homedir() });

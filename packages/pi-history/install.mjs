@@ -34,8 +34,14 @@ function fill(template) {
  * runs `current`. The restart is spelled out here because a release copy activated over ssh holds this package alone.
  */
 function activate(sha) {
-  const release = join(SHARE, `release-${sha}`);
-  if (!existsSync(join(release, "src", "main.ts"))) throw new Error(`no release at ${release}`);
+  const tree = join(SHARE, `release-${sha}`);
+  // Since utils/http1-fetch, a release holds the repo's layout and `current` names packages/pi-history in it; before, the package alone.
+  const release = existsSync(join(tree, "packages/pi-history/src/main.ts")) ? join(tree, "packages/pi-history") : tree;
+  if (!existsSync(join(release, "src", "main.ts"))) throw new Error(`no release at ${tree}`);
+  // src/main.ts imports utils/http1-fetch/http1-fetch.mjs first, which reads undici from that folder's own node_modules.
+  const http1Fetch = join(tree, "utils/http1-fetch");
+  if (existsSync(join(http1Fetch, "package.json")) && !existsSync(join(http1Fetch, "node_modules")))
+    run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: http1Fetch, stdio: ["ignore", "inherit", "inherit"] });
   const next = join(SHARE, `current.${process.pid}`);
   rmSync(next, { force: true });
   symlinkSync(release, next);
@@ -56,10 +62,12 @@ function activate(sha) {
   console.log(`pi-history ${sha} is live from ${release}`);
 }
 
-/** git archive of packages/pi-history at the commit, as a tar buffer. */
+/** git archive of packages/pi-history and utils/http1-fetch at the commit, as a tar buffer. */
 function archive(sha) {
   const repo = run("git", ["-C", HERE, "rev-parse", "--show-toplevel"]);
-  return execFileSync("git", ["-C", repo, "archive", "--format=tar", `${sha}:packages/pi-history`], { maxBuffer: 1 << 30 });
+  const http1Fetch = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:utils/http1-fetch`]).status === 0 ? ["utils/http1-fetch"] : [];
+  if (!http1Fetch.length) return execFileSync("git", ["-C", repo, "archive", "--format=tar", `${sha}:packages/pi-history`], { maxBuffer: 1 << 30 });
+  return execFileSync("git", ["-C", repo, "archive", "--format=tar", sha, "packages/pi-history", ...http1Fetch], { maxBuffer: 1 << 30 });
 }
 
 function exportLocal(sha) {
@@ -75,7 +83,7 @@ function exportRemote(sha, host) {
   const release = `.local/share/pi-history/release-${sha}`;
   const script = `set -e; if [ ! -d ${release} ]; then mkdir -p ${release}.tmp && tar -x -C ${release}.tmp && mv ${release}.tmp ${release}; else cat > /dev/null; fi`;
   execFileSync("ssh", [host, script], { input: archive(sha), stdio: ["pipe", "inherit", "inherit"] });
-  execFileSync("ssh", [host, `zsh -lc 'node ${release}/install.mjs --activate ${sha}'`], { stdio: "inherit" });
+  execFileSync("ssh", [host, `zsh -lc 'cd ${release} && node $(test -f packages/pi-history/install.mjs && echo packages/pi-history/)install.mjs --activate ${sha}'`], { stdio: "inherit" });
 }
 
 const { values } = parseArgs({ options: { ref: { type: "string" }, ssh: { type: "string" }, activate: { type: "string" } } });
