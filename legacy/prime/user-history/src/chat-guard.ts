@@ -200,7 +200,7 @@ export interface TellInput { text?: unknown; why?: unknown; about?: unknown; rep
  * sent is left out), and the ids of his messages a `reply_to` may name.
  */
 export interface TellTurn { owner: boolean; ownerIds: ReadonlySet<string>; byOwner?: boolean; tells?: number; ownerText?: string; resent?: ReadonlySet<string>; done?: readonly string[]; startedAt?: number; asked?: ReadonlySet<string>; looked?: boolean;
-  others?: readonly OtherAsk[]; lastSent?: SentTell; dropped?: readonly DroppedTodo[]; plan?: readonly PlanItem[]; unfinished?: string;
+  others?: readonly OtherAsk[]; othersSent?: readonly OtherSent[]; lastSent?: SentTell; dropped?: readonly DroppedTodo[]; plan?: readonly PlanItem[]; unfinished?: string;
   /** The 5180 versions, by variant key, that the chat's sent messages linked since his last message. */
   versions?: ReadonlyMap<string, ReadonlySet<string>>;
   /** A sw factory room's word cap and the note on a post over it (pi-host `room-post.ts`); a Prime chat leaves it out for LONG_MESSAGE and the DM note. */
@@ -215,6 +215,8 @@ export interface DroppedTodo { id: string; text: string; choices?: readonly stri
 export interface SentTell { at: number; why?: string }
 /** An open For you todo that another of the owner's chats added: a question already waiting for him. */
 export interface OtherAsk { chat: string; id: string; text: string; at: string }
+/** A decision or blocker that another of the owner's chats sent him as a message, with no todo: a question he already read. */
+export interface OtherSent { chat: string; text: string; about?: string; at: number }
 /** The open owner todos on the chat's board that it added before the running turn started: a decision already waiting for him. */
 export function askedTodos(todos: readonly { id: string; done?: boolean; at?: string; from?: string }[], startedAt: number | undefined): Set<string> {
   return new Set(startedAt === undefined ? [] : todos.filter(todo => !todo.done && todo.from !== "owner" && todo.at !== undefined && Date.parse(todo.at) < startedAt).map(todo => todo.id));
@@ -291,12 +293,32 @@ const sameThing = (text: string, others: readonly OtherAsk[], now: number): Othe
     && [...thingsOf(ask.text)].some(thing => things.has(thing)) && [...downWords(ask.text)].some(word => down.has(word)));
 };
 /**
+ * The decision or blocker another chat sent him as a message in the last SENT_WINDOW_MS that this ask repeats: SAME_ASK_WORDS incident words
+ * shared by the texts with their abouts, and SAME_SENT_ABOUT_WORDS shared by the abouts. On 12-01 at 06:15Z AI harness sent "Your Mac's
+ * current Wi-Fi hands out no IPv4 address since 14:46 KST ... Restart that router or switch networks" as a blocker with no todo, and at
+ * 06:44Z mac-management sent "Your Mac's Wi-Fi has had no IPv4 address since about 14:00 KST" as its own blocker; d11 labelled it noise,
+ * since the todo checks above read only open todos. The texts share 7 words and the abouts "mac" and "ipv4".
+ * measured: over the 4,547 tell_owner lines sent in the owner's chats from 10-09 to 12-01 (413 decisions or blockers on turns he did not
+ * start), this matches 6 lines labelled noise, 2 unlabelled and no needed one within 24 h, and the nearest needed match came 27.9 h after.
+ * The text words alone match 5 needed lines within 24 h, one of them 28 min after, and 3 about words leave out the 12-01 line.
+ * Evidence: ~/work/tell-owner-sent-blocker/replay.md.
+ */
+export const SENT_WINDOW_MS = ASK_WINDOW_MS;
+const SAME_SENT_ABOUT_WORDS = 2;
+export const sameSent = (text: string, about: string, sent: readonly OtherSent[], now: number): OtherSent | undefined => {
+  const words = incidentWords(`${text} ${about}`), topic = incidentWords(about);
+  const shared = (other: string, mine: Set<string>) => [...incidentWords(other)].filter(word => mine.has(word)).length;
+  return sent.findLast(line => line.at <= now && now - line.at <= SENT_WINDOW_MS && shared(`${line.text} ${line.about ?? ""}`, words) >= SAME_ASK_WORDS
+    && shared(line.about ?? "", topic) >= SAME_SENT_ABOUT_WORDS);
+};
+/**
  * Words that send the owner to another chat's list for an ask, like "answer it once on metal-management's list" or "sign it back in from the
  * Railway Breach thread's list (t10)", both of 10-22: that chat already asks him, so this message asks nothing new.
  * measured: on the same replay these words catch those 2 lines and no other sent line.
  */
 const OTHER_LIST = /\b(?:thread|chat)['’]s (?:list|for you|todos?)\b|\bon [\w-]+(?: [\w-]+){0,3}['’]s list\b/i;
 const SAME_ASK_MARK = "Not sent, another chat already asks him this on For you";
+const SAME_SENT_MARK = "Not sent, another chat already sent him this";
 const REPEAT_MARK = "Not sent, you already told him this goal is done";
 const REASK_MARK = "Not sent, this decision already waits for him on For you";
 const INCIDENT_MARK = "Not sent, a blocker says what he must do";
@@ -627,7 +649,7 @@ export function tellTurn(messages: readonly ThreadMessage[]): TellTurn {
     }
     if (message.role === "user" || message.role === "custom") looked = false;
     if (message.role === "toolResult" && message.content.some(part => part.type === "image")) looked = true;
-    if (message.role === "toolResult" && message.toolName === TELL_OWNER_TOOL && [SHOP_TALK_MARK, CAUTIOUS_MARK, LONG_REPLY_MARK, REPEAT_MARK, REASK_MARK, UNLOOKED_MARK, INCIDENT_MARK, SAME_ASK_MARK, PROGRESS_MARK, NEEDLESS_OK_MARK, WITHDRAW_MARK, WIKI_LINK_MARK, SPLIT_MARK, EMPTY_ASK_MARK, LAYOUT_WORDS_MARK, CACHE_SPLIT_MARK, DESIGN_PAGE_MARK].some(mark => messageText(message).startsWith(mark))) {
+    if (message.role === "toolResult" && message.toolName === TELL_OWNER_TOOL && [SHOP_TALK_MARK, CAUTIOUS_MARK, LONG_REPLY_MARK, REPEAT_MARK, REASK_MARK, UNLOOKED_MARK, INCIDENT_MARK, SAME_ASK_MARK, SAME_SENT_MARK, PROGRESS_MARK, NEEDLESS_OK_MARK, WITHDRAW_MARK, WIKI_LINK_MARK, SPLIT_MARK, EMPTY_ASK_MARK, LAYOUT_WORDS_MARK, CACHE_SPLIT_MARK, DESIGN_PAGE_MARK].some(mark => messageText(message).startsWith(mark))) {
       const text = told.get(message.toolCallId);
       if (text) resent.add(text);
     }
@@ -679,6 +701,7 @@ export function tellTurn(messages: readonly ThreadMessage[]): TellTurn {
  * hands him a 5180 link or a screenshot (`UI_HANDOFF`) when no tool result showed the chat an image since the turn's last owner message or
  * report is refused once the same way, so the chat opens the shots and compares them with the accepted Staging app first (c118). A decision or
  * blocker that asks what another chat's open For you todo already asks (`sameAsk`, `turn.others`) is refused once the same way, and so is
+ * a decision or blocker that repeats one another chat sent him as a message in the last `SENT_WINDOW_MS` (`sameSent`, `turn.othersSent`),
  * a text that reports work still going (`PROGRESS`) or comes on a turn whose job report says the job's run goes on (`JOB_GOES_ON`),
  * a text that takes back the chat's own ask (`WITHDRAW`), and a decision or blocker that
  * asks an ok for work no owner rule keeps for him (`NEEDLESS_OK`). So is an answer or done that comes within `SPLIT_MS` of one the turn
@@ -750,6 +773,10 @@ export function tellOwner(input: TellInput, turn: TellTurn, now = Date.now(), pa
   if (other) return { kind: "refused", text: `${SAME_ASK_MARK}, as ${other.id} of chat ${other.chat} ("${other.text.slice(0, 120)}"). Do ` +
     `not ask him twice. Wait on that todo, and if you know something it lacks, send it to that chat with agent_message so it adds it to ${other.id}. ` +
     "If yours is a different question he must answer too, send the very same text again and it goes out (c117)." };
+  const sent = ask ? sameSent(told, about, turn.othersSent ?? [], now) : undefined;
+  if (sent) return { kind: "refused", text: `${SAME_SENT_MARK}, ${Math.round((now - sent.at) / 60_000)} min ago from chat ${sent.chat} ` +
+    `("${sent.text.slice(0, 120)}"). Do not tell him twice. If you know something that message lacks, send it to that chat with agent_message. ` +
+    "If yours is a different question or blocker he must act on too, send the very same text again and it goes out (c117)." };
   // c083958b's "only when it corrects a fact he would answer wrong" still let 2 of 4 resends of 10-26 out with a new fill date or "no longer
   // urgent" (09:09Z, 10:49Z, t68), so the line named the pick or the choices changing. On 11-23 at 15:13Z ops guy flipped its own pick on
   // t81 with todo_update and resent the Vercel ask after this refusal, which d11 labelled noise, so a changed pick now goes into the todo too.
