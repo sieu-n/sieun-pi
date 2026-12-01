@@ -35,7 +35,8 @@ import { macSilent } from "./mac-reach.ts";
  * store_box_swap_used_mb reads the M2 Air store box that hosts local Convex and the dev stores over ssh, with its memory pressure level and
  * its three biggest processes as run detail, and store_box_vm_io_full_pct reads the IO stall of the Docker VM that runs local Convex there.
  * Local Convex schema evals start to pass their 1 s limit over 6,000 MB of swap there (measured 10-13 to 10-27), which is that light's target.
- * dev_node_off_pin counts the search and API portal dev servers here that run a Node other than the checkout's `.node-version` (measureDevNode).
+ * dev_node_off_pin counts the search and API portal dev servers here and on the Mac that run a Node other than their checkout's `.node-version`
+ * (measureDevNode).
  * The output's `lights` (`uptimeLights`) are the five numbers the card shows. A number the run could not read is amber "not measured":
  * the Mac's servers while it sleeps, its unusable minutes when the watch holds no Mac minute, the store box's swap when ssh fails.
  * local-dev-uptime.duty.json holds the duty's name, text and helper line.
@@ -262,14 +263,16 @@ export async function measureLocalConvex(deps: Pick<UptimeDeps, "exec" | "platfo
 export const DEV_NODE_PORTS = [5174, 5175] as const;
 
 /**
- * One shell line that prints `pin <.node-version>` and, per port, `node <port> <version>` of the node process that listens on it (`unread` when
- * none does). Linux reads the listener's binary from /proc, and macOS from lsof's txt entry, so a node that `node` on PATH would not name still shows.
+ * One shell line that prints `pin <.node-version>` and, per port, `node <port> <version>` of the node processes that listen on it (`unread` when
+ * none does). A port with several listeners, such as the Mac's search vite and the dev-guard.mjs forward on its tailnet address, names the first
+ * one off the pin. Linux reads the listener's binary from /proc, and macOS from lsof's txt entry, so a node that `node` on PATH would not name
+ * still shows.
  */
 export function devNodeCommand(platform: NodeJS.Platform, repo: string, ports: readonly number[]): string {
   const pids = platform === "darwin" ? `lsof -nP -iTCP:$p -sTCP:LISTEN -t` : `ss -ltnpH "sport = :$p" | grep -o 'pid=[0-9]*' | cut -d= -f2`;
   const exe = platform === "darwin" ? `lsof -a -p "$pid" -d txt -Fn | sed -n 's/^n//p' | head -1` : `readlink /proc/$pid/exe`;
-  return `printf 'pin %s\\n' "$(cat "${repo}/.node-version")"; for p in ${ports.join(" ")}; do v=unread; for pid in $(${pids}); do `
-    + `exe=$(${exe}); case "$exe" in */node) v=$("$exe" -v);; esac; done; echo "node $p $v"; done`;
+  return `pin=$(cat "${repo}/.node-version"); printf 'pin %s\\n' "$pin"; for p in ${ports.join(" ")}; do v=unread; for pid in $(${pids}); do `
+    + `exe=$(${exe}); case "$exe" in */node) n=$("$exe" -v); { [ "$v" = unread ] || [ "$n" != "v$pin" ]; } && v=$n;; esac; done; echo "node $p $v"; done`;
 }
 
 /** Parses devNodeCommand's output into the pinned version and each port's node version, `unread` for a port no node listens on. */
@@ -279,28 +282,42 @@ export function parseDevNode(text: string): { pin: string; nodes: Record<number,
   return { pin, nodes: Object.fromEntries([...text.matchAll(/^node (\d+) (\S+)\s*$/gm)].map(match => [Number(match[1]), match[2]!])) };
 }
 
+/** One machine's DEV_NODE_PORTS servers: the ports a node listens on, the ones off the pin, and the run detail line. */
+function devNodeSlice(where: string, reading: ReturnType<typeof parseDevNode>, at: number): { read: number; off: number; slice: FlaggedSlice } {
+  const read = DEV_NODE_PORTS.filter(port => reading.nodes[port] && reading.nodes[port] !== "unread");
+  const off = read.filter(port => reading.nodes[port] !== `v${reading.pin}`);
+  const list = DEV_NODE_PORTS.map(port => `:${port} ${reading.nodes[port] ?? "unread"}`).join(", ");
+  const excerpt = `${where} dev servers run ${list}; .node-version pins ${reading.pin}${off.length ? `, so ${off.map(port => `:${port}`).join(" and ")} run another Node than CI and prod` : ""}`;
+  return { read: read.length, off: off.length, slice: { at, kind: off.length ? "dev_node_off_pin" : "dev_node", excerpt: excerpt.slice(0, 300) } };
+}
+
 /**
- * dev_node_off_pin: how many of this host's DEV_NODE_PORTS servers run a Node other than its checkout's `.node-version`. On a Linux host the
- * Mac's search app is read too, as run detail only: pm2 there starts it with its own ~/.hermes/node, which run-app.mjs does not reach.
+ * dev_node_off_pin: how many DEV_NODE_PORTS servers run a Node other than their checkout's `.node-version`. A Linux host reads its own and the
+ * Mac's, whose pm2 names the pinned node as each app's interpreter since auto-sns-agent's ecosystem.config.cjs change of 12-01; before it, the
+ * Mac's search ran ~/.hermes/node 26.12.1. A Mac that ssh does not reach adds a mac_dev_node_read line and no count.
  */
 export async function measureDevNode(deps: Pick<UptimeDeps, "exec" | "platform">, at: number): Promise<{ metrics: Record<string, number>; n: number; flagged: FlaggedSlice[] }> {
-  const flagged: FlaggedSlice[] = [];
   const where = deps.platform === "darwin" ? "Mac" : "Host";
-  let local: ReturnType<typeof parseDevNode>;
+  let local: ReturnType<typeof devNodeSlice>;
   try {
-    local = parseDevNode(await deps.exec("sh", ["-c", devNodeCommand(deps.platform, REPO, DEV_NODE_PORTS)]));
+    local = devNodeSlice(where, parseDevNode(await deps.exec("sh", ["-c", devNodeCommand(deps.platform, REPO, DEV_NODE_PORTS)])), at);
   } catch (error) {
     return { metrics: {}, n: 0, flagged: [{ at, kind: "dev_node_read", excerpt: `${where} dev Node: read failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) }] };
   }
-  const read = DEV_NODE_PORTS.filter(port => local.nodes[port] && local.nodes[port] !== "unread");
-  const off = read.filter(port => local.nodes[port] !== `v${local.pin}`);
-  const list = DEV_NODE_PORTS.map(port => `:${port} ${local.nodes[port] ?? "unread"}`).join(", ");
-  flagged.push({ at, kind: off.length ? "dev_node_off_pin" : "dev_node", excerpt: `${where} dev servers run ${list}; .node-version pins ${local.pin}${off.length ? `, so ${off.map(port => `:${port}`).join(" and ")} run another Node than CI and prod` : ""}`.slice(0, 300) });
+  const slices = [local];
+  const flagged = [local.slice];
   if (deps.platform === "linux") {
-    const mac = await deps.exec("ssh", ["-o", "BatchMode=yes", MAC_HOST, devNodeCommand("darwin", MAC_REPO, [5174])]).then(parseDevNode, () => undefined);
-    if (mac) flagged.push({ at, kind: "mac_dev_node", excerpt: `Mac search app :5174 runs ${mac.nodes[5174] ?? "unread"}; its .node-version pins ${mac.pin} (pm2 starts it with the Mac's own node, outside run-app.mjs)` });
+    try {
+      const mac = devNodeSlice("Mac", parseDevNode(await deps.exec("ssh", ["-o", "BatchMode=yes", MAC_HOST, devNodeCommand("darwin", MAC_REPO, DEV_NODE_PORTS)])), at);
+      slices.push(mac);
+      flagged.push(mac.slice);
+    } catch (error) {
+      flagged.push({ at, kind: "mac_dev_node_read", excerpt: `Mac dev Node: read failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) });
+    }
   }
-  return { metrics: read.length ? { dev_node_off_pin: off.length } : {}, n: read.length, flagged };
+  const read = slices.reduce((sum, one) => sum + one.read, 0);
+  const off = slices.reduce((sum, one) => sum + one.off, 0);
+  return { metrics: read ? { dev_node_off_pin: off } : {}, n: read, flagged };
 }
 
 /** Each Mac dev server that gave no 200, in plain words, less a crawler API stopped on purpose (crawlerHeld). */
