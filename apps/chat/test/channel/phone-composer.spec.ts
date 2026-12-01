@@ -1,7 +1,10 @@
 import { devices, expect, test, webkit, type Locator, type Page } from "@playwright/test";
 import { conversation, composerInput, FRONTEND, open } from "./helpers";
 
-/** The composer on a phone (p493): a photo button for the photo library and camera, thumb-size targets, and the box above the keyboard. */
+/**
+ * The composer on a phone (p493): a photo button for the photo library and camera, thumb-size targets, the box above the keyboard, a
+ * formatting bar hidden behind an Aa button, previews in one sideways row, and 16 px text so iOS Safari does not zoom in on focus.
+ */
 
 const png = (name: string) => ({ name, mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==", "base64") });
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
@@ -46,6 +49,44 @@ async function photoButtonFeedsComposer(page: Page): Promise<void> {
   expect(await (await files).element().getAttribute("accept")).toBe("");
 }
 
+/** The Aa button shows and hides the formatting bar, and a tap on it leaves the caret, and so the phone's keyboard, in the box. */
+async function formatBarBehindToggle(page: Page): Promise<void> {
+  await open(page, `#/c/${FRONTEND}`);
+  const composer = conversation(page).getByTestId("composer");
+  const bar = composer.getByTestId("format-bar");
+  const input = composerInput(composer);
+  await input.tap();
+  await expect(bar).toBeHidden();
+  await composer.getByTestId("composer-format-toggle").tap();
+  await expect(bar).toBeVisible();
+  await expect(input).toBeFocused();
+  await bar.getByRole("button", { name: "Bold" }).tap();
+  await input.pressSequentially("loud");
+  await expect(input.locator("b, strong")).toHaveText("loud");
+  await composer.getByTestId("composer-format-toggle").tap();
+  await expect(bar).toBeHidden();
+  await expect(input).toBeFocused();
+}
+
+/** Six photos add one row of thumbs that scrolls sideways, and the last one's x still takes a tap. */
+async function sixPhotosInOneRow(page: Page): Promise<void> {
+  await open(page, `#/c/${FRONTEND}`);
+  const box = conversation(page);
+  const composer = box.getByTestId("composer");
+  const before = (await composer.boundingBox())!.height;
+  await box.locator('input[type="file"]').setInputFiles(["one", "two", "three", "four", "five", "six"].map((n) => png(`${n}.png`)));
+  const thumbs = box.locator(".attachments [data-attachment]");
+  await expect(thumbs).toHaveCount(6);
+  const tops = new Set(await thumbs.evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().top))));
+  expect(tops.size).toBe(1);
+  const row = box.locator(".attachments");
+  expect(await row.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  const thumb = (await thumbs.first().boundingBox())!.height;
+  expect((await composer.boundingBox())!.height - before).toBeLessThanOrEqual(thumb + 8);
+  await box.getByRole("button", { name: "Remove six.png" }).tap();
+  await expect(thumbs).toHaveCount(5);
+}
+
 async function staysAboveKeyboard(page: Page, pan: number): Promise<void> {
   await open(page, `#/c/${FRONTEND}`);
   const box = conversation(page);
@@ -67,12 +108,26 @@ test.describe("on a phone", () => {
 
   test("every composer control is at least 44 x 44 px", async ({ page }) => {
     await open(page, `#/c/${FRONTEND}`);
+    await conversation(page).getByTestId("composer-format-toggle").tap();
     const controls = conversation(page).getByTestId("composer").locator('[data-testid="format-bar"] button, .tools button');
-    expect(await controls.count()).toBeGreaterThanOrEqual(13);
+    expect(await controls.count()).toBeGreaterThanOrEqual(14);
     for (const control of await controls.all()) {
       const size = await control.boundingBox();
       expect(Math.min(size!.width, size!.height), (await control.getAttribute("aria-label")) ?? "").toBeGreaterThanOrEqual(44);
     }
+  });
+
+  test("the formatting bar stays hidden until the Aa button shows it, and the box keeps the caret", async ({ page }) => {
+    await formatBarBehindToggle(page);
+  });
+
+  test("six photos stay in one row that scrolls sideways", async ({ page }) => {
+    await sixPhotosInOneRow(page);
+  });
+
+  test("the text box is 16 px, so iOS Safari does not zoom in when it takes focus", async ({ page }) => {
+    await open(page, `#/c/${FRONTEND}`);
+    expect(await composerInput(conversation(page)).evaluate((el) => getComputedStyle(el).fontSize)).toBe("16px");
   });
 
   test("the attachments and Send stay above the keyboard", async ({ page }) => {
@@ -84,10 +139,13 @@ test.describe("on a phone", () => {
   });
 });
 
-test("with a mouse the composer shows no photo button and keeps its 28 px tools", async ({ page }) => {
+test("with a mouse the composer shows no photo or Aa button, keeps its formatting bar, 14 px text and 28 px tools", async ({ page }) => {
   await open(page, `#/c/${FRONTEND}`);
   const composer = conversation(page).getByTestId("composer");
   await expect(composer.getByTestId("composer-photo")).toBeHidden();
+  await expect(composer.getByTestId("composer-format-toggle")).toBeHidden();
+  await expect(composer.getByTestId("format-bar")).toBeVisible();
+  expect(await composerInput(composer).evaluate((el) => getComputedStyle(el).fontSize)).toBe("14px");
   expect(await composer.getByRole("button", { name: "Attach files" }).boundingBox()).toMatchObject({ width: 28, height: 28 });
   expect(await composer.getByTestId("send").boundingBox()).toMatchObject({ width: 32, height: 32 });
 });
@@ -97,13 +155,19 @@ test("with a mouse the composer shows no photo button and keeps its 28 px tools"
  * docker run --rm --network host mcr.microsoft.com/playwright:v1.64.1-noble npx -y playwright@1.64.1 run-server --port 39493 --host 127.0.0.1
  * with PW_WEBKIT_WS=ws://127.0.0.1:39493/ set for the run.
  */
-test("in WebKit on an iPhone the photo button and the keyboard inset work too", async ({}, info) => {
+test("in WebKit on an iPhone the photo button, the keyboard inset, the Aa button, the photo row and the 16 px text work too", async ({}, info) => {
   test.skip(!process.env.PW_WEBKIT_WS, "set PW_WEBKIT_WS to a WebKit Playwright server");
+  test.setTimeout(90_000);
   const browser = await webkit.connect(process.env.PW_WEBKIT_WS!);
   try {
     const context = await browser.newContext({ ...devices["iPhone 13"], ...PHONE, baseURL: info.project.use.baseURL });
     await photoButtonFeedsComposer(await context.newPage());
     await staysAboveKeyboard(await context.newPage(), 0);
+    await formatBarBehindToggle(await context.newPage());
+    await sixPhotosInOneRow(await context.newPage());
+    const page = await context.newPage();
+    await open(page, `#/c/${FRONTEND}`);
+    expect(await composerInput(conversation(page)).evaluate((el) => getComputedStyle(el).fontSize)).toBe("16px");
   } finally {
     await browser.close();
   }

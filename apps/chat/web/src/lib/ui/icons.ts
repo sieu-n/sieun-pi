@@ -95,6 +95,7 @@ export const ICONS = {
   "quote": `<path d="M4.5 4.5v11M8.5 6.5h7M8.5 10h7M8.5 13.5h5"/>`,
   "code": `<path d="M7.5 6 3.5 10l4 4M12.5 6l4 4-4 4"/>`,
   "code-block": `<rect x="3" y="3.5" width="14" height="13" rx="2.5"/><path d="M8.5 8 6.5 10l2 2M11.5 8l2 2-2 2"/>`,
+  "text-format": `<path d="m2.5 15.5 4-11 4 11M4 11.5h5"/><circle cx="14.25" cy="13.25" r="2.25"/><path d="M16.5 10.5v5"/>`,
 } as const satisfies Record<string, string>;
 
 export type IconName = keyof typeof ICONS;

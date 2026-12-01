@@ -70,6 +70,8 @@
   /** The "Also send to #channel" box, cleared after each send as Slack clears it. */
   let alsoChecked = $state(false);
   let fileInput = $state<HTMLInputElement>();
+  /** On a phone the formatting bar stays hidden until the Aa button in the tools row shows it, as in Slack's mobile composer. */
+  let formatting = $state(false);
   /** Where the query Escape closed starts, so it stays closed while that query goes on and a new @ opens the card again. */
   let dismissedAt: number | null = null;
 
@@ -401,6 +403,7 @@
   class="composer"
   class:compact
   class:dragging
+  class:formatting
   data-testid="composer"
   data-composer
   role="group"
@@ -448,6 +451,7 @@
     <IconButton icon="at" label="Mention an agent" size="sm" onclick={mentionButton} />
     <IconButton icon="paperclip" label="Attach files" size="sm" onclick={() => pickFiles("")} />
     <IconButton icon="image" label="Add photos" size="sm" class="photo" onclick={() => pickFiles("image/*")} data-testid="composer-photo" />
+    <IconButton icon="text-format" label="Formatting" size="sm" class="format-toggle" pressed={formatting} onmousedown={(e: MouseEvent) => e.preventDefault()} onclick={() => (formatting = !formatting)} data-testid="composer-format-toggle" />
     <input bind:this={fileInput} type="file" multiple hidden onchange={(e) => {
       const input = e.currentTarget as HTMLInputElement;
       if (input.files) addFiles(input.files);
@@ -584,9 +588,10 @@
     align-items: center;
     gap: 2px;
   }
-  /* The photo button is for a phone, where "image/*" opens the photo library and camera; a mouse's file dialog shows images already. */
+  /* The photo button is for a phone, where "image/*" opens the photo library and camera; a mouse's file dialog shows images already. The
+     formatting toggle is for a phone too, where the bar is hidden until it is pressed. */
   @media not (pointer: coarse) {
-    .tools :global(.icon-btn.photo) {
+    .tools :global(.icon-btn:is(.photo, .format-toggle)) {
       display: none;
     }
   }
@@ -597,8 +602,14 @@
       gap: 4px;
       padding: 4px 2px 2px;
     }
+    /* iOS Safari zooms the page into a focused field whose text is under 16 px. */
     .input {
       padding: 8px 12px;
+      font-size: 16px;
+      line-height: 22px;
+    }
+    .composer:not(.formatting) :global([data-testid="format-bar"]) {
+      display: none;
     }
     .composer :global(:is(.tools, [data-testid="format-bar"]) .icon-btn) {
       width: 44px !important;
@@ -644,10 +655,24 @@
     gap: 8px;
     padding: 0 6px;
   }
-  /* Room for each x's 44 px finger target (lib/ui AttachedFile.svelte) between two thumbs. */
+  /* On a phone the previews stay in one row that scrolls sideways, so six photos add one thumb row and not three. The gap and the top and
+     end padding hold each x's 44 px finger target (lib/ui AttachedFile.svelte), which the scrolling row would clip; the negative margin
+     takes the top padding back out of the input's own bottom padding. */
   @media (pointer: coarse) {
     .attachments {
+      flex-wrap: nowrap;
       gap: 12px;
+      margin-top: -10px;
+      padding: 10px 10px 0 6px;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scroll-snap-type: x proximity;
+      scroll-padding-inline: 6px;
+      scrollbar-width: none;
+    }
+    .attachments > :global(*) {
+      flex: none;
+      scroll-snap-align: start;
     }
   }
 </style>
