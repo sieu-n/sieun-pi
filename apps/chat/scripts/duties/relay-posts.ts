@@ -104,8 +104,12 @@ export function relayPosts(dir: string, now: number, windowMs: number): { findin
 const LIVE_DATA_DIR = join(homedir(), ".pi/agent/chat");
 /** Where the ask verdicts are kept between runs (`open-asks.ts`); a duty job corrects one there with `hand: true`. */
 export const ASK_VERDICTS_FILE = join(homedir(), "work/owner-asks/verdicts.json");
-/** How long a run spends on model calls for asks; the rest of the helper took 0.6 s on 11-29. */
-export const ASK_JUDGE_MS = 20_000;
+/**
+ * How long a run spends on model calls for asks; the rest of the helper took 0.6 s on 11-29. At 20 s the 21:08 KST 12-01 run made 12 calls
+ * that all timed out while the account pool was busy, and 99 asks stayed unread for a second run; a hand run 15 min later read 76 in 20 s.
+ * 5 min lets a busy pool answer, and the helper's real stop is the duty's gap (duty-run.ts hardStopMs, 12 h for d1).
+ */
+export const ASK_JUDGE_MS = 300_000;
 /** Model calls at a time: on 11-30 12 at a time read 298 asks in 98 s, about 3 a second, and his busiest day of the 30 held 59 posts. */
 export const ASK_PARALLEL = 12;
 
