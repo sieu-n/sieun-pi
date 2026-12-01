@@ -8,7 +8,7 @@
 // down, the owner's link as measured on 12-01. With --desktop it also takes the desktop baseline shots (1440 x 900, no throttle) and a few
 // phone shots of the empty composer.
 //   PHONE_UPLOAD_BASE=http://127.0.0.1:5871 node apps/chat/scripts/sweep/walks/phone-upload.mjs [--out <dir>] [--photos <dir>]
-//     [--engines chromium,webkit] [--phones iphone,pixel] [--link slow|none] [--desktop] [--label before]
+//     [--engines chromium,webkit] [--phones iphone,pixel] [--link slow|none] [--throttle link|cdp] [--desktop] [--label before]
 //   On a box with no WebKit libraries, add PHONE_UPLOAD_WS=ws://127.0.0.1:5797/ for a Playwright run-server (see `launch`).
 // It makes a test channel with a test agent in it (POST /api/rooms with test: true) and archives both at the end.
 //
@@ -51,10 +51,14 @@ const PHOTO = {
   cut: "pixel-8a.jpg",
 };
 
+/** The owner's phone link as measured on 12-01. */
+const LINK = { delayMs: 115, upBps: 0.35e6, downBps: 1.5e6 };
+
 /** A TCP link in front of `target` that delays each byte `delayMs` each way and sends at most `upBps` up and `downBps` down. */
-export function slowLink(target, { delayMs = 115, upBps = 0.35e6, downBps = 1.5e6 } = {}) {
+export function slowLink(target, { delayMs = LINK.delayMs, upBps = LINK.upBps, downBps = LINK.downBps } = {}) {
   const pairs = new Set();
-  const bytes = { up: 0, down: 0 };
+  // up and down count the bytes the link took from each side; upOut and downOut the ones it passed on after the delay.
+  const bytes = { up: 0, down: 0, upOut: 0, downOut: 0 };
   let stalled = false;
   const held = [];
   const pipe = (src, dst, bps, way) => {
@@ -65,8 +69,8 @@ export function slowLink(target, { delayMs = 115, upBps = 0.35e6, downBps = 1.5e
       const now = performance.now();
       while (queue.length && queue[0].at <= now) {
         const { piece } = queue.shift();
-        if (stalled) held.push(() => dst.destroyed || dst.write(piece));
-        else if (!dst.destroyed) dst.write(piece);
+        if (stalled) held.push(() => dst.destroyed || (bytes[`${way}Out`] += piece.length, dst.write(piece)));
+        else if (!dst.destroyed) { bytes[`${way}Out`] += piece.length; dst.write(piece); }
       }
       if (queue.length) timer = setTimeout(pump, Math.max(0, queue[0].at - performance.now()));
       else if (ended && !dst.destroyed) {
@@ -142,12 +146,16 @@ async function previews(page) {
   return page.locator("section.conversation [data-testid=composer]").evaluate((composer) => {
     const box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) }; };
     const row = composer.querySelector(".attachments");
+    // Since p493 the remove button sits beside the thumb in its [data-attachment] box; before, it sat inside the thumb.
+    const items = [...composer.querySelectorAll(".attachments .thumb")].map((t) => t.closest("[data-attachment]") ?? t);
     return {
       composer: box(composer),
       row: box(row),
-      thumbs: [...composer.querySelectorAll(".attachments .thumb")].map((t) => {
+      rowScroll: row ? { scrollWidth: row.scrollWidth, clientWidth: row.clientWidth } : null,
+      thumbs: items.map((t) => {
         const img = t.querySelector("img");
-        return { box: box(t), alt: img?.alt, drawn: !!img && img.complete && img.naturalWidth > 0, natural: img ? [img.naturalWidth, img.naturalHeight] : null, remove: box(t.querySelector(".remove button, .remove")), removeVisible: (() => { const b = t.querySelector(".remove button"); if (!b) return null; const s = getComputedStyle(b); return s.opacity !== "0" && s.visibility !== "hidden"; })() };
+        const ring = t.querySelector("[data-upload-ring]");
+        return { box: box(t.querySelector(".thumb") ?? t), alt: img?.alt, drawn: !!img && img.complete && img.naturalWidth > 0, natural: img ? [img.naturalWidth, img.naturalHeight] : null, remove: box(t.querySelector(".remove button, .remove")), removeVisible: (() => { const b = t.querySelector(".remove button"); if (!b) return null; const s = getComputedStyle(b); return s.opacity !== "0" && s.visibility !== "hidden"; })(), ring: ring ? { kind: ring.getAttribute("data-upload-ring"), value: ring.querySelector("progress")?.value ?? null } : null };
       }),
       cards: [...composer.querySelectorAll(".attachments [data-testid=file-card]")].map((c) => ({ box: box(c), text: c.textContent.trim().slice(0, 60) })),
       progress: [...composer.querySelectorAll("progress, [role=progressbar], [aria-busy=true], .spinner")].length,
@@ -194,13 +202,22 @@ async function sendView(page, tag) {
       img: img ? { src: (img.currentSrc || img.src).slice(0, 80), drawn: img.complete && img.naturalWidth > 0, box: (({ width, height }) => [Math.round(width), Math.round(height)])(img.getBoundingClientRect()) } : null,
       sendButton: send ? { disabled: send.disabled, label: send.getAttribute("aria-label") } : null,
       progress: row ? row.querySelectorAll("progress, [role=progressbar], .spinner").length : 0,
+      ring: (() => { const r = row?.querySelector("[data-upload-ring]"); return r ? { kind: r.getAttribute("data-upload-ring"), value: r.querySelector("progress")?.value ?? null } : null; })(),
+      retry: !!row?.querySelector("button.retry, [aria-label^='Upload'][aria-label$='again']"),
       toasts: [...document.querySelectorAll("[data-sonner-toast], .toast, [role=status]")].map((t) => t.textContent.trim()).filter(Boolean).slice(0, 4),
     };
   }, tag);
 }
 
+/** The control a phone user taps for photos: Add photos since p493 (accept image/*), else the paperclip the build had before. */
+async function photoButton(page) {
+  const photo = page.locator("section.conversation [data-testid=composer-photo]");
+  return (await photo.count()) && (await photo.last().isVisible()) ? photo.last() : page.locator("section.conversation").getByRole("button", { name: "Attach files" }).last();
+}
+
 async function attachThroughChooser(page, files) {
-  const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10_000 }), page.getByRole("button", { name: "Attach files" }).last().tap()]);
+  const button = await photoButton(page);
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10_000 }), button.tap()]);
   await chooser.setFiles(files);
   return chooser;
 }
@@ -211,24 +228,48 @@ async function openRoom(page, base, room) {
   await sleep(1500);
 }
 
-async function phoneWalk({ engine, phoneKey, base, room, photos, out, link, rig, log }) {
+async function phoneWalk({ engine, phoneKey, base, room, photos, out, link, cdp, rig, log }) {
   const phone = PHONES[phoneKey];
+  // With --throttle cdp, Chromium paces its own bytes (Network.emulateNetworkConditions) and goes through a link with no delay or rate, kept
+  // for the lost-link steps. Through the walk's link the browser's kernel send buffer on loopback, up to 4 MB here, takes most of a photo at
+  // once, so the upload's progress events run ahead of the wire (~/work/p493-phone-upload/walk/ring/README.md).
+  const throttled = !!cdp && engine === chromium;
+  if (throttled) ({ base, link } = cdp);
   const tag = `${engine.name()}-${phoneKey}`;
   const shot = (page, step) => page.screenshot({ path: join(out, `${tag}-${step}.png`) }).then(() => `${tag}-${step}.png`);
-  const result = { engine: engine.name(), phone: phone.name, steps: {} };
+  const result = { engine: engine.name(), phone: phone.name, throttle: throttled ? "cdp" : link ? "link" : "rig", steps: {} };
   const browser = await launch(engine);
   result.version = browser.version();
+  const newPage = async (context) => {
+    const p = await context.newPage();
+    if (throttled) {
+      const session = await context.newCDPSession(p);
+      await session.send("Network.enable");
+      await session.send("Network.emulateNetworkConditions", { offline: false, latency: LINK.delayMs * 2, uploadThroughput: LINK.upBps, downloadThroughput: LINK.downBps });
+    }
+    return p;
+  };
   const newContext = () => browser.newContext({ viewport: VIEW, deviceScaleFactor: 3, hasTouch: true, isMobile: true, userAgent: phone.userAgent, ignoreHTTPSErrors: true });
   try {
     // a to f on one page; the uploads the picks start run on behind it on the slow link.
     let context = await newContext();
     context.setDefaultTimeout(60_000);
     let watch = watchCalls(context);
-    let page = await context.newPage();
+    let page = await newPage(context);
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e).slice(0, 200)));
     await openRoom(page, base, room);
-    result.steps.a = { shot: await shot(page, "a-open"), overflowX: await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), composer: (await previews(page)).composer, viewportMeta: await page.evaluate(() => document.querySelector("meta[name=viewport]")?.content ?? null) };
+    const formatBar = () => page.locator("section.conversation [data-testid=format-bar]").evaluate((bar) => { const r = bar.getBoundingClientRect(); return { shown: r.height > 0 && getComputedStyle(bar).display !== "none", height: Math.round(r.height), buttons: bar.querySelectorAll("button").length }; }).catch(() => null);
+    result.steps.a = { shot: await shot(page, "a-open"), overflowX: await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), composer: (await previews(page)).composer, viewportMeta: await page.evaluate(() => document.querySelector("meta[name=viewport]")?.content ?? null), formatBar: await formatBar() };
+    // Since p493 a phone's format bar sits behind the Aa button; open it for one shot and close it again.
+    const aa = page.locator("section.conversation [data-testid=composer-format-toggle]");
+    if ((await aa.count()) && (await aa.last().isVisible())) {
+      await aa.last().tap();
+      await sleep(400);
+      result.steps.a.formatOpen = { bar: await formatBar(), composer: (await previews(page)).composer, shot: await shot(page, "a-format-open") };
+      await aa.last().tap();
+      await sleep(400);
+    }
     log(`${tag} a`);
 
     // b: the attach control and what the file chooser is asked for.
@@ -239,7 +280,7 @@ async function phoneWalk({ engine, phoneKey, base, room, photos, out, link, rig,
     };
     const t0 = Date.now();
     const chooser = await attachThroughChooser(page, [join(photos, PHOTO.one)]);
-    result.steps.b.chooser = { multiple: chooser.isMultiple(), msFromTap: Date.now() - t0 };
+    result.steps.b.chooser = { multiple: chooser.isMultiple(), msFromTap: Date.now() - t0, button: await (await photoButton(page)).getAttribute("aria-label"), acceptAtPick: await input.evaluate((i) => i.getAttribute("accept")) };
     log(`${tag} b`);
 
     // c: one photo, then five at once, then a HEIC.
@@ -281,7 +322,8 @@ async function phoneWalk({ engine, phoneKey, base, room, photos, out, link, rig,
     // e: remove the first preview with a tap; its upload is watched to see whether it stops.
     const firstUpload = watch.calls.find((c) => c.kind === "upload");
     const firstEnded = !!firstUpload?.end;
-    const removeButton = page.locator("section.conversation .attachments .thumb").first().getByRole("button");
+    const firstItem = page.locator("section.conversation .attachments [data-attachment]").first();
+    const removeButton = (await firstItem.count()) ? firstItem.locator(".remove").getByRole("button") : page.locator("section.conversation .attachments .thumb").first().getByRole("button");
     result.steps.e = { before: (await previews(page)).thumbs.length, button: round(await removeButton.boundingBox()) };
     try {
       await removeButton.tap({ timeout: 5000 });
@@ -349,14 +391,15 @@ async function phoneWalk({ engine, phoneKey, base, room, photos, out, link, rig,
     context = await newContext();
     context.setDefaultTimeout(120_000);
     watch = watchCalls(context);
-    page = await context.newPage();
+    page = await newPage(context);
     await openRoom(page, base, room);
     const textBox = page.locator("section.conversation [data-testid=composer-input]");
     const upAtStart = link?.bytes.up ?? 0;
+    const upOutAtStart = link?.bytes.upOut ?? 0;
     const word = `p493 ${tag} ${Date.now().toString(36)}`;
     const g = { photo: PHOTO.big, bytes: readFileSync(join(photos, PHOTO.big)).length, samples: [] };
     result.steps.g = g;
-    const [bigChooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: "Attach files" }).last().tap()]);
+    const [bigChooser] = await Promise.all([page.waitForEvent("filechooser"), (await photoButton(page)).tap()]);
     const gStart = Date.now();
     await bigChooser.setFiles(join(photos, PHOTO.big));
     await textBox.tap();
@@ -368,12 +411,12 @@ async function phoneWalk({ engine, phoneKey, base, room, photos, out, link, rig,
     for (;;) {
       const t = Date.now() - gStart;
       const v = await sendView(page, word);
-      g.samples.push({ t, ...v });
+      g.samples.push({ t, ...v, ...(link ? { linkUpOut: link.bytes.upOut - upOutAtStart } : {}) });
       // The shots count from the Send tap, since WebKit through a run-server takes seconds to copy the file in before the tap.
       if (shotsAt.length && t - g.sendTapMs >= shotsAt[0]) g[`shot${shotsAt.shift() / 1000}s`] = await shot(page, `g-${Math.round((t - g.sendTapMs) / 1000)}s-after-send`);
       if (!g.rowMs && v.row) g.rowMs = t;
       // The server's post replaces the pending one (its id leaves r:<requestId>); the page may keep drawing the preview it holds.
-      if (!g.landedMs && v.id && !v.id.startsWith("r:") && v.img?.drawn) g.landedMs = t;
+      if (!g.landedMs && v.id && !v.id.startsWith("r:") && v.img?.drawn) { g.landedMs = t; g.postId = v.id; }
       if (!g.serverImgMs && v.img && !v.img.src.startsWith("blob:") && v.img.drawn) g.serverImgMs = t;
       if (g.landedMs && (g.serverImgMs || t - g.landedMs > 3000)) { g.srcAfterLanding = v.img.src.slice(0, 40); break; }
       if (v.state === "Not delivered" || t > 180_000) break;
@@ -414,25 +457,32 @@ async function phoneWalk({ engine, phoneKey, base, room, photos, out, link, rig,
     // comes back; through the rig the context goes offline and back.
     const h = (result.steps.h = { photo: PHOTO.cut, timeline: [] });
     const cutWord = `p493 cut ${tag} ${Date.now().toString(36)}`;
-    const [cutChooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: "Attach files" }).last().tap()]);
+    const [cutChooser] = await Promise.all([page.waitForEvent("filechooser"), (await photoButton(page)).tap()]);
     const hStart = Date.now();
+    const uploadsBefore = watch.calls.filter((c) => c.kind === "upload").length;
     await cutChooser.setFiles(join(photos, PHOTO.cut));
-    await textBox.tap();
-    await page.keyboard.type(cutWord);
-    await page.getByTestId("send").last().tap();
-    await sleep(3000);
     const phases = link
       ? [["stall", () => link.stall(), 45_000], ["cut", () => link.cut(), 30_000], ["restore", () => link.restore(), 90_000]]
       : [["offline", () => context.setOffline(true), 45_000], ["restore", () => context.setOffline(false), 90_000]];
+    // The link drops 300 ms after the photo's upload starts. Before p493 it dropped 3 s after the Send tap, in the middle of a whole 6.1 MB
+    // upload; since p493 the page sends a smaller JPEG, which on the walk's link was done 2.5 s after the pick.
+    for (const until = Date.now() + 30_000; watch.calls.filter((c) => c.kind === "upload").length === uploadsBefore && Date.now() < until; ) await sleep(50);
+    await sleep(300);
+    h.droppedMs = Date.now() - hStart;
+    await phases[0][1]();
+    await textBox.tap();
+    await page.keyboard.type(cutWord);
+    await page.getByTestId("send").last().tap();
     for (const [phase, act, ms] of phases) {
-      await act();
+      if (phase !== phases[0][0]) await act();
       const from = Date.now();
       let last = "";
       for (let n = 0; Date.now() - from < ms; n++) {
         const v = await sendView(page, cutWord);
-        const key = `${v.state}|${v.img?.src.slice(0, 5)}|${v.toasts.join(",")}`;
-        if (key !== last) { h.timeline.push({ phase, t: Date.now() - hStart, state: v.state, img: v.img?.src.slice(0, 40), toasts: v.toasts }); last = key; }
-        if (phase === "restore" && v.id && !v.id.startsWith("r:")) { h.deliveredMs = Date.now() - hStart; break; }
+        const key = `${v.state}|${v.img?.src.slice(0, 5)}|${v.toasts.join(",")}|${v.ring?.kind}|${v.retry}`;
+        if (key !== last) { h.timeline.push({ phase, t: Date.now() - hStart, state: v.state, img: v.img?.src.slice(0, 40), toasts: v.toasts, ring: v.ring, retry: v.retry }); last = key; }
+        if (!h.deliveredMs && v.id && !v.id.startsWith("r:")) { h.deliveredMs = Date.now() - hStart; h.deliveredIn = phase; h.postId = v.id; }
+        if (phase === "restore" && h.deliveredMs) break;
         if (n === 5) h[`${phase}Shot`] = await shot(page, `h-${phase}-5s`);
         await sleep(1000);
       }
@@ -494,12 +544,12 @@ async function api(base, method, path, body) {
   return r.json();
 }
 
-async function walkAll({ base, browserBase, room, photos, out, link, rig, engines, phones, log }) {
+async function walkAll({ base, browserBase, room, photos, out, link, cdp = null, rig, engines, phones, log }) {
   const results = [];
   for (const engineName of engines) {
     const engine = engineName === "webkit" ? webkit : chromium;
     for (const phoneKey of phones) {
-      const r = await phoneWalk({ engine, phoneKey, base: browserBase, room, photos, out, link, rig, log });
+      const r = await phoneWalk({ engine, phoneKey, base: browserBase, room, photos, out, link, cdp, rig, log });
       results.push(r);
       writeFileSync(join(out, "results.json"), JSON.stringify({ base, room, results }, null, 1));
       log(JSON.stringify({ engine: r.engine, phone: r.phone, g: r.steps.g?.landedMs, error: r.error }).slice(0, 400));
@@ -516,7 +566,18 @@ export default async function run(ctx) {
   mkdirSync(out, { recursive: true });
   const photos = join(dirname(dirname(dirname(outFile))), "photos", "p493");
   if (!existsSync(join(photos, PHOTO.big))) throw new Error(`no photos in ${photos}; copy them from ~/work/p493-phone-upload/photos`);
-  await walkAll({ base: ctx.base, browserBase: ctx.base, room: ctx.fixture.room, photos, out, link: null, rig: true, engines: ["chromium", "webkit"], phones: ["iphone", "pixel"], log: (l) => ctx.mark(`phone-upload ${l}`.slice(0, 200)) });
+  const results = await walkAll({ base: ctx.base, browserBase: ctx.base, room: ctx.fixture.room, photos, out, link: null, rig: true, engines: ["chromium", "webkit"], phones: ["iphone", "pixel"], log: (l) => ctx.mark(`phone-upload ${l}`.slice(0, 200)) });
+  // The test channel stays for the next sweep, so the walk deletes the posts it made there (DELETE /api/c/<room>/posts/<post>, which the
+  // rig's allow list lets through for that room). The uploaded files stay in the live images folder, since /api/uploads has no delete.
+  const posts = results.flatMap((r) => [r.steps.g?.postId, r.steps.h?.postId]).filter(Boolean);
+  const deleted = [];
+  for (const post of posts) {
+    // Through the sweep's own page, which trusts the rig's certificate and speaks the proxy's HTTP/2.
+    const status = await ctx.page.evaluate((url) => fetch(url, { method: "DELETE" }).then((r) => r.status, (e) => String(e)), `${ctx.base}/api/c/${ctx.fixture.room}/posts/${encodeURIComponent(post)}`);
+    deleted.push({ post, status });
+  }
+  writeFileSync(join(out, "deleted.json"), JSON.stringify(deleted, null, 1));
+  ctx.mark(`phone-upload deleted ${deleted.filter((d) => d.status === 200).length} of ${posts.length} posts`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -538,13 +599,16 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const slow = arg("link", "slow") === "slow";
   const link = slow ? slowLink({ host: u.hostname, port: Number(u.port) }) : null;
   const browserBase = link ? `http://127.0.0.1:${await link.listen()}` : base;
+  const bare = slow && arg("throttle", "link") === "cdp" ? slowLink({ host: u.hostname, port: Number(u.port) }, { delayMs: 0, upBps: Infinity, downBps: Infinity }) : null;
+  const cdp = bare ? { link: bare, base: `http://127.0.0.1:${await bare.listen()}` } : null;
   try {
     if (process.argv.includes("--desktop")) log(`baseline ${JSON.stringify(await baseline({ base, room, photos, out, label }))}`);
     const engines = arg("engines", "chromium,webkit").split(",");
     const phones = arg("phones", "iphone,pixel").split(",");
-    if (arg("engines", "") !== "none") await walkAll({ base, browserBase, room, photos, out, link, rig: false, engines, phones, log });
+    if (arg("engines", "") !== "none") await walkAll({ base, browserBase, room, photos, out, link, cdp, rig: false, engines, phones, log });
   } finally {
     await link?.close();
+    await bare?.close();
     await api(base, "PATCH", `/api/rooms/${room}`, { archived: true }).catch((e) => log(String(e)));
     await api(base, "PATCH", `/api/c/${agent.room}`, { archived: true }).catch((e) => log(String(e)));
     log(`archived ${room} and ${agent.id}; out ${out}`);
