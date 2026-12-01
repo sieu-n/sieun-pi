@@ -20,9 +20,7 @@
  *     `not_design` lists it with a reason. Target 0: the designer writes each note into the skill the same day.
  *   his UI notes of the last day that repeat a rule he already gave (`repeatsOf`): the same posts, those the notes file does not sort,
  *     that match a rule of app-looks.rules.json given before the post. Target 0: "make sure i'll not give the same feedback" (owner,
- *     10-12, the words of frontend bro's Prime duty d6 "Staging design rules", which this light takes over). d6 read only frontend
- *     bro's chat and counted 0 notes on 11-30, a day with 4 such repeats in #1128-api-portal-v2-dev. A repeat is no unheld note: the
- *     skill holds its rule, and a screen broke it.
+ *     10-12). A repeat is no unheld note: the skill holds its rule, and a screen broke it.
  *   control shapes virev.ai draws nowhere, outside virev.ai (`offShapes`): a shape is a corner radius, a height and a text size. It
  *     counts, per rendered screen of `apps`, each shape of a one-line button or link with a fill or a border that no control of the
  *     reference screens of the same run has. Target 0, his first check of p22: "buttons, container, .. components are off style, ugly".
@@ -44,9 +42,8 @@
  *   boxed_container items: portal-sloppy-ui's `off_style_card` spots on the app screens, for p144: "이 존나 멍청한 container ui 없애
  *     make it feel premium". Four hand runs of 11-30 found 0 on every screen, the reference included.
  *   design_rule_finding items (`strictFindings`): the failed tests of each rule's `searchTests`, run in apps/search of this box's checkout
- *     with DESIGN_RULES_STRICT=1, which makes the rules still in warn-only mode strict. d6 ran the same over ssh and kept it in its run
- *     detail. On 11-30 the 9 files ran 96 tests in 10 s at a peak of 0.7 GB, with 0 failed. CI runs the same files without the switch as
- *     search#test:unit, and d6's virev-demo tests as virev-demo#test:unit, so this helper runs no test CI already fails a commit on.
+ *     with DESIGN_RULES_STRICT=1, which makes the rules still in warn-only mode strict. On 11-30 the 9 files ran 96 tests in 10 s at a peak of 0.7 GB, with 0 failed. CI runs the same files without the switch as
+ *     search#test:unit, and the virev-demo rule tests as virev-demo#test:unit, so this helper runs no test CI already fails a commit on.
  *   rule_not_in_skill items: a rule he repeated in the window whose `skill` phrase the virev-design skill does not hold.
  *   rule_counts: his UI notes per rule over the last RULE_COUNT_DAYS days, in every room read.
  *   captions per screen: the lines under a title or a field, for the job's slop text check. virev.ai's own Settings shows such lines.
@@ -196,7 +193,7 @@ export function unheldNotes(posts: readonly OwnerPost[], skill: string, notes: N
   return posts.filter(post => heldBy(post, skill, notes) === null);
 }
 
-/** The rule keys a note asks for, read from his own lines only: lines quoting someone ("> ...") are dropped first. As d6's `rulesIn`. */
+/** The rule keys a note asks for, read from his own lines only: lines quoting someone ("> ...") are dropped first. */
 export function rulesIn(rules: readonly DesignRule[], text: string): string[] {
   const own = text.split("\n").filter(line => !line.trimStart().startsWith(">")).join("\n");
   return rules.filter(rule => !(rule.unless && new RegExp(rule.unless, "i").test(own)) && rule.match.some(pattern => new RegExp(pattern, "i").test(own))).map(rule => rule.key);
