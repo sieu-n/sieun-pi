@@ -17,7 +17,7 @@ import { agentConfig, agentJobList, agentRecordOf } from "./agent-config.ts";
 import { agentPromptAnswer, agentPromptOutlineAnswer } from "./agent-prompt.ts";
 import type { Config } from "./config.ts";
 import { EntryExists, EntryMissing, HARNESS_KINDS, memoryPart, type HarnessKind } from "./agent-folder.ts";
-import type { AgentRecord, WakeOn } from "./agent-store.ts";
+import type { AgentRecord, TakenOver, WakeOn } from "./agent-store.ts";
 import { App, MODELS, NotFound } from "./app.ts";
 import { uploadHeaders } from "./files.ts";
 import { LocalImageError, localImageFile, matches, readLocalImage, type LocalImage } from "./local-image.ts";
@@ -340,6 +340,22 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       const { at } = ((await body()) ?? {}) as { at?: unknown };
       if (typeof at !== "number" || !Number.isFinite(at)) throw new BadRequest("at is the ms time of the owner's PATCH line in the request log.");
       return app.adoptOwnerModel(p.id!, at);
+    }),
+    // The chats an agent took over, whose owner corrections its Area review counts (area-review.ts `agentCorrections`); [] drops the list.
+    route("PUT", "/api/agents/:id/taken-over", async (_r, p, _q, body) => {
+      const record = folderAgent(p.id!);
+      const { chats } = ((await body()) ?? {}) as { chats?: unknown };
+      const usage = "chats is a list of {chat, ids?}: chat is the ledger's chat id, and ids, such as [\"c211\"], names the corrections taken from a chat that still lives.";
+      if (!Array.isArray(chats)) throw new BadRequest(usage);
+      const parsed = chats.map((one: unknown): TakenOver => {
+        const { chat, ids } = (one ?? {}) as { chat?: unknown; ids?: unknown };
+        if (typeof chat !== "string" || !chat.trim()) throw new BadRequest(usage);
+        if (ids === undefined) return { chat };
+        if (!Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === "string" && /^c\d+$/.test(id))) throw new BadRequest(usage);
+        return { chat, ids: [...new Set(ids as string[])] };
+      });
+      app.agents.takenOverSet(record, parsed);
+      return { agent: record.id, takenOver: record.takenOver ?? [] };
     }),
     route("GET", "/api/agents/:id/prompt", async (_r, p) => agentPromptAnswer(app, p.id!)),
     route("GET", "/api/agents/:id/prompt/outline", async (_r, p, q) => agentPromptOutlineAnswer(app, p.id!, q.get("wait") === "1")),

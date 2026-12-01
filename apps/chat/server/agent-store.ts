@@ -43,7 +43,16 @@ export interface AgentRecord {
    * a model an agent, a job or a script set. On 11-28 fable-sweep.ts flagged agent factory for the Fable 5.2 he had set at 19:19 KST.
    */
   modelSet?: { by: "owner"; at: Ms; model: string };
+  /** The chats the agent took over, whose corrections its Area review counts as its own (`PUT /api/agents/:id/taken-over`). */
+  takenOver?: TakenOver[];
 }
+
+/**
+ * A chat whose owner corrections an agent took over, by the chat id the corrections ledger files them under: every one of them when the
+ * chat ended (Crawler guy took over the Prime chat Crawler VP on 11-24), or only `ids` when the chat still lives and keeps its other rules
+ * (the designer took 32 of frontend bro's rules into its brief on 11-30, and frontend bro still runs).
+ */
+export interface TakenOver { chat: string; ids?: string[] }
 
 export interface AgentsFile {
   v: 1;

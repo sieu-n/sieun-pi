@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,7 +14,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { answeredBy, areaReview, remoteFolder, reviewOf, runAreaReview } from "../../scripts/duties/area-review.ts";
+import { agentCorrections, answeredBy, areaReview, remoteFolder, reviewOf, runAreaReview } from "../../scripts/duties/area-review.ts";
 import { realAgents } from "../../scripts/duties/real-agents.ts";
 
 const duties = fileURLToPath(new URL("../../scripts/duties/", import.meta.url));
@@ -115,6 +115,35 @@ test("runAreaReview reads a Mac agent's folder through the server, and importing
   }
   // The test imported area-review.ts at the top and nothing printed or threw: its main block did not run on import.
   assert.equal(typeof runAreaReview, "function");
+});
+
+test("runAreaReview counts the corrections of the agent's threads by id, its name and room forms, and the chats its record took over", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "area-review-taken-"));
+  const db = new DatabaseSync(join(dir, "chat.sqlite"));
+  db.exec("CREATE TABLE agents_agents (id TEXT PRIMARY KEY, body TEXT); CREATE TABLE agents_aliases (thread TEXT PRIMARY KEY, ord INTEGER, agent, body TEXT); CREATE TABLE posts (room TEXT, ord INTEGER, body TEXT)");
+  const takenOver = [{ chat: "vp-chat" }, { chat: "bro-chat", ids: ["c4"] }];
+  db.prepare("INSERT INTO agents_agents VALUES (?, ?)").run("ag_crawler-guy", JSON.stringify({
+    id: "ag_crawler-guy", slug: "crawler-guy", name: "Crawler guy", room: "dm_crawler-guy", workThread: "work", comm: { "ch_1": "comm-1" }, takenOver,
+  }));
+  db.prepare("INSERT INTO agents_aliases VALUES (?, ?, ?, ?)").run("job-1", 1, "ag_crawler-guy", "\"ag_crawler-guy\"");
+  db.close();
+  const chat = (id: string, name: string) => ({ id, name });
+  const ledger = [
+    { id: "c1", rule: "under the agent's name", chat: chat("x", "Crawler guy · #dev-crawler") },
+    { id: "c2", rule: "in its comm thread under an old name", chat: chat("comm-1", "crawler bot · #dev-crawler") },
+    { id: "c3", rule: "in an aliased job", chat: chat("job-1", "a job") },
+    { id: "c4", rule: "taken by id from a chat that lives", chat: chat("bro-chat", "frontend bro") },
+    { id: "c5", rule: "stays with that chat", chat: chat("bro-chat", "frontend bro") },
+    { id: "c6", rule: "of the ended chat", chat: chat("vp-chat", "Crawler VP") },
+    { id: "c7", rule: "retired", status: "retired", chat: chat("vp-chat", "Crawler VP") },
+    { id: "c8", rule: "another agent's", chat: chat("y", "vent") },
+  ];
+  writeFileSync(join(dir, "ledger.json"), JSON.stringify({ corrections: ledger }));
+  mkdirSync(join(dir, "agents", "crawler-guy"), { recursive: true });
+  const review = await runAreaReview({ agent: "ag_crawler-guy", db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "ledger.json"), box: "", ideal: join(dir, "no-ideal.json"), ownChecks: {} });
+  assert.equal(review.metrics.corrections_read, 5);
+  assert.deepEqual(review.flagged.filter(flag => flag.kind === "correction_unsaved").map(flag => flag.sig), ["c1", "c2", "c3", "c4", "c6"]);
+  assert.equal(agentCorrections(ledger, { name: "Crawler guy" }).length, 1, "with no threads and no takenOver only the name counts");
 });
 
 test("realAgents leaves out test and archived agents", () => {

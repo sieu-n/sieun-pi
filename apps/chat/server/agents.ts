@@ -13,7 +13,7 @@ import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AgentId, AgentSummary, RunStatus, ThinkingLevel } from "../web/src/lib/api/types.ts";
 import { AGENT_REF_DOC, agentFolderDir, agentRef, commRef, sameRef, type AgentRef } from "./agent-folder.ts";
-import { freeSlug, isGroupRoom, isUntitled, type AgentRecord, type AgentStore, type RoomId } from "./agent-store.ts";
+import { freeSlug, isGroupRoom, isUntitled, type AgentRecord, type AgentStore, type RoomId, type TakenOver } from "./agent-store.ts";
 import { DEFAULT_MODEL, DEFAULT_THINKING, type Config } from "./config.ts";
 import type { LinkState } from "./host/relay-host.ts";
 import { statusOf, type CreateOptions, type DurableThread, type Host, type TreeNode } from "./host/types.ts";
@@ -291,6 +291,13 @@ export class Agents {
   homeSet(record: AgentRecord, cwd: string): void {
     if (record.home === cwd) return;
     record.home = cwd;
+    this.store.saveAgents([record.workThread]);
+  }
+
+  /** Keeps the chats the agent took over, which its Area review reads from chat.sqlite; an empty list drops the field. */
+  takenOverSet(record: AgentRecord, chats: TakenOver[]): void {
+    if (chats.length) record.takenOver = chats;
+    else delete record.takenOver;
     this.store.saveAgents([record.workThread]);
   }
 

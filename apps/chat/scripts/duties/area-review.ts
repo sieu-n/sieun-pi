@@ -6,9 +6,9 @@
  *
  * The review itself is the duty job's work, and the output's `area_review` item says what it covers. The helper gives that job what a
  * person would read first:
- *   corrections_unsaved, the headline: the owner's corrections in force (corrections ledger) made in this agent's rooms, whose id the agent's
- *     own memory store names nowhere, so the same frustration can come back (target 0). Each one is flagged with its rule, and
- *     corrections_read counts the corrections of its rooms the run read.
+ *   corrections_unsaved, the headline: the owner's corrections in force (corrections ledger) that are this agent's (`agentCorrections`:
+ *     made in its threads, or in a chat its record's `takenOver` names), whose id the agent's own memory store names nowhere, so the same
+ *     frustration can come back (target 0). Each one is flagged with its rule, and corrections_read counts the agent's corrections the run read.
  *   owner_posts_24h: the owner's posts of the last 24 h in the agent's DM, or naming the agent in its rooms, that the agent has not answered
  *     (`answeredBy`). Each of his posts is flagged with its text and its state, answered with the reply's post id or not, and
  *     owner_posts_answered_24h counts the answered ones.
@@ -45,6 +45,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { listMemory } from "../../../../packages/pi-harness/src/core/memory-store.ts";
 import { liveAppDir, MEMORY_KEEP } from "../../server/common-duties.ts";
+import type { TakenOver } from "../../server/agent-store.ts";
 import type { Light } from "../../web/src/lib/api/shared/duty.ts";
 import { kernelStartReview, readKernelStarts } from "./kernel-starts.ts";
 import { light } from "./light.ts";
@@ -54,16 +55,31 @@ import { liveTestsReview, runWebChecks, webCheckReview } from "./web-checks.ts";
 const DAY_MS = 86_400_000;
 
 interface Flag { kind: string; at?: number; sig?: string; excerpt: string; host?: string; answeredBy?: string | null }
-interface Correction { id: string; status?: string; rule: string; at?: string; chat?: { name?: string } }
-interface AgentRow { id: string; slug: string; name: string; room?: string; comm?: Record<string, string>; host?: string }
+interface Correction { id: string; status?: string; rule: string; at?: string; chat?: { id?: string; name?: string } }
+interface AgentRow { id: string; slug: string; name: string; room?: string; workThread?: string; comm?: Record<string, string>; host?: string; takenOver?: readonly TakenOver[] }
 interface MemoryEntry { title?: string; content?: string; updated_at?: string }
 interface Post { author?: string; text?: string; at?: number; mentions?: string[]; id?: string; threadRoot?: string; answers?: string; testSend?: unknown }
 export interface AreaReview { metrics: Record<string, number>; flagged: Flag[] }
 
-/** The corrections in force made in this agent's rooms: the ledger names each by its chat, "<agent name> · <room>". */
-export function agentCorrections(ledger: readonly Correction[], agentName: string): Correction[] {
-  const prefix = `${agentName} · `;
-  return ledger.filter(c => c.status !== "retired" && typeof c.chat?.name === "string" && (c.chat.name === agentName || c.chat.name.startsWith(prefix)));
+/**
+ * The corrections in force that are this agent's. The ledger names each by its chat's id and name, "<agent name> · <room>" for a comm thread.
+ * One counts when its chat is one of the agent's threads (`threads`: work thread, comm threads and aliased jobs, whatever the agent was
+ * called then), when its chat's name is the agent's name or a room form of it, or when the agent's record says it took the chat over
+ * (`takenOver`): every correction of an ended chat, or the named ids of one that still lives. On 12-01 Crawler guy and the designer read 0,
+ * since their 28 and 32 corrections sit under Crawler VP and frontend bro, the Prime chats they took over.
+ */
+export function agentCorrections(ledger: readonly Correction[], agent: { name: string; threads?: readonly string[]; takenOver?: readonly TakenOver[] }): Correction[] {
+  const prefix = `${agent.name} · `;
+  const threads = new Set(agent.threads ?? []);
+  const taken = new Map((agent.takenOver ?? []).map(one => [one.chat, one.ids ? new Set(one.ids) : "all" as const]));
+  return ledger.filter(c => {
+    if (c.status === "retired") return false;
+    const { id, name } = c.chat ?? {};
+    if (id && threads.has(id)) return true;
+    if (name && (name === agent.name || name.startsWith(prefix))) return true;
+    const took = id ? taken.get(id) : undefined;
+    return took === "all" || !!took?.has(c.id);
+  });
 }
 
 /** The review's measure, from what the agent's store, folder and rooms hold, as of `now`. */
@@ -90,13 +106,16 @@ export const memoryCheckLine = (rowFile: string, slug: string, appDir = liveAppD
 export function areaReview(input: {
   agent: AgentRow; corrections: readonly Correction[]; memory: Record<string, MemoryEntry>; posts: readonly (Post & { room: string })[];
   folderTimes: readonly { path: string; mtimeMs: number }[]; now: number;
+  /** The agent's threads besides its work and comm threads, its aliased jobs, as chat.sqlite's agents_aliases holds them. */
+  aliases?: readonly string[];
   /** The agent's store read against its own memory row, when its folder is on this box. */
   memoryRow?: SelfCheck;
 }): AreaReview {
   const { agent, now } = input;
   const day = new Date(now).toISOString().slice(0, 10);
   const memoryText = Object.entries(input.memory).map(([id, e]) => `${id} ${e.title ?? ""} ${e.content ?? ""}`).join("\n");
-  const made = agentCorrections(input.corrections, agent.name);
+  const threads = [agent.workThread, ...Object.values(agent.comm ?? {}), ...input.aliases ?? []].filter((t): t is string => !!t);
+  const made = agentCorrections(input.corrections, { name: agent.name, threads, ...(agent.takenOver ? { takenOver: agent.takenOver } : {}) });
   const unsaved = made.filter(c => !new RegExp(`\\b${c.id}\\b`).test(memoryText));
   const ownerPosts = input.posts.filter(p => p.author === "owner" && !p.testSend && typeof p.at === "number" && now - p.at <= DAY_MS &&
     (p.room === agent.room || (p.mentions ?? []).includes(agent.id)));
@@ -198,7 +217,7 @@ export async function remoteFolder(server: string, agent: { id: string; host?: s
 
 /**
  * The review's one light, its headline: the owner's corrections the agent's memory names nowhere. It is amber when its folder was not read
- * and when the ledger holds no correction from the agent's rooms (`corrections_read` 0): on 11-30 enrichment researcher's light read 0 and
+ * and when the ledger holds no correction of the agent's (`corrections_read` 0): on 11-30 enrichment researcher's light read 0 and
  * green over 0 of the 254 corrections in force.
  */
 const unsavedLight = (metrics: Readonly<Record<string, number>>): Light => light("corrections not in memory", metrics.corrections_unsaved, "<=", 0, "", metrics.corrections_read);
@@ -261,6 +280,8 @@ export async function runAreaReview(options: { agent: string; db?: string; agent
   const agent = JSON.parse(row.body) as AgentRow;
   const rooms = [...new Set([agent.room, ...Object.keys(agent.comm ?? {})].filter((r): r is string => !!r))];
   const since = now - DAY_MS;
+  const aliasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agents_aliases'").get();
+  const aliases = aliasTable ? (db.prepare("SELECT thread FROM agents_aliases WHERE agent = ?").all(agent.id) as { thread: string }[]).map(row => row.thread) : [];
   const posts: (Post & { room: string })[] = [];
   const read = db.prepare("SELECT body FROM posts WHERE room = ? ORDER BY ord DESC LIMIT 400");
   for (const room of rooms) {
@@ -280,7 +301,7 @@ export async function runAreaReview(options: { agent: string; db?: string; agent
   const memoryRow = remote ? undefined : selfCheck(agentsDir, agent.slug, publicValuesOf(options.ideal ?? DEFAULT_IDEAL()));
   const ledgerPath = options.ledger ?? join(homedir(), ".prime/agent/browser-chat/corrections.json");
   const corrections = existsSync(ledgerPath) ? ((JSON.parse(readFileSync(ledgerPath, "utf8")) as { corrections?: Correction[] }).corrections ?? []) : [];
-  const review = reviewOf({ agent, corrections, posts, folder, now, ...(memoryRow ? { memoryRow } : {}) });
+  const review = reviewOf({ agent, corrections, posts, folder, now, aliases, ...(memoryRow ? { memoryRow } : {}) });
   const own = await (options.ownChecks ?? OWN_CHECKS)[agent.id]?.(agent.id);
   return own ? { ...review, lights: [...review.lights, ...own.lights ?? []], metrics: { ...review.metrics, ...own.metrics }, flagged: [...review.flagged, ...own.flagged] } : review;
 }
