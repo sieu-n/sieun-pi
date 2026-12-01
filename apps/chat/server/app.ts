@@ -86,7 +86,7 @@ import { AGENTS, CHANNELS, FOR_ME, ROOMS, STATE } from "./record-kinds.ts";
 import { POSTS } from "./post-log.ts";
 import { readJson, Store, threadMarks, writeJson } from "./store.ts";
 import { modelRef, OWNER, parseConversationId, Threads, type ItemsSplit, type MovedRows } from "./threads.ts";
-import { threadFileWait, TurnWaits, type KeptWaits } from "./turn-waits.ts";
+import { TurnWaits, type KeptWaits } from "./turn-waits.ts";
 import { QueueWatch, waitingPlace } from "./queue.ts";
 import { webEntry } from "./web-entry.ts";
 import { isImage, isModelImage, uploadExtension, withFileNotes } from "./files.ts";
@@ -380,15 +380,12 @@ export class App {
           if (record) this.rooms.settle(record);
         }
         // A run that works or ended may have left its wait for a model account, which the room's line says now and not at the next list read.
-        if (status !== "sleeping" && this.turnWaits.recheck(conversation)) this.sendWaits([conversation]);
+        if (status !== "sleeping" && this.turnWaits.ended(conversation)) this.sendWaits([conversation]);
         this.sidebarSoon();
       },
     }, config.box, log);
     this.threads.agentRecords = this.agents;
-    // A waiting turn is read from its thread's pi-durable file on this box, and from the fixture host in fixture mode.
-    const fixtureWaits = (host as Partial<Pick<FixtureHost, "turnWait">>).turnWait ? (host as FixtureHost) : undefined;
     this.turnWaits = new TurnWaits(
-      fixtureWaits ? thread => fixtureWaits.turnWait(thread) : config.durableIndex ? threadFileWait(join(dirname(config.durableIndex), "threads")) : () => null,
       this.store.cache<{ waits: KeptWaits }>(TURN_WAITS_CACHE, { waits: [] }).waits, waits => this.store.saveCache(TURN_WAITS_CACHE, { waits }),
     );
     part("threads");
@@ -1028,18 +1025,17 @@ export class App {
   }
 
   /**
-   * After a thread list read: reads which agents' own turns wait for a model account, from the work thread and the comm threads of each
-   * agent that is not archived, on this server's box, the one box whose thread files it reads. The pages that watch a room whose line
-   * changed get it; any other page reads it with the room's header.
+   * After a thread list read: reads which agents' own turns wait for a model account, from the listed rows of the work thread and the comm
+   * threads of each agent that is not archived, on any box. The pages that watch a room whose line changed get it; any other page reads it
+   * with the room's header.
    */
   private followWaits(): void {
-    const box = this.config.box;
     const rows: DurableThread[] = [];
     for (const record of this.agents.list()) {
       if (record.archived) continue;
       for (const thread of [record.workThread, ...Object.values(record.comm ?? {})]) {
         const row = this.threads.thread(thread);
-        if (row && (row.box ?? box) === box) rows.push(row);
+        if (row) rows.push(row);
       }
     }
     this.sendWaits(this.turnWaits.follow(rows));

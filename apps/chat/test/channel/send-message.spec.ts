@@ -57,7 +57,7 @@ test("a turn that waits for a working slot shows Stop, and Stop ends the wait wi
   await input.click();
   await page.keyboard.type(`queue long ${tag()}`);
   await page.keyboard.press("Enter");
-  const waitLine = page.locator(".typing").filter({ hasText: "waits at place" });
+  const waitLine = page.locator(".typing").filter({ hasText: "waits in line for a model turn" });
   await expect(waitLine).toBeVisible({ timeout: 8_000 });
   await expect(page.getByTestId("stop")).toBeVisible();
   await page.getByTestId("stop").click();

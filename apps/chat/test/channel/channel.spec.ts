@@ -11,7 +11,7 @@ test("a channel shows its name, purpose, members and a waiting post's delivery",
   await open(page, "#/c/ch_cutover");
   await expect(page.getByTestId("conversation-title")).toHaveText("pi-cutover");
   await expect(composerInput(conversation(page))).toHaveAttribute("aria-label", "Message #pi-cutover");
-  await expect(row(page, "p7")).toContainText("frontend bro was mentioned and waits at place 2 of 3.");
+  await expect(row(page, "p7")).toContainText("frontend bro was mentioned and waits in line for a model turn, 2 of 3.");
 });
 
 test("a mention of the owner is the lime chip and other mentions are grey", async ({ page }) => {

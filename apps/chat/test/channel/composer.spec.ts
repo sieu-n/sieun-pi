@@ -319,8 +319,8 @@ test("a send that waits for a working slot shows its place in the turn queue unt
   await page.keyboard.type(`queue ${tag()}`);
   await page.keyboard.press("Enter");
   const note = conversation(page).locator(".row.own [data-note]").last();
-  await expect(note).toHaveText("Waits at place 3 of 7 for a working slot.");
-  await expect(page.locator(".typing")).toContainText("waits at place 3 of 7");
+  await expect(note).toHaveText("Waits in line for a model turn, 3 of 7.");
+  await expect(page.locator(".typing")).toContainText("waits in line for a model turn, 3 of 7");
   await expect(conversation(page).locator(".row.own [data-note]")).toHaveCount(0, { timeout: 10_000 });
 });
 

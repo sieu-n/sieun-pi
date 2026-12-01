@@ -96,7 +96,7 @@ test("two members that wait share the one line, and a place in the turn queue ke
   const queued = await agentOf(request, `queue ${tag()}`);
   await open(page, `#/c/${queued.room}`);
   await say(page, `queue long ${tag()}`);
-  await expect(conversation(page).locator(".typing")).toContainText(`${queued.name} waits at place 3 of 7`, { timeout: 8_000 });
+  await expect(conversation(page).locator(".typing")).toContainText(`${queued.name} waits in line for a model turn, 3 of 7`, { timeout: 8_000 });
   await expect(line(page)).toHaveCount(0);
   await page.getByTestId("stop").click();
 });

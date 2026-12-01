@@ -742,13 +742,13 @@
     {#if retrying && agent}
       <TypingDots mode="waiting" />
       <span data-testid="retrying-line">{agent.name}: {retrying}</span>
-    {:else if waitText && agent}
-      <TypingDots mode="waiting" />
-      <span>{agent.name} {waitText}</span>
     {:else if accountWait}
       <TypingDots mode="waiting" />
       <span class="wait-text" data-testid="account-wait-line">{accountWait.text}</span>
       <span class="wait-time" aria-live="off" data-testid="account-wait-time">· {accountWait.waited}</span>
+    {:else if waitText && agent}
+      <TypingDots mode="waiting" />
+      <span>{agent.name} {waitText}</span>
     {:else if waiting && agent}
       <TypingDots mode="waiting" />
       <span>{slotWaitText(agent.name)}</span>

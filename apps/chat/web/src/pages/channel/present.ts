@@ -107,11 +107,13 @@ export function accountWaitLine(waits: readonly { name: string; since: number }[
   return { text: `${who} for a model account`, waited: minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}` };
 }
 
-/** A waiting run's place in pi-pool's turn queue as words, or null when it does not wait. */
+/**
+ * A run's place in the box's turn queue as words, or null when it is not in line. The queue lets a set number of agent turns run at once
+ * (pi-pool `turns.py`), and a run past that number waits there. A run that waits for a model account is not in line: the room's account
+ * line says that wait (`accountWaitLine`).
+ */
 export function placeText(place: TurnPlace | null | undefined): string | null {
-  if (place?.state === "queued") return `waits at place ${place.position} of ${place.total}`;
-  if (place?.state === "marked") return "starts next as your turn";
-  return null;
+  return place?.state === "queued" ? `waits in line for a model turn, ${place.position} of ${place.total}` : null;
 }
 
 /** The owner's newest message with no answer after it, which is the send a queue place belongs to. */

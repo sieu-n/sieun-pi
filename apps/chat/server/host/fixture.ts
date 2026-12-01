@@ -16,7 +16,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import type { TurnPlace, TurnWait } from "../../web/src/lib/api/types.ts";
+import type { TurnPlace } from "../../web/src/lib/api/types.ts";
 import type { AboutBox } from "../about.ts";
 import { listingCheck } from "../about-listing.ts";
 import { DEFAULT_MODEL } from "../config.ts";
@@ -201,8 +201,11 @@ export class FixtureHost implements Host, UsageSums {
 
   // Host
 
+  /** Each thread's row, with its own turn's account wait while it sleeps on one, as pi-host's rows carry it (account-wait.ts there). */
   async threads(opts: { archived?: boolean } = {}): Promise<DurableThread[]> {
-    return [...this.threadsById.values()].map(t => ({ ...t.row })).filter(t => opts.archived === undefined || t.archived === opts.archived);
+    return [...this.threadsById.values()]
+      .map(t => ({ ...t.row, ...(t.accountWait !== undefined && t.row.status === "sleeping" ? { accountWaitSince: t.accountWait } : {}) }))
+      .filter(t => opts.archived === undefined || t.archived === opts.archived);
   }
 
   async create(opts: Omit<CreateOptions, "box">): Promise<DurableThread> {
@@ -272,12 +275,6 @@ export class FixtureHost implements Host, UsageSums {
     if (!thread.running.has(conversation)) start();
     else thread.queued.set(conversation, [...(thread.queued.get(conversation) ?? []), start]);
     return { submission: submission.id, status: "placed", ticket: this.ticketOf(thread, conversation), ...(input.ownerTurn ? { owner: { state: "off" as const } } : {}) };
-  }
-
-  /** The account wait of a thread's own turn, which the chat server reads from a real thread's file (turn-waits.ts `threadFileWait`). */
-  turnWait(id: string): TurnWait | null {
-    const since = this.threadsById.get(id)?.accountWait;
-    return since === undefined ? null : { for: "account", since };
   }
 
   private ticketOf(thread: FakeThread, conversation: number): Ticket {

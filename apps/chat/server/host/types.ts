@@ -23,6 +23,8 @@ export interface DurableThread {
   createdAt: number; updatedAt: number; wakeAt?: number; failed: boolean; archived: boolean; preview: string; children: number; status: ThreadStatus;
   /** pi-host's "retrying since HH:MM: <error kind>" (KST) while a run of the thread has retried a transient error past 5 minutes. */
   retrying?: string;
+  /** While the row sleeps because its own turn waits for a model account: since when, read by the box's pi-host (turn-waits.ts `rowWait`). */
+  accountWaitSince?: number;
 }
 
 export interface TreeNode {

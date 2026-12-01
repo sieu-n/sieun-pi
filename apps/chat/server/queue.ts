@@ -13,9 +13,13 @@ const FOLLOW_MS = 60 * 60_000;
 /** Reads of `none` in a row, while the conversation is not working, that mean the run ended. */
 const NONE_READS = 3;
 
-/** The place a page shows: a queued or marked run waits; working and none show nothing. */
+/**
+ * The place a page shows: a queued run waits in line; working, marked and none show nothing. Marked means pi-pool holds the owner's mark
+ * and the run has not asked for its turn yet, which it does within a second unless it sleeps on a model account wait, and that wait asks
+ * no turn: on 12-01 at 18:43 KST a Mac test agent's DM read "starts next as your turn" for minutes while its turn waited for an account.
+ */
 export function waitingPlace(place: TurnPlace | null | undefined): TurnPlace | undefined {
-  return place && (place.state === "queued" || place.state === "marked") ? place : undefined;
+  return place?.state === "queued" ? place : undefined;
 }
 
 type Listener = (place: TurnPlace | null) => void;

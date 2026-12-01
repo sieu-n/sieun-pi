@@ -119,7 +119,7 @@
   const stackPosition = (index: number, count: number): "single" | "first" | "middle" | "last" => (count === 1 ? "single" : index === 0 ? "first" : index === count - 1 ? "last" : "middle");
   const notes = $derived([
     ...(message?.testSend ? [`Test send from ${message.testSend.by.name}, not from you. ${message.testSend.reason}`] : []),
-    ...(waits ? [`${waits.charAt(0).toUpperCase()}${waits.slice(1)} for a working slot.`] : []),
+    ...(waits ? [`${waits.charAt(0).toUpperCase()}${waits.slice(1)}.`] : []),
     ...(message?.deliveries
       .filter((delivery) => !(offline && delivery.error === message.sendError))
       .map((delivery) => deliveryText(delivery, message))

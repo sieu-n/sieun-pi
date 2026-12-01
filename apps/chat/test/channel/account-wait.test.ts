@@ -1,10 +1,12 @@
 /**
- * The words of a room's line for turns that wait for a model account (web/src/pages/channel/present.ts `accountWaitLine`).
+ * The words of a room's line for turns that wait for a model account (web/src/pages/channel/present.ts `accountWaitLine`), and of a run's
+ * place in the box's turn queue (`placeText`, server/queue.ts `waitingPlace`).
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/channel/account-wait.test.ts
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accountWaitLine, slotWaitText, STATUS_TEXT } from "../../web/src/pages/channel/present.ts";
+import { waitingPlace } from "../../server/queue.ts";
+import { accountWaitLine, placeText, slotWaitText, STATUS_TEXT } from "../../web/src/pages/channel/present.ts";
 
 const NOW = Date.parse("2026-11-29T21:00:00Z");
 const since = (minutes: number, seconds = 0): number => NOW - minutes * 60_000 - seconds * 1000;
@@ -35,4 +37,14 @@ test("a sleeping run with nothing more known keeps one wording on the room's lin
   assert.equal(slotWaitText("vent"), "vent waits for a model slot");
   assert.equal(STATUS_TEXT.sleeping, "Waiting for a model slot");
   assert.equal(slotWaitText(), STATUS_TEXT.sleeping);
+});
+
+test("only a run in line in the box's turn queue reads as waiting there; an owner mark the run has not taken reads as nothing", () => {
+  assert.equal(placeText({ state: "queued", position: 3, total: 7 }), "waits in line for a model turn, 3 of 7");
+  // On 12-01 at 18:43 KST a Mac test agent's DM read "starts next as your turn" under his post while its turn waited for an account,
+  // which asks no turn, so pi-pool's mark sat untaken (~/work/p491-mac-account-line).
+  assert.equal(placeText({ state: "marked" }), null);
+  assert.equal(waitingPlace({ state: "marked" }), undefined, "the server sends a page no marked place");
+  assert.deepEqual(waitingPlace({ state: "queued", position: 1, total: 2 }), { state: "queued", position: 1, total: 2 });
+  assert.equal(placeText({ state: "working", kind: "owner" }), null);
 });
