@@ -8,8 +8,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import {
-  agentsTable, callMatches, kindSystem, markOf, pageRows, parseDefinition, parseKind, staleRuleKeys, unmarked,
-  type Call, type Definition, type Mark,
+  agentsTable, callMatches, haystack, kindSystem, markOf, pageRows, parseDefinition, parseKind, staleRuleKeys, unmarked,
+  REAL_SCREEN, type Call, type Definition, type Mark,
 } from "../../scripts/duties/ask-reads.ts";
 
 const DEFINITION_FILE = resolve(import.meta.dirname, "../../scripts/duties/ask-reads.md");
@@ -243,4 +243,10 @@ test("a model reply gives one kind of the definition, and a second only when it 
   assert.deepEqual(parseKind("{\"kind\":\"past\",\"second\":\"past\",\"reason\":\"\"}", keys), { kind: "past", why: "" });
   assert.equal(parseKind("{\"kind\":\"setup\"}", keys), null);
   assert.equal(parseKind("past", keys), null);
+});
+
+test("a job ran the real-screen call when a shell call holds it, and a brief or a message that names it is no run (p504)", () => {
+  assert.ok(haystack(call("ipython", "r = await bash('cd ~/Documents/Github/auto-sns-agent && node scripts/skills/real-screen.mjs list')")).includes(REAL_SCREEN));
+  assert.ok(!haystack(call("ipython", "h = await rlm.spawn('''Run node scripts/skills/real-screen.mjs list first.''', name='builder')")).includes(REAL_SCREEN));
+  assert.ok(!haystack(call("tell_owner", "I ran real-screen.mjs for the list page.")).includes(REAL_SCREEN));
 });

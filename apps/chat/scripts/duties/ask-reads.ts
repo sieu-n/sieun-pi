@@ -652,7 +652,17 @@ export interface PairResult {
   skillGaps: { thread: string; conversation: number; kind: ThreadKind; missing: string[] }[];
   /** The linked conversations whose stored skill list was read, as "<thread>:<conversation>". */
   skillLists: string[];
+  /** For a ui_build ask, each linked job: whether its brief carries the `REAL_SCREEN` call and whether it ran it before the answer. */
+  realScreen?: { job: string; brief: boolean; ran: boolean }[];
 }
+
+/**
+ * The app repo's step 1 of virev-design (auto-sns-agent scripts/skills/real-screen.mjs): it prints the real Virev screen of a kind and its
+ * rules file. Step p504 put it on its own command line in that repo's AGENTS.md UI reading list on 12-02, and 4 of 6 fresh UI briefs then
+ * carried it, against 0 of 9 before. A brief that names it and a job that runs it are counted apart, since a sentence asking for the step
+ * moved 0 of 3 briefs three times.
+ */
+export const REAL_SCREEN = "real-screen.mjs";
 
 /** The time of each post the pieces made in the ask's thread: a tell_owner or send_message call whose post sits there, and an applied edit of a post there. */
 function postTimes(store: AgentStore, ask: Ask, link: Link): { piece: Piece; ts: number }[] {
@@ -713,7 +723,12 @@ export function checkPair(store: AgentStore, def: Definition, kind: Kind, ask: A
   ].filter((row, at, all) => all.findLastIndex(other => other.thread === row.thread && other.conversation === row.conversation) === at)
     .flatMap(row => { const listed = row.thread.skillList(row.conversation, row.upTo); return listed ? [{ ...row, listed }] : []; });
   const skillGaps = lists.map(row => ({ thread: row.thread.id, conversation: row.conversation, kind: row.kind, missing: skills.filter(skill => !row.listed.includes(skill)) })).filter(row => row.missing.length);
-  return { ...base, state, ...(answerAt !== undefined ? { answerAt } : {}), threads, parts, allDone: missing.length === 0, missing, skillGaps, skillLists: lists.map(row => `${row.thread.id}:${row.conversation}`) };
+  const realScreen = kind.key === "ui_build" ? link.jobs.map(job => ({
+    job: job.name,
+    brief: job.thread.brief({ conv: job.conv, spawnAt: null, started: null, name: null, brief: null }).includes(REAL_SCREEN),
+    ran: job.thread.calls(job.conv).some(call => call.ts <= end && haystack(call).includes(REAL_SCREEN)),
+  })) : undefined;
+  return { ...base, state, ...(answerAt !== undefined ? { answerAt } : {}), threads, parts, allDone: missing.length === 0, missing, skillGaps, skillLists: lists.map(row => `${row.thread.id}:${row.conversation}`), ...(realScreen ? { realScreen } : {}) };
 }
 
 // ---------- the kind of each ask
@@ -978,6 +993,10 @@ if (isMain(import.meta.url)) {
   const shownPairs = results.filter(ask => ask.state === "checked" || ask.state === "nothing_firm").flatMap(ask => ask.pairs.filter(pair => pair.state === "checked").map(pair => ({ ask, pair })));
   const agents = [...new Map(checkedPairs.map(({ pair }) => [pair.agent, pair.agentName])).entries()];
   const gaps = skillGaps(results, marksOf(def, "skill"));
+  // The UI builder jobs of the ui_build asks checked or still waiting for an answer, with the real-screen call in the brief and run.
+  const uiJobs = results.filter(ask => ask.kind === "ui_build").flatMap(ask => ask.pairs.filter(pair => pair.state === "checked" || pair.state === "answer_pending").flatMap(pair => (pair.realScreen ?? []).map(job => ({ ask, pair, ...job }))));
+  const uiBriefs = uiJobs.filter(job => job.brief).length;
+  const uiRan = uiJobs.filter(job => job.ran).length;
   const shots = shotsLight(hours, values.now ? now : undefined);
 
   const perKind = def.kinds.map(kind => {
@@ -1023,6 +1042,9 @@ if (isMain(import.meta.url)) {
     `Not measured (${unmeasured.length}): ${unmeasured.filter(ask => ask.state === "unmeasured_kind").length} of a kind that names nothing, ${unmeasured.filter(ask => ask.state === "nothing_firm").length} of a kind that names nothing firm, ${unmeasured.filter(ask => ask.state === "no_kind").length} with no kind yet, ${unmeasured.filter(ask => ask.state === "not_checked").length} where no agent's sessions could be checked:`,
     ...unmeasured.filter(ask => ask.state === "not_checked").map(ask => `- ${ask.roomName} ${ask.post}: ${ask.pairs.map(pair => `${pair.agentName} ${pair.state.replaceAll("_", " ")}${pair.note ? ` (${pair.note})` : ""}`).join(", ")}`),
     "",
+    `The real-screen call (${REAL_SCREEN}) in UI build jobs: ${uiBriefs} of ${uiJobs.length} briefs carry it, and ${uiRan} of ${uiJobs.length} jobs ran it before the answer.`,
+    ...uiJobs.filter(job => !job.brief || !job.ran).map(job => `- ${where(job.ask, job.pair)}, job ${job.job}: ${job.brief ? "brief carries it" : "brief lacks it"}, ${job.ran ? "ran it" : "did not run it"}`),
+    "",
     `Skills in the list: ${gaps.lacking} of ${gaps.read} linked conversations have a stored skill list that lacks a skill the definition names.`,
     ...gaps.rows.map(gap => `- ${gap.skill}: not in ${gap.lacking} lists (${gap.where}), such as ${gap.example}`),
     "",
@@ -1036,12 +1058,14 @@ if (isMain(import.meta.url)) {
     metrics: {
       asks_all_reads_pct: pct(checked.filter(done).length, checked.length), asks_checked: checked.length, asks_missing_reads: checked.length - checked.filter(done).length,
       asks_unsure: unsure.length, asks_unmeasured: unmeasured.length, asks_answer_pending: pending.length, kind_model_calls: judged.called,
-      skill_lists_lacking: gaps.lacking,
+      skill_lists_lacking: gaps.lacking, ui_jobs: uiJobs.length, ui_briefs_real_screen: uiBriefs, ui_jobs_ran_real_screen: uiRan,
     },
     lights: [
       light(READS_LABEL, pct(checked.filter(done).length, checked.length), ">=", 100, "%", checked.length),
       ...perKind.filter(({ kind }) => kind.parts.length > 0).map(({ kind, of, done: n }) => light(`${kind.name}: asks with every read made (${n} of ${of})`, pct(n, of), ">=", 100, "%", of)),
       ...perAgent.map(({ name, of, done: n }) => light(`${name}: asks with every read made (${n} of ${of})`, pct(n, of), ">=", 100, "%", of)),
+      light("UI build job briefs that carry the real-screen call", pct(uiBriefs, uiJobs.length), ">=", 100, "%", uiJobs.length),
+      light("UI build jobs that ran the real-screen call before the answer", pct(uiRan, uiJobs.length), ">=", 100, "%", uiJobs.length),
       light("linked conversations whose skill list lacks a skill the definition names", gaps.lacking, "<=", 0, "", gaps.read),
       shots.light,
     ] satisfies Light[],
