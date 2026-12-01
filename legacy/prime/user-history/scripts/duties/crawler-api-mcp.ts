@@ -20,6 +20,10 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  * (3 shop page renders at once under onboarding's 60 s limit) are a detail line since 11-03, as p1076 is met. A duty holds one headline and at most 3
  * supporting metrics (c75, c133), so the Instagram posts behind the prod OpenSearch alias crawler_v3_posts, which keep p689 (closed on 10-24
  * at 1,411.8M against 1,007M), are a detail line of each run, and a low count from crawler-api.mjs shows as a detail line too.
+ * A fifth light, web_profile_info_5xx_24h, keeps board step p183 (hidden or gone Instagram accounts answer at once) since 12-01: the
+ * headline scores each documented route by one d2 probe call, so it never saw the 32 502 and 25 503 answers campaign screening got on
+ * null-root handles that day. This one light goes past the shape of one headline and 3 more (c75), because no other light counts
+ * real answers.
  * The MCP half calls prod the way a customer's agent does (JSON-RPC over Streamable HTTP, a bearer token): describe, a sql count, a search
  * count and the owner's follower-bucket sql (10-15 23:58Z: "팔로워 구간별로 좋아요 수 비율 분석해줘" as one group-by sql call), per tier.
  * The identity is the prod test user mcp-duty-checker with orgs org_mcp_duty_standard and org_mcp_duty_full (dataApi allow), made on 10-20
@@ -40,6 +44,10 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  * - health_snapshot_down_minutes_24h: sum_over_time(((count(crawler_v3_health_snapshot_up{world="prod"}==0)>bool 0) or vector(0))[24h:1m]). It read
  *   1,323 of 1,440 min at 15:36Z on 10-19, and at 16:50Z tiktok_shop_frontier (1,143 min), instagram_census (805) and watch_targets (762) were down
  *   the longest.
+ * - web_profile_info_5xx_24h: prod crawler-v3 answers with status 500 to 599 on /api/live/instagram/web_profile_info and
+ *   /v1/instagram/web_profile_info in the last 24 h, from otel.http_server_spans through auto-sns-agent ops/bin/ch-ro (Grafana's
+ *   agent_ch_prod off us-metal01). n is all answers on those routes. On 12-01 at 17:08Z it read 57 of 5,189 (32 502 from 04:47Z to
+ *   08:01Z and 25 503 to 09:57Z), and 0 of 218 after 7dd7dfe6a served at 12:54Z.
  * - ig_few_post_stats_pct: A daily sample of 500 prod crawler_v3_profiles docs with total_content_count 1 to 4 (30 seeded three-character username
  *   prefixes, through Grafana ds/query on Main Org's estate_os_prod_profiles), and each one's counted and hidden like counts over its 240-post
  *   stats window from estate_pg_prod. A doc counts only where content_stats.counts_stand holds (more posts with a like count than posts whose
@@ -65,6 +73,12 @@ export const UNMEASURED = 999999;
 export const HEADLINE = "prod_routes_and_mcp_tools_failing";
 const POSTS = "ig_posts_searchable";
 const RENDERS = "onboarding_renders_3x_under_60s";
+export const WPI_5XX = "web_profile_info_5xx_24h";
+/** The prod web_profile_info answers of the last 24 h, both routes, read from the crawler's own server spans. */
+const WPI_SQL = "SELECT count() AS calls, countIf(status BETWEEN 500 AND 599) AS failed, countIf(status = 502) AS s502, countIf(status = 503) AS s503, " +
+  "toUnixTimestamp64Milli(maxIf(Timestamp, status BETWEEN 500 AND 599)) AS last_ms FROM otel.http_server_spans WHERE env = 'production' " +
+  "AND ServiceName = 'crawler-v3' AND route LIKE '%/instagram/web_profile_info' AND Timestamp >= now() - INTERVAL 24 HOUR";
+export interface WpiRead { calls: number; failed: number; s502: number; s503: number; last_ms: number }
 /** crawler-api.mjs counts that this duty shows as detail lines only: the posts count (p689 met) and the onboarding renders (p1076 met). */
 const DETAIL_KINDS = new Set([POSTS, RENDERS]);
 /** Token lifetime: one run. The whole MCP check took 26 to 38 s on prod (10-19 17:30Z and 23:22Z), so an hour covers it with room. */
@@ -179,6 +193,15 @@ async function readMcp(): Promise<Record<string, CallResult[]>> {
   return Object.fromEntries(tiers);
 }
 
+/** WPI_SQL's one row, through ops/bin/ch-ro prod. */
+async function readWebProfileInfo(): Promise<WpiRead> {
+  const { stdout } = await promisify(execFile)("ops/bin/ch-ro", ["prod", "--format", "JSONEachRow", "-q", WPI_SQL], { cwd: REPO });
+  const row = JSON.parse(stdout.trim()) as Record<string, unknown>;
+  const read = Object.fromEntries(["calls", "failed", "s502", "s503", "last_ms"].map(key => [key, Number(row[key])])) as unknown as WpiRead;
+  if (!Number.isFinite(read.calls) || !Number.isFinite(read.failed)) throw new Error(`ch-ro gave no web_profile_info counts: ${stdout.slice(0, 200)}`);
+  return read;
+}
+
 /** crawler-api.mjs's own output for this run: its three counts, its flagged lines and the time of each count's newest down minute. */
 async function readCrawlerApi(): Promise<CrawlerApiOutput> {
   const dir = await mkdtemp(join(tmpdir(), "crawler-api-mcp-"));
@@ -200,7 +223,7 @@ export type CrawlerApiOutput = PrecheckOutput & { n?: Record<string, number> };
 /** The precheck output with `n`, each metric's sample size (board skill plan-and-duties.md, duties rule 9). */
 export type CrawlerApiMcpOutput = PrecheckOutput & { n: Record<string, number> };
 
-export function report(api: CrawlerApiOutput | Error, mcp: Record<string, CallResult[]> | Error, now: number): CrawlerApiMcpOutput {
+export function report(api: CrawlerApiOutput | Error, mcp: Record<string, CallResult[]> | Error, now: number, wpi: WpiRead | Error): CrawlerApiMcpOutput {
   const flagged: FlaggedSlice[] = [];
   const read = (key: string, missing = UNMEASURED) => (api instanceof Error ? missing : api.metrics[key] ?? missing);
   if (api instanceof Error) flagged.push({ at: now, kind: "source_error", excerpt: `crawler-api.mjs failed: ${api.message}`.slice(0, 299) });
@@ -224,12 +247,19 @@ export function report(api: CrawlerApiOutput | Error, mcp: Record<string, CallRe
       flagged.push({ at: now, kind: "detail", excerpt: `Query MCP ${tier} tier: ` + calls.map(c => `${c.name} ${c.ok ? "ok" : "FAILED"} ${c.ms} ms${c.note ? ` (${c.note})` : ""}`).join("; ") });
     }
   }
+  if (wpi instanceof Error) flagged.push({ at: now, kind: "source_error", excerpt: `web_profile_info 5xx read failed: ${wpi.message}`.slice(0, 299) });
+  else {
+    const last = wpi.failed ? `, the last at ${new Date(wpi.last_ms).toISOString().slice(0, 16)}Z` : "";
+    const excerpt = `${wpi.failed} of ${wpi.calls.toLocaleString("en-US")} prod web_profile_info answers in 24 h were 5xx (502 ${wpi.s502}, 503 ${wpi.s503}, other ${wpi.failed - wpi.s502 - wpi.s503})${last}. A miss goes to p183.`;
+    flagged.push({ at: now, kind: wpi.failed ? WPI_5XX : "detail", excerpt });
+  }
   const routes = read("prod_routes_failing_crawler");
   const metrics = {
     [HEADLINE]: routes === UNMEASURED || mcpFailing === UNMEASURED ? UNMEASURED : routes + mcpFailing,
     api_down_minutes_24h: read("api_down_minutes_24h"),
     health_snapshot_down_minutes_24h: read("health_snapshot_down_minutes_24h"),
     ig_few_post_stats_pct: read("ig_few_post_stats_pct", -UNMEASURED),
+    [WPI_5XX]: wpi instanceof Error ? UNMEASURED : wpi.failed,
   };
   // n: the prod routes the d2 run scored plus the MCP calls sent, and crawler-api.mjs's own counts; a read that failed counts 0.
   const counted = (key: string) => (api instanceof Error ? 0 : api.n?.[key] ?? 0);
@@ -238,6 +268,7 @@ export function report(api: CrawlerApiOutput | Error, mcp: Record<string, CallRe
     api_down_minutes_24h: counted("api_down_minutes_24h"),
     health_snapshot_down_minutes_24h: counted("health_snapshot_down_minutes_24h"),
     ig_few_post_stats_pct: counted("ig_few_post_stats_pct"),
+    [WPI_5XX]: wpi instanceof Error ? 0 : wpi.calls,
   };
   const unmeasured = Object.entries(metrics).filter(([, value]) => Math.abs(value) === UNMEASURED).map(([key]) => key);
   if (unmeasured.length) flagged.push({ at: now, kind: "unmeasured", excerpt: `Not measured this run, so the value is ${UNMEASURED} or -${UNMEASURED} and counts as a miss: ${unmeasured.join(", ")}. Fix the source error first.` });
@@ -251,6 +282,7 @@ const LIGHTS = [
   ["prod API down, 24 h", "api_down_minutes_24h", "<=", 0, " min"],
   ["a health snapshot down, 24 h", "health_snapshot_down_minutes_24h", "<=", 0, " min"],
   ["small Instagram profiles that show their stats", "ig_few_post_stats_pct", ">=", 95, "%"],
+  ["prod web_profile_info 5xx, 24 h", WPI_5XX, "<=", 0, ""],
 ] as const;
 
 /** The lights of a `report`: a number a half could not read holds UNMEASURED there and is amber "not measured" here, as is one read over 0 things. */
@@ -261,8 +293,8 @@ async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("crawler-api-mcp: OUTPUT_FILE is not set\n"); process.exit(2); }
   const asError = (reason: unknown) => (reason instanceof Error ? reason : new Error(String(reason)));
-  const [api, mcp] = await Promise.all([readCrawlerApi().catch(asError), readMcp().catch(asError)]);
-  const out = report(api, mcp, Date.now());
+  const [api, mcp, wpi] = await Promise.all([readCrawlerApi().catch(asError), readMcp().catch(asError), readWebProfileInfo().catch(asError)]);
+  const out = report(api, mcp, Date.now(), wpi);
   await writeFile(output, JSON.stringify({ lights: lights(out), ...out }, null, 2) + "\n");
   process.stdout.write(`crawler-api-mcp: ${Object.entries(out.metrics).map(([k, v]) => `${k}=${v}`).join(" ")}\n`);
 }
