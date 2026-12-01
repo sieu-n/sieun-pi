@@ -95,3 +95,11 @@ export function piJobState(file: string, jobs: readonly number[], outlives: bool
     return { state: "live", why: outlives ? `it was started to outlive job ${jobs[own]}, which is not removed, and every job above it works` : "its jobs work" };
   } finally { db.close(); }
 }
+
+/** The conversation ids of a thread file, the root's first; none when the file is missing. */
+export function piConversations(file: string): number[] {
+  if (!existsSync(file)) return [];
+  const db = new DatabaseSync(file, { readOnly: true });
+  try { return (db.prepare("SELECT id FROM conversations ORDER BY id").all() as { id: number }[]).map(row => Number(row.id)); }
+  finally { db.close(); }
+}
