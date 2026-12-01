@@ -27,6 +27,8 @@ export const CHAT_FLAG = "chat";
 export const OWNER_THREAD_FLAG = "owner-thread";
 /** The session entry that defines "this session is a chat". Children get their own session files, so it never reaches them. */
 export const CHAT_MODE_ENTRY = "chat_mode";
+/** Written by a duty job when it finds its own registry entry; the duty runner unregisters a job at the next run while the job may still spawn. */
+export const DUTY_JOB_ENTRY = "sieun-duty-job";
 /** The board tool. Its promptGuidelines carry the brief, so it is active only in a marked root. */
 export const CHAT_BOARD_TOOL = "chat_board";
 /** The only way the chat reaches the owner on a turn the owner did not start; active with the board tool. The feed reads its calls from the transcript. */
@@ -899,7 +901,7 @@ export function chatShellNote({ toolName, input, depth, marked }: GuardInput): s
  * one scan of the top file. The name is the last session_info, or for a chat the last before the chat_mode entry (a chat is named at create,
  * before its first session_start writes the entry), where the scan stops. Null when a file is missing or has no header.
  */
-export async function topSession(sessionFile: string): Promise<{ id: string; name: string; chat: boolean; at: number } | null> {
+export async function topSession(sessionFile: string): Promise<{ id: string; name: string; chat: boolean; at: number; duty?: boolean } | null> {
   let file = sessionFile;
   for (let level = 0; level < 16; level++) {
     const header = await fileHeader(file);
@@ -907,15 +909,17 @@ export async function topSession(sessionFile: string): Promise<{ id: string; nam
     if (typeof header.parentSession === "string") { file = header.parentSession; continue; }
     const lines = fileLines(file);
     let name = "";
+    let duty = false;
     try {
       for await (const line of lines) {
+        if (!duty && line.includes(`"customType":"${DUTY_JOB_ENTRY}"`)) duty = true;
         if (line.startsWith('{"type":"session_info"')) {
           try { const entry = JSON.parse(line) as { name?: unknown }; if (typeof entry.name === "string" && entry.name.trim()) name = entry.name.trim(); } catch { continue; }
         } else if (line.includes(`"customType":"${CHAT_MODE_ENTRY}"`)) {
           try { if (hasChatMarker([JSON.parse(line)])) return { id: header.id, name, chat: true, at: header.at }; } catch { continue; }
         }
       }
-      return { id: header.id, name, chat: false, at: header.at };
+      return { id: header.id, name, chat: false, at: header.at, ...(duty ? { duty } : {}) };
     } catch { return null; }
   }
   return null;

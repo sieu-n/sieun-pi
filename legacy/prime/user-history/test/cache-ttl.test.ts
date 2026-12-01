@@ -15,13 +15,14 @@ const payload = () => ({ model: "claude-opus-5-5", system: [{ type: "text", text
 const ttls = (body: unknown): unknown[] => JSON.stringify(body).match(/"cache_control":\{[^}]*\}/g) ?? [];
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
-type Session = { id: string; parent?: string; chat?: boolean };
+type Session = { id: string; parent?: string; chat?: boolean; duty?: boolean };
 
 /** Session files for `chain` (top first) and a job registry with `registered` keys, then one load of the extension as the last session. */
-async function requestOf(root: string, chain: Session[], registered: string[]): Promise<unknown> {
+async function requestOf(root: string, chain: Session[], registered: string[], appended: string[] = []): Promise<unknown> {
   const files = chain.map(session => join(root, `${session.id}.jsonl`));
   chain.forEach((session, at) => writeFileSync(files[at]!, [JSON.stringify({ type: "session", id: session.id, timestamp: new Date().toISOString(),
-    ...(at > 0 ? { parentSession: files[at - 1] } : {}) }), ...(session.chat ? [JSON.stringify({ type: "custom", customType: "chat_mode", data: { v: 1 } })] : [])].join("\n") + "\n"));
+    ...(at > 0 ? { parentSession: files[at - 1] } : {}) }), ...(session.chat ? [JSON.stringify({ type: "custom", customType: "chat_mode", data: { v: 1 } })] : []),
+    ...(session.duty ? [JSON.stringify({ type: "custom", customType: "sieun-duty-job", data: { v: 1 } })] : [])].join("\n") + "\n"));
   writeFileSync(join(root, "chat-jobs.json"), JSON.stringify({ jobs: Object.fromEntries(registered.map(key => [key, { chat: "AI harness", at: Date.now(), chatId: "chat-1" }])) }));
   const self = chain.at(-1)!;
   const handlers = new Map<string, Handler[]>();
@@ -30,13 +31,14 @@ async function requestOf(root: string, chain: Session[], registered: string[]): 
     if (key === "getFlag") return (flag: string) => flag === "agent-chat-data-dir" ? root : undefined;
     if (key === "getActiveTools") return () => ["ipython"];
     if (key === "registerMcpServer") return undefined;
+    if (key === "appendEntry") return (customType: string) => appended.push(customType);
     return () => undefined;
   } });
   const { default: historyExtension } = await import(`../extension/index.ts?load=${Math.random()}`);
   historyExtension(pi as never);
   const depth = chain.length - 1;
   const ctx = { model: { provider: "anthropic", id: "claude-opus-5-5" }, sessionManager: { getSessionId: () => self.id, getSessionName: () => "",
-    getHeader: () => ({ type: "session", id: self.id, ...(depth > 0 ? { rlmDepth: depth, parentSession: files.at(-2) } : {}) }), getEntries: () => [],
+    getHeader: () => ({ type: "session", id: self.id, ...(depth > 0 ? { rlmDepth: depth, parentSession: files.at(-2) } : {}) }), getEntries: () => self.duty && depth === 0 ? [{ type: "custom", customType: "sieun-duty-job", data: { v: 1 } }] : [],
     getBranch: () => [], getSessionFile: () => files.at(-1) } };
   for (const handler of handlers.get("session_start") ?? []) await handler({ type: "session_start" }, ctx);
   for (const handler of handlers.get("before_agent_start") ?? []) await handler({ type: "before_agent_start" }, ctx);
@@ -54,6 +56,8 @@ test("sessions in a duty job's tree and below a chat's job send 5 min breakpoint
   const long = Array.from({ length: 3 }, () => `"cache_control":${JSON.stringify(HOUR)}`);
   const cases: { name: string; chain: Session[]; registered: string[]; want: string[] }[] = [
     { name: "wiki dream writer under a duty job", chain: [{ id: "duty-1" }, { id: "writer-1" }], registered: ["duty-1"], want: short },
+    { name: "writer under a duty job the next run unregistered", chain: [{ id: "duty-2", duty: true }, { id: "writer-2" }], registered: [], want: short },
+    { name: "duty job loaded again after the next run unregistered it", chain: [{ id: "duty-2", duty: true }], registered: [], want: short },
     { name: "subagent of a duty job's subagent", chain: [{ id: "duty-1" }, { id: "sub-1" }, { id: "sub-2" }], registered: ["duty-1"], want: short },
     { name: "subagent of a chat's job", chain: [{ id: "chat-1", chat: true }, { id: "job-1" }, { id: "sub-1" }], registered: [], want: short },
     { name: "chat's job", chain: [{ id: "chat-1", chat: true }, { id: "job-1" }], registered: [], want: long },
@@ -61,6 +65,9 @@ test("sessions in a duty job's tree and below a chat's job send 5 min breakpoint
     { name: "root session", chain: [{ id: "root-1" }], registered: [], want: long },
   ];
   for (const item of cases) assert.deepEqual(ttls(await requestOf(root, item.chain, item.registered)), item.want, item.name);
+  const appended: string[] = [];
+  assert.deepEqual(ttls(await requestOf(root, [{ id: "duty-3" }], ["duty-3"], appended)), short, "registered duty job");
+  assert.deepEqual(appended.filter(type => type === "sieun-duty-job"), ["sieun-duty-job"], "a registered duty job marks its own file once");
 });
 
 test("shortCache is true for a duty job and its tree and for depth 2 and below under a chat", () => {

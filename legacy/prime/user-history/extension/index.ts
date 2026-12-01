@@ -5,7 +5,7 @@ import { getAgentDir } from "../src/prime-values.ts";
 import { agentLines } from "../src/chat-agents.ts";
 import { agentOpsViaService, applyAgentOps } from "../src/agent-board.ts";
 import { BRIEF_CORRECTIONS, CHAT_BRIEF, CHAT_BRIEF_ENTRY, type ChatJobOf, createdRootChat, JOB_REPLY_TOOL, jobOf, jobReplyGuideline, PERSONA_TOOL, personaGuideline, pinnedBrief, skillBody, WRITING_SKILL, writingGuideline } from "../src/chat-brief.ts";
-import { CHAT_BOARD_TOOL, CHAT_FLAG, CHAT_MODE_ENTRY, OWNER_THREAD_FLAG, chatModeAt, chatShellNote, createSessionNames, hasChatMarker, TELL_OWNER_DESCRIPTION, TELL_OWNER_PARAMETERS,
+import { CHAT_BOARD_TOOL, CHAT_FLAG, CHAT_MODE_ENTRY, DUTY_JOB_ENTRY, OWNER_THREAD_FLAG, chatModeAt, chatShellNote, createSessionNames, hasChatMarker, TELL_OWNER_DESCRIPTION, TELL_OWNER_PARAMETERS,
   askedTodos, type TellInput, type TellTurn, topSession, withChatTool, withMessageIds, withWakeNotes } from "../src/chat-guard.ts";
 import { historyMessages } from "../src/session-tail.ts";
 import { registerPrintedRoots } from "../src/chat-sources.ts";
@@ -313,7 +313,7 @@ export default function historyExtension(pi: ExtensionAPI): void {
     const depth = depthOf(header);
     if (depth === 0 && pi.getFlag(OWNER_THREAD_FLAG) === true) return;
     const top = depth > 0 && header?.parentSession ? await topSession(header.parentSession) : null;
-    const topDuty = top !== null && !top.chat && await jobs().chatOf(top.id) !== undefined;
+    const topDuty = top !== null && !top.chat && (top.duty === true || await jobs().chatOf(top.id) !== undefined);
     if (top) underChat = top.chat || topDuty || (top.name !== "" && await jobs().chatOf(top.name) !== undefined);
     const parentChat = depth === 1 && top?.chat ? top.name : null;
     const root = depth === 0 && !marked;
@@ -323,7 +323,9 @@ export default function historyExtension(pi: ExtensionAPI): void {
     const registered = byId ?? (root && name ? await jobs().chatOf(name) : undefined);
     job = jobOf({ depth, marked, parentChat, registered });
     dutyJob = job !== null && byId !== undefined;
-    fiveMinuteCache = shortCache({ depth, dutyJob, top: top === null ? null : top.chat ? "chat" : topDuty ? "duty" : "other" });
+    const dutyMarked = depth === 0 && ctx.sessionManager.getEntries().some(entry => entry.type === "custom" && entry.customType === DUTY_JOB_ENTRY);
+    if (dutyJob && !dutyMarked) pi.appendEntry(DUTY_JOB_ENTRY, { v: 1 });
+    fiveMinuteCache = shortCache({ depth, dutyJob: dutyJob || dutyMarked, top: top === null ? null : top.chat ? "chat" : topDuty ? "duty" : "other" });
     if (!job) return;
     const guideline = jobReplyGuideline(job, ctx.sessionManager.getSessionId());
     pi.registerTool({
