@@ -81,7 +81,7 @@
     <p class="meta">
       Owned by {skill.owner.kind === "owner" ? "the owner" : skill.owner.id}. Source is {sourceText(skill)}.
       {useLine()}{skill.preimported ? " Its module is pre-imported, so each call counts." : ""}
-      {#if sizeLine()}<span class:warn={isBloated(skill.size.bytes, t)}>{sizeLine()}.</span>{/if}
+      {#if sizeLine()}<span class:warn={isBloated(skill, skill.size.bytes, t)}>{sizeLine()}.</span>{/if}
     </p>
     {#each verdictsOf(skill, null).filter(v => !SHOWN_IN_ROWS.has(v.rule)) as v (v.rule + v.detail)}<p class="verdict">{v.detail}</p>{/each}
     <div class="actions">
@@ -109,7 +109,7 @@
             <dl>
               {#if copy.link !== null}<dt>Points at</dt><dd><code>{tilde(copy.link)}</code></dd>{/if}
               <dt>Drift</dt><dd class:warn={(copy.changedLines ?? 0) > 0 && isBehind(skill, copy)}>{driftText(copy, isBehind(skill, copy))}</dd>
-              {#if copy.bytes !== null && copy.link === null}<dt>Size</dt><dd class:warn={isBloated(copy.bytes, t)}>{copy.lines ?? "?"} lines, {kb(copy.bytes)}, {sizeText(copy.bytes, t)}{copy.folderBytes !== null && copy.folderBytes > copy.bytes ? `, folder ${kb(copy.folderBytes)}` : ""}</dd>{/if}
+              {#if copy.bytes !== null && copy.link === null}<dt>Size</dt><dd class:warn={isBloated(skill, copy.bytes, t)}>{copy.lines ?? "?"} lines, {kb(copy.bytes)}, {sizeText(copy.bytes, t)}{copy.folderBytes !== null && copy.folderBytes > copy.bytes ? `, folder ${kb(copy.folderBytes)}` : ""}</dd>{/if}
               <dt>Loaded by</dt>
               {#if copy.loadedBy.length}<dd>{copy.loadedBy.map(runtimeLabel).join(", ")}</dd>
               {:else if via.length}<dd>through {via.map(l => tilde(l.path)).join(", ")}</dd>

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isBehind, usefulOf, type SkillBoxState, type SkillCopy, type SkillEntry, type SkillTreeNode } from "../../../../lib/api/shared/skills.ts";
-import { driftText, folders, rowDrift } from "./model.ts";
+import { driftText, folders, isBloated, rowDrift } from "./model.ts";
 
 const copy = (over: Partial<SkillCopy>): SkillCopy => ({
   id: "m:/a", box: "m", path: "/a", realPath: "/a", role: "checkout", installId: null, link: null, exists: true, hash: "h", lines: 10,
@@ -46,4 +46,13 @@ test("a folder's problem line leaves out a copy in an old clone, as the headline
   const [home] = folders(box, [{ skill: big, copy: liveCopy }, { skill: huge, copy: oldCopy }]);
   assert.equal(home!.problems.bloated, 1);
   assert.deepEqual(home!.clutter.map(f => [f.node.path, f.problems.bloated]), [["/h/old", 0]]);
+});
+
+test("a size reads as a warning only for a skill the bloated rule flags", () => {
+  const t = { bloatBytes: 12_000, medianLines: 80, medianBytes: 7_000, nearDuplicate: 0.8, staleCheckoutDays: 7, source: "" };
+  const ours = skill({ size: { lines: 300, bytes: 13_000, ratio: 1.9 }, verdicts: [{ rule: "bloated", action: "note", detail: "", copyId: "m:/a", other: null }] });
+  const vendor = skill({ id: "upstream:claude-plugin:posthog@official/debugging-experiments", source: { kind: "upstream", package: "claude-plugin:posthog@official", url: null }, size: { lines: 400, bytes: 22_000, ratio: 3.1 } });
+  assert.equal(isBloated(ours, 13_000, t), true);
+  assert.equal(isBloated(ours, 9_000, t), false, "a short copy of a bloated skill");
+  assert.equal(isBloated(vendor, 22_000, t), false, "a package's long SKILL.md is the vendor's text");
 });

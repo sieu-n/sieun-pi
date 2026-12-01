@@ -68,7 +68,7 @@
             <span class="facts">
               <span>{s.copies.length} {s.copies.length === 1 ? "copy" : "copies"}{folder && row.copies.length > 1 ? `, ${row.copies.length} here` : ""}</span>
               <span class:warn={drift !== null}>{drift ?? "same as source"}</span>
-              {#if sizeText(s.size.bytes, t)}<span class:warn={isBloated(s.size.bytes, t)}>{sizeText(s.size.bytes, t)}</span>{/if}
+              {#if sizeText(s.size.bytes, t)}<span class:warn={isBloated(s, s.size.bytes, t)}>{sizeText(s.size.bytes, t)}</span>{/if}
             </span>
             <span class="uses">{s.use.uses ? usesText(s.use.uses) : s.use.nameUses ? "by name" : "never"}</span>
           </button>

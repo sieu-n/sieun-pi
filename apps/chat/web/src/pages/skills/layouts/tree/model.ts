@@ -184,7 +184,13 @@ export function sizeText(bytes: number | null, thresholds: SkillThresholds): str
   return `${ratio.toFixed(1)}× median`;
 }
 
-export const isBloated = (bytes: number | null, thresholds: SkillThresholds): boolean => bytes !== null && bytes > thresholds.bloatBytes;
+/**
+ * Whether a size reads in the warning color: over the bloat line, and only for a skill the `bloated` rule flags. A package's long SKILL.md
+ * is the vendor's text (c226) and one on a branch a linked worktree keeps is the owner's, so their sizes read plain. On 12-01 five package
+ * rows, such as posthog's debugging-experiments at 3.1x the median, were the last red text in the Tree view.
+ */
+export const isBloated = (skill: SkillEntry, bytes: number | null, thresholds: SkillThresholds): boolean =>
+  bytes !== null && bytes > thresholds.bloatBytes && skill.verdicts.some(v => v.rule === "bloated");
 
 export const kb = (bytes: number): string => (bytes < 1000 ? `${bytes} B` : `${(bytes / 1000).toFixed(bytes < 10_000 ? 1 : 0)} kB`);
 
