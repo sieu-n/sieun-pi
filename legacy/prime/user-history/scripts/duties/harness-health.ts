@@ -15,6 +15,7 @@ import { measureCache, otelFailure, WINDOWS, type CacheMetric } from "./cache-ra
 import { SMOKE_SESSION, smokeSkills, type SmokeEnv } from "./skill-smoke.ts";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { wikiContentDir } from "../../src/chat-wiki.ts";
+import { peerReach, readTailscaleStatus, seenAgo } from "../../src/host-reach.ts";
 
 /**
  * The Skills and harness duty's precheck (`node --import tsx scripts/duties/harness-health.ts`): outcomes, never sizes. The owner asked to "prune
@@ -388,6 +389,49 @@ export function macWikiViews(since: string): Promise<View[]> {
       : resolve(stdout.split("\n").filter(Boolean).map(row => { const [path, ts] = row.split(" "); return { path: path!, ts: ts! }; }))));
 }
 
+/** The two Mac reads of one run. */
+export interface MacReads { session: (chat: string) => Promise<Buffer>; views: (since: string) => Promise<View[]> }
+
+/**
+ * The Mac reads behind one gate: each rejects at once with `offline` when Tailscale lists the Mac offline, and with the first failure once one
+ * read failed. The remote commands end in `true`, so a failure is ssh or its timeout, and the next read would wait as long. On 2026-12-01 at
+ * 19:35Z the Mac was offline, each of about 14 reads waited out ConnectTimeout=20 in a row, and d5's precheck took 303 s, over its 300 s limit.
+ */
+export function gatedMacReads(reads: MacReads, offline: string | undefined): MacReads {
+  let closed = offline;
+  const gate = <A, R>(read: (arg: A) => Promise<R>) => async (arg: A): Promise<R> => {
+    if (closed) throw new Error(closed);
+    try { return await read(arg); } catch (error) {
+      closed ??= `not read, because an earlier Mac read this run failed: ${error instanceof Error ? error.message : String(error)}`;
+      throw error;
+    }
+  };
+  return { session: gate(reads.session), views: gate(reads.views) };
+}
+
+/** Why the Mac's reads are skipped: Tailscale lists it offline, with its last-seen time; undefined when it reads online or the state does not read. */
+export async function macOffline(now: number): Promise<string | undefined> {
+  const config = await new Promise<string>(resolve => execFile("ssh", ["-G", MAC], (error, stdout) => resolve(error ? "" : stdout)));
+  const address = /^hostname (\S+)$/m.exec(config)?.[1];
+  const status = address ? await readTailscaleStatus().catch(() => null) : null;
+  if (!address || !status) return undefined;
+  const reach = peerReach(status, address);
+  return reach.online ? undefined : `the Mac (${address}) is offline on Tailscale, last seen ${reach.lastSeen ?? "at an unknown time"} (${seenAgo(now, reach.lastSeen)}), so no ssh was tried`;
+}
+
+/**
+ * The no-data items for the Mac reads that failed or were skipped: one for the view events (`views: ` errors) and one for all chat reads, so a
+ * Mac that is away gives two items, not one a chat.
+ */
+export function macNoData(errors: readonly string[]): FlaggedSlice[] {
+  const view = errors.find(error => error.startsWith("views: "));
+  const chats = errors.filter(error => !error.startsWith("views: "));
+  return [
+    ...view ? [{ kind: "unread_14d_mac", excerpt: `no data: the Mac's skill view events could not be read, so its read-skill.mjs reads are left out: ${view}`.slice(0, EXCERPT_MAX) }] : [],
+    ...chats.length ? [{ kind: "repeat_corrections_mac", excerpt: `no data: ${chats.length} Mac chat ${chats.length === 1 ? "read" : "reads"} failed or ${chats.length === 1 ? "was" : "were"} skipped, so their repeats are left out: ${chats[0]}`.slice(0, EXCERPT_MAX) }] : [],
+  ];
+}
+
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("harness-health: OUTPUT_FILE is not set\n"); process.exit(2); }
@@ -404,16 +448,15 @@ async function main(): Promise<void> {
   const python = join(process.env.PRIME_AGENT_KERNEL_VENV || join(homedir(), ".prime/agent/kernel-venv"), "bin/python");
   const cache = () => measureCache(grafanaOtel(join(dataDir, "grafana-alerts.json")), cacheTargets);
   const macErrors: string[] = [];
-  const history = chatHistories(join(homedir(), ".prime/agent/sessions"), process.platform === "darwin" ? null : macSessionLines, macErrors);
-  const views = async (since: string) => [...await wikiViews(db, since), ...process.platform === "darwin" ? [] : await macWikiViews(since).catch((error: unknown) => {
+  const mac = process.platform === "darwin" ? null : gatedMacReads({ session: macSessionLines, views: macWikiViews }, await macOffline(Date.now()));
+  const history = chatHistories(join(homedir(), ".prime/agent/sessions"), mac && mac.session, macErrors);
+  const views = async (since: string) => [...await wikiViews(db, since), ...mac ? await mac.views(since).catch((error: unknown) => {
     macErrors.push(`views: ${error instanceof Error ? error.message : String(error)}`);
     return [];
-  })];
+  }) : []];
   const { skills, smoke, ...result } = await measureHarness({ roots, views, dataDir, now: Date.now(), cache,
     history, commitTime: gitCommitTime(fixRepos(AUTO_SNS)), harnessFixes: await readHarnessFixes(harnessDirs()), transcripts: since => primeTranscripts(homedir(), since), added: gitSkillAdded, smoke: { python } });
-  for (const error of macErrors) result.flagged = [...result.flagged ?? [], error.startsWith("views: ")
-    ? { kind: "unread_14d_mac", excerpt: `no data: the Mac's skill view events could not be read, so its read-skill.mjs reads are left out: ${error}`.slice(0, EXCERPT_MAX) }
-    : { kind: "repeat_corrections_mac", excerpt: `no data: the Mac read of a chat's session failed, so its repeats are left out: ${error}`.slice(0, EXCERPT_MAX) }];
+  result.flagged = [...result.flagged ?? [], ...macNoData(macErrors)];
   await writeFile(output, JSON.stringify(result, null, 2) + "\n");
   if (process.env.DETAILS_FILE) await writeFile(process.env.DETAILS_FILE, JSON.stringify({ skills: skills.map(({ description: _, ...skill }) => skill), smoke }, null, 2) + "\n");
 }
