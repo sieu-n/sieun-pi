@@ -26,6 +26,15 @@ To install a third-party skill the owner names, install that upstream package on
 
 Use the repository environment for Python and TypeScript checks. Keep source provenance and third-party notices. Do not publish this repository publicly or to npm without approval.
 
-Several sessions share this checkout and its index. Commit only your own files with `git add -- <new files>` and then `git commit -m "..." -- <your files>`. That commit also updates the shared index for those paths. When another session has uncommitted hunks in a file you changed, `git commit -- <file>` takes them too. In that case, stage only your hunks with `git apply --cached` of your trimmed `git diff -- <file>`, check `git diff --cached`, and run `git commit` with no path. If you commit through a private index built from HEAD instead, run `git add -- <your files>` on the shared index afterwards, or the shared index keeps the old entries.
+Several sessions share this checkout and its index, and prime-sync moves it to origin `main` each minute. Commit only through a private index, and leave no local commit here.
 
-`npm run develop` sets `core.hooksPath` to `scripts/git-hooks`, whose pre-commit hook refuses a commit that carries stale index entries left behind by another session's private-index commit. Its commit-msg and pre-push hooks refuse a commit that deletes more than 20 tracked files or more than 5% of the tree. A real cleanup passes with the line `Deletes: <n> files on purpose` in its message.
+1. Run `git fetch -q origin main` and pin `T=$(git rev-parse origin/main)` once.
+2. In one shell, run `export GIT_INDEX_FILE=<tmp file>` and `git read-tree $T`.
+3. Run `git apply --cached` on a patch of only your hunks, cut from `git diff HEAD -- <your files>`, and `git add -- <new files>`.
+4. Run `C=$(git commit-tree $(git write-tree) -p $T -F <message file>)` and `unset GIT_INDEX_FILE`.
+5. Check that `git diff --stat $T $C` lists only your files, then run `git push origin $C:main`.
+6. Run `git reset -q -- <your files>` to put any entry you staged in the shared index back on HEAD, and prime-sync moves the files to the new tip.
+
+When the push is refused, start again at step 1 on the new tip. Never pull, rebase, stash, amend, run `git commit` or move `main` in this checkout.
+
+`npm run develop` sets `core.hooksPath` to `scripts/git-hooks`. Its pre-push hook refuses a push whose commits delete more than 20 tracked files or more than 5% of the tree. A real cleanup passes with the line `Deletes: <n> files on purpose` in its message.

@@ -4,13 +4,10 @@ Read this before a sieun-pi commit, a :5182 chat release, a merge, a push or a p
 
 ## sieun-pi commits
 
-1. sieun-pi has one contributor, the owner, so its local checkout is ground truth.
-2. Rewriting unpushed local sieun-pi commits (rebase, amend) before a push needs no owner ask (c21).
-3. Never force-push, and never rewrite pushed history.
-4. Other jobs commit in the same sieun-pi checkout, so run `git add -- <new files>` first, then `git commit -m "..." -- <your files>`.
-5. If you commit through a private index, run `git add -- <your files>` on the shared index afterwards so it does not go stale.
-6. Never use --no-verify.
-7. A skill or `config/AGENTS.md` edit reaches the other boxes only after it is pushed to GitHub `main`, because each box's prime-sync timer moves its checkout to GitHub `main` once a minute and replays the box's unpushed commits on top.
+1. Never force-push, and never rewrite pushed history.
+2. Other sessions share the sieun-pi checkout and its index, so commit only through a private index and push the commit to `main` at once, with the steps in sieun-pi `AGENTS.md`.
+3. Never pull, rebase, stash, amend, run `git commit` or move `main` in that checkout, and never use --no-verify.
+4. A skill or `config/AGENTS.md` edit reaches the other boxes only after it is pushed to GitHub `main`, because each box's prime-sync timer moves its checkout to GitHub `main` once a minute and replays the box's unpushed commits on top.
 
 ## Releasing the :5182 chat
 
