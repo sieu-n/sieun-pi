@@ -4,7 +4,7 @@
  * Either side closing ends both, so the chat server redials and sets up its watches again.
  */
 import type { WebSocket } from "ws";
-import { boxInfo, fileGet, filePut, instructions, memoryOp, runCheck } from "./ops.ts";
+import { boxInfo, checkTags, fileGet, filePut, instructions, memoryOp, runCheck } from "./ops.ts";
 import { PiHostSocket, type Answer, type PiHostLine } from "./pi-host-socket.ts";
 import { AGENT_RELAY_PROTOCOL, DURABLE_OPS, parseFrame, type BoxInfo, type ChatHttpArgs, type FeedRow, type RelayFrame, type ServerFrame } from "./protocol.ts";
 
@@ -163,7 +163,7 @@ export class AgentLink {
         return { ok: true, data: {} };
       case "check":
         if (typeof args.command !== "string" || typeof args.timeoutMs !== "number" || args.timeoutMs <= 0) return { ok: false, error: "check needs command and a positive timeoutMs" };
-        return { ok: true, data: await runCheck(args.command, args.timeoutMs, typeof args.session === "string" && args.session ? args.session : undefined) };
+        return { ok: true, data: await runCheck(args.command, args.timeoutMs, typeof args.session === "string" && args.session ? args.session : undefined, checkTags(args.tags)) };
       case "box_info":
         return { ok: true, data: this.info };
       case "file_get":

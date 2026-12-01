@@ -331,10 +331,17 @@ export class Wakes {
  */
 export const checkOwner = (session: string): { LC_PRIME_SESSION: string } => ({ LC_PRIME_SESSION: `${session}@${hostname().split(".")[0]}` });
 
-/** Runs a check wake's command with sh in the home folder, tagged with its session; it passes on exit 0, and its output's tail comes back either way. */
-export function runCheck(command: string, timeoutMs: number, session?: string): Promise<CheckResult> {
+/** The job tags a check carries only when the job that set it is named (apps/chat wakes.ts `jobTags`), never from this process. */
+const JOB_TAGS = ["LC_PRIME_JOB", "PI_HOST_CONVERSATION"];
+
+/**
+ * Runs a check wake's command with sh in the home folder, tagged with its session and with `tags`, the job tags of a job's wake; it passes on
+ * exit 0, and its output's tail comes back either way.
+ */
+export function runCheck(command: string, timeoutMs: number, session?: string, tags: Record<string, string> = {}): Promise<CheckResult> {
   return new Promise(resolve => {
-    const env = { ...process.env, PATH: PATH_WITH_LOCAL, ...session ? checkOwner(session) : {} };
+    const own = Object.fromEntries(Object.entries(process.env).filter(([key]) => !JOB_TAGS.includes(key)));
+    const env = { ...own, PATH: PATH_WITH_LOCAL, ...session ? checkOwner(session) : {}, ...tags };
     hostExecFile("sh", ["-c", command], { cwd: homedir(), timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env }, (error, stdout, stderr) => {
       const output = `${stdout}${stderr}`.slice(-CHECK_TAIL);
       resolve({ ok: !error, output: error && !output.trim() ? error.message : output });

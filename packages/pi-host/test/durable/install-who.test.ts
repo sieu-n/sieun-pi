@@ -71,6 +71,10 @@ test("agent factory's work thread passes", () => {
   passed(install(kernel(WORK_THREAD)));
 });
 
+test("a check wake a job set, tagged by apps/chat's jobTags, refuses", () => {
+  refused(install({ LC_PRIME_SESSION: `${WORK_THREAD}@us-metal02`, LC_PRIME_JOB: `${WORK_THREAD}:487746`, PI_HOST_CONVERSATION: "487746" }));
+});
+
 test("a check wake of the work thread, tagged by apps/chat's runCheck, passes", () => {
   passed(install({ LC_PRIME_SESSION: `${WORK_THREAD}@us-metal02` }));
 });

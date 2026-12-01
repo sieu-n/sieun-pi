@@ -9,7 +9,7 @@ import { join } from "node:path";
 import {
   cacheWatch, type CheckResult, parseWake, readRunState, runCheck, runStamp, startWakes, TICK_MS, type Wake, type WakeDeps,
 } from "../../../legacy/prime/user-history/src/wakes.ts";
-import type { Host } from "./host/types.ts";
+import type { Host, TreeNode } from "./host/types.ts";
 import { writeJson } from "./store.ts";
 import type { WakeStore } from "./wakes-db.ts";
 
@@ -56,12 +56,27 @@ export async function armWake(store: WakeStore, thread: string, body: Record<str
   return { wake, path: store.where(id) };
 }
 
-/** Runs a check's command on a thread's box for `thread`, whose id tags what the command starts. */
-export type BoxCheckRun = (command: string, timeoutMs: number, thread: string) => Promise<CheckResult>;
+/** Runs a check's command on a thread's box for `thread`, whose id tags what the command starts, with the job's `tags` (`jobTags`). */
+export type BoxCheckRun = (command: string, timeoutMs: number, thread: string, tags: Record<string, string>) => Promise<CheckResult>;
+
+/**
+ * The tags a job's kernel carries (pi-host owner-tag.ts, rlm.ts), for a check wake the job `conversation` of `thread` set:
+ * LC_PRIME_JOB=<thread>:<job>/.../<conversation> from the thread's tree and PI_HOST_CONVERSATION; none for the root. So
+ * scripts/install-pi-host-box.mjs refuses a job's check as it refuses the job, and pi-host stops a unit the check started when the job ends.
+ * Without a tree the chain is the conversation alone, which still marks the job.
+ */
+export async function jobTags(tree: (() => Promise<TreeNode[]>) | undefined, thread: string, conversation: number): Promise<Record<string, string>> {
+  if (conversation === 1) return {};
+  const nodes = await (tree?.() ?? Promise.resolve([])).catch(() => [] as TreeNode[]);
+  const parents = new Map(nodes.map(node => [node.id, node.parent]));
+  const jobs: number[] = [];
+  for (let at: number | null | undefined = conversation; typeof at === "number" && at !== 1 && !jobs.includes(at); at = parents.get(at)) jobs.unshift(at);
+  return { LC_PRIME_JOB: `${thread}:${jobs.join("/")}`, PI_HOST_CONVERSATION: String(conversation) };
+}
 
 export interface ThreadWakeOptions {
   wakes: WakeStore;
-  host: Pick<Host, "submit" | "wait">;
+  host: Pick<Host, "submit" | "wait"> & Partial<Pick<Host, "tree">>;
   log: (line: string) => void;
   now?: () => number;
   everyMs?: number;
@@ -82,14 +97,15 @@ export interface ThreadWakeOptions {
 }
 
 /**
- * Runs a check on the box of the thread whose wake it is, tagged with that thread as pi-host tags a thread's kernel (rlm.ts ownerTag), so a unit
- * the check starts names its owner to the d2 orphan reaper.
+ * Runs a check on the box of the thread whose wake it is, tagged as pi-host tags the kernel that set it (rlm.ts ownerTag): the thread, and for
+ * a job's wake the job too (`jobTags`), so a unit the check starts names its owner to the d2 orphan reaper.
  */
-function boxCheck(checkOn: NonNullable<ThreadWakeOptions["checkOn"]>): NonNullable<WakeDeps["check"]> {
-  return (command, timeoutMs, session) => {
-    const { thread } = wakeTarget(session);
+function boxCheck(checkOn: NonNullable<ThreadWakeOptions["checkOn"]>, tree: ThreadWakeOptions["host"]["tree"]): NonNullable<WakeDeps["check"]> {
+  return async (command, timeoutMs, session) => {
+    const { thread, conversation } = wakeTarget(session);
+    const tags = await jobTags(tree && (() => tree(thread)), thread, conversation);
     const remote = checkOn(thread);
-    return remote ? remote(command, timeoutMs, thread) : runCheck(command, timeoutMs, thread);
+    return remote ? remote(command, timeoutMs, thread, tags) : runCheck(command, timeoutMs, thread, tags);
   };
 }
 
@@ -154,7 +170,7 @@ export function startThreadWakes(options: ThreadWakeOptions): () => void {
         watch();
       },
     },
-    check: options.check ?? boxCheck(options.checkOn ?? (() => undefined)),
+    check: options.check ?? boxCheck(options.checkOn ?? (() => undefined), host.tree?.bind(host)),
     runState: options.runState ?? (on => readRunState(on, undefined, stale)),
     stamp: options.stamp ?? runStamp,
     deliver: async (session, text, _root, _kind, setAt) => {

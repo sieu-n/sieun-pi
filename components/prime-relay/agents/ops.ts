@@ -18,13 +18,23 @@ const PATH_WITH_LOCAL = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", 
 
 export interface CheckAnswer { ok: boolean; code: number | null; output: string }
 
+/** The job tags a check carries only when apps/chat names the job that set it (apps/chat wakes.ts `jobTags`), never from this process. */
+const JOB_TAGS = ["LC_PRIME_JOB", "PI_HOST_CONVERSATION"];
+
+/** The `tags` of a `check` request: the job tags with string values, and nothing else. */
+export function checkTags(value: unknown): Record<string, string> {
+  if (typeof value !== "object" || value === null) return {};
+  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => JOB_TAGS.includes(entry[0]) && typeof entry[1] === "string"));
+}
+
 /**
- * Runs a check wake's command with sh from home, tagged LC_PRIME_SESSION=<session>@<short host> as legacy wakes.ts runCheck does, and also gives
- * its exit code (null when killed).
+ * Runs a check wake's command with sh from home, tagged LC_PRIME_SESSION=<session>@<short host> and the job `tags` as legacy wakes.ts runCheck
+ * does, and also gives its exit code (null when killed).
  */
-export function runCheck(command: string, timeoutMs: number, session?: string): Promise<CheckAnswer> {
+export function runCheck(command: string, timeoutMs: number, session?: string, tags: Record<string, string> = {}): Promise<CheckAnswer> {
   return new Promise(resolve => {
-    const env = { ...process.env, PATH: PATH_WITH_LOCAL, ...session ? { LC_PRIME_SESSION: `${session}@${hostname().split(".")[0]}` } : {} };
+    const own = Object.fromEntries(Object.entries(process.env).filter(([key]) => !JOB_TAGS.includes(key)));
+    const env = { ...own, PATH: PATH_WITH_LOCAL, ...session ? { LC_PRIME_SESSION: `${session}@${hostname().split(".")[0]}` } : {}, ...tags };
     execFile("sh", ["-c", command], { cwd: homedir(), timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env }, (error, stdout, stderr) => {
       const output = `${stdout}${stderr}`.slice(-CHECK_TAIL);
       const code = !error ? 0 : typeof error.code === "number" ? error.code : null;

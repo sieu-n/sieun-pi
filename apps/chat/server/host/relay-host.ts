@@ -665,9 +665,9 @@ export class RelayHost implements Host {
   async setJob(thread: string, conversation: number, patch: { model?: string; thinkingLevel?: string }): Promise<JobModel> {
     return ((await this.call("durable_job_set", { thread, conversation, ...patch })) as { job: JobModel }).job;
   }
-  /** Runs a wake's shell check on the box, tagged with the `session` (a thread id) whose wake it is. */
-  async check(command: string, timeoutMs: number, session?: string): Promise<BoxCheck> {
-    return (await this.call("check", { command, timeoutMs, ...session ? { session } : {} }, timeoutMs + COMMAND_TIMEOUT_MS)) as BoxCheck;
+  /** Runs a wake's shell check on the box, tagged with the `session` (a thread id) whose wake it is and the job `tags` of a job's wake. */
+  async check(command: string, timeoutMs: number, session?: string, tags: Record<string, string> = {}): Promise<BoxCheck> {
+    return (await this.call("check", { command, timeoutMs, ...session ? { session } : {}, tags }, timeoutMs + COMMAND_TIMEOUT_MS)) as BoxCheck;
   }
   async fileGet(path: string): Promise<BoxFile> {
     return (await this.call("file_get", { path })) as BoxFile;

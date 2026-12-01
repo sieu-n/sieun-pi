@@ -84,6 +84,20 @@ test("a check wake runs sh from home at its pace and wakes the conversation once
   assert.deepEqual(wakes.list(), []);
 });
 
+test("a job's check wake carries the job's tags from the thread's tree, and the root's check carries none", async t => {
+  const { wakes, sent, host, until } = rig(t);
+  const tree = async () => [{ id: 1, parent: null }, { id: 3, parent: 1 }, { id: 5, parent: 3 }].map(node => ({ ...node, ownerTask: null, name: "", depth: 0, status: "idle" as const, model: null, createdAt: null }));
+  const command = `printf '%s|%s|%s' "\${LC_PRIME_SESSION%@*}" "\${LC_PRIME_JOB-none}" "\${PI_HOST_CONVERSATION-none}"`;
+  await armWake(wakes, THREAD, { conversation: 5, on: { kind: "check", command, every: 100, at: Date.now() + 10 * MIN }, note: "" });
+  await armWake(wakes, THREAD, { conversation: 1, on: { kind: "check", command, every: 100, at: Date.now() + 10 * MIN }, note: "" });
+  const stop = startThreadWakes({ wakes, host: { ...host, tree }, log: () => {}, everyMs: 50 });
+  t.after(stop);
+  await until(2);
+  const printed = (conversation: number) => /It printed: (\S+)/.exec(sent.find(send => (send.input.conversation ?? 1) === conversation)!.input.text!)?.[1];
+  assert.equal(printed(5), `${THREAD}|${THREAD}:3/5|5`);
+  assert.equal(printed(1), `${THREAD}|none|none`);
+});
+
 test("arming a check writes its wake without running the command, which board.wake runs in the caller's kernel", async t => {
   const { dir, wakes } = rig(t);
   const ran = join(dir, "ran");

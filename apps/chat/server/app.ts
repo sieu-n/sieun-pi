@@ -507,7 +507,7 @@ export class App {
       this.boards.checkOn = thread => {
         const box = routing.boxOf(thread);
         const relay = box === config.box ? undefined : routing.relay(box);
-        return relay ? (command, timeoutMs, owner) => relay.check(command, timeoutMs, owner) : undefined;
+        return relay ? (command, timeoutMs, owner, tags) => relay.check(command, timeoutMs, owner, tags) : undefined;
       };
       for (const relay of routing.relays()) relay.onFeed = row => this.feedRow(row);
       this.boards.whenBoxUp = (box, after) => routing.relay(box)?.upAfter(after) ?? Promise.resolve();
