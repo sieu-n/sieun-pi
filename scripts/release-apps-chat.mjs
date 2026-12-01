@@ -174,7 +174,11 @@ async function archive(repo, sha, into) {
   const tar = spawn("tar", ["-x", "-C", into], { stdio: ["pipe", "inherit", "inherit"] });
   // A commit from before the hand-over holds no socket unit, and git archive fails on a path the commit lacks.
   const socket = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:deploy/linux/${SOCKET}`], { env: gitEnv }).status === 0 ? [`deploy/linux/${SOCKET}`] : [];
-  const source = spawn("git", ["-C", repo, "archive", "--format=tar", sha, "apps/chat", "config/allowed-models.ts", "packages/pi-host/src/durable/index-db.ts", "deploy/linux/sieun-pi-apps-chat.service", ...socket,
+  // server/skills-model.ts reads which skills each sw factory thread kind lists from pi-host's own two lists (skill-lists.ts), so the
+  // Skills page's "seen by" rows have one source; a commit from before the lists holds no such file.
+  const lists = "packages/pi-host/src/durable/skill-lists.ts";
+  const skillLists = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${lists}`], { env: gitEnv }).status === 0 ? [lists] : [];
+  const source = spawn("git", ["-C", repo, "archive", "--format=tar", sha, "apps/chat", "config/allowed-models.ts", "packages/pi-host/src/durable/index-db.ts", "deploy/linux/sieun-pi-apps-chat.service", ...socket, ...skillLists,
     // scripts/duties/relay-posts.ts counts room posts with pi-host's relay words, the ones its comm guard refuses.
     "packages/pi-host/src/durable/relay-line.ts",
     // It reads an owner post as asking the way the comm guard does (comm-guard.ts asks), so a progress post that answers him is no relay.

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { SkillsDb } from "../../server/skills-db.ts";
-import { listedTogether, listings } from "../../server/skills-model.ts";
+import { listedTogether, listings, swListKind } from "../../server/skills-model.ts";
+import { COMM_LISTED, listedSkills, WORK_UNLISTED } from "../../../../packages/pi-host/src/durable/skill-lists.ts";
 import type { SkillScan } from "../../web/src/lib/api/shared/skills.ts";
 
 /**
@@ -239,4 +240,32 @@ test("a skill only a linked worktree beside the clone keeps gets no bloated, mis
   ]);
   assert.deepEqual(db.check().items.map(i => [i.kind, i.kind === "deep-section" && i.name]), [["deep-section", "ours-today"]]);
   assert.equal(view.counts.bloated, 1);
+});
+
+test("the seen-by rows of sw factory threads follow pi-host's two skill lists", t => {
+  const db = open(t);
+  const names = [...new Set([...COMM_LISTED, ...WORK_UNLISTED, "why", "edit"])];
+  const imports = new Set(["edit", "goal", "agent-message"]);
+  db.ingest({
+    generatedAt: now, usageCounted: false, usage: {}, boxes: [{ box: BOX, scannedAt: now, ok: true }],
+    copies: names.map(name => {
+      const path = `${HOME}/.local/share/prime-agent/releases/1.0/skills/${name}`;
+      return copy(BOX, path, name, body(name), { source: "prime-release", root: dirname(path), runtimes: ["prime", "pi-host"], pythonImport: imports.has(name) ? name.replace("-", "_") : null });
+    }),
+  });
+  const view = db.view(IDLE);
+  for (const name of names) {
+    const sights = view.skills.find(s => s.name === name)!.sees;
+    for (const kind of ["sw-comm", "sw-work", "sw-job", "sw-subagent", "sw-duty"] as const) {
+      const sight = sights.find(s => s.kind === kind)!;
+      const listed = listedSkills([{ name }], swListKind(kind)).length === 1;
+      assert.equal(sight.how !== "hidden", listed, `${name} in ${kind}: the page says ${sight.how}, and pi-host ${listed ? "lists" : "does not list"} it`);
+    }
+    assert.notEqual(sights.find(s => s.kind === "prime-chat")!.how, "hidden", `${name}: a Prime chat lists every loaded skill`);
+  }
+  const why = (name: string, kind: string) => { const s = view.skills.find(x => x.name === name)!.sees.find(x => x.kind === kind)!; return s.how === "hidden" ? s.why : s.how; };
+  assert.match(why("skill-creator", "sw-job"), /WORK_UNLISTED/);
+  assert.match(why("goal", "sw-work"), /still pre-imported/);
+  assert.match(why("why", "sw-comm"), /COMM_LISTED/);
+  assert.equal(why("agent-message", "sw-comm"), "imported");
 });

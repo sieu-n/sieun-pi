@@ -11,6 +11,7 @@ import {
   HIDDEN_NO_FOLDER, SKILL_RUNTIMES, THREAD_KINDS, type ApplyStep, type CopyRole, type DeepSectionItem, type DriftItem, type InstallState, type SkillOwner, type SkillRuntime, type SkillSight,
   type SkillSource, type SkillThresholds, type SkillTreeNode, type SkillUse30d, type SkillVerdictRow, type ThreadKind,
 } from "../web/src/lib/api/shared/skills.ts";
+import { COMM_LISTED, listedSkills, type ListKind } from "../../../packages/pi-host/src/durable/skill-lists.ts";
 
 /** One folder, file or link the scanner saw (scripts/skills-inventory.py `copies`). */
 export type FactCopy = {
@@ -826,6 +827,11 @@ export function extraCopies(copies: readonly CopyFact[], canon: CopyFact | undef
 
 const SW_KINDS: readonly ThreadKind[] = ["sw-comm", "sw-work", "sw-job", "sw-subagent", "sw-duty"];
 const PRIME_KINDS: readonly ThreadKind[] = ["prime-chat", "prime-job", "prime-subagent", "prime-duty"];
+/**
+ * Which of pi-host's two skill lists a sw factory thread kind reads: a room or DM thread's root reads the comm list, and every other
+ * thread the work list (`prime-prompt.ts` passes `comm` for a comm root and `work` otherwise, at any depth).
+ */
+export const swListKind = (kind: ThreadKind): ListKind => (kind === "sw-comm" ? "comm" : "work");
 /** Prime drops `refine` below depth 0, while pi-host passes it at every depth (skills-load findings, agent-session.js:8900). */
 const ROOT_ONLY = new Set(["refine"]);
 
@@ -894,6 +900,16 @@ export function sees(name: string, copies: readonly CopyFact[], settings: BoxSet
       if (root.includes("/.claude/skills")) give("claude", { kind: "claude", how: "cwd", repo, copyId: id });
       if (root.includes("/.codex/skills")) give("codex", { kind: "codex", how: "cwd", repo, copyId: id });
     }
+  }
+  // pi-host lists a loaded skill in a thread's prompt only when the thread's kind lists it (`listedSkills`, the one source of both lists).
+  for (const kind of SW_KINDS) {
+    const cur = out.get(kind);
+    if (!cur || cur.how === "inlined" || cur.how === "hidden") continue;
+    const list = swListKind(kind);
+    if (listedSkills([{ name }], list).length > 0) continue;
+    out.delete(kind);
+    hidden.set(kind, (list === "comm" ? `a room or DM thread lists only ${COMM_LISTED.size} skills, and this is not one` : "work threads, jobs and duty jobs leave it off their list")
+      + ` (${list === "comm" ? "COMM_LISTED" : "WORK_UNLISTED"} in pi-host's skill-lists.ts)` + (cur.how === "imported" ? "; its Python module is still pre-imported" : ""));
   }
   return THREAD_KINDS.map(kind => out.get(kind) ?? { kind, how: "hidden", why: hidden.get(kind) ?? HIDDEN_NO_FOLDER });
 }
