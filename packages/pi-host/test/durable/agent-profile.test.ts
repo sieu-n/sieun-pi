@@ -26,6 +26,9 @@ import { primeModules, primePromptParts, primeResources } from "../../src/durabl
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
 
+/** The sw-factory skill's duties reference, which holds the owner's words behind the work role text's duty and page lines. */
+const DUTIES_REF = readFileSync(new URL("../../../../skills/sw-factory/references/duties.md", import.meta.url), "utf8");
+
 const dir = mkdtempSync(join(tmpdir(), "pi-host-agent-profile-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.HOME = join(dir, "home");
@@ -149,14 +152,16 @@ test("a work thread keeps its agent's llm-wiki pages current with its code in th
   for (const agent of ["ag_vent", "ag_agent-factory"]) {
     const text = workInstructions({ agent, comm: "c1" });
     assert.match(text, /Your agent owns its llm-wiki pages[\s\S]*update that page in the same task and stamp its last_verified[\s\S]*\(c245\)/);
-    assert.match(text, /#sw-factory-build p223: "all agents should be responsible for their llm-wiki docs"/);
+    assert.match(text, /its agents\/ folder \(#sw-factory-build p223\)\./);
   }
+  // His words for this rule moved to the skill's duties reference on 12-02 (p467); the role text keeps the rule and the post id.
+  assert.ok(DUTIES_REF.includes("all agents should be responsible for their llm-wiki docs"));
 });
 
 test("an owner ask to review or watch an area becomes a daily duty that reruns it, and every area keeps a live duty (owner, #dev-api-portal p25, p27)", () => {
   for (const agent of ["ag_vent", "ag_agent-factory"]) {
     const text = workInstructions({ agent, comm: "c1" });
-    assert.match(text, /Your agent owns its area through duties, so every area the owner gave it has at least one live duty that keeps it\./);
+    assert.match(text, /Your agent owns its area through duties, so every area the owner gave it has at least one live duty that keeps it \(#dev-api-portal p25, p27\)\./);
     assert.match(text, /When he asks you to review, check, watch or monitor an area, add a duty in that turn that reruns his ask each day[\s\S]*no `schedule`, so it runs daily \(c66\)/);
     assert.ok(text.includes(`POST http://127.0.0.1:5184/api/agents/${agent}/duties`), "the duty route names the agent's own id");
     assert.match(text, /a `name` and a few plain lines of `text`, his words with their message id first and then how he would check it/);
@@ -164,8 +169,9 @@ test("an owner ask to review or watch an area becomes a daily duty that reruns i
     assert.match(text, /Its optional `helper` is a script you write that prints `lights`, a few `red`, `amber` or `green` numbers \(the board skill's `references\/plan-and-duties\.md`\)\./);
     assert.match(text, /Each run starts one job of yours with the text and the lights, and a red light is yours until it reads green or he holds it on a For you todo \(c75\)\./);
     assert.match(text, /update the duty that already covers the area instead of adding a second one/);
-    assert.match(text, /#dev-api-portal p25: "your duty is to keep watching and monitoring this\. think of duty as copy pasting this prompt every day\." and p27: "make sure all other agents are well behaved in terms of keeping their responsibilities"/);
+    assert.ok(text.includes("The owner's words behind these duties and pages are in `~/.prime/agent/skills/sw-factory/references/duties.md`."));
   }
+  assert.match(DUTIES_REF, /#dev-api-portal p25: "your duty is to keep watching and monitoring this\. think of duty as copy pasting this prompt every day\." and p27: "make sure all other agents are well behaved in terms of keeping their responsibilities"/);
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     assert.match(commInstructions({ agent: "ag_vent", room, work: "w1" }), /An ask to review, watch or monitor an area also becomes a duty, so your hand-over asks the work thread to add or update the duty that reruns it each day \(#dev-api-portal p25\), on top of the two common duties every agent has: the check-in every 3 hours and the daily Area review \(c249\)\./);
   }
@@ -174,11 +180,12 @@ test("an owner ask to review or watch an area becomes a daily duty that reruns i
 test("every agent keeps two common duties, the 3-hourly check-in and the daily Area review, and agent factory checks all agents keep them (owner, #sw-factory-build p234, c249)", () => {
   for (const agent of ["ag_vent", "ag_agent-factory"]) {
     const text = workInstructions({ agent, comm: "c1" });
-    assert.match(text, /Every agent also has two common duties \(c249\): its check-in every 3 hours pushes the open steps and todos on its board to done, and its daily "Area review" duty reviews the whole area as the person who owns it would/);
+    assert.match(text, /Every agent also has two common duties \(c249, #sw-factory-build p234\)\. Its check-in every 3 hours pushes the open steps and todos on its board to done\. Its daily "Area review" duty reviews the whole area as the person who owns it would/);
     assert.match(text, /updates its llm-wiki pages, agent files and memory so his frustrations do not repeat\. Keep both live, and when an Area review job runs, do that review in full\./);
-    assert.match(text, /#sw-factory-build p234: "ALL THREADS SHOULD COMMONLY have 2 duties that - every 3 hour push completing tasks in the TODO board - every day checks their area of responsiblity/);
   }
-  assert.match(workInstructions({ agent: "ag_agent-factory", comm: "c1" }), /Your duty "Agents keep their duties" checks that every agent keeps both common duties and a duty for each area[\s\S]*AND AT A META LEVEL, @agent factory your duty is to make sure all agents are working like this as intended/);
+  assert.match(DUTIES_REF, /#sw-factory-build p234 \(msg mwwklmfk, c249\): "ALL THREADS SHOULD COMMONLY have 2 duties that - every 3 hour push completing tasks in the TODO board - every day checks their area of responsiblity/);
+  assert.match(workInstructions({ agent: "ag_agent-factory", comm: "c1" }), /Your duty "Agents keep their duties" checks that every agent keeps both common duties and a duty for each area the owner gave it \(c249, #sw-factory-build p234\)\. When it misses, fix the agent's duties and the sw-factory skill\./);
+  assert.ok(DUTIES_REF.includes("AND AT A META LEVEL, @agent factory your duty is to make sure all agents are working like this as intended"));
   assert.doesNotMatch(workInstructions({ agent: "ag_vent", comm: "c1" }), /Agents keep their duties/);
 });
 
@@ -264,7 +271,7 @@ test("a room post answers first, breaks into lines and keeps the agent's process
   // In the blind set of 12-01 the work thread wrote 3 of 5 edited answers to a four-part ask as label bullets with no answer line,
   // and two more edits opened "Done:" and "Pick:". The comm text held these rules and the work text did not.
   const work = workInstructions({ agent: "ag_vent", comm: "c1" });
-  assert.match(work, /In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet\. The answer line is a full sentence, never a short verdict before a colon, such as "Done:" or "Pick:"\. A bullet stops at two sentences, and a further fact goes in a nested `  - ` bullet or is left out\. No labels, such as a bullet that opens "Retries:" or a last line behind "Detail:"\. /);
+  assert.match(work, /In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet\. The answer line is a full sentence, never a short verdict before a colon, such as "Done:" or "Pick:"\. A bullet stops at two sentences, and a further fact goes in a nested `  - ` bullet or is left out\. No labels, such as a bullet that opens "Retries:" or a last line behind "Detail:"\.\n/);
   // The check of 12-01 on release-6bee71b: 2 of 3 edits still held a bullet of three or more sentences, and the work text did not say
   // where the third fact goes.
   // The work thread reads each of these rules in the words the comm thread reads.
@@ -281,9 +288,9 @@ test("after its last edit the work thread takes 👀 off and marks the For item 
   // The two calls come in a later request than the edit. In the 12-01 blind set the reply lint refused the first `edit_message` in 6 of 6
   // runs, and one low run sent the edit, `set_emoji` and `mark_message` in one request: 👀 was off and the item marked 6.3 s before the
   // answer was in (~/work/p467-prompt-slop/edit-report/blind/blind-results.md).
-  assert.match(work, /Your last edit of that post is your report\. Once `edit_message` answers `Edited`, in a later call of that same turn and never in one batch with the edit, take 👀 off his post with `set_emoji\("<room>\/<his post's \[message id\]>", "eyes", false\)` and mark it completed on the For list with `mark_message\("<room>\/<his post's \[message id\]>", true\)`, and send the comm thread no message about the edit\. /);
-  assert.match(work, /An edit that fills in a first result while your jobs still run leaves 👀 on\. /);
-  assert.match(work, /When a task fails or gets blocked, or finishes with a result the comm thread must post or act on, report to the comm thread that handed it to you, and lead the report with the answer\. /);
+  assert.match(work, /Your last edit of that post is your report\. Once `edit_message` answers `Edited`, in a later call of that same turn and never in one batch with the edit, take 👀 off his post with `set_emoji\("<room>\/<his post's \[message id\]>", "eyes", false\)`\. Then mark it completed on the For list with `mark_message\("<room>\/<his post's \[message id\]>", true\)`, and send the comm thread no message about the edit\. /);
+  assert.match(work, /\nAn edit that fills in a first result while your jobs still run leaves 👀 on\.\n/);
+  assert.match(work, /When a task fails or gets blocked, or finishes with a result the comm thread must post or act on, report to the comm thread that handed it to you\. Lead the report with the answer\.\n/);
   // pi-host's notice follows the same rule (`comm.ts` workNotice, and comm.test.ts "an edit the work thread got through ...").
   assert.match(work, /\nIf the turn a handed task started ends with no report and no edit of a post in that room, pi-host sends your last text to the comm thread that handed it\.\n/);
   assert.doesNotMatch(work, /one-line report|only that report|is not your report/);
@@ -424,7 +431,7 @@ test("a post to him says what he would see, names no metric key or job name, and
     assert.match(text, /Unslop's rule to keep real names verbatim covers a name he uses himself/);
     assert.equal(text, commInstructions({ agent: "ag_vent", room, work: "w1" }), "the role text is the same on every build, so the cached prefix holds (c41)");
   }
-  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /An edit reads like the comm thread's posts: what he would see, in his words, with no metric key or job name, and a duty or step id of your own board only after the thing it names\./);
+  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /An edit reads like the comm thread's posts: what he would see, in his words, with no metric key or job name\. A duty or step id of your own board comes only after the thing it names\./);
   assert.match(skillRefs(), /^A duty or sweep result, bad \(dm_fable-auditor p14\)/m, "the sweep post he called slop is a bad example in the skill's references");
 });
 

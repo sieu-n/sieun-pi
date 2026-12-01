@@ -41,11 +41,11 @@ test("an image the read tool returned is noted for the thread's agent, and a tex
 
 test("the work role and both comm roles ask for the look before a screenshot is posted or a UI job is reported done (c118)", () => {
   const work = workInstructions({ agent: "ag_vent", comm: "c1" });
-  assert.match(work, /Before you report a UI job done or put its screenshot in an edit or a report, open each screenshot yourself with `await attach_image\(path\)` in ipython and compare it with the reference the owner or the brief names, or else with the same kind of screen in the real app[^\n]*\(c118\)/);
+  assert.match(work, /Before you report a UI job done or put its screenshot in an edit or a report, open each screenshot yourself with `await attach_image\(path\)` in ipython\. Compare its frame, spacing, buttons and how much text it needs to explain itself with the reference he or the brief names, or else with the same kind of screen in the real app \(c118\)\./);
   assert.match(work, /A job's own look at its shot is not yours\. A screen that looks unlike its reference goes back to its job with what differs, never to him as done/);
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const comm = commInstructions({ agent: "ag_vent", room, work: "w1" });
     assert.match(comm, /\d+\. Before you post a screenshot or say what a screen looks like, open each screenshot yourself with `await attach_image\(path\)` in ipython/);
-    assert.match(comm, /goes back to the work thread with what differs, never to him as done, and no post calls a screen "like" a reference you did not open beside it\./);
+    assert.match(comm, /goes back to the work thread with what differs, never to him as done\. No post calls a screen "like" a reference you did not open beside it\./);
   }
 });

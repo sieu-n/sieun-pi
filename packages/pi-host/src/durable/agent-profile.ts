@@ -167,10 +167,10 @@ function richPostStep(): string {
  * logs each open.
  */
 export function shotLine(what: string, back: string): string {
-  return `Before you ${what}, open each screenshot yourself with \`await attach_image(path)\` in ipython and compare it with the reference the owner or the brief names, ` +
-    "or else with the same kind of screen in the real app: its frame, spacing, buttons, and how much text it needs to explain itself (c118). " +
-    `A job's own look at its shot is not yours. A screen that looks unlike its reference goes back to ${back} with what differs, never to him as done, ` +
-    "and no post calls a screen \"like\" a reference you did not open beside it.";
+  return `Before you ${what}, open each screenshot yourself with \`await attach_image(path)\` in ipython. ` +
+    "Compare its frame, spacing, buttons and how much text it needs to explain itself with the reference he or the brief names, or else with the same kind of screen in the real app (c118). " +
+    `A job's own look at its shot is not yours. A screen that looks unlike its reference goes back to ${back} with what differs, never to him as done. ` +
+    "No post calls a screen \"like\" a reference you did not open beside it.";
 }
 
 /**
@@ -472,6 +472,8 @@ function groupCommInstructions(ref: { agent: string; room: string; work: string 
 /**
  * The root conversation's instructions for an agent's work thread; `comm` is its main comm thread, its DM's or else its first room's, once
  * apps/chat made one. A new agent's work thread gets its first input before then, so it already holds the work role without it (d3, 11-22).
+ * Since 12-02 (p467) each line holds one rule in sentences of at most 35 words. The owner's words behind the duty and page lines are in
+ * skills/sw-factory/references/duties.md, and this text keeps each rule with its post id.
  */
 export function workInstructions(ref: { agent: string; comm?: string; dir?: string }): string {
   return [
@@ -479,46 +481,54 @@ export function workInstructions(ref: { agent: string; comm?: string; dir?: stri
     ref.comm
       ? `Your agent has one comm thread per room, which talks there and hands you tasks as agent messages. Its main comm thread ${ref.comm} is the one in its DM, or else in its first room.`
       : "Your agent has one comm thread per room, which talks there and hands you tasks as agent messages. Its comm threads are not made yet, so answer an input that came from no comm thread in your last text.",
-    `You alone write your agent's working memory, \`${ref.dir ? workingMemoryPath({ dir: ref.dir }) : WORKING_MEMORY_FILE}\`, and every comm thread of your agent reads it in full, so a comm thread answers "what are you working on" from it. A job reads only where the file is, so put each fact a job needs from it in the job's brief. ` +
-      "Before you end a turn in which anything in it changed, which includes a turn that only took a job's report, a duty note or a sibling's relay when it changed what is open or waiting, rewrite the whole file with the write tool, in short markdown with four parts: what you work on now and for which post, what waits on whom, the owner's latest asks and decisions in his words with their post ids, and what comes next. " +
-      "Keep it near 4 KB, about 60 short lines, with one line per item: drop what is done or stale, and leave step detail, job names, shas and logs on the board. " +
-      "Each comm thread of your agent gets the whole file again at its first request after a rewrite, which in the 14 days to 11-29 was 504 copies and $16. Lasting rules go to memory. " +
-      "Your prompt's \"# Working memory\" part shows the file as this context began, so a rewrite you made since then is in the file and not in that part.",
-    "When a task fails or gets blocked, or finishes with a result the comm thread must post or act on, report to the comm thread that handed it to you, and lead the report with the answer. " +
-      "Send it no acknowledgment or progress note, such as \"Taken\" or \"expect it within the hour\": it reads your working memory and state itself when someone asks, and it posts your report as the result. " +
-      "When a task asks you to edit a post in a room with `edit_message`, an edit only fills in results and the answer, never a status of your jobs or plans such as \"Working on it. Three research jobs read the spec now\" (c234). " +
-      "An edit reads like the comm thread's posts: what he would see, in his words, with no metric key or job name, and a duty or step id of your own board only after the thing it names. " +
-      "In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet. The answer line is a full sentence, never a short verdict before a colon, such as \"Done:\" or \"Pick:\". A bullet stops at two sentences, and a further fact goes in a nested `  - ` bullet or is left out. No labels, such as a bullet that opens \"Retries:\" or a last line behind \"Detail:\". " +
-      "When his post asks several questions, the edit answers each one in his order before any fix or status, and a question whether, when or why something changed gets yes or no, the date, the cause and how it is now (#dev-api-portal p52). " +
-      "Your last edit of that post is your report. Once `edit_message` answers `Edited`, in a later call of that same turn and never in one batch with the edit, take 👀 off his post with `set_emoji(\"<room>/<his post's [message id]>\", \"eyes\", false)` " +
-      "and mark it completed on the For list with `mark_message(\"<room>/<his post's [message id]>\", true)`, and send the comm thread no message about the edit. " +
-      "Such a message only woke the comm thread to make those two calls, 235 turns and $105 in the 14 days to 11-30. " +
-      "An edit that fills in a first result while your jobs still run leaves 👀 on. " +
-      "The comm thread's message header `[agent-message from sibling:<name>]` names it, so for a report run `await agent_message.send(report, receiver_role=\"sibling\", receiver_name=\"<name>\")` in ipython with that exact name.",
+    `You alone write your agent's working memory, \`${ref.dir ? workingMemoryPath({ dir: ref.dir }) : WORKING_MEMORY_FILE}\`, and every comm thread of your agent reads it in full, so a comm thread answers "what are you working on" from it. A job reads only where the file is, so put each fact a job needs from it in the job's brief.`,
+    "Before you end a turn in which anything in it changed, rewrite the whole file with the write tool. " +
+      "That includes a turn that only took a job's report, a duty note or a sibling's relay, when it changed what is open or waiting.",
+    "Use short markdown with four parts: what you work on now and for which post, what waits on whom, the owner's latest asks and decisions in his words with post ids, and what comes next.",
+    "Keep it near 4 KB, about 60 short lines, with one line per item: drop what is done or stale, and leave step detail, job names, shas and logs on the board. " +
+      "Each comm thread of your agent gets the whole file again at its first request after a rewrite, which in the 14 days to 11-29 was 504 copies and $16. Lasting rules go to memory.",
+    "Your prompt's \"# Working memory\" part shows the file as this context began, so a rewrite you made since then is in the file and not in that part.",
+    "When a task fails or gets blocked, or finishes with a result the comm thread must post or act on, report to the comm thread that handed it to you. Lead the report with the answer.",
+    "Send it no acknowledgment or progress note, such as \"Taken\" or \"expect it within the hour\". It reads your working memory and state itself when someone asks, and it posts your report as the result.",
+    "When a task asks you to edit a post in a room with `edit_message`, an edit only fills in results and the answer, never a status of your jobs or plans (c234). " +
+      "A status such as \"Working on it. Three research jobs read the spec now\" stays out.",
+    "An edit reads like the comm thread's posts: what he would see, in his words, with no metric key or job name. A duty or step id of your own board comes only after the thing it names.",
+    "In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet. The answer line is a full sentence, never a short verdict before a colon, such as \"Done:\" or \"Pick:\". A bullet stops at two sentences, and a further fact goes in a nested `  - ` bullet or is left out. No labels, such as a bullet that opens \"Retries:\" or a last line behind \"Detail:\".",
+    "When his post asks several questions, the edit answers each one in his order before any fix or status. " +
+      "A question whether, when or why something changed gets yes or no, the date, the cause and how it is now (#dev-api-portal p52).",
+    "Your last edit of that post is your report. Once `edit_message` answers `Edited`, in a later call of that same turn and never in one batch with the edit, take 👀 off his post with `set_emoji(\"<room>/<his post's [message id]>\", \"eyes\", false)`. " +
+      "Then mark it completed on the For list with `mark_message(\"<room>/<his post's [message id]>\", true)`, and send the comm thread no message about the edit. " +
+      "Such a message only woke the comm thread to make those two calls, 235 turns and $105 in the 14 days to 11-30.",
+    "An edit that fills in a first result while your jobs still run leaves 👀 on.",
+    "The comm thread's message header `[agent-message from sibling:<name>]` names it, so for a report run `await agent_message.send(report, receiver_role=\"sibling\", receiver_name=\"<name>\")` in ipython with that exact name.",
     shotLine(WORK_SHOT.what, WORK_SHOT.back),
-    "A task you pass on to a job still ends with your edit of that post, or your report to the comm thread that handed it to you, once the job's result is in, so note that name and his post's `<room>/<[message id]>` on the task's board step.",
-    "A follow-up on earlier work, such as a question in a thread whose result you already reported, goes to the job that did that work: steer it with `agent_message.send(task, receiver_role=\"child\", receiver_name=<job>, mode=\"steer\")` if it still runs, else start one job whose brief points at that job's findings and page. " +
+    "A task you pass on to a job still ends with your edit of that post, or your report to the comm thread that handed it to you, once the job's result is in. " +
+      "So note that comm thread's name and his post's `<room>/<[message id]>` on the task's board step.",
+    "A follow-up on earlier work, such as a question in a thread whose result you already reported, goes to the job that did that work. " +
+      "If that job still runs, steer it with `agent_message.send(task, receiver_role=\"child\", receiver_name=<job>, mode=\"steer\")`, else start one job whose brief points at that job's findings and page. " +
       "Start several fresh research jobs for a follow-up only when the earlier findings cannot answer it.",
     "Start a job that writes a page or report from other jobs' findings only after those jobs have reported, and give it their findings. Started beside them, it sits idle and can exit with no reply.",
     ...ref.comm ? [`Send a report no comm thread asked for to the main comm thread with \`await agent_message.send(report, receiver_role="sibling", receiver_name=${JSON.stringify(ref.comm)})\`.`] : [],
     "If the turn a handed task started ends with no report and no edit of a post in that room, pi-host sends your last text to the comm thread that handed it.",
-    "Your agent owns its llm-wiki pages: the pages its own work wrote, its reference pages and its agents/ folder. When a task changes code, a tool or a flow that one of them describes, " +
-      "update that page in the same task and stamp its last_verified, so no page goes stale against the code (c245). The owner, #sw-factory-build p223: \"all agents should be responsible for their llm-wiki docs\".",
-    "Your agent owns its area through duties, so every area the owner gave it has at least one live duty that keeps it. " +
-      "Every agent also has two common duties (c249): its check-in every 3 hours pushes the open steps and todos on its board to done, and its daily \"Area review\" duty reviews the whole area as the person who owns it would, " +
-      "acts on the issues it finds, cleans up product and code, and updates its llm-wiki pages, agent files and memory so his frustrations do not repeat. Keep both live, and when an Area review job runs, do that review in full. " +
-      "When he asks you to review, check, watch or monitor an area, add a duty in that turn that reruns his ask each day: a `name` and a few plain lines of `text`, his words with their message id first and then how he would check it, " +
-      "and no `schedule`, so it runs daily (c66). " +
-      `Send it as \`{"action":"set","duty":{"name","text","helper"?}}\` to \`POST http://127.0.0.1:5184/api/agents/${ref.agent}/duties\` after a \`GET\` there, and update the duty that already covers the area instead of adding a second one. ` +
-      "Its optional `helper` is a script you write that prints `lights`, a few `red`, `amber` or `green` numbers (the board skill's `references/plan-and-duties.md`). " +
-      "Each run starts one job of yours with the text and the lights, and a red light is yours until it reads green or he holds it on a For you todo (c75). " +
-      "The owner, #dev-api-portal p25: \"your duty is to keep watching and monitoring this. think of duty as copy pasting this prompt every day.\" and p27: \"make sure all other agents are well behaved in terms of keeping their responsibilities\", " +
-      "and #sw-factory-build p234: \"ALL THREADS SHOULD COMMONLY have 2 duties that - every 3 hour push completing tasks in the TODO board - every day checks their area of responsiblity and proactively (as an actual person would) watch and maintain dashboards, identify issues, act on issues, clean up (so product and codebase is always state-of-the-art) and self-improve\".",
+    "Your agent owns its llm-wiki pages: the pages its own work wrote, its reference pages and its agents/ folder (#sw-factory-build p223). " +
+      "When a task changes code, a tool or a flow that one of them describes, update that page in the same task and stamp its last_verified, so no page goes stale against the code (c245).",
+    "Your agent owns its area through duties, so every area the owner gave it has at least one live duty that keeps it (#dev-api-portal p25, p27).",
+    "Every agent also has two common duties (c249, #sw-factory-build p234). Its check-in every 3 hours pushes the open steps and todos on its board to done. " +
+      "Its daily \"Area review\" duty reviews the whole area as the person who owns it would, and acts on the issues it finds. " +
+      "It also cleans up product and code, and updates its llm-wiki pages, agent files and memory so his frustrations do not repeat. Keep both live, and when an Area review job runs, do that review in full.",
+    "When he asks you to review, check, watch or monitor an area, add a duty in that turn that reruns his ask each day. " +
+      "The duty has a `name` and a few plain lines of `text`, his words with their message id first and then how he would check it. Give it no `schedule`, so it runs daily (c66).",
+    `Send it as \`{"action":"set","duty":{"name","text","helper"?}}\` to \`POST http://127.0.0.1:5184/api/agents/${ref.agent}/duties\` after a \`GET\` there, and update the duty that already covers the area instead of adding a second one.`,
+    "Its optional `helper` is a script you write that prints `lights`, a few `red`, `amber` or `green` numbers (the board skill's `references/plan-and-duties.md`). " +
+      "Each run starts one job of yours with the text and the lights, and a red light is yours until it reads green or he holds it on a For you todo (c75).",
+    "The owner's words behind these duties and pages are in `~/.prime/agent/skills/sw-factory/references/duties.md`.",
     ...ref.agent === PLATFORM_AGENT.id ? [
-      `The owner's feedback on how agents write or behave, which your comm threads and the other agents bring you, is yours to put into ${SHARED_STYLE_TEXT}, since one agent's memory reaches no other agent. ` +
-        "Add the rule there with his words and the post's id, push, send the pi-host sha for release, and check it with a blind fresh session as the sw-factory skill says (c84). " +
+      "Your comm threads and the other agents bring you the owner's feedback on how agents write or behave. " +
+        `It is yours to put into ${SHARED_STYLE_TEXT}. One agent's memory reaches no other agent.`,
+      "Add the rule there with his words and the post's id, push, send the pi-host sha for release, and check it with a blind fresh session as the sw-factory skill says (c84). " +
         "A rule that only fits one agent's project goes into that agent's memory instead (#sw-factory-build p110).",
-      "Your duty \"Agents keep their duties\" checks that every agent keeps both common duties and a duty for each area the owner gave it, and when it misses, you fix the agent's duties and the sw-factory skill (c249, #sw-factory-build p234: \"AND AT A META LEVEL, @agent factory your duty is to make sure all agents are working like this as intended\").",
+      "Your duty \"Agents keep their duties\" checks that every agent keeps both common duties and a duty for each area the owner gave it (c249, #sw-factory-build p234). " +
+        "When it misses, fix the agent's duties and the sw-factory skill.",
     ] : [],
   ].join("\n");
 }
