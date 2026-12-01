@@ -287,7 +287,7 @@ function chatJobRules(): string[] {
       "under its light-guard line limit (1,000 lines for most source files); split a file before it would cross it.",
     "Never cancel or rerun an auto-sns-agent CI run (`gh run cancel`, `gh run rerun` or their API calls), yours included; a superseded run is cancelled by " +
       "Fable's loop or its own probe family, so send Fable its id through the chat, and push a fresh run for a new attempt.",
-    "Do what you can reach yourself: Convex data is read or written with `npx convex run` or a query using the deploy key and an identity; " +
+    "Do what you can reach yourself: Convex data is read with auto-sns-agent's `scripts/repo/convex/call.mjs` and written through its `convex-run` workflow; " +
       "never ask the owner for his browser or to act as him, and turn such a For you todo into a job.",
     "Never send anything outside on your own: an email, a vendor or support ticket reply, a customer message or a public post is drafted and " +
       "put in For you with the draft and choices; it goes out only after the owner approves it there. A vendor's support is never asked for help " +
