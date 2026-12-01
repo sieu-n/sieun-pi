@@ -220,12 +220,13 @@ function readingOf(duty: Pick<Duty, "helper">, run: DutyRun): string {
 }
 
 /** The brief of the job a duty run starts: the duty's text, this run's lights, and that the job decides what they need. */
-export function dutyBrief(input: { duty: Duty; agent: string; run: DutyRun; boardApi: string }): string {
-  const { duty, agent, run, boardApi } = input;
+export function dutyBrief(input: { duty: Duty; agent: string; run: DutyRun; boardApi: string; stalled?: { name: string; at: number } }): string {
+  const { duty, agent, run, boardApi, stalled } = input;
   const reading = readingOf(duty, run);
   return [
     `# The ${duty.name} duty of ${agent}`,
     duty.text,
+    ...stalled ? [`The run of ${kstTime(stalled.at)} KST went to the job ${stalled.name}, which got no model turn after it, so that job was ended and this job takes the duty.`] : [],
     ...reading ? [`## This run's lights (${kstTime(run.at)} KST)\n${reading}`] : [],
     "You decide what this needs: find the cause of anything wrong and fix it, or end at once when nothing needs work. A light is the helper's reading, " +
       `so check the real state. Your board is GET ${boardApi}.`,

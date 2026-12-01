@@ -848,6 +848,34 @@ export class Boards {
    * on its first turn, or pi-host reads it running or sleeping. A job pi-pool holds for an account slot sleeps and is missing from `working`,
    * and after a restart `waiting` no longer holds it.
    */
+  /**
+   * Whether any conversation of a job's thread got a model answer at or after `since`: an assistant message or a tool result in its newest
+   * entries. A read that fails counts as a call, so the run sends its lights as before.
+   */
+  private async calledSince(job: string, since: number): Promise<boolean> {
+    try {
+      for (const node of await this.host.tree(job)) {
+        const page = await this.host.entries(job, { conversation: node.id, limit: 20 });
+        if (page.entries.some(entry => entry.model?.some(m => (m.role === "assistant" || m.role === "toolResult") && (m.timestamp ?? 0) >= since))) return true;
+      }
+      return false;
+    } catch (error) {
+      this.log(`duty job ${job}: its model calls were not read, so it counts as working: ${String(error)}`);
+      return true;
+    }
+  }
+
+  /** Stops every conversation of a duty job that got no model turn, so its queued inputs and waits end with it. A failure is logged. */
+  private async endStalled(chat: string, job: string): Promise<void> {
+    try {
+      const nodes = await this.host.tree(job);
+      await Promise.all(nodes.map(node => this.host.abort(job, node.id === 1 ? undefined : node.id)));
+      this.log(`duty ${chat.slice(0, 8)}: ended ${job}, which got no model turn since the run before`);
+    } catch (error) {
+      this.log(`duty ${chat.slice(0, 8)}: ending ${job} failed: ${String(error)}`);
+    }
+  }
+
   private jobBusy(job: { id: string; name: string }, working: ReadonlySet<string>): boolean {
     const status = this.threads.thread(job.id)?.status;
     return working.has(job.name) || this.waiting.has(job.id) || status === "running" || status === "sleeping";
@@ -908,15 +936,22 @@ export class Boards {
     const lastJob = keepRuns(kept.runs[dutyId] ?? []).find(run => run.job)?.job;
     // A run resumed after a stop that came after its job's thread was made submits to that job, and the request id lands the brief once.
     const made = resume?.job;
-    const busy = lastJob && !made && this.jobBusy(lastJob, this.workingNow()) ? lastJob : undefined;
+    const held = lastJob && !made && this.jobBusy(lastJob, this.workingNow()) ? lastJob : undefined;
+    // A job that made no model call since the newest run that reached it is stuck, such as one asleep for a model seat: the run starts a
+    // fresh job and ends it. Until 12-01 each run sent its lights to such a job, and 7 of agent factory's duties queued 38 h behind jobs that
+    // waited for a Fable 5.2 seat since 11-29 (p483).
+    const reached = held && keepRuns(kept.runs[dutyId] ?? []).find(run => run.job?.id === held.id)?.at;
+    const stalled = held && reached !== undefined && !(await this.calledSince(held.id, reached)) ? { id: held.id, name: held.name, at: reached } : undefined;
+    const busy = stalled ? undefined : held;
     // A text of this run that a failed try already kept goes out again as it is.
     const again = kept.starts?.[dutyId]?.run === at ? kept.starts[dutyId] : undefined;
     const start: DutyStart = again ?? (busy
       ? { run: at, name: busy.name, brief: lightsMessage({ duty, run: record }), job: { id: busy.id, name: busy.name }, steer: true, failures: 0, retryAt: 0 }
-      : { run: at, name: dutyJobName(duty, at), brief: dutyBrief({ duty, agent: this.nameOf(chat), run: record, boardApi: this.boardApi(this.threadOf(chat)) }),
+      : { run: at, name: dutyJobName(duty, at), brief: dutyBrief({ duty, agent: this.nameOf(chat), run: record, boardApi: this.boardApi(this.threadOf(chat)), ...(stalled ? { stalled } : {}) }),
         ...(home ? { cwd: home } : {}), ...(made ? { job: made } : {}), failures: 0, retryAt: 0 });
     const job = await this.startDutyJob(chat, duty, start);
     if (job) this.named(chat, duty, record, job);
+    if (job && stalled) await this.endStalled(chat, stalled.id);
     const after = this.file(chat);
     // A newer run replaces an older run's text that no job took: the newer lights go out instead.
     if (after.starts?.[dutyId] && after.starts[dutyId].run !== at) Boards.keepStart(after, dutyId, null);

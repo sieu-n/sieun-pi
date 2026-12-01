@@ -1,6 +1,7 @@
 /**
  * A duty run on its primitives: the helper's lights are saved as the run, and the run starts one job with the duty's text and the lights,
- * whatever the lights read. A run while the duty's last job still works sends that job the lights as one message and starts no second job.
+ * whatever the lights read. A run while the duty's last job still works sends that job the lights as one message and starts no second job,
+ * and a run while that job got no model turn since the run before starts a fresh job and ends the old one.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/duty-runner.test.ts
  */
 import assert from "node:assert/strict";
@@ -27,6 +28,12 @@ const ran = (duty: string, count = 1): Promise<DutyRun[]> => until(() => Promise
 const sent = (job: string): string[] => host().threadsById.get(job)!.entries.flatMap(entry =>
   entry.kind === "agent.message" ? (entry.model ?? []).flatMap(message => message.role !== "user" ? [] : typeof message.content === "string" ? [message.content]
     : message.content.flatMap(part => part.type === "text" ? [part.text] : [])) : []);
+/** Conversations of job-stuck that were stopped. */
+const stopped: number[] = [];
+/** A model answer in a job's root conversation at `at`. */
+const answer = (job: string, at: number): void => {
+  host().append(host().threadsById.get(job)!, 1, { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "working" }], timestamp: at }] });
+};
 const jobsOf = (duty: string): string[] => [...host().threadsById.values()].filter(thread => thread.row.name.startsWith(`Duty ${duty} duty `)).map(thread => thread.row.id);
 
 const RED: Light = { label: "slowest api p90 ms", value: 1305, target: "at most 1000", color: "red" };
@@ -44,14 +51,24 @@ before(async () => {
   // d5's last job still runs a turn, an hour old.
   const busy = host().addThread({ id: "job-busy", name: "Duty d5 job", status: "running", createdAt: now - HOUR });
   busy.running.set(1, { stop: () => {} });
+  answer("job-busy", now - HOUR / 2);
+  // d8's last job has sat since its run with no model turn, as agent factory's Fable duty jobs did from 11-29 to 12-01, with a sub-job that waits too.
+  const stuck = host().addThread({ id: "job-stuck", name: "Duty d8 job", status: "running", createdAt: now - 3 * HOUR });
+  answer("job-stuck", now - 2 * HOUR);
+  stuck.running.set(1, { stop: () => stopped.push(1) });
+  const child = host().addChild(stuck, 1, "a sub-job", now - 2 * HOUR, "running");
+  stuck.running.set(child.id, { stop: () => stopped.push(child.id) });
   await s.app.boards.saveDuties(agents.vent, {
     duties: [
       duty("d1", writes({ lights: [RED, GREEN], slow: ["GET /api/threads"] })), duty("d2", writes({ lights: [GREEN] })),
       duty("d3", `echo "Error: the source did not answer" >&2; exit 3`), duty("d4"), duty("d5", writes({ lights: [RED] })),
       duty("d6", `cd ${work} && pwd > where && node -e 'require("fs").writeFileSync("node", process.execPath)' && ${writes({ lights: [] })}`),
-      duty("d7", writes({ metrics: { up: 1 } })),
+      duty("d7", writes({ metrics: { up: 1 } })), duty("d8", writes({ lights: [RED] })),
     ],
-    runs: { d5: [{ at: now - HOUR, trigger: "schedule", ms: 900, lights: [RED], job: { id: "job-busy", name: "Duty d5 job", submission: 1, reported: true } }] },
+    runs: {
+      d5: [{ at: now - HOUR, trigger: "schedule", ms: 900, lights: [RED], job: { id: "job-busy", name: "Duty d5 job", submission: 1, reported: true } }],
+      d8: [{ at: now - HOUR, trigger: "schedule", ms: 900, lights: [RED], job: { id: "job-stuck", name: "Duty d8 job", submission: 1 } }],
+    },
   } satisfies DutyFile);
 });
 after(async () => {
@@ -130,11 +147,23 @@ test("a run while the duty's last job still works sends that job the lights as o
   const messages = sent("job-busy");
   assert.equal(messages.length, 1);
   assert.match(messages[0]!, new RegExp(`^The Duty d5 run of \\d\\d:\\d\\d KST read:\\n- red   slowest api p90 ms: 1305 \\(target at most 1000\\)\\nFull output: ${record!.detail!.replace(/[.]/g, "\\.")}\\.$`));
-  // A second run sends the job its own lights too, and still starts none.
+  // A second run sends the job its own lights too, and still starts none, while the job keeps getting model turns.
+  answer("job-busy", Date.now());
   await run("d5");
   await ran("d5", 3);
   assert.equal(sent("job-busy").length, 2);
   assert.deepEqual(jobsOf("d5"), []);
+});
+
+test("a run while the duty's last job got no model turn since the run before starts a fresh job, ends the old one and says so in the brief (p483)", async () => {
+  await run("d8");
+  const [record] = await ran("d8", 2);
+  assert.equal(record!.sent, undefined);
+  assert.deepEqual(jobsOf("d8"), [record!.job!.id], "the run made its own job");
+  const [brief] = sent(record!.job!.id);
+  assert.match(brief!, /The run of \d{4}-\d\d-\d\d \d\d:\d\d KST went to the job Duty d8 job, which got no model turn after it, so that job was ended and this job takes the duty\./);
+  assert.deepEqual(sent("job-stuck"), [], "the stuck job got no lights");
+  await until(() => Promise.resolve([...stopped].sort((a, b) => a - b)), ids => ids.length === 2);
 });
 
 test("a helper runs with /bin/sh in the agent's home, with the server's node first in PATH, and keeps its state when its lights were read", async () => {
@@ -151,7 +180,7 @@ test("a helper runs with /bin/sh in the agent's home, with the server's node fir
 
 test("GET /duties lists each duty with its next run, its runs newest first, and no run going", async () => {
   const rows = (await s.get<{ duties: DutyRow[] }>(`/api/threads/${ids.vent}/duties`)).duties;
-  assert.deepEqual(rows.map(row => row.duty.id), ["d1", "d2", "d3", "d4", "d5", "d6", "d7"]);
+  assert.deepEqual(rows.map(row => row.duty.id), ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8"]);
   const d5 = rows.find(row => row.duty.id === "d5")!;
   assert.deepEqual(Object.keys(d5).sort(), ["duty", "nextAt", "running", "runs"]);
   assert.equal(d5.runs.length, 3);

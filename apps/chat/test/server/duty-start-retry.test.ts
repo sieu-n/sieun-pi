@@ -127,6 +127,8 @@ test("the lights a run sends its working job go out on retry, as one message to 
     const host = s.host as FixtureHost;
     const busy = host.addThread({ id: "job-busy", name: "Retry duty job", status: "running", createdAt: now - HOUR });
     busy.running.set(1, { stop: () => {} });
+    // It got a model turn after its run, so it reads as working, not stuck (boards.ts `calledSince`).
+    host.append(busy, 1, { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "working" }], timestamp: now - HOUR / 2 }] });
     // The run reads whether the job works from the server's thread list, which holds a thread the host made once it is read again.
     await s.app.threads.refresh();
     await s.app.boards.saveDuties(agents.vent, { duties: [duty(now)], runs: { d1: [{ at: now - HOUR, trigger: "schedule", ms: 5, lights: [], job: { id: "job-busy", name: "Retry duty job", submission: 1, reported: true } }] } } satisfies DutyFile);
