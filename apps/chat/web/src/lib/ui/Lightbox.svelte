@@ -23,11 +23,21 @@
       },
     };
   }
+
+  /** A one-finger swipe down closes it, as a phone's photo viewer does; a diagram's own scroll keeps its swipes. */
+  let swipeFrom: number | null = null;
+  function touchStart(e: TouchEvent) {
+    swipeFrom = e.touches.length === 1 && !(e.target as Element).closest(".svg-frame") ? e.touches[0]!.clientY : null;
+  }
+  function touchEnd(e: TouchEvent) {
+    if (swipeFrom !== null && e.changedTouches[0]!.clientY - swipeFrom > 80) onclose();
+    swipeFrom = null;
+  }
 </script>
 
 {#if src}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions: Esc closes it through cancel, and the Close button is the keyboard path. -->
-  <dialog use:portal use:modal class="lightbox" aria-label={alt || "Image"} onclick={onclose} oncancel={(e) => (e.preventDefault(), onclose())} onclose={(e) => e.currentTarget.isConnected && onclose()}>
+  <dialog use:portal use:modal class="lightbox" aria-label={alt || "Image"} onclick={onclose} oncancel={(e) => (e.preventDefault(), onclose())} onclose={(e) => e.currentTarget.isConnected && onclose()} ontouchstart={touchStart} ontouchend={touchEnd}>
     {#if svg}
       <div class="svg-frame">{@html svg}</div>
     {:else}
@@ -89,6 +99,30 @@
     right: 16px;
     display: flex;
     gap: 8px;
+  }
+  /* On a phone the photo takes the screen's width, or its height when it is taller, and the controls are 44 px finger targets (WCAG 2.5.5)
+     clear of the notch. IconButton sets its size inline, so the size wins with !important. */
+  @media (pointer: coarse) {
+    .lightbox {
+      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+      padding: 0;
+    }
+    img {
+      width: 100%;
+      height: auto;
+      object-fit: contain;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    .bar {
+      top: max(8px, env(safe-area-inset-top));
+      right: max(8px, env(safe-area-inset-right));
+    }
+    .bar :global(.icon-btn) {
+      width: 44px !important;
+      height: 44px !important;
+      border-radius: 50%;
+    }
   }
   @keyframes fade {
     from {

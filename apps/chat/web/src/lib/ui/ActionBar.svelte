@@ -40,6 +40,14 @@
     opacity: 1;
     pointer-events: auto;
   }
+  /* A tap on a phone leaves the tapped control and its host in :hover until the next tap. A tap on a photo, link or button of the host asks
+     for that control, not for the host's actions, so on a touch screen only a tap on the host itself shows the bar. */
+  @media (hover: none) {
+    :global([data-action-host]:has(:is(a, button, [role="button"]):not([data-action-bar] *):hover):not(:focus-visible, :has(:focus-visible))) .bar:not(.open) {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
   .bar.inside {
     top: 2px;
   }
