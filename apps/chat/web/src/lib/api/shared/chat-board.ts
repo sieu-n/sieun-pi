@@ -1097,7 +1097,7 @@ export const leaveAsk = (todo: Pick<OwnerTodo, "text" | "choices">): boolean =>
     (LEAVE_MOVE.test(sentence) || THREAD_GO.test(sentence)));
 export const LEAVE_ASK_FLAG = `This todo asks the owner for leave on a non-production move. ${GO_WAIT_FIX} Do it, remove the todo with todo_remove, and tell the owner what shipped in a chat message.`;
 /*
- * A prod release of the product (c269, owner 2026-11-29: "The 10-22 rule: nothing reaches prod until I say go"). A text names one by its
+ * A prod release of the product (c269, owner 2026-11-30: "The 10-22 rule: nothing reaches prod until I say go"). A text names one by its
  * action, not by the word prod: it opens with "promote 114", "promote staging" or the like, runs `pnpm release --promote-only` or
  * promote.yml, or moves something to prod, to production, into the real app or the live site, or to auto-sns-agent's main. "Fix: prod reads
  * fell to 17/s; land the root fix" names prod as the place of a problem and is none. Two kinds of text move something to prod and are none:

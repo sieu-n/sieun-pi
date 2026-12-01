@@ -46,7 +46,7 @@ const STOP_LINE_HOLDS = /\b(?:stays?|stayed|sits?|sat|holds?|held|caps?|capped|p
 const HELD_UNTIL = /\b(?:stays?|stayed|remains?|remained|is|are|kept|keep|keeps|held|hold|holds|left|leave)\s+(?:\w+\s+)?(?:off|paused|stopped|on\s+hold|parked|frozen|held|disabled|shut)\s+(?:until|till|pending|before)\b/iu;
 const HELD_PUSH = /\b(?:hold|holding|held)\s+(?:off\s+(?:\S+\s+){0,4}?|(?:back\s+)?(?:the|this|that|my|our)\s+(?:[\w-]+\s+)?)(?:push|promote|merge|release|deploy|ship)(?:es|s|ed|ing)?\b|\b(?:push|promote|merge|release|deploy)(?:es|s)?\s+(?:stays?|is|are)\s+(?:on\s+)?held\b|\b(?:wait|hold)\s+(?:\S+\s+){0,2}?(?:to|before\s+(?:we\s+)?)(?:push|promote|merge|ship)\b/iu;
 /**
- * A prod release of the product held for the owner's go, which c269 requires (owner 2026-11-29: "The 10-22 rule: nothing reaches prod until
+ * A prod release of the product held for the owner's go, which c269 requires (owner 2026-11-30: "The 10-22 rule: nothing reaches prod until
  * I say go"): a promote, a prod deploy or release, or a merge or push to auto-sns-agent's main, waiting on his go or ok. A staging deploy, a
  * plain push to main and a crawler, observability or demo deploy (c154, `SHIPS_WITHOUT_HIM`) are no such release, so holding them stays c72.
  */

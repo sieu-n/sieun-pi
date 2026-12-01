@@ -10,7 +10,7 @@ export const C74: PreApproval = {
   rule: "c74",
   date: "2026-10-15",
   words: "Until the proper launch, a merge or push to main in our own tooling, such as sieun-pi, needs no go and no todo.",
-  narrowedBy: "Owner rule c269 (2026-11-29): \"The 10-22 rule: nothing reaches prod until I say go\". No prod release of the product ships " +
+  narrowedBy: "Owner rule c269 (2026-11-30): \"The 10-22 rule: nothing reaches prod until I say go\". No prod release of the product ships " +
     "until he answers its For you todo with a go: a promote, a prod deploy, or a merge or push to auto-sns-agent's main. A job's work ends at " +
     "staging, and the release owner asks him before each promote (c154). Only crawler, observability dashboard and demo.virev.ai deploys ship " +
     "to prod without him, and Slack Green PRs merge once checks pass (c214).",

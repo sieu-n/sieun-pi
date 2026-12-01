@@ -8,7 +8,7 @@ import type { BoardActor, BoardOp, ChatBoard, PlanItem } from "../src/shared/typ
 
 // Owner rule c74 (2026-10-15) pre-approved every prod promote, merge or push to main until the proper launch. The case is slack green guy's p71
 // on 10-15: the board refused it to doing with no answered For you todo, so todo t21 stayed up as the only path the gate took. Owner rule c269
-// (2026-11-29) ended c74 for the product: where c74 and c154 disagreed he picked "The 10-22 rule: nothing reaches prod until I say go". Since
+// (2026-11-30) ended c74 for the product: where c74 and c154 disagreed he picked "The 10-22 rule: nothing reaches prod until I say go". Since
 // then the standing go covers no prod release of the product (`productRelease`), so a promote step needs his answered todo again.
 const T0 = "2026-10-15T00:00:00.000Z";
 const T1 = "2026-10-15T00:01:00.000Z";
@@ -49,7 +49,7 @@ test("c74: the switch holds the rule's words and date and is on", () => {
 
 test("c269: the standing go's text leads with the owner's words, pre-approves no prod release of the product and keeps c154's exceptions", () => {
   const text = preApprovalText(C74);
-  assert.ok(text.startsWith('Owner rule c269 (2026-11-29): "The 10-22 rule: nothing reaches prod until I say go". No prod release of the product ships until he answers its For you todo with a go'));
+  assert.ok(text.startsWith('Owner rule c269 (2026-11-30): "The 10-22 rule: nothing reaches prod until I say go". No prod release of the product ships until he answers its For you todo with a go'));
   assert.match(text, /a promote, a prod deploy, or a merge or push to auto-sns-agent's main/);
   assert.match(text, /the release owner asks him before each promote \(c154\)/);
   assert.match(text, /Only crawler, observability dashboard and demo\.virev\.ai deploys ship to prod without him, and Slack Green PRs merge once checks pass \(c214\)/);
