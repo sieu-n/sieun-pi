@@ -40,7 +40,7 @@ export type Sort = "relevance" | "recent";
 
 export type Messages =
   | { state: "idle" }
-  /** The server has not answered yet; `hits` are the page's own matches (local-index.ts), which the answer replaces. */
+  /** The server has not answered yet; `hits` are the page's own matches (local-index.ts), which the answer replaces (`settled`). */
   | { state: "loading"; hits: readonly Hit[] }
   | { state: "error"; message: string }
   | { state: "ready"; hits: readonly Hit[]; total: number; more: boolean; loadingMore: boolean };
@@ -54,6 +54,18 @@ export function answered(answer: Answer, before: readonly Hit[] = []): Ready {
   // A conversation that grows between two pages shifts the offsets, so a hit can come twice.
   const seen = new Set(before.map(hit => hit.id));
   return { state: "ready", hits: [...before, ...answer.hits.filter(hit => !seen.has(hit.id))], total: answer.total, more: !!answer.nextCursor, loadingMore: false };
+}
+
+/**
+ * The messages an answer shows when the page's own rows (local-index.ts) were on screen: the server's rows in its order, but the first `keep`
+ * of the page's rows stay where they are, each as the server's copy when it returned it, so the row under the owner's pointer or selection
+ * and every row above it hold still (p488). A page row past `keep` that the server did not return leaves, so the list reads as the server's
+ * page and its count.
+ */
+export function settled(answer: Answer, held: readonly Hit[], keep: number): Ready {
+  if (keep <= 0) return answered(answer);
+  const fresh = new Map(answer.hits.map(hit => [hit.id, hit]));
+  return answered(answer, held.slice(0, keep).map(hit => fresh.get(hit.id) ?? hit));
 }
 
 export type Action =

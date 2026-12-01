@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
-  import { agents, api, conversations, listedAhead, me, type SearchMissing, type SearchResult } from "$lib/api";
+  import { agents, api, conversations, listedAhead, me, type SearchMissing, type SearchResult, type Wait } from "$lib/api";
+  import { keptRoomPages } from "$lib/api/stores.svelte";
   import { hrefFor, router } from "$lib/router.svelte";
   import { openView } from "$lib/shell/viewer.svelte";
   import type { WikiPageRow } from "$lib/api";
@@ -22,14 +23,15 @@
   import HitMeta from "./HitMeta.svelte";
   import { namedChannel } from "./in-channels";
   import { missingLine, shortAge } from "./hit-view";
-  import { localHits } from "./local-index";
+  import { KeptIndex } from "./kept-index";
+  import { localHits, type LocalEntry } from "./local-index";
   import { pieces } from "./match";
   import { PAGES_ASKED } from "./search-model";
   import { recentMessages } from "./recent";
   import { recentSearches } from "./recent-searches.svelte";
   import { readResults, resultParams } from "./results-model";
   import { absorb, prompt, searchText, withOperator, withoutPrompt, type NamedOperator } from "./operators";
-  import { answered, buildGroups, messageGroupLabel, RECENT_SEARCHES, SEE_ALL, type Action, type Icon, type Messages, type Person, type RecentSearch, type Row, type Sort } from "./search-model";
+  import { answered, buildGroups, messageGroupLabel, RECENT_SEARCHES, SEE_ALL, settled, type Action, type Hit, type Icon, type Messages, type Person, type RecentSearch, type Row, type Sort } from "./search-model";
 
   type Props = { open: boolean; scope: SearchScope; query: string; onclose: () => void };
   let { open, scope, query, onclose }: Props = $props();
@@ -86,17 +88,40 @@
     if (open && scope.kind === "global") recentSearches.last = { text, filters };
   });
 
-  // The feed loads once the page is idle, so the first Cmd K already matches in the page.
+  // The feed loads once the page is idle, so the first Cmd K already matches in the page. The kept rooms' posts are read then too, so no key
+  // pays for the first read of every kept post (kept-index.ts).
   onMount(() => {
     const idle = globalThis.requestIdleCallback ?? ((run: () => void) => setTimeout(run, 1));
-    idle(() => recentMessages.refresh());
+    idle(() => {
+      recentMessages.refresh();
+      idle(() => untrack(heldMessages));
+    });
   });
 
   /** The wiki pages that match what is typed (GET /api/pages), asked beside the messages; a search with filters or in one conversation lists none. */
   let pages = $state<readonly WikiPageRow[]>([]);
   const pagesQuery = $derived(open && !hasFilters(filters) && !prompt(text)?.kind ? searchText(text) : "");
+  /**
+   * Pages that came while the selection or the pointer was on a message row, drawn once it leaves the messages or at the next key. The
+   * Pages group sits above Messages, and on 12-01 its answer, 0.5 s after the key, moved the message rows down 5 rows in a rig walk on
+   * live (~/work/p155-sweep/runs/p488-before), under a pointer that may be on its way to one of them (p488).
+   */
+  let pagesHeld = $state<readonly WikiPageRow[] | undefined>();
+  const onMessage = (): boolean => !!active?.startsWith("hit:") || !!list?.querySelector("[data-search-result][data-key^='hit:']:hover");
+  function showPages(next: readonly WikiPageRow[]) {
+    if (untrack(onMessage)) pagesHeld = next;
+    else pages = next;
+  }
+  $effect(() => {
+    void active;
+    if (pagesHeld && !untrack(onMessage)) {
+      pages = pagesHeld;
+      pagesHeld = undefined;
+    }
+  });
   $effect.pre(() => {
     const q = pagesQuery;
+    pagesHeld = undefined;
     if (!q) {
       pages = [];
       return;
@@ -105,7 +130,7 @@
     const controller = new AbortController();
     const wait = setTimeout(() => {
       api.pages({ q, limit: PAGES_ASKED }, { signal: controller.signal }).then(
-        answer => (pages = answer.pages),
+        answer => showPages(answer.pages),
         () => {
           if (!controller.signal.aborted) pages = [];
         },
@@ -149,6 +174,7 @@
   }
 
   function setText(value: string) {
+    keyAt = performance.now();
     const next = absorb(value, filters, resolveNamed);
     text = next.text;
     filters = next.filters;
@@ -160,6 +186,18 @@
     return (q || hasFilters(filters)) && !prompt(text)?.kind ? { q, ...filterQuery(filters), sort: q ? sort : ("recent" as const) } : undefined;
   });
   const requestKey = $derived(request ? JSON.stringify(request) : "");
+
+  /** Each kept post's words, read once per post, which a key matches beside the feed (kept-index.ts). */
+  const keptIndex = new KeptIndex();
+  /** The messages a key matches in the page: the feed of recent messages, then the kept rooms' and threads' posts it lacks. */
+  const heldMessages = (): LocalEntry[] => {
+    const feed = recentMessages.feed;
+    return [...feed.entries(), ...keptIndex.entries(keptRoomPages(), id => conversations.byId(id), id => feed.has(id))];
+  };
+  /** When the owner's last key changed the field, which the next search's `firstRows` counts from (p488). */
+  let keyAt: number | undefined;
+  /** Runs `then` after the frame that shows what changed now is painted: the frame's callback runs before its paint, and a task it starts after. */
+  const afterPaint = (then: () => void) => requestAnimationFrame(() => setTimeout(then, 0));
 
   let generation = 0;
   let attempt = $state(0);
@@ -173,23 +211,32 @@
       return;
     }
     const mine = ++generation;
+    const since = keyAt ?? performance.now();
+    keyAt = undefined;
     const known = answers.get(key);
     if (known) {
       show(known, false);
       return;
     }
-    // The page's own matches show at this keystroke: the hits on screen that still match, then the feed's. The server's answer replaces them.
-    const shown = untrack(() => (messages.state === "ready" || messages.state === "loading" ? messages.hits : []));
-    messages = { state: "loading", hits: localHits(shown, recentMessages.feed.entries(), { q: params.q, filters, sort: params.sort, limit: PAGE }) };
+    // The page's own matches show at this keystroke: the hits on screen that still match, then the feed's and the kept rooms' (kept-index.ts).
+    // The server's answer replaces them, but for the rows down to the selection or the pointer (`show`).
+    const held = untrack(() => localHits(messages.state === "ready" || messages.state === "loading" ? messages.hits : [], heldMessages(), { q: params.q, filters, sort: params.sort, limit: PAGE }));
+    messages = { state: "loading", hits: held };
+    // The search's timing line names when the first rows for these words were painted, which the speed duty's light reads (client.ts `Wait`).
+    const wait: Wait = {};
+    const painted = () => afterPaint(() => (wait.firstRows ??= Math.round(performance.now() - since)));
+    if (held.length) painted();
     // A newer keystroke or a close aborts this one's request, and an aborted request shows no error. The request leaves at the keystroke:
     // a wait before it added 150 ms to every answer, and the server answers a search in about 20 ms (11-19, 5 GETs of q=duty).
     const controller = new AbortController();
     const { signal } = controller;
     // One search answers for every box with the exact count: the index holds every box's rows (server/search-engine.ts).
-    api.search({ ...params, limit: PAGE, brief: true }, { signal }).then(
+    api.search({ ...params, limit: PAGE, brief: true }, { signal, wait }).then(
       result => {
         answers.set(key, result);
-        if (mine === generation) show(result, false);
+        if (mine !== generation) return;
+        show(result, false);
+        painted();
       },
       (error: unknown) => {
         if (mine !== generation || signal.aborted) return;
@@ -202,7 +249,22 @@
   function show(result: SearchResult, append: boolean) {
     cursor = result.nextCursor;
     missing = result.missing ?? [];
-    messages = answered(result, append && messages.state === "ready" ? messages.hits : []);
+    // It runs inside the request's effect for a known answer, which must not come to depend on the rows or the selection it reads.
+    messages = untrack(() => {
+      if (append && messages.state === "ready") return answered(result, messages.hits);
+      return messages.state === "loading" ? settled(result, messages.hits, heldStill(messages.hits)) : answered(result);
+    });
+  }
+
+  /**
+   * How many of the page's own rows hold still when the server's answer lands: every one down to the row the selection or the pointer is
+   * on, so the row he is about to pick does not move (search-model.ts `settled`). A pointer that has not moved since the rows changed
+   * counts by `:hover`, since only a move sets the selection.
+   */
+  function heldStill(held: readonly Hit[]): number {
+    const hovered = list?.querySelector("[data-search-result]:hover")?.getAttribute("data-key") ?? undefined;
+    const at = (key: string | undefined) => (key?.startsWith("hit:") ? held.findIndex(hit => `hit:${hit.id}` === key) : -1);
+    return Math.max(at(active), at(hovered)) + 1;
   }
 
   async function loadMore() {

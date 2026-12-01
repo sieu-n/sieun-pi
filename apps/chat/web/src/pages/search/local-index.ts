@@ -96,6 +96,10 @@ export class LocalFeed {
     return this.entries()[0]?.hit.at;
   }
 
+  has(id: string): boolean {
+    return this.byId.has(id);
+  }
+
   add(hits: readonly Hit[]): void {
     for (const hit of hits) this.byId.set(hit.id, entryOf(hit));
     this.sorted = undefined;

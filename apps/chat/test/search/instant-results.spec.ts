@@ -1,0 +1,147 @@
+import { expect, test, type Page } from "@playwright/test";
+
+/**
+ * Cmd K shows the page's own matches before the server answers, as Slack's search does (owner, #sw-factory-build p1, mw02d0du: "실제
+ * slack처럼 동작하도록 해"). His round trip to the box is 228 to 246 ms (12-01), so every row that waits for the server waits that long.
+ * The page matches the feed of recent messages and the rooms and threads it keeps (kept-index.ts); the server's rows and exact count
+ * follow, and the rows down to the one he selected hold still when they land (search-model.ts `settled`, p488).
+ */
+const mod = process.platform === "darwin" ? "Meta" : "Control";
+
+const palette = (page: Page) => page.locator("[data-search-palette]");
+const field = (page: Page) => palette(page).getByRole("combobox");
+const count = (page: Page) => palette(page).getByTestId("search-count");
+const messageRows = (page: Page) => palette(page).locator("[role=group][aria-label='Messages'] [data-search-result]");
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const uniqueWord = () => `zq${Array.from({ length: 10 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("")}`;
+
+/** A new channel with no members, so no agent answers there and no other spec writes in it. */
+async function channel(page: Page): Promise<string> {
+  const room = (await (await page.request.post("/api/rooms", { data: { kind: "channel", name: `held-${uniqueWord().slice(2, 9)}`, members: [] } })).json()) as { id: string };
+  return room.id;
+}
+
+/** Posts `texts` one after another, so each has its own time, and waits until the server's search counts `total` for `word`. */
+async function post(page: Page, room: string, word: string, texts: string[], total: number): Promise<void> {
+  for (const text of texts) {
+    await page.request.post(`/api/c/${room}/send`, { data: { text, requestId: crypto.randomUUID() } });
+    await sleep(20);
+  }
+  await expect.poll(async () => ((await (await page.request.get(`/api/search?${new URLSearchParams({ q: word, place: "channels,dms", limit: "1" })}`)).json()) as { total: number }).total).toBe(total);
+}
+
+/** Opens the room and waits for its page and the feed of recent messages that loads once the page is idle. */
+async function openRoom(page: Page, room: string): Promise<void> {
+  const feed = page.waitForResponse(response => response.url().includes("/api/search/recent") && response.ok());
+  await page.goto(`/#/c/${room}`);
+  await expect(page.getByTestId("nav-capsule")).toBeVisible();
+  await feed;
+}
+
+/**
+ * Records in the page the ms from the field's next input until a Messages row that holds `word` is in the DOM, and whether the server's
+ * answer was still pending then. It times the page's own work: a frame on a box at load 300 can take longer than the 250 ms answer.
+ */
+async function watchFirstRow(page: Page, word: string): Promise<void> {
+  await page.evaluate(needle => {
+    const box = window as unknown as { firstRowMs?: number; firstRowHeld?: boolean };
+    const palette = document.querySelector("[data-search-palette]")!;
+    const input = palette.querySelector<HTMLInputElement>("[role=combobox]")!;
+    input.addEventListener("input", () => {
+      const from = performance.now();
+      const found = () => [...palette.querySelectorAll("[role=group][aria-label='Messages'] [data-search-result]")].some(row => row.textContent?.includes(needle));
+      const watch = new MutationObserver(() => {
+        if (!found()) return;
+        box.firstRowMs = performance.now() - from;
+        box.firstRowHeld = !!palette.querySelector("[data-testid=search-pending]");
+        watch.disconnect();
+      });
+      watch.observe(palette, { childList: true, subtree: true, characterData: true });
+    }, { once: true, capture: true });
+  }, word);
+}
+
+test("a post that landed after the feed's last read shows within 50 ms of the key while the search answers 250 ms later, and its count follows", async ({ page }) => {
+  const word = uniqueWord();
+  const room = await channel(page);
+  await openRoom(page, room);
+  await page.route(/\/api\/search(\?|\/recent)/, async route => {
+    await sleep(250);
+    await route.continue();
+  });
+  await post(page, room, word, [`${word} landed while the search was closed`], 1);
+  await expect(page.locator("[data-message-id]").filter({ hasText: word })).toBeVisible();
+  await page.keyboard.press(`${mod}+k`);
+  await expect(field(page)).toBeFocused();
+  await watchFirstRow(page, word);
+  await field(page).fill(word);
+  const ms = await (await page.waitForFunction(() => (window as unknown as { firstRowMs?: number }).firstRowMs)).jsonValue();
+  const held = await page.evaluate(() => (window as unknown as { firstRowHeld?: boolean }).firstRowHeld);
+  expect({ ms: Math.round(ms ?? Infinity), held }).toEqual({ ms: expect.any(Number), held: true });
+  expect(ms).toBeLessThan(50);
+  await expect(count(page)).toHaveText("1 message");
+  await expect(messageRows(page)).toHaveCount(1);
+});
+
+test("Enter on the page's own row opens the post before the server answers", async ({ page }) => {
+  const word = uniqueWord();
+  const room = await channel(page);
+  await openRoom(page, room);
+  await post(page, room, word, [`${word} opens from the page`], 1);
+  const row = page.locator("[data-message-id]").filter({ hasText: word });
+  await expect(row).toBeVisible();
+  const id = await row.getAttribute("data-message-id");
+  await page.goto("/#/c/ch_general");
+  await expect(page.locator("[data-message-id]").first()).toBeVisible();
+  let release = () => {};
+  const held = new Promise<void>(resolve => (release = resolve));
+  // The feed's read at the opening waits too, so the row can only come from the room's kept page.
+  await page.route(/\/api\/search(\?|\/recent)/, async route => {
+    await held;
+    await route.continue().catch(() => undefined);
+  });
+  await page.keyboard.press(`${mod}+k`);
+  await field(page).fill(word);
+  const hit = messageRows(page).filter({ hasText: word });
+  await expect(hit).toBeVisible();
+  await expect(palette(page).getByTestId("search-pending")).toBeVisible();
+  await expect(count(page)).toHaveCount(0);
+  const key = await hit.getAttribute("data-key");
+  for (let n = 0; n < 5 && (await field(page).getAttribute("aria-activedescendant")) !== (await hit.getAttribute("id")); n++) await field(page).press("ArrowDown");
+  await expect(field(page)).toHaveAttribute("aria-activedescendant", (await hit.getAttribute("id"))!);
+  expect(key).toBe(`hit:${room}/${id}`);
+  await field(page).press("Enter");
+  await expect(palette(page)).toBeHidden();
+  await expect(page).toHaveURL(new RegExp(`#/c/${room}\\?(.*&)?m=${id}(&|$)`));
+  await expect(page.locator(`[data-message-id="${id}"]`)).toBeVisible();
+  release();
+});
+
+test("the server's answer keeps the selected row of the page's own in its place, and the rows under it take the server's order", async ({ page }) => {
+  const word = uniqueWord();
+  const room = await channel(page);
+  await openRoom(page, room);
+  await post(page, room, word, ["oldest", "middle", "newest"].map(name => `${word} ${name}`), 3);
+  await expect(page.locator("[data-message-id]").filter({ hasText: `${word} newest` })).toBeVisible();
+  let release = () => {};
+  const held = new Promise<void>(resolve => (release = resolve));
+  // The server answers oldest first, the other way round from the page's own rows, which go newest first.
+  await page.route(/\/api\/search\?/, async route => {
+    await held;
+    const response = await route.fetch();
+    const body = (await response.json()) as { hits: { at: number }[] };
+    body.hits.sort((a, b) => a.at - b.at);
+    await route.fulfill({ response, json: body });
+  });
+  await page.keyboard.press(`${mod}+k`);
+  await field(page).fill(word);
+  await expect(messageRows(page)).toHaveText([/newest/, /middle/, /oldest/]);
+  const first = messageRows(page).first();
+  for (let n = 0; n < 5 && (await field(page).getAttribute("aria-activedescendant")) !== (await first.getAttribute("id")); n++) await field(page).press("ArrowDown");
+  await expect(field(page)).toHaveAttribute("aria-activedescendant", (await first.getAttribute("id"))!);
+  release();
+  await expect(count(page)).toHaveText("3 messages");
+  await expect(messageRows(page)).toHaveText([/newest/, /oldest/, /middle/]);
+  await expect(field(page)).toHaveAttribute("aria-activedescendant", (await messageRows(page).first().getAttribute("id"))!);
+});

@@ -117,6 +117,11 @@ export type Wait = {
   /** The ms an image's encode took before its upload (shrink.ts), logged beside the call as `enc`. */
   encodeMs?: number;
   /**
+   * A Cmd K search: the ms from the owner's key until the first message rows for his words were painted, the page's own or the server's,
+   * which the dialog sets after the paint (SearchDialog.svelte) and the speed duty's search light reads (p488).
+   */
+  firstRows?: number;
+  /**
    * When the call last left the page (`performance.now()`), which `send` sets. A kept answer whose read left after the live socket opened
    * missed no event of it, so the socket's hello reads it no more (kept.svelte.ts `missed`).
    */
@@ -155,7 +160,9 @@ function sendTimings(beacon = false): void {
   if (!timings.length) return;
   const samples = timings.splice(0);
   const body = JSON.stringify({
-    samples: samples.map(({ wait, ...sample }) => ({ ...sample, ...(wait?.background ? { bg: wait.background } : wait?.why ? { why: wait.why } : {}) })),
+    samples: samples.map(({ wait, ...sample }) => ({
+      ...sample, ...(wait?.background ? { bg: wait.background } : wait?.why ? { why: wait.why } : {}), ...(wait?.firstRows === undefined ? {} : { firstRows: wait.firstRows }),
+    })),
   });
   // The browser keeps 250 resource entries by default and then drops new ones, so each batch empties the buffer.
   performance.clearResourceTimings();
@@ -937,8 +944,8 @@ export const api = {
   /** `none` is Mentions only: the member wakes on an @mention or a reply in a thread it posted in. */
   setMemberWakeOn: (id: string, agent: AgentId, wakeOn: Member["wakeOn"]) => twice<Room>("PATCH", `/api/rooms/${enc(id)}/members/${enc(agent)}`, { wakeOn }),
 
-  search: (params: SearchQuery, options: { signal?: AbortSignal } = {}) =>
-    call<SearchResult>("GET", `/api/search${query({ ...params, brief: params.brief ? 1 : undefined })}`, undefined, options.signal),
+  search: (params: SearchQuery, options: { signal?: AbortSignal; wait?: Wait } = {}) =>
+    call<SearchResult>("GET", `/api/search${query({ ...params, brief: params.brief ? 1 : undefined })}`, undefined, options.signal, options.wait),
   /** The recent messages the Cmd K search matches in the page (pages/search/recent.ts), only those after `after` when given. */
   searchRecent: (params: { after?: number } = {}) => call<SearchResult>("GET", `/api/search/recent${query(params)}`, undefined, undefined, { background: "ahead" }),
   /** Wiki pages by title and words, or with no `q` the favorites and the pages updated last (server/wiki/pages.ts). */

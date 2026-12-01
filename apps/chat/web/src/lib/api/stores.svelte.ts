@@ -830,6 +830,11 @@ class PageCache<Raw, Shown extends Paged> {
     return this.shown.get(key);
   }
 
+  /** Every page the cache keeps now, by key. */
+  pages(): IterableIterator<[string, Shown]> {
+    return this.shown.entries();
+  }
+
   has(key: string): boolean {
     return this.shown.has(key) || this.reads.has(key);
   }
@@ -989,6 +994,12 @@ export async function restorePages(): Promise<void> {
   global.start();
 }
 const repliesKey = (channel: ConversationId, root: string) => `${channel}\u0000${root}`;
+
+/** The kept pages of channels, DMs and Solo rooms and of their threads, which Cmd K matches before the server answers (pages/search/kept-index.ts). */
+export function* keptRoomPages(): Generator<{ conversation: ConversationId; items: readonly Item[]; root?: Item | null }> {
+  for (const [key, page] of timelinePages.pages()) if (threaded(key)) yield { conversation: key, items: page.items };
+  for (const [key, page] of repliesPages.pages()) yield { conversation: key.slice(0, key.indexOf("\u0000")), items: page.items, root: page.root };
+}
 
 /**
  * Starts reading a side thread on the click that opens it, so the read runs while the router, the side panel and the pane mount: a
