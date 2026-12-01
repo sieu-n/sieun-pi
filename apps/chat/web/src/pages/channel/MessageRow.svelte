@@ -9,6 +9,7 @@
   import AttachedFile from "$lib/ui/AttachedFile.svelte";
   import UploadRing from "$lib/ui/UploadRing.svelte";
   import { shownOf, uploadOf, type Upload } from "$lib/api/upload-progress.svelte";
+  import { attachedSize } from "$lib/api/attached-size.svelte";
   import Lightbox from "$lib/ui/Lightbox.svelte";
   import Menu from "$lib/ui/Menu.svelte";
   import type { MenuEntry } from "$lib/ui/menu";
@@ -388,9 +389,10 @@
         {@const sized = sizedImage(image.url, IMAGE_WIDTH.attached)}
         {@const upload = uploadOf(image.url)}
         {@const busy = upload && upload.state.kind !== "done" ? upload.state : undefined}
+        {@const box = image.width && image.height ? { width: image.width, height: image.height } : attachedSize(image.url)}
         <button type="button" class="image" class:uploading={!!busy} data-upload={upload?.state.kind} aria-label={busy?.kind === "failed" ? `Upload image ${index + 1} again` : `View image ${index + 1}`} onclick={() => (busy?.kind === "failed" && upload ? uploadAgain(upload) : (lightbox = shownOf(image.url)))}>
-          {#if image.width && image.height}
-            <img class="sized" src={BLANK_IMAGE} data-src={sized?.src ?? shownOf(image.url)} data-srcset={sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" width={image.width} height={image.height} style:--w={image.width} style:--h={image.height} />
+          {#if box}
+            <img class="sized" src={BLANK_IMAGE} data-src={sized?.src ?? shownOf(image.url)} data-srcset={sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" width={box.width} height={box.height} style:--w={box.width} style:--h={box.height} />
           {:else}
             <img class="unsized" src={BLANK_IMAGE} data-src={sized?.src ?? shownOf(image.url)} data-srcset={sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" />
           {/if}

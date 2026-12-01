@@ -24,6 +24,7 @@ import type { ConversationPrefs, PrefsPatch } from "./types.ts";
 import { pageReloading } from "./reload.ts";
 import { shrink } from "./shrink.ts";
 import { setShown, setUpload, track } from "./upload-progress.svelte.ts";
+import { measure } from "./attached-size.svelte.ts";
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -753,6 +754,11 @@ export function attach(file: Blob): Attached {
   track(preview, () => void ref().catch(() => undefined), file.size);
   // The thumb and the sent message draw the JPEG that shrink.ts makes of a HEIC photo, under the same preview key.
   if (heic(file)) void smaller.then(({ blob }) => (blob.type === "image/jpeg" ? setShown(preview, URL.createObjectURL(blob)) : undefined));
+  // The sent message's box has the photo's shape from its first frame: the picked file's size now, the uploaded copy's once shrink.ts ends.
+  if (facts.name === undefined) {
+    const picked = measure(preview, file);
+    void smaller.then(({ blob }) => (blob === file ? undefined : picked.then(() => measure(preview, blob))), () => undefined);
+  }
   void ref().catch(() => undefined);
   return { preview, file, ref, ...facts };
 }
