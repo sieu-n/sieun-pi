@@ -137,7 +137,7 @@ export function roomTools(app: ChatApp, thread: string): Extension {
       ...forMeTools(app, thread),
       ...laterTools(app, thread),
       ...readPostTools(app, thread),
-      ...searchTools(app),
+      ...searchTools(app, thread),
     ],
   });
 }

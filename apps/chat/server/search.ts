@@ -17,6 +17,7 @@ import { conversationIdOf, parseConversationId, type Threads } from "./threads.t
 import type { AgentRecord, RoomPost } from "./agent-store.ts";
 import { isAgentId, isRoomId } from "./agents.ts";
 import { reactionList, reactionsLine } from "./reactions.ts";
+import { searchReach } from "./test-reach.ts";
 import { and, eq, isIn, not, or, type BoxIndexState, type Cond, type EngineAnswer, type EntryDoc, type PostDoc, type PostHas, type SearchDoc, type SearchEngine, type SearchSplit } from "./search-engine.ts";
 
 /** The owner reads dates in KST. */
@@ -32,6 +33,8 @@ export interface SearchParams {
   has?: readonly string[];
   /** Leaves each hit's longer `text` out: the Cmd K rows show only the snippet, and the 20 hits of "kimchi" were 52.0 KB with it on 11-19. */
   brief?: boolean;
+  /** The agent thread that searches (search_messages); a walk's test agent's thread reads only its own threads and rooms (test-reach.ts). */
+  as?: string;
 }
 
 /**
@@ -312,15 +315,19 @@ export class Search {
     const testOf = new Map(tests.map(t => [`${t.thread}:${t.entry}`, t]));
     lap("pTests");
     const scope = !inChannel && inId ? parseConversationId(this.threads.conversationOf(inId)) : undefined;
-    const rooms = this.listedRooms();
+    const store = this.threads.agentRecords?.store;
+    const reach = query.as && store ? searchReach(store, query.as) : undefined;
+    const rooms = reach ?? this.listedRooms();
+    const reachRooms = reach && new Set([...reach.channels, ...reach.solos, ...reach.dms]);
+    const reached = (ids: string[]): string[] => (reachRooms ? ids.filter(id => reachRooms.has(id)) : ids);
     lap("pRooms");
     const rootChats = this.rootChats();
     const entryWhere = Search.entryPlaces(places, rootChats);
     lap("pRoots");
     const groupRows = inChannel ? [inChannel] : undefined;
-    const channels = groupRows ? groupRows.filter(row => row.kind === "channel").map(row => row.id) : rooms.channels;
-    const solos = groupRows ? groupRows.filter(row => row.kind === "solo").map(row => row.id) : rooms.solos;
-    const dms = inRoom ? [inRoom.room] : rooms.dms;
+    const channels = reached(groupRows ? groupRows.filter(row => row.kind === "channel").map(row => row.id) : rooms.channels);
+    const solos = reached(groupRows ? groupRows.filter(row => row.kind === "solo").map(row => row.id) : rooms.solos);
+    const dms = reached(inRoom ? [inRoom.room] : rooms.dms);
     // Each kind of room with the place that names it: a room whose place is asked keeps every post, any other room only `threads`' replies.
     const postsIn = (...byPlace: readonly (readonly [SearchPlace, readonly string[]])[]): Cond | undefined => {
       const pick = (named: boolean) => byPlace.flatMap(([place, ids]) => (places.has(place) === named ? ids : []));
@@ -334,7 +341,8 @@ export class Search {
     if (!inChannel && entryWhere && !has.size) {
       parts.push(and(
         eq("source", "entry"), eq("channelCopy", false), ...range, ...entryWhere,
-        ...(scope ? [eq("convs", `${scope.thread}:${scope.conversation}`)] : this.engine.hiddenFilter()),
+        ...(scope ? [eq("convs", `${scope.thread}:${scope.conversation}`)] : reach ? [] : this.engine.hiddenFilter()),
+        ...(reach ? [isIn("threads", reach.threads)] : []),
         ...anyOf(from.map(f => f.kind === "owner" ? and(eq("author", "owner"), ...(tests.length ? [not(isIn("keys", tests.map(t => `${t.thread}:${t.entry}`)))] : []))
           : f.kind === "agents" ? not(isIn("author", NOT_AGENTS))
           : or(and(eq("kind", "agent.message"), isIn("author", f.authors)), and(not(eq("kind", "agent.message")), not(isIn("author", NOT_AGENTS)), f.work)))),

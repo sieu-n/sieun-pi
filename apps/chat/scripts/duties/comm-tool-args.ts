@@ -39,7 +39,7 @@ export async function commToolArgs(): Promise<ToolArgs> {
     ...toolsOf(SendMessage),
     ...toolsOf(roomTools(app, thread)),
     ...toolsOf(commExtension({} as CommHost).extension),
-    ...forMeTools(app, thread), ...laterTools(app, thread), ...readPostTools(app, thread), ...searchTools(app), ...roomMemberTools(app, thread),
+    ...forMeTools(app, thread), ...laterTools(app, thread), ...readPostTools(app, thread), ...searchTools(app, thread), ...roomMemberTools(app, thread),
     { name: "tell_owner", parameters: ROOM_TELL_OWNER_PARAMETERS },
   ];
   const prime = await loadPiExtension((await import("../../../../legacy/prime/user-history/extension/index.ts")).default as (pi: never) => unknown, {

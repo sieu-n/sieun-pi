@@ -64,6 +64,7 @@ A change to how agents write is done only when a blind fresh session, given the 
 `references/blind-check.md` has the 7 steps, each blind script with its `--set` and what it checks, and how to read a fail.
 
 - Never steer the test agent, never tell it it is a test, and never reuse an agent that saw an earlier run, because each of those makes the run no longer blind.
+- A test agent's search finds only its own threads and test rooms, so it never sees an earlier blind run or the job that drives it (`references/blind-check.md`).
 - A test of role text or prompt steps finds a step by its text, never by its index or number.
 - A new param on an agent tool gets the same check, and a blind fresh agent must pick it unprompted (c210).
 - One passing run alone shows no change, so count how often that check failed in the stored replies before and after a text change.

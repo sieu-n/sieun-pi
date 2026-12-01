@@ -9,6 +9,7 @@ import { writeJson, type Changed } from "./store.ts";
 import { ChatRecords, type Doc } from "./chat-records.ts";
 import { AGENTS, ROOMS } from "./record-kinds.ts";
 import { JsonPostLog, PostLog, POSTS, type Posts } from "./post-log.ts";
+import { testThreads } from "./test-reach.ts";
 
 export type RoomId = string;
 
@@ -306,6 +307,7 @@ export class AgentStore {
     this.agentsVersion += 1;
     this.agentsDoc.save();
     this.onAgents(changed);
+    this.saveTestThreads();
   }
   saveRooms(): void {
     this.version += 1;
@@ -322,6 +324,24 @@ export class AgentStore {
   /** `test-sends.json`: the work-thread inputs that were a job's test send, which pi-history's search reads as the job's too. */
   saveTestSends(entries: { thread: string; entry: number; by: string; reason: string }[]): void {
     writeJson(join(this.dir, "test-sends.json"), { v: 1, entries });
+  }
+  private testThreadsText?: string;
+  private testThreadsQueued = false;
+  /**
+   * `test-threads.json` (test-reach.ts `testThreads`), which pi-history's search_history reads, written once after a burst of saves and
+   * only when it changed.
+   */
+  saveTestThreads(): void {
+    if (this.testThreadsQueued) return;
+    this.testThreadsQueued = true;
+    setImmediate(() => {
+      this.testThreadsQueued = false;
+      const file = testThreads(this);
+      const text = JSON.stringify(file);
+      if (text === this.testThreadsText) return;
+      this.testThreadsText = text;
+      writeJson(join(this.dir, "test-threads.json"), file);
+    }).unref();
   }
 
   /**
@@ -348,6 +368,7 @@ export class AgentStore {
   saveDrops(): void {
     this.agentsDoc.save();
     this.saveRooms();
+    this.saveTestThreads();
   }
 
   /** Every slug an agent has or a dropped agent had, so a new agent never gets a dropped agent's id, which reads as a test id. */

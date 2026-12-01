@@ -12,8 +12,8 @@ import { parseQuery, QueryError, type Query } from "./core/query.ts";
 import { parseRef, ReadError, type ReadAnswer } from "./core/read.ts";
 import { type Hit, mergePages, type Page, pageAsk, type PageAsk, type Ranked } from "./core/search.ts";
 import type { SearchAnswer, SearchJob, SearchReply } from "./query-worker.ts";
-import { callerRoot, chatOf, expandHome, familyRoots, type HostEntry, hostsFile, localRoots, readHosts, readSettings, readTestSends, RegistryReader, registrySource, settingsPath, type Settings,
-  sieunPiConfig } from "./core/scope.ts";
+import { callerRoot, chatOf, expandHome, familyRoots, type HostEntry, hostsFile, localRoots, readHosts, readSettings, readTestSends, readTestThreads, RegistryReader, registrySource,
+  settingsPath, type Settings, sieunPiConfig } from "./core/scope.ts";
 
 export interface BoxState { ok: boolean; error?: string; tookMs: number; newestAt?: number; backfillPct: number; bytesTotal?: number; lagP50Ms?: number; lagP99Ms?: number }
 export interface SearchResult { hits: Hit[]; total: number; nextCursor?: string; tookMs: number; boxes: Record<string, BoxState>; scope: "all" | "family" }
@@ -100,16 +100,23 @@ export async function startServer(options: ServerOptions): Promise<{ close(): Pr
     }
     return db;
   };
-  /** The roots a call may see: null for the owner or `agentScope: "all"`, else the caller's chat family (or a peer's `roots=` seeds, expanded here). */
-  const scopeOf = async (params: URLSearchParams, settings: Settings): Promise<{ roots: string[] | null; seeds: string[] | null }> => {
+  /**
+   * The roots a call may see: null for the owner or `agentScope: "all"`, else the caller's chat family (or a peer's `roots=` seeds, expanded
+   * here). A walk test agent's call sees only its own threads, and an agent's call leaves out every walk thread in `skip` (`readTestThreads`).
+   */
+  const scopeOf = async (params: URLSearchParams, settings: Settings): Promise<{ roots: string[] | null; seeds: string[] | null; skip: readonly string[] }> => {
     const caller = one(params, "caller");
     const seeds = caller ? null : one(params, "roots")?.split(",").filter(Boolean) ?? null;
-    if (!caller && !(seeds && params.get("local") === "1")) return { roots: null, seeds: null };
-    if (caller && settings.agentScope === "all") return { roots: null, seeds: null };
+    if (!caller && !(seeds && params.get("local") === "1")) return { roots: null, seeds: null, skip: [] };
+    const tests = caller ? readTestThreads(settings.testThreads) : null;
+    const own = caller ? tests!.own.get(caller) : undefined;
+    if (own) return { roots: [...own], seeds: [...own], skip: [] };
+    const skip = tests?.all ?? [];
+    if (caller && settings.agentScope === "all") return { roots: null, seeds: null, skip };
     const jobs = await registry.read();
     const roots = localRoots(index());
     const chats = seeds ?? [chatOf(callerRoot(index(), caller!, one(params, "callerPath")), jobs, root => roots.get(root) ?? null)];
-    return { roots: familyRoots(chats, jobs, roots), seeds: chats };
+    return { roots: familyRoots(chats, jobs, roots), seeds: chats, skip };
   };
 
   const boxState = (tookMs: number): BoxState => {
@@ -164,9 +171,10 @@ export async function startServer(options: ServerOptions): Promise<{ close(): Pr
   // Two workers open the index at start, the pair a first search uses, so the first search after a restart does not pay for their start.
   const warm = Promise.all([run({ op: "open", dbPath: options.dbPath }), run({ op: "open", dbPath: options.dbPath })]).catch(() => {});
 
-  const localPages = async (query: Query, ask: PageAsk, roots: string[] | null, settings: Settings): Promise<Page[]> => {
+  const localPages = async (query: Query, ask: PageAsk, roots: string[] | null, settings: Settings, skip: readonly string[]): Promise<Page[]> => {
     await warm;
-    const job = { dbPath: options.dbPath, box: settings.box, durableIndexes: settings.durableIndexes, query, ask, roots, testSends: readTestSends(settings.testSends) };
+    const job = { dbPath: options.dbPath, box: settings.box, durableIndexes: settings.durableIndexes, query, ask, roots, testSends: readTestSends(settings.testSends),
+      skip: [...skip] };
     const [hits, count] = await Promise.all([run<Extract<SearchAnswer, { op: "hits" }>>({ ...job, op: "hits" }), run<Extract<SearchAnswer, { op: "count" }>>({ ...job, op: "count" })]);
     return [{ hits: hits.prime, total: count.total }, ...hits.durable];
   };
@@ -212,10 +220,10 @@ export async function startServer(options: ServerOptions): Promise<{ close(): Pr
     const sort = params.get("sort") === "relevant" ? "relevant" : "newest";
     const limit = Math.min(LIMIT_MAX, Math.max(1, Number(params.get("limit")) || LIMIT_DEFAULT));
     const ask = pageAsk(sort, limit, one(params, "cursor"));
-    const { roots, seeds } = await scopeOf(params, settings);
+    const { roots, seeds, skip } = await scopeOf(params, settings);
     const wanted = (box: string): boolean => !query.filters.boxes.length || query.filters.boxes.includes(box);
     if (params.get("local") === "1") {
-      const pages = wanted(settings.box) ? await localPages(query, ask, roots, settings) : [];
+      const pages = wanted(settings.box) ? await localPages(query, ask, roots, settings, skip) : [];
       const tookMs = performance.now() - started;
       return { body: { ranked: pages.flatMap(page => page.hits), total: pages.reduce((sum, page) => sum + page.total, 0), box: boxState(Math.round(tookMs)) } };
     }
@@ -235,7 +243,7 @@ export async function startServer(options: ServerOptions): Promise<{ close(): Pr
       answer: askPeer<PeerPage>(peer, "search", forward).then(page => ({ page, at: performance.now() }), (error: unknown) => ({ error, at: performance.now() })) }));
     const pages: Page[] = [];
     if (wanted(settings.box)) {
-      const local = await localPages(query, ask, roots, settings);
+      const local = await localPages(query, ask, roots, settings, skip);
       pages.push(...local);
       boxes[settings.box] = boxState(Math.round(performance.now() - started));
     }

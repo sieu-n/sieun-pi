@@ -35,9 +35,12 @@ export interface SearchMessagesArgs {
   sort?: "relevance" | "recent"; limit?: number; cursor?: string; full?: boolean;
 }
 
-/** The query string of `GET /api/search` for the tool's args; list params go as comma lists. */
-export function searchQuery(args: SearchMessagesArgs): URLSearchParams {
-  const params = new URLSearchParams({ q: args.query, ...(args.full ? {} : { brief: "1" }) });
+/**
+ * The query string of `GET /api/search` for the tool's args; list params go as comma lists. `as` is the calling thread, so the chat reads a
+ * walk's test agent's search in its own threads and rooms only (apps/chat/server/test-reach.ts `searchReach`).
+ */
+export function searchQuery(args: SearchMessagesArgs, as?: string): URLSearchParams {
+  const params = new URLSearchParams({ q: args.query, ...(args.full ? {} : { brief: "1" }), ...(as ? { as } : {}) });
   const list = (value: string[] | string | undefined) => (Array.isArray(value) ? value : value ? value.split(",") : []).map(v => v.trim()).filter(Boolean);
   const from = list(args.from);
   const place = list(args.place);
@@ -95,7 +98,7 @@ const text = (value: string) => [{ type: "text" as const, text: value }];
 const strings = (description: string) => Type.Union([Type.Array(Type.String()), Type.String()], { description });
 
 /** The search_messages tool of one thread. */
-export function searchTools(app: ChatApp) {
+export function searchTools(app: ChatApp, thread: string) {
   return [defineTool({
     name: SEARCH_MESSAGES_TOOL,
     description: SEARCH_MESSAGES_DESCRIPTION,
@@ -124,7 +127,7 @@ export function searchTools(app: ChatApp) {
     replay: "safe",
     execute: async (args, _api, context) => {
       try {
-        return { output: text(searchResultText(await app.search(searchQuery(args), context.abortSignal), args)) };
+        return { output: text(searchResultText(await app.search(searchQuery(args, thread), context.abortSignal), args)) };
       } catch (error) {
         if (context.abortSignal?.aborted) throw error;
         return { output: text(`search_messages failed: ${error instanceof Error ? error.message : String(error)}`), isError: true };

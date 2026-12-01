@@ -94,10 +94,11 @@ test("the tool text says how to list every post of a room, and that query goes t
   // On 11-30 three blind jobs that wanted every post of a channel made 5, 9 and 5 searches with words such as "the", "a" and "it".
   assert.match(SEARCH_MESSAGES_DESCRIPTION, /Use in when you know the one room or job, .* With in, query "\*" lists every post of that room\./);
   assert.equal(searchQuery({ query: "*", in: "ch_1a2b" }).toString(), "q=*&brief=1&in=ch_1a2b");
+  assert.equal(searchQuery({ query: "x" }, "th_9").toString(), "q=x&brief=1&as=th_9");
 });
 
 test("the tool's args are the owner's Cmd K filters and the paging and output args", () => {
-  const [tool] = searchTools(app);
+  const [tool] = searchTools(app, "th_search");
   assert.deepEqual(Object.keys((tool!.parameters as { properties: object }).properties),
     ["query", "from", "place", "in", "after", "before", "sort", "limit", "cursor", "full"]);
 });
@@ -122,6 +123,7 @@ test("an offline box's line says in KST when the box was last seen, and a box th
 test("the tool returns the count, the hits and the next page, and the server's refusal as the call's error", async () => {
   const out = await run([{ query: "kimchi", from: "vent", place: ["threads"] }, { query: "4812", place: ["jobs", "tools"] }, { query: "x", in: "#nowhere" }]);
   assert.deepEqual(asked.map(q => [q.get("from"), q.get("place"), q.get("in")]), [["vent", "threads", null], [null, "jobs,tools", null], [null, null, "#nowhere"]]);
+  assert.deepEqual(asked.map(q => q.get("as")), ["th_search", "th_search", "th_search"], "each search names the calling thread, which a walk's test agent's search is kept to");
   assert.deepEqual(out.map(r => r.isError), [false, false, true]);
   assert.match(out[0]!.text, /^1 of 7 hits\.\n- .*reply in thread p85.*\nMore: pass cursor=1\.$/);
   assert.match(out[1]!.text, /^1 of 1 hits\.\n- .*tool output bash · vent: rows 4812/);

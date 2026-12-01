@@ -336,8 +336,12 @@ const DURABLE_KINDS: Record<string, Kind> = {
 export const durableKind = (name: string): Kind => DURABLE_KINDS[name] ?? "notice";
 const durableKinds = (kinds: readonly Kind[]): string[] => Object.entries(DURABLE_KINDS).filter(([, kind]) => kinds.includes(kind)).map(([name]) => name);
 
-/** Hits and the exact total from one pi-host durable index (packages/pi-host/src/durable/index-db.ts), opened read-only. */
-export function searchDurable(db: DatabaseSync, index: number, box: string, query: Query, ask: PageAsk, roots: string[] | null, testSends: readonly TestSend[] = []): Page {
+/**
+ * Hits and the exact total from one pi-host durable index (packages/pi-host/src/durable/index-db.ts), opened read-only. `skip` names threads
+ * to leave out, the walk test agents' threads for a real agent (scope.ts `readTestThreads`).
+ */
+export function searchDurable(db: DatabaseSync, index: number, box: string, query: Query, ask: PageAsk, roots: string[] | null, testSends: readonly TestSend[] = [],
+  skip: readonly string[] = []): Page {
   const f = query.filters;
   // A durable entry has no session id file and no error flag, so a query that needs either finds nothing there.
   if (!query.match || query.sessionIds.length || f.isError) return { hits: [], total: 0 };
@@ -366,6 +370,7 @@ export function searchDurable(db: DatabaseSync, index: number, box: string, quer
     where.values.push(...named.map(value => "%" + like(value) + "%"));
   }
   if (roots) { where.sql.push("e.thread IN (SELECT value FROM json_each(?))"); where.values.push(JSON.stringify(roots)); }
+  if (skip.length) { where.sql.push("e.thread NOT IN (SELECT value FROM json_each(?))"); where.values.push(JSON.stringify(skip)); }
   const from = "entries e LEFT JOIN threads t ON t.id = e.thread";
   const key = "(CAST(e.at AS INTEGER) * 1024 + e.rowid % 1024)";
   // The page's ids are picked first by key or score alone, and only they get their columns and snippet. With the snippet in the sorting

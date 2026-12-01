@@ -25,7 +25,7 @@ export function threadReads(chat: PrimeChat, thread: ChatThread): Extension {
     tools: [
       ...primeChatTools(chat, thread).filter(tool => tool.name === SEARCH_HISTORY_TOOL),
       ...readPostTools(chat.app, thread.id),
-      ...searchTools(chat.app),
+      ...searchTools(chat.app, thread.id),
     ],
   });
 }

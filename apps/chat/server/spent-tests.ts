@@ -52,9 +52,11 @@ export interface Drop {
 /** Reads the dropped ids into the agent store; the App calls it before anything reads a test id. */
 export function readDropped(state: Pick<Store, "cache">, store: AgentStore): void {
   const kept = state.cache<Partial<DroppedCache>>(DROPPED_CACHE, {});
-  if (kept.v !== 1) return;
-  store.droppedThreads = new Set(kept.threads ?? []);
-  store.droppedIds = new Set(kept.ids ?? []);
+  if (kept.v === 1) {
+    store.droppedThreads = new Set(kept.threads ?? []);
+    store.droppedIds = new Set(kept.ids ?? []);
+  }
+  store.saveTestThreads();
 }
 
 /** An agent's threads: its work thread, each thread aliased to it and each comm thread. */

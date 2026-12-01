@@ -20,6 +20,8 @@ export interface Settings {
   durableIndexes: string[];
   /** The chat's list of test sends (apps/chat/server/rooms.ts), owner inputs that a job typed and search reads as the job's. */
   testSends: string;
+  /** The chat's list of walk test agents' threads (apps/chat/server/test-reach.ts `testThreads`). */
+  testThreads: string;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -62,6 +64,7 @@ export function readSettings(path = settingsPath()): Settings {
     agentScope: raw.agentScope === "family" ? "family" : "all", box, peers,
     durableIndexes: (Array.isArray(raw.durableIndexes) ? raw.durableIndexes.map(String) : ["~/.prime/agent/pi-host/durable/index.sqlite"]).map(expandHome),
     testSends: expandHome(typeof raw.testSends === "string" && raw.testSends ? raw.testSends : "~/.pi/agent/chat/test-sends.json"),
+    testThreads: expandHome(typeof raw.testThreads === "string" && raw.testThreads ? raw.testThreads : "~/.pi/agent/chat/test-threads.json"),
   };
   cached = { key: `${path}:${key}`, settings };
   return settings;
@@ -206,4 +209,36 @@ export function readTestSends(path: string): TestSend[] {
   } catch { list = []; }
   testSendsCache = { key, list };
   return list;
+}
+
+/**
+ * The walk test agents' threads, from the chat's test-threads.json: `own` maps each test agent's thread to all of that agent's threads, and
+ * `all` holds every thread of a walk. A test agent's search_history reads only its own threads, and a real agent's leaves every walk thread
+ * out: on 12-01 2 of 84 blind runs saw an earlier blind run of their ask through their own search, and 9 of the 20 most relevant hits of a
+ * real agent's "owner ask" were blind runs (~/work/p490-blind-rig/unit1/measure.md).
+ */
+export interface TestThreads { own: ReadonlyMap<string, readonly string[]>; all: readonly string[] }
+const NO_TESTS: TestThreads = { own: new Map(), all: [] };
+let testThreadsCache: { key: string; tests: TestThreads } | null = null;
+
+/** test-threads.json, read again whenever the file changes (one stat per request); none while it is missing or torn. */
+export function readTestThreads(path: string): TestThreads {
+  let key = "missing";
+  try { const stat = statSync(path); key = `${path}:${stat.mtimeMs}:${stat.size}`; } catch { return NO_TESTS; }
+  if (testThreadsCache?.key === key) return testThreadsCache.tests;
+  let tests = NO_TESTS;
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8")) as { agents?: unknown; others?: unknown };
+    const own = new Map<string, readonly string[]>();
+    const all = new Set<string>();
+    const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+    for (const list of Object.values(raw.agents && typeof raw.agents === "object" ? raw.agents : {})) {
+      const threads = strings(list);
+      for (const thread of threads) { own.set(thread, threads); all.add(thread); }
+    }
+    for (const thread of strings(raw.others)) all.add(thread);
+    tests = { own, all: [...all] };
+  } catch { tests = NO_TESTS; }
+  testThreadsCache = { key, tests };
+  return tests;
 }
