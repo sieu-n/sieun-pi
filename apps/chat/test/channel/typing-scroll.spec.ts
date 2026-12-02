@@ -7,8 +7,9 @@
  * WebKit needs libraries the box lacks, so it runs in Playwright's image, which serves it on 127.0.0.1:39495:
  *   docker run -d --rm --name p495-pw --network host --init --ipc=host mcr.microsoft.com/playwright:v1.64.1-noble \
  *     sh -c 'cd /tmp && npx -y playwright@1.64.1 run-server --port 39495 --host 127.0.0.1'
- * Run from the repo root (the seed and the recordings live in ~/work/p495-typing-scroll-lag):
- *   TMPDIR=/tmp/p495 P495_DIR=~/work/p495-typing-scroll-lag node apps/chat/scripts/spec-clean.mjs \
+ * P495_WEBKIT_WS=ws://127.0.0.1:39495/ names it. Without it the test is skipped, unless P495_ENGINES leaves WebKit out, and it is
+ * skipped too when P495_DIR holds no seed. Run from the repo root (the seed and the recordings live in ~/work/p495-typing-scroll-lag):
+ *   TMPDIR=/tmp/p495 P495_DIR=~/work/p495-typing-scroll-lag P495_WEBKIT_WS=ws://127.0.0.1:39495/ node apps/chat/scripts/spec-clean.mjs \
  *     --files test/channel/typing-scroll.spec.ts,scripts/sweep/walks/typing-scroll.mjs -- npx playwright test test/channel/typing-scroll.spec.ts
  * P495_WEB=<a built web/dist> serves the page from that build (see below). P495_ENGINES=webkit|chromium, P495_PAGES=fresh|old and P495_LOADS=quiet,busy limit the cells; P495_OUT names the output folder.
  */
@@ -27,6 +28,7 @@ const PAGES = (process.env.P495_PAGES ?? "fresh,old").split(",");
 const LOADS = (process.env.P495_LOADS ?? "quiet,busy,worst7,worst2").split(",");
 const BUSY_MIN = Number(process.env.P495_BUSY_MIN ?? 5);
 const WEB = process.env.P495_WEB;
+const WEBKIT_WS = process.env.P495_WEBKIT_WS;
 
 type Seed = { posts: { text: string; images: { file: string; mimeType: string }[]; reactions: string[]; replies: { text: string; images: { file: string; mimeType: string }[]; reactions: string[] }[] }[] };
 
@@ -36,6 +38,8 @@ test.setTimeout(4 * 60 * 60_000);
 test.use({ channel: "", trace: "off", screenshot: "off", video: "off" });
 
 test("typing and scroll on a room as big as #sw-factory-build", async ({ request, baseURL }) => {
+  test.skip(!existsSync(join(DIR, "fixture-room/room.json")), `P495_DIR (${DIR}) holds no fixture-room/room.json seed`);
+  test.skip(ENGINES.includes("webkit") && !WEBKIT_WS, "P495_WEBKIT_WS names no WebKit run-server; start one as the header says, or set P495_ENGINES=chromium");
   mkdirSync(OUT, { recursive: true });
   const seed = JSON.parse(readFileSync(join(DIR, "fixture-room/room.json"), "utf8")) as Seed;
   const image = (one: { file: string; mimeType: string }) => ({ data: readFileSync(join(DIR, "fixture-room/images", one.file)).toString("base64"), mimeType: one.mimeType });
@@ -68,7 +72,7 @@ test("typing and scroll on a room as big as #sw-factory-build", async ({ request
 
   for (const name of ENGINES) {
     // The box lacks WebKit's libraries (libgtk-4 and 12 more), so WebKit runs in Playwright's image as a run-server: P495_WEBKIT_WS.
-    const browser: Browser = name === "webkit" ? await webkit.connect(process.env.P495_WEBKIT_WS ?? "ws://127.0.0.1:39495/") : await chromium.launch({ headless: true, channel: undefined });
+    const browser: Browser = name === "webkit" ? await webkit.connect(WEBKIT_WS!) : await chromium.launch({ headless: true, channel: undefined });
     try {
       for (const pageAge of PAGES) {
         const context = await browser.newContext({ viewport: { width: 1512, height: 945 }, deviceScaleFactor: 2 });
