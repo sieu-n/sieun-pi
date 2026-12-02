@@ -80,7 +80,7 @@ export function pushReached(lines: readonly string[], tag: string): { delivered:
  * A chat that cannot take a turn: every model turn it took since `since` failed, and `cause` names why (`turnErrorCause`, with its pi-pool
  * selection when that is Manual). A push to it lands in its transcript and nobody reads it. From 10-24 to 10-26 d9 pushed frontend bro 6 times
  * on p330, p332 and p333 while every turn of it since 10-23 09:12Z ended on "Provider rate limit exceeded (rate_limit_error, 429) ...
- * pi-pool: Manual f6cee98e-... remains selected.", since `pi-pool use` had pinned it to claude8@slack.green, limited until 10-29 02:00Z.
+ * pi-pool: Manual f6cee98e-... remains selected.", since `pi-pool use` had pinned it to pool08@example.com, limited until 10-29 02:00Z.
  */
 export interface ChatDown { chat: string; since: number; turns: number; cause: string }
 

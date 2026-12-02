@@ -14,7 +14,7 @@ const tell = (id: string, args: Record<string, unknown>, clock: string): Assista
 const result = (id: string, text: string, clock: string): ThreadMessage => ({ role: "toolResult", toolCallId: id, toolName: "tell_owner", content: [{ type: "text", text }], isError: false, timestamp: at(clock) });
 
 const settled = [owner("keep the daily indexing requests going", "01:00:00"), said("The job second google user runs them.", "01:01:00")];
-const wake = job("03:10Z sieun@virev.ai window missed: the owner's Mac is still offline (tailscale last seen ~02:51Z).", "03:39:00");
+const wake = job("03:10Z owner-c@example.org window missed: the owner's Mac is still offline (tailscale last seen ~02:51Z).", "03:39:00");
 const t67 = { chat: "01a1180e-6567-747f-bf44-452520ebdd1b", id: "t67", at: "2026-10-23T22:58:45Z",
   text: "Your Mac has been offline since 19:08 KST on Oct 23. Please wake it or check its network, so the demo cleanup can reach staging." };
 const t30 = { chat: "01a15427-0000-7000-8000-000000000000", id: "t30", at: "2026-10-23T13:52:19Z",
@@ -44,7 +44,7 @@ test("the same device with no shared down word, or a down word on another accoun
   const t64 = { ...t67, id: "t64", text: "Should Mac chats keep their own working folder and branch, now that each branch restarts from staging after every landing?" };
   assert.equal(tellOwner(seo, { ...turn, others: [t64] }, now).kind, "sent");
   // 10-22 14:21Z: sep launch!! asked where its jobs run after pinning them to sieunpark77, while AI harness t87 asked him to pay that account's paused bill.
-  const t87 = { ...t67, id: "t87", text: "Please pay the $200 Claude Max bill for sieunpark77@gmail.com. The Mastercard ending 8306 was declined on 10-21, so Anthropic paused the account." };
+  const t87 = { ...t67, id: "t87", text: "Please pay the $200 Claude Max bill for owner-a@example.com. The Mastercard ending 0000 was declined on 10-21, so Anthropic paused the account." };
   const pin = { text: "Pinning all 21 jobs to sieunpark77 backfired. They keep hitting its per-minute rate limit. Pick on t27.", why: "decision", about: "which account the jobs run on" };
   assert.equal(tellOwner(pin, { ...turn, others: [t87] }, now).kind, "sent");
   const krenerd = { text: "krenerd77's Codex login was paused by OpenAI. Please sign it back in.", why: "blocker", about: "krenerd77 Codex sign-in" };

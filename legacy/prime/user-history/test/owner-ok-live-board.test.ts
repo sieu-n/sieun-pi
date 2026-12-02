@@ -59,7 +59,7 @@ test("when the chat host cannot be reached the local file answers and the reason
 
 test("a pi-host thread's todo answered with an order to send is approved from its board on apps/chat", async () => {
   const thread = "76b58e4d-b23b-49f9-aa73-625b4bbcdd64";
-  const t24 = { id: "t24", text: "privacy@virev.ai still has no mailbox. Sign in once as sieun@virev.ai at admin.google.com in your Aside browser.", choices: ["I signed in as sieun@virev.ai in Aside (my pick)", "Not now"],
+  const t24 = { id: "t24", text: "privacy@virev.ai still has no mailbox. Sign in once as owner-c@example.org at admin.google.com in your Aside browser.", choices: ["I signed in as owner-c@example.org in Aside (my pick)", "Not now"],
     from: "agent", at: "2026-11-28T08:15:44.369Z", done: true, answeredBy: "owner",
     reply: "send Chris what to do. setup email routing properly so it catches everything, and especially the important ones, and maybe forward to our crm (admin) if possible?" };
   const data = join(await mkdtemp(join(tmpdir(), "owner-ok-pi-")), "browser-chat-pi");

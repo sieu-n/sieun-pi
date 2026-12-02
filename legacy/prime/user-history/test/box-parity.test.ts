@@ -129,9 +129,9 @@ test("the pi-pool panel rows take an account that needs a new sign-in as shared,
     ["pool_codex", { status: "fail" as const, fixer: "agent" as const, detail: codex, fix: "x" }],
     ["websearch_query", { status: "fail" as const, fixer: "agent" as const, detail: search, fix: "x" }]]);
   const off = (codex: string, search?: string) => judgeRows(rows, mac, box, fail(codex, search)).off.map(verdict => verdict.row.id).sort();
-  assert.deepEqual(off("fhnyq29tw5@privaterelay.appleid.com need a new sign-in (2 of 3 usable, 0 off)"), []);
+  assert.deepEqual(off("codex-b@example.com need a new sign-in (2 of 3 usable, 0 off)"), []);
   assert.deepEqual(off("no openai-codex account is usable and none resets within 24 h (0 of 3 usable, 0 off)"), []);
-  assert.deepEqual(off("claude4@slack.green, whose sign-in reached a passkey prompt at 10-30 20:11Z (0 of 1 usable)"), []);
+  assert.deepEqual(off("pool04@example.com, whose sign-in reached a passkey prompt at 10-30 20:11Z (0 of 1 usable)"), []);
   assert.deepEqual(off("pi-pool ls exited 127: command not found"), ["tools-panel-check-pool-codex"]);
   assert.deepEqual(off("pi-pool ls exited 127: command not found", "Virev search error (500); Google is down on the Virev search backend"), ["tools-panel-check-pool-codex", "tools-panel-check-websearch-query"]);
 });
@@ -140,7 +140,7 @@ test("the aside_account row takes a signed-out account as shared, because the bo
   const rows = (JSON.parse(readFileSync(join(import.meta.dirname, "../scripts/duties/box-parity.rows.json"), "utf8")) as Row[]).filter(row => row.id === "tools-panel-check-aside-account");
   const off = (detail: string) => judgeRows(rows, output("mac", { [rows[0]!.id]: ["ok"] }), output("box", { [rows[0]!.id]: ["panel"] }),
     new Map([["aside_account", { status: "fail" as const, fixer: "owner" as const, detail, fix: "x" }]])).off.length;
-  assert.equal(off("aside account status shows no signed-in account: * u0 sieunpark77@gmail.com signed out profiles: Profile 0 provider: google"), 0);
+  assert.equal(off("aside account status shows no signed-in account: * u0 owner-a@example.com signed out profiles: Profile 0 provider: google"), 0);
   assert.equal(off("aside account status: exit 255: ssh: connect to host mac port 22: Connection refused"), 1);
 });
 

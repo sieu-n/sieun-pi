@@ -42,7 +42,7 @@ const part = (body: unknown): PoolPart => ({ code: 0, out: JSON.stringify(body),
 const reads = (now: number, tail = transcript(now).tail, slot = transcript(now).slot) => ({ all: [row(now)], local: () => true, tail: async () => tail,
   read: async (threads: readonly { session: string | null; model: string | null }[]) => ({ threads: new Map(threads.map(thread => [threadKey(thread), { at: now,
     who: part({ providers: { anthropic: { selection: { mode: "auto" }, account: null, wait: { account: "krenerd77", slot_at: slot / 1000 } } } }),
-    ls: { anthropic: part({ provider: "anthropic", rows: [{ id: "krenerd77", email: "krenerd77@naver.com", usage: "", reason: null, usable: false, current: false, pinned: false }] }),
+    ls: { anthropic: part({ provider: "anthropic", rows: [{ id: "krenerd77", email: "owner-b@example.net", usage: "", reason: null, usable: false, current: false, pinned: false }] }),
       "openai-codex": part({ provider: "openai-codex", rows: [] }) } }] as const)) }) });
 const input = (now: number) => ({ attached: new Set<string>(), pool: new Set<string>(), now, idleMs: QUIET });
 const stops = async (now: number): Promise<boolean> => {

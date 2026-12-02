@@ -142,7 +142,7 @@ export const todoName = (todo: Pick<HoldingTodo, "id" | "chat">): string => todo
 /**
  * A blocked step whose wait's first clause names a password, 2FA code, passkey, security key or Touch ID of the owner's own: only he can pass
  * it, and c178 keeps such a small ask about his own sign-in off For you ("이런거 하나한 물어보지 마 알아서 할게", 10-27), so the note on the step is
- * the whole hold. AI harness p1318 waited for "the owner's passkey at Google sign-in for sieunpark77@gmail.com", and with no todo to link,
+ * the whole hold. AI harness p1318 waited for "the owner's passkey at Google sign-in for owner-a@example.com", and with no todo to link,
  * every d5 run read it as a fix nobody owned. A wait on his go, answer or a plain sign-in still needs a todo.
  */
 const OWNER_PROMPT = /\b(?:the\s+owner|owner['’]s|his|sieun['’]s)\s+(?:own\s+)?(?:google\s+|apple\s+(?:id\s+)?)?(?:passkey|password|2fa|two-factor|security\s+key|touch\s+id)\b/i;

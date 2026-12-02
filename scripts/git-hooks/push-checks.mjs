@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { escapedNewline } from "./escaped-newline.mjs";
 import { checkCommit, pushedCommits } from "./mass-delete.mjs";
 import { headlessLaunches, inScope } from "./no-headless.mjs";
+import { checkPrivate, poolEmails, skipNote, storeDir } from "./private-data.mjs";
 
 function git(args, cwd) {
   const result = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
@@ -45,14 +46,21 @@ export function checkHeadless(cwd, commit) {
   ].join("\n");
 }
 
-/** Every refusal for the commits the push sends that the remote lacks. */
-export function checkPush(cwd, remote, input) {
-  return pushedCommits(cwd, remote, input).flatMap((commit) => [checkCommit(cwd, commit), checkMessage(cwd, commit), checkHeadless(cwd, commit)].filter(Boolean));
+/** Every refusal for the commits the push sends that the remote lacks. `emails` is the pool store's set, or null to skip that part. */
+export function checkPush(cwd, remote, input, emails = null) {
+  return pushedCommits(cwd, remote, input).flatMap((commit) => [
+    checkCommit(cwd, commit),
+    checkMessage(cwd, commit),
+    checkHeadless(cwd, commit),
+    checkPrivate(cwd, commit, changedPaths(cwd, commit), emails),
+  ].filter(Boolean));
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
-    const problems = checkPush(process.cwd(), process.argv[2], readFileSync(0, "utf8"));
+    const emails = poolEmails();
+    if (emails === null) process.stderr.write(skipNote(storeDir()));
+    const problems = checkPush(process.cwd(), process.argv[2], readFileSync(0, "utf8"), emails);
     if (problems.length > 0) {
       process.stderr.write(problems.join("\n"));
       process.exitCode = 1;

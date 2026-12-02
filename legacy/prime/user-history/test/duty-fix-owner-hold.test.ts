@@ -75,8 +75,8 @@ test("d9 counts a held red duty in neither stuck_duties nor fix_not_moving", () 
 // AI harness 11-02: p1318 waited on the owner's passkey at Google for claude4's magic link, which c178 keeps off For you, and each d5 run
 // asked for a new fix job on it.
 test("the duty run reads a blocked fix step that waits on the owner's own passkey as held with no todo, and asks for no job", async () => {
-  const p1318: PlanItem = { id: "p1318", text: "claude4@slack.green signs in to the pool again", status: "blocked", children: [], duty: "d5/owner_fixes",
-    job: "d5 claude4 reauth", waitFor: "the owner's passkey at Google sign-in for sieunpark77@gmail.com in his Aside (c178: noted here, no For you)" };
+  const p1318: PlanItem = { id: "p1318", text: "pool04@example.com signs in to the pool again", status: "blocked", children: [], duty: "d5/owner_fixes",
+    job: "d5 claude4 reauth", waitFor: "the owner's passkey at Google sign-in for owner-a@example.com in his Aside (c178: noted here, no For you)" };
   const fixes = await dutyFixes(board([p1318], []), "d5", ["owner_fixes"], async () => false, [], undefined, item => stepHold(item, []));
   assert.deepEqual(fixes.owner_fixes, { step: "p1318", job: "d5 claude4 reauth", live: false, hold: OWNER_PROMPT_HOLD });
   const line = missLine("d5", { key: "owner_fixes", misses: 6, moved: false, since: at("00:00:00"), value: 1, target: 0, op: "<=", stuck: true, fix: fixes.owner_fixes }, "Fails that only the owner can fix");
@@ -90,8 +90,8 @@ test("the duty run reads a blocked fix step that waits on the owner's own passke
 test("the check-in reads a blocked step that waits on the owner's own passkey as held, and one that waits on his plain sign-in as stuck", () => {
   const now = at("04:00:00");
   const self = new Set([HARNESS]);
-  const state = (waitFor: string) => endState(stepView({ id: "p1318", text: "claude4@slack.green signs in to the pool again", status: "blocked", children: [], waitFor },
+  const state = (waitFor: string) => endState(stepView({ id: "p1318", text: "pool04@example.com signs in to the pool again", status: "blocked", children: [], waitFor },
     now, self, [], [], [], now), [], [], self, now).state;
-  assert.equal(state("the owner's passkey at Google sign-in for sieunpark77@gmail.com in his Aside"), "foryou");
+  assert.equal(state("the owner's passkey at Google sign-in for owner-a@example.com in his Aside"), "foryou");
   assert.equal(state("the owner's sign-in in Aside"), "owner_no_todo");
 });

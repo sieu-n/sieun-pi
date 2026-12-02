@@ -9,7 +9,7 @@ const HARNESS = "01a1164b-4a2d-742d-b27a-82f086ed0200";
 const start = Date.parse("2026-11-23T21:40:00Z");
 const later = start + 3 * 60 * 60_000;
 const p1664: PlanItem = { id: "p1664", text: "krenerd77's Claude grant renews once the owner signs Aside into Naver", status: "blocked",
-  waitFor: "the owner's own password for krenerd77@naver.com's Naver mail, since Claude mails that account's sign-in link there and the password saved in Aside fails since 10-27 (c178 keeps it off For you)",
+  waitFor: "the owner's own password for owner-b@example.net's Naver mail, since Claude mails that account's sign-in link there and the password saved in Aside fails since 10-27 (c178 keeps it off For you)",
   note: "Waits only on the owner's own password. Under c178 this stays off For you.", children: [] };
 const p700: PlanItem = { id: "p700", text: "Every pool account stays signed in", status: "doing", children: [p1664] };
 const board = { v: 2, rev: 1, updatedAt: "2026-11-23T21:40:00Z", todos: [], plan: [p700] } as unknown as ChatBoard;
@@ -25,7 +25,7 @@ test("a step that waits only on the owner's own password reads For you and never
 });
 
 test("the same step reads stalled once its wait names no sign-in prompt of the owner's", () => {
-  const plain = { ...board, plan: [{ ...p700, children: [{ ...p1664, waitFor: "krenerd77@naver.com's Naver mail" }] }] } as ChatBoard;
+  const plain = { ...board, plan: [{ ...p700, children: [{ ...p1664, waitFor: "owner-b@example.net's Naver mail" }] }] } as ChatBoard;
   const first = checkInPrecheck(undefined, [], plain, start, { self: [HARNESS] });
   const precheck = checkInPrecheck(first.memory, [], plain, later, { self: [HARNESS] });
   assert.deepEqual(precheck.stalled.map(stall => stall.view.item.id), ["p1664"]);

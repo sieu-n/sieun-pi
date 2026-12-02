@@ -35,8 +35,8 @@ const who = (said: Record<string, unknown>): PoolPart => part({ session: CHAT, p
 const HELD = who({ account: null, reason: "wait", wait: { account: CLAUDE7, slot_at: SLOT } });
 const ADMITTED = who({ account: CLAUDE7, reason: "switch", wait: null });
 const listing = (claude7Usable: boolean): PoolPart => part({ provider: "anthropic", wait: null, rows: [
-  { id: CLAUDE4, email: "claude4@slack.green", usable: false, reason: "limited" },
-  { id: CLAUDE7, email: "claude7@slack.green", usable: claude7Usable, reason: claude7Usable ? null : "session 100%" }] });
+  { id: CLAUDE4, email: "pool04@example.com", usable: false, reason: "limited" },
+  { id: CLAUDE7, email: "pool07@example.com", usable: claude7Usable, reason: claude7Usable ? null : "session 100%" }] });
 const parts = (answer: PoolPart, ls = listing(true)): ThreadParts => ({ who: answer, ls: { anthropic: ls, "openai-codex": part({ provider: "openai-codex", rows: [] }) } });
 
 test("the fixture is the hold: a pool slot at 21:49:27Z on the last failure and 19 reports queued behind it", () => {

@@ -56,11 +56,11 @@ test("once the owner answers t97, owner_fixes owes a fix again", () => {
   assert.match(counts.redDuties[0]!.line, /\(duty field d5\/owner_fixes\) has a live owner now$/);
 });
 
-// AI harness 11-02: claude4@slack.green's sign-in waited on the owner's passkey at Google, which c178 keeps off For you, so its step p1318 had
+// AI harness 11-02: pool04@example.com's sign-in waited on the owner's passkey at Google, which c178 keeps off For you, so its step p1318 had
 // no todo to link and d9 would read d5's owner_fixes as a duty nobody owned.
 test("a blocked fix step whose wait names the owner's own passkey holds owner_fixes with no todo, and a wait on his go does not", () => {
-  const p1318: PlanItem = { id: "p1318", text: "claude4@slack.green signs in to the pool again", status: "blocked", children: [], duty: "d5/owner_fixes",
-    waitFor: "the owner's passkey at Google sign-in for sieunpark77@gmail.com in his Aside, which gets claude4's magic link (c178: noted here, no For you)" };
+  const p1318: PlanItem = { id: "p1318", text: "pool04@example.com signs in to the pool again", status: "blocked", children: [], duty: "d5/owner_fixes",
+    waitFor: "the owner's passkey at Google sign-in for owner-a@example.com in his Aside, which gets claude4's magic link (c178: noted here, no For you)" };
   const on = (item: PlanItem) => planCounts({ ...inputs(0), boards: new Map([[HARNESS, { ...board(t97), plan: [item], todos: [] }]]) });
   const held = on(p1318);
   assert.equal(held.redDuties.length, 0);

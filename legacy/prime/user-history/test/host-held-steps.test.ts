@@ -78,7 +78,7 @@ test("d9 names the held steps in their own flag, pushes no goal on them, and lea
 
 test("d9 pushes no goal whose only open step waits on the owner's own password, as the stuck-step notice reads it, and still pushes one with a step nobody moves", () => {
   const p1664: PlanItem = { id: "p1664", text: "krenerd77's Claude grant renews once the owner signs Aside into Naver", status: "blocked", duty: "d5/owner_fixes",
-    waitFor: "the owner's own password for krenerd77@naver.com's Naver mail, since Claude mails that account's sign-in link there and the password " +
+    waitFor: "the owner's own password for owner-b@example.net's Naver mail, since Claude mails that account's sign-in link there and the password " +
       "saved in Aside fails since 10-27 (c178 keeps it off For you)", waitForAt: "2026-11-23T20:14:18.524Z", note: "Waits only on the owner's own password.", children: [] };
   const p702: PlanItem = { id: "p702", text: "Test browsers run on the server, not on the owner's MacBook", status: "done", children: [] };
   const p700: PlanItem = { id: "p700", text: "Every host has the skills and tools that make sense for it, and each one works", status: "todo",

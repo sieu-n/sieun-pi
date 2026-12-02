@@ -10,7 +10,7 @@ const turn = (timestamp: string, errorMessage: string) =>
 test("a slot wait is the pool holding the turn, so only the other hook errors count as failures", () => {
   const text = [
     turn("2026-10-18T20:30:17.991Z", `${HOOK} pi-pool: this session waits for its slot at 2026-10-18T20:44:00.000Z. Try again in 14 minutes.`),
-    turn("2026-10-18T20:31:00.000Z", `${HOOK} pi-pool: claude4@slack.green is limited until 2026-10-24T00:59:59.000Z; this session waits for its slot at 2026-10-18T20:40:00.000Z.`),
+    turn("2026-10-18T20:31:00.000Z", `${HOOK} pi-pool: pool04@example.com is limited until 2026-10-24T00:59:59.000Z; this session waits for its slot at 2026-10-18T20:40:00.000Z.`),
     turn("2026-10-18T20:32:00.000Z", `${HOOK} pi-pool: the token hook gave no token; the retry uses a new hook run.`),
     turn("2026-10-18T20:33:00.000Z", HOOK),
   ].join("\n");

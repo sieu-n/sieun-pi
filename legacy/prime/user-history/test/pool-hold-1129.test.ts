@@ -1,5 +1,5 @@
 // Guards d7's queue_holds_30 2 at 19:06Z on 11-29. pi-durable:72ba1ed2, a high Fable 5.2 tree, parked from 17:55Z to 18:53:28Z, and all
-// 2,036 of its parked lines had room [], while trees 1eb938ae, 412db11a and 81cfb175 entered claude16@slack.green from 17:59Z to 18:02Z.
+// 2,036 of its parked lines had room [], while trees 1eb938ae, 412db11a and 81cfb175 entered pool16@example.com from 17:59Z to 18:02Z.
 // claude16's Fable window read 100%, so only an Opus tree could enter it, and d7 read 72ba1ed2 as passed for 55.9 min. The chat head
 // 01a19f38, of tree 72ba1ed2, queued at 19:01:50Z and started after 102.8 s, while its tree held 30 working runs, the owner's
 // tree_working_max, and pi-pool's admit pass skipped it as it should; d7 read it as a head passed by a job run. The fixture is pi-pool.log's
@@ -33,27 +33,27 @@ test("with no tree_working_max read, the head held by its own tree keeps the old
 const T0 = Date.parse("2026-11-29T17:00:00Z") / 1000;
 const parked = (session: string, at: number, since: number, room?: string[]): string =>
   JSON.stringify({ ts: new Date((T0 + at) * 1000).toISOString().slice(0, 19), event: "parked", provider: "anthropic", session, at: T0 + at,
-    account: "claude-virev3@slack.green", slot_at: T0 + at + 3600, since: T0 + since, priority: "high", ...room ? { room } : {} });
+    account: "pool-v03@example.com", slot_at: T0 + at + 3600, since: T0 + since, priority: "high", ...room ? { room } : {} });
 const unparked = (session: string, at: number, account: string): string =>
   JSON.stringify({ ts: new Date((T0 + at) * 1000).toISOString().slice(0, 19), event: "unparked", provider: "anthropic", session, at: T0 + at, account });
 const PARK = "01a00001-0000-7000-8000-000000000001", LATER = "01a00002-0000-7000-8000-000000000002";
 const parkLines = (room: string[] | undefined, entered: string): string[] => [
   parked(PARK, 0, 0, room), parked(LATER, 60, 60), parked(PARK, 120, 0, room), unparked(LATER, 180, entered), parked(PARK, 1500, 0, room),
-  unparked(PARK, 1800, "claude-virev1@slack.green"),
+  unparked(PARK, 1800, "pool-v01@example.com"),
 ];
 const minutes = (lines: string[]): number | undefined =>
   readSmoothness(lines, new Set(), (T0 + 1700) * 1000, (T0 + 1900) * 1000).overtaken.find(entry => entry.session === PARK)?.minutes;
 
 test("a later tree passed a park only when it entered an account in the park's room", () => {
-  assert.equal(minutes(parkLines([], "claude16@slack.green")), 0);
-  assert.equal(minutes(parkLines(["claude-virev1@slack.green"], "claude16@slack.green")), 0);
-  assert.equal(minutes(parkLines(["claude16@slack.green"], "claude16@slack.green")), 27);
+  assert.equal(minutes(parkLines([], "pool16@example.com")), 0);
+  assert.equal(minutes(parkLines(["pool-v01@example.com"], "pool16@example.com")), 0);
+  assert.equal(minutes(parkLines(["pool16@example.com"], "pool16@example.com")), 27);
   // The parked lines wait for claude-virev3's cell, so a later tree that entered claude-virev3 took a cell the park could use.
-  assert.equal(minutes(parkLines([], "claude-virev3@slack.green")), 27);
+  assert.equal(minutes(parkLines([], "pool-v03@example.com")), 27);
 });
 
 test("a parked line with no room field keeps the old reading", () => {
-  assert.equal(minutes(parkLines(undefined, "claude16@slack.green")), 27);
+  assert.equal(minutes(parkLines(undefined, "pool16@example.com")), 27);
 });
 
 const HEAD = "01a19f38-03ee-767c-abb6-d902a448eab1", TREE = "pi-durable:72ba1ed2-e04e-4284-a4da-3547edb6a3d9", OTHER = "pi-durable:0b000000-0000-4000-8000-000000000000";

@@ -15,9 +15,9 @@ const FROM = RUN - 30 * 60_000;
 const SEP = "01a15427-145f-751d-ba15-d27b6c30f65f";
 const at = (clock: string): number => Date.parse(`2026-10-30T${clock}Z`) / 1000;
 const parked = (session: string, clock: string, slot = at(clock) + 8): string =>
-  JSON.stringify({ ts: "local", event: "parked", provider: "anthropic", session, at: at(clock), account: "claude-virev13@slack.green", slot_at: slot, priority: "high", room: [] });
+  JSON.stringify({ ts: "local", event: "parked", provider: "anthropic", session, at: at(clock), account: "pool-v13@example.com", slot_at: slot, priority: "high", room: [] });
 const unparked = (session: string, clock: string): string =>
-  JSON.stringify({ ts: "local", event: "unparked", provider: "anthropic", session, at: at(clock), account: "claude-virev14@slack.green" });
+  JSON.stringify({ ts: "local", event: "unparked", provider: "anthropic", session, at: at(clock), account: "pool-v14@example.com" });
 const box = { kind: "linux", memSomeAvg10: 0, memFullAvg10: 0, cpuSomeAvg10: 0, swapoutsPerS: 0, runnablePerCore: 0.4, allowedCpus: 80 } as const;
 const watchLine = (clock: string, macOffline: boolean): WatchLine => ({ host: "us-metal02", at: `2026-10-30T${clock}.000Z`, usable: box, workers: 0, workerGb: 0,
   top: [], live: 0, working: 0, queue: null, mac: { swapGb: null, pressureLevel: null }, cpuMs: 0,
@@ -79,18 +79,18 @@ const refusal = (ts: string, at: number, account: string, slot: number, room: st
 const wait = (ts: string, account: string, slot: string, vend: string | null) =>
   line({ ts: `2026-11-28T${ts}`, event: "wait", session: TREE, account, slot_at: `2026-11-28T${slot}`, priority: "normal", vend, left: "budget_overrun" });
 const pool1128 = [
-  refusal("16:34:51", 1795883691.8, "claude-virev1@slack.green", 1795883760, ["claude-virev1@slack.green"]),
-  wait("16:34:51", "claude-virev1@slack.green", "16:36:00", null),
-  line({ ts: "2026-11-28T16:39:32", event: "parked", session: PASSER, at: 1795883972.6, account: "claude-virev1@slack.green", slot_at: 1795884000, since: 1795865488.0,
-    priority: "normal", room: ["claude-virev1@slack.green"] }),
-  line({ ts: "2026-11-28T16:40:00", event: "unparked", session: PASSER, at: 1795884000.0, account: "claude-virev1@slack.green" }),
-  line({ ts: "2026-11-28T16:40:00", event: "vend", session: PASSER, account: "claude-virev1@slack.green", source: "store", reason: "new" }),
-  refusal("16:52:03", 1795884723.6, "claude-virev1@slack.green", 1795884840, ["claude-virev1@slack.green"]),
-  wait("16:52:03", "claude-virev1@slack.green", "16:54:00", null),
-  refusal("17:08:54", 1795885734.3, "claude16@slack.green", 1795888950, []),
-  wait("17:08:54", "claude16@slack.green", "18:02:30", "claude-virev1@slack.green"),
-  line({ ts: "2026-11-28T18:06:00", event: "unparked", session: TREE, at: 1795889160.7, account: "claude16@slack.green" }),
-  line({ ts: "2026-11-28T18:06:00", event: "vend", session: TREE, account: "claude16@slack.green", source: "store", reason: "switch" }),
+  refusal("16:34:51", 1795883691.8, "pool-v01@example.com", 1795883760, ["pool-v01@example.com"]),
+  wait("16:34:51", "pool-v01@example.com", "16:36:00", null),
+  line({ ts: "2026-11-28T16:39:32", event: "parked", session: PASSER, at: 1795883972.6, account: "pool-v01@example.com", slot_at: 1795884000, since: 1795865488.0,
+    priority: "normal", room: ["pool-v01@example.com"] }),
+  line({ ts: "2026-11-28T16:40:00", event: "unparked", session: PASSER, at: 1795884000.0, account: "pool-v01@example.com" }),
+  line({ ts: "2026-11-28T16:40:00", event: "vend", session: PASSER, account: "pool-v01@example.com", source: "store", reason: "new" }),
+  refusal("16:52:03", 1795884723.6, "pool-v01@example.com", 1795884840, ["pool-v01@example.com"]),
+  wait("16:52:03", "pool-v01@example.com", "16:54:00", null),
+  refusal("17:08:54", 1795885734.3, "pool16@example.com", 1795888950, []),
+  wait("17:08:54", "pool16@example.com", "18:02:30", "pool-v01@example.com"),
+  line({ ts: "2026-11-28T18:06:00", event: "unparked", session: TREE, at: 1795889160.7, account: "pool16@example.com" }),
+  line({ ts: "2026-11-28T18:06:00", event: "vend", session: TREE, account: "pool16@example.com", source: "store", reason: "switch" }),
 ];
 const watch1128 = (): WatchLine[] => {
   const out: WatchLine[] = [];

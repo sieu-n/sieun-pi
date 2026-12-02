@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 /**
  * The state of the automatic Claude grant renewal (scripts/claude-grant-renew.ts, run every 3 h by the Komodo Procedure m02-claude-grant-renew on us-metal02).
- * A Claude refresh grant has a fixed end about 28 days after its sign-in, and no refresh moves it: claude18@slack.green signed in at 04:36Z on
+ * A Claude refresh grant has a fixed end about 28 days after its sign-in, and no refresh moves it: pool18@example.com signed in at 04:36Z on
  * 11-15 and its grant ends at 08:12Z on 12-13. Each of about 20 paid pool accounts reaches that end on its own day, so from 11-13 to 11-16
  * skills_or_tools_to_fix missed 4 runs in a row while d5 jobs signed one account in by hand per run. The renewal signs each account in again
  * through the owner's Aside RENEW_LEAD_MS before its end, and pool_claude flags a grant end only when this state says the renewal failed or

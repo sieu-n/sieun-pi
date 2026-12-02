@@ -21,7 +21,7 @@ The default is the box's own headful Chrome.
 7. `agent()`, `memory_search()` and the site skill globals (`gmail`, `slack`, `googleDocs` and the rest) run in Aside, because they exist only there.
 8. When a box page lands on a sign-in page, the result says so, and only then you open it again with `open_tab(url, browser="aside")`.
 9. When an Aside page lands on a sign-in page, `open_tab` says to click its Sign in, Continue or Google button yourself. On 10-19 a job read empty boxes on Cloudflare's sign-in page in Aside and asked the owner to sign in while Aside held his saved login (c129).
-10. Google ties a session to the device and revokes it everywhere on first use from another one, which is why the owner's Google cookies never leave Aside. On 10-30 a job copied 33 Google cookies for Search Console from Aside into a us-metal02 Chrome profile, Google cleared them there within seconds, and 16 s later it signed sieunpark77@gmail.com and sieun@virev.ai out of Aside, which only his passkey could undo.
+10. Google ties a session to the device and revokes it everywhere on first use from another one, which is why the owner's Google cookies never leave Aside. On 10-30 a job copied 33 Google cookies for Search Console from Aside into a us-metal02 Chrome profile, Google cleared them there within seconds, and 16 s later it signed owner-a@example.com and owner-c@example.org out of Aside, which only his passkey could undo.
 
 ## On the owner's Mac
 

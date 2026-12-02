@@ -381,7 +381,7 @@ def account_refusal(text):
     every request on the account whatever the model or the prompt, so the pool
     takes the account out instead of letting turns fail on it. NEEDS_TERMS is the
     400 Anthropic sends until someone signed in as the account accepts updated
-    Consumer Terms on claude.ai (2026-10-08: claude7@slack.green failed every turn
+    Consumer Terms on claude.ai (2026-10-08: pool07@example.com failed every turn
     for 3 min after it was added)."""
     if "OAuth authentication is currently not allowed" in text or "oauth_not_allowed" in text:
         return OAUTH_OFF

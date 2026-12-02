@@ -125,7 +125,7 @@ const railwayDeps = (token: string | undefined): Deps => ({
   env: token === undefined ? {} : { RAILWAY_API_TOKEN: token },
   exec: async (_file, _args, options) => options.env?.RAILWAY_API_TOKEN && options.env.HOME !== "/home/sieun"
     ? { code: 1, stdout: "", stderr: "Unauthorized. Please check that your RAILWAY_API_TOKEN is valid", ms: 0 }
-    : { code: 0, stdout: "Logged in as Sieun Park (sieunpark77@gmail.com)", stderr: "", ms: 0 },
+    : { code: 0, stdout: "Logged in as Sieun Park (owner-a@example.com)", stderr: "", ms: 0 },
 });
 
 test("railway_auth fails a broken RAILWAY_API_TOKEN that the OAuth login would hide", async () => {
@@ -135,7 +135,7 @@ test("railway_auth fails a broken RAILWAY_API_TOKEN that the OAuth login would h
 
 test("railway_auth calls whoami again after a connection error and names the network, never a new token, when both fail", async () => {
   const unreached = { code: 1, stdout: "", stderr: "Failed to fetch: error sending request for url (https://backboard.railway.com/graphql/v2) client error (Connect)", ms: 0 };
-  const answers = [unreached, { code: 0, stdout: "Logged in as Sieun Park (sieunpark77@gmail.com)", stderr: "", ms: 0 }];
+  const answers = [unreached, { code: 0, stdout: "Logged in as Sieun Park (owner-a@example.com)", stderr: "", ms: 0 }];
   assert.equal((await railwayAuth.run({ ...railwayDeps("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), exec: async () => answers.shift()! })).status, "pass");
   let calls = 0;
   const outcome = await railwayAuth.run({ ...railwayDeps("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), exec: async () => { calls++; return unreached; } });
@@ -172,7 +172,7 @@ test("railway_auth reads RAILWAY_API_TOKEN from agent.env when the env lacks it"
   const outcome = await railwayAuth.run({
     ...railwayDeps(undefined),
     readFile: async path => { read.push(path); return '# account token\nexport FOO=1\nRAILWAY_API_TOKEN="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"\n'; },
-    exec: async (_file, _args, options) => { tokens.push(options.env?.RAILWAY_API_TOKEN); return { code: 0, stdout: "Logged in as Sieun Park (sieunpark77@gmail.com)", stderr: "", ms: 0 }; },
+    exec: async (_file, _args, options) => { tokens.push(options.env?.RAILWAY_API_TOKEN); return { code: 0, stdout: "Logged in as Sieun Park (owner-a@example.com)", stderr: "", ms: 0 }; },
   });
   assert.equal(outcome.status, "pass", JSON.stringify(outcome));
   assert.deepEqual(read, ["/home/sieun/.config/sieun-pi/agent.env"]);
@@ -408,7 +408,7 @@ test("a Mac that Tailscale still lists online but does not answer a ping turns f
 });
 
 test("aside_account on an online Mac gives a signed-out reply to an agent, with the email-code sign-in", async () => {
-  const signedOut = { code: 0, stdout: "* u0  sieunpark77@gmail.com  signed out  profiles: Profile 0\n  provider: google\n", stderr: "", ms: 0 };
+  const signedOut = { code: 0, stdout: "* u0  owner-a@example.com  signed out  profiles: Profile 0\n  provider: google\n", stderr: "", ms: 0 };
   const outcome = await CHECKS.find(check => check.id === "aside_account")!.run(macDeps(true, signedOut, []));
   assert.ok(outcome.status === "fail" && outcome.fixer === "agent" && outcome.fix.includes("no-reply@asidehq.com") && outcome.fix.includes("main.html"), JSON.stringify(outcome));
   assert.equal(toOutput([{ check: CHECKS.find(check => check.id === "aside_account")!, outcome, ms: 0 }], 0).metrics.owner_fixes, 0);
@@ -436,12 +436,12 @@ const poolDeps = (rows: object[]): Deps => ({ ...deps("linux"), exec: async () =
 
 // 10-23: fhnyq29tw5's Codex sign-in went to Apple's password page, which no agent can pass.
 test("pool_codex makes a Sign in with Apple account's new sign-in the owner's fix", async () => {
-  const outcome = await poolCodex.run(poolDeps([{ email: "fhnyq29tw5@privaterelay.appleid.com", reason: "needs-reauth" }, { email: "a@gmail.com", usable: true }]));
+  const outcome = await poolCodex.run(poolDeps([{ email: "codex-b@privaterelay.appleid.com", reason: "needs-reauth" }, { email: "a@gmail.com", usable: true }]));
   assert.ok(outcome.status === "fail" && outcome.fixer === "owner", JSON.stringify(outcome));
 });
 
 test("pool_codex keeps an email-code account's new sign-in the agent's fix", async () => {
-  const outcome = await poolCodex.run(poolDeps([{ email: "fhnyq29tw5@privaterelay.appleid.com", reason: "needs-reauth" }, { email: "b@gmail.com", reason: "needs-reauth" }]));
+  const outcome = await poolCodex.run(poolDeps([{ email: "codex-b@privaterelay.appleid.com", reason: "needs-reauth" }, { email: "b@gmail.com", reason: "needs-reauth" }]));
   assert.ok(outcome.status === "fail" && outcome.fixer === "agent", JSON.stringify(outcome));
 });
 
@@ -450,19 +450,19 @@ test("pool_codex keeps an email-code account's new sign-in the agent's fix", asy
 test("pool_codex reads a pool that real use has spent as off with its reset, and keeps an unknown stall the agent's fix", async () => {
   const now = Date.parse("2026-11-01T19:32:00Z");
   const run = (rows: object[]) => poolCodex.run({ ...poolDeps(rows), now: () => now });
-  const week = { email: "sieunpark77@gmail.com", reason: "depleted", windows: [{ pct: 100, resets_at: 1793774325 }] };
-  const month = { email: "ungsugoe5@gmail.com", reason: "depleted", windows: [{ pct: 100, resets_at: 1795269348 }] };
-  const apple = { email: "fhnyq29tw5@privaterelay.appleid.com", reason: "disabled", disabled: true };
+  const week = { email: "owner-a@example.com", reason: "depleted", windows: [{ pct: 100, resets_at: 1793774325 }] };
+  const month = { email: "codex-a@example.com", reason: "depleted", windows: [{ pct: 100, resets_at: 1795269348 }] };
+  const apple = { email: "codex-b@privaterelay.appleid.com", reason: "disabled", disabled: true };
   const spent = await run([apple, month, week]);
-  assert.ok(spent.status === "off" && spent.detail.includes("sieunpark77@gmail.com until 11-04 06:38Z") && spent.detail.endsWith("serves again at 11-04 06:38Z"), JSON.stringify(spent));
-  const unknown = await run([month, { email: "sieunpark77@gmail.com", reason: "depleted", windows: [{ pct: 100, resets_at: null }] }]);
+  assert.ok(spent.status === "off" && spent.detail.includes("owner-a@example.com until 11-04 06:38Z") && spent.detail.endsWith("serves again at 11-04 06:38Z"), JSON.stringify(spent));
+  const unknown = await run([month, { email: "owner-a@example.com", reason: "depleted", windows: [{ pct: 100, resets_at: null }] }]);
   assert.ok(unknown.status === "fail" && unknown.fixer === "agent", JSON.stringify(unknown));
 });
 
 // 10-24 to 10-26: sieunpark77's Claude sign-in, which needs the owner's Aside and no password or 2FA from him, counted in owner_fixes for 28
 // runs while his Mac was offline, so no todo could hold it and the dead account fell out of skills_or_tools_to_fix.
 const poolClaude = CHECKS.find(check => check.id === "pool_claude")!;
-const reauthRows = JSON.stringify({ rows: [{ email: "sieunpark77@gmail.com", reason: "needs-reauth" }, { email: "a@gmail.com", usable: true }] });
+const reauthRows = JSON.stringify({ rows: [{ email: "owner-a@example.com", reason: "needs-reauth" }, { email: "a@gmail.com", usable: true }] });
 const poolMacDeps = (online: boolean): Deps => {
   const mac = macDeps(online, TIMED_OUT, []);
   return { ...mac, exec: async (file, args, options) => file === "pi-pool" ? { code: 0, stdout: reauthRows, stderr: "", ms: 0 } : mac.exec(file, args, options) };
@@ -478,12 +478,12 @@ test("pool_claude keeps a new sign-in the agent's fix while the Mac is offline, 
   assert.ok(back.status === "fail" && back.fixer === "agent" && !back.detail.includes("offline") && back.fix.includes("Aside"), JSON.stringify(back));
 });
 
-// 10-30 to 11-02: claude4@slack.green's magic link sat in sieunpark77's Gmail, whose Google sign-in in Aside stopped on his passkey at
+// 10-30 to 11-02: pool04@example.com's magic link sat in the owner's Gmail, whose Google sign-in in Aside stopped on his passkey at
 // 10-30 20:11Z, and pool_claude counted it an agent fix for 6 runs, each starting a job that could not act.
 test("pool_claude makes an account whose sign-in reached a recorded passkey prompt the owner's fix, and keeps every other sign-in the agent's", async () => {
   const PROMPTS = "/home/sieun/.config/sieun-pi/sign-in-prompts.json";
-  const passkey = { provider: "anthropic", account: "claude4@slack.green", prompt: "passkey", at: "2026-10-30T20:11:00Z",
-    where: "Google sign-in for sieunpark77@gmail.com in Aside", evidence: "us-metal02:01a18e6d" };
+  const passkey = { provider: "anthropic", account: "pool04@example.com", prompt: "passkey", at: "2026-10-30T20:11:00Z",
+    where: "Google sign-in for owner-a@example.com in Aside", evidence: "us-metal02:01a18e6d" };
   const stale = { ...passkey, account: "a@gmail.com", prompt: "password" };
   const run = async (rows: object[], prompts: object[]) => {
     const mac = macDeps(false, TIMED_OUT, []);
@@ -494,10 +494,10 @@ test("pool_claude makes an account whose sign-in reached a recorded passkey prom
       writeFile: async (path, text) => { assert.equal(path, PROMPTS); writes.push(String(text)); } });
     return { outcome, writes };
   };
-  const claude4 = { email: "claude4@slack.green", reason: "needs-reauth" };
+  const claude4 = { email: "pool04@example.com", reason: "needs-reauth" };
   const live = { email: "a@gmail.com", usable: true };
   const { outcome: owner, writes } = await run([claude4, live], [passkey, stale]);
-  assert.ok(owner.status === "fail" && owner.fixer === "owner" && owner.detail.startsWith("claude4@slack.green, whose sign-in reached a passkey prompt at 10-30 20:11Z")
+  assert.ok(owner.status === "fail" && owner.fixer === "owner" && owner.detail.startsWith("pool04@example.com, whose sign-in reached a passkey prompt at 10-30 20:11Z")
     && owner.detail.includes("waits on the owner") && owner.fix.includes("c178"), JSON.stringify(owner));
   const tools = toOutput([{ check: poolClaude, outcome: owner, ms: 0 }], 0);
   assert.equal(withHarness(tools, { metrics: { skills_to_prune: 0 }, flagged: [] }).metrics.skills_or_tools_to_fix, 0);
@@ -506,16 +506,16 @@ test("pool_claude makes an account whose sign-in reached a recorded passkey prom
   assert.deepEqual(JSON.parse(writes[0]!).prompts, [passkey], "a@gmail.com signs in again, so its old prompt drops");
   const { outcome: mixed } = await run([claude4, { email: "b@gmail.com", reason: "needs-reauth" }, live], [passkey]);
   assert.ok(mixed.status === "fail" && mixed.fixer === "agent" && mixed.detail.startsWith("b@gmail.com need a new sign-in")
-    && mixed.detail.includes("claude4@slack.green, whose sign-in reached a passkey prompt") && mixed.fix.includes("scripts/sign-in-prompt.ts"), JSON.stringify(mixed));
+    && mixed.detail.includes("pool04@example.com, whose sign-in reached a passkey prompt") && mixed.fix.includes("scripts/sign-in-prompt.ts"), JSON.stringify(mixed));
   const { outcome: none } = await run([claude4, live], []);
   assert.ok(none.status === "fail" && none.fixer === "agent", "with no recorded prompt it stays the agent's fix");
 });
 
-// 11-03: claude4@slack.green's magic link came through a slack.green Email Routing rule, and Authorize answered "Your subscription is paused".
+// 11-03: pool04@example.com's magic link came through a slack.green Email Routing rule, and Authorize answered "Your subscription is paused".
 // The owner had answered each unpaid plan with "leave it" (t87, t92, t123), so the account is off by his choice and owner_fixes leaves it out.
 test("pool_claude reads an account whose sign-in reached a recorded payment prompt as off for an unpaid plan, outside owner_fixes", async () => {
   const PROMPTS = "/home/sieun/.config/sieun-pi/sign-in-prompts.json";
-  const payment = { provider: "anthropic", account: "claude4@slack.green", prompt: "payment", at: "2026-11-03T01:50:00Z",
+  const payment = { provider: "anthropic", account: "pool04@example.com", prompt: "payment", at: "2026-11-03T01:50:00Z",
     where: "claude.ai OAuth Authorize: Your subscription is paused, pay your invoice", evidence: "us-metal02:01a18e4c" };
   assert.deepEqual(parsePrompts(JSON.stringify({ prompts: [payment] })), [payment]);
   const run = async (rows: object[]) => {
@@ -527,25 +527,25 @@ test("pool_claude reads an account whose sign-in reached a recorded payment prom
       writeFile: async (_path, text) => { writes.push(String(text)); } });
     return { outcome, writes };
   };
-  const claude4 = { email: "claude4@slack.green", reason: "needs-reauth" };
+  const claude4 = { email: "pool04@example.com", reason: "needs-reauth" };
   const { outcome: off } = await run([claude4, { email: "a@gmail.com", usable: true }]);
-  assert.ok(off.status === "off" && off.detail.startsWith("claude4@slack.green (subscription paused at 11-03 01:50Z) off for an unpaid plan")
+  assert.ok(off.status === "off" && off.detail.startsWith("pool04@example.com (subscription paused at 11-03 01:50Z) off for an unpaid plan")
     && off.detail.includes("t87, t92, t123"), JSON.stringify(off));
   const tools = toOutput([{ check: poolClaude, outcome: off, ms: 0 }], 0);
   assert.equal(tools.metrics.owner_fixes, 0);
   assert.equal(withHarness(tools, { metrics: { skills_to_prune: 0 }, flagged: [] }).metrics.skills_or_tools_to_fix, 0);
-  assert.ok(tools.flagged!.some(slice => slice.kind === "off" && slice.excerpt!.includes("claude4@slack.green")), "the report still names the unpaid account");
+  assert.ok(tools.flagged!.some(slice => slice.kind === "off" && slice.excerpt!.includes("pool04@example.com")), "the report still names the unpaid account");
   const { outcome: mixed } = await run([claude4, { email: "b@gmail.com", reason: "needs-reauth" }, { email: "a@gmail.com", usable: true }]);
   assert.ok(mixed.status === "fail" && mixed.fixer === "agent" && mixed.detail.startsWith("b@gmail.com need a new sign-in")
-    && mixed.detail.includes("claude4@slack.green (subscription paused at 11-03 01:50Z) off for an unpaid plan"), JSON.stringify(mixed));
+    && mixed.detail.includes("pool04@example.com (subscription paused at 11-03 01:50Z) off for an unpaid plan"), JSON.stringify(mixed));
   const { outcome: spent } = await run([claude4, { email: "a@gmail.com", reason: "depleted", limited_until: 4_000_000_000 }]);
   assert.ok(spent.status === "off" && spent.detail.startsWith("every live anthropic account has used up its window (a@gmail.com"), JSON.stringify(spent));
-  const { outcome: paid, writes } = await run([{ email: "claude4@slack.green", usable: true }]);
+  const { outcome: paid, writes } = await run([{ email: "pool04@example.com", usable: true }]);
   assert.ok(paid.status === "pass" && !paid.detail.includes("unpaid"), JSON.stringify(paid));
   assert.deepEqual(JSON.parse(writes[0]!).prompts, [], "once the owner pays and it signs in again, its record drops and it counts again");
 });
 
-// 11-13: claude8@slack.green's grant ended at 10:09Z while its Max renewal sat declined on the owner's card (t78), and pi-pool read its OAuth
+// 11-13: pool08@example.com's grant ended at 10:09Z while its Max renewal sat declined on the owner's card (t78), and pi-pool read its OAuth
 // refusal; d5 called it an agent's sign-in, which only reaches claude.ai's "Your subscription is paused" page.
 test("pool_claude records an OAuth refusal of an account that needs a sign-in as its payment prompt, and reads it as off for an unpaid plan", async () => {
   const PROMPTS = "/home/sieun/.config/sieun-pi/sign-in-prompts.json";
@@ -559,12 +559,12 @@ test("pool_claude records an OAuth refusal of an account that needs a sign-in as
       writeFile: async (_path, text) => { writes.push(String(text)); } });
     return { outcome, writes };
   };
-  const claude8 = { id: "c8", email: "claude8@slack.green", tier: "max 20x", reason: "needs-reauth", cooldown_reason: "oauth not allowed for organization" };
-  const live = { id: "k", email: "krenerd77@naver.com", tier: "max 20x", usable: true };
+  const claude8 = { id: "c8", email: "pool08@example.com", tier: "max 20x", reason: "needs-reauth", cooldown_reason: "oauth not allowed for organization" };
+  const live = { id: "k", email: "owner-b@example.net", tier: "max 20x", usable: true };
   const { outcome: off, writes } = await run([claude8, live], []);
-  assert.ok(off.status === "off" && off.detail.startsWith("claude8@slack.green (subscription paused at 11-13 14:10Z) off for an unpaid plan"), JSON.stringify(off));
+  assert.ok(off.status === "off" && off.detail.startsWith("pool08@example.com (subscription paused at 11-13 14:10Z) off for an unpaid plan"), JSON.stringify(off));
   const recorded = parsePrompts(writes[0]);
-  assert.ok(recorded.length === 1 && recorded[0]!.account === "claude8@slack.green" && recorded[0]!.prompt === "payment", writes[0]);
+  assert.ok(recorded.length === 1 && recorded[0]!.account === "pool08@example.com" && recorded[0]!.prompt === "payment", writes[0]);
   const { outcome: later, writes: none } = await run([{ ...claude8, cooldown_reason: null }, live], recorded);
   assert.ok(later.status === "off" && none.length === 0, "the record outlives pi-pool's 24 h cooldown and is written once");
   const { outcome: plain } = await run([{ ...claude8, cooldown_reason: null }, live], []);
@@ -586,23 +586,23 @@ test("pool_claude passes a revoked team member when its team already refuses a m
       exec: async (file, args, options) => file === "pi-pool" ? { code: 0, stdout: JSON.stringify({ rows }), stderr: "", ms: 0 } : mac.exec(file, args, options),
       readFile: async path => { if (path.endsWith("pi-pool/accounts/anthropic.json")) return index; throw new Error(`no ${path}`); } });
   };
-  const refused = { id: "v1", email: "claude-virev1@slack.green", tier: "team 5x", reason: "cooldown 23h", cooldown_reason: "oauth not allowed for organization" };
-  const revoked = { id: "v2", email: "claude-virev2@slack.green", tier: "team 5x", reason: "needs-reauth" };
-  const elsewhere = { id: "v3", email: "claude-other@slack.green", tier: "team 5x", reason: "needs-reauth" };
-  const live = { id: "v4", email: "claude-virev13@slack.green", tier: "team 5x", usable: true };
+  const refused = { id: "v1", email: "pool-v01@example.com", tier: "team 5x", reason: "cooldown 23h", cooldown_reason: "oauth not allowed for organization" };
+  const revoked = { id: "v2", email: "pool-v02@example.com", tier: "team 5x", reason: "needs-reauth" };
+  const elsewhere = { id: "v3", email: "pool-other@example.com", tier: "team 5x", reason: "needs-reauth" };
+  const live = { id: "v4", email: "pool-v13@example.com", tier: "team 5x", usable: true };
   const seatless = await run([refused, revoked, live]);
-  assert.ok(seatless.status === "pass" && seatless.detail.includes("claude-virev2@slack.green"), JSON.stringify(seatless));
+  assert.ok(seatless.status === "pass" && seatless.detail.includes("pool-v02@example.com"), JSON.stringify(seatless));
   const other = await run([refused, revoked, elsewhere, live]);
-  assert.ok(other.status === "fail" && other.detail.startsWith("claude-other@slack.green need") && !other.detail.startsWith("claude-virev2"), JSON.stringify(other));
+  assert.ok(other.status === "fail" && other.detail.startsWith("pool-other@example.com need") && !other.detail.startsWith("claude-virev2"), JSON.stringify(other));
   const noRefusal = await run([revoked, live]);
-  assert.ok(noRefusal.status === "fail" && noRefusal.detail.startsWith("claude-virev2@slack.green need"), JSON.stringify(noRefusal));
+  assert.ok(noRefusal.status === "fail" && noRefusal.detail.startsWith("pool-v02@example.com need"), JSON.stringify(noRefusal));
 });
 
 // 10-24 05:13Z: sieunpark77's Claude refresh grant reached its fixed end, and nothing flagged it before it did.
 test("pool_claude flags a live account whose refresh grant ends within GRANT_WARN_MS, and skips a disabled one", async () => {
   const now = Date.parse("2026-10-24T00:00:00Z");
   const ends: Record<string, number> = { a1: now + 10 * 3_600_000, a2: now + 5 * 86_400_000, a3: now + 3_600_000 };
-  const rows = [{ id: "a1", email: "sieunpark77@gmail.com", usable: true }, { id: "a2", email: "claude4@slack.green", usable: true }, { id: "a3", email: "krenerd77@naver.com", disabled: true }];
+  const rows = [{ id: "a1", email: "owner-a@example.com", usable: true }, { id: "a2", email: "pool04@example.com", usable: true }, { id: "a3", email: "owner-b@example.net", disabled: true }];
   const mac = macDeps(true, TIMED_OUT, []);
   const outcome = await poolClaude.run({ ...mac, now: () => now,
     exec: async (file, args, options) => file === "pi-pool" ? { code: 0, stdout: JSON.stringify({ rows }), stderr: "", ms: 0 } : mac.exec(file, args, options),
@@ -611,17 +611,17 @@ test("pool_claude flags a live account whose refresh grant ends within GRANT_WAR
       if (!id) throw new Error(`unexpected read ${path}`);
       return JSON.stringify({ claudeAiOauth: { accessToken: "x", refreshTokenExpiresAt: ends[id] } });
     } });
-  assert.ok(outcome.status === "fail" && outcome.fixer === "agent" && outcome.detail.startsWith("sieunpark77@gmail.com (grant ends 10-24 10:00Z) need")
+  assert.ok(outcome.status === "fail" && outcome.fixer === "agent" && outcome.detail.startsWith("owner-a@example.com (grant ends 10-24 10:00Z) need")
     && !outcome.detail.includes("claude4") && !outcome.detail.includes("krenerd77") && outcome.fix.includes("pi-pool login"), JSON.stringify(outcome));
 });
 
 test("pool_claude leaves a grant end out of the fix list when the account's organization refuses OAuth", async () => {
-  /** 11-07: both sieun@virev.ai logins sat in the OAuth-refused cooldown while their grant ends held the headline at 1. */
+  /** 11-07: both owner-c@example.org logins sat in the OAuth-refused cooldown while their grant ends held the headline at 1. */
   const now = Date.parse("2026-11-07T18:00:00Z");
   const ends: Record<string, number> = { p1: now + 18 * 3_600_000, t1: now + 18 * 3_600_000 };
-  const rows = [{ id: "p1", email: "sieun@virev.ai", label: "sieun@virev.ai (personal)", tier: "max 20x", reason: "cooldown 23h59m", cooldown_reason: "oauth not allowed for organization" },
-    { id: "t1", email: "sieun@virev.ai", label: "sieun@virev.ai (Virev)", tier: "team 5x", reason: "cooldown 23h59m", cooldown_reason: "oauth not allowed for organization" },
-    { id: "l1", email: "claude8@slack.green", usable: true }];
+  const rows = [{ id: "p1", email: "owner-c@example.org", label: "owner-c@example.org (personal)", tier: "max 20x", reason: "cooldown 23h59m", cooldown_reason: "oauth not allowed for organization" },
+    { id: "t1", email: "owner-c@example.org", label: "owner-c@example.org (Virev)", tier: "team 5x", reason: "cooldown 23h59m", cooldown_reason: "oauth not allowed for organization" },
+    { id: "l1", email: "pool08@example.com", usable: true }];
   const mac = macDeps(true, TIMED_OUT, []);
   const outcome = await poolClaude.run({ ...mac, now: () => now,
     exec: async (file, args, options) => file === "pi-pool" ? { code: 0, stdout: JSON.stringify({ rows }), stderr: "", ms: 0 } : mac.exec(file, args, options),
@@ -630,7 +630,7 @@ test("pool_claude leaves a grant end out of the fix list when the account's orga
       if (!id) throw new Error(`unexpected read ${path}`);
       return JSON.stringify({ claudeAiOauth: { accessToken: "x", refreshTokenExpiresAt: ends[id] } });
     } });
-  assert.ok(outcome.status === "pass" && outcome.detail.includes("sieun@virev.ai (personal) (grant ends") && outcome.detail.includes("t127"), JSON.stringify(outcome));
+  assert.ok(outcome.status === "pass" && outcome.detail.includes("owner-c@example.org (personal) (grant ends") && outcome.detail.includes("t127"), JSON.stringify(outcome));
 });
 
 // 11-13 to 11-16: a new account's grant entered the 48 h window every day or two, and one hand sign-in per d5 run never held the headline at 0.
@@ -638,8 +638,8 @@ test("pool_claude leaves a grant end out of the fix list when the account's orga
 test("pool_claude flags a grant end once the grant renewal failed at it, and leaves one the renewal still covers", async () => {
   const now = Date.parse("2026-11-16T20:00:00Z");
   const ends: Record<string, number> = { c16: now + 3 * 86_400_000, c19: now + 3 * 86_400_000, c20: now + 6 * 86_400_000 };
-  const rows = [{ id: "c16", email: "claude16@slack.green", tier: "max 20x", usable: true }, { id: "c19", email: "claude19@slack.green", tier: "max 20x", usable: true },
-    { id: "c20", email: "claude20@slack.green", tier: "max 20x", usable: true }];
+  const rows = [{ id: "c16", email: "pool16@example.com", tier: "max 20x", usable: true }, { id: "c19", email: "pool19@example.com", tier: "max 20x", usable: true },
+    { id: "c20", email: "pool20@example.com", tier: "max 20x", usable: true }];
   const run = (state: object | undefined, at = now) => {
     const mac = macDeps(true, TIMED_OUT, []);
     return poolClaude.run({ ...mac, now: () => at,
@@ -652,14 +652,14 @@ test("pool_claude flags a grant end once the grant renewal failed at it, and lea
       } });
   };
   const ran = new Date(now - 3_600_000).toISOString();
-  const failed = await run({ ranAt: ran, results: { "claude16@slack.green": { at: ran, outcome: "failed", email: "claude16@slack.green", detail: "the Authorize button stayed disabled through 3 reloads" } } });
-  assert.ok(failed.status === "fail" && failed.fixer === "agent" && failed.detail.startsWith("claude16@slack.green (grant ends 11-19 20:00Z) need")
+  const failed = await run({ ranAt: ran, results: { "pool16@example.com": { at: ran, outcome: "failed", email: "pool16@example.com", detail: "the Authorize button stayed disabled through 3 reloads" } } });
+  assert.ok(failed.status === "fail" && failed.fixer === "agent" && failed.detail.startsWith("pool16@example.com (grant ends 11-19 20:00Z) need")
     && failed.detail.includes("the grant renewal failed at 11-16 19:00Z: the Authorize button stayed disabled") && !failed.detail.includes("claude19")
     && failed.fix.includes("run --rm claude-grant-renew"), JSON.stringify(failed));
   const covered = await run({ ranAt: ran, results: {} });
   assert.ok(covered.status === "pass", JSON.stringify(covered));
   const lapsed = await run({ ranAt: ran, results: {} }, now + 2 * 86_400_000);
-  assert.ok(lapsed.status === "fail" && lapsed.detail.includes("claude16@slack.green: the grant renewal has not run since 11-16 19:00Z"), JSON.stringify(lapsed));
+  assert.ok(lapsed.status === "fail" && lapsed.detail.includes("pool16@example.com: the grant renewal has not run since 11-16 19:00Z"), JSON.stringify(lapsed));
   const none = await run(undefined, now + 2 * 86_400_000);
   assert.ok(none.status === "fail" && none.detail.includes("has no state on this box"), JSON.stringify(none));
 });
@@ -668,7 +668,7 @@ test("claude_cli flags a signed-in CLI whose grant ends soon only when the grant
   const now = Date.parse("2026-11-16T20:00:00Z");
   const cli = CHECKS.find(check => check.id === "claude_cli")!;
   const run = (end: number, state: object | undefined) => cli.run({ ...deps("linux"), now: () => now,
-    exec: async () => ({ code: 0, stdout: JSON.stringify({ loggedIn: true, email: "claude21@slack.green", subscriptionType: "max" }), stderr: "", ms: 0 }),
+    exec: async () => ({ code: 0, stdout: JSON.stringify({ loggedIn: true, email: "pool21@example.com", subscriptionType: "max" }), stderr: "", ms: 0 }),
     readFile: async path => {
       if (path.endsWith(".claude/.credentials.json")) return JSON.stringify({ claudeAiOauth: { refreshTokenExpiresAt: end } });
       if (state && path.endsWith("claude-grant-renew/state.json")) return JSON.stringify(state);
@@ -676,42 +676,42 @@ test("claude_cli flags a signed-in CLI whose grant ends soon only when the grant
     } });
   assert.equal((await run(now + 20 * 86_400_000, undefined)).status, "pass");
   const ending = await run(now + 20 * 3_600_000, undefined);
-  assert.ok(ending.status === "fail" && ending.detail.startsWith("claude21@slack.green's CLI grant ends 11-17 16:00Z") && ending.fix.includes("run --rm claude-grant-renew"), JSON.stringify(ending));
+  assert.ok(ending.status === "fail" && ending.detail.startsWith("pool21@example.com's CLI grant ends 11-17 16:00Z") && ending.fix.includes("run --rm claude-grant-renew"), JSON.stringify(ending));
   const ran = new Date(now - 600_000).toISOString();
-  assert.equal((await run(now + 3 * 86_400_000, { ranAt: ran, results: { "claude-cli": { at: ran, outcome: "renewed", email: "claude21@slack.green", detail: "ok" } } })).status, "pass");
+  assert.equal((await run(now + 3 * 86_400_000, { ranAt: ran, results: { "claude-cli": { at: ran, outcome: "renewed", email: "pool21@example.com", detail: "ok" } } })).status, "pass");
 });
 
 test("the grant renewal signs in live accounts due within RENEW_LEAD_MS, soonest first, and skips what pool_claude leaves to the owner", () => {
   const now = Date.parse("2026-11-16T20:00:00Z");
   const day = 86_400_000;
   const rows = [
-    { id: "a", email: "claude19@slack.green", tier: "max 20x", reason: "limited" },
-    { id: "b", email: "claude16@slack.green", tier: "max 20x" },
-    { id: "c", email: "claude20@slack.green", tier: "max 20x" },
-    { id: "d", email: "claude1@slack.green", tier: "max", disabled: true },
-    { id: "e", email: "claude7@slack.green", tier: "max 20x", cooldown_reason: NO_SEAT },
-    { id: "f", email: "claude8@slack.green", tier: "max 20x", reason: "needs-reauth" },
-    { id: "h", email: "claude-virev1@slack.green", tier: "team 5x", cooldown_reason: NO_SEAT },
-    { id: "i", email: "claude22@slack.green", tier: "max 20x", reason: "needs-reauth" },
+    { id: "a", email: "pool19@example.com", tier: "max 20x", reason: "limited" },
+    { id: "b", email: "pool16@example.com", tier: "max 20x" },
+    { id: "c", email: "pool20@example.com", tier: "max 20x" },
+    { id: "d", email: "pool01@example.com", tier: "max", disabled: true },
+    { id: "e", email: "pool07@example.com", tier: "max 20x", cooldown_reason: NO_SEAT },
+    { id: "f", email: "pool08@example.com", tier: "max 20x", reason: "needs-reauth" },
+    { id: "h", email: "pool-v01@example.com", tier: "team 5x", cooldown_reason: NO_SEAT },
+    { id: "i", email: "pool22@example.com", tier: "max 20x", reason: "needs-reauth" },
   ];
   const ends = new Map([["a", now + 2 * day], ["b", now + day], ["c", now + 5 * day], ["d", now], ["e", now], ["f", now - day]]);
-  const due = dueAccounts(rows, ends, new Set(["claude8@slack.green"]), now);
-  assert.deepEqual(due.map(account => account.email), ["claude22@slack.green", "claude16@slack.green", "claude19@slack.green"]);
+  const due = dueAccounts(rows, ends, new Set(["pool08@example.com"]), now);
+  assert.deepEqual(due.map(account => account.email), ["pool22@example.com", "pool16@example.com", "pool19@example.com"]);
 });
 
 // 11-30: virev18 to 20 sat signed out while 11 of the Virev team's 12 Claude Code seats served, and the renewal never signed them in.
 test("the grant renewal signs in a signed-out team member while another member of its team has no seat", () => {
   const rows = [
-    { id: "g", email: "claude-virev18@slack.green", tier: "team 5x", reason: "needs-reauth" },
-    { id: "h", email: "claude-virev1@slack.green", tier: "team 5x", cooldown_reason: NO_SEAT },
+    { id: "g", email: "pool-v18@example.com", tier: "team 5x", reason: "needs-reauth" },
+    { id: "h", email: "pool-v01@example.com", tier: "team 5x", cooldown_reason: NO_SEAT },
   ];
   const due = dueAccounts(rows, new Map(), new Set(), Date.parse("2026-11-30T00:00:00Z"));
-  assert.deepEqual(due.map(account => account.email), ["claude-virev18@slack.green"]);
+  assert.deepEqual(due.map(account => account.email), ["pool-v18@example.com"]);
 });
 
 // 11-23 19:33Z: claude.ai ignored each Authorize press as "Too soon", and the renewal failed both due accounts with "Authorize gave no code".
 test("the grant renewal presses Authorize again after the page calls a press too soon, and reads the code it shows after one it takes", () => {
-  const consent = "Claude Code would like to connect to your Claude chat account\nApply your privacy settings to coding sessions\nAuthorize\nDecline\nLogged in as claude21@slack.green";
+  const consent = "Claude Code would like to connect to your Claude chat account\nApply your privacy settings to coding sessions\nAuthorize\nDecline\nLogged in as pool21@example.com";
   assert.deepEqual(readAuthorizePage(consent.replace("Decline", "Too soon. Wait, then press again.\nDecline")), { kind: "too-soon" });
   assert.deepEqual(readAuthorizePage("Authentication Code\nPaste this into Claude Code:\nabc123#state456\nCopy Code"), { kind: "code", code: "abc123#state456" });
   assert.deepEqual(readAuthorizePage(consent), { kind: "other" });

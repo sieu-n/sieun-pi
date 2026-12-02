@@ -254,7 +254,7 @@ export function ownerFact(facts: readonly JobFact[], owner: string): JobFact | u
  * working one first, so a job the chat started again under the same name owns the steps, not its ended first run.
  */
 /**
- * A job whose last turn failed on the token pool: pi-pool's hook reply says the session waits for its slot ("pi-pool: claude11@slack.green is
+ * A job whose last turn failed on the token pool: pi-pool's hook reply says the session waits for its slot ("pi-pool: pool11@example.com is
  * limited until 12:00Z; this session waits for its slot at 10:41Z. Try again in 15 minutes."), or the hook gave no token at all. It waits for
  * the pool, not for a push: from about 08:49Z to 10:45Z on 10-18, while the Claude pool was depleted, check-ins pushed jobs 103 times, 76 of
  * them on a last turn that ended this way, and each restart added cache writes while pi-pool's backoff wanted quiet. A pool-wide hook outage
@@ -468,7 +468,7 @@ const reportedWait = (job: JobFact): boolean => job.state === "ended" && job.can
  * The class of one open leaf step at a tick; every chat converges to steps that are `live`, `foryou` or `waiting`. `live`: its owner is a job
  * at work, a thread active in the last STEP_STALE_MS, or the chat itself on a step it changed in that time. `foryou`: an open owner todo covers
  * it (`todoForStep`), or its wait names the owner's own sign-in prompt (`ownerPromptWait`, c178), which takes no todo. AI harness p1664 waited
- * for "the owner's own password for krenerd77@naver.com's Naver mail", and two check-ins in a row on 11-24 flagged it in stalled_steps. `waiting`: its `waitUntil` is ahead, or its `waitFor` (or thread owner) has seen progress within STEP_STALE_MS. The three
+ * for "the owner's own password for owner-b@example.net's Naver mail", and two check-ins in a row on 11-24 flagged it in stalled_steps. `waiting`: its `waitUntil` is ahead, or its `waitFor` (or thread owner) has seen progress within STEP_STALE_MS. The three
  * the chat must act on at once: `due` (its `waitUntil` passed and it has not changed since), `stale-chase` (it waits on another thread or an
  * event with no progress for STEP_STALE_MS), `orphan` (no live owner, no todo, no wait).
  */

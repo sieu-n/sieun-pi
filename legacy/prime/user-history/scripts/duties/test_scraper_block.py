@@ -90,10 +90,10 @@ class ForgedReferer(unittest.TestCase):
 
     def test_a_common_ua_on_tor_exits_is_blocked_by_its_ips_never_by_the_ua_alone(self):
         """11-15: a forged-referer client on Tor exits sent Windows Chrome/154.0.0.0, which 361 IPs sent with a browser sign that week."""
-        a = sb.args(["--label", "x", "--forged-referer", "--ua-sub", CHROME_154, "--client-ips", "192.42.116.16", "81.2.3.4"])
+        a = sb.args(["--label", "x", "--forged-referer", "--ua-sub", CHROME_154, "--client-ips", "192.0.2.16", "81.2.3.4"])
         ua = {"type": "user_agent", "op": "eq", "value": CHROME_154}
-        self.assertEqual(sb.forged_groups(a, 361, frozenset({"192.42.116.16"})), [
-            ("deny", [ua, {"type": "ip_address", "op": "eq", "value": "192.42.116.16"}, OWN]),
+        self.assertEqual(sb.forged_groups(a, 361, frozenset({"192.0.2.16"})), [
+            ("deny", [ua, {"type": "ip_address", "op": "eq", "value": "192.0.2.16"}, OWN]),
             ("challenge", [ua, {"type": "ip_address", "op": "eq", "value": "81.2.3.4"}, OWN])])
         with self.assertRaises(SystemExit):
             sb.forged_groups(sb.args(["--label", "x", "--forged-referer", "--ua-sub", CHROME_154]), 361, frozenset())

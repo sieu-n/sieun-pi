@@ -21,7 +21,7 @@ class AsideStartHidden(unittest.TestCase):
             f.write(f"""#!/bin/sh
 n=$(cat {self.dir}/calls 2>/dev/null || echo 0); n=$((n+1)); echo $n > {self.dir}/calls
 [ $n -le {down_answers} ] && {{ printf '%s\\n' "{NOT_RUNNING}"; exit 1; }}
-echo '* u0  sieunpark77@gmail.com  signed in'
+echo '* u0  owner-a@example.com  signed in'
 """)
         os.chmod(self.cli, 0o755)
         env = {**os.environ, "ASIDE_CLI": self.cli, "ASIDE_START_WAIT_S": wait,

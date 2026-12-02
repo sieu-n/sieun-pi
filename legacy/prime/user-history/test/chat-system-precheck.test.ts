@@ -379,8 +379,8 @@ test("a chat whose every turn since its last good one failed reads as down from 
     error: "Provider rate limit exceeded (rate_limit_error, 429). pi-pool: Manual f6cee98e-a8df remains selected." });
   assert.equal(failingTurns([...lines, turn("2026-10-26T03:30:00Z", false)], now), undefined);
   assert.equal(failingTurns([turn("2026-10-26T03:28:00Z", true)], now), undefined);
-  const who = { providers: { anthropic: { selection: { mode: "manual", account_id: "f6cee98e" }, current: { email: "claude8@slack.green" }, wait: { slot_at: 1793239201 } } } };
-  assert.equal(manualSelection(who, "anthropic"), "Manual claude8@slack.green, whose pi-pool slot comes at 2026-10-29T02:00Z");
+  const who = { providers: { anthropic: { selection: { mode: "manual", account_id: "f6cee98e" }, current: { email: "pool08@example.com" }, wait: { slot_at: 1793239201 } } } };
+  assert.equal(manualSelection(who, "anthropic"), "Manual pool08@example.com, whose pi-pool slot comes at 2026-10-29T02:00Z");
   assert.equal(manualSelection({ providers: { anthropic: { selection: { mode: "auto" } } } }, "anthropic"), undefined);
 });
 
@@ -395,9 +395,9 @@ test("a down chat opens the flagged slices with its chat_down line, and gets no 
   const out = chatSystemOutput({ names: new Map([["fb", "frontend bro"]]), stuck: [{ chat: "fb", id: "p330", text: "Ship the inbox" }], upkeep: [],
     fleet: { pct: 100, primePct: 100, red: [] }, stuckDuties: [], idleGoals: [], detail: "/tmp/d9.md",
     followUps: [{ push, delivered: true, read: false, jobStarted: false }],
-    down: [{ chat: "fb", since: Date.parse("2026-10-23T09:12:00Z"), turns: 41, cause: "rate limit 429, Manual claude8@slack.green, whose pi-pool slot comes at 2026-10-29T02:00Z" }] });
+    down: [{ chat: "fb", since: Date.parse("2026-10-23T09:12:00Z"), turns: 41, cause: "rate limit 429, Manual pool08@example.com, whose pi-pool slot comes at 2026-10-29T02:00Z" }] });
   assert.equal(out.flagged![0]!.kind, "chat_down");
-  assert.match(out.flagged![0]!.excerpt, /^chat_down: frontend bro has failed every turn since 2026-10-23T09:12Z \(rate limit 429, Manual claude8@slack\.green, .*\), 41 failed turns; d9 sent it no push this run\./);
+  assert.match(out.flagged![0]!.excerpt, /^chat_down: frontend bro has failed every turn since 2026-10-23T09:12Z \(rate limit 429, Manual pool08@example\.com, .*\), 41 failed turns; d9 sent it no push this run\./);
   assert.deepEqual(out.flagged!.filter(slice => slice.kind === "push" || slice.kind === "push_followup"), []);
   assert.equal(out.metrics!.stuck_steps_all, 1);
 });

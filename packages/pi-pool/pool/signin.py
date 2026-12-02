@@ -442,12 +442,12 @@ def cmd_login(rest):
 
 def drop_login_blocks(provider, account):
     """A new sign-in replaces the credential the provider answered 429 for, so
-    its `pi-pool limited` record no longer applies (2026-10-08: sieun@virev.ai
+    its `pi-pool limited` record no longer applies (2026-10-08: owner-c@example.org
     signed in again on a fresh plan at 0% and stayed limited for 2 h). The same
-    goes for a cooldown on a revoked token (2026-10-14: claude11@slack.green
+    goes for a cooldown on a revoked token (2026-10-14: pool11@example.com
     stayed cooled down 24 h after it signed in again). It also passes claude.ai,
     where updated terms are accepted, so a NEEDS_TERMS cooldown goes too
-    (2026-10-08: claude7@slack.green served again right after it signed in
+    (2026-10-08: pool07@example.com served again right after it signed in
     again). If the terms are still pending, the next request puts the cooldown
     back and moves the turn to another account."""
     with limited.pool_lock():

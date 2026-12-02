@@ -23,20 +23,20 @@ test("the 20:57Z replay reads no park passed over 10 min", () => {
 const T0 = Date.parse("2026-11-30T19:00:00Z") / 1000;
 const ts = (at: number): string => new Date((T0 + at) * 1000).toISOString().slice(0, 19);
 const parked = (session: string, at: number, since: number, room: string[]): string =>
-  JSON.stringify({ ts: ts(at), event: "parked", provider: "anthropic", session, at: T0 + at, account: "claude-virev7@slack.green",
+  JSON.stringify({ ts: ts(at), event: "parked", provider: "anthropic", session, at: T0 + at, account: "pool-v07@example.com",
     slot_at: T0 + 7200, since: T0 + since, priority: "low", room });
 const unparked = (session: string, at: number, account: string): string =>
   JSON.stringify({ ts: ts(at), event: "unparked", provider: "anthropic", session, at: T0 + at, account });
 const PARK = "01a00001-0000-7000-8000-000000000001", LATER = "01a00002-0000-7000-8000-000000000002";
-const ENTERED = "claude-virev14@slack.green";
+const ENTERED = "pool-v14@example.com";
 const minutes = (after: string[] | undefined): number | undefined => readSmoothness([
   parked(PARK, 0, 0, []), parked(LATER, 60, 60, [ENTERED]), unparked(LATER, 300, ENTERED),
-  ...after ? [parked(PARK, 1500, 0, after)] : [], unparked(PARK, 1800, "claude-virev16@slack.green"),
+  ...after ? [parked(PARK, 1500, 0, after)] : [], unparked(PARK, 1800, "pool-v16@example.com"),
 ], new Set(), (T0 + 1700) * 1000, (T0 + 1900) * 1000).overtaken.find(entry => entry.session === PARK)?.minutes;
 
 test("an old refusal settles the room only when the park's next refusal leaves the account out too", () => {
   assert.equal(minutes([]), 0);
-  assert.equal(minutes(["claude-virev16@slack.green"]), 0);
+  assert.equal(minutes(["pool-v16@example.com"]), 0);
   assert.equal(minutes([ENTERED]), 25);
   assert.equal(minutes(undefined), 25);
 });

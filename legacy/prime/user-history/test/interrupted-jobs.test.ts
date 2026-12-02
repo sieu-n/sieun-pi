@@ -163,7 +163,7 @@ test("a job pi-pool holds gets its pass at the first tick in the lead before its
   let now = Date.parse("2026-10-19T05:55:37Z");
   const rows = (): SessionRow[] => [row("c1", at, { chat: true, agents: [] })];
   const held = (poolAt: string | null) => ({ id: "bebde466d3af", name: "twitch index gaps", session_id: "01a151d3", head: "bfae1773e0a0", head_session_id: "c1",
-    tree: "c1", provider: "anthropic", errored_at: "2026-10-19T02:31:41.345Z", held_by: "claude7@slack.green is limited", pool_at: poolAt });
+    tree: "c1", provider: "anthropic", errored_at: "2026-10-19T02:31:41.345Z", held_by: "pool07@example.com is limited", pool_at: poolAt });
   const reports: InterruptedReport[] = [{ paused: [], heads: [], checked_at: "", held: [held("2026-10-19T05:59:59+00:00")] },
     { paused: [], heads: [], checked_at: "", held: [held(null)] }];
   const passes: string[] = [], asked: string[] = [];
@@ -188,7 +188,7 @@ test("a job pi-pool holds gets its pass at the first tick in the lead before its
   await step(CHECK_IN_TICK_MS);
   assert.deepEqual([passes.length, asked.slice(1)], [3, ["c1 2026-10-19T05:58:37.000Z", "c1 2026-10-19T05:59:07.000Z", "c1 2026-10-19T05:59:37.000Z"]],
     "a held run with no pool time is asked about at each tick");
-  assert.ok(lines.includes("job twitch index gaps: held by pi-pool until 2026-10-19T05:59:59+00:00: claude7@slack.green is limited (cut at 2026-10-19T02:31:41.345Z, tree c1, 01a151d3)"), lines.join("\n"));
+  assert.ok(lines.includes("job twitch index gaps: held by pi-pool until 2026-10-19T05:59:59+00:00: pool07@example.com is limited (cut at 2026-10-19T02:31:41.345Z, tree c1, 01a151d3)"), lines.join("\n"));
   chats.close();
 });
 

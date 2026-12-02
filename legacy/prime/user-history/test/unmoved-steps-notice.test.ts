@@ -103,7 +103,7 @@ test("a step owned by the chat's own session is not told while that session slee
 
 test("a blocked step that waits on the owner's own password is held on him, as d5 reads it, and any other blocked step with no owner is told", async () => {
   const p1664 = p132({ id: "p1664", text: "krenerd77's Claude grant renews once the owner signs Aside into Naver", status: "blocked",
-    job: "own sign-in hold for d9", waitFor: "the owner's own password for krenerd77@naver.com's Naver mail, since Claude mails that account's " +
+    job: "own sign-in hold for d9", waitFor: "the owner's own password for owner-b@example.net's Naver mail, since Claude mails that account's " +
       "sign-in link there and the password saved in Aside fails since 10-27 (c178 keeps it off For you)" });
   assert.deepEqual(await told({ steps: [p1664] }), []);
   const lines = await told({ steps: [p1664, p132({ status: "blocked", waitFor: "the owner's go on the move" })] });

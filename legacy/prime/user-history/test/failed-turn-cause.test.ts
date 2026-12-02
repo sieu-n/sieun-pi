@@ -1,5 +1,5 @@
 // Guards the 10-19 reporting gap of chat-057a's jobs: legacy socket ownership (01a15525) and four more woke at 17:52Z to 18:40Z, met a 429 on
-// claude18 at the model start, and ended their turns with stopReason error and an empty reply. The agents panel showed the daemon's summary
+// pool18 at the model start, and ended their turns with stopReason error and an empty reply. The agents panel showed the daemon's summary
 // cut 200 characters into the provider's prose, the [job] notice its first 120 characters, and the no-report notice "ended at ... with no
 // report": none of them said the account, its limit or the retry time pi-pool gave. The job sweep then dropped its verdict on them with no log
 // line. On 10-21 the sweep still skipped every cut job of chat-057a for the owner's 10-19 archive of the chat, though the chat had kept running
@@ -18,7 +18,7 @@ import { row } from "./chats-helpers.ts";
 
 const CHAT = "01a14210-4e7d-72c3-aa67-e3d476f4e728";
 const JOB = "01a15525-4943-735c-bbd4-a7f524a205fd";
-const ERROR = "Provider rate limit exceeded (rate_limit_error, 429): This request would exceed your account's rate limit. Please try again later. [request_id: req_011CgC2pPcMAK6SSx8jUK5Lb] pi-pool: claude18@slack.green is limited until 2026-10-19T21:10:00.000Z; this session waits for its slot at 2026-10-19T18:16:00.000Z. Try again in 16 minutes.";
+const ERROR = "Provider rate limit exceeded (rate_limit_error, 429): This request would exceed your account's rate limit. Please try again later. [request_id: req_011CgC2pPcMAK6SSx8jUK5Lb] pi-pool: pool18@example.com is limited until 2026-10-19T21:10:00.000Z; this session waits for its slot at 2026-10-19T18:16:00.000Z. Try again in 16 minutes.";
 /** The tail of 01a15525's transcript from its wake to the idle unload's stop, as written on us-metal02 (the wake text cut short). */
 const LINES = [
   JSON.stringify({ type: "custom_message", customType: "agent_message", content: "[agent-message from b0940cf33db8]\n\n[wake] It is 2026-10-19T17:52:24.793Z", display: true, timestamp: "2026-10-19T18:00:13.496Z" }),
@@ -28,7 +28,7 @@ const LINES = [
   JSON.stringify({ type: "session_state", id: "6e39aa66", parentId: "c205426a", timestamp: "2026-10-19T18:10:43.033Z", state: { status: "active" } }),
 ];
 const at = (iso: string) => Date.parse(iso);
-const CAUSE = `rate limit 429, claude18 limited until ${clockTime(at("2026-10-19T21:10:00Z"))}, retries at ${clockTime(at("2026-10-19T18:16:00Z"))}`;
+const CAUSE = `rate limit 429, pool18 limited until ${clockTime(at("2026-10-19T21:10:00Z"))}, retries at ${clockTime(at("2026-10-19T18:16:00Z"))}`;
 
 test("a failed turn's cause names the kind, the pool account's limit and the retry time, with no request id", () => {
   assert.equal(turnErrorCause(ERROR), CAUSE);
@@ -85,7 +85,7 @@ test("the job sweep logs once each cut job an owner's chat archive after its las
 
 test("the job sweep continues a cut job of a hidden chat and leaves the one the owner stopped", async () => {
   // On 10-21 p8-supersede, lrv-s2-hb and metal agent runtime of chat-057a, which the owner archived at 05:31:26Z on 10-19, slept after 429s on
-  // claude5 while every sweep skipped them. The script now lists such a job as paused once pi-pool admits its tree, and the sweep must send it.
+  // pool05 while every sweep skipped them. The script now lists such a job as paused once pi-pool admits its tree, and the sweep must send it.
   const cut = { id: JOB.slice(-12), name: "p8-supersede", reason: "error" as const, session_id: JOB, head: "d9abd5ee761c", head_session_id: CHAT,
     error: ERROR, errored_at: "2026-10-21T05:31:26.482Z" };
   const stopped = { id: "a1b2c3d4e5f6", name: "owner stopped job", session_id: "01a15c47-0000-7000-8000-000000000001", head: "d9abd5ee761c", head_session_id: CHAT,

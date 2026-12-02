@@ -23,7 +23,7 @@ const reads = (slotAt: number | null, rows: readonly SessionSummary[]) => ({
   all: rows, local: () => true, tail: async () => HOOK,
   read: async (threads: readonly { session: string | null; model: string | null }[]) => ({ threads: new Map(threads.map(thread => [threadKey(thread), { at,
     who: part({ providers: { anthropic: { selection: { mode: "auto" }, account: slotAt === null ? "claude7" : null, wait: slotAt === null ? null : { account: "claude11", slot_at: slotAt / 1000 } } } }),
-    ls: { anthropic: part({ provider: "anthropic", rows: [{ id: "claude7", email: "claude7@slack.green", usage: "", reason: null, usable: slotAt === null, current: false, pinned: false }] }),
+    ls: { anthropic: part({ provider: "anthropic", rows: [{ id: "claude7", email: "pool07@example.com", usage: "", reason: null, usable: slotAt === null, current: false, pinned: false }] }),
       "openai-codex": part({ provider: "openai-codex", rows: [] }) } }] as const)) }),
 });
 

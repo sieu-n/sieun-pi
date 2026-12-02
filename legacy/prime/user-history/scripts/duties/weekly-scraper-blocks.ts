@@ -265,7 +265,7 @@ export function weeklyClients(input: WeekInputs): PrecheckOutput {
   /**
    * The (client, IP) pairs whose no-referer entry page the published rules now deny. A browser there never gets that page's HTML, so it never
    * loads the images and APIs the page refers to: on 11-13 every /api/img call the replay left open came with a virev.ai page referer from an IP
-   * whose first call was such a page (36.212.247.234, Windows Chrome 148, 8 pages then 8 images within 9 s).
+   * whose first call was such a page (203.0.113.234, Windows Chrome 148, 8 pages then 8 images within 9 s).
    */
   const shut = new Set(keyed.filter(entry => entry.row.page && entry.row.refk === "none" && replayed.get(entry)).map(({ row, key }) => `${key}\t${row.ip}`));
   const clients = new Map<string, Client>();

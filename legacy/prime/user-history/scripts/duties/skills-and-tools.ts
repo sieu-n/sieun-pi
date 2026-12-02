@@ -308,7 +308,7 @@ export const GRANT_WARN_MS = 48 * 3_600_000;
 
 /**
  * When each Claude account's refresh grant ends (claudeAiOauth.refreshTokenExpiresAt), read from the credential files pi-pool keeps where no
- * Keychain is; a Mac reads none. Until 11-05 this read the field at the file's top level, found none, and claude5@slack.green's grant ended at
+ * Keychain is; a Mac reads none. Until 11-05 this read the field at the file's top level, found none, and pool05@example.com's grant ended at
  * 02:58Z on 11-04 with nothing flagged.
  */
 async function grantEnds(deps: Deps, ids: readonly string[]): Promise<Map<string, number>> {
@@ -369,7 +369,7 @@ async function pool(deps: Deps, provider: "anthropic" | "openai-codex"): Promise
   const noSeat = live.filter(row => row.reason === "needs-reauth" && row.tier?.startsWith("team") && seatless.has(orgOf(row) ?? ""));
   const ends = provider === "anthropic" ? await grantEnds(deps, live.flatMap(row => row.reason !== "needs-reauth" && row.id ? [row.id] : [])) : new Map<string, number>();
   // A new sign-in gives an account whose organization refuses OAuth nothing to serve with, since only a seat or a paid plan lifts the refusal: on
-  // 11-07 both sieun@virev.ai logins sat in that cooldown, the personal Max plan unpaid by the owner's choice (t127) and the team one seatless
+  // 11-07 both owner-c@example.org logins sat in that cooldown, the personal Max plan unpaid by the owner's choice (t127) and the team one seatless
   // (t125), and their grant ends held skills_or_tools_to_fix at 1 for a sign-in no agent could make count.
   // The grant renewal (src/claude-grant-renewal.ts) signs each account in again before its end, so a grant end is a d5 fix only once the
   // renewal failed at it or cannot run: before it, from 11-13 to 11-16, a new account entered the 48 h window every day or two and one hand
@@ -388,7 +388,7 @@ async function pool(deps: Deps, provider: "anthropic" | "openai-codex"): Promise
   const needing = [...live.filter(row => row.reason === "needs-reauth" && !noSeat.includes(row)).map(row => ({ email: row.email ?? "?", text: row.email ?? "?" })), ...ending];
   // An account that needs a sign-in while its organization refuses OAuth has an unpaid plan, which a new sign-in only takes to claude.ai's
   // "Your subscription is paused" page, so the refusal is recorded as its payment prompt and outlives pi-pool's 24 h cooldown: on 11-13
-  // claude8@slack.green's grant ended at 10:09Z while its Max renewal sat declined on the owner's card (t78), and d5 read it as an agent's sign-in.
+  // pool08@example.com's grant ended at 10:09Z while its Max renewal sat declined on the owner's card (t78), and d5 read it as an agent's sign-in.
   const refusedAt = new Date(deps.now()).toISOString();
   const paused = live.filter(row => row.reason === "needs-reauth" && row.cooldown_reason === NO_SEAT && row.email && !noSeat.includes(row))
     .map((row): SignInPrompt => ({ provider, account: row.email!, prompt: "payment", at: refusedAt,
@@ -397,7 +397,7 @@ async function pool(deps: Deps, provider: "anthropic" | "openai-codex"): Promise
   const prompts = await currentPrompts(deps, provider, rows, new Set(needing.map(entry => entry.email.toLowerCase())), paused);
   // An account whose sign-in reached claude.ai's "Your subscription is paused. Pay your invoice" page is off by the owner's standing choice,
   // since he answered each unpaid plan on For you with "Leave it unpaid for now" (t87), "Wait it out" (t92) and "Leave it as is" (t123):
-  // from 11-03 claude4@slack.green's payment prompt held owner_fixes at 1, which only his payment could move. It counts again once it no
+  // from 11-03 pool04@example.com's payment prompt held owner_fixes at 1, which only his payment could move. It counts again once it no
   // longer needs a sign-in, because its record then drops.
   const unpaidPrompt = (email: string) => { const row = promptFor(prompts, provider, email); return row?.prompt === "payment" ? row : undefined; };
   const unpaid = needing.flatMap(entry => { const row = unpaidPrompt(entry.email); return row ? [`${entry.text} (subscription paused at ${utcMinute(Date.parse(row.at))})`] : []; });
@@ -413,7 +413,7 @@ async function pool(deps: Deps, provider: "anthropic" | "openai-codex"): Promise
   if (reauth.length && reauth.every(entry => entry.text.endsWith(APPLE_RELAY))) return FAIL("owner", `${reauth.map(entry => entry.text).join(", ")} need a new sign-in (${counts})`,
     `the owner clicks Sign in again on the account in Settings, Accounts and signs in with Apple; Apple asks for his Apple ID password and a 2FA code on his devices, which no agent holds`);
   // An account whose sign-in by an agent reached a password, 2FA or passkey prompt (src/sign-in-prompts.ts) waits on the owner, and every
-  // other one stays an agent fix: from 10-30 claude4@slack.green's magic link sat in sieunpark77's Gmail behind his passkey, and 6 runs in a
+  // other one stays an agent fix: from 10-30 pool04@example.com's magic link sat in the owner's Gmail behind his passkey, and 6 runs in a
   // row started a job on it that could not act.
   const gated = reauth.flatMap(entry => { const row = promptFor(prompts, provider, entry.email); return row ? [`${entry.text}, whose sign-in reached ${promptWords(row)}`] : []; });
   const open = reauth.filter(entry => !promptFor(prompts, provider, entry.email)).map(entry => entry.text);

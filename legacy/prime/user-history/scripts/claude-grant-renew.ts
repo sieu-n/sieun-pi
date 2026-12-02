@@ -129,7 +129,7 @@ async function newMagicLink(repl: AsideRepl, email: string, before: ReadonlySet<
     if (fresh.length) return fresh[0]!;
     await sleep(8_000);
   }
-  // Only slack.green mail reaches the owner's Gmail. krenerd77@naver.com's link lands in Naver mail, which his Aside is not signed in to
+  // Only slack.green mail reaches the owner's Gmail. owner-b@example.net's link lands in Naver mail, which his Aside is not signed in to
   // (mail.naver.com answered 302 to nid.naver.com's login on 11-16), so only his Naver password lets it in.
   const domain = email.split("@")[1] ?? "";
   if (domain !== "slack.green") throw new Prompted("password", `${domain} mail, which gets ${email}'s claude.ai link and which the owner's Aside is not signed in to`);

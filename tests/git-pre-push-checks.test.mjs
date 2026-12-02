@@ -49,8 +49,11 @@ function repo(t) {
     const tree = git(["write-tree"], env);
     return git(["commit-tree", tree, "-p", tip, "-m", message]);
   };
-  const push = (sha) => run(["push", "-q", "origin", `${sha}:refs/heads/main`]);
-  return { git, run, write, remoteHead, privateCommit, push };
+  const pool = path.join(dir, "pi-pool");
+  mkdirSync(path.join(pool, "accounts"), { recursive: true });
+  writeFileSync(path.join(pool, "accounts", "anthropic.json"), JSON.stringify({ version: 1, accounts: [{ id: "a1", email: "Pool-Login@Example.org" }] }));
+  const push = (sha, env = { PI_POOL_DIR: pool }) => run(["push", "-q", "origin", `${sha}:refs/heads/main`], env);
+  return { git, run, write, remoteHead, privateCommit, push, dir };
 }
 
 test("pre-push refuses a commit-tree commit that adds --headless to a SKILL.md, naming the commit and the line", (t) => {
@@ -95,4 +98,45 @@ test("pre-push lets a clean commit-tree commit land, and test code may name --he
   const result = r.push(next);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(r.remoteHead(), next);
+});
+
+// On 12-02 the public tip held pool login emails in 44 files, the owner's card digits and one of his Gmail thread URLs.
+// The card and Gmail strings are split here so this file does not hold the shapes it tests.
+const CARD = "Please pay the bill. The Mastercard ending " + "48" + "21 was declined.";
+const THREAD = "https://mail.google.com/mail/u/0/#inbox/" + "FMfcgzQhWnwcNVGhDhWXfbKkcGbTxJfj";
+
+test("pre-push refuses a commit that adds a pool email from the account store, a card's last four or a Gmail thread URL, naming each line", (t) => {
+  const r = repo(t);
+  const before = r.remoteHead();
+  const sha = r.privateCommit("legacy/x/test/a.test.ts", `const a = "pool-login@example.org";\n// ${CARD}\nconst u = "${THREAD}";\n`, "test(x): a fixture");
+  const result = r.push(sha);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, new RegExp(`pre-push: refused commit ${sha.slice(0, 9)}, because the repo is public and it adds private data`));
+  assert.match(result.stderr, /legacy\/x\/test\/a\.test\.ts:1: the pool account email poo\.\.\.@example\.org/);
+  assert.match(result.stderr, /a\.test\.ts:2: a card's last four digits/);
+  assert.match(result.stderr, /a\.test\.ts:3: a Gmail thread URL/);
+  assert.doesNotMatch(result.stderr, /pool-login@/i, "the refusal never prints the real email");
+  assert.equal(r.remoteHead(), before);
+});
+
+test("pre-push lets made-up values land: 0000 card digits, a thread id with Example, and emails not in the store", (t) => {
+  const r = repo(t);
+  const text = `const a = "pool01@example.com";\n// ${CARD.replace("48" + "21", "0000")}\nconst u = "https://mail.google.com/mail/u/0/#inbox/FMfcgzExampleThread0000000000000";\n`;
+  const sha = r.privateCommit("legacy/x/test/a.test.ts", text, "test(x): a fixture");
+  const result = r.push(sha);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(r.remoteHead(), sha);
+});
+
+test("pre-push skips the email part with a note when the box has no account store, and still refuses a card", (t) => {
+  const r = repo(t);
+  const missing = path.join(r.dir, "no-pool");
+  const email = r.privateCommit("legacy/x/test/a.test.ts", `const a = "pool-login@example.org";\n`, "test(x): a fixture");
+  const lands = r.push(email, { PI_POOL_DIR: missing });
+  assert.equal(lands.status, 0, lands.stderr);
+  assert.match(lands.stderr, /no pi-pool account store at .*no-pool\/accounts, so the pool email check skipped/);
+  const card = r.privateCommit("legacy/x/test/b.test.ts", `// ${CARD}\n`, "test(x): b fixture");
+  const refused = r.push(card, { PI_POOL_DIR: missing });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /b\.test\.ts:1: a card's last four digits/);
 });

@@ -25,7 +25,7 @@ const row = (id: string, name: string, working: boolean): SessionRow => ({ id, n
   archived: false, messageCount: 794, working, subagentsRunning: 0, unread: false, tags: [], priority: 0 } as unknown as SessionRow);
 const reply = (at: string) => JSON.stringify({ type: "message", timestamp: at, message: { role: "assistant", content: [{ type: "text", text: "Fixed the page." }], stopReason: "toolUse" } });
 const failed = (at: string) => JSON.stringify({ type: "message", timestamp: at, message: { role: "assistant", content: [], stopReason: "error",
-  errorMessage: "pi-pool: claude8@slack.green is limited until 2026-10-29T12:00:00.000Z" } });
+  errorMessage: "pi-pool: pool08@example.com is limited until 2026-10-29T12:00:00.000Z" } });
 
 async function replay(dir: string, now: string, schedules = new Map<string, ThreadSchedule>()) {
   const agentDir = join(dir, "agent");

@@ -30,7 +30,7 @@ test("a paused chat's blocked step that waits on another chat's open For you tod
     { id: "p56", text: "Reach 10,000 blog and tool visits a day on virev.ai", status: "doing", children: [
       { id: "p101", text: "Send Google indexing requests again once the owner's MacBook is back online", status: "blocked", job: THREAD, sessionId: THREAD,
         duty: "d2/new_unindexed_3d", children: [],
-        waitFor: `${THREAD} t30 (owner brings the MacBook Pro online); then the box watcher sgu-mac-export wakes second google user, which copies sieun@virev.ai and runs both request windows` }] }] };
+        waitFor: `${THREAD} t30 (owner brings the MacBook Pro online); then the box watcher sgu-mac-export wakes second google user, which copies owner-c@example.org and runs both request windows` }] }] };
   const thread = { v: 2, rev: 1, updatedAt: "2026-10-23T13:52:19Z", plan: [], todos: [
     { id: "t30", text: "Your MacBook Pro has been offline on Tailscale since about 10:50Z. Can you wake it when you're back?", done: false, step: "p2", from: "agent", at: "2026-10-23T13:52:19.817Z" }] };
   const input = (todoDone: boolean): PlanInputs => ({ now, named: new Map(), poolWaiting: new Set<string>(), waking: new Set<string>(),

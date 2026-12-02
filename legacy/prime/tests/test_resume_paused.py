@@ -215,7 +215,7 @@ class ResumePausedTests(unittest.TestCase):
         self.session("compact429ab", [not_sent, outcome(limited)])
         self.session("compactokcut", [not_sent, outcome("Compaction cancelled", "cancelled")])
         self.session("compactplain", [not_sent])
-        with patch.object(resume_paused, "account_blocker", return_value=("claude16@slack.green is limited", None)):
+        with patch.object(resume_paused, "account_blocker", return_value=("pool16@example.com is limited", None)):
             report = self.run_resume(dry_run=True)
         self.assertEqual(report["paused"], [])
         self.assertEqual([run["id"] for run in resume_paused.HELD], ["compact429ab"], "the pool holds it while no account serves its tree")
@@ -227,7 +227,7 @@ class ResumePausedTests(unittest.TestCase):
 
     def test_rate_limits_count_only_once_the_account_can_serve(self):
         self.session("aaaaaaaaaaaa", [assistant(30, "error", "Provider rate limit exceeded (rate_limit_error, 429): would exceed")])
-        with patch.object(resume_paused, "account_blocker", return_value=("claude3@slack.green is depleted", None)):
+        with patch.object(resume_paused, "account_blocker", return_value=("pool03@example.com is depleted", None)):
             self.assertEqual(self.run_resume(dry_run=True)["paused"], [])
         with patch.object(resume_paused, "account_blocker", return_value=(None, None)):
             self.assertEqual([p["id"] for p in self.run_resume(dry_run=True)["paused"]], ["aaaaaaaaaaaa"])
@@ -331,7 +331,7 @@ class ResumePausedTests(unittest.TestCase):
         # signup-page, 10-20: a 429 at 00:01:44Z with a backoff slot at 01:47:32Z, then its parent's message at 00:37:19Z, on which Prime
         # ended the request ("Request was aborted") and left the run working. It sat 42 min, until a plain continue at 01:19:57Z.
         limited = ("Provider rate limit exceeded (rate_limit_error, 429): This request would exceed your account's rate limit. Please try again "
-                   "later. pi-pool: claude-virev1@slack.green is limited until 2026-10-20T02:20:04.000Z; this session waits for its slot at "
+                   "later. pi-pool: pool-v01@example.com is limited until 2026-10-20T02:20:04.000Z; this session waits for its slot at "
                    "2026-10-20T01:47:32.000Z. Try again in 106 minutes.")
         message = {"type": "custom_message", "customType": "agent_message", "timestamp": at(43),
                    "content": "[agent-message from parent:signup and add brand]\n\ncontinue. No progress from you since about 23:25Z."}
@@ -1206,7 +1206,7 @@ class ResumePausedTests(unittest.TestCase):
         # one of the 176 runs asleep in their provider retry at 01:11Z. The idle unload stops such a run; the kill writes only the archive.
         sid, root = "01a14d4b-0dac-76cc-a069-bf3df2e441bc", "01a11a24-a46e-77ff-adf7-671d01d462e2"
         limited = ("Provider rate limit exceeded (rate_limit_error, 429): This request would exceed your account's rate limit. Please try again later. "
-                   "[request_id: req_011CgAg29pGniWPK9QDpcW7a] pi-pool: claude11@slack.green is limited until 2026-10-19T03:00:00.000Z; "
+                   "[request_id: req_011CgAg29pGniWPK9QDpcW7a] pi-pool: pool11@example.com is limited until 2026-10-19T03:00:00.000Z; "
                    "this session waits for its slot at 2026-10-19T02:11:32.000Z. Try again in 85 minutes.")
         sessions = self.root / "sessions"
         sessions.mkdir(exist_ok=True)
@@ -1221,8 +1221,8 @@ class ResumePausedTests(unittest.TestCase):
 
         def run(slot_at, now):
             def pool(cmd, **kwargs):
-                body = {"provider": "anthropic", "rows": [{"id": "claude7", "usable": True}]} if cmd[1] == "ls" else \
-                    {"providers": {"anthropic": {"account": None if slot_at else "claude7", "wait": {"account": "claude11", "slot_at": slot_at} if slot_at else None}}}
+                body = {"provider": "anthropic", "rows": [{"id": "pool07", "usable": True}]} if cmd[1] == "ls" else \
+                    {"providers": {"anthropic": {"account": None if slot_at else "pool07", "wait": {"account": "pool11", "slot_at": slot_at} if slot_at else None}}}
                 self.assertIn(sid if cmd[1] == "who" else "--provider", cmd)
                 return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
             with patch.object(resume_paused, "SESSIONS_DIR", sessions), patch.object(resume_paused, "ARTIFACTS_DIR", self.root / "artifacts"), \
@@ -1241,7 +1241,7 @@ class ResumePausedTests(unittest.TestCase):
 
     def test_a_stopped_run_whose_own_slot_is_stale_is_resumed_once_pi_pool_lets_its_session_in(self):
         # slack green tests 11-19 19:22 (01a1f354), slack green guy's d7 job: its first turn parked at 10:23:06Z on 11-19 for a 11-20 03:37Z
-        # cell on claude3 while no anthropic account served, and the idle unload stopped it at 10:26:30Z. Accounts served again from 15:27Z,
+        # cell on pool03 while no anthropic account served, and the idle unload stopped it at 10:26:30Z. Accounts served again from 15:27Z,
         # and every pass held it on the slot time in its error until the 00:20Z run replaced it, so the overdue test got no call for 14 h.
         sid = "01a1f354-ce3a-7359-846e-f9fe1d9adedc"
         hook = ("token hook gave no token (credential_unavailable): pi-pool: this session waits for its slot at 2026-11-20T03:37:00.000Z.")
@@ -1259,7 +1259,7 @@ class ResumePausedTests(unittest.TestCase):
         def run(who):
             def pool(cmd, **kwargs):
                 if cmd[1] == "ls":
-                    return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps({"rows": [{"id": "virev1", "usable": True}, {"id": "claude3", "usable": False}]}), "")
+                    return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps({"rows": [{"id": "virev1", "usable": True}, {"id": "pool03", "usable": False}]}), "")
                 self.assertEqual(cmd[cmd.index("--session") + 1], sid)
                 return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps(who), "")
             now = dt.datetime(2026, 11, 19, 15, 40, tzinfo=dt.timezone.utc)
@@ -1272,7 +1272,7 @@ class ResumePausedTests(unittest.TestCase):
                 rows = resume_paused.with_saved_owners([], resume_paused.saved_rows({sid}), {sid})
                 return resume_paused.resume(rows, args, now)
 
-        held = run({"providers": {"anthropic": {"account": None, "wait": {"account": "claude3", "slot_at": cell, "reserved": True}}}})
+        held = run({"providers": {"anthropic": {"account": None, "wait": {"account": "pool03", "slot_at": cell, "reserved": True}}}})
         self.assertEqual((held["paused"], self.sent), ([], []), "pi-pool still holds the session for its own cell")
         self.assertEqual([entry["pool_at"] for entry in resume_paused.HELD], ["2026-11-20T03:37:00+00:00"])
         unknown = run({"error": f"--session {sid} matches no known session"})
@@ -1282,14 +1282,14 @@ class ResumePausedTests(unittest.TestCase):
         self.assertEqual(self.sent, [(sid, "continue")])
 
     def test_a_job_whose_chat_is_archived_asks_pi_pool_for_its_chats_tree_and_stays_held(self):
-        # scratch deletion (01a151ed), a job of chat-057a (01a14210) on 10-19: claude7 hit its 5h cap at 02:29:12Z, and the tree's waits ran
+        # scratch deletion (01a151ed), a job of chat-057a (01a14210) on 10-19: pool07 hit its 5h cap at 02:29:12Z, and the tree's waits ran
         # to an R5 backoff. The idle unload stopped the job at 02:45:25Z on this 429. The job sweep held it at 02:56Z and 03:05Z, while the
         # chat's live row (aa7d4447f2b5) matched the job's parentActiveSessionId. The chat was archived from 03:09:29Z to 03:13:47Z. The 03:13Z
         # pass then asked `pi-pool who --session` for the job's own id, read "matches no known session" as no hold, and sent continue. The tree
         # was in a backoff to 03:48:04Z, so the job met another 429 at 03:13:50Z, and five jobs beside it did the same.
         chat, job = "01a14210-4e7d-72c3-aa67-e3d476f4e728", "01a151ed-902d-76f8-b557-01b17eef435f"
         limited = ("Provider rate limit exceeded (rate_limit_error, 429): This request would exceed your account's rate limit. Please try again later. "
-                   "[request_id: req_011CgApuNeo5FoYbNkkDXnA6] pi-pool: claude7@slack.green is limited until 2026-10-19T05:59:59.000Z; "
+                   "[request_id: req_011CgApuNeo5FoYbNkkDXnA6] pi-pool: pool07@example.com is limited until 2026-10-19T05:59:59.000Z; "
                    "this session waits for its slot at 2026-10-19T03:02:00.000Z. Try again in 19 minutes.")
         path = self.root / "artifacts" / chat / "sub-033898b9" / f"{job}.jsonl"
         path.parent.mkdir(parents=True)
@@ -1309,12 +1309,12 @@ class ResumePausedTests(unittest.TestCase):
         def run(wait, now):
             def pool(cmd, **kwargs):
                 if cmd[1] == "ls":
-                    return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps({"rows": [{"id": "claude7", "usable": wait is None}]}), "")
+                    return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps({"rows": [{"id": "pool07", "usable": wait is None}]}), "")
                 asked.append(cmd[cmd.index("--session") + 1])
                 if asked[-1] != chat:
                     # The answer pi-pool gave for the job's id on us-metal02 at 06:12Z on 10-19: it keys a tree by its root session.
                     return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps({"error": f"--session {asked[-1]} matches no known session"}), "")
-                body = {"providers": {"anthropic": {"account": None if wait else "claude7", "wait": wait}}}
+                body = {"providers": {"anthropic": {"account": None if wait else "pool07", "wait": wait}}}
                 return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
             with patch.dict(resume_paused.UNLOADED, {job: resume_paused.parse_ts("2026-10-19T02:45:26.100Z")}, clear=True), \
                     patch.object(resume_paused, "SESSIONS_DIR", self.root / "sessions"), patch.object(resume_paused, "ARTIFACTS_DIR", self.root / "artifacts"), \
@@ -1324,8 +1324,8 @@ class ResumePausedTests(unittest.TestCase):
                     patch.object(resume_paused, "send", side_effect=lambda target, text: self.sent.append((target, text)) or {"deliveryStatus": "delivered"}):
                 return resume_paused.resume(rows, args, now)
 
-        # pi-pool.log, 03:13:48Z: "wait ... session 01a14210-... account claude7@slack.green slot_at 2026-10-19T03:48:03 ... backoff true".
-        held = run({"account": "claude7", "slot_at": 1792381684}, dt.datetime(2026, 10, 19, 3, 13, 40, tzinfo=dt.timezone.utc))
+        # pi-pool.log, 03:13:48Z: "wait ... session 01a14210-... account pool07@example.com slot_at 2026-10-19T03:48:03 ... backoff true".
+        held = run({"account": "pool07", "slot_at": 1792381684}, dt.datetime(2026, 10, 19, 3, 13, 40, tzinfo=dt.timezone.utc))
         self.assertEqual((held["paused"], self.sent, asked), ([], [], [chat]), "the pool holds the chat's tree")
         report = run(None, dt.datetime(2026, 10, 19, 6, 24, tzinfo=dt.timezone.utc))
         self.assertEqual([(p["reason"], p["errored_at"]) for p in report["paused"]], [("error", "2026-10-19T02:43:25.274Z")])
@@ -1334,7 +1334,7 @@ class ResumePausedTests(unittest.TestCase):
     def test_the_sweep_reports_a_job_the_pool_holds_with_its_pool_time_and_resumes_it_once_who_admits_it(self):
         chat, job = "01a151ca-2bab-71ee-a334-bfae1773e0a0", "01a151d3-6973-70f1-ba91-bebde466d3af"
         limited = ("Provider rate limit exceeded (rate_limit_error, 429): This request would exceed your account's rate limit. Please try again later. "
-                   "[request_id: req_011CgAp1VZL8PUdAYKX5k9Xa] pi-pool: claude7@slack.green is limited until 2026-10-19T05:59:59.000Z; "
+                   "[request_id: req_011CgAp1VZL8PUdAYKX5k9Xa] pi-pool: pool07@example.com is limited until 2026-10-19T05:59:59.000Z; "
                    "this session waits for its slot at 2026-10-19T02:48:11.000Z. Try again in 16 minutes.")
         path = self.root / "artifacts" / chat / "sub-92bb92ab" / f"{job}.jsonl"
         path.parent.mkdir(parents=True)
@@ -1354,11 +1354,11 @@ class ResumePausedTests(unittest.TestCase):
         def run(usable, now):
             def pool(cmd, **kwargs):
                 if cmd[1] == "ls":
-                    row = {"id": "claude7", "email": "claude7@slack.green", "usable": usable, "reason": None if usable else "limited",
+                    row = {"id": "pool07", "email": "pool07@example.com", "usable": usable, "reason": None if usable else "limited",
                            "limited_until": None if usable else 1792389599, "cooldown_until": None}
                     return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps({"rows": [row]}), "")
                 asked.append(cmd[cmd.index("--session") + 1])
-                return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps({"providers": {"anthropic": {"account": "claude7", "wait": None}}}), "")
+                return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps({"providers": {"anthropic": {"account": "pool07", "wait": None}}}), "")
             with patch.dict(resume_paused.UNLOADED, {job: resume_paused.parse_ts("2026-10-19T02:34:40.384Z")}, clear=True), \
                     patch.object(resume_paused, "SESSIONS_DIR", self.root / "sessions"), patch.object(resume_paused, "ARTIFACTS_DIR", self.root / "artifacts"), \
                     patch.object(resume_paused, "DELETED_JOBS", self.root / "deleted-jobs.json"), patch.object(resume_paused, "ARCHIVED_CHATS", self.root / "archived-chats.json"), \
@@ -1368,9 +1368,9 @@ class ResumePausedTests(unittest.TestCase):
                 return resume_paused.resume(rows, args, now)
 
         held = run(False, dt.datetime(2026, 10, 19, 5, 55, 37, tzinfo=dt.timezone.utc))
-        self.assertEqual((held["paused"], self.sent, asked), ([], [], [chat]), "pi-pool holds the chat's tree while claude7 is limited")
+        self.assertEqual((held["paused"], self.sent, asked), ([], [], [chat]), "pi-pool holds the chat's tree while pool07 is limited")
         self.assertEqual([(entry["session_id"], entry["tree"], entry["provider"], entry["errored_at"], entry["held_by"], entry["pool_at"]) for entry in resume_paused.HELD],
-                         [(job, chat, "anthropic", "2026-10-19T02:31:41.345Z", "claude7@slack.green is limited", "2026-10-19T05:59:59+00:00")])
+                         [(job, chat, "anthropic", "2026-10-19T02:31:41.345Z", "pool07@example.com is limited", "2026-10-19T05:59:59+00:00")])
         resume_paused.HELD.clear()
         report = run(True, dt.datetime(2026, 10, 19, 6, 0, 30, tzinfo=dt.timezone.utc))
         self.assertEqual(([(p["reason"], p["errored_at"]) for p in report["paused"]], resume_paused.HELD), ([("error", "2026-10-19T02:31:41.345Z")], []))
@@ -1378,25 +1378,25 @@ class ResumePausedTests(unittest.TestCase):
 
     def test_the_sweep_takes_a_held_runs_pool_time_from_the_wait_slot_the_account_hold_or_the_error(self):
         now = dt.datetime(2026, 10, 19, 5, 55, 37, tzinfo=dt.timezone.utc).timestamp()
-        limited = {"claude7": {"limited_until": now + 264, "cooldown_until": None, "windows": []},
-                   "claude9": {"limited_until": None, "cooldown_until": None, "windows": [{"pct": 100, "resets_at": now + 600}, {"pct": 40, "resets_at": now + 60}]},
-                   "claude1": {"disabled": True, "limited_until": now + 30}}
+        limited = {"pool07": {"limited_until": now + 264, "cooldown_until": None, "windows": []},
+                   "pool09": {"limited_until": None, "cooldown_until": None, "windows": [{"pct": 100, "resets_at": now + 600}, {"pct": 40, "resets_at": now + 60}]},
+                   "pool01": {"disabled": True, "limited_until": now + 30}}
         self.assertEqual(resume_paused.pool_free_at({"account": None, "wait": {"slot_at": now + 90}}, limited, now), now + 90)
-        self.assertEqual(resume_paused.pool_free_at({"account": "claude7", "wait": None}, limited, now), now + 264)
+        self.assertEqual(resume_paused.pool_free_at({"account": "pool07", "wait": None}, limited, now), now + 264)
         self.assertEqual(resume_paused.pool_free_at({"account": None, "wait": None}, limited, now), now + 264, "the earliest account that frees up")
-        self.assertIsNone(resume_paused.pool_free_at({"account": "claude9", "wait": None}, limited, now))
-        error = ("pi-pool: claude7@slack.green is limited until 2026-10-19T05:59:59.000Z; this session waits for its slot at 2026-10-19T02:48:11.000Z.")
+        self.assertIsNone(resume_paused.pool_free_at({"account": "pool09", "wait": None}, limited, now))
+        error = ("pi-pool: pool07@example.com is limited until 2026-10-19T05:59:59.000Z; this session waits for its slot at 2026-10-19T02:48:11.000Z.")
         self.assertEqual(resume_paused.error_free_at(error, now), now + 262)
         self.assertIsNone(resume_paused.error_free_at(error, now + 3600))
 
     def test_a_job_of_a_hidden_chat_resumes_after_its_429_unless_its_own_stop_or_an_archive_after_its_turn_holds_it(self):
         # legacy socket ownership (01a15525), a job of chat-057a (01a14210) on 10-19. The owner archived chat-057a at 05:31:26Z, and it went on
-        # as a hidden session that agent messages keep working. The job's wake at 18:00:13Z met a 429 on claude18 at the model start, and the idle
+        # as a hidden session that agent messages keep working. The job's wake at 18:00:13Z met a 429 on pool18 at the model start, and the idle
         # unload stopped it as a pool wait at 18:10:40Z. On 10-21 every sweep left such 429 cuts of chat-057a's jobs for the chat's archive. Only
         # the job's own stop (the owner's Stop, job-cancels.json) or a chat archive after its last message keeps it stopped now.
         chat, job = "01a14210-4e7d-72c3-aa67-e3d476f4e728", "01a15525-4943-735c-bbd4-a7f524a205fd"
         limited = ("Provider rate limit exceeded (rate_limit_error, 429): This request would exceed your account's rate limit. Please try again later. "
-                   "[request_id: req_011CgC2pPcMAK6SSx8jUK5Lb] pi-pool: claude18@slack.green is limited until 2026-10-19T21:10:00.000Z; "
+                   "[request_id: req_011CgC2pPcMAK6SSx8jUK5Lb] pi-pool: pool18@example.com is limited until 2026-10-19T21:10:00.000Z; "
                    "this session waits for its slot at 2026-10-19T18:16:00.000Z. Try again in 16 minutes.")
         path = self.root / "artifacts" / chat / "sub-646f888a" / f"{job}.jsonl"
         path.parent.mkdir(parents=True)
@@ -1416,8 +1416,8 @@ class ResumePausedTests(unittest.TestCase):
 
         def pool(cmd, **kwargs):
             if cmd[1] == "ls":
-                return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps({"rows": [{"id": "claude-virev3", "usable": True}]}), "")
-            return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps({"providers": {"anthropic": {"account": "claude-virev3", "wait": None}}}), "")
+                return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps({"rows": [{"id": "pool-v03", "usable": True}]}), "")
+            return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps({"providers": {"anthropic": {"account": "pool-v03", "wait": None}}}), "")
         now = dt.datetime(2026, 10, 19, 19, 7, tzinfo=dt.timezone.utc)
         cases = (("hidden before its turn", {"ids": [chat], "at": {chat: hidden_at}}, {}, None),
                  ("archived after its turn", {"ids": [chat], "at": {chat: later_at}}, {}, resume_paused.CHAT_ARCHIVED),
@@ -1639,7 +1639,7 @@ class ResumePausedTests(unittest.TestCase):
         # 3 runs. cs-ship slept on its 00:07:34Z 429 with a backoff slot at 01:47:32Z, cs-rail on its 23:29:01Z token hook hold, and
         # as-ship sat queued 29th of 29 for a working slot. A run that waits for pi-pool is held; one the pool can serve now is stopped.
         limited = ("Provider rate limit exceeded (rate_limit_error, 429): This request would exceed your account's rate limit. Please try again "
-                   "later. [request_id: req_011CgCWpwju9xuaGVqqpTwFF] pi-pool: claude-virev1@slack.green is limited until 2026-10-20T02:20:00.000Z; "
+                   "later. [request_id: req_011CgCWpwju9xuaGVqqpTwFF] pi-pool: pool-v01@example.com is limited until 2026-10-20T02:20:00.000Z; "
                    "this session waits for its slot at 2026-10-20T01:47:32.000Z. Try again in 100 minutes.")
         hook = ('Failed to resolve API key for provider "anthropic" from shell command: /Users/sieunpark/.config/pi-pool/bin/pi-pool-token '
                 "pi-pool: this session waits for its slot at 2026-10-20T00:52:35.000Z. Try again in 83 minutes.")
@@ -1672,7 +1672,7 @@ class ResumePausedTests(unittest.TestCase):
         self.assertEqual(held["asshipasship"]["held_by"], "queued in pi-pool for a working slot, place 29 of 29")
         self.assertEqual(held["csrailcsrail"]["tree"], "0" * 24 + "headheadhead")
 
-        # From about 00:20Z claude-virev4 to virev11 served the tree again, so the same runs could go now: they count, and the 429 one keeps
+        # From about 00:20Z pool-v04 to virev11 served the tree again, so the same runs could go now: they count, and the 429 one keeps
         # the retry_error mark that lets the job sweep abort it and continue it.
         paused, held = run(None)
         self.assertEqual(held, {})
@@ -1738,29 +1738,29 @@ class ResumePausedTests(unittest.TestCase):
         self.assertIsNone(who({"account": "acct1", "slot_at": later, "reserved": False}, account=None))
 
     def test_a_cell_on_an_account_that_opens_none_holds_the_tree(self):
-        # 11-07 22:54:04Z: pi-pool parked 01a1b6e6 on a 22:57:30Z cell of claude12, whose usage it had not read for 2.1 days, and booked it a
-        # new cell 180 s ahead at each ask until 23:00Z, as it did for 46 trees on claude12 and krenerd77.
+        # 11-07 22:54:04Z: pi-pool parked 01a1b6e6 on a 22:57:30Z cell of pool12, whose usage it had not read for 2.1 days, and booked it a
+        # new cell 180 s ahead at each ask until 23:00Z, as it did for 46 trees on pool12 and owner-b.
         now = dt.datetime(2026, 11, 7, 22, 56, 30, tzinfo=dt.timezone.utc).timestamp()
         cell = now + 60
 
         def blocker(row, reserved=True, lead=resume_paused.POOL_LEAD_S):
             def run(cmd, **kwargs):
-                body = {"rows": [dict({"id": "claude12", "email": "claude12@slack.green"}, **row)]} if cmd[1] == "ls" else \
-                    {"providers": {"anthropic": {"account": None, "wait": {"account": "claude12", "slot_at": cell, "reserved": reserved}}}}
+                body = {"rows": [dict({"id": "pool12", "email": "pool12@example.com"}, **row)]} if cmd[1] == "ls" else \
+                    {"providers": {"anthropic": {"account": None, "wait": {"account": "pool12", "slot_at": cell, "reserved": reserved}}}}
                 return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
             with patch.object(resume_paused, "pool_bin", return_value="pi-pool"), patch.object(resume_paused.subprocess, "run", side_effect=run), \
                     patch.object(resume_paused.time, "time", return_value=now):
                 return resume_paused.account_blocker("01a1b6e6-a5a7-7374-b8f6-41af8dff1635", "anthropic", {}, lead=lead)[0]
 
         unsampled = {"usable": False, "reason": "unsampled"}
-        self.assertIn("claude12@slack.green (unsampled)", blocker(unsampled))
+        self.assertIn("pool12@example.com (unsampled)", blocker(unsampled))
         self.assertIn("opens no cell", blocker(unsampled, reserved=False))
         self.assertIn("opens no cell", blocker({"usable": False, "reason": "limited 2h", "limited_until": now + 7200}))
         self.assertIsNone(blocker({"usable": False, "reason": "limited 1m", "limited_until": now + 30}), "a limit that ends before the cell")
         self.assertIsNone(blocker({"usable": True, "reason": None}), "an open account's cell within the lead")
 
     def test_a_hook_slot_within_the_lead_on_a_cell_that_opens_none_holds_the_run(self):
-        # 11-08 00:54Z to 02:00Z: this pass's continue reached 33 jobs whose hook slot came within the lead on unsampled claude12 or krenerd77.
+        # 11-08 00:54Z to 02:00Z: this pass's continue reached 33 jobs whose hook slot came within the lead on unsampled pool12 or owner-b.
         now = dt.datetime(2026, 11, 8, 1, 0, 0, tzinfo=dt.timezone.utc).timestamp()
         cell = now + 60
 
@@ -1768,8 +1768,8 @@ class ResumePausedTests(unittest.TestCase):
             def run(cmd, **kwargs):
                 if cmd[0] != "pi-pool":
                     return resume_paused.subprocess.CompletedProcess(cmd, resume_paused.SLOT_WAIT_EXIT, json.dumps({"retryAt": cell}), "")
-                body = {"rows": [dict({"id": "claude12", "email": "claude12@slack.green"}, **row)]} if cmd[1] == "ls" else \
-                    {"providers": {"anthropic": {"account": None, "wait": {"account": "claude12", "slot_at": cell, "reserved": True}}}}
+                body = {"rows": [dict({"id": "pool12", "email": "pool12@example.com"}, **row)]} if cmd[1] == "ls" else \
+                    {"providers": {"anthropic": {"account": None, "wait": {"account": "pool12", "slot_at": cell, "reserved": True}}}}
                 return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
             with patch.object(resume_paused, "TOKEN_HOOK", Path("/bin/true")), patch.object(resume_paused, "pool_bin", return_value="pi-pool"), \
                     patch.object(resume_paused.subprocess, "run", side_effect=run), patch.object(resume_paused.time, "time", return_value=now):
@@ -1780,23 +1780,23 @@ class ResumePausedTests(unittest.TestCase):
 
     def test_a_hook_token_for_a_tree_pi_pool_holds_in_a_wait_holds_the_run(self):
         # 11-08 09:03Z: the hook gave Crawler VP's tree a token, its own refused account's, while `who` held the tree for a cell on unsampled
-        # krenerd77, and the pass sent its runs continue.
+        # owner-b, and the pass sent its runs continue.
         now = dt.datetime(2026, 11, 8, 9, 3, 41, tzinfo=dt.timezone.utc).timestamp()
 
         def hook_answer(wait, account=None):
             def run(cmd, **kwargs):
                 if cmd[0] != "pi-pool":
                     return resume_paused.subprocess.CompletedProcess(cmd, 0, "sk-ant-oat01-token\n", "")
-                body = {"rows": [{"id": "krenerd77", "email": "krenerd77@naver.com", "usable": False, "reason": "unsampled"},
-                                 {"id": "claude16", "email": "claude16@slack.green", "usable": True, "reason": None}]} if cmd[1] == "ls" else \
+                body = {"rows": [{"id": "owner-b", "email": "owner-b@example.net", "usable": False, "reason": "unsampled"},
+                                 {"id": "pool16", "email": "pool16@example.com", "usable": True, "reason": None}]} if cmd[1] == "ls" else \
                     {"providers": {"anthropic": {"account": account, "wait": wait}}}
                 return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
             with patch.object(resume_paused, "TOKEN_HOOK", Path("/bin/true")), patch.object(resume_paused, "pool_bin", return_value="pi-pool"), \
                     patch.object(resume_paused.subprocess, "run", side_effect=run), patch.object(resume_paused.time, "time", return_value=now):
                 return resume_paused.hook_blocker("01a115e2-9544-7204-b8db-8ce4d5319048", "anthropic", {})
 
-        self.assertIn("opens no cell", hook_answer({"account": "krenerd77", "slot_at": now + 181, "reserved": False}))
-        self.assertIsNone(hook_answer(None, account="claude16"), "a token with no wait is an admission")
+        self.assertIn("opens no cell", hook_answer({"account": "owner-b", "slot_at": now + 181, "reserved": False}))
+        self.assertIsNone(hook_answer(None, account="pool16"), "a token with no wait is an admission")
 
     def test_a_stopped_run_is_continued_within_the_lead_before_its_cell(self):
         # SEO guy's tree, 11-01: stopped at 09:09:30Z for its 09:11:00Z cell, and this pass's first ask came at 09:11:32Z, after the cell.
@@ -1805,8 +1805,8 @@ class ResumePausedTests(unittest.TestCase):
 
         def blocker(lead):
             def run(cmd, **kwargs):
-                body = {"rows": [{"id": "claude16", "usable": True}]} if cmd[1] == "ls" else \
-                    {"providers": {"anthropic": {"account": None, "wait": {"account": "claude16", "slot_at": cell, "reserved": True}}}}
+                body = {"rows": [{"id": "pool16", "usable": True}]} if cmd[1] == "ls" else \
+                    {"providers": {"anthropic": {"account": None, "wait": {"account": "pool16", "slot_at": cell, "reserved": True}}}}
                 return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
             with patch.object(resume_paused, "pool_bin", return_value="pi-pool"), patch.object(resume_paused.subprocess, "run", side_effect=run), \
                     patch.object(resume_paused.time, "time", return_value=now):
@@ -1843,31 +1843,31 @@ class ResumePausedTests(unittest.TestCase):
         self.assertIn("waits for its slot", resume_paused.retry_wait([call, held])["retry_error"])
 
     def test_a_run_asleep_on_a_pool_hold_is_aborted_once_pi_pool_lets_its_tree_in(self):
-        # guard-fix (01a15032), 10-18: its 18:20:18Z wake met a 429 on claude12, and the extension gave each retry the tree's R5 backoff draw.
-        # The last one, at 19:48:50Z, said 85 min. claude7 served other trees from 20:00Z and this tree moved to it at 20:38Z, yet the run slept
+        # guard-fix (01a15032), 10-18: its 18:20:18Z wake met a 429 on pool12, and the extension gave each retry the tree's R5 backoff draw.
+        # The last one, at 19:48:50Z, said 85 min. pool07 served other trees from 20:00Z and this tree moved to it at 20:38Z, yet the run slept
         # to 21:13:34Z. Its tail, from its session file:
         wake = {"type": "custom_message", "customType": "agent_message", "timestamp": "2026-10-18T18:20:20.100Z",
                 "content": "[agent-message from 4dd1b45991e7]\n\n[wake] It is 2026-10-18T18:20:18.902Z, the time you set with board.wake"}
         limited = ("Provider rate limit exceeded (rate_limit_error, 429): This request would exceed your account's rate limit. Please try again later. "
-                   "[request_id: req_011CgAHHmXLz9jduu3ajAHGJ] pi-pool: claude12@slack.green is limited until 2026-10-24T01:00:00.000Z; "
+                   "[request_id: req_011CgAHHmXLz9jduu3ajAHGJ] pi-pool: pool12@example.com is limited until 2026-10-24T01:00:00.000Z; "
                    "this session waits for its slot at 2026-10-18T21:13:34.000Z. Try again in 85 minutes.")
         tail = [wake] + [{"type": "message", "timestamp": stamp, "message": {"role": "assistant", "stopReason": "error", "content": [],
                                                                               "provider": "anthropic", "errorMessage": limited}}
                          for stamp in ("2026-10-18T18:20:20.500Z", "2026-10-18T19:10:38.200Z", "2026-10-18T19:48:50.300Z")]
-        self.assertIn("claude12", resume_paused.retry_wait(tail)["retry_error"])
+        self.assertIn("pool12", resume_paused.retry_wait(tail)["retry_error"])
         now = dt.datetime(2026, 10, 18, 20, 40, tzinfo=dt.timezone.utc).timestamp()
 
         def blocker(wait):
-            # `pi-pool who` for the tree: at 19:48:50Z a backoff on claude7 to 21:13:33Z; at 20:38Z the switch to claude7 and no wait.
+            # `pi-pool who` for the tree: at 19:48:50Z a backoff on pool07 to 21:13:33Z; at 20:38Z the switch to pool07 and no wait.
             def run(cmd, **kwargs):
-                body = {"rows": [{"id": "claude7", "usable": True}]} if cmd[1] == "ls" else \
-                    {"providers": {"anthropic": {"account": None if wait else "claude7", "wait": wait}}}
+                body = {"rows": [{"id": "pool07", "usable": True}]} if cmd[1] == "ls" else \
+                    {"providers": {"anthropic": {"account": None if wait else "pool07", "wait": wait}}}
                 return resume_paused.subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
             with patch.object(resume_paused, "pool_bin", return_value="pi-pool"), patch.object(resume_paused.subprocess, "run", side_effect=run), \
                     patch.object(resume_paused.time, "time", return_value=now):
                 return resume_paused.account_blocker("01a1164b-4a2d-742d-b27a-82f086ed0200", "anthropic", {}, strict=True)[0]
 
-        self.assertIn("holds the tree until", blocker({"account": "claude7", "slot_at": 1792358013}))
+        self.assertIn("holds the tree until", blocker({"account": "pool07", "slot_at": 1792358013}))
         self.assertIsNone(blocker(None))
 
     def test_a_prime_update_notice_that_ends_the_file_counts_as_a_restart_archive(self):

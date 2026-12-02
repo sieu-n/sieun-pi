@@ -24,7 +24,7 @@ const row = { sessionId: WIKI, activeSessionId: WIKI, sessionName: "wiki dream A
   model: { provider: "anthropic", id: "claude-opus-5-5" }, lastActivityAt: iso(at("22:54:04")) } as unknown as SessionSummary;
 const part = (body: unknown): PoolPart => ({ code: 0, out: JSON.stringify(body), err: "" });
 /** `pi-pool ls` rows as us-metal02 read them at 23:47Z on 11-07, and the wait `who` gave the tree: its cell on claude12. */
-const account = (id: string, fields: Record<string, unknown>) => ({ id, email: `${id}@slack.green`, usage: "0%/0%", current: false, pinned: false,
+const account = (id: string, fields: Record<string, unknown>) => ({ id, email: `${id}@example.com`, usage: "0%/0%", current: false, pinned: false,
   reason: null, usable: true, ...fields });
 const parts = (row: Record<string, unknown>, cell = at("22:57:30")) => ({ at: now,
   who: part({ providers: { anthropic: { selection: { mode: "auto" }, account: null, wait: { account: "claude12", slot_at: cell / 1000, reserved: true } } } }),

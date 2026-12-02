@@ -18,10 +18,10 @@ MODEL = 'test-model-p619'   # a model name no real probe uses, so the old pkill 
 WAIT_1244 = ('Failed to resolve API key for provider "anthropic" from shell command: /home/sieun/.config/pi-pool/bin/'
              'pi-pool-token pi-pool: this session waits for its slot at 2026-10-18T12:52:00.000Z. Try again in 10 minutes.')
 ROW_1254 = {'ts': '2026-10-18T12:52:38', 'event': 'wait', 'provider': 'anthropic',
-            'session': '01a14f12-3ccc-7779-855e-bbab264bd918', 'account': 'claude11@slack.green',
+            'session': '01a14f12-3ccc-7779-855e-bbab264bd918', 'account': 'pool11@example.com',
             'slot_at': '2026-10-18T13:12:00', 'priority': 'normal', 'vend': None, 'left': None, 'backoff': False}
 ROW_1314_OTHER = {'ts': '2026-10-18T13:12:56', 'event': 'wait', 'provider': 'anthropic',
-                  'session': '01a14f1a-33a4-73b8-a823-76e9725573b6', 'account': 'claude3@slack.green',
+                  'session': '01a14f1a-33a4-73b8-a823-76e9725573b6', 'account': 'pool03@example.com',
                   'slot_at': '2026-10-18T14:05:57', 'priority': 'low', 'vend': None, 'left': None, 'backoff': True}
 
 FAKE = textwrap.dedent(r"""
@@ -120,7 +120,7 @@ class Probe(unittest.TestCase):
 
     def test_a_parked_row_alone_also_reads_as_a_pool_wait(self):
         parked = {'ts': '2026-10-18T17:11:48', 'event': 'parked', 'provider': 'anthropic', 'session': ROW_1254['session'],
-                  'at': 1792343508.4, 'account': 'krenerd77@naver.com', 'slot_at': 1792343610, 'backoff': False}
+                  'at': 1792343508.4, 'account': 'owner-b@example.net', 'slot_at': 1792343610, 'backoff': False}
         got = self.probe('row_wait', FAKE_SESSION=ROW_1254['session'], FAKE_ROW=json.dumps(parked))
         self.assertEqual((got['outcome'], got.get('slot_at')), ('pool_wait', '2026-10-18T17:13:30+00:00'))
 

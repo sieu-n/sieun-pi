@@ -36,7 +36,7 @@ const reads = (rows: readonly SessionSummary[], now: number) => ({ all: rows, lo
   read: async (threads: readonly { session: string | null; model: string | null }[]) => ({ threads: new Map(threads.map(thread => [threadKey(thread), { at: now,
     who: part({ providers: { anthropic: { selection: { mode: "auto" }, account: null,
       wait: { account: "claude-virev9", slot_at: parked(thread.session!, now).cell / 1000, reserved: true } } } }),
-    ls: { anthropic: part({ provider: "anthropic", rows: [{ id: "claude-virev9", email: "claude-virev9@slack.green", usage: "", reason: null, usable: false, current: false, pinned: false }] }),
+    ls: { anthropic: part({ provider: "anthropic", rows: [{ id: "claude-virev9", email: "pool-v09@example.com", usage: "", reason: null, usable: false, current: false, pinned: false }] }),
       "openai-codex": part({ provider: "openai-codex", rows: [] }) } }] as const)) }) });
 
 /** Whether the sweep at `now` stops the chat: the service holds it attached, and pi-pool parks it on its cell. */

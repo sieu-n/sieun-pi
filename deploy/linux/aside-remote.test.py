@@ -9,7 +9,7 @@ SCRIPT = os.path.join(HERE, "aside-remote")
 NOT_RUNNING = "Failed to request daemon auth challenge: fetch failed\nAside isn't running on this machine.\n  - Start Aside Browser and retry, or\n"
 # Live text from a REPL call that ran past Aside's 120 s limit on 10-28 while Aside was up.
 PAST_LIMIT = "fetch failed: other side closed\nAside isn't running on this machine.\n  - Start Aside Browser and retry, or\n"
-SIGNED_IN = "* u0  sieunpark77@gmail.com  signed in  profiles: Profile 0\n"
+SIGNED_IN = "* u0  owner-a@example.com  signed in  profiles: Profile 0\n"
 
 FAKE_SSH = """#!/usr/bin/python3
 import json, os, sys

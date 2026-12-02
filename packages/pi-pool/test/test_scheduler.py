@@ -1157,7 +1157,7 @@ VIREV_TREES = ("01a10dbb", "01a11bd7", "01a115e2", "01a11ba8", "01a1164b", "01a1
 
 def virev_seat(windows=VIREV_WINDOWS):
     five, _ = registry.usage_pct({"windows": list(windows)}, VIREV_BACK)
-    return dataclasses.replace(account(VIREV, "sieun@virev.ai", session_pct=five, weekly_pct=0),
+    return dataclasses.replace(account(VIREV, "owner-c@example.org", session_pct=five, weekly_pct=0),
                                tier="team 5x", windows=windows)
 
 
@@ -1258,7 +1258,7 @@ class StaleUsage(unittest.TestCase):
         self.assertEqual(argv[-6:], ["refresh", VIREV, "--provider", P, "--json", "--background"])
         self.assertTrue(kw["start_new_session"])
         self.assertEqual(kw["stdout"], vending.subprocess.DEVNULL)
-        self.assertEqual([kw["accounts"] for e, kw in logged if e == "usage_read"], [["sieun@virev.ai"]])
+        self.assertEqual([kw["accounts"] for e, kw in logged if e == "usage_read"], [["owner-c@example.org"]])
         again, _ = self.run_vend(state, [virev_seat(), b], VIREV_BACK + 60)
         self.assertEqual(again, [])
         later, _ = self.run_vend(state, [virev_seat(), b], VIREV_BACK + registry.REFRESH_TIMEOUT_SEC + 1)
@@ -1282,7 +1282,7 @@ def utc(hms):
 
 def drought_seat(id, five, read, tier="team 5x", limited_until=0, reset="17:00:00"):
     windows = (fresh_window(five, FIVE, utc(reset), utc(read)), window(50, WEEK, 3 * 86400, now=utc(read)))
-    return dataclasses.replace(account(id, f"{id}@slack.green", session_pct=five, weekly_pct=50), tier=tier,
+    return dataclasses.replace(account(id, f"{id}@example.com", session_pct=five, weekly_pct=50), tier=tier,
                                windows=windows, limited_until=limited_until)
 
 

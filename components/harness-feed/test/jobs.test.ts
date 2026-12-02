@@ -113,7 +113,7 @@ test("a box with no chat service sends the pool and ledger numbers under unknown
 
 test("reasons come from the words the resume pass writes", () => {
   assert.equal(heldReason("pi-pool holds the tree until 2026-10-22T09:20:05+00:00"), "account limit");
-  assert.equal(heldReason("claude-virev5@slack.green is limited 1m"), "account limit");
+  assert.equal(heldReason("pool-v05@example.com is limited 1m"), "account limit");
   assert.equal(heldReason("the token hook gave no anthropic token (exit 1)"), "no token");
   assert.equal(heldReason("pi-pool gave this session a slot at 2026-10-22T07:10:00+00:00"), "slot wait");
   assert.equal(heldReason("queued in pi-pool for a working slot, place 3 of 180"), "turn queue");

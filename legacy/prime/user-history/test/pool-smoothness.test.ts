@@ -17,9 +17,9 @@ const admitted = (session: string, ts: string, waited: number): string =>
 const queued = (session: string, ts: string): string => JSON.stringify({ ts, event: "turn_queued", session, tree: session, working: 12, queued: 100 });
 // Each refusal gives a cell past the run, so no tree here sleeps past its own cell (test/pool-park-asleep.test.ts).
 const parked = (session: string, clock: string, priority = "normal"): string =>
-  JSON.stringify({ ts: "local", event: "parked", provider: "anthropic", session, at: at(clock), account: "claude5@slack.green", slot_at: at("12:00:00"), priority, room: [] });
+  JSON.stringify({ ts: "local", event: "parked", provider: "anthropic", session, at: at(clock), account: "pool05@example.com", slot_at: at("12:00:00"), priority, room: [] });
 const unparked = (session: string, clock: string): string =>
-  JSON.stringify({ ts: "local", event: "unparked", provider: "anthropic", session, at: at(clock), account: "claude5@slack.green" });
+  JSON.stringify({ ts: "local", event: "unparked", provider: "anthropic", session, at: at(clock), account: "pool05@example.com" });
 
 test("only chat head runs admitted in the window count, and a KST stamp reads as its UTC time", () => {
   const smooth = readSmoothness([
@@ -85,7 +85,7 @@ test("a park passed by a later tree for over 10 min is a hold in queue_holds_30"
 });
 
 test("a parked line with no backoff field waited for a cell, as pi-pool writes it since it dropped the random draw", () => {
-  const line = JSON.stringify({ ts: "local", event: "parked", provider: "anthropic", session: "c", at: at("10:00:00"), slot_at: at("10:20:00"), priority: "normal", room: ["claude5@slack.green"] });
+  const line = JSON.stringify({ ts: "local", event: "parked", provider: "anthropic", session: "c", at: at("10:00:00"), slot_at: at("10:20:00"), priority: "normal", room: ["pool05@example.com"] });
   const [hold] = readPoolLog([line], RUN);
   assert.equal(hold?.cell, true);
 });
@@ -177,12 +177,12 @@ test("a park whose wait vends the tree's own account meanwhile is served, and a 
   const enter = (session: string, clock: string, account: string): string =>
     JSON.stringify({ ts: `2026-10-24T${clock}`, event: "unparked", provider: "anthropic", session, at: day(clock), account });
   const limited = (session: string, clock: string): string =>
-    JSON.stringify({ ts: `2026-10-24T${clock}`, event: "limited", provider: "anthropic", account: "claude20@slack.green", session, until: "2026-10-24T03:00:00", next: null });
+    JSON.stringify({ ts: `2026-10-24T${clock}`, event: "limited", provider: "anthropic", account: "pool20@example.com", session, until: "2026-10-24T03:00:00", next: null });
   const lines = (extra: string[]) => [
-    park(OPS, "00:59:37", "claude-virev7@slack.green"), wait(OPS, "00:59:37", "claude-virev7@slack.green", "claude20@slack.green"),
-    park(OPS, "00:59:54", "claude-virev7@slack.green"), ...extra,
-    park(LATER, "01:00:10", "claude12@slack.green"), wait(LATER, "01:00:10", "claude12@slack.green", null), enter(LATER, "01:06:46", "claude12@slack.green"),
-    enter(OPS, "01:12:27", "claude-virev7@slack.green")];
+    park(OPS, "00:59:37", "pool-v07@example.com"), wait(OPS, "00:59:37", "pool-v07@example.com", "pool20@example.com"),
+    park(OPS, "00:59:54", "pool-v07@example.com"), ...extra,
+    park(LATER, "01:00:10", "pool12@example.com"), wait(LATER, "01:00:10", "pool12@example.com", null), enter(LATER, "01:06:46", "pool12@example.com"),
+    enter(OPS, "01:12:27", "pool-v07@example.com")];
   const window = [Date.parse("2026-10-24T01:01:00Z"), Date.parse("2026-10-24T01:31:00Z")] as const;
   const served = readSmoothness(lines([]), new Set(), ...window);
   assert.deepEqual(bare(served.overtaken), [{ session: LATER, minutes: 0 }, { session: OPS, minutes: 0 }]);
@@ -209,19 +209,19 @@ test("a park reads the priority line its chat wrote while it waited", () => {
 // as passed for 186.1 min by 01a14210, which entered claude-virev5 at 21:14:01Z while 01a11d25 ran on claude5.
 test("a park that ran on its own account is held only from the 429 on that account", () => {
   const wait = (session: string, clock: string, vend: string): string =>
-    JSON.stringify({ ts: `2026-10-21T${clock}`, event: "wait", provider: "anthropic", session, account: "claude5@slack.green", slot_at: "x", priority: "normal", vend, left: "depleted" });
+    JSON.stringify({ ts: `2026-10-21T${clock}`, event: "wait", provider: "anthropic", session, account: "pool05@example.com", slot_at: "x", priority: "normal", vend, left: "depleted" });
   const limited = (session: string, clock: string): string =>
-    JSON.stringify({ ts: `2026-10-21T${clock}`, event: "limited", provider: "anthropic", account: "claude21@slack.green", session, until: "x", next: null });
+    JSON.stringify({ ts: `2026-10-21T${clock}`, event: "limited", provider: "anthropic", account: "pool21@example.com", session, until: "x", next: null });
   const idle = readSmoothness([
-    parked("a", "10:00:00"), wait("a", "10:00:00", "claude21@slack.green"),
+    parked("a", "10:00:00"), wait("a", "10:00:00", "pool21@example.com"),
     parked("b", "10:02:00"), unparked("b", "10:05:00"),
-    parked("a", "10:40:00"), wait("a", "10:40:00", "claude21@slack.green"), limited("a", "10:40:00"), unparked("a", "10:41:00"),
+    parked("a", "10:40:00"), wait("a", "10:40:00", "pool21@example.com"), limited("a", "10:40:00"), unparked("a", "10:41:00"),
   ], new Set(), FROM, RUN).overtaken;
   assert.deepEqual(bare(idle), [{ session: "a", minutes: 0 }]);
   // A tree that parked later and got in after the 429 still passes it.
   const passed = readSmoothness([
-    parked("a", "10:00:00"), wait("a", "10:00:00", "claude21@slack.green"), parked("c", "10:03:00"),
-    parked("a", "10:20:00"), wait("a", "10:20:00", "claude21@slack.green"), limited("a", "10:20:00"),
+    parked("a", "10:00:00"), wait("a", "10:00:00", "pool21@example.com"), parked("c", "10:03:00"),
+    parked("a", "10:20:00"), wait("a", "10:20:00", "pool21@example.com"), limited("a", "10:20:00"),
     unparked("c", "10:30:00"), unparked("a", "10:45:00"),
   ], new Set(), FROM, RUN).overtaken;
   assert.deepEqual(bare(passed), [{ session: "c", minutes: 0 }, { session: "a", minutes: 15 }]);

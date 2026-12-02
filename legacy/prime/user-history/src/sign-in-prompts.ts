@@ -4,11 +4,11 @@ import { join } from "node:path";
 /**
  * The password, 2FA and passkey prompts that an agent's sign-in of a pool account reached, one per account. pool_claude and pool_codex read an
  * account with one as the owner's fix, since only he holds that secret or device, and every other account that needs a sign-in stays an agent
- * fix. Before this file nothing told d5 a sign-in had reached such a prompt: from 10-30 to 11-02 claude4@slack.green's magic link sat in
- * sieunpark77's Gmail, whose Google sign-in in Aside stopped on "Complete sign-in using your passkey" (10-30 20:11Z), and d5 started a job that
+ * fix. Before this file nothing told d5 a sign-in had reached such a prompt: from 10-30 to 11-02 pool04@example.com's magic link sat in
+ * the owner's Gmail, whose Google sign-in in Aside stopped on "Complete sign-in using your passkey" (10-30 20:11Z), and d5 started a job that
  * could not act on each of 6 runs. `scripts/sign-in-prompt.ts` writes it, and pool_claude drops an account's prompt once it no longer needs a
  * sign-in, so only a prompt reached since its last sign-in counts. A "payment" prompt is claude.ai's "Your subscription is paused. Pay your
- * invoice to restore access." on the OAuth Authorize click: on 11-03 01:50Z claude4@slack.green's magic link worked through a slack.green Email
+ * invoice to restore access." on the OAuth Authorize click: on 11-03 01:50Z pool04@example.com's magic link worked through a slack.green Email
  * Routing rule, and its Authorize answered 403 with that page, since its Max plan reads past_due. The owner chose to leave unpaid plans as they
  * are (t87, t92, t123), so pool_claude reads such an account as off for an unpaid plan, outside owner_fixes, until it no longer needs a sign-in.
  */
@@ -22,7 +22,7 @@ export interface SignInPrompt {
   prompt: PromptKind;
   /** When the agent's attempt reached it, ISO. */
   at: string;
-  /** The page or account that asked, such as "Google sign-in for sieunpark77@gmail.com in Aside, the inbox that gets claude4's magic link". */
+  /** The page or account that asked, such as "Google sign-in for owner-a@example.com in Aside, the inbox that gets claude4's magic link". */
   where: string;
   /** A screenshot path or a session ref that shows the prompt. */
   evidence: string;

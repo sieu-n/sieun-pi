@@ -25,7 +25,7 @@ export function transientTurnError(error: string): boolean {
   const text = error.replace(/\s+/g, " ");
   return CREDENTIAL_WAIT.test(text) || poolSlot(text) !== null || (KINDS.find(([pattern]) => pattern.test(text))?.[2] ?? false);
 }
-/** pi-pool's note on a limited account: "pi-pool: claude18@slack.green is limited until 2026-10-19T21:10:00.000Z". */
+/** pi-pool's note on a limited account: "pi-pool: pool18@example.com is limited until 2026-10-19T21:10:00.000Z". */
 const LIMITED = /pi-pool: (\S+?)@\S+ is limited until (\d{4}-\d\d-\d\dT[\d:.]+Z)/;
 
 /**

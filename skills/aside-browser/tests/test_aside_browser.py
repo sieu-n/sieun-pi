@@ -620,9 +620,9 @@ class BrowserRoutingTests(Base):
 
     def test_email_literals_and_hosts_do_not_count_as_site_globals(self):
         for code in (
-            "await page.fill('#email', 'sieunpark77@gmail.com')",
+            "await page.fill('#email', 'owner-a@example.com')",
             'return "a.b@gmail.com, c@outlook.com, d@notion.so"',
-            "await openTab('http://localhost:5182/?to=sieunpark77@gmail.com')",
+            "await openTab('http://localhost:5182/?to=owner-a@example.com')",
             "const host = 'slack.green'; return host",
             "await page.fill('#q', 'gmail.com slack.green')",
         ):
@@ -635,7 +635,7 @@ class BrowserRoutingTests(Base):
             "await openTab('https://mail.google.com/mail/u/0/#inbox')",
             "await page.goto('https://mail.google.com/mail/u/0/#inbox')",
             "await page.goto(`//gmail.com`)",
-            "return await gmail.search({query: 'from:sieunpark77@gmail.com'})",
+            "return await gmail.search({query: 'from:owner-a@example.com'})",
             "return await gmail.messages.list()",
         ):
             ab._browser = "box"
@@ -1018,7 +1018,7 @@ INCIDENT_2 = (
     "await page.getByRole('button',{name:/^Send/}).last().click(); await sleep(3000);\n"
     "return JSON.stringify(await page.evaluate(()=>({sent:document.body.innerText.includes('Message sent'), t:new Date().toISOString()})))"
 )
-GMAIL = '{"u": "https://mail.google.com/mail/u/0/#inbox/FMfcgzQXKWdRxl"}'
+GMAIL = '{"u": "https://mail.google.com/mail/u/0/#inbox/FMfcgzExampleThread0000000000000"}'
 CHAT = "01a00000-0000-7000-8000-000000000001"
 
 
@@ -1060,7 +1060,7 @@ class OutsideSendTests(BoardBase):
 
     def test_both_iwebfusion_send_clicks_leave_a_refused_line_in_the_send_log(self):
         # c37 reopened 10-12: VP of CI told the owner "no agent sent iWebFusion anything" because no record of these two clicks existed.
-        thread = '{"u": "https://mail.google.com/mail/u/0/#search/iWF-457924/FMfcgzQhWnwcNVGhDhWXfbKkcGbTxJfj", "t": "Re: [Ticket ID: iWF-457924] - Gmail", "to": ["sieunpark77@gmail.com", "support@iwebfusion.net"]}'
+        thread = '{"u": "https://mail.google.com/mail/u/0/#search/iWF-000000/FMfcgzExampleThread0000000000000", "t": "Re: [Ticket ID: iWF-000000] Example ticket - Gmail", "to": ["owner-a@example.com", "support@iwebfusion.net"]}'
         session = os.path.join(self.tmp.name, ".prime", "agent", "session-artifacts", "01a1245e-d97d-73c4-9eff-977bd5e1c827", "sub-5bbdac13")
         with patch.dict(os.environ, {"RLM_SESSION_DIR": session}):
             for code in (INCIDENT, INCIDENT_2):
@@ -1119,7 +1119,7 @@ class OutsideSendTests(BoardBase):
             self.call(ab.run("const r = await gmail.openReplyComposer(0, {threadId: 't'}); await r.locator('div[aria-label^=\"Send\"]').click()"))
 
     def test_submit_on_a_vendor_ticket_page_is_refused(self):
-        self.fake('{"u": "https://clients.iwebfusion.net/viewticket.php?tid=457924"}')
+        self.fake('{"u": "https://clients.iwebfusion.net/viewticket.php?tid=000000"}')
         with self.assertRaises(ab.AsideError) as caught:
             self.call(ab.run("await page.getByRole('button', {name: 'Submit'}).click()"))
         self.assertIn("support ticket page", str(caught.exception))

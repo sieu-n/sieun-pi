@@ -481,7 +481,7 @@ def probe_failed_reads(ids):
     """Probe the anthropic accounts whose usage read just failed. A revoked token
     fails the read with nothing in its reason, and an account with no fresh read
     is the one waiting trees are held for, so without this they waited until the
-    next 6 h probe (2026-10-14: claude11@slack.green's token was revoked at 02:53,
+    next 6 h probe (2026-10-14: pool11@example.com's token was revoked at 02:53,
     91 of 114 waits in 30 min were for it, and the 05:57 probe freed them)."""
     cfg, now = base.config(), time.time()
     prov = registry.load_state()["providers"]["anthropic"]

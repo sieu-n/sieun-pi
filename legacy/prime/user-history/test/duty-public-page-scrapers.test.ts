@@ -57,7 +57,7 @@ test("a UA with no browser engine token reads as automated, while Firefox and iP
 
 test("a search engine counts as wanted only from its own IPs, and a link preview only on pages", () => {
   assert.deepEqual(classify(row({ route: "profile", ua: GOOGLEBOT, ip: "66.249.66.1" }), 149, googleOnly), { kind: "wanted", who: "Google" });
-  assert.equal(classify(row({ route: "profile", ua: GOOGLEBOT, ip: "45.174.238.246" }), 149, googleOnly).kind, "automated");
+  assert.equal(classify(row({ route: "profile", ua: GOOGLEBOT, ip: "203.0.113.246" }), 149, googleOnly).kind, "automated");
   assert.equal(classify(row({ route: "profile", ua: "facebookexternalhit/1.1" }), 149, googleOnly).kind, "wanted");
   assert.equal(classify(row({ route: "img", ua: "facebookexternalhit/1.1" }), 149, googleOnly).kind, "automated");
   assert.ok(ENGINES.some(engine => engine.ua.test(GOOGLEBOT)));
@@ -66,7 +66,7 @@ test("a search engine counts as wanted only from its own IPs, and a link preview
 test("KakaoBot counts as Daum from an IP on Kakao's list and as automated from anywhere else", async () => {
   // 11-10 03:30Z: 15 listed Kakao IPs and 3 spoofs sent KakaoBot to the public pages after a Korean blog post.
   const kakao = "Mozilla/5.0 (compatible; KakaoBot/1.0; +https://cs.kakao.com/helps_html/1073213012)";
-  const rows = [row({ route: "profile", ua: kakao, ip: "211.249.246.168" }), row({ route: "profile", ua: kakao, ip: "207.6.89.97" })];
+  const rows = [row({ route: "profile", ua: kakao, ip: "211.249.246.168" }), row({ route: "profile", ua: kakao, ip: "203.0.113.97" })];
   const verify = await verifier(rows, [], AbortSignal.abort());
   assert.deepEqual(classify(rows[0]!, 149, verify), { kind: "wanted", who: "Daum" });
   assert.deepEqual(classify(rows[1]!, 149, verify), { kind: "automated", why: "UA claims Daum from an IP outside its ranges" });
@@ -120,30 +120,30 @@ const listed = (output: ReturnType<typeof weeklyClients>) => output.flagged!.fil
 
 test("the weekly list names every crawler whatever its size, and never a person, an allowed indexer or our own box", () => {
   const rows = [
-    ...Array.from({ length: 30 }, (_, index) => week({ ua: SAFARI, ip: `64.227.101.${index}`, refk: "none", calls: 2 })),
-    week({ ua: SAFARI, ip: "183.108.170.148", calls: 4000 }),
+    ...Array.from({ length: 30 }, (_, index) => week({ ua: SAFARI, ip: `198.51.100.${index}`, refk: "none", calls: 2 })),
+    week({ ua: SAFARI, ip: "203.0.113.148", calls: 4000 }),
     week({ ua: GOOGLEBOT, ip: "66.249.66.1", calls: 300 }),
-    week({ ua: "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot", ip: "20.63.180.103", calls: 3 }),
+    week({ ua: "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot", ip: "192.0.2.103", calls: 3 }),
     week({ ua: "python-requests/2.32", ip: "9.9.9.9", refk: "none", calls: 40, last: 8 * DAY }),
     week({ ua: "curl/8.18.0", ip: "155.254.27.166", refk: "none", calls: 90 }),
     week({ calls: 200 }),
   ];
-  const asns = new Map([...Array.from({ length: 30 }, (_, index): [string, Asn] => [`64.227.101.${index}`, DO]), ["183.108.170.148", KT]]);
+  const asns = new Map([...Array.from({ length: 30 }, (_, index): [string, Asn] => [`198.51.100.${index}`, DO]), ["203.0.113.148", KT]]);
   const output = weekly(rows, asns);
   assert.deepEqual(listed(output), [["scraper_client", `browser UA from a hosting network | ${SAFARI}`], ["scraper_client_stopped", "bot, AI or HTTP library UA | other OS python-requests/2.32"],
     ["scraper_client", "bot, AI or HTTP library UA | ChatGPT-User"]]);
   assert.equal(output.metrics.unblocked_crawlers, 2);
   assert.equal((output.n as Record<string, number>).unblocked_crawlers, 3, "n counts every crawler client classified, stopped ones too");
   assert.match(output.flagged!.find(slice => slice.kind === "scraper_client")!.excerpt, /from 30 IPs.*AS14061.*--ua-sub '.*Version\/26\.0\.1 Safari\/605\.1\.15' --asn 14061/);
-  const blocked = weekly([...rows, week({ ua: SAFARI, ip: "64.227.101.3", refk: "none", state: "denied", calls: 5, last: 10 * DAY + 1 })], asns, 10 * DAY + 2);
+  const blocked = weekly([...rows, week({ ua: SAFARI, ip: "198.51.100.3", refk: "none", state: "denied", calls: 5, last: 10 * DAY + 1 })], asns, 10 * DAY + 2);
   assert.equal(listed(blocked)[0]![0], "scraper_client_stopped", "a client the firewall denies after its last passed call reads as blocked the same day");
 });
 
 test("a link preview fetching an image counts as wanted only from its vendor's own network (d7, 11-20)", () => {
   const FB: Asn = { asn: 32934, name: "FACEBOOK - Facebook, Inc., US", cc: "US" };
   const image = { ua: "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)", refk: "none", page: false, path: "/api/img?media=/api/media/instagram_post/1/post_image", calls: 3 };
-  const rows = [week({ ...image, ip: "57.141.0.7" }), week({ ...image, ip: "183.108.170.148" })];
-  const output = weekly(rows, new Map([["57.141.0.7", FB], ["183.108.170.148", KT]]));
+  const rows = [week({ ...image, ip: "192.0.2.7" }), week({ ...image, ip: "203.0.113.148" })];
+  const output = weekly(rows, new Map([["192.0.2.7", FB], ["203.0.113.148", KT]]));
   assert.deepEqual(listed(output), [["scraper_client", "link preview UA on an image or API route | facebookexternalhit"]]);
   assert.match(output.flagged!.find(slice => slice.kind === "scraper_client")!.excerpt, /from 1 IPs.*AS4766/);
 });
@@ -163,29 +163,29 @@ test("a client counts as blocked once the published deny rules cover every call 
       [{ type: "user_agent", op: "re", value: "Googlebot" }, { type: "geo_as_number", op: "eq", neg: true, value: "15169" }],
       [{ type: "user_agent", op: "re", value: "Chrome/" }, { type: "header", key: "sec-ch-ua", op: "nex" }]),
     rule("log", [{ type: "path", op: "re", value: "^/profile/" }])] };
-  const safari = Array.from({ length: 30 }, (_, index) => week({ ua: SAFARI, ip: `64.227.101.${index}`, refk: "none", calls: 2 }));
+  const safari = Array.from({ length: 30 }, (_, index) => week({ ua: SAFARI, ip: `198.51.100.${index}`, refk: "none", calls: 2 }));
   const asns = new Map(safari.map((row): [string, Asn] => [row.ip, DO]));
   const run = (rows: WeekRow[], found = asns) => weeklyClients({ rows, asns: found, accounts: [], judge: { verify: googleOnly, firewall: FIREWALL }, errors: [], end: 10 * DAY,
     replay: replayer(file, fakeActs) });
   assert.deepEqual(listed(run(safari)), [["scraper_client_stopped", `browser UA from a hosting network | ${SAFARI}`]]);
   assert.equal(run(safari).metrics.unblocked_crawlers, 0);
   assert.match(run(safari).flagged!.find(slice => slice.kind === "scraper_client_stopped")!.excerpt, /rules now deny 30 of its 30 passed call shapes/);
-  assert.equal(run([...safari, week({ ua: SAFARI, ip: "64.227.101.7", refk: "page", calls: 2 })]).metrics.unblocked_crawlers, 1, "a shape with a referer still gets through");
+  assert.equal(run([...safari, week({ ua: SAFARI, ip: "198.51.100.7", refk: "page", calls: 2 })]).metrics.unblocked_crawlers, 1, "a shape with a referer still gets through");
   const image = (ip: string) => week({ ua: SAFARI, ip, refk: "page", page: false, path: "/api/img?media=%2Fapi%2Fmedia%2Fx" });
-  assert.equal(run([...safari, image("64.227.101.3")]).metrics.unblocked_crawlers, 0, "an image its page referred to follows a denied entry page from the same IP");
-  assert.equal(run([...safari, image("64.227.102.1")], new Map([...asns, ["64.227.102.1", DO]])).metrics.unblocked_crawlers, 1,
+  assert.equal(run([...safari, image("198.51.100.3")]).metrics.unblocked_crawlers, 0, "an image its page referred to follows a denied entry page from the same IP");
+  assert.equal(run([...safari, image("198.51.100.201")], new Map([...asns, ["198.51.100.201", DO]])).metrics.unblocked_crawlers, 1,
     "a self-referer image call from an IP with no denied entry page still gets through");
   const fakeGooglebot = week({ ua: GOOGLEBOT, ip: "34.1.2.3", calls: 50 });
   assert.equal(run([fakeGooglebot], new Map([["34.1.2.3", { asn: 396982, name: "GOOGLE-CLOUD-PLATFORM, US", cc: "US" }]])).metrics.unblocked_crawlers, 0);
   assert.equal(run([fakeGooglebot], new Map()).metrics.unblocked_crawlers, 1, "with no ASN the replay also tries AS15169, which the rule spares");
-  assert.equal(run([week({ ua: "Mozilla/5.0 (Windows NT 10.0) Chrome/120.0.0.0", ip: "64.227.101.1", refk: "bare_self" })]).metrics.unblocked_crawlers, 1,
+  assert.equal(run([week({ ua: "Mozilla/5.0 (Windows NT 10.0) Chrome/120.0.0.0", ip: "198.51.100.1", refk: "bare_self" })]).metrics.unblocked_crawlers, 1,
     "the log has no sec-ch-ua, so a rule that needs it absent proves nothing");
 });
 
 test("unblocked_crawlers' lastEventAt is the newest call of a client still getting through, and none once every client stopped (ops guy, 2026-11-10)", () => {
   const chatgpt = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot";
   const stale = week({ ua: "python-requests/2.32", ip: "9.9.9.9", refk: "none", calls: 40, last: 8 * DAY });
-  const output = weekly([stale, week({ ua: chatgpt, ip: "20.63.180.103", calls: 3, last: 10 * DAY - 1000 }), week({ calls: 200 })], new Map());
+  const output = weekly([stale, week({ ua: chatgpt, ip: "192.0.2.103", calls: 3, last: 10 * DAY - 1000 }), week({ calls: 200 })], new Map());
   assert.deepEqual(output.lastEventAt, { unblocked_crawlers: 10 * DAY - 1000 });
   assert.equal(weekly([stale, week({ calls: 200 })], new Map()).lastEventAt, undefined);
 });
@@ -200,7 +200,7 @@ test("a browser UA whose home IPs each open one page with no referer is a fleet,
 });
 
 test("an IP+UA whose pages all carry a virev.ai referer with no asset, __data.json or API call is a forged-referer client, blog pages counted (11-15)", () => {
-  const ips = ["42.49.111.178", "114.36.210.109", "157.148.101.218"];
+  const ips = ["203.0.113.42", "203.0.113.114", "203.0.113.157"];
   const routes = ips.map(ip => week({ ua: WIN(152), ip, calls: 400 }));
   const forged = [...ips.map(ip => week({ ua: WIN(152), ip, calls: 400 })), ...ips.map(ip => week({ ua: WIN(152), ip, path: "/blog/micro-fitness-influencers", calls: 200 }))];
   const people = [week({ ua: WIN(152), ip: "98.0.0.1", calls: 3 }), week({ ua: WIN(152), ip: "98.0.0.1", page: false, path: "/api/img?media=x", calls: 6 })];
@@ -209,7 +209,7 @@ test("an IP+UA whose pages all carry a virev.ai referer with no asset, __data.js
   assert.deepEqual(listed(output), [["scraper_client", `${FORGED} | ${WIN(152)}`]]);
   const excerpt = output.flagged!.find(slice => slice.kind === "scraper_client")!.excerpt;
   assert.match(excerpt, /\(1800 calls, 1800 pages\) from 3 IPs/);
-  assert.match(excerpt, /--forged-referer --ua-sub '.*Chrome\/152\.0\.0\.0 Safari\/537\.36' --client-ips 42\.49\.111\.178 114\.36\.210\.109 157\.148\.101\.218$/,
+  assert.match(excerpt, /--forged-referer --ua-sub '.*Chrome\/152\.0\.0\.0 Safari\/537\.36' --client-ips 203\.0\.113\.42 203\.0\.113\.114 203\.0\.113\.157$/,
     "a home network gets no --asn, and its IPs go along for scraper-block.py to use when real visitors share the UA");
   const hosted = weeklyClients({ rows: routes, forged, asns: new Map([...asns, [ips[0]!, DO]]), accounts: [], judge: { verify: googleOnly, firewall: FIREWALL }, errors: [], end: 10 * DAY });
   assert.match(hosted.flagged!.find(slice => slice.kind === "scraper_client")!.excerpt, /--forged-referer --ua-sub '.*' --asn 14061$/);
@@ -227,9 +227,9 @@ test("a signed-in account over the daily profile line is listed for a ban check"
 });
 
 test("a bulk whois answer maps each IP to its network and skips NA rows", () => {
-  const found = parseCymru("Bulk mode; whois.cymru.com [2026-11-03 10:26:04 +0000]\n14061   | 64.227.101.252   | 64.227.96.0/20      | US | arin     | 2019-08-14 | DIGITALOCEAN-ASN - DigitalOcean, LLC, US\n" +
+  const found = parseCymru("Bulk mode; whois.cymru.com [2026-11-03 10:26:04 +0000]\n14061   | 198.51.100.252   | 198.51.100.0/24      | US | arin     | 2019-08-14 | DIGITALOCEAN-ASN - DigitalOcean, LLC, US\n" +
     "NA      | 10.0.0.1         | NA                  |    | other    |            | NA\n");
-  assert.deepEqual([...found], [["64.227.101.252", DO]]);
+  assert.deepEqual([...found], [["198.51.100.252", DO]]);
   assert.equal(isHosting(DO.name), true);
   assert.equal(isHosting(KT.name), false);
   assert.equal(isHosting("CLOUDFLARENET - Cloudflare, Inc., US"), false, "iCloud Private Relay and WARP users exit through Cloudflare");
@@ -237,9 +237,9 @@ test("a bulk whois answer maps each IP to its network and skips NA rows", () => 
 });
 
 test("the daily share counts a browser UA from a hosting network as automated, and the same UA from a home line as a person", () => {
-  const rows = [row({ route: "profile", refk: "none", ref: "", ua: SAFARI, ip: "64.227.101.252", calls: 30 }), row({ route: "profile", ua: SAFARI, ip: "183.108.170.148", calls: 70 })];
-  assert.deepEqual([...humanIps(rows, googleOnly)].sort(), ["183.108.170.148", "64.227.101.252"]);
-  const output = scrapers({ end: 1, errors: [], verify: googleOnly, shed: [], rows, asns: new Map([["64.227.101.252", DO], ["183.108.170.148", KT]]) });
+  const rows = [row({ route: "profile", refk: "none", ref: "", ua: SAFARI, ip: "198.51.100.252", calls: 30 }), row({ route: "profile", ua: SAFARI, ip: "203.0.113.148", calls: 70 })];
+  assert.deepEqual([...humanIps(rows, googleOnly)].sort(), ["198.51.100.252", "203.0.113.148"]);
+  const output = scrapers({ end: 1, errors: [], verify: googleOnly, shed: [], rows, asns: new Map([["198.51.100.252", DO], ["203.0.113.148", KT]]) });
   assert.equal(output.metrics.scraper_share_pct, 30);
   assert.match(output.flagged!.find(slice => slice.kind === "scraper_pattern")!.excerpt, /browser UA from a hosting network \(AS14061\).*30 origin calls from 1 IPs/);
   assert.equal(scrapers({ end: 1, errors: [], verify: googleOnly, shed: [], rows }).metrics.scraper_share_pct, 0, "with no network lookup the calls stay a person's");

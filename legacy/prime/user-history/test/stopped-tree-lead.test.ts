@@ -21,7 +21,7 @@ const parts = (slot: number | null, reserved = true) => ({
   at: 0,
   who: part({ providers: { anthropic: { selection: { mode: "auto" }, account: slot === null ? CLAUDE16 : null,
     wait: slot === null ? null : { account: CLAUDE16, slot_at: slot / 1000, reserved } } } }),
-  ls: { anthropic: part({ provider: "anthropic", rows: [{ id: CLAUDE16, email: "claude16@slack.green", usage: "", reason: null, usable: true, current: false, pinned: false }] }),
+  ls: { anthropic: part({ provider: "anthropic", rows: [{ id: CLAUDE16, email: "pool16@example.com", usage: "", reason: null, usable: true, current: false, pinned: false }] }),
     "openai-codex": part({ provider: "openai-codex", rows: [] }) },
 });
 const reader = (slot: number | null, reserved = true) => async (threads: readonly { session: string | null; model: string | null }[] = []) =>
