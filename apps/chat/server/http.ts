@@ -572,7 +572,17 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       throw error instanceof SearchFilterError ? new BadRequest(error.message) : error;
     })),
     route("GET", "/api/search/recent", async (_r, _p, q) => app.search.recent({ after: num(q.get("after")), limit: num(q.get("limit")) })),
-    route("GET", "/api/pages", async (_r, _p, q) => wikiPages.get(q.get("q") ?? "", num(q.get("limit")), wikiHidden(app.agents.list()))),
+    route("GET", "/api/pages", async (r, _p, q) => {
+      // Cmd K drops its search at each key, so the engine call ends with it (wiki/pages.ts `get`).
+      const left = new AbortController();
+      const leave = () => left.abort();
+      r.socket.once("close", leave);
+      try {
+        return await wikiPages.get(q.get("q") ?? "", num(q.get("limit")), wikiHidden(app.agents.list()), left.signal);
+      } finally {
+        r.socket.off("close", leave);
+      }
+    }),
     route("GET", "/api/pages/shared", async (_r, _p, q) => sharedIn({
       rooms: () => [...app.groups.rows().map(row => row.id), ...app.agents.list().map(record => record.room)],
       postsOf: room => app.agentStore.postsOf(room), isTest: room => app.agentStore.isTest(room),

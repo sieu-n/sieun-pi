@@ -190,7 +190,9 @@ export async function searchPages(
 	authority: AuthorityOpts = {},
 ): Promise<WikiPageSummary[]> {
 	const index = await getWikiIndex();
-	const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	// Each term scans every page's text, so a repeated word ("the" three times in a typed sentence) is scanned once.
+	const terms = [...new Set(words)];
 
 	if (terms.length === 0) return index.pages.filter((page) => authorityAllows(page.path, authority)).slice(0, limit);
 
@@ -205,7 +207,7 @@ export async function searchPages(
 		}
 	}
 	return hits
-		.map((page) => ({ page, ...scorePage(page, terms) }))
+		.map((page) => ({ page, ...scorePage(page, terms, words.join(' ')) }))
 		.filter((item) => item.matched > 0)
 		.sort((a, b) => b.matched - a.matched || b.score - a.score || b.page.updated.localeCompare(a.page.updated))
 		.slice(0, limit)
@@ -909,7 +911,7 @@ function fieldScore(haystack: string, term: string): number {
  * Weighted relevance plus `matched`, the count of query terms the page carries. Ranking sorts on `matched` first,
  * so a page loud on one term does not outrank a page with every term.
  */
-function scorePage(page: WikiPageSummary, terms: string[]): { score: number; matched: number } {
+function scorePage(page: WikiPageSummary, terms: string[], phrase: string): { score: number; matched: number } {
 	const haystacks = haystacksOf(page).fields;
 	let score = 0;
 	let matched = 0;
@@ -924,7 +926,6 @@ function scorePage(page: WikiPageSummary, terms: string[]): { score: number; mat
 	// Whole-phrase hit in an authoritative field: "agent sql gateway" should out-rank
 	// a page that merely mentions all three words in scattered places.
 	if (terms.length > 1) {
-		const phrase = terms.join(' ');
 		for (const haystack of haystacks.slice(0, 4)) {
 			if (haystack.value.includes(phrase)) score += haystack.weight * 2;
 		}

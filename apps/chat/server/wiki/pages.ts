@@ -53,8 +53,8 @@ export function titleRank(title: string, query: string): number {
   return q.split(" ").every(word => t.includes(word)) ? 2 : 3;
 }
 
-async function rows(engine: Engine, path: string): Promise<WikiPageRow[]> {
-  const got = await engine.call("GET", path);
+async function rows(engine: Engine, path: string, signal?: AbortSignal): Promise<WikiPageRow[]> {
+  const got = await engine.call("GET", path, undefined, signal);
   const body = got.body as { results?: EngineRow[] } | null;
   if (got.status !== 200 || !Array.isArray(body?.results)) throw new Error(`The wiki engine answered ${got.status} to ${path.split("?")[0]}.`);
   return body.results.flatMap(row => rowOf(row) ?? []);
@@ -104,12 +104,16 @@ export class WikiPageList {
     this.now = now;
   }
 
-  async get(q: string, limit = DEFAULT_LIMIT, hidden: (path: string) => boolean = () => false): Promise<WikiPages> {
+  /**
+   * `signal` ends a search's engine call when its caller leaves: on 12-02 from 00:54Z a typing test in Cmd K sent 390 searches in
+   * 9 minutes, each dropped at the next key, and the engine ran every one (0.2 to 1.8 s each) until all its reads timed out.
+   */
+  async get(q: string, limit = DEFAULT_LIMIT, hidden: (path: string) => boolean = () => false, signal?: AbortSignal): Promise<WikiPages> {
     const query = q.trim().slice(0, 256);
     const size = Math.min(Math.max(1, Math.floor(limit) || DEFAULT_LIMIT), MAX_LIMIT);
     const shown = (row: WikiPageRow): boolean => !hidden(row.path);
     if (query) {
-      const found = await rows(this.engine, `/api/agent/search?${new URLSearchParams({ q: query, limit: String(POOL), includeSessions: "true" })}`);
+      const found = await rows(this.engine, `/api/agent/search?${new URLSearchParams({ q: query, limit: String(POOL), includeSessions: "true" })}`, signal);
       const ranked = found.filter(shown).map((row, at) => ({ row, at, rank: titleRank(row.title, query) })).sort((a, b) => a.rank - b.rank || a.at - b.at);
       return { query, favorites: [], pages: ranked.slice(0, size).map(one => one.row), refreshing: false };
     }

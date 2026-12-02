@@ -25,9 +25,10 @@ export class WikiEngine {
     return this.config.spaces.includes(first);
   }
 
-  async call(method: string, path: string, body?: unknown): Promise<EngineAnswer> {
+  async call(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<EngineAnswer> {
     const response = await fetch(this.url(path), {
       method,
+      signal,
       headers: { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });

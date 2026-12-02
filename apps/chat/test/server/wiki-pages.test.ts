@@ -4,8 +4,11 @@
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/wiki-pages.test.ts
  */
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { wikiHidden } from "../../server/test-reach.ts";
+import { WikiEngine } from "../../server/wiki/engine.ts";
 import { FRESH_MS, titleRank, WikiPageList } from "../../server/wiki/pages.ts";
 
 const IDEAL = "agents/agent-factory/jobs/2026/11/20/1139-slack-style-replies/ideal-replies.html";
@@ -130,4 +133,19 @@ test("the list with no words is answered from the last read, and an older one is
   const after = await list.get("", 1);
   assert.deepEqual(after.pages.map(p => p.path), ["domains/new.html"]);
   assert.equal(after.refreshing, false);
+});
+
+test("a search its caller dropped closes its engine connection, so the engine can skip it", { timeout: 5_000 }, async () => {
+  const closed = new Promise<void>(resolve => {
+    const server = createServer(req => req.socket.once("close", () => { server.close(); resolve(); }));
+    server.listen(0, "127.0.0.1");
+    server.once("listening", async () => {
+      const { port } = server.address() as AddressInfo;
+      const left = new AbortController();
+      const asked = new WikiPageList(new WikiEngine({ origin: `http://127.0.0.1:${port}`, base: "", spaces: [] })).get("the quick", 20, undefined, left.signal);
+      setTimeout(() => left.abort(), 50);
+      await assert.rejects(asked, { name: "AbortError" });
+    });
+  });
+  await closed;
 });
