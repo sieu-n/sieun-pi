@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -144,11 +144,13 @@ test("a stall no tracked work explains names the function that held the loop, an
   const dir = join(root, "stall-profiles");
   // A second host's profiler in the same process, as in a test file with two hosts, hears of the first one's profiles too.
   const other = new StallProfiler();
-  const stalls = new LoopStalls({ log: line => lines.push(line), profiler: new StallProfiler({ dir }) });
+  const profiler = new StallProfiler({ dir });
+  const stalls = new LoopStalls({ log: line => lines.push(line), profiler });
   try {
     await tick();
     buildLongRequestForTest(700);
     await tick();
+    await profiler.written();
     const line = lines.find(text => text.startsWith("loop stall "));
     assert.ok(line, JSON.stringify(lines));
     assert.match(line, /ran: no tracked work \|.* \| profile self: buildLongRequestForTest pi-host\/test\/loop-stall\.test\.ts:\d+ (\d+) ms/);
@@ -162,6 +164,32 @@ test("a stall no tracked work explains names the function that held the loop, an
   } finally {
     stalls.stop();
     other.stop();
+  }
+});
+
+test("a stall's profile file and the pruning of old ones reach the disk after take returns, never on the loop inside it", async () => {
+  // On 12-02 06Z-07Z the synchronous readdir, stat and write of this folder made 7 stall lines of their own, 0.5 to 2.6 s each.
+  const dir = join(root, "stall-profiles-off-loop");
+  mkdirSync(dir, { recursive: true });
+  const old = join(dir, "old.cpuprofile");
+  writeFileSync(old, "{}");
+  const threeDaysAgo = new Date(Date.now() - 3 * 86_400_000);
+  utimesSync(old, threeDaysAgo, threeDaysAgo);
+  const profiler = new StallProfiler({ dir });
+  try {
+    await tick();
+    const from = performance.now();
+    buildLongRequestForTest(200);
+    const slice = profiler.take(from, performance.now(), "off-loop");
+    assert.ok(slice?.file, JSON.stringify(slice));
+    assert.equal(existsSync(slice.file), false, "take wrote the profile file on the loop");
+    assert.equal(existsSync(old), true, "take pruned the old file on the loop");
+    await profiler.written();
+    const profile = JSON.parse(readFileSync(slice.file, "utf8")) as { samples: number[]; timeDeltas: number[] };
+    assert.ok(profile.samples.length >= 5, `${profile.samples.length} samples`);
+    assert.equal(existsSync(old), false, "the file older than 2 days stayed");
+  } finally {
+    profiler.stop();
   }
 });
 

@@ -8,7 +8,7 @@
  * stack under the top one. It writes those samples as a `.cpuprofile` file DevTools opens, and deletes files older than 2 days.
  */
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import { console as inspectorConsole, Session, type Profiler } from "node:inspector";
 import { findSourceMap, type SourceMapping } from "node:module";
 import { join } from "node:path";
@@ -70,6 +70,8 @@ export class StallProfiler {
   /** The title `roll` is ending, and the profile the session hands over for it inside the `profileEnd` call. */
   private ending: string | undefined;
   private finished: Profiler.Profile | undefined;
+  /** The profile files still on their way to the disk, one after another. */
+  private writes: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: StallProfileOptions = {}) {
     this.session.connect();
@@ -147,32 +149,43 @@ export class StallProfiler {
     return { text: parts.join(" | "), file, top: { frame: top[0]![0], ms: top[0]![1] } };
   }
 
-  /** Writes the stall's samples as a `.cpuprofile`, and deletes this folder's files older than 2 days. */
+  /**
+   * Writes the stall's samples as a `.cpuprofile` and deletes this folder's files older than 2 days, off the loop: the path is known at
+   * once and the disk work runs on libuv's pool. Before, it ran in `take` on the loop, and on 12-02 06Z-07Z 7 stall lines (8.8 s) were
+   * this write itself: the readdir and stat of the folder's ~490 files and the writeFileSync took 0.5 to 2.6 s each while the box swapped
+   * (~/work/p531-pihost-34s-stall/groups).
+   */
   private write(profile: Profiler.Profile, kept: readonly { node: number; at: number }[], label: string): string | undefined {
     const dir = this.options.dir;
     if (!dir || !kept.length) return undefined;
-    try {
-      mkdirSync(dir, { recursive: true });
+    const startTime = Math.round((kept[0]!.at + this.offsetMs) * 1000);
+    const times = kept.map(sample => Math.round((sample.at + this.offsetMs) * 1000));
+    const slice: Profiler.Profile = {
+      nodes: profile.nodes,
+      startTime,
+      endTime: times[times.length - 1]!,
+      samples: kept.map(sample => sample.node),
+      timeDeltas: times.map((time, i) => time - (i ? times[i - 1]! : startTime)),
+    };
+    const file = join(dir, `${label}.cpuprofile`);
+    const text = JSON.stringify(slice);
+    this.writes = this.writes.then(async () => {
+      await mkdir(dir, { recursive: true });
       const now = Date.now();
-      for (const name of readdirSync(dir)) {
+      for (const name of await readdir(dir)) {
         const path = join(dir, name);
-        if (name.endsWith(".cpuprofile") && now - statSync(path).mtimeMs > KEEP_MS) unlinkSync(path);
+        if (name.endsWith(".cpuprofile") && now - (await stat(path)).mtimeMs > KEEP_MS) await unlink(path);
       }
-      const startTime = Math.round((kept[0]!.at + this.offsetMs) * 1000);
-      const times = kept.map(sample => Math.round((sample.at + this.offsetMs) * 1000));
-      const slice: Profiler.Profile = {
-        nodes: profile.nodes,
-        startTime,
-        endTime: times[times.length - 1]!,
-        samples: kept.map(sample => sample.node),
-        timeDeltas: times.map((time, i) => time - (i ? times[i - 1]! : startTime)),
-      };
-      const file = join(dir, `${label}.cpuprofile`);
-      writeFileSync(file, JSON.stringify(slice));
-      return file;
-    } catch {
-      return undefined;
-    }
+      await writeFile(file, text);
+    }).catch(() => {
+      // A full or missing disk loses this profile; the stall line still names the work.
+    });
+    return file;
+  }
+
+  /** Settles once every profile `take` handed to the disk so far is written. */
+  written(): Promise<void> {
+    return this.writes;
   }
 
   /** Ends the running profile and closes the session; a second call does nothing, since a closed session throws ERR_INSPECTOR_NOT_CONNECTED. */
