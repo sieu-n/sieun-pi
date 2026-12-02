@@ -470,7 +470,11 @@ function textKeysOf(raw: unknown): InputDelay["textKeys"] | undefined | null {
   if (raw === undefined) return undefined;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const out: NonNullable<InputDelay["textKeys"]> = {};
-  const pairOf = (value: unknown): Pair | undefined => (Array.isArray(value) && value.length === 2 && value.every(ms) ? [Math.round(value[0]), Math.round(value[1])] : undefined);
+  const pairOf = (value: unknown): Pair | undefined => {
+    if (!Array.isArray(value) || value.length !== 2) return undefined;
+    const [low, high]: unknown[] = value;
+    return ms(low) && ms(high) ? [Math.round(low), Math.round(high)] : undefined;
+  };
   for (const [kind, one] of Object.entries(raw)) {
     if (kind !== "plain" && kind !== "ime") return null;
     const { keys, ms: took, gap, late, first } = (one ?? {}) as Record<string, unknown>;
