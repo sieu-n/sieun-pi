@@ -33,10 +33,10 @@ const count = (value: unknown): value is number => typeof value === "number" && 
 /** A watch line's chat latency checked at the edge; undefined when absent or malformed. */
 export function chatLatency(value: unknown): ChatLatency | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { readMs, read, loopMs, gcMs, gc, poolMs } = value as Record<string, unknown>;
+  const { readMs, read, loopMs, gcMs, gc, poolMs, gapMs, gapRunMs, gapWaitMs } = value as Record<string, unknown>;
   const kind = gc === "major" || gc === "minor" || gc === "incremental" || gc === "weak" ? gc : undefined;
   return count(readMs) && count(loopMs) ? { readMs, loopMs, ...typeof read === "string" ? { read } : {}, ...count(gcMs) && kind ? { gcMs, gc: kind } : {},
-    ...count(poolMs) ? { poolMs } : {} } : undefined;
+    ...count(poolMs) ? { poolMs } : {}, ...count(gapMs) && count(gapRunMs) && count(gapWaitMs) ? { gapMs, gapRunMs, gapWaitMs } : {} } : undefined;
 }
 
 /**
@@ -46,6 +46,17 @@ export function chatLatency(value: unknown): ChatLatency | undefined {
 export const waitedOnCpu = (what: string): boolean => /\b(?:send|wake)/.test(what) && /timed out|\btook \d+ s\b/.test(what);
 
 const seconds = (ms: number): string => `${Math.round(ms / 100) / 10} s`;
+
+/**
+ * What the main thread did in the loop's longest gap, from its schedstat (chat-latency.ts `probeCpu`): ran on a CPU, waited in the run queue, or
+ * sat off CPU blocked in the kernel. Empty with no split or when the gap is not the stall the line names.
+ */
+export function gapWords(latency: ChatLatency): string {
+  const { gapMs, gapRunMs, gapWaitMs } = latency;
+  if (gapMs === undefined || gapRunMs === undefined || gapWaitMs === undefined || gapMs * 2 < latency.loopMs) return "";
+  const blocked = Math.max(0, gapMs - gapRunMs - gapWaitMs);
+  return `, its main thread running ${seconds(gapRunMs)}, waiting ${seconds(gapWaitMs)} for a CPU and blocked ${seconds(blocked)}`;
+}
 
 /** The chat service's read slower than SLOW_READ_MS in a line `own` says the box wrote; every read it times is a route of the chat service's own code. */
 export function slowChatRead(own: boolean, latency: unknown): ChatLatency | undefined {
@@ -57,13 +68,14 @@ export function slowChatRead(own: boolean, latency: unknown): ChatLatency | unde
  * The chat service's own slow minute on the box that timed it: a read over SLOW_READ_MS, or an event loop stall over it that a major GC made up
  * most of. A major GC's length follows the chat's own old-space heap: at 02:44Z on 10-30 the loop stalled 1.3 s in a 975 ms major GC, and d7
  * booked the minute on the apps' side for their cores. Another stall stays with the cores or the memory stall that caused it, as a 5.3 s minor
- * GC did while CI and RepoOps' jobs filled swap on 10-26.
+ * GC did while CI and RepoOps' jobs filled swap on 10-26. A stall the main thread spent most of on a CPU, by its schedstat, is the chat's own code.
  */
 export function slowChat(own: boolean, latency: unknown): ChatLatency | undefined {
   const read = own ? chatLatency(latency) : undefined;
   if (!read) return undefined;
   const majorGc = read.gc === "major" && read.gcMs !== undefined && read.gcMs * 2 > read.loopMs;
-  return read.readMs > SLOW_READ_MS || (read.loopMs > SLOW_READ_MS && majorGc) ? read : undefined;
+  const ranMost = read.gapRunMs !== undefined && read.gapRunMs * 2 > read.loopMs;
+  return read.readMs > SLOW_READ_MS || (read.loopMs > SLOW_READ_MS && (majorGc || ranMost)) ? read : undefined;
 }
 
 /**
@@ -77,7 +89,7 @@ export function harnessSlow(input: { box: string; own: boolean; latency: unknown
   if (slowRead) out.push(`the chat answered ${slowRead.read ?? "a read"} in ${seconds(slowRead.readMs)}`);
   if (latency && latency.loopMs > SLOW_READ_MS) {
     const gc = latency.gcMs !== undefined && latency.gcMs > SLOW_READ_MS / 2 ? ` (a ${latency.gc} GC took ${seconds(latency.gcMs)})` : "";
-    out.push(`the chat's event loop stalled ${seconds(latency.loopMs)}${gc}`);
+    out.push(`the chat's event loop stalled ${seconds(latency.loopMs)}${gc}${gapWords(latency)}`);
   }
   // The pool probe's end runs on the main thread (chat-latency.ts `probePool`), so its wait holds the loop's own stall too, and only a wait
   // longer than the loop's by SLOW_READ_MS is the pool's: at 22:39Z on 11-02 the line read a 1.2 s pool wait beside a 1.1 s loop stall, the

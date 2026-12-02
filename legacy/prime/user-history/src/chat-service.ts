@@ -17,6 +17,7 @@ import { runsSlack, SlackBridge, slackChats } from "./chat-slack.ts";
 import { takeListenFd } from "./listen-fd.ts";
 import { fenceHandedOver, HANDED_OVER_LINE, handoffParent, listenForHandoff, notifySystemd } from "./chat-handoff.ts";
 import { peekLatency } from "./chat-latency.ts";
+import { shortenMainSlice } from "./main-slice.ts";
 import { asyncFileLogs } from "./async-log.ts";
 import type { EarlyShell } from "./early-shell.ts";
 import type { RemoteMode } from "./shared/types.ts";
@@ -340,6 +341,7 @@ export async function ensureChatService(options: Options = {}): Promise<Instance
 async function serve(options: Options): Promise<void> {
   // A serve logs to a file under systemd and launchd; these writes then leave the main thread (src/async-log.ts).
   asyncFileLogs();
+  void shortenMainSlice(line => process.stderr.write(`${new Date().toISOString()} ${line}\n`));
   const service = await loadService({ ...options, socketPath: options.socketPath ?? await defaultSocket() }, true);
   if (!service) throw new Error("Could not create chat configuration.");
   const instancePath = join(service.directory, "instance.json");

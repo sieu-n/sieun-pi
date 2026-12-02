@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { constants, type IntervalHistogram, monitorEventLoopDelay, performance, PerformanceObserver } from "node:perf_hooks";
 
@@ -30,6 +31,13 @@ export interface ChatLatency {
   gc?: GcKind;
   /** The longest a stat of "/" waited for libuv's thread pool since the last line, in ms, a probe still out counted to now (`probePool`). */
   poolMs?: number;
+  /**
+   * The longest gap between two ticks of the main thread's CPU probe since the last line, in ms, and the ms of it the main thread ran on a CPU
+   * and sat runnable waiting for one (`probeCpu`); the rest it was off CPU, blocked in the kernel. Absent where /proc has no schedstat, as on macOS.
+   */
+  gapMs?: number;
+  gapRunMs?: number;
+  gapWaitMs?: number;
 }
 
 export type GcKind = "major" | "minor" | "incremental" | "weak";
@@ -76,6 +84,33 @@ export function poolWait(now = performance.now()): number {
   return longest;
 }
 
+/** The main thread's ns on a CPU and ns runnable waiting for one since it started, from Linux schedstat; null where /proc has none. */
+export interface ThreadSched { run: number; wait: number }
+const readSched = (): ThreadSched | null => {
+  try {
+    const [run, wait] = readFileSync("/proc/thread-self/schedstat", "utf8").split(" ").map(Number);
+    return Number.isFinite(run) && Number.isFinite(wait) ? { run: run!, wait: wait! } : null;
+  } catch { return null; }
+};
+
+/**
+ * A tick of the main thread every 50 ms, which reads its schedstat, so the longest gap between two ticks says what held the loop: run time is
+ * the chat's own code or GC, wait time the run queue, and the rest a block in the kernel such as a swap-in. At 04:23:48Z on 12-02 the loop
+ * stalled 1,182 ms on us-metal02 and the CPU profile held 1.09 s with no sample, which fits both run-queue wait and a block, and nothing said which.
+ */
+const CPU_PROBE_MS = 50;
+let lastTick: { at: number; sched: ThreadSched } | null = null;
+let longestGap: { ms: number; runMs: number; waitMs: number } | null = null;
+/** Takes one tick at `at` ms; exported so a test can feed readings. */
+export function noteCpuTick(at: number, sched: ThreadSched | null): void {
+  if (!sched) return;
+  const last = lastTick;
+  lastTick = { at, sched };
+  if (!last || at - last.at <= (longestGap?.ms ?? 0)) return;
+  longestGap = { ms: at - last.at, runMs: (sched.run - last.sched.run) / 1e6, waitMs: (sched.wait - last.sched.wait) / 1e6 };
+}
+const probeCpu = (): void => { noteCpuTick(performance.now(), readSched()); };
+
 /** api/hosts waits on each other box's relay over the network, up to 35 s by design (hosts.ts), so its time says nothing about this box. */
 const REMOTE_READS = new Set(["api/hosts"]);
 let slowest = { ms: 0, route: "" };
@@ -121,6 +156,7 @@ function watchLoop(): IntervalHistogram {
     new PerformanceObserver(list => { for (const entry of list.getEntries()) noteGc(entry.duration, gcKindOf(entry)); })
       .observe({ entryTypes: ["gc"] });
     setInterval(probePool, POOL_PROBE_MS).unref();
+    if (readSched()) setInterval(probeCpu, CPU_PROBE_MS).unref();
   }
   return loop;
 }
@@ -157,7 +193,8 @@ export function peekLatency(): ChatLatency | undefined {
   return { readMs: slowest.ms, ...slowest.route ? { read: slowest.route } : {},
     ...slowestRemote.ms ? { remoteMs: slowestRemote.ms, remote: slowestRemote.route } : {},
     ...slowestSend.ms ? { sendMs: slowestSend.ms, send: slowestSend.route } : {}, loopMs: Math.max(Math.round(loop.max / 1e6), foldedLoopMs),
-    ...longestGc ? { gcMs: Math.round(longestGc.ms), gc: longestGc.kind } : {}, poolMs: Math.round(poolWait()) };
+    ...longestGc ? { gcMs: Math.round(longestGc.ms), gc: longestGc.kind } : {}, poolMs: Math.round(poolWait()),
+    ...longestGap ? { gapMs: Math.round(longestGap.ms), gapRunMs: Math.round(longestGap.runMs), gapWaitMs: Math.round(longestGap.waitMs) } : {} };
 }
 
 /** The latency since the last take, then starts a new window; undefined before the server timed its first request. */
@@ -169,6 +206,7 @@ export function takeLatency(): ChatLatency | undefined {
   slowestRemote = { ms: 0, route: "" };
   slowestSend = { ms: 0, route: "" };
   longestGc = null;
+  longestGap = null;
   foldedLoopMs = 0;
   loop!.reset();
   return taken;
@@ -186,4 +224,5 @@ export function foldLatency(other: ChatLatency): void {
   foldedLoopMs = Math.max(foldedLoopMs, other.loopMs);
   if (other.gcMs !== undefined && other.gc && other.gcMs > (longestGc?.ms ?? 0)) longestGc = { ms: other.gcMs, kind: other.gc };
   longestPool = Math.max(longestPool, other.poolMs ?? 0);
+  if (other.gapMs !== undefined && other.gapMs > (longestGap?.ms ?? 0)) longestGap = { ms: other.gapMs, runMs: other.gapRunMs ?? 0, waitMs: other.gapWaitMs ?? 0 };
 }
