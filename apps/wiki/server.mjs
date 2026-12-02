@@ -35,9 +35,15 @@ export function withBase(url) {
 
 const port = Number(process.env.WIKI_PORT ?? 5176);
 const host = process.env.WIKI_HOST ?? '127.0.0.1';
+// A GET waits two event loop turns and is dropped when its caller has left by then. On 12-02 from 00:54Z, 390 Cmd K searches
+// whose callers had dropped them queued here, each held the main thread for 0.2 to 3.6 s, and every read timed out for 9
+// minutes. SvelteKit's request.signal never fired for them (a logpoint read false on every dropped search). Node reads a queued
+// request's data in one poll phase and the caller's FIN in the next, so one turn still saw the socket open (8 of 8 ran, 2 with two turns).
 const server = createServer((req, res) => {
 	req.url = withBase(req.url ?? '/');
-	handler(req, res);
+	if (req.method !== 'GET') return handler(req, res);
+	const gone = () => req.destroyed || req.socket.destroyed || req.socket.readableEnded;
+	setImmediate(() => setImmediate(() => (gone() ? req.socket.destroy() : handler(req, res))));
 });
 server.listen(port, host, () => console.log(`wiki engine on http://${host}:${port}${BASE}`));
 for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => server.close(() => process.exit(0)));

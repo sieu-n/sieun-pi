@@ -465,11 +465,6 @@ const API = {
 				],
 			}),
 			run: async (c) => {
-				// A search holds the main thread for 0.2 to 1.8 s (measured 12-02 on 10,355 pages). On 12-02 from 00:54Z, 390 Cmd K
-				// searches its callers had dropped queued up and every read timed out for 9 minutes. One event loop turn lets a
-				// dropped caller's socket close reach the signal, so a search nobody waits for never runs.
-				await new Promise((resolve) => setImmediate(resolve));
-				if (c.request.signal.aborted) return new Response(null, { status: 499 });
 				const query = param(c, 'q') ?? '';
 				const ranked = await searchPages(query, undefined, authorityOptsFrom(c.url));
 				const filtered = ranked.filter((p) => facetMatch(p, facets(c))).slice(0, limit(c));
