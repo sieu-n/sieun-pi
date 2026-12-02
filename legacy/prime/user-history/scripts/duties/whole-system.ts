@@ -23,7 +23,7 @@ import { processEvidence } from "../../src/proc-evidence.ts";
 import { harnessSlow, slowChat, workerMisses } from "../../src/harness-slow.ts";
 import { blameSupervisorStalls, chatNamer, type DaemonFault, type SessionOwner, sessionOwners, faultWords, type ListedSession, listedSessions, type QueueOverrun, readQueueOverruns, readReopenedSends, readServiceFaults, readSupervisorFaults, readSupervisorStalls, SLOW_MS } from "../../src/daemon-faults.ts";
 import { readRecords } from "../../src/orphan-services.ts";
-import { hostUpdateSpans, readUpdateSpans, type UpdateSpan } from "../../src/prime-update.ts";
+import { type HostFiles, hostUpdateSpans, readUpdateSpans, type UpdateSpan } from "../../src/prime-update.ts";
 import { deliveryCandidates, outboxLandings, readSessionMarks, type SlotWaitTimeout, splitSlotWaits } from "../../src/slot-wait-timeouts.ts";
 import { CHECK_IN_DUTY_ID, type DutyRunRecord, type FlaggedSlice, HOST_AWAY, type PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { effectiveRun, metricStreaks, missStreak, newestReading, stillMissed } from "../../src/shared/duty-streak.ts";
@@ -34,7 +34,8 @@ import { dutyHold, withLinkedBoards } from "../../src/shared/todo-hold.ts";
 import type { HostHold } from "../../src/shared/host-hold.ts";
 import { readsTheShare } from "./duty-fleet.ts";
 import type { PrimeCall, PrimeCallOutcome } from "../../src/prime-calls.ts";
-import { listHostDir, loadHosts, readHostFile } from "../../src/hosts.ts";
+import { type Host, listHostDir, loadHosts, readHostFile } from "../../src/hosts.ts";
+import { peerReach, readTailscaleStatus } from "../../src/host-reach.ts";
 
 /** One box's numbers in a watch line: the box that wrote the line, then each other box it read through that box's relay (HostWatchLine). */
 export interface HostView { name: string; usable: HostUsable | null; workers: number; workerGb: number; top: readonly WorkerLine[]; serviceGb?: number; agents?: AgentLine; error?: string;
@@ -1768,8 +1769,8 @@ export function copyHosts(copies: readonly { host: string | null; rows: readonly
 }
 
 /** The box of each session and chat in every box's catalog copy and mirror (`copyHosts`), as the Chat system duty reads it; `self` names this box. */
-export async function sessionHosts(dataDir: string, self: string): Promise<Map<string, string>> {
-  const parsed = (await catalogCopyFiles(dataDir)).map(copy => {
+export async function sessionHosts(dataDir: string, self: string, copies?: readonly { host: string | null; text: string }[]): Promise<Map<string, string>> {
+  const parsed = (copies ?? await catalogCopyFiles(dataDir)).map(copy => {
     try { return { host: copy.host, rows: (JSON.parse(copy.text) as { rows?: { sessionId?: string }[] }).rows ?? [] }; } catch { return { host: copy.host, rows: [] }; }
   });
   return copyHosts([...parsed, ...await mirroredSessions()], self);
@@ -2665,11 +2666,6 @@ export async function catalogCopyFiles(dataDir: string): Promise<{ host: string 
   return Promise.all(files.map(async ({ host, file }) => ({ host, text: await readFile(file, "utf8").catch(() => "") })));
 }
 
-/** The text of each box's catalog copy (`catalogCopyFiles`). */
-export async function catalogCopies(dataDir: string): Promise<string[]> {
-  return (await catalogCopyFiles(dataDir)).map(copy => copy.text);
-}
-
 const readJson = async (file: string): Promise<unknown> => JSON.parse(await readFile(file, "utf8").catch(() => "null")) as unknown;
 
 /**
@@ -2751,15 +2747,30 @@ export async function planInputs(dataDir: string, now: number, names: ReadonlyMa
     waking: await wakingOwners(agentDir, join(dataDir, "wakes"), boards, now, named), poolWaiting: await poolWaitingOwners(agentDir, boards, named) };
 }
 
-/** Every other hosts.json box's update spans since `since`, read through its relay (`hostUpdateSpans`); none when hosts.json is absent. */
-async function otherBoxUpdates(box: string, since: number): Promise<(UpdateSpan & { host: string })[]> {
-  const registry = await loadHosts().catch(() => null);
-  if (!registry) return [];
-  const others = registry.hosts.filter(host => host.name !== box);
-  const spans = await Promise.all(others.map(async host => (await hostUpdateSpans("~", {
-    list: path => listHostDir(host, path),
-    read: async path => (await readHostFile(host, path)).bytes.toString("utf8"),
-  }, since)).map(span => ({ ...span, host: host.name }))));
+/** What `otherBoxUpdates` reads: the hosts.json boxes, this box's `tailscale status --json`, and a box's relay folder list and file read. */
+export interface OtherBoxReads {
+  hosts: () => Promise<readonly Host[] | null>;
+  tailnet: () => Promise<string | null>;
+  files: (host: Host) => HostFiles;
+}
+
+const relayReads: OtherBoxReads = {
+  hosts: async () => (await loadHosts().catch(() => null))?.hosts ?? null,
+  tailnet: () => readTailscaleStatus().catch(() => null),
+  files: host => ({ list: path => listHostDir(host, path), read: async path => (await readHostFile(host, path)).bytes.toString("utf8") }),
+};
+
+/**
+ * Every other hosts.json box's update spans since `since`, read through its relay (`hostUpdateSpans`); none when hosts.json is absent. A box
+ * Tailscale lists offline gets no relay call and gives no spans, as its relay timeout gave before: from 11-25 to 12-02 the Mac read offline in
+ * 65% of the watch's minutes, and each d7 run waited out the relay's 15 s timeout on it, 15.0 s of a 23.3 s run at 08:00Z on 12-02.
+ */
+export async function otherBoxUpdates(box: string, since: number, reads: OtherBoxReads = relayReads): Promise<(UpdateSpan & { host: string })[]> {
+  const others = ((await reads.hosts()) ?? []).filter(host => host.name !== box);
+  if (!others.length) return [];
+  const tailnet = await reads.tailnet();
+  const reachable = others.filter(host => !tailnet || peerReach(tailnet, host.address).online);
+  const spans = await Promise.all(reachable.map(async host => (await hostUpdateSpans("~", reads.files(host), since)).map(span => ({ ...span, host: host.name }))));
   return spans.flat();
 }
 
@@ -2768,30 +2779,35 @@ async function main(): Promise<void> {
   if (!output) { process.stderr.write("whole-system: OUTPUT_FILE is not set\n"); process.exit(2); }
   const now = Date.now();
   const dataDir = chatDataDir();
-  const day = await readWatch(dataDir, now - DAY_MS, now);
+  const agentDir = join(dataDir, "..");
+  // The reads below depend on no other read, so they run at once: one after another they took 7.9 s of a 23.3 s run at 08:00Z on 12-02, besides
+  // the 15.0 s relay timeout `otherBoxUpdates` now skips. The catalog copies (33 MB on this box) are read once for all three of their readers.
+  const [day, supervisorLogs, serviceLines, poolLines, copies, deleted, poolState, registry, poolConfig, ownUpdates, primeCallLines, ciCache, records, want] = await Promise.all([
+    readWatch(dataDir, now - DAY_MS, now), daemonLogs(join(agentDir, "logs")), tailLines(join(dataDir, "service.log"), LOG_TAIL_BYTES),
+    tailLines(POOL_LOG, POOL_LOG_TAIL_BYTES), catalogCopyFiles(dataDir), readJson(join(dataDir, "deleted-jobs.json")), readJson(POOL_STATE),
+    loadHosts().catch(() => null), readJson(POOL_CONFIG), readUpdateSpans(agentDir), tailLines(join(dataDir, "prime-calls.jsonl"), PRIME_CALLS_TAIL_BYTES),
+    readBeat(), readRecords().catch(() => []), sessionDefault()]);
   const quietMs = quietMinutes(dataDir) * MINUTE;
   const watch = day.filter(line => Date.parse(line.at) >= now - Math.max(2 * WINDOW_MS, WINDOW_MS + quietMs + 2 * MINUTE));
   const end = windowEnd(watch, now);
   const since = end - WINDOW_MS - 2 * MINUTE;
+  const box = watch.at(-1)?.host ?? hostname();
   const names = new Map<string, string>();
   for (const line of watch) for (const tree of [...line.top, ...line.trees ?? []]) if (tree.root && tree.tree) names.set(tree.root, tree.tree);
-  const plan = await planInputs(dataDir, now, names);
-  const live = plan.chats.map(chat => chat.id);
-  const supervisorLogs = await daemonLogs(join(dataDir, "..", "logs"));
-  const cut = await findCutJobs(join(dataDir, "..", "session-artifacts"), live,
-    (await readJson(join(dataDir, "deleted-jobs.json")) ?? {}) as Record<string, Record<string, number>>, now, daemonStops(supervisorLogs));
-  const serviceLines = await tailLines(join(dataDir, "service.log"), LOG_TAIL_BYTES);
-  const box = watch.at(-1)?.host ?? hostname();
+  // The cut-job walk needs only the chat ids planInputs reads (`ownerChats`), so it runs beside planInputs instead of after it.
+  const live = await ownerChats(dataDir);
+  const [plan, cut, otherUpdates, callLogs, copyBoxes] = await Promise.all([planInputs(dataDir, now, names),
+    findCutJobs(join(agentDir, "session-artifacts"), live, (deleted ?? {}) as Record<string, Record<string, number>>, now, daemonStops(supervisorLogs)),
+    otherBoxUpdates(box, since), readCallLogs(join(agentDir, "logs"), since), sessionHosts(dataDir, box, copies)]);
   const workerPolls = supervisorLogs.flatMap(workerMisses).filter(at => at >= since);
   const reopened = readReopenedSends(serviceLines);
   const allFaults = blameSupervisorStalls([...readServiceFaults(serviceLines, box), ...supervisorLogs.flatMap(lines => readSupervisorFaults(lines, box, reopened))]
     .filter(fault => fault.at >= since), supervisorLogs.flatMap(readSupervisorStalls), box);
   const queueOverruns = readQueueOverruns(serviceLines, box).filter(entry => entry.at >= since);
-  const listed = listedSessions(await catalogCopies(dataDir), [...allFaults.flatMap(fault => fault.session ? [fault.session.slice(0, 8)] : []), ...queueOverruns.map(entry => entry.session),
+  const listed = listedSessions(copies.map(copy => copy.text), [...allFaults.flatMap(fault => fault.session ? [fault.session.slice(0, 8)] : []), ...queueOverruns.map(entry => entry.session),
     ...watch.flatMap(line => hostViews(line).flatMap(view => (view.jobRigs ?? []).flatMap(rig => rig.dir.startsWith("scratch/") ? [rig.dir.split("/")[1]!] : [])))]);
   const marks = await readSessionMarks(deliveryCandidates(allFaults), short => listed.get(short)?.file, box, now);
   const { faults: daemonFaults, slotWaits } = splitSlotWaits(allFaults, outboxLandings(serviceLines), fault => marks.get(fault.session!.slice(0, 8)));
-  const poolLines = await tailLines(POOL_LOG, POOL_LOG_TAIL_BYTES);
   const result = measure({
     ...plan,
     windowEnd: end, watch, day, quietMs,
@@ -2803,12 +2819,12 @@ async function main(): Promise<void> {
     // head. An archived chat still runs jobs but leads nothing: counting archived chats as heads read 01a14210's 2,330 s wait as a head held at
     // the 10:21Z run.
     smooth: readSmoothness(poolLines, new Set(live), now - WINDOW_MS, now, treeOffline(day, new Map([
-      ...poolHosts(await readJson(POOL_STATE), (await loadHosts().catch(() => null))?.hosts ?? []), ...await sessionHosts(dataDir, box)])),
-      poolTreeMax(await readJson(POOL_CONFIG))),
+      ...poolHosts(poolState, registry?.hosts ?? []), ...copyBoxes])),
+      poolTreeMax(poolConfig)),
     daemonFaults,
-    primeUpdates: [...(await readUpdateSpans(join(dataDir, ".."))).map(update => ({ ...update, host: box })), ...await otherBoxUpdates(box, since)],
-    prime: { host: box, events: readPrimeEvents(await readCallLogs(join(dataDir, "..", "logs"), since), since, now) },
-    hostCalls: readHostCalls(await tailLines(join(dataDir, "prime-calls.jsonl"), PRIME_CALLS_TAIL_BYTES), since),
+    primeUpdates: [...ownUpdates.map(update => ({ ...update, host: box })), ...otherUpdates],
+    prime: { host: box, events: readPrimeEvents(callLogs, since, now) },
+    hostCalls: readHostCalls(primeCallLines, since),
     workerMisses: workerPolls,
     chatStarts: readChatStarts(serviceLines),
     queueOverruns,
@@ -2816,8 +2832,8 @@ async function main(): Promise<void> {
     listed,
     cut: cutJobsHoldingWork(cut, plan.boards, plan.pausedChats),
     poolHeldJobs: poolHeldCuts(serviceLines),
-    ciCache: await readBeat(),
-    openHandoffs: (await readRecords().catch(() => [])).flatMap(record => record.handoffs.filter(handoff => handoff.state !== "unloaded")
+    ciCache,
+    openHandoffs: records.flatMap(record => record.handoffs.filter(handoff => handoff.state !== "unloaded")
       .map(handoff => ({ session: record.sessionId, state: handoff.state, at: Date.parse(handoff.at) }))),
   });
   // A flagged worker on this box keeps read-only evidence of what it holds beside the run's output (src/proc-evidence.ts).
@@ -2832,10 +2848,9 @@ async function main(): Promise<void> {
     if (slice) slice.excerpt += `; its memory map and threads: ${file}`;
   }
   // sessions_off_high (p1623, owner 11-20 "check all threads if they are on high effort"): live sessions off the box default, per box copy.
-  const want = await sessionDefault();
   if (want) {
     const latestLine = watch.at(-1);
-    const effort = effortOffDefault((await catalogCopyFiles(dataDir)).map(copy => ({ host: copy.host ?? box, text: copy.text })), want,
+    const effort = effortOffDefault(copies.map(copy => ({ host: copy.host ?? box, text: copy.text })), want,
       host => host !== box && (!latestLine || !!hostViews(latestLine).find(view => view.name === host)?.offline || offlineAround(watch, host, now, now)));
     result.metrics.sessions_off_high = effort.off.length;
     // No sessions_off_high_unread_boxes metric: the server reads a "<metric>_*" key as work that counts soon (partLines), so the Mac's closed
