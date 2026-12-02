@@ -42,6 +42,22 @@ export class Burst<T extends Keyed> {
     return this.added.get(id) ?? (this.removed.has(id) ? undefined : this.replaced.get(id) ?? held.get(id));
   }
 
+  /**
+   * Each row the next `apply` changes, as [the row the list holds, the row it will hold], in this order: each held row that left, with
+   * none after it; each held row put in place; each new row in the order it came, with none before it. A held row that left and came back
+   * is told as both, since it moves to the list's end for new rows. A row that was never held and left is not told. Read it before `apply`.
+   */
+  changes(held: ReadonlyMap<string, T>): [T | undefined, T | undefined][] {
+    const out: [T | undefined, T | undefined][] = [];
+    for (const id of this.removed) {
+      const row = held.get(id);
+      if (row) out.push([row, undefined]);
+    }
+    for (const [id, row] of this.replaced) out.push([held.get(id), row]);
+    for (const row of this.added.values()) out.push([undefined, row]);
+    return out;
+  }
+
   clear(): void {
     this.replaced.clear();
     this.removed.clear();

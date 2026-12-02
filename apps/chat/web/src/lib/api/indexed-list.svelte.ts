@@ -1,6 +1,15 @@
 import type { Burst } from "./list-burst.ts";
 
 /**
+ * What keeps an index of a list's rows, such as its away threads, by the rows that change: `reset` with the whole list after `set`, and
+ * `change` for each row that came, left or changed after `apply` and `swap`, with no pass over the list (`Burst.changes` gives the order).
+ */
+export interface RowWatcher<T> {
+  reset(rows: readonly T[]): void;
+  change(before: T | undefined, after: T | undefined): void;
+}
+
+/**
  * A list of rows that socket events change, with its rows by id. The rows are raw state, replaced whole on each change, as every view
  * that reads the list expects. The rows by id are one Map for the page's life, which takes each change by its ids alone.
  *
@@ -9,11 +18,17 @@ import type { Burst } from "./list-burst.ts";
  * event, each a block of 655,560 bytes in WebKit: about 100 MB a minute for its collector (~/work/p466-mac-memory/webkit, run
  * p466wk-e2). test/channel/list-index.spec.ts fails when such events build a Map of 1,000 rows again.
  *
- * Each method changes the rows and the Map in one synchronous step, so no reader sees one ahead of the other.
+ * Each method changes the rows and the Map in one synchronous step, so no reader sees one ahead of the other. The watchers hear of the
+ * change in the same step, after the rows are set.
  */
 export class IndexedList<T extends { readonly id: string }> {
   #rows = $state.raw<T[]>([]);
   readonly #byId = new Map<string, T>();
+  readonly #watchers: readonly RowWatcher<T>[];
+
+  constructor(...watchers: RowWatcher<T>[]) {
+    this.#watchers = watchers;
+  }
 
   get rows(): T[] {
     return this.#rows;
@@ -30,16 +45,20 @@ export class IndexedList<T extends { readonly id: string }> {
     this.#byId.clear();
     for (const row of list) this.#byId.set(row.id, row);
     this.#rows = list;
+    for (const watcher of this.#watchers) watcher.reset(list);
   }
 
   /** Puts the burst's rows on the list in one pass (list-burst.ts) and on the Map by their ids. */
   apply(burst: Burst<T>): void {
+    const changes = this.#watchers.length ? burst.changes(this.#byId) : [];
     this.#rows = burst.apply(this.#rows, this.#byId);
+    for (const watcher of this.#watchers) for (const [before, after] of changes) watcher.change(before, after);
   }
 
   /** Puts `next` where `row` is, which has its id. */
   swap(row: T, next: T): void {
     this.#byId.set(next.id, next);
     this.#rows = this.#rows.map((held) => (held === row ? next : held));
+    for (const watcher of this.#watchers) watcher.change(row, next);
   }
 }
