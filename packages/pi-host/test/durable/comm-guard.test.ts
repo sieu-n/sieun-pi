@@ -5,7 +5,7 @@
  */
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { asks, asksTable, commPostRefusal, CRAMMED_MARK, crammedLine, crammedResent, hasTable, relayEdit, RELAY_EDIT_MARK, sourceCode, SOURCE_MARK, tableResent, TABLE_MARK, turnAsked, turnAskedTable, turnStartedAt } from "../../src/durable/comm-guard.ts";
+import { asks, asksTable, commPostRefusal, CRAMMED_MARK, crammedLine, crammedResent, hasTable, relayEdit, RELAY_EDIT_MARK, FIX_LINE_NOTE, sourceCode, SOURCE_MARK, tableResent, TABLE_MARK, turnAsked, turnAskedTable, turnStartedAt } from "../../src/durable/comm-guard.ts";
 import { relayWords } from "../../src/durable/relay-line.ts";
 
 /** Agent posts from the room logs that relay the agent's own work, with the kind each one reads as. */
@@ -111,6 +111,25 @@ test("an edit with progress words is held once, one with hand-over words is refu
   assert.match(relayEdit(handoff, held)!, /announces a hand-over or a result to come/);
   assert.equal(relayEdit(POSTED, held), undefined);
   assert.equal(relayEdit("Crawler guy is set up in this room.\n- Images and videos load straight from Instagram's CDN since 05:23 KST.\n- GeoNode carried 0 media bytes on 11-22 and 11-23.", held), undefined);
+});
+
+/** The four edit_message texts of Crawler guy's work thread for #dev-app-search-prospect p89 on 12-02, in order; the fourth is p89 as posted. */
+const P89_EDITS: readonly string[] = [
+  "Not fully. Creator search in chat failed because the crawler's database query hit its 15 second limit, so it's on us.\n- Both chat lookups today ran 15.1 s and timed out, then the chat fell back to a plain search, which worked in 1.5 s. Today that's 2 of 2 database lookups failed and 3 of 3 plain searches fine. A job is making that query fast.\n- Your Watchlist is \"virev.ai Dogfeeding\". Every member is staff, so the crawler counts it as an internal workspace, unlike demo and customer workspaces. Its 352 brands last ran on 11-19 and 11-20, on Instagram, TikTok and YouTube alike.\n- Instagram re-reads are also paused until a bigger proxy plan, per your 11-30 answer.\n\nWant Dogfeeding crawled like a demo workspace? It's a one-line change in the next product release.",
+  "Not fully. Creator search in chat failed because the crawler's database query hit its 15 second limit, so it's on us.\n- Both chat lookups today ran 15.1 s and timed out, then the chat fell back to a plain search, which worked in 1.5 s. Today that's 2 of 2 database lookups failed and 3 of 3 plain searches fine.\n- Your Watchlist is \"virev.ai Dogfeeding\". Every member is staff, so the crawler counts it as an internal workspace, unlike demo and customer workspaces. Its 352 brands last ran on 11-19 and 11-20, on Instagram, TikTok and YouTube alike.\n- Instagram re-reads are also paused until a bigger proxy plan, per your 11-30 answer.\n\nWant Dogfeeding crawled like a demo workspace? It's a one-line change in the next product release.",
+  "Not fully. Creator search in chat failed because the crawler's database query hit its 15 second limit, so it's on us.\n- Both chat lookups today timed out at 15.1 s, then the chat fell back to a plain search that worked in 1.5 s. Today that's 2 of 2 lookups failed and 3 of 3 plain searches fine.\n- Your Watchlist is \"virev.ai Dogfeeding\". All its members are staff, so the crawler treats it as internal, unlike demo and customer workspaces. Its 352 brands last ran on 11-19 and 11-20, on every network.\n- Instagram re-reads are also paused until a bigger proxy plan, per your 11-30 answer.\n\nWant Dogfeeding crawled like a demo workspace? It's a one-line change in the next product release.",
+  "Not fully. Creator search in chat failed because the crawler's database query hit its 15 second limit, so it's on us.\n- Both chat lookups today timed out at 15.1 s, then the chat fell back to a plain search that worked in 1.5 s. Today that's 2 of 2 lookups failed and 3 of 3 plain searches fine.\n- Your Watchlist is \"virev.ai Dogfeeding\". All its members are staff, so the crawler treats it as internal, unlike demo and customer workspaces. Its 352 brands last ran on 11-19 and 11-20, on every network.\n- Instagram re-reads are also paused until a bigger proxy plan, per your 11-30 answer.\n\nWant Dogfeeding crawled like a demo workspace? That's a one-line product release change.",
+];
+
+test("a held progress line that fixes a fault the post names gets a note to keep the fix and its state, never only to cut it (p89, c138)", () => {
+  const held = new Set<string>();
+  const note = relayEdit(P89_EDITS[0]!, held)!;
+  assert.match(note, /^Not edited: "job is making" is progress on work still going/);
+  assert.ok(note.includes(FIX_LINE_NOTE), note);
+  assert.doesNotMatch(note, /^[^.]*\. Take that line out/, "the note never opens with cutting the line");
+  for (const text of P89_EDITS.slice(1)) assert.equal(relayEdit(text, new Set()), undefined, text.slice(0, 60));
+  const fixed = P89_EDITS[0]!.replace("A job is making that query fast.", "A faster query is being built, and it goes live on your go.");
+  assert.equal(relayEdit(fixed, new Set()), undefined, "the note's own example line passes");
 });
 
 test("an owner post asks when a line ends in a question, and a statement or a question mid-line before a task does not", () => {

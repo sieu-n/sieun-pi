@@ -206,6 +206,10 @@ export function crammedEdit(edit: string, held: Set<string>): string | undefined
     "Keep the answer on top as one short sentence and give each result its own short item. Sending the very same text again edits it as it is (c98).";
 }
 
+/** What a held progress line becomes: a fault's fix and where it stands, told without the job, which the role text also asks (c138). */
+export const FIX_LINE_NOTE = "If the line fixes a fault the post names, say what fixes it and where that stands without the job, as in " +
+  "\"A faster query is being built, and it goes live on your go.\"; else take that line out and edit in the result once it is in.";
+
 /** How an edit refused or held for relay words opens. */
 export const RELAY_EDIT_MARK = "Not edited";
 
@@ -215,6 +219,8 @@ export const RELAY_EDIT_MARK = "Not edited";
  * question the owner asked. On 11-24 the agent factory work thread edited two posts that had gone out as plain results:
  * #dev-app-search-prospect p67 got "Its job is changing the fetch path to Instagram's CDN now." and #dev-crawler p2 got "Its first job is
  * moving media off GeoNode, and it is running.", and edit_message checked only length, crammed lines and tables.
+ * On 12-02 the note said only "Take that line out", and Crawler guy's work thread cut "A job is making that query fast." from the post that
+ * became #dev-app-search-prospect p89, which then named a fault and no fix (the owner's p92, c138). The note now asks for the fix and its state.
  */
 export function relayEdit(edit: string, held: Set<string>): string | undefined {
   const relay = relayWords(edit);
@@ -225,7 +231,7 @@ export function relayEdit(edit: string, held: Set<string>): string | undefined {
   }
   if (held.has(edit)) return undefined;
   held.add(edit);
-  return `${RELAY_EDIT_MARK}: "${relay.words}" is progress on work still going. Take that line out and edit in the result once it is in. ` +
+  return `${RELAY_EDIT_MARK}: "${relay.words}" is progress on work still going. ${FIX_LINE_NOTE} ` +
     "If he asked for this status, sending the very same text again edits it as it is (c98).";
 }
 
