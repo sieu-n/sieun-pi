@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, type Snippet } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import { newestReply, type AwayBox, type Item, type TurnPlace, type Wait } from "$lib/api";
   import Avatar from "$lib/ui/Avatar.svelte";
   import Button from "$lib/ui/Button.svelte";
@@ -98,7 +98,11 @@
    */
   const CHUNK_ROWS = 8;
   let full = $state(false);
-  let limit = $state(FIRST_ROWS);
+  /**
+   * How many of the oldest rows are not drawn yet, counted from the top, so a row that arrives at the bottom while the history draws takes
+   * nothing from it. Until the open's first frame sets it, the newest FIRST_ROWS draw.
+   */
+  let hidden = $state<number | null>(null);
   /**
    * The newest rows that never stand at content-visibility's guessed height: 16, as before 12-02, or more when the first frame needed more
    * to fill the view. The rows from 7 to 16 draw a frame after the first and above the view, at their real height.
@@ -107,7 +111,7 @@
   let eagerLimit = $state(EAGER_ROWS);
   let keptDays: DayGroup<Item>[] = [];
   const days = $derived((keptDays = keepGroups(keptDays, dayGroups(rows))));
-  const drawn = $derived(full ? days : newestRows(days, limit));
+  const drawn = $derived(full ? days : newestRows(days, rows.length - (hidden ?? Math.max(0, rows.length - FIRST_ROWS))));
   /**
    * The newest rows, on screen when a thread opens, always draw instead of standing at content-visibility's guessed height. On 11-24 a channel
    * whose days held one post each kept only its newest row drawn, and the rest jumped from 160 px to their real height on open (CLS 0.11).
@@ -157,20 +161,24 @@
   });
   $effect(() => () => cancelAnimationFrame(bottomFrame));
 
+  // The draw of the history runs on across changes of the rows, so it reads them untracked, and new rows at the bottom leave `hidden` as
+  // it is. On 12-02 a room that got a post every 100 ms restarted the draw at each change and counted the new posts against it, and its
+  // oldest post had not drawn 3 s after the open in 7 of 9 opens at box load 250 (~/work/d2-kept-open/starve-base.log).
   $effect(() => {
     if (full || loading || !scroller) return;
-    if (rows.length <= FIRST_ROWS) {
+    if (untrack(() => rows.length) <= FIRST_ROWS) {
       full = true;
       return;
     }
+    untrack(() => (hidden ??= rows.length - FIRST_ROWS));
     let timer: ReturnType<typeof setTimeout> | undefined;
     let frame = requestAnimationFrame(() => void fill());
     /** In the frame of the first rows: more rows until they fill the view, then the history from the next frame. */
     async function fill() {
       while (!full && scroller && scroller.scrollHeight <= scroller.clientHeight) {
-        limit += CHUNK_ROWS;
-        eagerLimit = Math.max(EAGER_ROWS, limit);
-        if (limit >= rows.length) full = true;
+        hidden = Math.max(0, (hidden ?? 0) - CHUNK_ROWS);
+        eagerLimit = Math.max(EAGER_ROWS, rows.length - hidden);
+        if (!hidden) full = true;
         await tick();
       }
       // The feed's bottom frame may have run before the rows above were added; a feed at its bottom stays there in this frame.
@@ -338,8 +346,8 @@
   /** Draws the next CHUNK_ROWS rows above the drawn ones, the same way. */
   async function drawMore() {
     const before = scroller?.scrollHeight ?? 0;
-    limit += CHUNK_ROWS;
-    if (limit >= rows.length) full = true;
+    hidden = Math.max(0, (hidden ?? 0) - CHUNK_ROWS);
+    if (!hidden) full = true;
     await tick();
     if (scroller) scroller.scrollTop += scroller.scrollHeight - before;
   }
