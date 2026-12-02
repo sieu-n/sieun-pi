@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { OWN_CHECKS, runAreaReview } from "../../scripts/duties/area-review.ts";
-import { CHAT_APP, findOnPath, liveTestsReview, parseFlakeHistory, parseSpecReport, parseSvelteCheck, parseTestReds, PI_HOST, readFlakeHistory, readTestReds, runWebChecks, testRedsReview, webCheckReview, type TestedRelease, type WebChecks } from "../../scripts/duties/web-checks.ts";
+import { CHAT_APP, findOnPath, liveTestsReview, parseFlakeHistory, parseSpecReport, parseSvelteCheck, parseTestReds, PI_HOST, readFlakeHistory, readSpecRun, readTestReds, runWebChecks, specRunReview, testRedsReview, webCheckReview, type SpecRun, type TestedRelease, type WebChecks } from "../../scripts/duties/web-checks.ts";
 
 const CLEAN = `1795960922446 START "/release/apps/chat/web"\n1795960922454 COMPLETED 991 FILES 0 ERRORS 0 WARNINGS 0 FILES_WITH_PROBLEMS\n`;
 const PLANTED = `1795961048459 START "/copy/apps/chat/web"
@@ -59,16 +59,16 @@ test("a report of no test run, or text that is no report, is no result", () => {
   assert.equal(parseSpecReport("{}"), null);
 });
 
-const clean: WebChecks = { release: "c5ef250", types: { errors: 0, warnings: 0, lines: [] }, specs: { ran: 132, failed: [] } };
+const clean: WebChecks = { release: "c5ef250", types: { errors: 0, warnings: 0, lines: [] } };
 
-test("a clean release reads 0 for both and flags nothing", () => {
-  assert.deepEqual(webCheckReview("ag_agent-factory", clean), { metrics: { web_type_errors: 0, spec_files_red: 0, spec_files_flaked: 0 }, flagged: [] });
+test("a clean release reads 0 and flags nothing", () => {
+  assert.deepEqual(webCheckReview("ag_agent-factory", clean), { metrics: { web_type_errors: 0 }, flagged: [] });
 });
 
 test("errors read as their count with one item that quotes the first 5 lines and names the command for the rest", () => {
   const lines = Array.from({ length: 11 }, (_, n) => `src/pages/P${n}.svelte:${n + 1} Type 'string' is not assignable to type 'number'.`);
   const review = webCheckReview("ag_agent-factory", { ...clean, types: { errors: 10, warnings: 1, lines } }, "node web-checks.ts");
-  assert.deepEqual(review.metrics, { web_type_errors: 11, spec_files_red: 0, spec_files_flaked: 0 });
+  assert.deepEqual(review.metrics, { web_type_errors: 11 });
   assert.equal(review.flagged.length, 1);
   const [item] = review.flagged;
   assert.equal(item!.kind, "web_type_errors");
@@ -81,13 +81,48 @@ test("errors read as their count with one item that quotes the first 5 lines and
   assert.match(one.flagged[0]!.excerpt, /In full: src\/pages\/P0\.svelte:1 /);
 });
 
-test("spec files red alone read as their count with one item that names each file and its failed tests, and a file that passed alone only counts as flaked", () => {
-  const review = webCheckReview("ag_agent-factory", { ...clean, specs: { ran: 520, failed: [{ file: "channel/kept-pages.spec.ts", tests: ["a reload shows the room"] }], flaked: ["shell/sidebar-sections.spec.ts"] } });
-  assert.deepEqual(review.metrics, { web_type_errors: 0, spec_files_red: 1, spec_files_flaked: 1 });
-  assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [["spec_files_red", "ag_agent-factory:spec_files_red:c5ef250"]]);
-  assert.match(review.flagged[0]!.excerpt, /^1 spec file under apps\/chat\/test has a test that fails when its file runs alone on the live release c5ef250, of 520 tests run: channel\/kept-pages\.spec\.ts \(a reload shows the room\)\. /);
-  const flakedOnly = webCheckReview("ag_agent-factory", { ...clean, specs: { ran: 520, failed: [], flaked: ["shell/sidebar-sections.spec.ts"] } });
-  assert.deepEqual([flakedOnly.metrics, flakedOnly.flagged], [{ web_type_errors: 0, spec_files_red: 0, spec_files_flaked: 1 }, []]);
+const AT = "2026-12-02T05:22:00.000Z";
+const NOW = Date.parse(AT) + 86_400_000;
+const SPEC_LABEL = "spec files red alone in the daily spec run";
+const specRun = (specs: SpecRun["specs"], at = AT): SpecRun => ({ release: "b4572c3", at, ms: 1_456_000, specs });
+
+test("spec files red alone in the last daily run read red with one item that names each file and its failed tests, and a file that passed alone only counts as flaked", () => {
+  const review = specRunReview("ag_agent-factory", specRun({ ran: 768, failed: [{ file: "channel/kept-pages.spec.ts", tests: ["a reload shows the room"] }], flaked: ["shell/sidebar-sections.spec.ts"] }), "started", NOW);
+  assert.deepEqual(review.metrics, { spec_files_red: 1, spec_files_flaked: 1, spec_run_s: 1456 });
+  assert.deepEqual(review.lights, [{ label: SPEC_LABEL, value: 1, target: "at most 0", color: "red" }]);
+  assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [["spec_files_red", "ag_agent-factory:spec_files_red:b4572c3"]]);
+  assert.match(review.flagged[0]!.excerpt, /^1 spec file under apps\/chat\/test has a test that fails when its file runs alone on release b4572c3, in the daily spec run of 2026-12-02T05:22:00\.000Z, of 768 tests run: channel\/kept-pages\.spec\.ts \(a reload shows the room\)\. /);
+  const flakedOnly = specRunReview("ag_agent-factory", specRun({ ran: 768, failed: [], flaked: ["shell/sidebar-sections.spec.ts"] }), "started", NOW);
+  assert.deepEqual([flakedOnly.metrics, flakedOnly.lights[0]!.color, flakedOnly.flagged], [{ spec_files_red: 0, spec_files_flaked: 1, spec_run_s: 1456 }, "green", []]);
+});
+
+test("the spec light is amber, never green, while the last review's run still runs, and when the last run is missing, failed or two days old", () => {
+  const green = specRun({ ran: 768, failed: [] });
+  const cases: [Parameters<typeof specRunReview>[1], Parameters<typeof specRunReview>[2], RegExp][] = [
+    [green, "running", /the unit apps-chat-spec-run still runs the specs the last review started/],
+    [{ notMeasured: "/h/work/apps-chat-spec-run/last.json is missing: no daily spec run has ended yet" }, "started", /last\.json is missing/],
+    [specRun({ notMeasured: "the spec run ran no test: Error: Timed out waiting 120000ms from config.webServer." }), "started", /the run of 2026-12-02T05:22:00\.000Z on release b4572c3: the spec run ran no test/],
+    [specRun({ ran: 768, failed: [] }, "2026-11-29T05:22:00.000Z"), "started", /more than two days ago/],
+  ];
+  for (const [run, state, reason] of cases) {
+    const review = specRunReview("ag_agent-factory", run, state, NOW);
+    assert.deepEqual(review.metrics, {});
+    assert.deepEqual(review.lights, [{ label: SPEC_LABEL, value: "not measured", target: "at most 0", color: "amber" }]);
+    assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [["source_error", "ag_agent-factory:spec_files_red:not_measured"]]);
+    assert.match(review.flagged[0]!.excerpt, reason);
+  }
+  const notStarted = specRunReview("ag_agent-factory", green, { notRead: "systemd-run apps-chat-spec-run failed: no bus" }, NOW);
+  assert.deepEqual([notStarted.lights[0]!.color, notStarted.flagged.map(flag => flag.sig)], ["green", ["ag_agent-factory:spec_run:not_started"]]);
+});
+
+test("a spec run's file reads back as the run, and a missing or foreign file is not measured", () => {
+  const dir = mkdtempSync(join(tmpdir(), "spec-run-"));
+  const file = join(dir, "last.json");
+  assert.match((readSpecRun(file) as { notMeasured: string }).notMeasured, /is missing: no daily spec run has ended yet$/);
+  writeFileSync(file, JSON.stringify(specRun({ ran: 1, failed: [] })));
+  assert.deepEqual(readSpecRun(file), specRun({ ran: 1, failed: [] }));
+  writeFileSync(file, "{}");
+  assert.deepEqual(readSpecRun(file), { notMeasured: `${file} holds no spec run` });
 });
 
 test("a check that could not run leaves its key out and flags one source_error with the reason", () => {
@@ -99,20 +134,15 @@ test("a check that could not run leaves its key out and flags one source_error w
   ];
   for (const notMeasured of reasons) {
     const review = webCheckReview("ag_agent-factory", { ...clean, types: { notMeasured } });
-    assert.deepEqual(review.metrics, { spec_files_red: 0, spec_files_flaked: 0 }, notMeasured);
+    assert.deepEqual(review.metrics, {}, notMeasured);
     assert.deepEqual(review.flagged, [{ kind: "source_error", sig: "ag_agent-factory:web_type_errors:not_measured", excerpt: `web_type_errors was not measured: ${notMeasured}` }]);
-  }
-  for (const notMeasured of ["the spec run wrote no report (exit 1, stderr ending \"Error: spawn ENOENT\")", "the spec run ran no test: Error: Timed out waiting 120000ms from config.webServer."]) {
-    const review = webCheckReview("ag_agent-factory", { ...clean, specs: { notMeasured } });
-    assert.deepEqual(review.metrics, { web_type_errors: 0 }, notMeasured);
-    assert.deepEqual(review.flagged, [{ kind: "source_error", sig: "ag_agent-factory:spec_files_red:not_measured", excerpt: `spec_files_red was not measured: ${notMeasured}` }]);
   }
 });
 
-test("a missing release folder is not measured for both checks, and nothing runs", async () => {
+test("a missing release folder is not measured, and nothing runs", async () => {
   const none = join(tmpdir(), "no-such-release-web-checks");
   const checks = await runWebChecks(none);
-  assert.deepEqual(checks, { release: "no-such-release-web-checks", types: { notMeasured: `no apps/chat release at ${none}` }, specs: { notMeasured: `no apps/chat release at ${none}` } });
+  assert.deepEqual(checks, { release: "no-such-release-web-checks", types: { notMeasured: `no apps/chat release at ${none}` } });
   assert.deepEqual(Object.keys(webCheckReview("ag_agent-factory", checks).metrics), []);
 });
 
@@ -385,7 +415,7 @@ test("only an agent in the table gets the web numbers, and another agent's revie
   const ran: string[] = [];
   const table: typeof OWN_CHECKS = { ag_owner: async agentId => {
     ran.push(agentId);
-    return { ...webCheckReview(agentId, { ...clean, types: { errors: 1, warnings: 0, lines: ["src/App.svelte:3 Type 'string' is not assignable to type 'number'."] }, specs: { notMeasured: "the spec run wrote no report (exit 1)" } }),
+    return { ...webCheckReview(agentId, { ...clean, types: { errors: 1, warnings: 0, lines: ["src/App.svelte:3 Type 'string' is not assignable to type 'number'."] } }),
       lights: testRedsReview(agentId, CHAT_APP, { notMeasured: "/r/test-reds.json is missing" }).lights };
   } };
 
@@ -405,5 +435,5 @@ test("only an agent in the table gets the web numbers, and another agent's revie
   assert.equal(owner.n, plain.n);
   assert.deepEqual(owner.lights, [...plain.lights, { label: RED_LABEL, value: "not measured", target: "at most 0", color: "amber" }]);
   assert.equal(plain.lights.length, 2);
-  assert.deepEqual(owner.flagged.map(flag => flag.kind), [...plain.flagged.map(flag => flag.kind), "web_type_errors", "source_error"]);
+  assert.deepEqual(owner.flagged.map(flag => flag.kind), [...plain.flagged.map(flag => flag.kind), "web_type_errors"]);
 });

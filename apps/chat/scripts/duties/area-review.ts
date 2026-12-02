@@ -19,7 +19,8 @@
  *     it, and the area_review item names the command the job runs after it changes memory. From 11-26 to 11-28 the review rewrote entries
  *     its row still expected in the old words, nothing told it, and d3 turned red at 07:31 KST on each of the three mornings.
  *   web_type_errors, spec_files_red and spec_files_flaked, for agent factory only (`OWN_CHECKS`): what svelte-check of apps/chat/web counts
- *     and how many spec files under test/ fail alone, both on the live release (web-checks.ts). Nothing ran either check, and on 11-29 main had carried
+ *     on the live release, and how many spec files under test/ failed alone in the daily spec run, with a light of its own that reads amber
+ *     while that run's unit still runs (web-checks.ts `specRunReview`). Nothing ran either check, and on 11-29 main had carried
  *     11 svelte-check errors and one failing spec file since 11-24. A count above 0 is one flagged item with the first lines, and a check
  *     that could not run leaves its key out, so it reads not measured, with one item that names the reason.
  *   test_files_red and pi_host_test_files_red, for agent factory only, each with a light of its own after the headline: the test files
@@ -56,7 +57,7 @@ import { agentThreadModel, fableJobsReview, jobDefaultModel, readJobStarts, type
 import { kernelStartReview, readKernelStarts } from "./kernel-starts.ts";
 import { light } from "./light.ts";
 import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
-import { liveTestsReview, runWebChecks, webCheckReview } from "./web-checks.ts";
+import { liveTestsReview, readSpecRun, runWebChecks, specRunReview, startSpecRun, webCheckReview } from "./web-checks.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -265,9 +266,11 @@ export const OWN_CHECKS: OwnChecks = {
   // no number counted.
   "ag_agent-factory": async agentId => {
     const web = webCheckReview(agentId, await runWebChecks());
+    // The last day's spec run is read before the next one starts, so the light reads amber while the run the last review started still runs.
+    const specs = specRunReview(agentId, readSpecRun(), startSpecRun());
     const kernels = kernelStartReview(agentId, readKernelStarts());
     const tests = liveTestsReview(agentId);
-    return { metrics: { ...web.metrics, ...kernels.metrics, ...tests.metrics }, flagged: [...web.flagged, ...kernels.flagged, ...tests.flagged], lights: tests.lights };
+    return { metrics: { ...web.metrics, ...specs.metrics, ...kernels.metrics, ...tests.metrics }, flagged: [...web.flagged, ...specs.flagged, ...kernels.flagged, ...tests.flagged], lights: [...specs.lights, ...tests.lights] };
   },
 };
 

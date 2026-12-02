@@ -3,7 +3,9 @@
  *   web_type_errors: what svelte-check of apps/chat/web counts, errors plus warnings, since the web's `npm run check` fails on both.
  *   spec_files_red: how many Playwright spec files under test/ have a test that fails when its file runs alone. The whole folder runs once
  *     with no retry, and each file with a failed test runs again alone; spec_files_flaked counts the files that then passed. Until 12-02 this
- *     ran test/shell only, and on 12-02 7 files under test/channel failed alone on main with no check that said so (p523).
+ *     ran test/shell only, and on 12-02 7 files under test/channel failed alone on main with no check that said so (p523). All of test/ took
+ *     1,456 s on 12-02, so it runs in its own unit, `SPEC_RUN.unit`, which the review starts after it reads the last run's result from
+ *     `SPEC_RUN.file` (`specRunReview`); the review itself reads and starts, and waits for no spec.
  * No release, daily check or duty ran either one. On 11-29 main carried 11 svelte-check errors and one failing spec file
  * (test/shell/first-hello.spec.ts) from four commits of 11-24, 11-25 and 11-29, and one error was a fault the owner saw for 4 days:
  * AgentsPage.svelte sent `working` where the read ahead takes `status`, so each agent's configuration and For list were read ahead once per
@@ -18,15 +20,17 @@
  * files that flaked on that release, and from the release journal (`readFlakeHistory`) in how many of the last releases each file flaked.
  * `liveTestsReview` reads it for each row of `TESTED_RELEASES`, the chat app and pi-host, with the same two readers, one light per release.
  *
- * Usage: node <apps/chat>/scripts/duties/web-checks.ts [--release <chat app release folder>] | --tests
- * `--tests` prints only the test files lights of the live releases with their items and the flake counts, and starts no check. Without it the script prints both readings in full, every svelte-check line and every failed test, which the review's items cut to the first few. It runs with
+ * Usage: node <apps/chat>/scripts/duties/web-checks.ts [--release <chat app release folder>] | --tests | --spec-run [--release <folder>]
+ * `--tests` prints only the test files lights of the live releases with their items and the flake counts, and starts no check. `--spec-run`
+ * runs every spec and writes ~/`SPEC_RUN.file`, as the unit `SPEC_RUN.unit` does. Without either the script prints svelte-check in full and
+ * the last spec run's result, which the review's items cut to the first few. It runs with
  * plain node (type stripping) and imports only node: modules and files beside it, as area-review.ts does.
  */
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Light } from "../../web/src/lib/api/shared/duty.ts";
 import { light } from "./light.ts";
@@ -39,7 +43,16 @@ export interface TypeErrors { errors: number; warnings: number; lines: string[] 
 export interface SpecFailures { ran: number; failed: { file: string; tests: string[] }[]; flaked?: string[] }
 /** A check's result, or why it could not run. A reason never becomes a number: the review leaves the metric's key out, so it reads not measured. */
 export type Measured<T> = T | { notMeasured: string };
-export interface WebChecks { release: string; types: Measured<TypeErrors>; specs: Measured<SpecFailures> }
+export interface WebChecks { release: string; types: Measured<TypeErrors> }
+/** One ended run of every spec on a release (`runSpecRun`), as `SPEC_RUN.file` holds it: the release, when it started and how long it took. */
+export interface SpecRun { release: string; at: string; ms: number; specs: Measured<SpecFailures> }
+/**
+ * The daily spec run: its systemd user unit and its result file under the home folder. The review starts the unit, and the unit writes the
+ * file when its run ends, so a review reads the run the review before it started.
+ */
+export const SPEC_RUN = { unit: "apps-chat-spec-run", file: "work/apps-chat-spec-run/last.json" } as const;
+/** A result older than this reads not measured: the review runs once a day, so its run is one day old, and two days means a run was missed. */
+const SPEC_RUN_STALE_MS = 2 * 24 * 3_600_000;
 /** `count` and `of` are on a `test_file_flaky` item: the releases the file flaked in, of the releases read. */
 interface Flag { kind: string; sig: string; excerpt: string; count?: number; of?: number }
 
@@ -126,7 +139,7 @@ export function webCheckReview(agentId: string, checks: WebChecks, command = `no
   const unread = (key: string, reason: string): void => {
     flagged.push({ kind: "source_error", sig: `${agentId}:${key}:not_measured`, excerpt: cut(`${key} was not measured: ${reason}`, 600) });
   };
-  const { types, specs, release } = checks;
+  const { types, release } = checks;
   if ("notMeasured" in types) unread("web_type_errors", types.notMeasured);
   else {
     const count = types.errors + types.warnings;
@@ -140,20 +153,69 @@ export function webCheckReview(agentId: string, checks: WebChecks, command = `no
       });
     }
   }
-  if ("notMeasured" in specs) unread("spec_files_red", specs.notMeasured);
-  else {
-    metrics.spec_files_red = specs.failed.length;
-    metrics.spec_files_flaked = specs.flaked?.length ?? 0;
-    if (specs.failed.length) {
-      const names = specs.failed.slice(0, QUOTED).map(({ file, tests }) => `${file} (${cut(tests.join(", "), 200)})`).join("; ");
-      flagged.push({
-        kind: "spec_files_red", sig: `${agentId}:spec_files_red:${release}`,
-        excerpt: `${some(specs.failed.length, "spec file")} under apps/chat/test ${specs.failed.length === 1 ? "has" : "have"} a test that fails when its file runs alone on the live release ${release}, of ${some(specs.ran, "test")} run: ${names}. ` +
-          `Fix each one today: the page when the spec is right, and the spec when the page changed on purpose. Then release. \`${command}\` prints every failed test.`,
-      });
-    }
-  }
   return { metrics, flagged };
+}
+
+/** The spec run's unit at the review: it still ran the last review's run, this review started it, or why neither could be read or done. */
+export type SpecRunState = "running" | "started" | { notRead: string };
+
+/**
+ * The light "spec files red alone in the daily spec run", with its numbers and items, from the last ended run and the unit's state. While
+ * the unit still runs, the light is amber "not measured" and says since when, so a run that never ends never reads green. A missing,
+ * unreadable or failed run, and a run older than two days, are amber too. Otherwise the light counts the files red alone, and one item
+ * names each with its failed tests and the run's release.
+ */
+export function specRunReview(agentId: string, run: Measured<SpecRun>, state: SpecRunState, now = Date.now()): { metrics: Record<string, number>; flagged: Flag[]; lights: Light[] } {
+  const label = "spec files red alone in the daily spec run";
+  const amber = (reason: string) => ({ metrics: {}, lights: [light(label, undefined, "<=", 0)], flagged: [{ kind: "source_error", sig: `${agentId}:spec_files_red:not_measured`, excerpt: cut(`spec_files_red was not measured: ${reason}`, 600) }] });
+  if (state === "running") return amber(`the unit ${SPEC_RUN.unit} still runs the specs the last review started, and its result reads at the next review`);
+  if ("notMeasured" in run) return amber(run.notMeasured);
+  const { specs, release, at, ms } = run;
+  if ("notMeasured" in specs) return amber(`the run of ${at} on release ${release}: ${specs.notMeasured}`);
+  const age = now - Date.parse(at);
+  if (!(age <= SPEC_RUN_STALE_MS)) return amber(`the last run, on release ${release}, started ${at}, more than two days ago`);
+  const flagged: Flag[] = [];
+  if (specs.failed.length) {
+    const names = specs.failed.slice(0, QUOTED).map(({ file, tests }) => `${file} (${cut(tests.join(", "), 200)})`).join("; ");
+    flagged.push({
+      kind: "spec_files_red", sig: `${agentId}:spec_files_red:${release}`,
+      excerpt: `${some(specs.failed.length, "spec file")} under apps/chat/test ${specs.failed.length === 1 ? "has" : "have"} a test that fails when its file runs alone on release ${release}, in the daily spec run of ${at}, of ${some(specs.ran, "test")} run: ${names}. ` +
+        `Fix each one today: the page when the spec is right, and the spec when the page changed on purpose. Then release. ${SPEC_RUN.file} under the home folder holds every failed test.`,
+    });
+  }
+  if (typeof state === "object") flagged.push({ kind: "source_error", sig: `${agentId}:spec_run:not_started`, excerpt: cut(`the next daily spec run did not start: ${state.notRead}`, 600) });
+  return {
+    metrics: { spec_files_red: specs.failed.length, spec_files_flaked: specs.flaked?.length ?? 0, spec_run_s: Math.round(ms / 1000) },
+    lights: [light(label, specs.failed.length, "<=", 0)],
+    flagged,
+  };
+}
+
+/** The last ended spec run in `file`, or why there is none to read. */
+export function readSpecRun(file = join(homedir(), SPEC_RUN.file)): Measured<SpecRun> {
+  if (!existsSync(file)) return { notMeasured: `${file} is missing: no daily spec run has ended yet` };
+  try {
+    const run = JSON.parse(readFileSync(file, "utf8")) as Partial<SpecRun>;
+    if (typeof run.release === "string" && typeof run.at === "string" && typeof run.ms === "number" && run.specs && typeof run.specs === "object") return run as SpecRun;
+  } catch {
+    // An unreadable file reads as not measured below.
+  }
+  return { notMeasured: `${file} holds no spec run` };
+}
+
+/**
+ * Starts the daily spec run in its own systemd user unit unless it still runs, and says which of the two it found. The unit runs this
+ * script's `--spec-run` under `heavy 16G` (rule 6 for a whole test suite; the run of 12-02 ended under 16G), on the release `current` points at.
+ */
+export function startSpecRun(script = join(LIVE_RELEASE(), "apps/chat/scripts/duties/web-checks.ts")): SpecRunState {
+  const active = spawnSync("systemctl", ["--user", "is-active", "--quiet", SPEC_RUN.unit]);
+  if (active.error) return { notRead: `systemctl did not run: ${active.error.message}` };
+  if (active.status === 0) return "running";
+  const heavy = findOnPath("heavy");
+  const command = [...heavy ? [heavy, "16G", "--"] : [], process.execPath, script, "--spec-run"];
+  const started = spawnSync("systemd-run", ["--user", `--unit=${SPEC_RUN.unit}`, "--collect", "-E", "PATH", "-E", "HOME", ...command], { encoding: "utf8" });
+  if (started.error || started.status !== 0) return { notRead: `systemd-run ${SPEC_RUN.unit} failed: ${started.error?.message ?? started.stderr.trim().slice(-300)}` };
+  return "started";
 }
 
 /**
@@ -426,17 +488,10 @@ async function specFailures(release: string, scratch: string): Promise<Measured<
 }
 
 /**
- * Both checks of one release folder, one after the other, so the specs do not run while svelte-check holds 2 cores. Each is a child of
- * this process, and `heavy` passes a TERM on to the run in its unit, so a stop of this process ends the check and removes the scratch
- * folder, as its normal end and a throw do.
+ * A run in a scratch folder that is removed when it ends, also by a TERM or INT: the check that runs is a child of this process, and `heavy`
+ * passes a TERM on to the run in its unit.
  */
-export async function runWebChecks(folder = LIVE_RELEASE()): Promise<WebChecks> {
-  if (!existsSync(join(folder, "apps/chat"))) {
-    const notMeasured = `no apps/chat release at ${folder}`;
-    return { release: basename(folder), types: { notMeasured }, specs: { notMeasured } };
-  }
-  // The folder as it is now, so a release that moves `current` mid-run changes nothing under this run.
-  const release = realpathSync(folder);
+async function inScratch<T>(work: (scratch: string) => Promise<T>): Promise<T> {
   const scratch = mkdtempSync(join(tmpdir(), "wc-"));
   const stop = (): void => {
     running?.kill("SIGTERM");
@@ -445,21 +500,42 @@ export async function runWebChecks(folder = LIVE_RELEASE()): Promise<WebChecks> 
   };
   process.once("SIGTERM", stop).once("SIGINT", stop);
   try {
-    const types = await typeErrors(release, scratch).catch((error: unknown) => ({ notMeasured: `svelte-check did not start: ${error instanceof Error ? error.message : String(error)}` }));
-    const specs = await specFailures(release, scratch).catch((error: unknown) => ({ notMeasured: `the spec run did not start: ${error instanceof Error ? error.message : String(error)}` }));
-    return { release: basename(release).replace(/^release-/, ""), types, specs };
+    return await work(scratch);
   } finally {
     process.off("SIGTERM", stop).off("SIGINT", stop);
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
+/** Every spec of the release `folder` points at, written to `file` when it ends (`SpecRun`), through a rename so a review never reads half a file. */
+export async function runSpecRun(folder = LIVE_RELEASE(), file = join(homedir(), SPEC_RUN.file)): Promise<SpecRun> {
+  const release = realpathSync(folder);
+  const at = new Date();
+  const specs = await inScratch(scratch => specFailures(release, scratch)).catch((error: unknown) => ({ notMeasured: `the spec run did not start: ${error instanceof Error ? error.message : String(error)}` }));
+  const run: SpecRun = { release: basename(release).replace(/^release-/, ""), at: at.toISOString(), ms: Date.now() - at.getTime(), specs };
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(`${file}.tmp`, `${JSON.stringify(run, null, 1)}\n`);
+  renameSync(`${file}.tmp`, file);
+  return run;
+}
+
+/** svelte-check of one release folder. */
+export async function runWebChecks(folder = LIVE_RELEASE()): Promise<WebChecks> {
+  if (!existsSync(join(folder, "apps/chat"))) return { release: basename(folder), types: { notMeasured: `no apps/chat release at ${folder}` } };
+  // The folder as it is now, so a release that moves `current` mid-run changes nothing under this run.
+  const release = realpathSync(folder);
+  const types = await inScratch(scratch => typeErrors(release, scratch)).catch((error: unknown) => ({ notMeasured: `svelte-check did not start: ${error instanceof Error ? error.message : String(error)}` }));
+  return { release: basename(release).replace(/^release-/, ""), types };
+}
+
 if (isMain(import.meta.url)) {
-  const { values } = parseArgs({ options: { release: { type: "string" }, tests: { type: "boolean" } } });
+  const { values } = parseArgs({ options: { release: { type: "string" }, tests: { type: "boolean" }, "spec-run": { type: "boolean" } } });
   if (values.tests && values.release) {
     process.stderr.write("--tests reads the live chat app and pi-host releases and takes no --release\n");
     process.exit(2);
   }
-  const output = values.tests ? liveTestsReview("ag_agent-factory") : { ...await runWebChecks(values.release), tests: readTestReds(CHAT_APP, values.release), piHostTests: readTestReds(PI_HOST) };
+  const output = values["spec-run"] ? await runSpecRun(values.release)
+    : values.tests ? liveTestsReview("ag_agent-factory")
+    : { ...await runWebChecks(values.release), specRun: readSpecRun(), tests: readTestReds(CHAT_APP, values.release), piHostTests: readTestReds(PI_HOST) };
   process.stdout.write(`${JSON.stringify(output, null, 1)}\n`);
 }
