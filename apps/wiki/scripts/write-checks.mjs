@@ -19,12 +19,15 @@ function settle(work) {
 	}
 }
 
-/** The lint ratchet (null for a path the lint skips), the secret findings and the duplicate rows of one write. */
-export function writeChecks({ root, rel, before, after }) {
+/**
+ * The lint ratchet (null for a path the lint skips), the secret findings and the duplicate rows of one write. `also` holds
+ * the other pages the same change writes, as heldByWrite reads it.
+ */
+export function writeChecks({ root, rel, before, after, also = {} }) {
 	return {
 		lint: isLintedPath(rel) ? ratchet(before, after, { path: rel }) : null,
 		secrets: settle(() => scanWikiFiles([{ path: rel, bytes: Buffer.from(after) }]).findings),
-		held: settle(() => heldByWrite(root, rel, after)),
+		held: settle(() => heldByWrite(root, rel, after, also)),
 	};
 }
 

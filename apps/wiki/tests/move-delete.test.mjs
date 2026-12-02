@@ -1,6 +1,6 @@
 /**
  * A page can be deleted and restored as it was, and moved to a new path that the old path redirects to, with a move back that undoes it
- * (wiki-write.ts deletePage, restorePage, movePage). A closed session folder can be deleted whole (deleteSession). A move rebases the page's own relative links and repoints the links of other pages. The calls run in a child node over a content root the test builds, like
+ * (wiki-write.ts deletePage, restorePage, movePage). A move passes the checks a create at the new path passes. A closed session folder can be deleted whole (deleteSession). A move rebases the page's own relative links and repoints the links of other pages. The calls run in a child node over a content root the test builds, like
  * identical-write.test.mjs.
  */
 import assert from 'node:assert/strict';
@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const ENGINE = fileURLToPath(new URL('../src/lib/server', import.meta.url));
+const WIKI_DIR = fileURLToPath(new URL('..', import.meta.url));
 const TSX = import.meta.resolve('tsx');
 const CALLS = `
 const [engine, script] = process.argv.slice(1);
@@ -42,8 +43,9 @@ function run(t, files, calls) {
 		mkdirSync(path.dirname(path.join(content, rel)), { recursive: true });
 		writeFileSync(path.join(content, rel), text);
 	}
+	// The write checks worker loads scripts/write-checks.mjs from the cwd, as the engine does from apps/wiki.
 	const child = spawnSync(process.execPath, ['--import', TSX, '--input-type=module', '-e', CALLS, ENGINE, JSON.stringify(calls)], {
-		cwd: root,
+		cwd: WIKI_DIR,
 		encoding: 'utf8',
 		env: { ...process.env, WIKI_CONFIG: path.join(root, 'no-config.json'), WIKI_CONTENT_ROOT: content, WIKI_MIRROR_ROOT: root, WIKI_AGENTS_ROOT: path.join(root, '.no-mounts') },
 	});
@@ -174,4 +176,48 @@ test('a page that linked the old path links the new one after the move, in a rev
 		assert.equal(entry.author, 'mover');
 		assert.equal(entry.summary, 'link to ops/hub.html now names ops/hub/index.html, where it moved');
 	}
+});
+
+/** A current page with a field table, `blocks` mermaid diagrams and 14 plain words per paragraph, `paras` paragraphs after each diagram. */
+function corePage(title, blocks, paras, meta = {}) {
+	const para = '<p>The worker reads one row from the queue. It writes the row to the table.</p>\n';
+	const table = '<table><tr><th>Field</th><th>Meaning</th></tr><tr><td>id</td><td>The row id.</td></tr></table>\n';
+	const diagram = '<pre class="mermaid">\nflowchart TD\n  Q[Queue] --> T[Table]\n</pre>\n';
+	const stamp = '2026-12-02T15:00Z';
+	const head = { title, description: `${title} fixture page for the move gate test`, updated: stamp, last_verified: stamp, ...meta };
+	return `<!--wiki ${JSON.stringify(head)}-->\n<h1>${title}</h1>\n${table}${(diagram + para.repeat(paras)).repeat(blocks)}`;
+}
+
+test('a move of a 1,200-word page into apps/ is refused like a create there, and a short page moves', (t) => {
+	// On 2026-12-02 16 moves from agents/api-portal/ to apps/api-portal/ skipped every create gate, and 12 of the pages
+	// sat past the core-length line (wiki_problems 22 at the 14:39Z wiki dream precheck).
+	const LONG = corePage('Long notes', 3, 28);
+	const { answers, file } = run(t, { 'index.html': page('Home', ''), 'agents/x/long.html': LONG, 'agents/x/short.html': corePage('Short notes', 1, 3) }, [
+		['movePage', { rawPath: 'agents/x/long.html', to: 'apps/x/long.html' }],
+		['movePage', { rawPath: 'agents/x/short.html', to: 'apps/x/short.html' }],
+	]);
+	assert.equal(answers[0].status, 422, answers[0].message);
+	assert.match(answers[0].message, /prose lint: this write adds findings the lint refuses \(core-length 0 -> 1\)/);
+	assert.equal(file('apps/x/long.html'), null);
+	assert.equal(file('agents/x/long.html'), LONG, 'a refused move leaves the page where it was');
+	assert.equal(answers[1].ok, true, answers[1].message);
+	assert.equal(JSON.parse(/<!--wiki\s*([\s\S]*?)-->/.exec(file('agents/x/short.html'))[1]).moved_to, 'apps/x/short.html');
+});
+
+test('a move that makes a new look-alike pair is refused with the pair and the distinct_from line, and a move inside apps/ is not paired with its own old path', (t) => {
+	const twin = corePage('Queue writer', 1, 3);
+	const { answers, file } = run(
+		t,
+		{ 'index.html': page('Home', ''), 'apps/x/queue.html': twin, 'agents/x/queue-copy.html': twin, 'apps/x/solo.html': corePage('Billing ledger', 1, 3, { description: 'Monthly invoice totals per customer account' }) },
+		[
+			['movePage', { rawPath: 'agents/x/queue-copy.html', to: 'apps/x/queue-copy.html' }],
+			['movePage', { rawPath: 'apps/x/solo.html', to: 'apps/y/solo.html' }],
+		],
+	);
+	assert.equal(answers[0].status, 422, answers[0].message);
+	assert.match(answers[0].message, /^dup gate: refusing apps\/x\/queue-copy\.html, because .* looks like apps\/x\/queue\.html \(score [\d.]+, the bar is 0\.35\)/);
+	assert.match(answers[0].message, /"distinct_from": \{"apps\/x\/queue\.html": "<one sentence on how they differ>"\}/);
+	assert.equal(file('apps/x/queue-copy.html'), null);
+	assert.equal(answers[1].ok, true, answers[1].message);
+	assert.deepEqual(answers[1].checked.held, {});
 });

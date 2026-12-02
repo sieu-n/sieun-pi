@@ -5,12 +5,9 @@ import { dev } from '$app/environment';
 import { base } from '$app/paths';
 import { env } from '$env/dynamic/private';
 import type { AgentVerb } from '../../params/agentVerb';
-import { savedLintAnswer, STANDARD_FILE } from '$lib/prose-lint.mjs';
-import type { HeldRow } from '../../../scripts/dup-held.mjs';
 import { codeRepoDir } from '../wiki-config.mjs';
 import { isSessionPath } from './session-artifact-index';
 import { diskPath, rootOf } from './wiki-mounts';
-import { inWriteWorker } from './write-worker';
 import { renderWikiPage } from './render';
 import { sharedRuns } from './shared-runs';
 import { loadSkillMetrics, SKILL_METRICS_ENABLED } from './skill-metrics';
@@ -42,6 +39,7 @@ import {
 	applyEdits,
 	assertContentRelative,
 	assertSessionWorkspaceWritable,
+	checkWrite,
 	commitPage,
 	readForEdit,
 	supersedePage,
@@ -51,6 +49,7 @@ import {
 	restorePage,
 	withPageLock,
 	WriteError,
+	type Checked,
 	type Edit,
 } from './wiki-write';
 
@@ -95,7 +94,7 @@ function write(fallback: string, run: (c: Ctx) => Promise<Response>): (c: Ctx) =
 		try {
 			return await run(c);
 		} catch (error) {
-			if (error instanceof WriteError) return fail(error.message, error.status);
+			if (error instanceof WriteError) return fail(error.message, error.status, error.extra);
 			return fail(message(error, fallback), 400);
 		}
 	};
@@ -191,100 +190,6 @@ async function readPageVerb(c: Ctx): Promise<Response> {
 	} catch (error) {
 		return fail(message(error, 'Invalid path'), 400);
 	}
-}
-
-const looksLike = (rows: HeldRow[]) => rows.map((r) => `${r.other} (score ${r.score}, the bar is 0.35)`).join(', ');
-const distinctFromLine = (rows: HeldRow[]) =>
-	`"distinct_from": {${rows.map((r) => `"${r.other}": "<one sentence on how they differ>"`).join(', ')}}`;
-
-/**
- * The checks a page write passes before it is saved, in order. The prose lint refuses a write that adds errors (old
- * debt stays editable). The secret scan refuses a write that the wiki host's commit would refuse, because commit.mjs
- * runs the same scan (scripts/repo/agent/wiki-secrets.mjs, one betterleaks spawn, a median 163 ms on us-metal02). The
- * duplicate check refuses a write that starts a held pair, because writers do not read a held note on a 200; a write
- * that only keeps a pair from before saves with the held note.
- * A write the prose lint lets through carries its leftover findings in `lint` (savedLintAnswer).
- */
-type Checked = { held: Record<string, unknown>; lint: ReturnType<typeof savedLintAnswer> };
-
-async function checkWrite(
-	rawPath: string,
-	before: string | null,
-	after: string,
-): Promise<{ rejected: Response } | Checked> {
-	let rel: string;
-	try {
-		rel = normalizeRequestedPath(rawPath);
-	} catch {
-		return { held: {}, lint: null }; // commitPage reports the bad path
-	}
-	const checks = await inWriteWorker('checks', { root: getContentRoot(), rel, before, after });
-	let lint: Checked['lint'] = null;
-	if (checks.lint) {
-		const result = checks.lint;
-		lint = savedLintAnswer(result.findings);
-		if (!result.ok) {
-			const grown = Object.entries(result.grown).map(([rule, g]) => `${rule} ${g.before} -> ${g.after}`);
-			return {
-				rejected: fail(
-					`prose lint: this write adds findings the lint refuses (${grown.join(', ')}). Fix each finding below and write again. ` +
-						`The standard is ${STANDARD_FILE}; run node apps/wiki/scripts/prose-lint.mjs <file> to check a draft.`,
-					422,
-					{
-						standard: STANDARD_FILE,
-						grown: result.grown,
-						findings: result.newFindings.map((f) => ({
-							line: f.line,
-							rule: f.rule,
-							unslop: f.unslop,
-							excerpt: f.excerpt,
-							fix: f.fix,
-						})),
-					},
-				),
-			};
-		}
-	}
-	if (checks.secrets.error) console.error(`page API: the secret scan of ${rel} could not run: ${checks.secrets.error}`);
-	const secrets = checks.secrets.value ?? [];
-	if (secrets.length) {
-		return {
-			rejected: fail(
-				`secret scan: this write holds ${secrets.length} secret finding(s) ` +
-					`(${secrets.map((f) => `line ${f.line} ${f.rule}`).join(', ')}), and the wiki host never commits a page ` +
-					`that holds one. Mask each value, for example by piping the draft through node scripts/redact.mjs, ` +
-					`and write again.`,
-				422,
-				{ findings: secrets.map((f) => ({ line: f.line, rule: f.rule })) },
-			),
-		};
-	}
-	if (checks.held.error !== undefined) {
-		console.error(`page API: the duplicate check of ${rel} could not run: ${checks.held.error}`);
-		return { held: {}, lint };
-	}
-	const rows: { added: HeldRow[]; kept: HeldRow[] } = checks.held.value;
-	if (rows.added.length) {
-		return {
-			rejected: fail(
-				`dup gate: refusing ${rel}, because the wiki host would never commit it while it looks like ` +
-					`${looksLike(rows.added)}. Add ${distinctFromLine(rows.added)} to its meta block, or merge the pages ` +
-					`with POST /api/agent/supersede, and write again.`,
-				422,
-				{ heldBy: rows.added.map((r) => r.other) },
-			),
-		};
-	}
-	if (!rows.kept.length) return { held: {}, lint };
-	return {
-		lint,
-		held: {
-			held:
-				`The page is saved, but the wiki host still will not commit it to git while it looks like ${looksLike(rows.kept)}. ` +
-				`Add ${distinctFromLine(rows.kept)} to its meta block, or merge the pages with POST /api/agent/supersede, and write it again.`,
-			heldBy: rows.kept.map((r) => r.other),
-		},
-	};
 }
 
 /** The page API's answer to a saved write: commitPage's result, the held note, and the lint findings the write kept. */
@@ -585,7 +490,6 @@ const API = {
 					if (before === null) return fail('page not found — PATCH edits an existing page; POST to create', 404);
 					const { content, applied } = applyEdits(before, b.edits as Edit[]);
 					const checked = await checkWrite(b.path, before, content);
-					if ('rejected' in checked) return checked.rejected;
 					// PATCH builds on a full disk read, so a shorter result is a real edit, never a read-cap truncation.
 					const result = await commitPage({
 						rawPath: b.path,
@@ -618,7 +522,6 @@ const API = {
 					return fail('Body needs string "path" + "content"', 400);
 				return withPageLock(b.path, async () => {
 					const checked = await checkWrite(b.path, await readForEdit(b.path), b.content);
-					if ('rejected' in checked) return checked.rejected;
 					const result = await commitPage({
 						rawPath: b.path,
 						content: b.content,
@@ -846,14 +749,14 @@ const API = {
 	move: {
 		POST: {
 			doc: doc(
-				'Move a page to a new path; its relative links are rebased to the new folder, every page that linked the old path links the new one (relinked, one revision each), the old path keeps a page with moved_to, which the page view redirects, and a move back onto that redirect undoes the move. 409 target exists, 404 missing page, 400 same path, non-HTML or a redirect page',
+				'Move a page to a new path; its relative links are rebased to the new folder, every page that linked the old path links the new one (relinked, one revision each), the old path keeps a page with moved_to, which the page view redirects, and a move back onto that redirect undoes the move. The page at the new path passes every check a create there passes, and a refusal answers the same 422 or 409 with the same message. 409 target exists, 404 missing page, 400 same path, non-HTML or a redirect page',
 				{ requestBody: body(['path', 'to'], { path: str, to: str, author: str }) },
 			),
 			run: write('move failed', async (c) => {
 				const b = await readJson(c);
 				if (!b || typeof b.path !== 'string' || typeof b.to !== 'string') return fail('Body needs string "path" + "to"', 400);
-				const result = await movePage({ rawPath: b.path, to: b.to, author: b.author });
-				return json({ ...result, revisionLogged: store.storeStatus().ok });
+				const { checked, ...result } = await movePage({ rawPath: b.path, to: b.to, author: b.author });
+				return json(writeAnswer(result, checked));
 			}),
 		},
 	},

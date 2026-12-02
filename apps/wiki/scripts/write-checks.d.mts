@@ -7,12 +7,13 @@ export type WriteChecks = {
 	secrets: Settled<{ path: string; line: number; rule: string }[]>;
 	held: Settled<{ added: HeldRow[]; kept: HeldRow[] }>;
 };
-export function writeChecks(input: { root: string; rel: string; before: string | null; after: string }): WriteChecks;
+type ChecksInput = { root: string; rel: string; before: string | null; after: string; also?: Record<string, string | null> };
+export function writeChecks(input: ChecksInput): WriteChecks;
 
 type Gate = { code: string; rel: string; before: string | null; after: string; summary?: string };
 /** The worker's tasks by name, with the input each takes and the result it answers. */
 export type WriteTasks = {
-	checks: { input: { root: string; rel: string; before: string | null; after: string }; output: WriteChecks };
+	checks: { input: ChecksInput; output: WriteChecks };
 	gateReasons: { input: Gate; output: string[] };
 	gateWarnings: { input: Gate; output: string[] };
 };

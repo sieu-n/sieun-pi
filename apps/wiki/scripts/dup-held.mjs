@@ -36,11 +36,18 @@ const rowsOf = (pages) => [...pages].map(([rel, html]) => pageRow(CONTENT + rel,
 /**
  * What writing `html` to the curated content path `page` does: `added` pairs (the page API refuses them) and `kept`
  * pairs (allowed, so a writer can always save the fix for a page that is already held), each `{ other, score }`.
+ * `also` maps the other pages the same change writes to their new html, or to null for a page it removes, such as the
+ * redirect a move leaves at the old path, so the moved page is not paired with its own old copy.
  */
-export function heldByWrite(contentRoot, page, html) {
+export function heldByWrite(contentRoot, page, html, also = {}) {
 	if (!isCuratedPath(CONTENT + page)) return { added: [], kept: [] };
 	const before = curatedOnDisk(contentRoot);
 	const after = new Map(before).set(page, html);
+	for (const [rel, other] of Object.entries(also)) {
+		if (!isCuratedPath(CONTENT + rel)) continue;
+		if (other === null) after.delete(rel);
+		else after.set(rel, other);
+	}
 	const others = (pairs) =>
 		pairs
 			.filter((p) => p.a === page || p.b === page)

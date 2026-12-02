@@ -8,4 +8,9 @@ export interface HeldRow {
 }
 
 /** The pairs a write of `html` to the content path `page` starts holding (`added`) and the ones that held the page before it (`kept`). */
-export function heldByWrite(contentRoot: string, page: string, html: string): { added: HeldRow[]; kept: HeldRow[] };
+export function heldByWrite(
+	contentRoot: string,
+	page: string,
+	html: string,
+	also?: Record<string, string | null>,
+): { added: HeldRow[]; kept: HeldRow[] };

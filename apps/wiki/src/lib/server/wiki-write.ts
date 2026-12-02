@@ -23,6 +23,8 @@ import { isSessionLog, isSessionPath, sessionFolderOf as folderOfSession } from 
 import { shouldSkip } from './wiki-paths';
 import { inWriteWorker } from './write-worker';
 import { resolveLink } from './wiki-index';
+import { savedLintAnswer, STANDARD_FILE } from '../prose-lint.mjs';
+import type { HeldRow } from '../../../scripts/dup-held.mjs';
 
 const WRITABLE = /\.(md|mdx|txt|ya?ml|json|html)$/i;
 
@@ -30,9 +32,95 @@ export class WriteError extends Error {
 	constructor(
 		readonly status: number,
 		message: string,
+		/** Fields the API answer carries beside `error`, such as the lint findings of a refused write. */
+		readonly extra: Record<string, unknown> = {},
 	) {
 		super(message);
 	}
+}
+
+const looksLike = (rows: HeldRow[]) => rows.map((r) => `${r.other} (score ${r.score}, the bar is 0.35)`).join(', ');
+const distinctFromLine = (rows: HeldRow[]) =>
+	`"distinct_from": {${rows.map((r) => `"${r.other}": "<one sentence on how they differ>"`).join(', ')}}`;
+
+/** What a write that passed checkWrite answers: the held note for a pair it keeps, and the lint findings it kept. */
+export type Checked = { held: Record<string, unknown>; lint: ReturnType<typeof savedLintAnswer> };
+
+/**
+ * The checks a page write passes before it is saved, in order, for POST and PATCH /api/agent/page and for a move, which
+ * writes the page at its new path. The prose lint refuses a write that adds errors (old debt stays editable). The secret
+ * scan refuses a write that the wiki host's commit would refuse, because commit.mjs runs the same scan
+ * (scripts/repo/agent/wiki-secrets.mjs, one betterleaks spawn, a median 163 ms on us-metal02). The duplicate check
+ * refuses a write that starts a held pair, because writers do not read a held note on a 200; a write that only keeps a
+ * pair from before saves with the held note. A refusal throws WriteError 422 with the findings in `extra`.
+ * `also` holds the other pages the same change writes (null for a removed page), such as a move's redirect stub at the
+ * old path, so the duplicate check does not pair the page with its own old copy.
+ */
+export async function checkWrite(
+	rawPath: string,
+	before: string | null,
+	after: string,
+	also: Record<string, string | null> = {},
+): Promise<Checked> {
+	let rel: string;
+	try {
+		rel = normalizeRequestedPath(rawPath);
+	} catch {
+		return { held: {}, lint: null }; // commitPage reports the bad path
+	}
+	const checks = await inWriteWorker('checks', { root: getContentRoot(), rel, before, after, also });
+	let lint: Checked['lint'] = null;
+	if (checks.lint) {
+		const result = checks.lint;
+		lint = savedLintAnswer(result.findings);
+		if (!result.ok) {
+			const grown = Object.entries(result.grown).map(([rule, g]) => `${rule} ${g.before} -> ${g.after}`);
+			throw new WriteError(
+				422,
+				`prose lint: this write adds findings the lint refuses (${grown.join(', ')}). Fix each finding below and write again. ` +
+					`The standard is ${STANDARD_FILE}; run node apps/wiki/scripts/prose-lint.mjs <file> to check a draft.`,
+				{
+					standard: STANDARD_FILE,
+					grown: result.grown,
+					findings: result.newFindings.map((f) => ({ line: f.line, rule: f.rule, unslop: f.unslop, excerpt: f.excerpt, fix: f.fix })),
+				},
+			);
+		}
+	}
+	if (checks.secrets.error) console.error(`page API: the secret scan of ${rel} could not run: ${checks.secrets.error}`);
+	const secrets = checks.secrets.value ?? [];
+	if (secrets.length)
+		throw new WriteError(
+			422,
+			`secret scan: this write holds ${secrets.length} secret finding(s) ` +
+				`(${secrets.map((f) => `line ${f.line} ${f.rule}`).join(', ')}), and the wiki host never commits a page ` +
+				`that holds one. Mask each value, for example by piping the draft through node scripts/redact.mjs, ` +
+				`and write again.`,
+			{ findings: secrets.map((f) => ({ line: f.line, rule: f.rule })) },
+		);
+	if (checks.held.error !== undefined) {
+		console.error(`page API: the duplicate check of ${rel} could not run: ${checks.held.error}`);
+		return { held: {}, lint };
+	}
+	const rows = checks.held.value;
+	if (rows.added.length)
+		throw new WriteError(
+			422,
+			`dup gate: refusing ${rel}, because the wiki host would never commit it while it looks like ` +
+				`${looksLike(rows.added)}. Add ${distinctFromLine(rows.added)} to its meta block, or merge the pages ` +
+				`with POST /api/agent/supersede, and write again.`,
+			{ heldBy: rows.added.map((r) => r.other) },
+		);
+	if (!rows.kept.length) return { held: {}, lint };
+	return {
+		lint,
+		held: {
+			held:
+				`The page is saved, but the wiki host still will not commit it to git while it looks like ${looksLike(rows.kept)}. ` +
+				`Add ${distinctFromLine(rows.kept)} to its meta block, or merge the pages with POST /api/agent/supersede, and write it again.`,
+			heldBy: rows.kept.map((r) => r.other),
+		},
+	};
 }
 
 export type Edit = { old_string: string; new_string: string; replace_all?: boolean };
@@ -945,8 +1033,12 @@ async function relinkSources(sources: string[], from: string, to: string, author
  * redirects), so a link the move could not change still opens it. A move onto a page that only redirects back to `rawPath` is
  * allowed, which is how a move is undone, and the path it leaves is then removed instead of redirecting. 409 when `to` holds another page, 404 when the page is missing, 400 for the same path or a
  * page that is itself a redirect.
+ * The page at `to` passes every check a create of it there passes (checkWrite, then commitPageLocked's gates), and a refusal
+ * answers the same status and message. Why: from 14:25Z to 14:31Z on 2026-12-02, 16 moves from agents/api-portal/ to
+ * apps/api-portal/ wrote the target with no gate, and the 14:39Z wiki dream precheck read wiki_problems 22 (12 past the
+ * core-length line) and dup_unjudged 3.
  */
-export async function movePage(input: { rawPath: string; to: string; author?: string }): Promise<{ path: string; to: string; version: number; moved: true; relinked: string[] }> {
+export async function movePage(input: { rawPath: string; to: string; author?: string }): Promise<{ path: string; to: string; version: number; moved: true; relinked: string[]; warnings?: string[]; checked: Checked }> {
 	const [first, second] = [input.rawPath, input.to].sort();
 	const moved = await withPageLock(first, () => withPageLock(second, async () => {
 		const from = resolveWritePath(input.rawPath);
@@ -962,18 +1054,13 @@ export async function movePage(input: { rawPath: string; to: string; author?: st
 		if (there !== null && metaOf(there).moved_to !== from.rel) throw new WriteError(409, `${to.rel} exists; pick another path`);
 		const index = await getWikiIndex();
 		const sources = [...(index.backlinks.get(from.rel) ?? [])];
-		const result = await writeLogged({
-			rel: to.rel,
-			full: to.full,
-			before: there ?? '',
-			existed: there !== null,
-			content: rebaseLinks(before, from.rel, to.rel, index.byPath),
-			author: input.author,
-			summary: `moved from ${from.rel}`,
-			baseVersion: null,
-		});
+		const content = rebaseLinks(before, from.rel, to.rel, index.byPath);
+		const stub = there === null ? redirectStub(before, from.rel, to.rel) : null;
+		const checked = await checkWrite(to.rel, there, content, { [from.rel]: stub });
+		const result = await commitPageLocked({ rawPath: to.rel, content, author: input.author, summary: `moved from ${from.rel}` });
+		const warnings = result.warnings;
 		// Moving back onto the page's own redirect undoes a move, so the path it leaves keeps no redirect of its own.
-		if (there !== null) {
+		if (stub === null) {
 			await removeOrRestoreLogged({
 				rel: from.rel,
 				before,
@@ -983,11 +1070,8 @@ export async function movePage(input: { rawPath: string; to: string; author?: st
 				baseVersion: null,
 				change: { write: () => rmSync(from.full), restore: () => writePageFile(from.full, before, gatedFile(from.rel)) },
 			});
-			return { path: from.rel, to: to.rel, version: result.version, sources };
+			return { path: from.rel, to: to.rel, version: result.version, sources, warnings, checked };
 		}
-		const title = (typeof metaOf(before).title === 'string' ? (metaOf(before).title as string) : null) ?? extractHtmlTitle(before) ?? path.basename(from.rel);
-		const safe = title.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
-		const stub = `<!--wiki\n${JSON.stringify({ title, moved_to: to.rel, superseded_by: to.rel })}\n-->\n<h1>${safe}</h1>\n<p>This page moved to <a href="/page/${to.rel.split('/').map(encodeURIComponent).join('/')}">${safe}</a>.</p>\n`;
 		await writeLogged({
 			rel: from.rel,
 			full: from.full,
@@ -998,8 +1082,23 @@ export async function movePage(input: { rawPath: string; to: string; author?: st
 			summary: `moved to ${to.rel}`,
 			baseVersion: null,
 		});
-		return { path: from.rel, to: to.rel, version: result.version, sources };
+		return { path: from.rel, to: to.rel, version: result.version, sources, warnings, checked };
 	}));
 	const relinked = await relinkSources(moved.sources, moved.path, moved.to, input.author);
-	return { path: moved.path, to: moved.to, version: moved.version, moved: true, relinked };
+	return {
+		path: moved.path,
+		to: moved.to,
+		version: moved.version,
+		moved: true,
+		relinked,
+		...(moved.warnings?.length ? { warnings: moved.warnings } : {}),
+		checked: moved.checked,
+	};
+}
+
+/** The short page a move leaves at the old path `from`, whose `moved_to` sends a reader on to `to`. */
+function redirectStub(before: string, from: string, to: string): string {
+	const title = (typeof metaOf(before).title === 'string' ? (metaOf(before).title as string) : null) ?? extractHtmlTitle(before) ?? path.basename(from);
+	const safe = title.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+	return `<!--wiki\n${JSON.stringify({ title, moved_to: to, superseded_by: to })}\n-->\n<h1>${safe}</h1>\n<p>This page moved to <a href="/page/${to.split('/').map(encodeURIComponent).join('/')}">${safe}</a>.</p>\n`;
 }
