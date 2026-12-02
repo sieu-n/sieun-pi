@@ -130,7 +130,10 @@ type HeapNode = { callFrame: { functionName: string; url: string; lineNumber: nu
 export interface HeapHolders {
   /** The sampling interval in bytes and how long the sampler has run, in minutes. */
   sampleBytes: number; minutes: number;
-  /** The live bytes the samples stand for, which is near the heap's used size once the sampler ran from the start. */
+  /**
+   * The live bytes the samples stand for, which is near the heap's used size once the sampler ran from the start, in MB with one decimal
+   * as each row has, so no row reads more than the total: rounded to whole MB it read 25 against a row of 25.4 (heap-report.test.ts).
+   */
   sampledMb: number;
   /** By the function that allocated them. */
   byFrame: { frame: string; mb: number }[];
@@ -240,7 +243,7 @@ export class HeapSampler {
     walk(head, undefined);
     const top = (map: Map<string, number>) => [...map].sort((a, b) => b[1] - a[1]).slice(0, count).map(([key, bytes]) => [key, Math.round(bytes / MB * 10) / 10] as const);
     return {
-      sampleBytes: this.sampleBytes, minutes, sampledMb: Math.round(total / MB),
+      sampleBytes: this.sampleBytes, minutes, sampledMb: Math.round(total / MB * 10) / 10,
       byFrame: top(byFrame).map(([frame, size]) => ({ frame, mb: size })), byOurs: top(byOurs).map(([frame, size]) => ({ frame, mb: size })),
       byFile: top(byFile).map(([file, size]) => ({ file, mb: size })),
     };
