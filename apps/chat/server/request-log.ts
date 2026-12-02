@@ -357,8 +357,8 @@ export interface InputDelay {
   keys: number; keyP50?: number; keyP90?: number; keyMax?: number; keyMs: number[];
   frames: number; slowFrames: number; slowMs: number; frameMax: number; gaps: number; gapMax: number;
   ageH: number; room: RoomKind; page: "visible" | "hidden"; engine: "webkit" | "chromium" | "other"; tauri: boolean; form: "event" | "raf";
-  /** Where Event Timing runs, the composer keys' parts and a search or filter field's keys' parts (`KeySplit`); a line from before 12-02 has none. */
-  keySplit?: KeySplit; ctlSplit?: KeySplit;
+  /** Where Event Timing runs, the parts (`KeySplit`) of the composer keys, of the ⌘K box's keys and of other search or filter fields' keys; a line from before 12-02 has none. */
+  keySplit?: KeySplit; cmdkSplit?: KeySplit; ctlSplit?: KeySplit;
   /** The display's frame time, the median gap of about 20 frames the page stamped in this minute while visible. */
   frameMs?: number;
   /** The composer keys typed within 1 s after an open's rows painted, and the p90 of their ms; a minute with none has no field. */
@@ -369,9 +369,10 @@ export interface InputDelay {
 export type Pair = [number, number];
 
 /**
- * One minute of keys split by their longest Event Timing entry (web input-delay.ts `KeySplit`): `wait` before our handlers, `handlers`,
- * `toFrame` from their end to the frame's presentation and `ms` the whole entry, each as p50 and p90 over the keys with an entry; `none`
- * counts the keys with no entry of 16 ms or more, and `types` the event type of each key's longest entry.
+ * One minute of keys split over each key's Event Timing entries (web input-delay.ts `KeySplit`): `wait` before our first handler,
+ * `handlers` all of them together, `toFrame` from the last one's end to the frame's presentation and `ms` from the keydown to that frame,
+ * each as p50 and p90 over the keys with an entry; `none` counts the keys with no entry of 16 ms or more, and `types` the event type of
+ * each key's longest entry.
  */
 export interface KeySplit { keys: number; none: number; ms?: Pair; wait?: Pair; handlers?: Pair; toFrame?: Pair; types: Record<string, number> }
 
@@ -393,12 +394,13 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
   const input = (body as { input?: unknown } | null)?.input;
   if (!Array.isArray(input)) return [];
   return input.flatMap(raw => {
-    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form, opens, keySplit, ctlSplit, frameMs, afterOpen } = (raw ?? {}) as Record<string, unknown>;
+    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form, opens, keySplit, cmdkSplit, ctlSplit, frameMs, afterOpen } = (raw ?? {}) as Record<string, unknown>;
     const paints = opensOf(opens);
     const split = splitOf(keySplit);
     const ctl = splitOf(ctlSplit);
+    const cmdk = splitOf(cmdkSplit);
     const soon = afterOpen as { keys?: unknown; p90?: unknown } | undefined;
-    if (!paints || split === null || ctl === null || !(frameMs === undefined || ms(frameMs)) || !(soon === undefined || (typeof soon === "object" && soon && ms(soon.keys) && ms(soon.p90)))) return [];
+    if (!paints || split === null || ctl === null || cmdk === null || !(frameMs === undefined || ms(frameMs)) || !(soon === undefined || (typeof soon === "object" && soon && ms(soon.keys) && ms(soon.p90)))) return [];
     if (!(typeof id === "string" && /^[\w.-]{1,40}$/.test(id) && Array.isArray(keyMs) && keyMs.every(ms) && [frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH].every(ms)
       && oneOf(room, ["channel", "dm", "thread", "other"] as const) && oneOf(page, ["visible", "hidden"] as const) && oneOf(engine, ["webkit", "chromium", "other"] as const)
       && typeof tauri === "boolean" && oneOf(form, ["event", "raf"] as const))) return [];
@@ -409,7 +411,7 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
       id, keys: keys.length, ...(keys.length ? { keyP50: at(0.5), keyP90: at(0.9), keyMax: sorted.at(-1) } : {}), keyMs: keys,
       frames: frames as number, slowFrames: slowFrames as number, slowMs: slowMs as number, frameMax: frameMax as number, gaps: gaps as number, gapMax: gapMax as number,
       ageH: ageH as number, room, page, engine, tauri, form, ...(paints.length ? { opens: paints } : {}),
-      ...(split ? { keySplit: split } : {}), ...(ctl ? { ctlSplit: ctl } : {}), ...(frameMs === undefined ? {} : { frameMs: Math.round(frameMs as number) }),
+      ...(split ? { keySplit: split } : {}), ...(cmdk ? { cmdkSplit: cmdk } : {}), ...(ctl ? { ctlSplit: ctl } : {}), ...(frameMs === undefined ? {} : { frameMs: Math.round(frameMs as number) }),
       ...(soon ? { afterOpen: { keys: Math.round(soon.keys as number), p90: Math.round(soon.p90 as number) } } : {}),
     }];
   });

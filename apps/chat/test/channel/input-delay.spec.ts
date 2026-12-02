@@ -16,7 +16,7 @@ type Pair = [number, number];
 type Split = { keys: number; none: number; ms?: Pair; wait?: Pair; handlers?: Pair; toFrame?: Pair; types: Record<string, number> };
 type Minute = {
   id: string; keyMs: number[]; frames: number; slowFrames: number; slowMs: number; frameMax: number; gaps: number; gapMax: number; ageH: number; room: string; page: string; engine: string;
-  tauri: boolean; form: string; keySplit?: Split; ctlSplit?: Split; frameMs?: number;
+  tauri: boolean; form: string; keySplit?: Split; cmdkSplit?: Split; ctlSplit?: Split; frameMs?: number;
 };
 type Post = { input: Minute[]; at: number };
 
@@ -114,7 +114,7 @@ test("one minute of typing and scrolling reaches the request log as one line in 
 /** A keydown listener of the page that runs this many ms, so every key gets an Event Timing entry and its handlers part is known. */
 const SLOW_KEY_MS = 20;
 
-test("in Chrome a minute splits each key's longest Event Timing entry for the composer and for the ⌘K field, with the entry types and the frame time", async ({ browser, baseURL }) => {
+test("in Chrome a minute splits each key's Event Timing entries for the composer and for the ⌘K box, with the entry types and the frame time", async ({ browser, baseURL }) => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await context.addInitScript(({ minute, slow }) => {
     Object.assign(window, { __inputDelayMinuteMs: minute });
@@ -137,7 +137,7 @@ test("in Chrome a minute splits each key's longest Event Timing entry for the co
   await page.keyboard.type("tw", { delay: 60 });
   await expect.poll(() => posts.length, { timeout: MINUTE_MS + 15_000 }).toBeGreaterThan(0);
   const line = posts[0]!.input[0]!;
-  console.log(`chromium split: ${JSON.stringify({ keySplit: line.keySplit, ctlSplit: line.ctlSplit, frameMs: line.frameMs, keys: line.keyMs.length })}`);
+  console.log(`chromium split: ${JSON.stringify({ keySplit: line.keySplit, cmdkSplit: line.cmdkSplit, frameMs: line.frameMs, keys: line.keyMs.length })}`);
   // The composer took 20 keys and the Control and k that opened the ⌘K box, and the box the other 7.
   expect(line.keyMs.length, "only the composer's keys count in keyMs").toBe(22);
   const check = (split: Split | undefined, keys: number) => {
@@ -145,13 +145,14 @@ test("in Chrome a minute splits each key's longest Event Timing entry for the co
     expect(split!.keys).toBe(keys);
     expect(split!.none, "a key whose handlers ran 20 ms always has an entry").toBe(0);
     expect(Object.values(split!.types).reduce((a, b) => a + b, 0)).toBe(keys);
-    for (const type of Object.keys(split!.types)) expect(["keydown", "keypress", "beforeinput", "input", "keyup"]).toContain(type);
+    for (const type of Object.keys(split!.types)) expect(["keydown", "keypress", "beforeinput", "input"]).toContain(type);
     expect(split!.handlers![0]).toBeGreaterThanOrEqual(SLOW_KEY_MS);
     for (const part of [split!.ms!, split!.wait!, split!.handlers!, split!.toFrame!]) expect(part[0] <= part[1] && part.every(Number.isInteger)).toBe(true);
     expect(split!.ms![1]).toBeGreaterThanOrEqual(split!.handlers![1]);
   };
   check(line.keySplit, 22);
-  check(line.ctlSplit, 7);
+  check(line.cmdkSplit, 7);
+  expect(line.ctlSplit, "no other search field took a key").toBeUndefined();
   expect(line.frameMs, "the display's frame time").toBeGreaterThan(3);
   expect(line.frameMs).toBeLessThan(60);
   await context.close();

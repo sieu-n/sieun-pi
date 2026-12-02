@@ -165,18 +165,18 @@ export function typingDelay(inputs: readonly InputDelay[]): { keys: number; minu
 }
 
 /**
- * His last minute with Event Timing parts, as one sentence: the composer's split, the control field's split and the display's frame time,
+ * His last minute with Event Timing parts, as one sentence: the composer's split, the ⌘K box's and other search fields' splits and the display's frame time,
  * and how many of his keys came within 1 s after an open.
  */
 function splitText(own: readonly InputDelay[]): { split?: string } {
-  const last = own.filter(input => input.keySplit || input.ctlSplit).sort((a, b) => a.at - b.at).at(-1);
+  const last = own.filter(input => input.keySplit || input.cmdkSplit || input.ctlSplit).sort((a, b) => a.at - b.at).at(-1);
   const soon = own.flatMap(input => (input.afterOpen ? [input.afterOpen] : []));
   const pairText = (name: string, pair?: [number, number]) => (pair ? `${name} ${pair[0]}/${pair[1]}` : "");
   const one = (what: string, split?: KeySplit) => (split ? `${what} ${split.keys} keys, ${split.none} with no entry of 16 ms or more, p50/p90 ms ${
     [pairText("whole", split.ms), pairText("wait", split.wait), pairText("handlers", split.handlers), pairText("to frame", split.toFrame)].filter(Boolean).join(", ")} by longest entry type ${JSON.stringify(split.types)}` : "");
   const sentences = [
     ...(last ? [`his last minute with Event Timing parts, ${new Date(last.at).toISOString()} on a page ${last.ageH} h old: ${
-      [one("the composer", last.keySplit), one("the search field control", last.ctlSplit)].filter(Boolean).join("; ")}${last.frameMs === undefined ? "" : `; frame time ${last.frameMs} ms`}`] : []),
+      [one("the composer", last.keySplit), one("the ⌘K box", last.cmdkSplit), one("the search field control", last.ctlSplit)].filter(Boolean).join("; ")}${last.frameMs === undefined ? "" : `; frame time ${last.frameMs} ms`}`] : []),
     ...(soon.length ? [`${soon.reduce((sum, one) => sum + one.keys, 0)} of his keys came within 1 s after an open, their minutes' p90 up to ${Math.max(...soon.map(one => one.p90))} ms`] : []),
   ];
   return sentences.length ? { split: sentences.join("; ") } : {};
