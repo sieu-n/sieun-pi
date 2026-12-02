@@ -369,7 +369,7 @@ export function statusSamples(status: unknown, now: number, mtimeMs: number): Sa
   const health = typeof status.health === "string" ? status.health : "unknown";
   const out = [
     gauge("harness.alerts.bridge_ok", "1 when the alert bridge's last Grafana poll worked and is under 5 min old (alert-bridge-health.ts healthOf).", health === "ok" ? 1 : 0),
-    gauge("harness.alerts.bridge_health", "1 for the alert bridge's health word: starting, ok, failing, refused or stale.", 1, { state: health }),
+    gauge("harness.alerts.bridge_health", "1 for the alert bridge's health word: starting, ok, failing, unrouted (owners.json unreadable), refused or stale.", 1, { state: health }),
     gauge("harness.alerts.status_age", "How long since the poll worker last wrote its status file; box-chat-heal restarts the chat at 180 s.", seconds(now - (time(status.ts) ?? mtimeMs)), undefined, "s"),
   ];
   const lastOk = time(status.last_ok);

@@ -66,14 +66,13 @@ import { grafanaOtel, sessionRates } from "./usage/otel.ts";
 import { grafanaStore, Usage } from "./usage/store.ts";
 import { cacheWatch, pendingWakes, readRunState, runStamp, startWakes, wakeLabel, waking } from "./wakes.ts";
 import { BRIEFS_DIR, primeWorkers, recordModel, serviceBriefs, startBriefKeeper, unstartedJobs } from "./brief-keeper.ts";
-import { readOwnersFor, readSetStates, startAlertBridge } from "./alert-bridge.ts";
+import { opsOwner, readOwnersFor, readSetStates, startAlertBridge } from "./alert-bridge.ts";
 import { startBridgeWatch } from "./alert-bridge-health.ts";
 import { startAlertPoll } from "./alert-poll.ts";
 import { startUptimeWatch } from "./uptime-watch.ts";
 import { promptView, sessionFileFor } from "./prompt-view.ts";
 import { boxSessionFile, sessionFileOf, targetStateOf, type TargetState, treeFilesOf } from "./send-once.ts";
 import { AgentOutbox, spentText, stopRecords } from "./agent-outbox.ts";
-import { OPS_ROUTE } from "./alert-routes.ts";
 import { noticeOutbox } from "./notice-outbox.ts";
 import { relayHops, rowSubagent } from "./subagent-relay.ts";
 import { OwnerOutbox } from "./owner-outbox.ts";
@@ -431,9 +430,10 @@ export async function createChatBackend(options: { socketPath?: string; dataDir?
     relayed: (session, at) => relays.add(session, at), stopped: stopRecords(dataDir),
     updateWindow: (host, error) => threads.updateWindow(host, error),
     thread: async (session, text, entry) => sendHeld(await piHostRoutes(), session, text, entry),
-    // A message that ended at MAX_MISSES is told to OPS_ROUTE, except one to OPS_ROUTE itself, whose notice would end the same way.
+    // A message that ended at MAX_MISSES is told to owners.json's fallback owner, except one to that owner, whose notice would end the same way.
     spent: (entry, reason) => {
-      if (entry.threadId !== OPS_ROUTE.session) void noticeTo(OPS_ROUTE.session, spentText(entry, reason), OPS_ROUTE.session).catch(error => dutyLog(`outbox: notice of ${entry.id}: ${error instanceof Error ? error.message : String(error)}`));
+      void owners().then(opsOwner).then(ops => entry.threadId === ops.session ? undefined : noticeTo(ops.session, spentText(entry, reason), ops.session))
+        .catch(error => dutyLog(`outbox: notice of ${entry.id}: ${error instanceof Error ? error.message : String(error)}`));
     },
     // Each try goes with the command id of the try before it whose answer never came, so the daemon runs the send once (src/daemon-write.ts).
     send: async (session, text, host, write = {}) => {
@@ -470,8 +470,8 @@ export async function createChatBackend(options: { socketPath?: string; dataDir?
       return (await dutyJobs.start(chat, record.name || record.id, text(chat.name), undefined, recordModel(record))).id;
     } });
   // The bridge's escalations, tells, watchdog lines and uptime pages go to a pi-host thread through pi-host and to a Prime session through the
-  // agent outbox: OPS_ROUTE has been devops guy's pi-host thread since 11-26. While pi-host does not answer, the notice waits in the agent
-  // outbox, which hands it to pi-host once the thread is listed again (`AgentOutboxDeps.thread`).
+  // agent outbox: owners.json's fallback owner has been devops guy's pi-host thread since 11-26. While pi-host does not answer, the notice
+  // waits in the agent outbox, which hands it to pi-host once the thread is listed again (`AgentOutboxDeps.thread`).
   const noticeTo = async (session: string, text: string, root?: string): Promise<"delivered" | "queued"> => {
     const direct = await sendNotice(await piHostRoutes(), session, text).catch((error: unknown) => {
       dutyLog(`notice to ${session.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}; the agent outbox holds it`);
@@ -483,11 +483,13 @@ export async function createChatBackend(options: { socketPath?: string; dataDir?
   };
   const notice = { deliver: async (session: string, text: string, root?: string): Promise<void> => { await noticeTo(session, text, root); } };
   const grafanaConfig = join(sharedDataDir(dataDir), "grafana-alerts.json");
+  // auto-sns-agent's ops/alert-relay/owners.json: every alert route, and its `fallback` owner, who gets escalations and watchdog lines.
+  const owners = () => readOwnersFor(grafanaConfig, homedir());
   const statusFile = join(homedir(), ".cache/virev/alert-bridge-status.json");
   const alertPoll = ownChatsOnly ? null : startAlertPoll({ grafanaConfig, sessionsDir: join(agentDir, "sessions"), statusFile }, dutyLog);
   const stopAlerts = !alertPoll ? () => {} : startAlertBridge({ file: join(dataDir, "alert-bridge.json"),
     alerts: () => alertPoll.alerts(),
-    owners: () => readOwnersFor(grafanaConfig, homedir()), hasBoard: async session => (await boards.read(session)) !== null,
+    owners, routing: error => alertPoll.owners(error), hasBoard: async session => (await boards.read(session)) !== null,
     // A pi-host thread's duties are its agent's in apps/chat, which Prime's duty store does not hold.
     firingCall: async chatId => {
       const own = await duties.store.list(chatId);
@@ -505,10 +507,10 @@ export async function createChatBackend(options: { socketPath?: string; dataDir?
     setStates: alert => readSetStates(grafanaConfig, alert),
     log: dutyLog, ...notice });
   const stopBridgeWatch = !alertPoll ? () => {} : startBridgeWatch({ health: alertPoll.health, statusFile, configFile: grafanaConfig,
-    alerting: alerting => alertPoll.alerting(alerting), log: dutyLog, ...notice });
+    ops: async () => opsOwner(await owners()), alerting: alerting => alertPoll.alerting(alerting), log: dutyLog, ...notice });
   // The off-box page for crawler.virev.ai and api.virev.ai, which needs neither us-metal01 nor obs.virev.ai (src/uptime-watch.ts).
   const stopUptime = ownChatsOnly ? () => {} : startUptimeWatch({ stateFile: join(dataDir, "uptime-watch.json"), overrideFile: join(dataDir, "uptime-targets.json"),
-    log: dutyLog, ...notice });
+    owners, log: dutyLog, ...notice });
   // An idle root job, dormant chat or subagent stops after the quiet window, a session that ended its task after ENDED_MS, a job or chat
   // asleep in Prime's provider retry once pi-pool holds its tree past POOL_LEAD_MS, and a job or chat in Prime's quota park at once,
   // since Prime's own sweeps fail under load and count a retry as work. A quiet worker that grew past RECYCLE_OWN_BYTES is recycled. Each sweep starts its stops at once and does not wait for a slow kill

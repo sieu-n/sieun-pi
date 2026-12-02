@@ -6,13 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { AlertBridge, ESCALATE_MS, REFIRE_MS, REOPEN_MS, TRIAGE_WORK, firingRules, parseAlerts, parseOwners, parseState, ruleKey } from "../src/alert-bridge.ts";
-import { OPS_ROUTE } from "../src/alert-routes.ts";
 import { entriesTurnSince, threadTurnSince, type TurnSince } from "../src/held-turns.ts";
 import { TICK_MS } from "../src/wakes.ts";
 
 const NOW = Date.parse("2026-10-29T03:00:00Z");
 const VENT = "230bbdbf-4d84-475f-95d2-63db2f90ca34";
-const OPS = OPS_ROUTE.session;
+const OPS = "01a0cc5e-0000-7000-8000-0000000000c2";
 const RULE = "vent-health-failure-rate-prod";
 const KEY = ruleKey(VENT, RULE);
 const OWNERS = parseOwners({ owners: { Vent: VENT, "devops guy": OPS }, fallback: "devops guy", routes: [{ name: "vent", match: { __alert_rule_uid__: "^vent-" }, owner: "Vent" }] });

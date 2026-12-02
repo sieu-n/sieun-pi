@@ -6,10 +6,10 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { AlertBridge, alertLine, alertRulesText, advance, emptyState, parseAlerts, ruleKey, type FiringAlert } from "../src/alert-bridge.ts";
-import { ALERT_ROUTES } from "../src/alert-routes.ts";
+import { AlertBridge, alertLine, alertRulesText, advance, emptyState, parseAlerts, parseOwners, ruleKey, type FiringAlert } from "../src/alert-bridge.ts";
 
-const CI = ALERT_ROUTES.find(route => route.words.includes("ci"))!.session;
+const CI = "01a0cc5e-0000-7000-8000-0000000000c1";
+const OWNERS = parseOwners({ owners: { "CI keeper": CI }, fallback: "CI keeper", routes: [] });
 const RULE = "ci-staging-proof-spec-red";
 const HELD_AT = Date.parse("2026-10-31T15:41:51Z");
 const NOW = Date.parse("2026-10-31T18:31:56Z");
@@ -25,7 +25,7 @@ test("a new spec on a rule that holds an announced spec gives the job only the n
   let list: unknown[] = [SCREENING];
   let now = HELD_AT;
   const bridge = new AlertBridge({ file: join(await mkdtemp(join(tmpdir(), "alert-bridge-fresh-")), "alert-bridge.json"), now: () => now, log: () => {},
-    alerts: async () => parseAlerts(list), deliver: async (_session, text) => { sent.push(text); }, jobTurn: async (_job, since) => ({ ran: true, at: since }) });
+    alerts: async () => parseAlerts(list), owners: async () => OWNERS, deliver: async (_session, text) => { sent.push(text); }, jobTurn: async (_job, since) => ({ ran: true, at: since }) });
   await bridge.tick();
   list = [SCREENING, MONITOR];
   now = NOW;

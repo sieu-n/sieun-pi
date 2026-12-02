@@ -7,14 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { AlertBridge, ESCALATE_MS, REOPEN_MS, errorText, firingRules, parseAlerts, parseOwners, parseSetStates, parseState, readFiringRules, ruleKey, startAlertBridge, type FiringAlert, type FiringCall } from "../src/alert-bridge.ts";
-import { ALERT_ROUTES, OPS_ROUTE } from "../src/alert-routes.ts";
 import type { TurnSince } from "../src/held-turns.ts";
 
 const NOW = Date.parse("2026-11-07T08:00:00Z");
-const session = (chat: string) => ALERT_ROUTES.find(route => route.chat === chat)!.session;
 const CI = "01a0cc5e-0000-7000-8000-0000000000c1";
-const OPS = OPS_ROUTE.session;
-const CRAWLER = session("Crawler VP");
+const OPS = "01a0cc5e-0000-7000-8000-0000000000c2";
+const CRAWLER = "01a0cc5e-0000-7000-8000-0000000000c3";
 const METAL = "01a11d24-ac9b-757d-ac51-9b2b7598782f";
 
 const raw = (fingerprint: string, labels: Record<string, string>, startsAt: string) => ({ fingerprint, startsAt, labels, annotations: { summary: `${labels.alertname} is firing.` },
@@ -24,8 +22,9 @@ const alert = (n: number, rule: string, project: string, startsAt = new Date(NOW
 const ciAlert = (fingerprint = "aaaa000000000001", startsAt = "2026-11-07T07:58:00.000Z") =>
   raw(fingerprint, { alertname: "CI history ingest has not read GitHub for 15 min", __alert_rule_uid__: "ci-history-stale" }, startsAt);
 const backup = raw("34a8c0c62d402cb1", { alertname: "ClickHouse or Redis backup older than 9h", __alert_rule_uid__: "metal-backup-ch-redis-age" }, "2026-11-06T06:19:30.000Z");
-const OWNERS = parseOwners({ owners: { "metal box owner": METAL, "CI keeper": CI, "devops guy": OPS }, fallback: "devops guy",
-  routes: [{ name: "box backups", match: { __alert_rule_uid__: "^metal-backup-" }, owner: "metal box owner" }, { name: "ci", match: { __alert_rule_uid__: "^ci-" }, owner: "CI keeper" }] });
+const OWNERS = parseOwners({ owners: { "metal box owner": METAL, "CI keeper": CI, "crawler keeper": CRAWLER, "devops guy": OPS }, fallback: "devops guy",
+  routes: [{ name: "box backups", match: { __alert_rule_uid__: "^metal-backup-" }, owner: "metal box owner" }, { name: "ci", match: { __alert_rule_uid__: "^ci-" }, owner: "CI keeper" },
+    { name: "crawler", match: { project: "^crawler$" }, owner: "crawler keeper" }] });
 
 async function fixture(options: { state?: unknown; firingCall?: (chat: string) => Promise<FiringCall | null>; deliver?: (session: string, text: string) => Promise<void>;
   setStates?: (alert: FiringAlert) => Promise<ReadonlyMap<string, { state: string; since: number }>> } = {}) {
@@ -156,7 +155,7 @@ test("a thread with no turn 30 min after a fire escalates it to devops guy once,
   f.at(NOW + ESCALATE_MS + 60_000);
   await f.bridge.tick();
   assert.equal(f.escalations().length, 1);
-  assert.match(f.escalations()[0]!.text, new RegExp(`On ${CI}, its thread has had no model turn since it took the fire \\(its last call failed: pi-pool: this run waits`));
+  assert.match(f.escalations()[0]!.text, new RegExp(`On CI keeper, its thread has had no model turn since it took the fire \\(its last call failed: pi-pool: this run waits`));
   f.at(NOW + ESCALATE_MS + 90_000);
   await f.bridge.tick();
   assert.equal(f.escalations().length, 1, "once per fire");
@@ -224,7 +223,7 @@ test("a send that never settles does not stop the polls", async () => {
   let thrice: () => void = () => {};
   const polled = new Promise<void>(resolve => { thrice = resolve; });
   let sends = 0;
-  const stop = startAlertBridge({ file: join(dir, "alert-bridge.json"), log: () => {},
+  const stop = startAlertBridge({ file: join(dir, "alert-bridge.json"), log: () => {}, owners: async () => OWNERS,
     deliver: () => { sends++; return new Promise<never>(() => {}); },
     alerts: async () => { if (sends && ++after >= 3) thrice(); return parseAlerts([ciAlert()]); } }, 20);
   await polled;

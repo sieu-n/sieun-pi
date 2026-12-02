@@ -12,7 +12,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { AlertBridge, advance, dueReopens, emptyState, holdStillFiring, owed, parsePendingSets, parseRuleStates, readFiringRules, setKey, type BridgeState, type FiringAlert, type RuleState } from "../src/alert-bridge.ts";
+import { AlertBridge, advance, dueReopens, emptyState, holdStillFiring, owed, parseOwners, parsePendingSets, parseRuleStates, readFiringRules, setKey, type BridgeState, type FiringAlert, type RuleState } from "../src/alert-bridge.ts";
 
 const NOW = Date.parse("2026-10-19T17:22:07Z");
 const alert = (uid: string, startsAt: string, fingerprint = `f-${uid}`): FiringAlert => ({ fingerprint, startsAt, alertname: uid,
@@ -159,8 +159,9 @@ test("11-19: a fingerprint Grafana lists after a restart with a startsAt from be
   const sent: string[] = [];
   let list: FiringAlert[] = [];
   let now = 0;
+  const owners = parseOwners({ owners: { "CI keeper": "01a0cc5e-0000-7000-8000-0000000000c1" }, fallback: "CI keeper", routes: [] });
   const bridge = new AlertBridge({ file: join(await mkdtemp(join(tmpdir(), "alert-bridge-refire-")), "alert-bridge.json"), now: () => now, log: () => {},
-    alerts: async () => list, deliver: async (_session, text) => { sent.push(text); }, jobTurn: async (_job, since) => ({ ran: true, at: since }) });
+    alerts: async () => list, owners: async () => owners, deliver: async (_session, text) => { sent.push(text); }, jobTurn: async (_job, since) => ({ ran: true, at: since }) });
   const poll = async (time: string, alerts: FiringAlert[]) => { now = at(time); list = alerts; await bridge.tick(); };
   const first = waiting("2026-11-19T17:16:10.000Z");
   await poll("17:17:03", [first]);

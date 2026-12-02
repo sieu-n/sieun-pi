@@ -17,7 +17,8 @@ test("the watchdog tells devops guy once that the bridge polls again, and not on
   const sent: string[] = [];
   const handed: unknown[] = [];
   const watch = new BridgeWatch({ health, statusFile, configFile: join(dir, "grafana-alerts.json"), now: () => now, wokeAt: async () => null,
-    deliver: async (_session, text) => { sent.push(text); }, alerting: alerting => { handed.push(alerting); }, log: () => {} });
+    deliver: async (_session, text) => { sent.push(text); }, ops: async () => ({ chat: "on call", session: "01a0cc5e-0000-7000-8000-00000000f001" }),
+    alerting: alerting => { handed.push(alerting); }, log: () => {} });
   for (let tick = 0; tick < 4; tick++) await watch.tick();
   assert.equal(sent.length, 1);
   assert.deepEqual(handed.slice(-1), [null]);
@@ -32,7 +33,7 @@ test("11-16: a watchdog page for connect timeouts to obs.virev.ai says the token
   const sent: string[] = [];
   const watch = new BridgeWatch({ health, statusFile: join(dir, "alert-bridge-status.json"), configFile: join(dir, "grafana-alerts.json"), now: () => now,
     wokeAt: async () => null, metal01Path: async () => ({ kind: "relay", via: "DERP(lax)" }),
-    deliver: async (_session, text) => { sent.push(text); }, alerting: () => {}, log: () => {} });
+    deliver: async (_session, text) => { sent.push(text); }, ops: async () => ({ chat: "on call", session: "01a0cc5e-0000-7000-8000-00000000f001" }), alerting: () => {}, log: () => {} });
   await watch.tick();
   assert.equal(sent.length, 1);
   assert.match(sent[0]!, /never reached Grafana, so the token is not the cause\. us-metal01 answers over Tailscale only through DERP\(lax\)/);

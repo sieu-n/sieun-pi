@@ -4,5 +4,5 @@ import { register } from "tsx/esm/api";
 
 register();
 const { runPoll } = await import("./alert-poll.ts");
-runPoll(workerData, frame => parentPort.postMessage(frame), listener => parentPort.on("message", frame => { if (frame?.type === "alerting") listener(frame.alerting); }),
+runPoll(workerData, frame => parentPort.postMessage(frame), listener => parentPort.on("message", frame => { if (frame?.type === "alerting" || frame?.type === "owners") listener(frame); }),
   line => parentPort.postMessage({ type: "log", line }));

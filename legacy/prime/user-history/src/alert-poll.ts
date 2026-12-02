@@ -15,14 +15,24 @@ export interface PollInput { grafanaConfig: string; sessionsDir: string; statusF
 export interface PollFrame { type: "poll"; record: PollRecord; alerts: FiringAlert[] | null }
 /** The watchdog's alerting state, main to worker, for the status file. */
 export interface AlertingFrame { type: "alerting"; alerting: Alerting | null }
+/** Why the bridge could not read owners.json, or null once it read, main to worker, for the status file. */
+export interface OwnersFrame { type: "owners"; error: string | null }
+export type MainFrame = AlertingFrame | OwnersFrame;
 
 /** The worker's loop: every `pollMs` a poll if none runs, and the status file written with the latest record. */
-export function runPoll(input: PollInput, post: (frame: PollFrame) => void, onAlerting: (listener: (alerting: Alerting | null) => void) => void, log: (line: string) => void): () => void {
+export function runPoll(input: PollInput, post: (frame: PollFrame) => void, onFrame: (listener: (frame: MainFrame) => void) => void, log: (line: string) => void): () => void {
   const health = new PollHealth();
   const hookWatch = new TokenHookWatch({ sessionsDir: input.sessionsDir });
   // The state the status file kept, until the watchdog on the main thread sends its own, so a restart keeps alert_since.
   let alerting: Alerting | null | undefined;
-  onAlerting(value => { alerting = value; });
+  let ownersError: string | null = null;
+  onFrame(frame => {
+    switch (frame.type) {
+      case "alerting": alerting = frame.alerting; break;
+      case "owners": ownersError = frame.error; break;
+      default: { const _exhaustive: never = frame; return _exhaustive; }
+    }
+  });
   let polling = false;
   // The last list the bridge got, for holdStillFiring.
   let previous: FiringAlert[] | null = null;
@@ -45,7 +55,7 @@ export function runPoll(input: PollInput, post: (frame: PollFrame) => void, onAl
     if (health.record.configuredAt === null) return;
     if (alerting === undefined) alerting = await readAlerting(input.statusFile, log);
     const now = Date.now();
-    await writeStatus(input.statusFile, statusOf(health.record, alerting, now, input.pollMs, process.platform === "darwin" ? await macWokeAt() : null));
+    await writeStatus(input.statusFile, statusOf(health.record, alerting, now, input.pollMs, process.platform === "darwin" ? await macWokeAt() : null, ownersError));
   };
   const tick = () => {
     void write().catch(error => log(`alerts: status: ${error instanceof Error ? error.message : String(error)}`));
@@ -98,6 +108,9 @@ export class AlertPoll {
   }
 
   alerting(alerting: Alerting | null): void { this.worker?.postMessage({ type: "alerting", alerting } satisfies AlertingFrame); }
+
+  /** Hands the bridge's owners.json error, or null once it reads, to the worker for the status file. */
+  owners(error: string | null): void { this.worker?.postMessage({ type: "owners", error } satisfies OwnersFrame); }
 
   stop(): void {
     this.stopped = true;

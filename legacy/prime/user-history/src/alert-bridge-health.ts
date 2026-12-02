@@ -1,8 +1,7 @@
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { errorText, GrafanaError, type FiringAlert } from "./alert-bridge.ts";
-import { OPS_ROUTE } from "./alert-routes.ts";
+import { errorText, GrafanaError, OWNERS_PATH, type FiringAlert } from "./alert-bridge.ts";
 import { missing } from "./locked-json.ts";
 import { type Metal01Path, metal01PathText, pingMetal01 } from "./metal01-path.ts";
 import { TICK_MS } from "./wakes.ts";
@@ -15,7 +14,8 @@ export interface PollError { at: number; message: string; status: number | null 
 export interface PollRecord { configuredAt: number | null; lastOk: number | null; lastError: PollError | null; firing: number | null }
 export type Outage = { cause: "refused" | "stale"; since: number };
 export interface Alerting { since: number; sentAt: number }
-export type BridgeHealth = "starting" | "ok" | "failing" | Outage["cause"];
+/** `unrouted`: Grafana polls work, but the bridge could not read owners.json, so no fire reaches any chat. */
+export type BridgeHealth = "starting" | "ok" | "failing" | "unrouted" | Outage["cause"];
 
 export class PollHealth {
   record: PollRecord = { configuredAt: null, lastOk: null, lastError: null, firing: null };
@@ -59,10 +59,10 @@ export function macWokeAt(): Promise<number | null> {
   }));
 }
 
-export function healthOf(record: PollRecord, now: number, wokeAt: number | null = null): BridgeHealth {
+export function healthOf(record: PollRecord, now: number, wokeAt: number | null = null, ownersError: string | null = null): BridgeHealth {
   const down = outage(record, now, wokeAt);
   if (down) return down.cause;
-  if (lastWasOk(record)) return "ok";
+  if (lastWasOk(record)) return ownersError === null ? "ok" : "unrouted";
   return record.lastError ? "failing" : "starting";
 }
 
@@ -112,13 +112,16 @@ export interface BridgeStatus {
   firing_count: number | null;
   alert_since: string | null;
   alert_sent_at: string | null;
+  /** Why the bridge's last poll could not read owners.json, as one line; null when it read. */
+  owners_error: string | null;
 }
 
-export function statusOf(record: PollRecord, alerting: Alerting | null, now: number, pollMs: number, wokeAt: number | null = null): BridgeStatus {
-  return { v: 1, ts: iso(now), pid: process.pid, poll_every_s: pollMs / 1000, health: healthOf(record, now, wokeAt),
+export function statusOf(record: PollRecord, alerting: Alerting | null, now: number, pollMs: number, wokeAt: number | null = null, ownersError: string | null = null): BridgeStatus {
+  return { v: 1, ts: iso(now), pid: process.pid, poll_every_s: pollMs / 1000, health: healthOf(record, now, wokeAt, ownersError),
     last_ok: record.lastOk === null ? null : iso(record.lastOk),
     last_error: record.lastError && { at: iso(record.lastError.at), status: record.lastError.status, message: record.lastError.message },
-    firing_count: record.firing, alert_since: alerting && iso(alerting.since), alert_sent_at: alerting && iso(alerting.sentAt) };
+    firing_count: record.firing, alert_since: alerting && iso(alerting.since), alert_sent_at: alerting && iso(alerting.sentAt),
+    owners_error: ownersError === null ? null : `${OWNERS_PATH}: ${ownersError}` };
 }
 
 export interface BridgeWatchDeps {
@@ -126,6 +129,8 @@ export interface BridgeWatchDeps {
   statusFile: string;
   configFile: string;
   deliver: (session: string, text: string, root?: string) => Promise<void>;
+  /** The owner the watchdog tells: owners.json's fallback owner (alert-bridge.ts `opsOwner`); it throws when owners.json cannot be read. */
+  ops: () => Promise<{ chat: string; session: string }>;
   now?: () => number;
   wokeAt?: () => Promise<number | null>;
   /** How us-metal01, which serves obs.virev.ai, answers over Tailscale; absent, one `tailscale ping`. */
@@ -151,9 +156,10 @@ export class BridgeWatch {
     const step = watchStep(record, this.alerting, now, this.deps.configFile, wokeAt, path);
     if (step.send) {
       try {
-        await this.deps.deliver(OPS_ROUTE.session, step.send, OPS_ROUTE.session);
+        const ops = await this.deps.ops();
+        await this.deps.deliver(ops.session, step.send, ops.session);
         this.alerting = step.alerting;
-        this.deps.log(`alerts: watchdog told ${OPS_ROUTE.chat} the bridge is ${step.alerting ? healthOf(record, now, wokeAt) : "polling again"}`);
+        this.deps.log(`alerts: watchdog told ${ops.chat} the bridge is ${step.alerting ? healthOf(record, now, wokeAt) : "polling again"}`);
       } catch (error) { this.deps.log(`alerts: watchdog: ${error instanceof Error ? error.message : String(error)}; tried again next tick`); }
     }
     this.deps.alerting(this.alerting);

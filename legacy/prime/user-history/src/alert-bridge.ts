@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { ALERT_ROUTES, OPS_ROUTE, routeAlert } from "./alert-routes.ts";
 import { missing } from "./locked-json.ts";
 import type { TurnSince } from "./held-turns.ts";
 import { TICK_MS } from "./wakes.ts";
@@ -75,7 +74,7 @@ export interface Tracked { chat: string; rule: string; alertname: string; starts
   wokeAt: number;
   /** When this entry first fired; the boardless tells count from it (`dueTells`). */
   firstWokeAt: number;
-  /** When the bridge last escalated the rule to OPS_ROUTE (devops guy), or first told a boardless owner past ESCALATE_MS. */
+  /** When the bridge last escalated the rule to owners.json's fallback owner (`opsOwner`), or first told a boardless owner past ESCALATE_MS. */
   escalatedAt?: number;
   resolvedAt?: number; instances: Record<string, Instance>;
   /** When the bridge last told the rule's owner, a session with no board, that it fires (`dueTells`). */
@@ -104,14 +103,22 @@ export const emptyState = (): BridgeState => ({ v: 4, rules: {}, jobs: {}, chats
 export const alertKey = (alert: Pick<FiringAlert, "fingerprint" | "startsAt">): string => `${alert.fingerprint}@${alert.startsAt}`;
 export const ruleOf = (alert: FiringAlert): string => alert.labels.__alert_rule_uid__ ?? alert.alertname;
 export const ruleKey = (chat: string, rule: string): string => `${chat}/${rule}`;
-export const alertChat = (alert: FiringAlert): string => routeAlert([alert.alertname, ...Object.values(alert.labels)]).session;
-
 export function ownerRoute(labels: Record<string, string>, map: OwnerMap): { owner: string; session: string } | null {
   const route = map.routes.find(route => Object.entries(route.match).every(([key, pattern]) => new RegExp(pattern).test(labels[key] ?? "")));
   return route ? { owner: route.owner, session: map.owners[route.owner]! } : null;
 }
 
-export const routerFor = (map: OwnerMap | null): Router => alert => (map && ownerRoute(alert.labels, map)?.session) ?? alertChat(alert);
+/** An alert no route of owners.json matches goes to the file's own `fallback` owner. */
+export const routerFor = (map: OwnerMap): Router => alert => ownerRoute(alert.labels, map)?.session ?? opsOwner(map).session;
+
+/**
+ * The owner every escalation, bridge watchdog line, uptime box line and spent outbox notice goes to: owners.json's own `fallback`, which
+ * parseOwners requires to name an owner with a session.
+ */
+export const opsOwner = (map: OwnerMap): { chat: string; session: string } => ({ chat: map.fallback, session: map.owners[map.fallback]! });
+
+/** The owner name owners.json gives a session, or the session id when it names none. */
+export const ownerName = (map: OwnerMap, session: string): string => Object.entries(map.owners).find(([, id]) => id === session)?.[0] ?? session;
 
 export function parseOwners(value: unknown): OwnerMap {
   if (!isRecord(value) || !isRecord(value.owners) || typeof value.fallback !== "string" || !Array.isArray(value.routes)) throw new Error("owners.json needs owners, fallback and routes");
@@ -134,7 +141,8 @@ export function parseOwners(value: unknown): OwnerMap {
 
 const git = promisify(execFile);
 
-export async function readOwners(repo: string, refs: readonly string[]): Promise<OwnerMap | null> {
+/** owners.json from the repo's working tree, else from the first ref that has it; it throws when none has it, so no alert is routed by a guess. */
+export async function readOwners(repo: string, refs: readonly string[]): Promise<OwnerMap> {
   const text = await readFile(join(repo, OWNERS_PATH), "utf8").catch(async (error: unknown) => {
     if (!missing(error)) throw error;
     for (const ref of refs) {
@@ -144,7 +152,8 @@ export async function readOwners(repo: string, refs: readonly string[]): Promise
     }
     return null;
   });
-  return text === null ? null : parseOwners(JSON.parse(text));
+  if (text === null) throw new Error(`${OWNERS_PATH} is in neither ${repo} nor ${refs.join(", ")}`);
+  return parseOwners(JSON.parse(text));
 }
 
 function alertValues(text: string | undefined): string {
@@ -383,13 +392,13 @@ export const dueReopens = (state: BridgeState, now: number): string[] => Object.
 /**
  * The rules of chats with a board whose fire nobody holds (`held`) ESCALATE_MS after it, once per fire: it was not sent, or the session that
  * took it has had no model turn. A fire that resolved before a turn escalates too, since nobody looked at it: metal-prod-crawler-netns-ports
- * fired at 12:14:30Z on 10-19, resolved at 12:28:42Z, and its job had no turn by 14:46Z. OPS_ROUTE's own rules never escalate, since the
- * escalation goes to OPS_ROUTE. A chat or session in `parked` waits for a pi-pool slot, and its fires escalate only once it no longer does: on
- * 10-20 three escalations (04:56Z, 05:17Z, 05:27Z) named two jobs whose slots at 05:06Z and 06:06Z were still ahead, and both ran at 05:40Z.
+ * fired at 12:14:30Z on 10-19, resolved at 12:28:42Z, and its job had no turn by 14:46Z. The rules of `ops`, the session of owners.json's
+ * fallback owner, never escalate, since the escalation goes to it. A chat or session in `parked` waits for a pi-pool slot, and its fires
+ * escalate only once it no longer does: on 10-20 three escalations (04:56Z, 05:17Z, 05:27Z) named two jobs whose slots at 05:06Z and 06:06Z were still ahead, and both ran at 05:40Z.
  */
-export function dueEscalations(state: BridgeState, boarded: ReadonlySet<string>, now: number, parked: ReadonlySet<string> = new Set()): string[] {
+export function dueEscalations(state: BridgeState, boarded: ReadonlySet<string>, now: number, ops: string, parked: ReadonlySet<string> = new Set()): string[] {
   return Object.entries(state.rules).flatMap(([key, rule]) => ((owed(state, rule) && !parked.has(rule.chat)) || (waiting(state, rule, now) && !parked.has(rule.job!.id))) && boarded.has(rule.chat) &&
-    rule.chat !== OPS_ROUTE.session && now - rule.wokeAt >= ESCALATE_MS && !(rule.escalatedAt !== undefined && rule.escalatedAt >= rule.wokeAt) ? [key] : []);
+    rule.chat !== ops && now - rule.wokeAt >= ESCALATE_MS && !(rule.escalatedAt !== undefined && rule.escalatedAt >= rule.wokeAt) ? [key] : []);
 }
 
 const ruleIn = (title: string, alertname: string): string => title.includes(alertname) ? "" : `${alertname}, `;
@@ -454,16 +463,17 @@ export const TRIAGE_WORK = "Group the rules by cause first: several rules often 
 
 /**
  * The agent message that gives a chat's thread its owed fires, all of them in one message. The thread reads the rules and starts the triage
- * with rlm.spawn, so the agent decides the fan-out (c22). `call` asks for each fire's fault call when the chat's duty keeps them.
+ * with rlm.spawn, so the agent decides the fan-out (c22). `ops` names owners.json's fallback owner, which gets the escalation. `call` asks for
+ * each fire's fault call when the chat's duty keeps them.
  */
-export const threadAlertText = (lines: readonly AlertLine[], call?: { at: number; call: FiringCall }): string => [
+export const threadAlertText = (lines: readonly AlertLine[], ops: string, call?: { at: number; call: FiringCall }): string => [
   `[alert] ${lines.length === 1 ? "A Grafana rule this thread owns fired" : `${lines.length} Grafana rules this thread owns fired`}. ${OWNERS_PATH} in ` +
     "auto-sns-agent routes the rule to this thread. The alert bridge sends every fire that waits for this thread in one message, and holds new " +
     "fires while the pool holds this thread or this message waits for your turn.",
   alertRulesText(lines),
   TRIAGE_WORK,
   "Start the triage with rlm.spawn, or send the fire with agent_message.send to the triage job you already run on the same cause. The bridge " +
-    `sends a rule again when it fires again after it resolved, or when it still fires ${REOPEN_MS / 3_600_000} h later. It escalates the fire to ${OPS_ROUTE.chat} ` +
+    `sends a rule again when it fires again after it resolved, or when it still fires ${REOPEN_MS / 3_600_000} h later. It escalates the fire to ${ops} ` +
     `when no turn of this thread ends within ${ESCALATE_MS / 60_000} min of it.`,
   call ? firingCallText(lines, call.at, call.call) : "",
 ].filter(Boolean).join("\n\n");
@@ -489,7 +499,7 @@ const TOKEN_HOOK_PREFIX = /^Failed to resolve API key for provider "[^"]+" from 
 /** One rule to escalate: `job` names the session that took its fire and has had no model turn, `error` its last failed call, and `sendError` why the last send of the chat's fires failed. */
 export type EscalationLine = AlertLine & { chat: string; job?: string; error?: string; sendError?: string };
 
-/** The escalation to OPS_ROUTE, with the rules grouped by chat and by the session that has them. */
+/** The escalation to owners.json's fallback owner, with the rules grouped by chat and by the session that has them. */
 export function escalationText(lines: readonly EscalationLine[]): string {
   const failed = (error: string): string => error.replace(TOKEN_HOOK_PREFIX, "").slice(0, 200);
   const groups = new Map<string, EscalationLine[]>();
@@ -505,14 +515,15 @@ export function escalationText(lines: readonly EscalationLine[]): string {
     "Find why the thread gets no turn, and get each fire worked.";
 }
 
-const chatName = (session: string): string => ALERT_ROUTES.find(route => route.session === session)?.chat ?? session;
-
 export interface AlertBridgeDeps {
   file: string;
   alerts: () => Promise<FiringAlert[] | null>;
   /** Hands the session the text on disk (src/agent-outbox.ts); `root` is started when the daemon does not find the session. */
   deliver: (session: string, text: string, root?: string) => Promise<void>;
-  owners?: () => Promise<OwnerMap | null>;
+  /** owners.json, read each poll; when it throws, the poll routes nothing and `routing` gets the error. */
+  owners: () => Promise<OwnerMap>;
+  /** Why the last poll could not read owners.json, or null once it read; the status file shows it (alert-bridge-health.ts `statusOf`). */
+  routing?: (error: string | null) => void;
   hasBoard?: (session: string) => Promise<boolean>;
   /** How the chat's duty writes a firing's fault call, which each alert message names; null for a chat whose duties keep no calls. */
   firingCall?: (chat: string) => Promise<FiringCall | null>;
@@ -572,6 +583,10 @@ export class AlertBridge {
   private readonly handing = new Set<string>();
   /** Each chat's last failed send, until one succeeds. */
   private readonly sendErrors = new Map<string, string>();
+  /** The owners.json of the last poll that read it. */
+  private map: OwnerMap | null = null;
+  /** Why the last poll could not read owners.json; null when it read. */
+  private ownersError: string | null = null;
   constructor(private readonly deps: AlertBridgeDeps) { this.now = deps.now ?? Date.now; }
 
   /** One poll and then one dispatch, as one timer tick did before they ran apart. */
@@ -583,7 +598,10 @@ export class AlertBridge {
   async poll(): Promise<boolean> {
     const alerts = await this.deps.alerts();
     if (!alerts) return false;
-    const route = routerFor(await this.ownerMap());
+    const map = await this.ownerMap();
+    if (!map) return false;
+    this.map = map;
+    const route = routerFor(map);
     await this.update(async before => {
       const now = this.now();
       const advanced = advance(alerts, before, route, now);
@@ -606,7 +624,7 @@ export class AlertBridge {
       state = this.reopen(state, boarded, now);
       const watched = await this.watch(state, boarded, now);
       state = await this.tell(watched.state, boardless, now);
-      return this.escalate(state, boarded, watched, now);
+      return this.escalate(state, boarded, watched, now, map);
     });
     return true;
   }
@@ -656,11 +674,11 @@ export class AlertBridge {
   /** Sends the chat's thread the fires of `lines` in one message, through pi-host for a pi-host thread, and answers the thread's name. */
   private async give(chat: string, lines: readonly AlertLine[]): Promise<string> {
     const call = await this.firingCall(chat);
-    const text = threadAlertText(lines, call ? { at: this.now(), call } : undefined);
+    const text = threadAlertText(lines, this.map ? opsOwner(this.map).chat : `${OWNERS_PATH}'s fallback owner`, call ? { at: this.now(), call } : undefined);
     const thread = this.threads.get(chat);
     if (thread !== undefined) await this.deps.threads!.send(chat, text, threadRequestId(lines));
     else await this.deps.deliver(chat, text, chat);
-    const name = thread ?? chatName(chat);
+    const name = thread ?? (this.map ? ownerName(this.map, chat) : chat);
     this.deps.log(`alerts: ${chat.slice(0, 8)}: sent ${lines.map(line => line.rule).join(", ")} to thread ${name}`);
     return name;
   }
@@ -733,21 +751,23 @@ export class AlertBridge {
     return { ...state, rules };
   }
 
-  private async escalate(state: BridgeState, boarded: ReadonlySet<string>, { errors, parked }: { errors: ReadonlyMap<string, string>; parked: ReadonlySet<string> }, now: number): Promise<BridgeState> {
-    const due = dueEscalations(state, boarded, now, parked);
+  private async escalate(state: BridgeState, boarded: ReadonlySet<string>, { errors, parked }: { errors: ReadonlyMap<string, string>; parked: ReadonlySet<string> }, now: number,
+    map: OwnerMap): Promise<BridgeState> {
+    const ops = opsOwner(map);
+    const due = dueEscalations(state, boarded, now, ops.session, parked);
     if (!due.length) return state;
     try {
-      await this.deps.deliver(OPS_ROUTE.session, escalationText(due.map(key => {
+      await this.deps.deliver(ops.session, escalationText(due.map(key => {
         const rule = state.rules[key]!;
         const job = rule.job && !owed(state, rule) ? rule.job : undefined;
         const error = job && errors.get(job.id);
         const sendError = job ? undefined : this.sendErrors.get(rule.chat);
-        return { ...alertLine(rule, this.firing), chat: this.threads.get(rule.chat) ?? chatName(rule.chat),
+        return { ...alertLine(rule, this.firing), chat: this.threads.get(rule.chat) ?? ownerName(map, rule.chat),
           ...job ? { job: job.id === rule.chat ? "its thread" : `its triage job ${job.name}` } : {}, ...error ? { error } : {}, ...sendError ? { sendError } : {} };
-      })), OPS_ROUTE.session);
+      })), ops.session);
       const rules = { ...state.rules };
       for (const key of due) rules[key] = { ...rules[key]!, escalatedAt: now };
-      this.deps.log(`alerts: escalated ${due.length} rules nobody works to ${OPS_ROUTE.chat}`);
+      this.deps.log(`alerts: escalated ${due.length} rules nobody works to ${ops.chat}`);
       return { ...state, rules };
     } catch (error) {
       this.deps.log(`alerts: escalation: ${message(error)}; tried again next tick`);
@@ -775,10 +795,22 @@ export class AlertBridge {
     }
   }
 
+  /**
+   * owners.json for this poll. When it cannot be read, nothing is routed: the bridge logs one line each time the error changes and hands it to
+   * `routing`, so the status file reads unrouted until a poll reads the file again.
+   */
   private async ownerMap(): Promise<OwnerMap | null> {
-    try { return (await this.deps.owners?.()) ?? null; }
-    catch (error) {
-      this.deps.log(`alerts: owners.json: ${message(error)}; routed by keywords`);
+    try {
+      const map = await this.deps.owners();
+      if (this.ownersError !== null) this.deps.log(`alerts: ${OWNERS_PATH} reads again`);
+      this.ownersError = null;
+      this.deps.routing?.(null);
+      return map;
+    } catch (error) {
+      const why = message(error);
+      if (why !== this.ownersError) this.deps.log(`alerts: ${OWNERS_PATH}: ${why}; no alert is routed until it reads`);
+      this.ownersError = why;
+      this.deps.routing?.(why);
       return null;
     }
   }
@@ -971,7 +1003,7 @@ export async function holdStillFiring(previous: readonly FiringAlert[] | null, c
   return [...current, ...gone.flatMap((alert, index): FiringAlert[] => held[index] ? [{ ...alert, held: true, ...reset ? { heldSince: alert.heldSince ?? reset.since } : {} }] : [])];
 }
 
-export async function readOwnersFor(configFile: string, home: string): Promise<OwnerMap | null> {
+export async function readOwnersFor(configFile: string, home: string): Promise<OwnerMap> {
   const text = await readFile(configFile, "utf8").catch((error: unknown) => { if (missing(error)) return null; throw error; });
   const config = text === null ? {} : JSON.parse(text) as unknown;
   const repo = isRecord(config) && typeof config.ownersRepo === "string" ? config.ownersRepo : join(home, "Documents/Github/auto-sns-agent");

@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname } from "node:path";
-import { ALERT_ROUTES, type AlertRoute, OPS_ROUTE } from "./alert-routes.ts";
+import { opsOwner, ownerRoute, type OwnerMap } from "./alert-bridge.ts";
 import { missing } from "./locked-json.ts";
 import { type Metal01Path, metal01PathText, pingMetal01 } from "./metal01-path.ts";
 import { TICK_MS } from "./wakes.ts";
@@ -10,17 +10,18 @@ import { TICK_MS } from "./wakes.ts";
  * An off-box uptime check of crawler.virev.ai and api.virev.ai from the chat service on us-metal02. Every Grafana rule runs on us-metal01, so
  * when that box was down from 02:55Z to 05:01Z on 10-29 (p197's Docker move) the crawler and every customer crawl call through api.virev.ai
  * failed for about 2 h and nothing paged. This check needs neither us-metal01 nor obs.virev.ai: it probes each URL every TICK_MS and, once a
- * target has had no good answer for DOWN_MS, sends one agent message to the owning chats and OPS_ROUTE (devops guy), and one more when it answers again.
+ * target has had no good answer for DOWN_MS, sends one agent message to the owner owners.json routes its labels to and to owners.json's
+ * fallback owner, and one more when it answers again.
  * `<dataDir>/uptime-targets.json` may map a target name to another URL, which a forced-failure test uses; the page then says so.
  *
  * From 22:42Z on 11-05 us-metal02's uplink failover moved the box to a dark address block about every 25 min. Each time both targets failed
  * with "fetch failed (EAI_AGAIN)" for about 15 min, and each paged its chats that customers could not reach prod, which answered fine from
  * outside. api.virev.ai runs on Vercel and crawler.virev.ai on us-metal01, so both failing DNS or connect at once is this box's own network:
- * the watch then sends OPS_ROUTE one line about the box once it lasted DOWN_MS, and no target pages while it lasts.
+ * the watch then sends the fallback owner one line about the box once it lasted DOWN_MS, and no target pages while it lasts.
  *
  * From 07:10:54Z to 07:26:35Z on 11-16 only the path from us-metal02 to us-metal01's addresses failed: crawler.virev.ai timed out from here
  * while it served every other caller, and the old watch told Crawler VP and api portal vp that customer crawls failed. A target on us-metal01
- * whose page is due with a network error now asks Tailscale first, and when the box answers only through a relay, OPS_ROUTE gets one path line
+ * whose page is due with a network error now asks Tailscale first, and when the box answers only through a relay, the fallback owner gets one path line
  * and the target's chats get nothing; its clock starts again, so a fault that outlives the path fault still pages.
  */
 
@@ -36,18 +37,25 @@ export interface UptimeTarget {
   expect?: { field: string; value: string };
   /** What else fails while this target fails, in plain words. */
   impact: string;
-  routes: readonly AlertRoute[];
+  /** The labels owners.json routes the page by, as it routes a Grafana alert's labels. */
+  labels: Readonly<Record<string, string>>;
   /** The target is served from us-metal01, so a network failure from here may be only the path to that box. */
   onMetal01?: boolean;
 }
 
-const route = (chat: string): AlertRoute => ALERT_ROUTES.find(entry => entry.chat === chat)!;
-
 export const UPTIME_TARGETS: readonly UptimeTarget[] = [
   { name: "crawler", url: "https://crawler.virev.ai/health", expect: { field: "status", value: "ok" },
-    impact: "every customer crawl call through api.virev.ai fails with it", routes: [route("Crawler VP"), route("api portal vp"), OPS_ROUTE], onMetal01: true },
-  { name: "api", url: "https://api.virev.ai/openapi.json", impact: "customers cannot reach the commercial API at all", routes: [route("api portal vp"), OPS_ROUTE] },
+    impact: "every customer crawl call through api.virev.ai fails with it", labels: { __alert_rule_uid__: "uptime-crawler", owner: "crawler" }, onMetal01: true },
+  { name: "api", url: "https://api.virev.ai/openapi.json", impact: "customers cannot reach the commercial API at all",
+    labels: { __alert_rule_uid__: "api-portal-network-uptime" } },
 ];
+
+/** Who a target's page goes to: the owner owners.json routes its labels to, then the fallback owner, once each. */
+export function pageOwners(target: Pick<UptimeTarget, "labels">, map: OwnerMap): { chat: string; session: string }[] {
+  const routed = ownerRoute(target.labels, map);
+  const ops = opsOwner(map);
+  return routed && routed.session !== ops.session ? [{ chat: routed.owner, session: routed.session }, ops] : [ops];
+}
 
 /** One probe's answer: when it started and ended, and the error text when it failed. */
 export interface Probe { startedAt: number; at: number; error: string | null }
@@ -124,6 +132,8 @@ export interface UptimeDeps {
   /** `<dataDir>/uptime-targets.json`, an optional map of target name to URL. */
   overrideFile: string;
   deliver: (session: string, text: string, root?: string) => Promise<void>;
+  /** owners.json (alert-bridge.ts `readOwnersFor`); it throws when the file cannot be read, and the page is not sent. */
+  owners: () => Promise<OwnerMap>;
   log: (line: string) => void;
   targets?: readonly UptimeTarget[];
   probe?: (target: UptimeTarget, url: string) => Promise<string | null>;
@@ -225,7 +235,7 @@ export class UptimeWatch {
 
   /**
    * Every target's newest probe failed on the network, so no target's clock runs: each one that has not paged starts fresh at `at`, as at a
-   * restart, and one that paged keeps its page. The box line goes to OPS_ROUTE once, after DOWN_MS of it.
+   * restart, and one that paged keeps its page. The box line goes to owners.json's fallback owner once, after DOWN_MS of it.
    */
   private async boxDark(states: Record<string, TargetState>, at: number): Promise<void> {
     for (const target of this.targets) if (states[target.name]!.pagedAt === null) states[target.name] = fresh(at);
@@ -236,17 +246,24 @@ export class UptimeWatch {
   }
 
   private async tellOps(text: string): Promise<void> {
-    await this.deps.deliver(OPS_ROUTE.session, text, OPS_ROUTE.session)
-      .catch(error => this.deps.log(`uptime: send to ${OPS_ROUTE.chat}: ${error instanceof Error ? error.message : String(error)}`));
-    this.deps.log(`uptime: told ${OPS_ROUTE.chat}: ${text.slice(0, 160)}`);
+    await this.send(map => [opsOwner(map)], text);
   }
 
   private async page(target: UptimeTarget, text: string): Promise<void> {
-    for (const to of target.routes) {
-      await this.deps.deliver(to.session, text, to.session)
-        .catch(error => this.deps.log(`uptime: send to ${to.chat}: ${error instanceof Error ? error.message : String(error)}`));
+    await this.send(map => pageOwners(target, map), text);
+  }
+
+  /** Sends `text` to each owner `to` picks from owners.json; when the file cannot be read, one log line says the line went to nobody. */
+  private async send(to: (map: OwnerMap) => { chat: string; session: string }[], text: string): Promise<void> {
+    const owners = await this.deps.owners().then(to, (error: unknown) => {
+      this.deps.log(`uptime: owners.json: ${error instanceof Error ? error.message : String(error)}; sent to nobody: ${text.slice(0, 160)}`);
+      return [];
+    });
+    for (const owner of owners) {
+      await this.deps.deliver(owner.session, text, owner.session)
+        .catch(error => this.deps.log(`uptime: send to ${owner.chat}: ${error instanceof Error ? error.message : String(error)}`));
     }
-    this.deps.log(`uptime: told ${target.routes.map(to => to.chat).join(", ")}: ${text.slice(0, 160)}`);
+    if (owners.length) this.deps.log(`uptime: told ${owners.map(owner => owner.chat).join(", ")}: ${text.slice(0, 160)}`);
   }
 }
 
