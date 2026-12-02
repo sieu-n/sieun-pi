@@ -343,6 +343,14 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       if (typeof at !== "number" || !Number.isFinite(at)) throw new BadRequest("at is the ms time of the owner's PATCH line in the request log.");
       return app.adoptOwnerModel(p.id!, at);
     }),
+    // Keeps an agent's tool calls and tool output out of every search (agent-store.ts `privateTools`); false lets them back in.
+    route("PUT", "/api/agents/:id/private-tools", async (_r, p, _q, body) => {
+      const record = folderAgent(p.id!);
+      const { privateTools } = ((await body()) ?? {}) as { privateTools?: unknown };
+      if (typeof privateTools !== "boolean") throw new BadRequest("privateTools is true to keep the agent's tool calls and output out of search, or false.");
+      app.agents.privateToolsSet(record, privateTools);
+      return { agent: record.id, privateTools: record.privateTools === true };
+    }),
     // The chats an agent took over, whose owner corrections its Area review counts (area-review.ts `agentCorrections`); [] drops the list.
     route("PUT", "/api/agents/:id/taken-over", async (_r, p, _q, body) => {
       const record = folderAgent(p.id!);

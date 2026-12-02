@@ -552,6 +552,8 @@ export class App {
     this.search.saved = () => this.later.items("owner").flatMap(item => (item.state === "open" && !item.unread && item.room !== undefined ? [postDocId(item.room, item.post)] : []));
     // Search leaves out every comm thread and every thread of a walk's test agent.
     this.searchEngine.hiddenThreads = () => this.agentStore.hiddenThreads();
+    // Search keeps the tool calls and tool output of every agent with `privateTools` out of each answer.
+    this.searchEngine.privateThreads = () => this.agentStore.privateToolThreads().threads;
     this.agentStore.onPost = post => this.searchEngine.postChanged(postDocId(post.room, post.id), this.postDoc(post.room, post));
     // The drafts set a post's deliveries and fields in the same append, so the notice reads them after it settles.
     this.agentStore.onAppend = post => queueMicrotask(() => this.notice(post));
@@ -734,13 +736,25 @@ export class App {
         else writeJson(flaggedFile, next);
       },
     };
+    // The private-tool threads whose documents Meilisearch holds with no tool output, kept for the next start as the flagged ones are.
+    const scrubbedFile = join(config.dataDir, "search", "scrubbed.json");
+    const scrubbedSaved = !config.meili ? {} : caches ? ((caches.read("search/scrubbed.json") ?? {}) as Flagged) : readJson<Flagged>(scrubbedFile, {});
+    const scrubbed = {
+      get: () => (scrubbedSaved.v === SEARCH_DOC_VERSION ? scrubbedSaved.threads ?? [] : []),
+      set: (threads: readonly string[]) => {
+        if (!config.meili) return;
+        const next = { v: SEARCH_DOC_VERSION, threads: [...threads] };
+        if (caches) void caches.write("search/scrubbed.json", next);
+        else writeJson(scrubbedFile, next);
+      },
+    };
     const engine = new SearchEngine({
       connect: async () => {
         if (config.meili) return new Meili(config.meili.url, readFileSync(config.meili.keyFile, "utf8").trim());
         own = await startOwnMeili();
         return own.meili;
       },
-      sources: [ownSource, ...others], cursors, flagged, channelCopy: likeRegex(CHANNEL_COPY_LIKE), log: this.log,
+      sources: [ownSource, ...others], cursors, flagged, scrubbed, channelCopy: likeRegex(CHANNEL_COPY_LIKE), log: this.log,
       allPosts: () => [...this.groups.rows().map(row => row.id), ...this.agents.list().map(record => record.room)]
         .flatMap(room => this.agentStore.postsOf(room).flatMap(post => this.postDoc(room, post) ?? [])),
     });

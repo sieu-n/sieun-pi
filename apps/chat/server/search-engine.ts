@@ -13,7 +13,7 @@ import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { openIndexReadOnly, readIndexRows, type IndexRead, type IndexRow } from "../../../packages/pi-host/src/durable/index-db.ts";
 import { Meili, MeiliError, type MeiliTask } from "./meili.ts";
-import { indexedAuthor, SYSTEM_AUTHOR } from "./search-snippet.ts";
+import { indexedAuthor, SYSTEM_AUTHOR, withoutToolCalls } from "./search-snippet.ts";
 
 export const SEARCH_INDEX = "search";
 /** The documents' shape; a saved cursor of another version fills the index again. */
@@ -331,6 +331,24 @@ function firstByRule(docs: readonly SearchDoc[], words: readonly string[], limit
 /** `SearchEngine.hiddenThreads` as a set, with the `hiddenFilter` answer for the `flagged` changes it was built at. */
 type HiddenKept = { threads: readonly string[]; set: ReadonlySet<string>; filter?: { flags: number; conds: Cond[]; unflagged: boolean } };
 
+/** `SearchEngine.privateThreads` as a set, kept until the app hands another list. */
+type PrivateKept = { threads: readonly string[]; set: ReadonlySet<string> };
+
+/** The entry kinds that carry a tool's output or a tool call's arguments: pi-host's `describeEntry` writes each call into its answer's text. */
+const TOOL_KINDS = ["pi.tool-result", "pi.assistant"];
+
+/**
+ * An entry's document as search may hold it once a copy sits in a private-tool thread (`SearchEngine.privateThreads`): a tool result is
+ * none, and an answer keeps its text without its tool calls. Every other document comes back as it is.
+ */
+function privateDoc(doc: EntryDoc, privates: ReadonlySet<string>): EntryDoc | undefined {
+  if (!privates.size || !doc.threads.some(thread => privates.has(thread))) return doc;
+  if (doc.kind === "pi.tool-result") return undefined;
+  if (doc.kind !== "pi.assistant") return doc;
+  const text = withoutToolCalls(doc.text);
+  return text === doc.text ? doc : { ...doc, text };
+}
+
 /** One entry's document with the threads of both: a copy in another thread adds its thread. */
 function mergeCopies(was: Pick<EntryDoc, "threads" | "convs" | "keys" | "hidden">, doc: EntryDoc): EntryDoc {
   const union = (a: readonly string[], b: readonly string[]) => [...new Set([...a, ...b])];
@@ -354,6 +372,8 @@ export interface EngineDeps {
   cursors: { get(box: string): string | undefined; set(box: string, cursor: string): void };
   /** `SearchEngine.flagged` as the last server left it, and its store, so a start does not name every hidden thread in its filter. */
   flagged?: { get(): readonly string[]; set(threads: readonly string[]): void };
+  /** `SearchEngine.scrubbedThreads` as the last server left it, and its store, so a start does not read every private thread's documents again. */
+  scrubbed?: { get(): readonly string[]; set(threads: readonly string[]): void };
   channelCopy: RegExp;
   log: (line: string) => void;
 }
@@ -420,6 +440,16 @@ export class SearchEngine {
    */
   private staleTask?: number;
 
+  /**
+   * The threads whose tool output and tool call arguments stay out of search: every thread of an agent whose record has `privateTools`.
+   * Set by the app. Vent's tool calls carry the API keys it handles, and on 12-02 search found them in its 136 threads.
+   */
+  privateThreads: () => readonly string[] = () => [];
+  /** The private threads whose documents in Meilisearch hold no tool output and no tool call (`scrubPrivate`). */
+  private readonly scrubbedThreads: Set<string>;
+  private privates?: PrivateKept;
+  private scrubbing?: Promise<void>;
+
   /** `MEILI_WAIT_MS`, which a test shortens. */
   meiliWaitMs = MEILI_WAIT_MS;
   /** `READ_SPACING_MS`, which a test shortens. */
@@ -433,6 +463,7 @@ export class SearchEngine {
 
   constructor(private readonly deps: EngineDeps) {
     this.flagged = new Set(deps.flagged?.get());
+    this.scrubbedThreads = new Set(deps.scrubbed?.get());
   }
 
   /** Stores the flagged threads that are still hidden: a thread that left the list may get documents without `hidden` from here on. */
@@ -501,6 +532,7 @@ export class SearchEngine {
         void this.pullOthers();
       }
       void this.flagHidden();
+      void this.scrubPrivate();
     })();
     this.ready.catch(error => {
       this.ready = undefined;
@@ -623,7 +655,9 @@ export class SearchEngine {
         } else {
           for (const doc of docs) {
             const was = this.pending.get(doc.id);
-            const merged = was?.doc?.source === "entry" ? mergeCopies(was.doc, doc) : doc;
+            const copies = was?.doc?.source === "entry" ? mergeCopies(was.doc, doc) : doc;
+            const merged = privateDoc(copies, this.privateKept().set);
+            if (!merged) continue;
             foldedText(merged);
             // A copy Meilisearch held of the entry is still there; one it did not hold may have landed since, with the send in flight.
             this.pending.set(doc.id, { doc: merged, ...(was?.held ? { held: true } : {}) });
@@ -759,6 +793,7 @@ export class SearchEngine {
   /** Entry rows as documents: the copies of one entry among them, in any thread of any box, make one document that names every thread. */
   private entryDocs(rows: EntryRow[]): EntryDoc[] {
     const hidden = this.hiddenKept().set;
+    const privates = this.privateKept().set;
     const groups = new Map<string, EntryRow[]>();
     for (const row of rows) {
       const id = entryDocId(row);
@@ -775,7 +810,7 @@ export class SearchEngine {
         channelCopy: first.kind === "agent.message" && this.deps.channelCopy.test(first.text),
         hidden: copies.some(c => hidden.has(c.thread)),
       } satisfies EntryDoc;
-    });
+    }).flatMap(doc => privateDoc(doc, privates) ?? []);
   }
 
   /**
@@ -801,13 +836,25 @@ export class SearchEngine {
     }
     const kept = this.hiddenKept();
     const hidden = kept.set;
-    const merged = docs.map(doc => {
+    const privates = this.privateKept().set;
+    // A document read before its thread became private, or merged with a copy Meilisearch holds in one, goes without its tool output.
+    const dropped: string[] = [];
+    const merged = docs.flatMap((doc): SearchDoc[] => {
       const was = doc.source === "entry" ? known.get(doc.id) : undefined;
       const one = was && doc.source === "entry" ? mergeCopies(was, doc) : doc;
-      if (one.source === "entry") one.hidden = one.threads.some(thread => hidden.has(thread));
-      else one.sum = postSum(one);
-      return one;
+      if (one.source !== "entry") {
+        one.sum = postSum(one);
+        return [one];
+      }
+      one.hidden = one.threads.some(thread => hidden.has(thread));
+      const shown = privateDoc(one, privates);
+      if (!shown) dropped.push(one.id);
+      return shown ? [shown] : [];
     });
+    if (dropped.length) {
+      for (const id of dropped) this.pending.set(id, { doc: null });
+      await this.deleteDocs(dropped);
+    }
     // A document `pending` holds already stays there in its merged form, so memory never shows an older copy than Meilisearch.
     for (const doc of merged) {
       const was = this.pending.get(doc.id);
@@ -937,6 +984,85 @@ export class SearchEngine {
       }
     })().catch(error => this.deps.log(`search: ${String(error)}`)).finally(() => {
       this.flagging = undefined;
+    }));
+  }
+
+  private privateKept(): PrivateKept {
+    const threads = this.privateThreads();
+    const was = this.privates;
+    if (was?.threads === threads) return was;
+    if (was && threads.length === was.set.size && threads.every(thread => was.set.has(thread))) {
+      was.threads = threads;
+      return was;
+    }
+    const kept: PrivateKept = { threads, set: new Set(threads) };
+    this.privates = kept;
+    // A thread that stops being private and becomes private again is read again, since documents sent in between hold its tool output.
+    for (const thread of this.scrubbedThreads) if (!kept.set.has(thread)) this.scrubbedThreads.delete(thread);
+    this.deps.scrubbed?.set([...this.scrubbedThreads]);
+    return kept;
+  }
+
+  /**
+   * The condition that keeps the tool output and tool calls of the private threads `scrubPrivate` has not read yet out of every search,
+   * scoped or not: their tool results and answers. A thread leaves it once its documents in Meilisearch hold no tool output or call.
+   */
+  privateFilter(): Cond[] {
+    const left = [...this.privateKept().set].filter(thread => !this.scrubbedThreads.has(thread));
+    if (!left.length) return [];
+    void this.scrubPrivate();
+    return [not(and(isIn("threads", left), isIn("kind", TOOL_KINDS)))];
+  }
+
+  /**
+   * Deletes every tool result Meilisearch holds of a private thread and sends each of its answers again without its tool calls, then counts
+   * the thread as read. Documents sent since the thread became private carry neither (`entryDocs`, `putDocs`), so it reads the index only
+   * after every earlier send has landed.
+   */
+  scrubPrivate(): Promise<void> {
+    return (this.scrubbing ??= (async () => {
+      if (!this.ready) return;
+      await this.ready;
+      if (this.filling) return;
+      const privates = this.privateKept().set;
+      const todo = [...privates].filter(thread => !this.scrubbedThreads.has(thread));
+      if (!todo.length) return;
+      // Memory holds documents read before their thread became private; they leave it now, and a send in flight keeps its task.
+      for (const [id, p] of this.pending) {
+        if (p.doc?.source !== "entry") continue;
+        const shown = privateDoc(p.doc, privates);
+        if (shown !== p.doc) this.pending.set(id, { ...p, doc: shown ?? null });
+      }
+      await Promise.all([...this.sending.keys()].map(send => send.catch(() => undefined)));
+      const [newest] = (await this.meili.call<{ results: { uid: number }[] }>("GET", "/tasks?limit=1")).results;
+      if (newest) await this.meili.waitTask({ taskUid: newest.uid });
+      const BATCH = 200;
+      const PAGE = 5_000;
+      const read = async <T>(filter: string, fields: string[]): Promise<T[]> => {
+        const out: T[] = [];
+        for (let offset = 0; ; offset += PAGE) {
+          const page = await this.meili.call<{ results: T[] }>("POST", `/indexes/${SEARCH_INDEX}/documents/fetch`, { filter, fields, limit: PAGE, offset });
+          out.push(...page.results);
+          if (page.results.length < PAGE) return out;
+        }
+      };
+      for (let at = 0; at < todo.length; at += BATCH) {
+        const batch = todo.slice(at, at + BATCH);
+        const threads = filterText(isIn("threads", batch));
+        const gone = (await read<{ id: string }>(`source = "entry" AND kind = "pi.tool-result" AND ${threads}`, ["id"])).map(doc => doc.id);
+        const answers = await read<{ id: string; text: string }>(`source = "entry" AND kind = "pi.assistant" AND ${threads}`, ["id", "text"]);
+        const updates = answers.flatMap(doc => {
+          const text = withoutToolCalls(doc.text);
+          return text === doc.text ? [] : [{ id: doc.id, text }];
+        });
+        if (gone.length) await this.meili.waitTask(await this.sent(this.meili.deleteIds(SEARCH_INDEX, gone)));
+        if (updates.length) await this.meili.waitTask(await this.sent(this.meili.call<MeiliTask>("PUT", `/indexes/${SEARCH_INDEX}/documents`, updates)));
+        if (gone.length || updates.length) this.deps.log(`search: ${gone.length} tool results left and ${updates.length} answers lost their tool calls in ${batch.length} private threads`);
+        for (const thread of batch) if (this.privateKept().set.has(thread)) this.scrubbedThreads.add(thread);
+        this.deps.scrubbed?.set([...this.scrubbedThreads]);
+      }
+    })().catch(error => this.deps.log(`search: ${String(error)}`)).finally(() => {
+      this.scrubbing = undefined;
     }));
   }
 

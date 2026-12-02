@@ -176,6 +176,17 @@ function callText(json: string): string {
   }
 }
 
+/**
+ * An answer's indexed text with no tool call left but the speaking ones (tell_owner, send_message), whose text is a post people read. Search
+ * indexes this for an agent whose tool calls stay private (`AgentRecord.privateTools`): vent's calls carry the API keys it handles.
+ */
+export function withoutToolCalls(text: string): string {
+  return text.split("\n").filter(line => {
+    const call = TOOL_CALL.exec(line);
+    return !call || SPEAKING_TOOLS.has(call[1]!);
+  }).join("\n");
+}
+
 /** Inputs the chat or Prime writes into a thread as the owner's turn, by their `[tag]` header. */
 const SYSTEM_INPUTS: readonly [RegExp, string][] = [
   [/^\[job\]\s*/, "Job report"],

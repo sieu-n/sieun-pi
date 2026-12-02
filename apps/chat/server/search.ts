@@ -342,7 +342,7 @@ export class Search {
       parts.push(and(
         eq("source", "entry"), eq("channelCopy", false), ...range, ...entryWhere,
         ...(scope ? [eq("convs", `${scope.thread}:${scope.conversation}`)] : reach ? [] : this.engine.hiddenFilter()),
-        ...(reach ? [isIn("threads", reach.threads)] : []),
+        ...(reach ? [isIn("threads", reach.threads)] : []), ...this.engine.privateFilter(),
         ...anyOf(from.map(f => f.kind === "owner" ? and(eq("author", "owner"), ...(tests.length ? [not(isIn("keys", tests.map(t => `${t.thread}:${t.entry}`)))] : []))
           : f.kind === "agents" ? not(isIn("author", NOT_AGENTS))
           : or(and(eq("kind", "agent.message"), isIn("author", f.authors)), and(not(eq("kind", "agent.message")), not(isIn("author", NOT_AGENTS)), f.work)))),

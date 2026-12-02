@@ -46,6 +46,11 @@ export interface AgentRecord {
   modelSet?: { by: "owner"; at: Ms; model: string };
   /** The chats the agent took over, whose corrections its Area review counts as its own (`PUT /api/agents/:id/taken-over`). */
   takenOver?: TakenOver[];
+  /**
+   * The agent's tool calls and tool output stay out of every search, in all its threads (`PUT /api/agents/:id/private-tools`): vent's
+   * carry the API keys it handles. Search reads `AgentStore.privateToolThreads`, and pi-history `private-tool-threads.json`.
+   */
+  privateTools?: true;
 }
 
 /**
@@ -246,6 +251,8 @@ interface StoreLookup {
   /** `hiddenThreads` and `heldThreads`, each built on its first read. */
   hidden?: string[];
   held?: string[];
+  /** `privateToolThreads` and every thread in it, built on the first read. */
+  privateTools?: { agents: Record<AgentId, string[]>; threads: string[] };
   /** Each agent's open group rooms, in the rooms' order, built on the first `memberRooms` read. */
   members?: Map<AgentId, GroupRoom[]>;
 }
@@ -308,6 +315,7 @@ export class AgentStore {
     this.agentsDoc.save();
     this.onAgents(changed);
     this.saveTestThreads();
+    this.savePrivateToolThreads();
   }
   saveRooms(): void {
     this.version += 1;
@@ -341,6 +349,25 @@ export class AgentStore {
       if (text === this.testThreadsText) return;
       this.testThreadsText = text;
       writeJson(join(this.dir, "test-threads.json"), file);
+    }).unref();
+  }
+
+  private privateToolsText?: string;
+  private privateToolsQueued = false;
+  /**
+   * `private-tool-threads.json`, `{v: 1, agents: {<agent id>: [<thread id>, ...]}}`, which pi-history's search_history reads to leave out
+   * the tool calls and tool output of each agent with `privateTools`. Written once after a burst of saves, and only when it changed.
+   */
+  savePrivateToolThreads(): void {
+    if (this.privateToolsQueued) return;
+    this.privateToolsQueued = true;
+    setImmediate(() => {
+      this.privateToolsQueued = false;
+      const file = { v: 1, agents: this.privateToolThreads().agents };
+      const text = JSON.stringify(file);
+      if (text === this.privateToolsText) return;
+      this.privateToolsText = text;
+      writeJson(join(this.dir, "private-tool-threads.json"), file);
     }).unref();
   }
 
@@ -513,6 +540,20 @@ export class AgentStore {
       ...Object.keys(index.aliases).filter(thread => this.isTest(thread)),
       ...this.droppedThreads,
     ];
+  }
+
+  /**
+   * Each agent with `privateTools` and all its threads: its work thread, every aliased job thread and its comm threads, and in `threads`
+   * all of them, which search reads. Built once per lookup.
+   */
+  privateToolThreads(): { agents: Readonly<Record<AgentId, string[]>>; threads: readonly string[] } {
+    const index = this.lookup();
+    if (index.privateTools) return index.privateTools;
+    const agents: Record<AgentId, string[]> = {};
+    for (const record of index.agents) {
+      if (record.privateTools) agents[record.id] = [...new Set([record.workThread, ...(index.aliasedTo.get(record.id) ?? []), ...Object.values(record.comm ?? {})])];
+    }
+    return (index.privateTools = { agents, threads: Object.values(agents).flat() });
   }
 
   /** Every work thread and aliased thread of an agent that is no walk's test agent, work threads first; built once per lookup. */

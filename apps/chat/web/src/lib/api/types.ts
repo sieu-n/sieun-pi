@@ -63,6 +63,8 @@ export interface AgentSummary {
   id: AgentId;
   /** A walk's test agent, which only `GET /api/agents?test=1` lists. */
   test?: true;
+  /** Its tool calls and tool output stay out of every search (`PUT /api/agents/:id/private-tools`); absent for every other agent. */
+  privateTools?: true;
   kind: "chat" | "job";
   name: string;
   avatar: Principal["avatar"];

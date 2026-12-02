@@ -117,6 +117,7 @@ export function agentSummary(record: AgentRecord, rows: AgentRows, extra: { mode
     // His record holds only for the model he set: a model pi-host took any other way, such as a job's own call to it, reads as nobody's.
     ...(record.modelSet && extra.model && record.modelSet.model === `${extra.model.provider}/${extra.model.id}` ? { modelSet: { by: record.modelSet.by, at: record.modelSet.at } } : {}),
     status: agentStatus(rows), parent: null, thread: record.workThread, conversation: 1, archived: row?.archived ?? record.archived,
+    ...(record.privateTools ? { privateTools: true as const } : {}),
     createdAt: record.createdAt, updatedAt: Math.max(row?.updatedAt ?? record.createdAt, ...rows.jobs.map(j => j.updatedAt)),
     preview: row?.preview.split("\n").find(line => line.trim()) ?? "", rooms: extra.rooms, host: record.host, room: record.room, home: record.home,
     ...(rows.comm?.length ? { comm: rows.comm.map(c => ({ room: c.room, thread: c.thread, status: rowStatus(rows, c.row), ...(c.row?.retrying ? { retrying: c.row.retrying } : {}) })) } : {}),
@@ -300,6 +301,13 @@ export class Agents {
   takenOverSet(record: AgentRecord, chats: TakenOver[]): void {
     if (chats.length) record.takenOver = chats;
     else delete record.takenOver;
+    this.store.saveAgents([record.workThread]);
+  }
+
+  /** Keeps the agent's tool calls and tool output out of every search, or lets them back in with `on` false, which drops the field. */
+  privateToolsSet(record: AgentRecord, on: boolean): void {
+    if (on) record.privateTools = true;
+    else delete record.privateTools;
     this.store.saveAgents([record.workThread]);
   }
 
