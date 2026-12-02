@@ -385,7 +385,17 @@ export interface InputDelay {
   afterOpen?: { keys: number; p90: number };
   /** The composer keys whose text changed, plain and an input method's apart (`TextKind`); a line from before 12-02 has none. */
   textKeys?: { plain?: TextKind; ime?: TextKind };
+  /** Where Event Timing runs, the composer keys' time after their handlers split at the page's own frame (`FrameSplit`); a line from before 12-02 has none. */
+  frameSplit?: FrameSplit;
 }
+
+/**
+ * The composer keys' time from their last handler's end to the frame's presentation (web input-delay.ts `FrameSplit`), as p50 and p90:
+ * `toStart` until the rAF callback of the first frame after the handlers, `render` from it to the first task after that frame, the page's
+ * own main-thread render, and `present` from that task to the presentation, the browser's part. `loaf` counts the keys whose frame was a
+ * long animation frame in Chrome and the p90 ms of those frames' whole, render and style and layout.
+ */
+export interface FrameSplit { keys: number; toStart: Pair; render: Pair; present: Pair; loaf?: { keys: number; duration: number; render: number; style: number } }
 
 /**
  * The composer keys of one kind whose text changed in a minute (web input-delay.ts `TextKind`), with no threshold: `ms` from the keydown to
@@ -440,10 +450,11 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
   const input = (body as { input?: unknown } | null)?.input;
   if (!Array.isArray(input)) return [];
   return input.flatMap(raw => {
-    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form, opens, keySplit, cmdkSplit, ctlSplit, frameMs, afterOpen, textKeys } = (raw ?? {}) as Record<string, unknown>;
+    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form, opens, keySplit, cmdkSplit, ctlSplit, frameMs, afterOpen, textKeys, frameSplit } = (raw ?? {}) as Record<string, unknown>;
     const paints = opensOf(opens);
     const text = textKeysOf(textKeys);
-    if (text === null) return [];
+    const framed = frameSplitOf(frameSplit);
+    if (text === null || framed === null) return [];
     const split = splitOf(keySplit);
     const ctl = splitOf(ctlSplit);
     const cmdk = splitOf(cmdkSplit);
@@ -461,8 +472,28 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
       ageH: ageH as number, room, page, engine, tauri, form, ...(paints.length ? { opens: paints } : {}),
       ...(split ? { keySplit: split } : {}), ...(cmdk ? { cmdkSplit: cmdk } : {}), ...(ctl ? { ctlSplit: ctl } : {}), ...(frameMs === undefined ? {} : { frameMs: Math.round(frameMs as number) }),
       ...(soon ? { afterOpen: { keys: Math.round(soon.keys as number), p90: Math.round(soon.p90 as number) } } : {}), ...(text ? { textKeys: text } : {}),
+      ...(framed ? { frameSplit: framed } : {}),
     }];
   });
+}
+
+/** A minute's `frameSplit` with every field checked and rounded: undefined when the line has none, null when one is wrong. */
+function frameSplitOf(raw: unknown): FrameSplit | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const { keys, toStart, render, present, loaf } = raw as Record<string, unknown>;
+  const pairOf = (value: unknown): Pair | undefined => {
+    if (!Array.isArray(value) || value.length !== 2) return undefined;
+    const [low, high]: unknown[] = value;
+    return ms(low) && ms(high) ? [Math.round(low), Math.round(high)] : undefined;
+  };
+  const [start, own, browser] = [pairOf(toStart), pairOf(render), pairOf(present)];
+  if (!(ms(keys) && keys > 0 && start && own && browser)) return null;
+  const out: FrameSplit = { keys: Math.round(keys), toStart: start, render: own, present: browser };
+  if (loaf === undefined) return out;
+  const long = (loaf ?? {}) as Record<string, unknown>;
+  if (!(typeof loaf === "object" && loaf && (["keys", "duration", "render", "style"] as const).every(part => ms(long[part])) && (long.keys as number) <= keys)) return null;
+  return { ...out, loaf: { keys: Math.round(long.keys as number), duration: Math.round(long.duration as number), render: Math.round(long.render as number), style: Math.round(long.style as number) } };
 }
 
 /** A minute's `textKeys` with every field checked and rounded: undefined when the line has none, null when one is wrong. */

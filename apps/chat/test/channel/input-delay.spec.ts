@@ -15,9 +15,11 @@ const KEYS = 50;
 type Pair = [number, number];
 type Split = { keys: number; none: number; ms?: Pair; wait?: Pair; handlers?: Pair; toFrame?: Pair; types: Record<string, number> };
 type TextKind = { keys: number; ms: Pair; gap: Pair; late: number; first: number };
+type FrameSplit = { keys: number; toStart: Pair; render: Pair; present: Pair; loaf?: { keys: number; duration: number; render: number; style: number } };
 type Minute = {
   id: string; keyMs: number[]; frames: number; slowFrames: number; slowMs: number; frameMax: number; gaps: number; gapMax: number; ageH: number; room: string; page: string; engine: string;
   tauri: boolean; form: string; keySplit?: Split; cmdkSplit?: Split; ctlSplit?: Split; frameMs?: number; textKeys?: { plain?: TextKind; ime?: TextKind };
+  frameSplit?: FrameSplit;
 };
 type Post = { input: Minute[]; at: number };
 
@@ -156,6 +158,43 @@ test("in Chrome a minute splits each key's Event Timing entries for the composer
   expect(line.ctlSplit, "no other search field took a key").toBeUndefined();
   expect(line.frameMs, "the display's frame time").toBeGreaterThan(3);
   expect(line.frameMs).toBeLessThan(60);
+  await context.close();
+});
+
+/** The ms a requestAnimationFrame callback the page sets on each composer input runs, over the 50 ms of a long animation frame. */
+const RENDER_MS = 60;
+const RENDER_KEYS = 15;
+
+test("in Chrome a composer key's time after its handlers splits into the page's render and the browser's present, and names the long frame", async ({ browser, baseURL, request }) => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addInitScript(({ minute, slow }) => {
+    Object.assign(window, { __inputDelayMinuteMs: minute });
+    // Set on each input, after the keydown that set the page's own frame stamp, so it runs inside the frame the stamp measures.
+    document.addEventListener("input", () => requestAnimationFrame(() => {
+      const until = performance.now() + slow;
+      while (performance.now() < until);
+    }));
+  }, { minute: MINUTE_MS, slow: RENDER_MS });
+  const page = await context.newPage();
+  const posts = watchPosts(page);
+  await page.goto(`${baseURL}/#/c/${room}`);
+  const box = page.getByTestId("composer-input").first();
+  await box.click();
+  await page.keyboard.type("r".repeat(RENDER_KEYS), { delay: 200 });
+  await expect.poll(() => posts.length, { timeout: MINUTE_MS + 15_000 }).toBeGreaterThan(0);
+  const line = posts[0]!.input[0]!;
+  console.log(`chromium frame split: ${JSON.stringify({ keySplit: line.keySplit, frameSplit: line.frameSplit, frameMs: line.frameMs })}`);
+  const split = line.frameSplit;
+  expect(split, "the minute splits the composer keys' time after their handlers").toBeDefined();
+  expect(split!.keys).toBeGreaterThanOrEqual(RENDER_KEYS - 2);
+  for (const part of [split!.toStart, split!.render, split!.present]) expect(part[0] <= part[1] && part.every(Number.isInteger)).toBe(true);
+  expect(split!.render[0], "the slow rAF callback counts in the page's render").toBeGreaterThanOrEqual(RENDER_MS);
+  expect(split!.present[0], "and not in the browser's present").toBeLessThan(RENDER_MS);
+  expect(split!.toStart[0], "nor in the wait for the frame's start").toBeLessThan(RENDER_MS);
+  expect(split!.loaf, "a frame over 50 ms is a long animation frame").toBeDefined();
+  expect(split!.loaf!.keys).toBeGreaterThanOrEqual(RENDER_KEYS - 2);
+  expect(split!.loaf!.render).toBeGreaterThanOrEqual(RENDER_MS);
+  expect(await (await request.post("/api/timings", { data: { input: [line] } })).json(), "the server takes the line with the split").toEqual({ taken: 0, again: 1 });
   await context.close();
 });
 

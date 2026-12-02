@@ -190,6 +190,8 @@ function textText(own: readonly InputDelay[]): { text?: string } {
 function splitText(own: readonly InputDelay[]): { split?: string } {
   const last = own.filter(input => input.keySplit || input.cmdkSplit || input.ctlSplit).sort((a, b) => a.at - b.at).at(-1);
   const soon = own.flatMap(input => (input.afterOpen ? [input.afterOpen] : []));
+  const framed = own.filter(input => input.frameSplit).sort((a, b) => a.at - b.at).at(-1);
+  const split = framed?.frameSplit;
   const pairText = (name: string, pair?: [number, number]) => (pair ? `${name} ${pair[0]}/${pair[1]}` : "");
   const one = (what: string, split?: KeySplit) => (split ? `${what} ${split.keys} keys, ${split.none} with no entry of 16 ms or more, p50/p90 ms ${
     [pairText("whole", split.ms), pairText("wait", split.wait), pairText("handlers", split.handlers), pairText("to frame", split.toFrame)].filter(Boolean).join(", ")} by longest entry type ${JSON.stringify(split.types)}` : "");
@@ -197,6 +199,9 @@ function splitText(own: readonly InputDelay[]): { split?: string } {
     ...(last ? [`his last minute with Event Timing parts, ${new Date(last.at).toISOString()} on a page ${last.ageH} h old: ${
       [one("the composer", last.keySplit), one("the ⌘K box", last.cmdkSplit), one("the search field control", last.ctlSplit)].filter(Boolean).join("; ")}${last.frameMs === undefined ? "" : `; frame time ${last.frameMs} ms`}`] : []),
     ...(soon.length ? [`${soon.reduce((sum, one) => sum + one.keys, 0)} of his keys came within 1 s after an open, their minutes' p90 up to ${Math.max(...soon.map(one => one.p90))} ms`] : []),
+    ...(framed && split ? [`his last composer minute split after our handlers, ${new Date(framed.at).toISOString()} ${framed.engine}${framed.tauri ? " in the Mac app" : ""}, ${split.keys} keys, p50/p90 ms: to the frame's start ${
+      split.toStart[0]}/${split.toStart[1]}, our render ${split.render[0]}/${split.render[1]}, the browser's present ${split.present[0]}/${split.present[1]}${split.loaf ? `, ${split.loaf.keys} keys in a long animation frame, p90 ms whole ${
+      split.loaf.duration}, render ${split.loaf.render}, style and layout ${split.loaf.style}` : ""}`] : []),
   ];
   return sentences.length ? { split: sentences.join("; ") } : {};
 }

@@ -9,7 +9,9 @@
  * of 16 ms or more, takes the entry's duration, which ends at the frame's presentation; the rest keep the frame measure (`form: "raf"`).
  * Where Event Timing runs, each key also splits its entries into the wait before our handlers, our handlers and the rest until the frame's
  * presentation (`KeySplit`), and keys typed in the ⌘K box and in other search or filter fields get the same split apart from the
- * composer's, as controls on the same page. A minute also stamps about 20 frames to read the display's frame time. On 12-02 his Chrome posted a key p90 of
+ * composer's, as controls on the same page. Each composer key with an entry also splits that rest (`FrameSplit`) at the first frame
+ * the page stamped after its handlers: the wait for that frame, the page's own render work until the task after the frame, and the
+ * browser's present after it; in Chrome a long animation frame of 50 ms or more names the key's frame. A minute also stamps about 20 frames to read the display's frame time. On 12-02 his Chrome posted a key p90 of
  * 56 ms in a page 4 minutes old, every value a multiple of 8 ms, and nothing said which part of a key it was.
  * Each composer key whose text changed also counts, with no threshold, from its keydown to the frame after its text changed (`TextKind`),
  * apart for an input method's text, since in his Mac app on 12-02 a Korean key's input entry joined the key before it and read about the
@@ -130,7 +132,21 @@ export type InputMinute = {
    * that kind out.
    */
   textKeys?: { plain?: TextKind; ime?: TextKind };
+  /** Where Event Timing runs, the composer keys' `toFrame` split at the page's own frame (`FrameSplit`); a minute with no such key has no field. */
+  frameSplit?: FrameSplit;
 };
+
+/**
+ * The composer keys whose Event Timing entries and a frame the page stamped after their handlers both came, each key's time from its
+ * last handler's end to the frame's presentation in three parts, as p50 and p90: `toStart` until the requestAnimationFrame callback of the
+ * first frame that started after the handlers, `render` from that callback to the first task after the frame (a user-blocking
+ * `scheduler.postTask` where the engine has one, else a MessageChannel post), which is our style, layout, paint and the other rAF
+ * callbacks on the main thread, and `present` from that task to the entry's presentation end, the browser's raster, composite and
+ * display. An entry's duration is rounded to 8 ms, so `present` is too, and a page's rAF callback set before ours counts in `toStart`.
+ * On 12-02 his Chrome's `toFrame` read 40/53 ms and nothing said whose part it was. `loaf` counts the keys whose frame was a long
+ * animation frame (Chrome, 50 ms or more) and the p90 of those frames' whole, render and style-and-layout ms.
+ */
+export type FrameSplit = { keys: number; toStart: Pair; render: Pair; present: Pair; loaf?: { keys: number; duration: number; render: number; style: number } };
 
 /**
  * The composer keys of one kind whose text changed in a minute, with no Event Timing threshold. `ms` runs from the keydown's timeStamp to
@@ -163,6 +179,10 @@ type Key = { field: Field; stamp: number; index?: number; entries: Seen[]; after
  * belongs to once known, the time of the next frame's requestAnimationFrame callback, and whether it came before its key's keydown.
  */
 type Change = { field: Field; stamp: number; before?: number; ime: boolean; key?: Key; frameAt?: number; first?: true };
+/** A frame the page stamped after a composer key or text change: its rAF callback's time and the time of the first task after it. */
+type Stamp = { raf: number; after: number };
+/** A long animation frame's start, end, render start and style-and-layout start, as `PerformanceLongAnimationFrameTiming` gives them. */
+type Loaf = { start: number; end: number; renderStart: number; styleStart: number };
 /** An Event Timing entry with the interactionId the spec gives it, which TypeScript's DOM types still leave out. */
 type EventEntry = PerformanceEventTiming & { interactionId?: number };
 
@@ -182,6 +202,9 @@ type Minute = {
   beforeStamp: Partial<Record<Field, number>>;
   /** The beforeinput and input entries by their startTime, which the event's timeStamp repeats, joined to their keys when the minute closes. */
   textEntries: Map<number, Seen[]>;
+  /** The frames stamped after composer keys and text changes, and the long animation frames, in the order they came. */
+  stamps: Stamp[];
+  loafs: Loaf[];
   frameMs?: number;
   frames: number;
   slowFrames: number;
@@ -194,7 +217,7 @@ type Minute = {
   opens: OpenPaint[];
 };
 
-const freshMinute = (): Minute => ({ keyMs: [], byStamp: new Map(), byInteraction: new Map(), keys: [], last: {}, changes: [], held: {}, beforeStamp: {}, textEntries: new Map(), frames: 0, slowFrames: 0, slowMs: 0, frameMax: 0, gaps: 0, gapMax: 0, rooms: new Map(), page: "visible", opens: [] });
+const freshMinute = (): Minute => ({ keyMs: [], byStamp: new Map(), byInteraction: new Map(), keys: [], last: {}, changes: [], held: {}, beforeStamp: {}, textEntries: new Map(), stamps: [], loafs: [], frames: 0, slowFrames: 0, slowMs: 0, frameMax: 0, gaps: 0, gapMax: 0, rooms: new Map(), page: "visible", opens: [] });
 
 /**
  * The engine from a feature only it has, since a user agent string can name another: Chromium alone takes `-webkit-app-region`, and WebKit
@@ -284,6 +307,30 @@ function splitOf(keys: Key[]): KeySplit | undefined {
   for (const one of timed) types[one.type] = (types[one.type] ?? 0) + 1;
   const parts = { ms: pair(timed.map(e => e.ms)), wait: pair(timed.map(e => e.wait)), handlers: pair(timed.map(e => e.handlers)), toFrame: pair(timed.map(e => e.toFrame)) };
   return { keys: keys.length, none: keys.length - timed.length, ...(timed.length ? parts : {}), types };
+}
+
+/** The p90 of some ms in whole ms. */
+const p90 = (values: number[]): number => pair(values)![1];
+
+/** The composer keys' `toFrame` split at the first frame stamped after each key's handlers (`FrameSplit`); none when no key has both. */
+function frameSplitOf(done: Minute): Pick<InputMinute, "frameSplit"> {
+  const rows: { toStart: number; render: number; present: number; loaf?: Loaf }[] = [];
+  for (const key of done.keys) {
+    if (key.field !== "composer" || !key.entries.length) continue;
+    const handled = Math.max(...key.entries.map(seen => seen.processingEnd));
+    const end = Math.max(...key.entries.map(seen => seen.start + seen.duration));
+    const frame = done.stamps.find(stamp => stamp.raf >= handled);
+    if (!frame || frame.raf >= end) continue;
+    const loaf = done.loafs.find(one => one.start <= frame.raf && frame.raf <= one.end);
+    rows.push({ toStart: frame.raf - handled, render: frame.after - frame.raf, present: Math.max(0, end - frame.after), ...(loaf ? { loaf } : {}) });
+  }
+  if (!rows.length) return {};
+  const long = rows.flatMap(row => (row.loaf ? [row.loaf] : []));
+  const loaf = long.length ? { loaf: {
+    keys: long.length, duration: p90(long.map(one => one.end - one.start)), render: p90(long.map(one => (one.renderStart ? one.end - one.renderStart : 0))),
+    style: p90(long.map(one => (one.styleStart ? one.end - one.styleStart : 0))),
+  } } : {};
+  return { frameSplit: { keys: rows.length, toStart: pair(rows.map(row => row.toStart))!, render: pair(rows.map(row => row.render))!, present: pair(rows.map(row => row.present))!, ...loaf } };
 }
 
 const busiestRoom = (minute: Minute): RoomKind => [...minute.rooms].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "other";
@@ -381,6 +428,7 @@ export function watchInputDelay(): void {
         gaps: done.gaps, gapMax: done.gapMax, ageH: Math.round(performance.now() / 36_000) / 100, room: busiestRoom(done), page: done.page, engine, tauri,
         form: eventTiming ? "event" : "raf", ...(done.opens.length ? { opens: done.opens } : {}),
         ...(eventTiming ? splits(done) : {}), ...(done.frameMs === undefined ? {} : { frameMs: done.frameMs }), ...afterOpenOf(done), ...textKeysOf(done),
+        ...(eventTiming ? frameSplitOf(done) : {}),
       });
     }
     if (leaving) post(true);
@@ -436,6 +484,29 @@ export function watchInputDelay(): void {
     }
   };
 
+  // A composer key or text change stamps the next frame's rAF callback and the first task after that frame, which `frameSplitOf` joins
+  // to each key's handlers. Chromium runs a timer the page set in the frame before a MessageChannel task (see `watchOpens`), so the task
+  // is a user-blocking `scheduler.postTask` where the engine has one.
+  const scheduler = (globalThis as { scheduler?: { postTask?: (task: () => void, options: { priority: "user-blocking" }) => Promise<void> } }).scheduler;
+  const afterFrame = new MessageChannel();
+  const afterQueue: (() => void)[] = [];
+  afterFrame.port1.onmessage = () => afterQueue.shift()?.();
+  let stamping = false;
+  const stampFrame = (current: Minute) => {
+    if (stamping) return;
+    stamping = true;
+    requestAnimationFrame(() => {
+      stamping = false;
+      const raf = performance.now();
+      const done = () => void current.stamps.push({ raf, after: performance.now() });
+      if (scheduler?.postTask) void scheduler.postTask(done, { priority: "user-blocking" });
+      else {
+        afterQueue.push(done);
+        afterFrame.port2.postMessage(0);
+      }
+    });
+  };
+
   let framing: Change[] = [];
   const textFrame = (at: number) => {
     for (const change of framing) change.frameAt = at;
@@ -461,6 +532,7 @@ export function watchInputDelay(): void {
     else change.key = current.last[field];
     if (!framing.length) requestAnimationFrame(textFrame);
     framing.push(change);
+    if (eventTiming && field === "composer") stampFrame(current);
   }, { capture: true, passive: true });
 
   document.addEventListener("keydown", (event) => {
@@ -486,6 +558,7 @@ export function watchInputDelay(): void {
     current.byStamp.set(event.timeStamp, key);
     if (!waiting.length) requestAnimationFrame(frame);
     waiting.push({ minute: current, index, at: event.timeStamp });
+    if (eventTiming) stampFrame(current);
   }, { capture: true, passive: true });
 
   // A key's keydown entry, and in Chromium its keypress's, carry the keydown's timeStamp; another engine may tie a keypress by the keydown's
@@ -517,6 +590,16 @@ export function watchInputDelay(): void {
         if (key) keep(key, seenOf(entry));
       }
     }).observe({ type: "event", durationThreshold: 16 } as PerformanceObserverInit);
+  }
+
+  if (eventTiming && (PerformanceObserver.supportedEntryTypes ?? []).includes("long-animation-frame")) {
+    new PerformanceObserver((list) => {
+      const current = minute;
+      if (!current) return;
+      for (const entry of list.getEntries() as (PerformanceEntry & { renderStart: number; styleAndLayoutStart: number })[]) {
+        current.loafs.push({ start: entry.startTime, end: entry.startTime + entry.duration, renderStart: entry.renderStart, styleStart: entry.styleAndLayoutStart });
+      }
+    }).observe({ type: "long-animation-frame" });
   }
 
   let scrolling = false;
