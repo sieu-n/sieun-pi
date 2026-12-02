@@ -4,7 +4,7 @@
  * Either side closing ends both, so the chat server redials and sets up its watches again.
  */
 import type { WebSocket } from "ws";
-import { boxInfo, checkTags, fileGet, filePut, instructions, memoryOp, runCheck } from "./ops.ts";
+import { boxInfo, checkTags, fileGet, filePut, folderRemove, instructions, memoryOp, runCheck } from "./ops.ts";
 import { PiHostSocket, type Answer, type PiHostLine } from "./pi-host-socket.ts";
 import { AGENT_RELAY_PROTOCOL, DURABLE_OPS, parseFrame, type BoxInfo, type ChatHttpArgs, type FeedRow, type RelayFrame, type ServerFrame } from "./protocol.ts";
 
@@ -170,6 +170,8 @@ export class AgentLink {
         return { ok: true, data: await fileGet(args, this.options.agentsDir) };
       case "file_put":
         return { ok: true, data: await filePut(args, this.options.agentsDir) };
+      case "folder_remove":
+        return { ok: true, data: await folderRemove(args, this.options.agentsDir) };
       case "memory":
         return { ok: true, data: await memoryOp(args, this.options.agentsDir) };
       case "instructions":

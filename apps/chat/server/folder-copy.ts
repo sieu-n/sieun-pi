@@ -120,6 +120,8 @@ export interface CopyDeps {
   /** The agents that may need a copy, and the boxes other than its own that run a thread of an agent. */
   agents(): AgentRecord[];
   boxes(agent: AgentRecord): string[];
+  /** Each archived test agent with the boxes other than this one that may hold its folder or a copy of it (`Agents.spentTests`). */
+  spentTests(): { agent: AgentRecord; boxes: string[] }[];
   log(line: string): void;
 }
 
@@ -159,6 +161,33 @@ export class FolderCopies {
       for (const box of this.deps.boxes(agent)) {
         if (onBox !== undefined && onBox !== box && onBox !== agent.host) continue;
         if (!this.rounds.has(`${agent.id}@${box}`)) await this.sync(agent, box);
+      }
+    }
+    await this.dropSpent(onBox);
+  }
+
+  /**
+   * Removes each archived test agent's folder on the other boxes that are up, as `Agents.dropTestFolder` does on this one: until p521
+   * (12-02) a test agent made on the Mac kept its folder there after its archive. A box that is away keeps its folders until a round
+   * that reaches it, which the link coming up starts. Each round asks again, since a turn that ends after the archive writes the folder again.
+   */
+  private async dropSpent(onBox?: string): Promise<void> {
+    for (const { agent, boxes } of this.deps.spentTests()) {
+      // Destructive on shared state: only an archived test agent's own folder, one level under the box's agents dir.
+      if (!agent.test || !agent.archived || !agent.slug) continue;
+      for (const box of boxes) {
+        const agentsDir = this.deps.agentsDir(box);
+        if ((onBox !== undefined && onBox !== box) || !agentsDir || !this.deps.up(box)) continue;
+        const dir = join(agentsDir, agent.slug);
+        if (dirname(dir) !== agentsDir) continue;
+        const key = `drop ${agent.id}@${box}`;
+        try {
+          if (await this.deps.files(box).removeFolder(dir)) this.deps.log(`removed archived test agent ${agent.id}'s folder ${dir} on ${box}`);
+          if (this.failing.delete(key)) this.deps.log(`removing archived test agent folders on ${box} works again`);
+        } catch (error) {
+          if (!this.failing.has(key)) this.deps.log(`could not remove archived test agent ${agent.id}'s folder ${dir} on ${box}, each round tries again: ${error instanceof Error ? error.message : String(error)}`);
+          this.failing.add(key);
+        }
       }
     }
   }

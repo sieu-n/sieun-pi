@@ -305,6 +305,7 @@ export class App {
       up: box => box === config.box || routing?.link(box).state === "up",
       agents: () => (routing ? this.agents.list() : []),
       boxes: record => this.copyBoxes(record),
+      spentTests: () => (routing ? this.agents.spentTests().map(agent => ({ agent, boxes: [agent.host, ...this.copyBoxes(agent)].filter(box => box !== config.box) })).filter(spent => spent.boxes.length) : []),
       log,
     });
     this.folders = new AgentFolders(record => {
@@ -1924,7 +1925,10 @@ export class App {
       if (!found) throw new Error(`No relay for box ${box}, so its agent folders cannot be read here.`);
       return found;
     };
-    return { get: async path => relay().fileGet(path), put: async (path, text) => relay().filePut(path, text), memory: async (dir, request) => relay().memory(dir, request) };
+    return {
+      get: async path => relay().fileGet(path), put: async (path, text) => relay().filePut(path, text), memory: async (dir, request) => relay().memory(dir, request),
+      removeFolder: async path => relay().folderRemove(path),
+    };
   }
 
   /** The boxes a new agent can run on, with their link state and project folders. */

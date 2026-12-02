@@ -64,7 +64,7 @@ test("a brief rewritten on both boxes since the agreed one: the later file goes 
     put(metal, "The brief of 11-27.\n", "2026-11-26T21:58:17Z");
     const copies = new FolderCopies({
       agentsDir: box => (box === "metal" ? join(root, "metal") : undefined), homeAgentsDir: () => join(root, "mac"), files: () => disk, up: () => true,
-      agents: () => [agent], boxes: () => ["metal"], log: () => {},
+      agents: () => [agent], boxes: () => ["metal"], spentTests: () => [], log: () => {},
     });
     assert.deepEqual((await copies.sync(agent, "metal")).conflicts, []);
     put(mac, "The designer brief of 20:12 KST.\n", "2026-11-30T11:12:00Z");
@@ -123,6 +123,11 @@ describe("a round between two folders on disk", () => {
         calls.push({ box: name, op: request.action, what: request.action === "put" ? request.entries.map(e => e.id).join(",") : request.action === "delete" ? request.ids.join(",") : dir });
         return disk.memory(dir, request);
       },
+      removeFolder: async path => {
+        gate();
+        calls.push({ box: name, op: "removeFolder", what: path });
+        return disk.removeFolder(path);
+      },
     };
   };
 
@@ -139,7 +144,7 @@ describe("a round between two folders on disk", () => {
     const files = { mac: box("mac"), metal: box("metal") };
     copies = new FolderCopies({
       agentsDir: name => (name === "metal" ? copyAgents : undefined), homeAgentsDir: () => homeAgents, files: name => files[name as "mac" | "metal"],
-      up: name => name !== "mac" || macUp, agents: () => [agent], boxes: () => ["metal"], log: line => logs.push(line),
+      up: name => name !== "mac" || macUp, agents: () => [agent], boxes: () => ["metal"], spentTests: () => [], log: line => logs.push(line),
     });
   });
   after(() => {

@@ -100,6 +100,19 @@ export async function filePut(args: Record<string, unknown>, agentsDir: string):
 }
 
 /**
+ * Removes a whole agent folder, a direct child of agentsDir, with what is in it; answers whether it was there. The chat server asks it only for
+ * an archived test agent's folder (folder-copy.ts `dropSpent`), since archiving a test agent on this box left its folder here (p521, 12-02).
+ */
+export async function folderRemove(args: Record<string, unknown>, agentsDir: string): Promise<{ removed: boolean }> {
+  const path = await underAgents(args.path, agentsDir);
+  // Destructive on shared state: only one agent's own folder, never agentsDir itself or a path deeper or outside it.
+  if (dirname(path) !== await realpath(agentsDir).catch(() => agentsDir)) throw new Error(`folder_remove takes one agent folder directly under ${agentsDir}`);
+  const there = existsSync(path);
+  await rm(path, { recursive: true, force: true });
+  return { removed: there };
+}
+
+/**
  * One request on an agent's memory store (`memory.sqlite` in `dir`, an agent's `harness` folder), which the chat server's Agents tab sends
  * because a store of tens of thousands of entries is read by page and search, not as one file (pi-harness `memory-store.ts`).
  */

@@ -22,6 +22,8 @@ export class FakeRelay {
   readonly memories = new Map<string, Map<string, { id: string; updated_at: string }>>();
   /** While true the relay answers the `memory` op as one older than it does, as the Mac's release-8ceff51 did on 11-26. */
   noMemoryOp = false;
+  /** While true the relay answers `folder_remove` as one from before p521 does. */
+  noFolderRemove = false;
   readonly info: BoxInfo;
   /** While true every link is closed as soon as it opens, as when the box is offline. */
   down = false;
@@ -158,6 +160,16 @@ export class FakeRelay {
         if (rest.delete) this.files.delete(rest.path as string);
         else this.files.set(rest.path as string, rest.text as string);
         return {};
+      }
+      case "folder_remove": {
+        if (this.noFolderRemove) throw new Error("unknown op folder_remove");
+        // prime-relay ops.ts folderRemove: one agent folder with every file and memory store in it.
+        const dir = `${rest.path as string}/`;
+        const inside = (path: string) => path.startsWith(dir);
+        const there = [...this.files.keys(), ...this.memories.keys()].some(inside);
+        for (const path of [...this.files.keys()].filter(inside)) this.files.delete(path);
+        for (const path of [...this.memories.keys()].filter(inside)) this.memories.delete(path);
+        return { removed: there };
       }
       case "memory": {
         if (this.noMemoryOp) throw new Error("unknown op memory");

@@ -687,6 +687,10 @@ export class RelayHost implements Host {
   async filePut(path: string, text: string | null): Promise<void> {
     await this.call("file_put", text === null ? { path, delete: true } : { path, text });
   }
+  /** Removes one agent folder on the box with what is in it (prime-relay `folder_remove` op); answers whether it was there. */
+  async folderRemove(path: string): Promise<boolean> {
+    return ((await this.call("folder_remove", { path })) as { removed: boolean }).removed;
+  }
   /** A request on an agent's memory store on the box (prime-relay `memory` op). */
   async memory(dir: string, request: MemoryRequest): Promise<MemoryAnswer> {
     return (await this.call("memory", { dir, request })) as MemoryAnswer;

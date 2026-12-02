@@ -305,6 +305,8 @@ export interface BoxFiles {
   put(path: string, text: string | null): Promise<void>;
   /** A request on the memory store in an agent's harness folder there (prime-relay `memory` op). */
   memory(dir: string, request: MemoryRequest): Promise<MemoryAnswer>;
+  /** Removes one agent folder there with what is in it, and answers whether it was there (prime-relay `folder_remove` op). */
+  removeFolder(path: string): Promise<boolean>;
 }
 
 /** A memory entry as Prime's writer makes it, with the owner or an agent as its source. */
@@ -503,6 +505,11 @@ export function diskFiles(): BoxFiles {
     memory: async (dir, request) => {
       await migrateMemory(dir);
       return memoryRequest(dir, request);
+    },
+    removeFolder: async path => {
+      const there = existsSync(path);
+      rmSync(path, { recursive: true, force: true });
+      return there;
     },
   };
 }

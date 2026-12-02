@@ -185,7 +185,8 @@ export class Agents {
     const kept = store.dir ? state.cache<{ v?: number; refs?: Record<string, CachedRef> }>(REFS_CACHE, {}) : {};
     this.refs = new Map(kept.v === 2 && kept.refs ? Object.entries(kept.refs) : []);
     for (const record of store.agents.agents) {
-      if (record.test && record.archived && record.slug && existsSync(join(config.agentsDir, record.slug))) this.archivedTests.add(record);
+      // A test agent of another box is kept too, since only a round that reaches that box can tell whether its folder is still there.
+      if (record.test && record.archived && record.slug && (record.host !== config.box || existsSync(join(config.agentsDir, record.slug)))) this.archivedTests.add(record);
     }
   }
 
@@ -605,7 +606,12 @@ export class Agents {
     this.keepRefs();
   }
 
-  /** Removes a test agent's folder under this box's agents dir, where the wiki mount reads it. */
+  /** The archived test agents whose folders are removed again, here on each thread list read and on other boxes in each folder copy round. */
+  spentTests(): AgentRecord[] {
+    return [...this.archivedTests];
+  }
+
+  /** Removes a test agent's folder under this box's agents dir, where the wiki mount reads it; folder-copy.ts `dropSpent` does it on other boxes. */
 
   private dropTestFolder(record: AgentRecord): void {
     const dir = join(this.config.agentsDir, record.slug);
