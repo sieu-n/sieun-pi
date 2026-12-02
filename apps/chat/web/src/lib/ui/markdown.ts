@@ -217,11 +217,36 @@ function artifactLink(target: string, inner: string, extraClass = ""): string {
   const kind = target.split(":")[0]!;
   const href = kind === "wiki" ? ` href="${escapeHtml(wikiUrl(target.slice(5)))}" target="_blank" rel="noopener noreferrer"` : ' href="#" role="link"';
   const title = kind === "file" ? `${target.slice(5)} (click to copy the path)` : target;
-  return `<a class="artifact-link ${kind}-link${extraClass}" data-target="${escapeHtml(target)}" title="${escapeHtml(title)}"${href}>${linkIcon(target)}<span class="link-text">${inner}</span></a>`;
+  return `<a class="artifact-link ${kind}-link${extraClass}" data-target="${escapeHtml(target)}" title="${escapeHtml(title)}"${href}>${pillText(linkIcon(target), inner)}</a>`;
+}
+
+/**
+ * A pill's icon and label. A pill wraps as text does, so the icon and the label's first word, a path's first folder, sit in one box that
+ * never wraps (prose.css `.link-head`), and the icon never ends a line alone (p535).
+ */
+function pillText(icon: string, label: string): string {
+  const head = /^\/?[^<\s/]*\/?/.exec(label)?.[0] ?? "";
+  return `<span class="link-text"><span class="link-head">${icon}${head}</span>${label.slice(head.length)}</span>`;
 }
 
 /** A file path as a pill that copies it; the text keeps the `:line`. */
-const pathPill = (path: string): string => artifactLink(`file:${path}`, slashBreaks(escapeHtml(path)), " path-pill");
+const pathPill = (path: string): string => artifactLink(`file:${path}`, pathParts(escapeHtml(path)), " path-pill");
+
+/**
+ * The longest folder name kept on one line: 28 characters of the 12 px mono font are about 200 px, less than a bullet's width in a 360 px
+ * phone's thread pane, so a kept folder never pushes the post wider than the screen.
+ */
+const KEPT_PART = 28;
+
+/**
+ * A path with a break chance after each slash, and each folder after the first (which the pill's head holds) in a box that keeps it on one
+ * line, so a pill wraps at a slash, not at a hyphen inside a name. A longer name than KEPT_PART may still wrap inside.
+ */
+const pathParts = (html: string): string =>
+  html
+    .split(/(?<=\/)/)
+    .map((part, i) => (i && part.length <= KEPT_PART ? `<span class="path-part">${part}</span>` : part))
+    .join("<wbr>");
 
 /** A break chance after each slash, so a path in a narrow table cell wraps at a folder instead of inside a name. */
 const slashBreaks = (html: string): string => html.replaceAll("/", "/<wbr>");
@@ -316,7 +341,7 @@ function appLink(href: string, text: string, bare: boolean): string | null {
   if (!(here || url.port === "5184") || !url.hash.startsWith("#/") || url.pathname.startsWith("/wiki")) return null;
   const conversation = /^#\/c\/([^/?#]+)/.exec(url.hash)?.[1];
   const label = bare ? escapeHtml(conversation ? conversationName(decodeURIComponent(conversation)) : url.hash.slice(2)) : text;
-  return `<a class="artifact-link app-link" href="${escapeHtml(url.hash)}" title="${escapeHtml(href)}">${linkIcon("thread:")}<span class="link-text">${label}</span></a>`;
+  return `<a class="artifact-link app-link" href="${escapeHtml(url.hash)}" title="${escapeHtml(href)}">${pillText(linkIcon("thread:"), label)}</a>`;
 }
 
 /** `#vent-dev` for a channel and the agent's name for its DM, when the context's mentions name it; else the id. */

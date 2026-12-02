@@ -108,12 +108,12 @@ test("each table column gets a wrap floor from its longest cell, and a short fir
 
 test("a path in a code span breaks after each slash, so a table cell wraps it at a folder", () => {
   assert.match(renderMarkdown("Run `workflows/frontend-implementation` now."), /<code>workflows\/<wbr>frontend-implementation<\/code>/);
-  assert.match(renderMarkdown("See `apps/chat/server/http.ts:42`."), /<span class="link-text">apps\/<wbr>chat\/<wbr>server\/<wbr>http\.ts:42<\/span>/);
+  assert.match(renderMarkdown("See `apps/chat/server/http.ts:42`."), /<span class="link-text"><span class="link-head"><svg[^>]*>.*?<\/svg>apps\/<\/span><wbr><span class="path-part">chat\/<\/span><wbr><span class="path-part">server\/<\/span><wbr><span class="path-part">http\.ts:42<\/span><\/span>/);
 });
 
 test("file paths in code spans and in text become pills that copy, and other code spans stay code", () => {
   const html = renderMarkdown("See `apps/chat/server/http.ts:42`, `markdown.ts:10` and web/src/lib/ui/prose.css, but not `npm test` or `a/b`.");
-  assert.match(html, /<a class="artifact-link file-link path-pill" data-target="file:apps\/chat\/server\/http\.ts:42"[^>]*><svg[^>]*>.*?<\/svg><span class="link-text">apps\/<wbr>chat\/<wbr>server\/<wbr>http\.ts:42<\/span><\/a>/);
+  assert.match(html, /<a class="artifact-link file-link path-pill" data-target="file:apps\/chat\/server\/http\.ts:42"[^>]*><span class="link-text"><span class="link-head"><svg[^>]*>.*?<\/svg>apps\/<\/span><wbr><span class="path-part">chat\/<\/span><wbr><span class="path-part">server\/<\/span><wbr><span class="path-part">http\.ts:42<\/span><\/span><\/a>/);
   assert.ok(html.includes('data-target="file:markdown.ts:10"'));
   assert.ok(html.includes('data-target="file:web/src/lib/ui/prose.css"'), "a bare path in text, without the trailing comma");
   assert.ok(html.includes("<code>npm test</code>"));
@@ -124,7 +124,7 @@ test("file paths in code spans and in text become pills that copy, and other cod
 test("thread, job and wiki links are pills, and board ids the board knows are chips", () => {
   const html = renderMarkdown("Read thread:0f1e0000-0000-4000-8000-000000000001:14, job:check-ci, [the job](job:Read the logs), wiki:sessions/a.md and p2, not p9.", { board });
   assert.ok(html.includes('data-target="thread:0f1e0000-0000-4000-8000-000000000001:14"'));
-  assert.ok(html.includes('<span class="link-text">thread 0f1e0000:14</span>'));
+  assert.match(html, /<span class="link-text"><span class="link-head"><svg[^>]*>.*?<\/svg>thread<\/span> 0f1e0000:14<\/span>/);
   assert.ok(html.includes('data-target="job:check-ci"'));
   assert.ok(html.includes('data-target="job:Read the logs"'));
   assert.ok(html.includes('class="artifact-link wiki-link" data-target="wiki:sessions/a.md"'));
@@ -217,8 +217,8 @@ test("loopback links keep their port and draw a server icon, not a favicon, and 
   assert.doesNotMatch(html, /favicon/);
   const mentions = new Map([["vent-dev", { id: "ch_181e61a3", kind: "channel" as const }], ["vent", { id: "ag_vent", kind: "agent" as const }]]);
   const app = renderMarkdown("https://h.ts.net:5184/#/c/ch_181e61a3 and https://h.ts.net:5184/#/c/dm_vent", { mentions });
-  assert.match(app, /<a class="artifact-link app-link" href="#\/c\/ch_181e61a3"[^>]*>.*<span class="link-text">#vent-dev<\/span>/);
-  assert.match(app, /href="#\/c\/dm_vent"[^>]*>.*?<span class="link-text">vent<\/span>/);
+  assert.match(app, /<a class="artifact-link app-link" href="#\/c\/ch_181e61a3"[^>]*>.*<span class="link-text"><span class="link-head"><svg[^>]*>.*?<\/svg>#vent-dev<\/span><\/span>/);
+  assert.match(app, /href="#\/c\/dm_vent"[^>]*>.*?<span class="link-text"><span class="link-head"><svg[^>]*>.*?<\/svg>vent<\/span><\/span>/);
   assert.doesNotMatch(app, /target="_blank"/);
 });
 

@@ -109,27 +109,30 @@
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;
 }
-/* Internal links (job:, thread:, wiki:, file paths) are pills; the scheme picks the icon in markdown.ts. */
+/*
+ * Internal links (job:, thread:, wiki:, file paths) are pills; the scheme picks the icon in markdown.ts. A pill is an inline box, so a long
+ * one wraps inside its sentence, a path at its slashes (markdown.ts `pathParts`), and the comma after it stays on its last line (p535).
+ */
 .prose .artifact-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  max-width: 100%;
-  padding: 0 6px 0 4px;
+  padding: 2px 6px 2px 4px;
   border-radius: 6px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
   background: color-mix(in srgb, currentColor 9%, transparent);
   font-weight: 500;
   line-height: 20px;
+  overflow-wrap: break-word;
   text-decoration: none;
-  vertical-align: bottom;
 }
 .prose .artifact-link:hover {
   background: color-mix(in srgb, currentColor 16%, transparent);
 }
-.prose .artifact-link .link-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.prose .artifact-link .link-icon {
+  margin-right: 3px;
+}
+/* The icon with the first word, and each folder of a path, stay on one line (markdown.ts `pillText`, `pathParts`). */
+.prose .artifact-link .link-head,
+.prose .artifact-link .path-part {
   white-space: nowrap;
 }
 .prose .artifact-link.path-pill {
@@ -138,7 +141,6 @@
   cursor: copy;
 }
 .prose .link-icon {
-  flex: none;
   display: inline;
   vertical-align: -2px;
   opacity: 0.8;
@@ -494,15 +496,6 @@
 }
 .prose table.sticky-first th:first-child {
   background: var(--surface-inset);
-}
-/* A path or code in a cell wraps at its slashes (markdown.ts `slashBreaks`) instead of widening its column. */
-.prose td .artifact-link {
-  display: inline;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-}
-.prose td .artifact-link .link-text {
-  white-space: normal;
 }
 .prose .table-open {
   position: absolute;

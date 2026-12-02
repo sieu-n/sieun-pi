@@ -114,7 +114,7 @@ test("a change of the mention targets renders again only the posts with an @ or 
   const draw = (targets: MarkdownContext["mentions"]): string[] => posts.map((text) => renderMarkdown(text, { plain: true, mentions: targets }));
   const first = draw(mentions());
   assert.match(first[0]!, /class="inline-chip mention" data-mention-kind="agent" data-mention-id="ag_vent"/);
-  assert.match(first[2]!, /<span class="link-text">#sw-factory-build<\/span>/);
+  assert.match(first[2]!, /<span class="link-head"><svg[^>]*>.*?<\/svg>#sw-factory-build<\/span>/);
   assert.equal(rendersOf(() => assert.deepEqual(draw(mentions()), first)), 0, "equal targets in a new map rendered posts again");
   const renamed = mentions();
   renamed.delete("vent");
@@ -123,7 +123,7 @@ test("a change of the mention targets renders again only the posts with an @ or 
   let after: string[] = [];
   assert.equal(rendersOf(() => (after = draw(renamed))), 2);
   assert.equal(after[0], "<p>@vent look at this.</p>\n");
-  assert.match(after[2]!, /<span class="link-text">#build<\/span>/);
+  assert.match(after[2]!, /<span class="link-head"><svg[^>]*>.*?<\/svg>#build<\/span>/);
   assert.equal(after[1], first[1]);
   assert.equal(draw(null)[0], "<p>@vent look at this.</p>\n");
 });
