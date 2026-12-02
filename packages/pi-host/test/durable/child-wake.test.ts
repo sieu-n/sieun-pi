@@ -4,6 +4,8 @@
  * 1. A child that replies from its wake run reaches the parent with its reply and no `[child-exited ...]`.
  * 2. A child that stays silent is reported once, after its wake run, with that run's last text.
  * 3. A wake read that fails while the chat restarts keeps holding the child, as on 11-20 when a :5184 release let 'skills viewer' go.
+ * 4. A wake that goes out while the child's wakes are read holds the child until that wake's run ends. The tests send a wake as apps/chat
+ *    does, message first and only then off the list; until 12-02 they took it off the list first, and 2 of 10 runs failed under load.
  * On 11-19 two jobs of a d2 duty session set wakes, ended their turns and sat until the duty session messaged them.
  */
 import { strict as assert } from "node:assert";
@@ -39,6 +41,8 @@ const armed: typeof wakes = [];
 let down = false;
 /** The wake reads the fake chat answered, by conversation. */
 const reads = new Map<number, number>();
+/** Runs inside the next wake read of this conversation before the chat answers it, as the chat's wake ticker can send a wake mid-read. */
+let midRead: { conversation: number; run: () => Promise<void> } | undefined;
 let chat: Server;
 let rlm: DurableRlm;
 before(async () => {
@@ -48,7 +52,7 @@ before(async () => {
     const thread = decodeURIComponent(url.pathname.split("/")[3] ?? "");
     let body = "";
     request.on("data", chunk => (body += chunk));
-    request.on("end", () => {
+    request.on("end", async () => {
       // Only a POST to the wakes route sets a wake. Since d682c45b6 a spawn also posts to post-images for the brief's images, and
       // this chat took that for a wake with no conversation, so the wake the test sent reached no job.
       if (request.method === "POST" && !url.pathname.endsWith("/wakes")) {
@@ -69,6 +73,11 @@ before(async () => {
         return;
       }
       reads.set(conversation, (reads.get(conversation) ?? 0) + 1);
+      if (midRead?.conversation === conversation) {
+        const { run } = midRead;
+        midRead = undefined;
+        await run();
+      }
       response.end(JSON.stringify({ wakes: wakes.filter(w => w.thread === thread && w.conversation === conversation) }));
     });
   });
@@ -87,6 +96,24 @@ body = json.dumps({"conversation": int(os.environ["PI_HOST_CONVERSATION"]), "on"
 urllib.request.urlopen(urllib.request.Request(os.environ["PI_HOST_CHAT_URL"] + "/api/threads/" + os.environ["PI_HOST_THREAD"] + "/wakes", data=body, headers={"Content-Type": "application/json"}))
 print("Wake set")`;
 
+/** Sends a wake as apps/chat's ticker does: the message goes to the thread first, and the chat stops listing the wake once pi-host took it. */
+async function sendWake(threads: DurableThreads, id: string, wake: (typeof wakes)[number]): Promise<void> {
+  await threads.submit(id, { conversation: wake.conversation, text: `[wake] It is now. Your note: ${wake.note}`, whenBusy: "followUp", entry: { kind: "agent.message", data: { from: "board", via: "wake" } } });
+  wakes.splice(wakes.indexOf(wake), 1);
+}
+
+const threadsAt = (path: string) => new DurableThreads({
+  dir: join(dir, path),
+  models: () => {
+    const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
+    faux.setResponses(Array.from({ length: 200 }, () => ({ messages }: { messages: Message[] }) => model(messages)));
+    const models = createModels();
+    models.setProvider(faux.provider);
+    return models;
+  },
+  defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: dir, rlm, primeRoots: null,
+});
+
 function model(messages: Message[]): ReturnType<typeof say> {
   const first = firstUser(messages);
   const last = lastText(messages);
@@ -94,10 +121,12 @@ function model(messages: Message[]): ReturnType<typeof say> {
     if (last.startsWith("[task from parent]")) return cell(ARM);
     if (last.includes("Wake set")) return say("waiting for the wake");
     if (last.startsWith("[wake]")) {
+      if (first.includes("work a while")) return cell(`import time\ntime.sleep(2)\nprint("worked")`);
       if (first.includes("and stay silent")) return say("woke quietly");
       return cell(`r = await agent_message.send("woke", receiver_role="parent")\nprint("sent", r["deliveryStatus"])`);
     }
     if (last.startsWith("sent ")) return say("replied");
+    if (last.includes("worked")) return say("woke quietly");
     return say(`child unexpected: ${last.slice(0, 120)}`);
   }
   if (last === "spawn") return cell(`a = await rlm.spawn("wake later and reply", name="replier")\nprint("spawned", a.name)`);
@@ -106,22 +135,14 @@ function model(messages: Message[]): ReturnType<typeof say> {
   if (last.includes("spawned silent")) return say("spawned the silent one");
   if (last === "spawn flaky") return cell(`c = await rlm.spawn("wake later and stay silent", name="flaky")\nprint("spawned", c.name)`);
   if (last.includes("spawned flaky")) return say("spawned the flaky one");
+  if (last === "spawn midread") return cell(`d = await rlm.spawn("wake later, work a while and stay silent", name="midread")\nprint("spawned", d.name)`);
+  if (last.includes("spawned midread")) return say("spawned the midread one");
   if (last.startsWith("[child-exited")) return say("exit seen");
   return say(`unexpected: ${last.slice(0, 120)}`);
 }
 
 test("a child that set a board.wake stays running until the wake's run, then its reply or its exit reaches the parent", { timeout: 180_000 }, async () => {
-  const threads = new DurableThreads({
-    dir: join(dir, "threads"),
-    models: () => {
-      const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
-      faux.setResponses(Array.from({ length: 200 }, () => ({ messages }: { messages: Message[] }) => model(messages)));
-      const models = createModels();
-      models.setProvider(faux.provider);
-      return models;
-    },
-    defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: dir, rlm, primeRoots: null,
-  });
+  const threads = threadsAt("threads");
   try {
     const { id } = await threads.create({ name: "child wake" });
     const rootInputs = async () => inputs((await threads.entries(id, { after: 0, limit: 500 })).entries).map(i => i.text);
@@ -131,8 +152,7 @@ test("a child that set a board.wake stays running until the wake's run, then its
       await new Promise(resolve => setTimeout(resolve, 1500));
       const heard = (await rootInputs()).filter(t => t.startsWith("[child-exited") || t.startsWith("[agent-message"));
       assert.equal(heard.length, count - 1, `the parent hears nothing from a child whose wake has not gone out: ${JSON.stringify(heard)}`);
-      wakes.splice(wakes.indexOf(wake), 1);
-      await threads.submit(id, { conversation: wake.conversation, text: `[wake] It is now. Your note: ${wake.note}`, whenBusy: "followUp", entry: { kind: "agent.message", data: { from: "board", via: "wake" } } });
+      await sendWake(threads, id, wake);
     };
     const first = await threads.submit(id, { text: "spawn" });
     assert.equal((await threads.wait(id, first.submission)).status, "done");
@@ -150,17 +170,7 @@ test("a child that set a board.wake stays running until the wake's run, then its
 });
 
 test("a child whose wake is pending stays running while the chat restarts and its wake reads fail", { timeout: 180_000 }, async () => {
-  const threads = new DurableThreads({
-    dir: join(dir, "threads-flaky"),
-    models: () => {
-      const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
-      faux.setResponses(Array.from({ length: 200 }, () => ({ messages }: { messages: Message[] }) => model(messages)));
-      const models = createModels();
-      models.setProvider(faux.provider);
-      return models;
-    },
-    defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: dir, rlm, primeRoots: null,
-  });
+  const threads = threadsAt("threads-flaky");
   try {
     const { id } = await threads.create({ name: "child wake while the chat restarts" });
     const rootInputs = async () => inputs((await threads.entries(id, { after: 0, limit: 500 })).entries).map(i => i.text);
@@ -173,12 +183,30 @@ test("a child whose wake is pending stays running while the chat restarts and it
     const heard = (await rootInputs()).filter(t => t.startsWith("[child-exited"));
     assert.deepEqual(heard, [], "a failed wake read while the chat restarts does not end the hold");
     down = false;
-    wakes.splice(wakes.indexOf(wake), 1);
-    await threads.submit(id, { conversation: wake.conversation, text: `[wake] It is now. Your note: ${wake.note}`, whenBusy: "followUp", entry: { kind: "agent.message", data: { from: "board", via: "wake" } } });
+    await sendWake(threads, id, wake);
     await until("the flaky child's exit notice", async () => (await rootInputs()).some(t => t.startsWith("[child-exited: no-reply child:flaky]")), 60_000);
     assert.deepEqual((await rootInputs()).filter(t => t.startsWith("[child-exited")), ["[child-exited: no-reply child:flaky]\n\nLast assistant text: woke quietly"]);
   } finally {
     down = false;
+    await threads.shutdown();
+  }
+});
+
+test("a wake that goes out while the child's wakes are read holds the child until that wake's run ends", { timeout: 180_000 }, async () => {
+  const threads = threadsAt("threads-midread");
+  try {
+    const { id } = await threads.create({ name: "child wake mid-read" });
+    const rootInputs = async () => inputs((await threads.entries(id, { after: 0, limit: 500 })).entries).map(i => i.text);
+    const first = await threads.submit(id, { text: "spawn midread" });
+    assert.equal((await threads.wait(id, first.submission)).status, "done");
+    const wake = await until("the midread child's wake", async () => armed.find(w => w.thread === id));
+    await until("a wake read the chat answered", async () => (reads.get(wake.conversation) ?? 0) > 0);
+    const sent = new Promise<void>(resolve => (midRead = { conversation: wake.conversation, run: () => sendWake(threads, id, wake).then(resolve) }));
+    await sent;
+    await until("the midread child's exit notice", async () => (await rootInputs()).some(t => t.startsWith("[child-exited: no-reply child:midread]")), 60_000);
+    assert.deepEqual((await rootInputs()).filter(t => t.startsWith("[child-exited")), ["[child-exited: no-reply child:midread]\n\nLast assistant text: woke quietly"]);
+  } finally {
+    midRead = undefined;
     await threads.shutdown();
   }
 });

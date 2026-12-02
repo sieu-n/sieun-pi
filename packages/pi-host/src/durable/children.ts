@@ -210,6 +210,20 @@ export const DeliverTask = defineTask<DeliverInput, DeliverState, null>({
       const s = task.state.checkpoint;
       const handle = await runtime.conversation(s.child as ConversationId, ctx);
       const doc = await runtime.snapshot(RlmChildDoc, s.child as ConversationId, ctx);
+      /** The child's newest entry, ending in " live" while a run of the child waits to start or goes on. */
+      const inputMark = () => new Promise<string>((resolve, reject) => void runtime.commit(async tx => {
+        let live = false;
+        for (const status of LIVE) {
+          let cursor: Parameters<typeof tx.scanTasks>[2];
+          do {
+            const page = await tx.scanTasks({ status }, 500, cursor);
+            live ||= page.items.some(t => t.conversationId === s.child && t.kind !== DELIVER && !t.background);
+            cursor = page.next;
+          } while (cursor !== undefined && !live);
+        }
+        resolve(`${(await tx.latestEntryId(s.child as ConversationId)) ?? 0}${live ? " live" : ""}`);
+        return undefined;
+      }, ctx).catch(reject));
       if (handle && !doc?.deleted) {
         do await handle.waitForIdle(ctx);
         while (await childWork.get(task.input.thread)?.(s.child, runtime.signal));
@@ -248,8 +262,12 @@ export const DeliverTask = defineTask<DeliverInput, DeliverState, null>({
           await runtime.commit(() => ({ status: "waiting", checkpoint: s, on: [holder], policy: "allSettled" }), ctx);
           return;
         }
+        // apps/chat lists a wake until pi-host has taken its message, so a wake that goes out during the read either shows in it or left
+        // an input in the child first. A read that finds no wake therefore counts only when the child took no input during it: on 12-02 the
+        // child-wake test caught a child reported exited with the text from before its wake run, whose wake went out mid-read.
+        const before = await inputMark();
         const waking = await childWakes.get(task.input.thread)?.(s.child, runtime.signal);
-        if (waking) {
+        if (waking || (await inputMark()) !== before || before.endsWith(" live")) {
           await runtime.sleepUntil(runtime.now() + wakeSleepMs(!s.polled), { ...s, polled: true }, ctx);
           return;
         }
