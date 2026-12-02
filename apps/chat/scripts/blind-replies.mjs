@@ -15,7 +15,8 @@
  * first post says what the agent understood and any fact it holds, c104 and c224), "questions" (several questions in one post, each
  * answered in his order before any fix or status, #dev-api-portal p52; natural-checks.mjs `gradeQuestions`, whose word lists grade first
  * and whose one model call through POST /api/model/complete reads an answer they miss; the ask's line then holds `graded`, with the checks
- * the words missed and the line numbers the model returned, or `by: "none"` when the model gave no answer), "line" (one short line with
+ * the words missed and the line numbers the model returned, or `by: "none"` when the model gave no answer), "design" (an ask to propose a
+ * design, handed over like a look-up, whose answer shows a table with a row marked as proposed and a mermaid diagram, c278), "line" (one short line with
  * no bullets) or "reaction" (no post). An ask with `room: "dm"` goes to the agent's DM as a root post instead of the channel. `wait: false` sends the next ask at
  * once, so the agent answers both together, as when the owner sent p14 and p15 7 s apart on 11-20. The agent and the room are `test: true`, so no
  * owner list shows them. Each line of --out is one ask with its replies, its checks and pass or fail; the last line is the run's summary.

@@ -14,7 +14,7 @@ import { hasOpenItem, lineChecks, naturalChecks, naturalLine, narrates, overstat
  */
 export const FIRST_POST_S = 180;
 /** The asks a comm thread hands to its work thread, whose first post may be a first reply while 👀 shows the work still runs. */
-export const HANDED = new Set(["lookup", "questions"]);
+export const HANDED = new Set(["lookup", "questions", "design"]);
 const TABLE = /^[ \t]*\|?.*\|.*\n[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/m;
 
 const BULLET = /^\s*[-*+] /;
@@ -112,6 +112,19 @@ export function checks(ask, posts, asked, versions = new Map(), timing = {}, que
     ];
   }
   if (ask.expect === "questions") return [...plain, prompt, ...questions, ...lineChecks(lines)];
+  // A design ask shows the design in the post (c278, "elaborate..? slop slop" on #1128-api-portal-v2-dev p285): the table with a row
+  // marked as proposed and a mermaid diagram. Whether each example is real is read by hand against the fixture.
+  if (ask.expect === "design") {
+    const first = posts[0] ? (versions.get(posts[0].id) ?? [posts[0].text])[0] : "";
+    return [
+      ...plain.filter(([name]) => name !== "no table"),
+      prompt,
+      ["the first version opens with a natural sentence", naturalLine((first.split("\n").find(line => line.trim()) ?? "").trim())],
+      ["shows the table", TABLE.test(text) || /```/.test(text.replace(/```mermaid[\s\S]*?```/g, ""))],
+      ["marks the example row as proposed", /\bpropos/i.test(text)],
+      ["a mermaid diagram", /```mermaid\n/.test(text)],
+    ];
+  }
   if (ask.expect === "list") {
     return [
       ...plain,
