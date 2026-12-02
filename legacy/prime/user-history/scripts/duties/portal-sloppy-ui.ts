@@ -17,7 +17,7 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  * The owner, #1128-api-portal-v2-dev p26 (mx1xxorj, 11-29), on the local Email finder that showed a red "Failed" row and the raw server text
  * "Balance $0.0000, but this costs $0.0500. Top up at http://localhost:5175/settings/billing": "these type of sloppy shitty UI. totally
  * overhaul, remove. 철저하게 지워. make it your Duty."
- * Each run makes a fresh Clerk org on the staging (development) Clerk instance with test@konti.bot as its admin, so the org has $0 and only the
+ * Each run makes a fresh Clerk org on the staging (development) Clerk instance with CHECK_EMAIL as its admin, so the org has $0 and only the
  * default key the portal makes on its first load. It signs the box Chrome (headful on Xvfb, c177) in with a Clerk sign-in ticket, then walks
  * every signed-in page of the portal rail (auto-sns-agent apps/api-portal/src/lib/rail/rows.ts, v1 and v2 rows), of the Playground's
  * sub-sidebar and of the API explorer at each network of src/lib/v2/catalog.ts, in five states. It leaves out the public API reference
@@ -44,12 +44,15 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 export const STAGING_BASE = "https://staging-api.virev.ai";
 const REPO = process.env.LLM_WIKI_REPO || join(homedir(), "Documents/Github/auto-sns-agent");
 const OUT_DIR = join(homedir(), "work/api-portal/sloppy-ui/duty");
-/** test@konti.bot on the staging (development) Clerk instance. */
-export const CHECK_USER = "user_3BypQF0kj4foPDSAT2HaeqHQWay";
+/** The duty's own user on the staging (development) Clerk instance, the one user Vent's portal-ui-duty caller may touch. */
+export const CHECK_EMAIL = "portal-ui-duty+clerk_test@konti.bot";
 export const ORG_NAME = "Sloppy UI duty";
 const LEFTOVER_MS = 2 * 3_600_000;
 const SHOT_KEEP_MS = 7 * 86_400_000;
-const CLERK = "https://api.clerk.com/v1";
+/** The box's own Vent, which holds the dev instance's secret; the duty reaches Clerk only through its clerk-dev integration
+ *  as the local-only caller portal-ui-duty (auto-sns-agent apps/vent/src/vent/tables/callers_tests.py). */
+const VENT_CLERK = `${(process.env.VENT_URL || "http://127.0.0.1:8791").replace(/\/$/, "")}/clerk-dev/v1`;
+const VENT_KEY = "vk_loc_dev_portal-ui-duty";
 
 export type State = "empty" | "low_balance" | "failed_call" | "after_failed_call" | "no_key";
 export type SpotKind = "raw_error" | "url_text" | "money_decimals" | "explainer_caption" | "red_box" | "off_style_button" | "off_style_card" | "policy_note"
@@ -458,31 +461,28 @@ const lastJson = <T>(out: string): T => JSON.parse(out.trim().split("\n").at(-1)
 
 const run = promisify(execFile);
 
-/** The staging Clerk secret (a development key) from auto-sns-agent apps/vent/.env.staging; never printed. */
-async function clerkSecret(): Promise<string> {
-  const { stdout } = await run(join(REPO, "node_modules/.bin/dotenvx"), ["get", "CLERK_SECRET_KEY", "-f", "apps/vent/.env.staging", "-fk", "apps/vent/.env.keys"], { cwd: REPO });
-  const key = stdout.trim().split("\n").at(-1) ?? "";
-  if (!key.startsWith("sk_test_")) throw new Error("CLERK_SECRET_KEY in apps/vent/.env.staging is missing or not a development key");
-  return key;
-}
-
 interface Clerk { call: <T>(path: string, method?: string, body?: unknown) => Promise<T> }
-function clerk(secret: string): Clerk {
-  return {
-    call: async <T>(path: string, method = "GET", body?: unknown): Promise<T> => {
-      const response = await fetch(`${CLERK}${path}`, { method, headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
-        ...body === undefined ? {} : { body: JSON.stringify(body) }, signal: AbortSignal.timeout(30_000) });
-      const json = await response.json().catch(() => null) as T;
-      if (!response.ok) throw new Error(`Clerk ${method} ${path.split("?")[0]} answered HTTP ${response.status}`);
-      return json;
-    },
-  };
+const clerk: Clerk = {
+  call: async <T>(path: string, method = "GET", body?: unknown): Promise<T> => {
+    const response = await fetch(`${VENT_CLERK}${path}`, { method, headers: { authorization: `Bearer ${VENT_KEY}`, "content-type": "application/json" },
+      ...body === undefined ? {} : { body: JSON.stringify(body) }, signal: AbortSignal.timeout(30_000) });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`Clerk ${method} ${path.split("?")[0]} through Vent answered HTTP ${response.status}: ${text.slice(0, 200)}`);
+    return JSON.parse(text) as T;
+  },
+};
+
+/** CHECK_EMAIL's user id, made with no password on the first run. */
+async function checkUser(api: Clerk): Promise<string> {
+  const [found] = await api.call<{ id: string }[]>(`/users?email_address=${encodeURIComponent(CHECK_EMAIL)}`);
+  if (found) return found.id;
+  return (await api.call<{ id: string }>("/users", "POST", { email_address: [CHECK_EMAIL], skip_password_requirement: true })).id;
 }
 
 /** Delete the orgs earlier runs left behind, so a crashed run leaves at most one org for LEFTOVER_MS. */
-async function sweepOrgs(api: Clerk, now: number): Promise<void> {
-  const list = await api.call<{ data: { id: string; name: string; created_at: number }[] }>(`/organizations?query=${encodeURIComponent(ORG_NAME)}&limit=100`);
-  for (const org of list.data) if (org.name.startsWith(ORG_NAME) && org.created_at < now - LEFTOVER_MS) await api.call(`/organizations/${org.id}`, "DELETE");
+async function sweepOrgs(api: Clerk, userId: string, now: number): Promise<void> {
+  const list = await api.call<{ data: { organization: { id: string; name: string; created_at: number } }[] }>(`/users/${userId}/organization_memberships?limit=100`);
+  for (const { organization: org } of list.data) if (org.name.startsWith(ORG_NAME) && org.created_at < now - LEFTOVER_MS) await api.call(`/organizations/${org.id}`, "DELETE");
 }
 
 // ── Test credit ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -534,14 +534,15 @@ export async function walk(base: string, now: number): Promise<{ visits: Visit[]
   const [rowsTs, playgroundTs, catalogTs] = await Promise.all(["apps/api-portal/src/lib/rail/rows.ts", "apps/api-portal/src/routes/(portal)/playground/+layout.svelte",
     "apps/api-portal/src/lib/v2/catalog.ts"].map(path => readFile(join(REPO, path), "utf8")));
   const pages = railPages(`${rowsTs}\n${playgroundTs}`, catalogTs!);
-  const api = clerk(await clerkSecret());
-  await sweepOrgs(api, now).catch((error: unknown) => sourceErrors.push(`sweeping old duty orgs failed: ${errorText(error)}`));
-  const org = await api.call<{ id: string }>("/organizations", "POST", { name: `${ORG_NAME} ${new Date(now).toISOString().slice(0, 16)}`, created_by: CHECK_USER });
+  const api = clerk;
+  const userId = await checkUser(api);
+  await sweepOrgs(api, userId, now).catch((error: unknown) => sourceErrors.push(`sweeping old duty orgs failed: ${errorText(error)}`));
+  const org = await api.call<{ id: string }>("/organizations", "POST", { name: `${ORG_NAME} ${new Date(now).toISOString().slice(0, 16)}`, created_by: userId });
   const browser = BoxBrowser.start();
   let session: string | undefined;
   let keyId: string | undefined;
   try {
-    const ticket = await api.call<{ token: string }>("/sign_in_tokens", "POST", { user_id: CHECK_USER, expires_in_seconds: 300 });
+    const ticket = await api.call<{ token: string }>("/sign_in_tokens", "POST", { user_id: userId, expires_in_seconds: 300 });
     session = lastJson<{ session: string }>(await browser.run(signInCode(base, ticket.token, org.id), 120_000)).session;
     const visit = async (page: string, state: State, spec?: RunSpec) => {
       const shot = join(runDir, `${state}-${slug(page)}.png`);
