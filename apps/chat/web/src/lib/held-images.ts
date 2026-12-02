@@ -21,6 +21,11 @@ function show(img: HTMLImageElement): void {
   shown.add(src);
 }
 
+/** Lets every image that waits for `src` show it at once, as the page holds it decoded (sent-previews.svelte.ts). */
+export function decodedAlready(src: string): void {
+  shown.add(src);
+}
+
 function hold(img: HTMLImageElement): void {
   const src = img.dataset.src;
   if (!src || img.getAttribute("src") === src) return;

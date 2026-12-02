@@ -109,6 +109,7 @@ export interface ShrinkAsk { source: Blob | ImageBitmap; type: "image/webp" | "i
 /** What shrink.worker.ts answers: the encoded image, or the step that failed. */
 export type ShrinkAnswer = { kind: "done"; blob: Blob } | { kind: "failed"; at: "decode" | "encode" };
 
+/** The encode worker, from an attach until its last answer; until 12-02 the first one stayed for the life of the page (p466). */
 let worker: Worker | undefined;
 const waiting = new Set<(answer: ShrinkAnswer | undefined) => void>();
 
@@ -129,6 +130,10 @@ function encode(ask: ShrinkAsk): Promise<ShrinkAnswer | undefined> {
       port1.onmessage = (event: MessageEvent<ShrinkAnswer>) => {
         port1.close();
         waiting.delete(resolve);
+        if (!waiting.size) {
+          worker?.terminate();
+          worker = undefined;
+        }
         resolve(event.data);
       };
       worker.postMessage({ ...ask, port: port2 }, ask.source instanceof Blob ? [port2] : [port2, ask.source]);

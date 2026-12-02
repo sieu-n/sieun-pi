@@ -10,6 +10,7 @@ import { afterOwnCalls, api, ApiError, attach, attachedFacts, dropAhead, isSoloR
 import { heldBoards, kept, restoreKept, STORED as KEPT_CACHE, type Kept } from "./kept.svelte.ts";
 import { agentStatusAfter } from "./agent-status.ts";
 import { heldImages } from "./held-images.ts";
+import { dropPreview, keepPreview } from "./sent-previews.svelte.ts";
 import { pageDb, type KeptPage } from "./page-db.ts";
 import { PageStore, patchCache, type Paged } from "./page-store.ts";
 import { heldSends, type HeldSend } from "./held-sends.ts";
@@ -88,35 +89,16 @@ function roomPost(item: Item): Item {
 const threadPost = (id: ConversationId, item: Item): Item => (isRoom(id) ? roomPost(item) : item);
 
 /**
- * The preview of each image of a send that landed from this page, by the url the server gave it. The landed message draws the bytes the
- * page already holds, where on 11-19 the owner's page fetched the 1.76 MB PNG it had just uploaded back from the box to draw it.
- */
-const previews = new Map<string, string>();
-/** The url the server gave each such image, by its preview. */
-const served = new Map<string, string>();
-const withUrls = (item: Item, urls: ReadonlyMap<string, string>): Item =>
-  item.kind === "message" && item.images.some(image => urls.has(image.url))
-    ? { ...item, images: item.images.map(image => ({ ...image, url: urls.get(image.url) ?? image.url })) }
-    : item;
-const withPreviews = (item: Item): Item => withUrls(item, previews);
-/**
- * Items as IndexedDB keeps them, each image by the server's url, since a preview is a blob: URL that ends with the page. On 11-29 a release
- * reloaded his page on a room where he had sent three posts with screenshots: the kept page drew their previews broken, and the read that
- * brought the server's urls counted as his wait, 241 ms for the items and 360 ms for the header (requests/2026-11-29.jsonl, page v5xetu4v).
- */
-const servedItem = (item: Item): Item => withUrls(item, served);
-const asServed = (items: Item[]): Item[] => (served.size ? items.map(servedItem) : items);
-
-/**
  * Upserts items by id, oldest first. A pending send never steps back from sent to sending and never comes back once it landed, and the
- * owner's real message (a post with its requestId, or an input with its text) replaces the pending send it came from. An image of that
- * send keeps showing from the preview (`previews`).
+ * owner's real message (a post with its requestId, or an input with its text) replaces the pending send it came from. The real message
+ * keeps the server's urls, so IndexedDB keeps them too, and an image of that send draws from its preview until the server's sized copy is
+ * decoded (sent-previews.svelte.ts).
  */
 function merge(items: readonly Item[], incoming: readonly Item[], landed: Set<string>, removed: readonly string[] = []): Item[] {
   for (const id of removed) landed.add(id);
   const next = items.filter(item => !removed.includes(item.id));
   for (const arrived of incoming) {
-    let item = withPreviews(arrived);
+    let item = arrived;
     const index = next.findIndex(i => i.id === item.id);
     const old = index >= 0 ? next[index] : undefined;
     if (isPending(item)) {
@@ -132,11 +114,10 @@ function merge(items: readonly Item[], incoming: readonly Item[], landed: Set<st
         if (sent.kind === "message" && sent.images.length === real.images.length) {
           for (const [i, image] of real.images.entries()) {
             const preview = sent.images[i]!.url;
-            if (!preview.startsWith("blob:") || !image.mimeType.startsWith("image/")) continue;
-            previews.set(image.url, preview);
-            served.set(preview, image.url);
+            if (!preview.startsWith("blob:")) continue;
+            if (image.mimeType.startsWith("image/")) keepPreview(image.url, preview);
+            else dropPreview(preview);
           }
-          item = withPreviews(real);
         }
         landed.add(sent.id);
         next.splice(pending, 1);
@@ -334,6 +315,8 @@ class Sends {
 
   discard(id: string): void {
     const requestId = id.slice(2);
+    const shown = this.read().find(item => item.id === id);
+    if (shown?.kind === "message") for (const image of shown.images) dropPreview(image.url);
     this.requests.delete(requestId);
     this.settle(requestId);
     shownSends.delete(requestId);
@@ -1112,7 +1095,7 @@ const LIVE_JOBS_AHEAD = 20;
  * ahead 101 job pages, and all 9 channels it opened next waited 210 to 387 ms for a page the client had read and dropped (work/p215-opens).
  */
 const timelinePages = new PageCache<TimelineRead, TimelineShown>(
-  "timeline", ROOMS_AHEAD + WORK_AHEAD + JOBS_AHEAD + THREAD_JOBS_AHEAD + LIVE_JOBS_AHEAD, page => ({ ...page, items: asServed(page.items) }), key => followed.has(key),
+  "timeline", ROOMS_AHEAD + WORK_AHEAD + JOBS_AHEAD + THREAD_JOBS_AHEAD + LIVE_JOBS_AHEAD, page => page, key => followed.has(key),
 );
 
 /** A channel thread reply that shows only in its thread, not one also sent to the channel. */
@@ -1158,7 +1141,7 @@ const aroundKey = (id: ConversationId, message: string) => `${id}\u0000${message
  * 224 KB of JSON that evening, 4.1 KB at the median, so 200 kept threads hold about 1 MB.
  */
 const THREADS_AHEAD = 20;
-const repliesPages = new PageCache<RepliesRead, RepliesShown>("replies", 200, ({ root, items }) => ({ root: root && servedItem(root), items: asServed(items) }));
+const repliesPages = new PageCache<RepliesRead, RepliesShown>("replies", 200, page => page);
 
 /**
  * Brings back the pages the last page load kept, before the first view mounts (main.ts), and then opens the socket with the page's lists
