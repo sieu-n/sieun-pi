@@ -5,6 +5,9 @@ test("a thread draws every message as a bubble, the owner's on the right in the 
   await open(page, `#/c/${VENT}`);
   const own = row(page, "e2");
   const answer = row(page, "t2");
+  // e2 and t2 sit above the newest 6 rows, so they draw with the history chunks a few frames after the open (Timeline CHUNK_ROWS).
+  // At box load 300 those frames came seconds apart, and t2 was still undrawn 5.4 s after the timeline showed (p523).
+  await expect(answer).toBeAttached({ timeout: 15_000 });
   await expect(own).toBeVisible();
   await expect(answer).toContainText("The canary relay lost the Mac");
   const ownBubble = own.locator(".bubble").first();
@@ -31,6 +34,8 @@ test("day dividers split the days, and the timeline column is at most 52rem", as
 test("an agent turn folds its thinking and tool calls into a step line that opens", async ({ page }) => {
   await open(page, `#/c/${VENT}`);
   const turn = row(page, "t2");
+  // t2 draws with the history chunks above the newest 6 rows, seconds after the open at box load 300 (p523).
+  await expect(turn).toBeAttached({ timeout: 15_000 });
   const toggle = turn.locator("[data-steps] > button");
   await expect(toggle).toContainText("Thought, ran bash, read");
   await expect(turn.getByText("journalctl", { exact: false })).toBeHidden();
