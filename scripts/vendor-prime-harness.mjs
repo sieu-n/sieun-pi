@@ -180,7 +180,7 @@ if (values.check) {
     process.stderr.write(`${codeDiffers ? out : expectedPath} differs from ${sha} (${version}); run node scripts/vendor-prime-harness.mjs\n`);
     process.exit(1);
   }
-  process.stdout.write(`${out} and ${expectedPath} match the digest code of ${sha} (${version})\n`);
+  process.stdout.write(`${out} and ${expectedPath} match ${sha} (${version})\n`);
 } else {
   writeFileSync(out, text);
   writeFileSync(expectedPath, expected);
