@@ -38,7 +38,8 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  *    (V2_CREATOR_PROBE), and each of its parts must cost its operation's price in staging's catalog, read from the part's own ledger rows.
  * 4. balance_mismatch_orgs: prod orgs whose Convex API balance is not their completed credits minus the net Data API charges in the ledger,
  *    to the micro. The balance is what Convex `apiPortal/adminOrg:rosterFacts` answers per org: the sum of its apiPortalBalances rows before the
- *    billing split, deposited minus its apiPortalSpend row after it. House orgs (convex/org/houseOrgs.json) are left out. The balances are read
+ *    billing split, deposited minus its apiPortalSpend row after it. House orgs are left out: the ids and prefixes of prod ClickHouse
+ *    product.house_orgs, which holds the stored house setting (owner rule c281, 12-02), and an empty table fails the read. The balances are read
  *    first, then the ledger once the outbox sent every row written before the read (crawl job and dataset charges still go through it); a charge
  *    that lands during the read can still split across it, so an org counts only when a second read agrees.
  *    On 11-28 all 11 such orgs matched over 74,817 charges and 6 refunds (p60, reconcile.py).
@@ -150,7 +151,8 @@ export interface BillingData {
 export interface BalanceMiss { orgId: string; balance: number; credits: number; charged: number; diff: number }
 /** The paying orgs checked and the ones off in every read. */
 export interface BalanceCheck { orgs: number; off: BalanceMiss[] }
-export interface HouseOrgs { ids: Record<string, string>; prefixes: Record<string, string> }
+/** The house orgs, the shape org/settings:houseOrgs answers in auto-sns-agent. */
+export interface HouseOrgs { ids: readonly string[]; prefixes: readonly string[] }
 
 // ---- pure ----
 
@@ -234,7 +236,7 @@ export const usdMicros = (usd: string): number => {
  *  org_test_promote77_1795649166874 and org_test_funnel_proof_11251507 on 11-28. */
 export function reconcileBalances(balances: readonly { orgId: string; balanceMicros: number }[], credits: readonly { orgId: string; status: string; amountMicros: number }[],
   charged: ReadonlyMap<string, number>, house: HouseOrgs): BalanceCheck {
-  const isHouse = (orgId: string) => orgId in house.ids || Object.keys(house.prefixes).some(prefix => orgId.startsWith(prefix));
+  const isHouse = (orgId: string) => house.ids.includes(orgId) || house.prefixes.some(prefix => orgId.startsWith(prefix));
   const balance = new Map<string, number>(), credit = new Map<string, number>();
   for (const row of balances) balance.set(row.orgId, (balance.get(row.orgId) ?? 0) + row.balanceMicros);
   for (const row of credits) if (row.status === "completed") credit.set(row.orgId, (credit.get(row.orgId) ?? 0) + row.amountMicros);
@@ -445,9 +447,18 @@ async function balanceRead(query: AdminRead, ledger: SqlRead, house: HouseOrgs, 
   return reconcileBalances(balances, credits, charged, house);
 }
 
+export const HOUSE_ORGS_SQL = "SELECT value, kind FROM product.house_orgs FINAL";
+/** The house orgs from a ledger read of product.house_orgs, which throws on an empty table, because then every house org reads as paying. */
+export async function houseOrgs(ledger: SqlRead): Promise<HouseOrgs> {
+  const rows = await ledger(HOUSE_ORGS_SQL);
+  if (!rows.length) throw new Error("product.house_orgs is empty, so no house org can be left out of balance_mismatch_orgs");
+  const of = (kind: string) => rows.filter(row => row.kind === kind).map(row => String(row.value));
+  return { ids: of("id"), prefixes: of("prefix") };
+}
+
 async function prodBalances(ledger: SqlRead, signal: AbortSignal): Promise<BalanceCheck> {
   const query = await convexAdmin("prod", signal);
-  const house = JSON.parse(await readFile(join(REPO, "convex/org/houseOrgs.json"), "utf8")) as HouseOrgs;
+  const house = await houseOrgs(ledger);
   const first = await balanceRead(query, ledger, house, signal);
   return first.off.length ? offInBoth(first, await balanceRead(query, ledger, house, signal)) : first;
 }

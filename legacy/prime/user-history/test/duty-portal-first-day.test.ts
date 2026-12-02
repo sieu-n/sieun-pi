@@ -51,10 +51,13 @@ test("the web search probe reads the skill's crawl_paused refusal of 11-22 to 11
   assert.equal(searchVerdict(ready, AT).down, 0);
 });
 
-test("house tool refusals read the two orgs' refusal codes over the 24 h before the run, with an item per org and code", () => {
+test("house tool refusals read every house org's keyed refusal codes over the 24 h before the run, with an item per org and code", () => {
   const sql = refusalsSql(AT);
   assert.match(sql, /ts >= toDateTime64\('2026-11-28 00:00:00.000', 3, 'UTC'\) AND ts < toDateTime64\('2026-11-29 00:00:00.000', 3, 'UTC'\)/);
-  assert.match(sql, /org_id IN \('org_virev_websearch', 'org_virev_d2_monitoring'\)/);
+  // c281 (12-02): the house orgs come from the stored setting in product.house_orgs, never a typed list in this file.
+  assert.match(sql, /AND api_key_id != ''\n AND \(org_id IN \(SELECT value FROM product\.house_orgs WHERE kind = 'id'\)/);
+  assert.match(sql, /arrayExists\(prefix -> startsWith\(org_id, prefix\), \(SELECT groupArray\(value\) FROM product\.house_orgs WHERE kind = 'prefix'\)\)/);
+  assert.doesNotMatch(sql, /'org_[A-Za-z0-9_]+'/);
   assert.match(sql, /http_status IN \(401, 402, 403, 409, 429\) OR error_code = 'crawl_paused'/);
   // 11-29: d3's probe reruns got 3 HTTP 409 sender_paused after Instagram challenged its sender, which is no refusal by the portal.
   // 11-30: Crawler guy's ig-resolve lab got 2 HTTP 403 scrape_blocked from Instagram under org_virev_websearch, a platform block.

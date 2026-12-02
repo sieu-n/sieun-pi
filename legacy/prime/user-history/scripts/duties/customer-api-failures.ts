@@ -15,9 +15,9 @@ import { type DsQuery, SOURCE_DEADLINE_MS, grafanaClient, readGrafanaAuth, sqlRo
  * board 52 and billing read. Until 11-26 it read PostHog's api_request events, and that HogQL query hit PostHog's max execution time on every
  * run from 11-21, so each metric read UNMEASURED.
  * A customer call is a keyed crawl_read row (the crawler's answer) or a keyed data_api_request row (a call the portal refused before the
- * crawler, or cut when its caller hung up or it timed out) in product.customer_usage_events, the view that leaves out every org of
- * auto-sns-agent convex/org/houseOrgs.json, less the org_test_ orgs a prod proof makes as paying customers. That is the alert's
- * api-portal-customer-calls-failing definition (apps/infra/metal/config/obs/grafana/alerting/api-portal.yaml).
+ * crawler, or cut when its caller hung up or it timed out) in product.customer_usage_events, the view that leaves out every org the stored
+ * house setting marks (product.house_orgs, owner rule c281), less the org_test_ orgs a prod proof makes as paying customers (NOT_PROOF).
+ * That is the alert's api-portal-customer-calls-failing definition (apps/infra/metal/config/obs/grafana/alerting/api-portal.yaml).
  * One call is one request id (charge_id): a cut call has the crawler's row and the portal's, and the portal's row wins, because the crawler's
  * reads as its crawl went. Each 5xx comes back as a flagged slice with its operation, error code and request id.
  * The day line names the day's longest stretch with no keyed call row at all, from any org, as detail; PostHog missed 03:48 to 06:19Z on
@@ -34,8 +34,10 @@ import { type DsQuery, SOURCE_DEADLINE_MS, grafanaClient, readGrafanaAuth, sqlRo
  * org_operation_jumps counts the (org, operation) pairs whose calls or 5xx answers on the day are over JUMP_TIMES times the pair's own
  * median of the 7 days before, at JUMP_FLOOR or more (owner, #1124-cost-management p52 and p54, 11-28: a PostHog sync cost up to $80 a day for 11
  * days because its duty judged only a total). It reads every org of product.usage_events, house orgs included, because our own callers cost
- * money too (org_virev_gtm_outreach ran 6,804 web-scraping calls on 11-26 from none), less org_test_ orgs and the one-run proof orgs whose id
- * ends in a 13-digit time, each of which would read as new. portal-jumps.replay.md holds the replay that picked the numbers.
+ * money too (org_virev_gtm_outreach ran 6,804 web-scraping calls on 11-26 from none), proof orgs included. Until 12-02 it left out org_test_
+ * orgs and orgs whose id ends in a 13-digit time, a typed id rule that owner rule c281 bans. Over the 30 days to 12-01 both reads flagged
+ * the same jumps on every day, and only the pair count grew, by 31 on 12-01 (500 to 531). portal-jumps.replay.md holds the replay that picked
+ * the numbers.
  * Both day metrics name the next UTC midnight as their rollsAt, so the runner starts no push or verify run that would read the same day again.
  * Each day metric's lastEventAt is the newest call it counts, so a rerun of a day that closed before its fix went live reads quiet
  * (`MetricStreak.quietSince`) and owes no fix job: on 11-05 d4 read Bing's p90 22.59 s for 11-04, while Bing after the 01:53Z fix read p90 2.76 s.
@@ -198,8 +200,12 @@ FROM ${table} WHERE ts >= ${at(start)} AND ts < ${at(end)} AND action IN ('crawl
  AND NOT (action = 'crawl_read' AND startsWith(route, '/api/jobs/'))${where}
 GROUP BY call`;
 const CUSTOMER = "product.customer_usage_events";
+/**
+ * Proof orgs are no house orgs, and no stored setting marks them yet, so this prefix stays until Crawler guy's proof-org flag lands in
+ * convex/org/settings.ts (owner rule c281, 12-02). Without it the 11-25 day read 664 calls and 7 5xx answers (1.05%) instead of 628 and 3
+ * (0.48%), from org_test_promote77_1795649166874; the other 29 days of the 30 to 12-01 read the same.
+ */
 const NOT_PROOF = " AND NOT startsWith(org_id, 'org_test_')";
-const NOT_ONE_RUN = `${NOT_PROOF} AND NOT match(org_id, '_[0-9]{13}$')`;
 const shiftDays = (time: string, days: number) => new Date(Date.parse(`${time.replace(" ", "T")}Z`) - days * DAY_MS).toISOString().slice(0, 19).replace("T", " ");
 
 export const daySql = (day: { start: string; end: string }) => `SELECT count() AS calls, countIf(status >= 500) AS failed5xx,
@@ -223,7 +229,7 @@ export const poolSql = (day: { end: string }) => `SELECT endpoint, count() AS ca
 
 /** Every org's calls and 5xx answers per (org, operation) and UTC day, over the day and the BASELINE_DAYS before it. */
 export const pairsSql = (day: { start: string; end: string }) => `SELECT toString(toDate(at)) AS day, org, endpoint, count() AS calls,
- countIf(status >= 500) AS failed5xx FROM (${callsSql("product.usage_events", shiftDays(day.start, BASELINE_DAYS), day.end, NOT_ONE_RUN)})
+ countIf(status >= 500) AS failed5xx FROM (${callsSql("product.usage_events", shiftDays(day.start, BASELINE_DAYS), day.end)})
 GROUP BY day, org, endpoint`;
 
 // ---- I/O ----

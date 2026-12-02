@@ -12,8 +12,11 @@ import { type DsQuery, sqlRows } from "./estate-reads.ts";
  * product.usage_events row, so only a call that tries the skill's own path names that refusal:
  * 1. websearchProbe runs one search the way the websearch skill does (skills/websearch: the same key, GET /v1/search/google with mode=job,
  *    then its status and results) and passes only on a ready job whose results answer 200. org_virev_websearch pays $0 a call.
- * 2. REFUSALS_SQL counts the refusals product.usage_events holds for HOUSE_TOOL_ORGS over the 24 h before the run. Over the 31 days to
- *    11-29 it read 0 on every day but 11-23 to 11-26 (crawl_unpaid_paused and rate limits on both orgs), so the target is 0.
+ * 2. refusalsSql counts the refusals product.usage_events holds for keyed calls of every house org over the 24 h before the run. The house
+ *    orgs are the ids and prefixes of prod ClickHouse product.house_orgs, which holds the stored house setting, because owner rule c281
+ *    (12-02) bans a typed list of orgs. Until 12-02 it read only org_virev_websearch and org_virev_d2_monitoring: over the 31 days to 11-29
+ *    those two read 0 on every day but 11-23 to 11-26, so the target is 0. Every house org's refusals over the same 31 days add
+ *    org_virev_gtm_outreach's 433 HTTP 429 on 11-27 and the websearch parity run's 1,829 on 11-25, and none after 11-28.
  *    It leaves out PLATFORM_ANSWERS, the answers a platform gave about one read or one Instagram account, because the portal answered them
  *    as designed: on 11-29 d3's probe reruns got 3 HTTP 409 sender_paused after Instagram challenged the probe's sender mana51318, and on
  *    11-30 Crawler guy's ig-resolve lab got 2 HTTP 403 scrape_blocked from Instagram under org_virev_websearch, and d1 read 1 failing check
@@ -21,8 +24,6 @@ import { type DsQuery, sqlRows } from "./estate-reads.ts";
  */
 
 export const PORTAL = "https://api.virev.ai";
-/** The orgs of our house tools: the websearch skill's key (since 11-26) and d2's parity calls. */
-export const HOUSE_TOOL_ORGS = ["org_virev_websearch", "org_virev_d2_monitoring"] as const;
 /** The answers that are a refusal of the call, not a platform's answer: auth, credit, access, the crawl gate and the rate limit. */
 export const REFUSAL_STATUSES = [401, 402, 403, 409, 429] as const;
 /**
@@ -98,10 +99,12 @@ export function searchVerdict(probe: SearchProbe, at: number): { down: number; f
 export interface Refusal { org: string; status: number; code: string; calls: number; firstAt: number }
 
 const at = (ms: number) => `toDateTime64('${new Date(ms).toISOString().slice(0, 23).replace("T", " ")}', 3, 'UTC')`;
-/** The refusals of HOUSE_TOOL_ORGS in the 24 h before `now`, one row per (org, status, code), oldest first. */
+/** The refusals of keyed calls by house orgs in the 24 h before `now`, one row per (org, status, code), oldest first. */
 export const refusalsSql = (now: number): string => `SELECT org_id AS org, http_status AS status, error_code AS code, count() AS calls,
  toUnixTimestamp64Milli(min(ts)) AS first_ms FROM product.usage_events
-WHERE ts >= ${at(now - DAY_MS)} AND ts < ${at(now)} AND org_id IN (${HOUSE_TOOL_ORGS.map(org => `'${org}'`).join(", ")})
+WHERE ts >= ${at(now - DAY_MS)} AND ts < ${at(now)} AND api_key_id != ''
+ AND (org_id IN (SELECT value FROM product.house_orgs WHERE kind = 'id')
+  OR arrayExists(prefix -> startsWith(org_id, prefix), (SELECT groupArray(value) FROM product.house_orgs WHERE kind = 'prefix')))
  AND (http_status IN (${REFUSAL_STATUSES.join(", ")}) OR error_code = '${CRAWL_PAUSED}')
  AND error_code NOT IN (${PLATFORM_ANSWERS.map(code => `'${code}'`).join(", ")})
 GROUP BY org, status, code ORDER BY first_ms`;

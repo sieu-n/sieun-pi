@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DutyMetric } from "../src/shared/chat-duties.ts";
-import { type BillingData, convexAdmin, type Operation, type ReadGroup, type RequestLine, type UsageRow, expectedCharge, offInBoth, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, usdMicros, V2_CREATOR_PROBE, v2PartResults } from "../scripts/duties/portal-billing.ts";
+import { type BillingData, convexAdmin, houseOrgs, HOUSE_ORGS_SQL, type Operation, type ReadGroup, type RequestLine, type UsageRow, expectedCharge, offInBoth, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, usdMicros, V2_CREATOR_PROBE, v2PartResults } from "../scripts/duties/portal-billing.ts";
 
 const NOW = Date.parse("2026-10-19T16:00:00Z");
 const AT = NOW - 6 * 3_600_000;
@@ -149,7 +149,7 @@ test("the prod Convex admin client reads the backend the prod VITE_CONVEX_URL ro
 });
 
 test("balance_mismatch_orgs counts orgs whose balance is not credits minus ledger charges in both reads, and skips house orgs and orgs with no balance row (p60, 11-28)", () => {
-  const house = { ids: { org_house: "house" }, prefixes: { org_duty_: "duty" } };
+  const house = { ids: ["org_house"], prefixes: ["org_duty_"] };
   assert.equal(usdMicros("12.345678000"), 12_345_678);
   assert.equal(usdMicros("-0.03"), -30_000);
   const balances = [{ orgId: "org_a", balanceMicros: 700_000 }, { orgId: "org_b", balanceMicros: 500_000 }, { orgId: "org_house", balanceMicros: 9 }, { orgId: "org_duty_1", balanceMicros: 9 }];
@@ -170,4 +170,12 @@ test("balance_mismatch_orgs counts orgs whose balance is not credits minus ledge
   assert.ok(out.flagged!.some(slice => slice.kind === "balance_mismatch" && slice.excerpt.includes("org_b")));
   const broken = report({ now: NOW, probes: [], errors: [{ source: "prod balances", message: "HTTP 500" }] }, metrics);
   assert.ok(broken.metrics.balance_mismatch_orgs! > 0);
+});
+
+test("house orgs come from product.house_orgs, the stored house setting, and an empty table fails the read (c281, 12-02)", async () => {
+  const asked: string[] = [];
+  const house = await houseOrgs(async sql => { asked.push(sql); return [{ value: "org_house", kind: "id" }, { value: "org_duty_", kind: "prefix" }]; });
+  assert.deepEqual(asked, [HOUSE_ORGS_SQL]);
+  assert.deepEqual(house, { ids: ["org_house"], prefixes: ["org_duty_"] });
+  await assert.rejects(houseOrgs(async () => []), /product\.house_orgs is empty/);
 });

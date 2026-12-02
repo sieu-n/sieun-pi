@@ -24,7 +24,7 @@ The 23 other days from 10-28 to 11-22 read 0.18 to 1.29 times. At 2 the check fl
 
 ## d4 org_operation_jumps, picked at 3 times with floors of 1000 calls and 20 5xx
 
-Each pair is one org and one operation over every org's keyed calls, less `org_test_` orgs and one-run proof orgs whose id ends in a 13-digit time. A day with no row counts 0 in the 7-day median.
+Each pair is one org and one operation over every org's keyed calls. This replay left out `org_test_` orgs and orgs whose id ends in a 13-digit time, and the duty reads them too since 12-02 (owner rule c281), which flagged the same jumps on each of the 30 days to 12-01. A day with no row counts 0 in the 7-day median.
 
 | UTC day | Pairs read | Jumps | What flagged |
 |---|---|---|---|

@@ -142,10 +142,10 @@ test("org_operation_jumps counts pairs whose calls or 5xx are over 3 times their
   assert.ok(empty.flagged!.some(slice => slice.kind === "no_pairs"));
 });
 
-test("the pairs read every org's keyed calls over the day and the 7 before, less org_test_ and one-run proof orgs", () => {
+test("the pairs read every org's keyed calls over the day and the 7 before, with no typed org rule (c281, 12-02)", () => {
   const sql = pairsSql(lastFullDay(Date.parse("2026-11-27T02:40:00Z")));
   assert.match(sql, /FROM product\.usage_events WHERE ts >= toDateTime64\('2026-11-19 00:00:00', 3, 'UTC'\) AND ts < toDateTime64\('2026-11-27 00:00:00', 3, 'UTC'\)/);
-  assert.match(sql, /NOT startsWith\(org_id, 'org_test_'\) AND NOT match\(org_id, '_\[0-9\]\{13\}\$'\)/);
+  assert.doesNotMatch(sql, /startsWith\(org_id|match\(org_id/);
   assert.match(sql, /GROUP BY day, org, endpoint/);
   // 11-29: a crawl job's crawler row of its submit (202, /api/jobs/<platform>) counted as one more call beside its targets' rows.
   assert.match(sql, /NOT \(action = 'crawl_read' AND startsWith\(route, '\/api\/jobs\/'\)\)/);

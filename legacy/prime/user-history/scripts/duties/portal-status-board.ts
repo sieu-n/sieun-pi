@@ -26,7 +26,7 @@ import { vercelToken } from "./vercel-login.ts";
  *   that metric, and the hours are an info number.
  * The endpoint rows come from running the live board's own panel ENDPOINT_PANEL_ID, so this file holds no copy of its SQL. That panel reads
  * the calls the alert api-portal-customer-calls-failing reads: keyed crawl_read and data_api_request rows of product.customer_usage_events
- * (no org of auto-sns-agent convex/org/houseOrgs.json), less the org_test_ orgs a prod proof makes as paying customers, one row per request
+ * (no org the stored house setting marks in product.house_orgs), less the org_test_ orgs a prod proof makes as paying customers, one row per request
  * id, with the alert's list of 4xx codes that are our refusal. auto-sns-agent apps/infra/grafana/tests/api_portal_alerts_fire.py checks
  * that the panel counts the calls and failed calls the alert counts. Until 11-29 this file kept its own SQL over crawl_read rows only, with
  * 7 of the alert's 9 codes, so a portal refusal such as 429 rate_limit_exceeded or a failed job target never made an endpoint fail here.
