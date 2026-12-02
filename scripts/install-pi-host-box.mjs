@@ -48,19 +48,52 @@ const LABEL = "com.sieun.pi-host";
 const UNIT = "pi-host.service";
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "NODE_PATH"].includes(key)));
 
-/** agent factory's work thread, the one thread that installs pi-host (skills/sw-factory/SKILL.md). */
-const INSTALLER_THREAD = "72ba1ed2-e04e-4284-a4da-3547edb6a3d9";
+/** The role in apps/chat's agents store (`roles` on each GET /api/agents row) whose one holder's work thread installs pi-host. */
+const INSTALLER_ROLE = "platform";
 const NOT_INSTALLER = "install-pi-host-box: only agent factory's work thread installs pi-host. Push your commit and send its sha to your parent.";
 
 /**
- * Whether `vars` come from a pi-host job or from a thread other than agent factory's work thread. pi-host tags each thread's kernels and
- * `bash` calls with LC_PRIME_SESSION=<thread>@<host> and PI_HOST_THREAD, and a job's also with LC_PRIME_JOB and its own PI_HOST_CONVERSATION
- * (packages/pi-host/src/durable/owner-tag.ts, rlm.ts). A Prime chat's kernel carries its own LC_PRIME_SESSION. A check wake of the work
- * thread, which apps/chat runs, carries the thread tag alone, and the owner's terminal carries none, so both install.
+ * The work thread of the one agent whose row in GET <chatUrl>/api/agents holds the platform role. On Linux the chat is apps/chat on :5184,
+ * and on macOS a thread's PI_HOST_CHAT_URL is the agent relay's chat proxy, which forwards to us-metal02's apps/chat. Throws with the
+ * reason when the chat does not answer or when no agent or more than one holds the role.
  */
-function notInstaller(vars) {
+export async function installerThread(chatUrl, get = fetch) {
+  const url = new URL("/api/agents", chatUrl);
+  let rows;
+  try {
+    const response = await get(url);
+    if (!response.ok) throw new Error(`status ${response.status}`);
+    rows = await response.json();
+  } catch (error) {
+    throw new Error(`GET ${url} failed: ${error.cause?.message ?? error.message}`);
+  }
+  if (!Array.isArray(rows)) throw new Error(`GET ${url} answered no list of agents`);
+  const holders = rows.filter(row => Array.isArray(row?.roles) && row.roles.includes(INSTALLER_ROLE));
+  if (holders.length === 0) throw new Error(`no agent holds the ${INSTALLER_ROLE} role in GET ${url}`);
+  if (holders.length > 1) throw new Error(`${holders.length} agents hold the ${INSTALLER_ROLE} role in GET ${url}: ${holders.map(row => row.id).join(", ")}`);
+  const [holder] = holders;
+  if (typeof holder.thread !== "string" || !holder.thread) throw new Error(`${holder.id} holds the ${INSTALLER_ROLE} role but its row in GET ${url} names no work thread`);
+  return holder.thread;
+}
+
+/**
+ * Why `vars` may not install, or undefined when they may. pi-host tags each thread's kernels and `bash` calls with
+ * LC_PRIME_SESSION=<thread>@<host> and PI_HOST_THREAD, and a job's also with LC_PRIME_JOB and its own PI_HOST_CONVERSATION
+ * (packages/pi-host/src/durable/owner-tag.ts, rlm.ts). A Prime chat's kernel carries its own LC_PRIME_SESSION. A job refuses at once. A
+ * tagged thread installs only when it is the work thread `lookup` returns, and refuses with the reason when the lookup throws. A check wake
+ * of the work thread, which apps/chat runs, carries the thread tag alone, and the owner's terminal carries none, so it installs with no lookup.
+ */
+export async function installRefusal(vars, lookup) {
+  if (vars.LC_PRIME_JOB || (vars.PI_HOST_CONVERSATION ?? "1") !== "1") return NOT_INSTALLER;
   const threads = [vars.LC_PRIME_SESSION?.split("@")[0], vars.PI_HOST_THREAD].filter(Boolean);
-  return Boolean(vars.LC_PRIME_JOB) || (vars.PI_HOST_CONVERSATION ?? "1") !== "1" || threads.some(thread => thread !== INSTALLER_THREAD);
+  if (!threads.length) return undefined;
+  let installer;
+  try {
+    installer = await lookup();
+  } catch (error) {
+    return `${NOT_INSTALLER} The installer lookup failed: ${error.message}`;
+  }
+  return threads.every(thread => thread === installer) ? undefined : NOT_INSTALLER;
 }
 
 function run(command, args, cwd, capture = false) {
@@ -516,6 +549,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     ref: { type: "string", default: "origin/main" }, repo: { type: "string", default: checkout }, home: { type: "string", default: homedir() }, node: { type: "string", default: process.execPath },
     "chat-url": { type: "string" }, "prepare-only": { type: "boolean", default: false }, "checks-only": { type: "boolean", default: false }, "no-restart": { type: "boolean", default: false }, "verify-loaded": { type: "boolean", default: false }, help: { type: "boolean" },
   } });
+  let refusal;
   if (values["verify-loaded"]) {
     // Each launchd job's loaded variables against its plist; exit 1 names the jobs and variables a bootout and bootstrap would load.
     const stale = process.platform === "darwin" ? staleJobs(values.home) : [];
@@ -523,9 +557,9 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     process.exitCode = stale.length ? 1 : 0;
   } else if (values.help) {
     console.log("usage: node scripts/install-pi-host-box.mjs [--ref origin/main] [--repo <checkout>] [--home <dir>] [--node <node>] [--chat-url <url>] [--prepare-only] [--checks-only] [--no-restart] | --verify-loaded");
-  } else if (!values["checks-only"] && notInstaller(process.env)) {
+  } else if (!values["checks-only"] && (refusal = await installRefusal(process.env, () => installerThread(values["chat-url"] ?? process.env.PI_HOST_CHAT_URL ?? chatUrlFor(values.home) ?? "http://127.0.0.1:5184")))) {
     // Hard limit, a destructive action on shared state (AGENTS.md c98): a restart cuts every agent's running turn on the box, and on 11-30 a devops guy job's --no-restart installs left `current` naming a release nothing ran for 5 h.
-    console.error(NOT_INSTALLER);
+    console.error(refusal);
     process.exitCode = 2;
   } else {
     try {
