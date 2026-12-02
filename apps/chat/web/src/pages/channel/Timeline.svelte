@@ -89,10 +89,17 @@
    * row is built. When the newest rows do not fill the view, the rest draw in the same frame, so the view never shows a gap.
    */
   const FIRST_ROWS = 16;
+  /**
+   * The history above draws this many rows a frame, starting the frame after the one that painted the newest rows. On 12-02 drawing it
+   * all in one timer task took 51 to 353 ms (about 2 ms a row) right after a kept #sw-factory-build open painted, and the page's open
+   * measure waited for it (~/work/d2-kept-open/summary.md), so 8 rows keep each task near one 60 Hz frame.
+   */
+  const CHUNK_ROWS = 8;
   let full = $state(false);
+  let limit = $state(FIRST_ROWS);
   let keptDays: DayGroup<Item>[] = [];
   const days = $derived((keptDays = keepGroups(keptDays, dayGroups(rows))));
-  const drawn = $derived(full ? days : newestRows(days, FIRST_ROWS));
+  const drawn = $derived(full ? days : newestRows(days, limit));
   /**
    * The newest rows, on screen when a thread opens, always draw instead of standing at content-visibility's guessed height. On 11-24 a channel
    * whose days held one post each kept only its newest row drawn, and the rest jumped from 160 px to their real height on open (CLS 0.11).
@@ -149,10 +156,19 @@
       return;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const frame = requestAnimationFrame(() => {
+    let frame = requestAnimationFrame(() => {
       if (!scroller || scroller.scrollHeight <= scroller.clientHeight) full = true;
-      else timer = setTimeout(() => void drawAll());
+      else frame = requestAnimationFrame(next);
     });
+    /** One chunk of the history in a task after this frame, then the next chunk a frame later, until every row is drawn. */
+    function next() {
+      timer = setTimeout(() => {
+        if (full) return;
+        void drawMore().then(() => {
+          if (!full) frame = requestAnimationFrame(next);
+        });
+      });
+    }
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(timer);
@@ -298,6 +314,15 @@
   async function drawAll() {
     const before = scroller?.scrollHeight ?? 0;
     full = true;
+    await tick();
+    if (scroller) scroller.scrollTop += scroller.scrollHeight - before;
+  }
+
+  /** Draws the next CHUNK_ROWS rows above the drawn ones, the same way. */
+  async function drawMore() {
+    const before = scroller?.scrollHeight ?? 0;
+    limit += CHUNK_ROWS;
+    if (limit >= rows.length) full = true;
     await tick();
     if (scroller) scroller.scrollTop += scroller.scrollHeight - before;
   }

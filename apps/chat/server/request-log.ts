@@ -380,11 +380,12 @@ export interface KeySplit { keys: number; none: number; ms?: Pair; wait?: Pair; 
  * One open the page timed (web input-delay.ts `watchOpens`): `ms` from the owner's click or key that changed the address to the task after
  * the frame whose list of that room or panel no longer showed Loading, what kind of room or panel it opened, whether that list showed
  * Loading first and so waited on the server (`server`) or drew from the page's kept copy (`kept`), and the ms of it the page was hidden.
- * The speed duty's "thread open p90" light reads `ms - hid` of every open of his (api-speed.ts `openPaints`). A page load that showed a room
- * is one with `load`, timed from the navigation's start, and `files`, the bytes of the page's own /assets/ files it fetched (api-speed.ts
- * `pageLoads`).
+ * `after` is the open's old end, the MessageChannel task after that frame, when a task the page set in the frame ran before it.
+ * The speed duty's "thread open p90" light reads `ms - hid` of every open of his (api-speed.ts `openPaints`). A page load is one with
+ * `load` (room "other" when its address showed no room), timed from the navigation's start, and `files`, the bytes of the page's own
+ * /assets/ files it fetched (api-speed.ts `pageLoads`).
  */
-export interface OpenPaint { ms: number; room: RoomKind; drew: "kept" | "server"; hid?: number; load?: true; files?: number }
+export interface OpenPaint { ms: number; room: RoomKind; drew: "kept" | "server"; hid?: number; load?: true; files?: number; after?: number }
 
 const ms = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const oneOf = <T extends string>(value: unknown, all: readonly T[]): value is T => all.includes(value as T);
@@ -440,10 +441,13 @@ function opensOf(raw: unknown): OpenPaint[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: OpenPaint[] = [];
   for (const one of raw) {
-    const { ms: took, room, drew, hid, load, files } = (one ?? {}) as Record<string, unknown>;
+    const { ms: took, room, drew, hid, load, files, after } = (one ?? {}) as Record<string, unknown>;
     if (!(ms(took) && oneOf(room, ["channel", "dm", "thread", "other"] as const) && oneOf(drew, ["kept", "server"] as const) && (hid === undefined || ms(hid))
-      && (load === undefined ? files === undefined : load === true && ms(files)))) return undefined;
-    out.push({ ms: Math.round(took), room, drew, ...(hid ? { hid: Math.round(Math.min(hid, took)) } : {}), ...(load === true ? { load: true as const, files: Math.round(files as number) } : {}) });
+      && (load === undefined ? files === undefined : load === true && ms(files)) && (after === undefined || (ms(after) && after >= took)))) return undefined;
+    out.push({
+      ms: Math.round(took), room, drew, ...(hid ? { hid: Math.round(Math.min(hid, took)) } : {}), ...(load === true ? { load: true as const, files: Math.round(files as number) } : {}),
+      ...(after === undefined ? {} : { after: Math.round(after) }),
+    });
   }
   return out;
 }

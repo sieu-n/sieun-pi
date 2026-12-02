@@ -201,8 +201,8 @@ export function openPaints(inputs: readonly InputDelay[]): { count: number; p90?
 }
 
 /**
- * His page loads that showed a room (request-log.ts `OpenPaint` with `load`), each from the navigation's start to the frame after its rows
- * painted, less the ms the page was hidden: their p90 and worst, and how many fetched some of the page's own files, as after a release,
+ * His page loads (request-log.ts `OpenPaint` with `load`), each from the navigation's start to the frame after its rows painted, or its first
+ * frame when its address showed no room, less the ms the page was hidden: their p90 and worst, and how many fetched some of the page's own files, as after a release,
  * rather than taking all of them from the browser's cache. A box browser's load counts nowhere. On 12-02 no log held his first screens
  * (~/work/p486-first-screen/summary.md).
  */

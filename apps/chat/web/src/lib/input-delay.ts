@@ -15,8 +15,9 @@
  * While a minute is open, a 100 ms timer counts the main thread's gaps over 50 ms; WebKit has no longtask entries.
  *
  * An open of a room, DM, thread or reply panel counts from the click or key that changed the address, or from the hashchange when no click
- * or key came since the last address change while the window had focus, such as a notification's open. It ends in the task after the frame
- * whose list of that room or panel no longer shows Loading, the same frame measure a key takes. The open says whether that list ever showed
+ * or key came since the last address change while the window had focus, such as a notification's open. It ends in the first task after the
+ * frame whose list of that room or panel no longer shows Loading: a user-blocking `scheduler.postTask` where the engine has one, else the
+ * MessageChannel task a key's frame measure takes. The open says whether that list ever showed
  * Loading (`server`) or drew from the page's kept copy at once (`kept`), and how many of its ms the page was hidden. The speed duty's
  * "thread open p90" light reads it (api-speed.ts `openPaints`): before p505 that light counted every refresh behind a kept page as 0 ms,
  * and on 12-01 it read 0 ms over 66 opens, 63 of them such refreshes.
@@ -52,9 +53,10 @@ export type RoomKind = "channel" | "dm" | "thread" | "other";
 
 /**
  * One open, as `OpenPaint` in server/request-log.ts reads it: its ms, what it opened, where its rows came from and its hidden ms, and for a
- * page load `load` and the bytes of its own files it fetched.
+ * page load `load` and the bytes of its own files it fetched. `after` is the ms of the MessageChannel task after the same frame when a
+ * task the page set in that frame ran before it, the end every open had before 12-02.
  */
-export type OpenPaint = { ms: number; room: RoomKind; drew: "kept" | "server"; hid?: number; load?: true; files?: number };
+export type OpenPaint = { ms: number; room: RoomKind; drew: "kept" | "server"; hid?: number; load?: true; files?: number; after?: number };
 
 /**
  * The body bytes the page fetched of its own /assets/ files so far, from Resource Timing: 0 when the browser's cache held every one. A file
@@ -463,21 +465,31 @@ function watchOpens(took: (open: OpenPaint) => void): void {
   for (const type of ["click", "keydown"]) document.addEventListener(type, act, { capture: true, passive: true });
   addEventListener("blur", () => (acted = undefined));
 
-  type Waiting = { view: View; thread: boolean; at: number; sawLoading: boolean; hid: number; hiddenAt?: number; files?: number };
+  /** An open still waiting for its rows; a page load whose address shows no room or thread has no `view` and ends at its first frame. */
+  type Waiting = { view?: View; thread: boolean; at: number; sawLoading: boolean; hid: number; hiddenAt?: number; files?: number };
   let waiting: Waiting | undefined;
   let shown = viewOf(location.hash);
 
+  // The open ends in the first task after the frame that drew its rows. Where the engine has `scheduler.postTask`, a user-blocking task
+  // marks it, since Chromium runs a timer the page set in that frame before a MessageChannel task: on 12-02 Timeline's draw of the history
+  // above (51 to 353 ms) ran first in 20 of 20 kept channel opens, and the open read about 90 ms after its rows showed. The MessageChannel
+  // task's reading goes along as `after` when it came later (~/work/d2-kept-open/summary.md).
+  const scheduler = (globalThis as { scheduler?: { postTask?: (task: () => void, options: { priority: "user-blocking" }) => Promise<void> } }).scheduler;
   const channel = new MessageChannel();
-  let painted: Waiting | undefined;
+  let painted: (Waiting & { ms?: number }) | undefined;
+  const ended = (done: Waiting, ms: number, after?: number) => took({
+    ms, room: done.view ? kindOf(done.view, done.thread) : "other", drew: done.sawLoading ? "server" : "kept", ...(done.hid ? { hid: Math.min(ms, Math.round(done.hid)) } : {}),
+    ...(done.files === undefined ? {} : { load: true as const, files: done.files }), ...(after !== undefined && after > ms ? { after } : {}),
+  });
   channel.port1.onmessage = () => {
     const done = painted;
     painted = undefined;
     if (!done) return;
-    const ms = Math.round(performance.now() - done.at);
-    took({
-      ms, room: kindOf(done.view, done.thread), drew: done.sawLoading ? "server" : "kept", ...(done.hid ? { hid: Math.min(ms, Math.round(done.hid)) } : {}),
-      ...(done.files === undefined ? {} : { load: true as const, files: done.files }),
-    });
+    const now = Math.round(performance.now() - done.at);
+    ended(done, done.ms ?? now, now);
+  };
+  const stamp = (open: Waiting & { ms?: number }) => {
+    if (painted === open) open.ms = Math.round(performance.now() - open.at);
   };
 
   let looking = false;
@@ -485,8 +497,8 @@ function watchOpens(took: (open: OpenPaint) => void): void {
     const open = waiting;
     looking = !!open;
     if (!open) return;
-    const list = listOf(open.view, open.thread);
-    if (!list || loadingIn(list)) {
+    const list = open.view ? listOf(open.view, open.thread) : undefined;
+    if (open.view && (!list || loadingIn(list))) {
       if (list) open.sawLoading = true;
       requestAnimationFrame(check);
       return;
@@ -494,13 +506,16 @@ function watchOpens(took: (open: OpenPaint) => void): void {
     looking = false;
     waiting = undefined;
     painted = open;
+    if (scheduler?.postTask) void scheduler.postTask(() => stamp(open), { priority: "user-blocking" });
     channel.port2.postMessage(0);
   };
 
   // main.ts starts this right after the mount, before the first frame, so the page load's rows paint at the earliest in that frame. A page
-  // a release reloaded while hidden (api/reload.ts) counts as hidden from its start.
-  if (shown) {
-    waiting = { view: shown, thread: false, at: 0, sawLoading: false, hid: 0, files: fetchedFiles(), ...(document.visibilityState === "hidden" ? { hiddenAt: 0 } : {}) };
+  // a release reloaded while hidden (api/reload.ts) counts as hidden from its start. A load at an address with no room, such as Messages'
+  // home, counts too, as room "other" at its first frame: his first line of 12-02 (page coj8ekxd) had no load, and its only reads at the
+  // load were Later, his settings and reads ahead, so it showed no room.
+  {
+    waiting = { ...(shown ? { view: shown } : {}), thread: false, at: 0, sawLoading: false, hid: 0, files: fetchedFiles(), ...(document.visibilityState === "hidden" ? { hiddenAt: 0 } : {}) };
     looking = true;
     requestAnimationFrame(check);
   }
@@ -512,7 +527,7 @@ function watchOpens(took: (open: OpenPaint) => void): void {
     const roomOpen = !!next && next.room !== before?.room;
     const threadOpen = !!next?.thread && !roomOpen && next.thread !== before?.thread;
     if (!next || (!roomOpen && !threadOpen)) {
-      if (waiting && (next?.room !== waiting.view.room || (waiting.thread && next?.thread !== waiting.view.thread))) waiting = undefined;
+      if (waiting && (next?.room !== waiting.view?.room || (waiting.thread && next?.thread !== waiting.view?.thread))) waiting = undefined;
       return;
     }
     const at = acted ?? event.timeStamp;

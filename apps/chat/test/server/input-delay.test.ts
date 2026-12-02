@@ -61,6 +61,8 @@ test("inputDelays keeps only minutes whose every field is right", () => {
   assert.deepEqual(inputDelays({ input: [{ ...good, opens }] })[0]!.opens, [{ ms: 212, room: "dm", drew: "kept" }, { ms: 900, room: "thread", drew: "server", hid: 900 }], "hidden ms never pass the open's ms");
   assert.equal("opens" in inputDelays({ input: [{ ...good, opens: [] }] })[0]!, false, "a minute with no open leaves the field out");
   assert.deepEqual(inputDelays({ input: [{ ...good, opens: [{ ms: 1400.6, room: "channel", drew: "kept", load: true, files: 523000.4 }] }] })[0]!.opens, [{ ms: 1401, room: "channel", drew: "kept", load: true, files: 523000 }], "a page load keeps its load mark and its files");
+  assert.deepEqual(inputDelays({ input: [{ ...good, opens: [{ ms: 120.4, room: "channel", drew: "kept", after: 205.6 }] }] })[0]!.opens, [{ ms: 120, room: "channel", drew: "kept", after: 206 }], "an open keeps its old MessageChannel end");
+  assert.equal(inputDelays({ input: [{ ...good, opens: [{ ms: 120, room: "channel", drew: "kept", after: 100 }] }] }).length, 0, "an old end before the open's end is wrong");
   for (const bad of [{ opens: "1" }, { opens: [{ ms: 5, room: "dm", drew: "kept", load: true }] }, { opens: [{ ms: 5, room: "dm", drew: "kept", files: 3 }] }, { opens: [{ ms: 5, room: "dm", drew: "kept", load: 1, files: 3 }] }, { opens: [{ ms: 5, room: "dm", drew: "kept", load: true, files: -3 }] }, { opens: [{ ms: -1, room: "dm", drew: "kept" }] }, { opens: [{ ms: 5, room: "lobby", drew: "kept" }] }, { opens: [{ ms: 5, room: "dm", drew: "cache" }] }, { opens: [{ ms: 5, room: "dm", drew: "kept", hid: "x" }] }])
     assert.deepEqual(inputDelays({ input: [{ ...good, ...bad }] }), [], JSON.stringify(bad));
   assert.deepEqual(inputDelays(null), []);
