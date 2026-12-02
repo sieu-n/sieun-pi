@@ -31,6 +31,9 @@ test("a sidebar room stays kept when job pages fill the cache, so it opens with 
   const room = ((await (await request.post("/api/rooms", { data: { kind: "channel", name: `kept-full-${word}`, members: [] } })).json()) as { id: string }).id;
   expect((await request.post(`/api/c/${room}/send`, { data: { text: `kept post ${word}`, requestId: crypto.randomUUID() } })).ok()).toBe(true);
   const header = await (await request.get("/api/c/ch_general")).json();
+  // A room he opened this week reads ahead on every later page (api/opened.ts), wherever its sidebar row sits.
+  await open(page, `#/c/${room}`);
+  await expect.poll(() => keptPage(page, room)).toBe(true);
   await open(page, "#/c/ch_general");
   await expect.poll(() => keptPage(page, room), { timeout: 30_000 }).toBe(true);
 

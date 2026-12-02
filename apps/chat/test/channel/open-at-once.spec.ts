@@ -31,11 +31,13 @@ async function hang(page: Page, match: RegExp): Promise<string[]> {
   return asked;
 }
 
-test("an agent's work thread opens from the page's read ahead with no call in front of its rows", async ({ page, request }) => {
-  // Its own agent with a post in the work thread: other specs add chat agents with empty work threads, and the newest of them led the list.
+test("an agent's work thread he opened this week opens from the next page's read ahead with no call in front of its rows", async ({ page, request }) => {
+  // Its own agent with a post in the work thread. A page reads ahead only the work threads he opened in the last week (api/opened.ts).
   const word = tag();
   const work = ((await (await request.post("/api/agents", { data: { kind: "chat", name: `work ahead ${word}` } })).json()) as { thread: string }).thread;
   expect((await request.post(`/api/c/${work}/send`, { data: { text: `quiet work ahead ${word}`, requestId: crypto.randomUUID() } })).ok()).toBe(true);
+  await open(page, `#/c/${work}`);
+  await expect.poll(() => keptPage(page, "opened", work)).toBe(true);
   await open(page, "#/c/ch_general");
   await expect.poll(() => keptPage(page, "timeline", work), { timeout: 30_000 }).toBe(true);
 

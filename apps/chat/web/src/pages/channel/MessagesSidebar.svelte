@@ -9,7 +9,7 @@
   import type { PickerItem } from "$lib/ui/types";
   import type { Anchor } from "$lib/ui/floating";
   import type { MenuAction, MenuEntry } from "$lib/ui/menu";
-  import { agents, api, jobs, me, reads, view, type ConversationSummary } from "$lib/api";
+  import { agents, api, jobs, me, reads, sidebarRowShown, view, type ConversationSummary } from "$lib/api";
   import { toast } from "$lib/ui/toast.svelte";
   import { conversationHref, hrefFor, router } from "$lib/router.svelte";
   import SidebarFrame from "$lib/shell/SidebarFrame.svelte";
@@ -270,6 +270,7 @@
     working={names(row)}
     draft={hasDraft(row)}
     oncontextmenu={(e) => contextMenu(e, row.id, channelMenu(row))}
+    onshown={(shown) => shown && sidebarRowShown(row.id)}
   >
     {#snippet actions()}{@render more(row.id, `${row.name} options`, () => channelMenu(row))}{/snippet}
   </SidebarRow>
@@ -288,6 +289,7 @@
     working={names(row)}
     draft={hasDraft(row)}
     oncontextmenu={(e) => contextMenu(e, row.id, soloMenu(row))}
+    onshown={(shown) => shown && sidebarRowShown(row.id)}
   >
     {#snippet actions()}{@render more(row.id, `${row.name} options`, () => soloMenu(row))}{/snippet}
   </SidebarRow>
@@ -305,6 +307,7 @@
     working={names(row)}
     draft={hasDraft(row)}
     oncontextmenu={(e) => contextMenu(e, row.id, dmMenu(row))}
+    onshown={(shown) => shown && sidebarRowShown(row.id)}
   >
     {#snippet actions()}{@render more(row.id, `${row.name} options`, () => dmMenu(row))}{/snippet}
     {#snippet leading()}

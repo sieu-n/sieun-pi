@@ -5,7 +5,7 @@ import { conversation, open, tag } from "./helpers";
  * What the page still holds of the rooms it kept, after a collection. On the owner's Mac a page he worked in held 350 to 430 MB of WebKit's
  * allocator at its lows, and a hook on live :5184 counted 222 item Maps made by page-store.ts `pageWrite` after 30 minutes that read ahead
  * 255 rooms (~/work/p155-sweep/runs/p466wk-ahead1). Here the page opens more rooms than the timeline cache keeps (stores.svelte.ts
- * `timelinePages`, 103), and a work thread's turn changes its live items step by step (shared/item-delta.ts `LiveItems`).
+ * `timelinePages`, 80), and a work thread's turn changes its live items step by step (shared/item-delta.ts `LiveItems`).
  *
  * A kept page's written Map (page-store.ts `Written`) goes when the page leaves the cache (`PageCache.remember` calls `store.forget`), and
  * its items are the objects the page cache shows, so it holds no second copy of them. `LiveItems` holds one list per watched thread and

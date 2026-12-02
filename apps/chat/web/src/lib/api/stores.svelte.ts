@@ -18,6 +18,7 @@ import { holdReload, releaseReload } from "./reload.ts";
 import { live, UNCHANGED } from "./live.svelte.ts";
 import { answerTag } from "./shared/answer-tag.ts";
 import { ReadAhead, type Ahead } from "./read-ahead.ts";
+import { noteOpened, OPENED_CACHE, openedRooms, pickAhead, restoreOpened } from "./opened.ts";
 import { bucketsDiffering, HELLO_BUCKET_CACHE, HeldList, heldNow, keepBuckets, keptLists, OLD_RECORD, type HelloHeld } from "./hello-keep.ts";
 import { Burst } from "./list-burst.ts";
 import { IndexedList } from "./indexed-list.svelte.ts";
@@ -1073,30 +1074,17 @@ const readTimeline = async (id: ConversationId, around?: string, wait?: Wait, li
   return { page, header };
 };
 /**
- * How many sidebar rooms and how many job pills of the open timeline are read ahead; the cache keeps both sets. On 11-20 the owner's
- * sidebar held 33 rooms (GET /api/sidebar: 15 solo, 10 channels, 8 DMs), and with 20 read ahead a 200 ms walk waited one round trip, 231
- * to 306 ms, for each room past the 20th (work/p107-opens/before-f8cf70a.json).
+ * How many rooms (opened.ts `pickAhead`) and how many job pills of the open timeline are read ahead; the cache keeps both sets. On 12-02 his
+ * sidebar held 44 rooms (27 channels, 17 DMs), and a week of his opens named under 20 rooms.
  */
-const ROOMS_AHEAD = 40;
-const WORK_AHEAD = 20;
+const ROOMS_AHEAD = 60;
 const JOBS_AHEAD = 20;
 /**
- * How many jobs of the open work thread or job are read ahead beside its pills, the newest first (`jobsAhead`). On 11-22 a reload walk
- * opened three jobs no pill on the page named: two of the agent factory's 374 at ranks 1 and 2 by age, and one of API portal's 15 at 14.
- * With 20, a Cmd K pick into agent factory's work thread on 11-28 read 23 job pages ahead in 10 s (work/p324-dup-reads/live/r3), so the
- * newest 3 go, and one like API portal's 14th waits one round trip.
+ * The rooms the socket follows (`follow`) stay kept when job pages fill the cache, since their read ahead never reads one again until it
+ * shows newer activity. On 11-23 a reload walk at a 200 ms round trip opened 12 work threads, whose jobs read ahead 101 job pages, and all
+ * 9 channels it opened next waited 210 to 387 ms for a page the client had read and dropped (work/p215-opens).
  */
-const THREAD_JOBS_AHEAD = 3;
-/** How many of the jobs that work now are read ahead and followed (`liveJobsAhead`): on 11-22 at 05:40 UTC 14 worked and 5 slept (GET /api/jobs). */
-const LIVE_JOBS_AHEAD = 20;
-/**
- * The sidebar rooms, work threads and live jobs the socket follows (`follow`) stay kept when job pages fill the cache, since their read ahead
- * never reads one again until it shows newer activity. On 11-23 a reload walk at a 200 ms round trip opened 12 work threads, whose jobs read
- * ahead 101 job pages, and all 9 channels it opened next waited 210 to 387 ms for a page the client had read and dropped (work/p215-opens).
- */
-const timelinePages = new PageCache<TimelineRead, TimelineShown>(
-  "timeline", ROOMS_AHEAD + WORK_AHEAD + JOBS_AHEAD + THREAD_JOBS_AHEAD + LIVE_JOBS_AHEAD, page => page, key => followed.has(key),
-);
+const timelinePages = new PageCache<TimelineRead, TimelineShown>("timeline", ROOMS_AHEAD + JOBS_AHEAD, page => page, key => followed.has(key));
 
 /** A channel thread reply that shows only in its thread, not one also sent to the channel. */
 const threadOnly = (item: Item): boolean => item.kind === "message" && !!item.threadRoot && !item.alsoInChannel;
@@ -1148,7 +1136,8 @@ const repliesPages = new PageCache<RepliesRead, RepliesShown>("replies", 200, pa
  * listening, so its first hello names the kept pages and reaches them (live.svelte.ts `on`).
  */
 export async function restorePages(): Promise<void> {
-  const pages = await pageDb.all([timelinePages.name, patchCache(timelinePages.name), repliesPages.name, patchCache(repliesPages.name), KEPT_CACHE, HELLO_BUCKET_CACHE, OLD_RECORD]);
+  const pages = await pageDb.all([timelinePages.name, patchCache(timelinePages.name), repliesPages.name, patchCache(repliesPages.name), KEPT_CACHE, HELLO_BUCKET_CACHE, OLD_RECORD, OPENED_CACHE]);
+  restoreOpened(pages);
   timelinePages.restore(pages);
   repliesPages.restore(pages);
   restoreKept(pages);
@@ -1249,23 +1238,41 @@ function boardsAhead(agents: readonly AgentSummary[] = global.agents): void {
 }
 
 /**
- * The sidebar's rooms, unread ones first, then the newest, `ROOMS_AHEAD` of them, and after them the work threads of the chat agents, the
- * one that worked last first. No list read a work thread ahead, so on 11-21 each of his 5 opens of one waited 267 to 516 ms
- * (requests/2026-11-21.jsonl); the agent factory's, at 7.7 KB as brotli the largest of 11, works nearly all day.
+ * The rooms he is likely to open (opened.ts `pickAhead`): unread ones, the ones he opened in the last week, which may be work threads or
+ * jobs, starred ones and the sidebar rows that came on the screen. Every other room reads at its first open.
  */
 const rooms = new ReadAhead(warmTimeline(), viewingTimeline, id => current.has(id));
+/** The sidebar rows that came on the screen since the page loaded (`sidebarRowShown`). */
+const rowsShown = new Set<ConversationId>();
 function roomsAhead(sidebar: Sidebar | null = global.sidebar): void {
   if (!sidebar) return;
-  const unread = (room: ConversationSummary) => Number(room.unread > 0 || room.hasNew);
-  const list = [...sidebar.solo, ...sidebar.channels, ...sidebar.dms]
-    .sort((a, b) => unread(b) - unread(a) || b.lastActivityAt - a.lastActivityAt).slice(0, ROOMS_AHEAD)
-    .map(room => ({ id: room.id, at: room.lastActivityAt, status: room.status }));
-  const work = global.agents.filter(agent => agent.kind === "chat" && !agent.archived && agent.conversation === 1)
-    .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, WORK_AHEAD)
-    .map(agent => ({ id: agent.thread, at: agent.updatedAt, status: agent.status }));
-  const wanted = reachable([...list, ...work.filter(thread => !list.some(room => room.id === thread.id))]);
+  const rows = new Map([...sidebar.solo, ...sidebar.channels, ...sidebar.dms].map(room => [room.id, room]));
+  const ahead = (id: ConversationId): Ahead | undefined => {
+    const room = rows.get(id) ?? global.conversationsById.get(id);
+    if (room) return { id, at: room.lastActivityAt, status: room.status };
+    const job = global.jobsById.get(id) ?? global.agents.find(agent => agent.thread === id);
+    return job && !job.archived ? { id, at: job.updatedAt, status: job.status } : undefined;
+  };
+  const wanted = reachable(pickAhead([...rows.values()], openedRooms(), rowsShown, ROOMS_AHEAD).flatMap(id => ahead(id) ?? []));
   rooms.want(wanted);
   follow("rooms", wanted.map(room => room.id));
+}
+
+let aheadSoon = false;
+/** Runs `roomsAhead` once after this task, outside any draw, for all the rows that came on the screen in one frame or a view's open. */
+function roomsAheadSoon(): void {
+  if (aheadSoon) return;
+  aheadSoon = true;
+  queueMicrotask(() => {
+    aheadSoon = false;
+    roomsAhead();
+  });
+}
+/** A sidebar row came on the screen (MessagesSidebar.svelte): its room reads ahead from now on. */
+export function sidebarRowShown(id: ConversationId): void {
+  if (rowsShown.has(id)) return;
+  rowsShown.add(id);
+  roomsAheadSoon();
 }
 
 /**
@@ -1372,45 +1379,28 @@ export function listedAhead(listed: readonly { conversation: ConversationId; mes
 const JOB_PAGE = 10;
 const jobPills = new ReadAhead(warmTimeline(JOB_PAGE, { first: true }), viewingTimeline);
 /**
- * The job pills on the screen now (`jobShown`), and the open thread's newest jobs, which `jobsAhead` reads ahead. Only a pill he can see is
- * one he can click next: on 11-28 a pick into agent factory's work thread read the pages of all its 20 newest pills (work/p324-dup-reads).
+ * The job pills on the screen now (`jobShown`), which `jobsAhead` reads ahead. Only a pill he can see is one he can click next: on 11-28 a
+ * pick into agent factory's work thread read the pages of all its 20 newest pills (work/p324-dup-reads).
  */
 const shownJobs = new Map<ConversationId, Ahead>();
-let threadJobs: Ahead[] = [];
-const jobsWanted = () => {
-  const pills = [...shownJobs.values()].sort((a, b) => b.at - a.at).slice(0, JOBS_AHEAD);
-  jobPills.want(reachable([...pills, ...threadJobs.filter(job => !shownJobs.has(job.id))]));
-};
+const jobsWanted = () => jobPills.want(reachable([...shownJobs.values()].sort((a, b) => b.at - a.at).slice(0, JOBS_AHEAD)));
 /** A job pill came onto the screen or left it (ThreadPill.svelte `onshown`). */
 export function jobShown(job: { conversation: ConversationId; lastAt: number; status: RunStatus }, shown: boolean): void {
   if (shown) shownJobs.set(job.conversation, { id: job.conversation, at: job.lastAt, status: job.status });
   else shownJobs.delete(job.conversation);
   jobsWanted();
 }
-function jobsAhead(id: ConversationId, items: readonly Item[]): void {
+function jobsAhead(items: readonly Item[]): void {
   // A pill on the screen takes its job's newest activity from the page's items.
   for (const item of items) for (const job of item.kind === "turn" ? item.jobs : item.kind === "message" ? item.jobs ?? [] : []) {
     if (shownJobs.has(job.conversation)) shownJobs.set(job.conversation, { id: job.conversation, at: job.lastAt, status: job.status });
   }
-  // A work thread's jobs at every depth, or a job's own subagents, which the page's jobs list names before any pill does.
-  threadJobs = global.now.jobs.filter(job => !job.archived && (id.includes(":") ? job.parent?.id === id : job.thread === id))
-    .sort((a, b) => b.createdAt - a.createdAt).slice(0, THREAD_JOBS_AHEAD)
-    .map(job => ({ id: job.id, at: job.updatedAt, status: job.status }));
   jobsWanted();
 }
 
-/**
- * The jobs that work or sleep now, of every agent, the newest first, read ahead as short pages and followed on the socket like the sidebar
- * rooms, so a job opened after a reload, from a pill or by its link, draws its kept page with its newest steps. On 11-22 a reload walk at a
- * 200 ms round trip waited 408 to 825 ms for 3 of its 6 job opens, each a job no list had read (work/p157-opens/reload-walks).
- */
-const liveJobs = new ReadAhead(warmTimeline(JOB_PAGE), viewingTimeline, id => current.has(id));
-function liveJobsAhead(list: readonly AgentSummary[]): void {
-  const wanted = list.filter(job => !job.archived && (job.status === "working" || job.status === "sleeping"))
-    .sort((a, b) => b.createdAt - a.createdAt).slice(0, LIVE_JOBS_AHEAD)
-    .map(job => ({ id: job.id, at: job.updatedAt, status: job.status }));
-  liveJobs.want(wanted);
-  follow("jobs", wanted.map(job => job.id));
+/** The jobs list changed: a job or work thread he opened this week reads ahead with its newest activity. */
+function liveJobsAhead(_list: readonly AgentSummary[]): void {
+  roomsAhead();
 }
 
 /** The seq of the newest thread reply that the root posts among `items` show in their pills, or -1 when they show none. */
@@ -1543,6 +1533,7 @@ export class Timeline {
     // A job row that says the box is back may wait in a burst when its event comes, so the lists' next build asks again.
     this.stopSettled = global.onSettled(() => this.followBox());
     timelinePages.open(id, () => this.showing());
+    if (noteOpened(id)) roomsAheadSoon();
     this.openedFrom = markedUnread.get(id);
     this.opened = opts;
     this.boxWasAway = !!this.awayBox;
@@ -1609,7 +1600,7 @@ export class Timeline {
       const taken = pages.take(key, asked, () => readTimeline(this.id, around, asked, last?.limit));
       // The threads and jobs of the kept page queue now, behind this read, not one round trip later when its refresh lands.
       if (last && threaded(this.id)) warmReplies(this.id, last.items);
-      if (last && !this.isChannel) jobsAhead(this.id, last.items);
+      if (last && !this.isChannel) jobsAhead(last.items);
       const { wait } = taken;
       const { page, header } = await taken.read;
       const readSeq = header.readSeq;
@@ -1668,7 +1659,7 @@ export class Timeline {
     this.queue = header.queue ?? null;
     this.waits = header.waits ?? [];
     if (threaded(this.id)) warmReplies(this.id, this.items);
-    if (!this.isChannel) jobsAhead(this.id, this.items);
+    if (!this.isChannel) jobsAhead(this.items);
     this.stopWatch = live.watch(this.id, () => this.items.findLast(i => !isPending(i))?.id);
     return true;
   }
@@ -1755,7 +1746,7 @@ export class Timeline {
   upsert(incoming: Item[], removed: string[] = []): void {
     const shown = threaded(this.id) ? incoming.filter(item => !threadOnly(item)) : incoming;
     if (threaded(this.id)) warmReplies(this.id, shown);
-    if (!this.isChannel) jobsAhead(this.id, this.items.concat(shown));
+    if (!this.isChannel) jobsAhead(this.items.concat(shown));
     this.sends.merge(this.isRoom ? shown.filter(item => this.newest(item)).map(roomPost) : shown, removed);
   }
 

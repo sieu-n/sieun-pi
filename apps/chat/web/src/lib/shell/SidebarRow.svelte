@@ -3,6 +3,7 @@
   import Icon from "$lib/ui/Icon.svelte";
   import Badge from "$lib/ui/Badge.svelte";
   import TypingDots from "$lib/ui/TypingDots.svelte";
+  import { seen } from "$lib/ui/seen";
 
   type Props = {
     href: string;
@@ -33,8 +34,10 @@
     emoji?: string;
     /** Makes the icon spot a button that opens the emoji picker, as Notion's page icon does; the row's menu is the keyboard path. */
     onicon?: (anchor: HTMLElement) => void;
+    /** Called as the row comes onto the screen and leaves it, such as a room's row, whose room then reads ahead (stores.svelte.ts `sidebarRowShown`). */
+    onshown?: (shown: boolean) => void;
   };
-  let { href, label, icon, leading, selected = false, unread = 0, fresh = false, muted = false, working = [], title, oncontextmenu, actions, trailing, tag, draft = false, emoji, onicon }: Props = $props();
+  let { href, label, icon, leading, selected = false, unread = 0, fresh = false, muted = false, working = [], title, oncontextmenu, actions, trailing, tag, draft = false, emoji, onicon, onshown }: Props = $props();
 
   function pickIcon(e: MouseEvent): void {
     if (!onicon) return;
@@ -58,6 +61,7 @@
     data-unread={fresh || unread > 0 || undefined}
     data-working={working.length > 0 || undefined}
     {oncontextmenu}
+    use:seen={onshown}
   >
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions: the row's menu has Add emoji and Change emoji for the keyboard. -->
     <span class="lead" class:pick={!!onicon} title={onicon ? (emoji ? "Change emoji" : "Add emoji") : undefined} data-row-icon={onicon ? "" : undefined} onclick={pickIcon}>
