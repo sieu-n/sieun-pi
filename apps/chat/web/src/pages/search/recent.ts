@@ -5,6 +5,10 @@
  * The feed is also kept in IndexedDB (page-db.ts), and a page load takes it back before its first read, which then asks only for what came
  * since. Every release reloads the owner's page, and before, the first Cmd K after a reload had no feed until its 768 KB read came: on
  * 12-01 a rig walk at his 200 ms round trip showed no row for "ddd" until the server's answer, 1,039 ms after the key (p488).
+ *
+ * The feed comes in pages of `RECENT_PAGE` messages, newest first, each read after the one before. On 12-02 the whole feed was one read of
+ * 1,727 messages, 272 KB brotli and 1.33 MB raw, which held his 1 Mbit phone link for about 2.2 s after a cold load. A page is about 20 KB,
+ * the client's read-ahead lane lets his own calls go between two pages, and the newest messages a key matches first come in the first page.
  */
 import { api } from "$lib/api";
 import { pageDb } from "$lib/api/page-db";
@@ -13,31 +17,87 @@ import { LocalFeed } from "./local-index";
 
 const CACHE = "search-feed";
 const KEY = "recent";
-/** The server's own cap on the feed (server/search.ts RECENT_LIMIT), so the kept copy holds no more than one full read. */
+/** The server's own cap on one read (server/search.ts RECENT_LIMIT), the most messages the feed reads and keeps. */
 const KEEP = 3000;
+/** The messages one read asks for: 100 of live's newest were 20.6 KB brotli on 12-02, about 0.17 s of his 1 Mbit link. */
+export const RECENT_PAGE = 100;
+
+/** What IndexedDB keeps: the newest hits, and whether they reach the oldest one the server gives. A kept array is a whole read from before the pages. */
+type Kept = { hits: Hit[]; end: boolean };
+const keptOf = (value: unknown): Kept | undefined => {
+  if (Array.isArray(value)) return { hits: value as Hit[], end: true };
+  const kept = value as Partial<Kept> | undefined;
+  return kept && Array.isArray(kept.hits) ? { hits: kept.hits, end: kept.end === true } : undefined;
+};
+
+type Range = { after?: number; before?: number };
 
 class RecentMessages {
   readonly feed = new LocalFeed();
+  /** Whether the feed reaches down to the oldest message the server gives, so a refresh reads only newer ones. */
+  private end = false;
   private reading: Promise<void> | undefined;
   /** The kept copy's read, which the first refresh waits for, so it asks only for what came after it. */
   private readonly restored: Promise<void> =
     typeof indexedDB === "undefined"
       ? Promise.resolve()
       : pageDb.all([CACHE]).then(pages => {
-        const hits = pages.find(page => page.key === KEY)?.value;
-        if (Array.isArray(hits)) this.feed.add(hits as Hit[]);
+        const kept = keptOf(pages.find(page => page.key === KEY)?.value);
+        if (!kept) return;
+        this.feed.add(kept.hits);
+        this.end = kept.end;
       }, () => undefined);
 
-  /** Reads what the feed lacks; a read while one runs is that read, and a failed read leaves the feed as it is for the next one. */
+  /** Reads what the feed lacks; a read while one runs is that read, and a failed read leaves what it read for the next one. */
   refresh(): void {
     this.reading ??= this.restored
-      .then(() => api.searchRecent(this.feed.newest === undefined ? {} : { after: this.feed.newest }))
-      .then(result => {
-        if (!result.hits.length) return;
-        this.feed.add(result.hits);
-        void pageDb.put(CACHE, KEY, this.feed.entries().slice(0, KEEP).map(entry => entry.hit));
-      }, () => undefined)
+      .then(() => this.read())
+      .catch(() => undefined)
       .finally(() => (this.reading = undefined));
+  }
+
+  /**
+   * The messages written since the newest one held, which join the feed together so it never holds a gap below them, then the older pages
+   * down from the oldest one held until the server has no more, each joining the feed as it comes. The copy is kept after the first older
+   * page, so a reload during the walk has the newest messages, and at the end: each copy clones the whole feed, up to 1.33 MB.
+   */
+  private async read(): Promise<void> {
+    const size = this.feed.entries().length;
+    const end = this.end;
+    try {
+      const newest = this.feed.newest;
+      if (newest !== undefined) this.feed.add(await this.walk({ after: newest }));
+      if (!this.end) {
+        const oldest = this.feed.oldest;
+        let pages = 0;
+        await this.walk(oldest === undefined ? {} : { before: oldest }, hits => {
+          this.feed.add(hits);
+          if (++pages === 1) this.keep();
+        });
+        this.end = true;
+      }
+    } finally {
+      if (this.feed.entries().length !== size || this.end !== end) this.keep();
+    }
+  }
+
+  private keep(): void {
+    void pageDb.put(CACHE, KEY, { hits: this.feed.entries().slice(0, KEEP).map(entry => entry.hit), end: this.end } satisfies Kept);
+  }
+
+  /** The pages of `range`, newest first, until a page names no next one or KEEP messages came; `each` takes each page as it comes. */
+  private async walk(range: Range, each?: (hits: Hit[]) => void): Promise<Hit[]> {
+    const all: Hit[] = [];
+    let before = range.before;
+    while (all.length < KEEP) {
+      const result = await api.searchRecent({ ...range, before, limit: RECENT_PAGE });
+      all.push(...result.hits);
+      each?.(result.hits);
+      const next = result.nextCursor === undefined ? undefined : Number(result.nextCursor);
+      if (next === undefined || !Number.isFinite(next) || (before !== undefined && next >= before)) break;
+      before = next;
+    }
+    return all;
   }
 }
 

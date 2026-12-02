@@ -385,10 +385,15 @@ export class Search {
    * The newest messages people wrote to each other, newest first: every room, channel and DM post an unscoped search finds and the owner's
    * own inputs to a thread, each with up to 2,000 characters of its text as `snippet`. The Cmd K search keeps them in the page and matches
    * each keystroke against them itself, so its first rows wait on no request; `after` (epoch ms) asks only for the ones written since.
+   * `before` (epoch ms) asks for the ones written at that time or earlier, and a full page names the time of its oldest message as
+   * `nextCursor`, the next page's `before`: a message written in the same ms comes in both pages, and the page keeps one copy by id.
    */
-  async recent(params: { after?: number; limit?: number } = {}): Promise<SearchResult> {
+  async recent(params: { after?: number; before?: number; limit?: number } = {}): Promise<SearchResult> {
     const limit = Math.min(Math.max(params.limit ?? RECENT_LIMIT, 1), RECENT_LIMIT);
-    const range: Cond[] = params.after === undefined ? [] : [{ op: "gte", field: "at", value: params.after + 1 }];
+    const range: Cond[] = [
+      ...(params.after === undefined ? [] : [{ op: "gte", field: "at", value: params.after + 1 } as Cond]),
+      ...(params.before === undefined ? [] : [{ op: "lt", field: "at", value: params.before + 1 } as Cond]),
+    ];
     const tests = this.testSends();
     const rooms = this.listedRooms();
     const where = or(
@@ -404,7 +409,8 @@ export class Search {
       // An input the chat or Prime wrote as the owner's turn, such as a check-in or a duty push, is no message of his.
       .filter(hit => hit.role !== "system")
       .map(({ text, ...hit }) => ({ ...hit, snippet: text ?? hit.snippet }));
-    return { hits, total: hits.length };
+    const oldest = found.docs.at(-1)?.at;
+    return { hits, total: hits.length, ...(found.docs.length === limit && oldest !== undefined ? { nextCursor: String(oldest) } : {}) };
   }
 
   /**

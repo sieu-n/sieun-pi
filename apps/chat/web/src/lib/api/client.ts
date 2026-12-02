@@ -1059,8 +1059,8 @@ export const api = {
 
   search: (params: SearchQuery, options: { signal?: AbortSignal; wait?: Wait } = {}) =>
     call<SearchResult>("GET", `/api/search${query({ ...params, brief: params.brief ? 1 : undefined })}`, undefined, options.signal, options.wait),
-  /** The recent messages the Cmd K search matches in the page (pages/search/recent.ts), only those after `after` when given. */
-  searchRecent: (params: { after?: number } = {}) => call<SearchResult>("GET", `/api/search/recent${query(params)}`, undefined, undefined, { background: "ahead" }),
+  /** The recent messages the Cmd K search matches in the page (pages/search/recent.ts): a page of `limit`, after `after` and at or before `before` when given. */
+  searchRecent: (params: { after?: number; before?: number; limit?: number } = {}) => call<SearchResult>("GET", `/api/search/recent${query(params)}`, undefined, undefined, { background: "ahead" }),
   /** Wiki pages by title and words, or with no `q` the favorites and the pages updated last (server/wiki/pages.ts). */
   pages: (params: { q?: string; limit?: number } = {}, options: { signal?: AbortSignal } = {}) =>
     call<WikiPages>("GET", `/api/pages${query(params)}`, undefined, options.signal),

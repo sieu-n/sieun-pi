@@ -52,6 +52,28 @@ test("after= gives only the messages written since, so a second read is small", 
   assert.deepEqual((await s.get<SearchResult>(`/api/search/recent?after=${all.hits[0]!.at}`)).hits, []);
 });
 
+test("pages walked down by nextCursor hold every message of one whole read, and only a full page names a next one", async () => {
+  const all = await s.get<SearchResult>("/api/search/recent");
+  assert.ok(all.hits.length > 6);
+  assert.equal(all.nextCursor, undefined);
+  const ids = new Set<string>();
+  let before: string | undefined;
+  for (let page = 0; page < all.hits.length; page++) {
+    const one = await s.get<SearchResult>(`/api/search/recent?limit=3${before ? `&before=${before}` : ""}`);
+    for (const hit of one.hits) {
+      assert.ok(before === undefined || hit.at <= Number(before));
+      ids.add(hit.id);
+    }
+    if (one.nextCursor === undefined) break;
+    assert.equal(Number(one.nextCursor), one.hits.at(-1)!.at);
+    before = one.nextCursor;
+  }
+  assert.deepEqual([...ids].sort(), all.hits.map(h => h.id).sort());
+  const cut = all.hits[5]!.at;
+  const newer = await s.get<SearchResult>(`/api/search/recent?after=${cut}&before=${all.hits[1]!.at}&limit=100`);
+  assert.deepEqual(newer.hits.map(h => h.id), all.hits.filter(h => h.at > cut && h.at <= all.hits[1]!.at).map(h => h.id));
+});
+
 test("brief=1 gives the same hits and total without their longer text", async () => {
   const long = "relay ".repeat(100);
   assert.equal((await s.send("POST", `/api/c/${ids.cutoverChannel}/send`, { text: long, requestId: "recent-brief-1" })).status, 200);

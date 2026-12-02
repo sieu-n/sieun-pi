@@ -572,7 +572,7 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     }, splitOf(r)).catch((error: unknown) => {
       throw error instanceof SearchFilterError ? new BadRequest(error.message) : error;
     })),
-    route("GET", "/api/search/recent", async (_r, _p, q) => app.search.recent({ after: num(q.get("after")), limit: num(q.get("limit")) })),
+    route("GET", "/api/search/recent", async (_r, _p, q) => app.search.recent({ after: num(q.get("after")), before: num(q.get("before")), limit: num(q.get("limit")) })),
     route("GET", "/api/pages", async (r, _p, q) => {
       // Cmd K drops its search at each key, so the engine call ends with it (wiki/pages.ts `get`).
       const left = new AbortController();

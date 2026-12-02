@@ -118,6 +118,11 @@ export class LocalFeed {
     return this.entries()[0]?.hit.at;
   }
 
+  /** The time of the oldest message held, which the next older page asks the server to start at. */
+  get oldest(): number | undefined {
+    return this.entries().at(-1)?.hit.at;
+  }
+
   has(id: string): boolean {
     return this.byId.has(id);
   }
