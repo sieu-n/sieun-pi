@@ -1,3 +1,4 @@
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 import os
@@ -6,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -71,6 +73,33 @@ class PrimeSyncTests(unittest.TestCase):
         (home / ".config/prime-sync/sync.json").write_text(json.dumps({
             "host": name, "checkout": str(home / "src/sieun-pi"), "stateDir": str(home / "state"), "agentDir": str(agent)}))
         return home
+
+    def chat(self, todo="t9"):
+        """A stub apps/chat on 127.0.0.1: it keeps each board write as (path, body) and answers with one added-todo summary."""
+        writes = []
+
+        class Board(BaseHTTPRequestHandler):
+            def do_POST(self):
+                writes.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                body = json.dumps({"board": None, "summaries": [f'added a todo {todo} "x"']}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Board)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}", writes
+
+    def for_you(self, home, agent):
+        path = home / ".config/prime-sync/sync.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "forYouAgent": agent}))
 
     def write_harness(self, home, memories, refinements=()):
         state = {"schema": 1, "entries": {"prompt": {}, "memory": {m["id"]: m for m in memories}, "skill": {}, "subagent": {}},
@@ -299,13 +328,11 @@ with open(runtime / "history.jsonl", "a") as log:
             self.assertTrue((box / ".local/share/sieun-pi-runtime/.installing").exists())
             self.assertEqual(os.readlink(box / ".prime/agent/skills/unslop"), before)
         self.assertEqual(len(log.read_text().splitlines()), lines + 1)
-        calls = self.root / "calls.txt"
-        stub = self.root / "stub.sh"
-        stub.write_text(f"#!/bin/sh\necho \"$@\" >> {calls}\necho 'Added a todo t9'\n")
-        stub.chmod(0o755)
-        report = self.sync(box, code=1, env={"PRIME_SYNC_FORYOU_S": "0", "PRIME_SYNC_PRIME_BIN": str(stub), "PRIME_SYNC_BOARD_APPLY": str(stub)})
+        url, writes = self.chat()
+        self.for_you(box, "ag_owner-of-sieun-pi")
+        report = self.sync(box, code=1, env={"PRIME_SYNC_FORYOU_S": "0", "PI_HOST_CHAT_URL": url})
         self.assertIn("its process still runs", report["links"])
-        self.assertIn("runtime installation by pid", calls.read_text())
+        self.assertIn("runtime installation by pid", writes[0][1]["ops"][0]["text"])
         self.assertEqual(json.loads((box / ".local/share/prime-sync/blocked.json").read_text())["todo"], "t9")
 
     def test_broken_runtime_does_not_relink_to_protected_source(self):
@@ -558,24 +585,52 @@ with open(runtime / "history.jsonl", "a") as log:
         transcript.write_text(json.dumps({"timestamp": "2026-10-18T00:00:00Z", "message": {"content": [call]}}) + "\n")
         calls = self.root / "calls.txt"
         stub = self.root / "stub.sh"
-        stub.write_text(f"#!/bin/sh\necho \"$@\" >> {calls}\necho 'Added a todo t7'\n")
+        stub.write_text(f"#!/bin/sh\necho \"$@\" >> {calls}\n")
         stub.chmod(0o755)
-        env = {"PRIME_SYNC_BLOCK_ALERT_S": "0", "PRIME_SYNC_FORYOU_S": "0", "PRIME_SYNC_PRIME_BIN": str(stub), "PRIME_SYNC_BOARD_APPLY": str(stub)}
+        url, writes = self.chat("t7")
+        self.for_you(box, "ag_owner-of-sieun-pi")
+        env = {"PRIME_SYNC_BLOCK_ALERT_S": "0", "PRIME_SYNC_FORYOU_S": "0", "PRIME_SYNC_PRIME_BIN": str(stub), "PI_HOST_CHAT_URL": url}
         report = self.sync(box, env=env)
         self.assertIn("staged changes or folders on config/AGENTS.md", report["code"])
         self.assertEqual(git("-C", str(checkout), "rev-parse", "HEAD"), head)
         self.assertEqual((checkout / "config/AGENTS.md").read_text(), "rules\nstaged then edited\n")
         sent = calls.read_text()
         self.assertIn(f"send {session} [prime-sync] box's sieun-pi checkout", sent)
-        self.assertIn("todo_add", sent)
+        self.assertEqual([(path, body["actor"], body["ops"][0]["op"]) for path, body in writes], [("/api/agents/ag_owner-of-sieun-pi/board", "agent", "todo_add")])
         self.assertEqual(json.loads((box / ".local/share/prime-sync/blocked.json").read_text())["todo"], "t7")
         self.sync(box, env=env)
         self.assertEqual(calls.read_text(), sent)
+        self.assertEqual(len(writes), 1)
 
         git("-C", str(checkout), "reset", "-q", "--", "config/AGENTS.md")
         self.assertIn("left config/AGENTS.md as they were", self.sync(box, env=env)["code"])
-        self.assertIn('"todo_update", "id": "t7", "done": true', calls.read_text())
+        self.assertEqual(writes[1][1]["ops"], [{"op": "todo_update", "id": "t7", "done": True}])
         self.assertEqual(json.loads((box / ".local/share/prime-sync/blocked.json").read_text()), {})
+
+    def test_a_box_with_no_for_you_agent_logs_one_line_and_writes_no_board(self):
+        # 12-02 (c281): the code named the AI harness chat 01a1164b as the todo's target, after sieun-pi had moved to a sw factory agent.
+        box = self.box("box", [], [])
+        checkout = box / "src/sieun-pi"
+        (self.seed / "config/AGENTS.md").write_text("rules\nupstream\n")
+        self.commit(self.seed, "upstream")
+        (checkout / "config/AGENTS.md").write_text("rules\nstaged\n")
+        git("-C", str(checkout), "add", "config/AGENTS.md")
+        (checkout / "config/AGENTS.md").write_text("rules\nstaged then edited\n")
+        url, writes = self.chat()
+        stub = self.root / "stub.sh"
+        stub.write_text(f"#!/bin/sh\necho \"$@\" >> {self.root / 'board-apply.txt'}\necho 'Added a todo t9'\n")
+        stub.chmod(0o755)
+        env = {"PRIME_SYNC_FORYOU_S": "0", "PI_HOST_CHAT_URL": url, "PRIME_SYNC_BOARD_APPLY": str(stub), "PRIME_SYNC_PRIME_BIN": str(stub)}
+        report = self.sync(box, env=env)
+        self.assertIn("staged changes or folders on config/AGENTS.md", report["code"])
+        line = f"no For you todo: {box / '.config/prime-sync/sync.json'} names no forYouAgent, the sw factory agent whose board gets it"
+        self.assertIn(line, report.get("watch", []))
+        self.assertEqual(writes, [])
+        self.assertFalse((self.root / "board-apply.txt").exists())
+        self.assertNotIn("todo", json.loads((box / ".local/share/prime-sync/blocked.json").read_text()))
+        self.assertNotIn(line, self.sync(box, env=env).get("watch", []))
+        self.assertEqual(writes, [])
+        self.assertNotRegex(SYNC.read_text(), r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
     def test_a_clash_is_told_to_the_pi_host_job_the_journal_names_and_to_nobody_when_no_write_is_found(self):
         # 12-01 09:52Z: a pi-host job's live edit of apps/chat/server/app.ts was told to the AI harness chat 01a1164b, whose 11-13

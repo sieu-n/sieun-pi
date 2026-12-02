@@ -10,7 +10,8 @@
 4. config/settings.shared.json sets its keys in ~/.prime/agent/settings.json.
 5. Global harness entries (harness_state.json) and the corrections ledger (browser-chat/corrections.json)
    merge three ways with the private state repo, one file per entry, and the newer side wins a clash.
-6. When the checkout has not followed main for 10 min, the session that wrote a blocking path hears of it, and at 30 min the AI harness chat gets a todo.
+6. When the checkout has not followed main for 10 min, the session that wrote a blocking path hears of it, and at 30 min a todo goes on the board
+   of the sw factory agent that sync.json's forYouAgent names. With no forYouAgent the run logs one line and adds no todo.
    A live runtime install lock counts as a block too, and a lock whose owner is gone is removed (held_lock). The writer comes from the
    checkout's write journal, which this run turns on with .git/agent-write-journal, or from a Prime tool call that writes the path; a
    pi-host thread or job hears through pi-host, and a path with no writer found is logged as unknown and told to nobody.
@@ -33,6 +34,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -107,6 +111,8 @@ def load_config() -> dict:
     for key in ("checkout", "stateDir", "agentDir"):
         config[key] = Path(os.path.expanduser(config[key]))
     config.setdefault("host", host_name())
+    agent = config.get("forYouAgent")
+    config["forYouAgent"] = agent.strip() if isinstance(agent, str) and agent.strip() else None
     return config
 
 
@@ -996,27 +1002,19 @@ def _diff(before: dict, after: dict) -> str:
 
 # The AI harness chat asked on 10-18 for asa-mac-sync's two steps here: the session that wrote a blocking path hears of it after 10 min,
 # and its own For you list gets one todo after 30 min. The Mac's checkout sat at 461986e from 08:26Z to 10:45Z that day with nobody told.
+# The todo goes to the agent that owns sieun-pi, named per box in sync.json's forYouAgent; the code names no chat or agent (c281).
 BLOCK_ALERT_S = int(os.environ.get("PRIME_SYNC_BLOCK_ALERT_S") or 600)
 FORYOU_S = int(os.environ.get("PRIME_SYNC_FORYOU_S") or 1800)
-FORYOU_CHAT = os.environ.get("PRIME_SYNC_FORYOU_CHAT") or "01a1164b-4a2d-742d-b27a-82f086ed0200"
 PRIME_BIN = os.environ.get("PRIME_SYNC_PRIME_BIN") or str(HOME / ".local/share/prime-agent/bin/prime-agent")
 TRANSCRIPTS = Path(os.environ.get("PRIME_SYNC_TRANSCRIPTS") or HOME / ".prime/agent")
-USER_HISTORY = HOME / ".local/share/sieun-pi-chat/current/legacy/prime/user-history"
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 WRITES = re.compile(r"'w'|\\\"w\\\"|write_text|write_bytes|old_str|sed -i|--write|\bcp |\bmv |checkout |git apply|tee | > ")
 FOLLOWING = ("at ", "pulled ", "rebased ", "ahead of ")
 
 
-def board_apply() -> list[str]:
-    if os.environ.get("PRIME_SYNC_BOARD_APPLY"):
-        return os.environ["PRIME_SYNC_BOARD_APPLY"].split()
-    node = next((str(p) for p in (HOME / ".local/node/bin/node", HOME / ".local/bin/node") if p.exists()), shutil.which("node") or "node")
-    return [node, "--import", "tsx", "scripts/board-apply.ts"]
-
-
 def watch_block(report: dict, config: dict, paths: list[str]) -> None:
     """Tell the session that wrote each blocking path once the checkout has not followed main for BLOCK_ALERT_S,
-    and put one todo on FORYOU_CHAT's For you list at FORYOU_S. It only tells: a live edit stays until its session commits it or puts it back."""
+    and put one todo on the forYouAgent's board at FORYOU_S. It only tells: a live edit stays until its session commits it or puts it back."""
     path = SHARE / "blocked.json"
     try:
         state = json.loads(path.read_text())
@@ -1026,8 +1024,8 @@ def watch_block(report: dict, config: dict, paths: list[str]) -> None:
     if code.startswith(FOLLOWING) and INSTALLING in str(report.get("links")):
         code = str(report["links"])
     if code.startswith(FOLLOWING):
-        if state.get("todo"):
-            board_ops([{"op": "todo_update", "id": state["todo"], "done": True}])
+        if state.get("todo") and config["forYouAgent"]:
+            board_ops(report, config["forYouAgent"], [{"op": "todo_update", "id": state["todo"], "done": True}])
         state = {}
     else:
         state.setdefault("since", now)
@@ -1044,8 +1042,12 @@ def watch_block(report: dict, config: dict, paths: list[str]) -> None:
                                                        f"prime-sync never drops it on its own. Log: {SHARE / 'sync.log'}")
                 owners[rel] = {"session": found and found[0], "told": told}
                 report.setdefault("watch", []).append(f"{rel} blocks the pull; {told_note(found, told)}")
-        if now - state["since"] >= FORYOU_S and not state.get("todo"):
-            state["todo"] = ask_owner(config, minutes, code, owners)
+        if now - state["since"] >= FORYOU_S and not state.get("todo") and not state.get("untold"):
+            if config["forYouAgent"]:
+                state["todo"] = ask_owner(report, config, minutes, code, owners)
+            else:
+                state["untold"] = True
+                report.setdefault("watch", []).append(f"no For you todo: {CONFIG} names no forYouAgent, the sw factory agent whose board gets it")
     write_atomic(path, json.dumps(state).encode(), 0o644)
 
 
@@ -1118,23 +1120,40 @@ def send(session: str, text: str) -> bool:
         return False
 
 
-def board_ops(ops: list[dict]) -> str:
-    """Applies chat_board ops to FORYOU_CHAT's board with the chat's board-apply script, which forwards them to the chat host. Its output, or ""."""
+def chat_url() -> str:
+    """apps/chat as this box reaches it, as pi-thread-message.ts chatUrl reads it: PI_HOST_CHAT_URL, else the agent relay's chat proxy on 127.0.0.1."""
+    if os.environ.get("PI_HOST_CHAT_URL"):
+        return os.environ["PI_HOST_CHAT_URL"].rstrip("/")
     try:
-        result = subprocess.run([*board_apply(), FORYOU_CHAT, json.dumps(ops)], cwd=USER_HISTORY if USER_HISTORY.is_dir() else None,
-                                capture_output=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return result.stdout.decode(errors="replace") if result.returncode == 0 else ""
+        port = json.loads((HOME / ".config/pi-host-relay/relay.json").read_text()).get("chatProxyPort", 7792)
+    except (OSError, ValueError):
+        port = 7792
+    return f"http://127.0.0.1:{port}"
 
 
-def ask_owner(config: dict, minutes: int, code: str, owners: dict) -> str | None:
+def board_ops(report: dict, agent: str, ops: list[dict]) -> str:
+    """Applies chat_board ops as the agent to a sw factory agent's board (apps/chat POST /api/agents/:id/board). Its summaries, one per line,
+    or "" after it put the failure in the report's watch lines."""
+    url = f"{chat_url()}/api/agents/{urllib.parse.quote(agent)}/board"
+    request = urllib.request.Request(url, data=json.dumps({"ops": ops, "actor": "agent"}).encode(), headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            return "\n".join(json.loads(response.read()).get("summaries", []))
+    except urllib.error.HTTPError as error:
+        failure = f"{error.code} {error.read().decode(errors='replace')[:300]}"
+    except (OSError, ValueError, AttributeError) as error:
+        failure = f"{type(error).__name__}: {error}"
+    report.setdefault("watch", []).append(f"board write to {agent} at {url} failed: {failure}")
+    return ""
+
+
+def ask_owner(report: dict, config: dict, minutes: int, code: str, owners: dict) -> str | None:
     who = "; ".join(f"session {v['session'][:8]} wrote {rel}" + (" and was told" if v["told"] else "") for rel, v in owners.items() if v["session"])
     held = ", ".join(list(owners)[:3]) or code[:300]
     text = (f"The {config['host']} copy of sieun-pi has not followed GitHub main for {minutes} min, held up by {held}. "
-            f"{(who[0].upper() + who[1:] + '.') if who else 'No session could be found for it.'} Should this chat get it sorted?")
+            f"{(who[0].upper() + who[1:] + '.') if who else 'No session could be found for it.'} Should I get it sorted?")
     links = [{"label": f"session {v['session'][:8]}", "target": f"thread:{v['session']}"} for v in owners.values() if v["session"]][:4]
-    out = board_ops([{"op": "todo_add", "text": text, "choices": ["Yes, get it sorted", "Leave it"],
+    out = board_ops(report, config["forYouAgent"], [{"op": "todo_add", "text": text, "choices": ["Yes, get it sorted", "Leave it"],
                       "links": links + [{"label": "sync log", "target": f"file:{SHARE / 'sync.log'}"}]}])
     found = re.search(r"[Aa]dded a todo (t\d+)", out)
     return found.group(1) if found else None

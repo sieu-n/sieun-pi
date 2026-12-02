@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Install prime-sync from one commit and run it every minute.
 
-usage: python3 -B components/prime-sync/install.py --ref <commit> [--host <name>] [--state-repo <url>]
+usage: python3 -B components/prime-sync/install.py --ref <commit> [--host <name>] [--state-repo <url>] [--for-you-agent <agent id>]
 
 Copies sync.py from <commit> to ~/.local/share/prime-sync, writes ~/.config/prime-sync/sync.json and the 0600 github-token
 file from `gh auth token` (so the timer never needs the gh keyring helper), clones the state repo,
-installs the launchd job com.sieun.prime-sync on macOS and runs one sync. On Linux (us-metal02) the Komodo Procedure m02-prime-sync
-runs ~/.local/share/prime-sync/sync.py every minute in the job service prime-sync of the Stack box-sieun-pi (auto-sns-agent
-apps/infra/box/compose.sieun-pi.yml), so the installer schedules nothing there.
+installs the launchd job com.sieun.prime-sync on macOS and runs one sync. --for-you-agent writes sync.json's forYouAgent, the sw factory
+agent whose board gets the todo when the checkout stops following main; a box with none gets no todo, and each install says so.
+On Linux (us-metal02) the Komodo Procedure m02-prime-sync runs ~/.local/share/prime-sync/sync.py every minute in the job service
+prime-sync of the Stack box-sieun-pi (auto-sns-agent apps/infra/box/compose.sieun-pi.yml), so the installer schedules nothing there.
 The launchd job runs /opt/homebrew/bin/python3 when that exists, else the Python that ran this installer:
 launchd jobs under /usr/bin/python3 get "Operation not permitted" in ~/Documents, and on 10-18 at 08:28Z a reinstall run as
 `python3 install.py` over ssh put the Command Line Tools Python in the plist and stopped the Mac's sync for over two hours.
@@ -69,6 +70,7 @@ def main() -> int:
     parser.add_argument("--ref", required=True)
     parser.add_argument("--host")
     parser.add_argument("--state-repo")
+    parser.add_argument("--for-you-agent")
     args = parser.parse_args()
     sha = git("rev-parse", "--verify", f"{args.ref}^{{commit}}").strip()
     script = SHARE / "sync.py"
@@ -81,6 +83,8 @@ def main() -> int:
                    "stateRepo": args.state_repo or config.get("stateRepo", STATE_REPO)})
     if args.host:
         config["host"] = args.host
+    if args.for_you_agent:
+        config["forYouAgent"] = args.for_you_agent
     write(CONFIG, json.dumps(config, indent=2) + "\n", 0o600)
     token = subprocess.run(["gh", "auth", "token", "--hostname", "github.com"], capture_output=True, text=True)
     if token.returncode == 0 and token.stdout.strip():
@@ -99,6 +103,8 @@ def main() -> int:
         domain = f"gui/{os.getuid()}"
         subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
         subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
+    if not config.get("forYouAgent"):
+        print(f"{CONFIG} names no forYouAgent, so a blocked checkout gets no For you todo; pass --for-you-agent <agent id>")
     print(f"prime-sync {sha[:7]} installed; status in {SHARE / 'status.json'}")
     return first.returncode
 
