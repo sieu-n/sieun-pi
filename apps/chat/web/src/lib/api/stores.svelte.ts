@@ -25,6 +25,7 @@ import { linksOnto } from "./shared/host-links.ts";
 import { mergeBuckets, untimed, type Timed } from "./shared/hello-buckets.ts";
 import { boardAfterDelta, boardKey, boardsParam } from "./shared/board-delta.ts";
 import { sidebarAfter } from "./shared/sidebar-rows.ts";
+import { AwayJobs } from "./away-threads.ts";
 import { SvelteMap } from "svelte/reactivity";
 import type {
   AgentId, AgentSummary, AwayBox, BoardOp, BoardView, ConversationHeader, ConversationId, ConversationSummary, ImageRef, Item, Me,
@@ -394,8 +395,15 @@ class Global {
   me = $state<Me | null>(null);
   sidebar = $state.raw<Sidebar | null>(null);
   agents = $state.raw<AgentSummary[]>([]);
+  /**
+   * The threads of the jobs on a box the chat server has no link to, kept by the jobs that change (away-threads.ts), and a count of its
+   * changes, which `awayBox` reads so its readers run again.
+   */
+  private readonly awayJobs: AwayJobs<AgentSummary> = new AwayJobs(() => this.jobList.rows, () => (this.awayMoved = ++this.awaySeen));
+  private awayMoved = $state(0);
+  private awaySeen = 0;
   /** The jobs and the conversations with their rows by id, which take an event's change by its ids (indexed-list.svelte.ts). */
-  private readonly jobList = new IndexedList<AgentSummary>();
+  private readonly jobList = new IndexedList<AgentSummary>(this.awayJobs);
   private readonly conversationList = new IndexedList<ConversationSummary>();
   readonly agentsById = $derived(indexBy(this.agents));
   get jobs(): AgentSummary[] {
@@ -417,17 +425,27 @@ class Global {
   get conversationsById(): ReadonlyMap<string, ConversationSummary> {
     return this.conversationList.byId;
   }
-  /**
-   * The threads of the agents and jobs on a box the chat server has no link to (`hostState` away), each with its box and when the box last
-   * answered. The box answers no read of them, so the page asks for none until the box is back.
-   */
-  readonly awayThreads = $derived.by(() => {
+  /** The threads of the agents on an away box, about 30 rows walked at each change of the agents, and the same Map while they read the same. */
+  private readonly awayAgents = $derived.by(() => {
     const away = new Map<string, AwayBox>();
-    for (const list of [this.agents, this.jobs]) {
-      for (const run of list) if (run.hostState === "away") away.set(run.thread, { box: run.host, seenAt: run.hostSeenAt });
-    }
-    return away;
+    for (const run of this.agents) if (run.hostState === "away") away.set(run.thread, { box: run.host, seenAt: run.hostSeenAt });
+    const held = this.awayAgentsHeld;
+    const same = held.size === away.size && [...away].every(([thread, box]) => held.get(thread)?.box === box.box && held.get(thread)?.seenAt === box.seenAt);
+    return same ? held : (this.awayAgentsHeld = away);
   });
+  private awayAgentsHeld = new Map<string, AwayBox>();
+  /**
+   * The box of a thread on a box the chat server has no link to (`hostState` away), with when the box last answered: its jobs' box, else
+   * its agent's, as one map of both gave it. The box answers no read of the thread, so the page asks for none until the box is back.
+   *
+   * Until 12-02 that map was a `$derived` that walked the agents and every job at each change of either, and the agents change at each
+   * agent, status and times event: 37 walks a minute over 5,604 jobs on a page of live :5184 that nobody touched
+   * (~/work/p466-mac-memory/webkit/left.md, run p466wk-who). test/channel/away-threads.spec.ts counts the walks.
+   */
+  awayBox(thread: string): AwayBox | undefined {
+    void this.awayMoved;
+    return this.awayJobs.get(thread) ?? this.awayAgents.get(thread);
+  }
   readonly jobsByAgent = $derived.by(() => {
     const out = new Map<string, AgentSummary[]>();
     for (const job of this.jobs) {
@@ -741,7 +759,7 @@ class Global {
           break;
         }
         case "hosts": {
-          // A box's link changed (shared/host-links.ts): each row of the box takes it as if it had come whole, so awayThreads, the box badge
+          // A box's link changed (shared/host-links.ts): each row of the box takes it as if it had come whole, so `awayBox`, the box badge
           // and a paused run's status read it. Before the first whole hello the page holds no list, and that hello's rows carry the links.
           if (!this.ready) break;
           this.settle();
@@ -1203,7 +1221,7 @@ const viewingTimeline = (id: string): boolean => timelinePages.viewing(id);
  * The ones a read ahead can ask for: not a thread or a job on an away box, whose every read answers 503 until the box is back. On 11-29
  * each page load read the work thread and the job of 5180 designer on the sleeping Mac and logged those 503s to the console.
  */
-const awayBoxOf = (id: ConversationId): AwayBox | undefined => global.awayThreads.get(id.split(":")[0]!);
+const awayBoxOf = (id: ConversationId): AwayBox | undefined => global.awayBox(id.split(":")[0]!);
 const reachable = <T extends { id: ConversationId }>(list: readonly T[]): T[] => list.filter(item => !awayBoxOf(item.id));
 
 /** A panel to keep read: the reads it shows when it opens (`reads` in client.ts). */

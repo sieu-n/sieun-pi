@@ -11,9 +11,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { after, test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Burst } from "../../web/src/lib/api/list-burst.ts";
 
 /** indexed-list.svelte.ts's `IndexedList` and `RowWatcher`, which the server's tsc does not read, since it knows no runes. */
@@ -31,14 +31,17 @@ type Compile = { compileModule(source: string, options: { filename: string; gene
 type Row = { id: string; v: number };
 type Heard = ["reset", string[]] | ["change", string | undefined, string | undefined];
 
-const web = resolve(import.meta.dirname, "../../web");
+// Run from apps/chat, as its tests are, here or under scripts/spec-clean.mjs, whose test folder holds no node_modules.
+const svelte = join(process.cwd(), "web/node_modules/svelte/src");
 const folder = mkdtempSync(join(tmpdir(), "indexed-list-"));
 after(() => rmSync(folder, { recursive: true, force: true }));
 
 async function load(): Promise<ListClass> {
-  const { compileModule } = (await import(pathToFileURL(join(web, "node_modules/svelte/src/compiler/index.js")).href)) as Compile;
-  const source = stripTypeScriptTypes(readFileSync(join(web, "src/lib/api/indexed-list.svelte.ts"), "utf8"));
-  const client = pathToFileURL(join(web, "node_modules/svelte/src/internal/client/index.js")).href;
+  const { compileModule } = (await import(pathToFileURL(join(svelte, "compiler/index.js")).href)) as Compile;
+  // Under spec-clean the list's path is the release's, and the source of a file it swaps sits where SPEC_CLEAN_OVERLAY names.
+  const swapped = (JSON.parse(process.env.SPEC_CLEAN_OVERLAY ?? "{}") as Record<string, string>)["web/src/lib/api/indexed-list.svelte.ts"];
+  const source = stripTypeScriptTypes(readFileSync(swapped ?? fileURLToPath(import.meta.resolve("../../web/src/lib/api/indexed-list.svelte.ts")), "utf8"));
+  const client = pathToFileURL(join(svelte, "internal/client/index.js")).href;
   const code = compileModule(source, { filename: "indexed-list.svelte.js", generate: "client" }).js.code.replace("'svelte/internal/client'", JSON.stringify(client));
   const file = join(folder, "indexed-list.svelte.mjs");
   writeFileSync(file, code);
