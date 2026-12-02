@@ -5,6 +5,16 @@ import { composerInput, conversation, CRAWLER, FRONTEND, open, tag, VENT_JOB } f
 const rich = (page: Page) => conversation(page).locator("li[data-message-id]").filter({ has: page.locator(".callout-important") });
 
 /**
+ * Opens Crawler VP's DM and waits for the rich post's board chip. The board's read lands about 0.5 s after the post first draws, and the
+ * post then draws again with p1 as a chip, since the board is part of its render, which replaces every element in it. On 12-02 a scroll
+ * aimed at the first drawing's code block failed 1 run in 10 with "Element is not attached to the DOM".
+ */
+async function openRich(page: Page): Promise<void> {
+  await open(page, `#/c/${CRAWLER}`);
+  await expect(rich(page).locator('.id-chip[data-board-id="p1"]')).toHaveCount(1);
+}
+
+/**
  * Scrolls the room's feed with the wheel, as he does, until `target` shows in it. A row off screen skips its layout (content-visibility in
  * Timeline.svelte), so a scroll straight to an element inside it lands where the row's guessed height puts it: in a full run on 11-23 the
  * rich post's row then grew 752 px, the feed held the rows under it in place, and the diagram never came near the view.
@@ -27,7 +37,7 @@ test.use({ permissions: ["clipboard-read", "clipboard-write"] });
 test.describe.configure({ timeout: 60_000 });
 
 test("the rich answer draws its mermaid flow as an SVG in the current theme, and redraws it in dark mode", async ({ page }) => {
-  await open(page, `#/c/${CRAWLER}`);
+  await openRich(page);
   const block = rich(page).locator(".diagram-block");
   await wheelTo(page, block);
   const svg = block.locator(".diagram-slot svg");
@@ -39,7 +49,7 @@ test("the rich answer draws its mermaid flow as an SVG in the current theme, and
 });
 
 test("the diagram's Source shows the mermaid text, Copy copies it, and Expand opens it in the lightbox", async ({ page }) => {
-  await open(page, `#/c/${CRAWLER}`);
+  await openRich(page);
   const block = rich(page).locator(".diagram-block");
   await wheelTo(page, block);
   await expect(block.locator(".diagram-slot svg")).toBeVisible({ timeout: 15_000 });
@@ -74,7 +84,7 @@ test("a diagram that does not parse falls back to its source with the parse erro
 });
 
 test("callouts get their class and title, and a plain quote stays a quote", async ({ page }) => {
-  await open(page, `#/c/${CRAWLER}`);
+  await openRich(page);
   const important = rich(page).locator(".callout.callout-important");
   await expect(important.locator(".callout-title")).toHaveText("Important");
   await expect(important).toContainText("Say yes on the For you ask");
@@ -83,7 +93,7 @@ test("callouts get their class and title, and a plain quote stays a quote", asyn
 });
 
 test("code blocks have a language label and a copy button, and a long one folds behind Show all", async ({ page }) => {
-  await open(page, `#/c/${CRAWLER}`);
+  await openRich(page);
   const ts = rich(page).locator(".code-block").filter({ has: page.locator(".code-lang", { hasText: /^ts$/ }) });
   await ts.scrollIntoViewIfNeeded();
   await ts.getByRole("button", { name: "Copy" }).click();
@@ -102,7 +112,7 @@ test("code blocks have a language label and a copy button, and a long one folds 
 });
 
 test("tables pin their first column in a sideways scroll box with every row shown, and the task list is read-only checkboxes", async ({ page }) => {
-  await open(page, `#/c/${CRAWLER}`);
+  await openRich(page);
   const table = rich(page).locator(".table-wrap");
   await expect(table.locator("th").first()).toHaveText("Surface");
   expect(await table.locator("th").first().evaluate((th) => getComputedStyle(th).position)).toBe("sticky");
@@ -115,7 +125,7 @@ test("tables pin their first column in a sideways scroll box with every row show
 });
 
 test("internal links render as pills and GitHub links as cards, and the pills navigate or copy", async ({ page }) => {
-  await open(page, `#/c/${CRAWLER}`);
+  await openRich(page);
   const row = rich(page);
   const file = row.locator(".artifact-link.path-pill");
   await expect(file).toHaveText("apps/chat/web/src/pages/board/BoardPanel.svelte:48");
@@ -141,7 +151,7 @@ test("internal links render as pills and GitHub links as cards, and the pills na
 });
 
 test("a wiki link opens the page in the side panel beside the chat, and its close button or Back returns to the chat", async ({ page }) => {
-  await open(page, `#/c/${CRAWLER}`);
+  await openRich(page);
   const before = page.url();
   const link = rich(page).locator(".artifact-link.wiki-link");
   await link.click();
@@ -171,7 +181,7 @@ test("a wiki link inside the page is a new entry: the back arrow, Back, Forward 
   await page.route((url) => url.pathname.startsWith("/wiki/") && !url.pathname.startsWith("/wiki/api/") && !url.search, (route) =>
     route.fulfill({ contentType: "text/html", body: wikiPage(new URL(route.request().url()).pathname.slice(6)) }),
   );
-  await open(page, `#/c/${CRAWLER}`);
+  await openRich(page);
   const before = page.url();
   await rich(page).locator(".artifact-link.wiki-link").click();
   const panel = page.getByTestId("side-panel").filter({ has: page.getByTestId("artifact-viewer") });
@@ -210,7 +220,7 @@ test("a wiki link inside the page is a new entry: the back arrow, Back, Forward 
 });
 
 test("opening a thread over the wiki page takes the side panel, and Back brings the page again", async ({ page }) => {
-  await open(page, `#/c/${CRAWLER}`);
+  await openRich(page);
   await rich(page).locator(".artifact-link.wiki-link").click();
   const panel = page.getByTestId("side-panel");
   await expect(panel.getByTestId("artifact-viewer")).toBeVisible();
@@ -224,7 +234,7 @@ test("opening a thread over the wiki page takes the side panel, and Back brings 
 });
 
 test("the screenshot loads from the box through /api/local-image and opens in the lightbox", async ({ page }) => {
-  await open(page, `#/c/${CRAWLER}`);
+  await openRich(page);
   const img = rich(page).locator("img.md-image");
   await wheelTo(page, img);
   await expect(img).toHaveAttribute("src", /^\/api\/local-image\?path=/);
@@ -241,7 +251,7 @@ test("the screenshot waits for the room's read mark to answer, so its bytes neve
     await route.continue();
   });
   const sent = page.waitForRequest("**/api/c/*/read");
-  await open(page, `#/c/${CRAWLER}`);
+  await openRich(page);
   const img = rich(page).locator("img.md-image");
   await expect(img).toHaveAttribute("data-src", /^\/api\/local-image\?path=/);
   await sent;
@@ -255,7 +265,7 @@ test.describe("on a short screen", () => {
   test.use({ viewport: { width: 1440, height: 600 } });
 
   test("a diagram far above the view stays undrawn until it scrolls near", async ({ page }) => {
-    await open(page, `#/c/${CRAWLER}`);
+    await openRich(page);
     const block = rich(page).locator(".diagram-block");
     await expect(block).toHaveCount(1);
     const far = await block.evaluate((el) => {
