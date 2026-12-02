@@ -269,14 +269,15 @@ test("a room post answers first, breaks into lines and keeps the agent's process
     assert.match(text, /a question the work needs goes at its end, after your pick, never as a post of its own/);
     assert.match(text, /none says what you are doing, such as "on it" or "running the tests now"/);
     assert.match(text, /A question whether a setup or skill is set up right gets one answer line and one table of each piece[\s\S]*\(c225\)/);
-    assert.match(text, /A yes or no question gets the fact he asked for and stops there: leave out what you are unsure of, or ask it as a question with your pick\./);
+    // p534's after arm, 12-02: 3 of 3 answers to "is it hard coded?" added that an old doc was out of date, which he did not ask (c18, his p300 "get to point").
+    assert.match(text, /A yes or no question gets the fact he asked for and stops there, with no side fact he did not ask, like a stale doc: leave out what you are unsure of, or ask it as a question with your pick\./);
     assert.match(text, /A standing ask, such as "keep advising X", "always do Y" or "from now on Z", is such a rule, so save it the same way; a one-off task or answer is not memory\./);
     assert.match(text, /When the same turn also records the rule with correction_add, call correction_add first and name the id it returns, such as c238, in the memory entry\./);
     assert.match(text, /No labels, such as an opener like "Early read from the spec:"/);
     // A d4 blind run on 11-23 (ch_7c688239's set, 16:40 KST) put "The others:" over its other options, a label by the owner's "no labels".
     assert.match(text, /or a line of a word or two over a group of bullets like "The others:"/);
     // A d4 promise run on 11-28 put "Other findings:" and "Notes:" over the second group of bullets in a coverage answer.
-    assert.match(text, /A second group of bullets opens with a full sentence too, such as "The run also turned up four smaller things\.", never a label like "Other findings:" or "Notes:"/);
+    assert.match(text, /A second group of bullets opens with a full sentence too, never a label like "Other findings:" or "Notes:"/);
     // d4 blind runs on 11-23 and 11-25 opened "Not clean yet: ...", "Yes on this box: ..." and "Not quite in sync: ...", a verdict as a label.
     // d4's natural set put the answer and a second fact on one first line of 37 to 40 words in 4 of 6 runs on 11-24 and 11-25.
     assert.match(text, /In a reply of more than one line, the first line holds the answer alone, and the first fact behind it goes on the next line: "The invoice export works again\." and then "It broke when the date column moved\." on its own line/);

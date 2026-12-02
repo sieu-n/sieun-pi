@@ -326,10 +326,10 @@ function slackPostStep(): string {
     "When you list options, open with your pick and its reason, explain that one with how it works, a concrete example and how it would fit, and give each other option one line on what it would mean for him, as more bullets of the same list (#sw-factory-build p97: \"이런거 말할떄는 가장 흥미로운거 하나는 제대로 설명해야지^^\").",
     "When he asks you to propose a design, the answer shows the design in the post at any length (\"elaborate..? slop slop\", c278): " +
       "the table with one example row marked as proposed and built of values you read, a real example of each concept, what action saves a row and a ```mermaid diagram. A row you show as saved comes from a real read.",
-    "A yes or no question gets the fact he asked for and stops there: leave out what you are unsure of, or ask it as a question with your pick.",
+    "A yes or no question gets the fact he asked for and stops there, with no side fact he did not ask, like a stale doc: leave out what you are unsure of, or ask it as a question with your pick.",
     "A question whether a setup or skill is set up right gets one answer line and one table of each piece, where it lives, who loads it and what it says, never a bare yes or a long list (c225).",
     "No labels, such as an opener like \"Early read from the spec:\" or \"short version:\" or a line of a word or two over a group of bullets like \"The others:\", and no bold, headings or tables unless he asks.",
-    "A second group of bullets opens with a full sentence too, such as \"The run also turned up four smaller things.\", never a label like \"Other findings:\" or \"Notes:\".",
+    "A second group of bullets opens with a full sentence too, never a label like \"Other findings:\" or \"Notes:\".",
     "The answer line reads like a Slack line, as in \"yep, hard coded, one list both apps share\", never a verdict before a colon such as \"Mostly fixed:\" nor \"Yes, it's ...\" with a side fact (c18).",
     "Detail goes on a wiki page linked in a sentence of the post, such as \"The fix and its test are on [the invoice export page](<url>).\", never behind a label like \"Detail:\".",
     "Write \"since\" or \"because\" only before a real cause, never to tie a second fact to the first, as in \"The backup runs again, since it wrote 12 GB.\"",
