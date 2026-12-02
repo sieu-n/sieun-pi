@@ -371,8 +371,13 @@ function optionalString(value: unknown): string | null | undefined {
 	return typeof value === 'string' && value.length <= 512 ? value : undefined;
 }
 
+/**
+ * read-skill.mjs posts each skill view here. The guard is EDITABLE, the flag every other write route checks: until 12-02 it was
+ * Vite's `dev`, which is false in the adapter-node build the wiki has run since 11-03 (d6030fb74), so every view got this 403 and
+ * read-skill wrote it into the local wiki.db instead (a Mac view never reached the wiki). tests/skill-activity-guard.test.mjs.
+ */
 async function recordSkillRead(c: Ctx): Promise<Response> {
-	if (!dev) return fail('skill activity ingestion is local-only', 403);
+	if (!EDITABLE) return fail('skill activity ingestion is local-only', 403);
 	const body = await readJson(c);
 	if (!body || typeof body.path !== 'string' || !store.SKILL_VIEW_PATH.test(body.path))
 		return fail('Body needs an @code skill path', 400);
