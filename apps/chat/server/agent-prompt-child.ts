@@ -29,7 +29,7 @@ interface PromptModule {
 }
 interface ProfileModule {
   parseAgentRef(value: unknown): unknown;
-  roleFields(ref: unknown): { instructions?: string };
+  roleFields(ref: unknown, platform?: { id: string; name: string }): { instructions?: string };
   agentName(ref: unknown): string;
   workingMemoryPath?(ref: unknown): string;
 }
@@ -55,12 +55,13 @@ async function build(request: PromptChildRequest): Promise<PromptChildAnswer> {
   const answer: PromptChildAnswer = { kinds: [], skills: [] };
   for (const at of request.conversations) {
     const ref = at.agent === undefined ? undefined : profile.parseAgentRef(at.agent);
-    const input = prompt.conversationPromptInput(options, { ...at, ...(ref ? { agent: ref } : {}), rootDigest: true });
+    // The role text names the platform agent, and a work root's corrections block leaves out the ids it cites (prime-prompt.ts `workCites`).
+    const instructions = at.conversationId === 1 ? profile.roleFields(ref, request.platform).instructions : undefined;
+    const input = prompt.conversationPromptInput(options, { ...at, ...(ref ? { agent: ref } : {}), ...(instructions ? { roleText: instructions } : {}), rootDigest: true });
     const parts = await prompt.primePromptParts(input);
     const memory = ref === undefined || !working ? undefined : working.workingSection ? working.workingSection(ref, at.conversationId)
       : working.workingMemoryText(profile.agentName(ref), (profile.workingMemoryPath ?? working.workingMemoryPath)!(ref), working.readWorkingMemory(ref));
     if (memory) parts.push({ key: "working", text: memory, source: "working-memory.ts workingMemoryText: the agent's working-memory.md" });
-    const instructions = at.conversationId === 1 ? profile.roleFields(ref).instructions : undefined;
     if (instructions) parts.push({ key: "instructions", text: instructions, source: "agent-profile.ts roleFields: the role text of the thread's agent.ref" });
     answer.kinds.push({ kind: at.kind, parts });
     if (answer.skills.length === 0) {

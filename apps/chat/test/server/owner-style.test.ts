@@ -18,7 +18,7 @@ import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { lastMeasured } from "../../scripts/duties/agent-memory.ts";
-import { askCount, askLines, blindCommand, blindCount, blindDueAt, clearedChecks, errorLine, ownerPosts, REACTIONS_SET, readsLight, roleText, shared, skillText, STYLE_WORDS, styleLights, unansweredAsk, type AskLine, type BlindRow, type Note } from "../../scripts/duties/owner-style.ts";
+import { askCount, askLines, blindCommand, blindCount, blindDueAt, clearedChecks, errorLine, ownerPosts, REACTIONS_SET, platformOf, readsLight, roleText, shared, skillText, STYLE_WORDS, styleLights, unansweredAsk, type AskLine, type BlindRow, type Note } from "../../scripts/duties/owner-style.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "owner-style-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -73,12 +73,28 @@ test("the skill's text is its SKILL.md with each references/*.md beside it, wher
   assert.equal(skillText(bare), "one file");
 });
 
-test("the role text is what pi-host renders, with the p97 options rule and the shared-text routing", async () => {
+test("the role text is what pi-host renders, with the p97 options rule and the shared-text routing, for the platform agent the record names", async () => {
   const profile = resolve(fileURLToPath(import.meta.url), "../../../../../packages/pi-host/src/durable/agent-profile.ts");
-  const text = await roleText(profile);
+  const text = await roleText(profile, { id: "ag_studio", name: "studio" });
   assert.match(text, /When you list options, open with your pick and its reason[\s\S]*concrete example/);
   assert.match(text, /A correction of how you wrote a post counts too/);
   assert.match(text, /yours to put into the sw-factory skill/);
+  assert.match(text, /bring it to studio as the step above says/, "an ordinary agent's text names the platform agent from its record");
+  assert.doesNotMatch(text, /agent factory/, "no typed name stands in for the record's");
+});
+
+test("the platform agent is the GET /api/agents row that holds the role, and with none the helper fails with that line (c281)", async () => {
+  let rows: unknown[] = [{ id: "ag_vent", name: "vent" }, { id: "ag_studio", name: "studio", roles: ["platform"] }];
+  const server = createServer((req, res) => res.end(JSON.stringify(req.url === "/api/agents" ? rows : {})));
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    assert.deepEqual(await platformOf(base), { id: "ag_studio", name: "studio" });
+    rows = [{ id: "ag_agent-factory", name: "agent factory" }];
+    await assert.rejects(platformOf(base), /no agent holds the platform role/);
+  } finally {
+    server.close();
+  }
 });
 
 test("a blind ask with no reply in its wait is not measured, and an answered ask that breaks a rule still fails", () => {
@@ -337,7 +353,11 @@ test("the helper writes n, the listed notes plus the unsorted candidates it chec
     writeFileSync(profile, "export const commInstructions = () => 'comm'; export const workInstructions = () => 'work';");
     const out = join(work, "out.json");
     const script = resolve(fileURLToPath(import.meta.url), "../../../scripts/duties/owner-style.ts");
-    const child = spawn(process.execPath, ["--import", "tsx", script, "--no-blind", "--notes", join(work, "notes.json"), "--skill", join(work, "skill.md"), "--profile", profile, "--data-dir", data],
+    // The helper reads the platform agent from the chat server's agent list, here a stub on loopback.
+    const agents = createServer((_req, res) => res.end(JSON.stringify([{ id: "ag_studio", name: "studio", roles: ["platform"] }])));
+    await new Promise<void>(done => agents.listen(0, "127.0.0.1", done));
+    const server = `http://127.0.0.1:${(agents.address() as AddressInfo).port}`;
+    const child = spawn(process.execPath, ["--import", "tsx", script, "--no-blind", "--no-reads", "--notes", join(work, "notes.json"), "--skill", join(work, "skill.md"), "--profile", profile, "--data-dir", data, "--server", server],
       { env: { ...process.env, OUTPUT_FILE: out }, stdio: "ignore" });
     assert.equal(await new Promise(done => child.on("close", done)), 0);
     const output = JSON.parse(readFileSync(out, "utf8")) as { n: number; metrics: Record<string, number>; lights: unknown };

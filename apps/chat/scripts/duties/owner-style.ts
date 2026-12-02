@@ -57,6 +57,7 @@ import { lastMeasured } from "./agent-memory.ts";
 import { READS_LABEL } from "./ask-reads.ts";
 import { carriedLight, light } from "./light.ts";
 import { holds } from "./memory-ideal.ts";
+import { roleHolder, type RoleAgent } from "./role-holder.ts";
 import { AgentStore } from "../../server/agent-store.ts";
 import type { Light } from "../../web/src/lib/api/shared/duty.ts";
 
@@ -121,15 +122,28 @@ export function shared(note: Note, skill: string, role: string): { skill: boolea
   return { skill: !!note.skill?.length && holds(skill, note.skill), role: !!note.role?.length && holds(role, note.role) };
 }
 
-/** The role text every comm and work thread gets from the live pi-host release, for an ordinary agent and for agent factory, in a DM and a channel. */
-export async function roleText(profile: string): Promise<string> {
-  const mod = await import(profile) as { commInstructions: (ref: { agent: string; room: string; work: string }) => string; workInstructions: (ref: { agent: string; comm: string }) => string };
+/**
+ * The role text every comm and work thread gets from the live pi-host release, for an ordinary agent and for `platform`, the agent whose
+ * record holds the platform role (GET /api/agents `roles`, read by `platformOf`), in a DM and a channel.
+ */
+export async function roleText(profile: string, platform: Platform): Promise<string> {
+  type Text<R> = (ref: R, platform: Platform) => string;
+  const mod = await import(profile) as { commInstructions: Text<{ agent: string; room: string; work: string }>; workInstructions: Text<{ agent: string; comm: string }> };
   return [
-    mod.commInstructions({ agent: "ag_style-check", room: "dm_style-check", work: "w" }),
-    mod.commInstructions({ agent: "ag_style-check", room: "ch_1a2b3c4d", work: "w" }),
-    mod.commInstructions({ agent: "ag_agent-factory", room: "ch_1a2b3c4d", work: "w" }),
-    mod.workInstructions({ agent: "ag_agent-factory", comm: "c" }),
+    mod.commInstructions({ agent: "ag_style-check", room: "dm_style-check", work: "w" }, platform),
+    mod.commInstructions({ agent: "ag_style-check", room: "ch_1a2b3c4d", work: "w" }, platform),
+    mod.commInstructions({ agent: platform.id, room: "ch_1a2b3c4d", work: "w" }, platform),
+    mod.workInstructions({ agent: platform.id, comm: "c" }, platform),
   ].join("\n");
+}
+
+export interface Platform { id: string; name: string }
+/** The agent the chat server's GET /api/agents gives the platform role, by its id and name, or the error line that says why none is known. */
+export async function platformOf(server: string): Promise<Platform> {
+  const response = await fetch(new URL("/api/agents", server));
+  if (!response.ok) throw new Error(`GET ${server}/api/agents answered ${response.status}, so the platform agent is not known`);
+  const { id, name } = roleHolder(await response.json() as RoleAgent[], "platform");
+  return { id, name };
 }
 
 const pct = (part: number, whole: number): number => (whole ? Math.round((1000 * part) / whole) / 10 : 100);
@@ -299,7 +313,7 @@ if (isMain(import.meta.url)) {
 
   const file = JSON.parse(readFileSync(notesFile, "utf8")) as NotesFile;
   const skill = skillText(skillFile);
-  const role = await roleText(profile);
+  const role = await roleText(profile, await platformOf(server));
   const flagged: { kind: string; excerpt: string; sig: string }[] = [];
 
   const named = new Set([...file.notes.flatMap(note => note.posts), ...(file.not_style ?? []).map(item => item.post)]);

@@ -4,7 +4,7 @@
  * `rooms/`. The server (`agents.ts`, `rooms.ts`) and the migration (`migrate.ts`) both read and write them through this file only.
  */
 import { join } from "node:path";
-import type { AgentId, ForwardedPost, ImageRef, Ms } from "../web/src/lib/api/types.ts";
+import type { AgentId, AgentRole, ForwardedPost, ImageRef, Ms } from "../web/src/lib/api/types.ts";
 import { writeJson, type Changed } from "./store.ts";
 import { ChatRecords, type Doc } from "./chat-records.ts";
 import { AGENTS, ROOMS } from "./record-kinds.ts";
@@ -12,6 +12,9 @@ import { JsonPostLog, PostLog, POSTS, type Posts } from "./post-log.ts";
 import { testThreads } from "./test-reach.ts";
 
 export type RoomId = string;
+export type { AgentRole };
+/** Every `AgentRole`, which `PUT /api/agents/:id/roles` takes. */
+export const AGENT_ROLES: readonly AgentRole[] = ["platform"];
 
 export interface AgentRecord {
   /** `ag_<slug>`. */
@@ -46,6 +49,8 @@ export interface AgentRecord {
   modelSet?: { by: "owner"; at: Ms; model: string };
   /** The chats the agent took over, whose corrections its Area review counts as its own (`PUT /api/agents/:id/taken-over`). */
   takenOver?: TakenOver[];
+  /** The parts it plays for every other agent (`AgentRole`), which `PUT /api/agents/:id/roles` sets; one agent at most holds each. */
+  roles?: AgentRole[];
   /**
    * The agent's tool calls and tool output stay out of every search, in all its threads (`PUT /api/agents/:id/private-tools`): vent's
    * carry the API keys it handles. Search reads `AgentStore.privateToolThreads`, and pi-history `private-tool-threads.json`.

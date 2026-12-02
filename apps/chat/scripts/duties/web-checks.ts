@@ -1,5 +1,5 @@
 /**
- * The two page checks agent factory's Area review reads each morning (area-review.ts `OWN_CHECKS`), on the live apps/chat release:
+ * The two page checks the platform agent's Area review reads each morning (area-review.ts `OWN_CHECKS`), on the live apps/chat release:
  *   web_type_errors: what svelte-check of apps/chat/web counts, errors plus warnings, since the web's `npm run check` fails on both.
  *   spec_files_red: how many Playwright spec files under test/ have a test that fails when its file runs alone. The whole folder runs once
  *     with no retry, and each file with a failed test runs again alone; spec_files_flaked counts the files that then passed. Until 12-02 this
@@ -21,7 +21,8 @@
  * `liveTestsReview` reads it for each row of `TESTED_RELEASES`, the chat app and pi-host, with the same two readers, one light per release.
  *
  * Usage: node <apps/chat>/scripts/duties/web-checks.ts [--release <chat app release folder>] | --tests | --spec-run [--release <folder>]
- * `--tests` prints only the test files lights of the live releases with their items and the flake counts, and starts no check. `--spec-run`
+ * `--tests` prints only the test files lights of the live releases with their items and the flake counts, under the id of the agent that
+ * holds the platform role in chat.sqlite (`roleHolder`), and starts no check. `--spec-run`
  * runs every spec and writes ~/`SPEC_RUN.file`, as the unit `SPEC_RUN.unit` does. Without either the script prints svelte-check in full and
  * the last spec run's result, which the review's items cut to the first few. It runs with
  * plain node (type stripping) and imports only node: modules and files beside it, as area-review.ts does.
@@ -35,6 +36,7 @@ import { parseArgs } from "node:util";
 import type { Light } from "../../web/src/lib/api/shared/duty.ts";
 import { light } from "./light.ts";
 import { isMain } from "./main-module.ts";
+import { agentRecords, roleHolder } from "./role-holder.ts";
 
 /** What svelte-check counted, and one `file:line message` line per error or warning it printed. */
 export interface TypeErrors { errors: number; warnings: number; lines: string[] }
@@ -541,7 +543,7 @@ if (isMain(import.meta.url)) {
     process.exit(2);
   }
   const output = values["spec-run"] ? await runSpecRun(values.release)
-    : values.tests ? liveTestsReview("ag_agent-factory")
+    : values.tests ? liveTestsReview(roleHolder(agentRecords(), "platform").id)
     : { ...await runWebChecks(values.release), specRun: readSpecRun(), tests: readTestReds(CHAT_APP, values.release), piHostTests: readTestReds(PI_HOST) };
   process.stdout.write(`${JSON.stringify(output, null, 1)}\n`);
 }

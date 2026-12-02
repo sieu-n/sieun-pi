@@ -269,6 +269,21 @@ function holder<E extends Credited>(same: readonly E[], use: PathUse, home: stri
  */
 export type ListedView = { plain: string; rest: string; entries: ListedEntry[]; texts: ListedEntry[] };
 
+/** What `SkillsDb.platform` answers now, as a worker can take it in `workerData`: the agent id, or the error's line. */
+export type PlatformAnswer = { id: string } | { error: string };
+export function platformAnswer(platform: () => string): PlatformAnswer {
+  try {
+    return { id: platform() };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+/** The `SkillsDb.platform` of a worker, from the answer the serving thread read. */
+export const platformOf = (answer: PlatformAnswer) => (): string => {
+  if ("id" in answer) return answer.id;
+  throw new Error(answer.error);
+};
+
 export function listedView(view: Omit<SkillsView, "scan">): ListedView {
   const { skills, ...rest } = toWire(view);
   return { plain: JSON.stringify(view), rest: JSON.stringify(rest), entries: listedEntries(skills), texts: listedEntries(skillTexts(view.skills)) };
@@ -282,6 +297,13 @@ export class SkillsDb {
   private built: { version: number; listed: Promise<ListedView> } | null = null;
   /** Builds the view for GET /api/skills in a worker thread, as the serving process does; the fixture's small view stays inline for the specs. */
   viewsOffThread = false;
+  /**
+   * The id of the agent that holds the platform role, which owns a new sieun-pi skill row (`seedOwner`); it throws while none does. The
+   * server reads the agent records (http.ts `skillsDb`), and an ingest worker gets the answer the serving thread read when it started.
+   */
+  platform: () => string = () => {
+    throw new Error("skills: this skills DB reads no agent records, so it knows no agent that holds the platform role.");
+  };
   /** LAND_MS; a test sets 0 to land one unit per transaction and read the view between them. */
   landMs = LAND_MS;
 
@@ -437,6 +459,7 @@ export class SkillsDb {
     const ingested = before.get("meta")!.rows.find(r => r.key === "ingested");
     if (facts.generatedAt && ingested?.value === facts.generatedAt) return null;
     const scratch = new SkillsDb({ ...this.config, file: ":memory:" }, this.disk);
+    scratch.platform = this.platform;
     try {
       for (const [table, rows] of before) scratch.fill(table, rows);
       const seeded = scratch.take(facts);
@@ -602,7 +625,7 @@ export class SkillsDb {
 
   private ingestInWorker(what: { raw: unknown } | { file: string }): Promise<{ seeded: boolean; copies: number } | null> {
     return new Promise((resolve, reject) => {
-      const worker = new Worker(new URL("./skills-db-worker.ts", import.meta.url), { workerData: { config: this.config, ...what } });
+      const worker = new Worker(new URL("./skills-db-worker.ts", import.meta.url), { workerData: { config: this.config, platform: platformAnswer(this.platform), ...what } });
       worker.on("message", (message: { log?: string; result?: { seeded: boolean; copies: number } | null; error?: string }) => {
         if (message.log !== undefined) return this.log(message.log);
         this.bump();
@@ -669,7 +692,7 @@ export class SkillsDb {
       if (!copy || !key || key === skill.id) continue;
       if (!ids.has(key)) {
         const source = identifyFolder(copy.fact).source;
-        this.insertSkill({ id: key, name: skill.name, owner: seedOwner(source), source, createdAt: skill.createdAt });
+        this.insertSkill({ id: key, name: skill.name, owner: seedOwner(source, this.platform), source, createdAt: skill.createdAt });
         ids.add(key);
       }
       this.db.prepare("UPDATE skill_installs SET skill_id = ? WHERE skill_id = ?").run(key, skill.id);
@@ -707,7 +730,7 @@ export class SkillsDb {
       const base = canon.get(c.key) ?? c;
       const id = c.linkTarget === null ? identifyFolder(base) : identifyFolder({ ...c, path: c.realPath, source: "", checkout: null });
       const source = c.linkTarget === null || canon.has(c.key) ? identifyFolder(base).source : id.source;
-      addSkill.run(c.key, base.name, ownerText(seedOwner(source)), JSON.stringify(source), at);
+      addSkill.run(c.key, base.name, ownerText(seedOwner(source, this.platform)), JSON.stringify(source), at);
     }
     const placed = new Set(this.installs().map(i => `${i.box}:${i.path}`));
     for (const c of copies.filter(c => c.linkTarget !== null && !placed.has(`${c.box}:${c.path}`))) this.insertInstall(this.linkInstall(c, c.key));
@@ -725,7 +748,7 @@ export class SkillsDb {
       if (!c.key || c.linkTarget !== null || have.has(c.key)) continue;
       const source = identifyFolder(c).source;
       if (source.kind !== "upstream") continue;
-      add.run(c.key, c.name, ownerText(seedOwner(source)), JSON.stringify(source), now());
+      add.run(c.key, c.name, ownerText(seedOwner(source, this.platform)), JSON.stringify(source), now());
       have.add(c.key);
     }
   }
@@ -1307,7 +1330,7 @@ export class SkillsDb {
     const skillId = body.skillId ?? copy.key;
     const known = st.skillMap.get(skillId);
     const identity = copy.linkTarget === null ? identifyFolder(copy) : identifyFolder({ ...copy, path: copy.realPath, source: "", checkout: null });
-    const newSkill: SkillRecord | null = known ? null : { id: skillId, name: copy.name, owner: seedOwner(identity.source), source: identity.source, createdAt: now() };
+    const newSkill: SkillRecord | null = known ? null : { id: skillId, name: copy.name, owner: seedOwner(identity.source, this.platform), source: identity.source, createdAt: now() };
     if (newSkill && body.skillId && body.skillId !== copy.key) throw new SkillsRefused(`No skill ${body.skillId}.`);
     const link = copy.linkTarget !== null ? this.linkInstall(copy, skillId) : null;
     // A new skill's source takes the links that already point at it, such as prime-sync's on each box, so one adopt leaves no drift.

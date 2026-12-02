@@ -5,10 +5,11 @@
  */
 import { readFileSync } from "node:fs";
 import { parentPort, workerData } from "node:worker_threads";
-import { listedView, SkillsDb, type SkillsDbConfig } from "./skills-db.ts";
+import { listedView, platformOf, SkillsDb, type PlatformAnswer, type SkillsDbConfig } from "./skills-db.ts";
 
-const { config, raw, file, view } = workerData as { config: SkillsDbConfig; raw?: unknown; file?: string; view?: true };
+const { config, platform, raw, file, view } = workerData as { config: SkillsDbConfig; platform?: PlatformAnswer; raw?: unknown; file?: string; view?: true };
 const db = new SkillsDb(config, { run: async () => [], undo: async () => [] }, line => parentPort!.postMessage({ log: line }), 5000);
+if (platform) db.platform = platformOf(platform);
 try {
   parentPort!.postMessage(view ? { view: listedView(db.viewWithoutScan()) } : { result: db.ingest(file === undefined ? raw : JSON.parse(readFileSync(file, "utf8"))) });
 } catch (error) {

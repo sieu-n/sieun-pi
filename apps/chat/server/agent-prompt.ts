@@ -28,6 +28,8 @@ import { KeptJson } from "./compress.ts";
 export interface PromptChildRequest {
   agentDir: string;
   conversations: { kind: PromptKind; conversationId: number; cwd: string; agent?: AgentRef; thread: { id: string; file: string; name: string } }[];
+  /** The agent that holds the platform role, by the id and name GET /api/agents gives pi-host, which a comm or work thread's role text names. */
+  platform?: { id: string; name: string };
 }
 export interface PromptChildAnswer {
   kinds: { kind: PromptKind; parts: { key: string; text: string; source: string }[] }[];
@@ -325,8 +327,11 @@ async function build(app: App, id: AgentId): Promise<AgentPrompt> {
     const kind: PromptKind = agent.conversation > 1 || (record !== undefined && agent.thread !== record.workThread) ? "job" : "work";
     conversations.push(at(kind, agent.thread, agent.conversation, ref));
   }
+  // A comm or work root's role text names the platform agent, so its page fails with the line that says why none is known.
+  const holder = conversations.some(one => one.conversationId === 1 && (one.agent?.role === "work" || one.agent?.role === "comm")) ? app.agents.holder("platform") : undefined;
+  const platform = holder && { id: holder.id, name: app.threads.agent(holder.id)?.name ?? holder.name };
   const tree = builderTree(app.config.fixture);
-  const answer = await builderFor(tree).build({ agentDir: primeAgentDir(app), conversations });
+  const answer = await builderFor(tree).build({ agentDir: primeAgentDir(app), conversations, ...(platform ? { platform } : {}) });
   return {
     agent: agent.id, builtBy: tree, builtAt, skills: answer.skills,
     ...sharedTexts(answer.kinds.map((kind, index) => {

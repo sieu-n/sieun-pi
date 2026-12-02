@@ -18,7 +18,8 @@
  *     `gradeStore` agent factory's d3 "Agent memory" uses (memory-ideal.ts). Each miss is a `memory_off_row` item that says how to settle
  *     it, and the area_review item names the command the job runs after it changes memory. From 11-26 to 11-28 the review rewrote entries
  *     its row still expected in the old words, nothing told it, and d3 turned red at 07:31 KST on each of the three mornings.
- *   web_type_errors, spec_files_red and spec_files_flaked, for agent factory only (`OWN_CHECKS`): what svelte-check of apps/chat/web counts
+ *   web_type_errors, spec_files_red and spec_files_flaked, for the agent whose record holds the platform role, agent factory on 12-02
+ *     (`OWN_CHECKS`): what svelte-check of apps/chat/web counts
  *     on the live release, and how many spec files under test/ failed alone in the daily spec run, with a light of its own that reads amber
  *     while that run's unit still runs (web-checks.ts `specRunReview`). Nothing ran either check, and on 11-29 main had carried
  *     11 svelte-check errors and one failing spec file since 11-24. A count above 0 is one flagged item with the first lines, and a check
@@ -53,10 +54,12 @@ import { listMemory } from "../../../../packages/pi-harness/src/core/memory-stor
 import { liveAppDir, MEMORY_KEEP } from "../../server/common-duties.ts";
 import type { TakenOver } from "../../server/agent-store.ts";
 import type { Light } from "../../web/src/lib/api/shared/duty.ts";
+import type { AgentRole } from "../../web/src/lib/api/types.ts";
 import { agentThreadModel, fableJobsReview, jobDefaultModel, readJobStarts, type JobStarts } from "./job-models.ts";
 import { kernelStartReview, readKernelStarts } from "./kernel-starts.ts";
 import { light } from "./light.ts";
 import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
+import { holders, type RoleAgent } from "./role-holder.ts";
 import { liveTestsReview, readSpecRun, runWebChecks, specRunReview, startSpecRun, webCheckReview } from "./web-checks.ts";
 
 const DAY_MS = 86_400_000;
@@ -64,7 +67,7 @@ const DAY_MS = 86_400_000;
 interface Flag { kind: string; at?: number; sig?: string; excerpt: string; host?: string; answeredBy?: string | null }
 interface LedgerChat { id?: string; name?: string }
 interface Correction { id: string; status?: string; rule: string; at?: string; chat?: LedgerChat; repeats?: readonly { chat?: LedgerChat }[]; mergedFrom?: readonly { id: string }[] }
-interface AgentRow { id: string; slug: string; name: string; room?: string; workThread?: string; comm?: Record<string, string>; host?: string; takenOver?: readonly TakenOver[] }
+interface AgentRow { id: string; slug: string; name: string; room?: string; workThread?: string; comm?: Record<string, string>; host?: string; takenOver?: readonly TakenOver[]; roles?: AgentRole[] }
 interface MemoryEntry { title?: string; content?: string; updated_at?: string }
 interface Post { author?: string; text?: string; at?: number; mentions?: string[]; id?: string; threadRoot?: string; answers?: string; testSend?: unknown }
 export interface AreaReview { metrics: Record<string, number>; flagged: Flag[] }
@@ -254,17 +257,18 @@ export function reviewOf(input: Omit<Parameters<typeof areaReview>[0], "memory" 
   return { lights: [unsavedLight(review.metrics)], ...review, n: Object.keys(folder.memory).length + folder.folderTimes.length };
 }
 
-/** What one agent's own check adds to its review. */
-export type OwnChecks = Readonly<Record<string, (agentId: string) => Promise<AreaReview & { lights?: Light[] }>>>;
+/** What the checks of one role add to the review of the agent that holds it. */
+export type OwnChecks = Readonly<Partial<Record<AgentRole, (agentId: string) => Promise<AreaReview & { lights?: Light[] }>>>>;
 /**
- * The checks only one agent's review reads, by agent id. An agent's home cannot pick it: on 11-29 four live agents (agent factory, API
- * portal, fable auditor and a probe) had the home /home/sieun/src/sieun-pi. An agent with no entry gets no key and no item from here, so
- * its output is what it was before this table.
+ * The checks only the review of the agent that holds a role reads, by the role on its record (`roles`, set with PUT /api/agents/:id/roles).
+ * An agent's home cannot pick it: on 11-29 four live agents (agent factory, API portal, fable auditor and a probe) had the home
+ * /home/sieun/src/sieun-pi. An agent with no such role gets no key and no item from here. When no live agent holds a role of this table,
+ * every review says so in an item and on stderr (`unheldRoles`), since its checks then run for nobody.
  */
 export const OWN_CHECKS: OwnChecks = {
-  // Agent factory owns apps/chat, whose web client's type check and Playwright specs no release runs, and pi-host, whose failed kernel starts
-  // no number counted.
-  "ag_agent-factory": async agentId => {
+  // The platform agent owns apps/chat, whose web client's type check and Playwright specs no release runs, and pi-host, whose failed kernel
+  // starts no number counted.
+  platform: async agentId => {
     const web = webCheckReview(agentId, await runWebChecks());
     // The last day's spec run is read before the next one starts, so the light reads amber while the run the last review started still runs.
     const specs = specRunReview(agentId, readSpecRun(), startSpecRun());
@@ -293,6 +297,7 @@ export async function runAreaReview(options: { agent: string; db?: string; agent
     throw new Error(`no agent ${options.agent} in ${dbPath}`);
   }
   const agent = JSON.parse(row.body) as AgentRow;
+  const records = (db.prepare("SELECT body FROM agents_agents").all() as { body: string }[]).map(one => JSON.parse(one.body) as RoleAgent);
   const rooms = [...new Set([agent.room, ...Object.keys(agent.comm ?? {})].filter((r): r is string => !!r))];
   const since = now - DAY_MS;
   const aliasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agents_aliases'").get();
@@ -321,8 +326,25 @@ export async function runAreaReview(options: { agent: string; db?: string; agent
   const threadModel = await (options.agentModel ?? (id => agentThreadModel(server, id)))(agent.id);
   const jobs = threadModel === jobDefaultModel() ? { lights: [], metrics: {}, flagged: [] } : fableJobsReview(agent.id, await (options.jobStarts ?? readJobStarts)(agent.name, now));
   const review = { ...folderReview, lights: [...folderReview.lights, ...jobs.lights], metrics: { ...folderReview.metrics, ...jobs.metrics }, flagged: [...folderReview.flagged, ...jobs.flagged] };
-  const own = await (options.ownChecks ?? OWN_CHECKS)[agent.id]?.(agent.id);
-  return own ? { ...review, lights: [...review.lights, ...own.lights ?? []], metrics: { ...review.metrics, ...own.metrics }, flagged: [...review.flagged, ...own.flagged] } : review;
+  const checks = options.ownChecks ?? OWN_CHECKS;
+  let out = { ...review, flagged: [...review.flagged, ...unheldRoles(agent.id, records, checks)] };
+  for (const role of agent.roles ?? []) {
+    const own = await checks[role]?.(agent.id);
+    if (own) out = { ...out, lights: [...out.lights, ...own.lights ?? []], metrics: { ...out.metrics, ...own.metrics }, flagged: [...out.flagged, ...own.flagged] };
+  }
+  return out;
+}
+
+/**
+ * One item per role of `checks` that no live agent's record holds, each also written to stderr, since that role's checks then run in no
+ * agent's review. The item says the owner sets the role, so a review job does not take it for its own agent.
+ */
+export function unheldRoles(agentId: string, records: readonly RoleAgent[], checks: OwnChecks): Flag[] {
+  return (Object.keys(checks) as AgentRole[]).filter(role => !holders(records, role).length).map(role => {
+    const excerpt = `no live agent holds the ${role} role, so no Area review runs its checks; the owner sets it with PUT /api/agents/:id/roles, and a review job does not set it on its own agent`;
+    process.stderr.write(`area-review: ${excerpt}\n`);
+    return { kind: "source_error", sig: `${agentId}:role_unheld:${role}`, excerpt };
+  });
 }
 
 // The chat server runs this through the current symlink, and node resolves the main module to the release folder, so `isMain` compares real

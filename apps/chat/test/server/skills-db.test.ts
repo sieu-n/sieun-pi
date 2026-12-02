@@ -576,6 +576,8 @@ test("a link that prime-sync moved to a newer runtime release reads ok, and a la
     run: async (_item, steps) => (placed.push(...steps), steps.map(step => ({ box: step.box, path: step.path, state: "applied" as const, note: null }))),
     undo: async () => [],
   });
+  // Its wiki skill comes from sieun-pi, whose new row belongs to the agent that holds the platform role (skills-model.ts `seedOwner`).
+  db.platform = () => "ag_platform";
   t.after(() => {
     db.close();
     rmSync(dir, { recursive: true, force: true });

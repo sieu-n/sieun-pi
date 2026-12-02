@@ -16,7 +16,7 @@ import { agentConfig, agentJobList, agentRecordOf } from "./agent-config.ts";
 import { agentPromptAnswer, agentPromptOutlineAnswer } from "./agent-prompt.ts";
 import type { Config } from "./config.ts";
 import { EntryExists, EntryMissing, HARNESS_KINDS, memoryPart, type HarnessKind } from "./agent-folder.ts";
-import type { AgentRecord, TakenOver, WakeOn } from "./agent-store.ts";
+import { AGENT_ROLES, type AgentRecord, type AgentRole, type TakenOver, type WakeOn } from "./agent-store.ts";
 import { App, MODELS, NotFound } from "./app.ts";
 import { uploadHeaders } from "./files.ts";
 import { LocalImageError, localImageFile, matches, readLocalImage, type LocalImage } from "./local-image.ts";
@@ -267,14 +267,28 @@ export function skillsParts(config: Config, log: (line: string) => void, app: ()
   const review = new SkillsReview(config.skillsReview, skills, config.box, {
     log,
     broadcast,
-    // A live fold goes to agent factory's work thread as a message from the review, the way a duty job's report reaches its chat.
+    // A live fold goes to the work thread of the agent that holds the platform role, as a message from the review, the way a duty job's
+    // report reaches its chat. With no such agent the fold fails, and its note and this log say why.
     fold: async (text, requestId) => {
       const live = app();
       if (!live) throw new Error("The chat server is still starting.");
-      await live.host.submit(live.boards.threadOf("ag_agent-factory"), { text, requestId, whenBusy: "followUp", entry: { kind: "agent.message", data: { from: "skills review", via: "skills review" } } });
+      let platform: AgentRecord;
+      try {
+        platform = live.agents.holder("platform");
+      } catch (error) {
+        log(`skills review: a fold went to no agent: ${error instanceof Error ? error.message : String(error)}`);
+        throw error;
+      }
+      await live.host.submit(live.boards.threadOf(platform.id), { text, requestId, whenBusy: "followUp", entry: { kind: "agent.message", data: { from: "skills review", via: "skills review" } } });
     },
   });
   const db = skillsDb(config, log, broadcast, skills, review);
+  // A new sieun-pi skill row belongs to the agent that holds the platform role (skills-model.ts `seedOwner`).
+  db.db.platform = () => {
+    const live = app();
+    if (!live) throw new Error("skills: the chat server is still starting, so it knows no agent that holds the platform role yet.");
+    return live.agents.holder("platform").id;
+  };
   const ready = db.skills.report().then(() => new Promise<void>(resolve => setImmediate(resolve)));
   // The page's first read of the view and the texts finds their bytes made: after the start, each scan state and each DB change.
   warm = () => void Promise.all([viewAnswer(db, ""), textAnswer(db, "")])
@@ -366,6 +380,20 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       });
       app.agents.takenOverSet(record, parsed);
       return { agent: record.id, takenOver: record.takenOver ?? [] };
+    }),
+    // The parts an agent plays for every other agent (agent-store.ts `AgentRole`), such as `platform`; [] drops them.
+    route("PUT", "/api/agents/:id/roles", async (_r, p, _q, body) => {
+      const record = folderAgent(p.id!);
+      const { roles } = ((await body()) ?? {}) as { roles?: unknown };
+      if (!Array.isArray(roles) || !roles.every((role): role is AgentRole => AGENT_ROLES.includes(role as AgentRole))) {
+        throw new BadRequest(`roles is a list of ${AGENT_ROLES.map(role => JSON.stringify(role)).join(", ")}, or [] to drop them.`);
+      }
+      try {
+        app.agents.rolesSet(record, roles);
+      } catch (error) {
+        throw new BadRequest(error instanceof Error ? error.message : String(error));
+      }
+      return { agent: record.id, roles: record.roles ?? [] };
     }),
     route("GET", "/api/agents/:id/prompt", async (_r, p) => agentPromptAnswer(app, p.id!)),
     route("GET", "/api/agents/:id/prompt/outline", async (_r, p, q) => agentPromptOutlineAnswer(app, p.id!, q.get("wait") === "1")),

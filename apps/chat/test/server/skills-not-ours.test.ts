@@ -59,6 +59,8 @@ test("a package's folder at another version on another box is not outdated, and 
 
 test("a tracked copy on another branch is not outdated, also when its checkout is behind the default branch, and a runtime release's copy is", t => {
   const db = open(t);
+  // A sieun-pi skill's new row belongs to the agent that holds the platform role (skills-model.ts `seedOwner`).
+  db.platform = () => "ag_platform";
   const pi = (root: string, branch: string, behind = 0) => ({ ...checkout(root, branch, behind), remote: "git@github.com:o/sieun-pi.git" });
   const tracked = (box: string, root: string, branch: string, text: string, behind = 0) =>
     copy(box, `${root}/skills/board`, "board", text, { source: "repo:sieun-pi", root: `${root}/skills`, checkout: pi(root, branch, behind) });

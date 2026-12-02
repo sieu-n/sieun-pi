@@ -58,9 +58,18 @@ export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhi
 export interface ModelInfo extends ModelRef { family: string; levels: ThinkingLevel[] }
 export interface ModelCatalog { models: ModelInfo[]; default: { model: string; thinkingLevel: ThinkingLevel } }
 
+/**
+ * A part an agent plays for every other agent, kept once on its record (`PUT /api/agents/:id/roles`). `platform` is the agent that owns
+ * sw factory itself, apps/chat and pi-host: the other agents bring it the owner's feedback on how agents write, pi-host tells it of a failed
+ * run, the skills review sends it folds, it owns sieun-pi's skills, and its Area review runs the web, spec, kernel and test checks.
+ */
+export type AgentRole = "platform";
+
 /** One card on the Agents page and one row of the @ typeahead. */
 export interface AgentSummary {
   id: AgentId;
+  /** The roles its record holds (`AgentRole`); absent when it holds none. */
+  roles?: AgentRole[];
   /** A walk's test agent, which only `GET /api/agents?test=1` lists. */
   test?: true;
   /** Its tool calls and tool output stay out of every search (`PUT /api/agents/:id/private-tools`); absent for every other agent. */

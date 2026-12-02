@@ -404,23 +404,23 @@ test("heavy is found in a PATH folder, then at its fallback, else not at all", (
   assert.equal(findOnPath("heavy", "", "/no-such-file"), undefined);
 });
 
-test("only an agent in the table gets the web numbers, and another agent's review is what it was", async () => {
+test("only the agent whose record holds the table's role gets the web numbers, and another agent's review is what it was", async () => {
   const dir = mkdtempSync(join(tmpdir(), "own-checks-"));
   const db = new DatabaseSync(join(dir, "chat.sqlite"));
   db.exec("CREATE TABLE agents_agents (id TEXT PRIMARY KEY, body TEXT); CREATE TABLE posts (room TEXT, ord INTEGER, body TEXT)");
-  for (const id of ["ag_probe", "ag_owner"]) db.prepare("INSERT INTO agents_agents VALUES (?, ?)").run(id, JSON.stringify({ id, slug: id.slice(3), name: id.slice(3), room: `dm_${id.slice(3)}` }));
+  for (const id of ["ag_probe", "ag_owner"]) db.prepare("INSERT INTO agents_agents VALUES (?, ?)").run(id, JSON.stringify({ id, slug: id.slice(3), name: id.slice(3), room: `dm_${id.slice(3)}`, ...(id === "ag_owner" ? { roles: ["platform"] } : {}) }));
   db.prepare("INSERT INTO posts VALUES (?, ?, ?)").run("dm_probe", 1, JSON.stringify({ id: "p1", author: "owner", text: "hi", at: 1_000 }));
   db.close();
   const read = (agent: string, ownChecks?: typeof OWN_CHECKS) => runAreaReview({ agent, db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "none.json"), now: 2_000, jobStarts: async () => ({ jobs: [] }), agentModel: async () => "claude-fable-5-2", ...(ownChecks ? { ownChecks } : {}) });
   const ran: string[] = [];
-  const table: typeof OWN_CHECKS = { ag_owner: async agentId => {
+  const table: typeof OWN_CHECKS = { platform: async agentId => {
     ran.push(agentId);
     return { ...webCheckReview(agentId, { ...clean, types: { errors: 1, warnings: 0, lines: ["src/App.svelte:3 Type 'string' is not assignable to type 'number'."] } }),
       lights: testRedsReview(agentId, CHAT_APP, { notMeasured: "/r/test-reds.json is missing" }).lights };
   } };
 
-  // The live table names agent factory alone, so this read of another agent starts no check.
-  assert.deepEqual(Object.keys(OWN_CHECKS), ["ag_agent-factory"]);
+  // The live table names the platform role alone, which only ag_owner's record holds, so this read of another agent starts no check.
+  assert.deepEqual(Object.keys(OWN_CHECKS), ["platform"]);
   const before = await read("ag_probe", {});
   assert.equal(JSON.stringify(await read("ag_probe")), JSON.stringify(before));
   assert.equal(JSON.stringify(await read("ag_probe", table)), JSON.stringify(before));
@@ -436,4 +436,30 @@ test("only an agent in the table gets the web numbers, and another agent's revie
   assert.deepEqual(owner.lights, [...plain.lights, { label: RED_LABEL, value: "not measured", target: "at most 0", color: "amber" }]);
   assert.equal(plain.lights.length, 2);
   assert.deepEqual(owner.flagged.map(flag => flag.kind), [...plain.flagged.map(flag => flag.kind), "web_type_errors"]);
+});
+
+test("while no live agent's record holds a role of the table, every review says so in an item and on stderr, and no agent id stands in (c281)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "own-checks-unheld-"));
+  const db = new DatabaseSync(join(dir, "chat.sqlite"));
+  db.exec("CREATE TABLE agents_agents (id TEXT PRIMARY KEY, body TEXT); CREATE TABLE posts (room TEXT, ord INTEGER, body TEXT)");
+  const rows = [{ id: "ag_agent-factory" }, { id: "ag_old", roles: ["platform"], archived: true }, { id: "ag_walk", roles: ["platform"], test: true }];
+  for (const row of rows) db.prepare("INSERT INTO agents_agents VALUES (?, ?)").run(row.id, JSON.stringify({ ...row, slug: row.id.slice(3), name: row.id.slice(3), room: `dm_${row.id.slice(3)}` }));
+  db.close();
+  const ran: string[] = [];
+  const table: typeof OWN_CHECKS = { platform: async agentId => (ran.push(agentId), { metrics: { web_type_errors: 0 }, flagged: [] }) };
+  const written: string[] = [];
+  const write = process.stderr.write;
+  process.stderr.write = ((chunk: string) => (written.push(String(chunk)), true)) as typeof process.stderr.write;
+  let review;
+  try {
+    review = await runAreaReview({ agent: "ag_agent-factory", db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "none.json"), now: 2_000, jobStarts: async () => ({ jobs: [] }), agentModel: async () => "claude-fable-5-2", ownChecks: table });
+  } finally {
+    process.stderr.write = write;
+  }
+  assert.deepEqual(ran, [], "agent factory's id runs no role's checks");
+  assert.ok(!("web_type_errors" in review.metrics));
+  const item = review.flagged.find(flag => flag.sig === "ag_agent-factory:role_unheld:platform");
+  assert.equal(item?.kind, "source_error");
+  assert.match(item!.excerpt, /no live agent holds the platform role, so no Area review runs its checks; the owner sets it with PUT \/api\/agents\/:id\/roles/);
+  assert.ok(written.some(line => line.startsWith("area-review: no live agent holds the platform role")), written.join(""));
 });

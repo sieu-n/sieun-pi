@@ -13,7 +13,7 @@ import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AgentId, AgentSummary, RunStatus, ThinkingLevel } from "../web/src/lib/api/types.ts";
 import { AGENT_REF_DOC, agentFolderDir, agentRef, commRef, removeLocalScratch, sameRef, testScratchNames, type AgentRef } from "./agent-folder.ts";
-import { freeSlug, isGroupRoom, isUntitled, type AgentRecord, type AgentStore, type RoomId, type TakenOver } from "./agent-store.ts";
+import { freeSlug, isGroupRoom, isUntitled, type AgentRecord, type AgentRole, type AgentStore, type RoomId, type TakenOver } from "./agent-store.ts";
 import { DEFAULT_MODEL, DEFAULT_THINKING, type Config } from "./config.ts";
 import type { LinkState } from "./host/relay-host.ts";
 import { statusOf, type CreateOptions, type DurableThread, type Host, type TreeNode } from "./host/types.ts";
@@ -113,7 +113,7 @@ export function agentSummary(record: AgentRecord, rows: AgentRows, extra: { mode
   const row = rows.row;
   const name = row?.name || record.name;
   return {
-    id: record.id, kind: "chat", name, avatar: avatar(name), model: extra.model, thinkingLevel: (row?.thinkingLevel as ThinkingLevel | undefined) ?? null,
+    id: record.id, ...(record.roles?.length ? { roles: [...record.roles] } : {}), kind: "chat", name, avatar: avatar(name), model: extra.model, thinkingLevel: (row?.thinkingLevel as ThinkingLevel | undefined) ?? null,
     // His record holds only for the model he set: a model pi-host took any other way, such as a job's own call to it, reads as nobody's.
     ...(record.modelSet && extra.model && record.modelSet.model === `${extra.model.provider}/${extra.model.id}` ? { modelSet: { by: record.modelSet.by, at: record.modelSet.at } } : {}),
     status: agentStatus(rows), parent: null, thread: record.workThread, conversation: 1, archived: row?.archived ?? record.archived,
@@ -272,6 +272,29 @@ export class Agents {
 
   list(): AgentRecord[] {
     return this.store.agents.agents;
+  }
+
+  /**
+   * The agent that holds `role` on its record, or an error that says none or several do. Each reader of a role calls this and fails with
+   * that line, since no id stands in for the record (c281).
+   */
+  holder(role: AgentRole): AgentRecord {
+    const holders = this.list().filter(record => !record.archived && !record.test && record.roles?.includes(role));
+    if (holders.length === 1) return holders[0]!;
+    throw new Error(holders.length
+      ? `Several agents hold the ${role} role (${holders.map(record => record.id).join(", ")}); keep it on one with PUT /api/agents/:id/roles.`
+      : `No agent holds the ${role} role; set it on one with PUT /api/agents/:id/roles {"roles":["${role}"]}.`);
+  }
+
+  /** Keeps the agent's roles; a role another live agent holds is refused, so one agent at most holds each, and an empty list drops the field. */
+  rolesSet(record: AgentRecord, roles: readonly AgentRole[]): void {
+    for (const role of roles) {
+      const other = this.list().find(agent => agent.id !== record.id && !agent.archived && !agent.test && agent.roles?.includes(role));
+      if (other) throw new Error(`${other.id} holds the ${role} role; drop it there first with PUT /api/agents/${other.id}/roles.`);
+    }
+    if (roles.length) record.roles = [...new Set(roles)];
+    else delete record.roles;
+    this.store.saveAgents([record.workThread]);
   }
 
   /** The record whose main work thread is `thread`. */
