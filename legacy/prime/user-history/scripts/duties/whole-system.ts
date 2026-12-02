@@ -2679,8 +2679,12 @@ const readJson = async (file: string): Promise<unknown> => JSON.parse(await read
  */
 export const PROBE_SESSION_PREFIX = "chat page probe ";
 
-/** A session a box's catalog copy lists live with its own model and effort, on another model or effort than the box's default (`effortOffDefault`). */
-export interface OffDefault { host: string; sessionId: string; name: string; model: string; thinking: string }
+/**
+ * A session a box's catalog copy lists live with its own model and effort, on another model or effort than the box's default (`effortOffDefault`),
+ * and the session that started it, named so the chat that passed the effort sees itself: on 12-02 d7 named only "demo idle world eviction" at
+ * medium, and the designer chat (01a11ba8) that had started 26 jobs at thinking="medium" since 10-14 read as nobody.
+ */
+export interface OffDefault { host: string; sessionId: string; name: string; model: string; thinking: string; parent?: { sessionId: string; name: string } }
 
 /**
  * The live sessions each box's catalog copy lists with a loaded state (a model and a thinking level) that are not on `want`, the default
@@ -2695,20 +2699,26 @@ export function effortOffDefault(copies: readonly { host: string; text: string }
   const read: string[] = [];
   const unread: string[] = [];
   for (const copy of copies) {
-    let rows: { lifecycle?: string; sessionId?: string; sessionName?: string; model?: string | { id?: string } | null; thinkingLevel?: string | null }[];
+    let rows: { lifecycle?: string; sessionId?: string; sessionName?: string; parentSessionId?: string; model?: string | { id?: string } | null; thinkingLevel?: string | null }[];
     try { rows = (JSON.parse(copy.text) as { rows?: typeof rows }).rows ?? []; } catch { rows = []; }
     if (!rows.length || isUnread(copy.host)) { unread.push(copy.host); continue; }
     read.push(copy.host);
+    const names = new Map(rows.flatMap(row => row.sessionId ? [[row.sessionId, row.sessionName?.trim() || row.sessionId.slice(0, 8)] as const] : []));
     for (const row of rows) {
       const model = typeof row.model === "string" ? row.model : row.model?.id;
       if (row.lifecycle !== "live" || !model || !row.thinkingLevel || !row.sessionId) continue;
       if (model === want.model && row.thinkingLevel === want.thinking) continue;
       if (row.sessionName?.startsWith(PROBE_SESSION_PREFIX)) continue;
-      off.push({ host: copy.host, sessionId: row.sessionId, name: row.sessionName?.trim() || row.sessionId.slice(0, 8), model, thinking: row.thinkingLevel });
+      const parent = row.parentSessionId ? { sessionId: row.parentSessionId, name: names.get(row.parentSessionId) ?? row.parentSessionId.slice(0, 8) } : undefined;
+      off.push({ host: copy.host, sessionId: row.sessionId, name: row.sessionName?.trim() || row.sessionId.slice(0, 8), model, thinking: row.thinkingLevel, ...parent ? { parent } : {} });
     }
   }
   return { off, read, unread };
 }
+
+/** One off-default session for d7's flagged line, with the session that started it. */
+export const offLine = (entry: OffDefault): string => `${entry.name} (${entry.host}, ${entry.sessionId.slice(0, 8)}) on ${entry.model}/${entry.thinking}` +
+  (entry.parent ? `, started by ${entry.parent.name} (${entry.parent.sessionId.slice(0, 8)})` : "");
 
 /** The model and effort a new or resumed session gets on this box, from Prime's settings (sdk.ts falls to `defaultThinkingLevel`). */
 export async function sessionDefault(file = join(homedir(), ".prime/agent/settings.json")): Promise<{ model: string; thinking: string } | null> {
@@ -2832,7 +2842,7 @@ async function main(): Promise<void> {
     // lid started a d7 push run at 12:01Z on 11-20 that nobody could act on. The gap line below names the unread box instead.
     result.flagged ??= [];
     if (effort.off.length) result.flagged.push({ kind: "gap", excerpt: `${effort.off.length} live session${effort.off.length === 1 ? "" : "s"} not on ${want.model}/${want.thinking}: ` +
-      effort.off.slice(0, 8).map(entry => `${entry.name} (${entry.host}, ${entry.sessionId.slice(0, 8)}) on ${entry.model}/${entry.thinking}`).join("; ") });
+      effort.off.slice(0, 8).map(offLine).join("; ") });
     if (effort.unread.length) result.flagged.push({ kind: "gap", excerpt: `sessions_off_high reads only ${effort.read.join(" and ") || "no box"}: ${effort.unread.join(" and ")} is offline or its catalog copy is unreadable, so its sessions are unread, not 0` });
   }
   // The Chat system duty (d9, chat-system.ts) has counted stuck steps and stuck duties since 10-19, so this duty's job gets neither.

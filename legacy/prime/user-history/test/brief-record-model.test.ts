@@ -19,12 +19,13 @@ const line = (entry: Record<string, unknown>) => JSON.stringify({ id: "x", paren
  * A kernel with the wrapper over a fake rlm whose host answers like Prime 0.9.8: each reply names the model the daemon resolved. `session`
  * is the kernel's own: the chat (a root) or a job of it (a subagent), whose session file sets thinking high and then medium.
  */
-async function kernel(session: "root" | "child", calls: string[]) {
+async function kernel(session: "root" | "child", calls: string[], settings?: object) {
   const dir = await mkdtemp(join(tmpdir(), "brief-record-model-"));
   const agentDir = join(dir, "agent");
   const own = session === "root" ? join(agentDir, "session-artifacts", CHAT) : join(agentDir, "session-artifacts", CHAT, "sub-868db11d");
   await mkdir(own, { recursive: true });
   await mkdir(join(agentDir, "sessions"), { recursive: true });
+  if (settings) await writeFile(join(agentDir, "settings.json"), JSON.stringify(settings));
   const file = session === "root" ? join(agentDir, "sessions", `${CHAT}.jsonl`) : join(own, `${JOB}.jsonl`);
   await writeFile(file, [
     line({ type: "session", version: 3, id: session === "root" ? CHAT : JOB, cwd: dir }),
@@ -56,7 +57,7 @@ async function kernel(session: "root" | "child", calls: string[]) {
     env: { ...process.env, PYTHONPATH: dir, RLM_SESSION_DIR: own, PRIME_AGENT_CODING_AGENT_DIR: agentDir, SIEUN_PI_HOSTS: join(dir, "no-hosts.json") } });
   assert.equal(run.status, 0, String(run.stderr));
   const read = async (name: string) => JSON.parse(await readFile(join(dir, BRIEFS_DIR, name), "utf8"));
-  return { dir, read };
+  return { dir, read, stdout: run.stdout };
 }
 
 test("a spawn that names no model or thinking records the model the daemon resolved and the chat's thinking now, so a restart runs on them", async () => {
@@ -80,5 +81,25 @@ test("a job's own spawn records the job's thinking from its session file in its 
   const { dir, read } = await kernel("child", ["rlm.spawn('recount', name='sub-b1')"]);
   try {
     assert.deepEqual(recordModel(await read("child-sub-b1.json")), { provider: "openai-codex", modelId: "gpt-6-astra", thinkingLevel: "medium" });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a spawn off the box default prints a line that names the job and the default, and still starts as asked (c31, p1623)", async () => {
+  const { dir, read, stdout } = await kernel("root", [
+    "rlm.spawn('fix the demo', name='demo-idle', model='anthropic/claude-opus-5-5', thinking='medium')",
+    "rlm.spawn('fix the demo on high', name='demo-high', model='anthropic/claude-opus-5-5', thinking='high')",
+    "rlm.spawn('fix the demo on fable', name='demo-fable', model='anthropic/claude-fable-5-2', thinking='high')",
+  ], { defaultProvider: "anthropic", defaultModel: "claude-opus-5-5", defaultThinkingLevel: "high" });
+  try {
+    const notes = stdout.split("\n").filter(text => text.startsWith("off the default:"));
+    assert.deepEqual(notes, [
+      'off the default: "demo-idle" runs on anthropic/claude-opus-5-5 at thinking medium, and every job runs on claude-opus-5-5 at ' +
+        'thinking high unless the owner asked otherwise (c31). d7 counts it in sessions_off_high and names this chat. Start the next one with ' +
+        'model="anthropic/claude-opus-5-5", thinking="high".',
+      'off the default: "demo-fable" runs on anthropic/claude-fable-5-2 at thinking high, and every job runs on claude-opus-5-5 at ' +
+        'thinking high unless the owner asked otherwise (c31). d7 counts it in sessions_off_high and names this chat. Start the next one with ' +
+        'model="anthropic/claude-opus-5-5", thinking="high".',
+    ]);
+    assert.deepEqual(recordModel(await read("child-demo-idle.json")), { provider: "anthropic", modelId: "claude-opus-5-5", thinkingLevel: "medium" }, "the spawn runs as asked");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

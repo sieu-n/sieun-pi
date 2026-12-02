@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effortOffDefault } from "../scripts/duties/whole-system.ts";
+import { effortOffDefault, offLine } from "../scripts/duties/whole-system.ts";
 
 const want = { model: "claude-opus-5-5", thinking: "high" };
 const copy = (host: string, rows: object[]) => ({ host, text: JSON.stringify({ version: 1, fullAt: 0, rows }) });
@@ -36,4 +36,16 @@ test("sessions_off_high leaves out d2's chat page probe thread, which runs at th
     { lifecycle: "live", sessionId: "01a208bb-bbbb", sessionName: "probe notes", model: opus, thinkingLevel: "off" },
   ])], want, () => false);
   assert.deepEqual(read.off.map(entry => entry.name), ["probe notes"]);
+});
+
+test("sessions_off_high names the session that started each off-default job, so the chat that passed the effort sees itself", () => {
+  const read = effortOffDefault([copy("mac", [
+    { lifecycle: "live", sessionId: "01a11ba8-9d2c", sessionName: "designer bro, works on 5180 only", model: opus, thinkingLevel: "high" },
+    { lifecycle: "live", sessionId: "01a234eb-8287", sessionName: "demo idle world eviction", parentSessionId: "01a11ba8-9d2c", model: opus, thinkingLevel: "medium" },
+    { lifecycle: "live", sessionId: "01a234ec-0000", sessionName: "orphan", parentSessionId: "01a00000-gone", model: opus, thinkingLevel: "low" },
+  ])], want, () => false);
+  assert.deepEqual(read.off.map(offLine), [
+    "demo idle world eviction (mac, 01a234eb) on claude-opus-5-5/medium, started by designer bro, works on 5180 only (01a11ba8)",
+    "orphan (mac, 01a234ec) on claude-opus-5-5/low, started by 01a00000 (01a00000)",
+  ]);
 });

@@ -75,7 +75,7 @@ import uuid
 
 CHECK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "message-limit-check.ts")
 SEND_ONCE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "send-once.ts")
-VERSION = 30
+VERSION = 31
 BRIEFS = "spawn-briefs"
 SAFE_ID = re.compile(r"^[\w-]{1,128}$")
 SEND_TIMEOUT = 'waiting for the Prime Agent daemon response to "send_message"'
@@ -227,6 +227,38 @@ def record_brief(request_type, payload, reply):
     with open(path + ".tmp", "w") as f:
         json.dump(record, f)
     os.replace(path + ".tmp", path)
+    note = off_default_note(record["name"] or ident, asked.get("model"), asked.get("thinking"))
+    if note:
+        print(note)
+
+
+def session_default():
+    """The model, thinking level and provider a new session gets on this box (Prime's settings.json defaults), or None."""
+    agent_dir = os.environ.get("PRIME_AGENT_CODING_AGENT_DIR") or os.path.join(os.path.expanduser("~"), ".prime", "agent")
+    try:
+        with open(os.path.join(agent_dir, "settings.json")) as f:
+            settings = json.load(f)
+    except (OSError, ValueError):
+        return None
+    model, thinking = settings.get("defaultModel"), settings.get("defaultThinkingLevel")
+    provider = settings.get("defaultProvider") if isinstance(settings.get("defaultProvider"), str) else ""
+    return (model, thinking, provider) if isinstance(model, str) and model and isinstance(thinking, str) and thinking else None
+
+
+def off_default_note(name, model, thinking):
+    """The line a spawn off the box default prints (c31, p1623). From 10-14 to 12-02 the designer chat started 26 jobs at thinking="medium",
+    and only d7's sessions_off_high saw them, hours later. The spawn goes through as asked; the line tells the chat at once."""
+    want = session_default()
+    if not want:
+        return None
+    model_id = model.split("/", 1)[1] if isinstance(model, str) and "/" in model else model
+    off = [part for part, (got, wanted) in (("model", (model_id, want[0])), ("thinking", (thinking, want[1]))) if got and got != wanted]
+    if not off:
+        return None
+    selector = f"{want[2]}/{want[0]}" if want[2] else want[0]
+    return (f'off the default: "{name}" runs on {model or want[0]} at thinking {thinking or want[1]}, and every job runs on {want[0]} at '
+            f'thinking {want[1]} unless the owner asked otherwise (c31). d7 counts it in sessions_off_high and names this chat. Start the next '
+            f'one with model="{selector}", thinking="{want[1]}".')
 
 
 def send_key(payload):
