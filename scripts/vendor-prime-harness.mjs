@@ -11,8 +11,9 @@
  * its digests, fingerprints and update to expected.json there, which test/durable/prime-harness.test.ts holds pi-host's digest to.
  *
  * --repo defaults to ~/work/prime-agent-fix-p8/repo. --ref defaults to the buildId that `prime-agent status --json` reports for the default
- * daemon, which is the commit its release was built from. --check writes nothing and exits 1 when the file differs from what the ref gives,
- * so a Prime update that changes the digest code shows up.
+ * daemon, which is the commit its release was built from. --check writes nothing and exits 1 when the file or expected.json differs from
+ * what the ref gives, so a Prime update that changes the digest code shows up. It leaves out the commit and version they name, so a Prime
+ * release that keeps the digest code as it was passes.
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -172,13 +173,14 @@ const expectedPath = join(fixture, "expected.json");
 const expected = await primeExpected();
 
 if (values.check) {
-  const current = readFileSync(out, "utf8");
-  const currentExpected = readFileSync(expectedPath, "utf8");
-  if (current !== text || currentExpected !== expected) {
-    process.stderr.write(`${current !== text ? out : expectedPath} differs from ${sha} (${version}); run node scripts/vendor-prime-harness.mjs\n`);
+  const code = file => file.replace(/source at [0-9a-f]{40}\n \* \([^\n]*\), the release/, "source at <commit>\n * (<version>), the release");
+  const output = json => JSON.stringify({ ...JSON.parse(json), sha: undefined, version: undefined });
+  const codeDiffers = code(readFileSync(out, "utf8")) !== code(text);
+  if (codeDiffers || output(readFileSync(expectedPath, "utf8")) !== output(expected)) {
+    process.stderr.write(`${codeDiffers ? out : expectedPath} differs from ${sha} (${version}); run node scripts/vendor-prime-harness.mjs\n`);
     process.exit(1);
   }
-  process.stdout.write(`${out} and ${expectedPath} match ${sha} (${version})\n`);
+  process.stdout.write(`${out} and ${expectedPath} match the digest code of ${sha} (${version})\n`);
 } else {
   writeFileSync(out, text);
   writeFileSync(expectedPath, expected);
