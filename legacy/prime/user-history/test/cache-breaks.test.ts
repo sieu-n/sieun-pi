@@ -6,7 +6,9 @@ import { test } from "node:test";
 import { cacheBreaks, measureBreaks, parseCalls, SPAN_MS, type CacheCall } from "../scripts/duties/cache-breaks.ts";
 import { measureCache, MIN_CALLS } from "../scripts/duties/cache-ratio.ts";
 import { withHarness } from "../scripts/duties/skills-and-tools.ts";
-import { judge, outputReadings, type DutyMetric, type DutyReading } from "../src/shared/chat-duties.ts";
+import { judge, outputReadings, type DutyMetric, type DutyReading, type DutyRunRecord } from "../src/shared/chat-duties.ts";
+import { metricStreaks } from "../src/shared/duty-streak.ts";
+import { unreadWindows } from "../scripts/duties/whole-system.ts";
 import type { Otel } from "../src/usage/otel.ts";
 
 const duty = JSON.parse(readFileSync(new URL("../scripts/duties/skills-and-tools.duty.json", import.meta.url), "utf8")) as { metrics: DutyMetric[]; readings?: DutyReading[] };
@@ -79,4 +81,22 @@ test("d5 judges the break share and the daily read share, and the hourly read sh
   const output = { metrics: { skills_to_prune: 0, cache_break_share_24h: 5, ...cache.metrics }, flagged: cache.flagged };
   assert.deepEqual(outputReadings(duty.readings, output), { cache_read_ratio_1h: 50 });
   assert.equal(judge(duty.metrics, withHarness({ metrics: { checks_failed: 0, owner_fixes: 0 }, flagged: [] }, output)).metrics.cache_read_ratio_1h, undefined);
+});
+
+test("lastEventAt names the newest break the 24 h share counts, through withHarness, so d9 reads the red share as live or quiet", async () => {
+  const result = await measureBreaks(() => ({ query: async () => hour as Record<string, readonly unknown[]> }), target, end);
+  const calls = parseCalls(hour);
+  const newest = result.lastEventAt!.cache_break_share_24h!;
+  assert.ok(newest > end - SPAN_MS && newest <= end);
+  assert.equal(newest, cacheBreaks(calls, end - SPAN_MS).lastAt);
+  assert.ok(calls.some(call => call.start === newest));
+  assert.equal(cacheBreaks([call(0, 0, 100_000), call(10_000, 100_000, 2_000)], -1).lastAt, undefined, "no break, no event");
+  const output = withHarness({ metrics: { checks_failed: 0, owner_fixes: 0 }, flagged: [] },
+    { metrics: { skills_to_prune: 0, cache_read_ratio_24h: 95, ...result.metrics }, flagged: result.flagged, lastEventAt: result.lastEventAt! });
+  const verdict = judge(duty.metrics, output);
+  assert.equal(verdict.metrics.cache_break_share_24h!.lastEventAt, newest);
+  assert.deepEqual(unreadWindows(["cache_break_share_24h"], verdict.metrics), []);
+  const run = (at: number): DutyRunRecord => ({ duty: "d5", at, trigger: "schedule", ms: 1, verdict: "missed", summary: "", metrics: verdict.metrics });
+  assert.equal(metricStreaks([run(newest + 2 * 3_600_000), run(newest + 3_600_000)]).find(streak => streak.key === "cache_break_share_24h")?.quietSince, newest, "quiet: no break since the run before");
+  assert.equal(metricStreaks([run(newest + 60_000), run(newest - 60_000)]).find(streak => streak.key === "cache_break_share_24h")?.quietSince, undefined, "live: a break after the run before");
 });

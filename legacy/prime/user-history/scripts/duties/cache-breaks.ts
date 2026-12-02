@@ -37,7 +37,8 @@ export const callsSql = (from: number, to: number): string => `SELECT session, t
     AND call_at > fromUnixTimestamp64Milli(toInt64(${from})) AND call_at <= fromUnixTimestamp64Milli(toInt64(${to}))`;
 
 export interface BreakSession { session: string; name: string; tokens: number; calls: number }
-export interface Breaks { tokens: number; writes: number; share: number; sessions: BreakSession[] }
+/** `lastAt`: the start of the newest call that broke, in ms; absent with no break. */
+export interface Breaks { tokens: number; writes: number; share: number; sessions: BreakSession[]; lastAt?: number }
 
 /**
  * The cache tokens written by breaks among the calls that started after `from`, and every such call's writes. A call breaks when it starts
@@ -52,7 +53,7 @@ export function cacheBreaks(calls: readonly CacheCall[], from: number): Breaks {
     list.push(call);
     bySession.set(call.session, list);
   }
-  let tokens = 0, writes = 0;
+  let tokens = 0, writes = 0, lastAt: number | undefined;
   const sessions = new Map<string, BreakSession>();
   for (const list of bySession.values()) {
     list.sort((a, b) => a.start - b.start);
@@ -68,13 +69,14 @@ export function cacheBreaks(calls: readonly CacheCall[], from: number): Breaks {
       const broke = Math.min(call.cacheWrite, last.cacheRead + last.cacheWrite - call.cacheRead);
       if (broke <= 0) return;
       tokens += broke;
+      lastAt = Math.max(lastAt ?? call.start, call.start);
       const row = sessions.get(call.session) ?? { session: call.session, name: call.name, tokens: 0, calls: 0 };
       row.tokens += broke;
       row.calls += 1;
       sessions.set(call.session, row);
     });
   }
-  return { tokens, writes, share: writes ? Math.round(1000 * tokens / writes) / 10 : 0, sessions: [...sessions.values()].sort((a, b) => b.tokens - a.tokens) };
+  return { tokens, writes, share: writes ? Math.round(1000 * tokens / writes) / 10 : 0, sessions: [...sessions.values()].sort((a, b) => b.tokens - a.tokens), ...lastAt === undefined ? {} : { lastAt } };
 }
 
 const num = (value: unknown): number => Number(value ?? 0);
@@ -90,8 +92,11 @@ const millions = (tokens: number) => `${(tokens / 1e6).toFixed(2)}M`;
 /**
  * `cache_break_share_24h`, the break writes' share of all cache writes over the 24 h before `now`, and `cache_writes_from_breaks_24h` in tokens.
  * Over the target, the top 3 sessions behind it are flagged. A store that does not answer is one `source_error` item and no value.
+ * `lastEventAt` holds the start of the newest break the 24 h count includes, so d9 tells a new break from old ones that wait to leave the
+ * window; until 12-03 it had none, and d9 read the red share as a lagging window.
  */
-export async function measureBreaks(store: () => StoreReader, target: number, now = Date.now()): Promise<{ metrics: Record<string, number>; flagged: FlaggedSlice[] }> {
+export async function measureBreaks(store: () => StoreReader, target: number, now = Date.now()):
+  Promise<{ metrics: Record<string, number>; flagged: FlaggedSlice[]; lastEventAt?: Record<string, number> }> {
   const from = now - SPAN_MS;
   let calls: CacheCall[];
   try { calls = parseCalls(await store().query(callsSql(from - LOOKBACK_MS, now))); }
@@ -100,7 +105,8 @@ export async function measureBreaks(store: () => StoreReader, target: number, no
   }
   const breaks = cacheBreaks(calls, from);
   const metrics = { cache_break_share_24h: breaks.share, cache_writes_from_breaks_24h: breaks.tokens };
-  if (breaks.share <= target) return { metrics, flagged: [] };
-  return { metrics, flagged: breaks.sessions.slice(0, TOP).map(row => ({ kind: "cache_break_share_24h",
+  const events = breaks.lastAt === undefined ? {} : { lastEventAt: { cache_break_share_24h: breaks.lastAt } };
+  if (breaks.share <= target) return { metrics, flagged: [], ...events };
+  return { metrics, ...events, flagged: breaks.sessions.slice(0, TOP).map(row => ({ kind: "cache_break_share_24h",
     excerpt: `${breaks.share}% > ${target}% (${millions(breaks.tokens)} of ${millions(breaks.writes)} cache tokens written); session ${row.session}${row.name ? ` (${row.name})` : ""} wrote ${millions(row.tokens)} of cached prompt again in ${row.calls} ${row.calls === 1 ? "call" : "calls"} inside its cache TTL` })) };
 }

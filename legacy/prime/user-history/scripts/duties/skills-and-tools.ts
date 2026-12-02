@@ -1150,8 +1150,10 @@ export function withHarness(tools: PrecheckOutput, harness: PrecheckOutput | Err
     return { metrics: { ...tools.metrics, skills_or_tools_to_fix: agentFixes + 1 },
       flagged: [...tools.flagged ?? [], { kind: "harness_error", excerpt: `The skills and cache check (harness-health.ts) did not run: ${harness.message}` }] };
   }
+  // The harness check's lastEventAt (repeat_corrections_7d, cache_break_share_24h) goes through, or d9 reads those windows as lagging.
+  const lastEventAt = { ...harness.lastEventAt, ...tools.lastEventAt };
   return { metrics: { ...harness.metrics, ...tools.metrics, skills_or_tools_to_fix: agentFixes + (harness.metrics.skills_to_prune ?? 0) },
-    flagged: [...tools.flagged ?? [], ...harness.flagged ?? []] };
+    flagged: [...tools.flagged ?? [], ...harness.flagged ?? []], ...Object.keys(lastEventAt).length ? { lastEventAt } : {} };
 }
 
 /** An installed SKILL.md and its bytes. */

@@ -61,7 +61,7 @@ export interface SkillSmoke { skill: string; pass: boolean; detail?: string }
 export interface HarnessDeps {
   roots: readonly SkillRoot[]; views: (since: string) => Promise<View[]>; dataDir: string; now: number;
   /** The cache read shares from prod otel (`measureCache`) and the break writes' share (`measureBreaks`) against the duty's targets. */
-  cache: () => Promise<{ metrics: Record<string, number>; flagged: FlaggedSlice[] }>;
+  cache: () => Promise<{ metrics: Record<string, number>; flagged: FlaggedSlice[]; lastEventAt?: Record<string, number> }>;
   /** A chat's owner words and `/refine` commands, for the repeats the owner gave (`repeatsBetween`). */
   history: (chat: string) => Promise<ChatHistory>;
   /** When a commit a correction's ref names landed (`splitRepeats`), undefined for one no repo knows. */
@@ -340,7 +340,7 @@ export async function measureHarness(deps: HarnessDeps): Promise<PrecheckOutput 
   return {
     metrics: { skills_to_prune: skillsToPrune, skill_smoke_failures: failures.length, unread_14d: unread.length, overlapping_pairs: pairs.length, ...cache.metrics,
       repeat_corrections_7d: repeats.length, ...splitMetrics(repeats) },
-    lastEventAt: splitLastEvents(repeats, deps.now),
+    lastEventAt: { ...splitLastEvents(repeats, deps.now), ...("lastEventAt" in cache ? cache.lastEventAt : {}) },
     flagged: [...cache.flagged, ...flagged.slice(0, 40)],
     skills,
     smoke,
@@ -510,7 +510,7 @@ async function main(): Promise<void> {
   const grafana = join(dataDir, "grafana-alerts.json");
   const cache = async () => {
     const [shares, breaks] = await Promise.all([measureCache(grafanaOtel(grafana), cacheTargets), measureBreaks(grafanaStore(grafana), breakTarget)]);
-    return { metrics: { ...shares.metrics, ...breaks.metrics }, flagged: [...breaks.flagged, ...shares.flagged] };
+    return { metrics: { ...shares.metrics, ...breaks.metrics }, flagged: [...breaks.flagged, ...shares.flagged], ...breaks.lastEventAt ? { lastEventAt: breaks.lastEventAt } : {} };
   };
   const macErrors: string[] = [];
   const mac = process.platform === "darwin" ? null : gatedMacReads({ session: macSessionLines, views: macWikiViews }, await macOffline(Date.now()));
