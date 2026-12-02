@@ -22,17 +22,37 @@ export type TimingSource = "server" | "client";
  */
 export type ClientVia = "tailnet" | "local";
 
-/** Whether `address` is one of this box's own, read on each call, since tailscale0 can come up after the server starts. */
-const ownAddress = (address: string): boolean => Object.values(networkInterfaces()).some(list => list?.some(one => one.address === address));
+/**
+ * How long the box's kept own addresses stand before the next call reads the network interfaces again. tailscale0 can come up after the
+ * server starts, and a box Chrome on the tailnet URL must count as local within a minute of it (p278). Until 12-02 every tailnet request
+ * read them: one read took p50 7.4 ms at the box's 47 interfaces (one per docker container), and 136 request-log lines of 12-02 named
+ * `getInterfaceAddresses` as their stall. Once a minute costs 7.4 ms in 60 s.
+ */
+export const OWN_ADDRESS_AGE_MS = 60_000;
+
+/** Whether an address is one of this box's own: a Set lookup, with the interfaces read again once the kept Set is `ageMs` old. */
+export const ownAddresses = (read = networkInterfaces, now = Date.now, ageMs = OWN_ADDRESS_AGE_MS): ((address: string) => boolean) => {
+  let kept = new Set<string>();
+  let readAt = -Infinity;
+  return address => {
+    if (now() - readAt >= ageMs) {
+      kept = new Set(Object.values(read()).flatMap(list => list?.map(one => one.address) ?? []));
+      readAt = now();
+    }
+    return kept.has(address);
+  };
+};
+
+const ownAddress = ownAddresses();
 
 /**
  * Tailscale serve puts the owner's login on a call from any of his nodes, this box too, and the caller's address in X-Forwarded-For. On
  * 11-24 a job's box Chrome opened the tailnet URL at #/c/ch_general, a fixture room, and its three failed opens counted as his (p278).
  */
-export const viaOf = (req: IncomingMessage): ClientVia => {
+export const viaOf = (req: IncomingMessage, isOwn = ownAddress): ClientVia => {
   if (!req.headers["tailscale-user-login"]) return "local";
   const from = String(req.headers["x-forwarded-for"] ?? "").split(",")[0]!.trim();
-  return from && ownAddress(from) ? "local" : "tailnet";
+  return from && isOwn(from) ? "local" : "tailnet";
 };
 
 /**
