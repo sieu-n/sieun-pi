@@ -204,9 +204,11 @@
     const held = untrack(() => localHits(messages.state === "ready" || messages.state === "loading" ? messages.hits : [], heldMessages(), { q: params.q, filters, sort: params.sort, limit: PAGE }));
     messages = { state: "loading", hits: held };
     // The search's timing line names when the first rows for these words were painted, which the speed duty's light reads (client.ts `Wait`).
+    // A channel or agent row whose name matches is a real row too: of his 90 searches replayed on 12-01, 4 found no message and only a name
+    // (~/work/p488-instant-results/replay.json).
     const wait: Wait = {};
     const painted = () => afterPaint(() => (wait.firstRows ??= Math.round(performance.now() - since)));
-    if (held.length) painted();
+    if (held.length || untrack(() => groups.some(group => group.label === "Conversations" && group.rows.length))) painted();
     // A newer keystroke or a close aborts this one's request, and an aborted request shows no error. The request leaves at the keystroke:
     // a wait before it added 150 ms to every answer, and the server answers a search in about 20 ms (11-19, 5 GETs of q=duty).
     const controller = new AbortController();

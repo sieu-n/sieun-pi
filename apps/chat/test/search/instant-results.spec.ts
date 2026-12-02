@@ -92,6 +92,38 @@ test("a post that landed after the feed's last read shows before the search answ
   await expect(messageRows(page)).toHaveCount(1);
 });
 
+test("after a reload, the feed kept in IndexedDB shows a row at the key before the feed's read or the search answers", async ({ page }) => {
+  // Two page loads and a feed read at box load 300 took 25 to 34 s on 12-01.
+  test.setTimeout(60_000);
+  const word = uniqueWord();
+  // A room whose page reads all fail, so no kept room page holds the post (the sidebar reads rooms ahead and keeps them) and only the feed can.
+  const room = await channel(page);
+  await page.route(new RegExp(`/api/c/${room}[/?]`), route => route.abort());
+  await post(page, room, word, [`${word} in a room nobody opened`], 1);
+  await page.goto("/#/c/ch_general");
+  await expect(page.getByTestId("nav-capsule")).toBeVisible();
+  const fed = page.waitForResponse(response => response.url().includes("/api/search/recent") && response.ok());
+  await page.keyboard.press(`${mod}+k`);
+  await fed;
+  await page.keyboard.press("Escape");
+  // The kept copy is written after the read; give IndexedDB its write before the reload.
+  await page.waitForTimeout(500);
+  let release = () => {};
+  const held = new Promise<void>(resolve => (release = resolve));
+  await page.route(/\/api\/search(\?|\/recent)/, async route => {
+    await held;
+    await route.continue().catch(() => undefined);
+  });
+  await page.reload();
+  await expect(page.getByTestId("nav-capsule")).toBeVisible();
+  await page.keyboard.press(`${mod}+k`);
+  await field(page).fill(word);
+  await expect(messageRows(page).filter({ hasText: word })).toBeVisible();
+  await expect(palette(page).getByTestId("search-pending")).toBeVisible();
+  release();
+  await expect(count(page)).toHaveText("1 message");
+});
+
 test("once the answer lands, no message row moves when the Pages group comes in", async ({ page }) => {
   await page.goto("/#/c/ch_general");
   await expect(page.getByTestId("nav-capsule")).toBeVisible();

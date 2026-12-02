@@ -86,7 +86,8 @@ test("text shows at most 3 named rows before messages, with an exact count and u
   await showsAnswer(page, { q: "relay" });
   const names = await groupNames(page);
   expect(names[0]).toBe("All results");
-  expect(names.at(-1)).toBe("Messages");
+  // Wiki pages list under the messages once their own request answers (search-model.ts buildGroups).
+  expect(names.filter(name => name !== "Pages").at(-1)).toBe("Messages");
   expect(names.indexOf("Conversations")).toBeGreaterThan(0);
   expect(names.indexOf("Conversations")).toBeLessThan(names.indexOf("Messages"));
   expect(await palette(page).locator("[role=group][aria-label='Conversations'] [data-search-result]").count()).toBeLessThanOrEqual(3);
@@ -209,7 +210,7 @@ test("the conversation menu scopes search to this conversation, sorts, and the s
   await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
   await showsAnswer(page, { q: "relay" });
   expect(await groupNames(page)).toContain("This conversation");
-  expect((await groupNames(page)).at(-1)).toBe("Messages");
+  expect((await groupNames(page)).filter(name => name !== "Pages").at(-1)).toBe("Messages");
 });
 
 /**
