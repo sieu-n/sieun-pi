@@ -884,17 +884,18 @@ export function engineReports(root, repo = REPO, rel = SNAPSHOT_REL) {
 }
 
 /**
- * The broken links of the engine report that are dead links of curated pages. The report runs on the snapshot with no agents/
- * mount, so a link into agents/ is dead only when its target is missing from the real mount `agentsDir` and from the agents/
- * folder the content root still holds (`contentAgents`, which the snapshot leaves out); on 2026-11-21 a link from
- * projects/symphony-orchestration/adoption.html to a job log that answered 200 read as dead. Session folders stay out of
- * the snapshot, and links into them are not counted here.
+ * The broken links of the engine report that are dead links of curated pages. The report runs on the snapshot, which leaves out
+ * agents/ and every file over SNAPSHOT_MAX_FILE, so a link is dead only when its target is missing from the content root
+ * `content` too, and a link into agents/ also when the real mount `agentsDir` lacks it. On 2026-11-21 a link from
+ * projects/symphony-orchestration/adoption.html to a job log that answered 200 read as dead. On 2026-12-02 the 14:39Z run counted
+ * a link from apps/api-portal/outreach-facts.html to its 1.5 MB ensembledata-openapi-2026-11-25.json, which the wiki served.
+ * Session folders stay out of the snapshot, and links into them are not counted here.
  */
-export function deadLinksOf(brokenLinks, isCuratedSource, agentsDir = wikiConfig().mounts.agents, contentAgents = path.join(CONTENT, 'agents')) {
-	const inAgents = (target) =>
-		target.startsWith('agents/') &&
-		[agentsDir, contentAgents].some((dir) => Boolean(dir) && existsSync(path.join(dir, target.slice('agents/'.length))));
-	return brokenLinks.filter((f) => isCuratedSource(f.path) && !f.target.startsWith('sessions/') && !inAgents(f.target));
+export function deadLinksOf(brokenLinks, isCuratedSource, agentsDir = wikiConfig().mounts.agents, content = CONTENT) {
+	const onDisk = (target) =>
+		existsSync(path.join(content, target)) ||
+		(target.startsWith('agents/') && Boolean(agentsDir) && existsSync(path.join(agentsDir, target.slice('agents/'.length))));
+	return brokenLinks.filter((f) => isCuratedSource(f.path) && !f.target.startsWith('sessions/') && !onDisk(f.target));
 }
 
 function walkHtml(dir, rel, out) {
