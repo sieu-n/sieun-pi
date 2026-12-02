@@ -141,7 +141,10 @@ const RETRIES = 4;
 const RETRY_MS = 5_000;
 const BUSY = new Set([429, 502, 503, 504]);
 
-async function json<T>(deps: NumbersDeps, url: string, key: string, body?: unknown, extra: Record<string, string> = {}): Promise<{ status: number; data: T }> {
+/** What a Supabase or PostHog read needs; d1's funnel precheck reads Supabase with it too. */
+export type ReadDeps = Pick<NumbersDeps, "fetch" | "env" | "sleep">;
+
+async function json<T>(deps: ReadDeps, url: string, key: string, body?: unknown, extra: Record<string, string> = {}): Promise<{ status: number; data: T }> {
   const sleep = deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
   for (let attempt = 0; ; attempt++) {
     const response = await deps.fetch(url, { method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", ...extra },
@@ -163,7 +166,7 @@ export async function pool<I, O>(items: readonly I[], limit: number, work: (item
   return results;
 }
 
-export async function readAccounts(deps: NumbersDeps): Promise<Account[]> {
+export async function readAccounts(deps: ReadDeps): Promise<Account[]> {
   const key = deps.env.SUPABASE_SERVICE_KEY;
   if (!key) throw new Error(`SUPABASE_SERVICE_KEY is not set in ${REPO}/scripts/seo-agent/.env`);
   const accounts: Account[] = [];
@@ -173,6 +176,18 @@ export async function readAccounts(deps: NumbersDeps): Promise<Account[]> {
     if (data.users.length < 1000) return accounts;
   }
   return accounts;
+}
+
+/** Every row of a prod Supabase REST read, such as `slack_workspaces?select=user_id,created_at`, 1,000 a page with the service key. */
+export async function supabaseRows<T>(deps: ReadDeps, path: string): Promise<T[]> {
+  const key = deps.env.SUPABASE_SERVICE_KEY;
+  if (!key) throw new Error(`SUPABASE_SERVICE_KEY is not set in ${REPO}/scripts/seo-agent/.env`);
+  const rows: T[] = [];
+  for (;;) {
+    const { data } = await json<T[]>(deps, `${SUPABASE_URL}/rest/v1/${path}${path.includes("?") ? "&" : "?"}limit=1000&offset=${rows.length}`, key, undefined, { apikey: key });
+    rows.push(...data);
+    if (data.length < 1000) return rows;
+  }
 }
 
 const projectUrl = (deps: NumbersDeps, path: string) => `${POSTHOG}/api/projects/${deps.env.POSTHOG_PROJECT_ID}/${path}`;

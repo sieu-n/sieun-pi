@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type FlaggedSlice, type PrecheckOutput, PRECHECK_TARGET_MS } from "../../src/shared/chat-duties.ts";
 import { parseEnv } from "./local-dev-uptime.ts";
+import { isQa, readAccounts, supabaseRows, type Account, type ReadDeps } from "./slack-green-numbers.ts";
 
 /**
  * The slack green guy's Visitors become paying users duty's precheck (`node --import tsx scripts/duties/slack-green-funnel.ts`). No model call.
@@ -40,9 +41,12 @@ export const DAYS = 28;
  *   10-10, so 20 a day missed even with every visitor in the test, while a share holds on any traffic. sg-exp-home-1 went live 10-14 22:51 KST
  *   and about 21 of 24 eligible visitors got it since, so 90% passes a working test and misses one that drops visitors.
  *   The 24 h people count and the 7-day eligible and exposed counts stay in the detail as home_test_people_24h and the home_test slice.
- * - source_errors <= 0: each of the four PostHog sources that failed or gave no rows adds 1 (`funnelMetrics`).
- * - on_topic_visit_to_signup_pct (p145, 2%) and signup_to_workspace_pct (p151, 60%) are the last 28 full days, the same TARGETS as
- *   conversion_targets.py; they move within days of a change.
+ * - source_errors <= 0: each of the four PostHog sources and the Supabase connect read that failed or gave no rows adds 1 (`funnelMetrics`).
+ * - on_topic_visit_to_signup_pct (p145, 2%) is the last 28 full days, the same TARGETS as conversion_targets.py; it moves within days of a change.
+ * - signup_to_workspace_pct (p151, 60%) is every real Supabase account made in the last 28 full KST days, and the share whose first Slack
+ *   row in slack_workspaces came within CONNECT_DAYS of signing up (`connectCohort`). QA accounts are left out with slack-green-numbers.ts's
+ *   isQa, the dashboards' QA filter. Until 12-02 it was conversion_targets.py's signup_to_workspace, which counts only people with a public
+ *   entry pageview in PostHog: on 12-02 that dropped 28 signups and 13 connects and read 15.94% (22 of 138), while Supabase read 35 of 167.
  * - signup_to_paid_16d_pct (p166, 10%) is real signups from 44 to 16 days ago who started Pro or bought the CLI within 16 days of signing up.
  *   A trial lasts 14 days and most payers pay at its end, so it moves about two weeks after a change to the trial or checkout. It replaced
  *   signup_to_paid_pct on 10-20, which counted only payments inside the same 28-day window: on 10-20 it read 2.63% (2 of 76) while Stripe showed
@@ -86,14 +90,55 @@ export interface FunnelReport {
   weeks?: (WindowReport | null)[]; signup_weeks?: (SignupCohort | null)[];
 }
 export interface FunnelState { metrics: Record<string, number>; at: number }
+/** Real Supabase accounts made from `start` to `end` (exclusive, Asia/Seoul) and the ones whose first Slack row came within `follow_days`. */
+export interface ConnectCohort { start: string; end: string; follow_days: number; signed_up: number; connected: number }
+/** The Supabase connect read: its cohort, or why it failed. */
+export type ConnectRead = { kind: "read"; cohort: ConnectCohort } | { kind: "error"; error: string };
+/** A slack_workspaces row as the connect read selects it. */
+export interface WorkspaceRow { user_id: string; created_at: string }
+/** A signup counts as connected when its first Slack row came within this many days, the window's own length. */
+export const CONNECT_DAYS = 28;
 
 /** Runs a program with no shell and gives its stdout. */
 export type Exec = (file: string, args: readonly string[], options?: { cwd?: string; env?: Record<string, string> }) => Promise<string>;
-export interface FunnelDeps { exec: Exec; now: () => number; repo: string; python: string; wrapper: string; env: Record<string, string>; weeks?: number }
+export interface FunnelDeps extends ReadDeps { exec: Exec; now: () => number; repo: string; python: string; wrapper: string; env: Record<string, string>; weeks?: number }
+/** What the python run needs, without the Supabase fetch. */
+export type PythonDeps = Omit<FunnelDeps, "fetch" | "sleep">;
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error)).replace(/phx_[A-Za-z0-9]+/g, "phx_***");
 const pct = (part: number, whole: number): number => Math.round(10000 * part / whole) / 100;
-const SOURCES = 4;
+const SOURCES = 5;
+const DAY = 86_400_000;
+/** Today's date in PostHog's project timezone, Asia/Seoul, as YYYY-MM-DD. */
+const seoulDate = (at: number): string => new Date(at + 9 * 3_600_000).toISOString().slice(0, 10);
+
+/**
+ * The p151 cohort: real accounts made from `start` to `end` (KST days, end exclusive) and how many got their first Slack row within
+ * CONNECT_DAYS of signing up. A row before the account is impossible, so the first row's time is all it checks.
+ */
+export function connectCohort({ accounts, workspaces, start, end }: { accounts: readonly Account[]; workspaces: readonly WorkspaceRow[]; start: string; end: string }): ConnectCohort {
+  const from = Date.parse(`${start}T00:00:00+09:00`), to = Date.parse(`${end}T00:00:00+09:00`);
+  const first = new Map<string, number>();
+  for (const row of workspaces) {
+    const at = Date.parse(row.created_at);
+    const seen = first.get(row.user_id);
+    if (seen === undefined || at < seen) first.set(row.user_id, at);
+  }
+  const signups = accounts.filter(account => !isQa(account.id, account.email) && Date.parse(account.created_at) >= from && Date.parse(account.created_at) < to);
+  const connected = signups.filter(account => (first.get(account.id) ?? Infinity) <= Date.parse(account.created_at) + CONNECT_DAYS * DAY).length;
+  return { start, end, follow_days: CONNECT_DAYS, signed_up: signups.length, connected };
+}
+
+/** Reads every prod account and every Slack row made since the window's start, and gives the last DAYS full KST days' connect cohort. */
+export async function readConnects(deps: ReadDeps, at: number): Promise<ConnectRead> {
+  const end = seoulDate(at);
+  const start = seoulDate(Date.parse(`${end}T00:00:00+09:00`) - DAYS * DAY);
+  try {
+    const [accounts, workspaces] = await Promise.all([readAccounts(deps),
+      supabaseRows<WorkspaceRow>(deps, `slack_workspaces?select=user_id,created_at&platform=eq.slack&created_at=gte.${start}T00:00:00%2B09:00&order=created_at`)]);
+    return { kind: "read", cohort: connectCohort({ accounts, workspaces, start, end }) };
+  } catch (error) { return { kind: "error", error: message(error) }; }
+}
 /**
  * Each command stops 10 s before the runner's PRECHECK_TARGET_MS, and slack-green-funnel.py prints by the run's start plus this, so a hung
  * PostHog query ends as its own source error with the other sources' numbers kept. 10 s covers the rest of a run: the first full run took
@@ -102,21 +147,31 @@ const SOURCES = 4;
 export const COMMAND_TIMEOUT_MS = PRECHECK_TARGET_MS - 10_000;
 
 /**
- * The metrics from one report. Each source that failed (the cohort query, the 28-day query, the signup query, the home test query, or a cohort
- * or window with no real visitors) adds 1 to source_errors and a source_error slice, and leaves its numbers out, so an unmeasured run is a miss
- * and no goal gets a made-up value; the headline reads 0 when the home test query failed. A script that did not run at all counts every source.
- * A null signup rate with real visitors means 0 signups, a real 0.
+ * The metrics from one report and the Supabase connect read. Each source that failed (the cohort query, the 28-day query, the signup query,
+ * the home test query, the connect read, or a cohort, window or connect cohort with no real people) adds 1 to source_errors and a
+ * source_error slice, and leaves its numbers out, so an unmeasured run is a miss and no goal gets a made-up value; the headline reads 0 when
+ * the home test query failed. A python script that did not run at all counts its four sources. A null signup rate with real visitors means
+ * 0 signups, a real 0.
  */
-export function funnelMetrics(report: FunnelReport | null, at: number, sourceError?: string): { metrics: Record<string, number>; flagged: FlaggedSlice[] } {
+export function funnelMetrics({ report, at, sourceError, connects }: { report: FunnelReport | null; at: number; sourceError?: string; connects: ConnectRead }):
+  { metrics: Record<string, number>; flagged: FlaggedSlice[] } {
   const metrics: Record<string, number> = { [HEADLINE]: 0, source_errors: 0 };
   const flagged: FlaggedSlice[] = [];
   const fail = (excerpt: string, item: string) => {
     metrics.source_errors! += 1;
     flagged.push({ at, kind: "source_error", item, excerpt: `${excerpt}; fix the precheck first, its numbers are left out until it is fixed` });
   };
+  if (connects.kind === "error") fail(`the Supabase signup and Slack workspace read failed: ${connects.error}`, "p151");
+  else if (!connects.cohort.signed_up) fail(`Supabase gave 0 real accounts made ${connects.cohort.start} to ${connects.cohort.end}, so the read is broken`, "p151");
+  else {
+    const cohort = connects.cohort;
+    metrics.signup_to_workspace_pct = pct(cohort.connected, cohort.signed_up);
+    flagged.push({ at, kind: "connect_cohort", item: "p151", excerpt: `real Supabase accounts made ${cohort.start} to ${cohort.end} (end exclusive, ` +
+      `Asia/Seoul, QA left out): ${cohort.signed_up} signed up, ${cohort.connected} got their first Slack workspace within ${cohort.follow_days} days` });
+  }
   if (!report) {
     fail(`slack-green-funnel.py did not run: ${sourceError ?? "no report"}`, "p145");
-    metrics.source_errors = SOURCES;
+    metrics.source_errors! += SOURCES - 2;
     return { metrics, flagged };
   }
   const cohort = report.cohort;
@@ -134,9 +189,8 @@ export function funnelMetrics(report: FunnelReport | null, at: number, sourceErr
   else if (!window.visitors) fail(`PostHog gave 0 real visitors for ${window.start} to ${window.end}, so the pageview tracking or the query is broken`, "p145");
   else {
     metrics.on_topic_visit_to_signup_pct = window.on_topic_visit_to_signup ?? 0;
-    metrics.signup_to_workspace_pct = window.signup_to_workspace ?? 0;
     flagged.push({ at, kind: "window", item: "p145", excerpt: `${window.start} to ${window.end} (end exclusive, Asia/Seoul): ${window.visitors} real visitors, ` +
-      `${window.on_topic_visitors} on-topic, ${window.signed_up} signups (${window.on_topic_signed_up} on-topic), ${window.workspace_added} connected a workspace, ` +
+      `${window.on_topic_visitors} on-topic, ${window.signed_up} signups (${window.on_topic_signed_up} on-topic), ` +
       `${window.pro_or_cli} started Pro or bought the CLI inside the window (a signup's 14-day trial ends after it for half of them); off-topic blog share ${window.off_topic_share ?? 0}%, all-visitor signup rate ${window.visit_to_signup ?? 0}%` });
     for (const [name, row] of Object.entries(window.entry_classes)) {
       flagged.push({ at, kind: "entry_class", item: "p145", excerpt: `${name}: ${row.visitors} visitors, ${row.signed_up} signups (${row.visit_to_signup ?? 0}%), ` +
@@ -193,7 +247,7 @@ export async function pickRef(deps: Pick<FunnelDeps, "exec" | "repo">): Promise<
  * Extracts the scripts from the ref into a temp folder and runs slack-green-funnel.py there. Throws when the script cannot run. The python
  * prints by `until` (epoch ms) with whatever finished, so one slow query costs its own source and not the whole report (d1, 11-05 09:30 KST).
  */
-export async function readFunnel(deps: FunnelDeps, ref: string, until = deps.now() + COMMAND_TIMEOUT_MS): Promise<FunnelReport> {
+export async function readFunnel(deps: PythonDeps, ref: string, until = deps.now() + COMMAND_TIMEOUT_MS): Promise<FunnelReport> {
   const dir = await mkdtemp(join(tmpdir(), "sg-funnel-"));
   try {
     const tar = join(dir, "scripts.tar");
@@ -210,16 +264,17 @@ export async function readFunnel(deps: FunnelDeps, ref: string, until = deps.now
 
 export async function measureFunnel(deps: FunnelDeps, previous: FunnelState | undefined): Promise<{ output: PrecheckOutput; state?: FunnelState }> {
   const at = deps.now();
+  const reading = readConnects(deps, at);
   const picked = await pickRef(deps);
   const notes: FlaggedSlice[] = picked.notes.map(excerpt => ({ at, kind: "source_note", excerpt }));
   if ("error" in picked) {
-    const { metrics, flagged } = funnelMetrics(null, at, picked.error);
+    const { metrics, flagged } = funnelMetrics({ report: null, at, sourceError: picked.error, connects: await reading });
     return { output: { metrics, flagged: [...flagged, ...notes] } };
   }
   let report: FunnelReport | null = null;
   let failure: string | undefined;
   try { report = await readFunnel(deps, picked.ref, at + COMMAND_TIMEOUT_MS); } catch (error) { failure = message(error); }
-  const { metrics, flagged } = funnelMetrics(report, at, failure);
+  const { metrics, flagged } = funnelMetrics({ report, at, ...failure ? { sourceError: failure } : {}, connects: await reading });
   const source: FlaggedSlice = { at, kind: "script_ref", excerpt: `conversion_targets.py read from ${picked.label} (${picked.ref}) with git archive, not from the slack-green checkout` };
   return { output: { metrics, flagged: [source, ...notes, ...flagged, ...trend(previous, metrics, at)] }, ...(metrics.source_errors ? {} : { state: { metrics, at } }) };
 }
@@ -238,7 +293,7 @@ async function main(): Promise<void> {
   const at = process.argv.indexOf("--weeks");
   const weeks = at >= 0 ? Number(process.argv[at + 1]) || 4 : 0;
   const env = await readFile(join(REPO, "scripts/seo-agent/.env"), "utf8").then(parseEnv, () => ({}));
-  const deps: FunnelDeps = { exec, now: Date.now, repo: REPO, python: python(), wrapper: join(import.meta.dirname, "slack-green-funnel.py"), env, weeks };
+  const deps: FunnelDeps = { exec, fetch, now: Date.now, repo: REPO, python: python(), wrapper: join(import.meta.dirname, "slack-green-funnel.py"), env, weeks };
   if (weeks) {
     const picked = await pickRef(deps);
     if ("error" in picked) throw new Error(picked.error);

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { funnelMetrics, type FunnelReport } from "../scripts/duties/slack-green-funnel.ts";
+import { funnelMetrics, type ConnectRead, type FunnelReport } from "../scripts/duties/slack-green-funnel.ts";
 
 const run = promisify(execFile);
 const wrapper = join(import.meta.dirname, "../scripts/duties/slack-green-funnel.py");
@@ -38,7 +38,8 @@ test("a hung PostHog query costs only its own source: the python prints by its d
     const report = JSON.parse(stdout) as FunnelReport;
     assert.equal(report.cohort, null);
     assert.equal(report.cohort_error, "posthog query still running after 2 s");
-    const { metrics } = funnelMetrics(report, 1);
+    const connects: ConnectRead = { kind: "read", cohort: { start: "2026-11-04", end: "2026-12-02", follow_days: 28, signed_up: 10, connected: 6 } };
+    const { metrics } = funnelMetrics({ report, at: 1, connects });
     assert.equal(metrics.source_errors, 1);
     assert.equal(metrics.home_test_reach_pct, 95);
     assert.equal(metrics.signup_to_workspace_pct, 60);

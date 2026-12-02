@@ -36,7 +36,7 @@ test("a home view after sign-in in the same visit is not a signed-out home visit
     assert.match(query, /event IN \('\$feature_flag_called', '\$pageview', '\$identify'\)/);
     assert.match(query, /GROUP BY person_id, session/);
     assert.match(query, /identified = 0 OR first_home_24h < signed_in_at/);
-    const { metrics, flagged } = funnelMetrics({ ...report, window: null, cohort: null }, 1);
+    const { metrics, flagged } = funnelMetrics({ report: { ...report, window: null, cohort: null }, at: 1, connects: { kind: "error", error: "not read" } });
     assert.equal(metrics.home_test_reach_pct, 58.52);
     assert.match(flagged.find(slice => slice.kind === "home_test")!.excerpt, /last 24 h: 24 of 26 .*1 left out as signed in/);
   } finally { await rm(dir, { recursive: true, force: true }); }

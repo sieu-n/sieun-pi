@@ -6,9 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { funnelMetrics, type FunnelReport } from "../scripts/duties/slack-green-funnel.ts";
+import { funnelMetrics, type ConnectRead, type FunnelReport } from "../scripts/duties/slack-green-funnel.ts";
 
 const run = promisify(execFile);
+const CONNECTS: ConnectRead = { kind: "read", cohort: { start: "2026-11-04", end: "2026-12-02", follow_days: 28, signed_up: 167, connected: 35 } };
 const wrapper = join(import.meta.dirname, "../scripts/duties/slack-green-funnel.py");
 
 /** Fake slack-green modules: hogql logs each query and answers the cohort, the signup cohort and the home test with fixed rows. */
@@ -43,7 +44,7 @@ test("a signup before the first tracked public pageview counts in the cohort, an
     assert.equal(signups.length, 3);
     assert.deepEqual(report.signups, { ...report.signups!, follow_days: 16, signed_up: 78, paid: 7 });
     assert.equal(report.signup_weeks?.length, 2);
-    const { metrics, flagged } = funnelMetrics(report, 1);
+    const { metrics, flagged } = funnelMetrics({ report, at: 1, connects: CONNECTS });
     assert.equal(metrics.source_errors, 0);
     assert.equal(metrics.on_topic_visit_to_paid_pct, 0.57);
     assert.equal(metrics.signup_to_paid_16d_pct, 8.97);
@@ -54,7 +55,7 @@ test("a signup before the first tracked public pageview counts in the cohort, an
 
 test("a failed source is a source error that leaves its numbers out, and a failed home test query holds the headline at 0", () => {
   const report = { window: null, window_error: "x", home: null, home_error: "x", cohort: null, cohort_error: "x", signups: null, signups_error: "HTTP 500" } as FunnelReport;
-  const { metrics, flagged } = funnelMetrics(report, 1);
-  assert.deepEqual(metrics, { home_test_reach_pct: 0, source_errors: 4 });
+  const { metrics, flagged } = funnelMetrics({ report, at: 1, connects: CONNECTS });
+  assert.deepEqual(metrics, { home_test_reach_pct: 0, source_errors: 4, signup_to_workspace_pct: 20.96 });
   assert.match(flagged.map(slice => slice.excerpt).join("\n"), /signup to paid query failed: HTTP 500/);
 });
