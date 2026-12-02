@@ -174,9 +174,10 @@ function textText(own: readonly InputDelay[]): { text?: string } {
   const one = (name: string, pick: (input: InputDelay) => TextKind | undefined) => {
     const all = minutes.flatMap(input => { const kind = pick(input); return kind ? [{ at: input.at, kind }] : []; });
     if (!all.length) return "";
-    const sum = (part: "keys" | "late" | "first") => all.reduce((total, row) => total + row.kind[part], 0);
+    const sum = (part: "keys" | "late" | "first" | "k229" | "later") => all.reduce((total, row) => total + (row.kind[part] ?? 0), 0);
     const last = all.at(-1)!.kind;
-    return `${name} ${sum("keys")} keys in ${all.length} minutes, ${sum("late")} with the input over 50 ms after the keydown, ${sum("first")} with the text before the keydown, minute p50/p90 ms up to ${
+    const marked = all.some(row => row.kind.k229 !== undefined) ? `, ${sum("k229")} with keyCode 229, ${sum("later")} with the keydown stamped after the text` : "";
+    return `${name} ${sum("keys")} keys in ${all.length} minutes, ${sum("late")} with the input over 50 ms after the keydown, ${sum("first")} with the text before the keydown${marked}, minute p50/p90 ms up to ${
       Math.max(...all.map(row => row.kind.ms[0]))}/${Math.max(...all.map(row => row.kind.ms[1]))}, last minute ${last.ms[0]}/${last.ms[1]} with keydown to input ${last.gap[0]}/${last.gap[1]}`;
   };
   const parts = [one("plain", input => input.textKeys?.plain), one("input method", input => input.textKeys?.ime)].filter(Boolean);

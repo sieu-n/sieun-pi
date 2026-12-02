@@ -14,7 +14,7 @@ const KEYS = 50;
 
 type Pair = [number, number];
 type Split = { keys: number; none: number; ms?: Pair; wait?: Pair; handlers?: Pair; toFrame?: Pair; types: Record<string, number> };
-type TextKind = { keys: number; ms: Pair; gap: Pair; late: number; first: number };
+type TextKind = { keys: number; ms: Pair; gap: Pair; late: number; first: number; k229?: number; later?: number };
 type FrameSplit = { keys: number; toStart: Pair; render: Pair; present: Pair; loaf?: { keys: number; duration: number; render: number; style: number } };
 type Minute = {
   id: string; keyMs: number[]; frames: number; slowFrames: number; slowMs: number; frameMax: number; gaps: number; gapMax: number; ageH: number; room: string; page: string; engine: string;
@@ -263,8 +263,11 @@ test("in Chrome a key whose text comes late counts from its keydown to the frame
   checkLate(await lateKeys(browser, baseURL!, "chromium"));
 });
 
-/** Keys an input method took, as WebKit on the Mac hands them to the page: the composition's beforeinput and input, then the keydown. */
-const IME_KEYS = 6;
+/**
+ * Keys an input method took, as WebKit on the Mac hands them to the page: a committed syllable's input when the key starts a new one, the
+ * composition's beforeinput and input, then the keydown. IME_WAIT_MS stands for the input method's time with the key.
+ */
+const IME_KEYS = 9;
 const IME_WAIT_MS = 80;
 
 test("in WebKit a key whose text comes late counts from its keydown, and an input method's text that comes before its keydown joins that keydown", async ({ baseURL }) => {
@@ -281,29 +284,44 @@ test("in WebKit a key whose text comes late counts from its keydown, and an inpu
     await page.goto(`${baseURL}/#/c/${room}`);
     const box = page.getByTestId("composer-input").first();
     await box.click();
-    // Each keydown is made when the key is pressed, so its timeStamp is the press; its composition text reaches the page IME_WAIT_MS later
-    // and the keydown itself after that, with keyCode 229, as WebViewImpl::interpretKeyEvent sends them.
+    // Three kinds of keydown, in turn, each sent right behind its text: one stamped at the press with keyCode 229, one stamped when it
+    // reached the page with keyCode 229, and one stamped then with the letter's own keyCode. Every third key starts a new syllable and
+    // first commits the one before, as insertText. His Mac app on 12-02 joined 98 of 98 Korean keys to the key before; this page cannot
+    // know which kind his WebKit sends, so the join must hold for all three.
     await page.evaluate(async ({ keys, wait }) => {
       const el = document.activeElement as HTMLElement;
       const syllables = ["안", "녕", "하", "세", "요", "오"];
+      const keydown = (kind: number) => {
+        const down = new KeyboardEvent("keydown", { key: kind === 2 ? "ㅇ" : "Process", code: "KeyD", bubbles: true, cancelable: true, isComposing: true });
+        Object.defineProperty(down, "keyCode", { get: () => (kind === 2 ? 68 : 229) });
+        return down;
+      };
       for (let n = 0; n < keys; n++) {
-        const down = new KeyboardEvent("keydown", { key: "Process", bubbles: true, cancelable: true, isComposing: true });
-        Object.defineProperty(down, "keyCode", { get: () => 229 });
+        const kind = n % 3;
+        const pressed = kind === 0 ? keydown(kind) : undefined;
         await new Promise(done => setTimeout(done, wait));
-        const data = syllables[n % syllables.length];
+        const data = syllables[Math.floor(n / 3) % syllables.length];
+        if (kind === 0 && n > 0) el.dispatchEvent(new InputEvent("input", { bubbles: true, data: syllables[Math.floor(n / 3 - 1) % syllables.length], inputType: "insertText" }));
         el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, data, inputType: "insertCompositionText", isComposing: true }));
         el.dispatchEvent(new InputEvent("input", { bubbles: true, data, inputType: "insertCompositionText", isComposing: true }));
-        el.dispatchEvent(down);
+        // WebKit's timeStamps are whole ms, so a keydown stamped on arrival waits 5 ms to read later than its text.
+        if (!pressed) await new Promise(done => setTimeout(done, 5));
+        el.dispatchEvent(pressed ?? keydown(kind));
         await new Promise(done => setTimeout(done, 150));
       }
     }, { keys: IME_KEYS, wait: IME_WAIT_MS });
+    await page.keyboard.type("abc", { delay: 150 });
     const kinds = await textKinds(posts, "ime", IME_KEYS);
+    const plain = await textKinds(posts, "plain", 3);
     console.log(`webkit input method: ${JSON.stringify(posts.flatMap(post => post.input.map(line => ({ engine: line.engine, keyMs: line.keyMs, textKeys: line.textKeys }))))}`);
-    expect(posts.flatMap(post => post.input).every(line => line.engine === "webkit" && !line.textKeys?.plain)).toBe(true);
-    for (const kind of kinds) {
-      expect(kind, "each composition joins the keydown after it, never the key before").toMatchObject({ first: kind.keys, late: kind.keys });
-      expect(kind.gap[0]).toBeGreaterThanOrEqual(IME_WAIT_MS);
-    }
+    expect(posts.flatMap(post => post.input).every(line => line.engine === "webkit")).toBe(true);
+    const total = (all: TextKind[], part: "first" | "late" | "k229" | "later") => all.reduce((sum, kind) => sum + (kind[part] ?? 0), 0);
+    expect(total(kinds, "first"), "each composition joins the keydown right after it, never the key before").toBe(IME_KEYS);
+    expect(total(kinds, "k229"), "two keys in three had keyCode 229").toBe((IME_KEYS / 3) * 2);
+    expect(total(kinds, "later"), "two keys in three were stamped after their text").toBe((IME_KEYS / 3) * 2);
+    expect(total(kinds, "late"), "only the keys stamped at the press read the input method's wait").toBe(IME_KEYS / 3);
+    expect(total(plain, "first"), "a key WebKit types itself keeps its own text").toBe(0);
+    for (const kind of plain) expect(kind.gap[1]).toBeLessThan(50);
     await context.close();
   } finally {
     await browser.close();

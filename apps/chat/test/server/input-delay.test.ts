@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { apiSpeed, typingDelay } from "../../scripts/duties/api-speed.ts";
-import { inputDelays, type InputDelay } from "../../server/request-log.ts";
+import { inputDelays, type InputDelay, type Pair } from "../../server/request-log.ts";
 import { start, until } from "./helpers.ts";
 
 const dirs: string[] = [];
@@ -106,6 +106,11 @@ test("inputDelays keeps a minute's text keys rounded, plain and input method apa
   const typing = typingDelay([at(1000, { ime: { keys: 10, ms: [20, 36], gap: [8, 20], late: 1, first: 10 } }), at(70_000, line!.textKeys), at(90_000)]);
   assert.equal(typing.text, "keydown to the frame after the text changed, with no threshold: plain 40 keys in 1 minutes, 0 with the input over 50 ms after the keydown, 0 with the text before the keydown, minute p50/p90 ms up to 15/22, last minute 15/22 with keydown to input 0/1; input method 40 keys in 2 minutes, 3 with the input over 50 ms after the keydown, 40 with the text before the keydown, minute p50/p90 ms up to 20/41, last minute 20/36 with keydown to input 8/20");
   assert.equal(typingDelay([at(1000)]).text, undefined, "a window with no text keys prints none");
+  const marks = { keys: 10, ms: [20, 36] as Pair, gap: [8, 20] as Pair, late: 1, first: 10, k229: 9.6, later: 0 };
+  assert.deepEqual(inputDelays({ input: [{ ...good, textKeys: { ime: marks } }] })[0]!.textKeys, { ime: { ...marks, ms: [20, 36], gap: [8, 20], k229: 10 } });
+  for (const bad of [{ ...marks, k229: 11 }, { ...marks, later: -1 }, { ...marks, later: "0" }])
+    assert.deepEqual(inputDelays({ input: [{ ...good, textKeys: { ime: bad } }] }), [], JSON.stringify(bad));
+  assert.match(typingDelay([at(1000, { ime: { ...marks, k229: 10 } })]).text!, /input method 10 keys in 1 minutes, 1 with the input over 50 ms after the keydown, 10 with the text before the keydown, 10 with keyCode 229, 0 with the keydown stamped after the text,/);
 });
 
 test("his typing delay p90 counts every key of his minutes, so a busy minute weighs more than a slow short one; a walk's minute counts nowhere", () => {

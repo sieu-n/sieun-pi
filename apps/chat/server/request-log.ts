@@ -401,8 +401,10 @@ export interface FrameSplit { keys: number; toStart: Pair; render: Pair; present
  * The composer keys of one kind whose text changed in a minute (web input-delay.ts `TextKind`), with no threshold: `ms` from the keydown to
  * the frame after the key's last text change and `gap` from the keydown to that change's input event, each as p50 and p90, `late` the keys
  * whose gap passed 50 ms and `first` the keys whose text reached the page before their keydown, as WebKit on the Mac sends an input method's.
+ * `k229` counts the keys whose keydown had keyCode 229 and `later` those whose keydown was stamped after their text; a line from before
+ * 12-03 has neither.
  */
-export interface TextKind { keys: number; ms: Pair; gap: Pair; late: number; first: number }
+export interface TextKind { keys: number; ms: Pair; gap: Pair; late: number; first: number; k229?: number; later?: number }
 
 /** A p50 and a p90 in whole ms. */
 export type Pair = [number, number];
@@ -510,10 +512,14 @@ function textKeysOf(raw: unknown): InputDelay["textKeys"] | undefined | null {
   };
   for (const [kind, one] of Object.entries(raw)) {
     if (kind !== "plain" && kind !== "ime") return null;
-    const { keys, ms: took, gap, late, first } = (one ?? {}) as Record<string, unknown>;
+    const { keys, ms: took, gap, late, first, k229, later } = (one ?? {}) as Record<string, unknown>;
     const [msPair, gapPair] = [pairOf(took), pairOf(gap)];
-    if (!(ms(keys) && keys > 0 && msPair && gapPair && ms(late) && late <= keys && ms(first) && first <= keys)) return null;
-    out[kind] = { keys: Math.round(keys), ms: msPair, gap: gapPair, late: Math.round(late), first: Math.round(first) };
+    const count = (value: unknown) => ms(value) && ms(keys) && value <= keys;
+    if (!(ms(keys) && keys > 0 && msPair && gapPair && count(late) && count(first) && (k229 === undefined || count(k229)) && (later === undefined || count(later)))) return null;
+    out[kind] = {
+      keys: Math.round(keys), ms: msPair, gap: gapPair, late: Math.round(late as number), first: Math.round(first as number),
+      ...(k229 === undefined ? {} : { k229: Math.round(k229 as number) }), ...(later === undefined ? {} : { later: Math.round(later as number) }),
+    };
   }
   return out.plain || out.ime ? out : null;
 }
