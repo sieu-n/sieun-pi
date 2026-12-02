@@ -149,6 +149,32 @@ describe("a walk's test agent reaches only test agents and test rooms", () => {
     }
   });
 
+  test("a driver's checkout copies go on a new test agent's refs alone, and a real agent or a Mac agent gets none", async () => {
+    // On 12-02 a builder run read the real app checkout's uncommitted fix of the fault its ask replays; pi-host binds each copy at the real path.
+    const overlays = [{ real: "/home/t/src/app", copy: "/home/t/work/run-1/app" }];
+    const made = await s.send<Made>("POST", "/api/agents", { name: "reach overlay walk", test: true, overlays });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const record = s.app.agents.record(made.body.id)!;
+    assert.deepEqual(record.overlays, overlays);
+    const comm = (await until(async () => s.app.agents.record(made.body.id)?.comm?.[made.body.room], Boolean))!;
+    const job = (await s.app.host.create({ name: "reach overlay job" })).id;
+    s.app.agents.fileJob(job, record);
+    for (const thread of [made.body.thread, comm, job]) {
+      const ref = await until(async () => (await s.app.host.docGet(thread, "agent.ref")) as { test?: boolean; overlays?: unknown } | null, value => Boolean(value?.overlays));
+      assert.equal(ref?.test, true, thread);
+      assert.deepEqual(ref?.overlays, overlays, thread);
+    }
+    const real = await s.send<{ error: string }>("POST", "/api/agents", { name: "reach overlay real", overlays });
+    assert.equal(real.status, 400, JSON.stringify(real.body));
+    assert.match(real.body.error, /for a test agent only/);
+    assert.equal(s.app.agents.list().some(agent => agent.name === "reach overlay real"), false);
+    const bad = await s.send<{ error: string }>("POST", "/api/agents", { name: "reach overlay bad", test: true, overlays: [{ real: "src/app", copy: "/home/t/work/app" }] });
+    assert.equal(bad.status, 400, JSON.stringify(bad.body));
+    const mac = await s.send<{ error: string }>("POST", "/api/agents", { name: "reach overlay mac", test: true, host: "mac", overlays });
+    assert.equal(mac.status, 400, JSON.stringify(mac.body));
+    assert.match(mac.body.error, /not available on/);
+  });
+
   test("the owner's route and a real agent's set_room_member cross test and real as before", async () => {
     const toTest = await s.send<Room>("POST", `/api/rooms/${testRoom.id}/members`, { agents: [agents.vent] });
     assert.equal(toTest.status, 200, JSON.stringify(toTest.body));

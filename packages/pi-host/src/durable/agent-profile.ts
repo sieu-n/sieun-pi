@@ -20,6 +20,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { AgentDoc, defineDoc, ROOT_CONVERSATION_ID, type AgentState, type ConversationId, type DocumentReader, type Tx } from "@earendil-works/pi-durable";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { type Overlay, parseOverlays } from "./fence.ts";
 import { threadHarnessDir } from "./prime-harness.ts";
 import { ChatDoc } from "./chat-doc.ts";
 import { COMM_SHELL } from "./room-post.ts";
@@ -29,13 +30,14 @@ import { getHarnessStatePath, getLocalHarnessStateDir } from "./vendor/prime-har
  * An `agent.ref` value: the agent's id, its folder on this box, and what the thread is to it. `work` is the agent's work thread, with `comm`
  * the id of its main comm thread once it has one, its DM's or else its first room's; `job` is a job filed under it; `comm` speaks for the
  * agent in room `room` (a DM `dm_<slug>`, a channel `ch_` or a Solo room `so_`) and hands work to the work thread `work`. `test` marks a walk's
- * throwaway agent (apps/chat `POST /api/agents {test: true}`), whose refine keeps every lesson in its own store (`refine.ts`).
+ * throwaway agent (apps/chat `POST /api/agents {test: true}`), whose refine keeps every lesson in its own store (`refine.ts`). `overlays`, on a
+ * test agent alone, names the checkout copies its fence shows at real checkout paths (`fence.ts` `Overlay`).
  */
 export type AgentRef = (
   | { agent: string; dir: string; role: "work"; comm?: string }
   | { agent: string; dir: string; role: "job" }
   | { agent: string; dir: string; role: "comm"; room: string; work: string }
-) & { test?: true };
+) & { test?: true; overlays?: Overlay[] };
 export type AgentRole = AgentRef["role"];
 export const AGENT_REF_DOC = "agent.ref";
 
@@ -44,9 +46,12 @@ const isId = (value: unknown): value is string => typeof value === "string" && v
 /** The ref in a chat.doc value, or undefined for any other shape. */
 export function parseAgentRef(value: unknown): AgentRef | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { agent, dir, role, comm, room, work, test } = value as Record<string, unknown>;
+  const { agent, dir, role, comm, room, work, test, overlays } = value as Record<string, unknown>;
   if (!isId(agent) || typeof dir !== "string" || !isAbsolute(dir)) return undefined;
-  const flag = test === true ? { test } : {};
+  // A real agent's ref with overlays reads as no ref, as does a test agent's with a pair that is not two absolute paths.
+  const pairs = overlays === undefined ? undefined : test === true ? parseOverlays(overlays) : undefined;
+  if (overlays !== undefined && !pairs) return undefined;
+  const flag = test === true ? { test, ...pairs ? { overlays: pairs } : {} } : {};
   if (role === "job") return { agent, dir, role, ...flag };
   if (role === "work") {
     if (comm === undefined) return { agent, dir, role, ...flag };

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { type Dirent, existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /**
  * The ways out of a fenced command (`fence-net.ts`): the chat proxy for the chat server's port and the egress proxy. On Linux each is a
@@ -33,6 +33,32 @@ export interface Fence {
   units?: string;
   /** On Linux, its own network namespace with only these two ways out (`fence-net.ts`). */
   net?: FenceNet;
+  /** On Linux, scratch copies a driver binds at real checkout paths, writable, with the real checkout seen nowhere (`Overlay`). */
+  overlays?: readonly Overlay[];
+}
+
+/**
+ * A copy a blind run's driver made of a real checkout, which a test agent's fence shows at the real checkout's path. On 12-02 a builder run
+ * on us-metal02 read another session's uncommitted settings files in the real app checkout and found the fix its ask replays with `git log
+ * -S`. Both are real paths: `real` an existing checkout folder, `copy` a folder under ~/work or ~/scratch outside it.
+ */
+export interface Overlay { real: string; copy: string }
+
+/** The pairs in an `agent.ref` value's `overlays`, or undefined when any pair is not two absolute paths. */
+export function parseOverlays(value: unknown): Overlay[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const pairs = value.map(pair => pair && typeof pair === "object" ? pair as Record<string, unknown> : {});
+  if (!pairs.every(pair => typeof pair.real === "string" && typeof pair.copy === "string" && isAbsolute(pair.real) && isAbsolute(pair.copy))) return undefined;
+  return pairs.map(pair => ({ real: pair.real as string, copy: pair.copy as string }));
+}
+
+/** The path a fenced command sees at `path` held by pi-host's own process: the copy's file for a path inside an overlaid checkout. */
+export function overlaid(fence: Pick<Fence, "overlays">, path: string): string {
+  for (const { real, copy } of fence.overlays ?? []) {
+    const target = realOf(path);
+    if (inside(target, real)) return join(copy, relative(real, target));
+  }
+  return path;
 }
 
 /** Where one fenced process runs: its thread and conversation, its cwd, a kernel's session folder and its relay's socket folder. */
@@ -250,7 +276,8 @@ function fenceFile(name: string, text: string): string {
  * folder (`testGlobalHarnessDir`) after building its fence, so that kernel (thread 66f08f46, 12-01) and a write tool call that came before
  * any kernel (thread 49fccf61, 12-02, working-memory.md) got EROFS in the agent's own folder.
  */
-export function fenceOf(agent: { agent?: string; dir: string }, scope: FenceScope = {}, home = homedir(), platform = process.platform): Fence {
+export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonly Overlay[] }, scope: FenceScope = {}, home = homedir(), platform = process.platform): Fence {
+  const overlays = overlaysOf(agent.overlays ?? [], home, platform);
   const readOnly = [home, ...DATA_ROOTS].filter(existsSync).map(real);
   const scratch = scope.thread ? `${scope.thread}-${scope.conversation ?? 1}` : undefined;
   const made = [agent.dir, ...scratch ? [join(home, "scratch", scratch)] : []];
@@ -268,7 +295,9 @@ export function fenceOf(agent: { agent?: string; dir: string }, scope: FenceScop
   // By its real path: ~/Documents/Github/sieun-pi links to ~/src/sieun-pi on us-metal02, and bwrap failed to make the mount point under the
   // link, so no test agent's kernel started there on 12-02 (release-5b2e3f4). Each real folder once, as both names reach the same one.
   const caches = [...new Set(checkouts.flatMap(root => readdirSync(root).map(name => join(root, name, ".cache"))).filter(existsSync).map(real))];
-  const hidden = [...HIDDEN.map(path => join(home, path)).filter(existsSync).map(real), ...caches, ...repoSecrets(checkouts, home)];
+  const shut = [...HIDDEN.map(path => join(home, path)).filter(existsSync).map(real), ...caches, ...repoSecrets(checkouts, home)];
+  // A copy's own credential files, at the same place in it as in the real checkout, which its bind then carries to the real path.
+  const hidden = [...shut, ...shut.flatMap(path => overlays.flatMap(o => inside(path, o.real) ? [join(o.copy, relative(o.real, path))] : [])).filter(existsSync)];
   const inTmp = platform === "linux" ? tmpSockets() : { dirs: [], sockets: [] };
   // On macOS a connect into his home, the Prime daemon's folder or pi-rlm's folder of kernel sockets is refused.
   const uid = process.getuid?.() ?? "user";
@@ -278,9 +307,28 @@ export function fenceOf(agent: { agent?: string; dir: string }, scope: FenceScop
   const binds = [...scope.binds ?? []];
   for (const dir of binds) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const unset = [...new Set([...ALWAYS_UNSET, ...Object.keys(process.env).filter(name => SECRET_ENV.test(name))])];
+  writable.push(...overlays.map(o => o.copy));
   return {
     agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...inTmp.dirs], sockets: [...new Set(sockets)], binds, unset,
+    ...overlays.length ? { overlays } : {},
   };
+}
+
+/**
+ * The overlays as real paths, each checked: the real checkout and the copy are folders, the copy sits under ~/work or ~/scratch, and
+ * neither holds the other. A pair that fails throws, so the agent's kernel fails to start rather than run against the real checkout.
+ */
+function overlaysOf(pairs: readonly Overlay[], home: string, platform: NodeJS.Platform): Overlay[] {
+  if (!pairs.length) return [];
+  if (platform !== "linux") throw new Error("A checkout copy at a real checkout's path is not available on macOS; it needs bwrap on Linux.");
+  const roots = ["work", "scratch"].map(name => realOf(join(home, name)));
+  return pairs.map(pair => {
+    if (!isDir(pair.real) || !isDir(pair.copy)) throw new Error(`The checkout copy ${pair.copy} for ${pair.real} needs both folders to exist.`);
+    const o = { real: real(pair.real), copy: real(pair.copy) };
+    if (!roots.some(root => inside(o.copy, root) && o.copy !== root)) throw new Error(`The checkout copy ${pair.copy} is not under ~/work or ~/scratch.`);
+    if (inside(o.copy, o.real) || inside(o.real, o.copy)) throw new Error(`The checkout copy ${pair.copy} and ${pair.real} hold one another.`);
+    return o;
+  });
 }
 
 const isDir = (path: string): boolean => {
@@ -307,6 +355,10 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       ...(existsSync(SSH_CONFIG_D) ? ["--tmpfs", SSH_CONFIG_D] : []),
       "--tmpfs", RUN,
       ...fence.binds.flatMap(path => ["--bind", path, path]),
+      // The copy at the real checkout's path, with the copy's hidden files bound above (`fenceOf`). Its own process table, so no
+      // /proc/<pid>/cwd of a process outside opens the real checkout.
+      ...(fence.overlays ?? []).flatMap(o => ["--bind", o.copy, o.real]),
+      ...fence.overlays?.length ? ["--unshare-pid", "--proc", "/proc"] : [],
       ...fence.agent ? ["--ro-bind", fenceFile(join("id", fence.agent.replace(/[^\w.-]/g, "_")), fence.agent), whoami()] : [],
       ...fence.units ? ["--ro-bind", fence.units, fence.units, "--ro-bind", UNIT_CLIENT(), SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT(), SYSTEMCTL, "--setenv", UNITS_ENV, fence.units] : [],
       ...net ? ["--unshare-net", "--ro-bind", net.chat, net.chat, "--ro-bind", net.proxy, net.proxy] : [],
@@ -319,6 +371,7 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
   }
   if (platform === "darwin") {
     if (!existsSync(SANDBOX_EXEC)) throw new Error(`This agent's commands run under sandbox-exec, and ${SANDBOX_EXEC} is missing.`);
+    if (fence.overlays?.length) throw new Error("A checkout copy at a real checkout's path is not available on macOS; it needs bwrap on Linux.");
     const tcp = fence.net?.tcp;
     const proxy = tcp && `http://127.0.0.1:${tcp.proxy}`;
     const tmp = tcp && fence.agent ? fencedTmp(fence.agent) : undefined;

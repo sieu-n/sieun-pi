@@ -27,6 +27,8 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { UNITS_ENV, fenceArgv, fenceOf, testFence } from "../../src/durable/test-fence.ts";
+import { parseAgentRef } from "../../src/durable/agent-profile.ts";
+import { overlaidCwd } from "../../src/durable/prime-prompt.ts";
 import { UNIT_TAG_DIR } from "../../src/durable/owner-tag.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { call, cell, lastText, results, rlmOptions, say, until } from "./rlm-rig.ts";
@@ -314,6 +316,52 @@ test("a test agent's fence walks a 20,000-entry checkout for secret files off pi
     worst.push(Math.round(gap));
   }
   assert.ok(Math.min(...worst) < 50, `the loop was held ${worst.join(", ")} ms`);
+});
+
+test("a test agent with a checkout copy sees the copy at the real checkout's path, writes land in the copy, and the real one is out of sight", async () => {
+  // On 12-02 a builder run read another session's uncommitted files in the real app checkout and found the fix its ask replays with
+  // `git log -S`. Here the real checkout holds such a file, and the driver's copy under ~/work holds a commit of its own.
+  const copy = join(home, "work", "app-copy");
+  spawnSync("git", ["clone", "-q", app, copy], { encoding: "utf8" });
+  writeFileSync(join(copy, "COPY_MARK.txt"), "copy p525\n");
+  spawnSync("git", ["-C", copy, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "copy only", "--allow-empty"], { encoding: "utf8" });
+  writeFileSync(join(app, "REAL_MARK.txt"), "real fix p525\n");
+  const head = git("rev-parse", "HEAD");
+  const id = (await threads.create({ name: "overlay walk job", cwd: app })).id;
+  const overlays = [{ real: app, copy }];
+  await threads.docPut(id, "agent.ref", { agent: "ag_overlay-walk", dir: folder("overlay-walk"), role: "job", test: true, overlays });
+
+  const seenBash = (await run(id, { bash: `pwd; cat COPY_MARK.txt; cat ${join(app, "REAL_MARK.txt")} || echo no-real; git log --format=%s; echo bash > bash.txt; test -e /proc/${process.pid} && echo pid-seen || echo pid-hidden` })).text;
+  assert.match(seenBash, /copy p525/, seenBash);
+  assert.match(seenBash, /no-real/, seenBash);
+  assert.doesNotMatch(seenBash, /real fix p525/, seenBash);
+  assert.match(seenBash, /^copy only$/m, seenBash);
+  assert.match(seenBash, /pid-hidden/, seenBash);
+  const seenCell = (await run(id, { cell: `import os\nprint(os.getcwd(), os.path.exists("REAL_MARK.txt"), open("COPY_MARK.txt").read().strip())\nopen(${JSON.stringify(join(app, "cell.txt"))}, "w").write("cell")` })).text;
+  assert.match(seenCell, new RegExp(`${app} False copy p525`), seenCell);
+  assert.equal((await run(id, { read: join(app, "COPY_MARK.txt") })).text.trim(), "copy p525");
+  assert.doesNotMatch((await run(id, { read: join(app, "REAL_MARK.txt") })).text, /real fix p525/);
+  await run(id, { write: join(app, "tool.txt") });
+
+  for (const name of ["bash.txt", "cell.txt", "tool.txt"]) {
+    assert.ok(existsSync(join(copy, name)), `${name} is in the copy`);
+    assert.ok(!existsSync(join(app, name)), `${name} is not in the real checkout`);
+  }
+  assert.equal(git("rev-parse", "HEAD"), head);
+  assert.equal(git("status", "--porcelain"), "?? REAL_MARK.txt");
+  rmSync(join(app, "REAL_MARK.txt"));
+
+  // A real agent's ref with overlays reads as no ref, and the Mac has no such fence.
+  assert.equal(parseAgentRef({ agent: "ag_x", dir: folder("x"), role: "job", overlays }), undefined);
+  assert.throws(() => fenceOf({ agent: "ag_overlay-walk", dir: folder("overlay-walk"), overlays }, {}, home, "darwin"), /not available on macOS/);
+  assert.throws(() => fenceOf({ agent: "ag_overlay-walk", dir: folder("overlay-walk"), overlays: [{ real: app, copy: join(home, "src") }] }, {}, home, "linux"), /not under ~\/work or ~\/scratch/);
+  // Its prompt reads AGENTS.md from the copy and names it by the real path.
+  writeFileSync(join(copy, "AGENTS.md"), "copy rules p525\n");
+  writeFileSync(join(app, "AGENTS.md"), "real rules p525\n");
+  const at = overlaidCwd(app, overlays);
+  assert.equal(at.cwd, realpathSync(copy));
+  assert.equal(at.back(join(realpathSync(copy), "AGENTS.md")), join(realpathSync(app), "AGENTS.md"));
+  rmSync(join(app, "AGENTS.md"));
 });
 
 test("with its proxy down a fenced call fails loudly and names the proxy's socket", () => {

@@ -47,6 +47,7 @@ import { DbOutboxLog, JsonOutboxLog, OUTBOX } from "./outbox-db.ts";
 import { boxCwd, projectCwd, projectList, usualProject } from "./projects.ts";
 import { agentPost, react, ReactionError, reactionInput, reactionList, reactionsOf, reactionText } from "./reactions.ts";
 import { memberRefusal, searchReach, sendRefusal } from "./test-reach.ts";
+import { type Overlay, parseOverlays } from "../../../packages/pi-host/src/durable/fence.ts";
 import { doneInput, markDone, threadRootOf } from "./thread-done.ts";
 import { markPin, pinInput, pinnedPosts } from "./pins.ts";
 import { forwardInput, forwardOf } from "./forward.ts";
@@ -1990,8 +1991,12 @@ export class App {
    * for, becomes its brief.md: until 11-21 creation wrote none, so the knowledge manager agent (11-20) sat with an empty board and a
    * responsibility only its name held, and its check-ins said "nothing changed" for a day.
    */
-  async createAgent(input: { name?: string; brief?: string; model?: string; thinkingLevel?: string; cwd?: string; kind?: "chat" | "job"; parent?: string; test?: boolean; host?: string }, owner = false): Promise<AgentSummary> {
+  async createAgent(input: {
+    name?: string; brief?: string; model?: string; thinkingLevel?: string; cwd?: string; kind?: "chat" | "job"; parent?: string; test?: boolean; host?: string;
+    overlays?: unknown;
+  }, owner = false): Promise<AgentSummary> {
     const box = input.host ?? this.config.box;
+    const overlays = this.overlaysOf(input, box);
     let cwd: string;
     let agentsDir: string | undefined;
     // A root job filed under an agent on the same box works in that agent's home. A walk's test agent, made for no app, and every agent
@@ -2018,7 +2023,7 @@ export class App {
         if (input.parent) this.agents.alias(thread.id, input.parent);
         return;
       }
-      record = this.agents.add(thread, agentsDir, input.test === true);
+      record = this.agents.add(thread, agentsDir, input.test === true, overlays);
     });
     this.threads.put(created);
     // The answer does not wait for the new thread's first agent.ref: the outbox holds a send into the thread until it lands (outbox.ts
@@ -2031,6 +2036,20 @@ export class App {
     await this.commonDuties(record.id, input.test === true);
     this.roomsChanged(record);
     return this.threads.agent(record.id)!;
+  }
+
+  /**
+   * The checkout copies a blind run's driver asks a new test agent's fence to show at real checkout paths (pi-host fence.ts `Overlay`): a
+   * list of `{ real, copy }` absolute paths, on a test agent on a Linux box alone. pi-host checks the folders when the fence is made.
+   */
+  private overlaysOf(input: { overlays?: unknown; test?: boolean; kind?: string; parent?: string }, box: string): Overlay[] | undefined {
+    if (input.overlays === undefined) return undefined;
+    if (input.test !== true || input.kind === "job" || input.parent) throw new Error("A new agent's overlays are for a test agent only, made with test: true.");
+    const pairs = parseOverlays(input.overlays);
+    if (!pairs?.length) throw new Error("A new agent's overlays are a list of { real, copy }, each an absolute path, a real checkout and its copy under ~/work or ~/scratch.");
+    const platform = box === this.config.box ? process.platform : this.routing?.info(box)?.platform;
+    if (platform !== "linux") throw new Error(`A checkout copy at a real checkout's path is not available on ${platform === "darwin" ? "macOS" : platform ?? box}; it needs bwrap on Linux.`);
+    return pairs;
   }
 
   /**

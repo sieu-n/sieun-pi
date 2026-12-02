@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import type { AgentId, AgentSummary, RunStatus, ThinkingLevel } from "../web/src/lib/api/types.ts";
 import { AGENT_REF_DOC, agentFolderDir, agentRef, commRef, removeLocalScratch, sameRef, testScratchNames, type AgentRef } from "./agent-folder.ts";
 import { freeSlug, isGroupRoom, isUntitled, type AgentRecord, type AgentRole, type AgentStore, type RoomId, type TakenOver } from "./agent-store.ts";
+import type { Overlay } from "../../../packages/pi-host/src/durable/fence.ts";
 import { DEFAULT_MODEL, DEFAULT_THINKING, type Config } from "./config.ts";
 import type { LinkState } from "./host/relay-host.ts";
 import { statusOf, type CreateOptions, type DurableThread, type Host, type TreeNode } from "./host/types.ts";
@@ -417,13 +418,14 @@ export class Agents {
    * `test` makes the agent and its DM room a walk's test agent and room, which no owner list, live event or badge shows, before its first
    * `agent.ref` is written, so pi-host reads it as a test agent from the start.
    */
-  add(thread: DurableThread, agentsDir?: string, test = false): AgentRecord {
+  add(thread: DurableThread, agentsDir?: string, test = false, overlays?: readonly Overlay[]): AgentRecord {
     const known = this.ofWorkThread(thread.id);
     if (known) return known;
     const slug = freeSlug(thread.name || "agent", this.store.takenSlugs());
     const record: AgentRecord = {
       id: `ag_${slug}`, slug, name: thread.name || slug, room: `dm_${slug}`, workThread: thread.id, host: thread.box ?? this.config.box,
       ...(thread.box && thread.box !== this.config.box && agentsDir ? { agentsDir } : {}), home: thread.cwd, createdAt: thread.createdAt, archived: thread.archived, ...(test ? { test: true as const } : {}),
+      ...(test && overlays?.length ? { overlays: overlays.map(o => ({ real: o.real, copy: o.copy })) } : {}),
     };
     this.store.agents.agents.push(record);
     this.store.agents.aliases[thread.id] = record.id;

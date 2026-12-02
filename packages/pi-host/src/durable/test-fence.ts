@@ -24,7 +24,7 @@ import { err, FileError, type Result } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { AgentRef } from "./agent-profile.ts";
 import { CHAT_URL_ENV, DEFAULT_CHAT_URL } from "./chat-app.ts";
-import { type Fence, fenceArgv, fenceBin, fenceOf, type FenceScope, inside, realOf, refusal, secretsReady } from "./fence.ts";
+import { type Fence, fenceArgv, fenceBin, fenceOf, type FenceScope, inside, overlaid, realOf, refusal, secretsReady } from "./fence.ts";
 import { fenceNet } from "./fence-net.ts";
 import { brokerSocket, unitBroker } from "./fence-units.ts";
 
@@ -36,7 +36,7 @@ fenceBin(resolve(import.meta.dirname, "fence-bin"));
  * The fence of a test agent's threads for one scope, with its unit broker and its own network on Linux; undefined for any other thread.
  * `chatUrl` is the chat server the scope's kernel or command calls, whose port the fence forwards to the chat proxy.
  */
-export async function testFence(agent: Pick<AgentRef, "agent" | "dir" | "test"> | undefined, scope: FenceScope & { chatUrl?: string } = {}, home = homedir(), platform = process.platform): Promise<Fence | undefined> {
+export async function testFence(agent: Pick<AgentRef, "agent" | "dir" | "test" | "overlays"> | undefined, scope: FenceScope & { chatUrl?: string } = {}, home = homedir(), platform = process.platform): Promise<Fence | undefined> {
   if (!agent?.test) return undefined;
   await secretsReady(home);
   const fence = fenceOf(agent, scope, home, platform);
@@ -48,7 +48,10 @@ export async function testFence(agent: Pick<AgentRef, "agent" | "dir" | "test"> 
   return { ...fence, units, net };
 }
 
-/** A test agent's tool environment: each command runs under the fence, a file change inside it fails, and a hidden file reads as refused. */
+/**
+ * A test agent's tool environment: each command runs under the fence, a file change inside it fails, and a hidden file reads as refused.
+ * The file tools run in pi-host's own process, outside the fence, so each path inside an overlaid checkout goes to its copy (`overlaid`).
+ */
 export class FencedEnv extends NodeExecutionEnv {
   private readonly fence: Fence;
 
@@ -57,9 +60,14 @@ export class FencedEnv extends NodeExecutionEnv {
     this.fence = fence;
   }
 
+  /** The path the tool reads or writes: the copy's for a path in an overlaid checkout, else the path as given. */
+  private at(path: string): string {
+    return this.fence.overlays?.length ? overlaid(this.fence, resolve(this.cwd, path)) : path;
+  }
+
   private refused(...paths: string[]): Result<never, FileError> | undefined {
     for (const path of paths) {
-      const message = refusal(this.fence, resolve(this.cwd, path));
+      const message = refusal(this.fence, resolve(this.cwd, this.at(path)));
       if (message) return err(new FileError("permission_denied", message, path));
     }
     return undefined;
@@ -67,7 +75,7 @@ export class FencedEnv extends NodeExecutionEnv {
 
   /** A read of a hidden credential or thread file, which the `read` tool makes in pi-host's own process, outside the fence. */
   private hiddenRead(path: string): Result<never, FileError> | undefined {
-    const target = realOf(resolve(this.cwd, path));
+    const target = realOf(resolve(this.cwd, this.at(path)));
     if (!this.fence.hidden.some(root => inside(target, root))) return undefined;
     return err(new FileError("permission_denied", `EACCES: permission denied, open '${path}'`, path));
   }
@@ -78,54 +86,66 @@ export class FencedEnv extends NodeExecutionEnv {
   }
 
   override async readTextFile(path: string, context: Context) {
-    return this.hiddenRead(path) ?? super.readTextFile(path, context);
+    return this.hiddenRead(path) ?? super.readTextFile(this.at(path), context);
   }
 
   override async readTextLines(...[path, options, context]: Parameters<NodeExecutionEnv["readTextLines"]>) {
-    return this.hiddenRead(path) ?? super.readTextLines(path, options, context);
+    return this.hiddenRead(path) ?? super.readTextLines(this.at(path), options, context);
   }
 
   override async readBinaryFile(path: string, context: Context) {
-    return this.hiddenRead(path) ?? super.readBinaryFile(path, context);
+    return this.hiddenRead(path) ?? super.readBinaryFile(this.at(path), context);
   }
 
   override async openTextLineReader(path: string, context: Context) {
-    return this.hiddenRead(path) ?? super.openTextLineReader(path, context);
+    return this.hiddenRead(path) ?? super.openTextLineReader(this.at(path), context);
   }
 
   override async openBinaryReader(...[path, options, context]: Parameters<NodeExecutionEnv["openBinaryReader"]>) {
-    return this.hiddenRead(path) ?? super.openBinaryReader(path, options, context);
+    return this.hiddenRead(path) ?? super.openBinaryReader(this.at(path), options, context);
   }
 
   override async listDir(path: string, context: Context) {
-    return this.hiddenRead(path) ?? super.listDir(path, context);
+    return this.hiddenRead(path) ?? super.listDir(this.at(path), context);
   }
 
   override async openDirReader(path: string, context: Context) {
-    return this.hiddenRead(path) ?? super.openDirReader(path, context);
+    return this.hiddenRead(path) ?? super.openDirReader(this.at(path), context);
   }
 
   override async writeFile(path: string, content: string | Uint8Array, context: Context) {
-    return this.refused(path) ?? super.writeFile(path, content, context);
+    return this.refused(path) ?? super.writeFile(this.at(path), content, context);
   }
 
   override async appendFile(path: string, content: string | Uint8Array, context: Context) {
-    return this.refused(path) ?? super.appendFile(path, content, context);
+    return this.refused(path) ?? super.appendFile(this.at(path), content, context);
   }
 
   override async truncateFile(path: string, size: number, context: Context) {
-    return this.refused(path) ?? super.truncateFile(path, size, context);
+    return this.refused(path) ?? super.truncateFile(this.at(path), size, context);
   }
 
   override async renameFile(source: string, destination: string, context: Context) {
-    return this.refused(source, destination) ?? super.renameFile(source, destination, context);
+    return this.refused(source, destination) ?? super.renameFile(this.at(source), this.at(destination), context);
   }
 
   override async createDir(path: string, options: { recursive?: boolean } | undefined, context: Context) {
-    return this.refused(path) ?? super.createDir(path, options, context);
+    return this.refused(path) ?? super.createDir(this.at(path), options, context);
   }
 
   override async remove(path: string, options: { recursive?: boolean; force?: boolean } | undefined, context: Context) {
-    return this.refused(path) ?? super.remove(path, options, context);
+    return this.refused(path) ?? super.remove(this.at(path), options, context);
+  }
+
+  override async fileInfo(path: string, context: Context) {
+    return super.fileInfo(this.at(path), context);
+  }
+
+  override async exists(path: string, context: Context) {
+    return super.exists(this.at(path), context);
+  }
+
+  override async flushFile(path: string, context: Context) {
+    return super.flushFile(this.at(path), context);
   }
 }

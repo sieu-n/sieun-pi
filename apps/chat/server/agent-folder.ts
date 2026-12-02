@@ -18,6 +18,7 @@ import { folderContextFiles } from "../../../packages/pi-host/src/durable/contex
 import { memoryDbPath, memoryRequest, memoryTerms, type MemoryAnswer, type MemoryRequest } from "../../../packages/pi-harness/src/core/memory-store.ts";
 import { migrateMemory, parseState, updateState, type HarnessEntry, type HarnessState } from "../../../packages/pi-harness/src/core/store.ts";
 import type { AgentRecord, RoomId } from "./agent-store.ts";
+import type { Overlay } from "../../../packages/pi-host/src/durable/fence.ts";
 import { SCRATCH_NAME } from "../../../components/prime-relay/agents/protocol.ts";
 
 const PREVIEW_CAP = 400;
@@ -35,17 +36,22 @@ export type AgentRef = (
   | { agent: AgentId; dir: string; role: "work"; comm?: string }
   | { agent: AgentId; dir: string; role: "job" }
   | { agent: AgentId; dir: string; role: "comm"; room: RoomId; work: string }
-) & { test?: true };
+) & { test?: true; overlays?: Overlay[] };
 
 const REF_KEYS = ["agent", "dir", "role", "comm", "room", "work", "test"] as const;
 
-/** Whether a doc value is this ref, field by field, so key order does not count. */
+/** Whether a doc value is this ref, field by field, so key order does not count; `overlays` by its pairs in order. */
 export const sameRef = (a: unknown, b: AgentRef): boolean => {
   if (!a || typeof a !== "object") return false;
   const have = a as Record<string, unknown>;
   const want = b as Record<string, unknown>;
-  return REF_KEYS.every(key => have[key] === want[key]);
+  const pairs = (value: unknown) => Array.isArray(value) ? JSON.stringify(value.map(o => [(o as Overlay).real, (o as Overlay).copy])) : undefined;
+  return REF_KEYS.every(key => have[key] === want[key]) && pairs(have.overlays) === pairs(want.overlays);
 };
+
+/** The test flag and overlays a test agent's refs carry, and nothing for a real agent. */
+const testFields = (record: AgentRecord): { test?: true; overlays?: Overlay[] } =>
+  record.test ? { test: true as const, ...record.overlays?.length ? { overlays: record.overlays } : {} } : {};
 
 export type HarnessKind = HarnessEntryView["kind"];
 /** Prime's `_KINDS`, in the order its `save` writes them. */
@@ -120,14 +126,14 @@ export const harnessPath = (dir: string): string => join(dir, "harness", "harnes
  * or for a root job filed under it. An agent that talks only in channels still gets the work role, so its work thread has no tell_owner.
  */
 export function agentRef(agentsDir: string, record: AgentRecord, role: "work" | "job"): AgentRef {
-  const base = { agent: record.id, dir: agentFolderDir(agentsDir, record), ...(record.test ? { test: true as const } : {}) };
+  const base = { agent: record.id, dir: agentFolderDir(agentsDir, record), ...testFields(record) };
   const comm = record.comm?.[record.room] ?? Object.values(record.comm ?? {})[0];
   return role === "job" ? { ...base, role } : { ...base, role, ...(comm ? { comm } : {}) };
 }
 
 /** The `agent.ref` value for the agent's comm thread in `room`. */
 export const commRef = (agentsDir: string, record: AgentRecord, room: RoomId): AgentRef =>
-  ({ agent: record.id, dir: agentFolderDir(agentsDir, record), role: "comm", room, work: record.workThread, ...(record.test ? { test: true as const } : {}) });
+  ({ agent: record.id, dir: agentFolderDir(agentsDir, record), role: "comm", room, work: record.workThread, ...testFields(record) });
 
 /** Prime's `_slug`: lowercase letters and digits of any script, every other character to `_`, runs collapsed, at most 80 characters. */
 export function harnessSlug(raw: string, fallback: string): string {

@@ -28,7 +28,8 @@
  */
 import { existsSync, opendirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import { inside, type Overlay, realOf } from "./fence.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { bundledSkillsDir, primePackageDir } from "@sieun-pi/pi-family/paths";
 import { defineExtension, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, section, type ContextView, type ConversationId, type Extension, type Harness, type HookApi, type PromptInput } from "@earendil-works/pi-durable";
@@ -154,6 +155,26 @@ export interface PrimePromptInput {
   query?: string;
   /** A job's task, the first input of its conversation, which picks the brief-dependent lines of its corrections block (`jobLedgerPrompt`). */
   task?: string;
+  /** A test agent's checkout copies (`fence.ts` `Overlay`): a cwd in a real checkout reads its AGENTS.md, skills and rules from the copy. */
+  overlays?: readonly Overlay[];
+}
+
+/**
+ * Where the prompt reads the cwd's files, and the way back: for a cwd inside an overlaid checkout, the same folder in the copy, and a
+ * function that names a copy path by its real one, the path the agent's fence shows the copy at. Else the cwd and no change.
+ */
+export function overlaidCwd(cwd: string, overlays: readonly Overlay[] = []): { cwd: string; back: (text: string) => string } {
+  const target = realOf(resolve(cwd));
+  for (const pair of overlays) {
+    const o = { real: realOf(pair.real), copy: realOf(pair.copy) };
+    if (inside(target, o.real)) return { cwd: join(o.copy, relative(o.real, target)), back: text => text.split(o.copy).join(o.real) };
+  }
+  return { cwd, back: text => text };
+}
+
+/** The resources with each copy path in a string field named by its real path (`overlaidCwd`). */
+function backOf<T extends object>(value: T, back: (text: string) => string): T {
+  return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, typeof field === "string" ? back(field) : field])) as T;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -421,7 +442,12 @@ function commContextFiles(files: readonly ContextFile[], agentDir: string): Cont
 export async function primePromptParts(input: PrimePromptInput): Promise<PromptPart[]> {
   const prime = await primeModules();
   const bundled = input.bundledSkillsDir ?? bundledSkillsDir();
-  const resources = await primeResources(input.agentDir, input.cwd, bundled);
+  const at = overlaidCwd(input.cwd, input.overlays);
+  const read = await primeResources(input.agentDir, at.cwd, bundled);
+  const resources = at.cwd === input.cwd ? read : {
+    ...read, skills: read.skills.map(skill => backOf(skill, at.back)), repoSkills: read.repoSkills.map(skill => backOf(skill, at.back)),
+    contextFiles: read.contextFiles.map(file => ({ ...file, path: at.back(file.path) })), ...(read.writing ? { writing: { ...read.writing, path: at.back(read.writing.path) } } : {}),
+  };
   const tools = TOOLS[input.tools ?? "prime"][input.depth === 0 ? "root" : "child"];
   const options = {
     cwd: input.cwd,
@@ -537,7 +563,9 @@ async function extraParts(input: PrimePromptInput, tools: readonly string[], { s
   try {
     // The host's one claude-rules (`scoped-rules.ts`), which reads a rule file again once it changes. Since 5ae38e2c its constructor takes the
     // home that holds the user rules; without it `startup` threw and every thread lost its rules section until 11-20.
-    rules = hostRules().startup(input.cwd).text;
+    const at = overlaidCwd(input.cwd, input.overlays);
+    const text = hostRules().startup(at.cwd).text;
+    rules = text && at.back(text);
   } catch {
     rules = null;
   }
@@ -727,6 +755,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     ...(at.thread ? { messagesPath: at.thread.file, parentName: at.thread.name, session: harnessSessionOf(at.thread.id, at.conversationId) } : {}),
     ...(harnessDir ? { harnessDir } : {}),
     ...(at.agent ? { agent: agentName(at.agent) } : {}),
+    ...(at.agent?.overlays?.length ? { overlays: at.agent.overlays } : {}),
     ...(at.query ? { query: at.query } : {}),
     ...(at.task ? { task: at.task } : {}),
     ...(brief ? { agentBrief: brief } : {}),

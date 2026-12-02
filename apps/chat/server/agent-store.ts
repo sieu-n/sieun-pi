@@ -10,6 +10,7 @@ import { ChatRecords, type Doc } from "./chat-records.ts";
 import { AGENTS, ROOMS } from "./record-kinds.ts";
 import { JsonPostLog, PostLog, POSTS, type Posts } from "./post-log.ts";
 import { testThreads } from "./test-reach.ts";
+import type { Overlay } from "../../../packages/pi-host/src/durable/fence.ts";
 
 export type RoomId = string;
 export type { AgentRole };
@@ -42,6 +43,8 @@ export interface AgentRecord {
   comm?: Record<RoomId, string>;
   /** A walk's throwaway agent (`POST /api/agents {test: true}`): no owner list, live event or badge shows it, and its DM room is a test room too. */
   test?: true;
+  /** On a test agent alone, the checkout copies its fence shows at real checkout paths, as the driver named them at its create (`overlays`). */
+  overlays?: Overlay[];
   /**
    * The owner chose the work thread's model `model` (`provider/id`) himself at `at`, with a PATCH from his own page (`App.patch`). Absent for
    * a model an agent, a job or a script set. On 11-28 fable-sweep.ts flagged agent factory for the Fable 5.2 he had set at 19:19 KST.
