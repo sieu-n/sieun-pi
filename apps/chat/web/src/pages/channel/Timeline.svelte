@@ -85,10 +85,12 @@
   const shown = $derived(items.filter((item, index) => !(item.kind === "message" && item.deleted && !item.thread && !(replyCount !== null && index === 0))));
   const rows = $derived(layoutRows(shown, replyCount ? shown[0]?.id : undefined));
   /**
-   * An open draws its newest rows first and the history above them a task later, so the bottom of the timeline paints before every older
-   * row is built. When the newest rows do not fill the view, the rest draw in the same frame, so the view never shows a gap.
+   * An open draws its newest rows first and the history above them later, so the bottom of the timeline paints before every older row is
+   * built. When the newest rows do not fill the view, more draw in the same frame, CHUNK_ROWS at a time until they do, so the view never
+   * shows a gap. On 12-02 a 669 px feed of #sw-factory-build showed 4 of its 16 first rows, and the other 12 cost the open's render and
+   * layout (~/work/d2-kept-open/summary.md), so it starts at 6.
    */
-  const FIRST_ROWS = 16;
+  const FIRST_ROWS = 6;
   /**
    * The history above draws this many rows a frame, starting the frame after the one that painted the newest rows. On 12-02 drawing it
    * all in one timer task took 51 to 353 ms (about 2 ms a row) right after a kept #sw-factory-build open painted, and the page's open
@@ -97,6 +99,12 @@
   const CHUNK_ROWS = 8;
   let full = $state(false);
   let limit = $state(FIRST_ROWS);
+  /**
+   * The newest rows that never stand at content-visibility's guessed height: 16, as before 12-02, or more when the first frame needed more
+   * to fill the view. The rows from 7 to 16 draw a frame after the first and above the view, at their real height.
+   */
+  const EAGER_ROWS = 16;
+  let eagerLimit = $state(EAGER_ROWS);
   let keptDays: DayGroup<Item>[] = [];
   const days = $derived((keptDays = keepGroups(keptDays, dayGroups(rows))));
   const drawn = $derived(full ? days : newestRows(days, limit));
@@ -104,7 +112,7 @@
    * The newest rows, on screen when a thread opens, always draw instead of standing at content-visibility's guessed height. On 11-24 a channel
    * whose days held one post each kept only its newest row drawn, and the rest jumped from 160 px to their real height on open (CLS 0.11).
    */
-  const eager = $derived(new Set(newestRows(days, FIRST_ROWS).flatMap((day) => day.rows.map((row) => row.key))));
+  const eager = $derived(new Set(newestRows(days, eagerLimit).flatMap((day) => day.rows.map((row) => row.key))));
   const slack = $derived(layout === "slack");
   const intro = $derived(beginning && (slack || beginning.kind === "dm") && full && !hasOlder && !loadingOlder ? beginning : null);
   const introName = $derived(intro ? (intro.kind === "solo" || intro.kind === "dm" ? intro.name : `#${intro.name}`) : "");
@@ -156,10 +164,19 @@
       return;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let frame = requestAnimationFrame(() => {
-      if (!scroller || scroller.scrollHeight <= scroller.clientHeight) full = true;
-      else frame = requestAnimationFrame(next);
-    });
+    let frame = requestAnimationFrame(() => void fill());
+    /** In the frame of the first rows: more rows until they fill the view, then the history from the next frame. */
+    async function fill() {
+      while (!full && scroller && scroller.scrollHeight <= scroller.clientHeight) {
+        limit += CHUNK_ROWS;
+        eagerLimit = Math.max(EAGER_ROWS, limit);
+        if (limit >= rows.length) full = true;
+        await tick();
+      }
+      // The feed's bottom frame may have run before the rows above were added; a feed at its bottom stays there in this frame.
+      if (stick) toBottom();
+      if (!full && scroller) frame = requestAnimationFrame(next);
+    }
     /** One chunk of the history in a task after this frame, then the next chunk a frame later, until every row is drawn. */
     function next() {
       timer = setTimeout(() => {

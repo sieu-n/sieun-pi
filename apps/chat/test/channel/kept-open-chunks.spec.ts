@@ -12,7 +12,7 @@ import { open, tag } from "./helpers";
  */
 const MINUTE_MS = 2000;
 const POSTS = 40;
-const FIRST_ROWS = 16;
+const FIRST_ROWS = 6;
 const CHUNK_ROWS = 8;
 
 type Open = { ms: number; room: string; drew: string; load?: true; after?: number };
@@ -55,12 +55,18 @@ test("a kept room's history above draws a few rows a frame, and the open ends be
 
   // Count the big room's rows in every frame from the click until all are drawn, with the time of each frame from the click.
   await page.evaluate((room) => {
-    const counts: { t: number; rows: number }[] = [];
+    const counts: { t: number; rows: number; fills: boolean }[] = [];
     Object.assign(window, { __counts: counts });
     let start = 0;
     addEventListener("click", (event) => (start = event.timeStamp), { capture: true, once: true });
+    // Each frame is read in the task after it, once every animation frame callback of the page ran.
+    const after = new MessageChannel();
+    after.port1.onmessage = () => {
+      const feed = document.querySelector(`[data-conversation="${room}"] [data-testid=timeline]`);
+      if (start) counts.push({ t: performance.now() - start, rows: document.querySelectorAll(`[data-conversation="${room}"] [data-message-id]`).length, fills: !!feed && feed.scrollHeight > feed.clientHeight });
+    };
     const frame = () => {
-      if (start) counts.push({ t: performance.now() - start, rows: document.querySelectorAll(`[data-conversation="${room}"] [data-message-id]`).length });
+      after.port2.postMessage(0);
       requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
@@ -69,10 +75,11 @@ test("a kept room's history above draws a few rows a frame, and the open ends be
   await page.locator(`a[data-sidebar-row][href="#/c/${big}"]`).first().click();
   await expect(page.locator(`[data-conversation="${big}"] [data-message-id]`)).toHaveCount(POSTS);
   await expect.poll(() => opens.slice(before).filter((one) => !one.load).length, { timeout: MINUTE_MS + 15_000 }).toBe(1);
-  const counts = (await page.evaluate(() => (window as unknown as { __counts: { t: number; rows: number }[] }).__counts)).filter((one) => one.rows > 0);
+  const counts = (await page.evaluate(() => (window as unknown as { __counts: { t: number; rows: number; fills: boolean }[] }).__counts)).filter((one) => one.rows > 0);
   console.log(`frames: ${JSON.stringify(counts.slice(0, 12))} open: ${JSON.stringify(opens.slice(before))}`);
   const first = counts[0]!;
-  expect(first.rows, "the open's first frame draws its newest rows").toBe(FIRST_ROWS);
+  expect(first.rows >= FIRST_ROWS && first.rows < POSTS, `the open's first frame draws its newest rows and not the history: ${first.rows}`).toBe(true);
+  expect(first.fills, "the first frame's rows fill the feed, so it shows no gap").toBe(true);
   const steps = counts.slice(1).map((one, index) => one.rows - counts[index]!.rows);
   expect(Math.max(...steps), `rows added a frame: ${steps.join(",")}`).toBeLessThanOrEqual(CHUNK_ROWS);
   const done = counts.find((one) => one.rows === POSTS)!;

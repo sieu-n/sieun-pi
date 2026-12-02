@@ -35,7 +35,7 @@ test("the read of older rows a short page fills itself with is a read ahead, and
   // Every batch of timing lines, the one the 10 s timer posts while the spec runs on a loaded box as well as the last one on pagehide.
   const samples: Sample[] = [];
   page.on("request", (r) => {
-    if (r.url().endsWith("/api/timings")) samples.push(...(r.postDataJSON() as { samples: Sample[] }).samples);
+    if (r.url().endsWith("/api/timings")) samples.push(...((r.postDataJSON() as { samples?: Sample[] }).samples ?? []));
   });
 
   await open(page, `#/c/${room}`);
