@@ -365,6 +365,19 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       app.agents.privateToolsSet(record, privateTools);
       return { agent: record.id, privateTools: record.privateTools === true };
     }),
+    // Files an existing thread under an agent as one of its threads (`Agents.alias`), such as an old thread its work was copied from.
+    route("PUT", "/api/agents/:id/threads/:thread", async (_r, p) => {
+      const record = folderAgent(p.id!);
+      const thread = p.thread!;
+      if (!app.threads.thread(thread)) throw new NotFound(`No thread ${thread}.`);
+      const worker = app.agents.ofWorkThread(thread);
+      if (worker) throw new BadRequest(`${thread} is the work thread of ${worker.id}, which no other agent can hold.`);
+      if (app.agents.isComm(thread)) throw new BadRequest(`${thread} is a comm thread, which is never filed under an agent.`);
+      const holder = app.agentStore.agentOf(thread);
+      if (holder && holder.id !== record.id) throw new BadRequest(`${thread} is already filed under ${holder.id}.`);
+      app.agents.alias(thread, record.id);
+      return { agent: record.id, thread };
+    }),
     // The chats an agent took over, whose owner corrections its Area review counts (area-review.ts `agentCorrections`); [] drops the list.
     route("PUT", "/api/agents/:id/taken-over", async (_r, p, _q, body) => {
       const record = folderAgent(p.id!);
