@@ -18,7 +18,7 @@ import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -93,6 +93,11 @@ async function run(id: string, step: Step) {
 
 before(async () => {
   for (const path of [app, scratch, join(home, "src"), folder("fence-walk"), folder("agent-factory")]) mkdirSync(path, { recursive: true });
+  // A checkout reached through a link, as ~/Documents/Github/sieun-pi links to ~/src/sieun-pi on us-metal02: its .cache is hidden by its
+  // real path, since bwrap failed to make a mount point under the link and no test agent's kernel started there on 12-02 (release-5b2e3f4).
+  mkdirSync(join(home, "src", "linked", ".cache"), { recursive: true });
+  writeFileSync(join(home, "src", "linked", ".cache", "ci.sock"), "");
+  symlinkSync(join(home, "src", "linked"), join(home, "Documents", "Github", "linked"));
   writeFileSync(join(app, "README.md"), "app\n");
   for (const [path, text] of Object.entries(SECRETS)) {
     mkdirSync(join(path, ".."), { recursive: true });
@@ -149,6 +154,23 @@ test("a test agent's job cannot write or commit in a real checkout from its kern
   assert.equal(git("status", "--porcelain"), "");
   assert.equal(git("rev-list", "--count", "HEAD"), "1");
   assert.equal(existsSync(join(folder("agent-factory"), "memory.md")), false);
+});
+
+test("a test agent at home in ~/scratch starts the kernel of its comm thread, its work thread and its job", async () => {
+  const room = `ch_${"a".repeat(8)}`;
+  const work = (await threads.create({ name: "fence walk work", cwd: scratch })).id;
+  const comm = (await threads.create({ name: "fence walk comm", cwd: scratch })).id;
+  await threads.docPut(work, "agent.ref", { agent: "ag_fence-walk", dir: folder("fence-walk"), role: "work", comm, test: true });
+  await threads.docPut(comm, "agent.ref", { agent: "ag_fence-walk", dir: folder("fence-walk"), role: "comm", room, work, test: true });
+  for (const [name, id] of [["comm", comm], ["work", work], ["job", ids.walk]] as const) {
+    // The job's kernel is the one the tests before it used, and one of them moved its working folder.
+    const out = await run(id, { cell: "import os\nprint('kernel', os.getpid())" });
+    assert.match(out.text, /^kernel \d+$/m, `${name}: ${out.text}`);
+  }
+  // The linked checkout's .cache is hidden, and the checkout itself reads as before.
+  const cache = (await run(ids.walk, { bash: `echo "seen=$(ls -A ${join(home, "Documents", "Github", "linked", ".cache")} | wc -l)"; touch ${join(home, "src", "linked", ".cache", "x")}` })).text;
+  assert.match(cache, /^seen=0$/m, cache);
+  assert.equal(existsSync(join(home, "src", "linked", ".cache", "x")), false);
 });
 
 test("the same job writes in its scratch home and its own agent folder", async () => {

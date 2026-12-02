@@ -203,7 +203,9 @@ export function fenceOf(agent: { agent?: string; dir: string }, scope: FenceScop
   if (cwd && existsSync(cwd) && inside(cwd, homeScratch) && cwd !== homeScratch) writable.push(cwd);
   const checkouts = [join(home, "Documents", "Github"), join(home, "src")].filter(existsSync).map(real);
   // Each checkout's .cache, which holds its CI caches and the pm2 dev daemon's sockets.
-  const caches = checkouts.flatMap(root => readdirSync(root).map(name => join(root, name, ".cache"))).filter(existsSync);
+  // By its real path: ~/Documents/Github/sieun-pi links to ~/src/sieun-pi on us-metal02, and bwrap failed to make the mount point under the
+  // link, so no test agent's kernel started there on 12-02 (release-5b2e3f4). Each real folder once, as both names reach the same one.
+  const caches = [...new Set(checkouts.flatMap(root => readdirSync(root).map(name => join(root, name, ".cache"))).filter(existsSync).map(real))];
   const hidden = [...HIDDEN.map(path => join(home, path)).filter(existsSync).map(real), ...caches, ...repoSecrets(checkouts, home)];
   const inTmp = platform === "linux" ? tmpSockets() : { dirs: [], sockets: [] };
   // On macOS a connect into his home, the Prime daemon's folder or pi-rlm's folder of kernel sockets is refused.
