@@ -508,7 +508,8 @@ describe("agents on another box", () => {
       }
       assert.equal(waits.mock.callCount(), 1, "one failed try, then a wait for the link instead of a try each tick");
       s.relay.down = false;
-      await until(async () => inputs(s.relay.host, agent.thread).filter(e => textOf(e).includes("[check-in] ")).length, n => n === 1);
+      // One input per send_message call of the job (504ca6ea8): the fixture's answer to "check in" is two sends.
+      await until(async () => inputs(s.relay.host, agent.thread).filter(e => textOf(e).includes("[check-in] ")).length, n => n === 2);
       // The Mac holds the report before the submit's answer is back on this side, and only then is the job marked.
       await until(async () => (boards.dutyFile(agent.id).checkIn!.job as { reported?: boolean }).reported, reported => reported === true);
       assert.equal((boards.dutyFile(agent.id).checkIn!.job as { reported?: boolean }).reported, true);
