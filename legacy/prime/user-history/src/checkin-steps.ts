@@ -60,6 +60,8 @@ export interface JobFact {
   parkDropped?: number;
   /** The pending board.wake its session sleeps on (`wakeLabel`): it ended its turn and counts as working until the wake is due (`withWakes`). */
   wake?: string;
+  /** When its earliest pending board.wake is due (`withWakes`); absent when one waits on a CI run, which ends at no set time. */
+  wakeDue?: number;
   /** The dead waits it sleeps on (`withDeadWakes`): board.wakes on runs that ended long enough ago that the service should have sent them. */
   deadWake?: string;
   /** Its session has no first prompt (state `unstarted`): when it was spawned, and when the chat service last sent its brief. */

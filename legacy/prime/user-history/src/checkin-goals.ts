@@ -377,10 +377,11 @@ export function hostWait(owner: JobFact | undefined, goal: PlanItem, items: Item
 /**
  * What a goal waits on, so no job can push its number now, or undefined: a waitUntil still ahead on the goal or its push step, or the owner's
  * pause of the thread that owns its push step (`paused`, the chats whose check-in he paused). The owner's focus pause at 23:03Z on 10-17 stopped
- * every chat but frontend bro, and the check-ins went on asking for jobs on goals whose owners he had stopped.
+ * every chat but frontend bro, and the check-ins went on asking for jobs on goals whose owners he had stopped. With `unread` (the goal is behind
+ * its target and nobody read its number in the last day), a sleeper's wake or a step's waitUntil counts only when it is due within a day.
  */
 export function goalWait(goal: PlanItem, push: StepView | undefined, now: number, paused: ReadonlySet<string> = new Set(), views: readonly StepView[] = [],
-  carriers: ReadonlyMap<string, readonly JobFact[]> = new Map()): string | undefined {
+  carriers: ReadonlyMap<string, readonly JobFact[]> = new Map(), unread = false): string | undefined {
   for (const item of [goal, push?.item]) {
     const until = Date.parse(item?.waitUntil ?? "");
     if (Number.isFinite(until) && until > now) return `until ${zTime(until)}`;
@@ -401,9 +402,14 @@ export function goalWait(goal: PlanItem, push: StepView | undefined, now: number
     // goal_gaps read p1 "no live job owns it", so the check-in steered the job 12 min early).
     const open = views.filter(view => view.goal?.id === goal.id && view.item.id !== goal.id);
     // A step whose reported job waits on it as the same session (`waitBound`) waits the same way (clean-room w81 run6 10-26).
-    const asleep = (view: StepView): string | undefined => view.owner?.wake !== undefined ? `on ${view.owner.name}'s ${view.owner.wake.replace(/^a /, "")}`
+    // A goal behind its target that nobody read in the last day (`unread`) waits only on a wake or time due within a day: slack green guy's p177
+    // (3.29 of 11.46%) was last read 11-27 while its one job slept on a board.wake until 12-05, and no check-in flagged it after 11-14.
+    const soon = (at: number | undefined): boolean => !unread || at === undefined || at - now <= DAY_MS;
+    const until = (view: StepView): number => Date.parse(view.item.waitUntil ?? "");
+    const asleep = (view: StepView): string | undefined => view.owner?.wake !== undefined
+      ? soon(view.owner.wakeDue) ? `on ${view.owner.name}'s ${view.owner.wake.replace(/^a /, "")}` : undefined
       : waitBound(view) ? `on ${waitBoundJob(view)!.name}'s wait for ${quote(view.item.waitFor!)}`
-      : Date.parse(view.item.waitUntil ?? "") > now ? `until ${zTime(Date.parse(view.item.waitUntil!))}` : undefined;
+      : until(view) > now && soon(until(view)) ? `until ${zTime(until(view))}` : undefined;
     const waits = open.map(asleep);
     if (open.length && waits.every(Boolean) && open.some(view => view.owner?.wake !== undefined || waitBound(view))) return [...new Set(waits)].join(" and ");
   }
@@ -507,7 +513,8 @@ export function goalPushes(board: ChatBoard | null, views: readonly StepView[], 
     const left = trend.kind === "met" ? openUnder(goal).map(item => item.id) : [];
     const asks = trend.kind !== "met" || left.length ? held : undefined;
     const handed = owner ? undefined : handedOwner(goal, views, items, ownJob);
-    const waits = trend.kind === "met" || asks ? undefined : goalWait(goal, pushView, now, paused, views, carriers) ?? slotWait(owner ?? holder?.owner, now) ??
+    const unread = number.measuredAt === undefined || now - number.measuredAt > DAY_MS;
+    const waits = trend.kind === "met" || asks ? undefined : goalWait(goal, pushView, now, paused, views, carriers, unread) ?? slotWait(owner ?? holder?.owner, now) ??
       hostWait(owner, goal, items) ?? (handed && `on ${ownerLabel(handed)} of another chat, which owns ${step ?? goal.id}`) ?? (owner ? undefined : settledWait(goal, ends));
     const act: GoalAct = trend.kind === "met" ? "on_pace" : asks ? "owner" : waits ? "waiting" : !owner ? "start" : offPace(trend, stale) ? "steer" : "on_pace";
     // goalTrend's memo is a new object, so the push time carries over from the saved one.

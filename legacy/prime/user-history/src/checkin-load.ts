@@ -206,7 +206,9 @@ export function withWakes(facts: readonly JobFact[], wakes: readonly Wake[], ses
   return facts.map(fact => {
     const session = fact.key.startsWith("thread:") ? fact.key.slice("thread:".length) : fact.sessionId ?? sessionOf(fact.key);
     const owed = session === undefined ? [] : treeWakes(session, below, wakes);
-    return owed.length ? { ...fact, state: "working", wake: wakeLabel(owed) } : fact;
+    if (!owed.length) return fact;
+    const times = owed.flatMap(wake => wake.on.kind === "run" ? [] : [wake.on.at]);
+    return { ...fact, state: "working", wake: wakeLabel(owed), ...times.length === owed.length ? { wakeDue: Math.min(...times) } : {} };
   });
 }
 /**
