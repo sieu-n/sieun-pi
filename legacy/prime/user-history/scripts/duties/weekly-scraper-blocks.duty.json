@@ -1,6 +1,6 @@
 {
 	"name": "Scraper blocks",
-	"text": "\"그냥 계속 수동으로 막는것도 해. as a weekly job. even 1% / 그리고 크롤링으로 보이는 ip/user profile/...는 계속 차단하고, anti-crawling system 계속 관리해. any sort of crawling, block / any sort of crawling for data extraction\" (owner to ops guy, whose duties moved here on 11-26, t10 mwwlt2rm)\nEvery crawler that pulls data from the public database pages is blocked at the Vercel Firewall, whatever its share, and every account that views profiles faster than a real user is banned.\nHe would read a day of firewall logs for a crawler client that still gets through.",
+	"text": "\"그냥 계속 수동으로 막는것도 해. as a weekly job. even 1% / 그리고 크롤링으로 보이는 ip/user profile/...는 계속 차단하고, anti-crawling system 계속 관리해. any sort of crawling, block / any sort of crawling for data extraction\" (owner to ops guy, whose duties moved here on 11-26, t10 mwwlt2rm)\nEvery crawler that pulls data from the public database pages is blocked at the Vercel Firewall, whatever its share, and every account that views profiles faster than a real user is banned.\nHe would read a day of firewall logs for a crawler client that still gets through.\nA hand group of apps/search/firewall.json that ends before the next run gets its end day pushed out 28 days while it still blocks scrapers no other group meets, and a quiet one ends.",
 	"schedule": {
 		"kind": "every",
 		"minutes": 10080

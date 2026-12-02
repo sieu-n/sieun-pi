@@ -33,7 +33,8 @@ import { classify, ENGINES, PREVIEW_UA, ROUTES, type Row, typicalChrome, uaFamil
  * Set WEEKLY_SCRAPERS_END to an ISO time to read the 7 days before it. Prints to OUTPUT_FILE, or stdout. No model call, nothing sent outside.
  * The output's `lights` (`blockLights`) are the crawler clients still getting through in the last 24 h, the accounts over ACCOUNT_VIEWS_MAX
  * profile views in a UTC day (the busiest real app user opened 7 profile pages and 16 record reads a day in the week to 11-03), and
- * direct_to_google_ratio against 8x, the calm-months typical week the owner set on t60 (11-03; 10-27 to 11-02 read 30.77). A number whose
+ * direct_to_google_ratio against 8x, the calm-months typical week the owner set on t60 (11-03; 10-27 to 11-02 read 30.77), and the hand groups of
+ * firewall.json that end before the next run while they still block scrapers no other group meets (endingGroups). A number whose
  * read failed, or that read 0 things (n), is amber "not measured". weekly-scraper-blocks.duty.json holds the duty's name, text, schedule
  * and helper line.
  */
@@ -69,18 +70,23 @@ export type State = "origin" | "hit" | "denied";
 /** One (UA, IP, referer kind, route, state) group of calls; path is one of its paths, which the firewall replay reads. */
 export interface WeekRow { ua: string; ip: string; refk: string; page: boolean; path: string; state: State; calls: number; last: number }
 
-/** The parts of apps/search/firewall.json the list reads: the allowed UA tokens, the crawler UA regex and our own boxes. */
+/**
+ * The parts of apps/search/firewall.json the list reads: the allowed UA tokens, the crawler UA regex and our own boxes. Our own addresses come
+ * from ownIps() of firewall.mjs, which reads ops/schema/own-addresses.json, since a1755e2630 took own_ips out of firewall.json (12-02).
+ */
 export interface Firewall { allow: RegExp; bot: RegExp; ownIps: ReadonlySet<string> }
 const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-export function parseFirewall(body: unknown): Firewall {
-  const file = body as { allow: { ua: string }[]; deny: { ua: string }[]; bot_patterns: string[]; own_ips: string[] };
+export function parseFirewall(body: unknown, ownIps: readonly string[]): Firewall {
+  const file = body as { allow: { ua: string }[]; deny: { ua: string }[]; bot_patterns: string[] };
   return { allow: new RegExp(file.allow.map(entry => escape(entry.ua)).join("|")),
-    bot: new RegExp([...file.bot_patterns, ...file.deny.map(entry => escape(entry.ua))].join("|")), ownIps: new Set(file.own_ips) };
+    bot: new RegExp([...file.bot_patterns, ...file.deny.map(entry => escape(entry.ua))].join("|")), ownIps: new Set(ownIps) };
 }
 
 /** The parts of apps/search/firewall.json that acts() reads; the file goes to acts() whole. */
 export interface FirewallCondition { type?: string; key?: string; op?: string; neg?: boolean; value?: string | string[]; use?: string }
-export interface FirewallFile { own_ua_env: string; rules: { name: string; action: { action: string }; groups: { conditions: FirewallCondition[] }[] }[] }
+export interface FirewallGroup { label?: string; added?: string; expires?: string; conditions: FirewallCondition[] }
+export interface FirewallRule { name: string; action: { action: string }; groups_end?: boolean; groups: FirewallGroup[] }
+export interface FirewallFile { own_ua_env: string; rules: FirewallRule[] }
 /** A request in the shape acts() of auto-sns-agent scripts/repo/vercel/firewall.mjs reads. */
 export interface FirewallRequest { path: string; ip: string; asn: string | undefined; country: string | undefined; headers: Record<string, string | undefined> }
 /** acts() of that file: the `rule group <n>` names a request meets. */
@@ -100,12 +106,7 @@ const UNKNOWN = "weekly-scraper-blocks unknown";
 export function replayer(file: FirewallFile, acts: Acts): Replay {
   const blocking = { ...file, rules: file.rules.filter(rule => BLOCKING.has(rule.action.action)) };
   const env = { [file.own_ua_env]: UNKNOWN };
-  const conditions = file.rules.flatMap(rule => rule.groups.flatMap(group => group.conditions));
-  const tries = (field: (condition: FirewallCondition) => boolean): (string | undefined)[] => [undefined, UNKNOWN,
-    ...conditions.filter(condition => condition.neg && field(condition) && ["eq", "inc", "sub"].includes(condition.op ?? "")).flatMap(condition => condition.value ?? [])];
-  const countries = tries(condition => condition.type === "geo_country");
-  const hints = tries(condition => condition.type === "header" && condition.key === "sec-ch-ua");
-  const anyAsn = tries(condition => condition.type === "geo_as_number");
+  const { tries, countries, hints, anyAsn } = unknowns(file);
   const referers: Record<string, (string | undefined)[]> = { none: [undefined], bare_self: ["https://virev.ai/"], page: ["https://virev.ai/en"],
     other: tries(condition => condition.type === "header" && condition.key === "referer").filter(value => value !== undefined) };
   return (row, asn) => {
@@ -114,6 +115,111 @@ export function replayer(file: FirewallFile, acts: Acts): Replay {
     return (referers[row.refk] ?? [UNKNOWN]).every(referer => hints.every(hint => countries.every(country => (asn ? [String(asn.asn)] : anyAsn).every(as =>
       acts(blocking, { path, ip: row.ip, asn: as, country, headers: { "user-agent": row.ua, referer, "sec-ch-ua": hint } }, env).length > 0))));
   };
+}
+
+/** The values replayer() and groupsMet() try for a field the log lacks: absent, a value no rule names, and each value a negated condition names. */
+function unknowns(file: FirewallFile) {
+  const conditions = file.rules.flatMap(rule => rule.groups.flatMap(group => group.conditions));
+  const tries = (field: (condition: FirewallCondition) => boolean): (string | undefined)[] => [undefined, UNKNOWN,
+    ...conditions.filter(condition => condition.neg && field(condition) && ["eq", "inc", "sub"].includes(condition.op ?? "")).flatMap(condition => condition.value ?? [])];
+  return { tries, countries: tries(condition => condition.type === "geo_country"), hints: tries(condition => condition.type === "header" && condition.key === "sec-ch-ua"),
+    anyAsn: tries(condition => condition.type === "geo_as_number") };
+}
+
+/**
+ * The duty runs every 7 days (its schedule), so each run reads every hand group that ends before the next run. A group of a `groups_end` rule acts
+ * until groupEnd() of firewall.mjs, GROUP_DAYS after its added day or its own expires day (fable auditor finding 2, 12-02).
+ */
+export const ENDING_DAYS = 7;
+
+/** One (UA, IP, referer, first path part) of the requests that a `groups_end` rule denied or challenged in the 7 days, with one of its paths. */
+export interface DeniedRow { ua: string; ip: string; ref: string; path: string; calls: number }
+
+/** What groupsMet() and endingGroups() take from auto-sns-agent scripts/repo/vercel/firewall.mjs. */
+export interface FirewallFns { acts: (file: FirewallFile, request: FirewallRequest, env: Record<string, string>, today: string | null) => string[];
+  groupEnd: (rule: FirewallRule, group: FirewallGroup) => string; ipMatches: (ip: string, entry: string) => boolean; MAX_GROUPS: number; GROUP_DAYS: number }
+
+/**
+ * The groups of the `groups_end` rules, as `<rule> <index in the file>`, that a denied row meets under any value of the fields the log lacks
+ * (country, sec-ch-ua, an ASN whois missed). acts() reads every group (today null) and names a split part `<rule>-<k> group <n>`.
+ */
+export function groupsMet(file: FirewallFile, fns: FirewallFns): (row: DeniedRow, asn: Asn | undefined) => Set<string> {
+  const rules = file.rules.filter(rule => rule.groups_end);
+  const ended = { ...file, rules };
+  const env = { [file.own_ua_env]: UNKNOWN };
+  const { countries: unnamed, hints, anyAsn } = unknowns(ended);
+  /** The log has no country, so the read also tries each country a group names, and a group such as China's Chrome 148 to 150 can meet a row. */
+  const countries = [...new Set([...unnamed, ...rules.flatMap(rule => rule.groups.flatMap(group => group.conditions))
+    .filter(condition => condition.type === "geo_country" && !condition.neg).flatMap(condition => condition.value ?? [])])];
+  const parts = new Map(rules.flatMap(rule => Array.from({ length: Math.max(1, Math.ceil(rule.groups.length / fns.MAX_GROUPS)) },
+    (_, at) => [at === 0 ? rule.name : `${rule.name}-${at + 1}`, { rule: rule.name, offset: at * fns.MAX_GROUPS }] as const)));
+  const named = rules.flatMap(rule => rule.groups.flatMap(group => group.conditions))
+    .filter(condition => condition.type === "ip_address" && !condition.neg).flatMap(condition => condition.value ?? []);
+  const seen = new Map<string, Set<string>>();
+  return (row, asn) => {
+    const path = row.path.split("?")[0] || "/";
+    const key = [row.ua, row.ref, path, asn?.asn ?? "", named.some(entry => fns.ipMatches(row.ip, entry)) ? row.ip : ""].join("\t");
+    const known = seen.get(key);
+    if (known) return known;
+    const met = new Set<string>();
+    for (const hint of hints) for (const country of countries) for (const as of asn ? [String(asn.asn)] : anyAsn) {
+      const request = { path, ip: row.ip, asn: as, country, headers: { "user-agent": row.ua, referer: row.ref || undefined, "sec-ch-ua": hint } };
+      for (const name of fns.acts(ended, request, env, null)) {
+        const match = /^(.+) group (\d+)$/.exec(name);
+        const part = match?.[1] ? parts.get(match[1]) : undefined;
+        if (part && match) met.add(`${part.rule} ${part.offset + Number(match[2])}`);
+      }
+    }
+    seen.set(key, met);
+    return met;
+  };
+}
+
+const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+const addDays = (day: string, days: number): string => isoDay(Date.parse(`${day}T00:00:00Z`) + days * DAY);
+
+/**
+ * Each hand group that ends within ENDING_DAYS of `end`, or has ended and is still in the file, with the denied requests it met in the 7 days. A
+ * group still blocks scrapers when it met requests that no group staying past that horizon meets; its flagged item says to push its end day out
+ * GROUP_DAYS. A group whose requests other groups also meet, or that met none, ends on the first firewall.mjs apply on or after its end day.
+ */
+export function endingGroups(file: FirewallFile, rows: readonly DeniedRow[], asns: ReadonlyMap<string, Asn>, fns: FirewallFns, end: number): PrecheckOutput {
+  const today = isoDay(end);
+  const horizon = addDays(today, ENDING_DAYS);
+  const groups = file.rules.filter(rule => rule.groups_end).flatMap(rule => rule.groups.map((group, at) => ({ key: `${rule.name} ${at}`, rule, group, ends: fns.groupEnd(rule, group) })));
+  const ending = groups.filter(entry => entry.ends <= horizon);
+  const staying = new Set(groups.filter(entry => entry.ends > horizon).map(entry => entry.key));
+  const tally = new Map(ending.map(entry => [entry.key, { calls: 0, ips: new Set<string>(), only: 0, onlyIps: new Set<string>() }]));
+  const met = groupsMet(file, fns);
+  for (const row of ending.length ? rows : []) {
+    const keys = met(row, asns.get(row.ip));
+    const alone = ![...keys].some(key => staying.has(key));
+    for (const key of keys) {
+      const count = tally.get(key);
+      if (!count) continue;
+      count.calls += row.calls;
+      count.ips.add(row.ip);
+      if (alone) { count.only += row.calls; count.onlyIps.add(row.ip); }
+    }
+  }
+  const flagged: FlaggedSlice[] = [{ at: end, kind: "reading", item: "ending_groups_still_blocking", excerpt: `${groups.length} hand groups in apps/search/firewall.json, ` +
+    `${ending.length} of them end by ${horizon}; the replay read ${rows.length} denied (UA, IP, referer, path) rows of the 7 days.` }];
+  let still = 0;
+  for (const entry of ending) {
+    const count = tally.get(entry.key) ?? { calls: 0, ips: new Set(), only: 0, onlyIps: new Set() };
+    const label = (entry.group.label ?? "").slice(0, 160);
+    const read = `${entry.rule.name} group ${entry.key.split(" ")[1]} "${label}" ends ${entry.ends}: it met ${count.calls} denied requests from ${count.ips.size} IPs ` +
+      `in the 7 days to ${today}, ${count.only} of them from ${count.onlyIps.size} IPs that no group staying past ${horizon} meets`;
+    if (count.only > 0) {
+      still += 1;
+      const until = addDays(entry.ends > today ? entry.ends : today, fns.GROUP_DAYS);
+      flagged.push({ at: end, kind: "firewall_group_ending", item: "ending_groups_still_blocking", sig: `firewall group ${entry.rule.name} ${label.slice(0, 80)}`,
+        excerpt: `${read}; start from: set "expires": "${until}" on it in apps/search/firewall.json, add "${count.only} requests in the 7 days to ${today}" ` +
+          "to its label, commit with commit.mjs and run firewall.mjs apply" });
+    } else flagged.push({ at: end, kind: "firewall_group_quiet", sig: `firewall group ${entry.rule.name} ${label.slice(0, 80)}`,
+      excerpt: `${read}; it ends on the first firewall.mjs apply on or after ${entry.ends}` });
+  }
+  return { metrics: { ending_groups_still_blocking: still }, flagged, n: { ending_groups_still_blocking: groups.length }, windowMs: { ending_groups_still_blocking: WEEK } };
 }
 
 const firewallFile = async (): Promise<unknown> => JSON.parse(await readFile(join(REPO, "apps/search/firewall.json"), "utf8"));
@@ -385,36 +491,60 @@ FROM otel.otel_logs WHERE ${PROD} AND ${weekWindow(end)}
 GROUP BY user, day
 SETTINGS max_threads = 2, log_comment = 'duty weekly-scraper-blocks'`;
 
+/**
+ * The requests a `groups_end` rule of firewall.json denied or challenged in the 7 days, one row per (UA, IP, referer, first path part after the
+ * locale) with one of its paths, each counted once by its Vercel id. vercel.proxy.wafRule names the live rule as rule_<name with _>_<id>, so
+ * scraper-blocklist-2 reads rule_scraper_blocklist_2_<id>. On 12-02 the week held 95,352 such rows for 369,815 requests and read in 8 s.
+ */
+export function endingSql(end: number, rules: readonly string[]): string {
+  const ids = `^rule_(?:${rules.map(name => escape(name.replaceAll("-", "_"))).join("|")})_`;
+  return `SELECT ${UA_SQL} AS ua, LogAttributes['vercel.proxy.clientIp'] AS ip, ${REF} AS ref, extract(${PATH}, '^/(?:(?:en|ko|ja)/)?([^/?]*)') AS part,
+  any(${PATH}) AS path, uniqExact(LogAttributes['vercel.requestId']) AS calls
+FROM otel.otel_logs WHERE ${PROD} AND ${weekWindow(end)}
+  AND LogAttributes['vercel.proxy.wafAction'] IN ('deny', 'challenge') AND match(LogAttributes['vercel.proxy.wafRule'], ${sqlText(ids)})
+GROUP BY ua, ip, ref, part
+SETTINGS max_threads = 2, log_comment = 'duty weekly-scraper-blocks'`;
+}
+
 export async function measure(query: DsQuery, end: number, signal: AbortSignal): Promise<PrecheckOutput> {
   const asError = (error: unknown): Error => error instanceof Error ? error : new Error(String(error));
-  const [raw, forgedRaw, accountRows, file] = await Promise.all([
+  const file = await firewallFile() as FirewallFile;
+  const fns = await import(pathToFileURL(join(REPO, "scripts/repo/vercel/firewall.mjs")).href) as FirewallFns & { ownIps: () => string[] };
+  const ended = file.rules.filter(rule => rule.groups_end).map(rule => rule.name);
+  const [raw, forgedRaw, accountRows, deniedRaw] = await Promise.all([
     sqlRows(query, CLICKHOUSE, weeklySql(end)).then(found => found, asError),
     sqlRows(query, CLICKHOUSE, forgedSql(end)).then(found => found, asError),
     sqlRows(query, CLICKHOUSE, accountsSql(end)).then(found => found, asError),
-    firewallFile(),
+    ended.length ? sqlRows(query, CLICKHOUSE, endingSql(end, ended)).then(found => found, asError) : Promise.resolve([]),
   ]);
-  const firewall = parseFirewall(file);
+  const firewall = parseFirewall(file, fns.ownIps());
   const weekRows = (found: Record<string, unknown>[]): WeekRow[] => found.map((row): WeekRow => ({ ua: String(row.ua ?? ""), ip: String(row.ip ?? ""),
     refk: String(row.refk), page: Boolean(Number(row.page)), path: String(row.path ?? ""), state: String(row.state) as State, calls: Number(row.calls), last: Number(row.last) }));
   const rows = raw instanceof Error ? raw : weekRows(raw);
   const forged = forgedRaw instanceof Error ? forgedRaw : weekRows(forgedRaw);
+  const denied = deniedRaw instanceof Error ? deniedRaw : deniedRaw.map((row): DeniedRow => ({ ua: String(row.ua ?? ""), ip: String(row.ip ?? ""),
+    ref: String(row.ref ?? ""), path: String(row.path ?? ""), calls: Number(row.calls) }));
   const accounts = accountRows instanceof Error ? accountRows : accountRows.map((row): AccountDay => ({ user: String(row.user), day: String(row.day),
     views: Number(row.views), ips: Number(row.ips) }));
   const errors: string[] = [];
-  if (rows instanceof Error) return weeklyClients({ rows, asns: new Map(), accounts, judge: { verify: { engine: () => null }, firewall }, errors, end });
+  if (rows instanceof Error) return withEnding(weeklyClients({ rows, asns: new Map(), accounts, judge: { verify: { engine: () => null }, firewall }, errors, end }), file, denied, new Map(), fns, end);
   const all = forged instanceof Error ? rows : [...rows, ...forged];
   const verify = await verifier(all.map(asRow), errors, signal);
   const judge = { verify, firewall };
-  /** Every passed call's network too, so the replay can test the ASN groups on an indexer UA or a bot UA. */
+  /** Every passed call's network too, so the replay can test the ASN groups on an indexer UA or a bot UA, and every denied IP for the ending groups. */
   const lookup = all.filter(row => needsNetwork(row, { ...judge, typical: null, fleet: new Set(), forged: new Set() }) || (row.state !== "denied" && !firewall.ownIps.has(row.ip)))
     .map(row => row.ip);
-  const asns = await asnOf(lookup, signal).then(found => found, asError);
-  const replay = await import(pathToFileURL(join(REPO, "scripts/repo/vercel/firewall.mjs")).href)
-    .then(module => replayer(file as FirewallFile, module.acts as Acts), (error: unknown) => {
-      errors.push(`firewall replay through ${REPO}/scripts/repo/vercel/firewall.mjs: ${asError(error).message}, so only a denial after the last pass counts as blocked`);
-      return undefined;
-    });
-  return weeklyClients({ rows, forged, asns, accounts, judge, errors, end, replay });
+  const asns = await asnOf([...lookup, ...denied instanceof Error ? [] : denied.map(row => row.ip)], signal).then(found => found, asError);
+  const replay = replayer(file, fns.acts as Acts);
+  return withEnding(weeklyClients({ rows, forged, asns, accounts, judge, errors, end, replay }), file, denied, asns instanceof Error ? new Map() : asns, fns, end);
+}
+
+/** Adds endingGroups() to the weekly output, or a source error that leaves ending_groups_still_blocking out. */
+function withEnding(output: PrecheckOutput, file: FirewallFile, denied: readonly DeniedRow[] | Error, asns: ReadonlyMap<string, Asn>, fns: FirewallFns, end: number): PrecheckOutput {
+  const read: PrecheckOutput = denied instanceof Error ? { metrics: {}, n: { ending_groups_still_blocking: 0 },
+    flagged: [{ at: end, kind: "source_error", item: "ending_groups_still_blocking", excerpt: `firewall group read: ${denied.message}`.slice(0, 600) }] } : endingGroups(file, denied, asns, fns, end);
+  return { ...output, metrics: { ...output.metrics, ...read.metrics }, n: { ...sampleOf(output), ...(read.n as Record<string, number>) },
+    flagged: [...(output.flagged ?? []), ...(read.flagged ?? [])], windowMs: { ...output.windowMs, ...read.windowMs } };
 }
 
 /** The card's lights, headline first. A number its read left out, or read over 0 things, is amber "not measured". */
@@ -424,6 +554,7 @@ export function blockLights({ metrics, n }: PrecheckOutput): Light[] {
     light("crawler clients past the firewall, 24 h", metrics.unblocked_crawlers, "<=", 0, "", count("unblocked_crawlers")),
     light("accounts over 50 profile views in a day, 7 d", metrics.heavy_view_accounts, "<=", 0, "", count("heavy_view_accounts")),
     light("direct visits per Google visit, 7 d", metrics.direct_to_google_ratio, "<=", 8, "x", count("direct_to_google_ratio")),
+    light("firewall groups ending in 7 d that still block scrapers", metrics.ending_groups_still_blocking, "<=", 0, "", count("ending_groups_still_blocking")),
   ];
 }
 
@@ -455,7 +586,7 @@ async function main(): Promise<void> {
     const signal = AbortSignal.timeout(WEEK_DEADLINE_MS);
     output = await measure(grafanaClient(fetch, await readGrafanaAuth(), end, signal), end, signal);
   } catch (error) {
-    output = { metrics: {}, n: NOTHING_READ, flagged: [{ at: Date.now(), kind: "source_error", excerpt: `prod ClickHouse: ${error instanceof Error ? error.message : String(error)}`.slice(0, 600) }] };
+    output = { metrics: {}, n: NOTHING_READ, flagged: [{ at: Date.now(), kind: "source_error", excerpt: `weekly read (prod ClickHouse, firewall.mjs): ${error instanceof Error ? error.message : String(error)}`.slice(0, 600) }] };
   }
   output = await withDirectRatio(output, Date.now());
   const text = JSON.stringify({ lights: blockLights(output), ...output }, null, 2) + "\n";

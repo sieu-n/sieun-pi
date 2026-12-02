@@ -6,8 +6,8 @@ import { test } from "node:test";
 import { classify, daysSql, ENGINES, humanIps, JUMP_FLOOR, JUMP_RATIO, inRanges, rangeList, requestsSql, ROUTES, routeOf, type Row, scraperLights, scrapers, SHED_MIN_503, typicalChrome, type Verify, verifier } from "../scripts/duties/public-page-scrapers.ts";
 import { DAY } from "../scripts/duties/estate-reads.ts";
 import { type Asn, isHosting, parseCymru } from "../scripts/duties/ip-asn.ts";
-import { accountsSql, ACCOUNT_VIEWS_MAX, type Acts, type FirewallCondition, type FirewallFile, FLEET_MIN_IPS, fleetKeys, FORGED, parseFirewall, replayer, type WeekRow,
-  blockLights, weeklyClients, weeklySql } from "../scripts/duties/weekly-scraper-blocks.ts";
+import { accountsSql, ACCOUNT_VIEWS_MAX, type Acts, type DeniedRow, endingGroups, type FirewallCondition, type FirewallFile, type FirewallFns, FLEET_MIN_IPS, fleetKeys,
+  FORGED, parseFirewall, replayer, type WeekRow, blockLights, weeklyClients, weeklySql } from "../scripts/duties/weekly-scraper-blocks.ts";
 
 const WIN = (major: number | string) => `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}${typeof major === "number" ? ".0.0.0" : ""} Safari/537.36`;
 const MAC = (major: number) => `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
@@ -112,8 +112,8 @@ test("a source that fails leaves its numbers out with a source error", () => {
 const SAFARI = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0.1 Safari/605.1.15";
 const DO: Asn = { asn: 14061, name: "DIGITALOCEAN-ASN - DigitalOcean, LLC, US", cc: "US" };
 const KT: Asn = { asn: 4766, name: "KIXS-AS-KR-KR - Korea Telecom, KR", cc: "KR" };
-const FIREWALL = parseFirewall({ allow: [{ ua: "Googlebot" }, { ua: "facebookexternalhit" }], deny: [{ ua: "ChatGPT-User" }], bot_patterns: ["[Bb]ot[^a-z]", "[Pp]ython"],
-  own_ips: ["155.254.27.166"] });
+const FIREWALL = parseFirewall({ allow: [{ ua: "Googlebot" }, { ua: "facebookexternalhit" }], deny: [{ ua: "ChatGPT-User" }], bot_patterns: ["[Bb]ot[^a-z]", "[Pp]ython"] },
+  ["155.254.27.166"]);
 const week = (part: Partial<WeekRow>): WeekRow => ({ ua: WIN(150), ip: "1.2.3.4", refk: "page", page: true, path: "/profile/someone", state: "origin", calls: 1, last: 10 * DAY, ...part });
 const weekly = (rows: WeekRow[], asns: Map<string, Asn>, end = 10 * DAY) => weeklyClients({ rows, asns, accounts: [], judge: { verify: googleOnly, firewall: FIREWALL }, errors: [], end });
 const listed = (output: ReturnType<typeof weeklyClients>) => output.flagged!.filter(slice => slice.kind.startsWith("scraper_client")).map(slice => [slice.kind, slice.sig]);
@@ -180,6 +180,29 @@ test("a client counts as blocked once the published deny rules cover every call 
   assert.equal(run([fakeGooglebot], new Map()).metrics.unblocked_crawlers, 1, "with no ASN the replay also tries AS15169, which the rule spares");
   assert.equal(run([week({ ua: "Mozilla/5.0 (Windows NT 10.0) Chrome/120.0.0.0", ip: "198.51.100.1", refk: "bare_self" })]).metrics.unblocked_crawlers, 1,
     "the log has no sec-ch-ua, so a rule that needs it absent proves nothing");
+});
+
+test("a hand group ending within 7 days is kept only while it blocks requests no staying group meets, and a quiet or covered one ends (fable auditor finding 2, 12-02)", () => {
+  const ua = (value: string, added: string): { added: string; label: string; conditions: FirewallCondition[] } => ({ added, label: value, conditions: [{ type: "user_agent", op: "re", value }] });
+  const file: FirewallFile = { own_ua_env: "FIREWALL_OWN_UA", rules: [{ name: "scraper-blocklist", action: { action: "deny" }, groups_end: true, groups: [
+    ua("X11; Linux x86_64.*Chrome/159", "2026-11-21"), ua("Version/26\\.0\\.1 Safari", "2026-11-20"), ua("AppleWebKit/537\\.36 Chrome/1", "2026-11-21"),
+    ua("AppleWebKit/537\\.36 Chrome/", "2026-12-10"),
+    { added: "2026-11-21", label: "China Chrome 150", conditions: [{ type: "user_agent", op: "re", value: "Chrome/150" }, { type: "geo_country", op: "eq", value: "CN" }] }] }] };
+  const fns: FirewallFns = { acts: fakeActs, ipMatches: (ip, entry) => ip === entry, MAX_GROUPS: 25, GROUP_DAYS: 28,
+    groupEnd: (_rule, group) => group.expires ?? new Date(Date.parse(`${group.added}T00:00:00Z`) + 28 * DAY).toISOString().slice(0, 10) };
+  const rows: DeniedRow[] = [
+    { ua: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36", ip: "198.51.100.9", ref: "", path: "/profile/a", calls: 5 },
+    { ua: "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/124.0", ip: "104.28.1.1", ref: "", path: "/tools/x", calls: 16 },
+    { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Gecko Chrome/150.0.0.0", ip: "36.1.1.1", ref: "", path: "/profile/b", calls: 3 },
+  ];
+  const output = endingGroups(file, rows, new Map(), fns, Date.parse("2026-12-14T06:00:00Z"));
+  assert.equal(output.metrics.ending_groups_still_blocking, 2, "the log has no country, so the China group is tried as CN");
+  const ending = output.flagged!.filter(slice => slice.kind === "firewall_group_ending");
+  assert.equal(ending.length, 2);
+  assert.match(ending[0]!.excerpt, /group 0 .* ends 2026-12-19: it met 5 denied requests from 1 IPs.*5 of them.*"expires": "2027-01-16"/);
+  assert.deepEqual(output.flagged!.filter(slice => slice.kind === "firewall_group_quiet").map(slice => /group (\d+)/.exec(slice.excerpt)![1]), ["1", "2"],
+    "the Safari group met nothing, and the no-KHTML group's requests also meet the group that stays");
+  assert.equal(blockLights(output).at(-1)!.color, "red");
 });
 
 test("unblocked_crawlers' lastEventAt is the newest call of a client still getting through, and none once every client stopped (ops guy, 2026-11-10)", () => {
@@ -261,12 +284,14 @@ test("a route group whose origin calls jump past its 7-day median is flagged wit
 });
 
 test("the weekly lights read a failed PostHog read as not measured and the ratio against 8x", () => {
-  const read = blockLights({ metrics: { unblocked_crawlers: 2, heavy_view_accounts: 0, direct_to_google_ratio: 2.36 }, n: { unblocked_crawlers: 185, heavy_view_accounts: 31, direct_to_google_ratio: 4100 }, flagged: [] });
+  const read = blockLights({ metrics: { unblocked_crawlers: 2, heavy_view_accounts: 0, direct_to_google_ratio: 2.36, ending_groups_still_blocking: 0 },
+    n: { unblocked_crawlers: 185, heavy_view_accounts: 31, direct_to_google_ratio: 4100, ending_groups_still_blocking: 59 }, flagged: [] });
   assert.deepEqual(read.map(one => [one.label, one.value, one.target, one.color]), [
     ["crawler clients past the firewall, 24 h", 2, "at most 0", "red"],
     ["accounts over 50 profile views in a day, 7 d", 0, "at most 0", "green"],
     ["direct visits per Google visit, 7 d", "2.36x", "at most 8x", "green"],
+    ["firewall groups ending in 7 d that still block scrapers", 0, "at most 0", "green"],
   ]);
-  const failed = blockLights({ metrics: { unblocked_crawlers: 0 }, n: { unblocked_crawlers: 185, heavy_view_accounts: 0, direct_to_google_ratio: 0 }, flagged: [] });
-  assert.deepEqual(failed.map(one => one.color), ["green", "amber", "amber"]);
+  const failed = blockLights({ metrics: { unblocked_crawlers: 0 }, n: { unblocked_crawlers: 185, heavy_view_accounts: 0, direct_to_google_ratio: 0, ending_groups_still_blocking: 0 }, flagged: [] });
+  assert.deepEqual(failed.map(one => one.color), ["green", "amber", "amber", "amber"]);
 });
