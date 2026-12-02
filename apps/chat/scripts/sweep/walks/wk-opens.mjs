@@ -23,6 +23,11 @@
 // with "toast": true in place of "stale" (the page reads as in focus, so it holds its own reload, and the walk presses the Reload
 // button of the new-version toast). A reload phase with "by": "timer" leaves the reload to a timer of the page. With "snap" a phase's last mark also asks the shim for its sample of live allocations, as the
 // marks fresh, reloaded and done always do, and with "snap": "all" each of its marks does.
+// An arm with "mode": "bare" and "engine": "ubuntu" runs Ubuntu's WebKitGTK in place of Playwright's WebKit (see ubuntuWebKit below):
+// Ubuntu publishes its debug symbols, so the shim's call stacks get function names. Through Playwright ("mode": "pw") an arm can ask
+// for "heapSnapshot": true (one Heap.snapshot after the last mark, runs/<label>/heap-<arm>.json), "gcAt": "<phase name>" (one Heap.gc
+// at that phase's first mark), "layers": true (the compositing layers at every mark) and "pullAtDone": "<expression>" (what the page
+// returns for it, runs/<label>/pull-<arm>.json).
 // "hooks": { "<name>": "<function source>" } of an arm runs each function in the page before the page's own code, for counters and
 // switches; hooks.mjs beside this file holds the ones the p466 runs used.
 // A phase { "name", "timeline": [{ "t": ms, "route" }], "length": ms, "every": ms } is a day at its real times: each open at its
@@ -73,8 +78,8 @@ function tree(root) {
 
 /**
  * Waits for Ubuntu's WebKitGTK in the rig's container, up to 10 minutes. The walk runs as a plain user, so it cannot install a
- * package: a helper on the host does it as the container's root once the container is up
- * (docker exec -u 0 p155-sweep-rig-<label> apt-get install -y libwebkitgtk-6.0-4). The answer is the installed versions, or what is missing.
+ * package: wk-ubuntu-webkit.sh beside this file does it from the host as the container's root, started about 25 s after the run
+ * (sh wk-ubuntu-webkit.sh <label>). The answer is the installed versions, or what is missing.
  */
 let ubuntuInstall;
 async function ubuntuWebKit() {
