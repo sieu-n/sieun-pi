@@ -22,7 +22,8 @@ const out = process.env.OUTPUT_FILE;
 if (!out) { process.stderr.write("OUTPUT_FILE is not set\n"); process.exit(2); }
 
 const readJson = <T>(file: string, fallback: T): T => { try { return JSON.parse(readFileSync(file, "utf8")) as T; } catch { return fallback; } };
-const testChats = new Set(JSON.stringify(readJson(join(DATA, "clean-room-chats.json"), {})).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) ?? []);
+// Only the ids: the file also names the trial runners (src/clean-room-subjects.ts), which are real chats.
+const testChats = new Set(readJson<{ ids?: string[] }>(join(DATA, "clean-room-chats.json"), {}).ids ?? []);
 const ids = readJson<{ ids?: string[] }>(join(DATA, "chats.json"), {}).ids ?? [];
 const archived = JSON.stringify(readJson(join(DATA, "archived-chats.json"), {})).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) ?? [];
 const chats = [...new Set([...ids, ...archived])].filter(id => !testChats.has(id));

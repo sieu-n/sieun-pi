@@ -461,7 +461,7 @@ test("a down chat's stuck step whose job is a root session is pushed to that job
 
   const sent: string[] = [];
   const receipts: string[] = [];
-  const send = routedTell({ trials: async () => [], subjects: async () => ({}), chatOf: async () => undefined, participants: async () => ({ agents: [], dutyJobs: [] }) },
+  const send = routedTell({ trials: async () => [], subjects: async () => ({}), runners: async () => ({ runners: new Map() }), chatOf: async () => undefined, participants: async () => ({ agents: [], dutyJobs: [] }) },
     { notice: async chat => { sent.push(`notice ${chat}`); }, job: async session => { sent.push(`job ${session}`); } }, line => receipts.push(line));
   await send(tell!.chat, tell!.text, { chat: "vp", duty: "d9" }, tell!.session);
   assert.deepEqual(sent, [`job ${JOB}`]);

@@ -15,7 +15,8 @@ import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { Duties } from "../src/chat-duty-run.ts";
 import { DutyStore } from "../src/chat-duty-store.ts";
-import { FINDINGS_CHAT, judgeCrossing, routedSend, routedSteer, routedTell, type Subject, type TrialSources, trialSources } from "../src/clean-room-subjects.ts";
+import { fileTrialRunners, judgeCrossing, readTrialRunners, routedSend, routedSteer, routedTell, runnerFlags, type Subject, type TrialSources, trialSources } from "../src/clean-room-subjects.ts";
+import { IdIndex } from "../src/id-index.ts";
 import { sendCrossHost, type Root } from "../src/cross-host-message.ts";
 import type { Duty } from "../src/shared/chat-duties.ts";
 import type { CheckInView } from "../src/shared/types.ts";
@@ -24,6 +25,9 @@ import { messageCheckPrelude } from "../src/message-limit-check.ts";
 const TRIAL = "01a177e7-cec2-7794-9271-b2d025b779ba";
 const VP = "01a1164b-4a2d-742d-b27a-82f086ed0200";
 const REALTIME = "01a0fd18-88e0-7168-8e3b-b0bc53da3610";
+/** chat-2572, the runner setup files with --findings. */
+const FINDINGS_CHAT = "01a162bc-47b4-770b-a9fc-19c3a742e730";
+const RUNNERS = { runners: new Map([[REALTIME, "realtime layer"], [FINDINGS_CHAT, "chat-2572"]]), findings: FINDINGS_CHAT };
 const OWNER = "01a16cf7-5ae1-731c-a7b9-d388a8209ff7";
 const ROOT_JOB = "01a17823-0000-7000-8000-000000000001";
 const CHECK_IN = "01a1781a-0000-7000-8000-000000000003";
@@ -37,7 +41,7 @@ const REPORT = "Counted 412 test files before and 415 after; p1 is done.";
 const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 12);
 /** The 10-26 state: the trial listed in clean-room-chats.json, its resumed job filed in chat-jobs.json, and no subject entry unless given. */
 const sources = (options: { trials?: string[]; subjects?: Record<string, Subject> } = {}): TrialSources => ({
-  trials: async () => options.trials ?? [TRIAL], subjects: async () => options.subjects ?? {},
+  trials: async () => options.trials ?? [TRIAL], subjects: async () => options.subjects ?? {}, runners: async () => RUNNERS,
   chatOf: async session => session === ROOT_JOB ? TRIAL : undefined, participants: async id => id === TRIAL ? { agents: AGENTS, dutyJobs: [CHECK_IN] } : { agents: [], dutyJobs: [] } });
 
 test("a message into a running trial from outside it is refused and names chat-2572, with no subject entry; its own tree and runners reach it", async () => {
@@ -218,7 +222,7 @@ test("the service's trial sources read clean-room-chats.json less the archived c
   const dir = await mkdtemp(join(tmpdir(), "clean-room-sources-"));
   try {
     const old = "01a16e1d-6592-73c6-9a96-81184bf35e5a";
-    await writeFile(join(dir, "clean-room-chats.json"), JSON.stringify({ ids: [TRIAL, old] }));
+    await writeFile(join(dir, "clean-room-chats.json"), JSON.stringify({ ids: [TRIAL, old], runners: { [REALTIME]: "realtime layer" } }));
     await writeFile(join(dir, "chat-jobs.json"), JSON.stringify({ jobs: { [ROOT_JOB]: { chat: "test file counts 4", at: Date.now(), chatId: TRIAL } } }));
     const read = trialSources(dir, { archived: async () => new Set([old]), rows: async () => [{ id: TRIAL, agents: AGENTS }], runs: async id => id === TRIAL ? [{ job: { id: CHECK_IN } }] : [] });
     assert.deepEqual(await read.trials(), [TRIAL]);
@@ -226,5 +230,37 @@ test("the service's trial sources read clean-room-chats.json less the archived c
     assert.equal((await judgeCrossing(read, { from: VP, to: ROOT_JOB })).go, false);
     assert.equal((await judgeCrossing(read, { from: CHECK_IN, to: TRIAL })).go, true);
     assert.equal((await judgeCrossing(read, { from: VP, to: old })).go, true, "an archived test chat's trial is over");
+    assert.equal((await judgeCrossing(read, { from: REALTIME, to: TRIAL })).go, true, "a runner the file names reaches the trial");
+    assert.equal((await judgeCrossing(read, { from: FINDINGS_CHAT, to: TRIAL })).go, false, "a session the file does not name is no runner");
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("setup files the runners in clean-room-chats.json, and an IdIndex add or forget keeps them", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "clean-room-runners-"));
+  try {
+    assert.deepEqual(await readTrialRunners(dir), { runners: new Map() }, "no file: no runners");
+    const index = new IdIndex(join(dir, "clean-room-chats.json"), "Clean-room chat index");
+    await index.add(TRIAL, 1);
+    const flags = runnerFlags(`${REALTIME}=realtime layer,${FINDINGS_CHAT}=chat-2572`, FINDINGS_CHAT)!;
+    await fileTrialRunners(dir, flags.runners, flags.findings);
+    await index.add(OTHER, 2);
+    await index.forget(TRIAL);
+    assert.deepEqual(await readTrialRunners(dir), RUNNERS);
+    assert.deepEqual(JSON.parse(await readFile(join(dir, "clean-room-chats.json"), "utf8")).ids, [OTHER]);
+    const read = trialSources(dir, { archived: async () => new Set(), rows: async () => [] });
+    const ask = await judgeCrossing(read, { from: VP, to: OTHER });
+    assert.match(ask.go ? "" : ask.reason, new RegExp(`Send your findings to chat-2572 \\(${FINDINGS_CHAT}\\) instead\\.$`), "the refusal names the findings runner from the file");
+    assert.equal(runnerFlags(undefined, undefined), undefined, "no flags keep the filed runners");
+    assert.throws(() => runnerFlags(`${REALTIME}=realtime layer`, FINDINGS_CHAT), /none of the --runners/);
+    assert.throws(() => runnerFlags("chat-2572", undefined), /<session id>=<name>/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("the wall's code names no session id: who runs trials is a setting in clean-room-chats.json (c281)", async () => {
+  const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+  for (const file of ["../src/clean-room-subjects.ts", "../src/chat-server.ts"]) {
+    const path = new URL(file, import.meta.url);
+    const found = (await readFile(path, "utf8")).match(uuid) ?? [];
+    assert.deepEqual(found, [], `${path.pathname} types a session id into code; file it with clean-room.ts setup --runners instead`);
+  }
 });

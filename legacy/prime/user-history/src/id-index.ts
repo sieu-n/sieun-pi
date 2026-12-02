@@ -1,7 +1,10 @@
 import { snapshotJsonFile, transactJsonFile, type JsonFile } from "./locked-json.ts";
 
-/** `at`: when each id was added, in epoch ms; ids added before 10-19 have none. */
-interface IdIndexState { ids: string[]; at?: Record<string, number> }
+/**
+ * `at`: when each id was added, in epoch ms; ids added before 10-19 have none. Any other field stays as the file holds it, such as the trial
+ * runners in clean-room-chats.json (src/clean-room-subjects.ts), so an add or forget never drops what another writer filed.
+ */
+type IdIndexState = { ids: string[]; at?: Record<string, number> } & { [field: string]: unknown };
 
 /** A `{ ids }` file under the data dir, newest first, through locked-json: `chats.json` (the chats) and `threads.json` (every thread this server created). */
 export class IdIndex {
@@ -13,7 +16,8 @@ export class IdIndex {
     this.file = { path, label, initial: () => ({ ids: [] }), parse(value: unknown): IdIndexState {
       if (typeof value !== "object" || value === null || !("ids" in value) || !Array.isArray(value.ids)) throw new Error(`Invalid ${label}`);
       const at = "at" in value && typeof value.at === "object" && value.at !== null ? Object.fromEntries(Object.entries(value.at).filter(([, when]) => typeof when === "number")) : undefined;
-      return { ids: value.ids.filter((id): id is string => typeof id === "string"), ...at ? { at } : {} };
+      const { at: _at, ...rest } = value as Record<string, unknown>;
+      return { ...rest, ids: value.ids.filter((id): id is string => typeof id === "string"), ...at ? { at } : {} };
     } };
   }
   async ids(): Promise<string[]> {

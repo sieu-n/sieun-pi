@@ -12,7 +12,7 @@ import { reopenSession, unarchiveOnItsBox } from "./reopen-send.ts";
 import { jobRegistry } from "./chat-sources.ts";
 import { IdIndex } from "./id-index.ts";
 import { CLEAN_ROOM_CHATS_FILE, CLEAN_ROOM_CORRECTIONS_FILE, CorrectionLedger, correctionResult, parseCorrectionCall } from "./chat-corrections.ts";
-import { routedSend, routedSteer, TRIAL_RUNNERS, trialOf, type TrialSources, trialSources } from "./clean-room-subjects.ts";
+import { routedSend, routedSteer, runnersOf, trialOf, type TrialSources, trialSources } from "./clean-room-subjects.ts";
 import type { Duplex } from "node:stream";
 import { applyAgentOps } from "./agent-board.ts";
 import type { ChatBackend } from "./chat-backend.ts";
@@ -805,7 +805,7 @@ export async function startChatServer({ backend, bundle, port, listenFd = null, 
           const sources = trialSourcesOf(backend);
           const trial = await trialOf(sources, [session]);
           const subject = trial ? (await sources.subjects())[trial] : undefined;
-          json(res, 200, { session, cleanRoomSubject: !!trial, ...trial ? { trial, runners: [...TRIAL_RUNNERS.keys(), ...subject ? [subject.owner] : []] } : {},
+          json(res, 200, { session, cleanRoomSubject: !!trial, ...trial ? { trial, runners: await runnersOf(sources, trial) } : {},
             ...subject ? { trialOwner: subject.owner, run: subject.run } : {} }); return;
         }
         if (route === "api/agent/jobs") {

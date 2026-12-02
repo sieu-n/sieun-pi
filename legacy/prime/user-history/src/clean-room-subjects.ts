@@ -16,13 +16,54 @@ import { snapshotJsonFile, transactJsonFile, type JsonFile } from "./locked-json
  */
 
 /**
- * The sessions that run clean-room trials, which reach a test chat and which its sessions reach: the realtime layer thread on the Mac and
- * chat-2572, which collects trial findings.
+ * The sessions that run every clean-room trial, which reach a test chat and which its sessions reach, each with its name, and `findings`, the
+ * one a sender outside a trial sends its findings to. They live in clean-room-chats.json beside the test chats, and setup writes them from its
+ * `--runners` and `--findings` flags (scripts/clean-room/clean-room.ts), so no session id is typed into this code (owner rule c281).
  */
-export const TRIAL_RUNNERS: ReadonlyMap<string, string> = new Map([["01a0fd18-88e0-7168-8e3b-b0bc53da3610", "realtime layer"],
-  ["01a162bc-47b4-770b-a9fc-19c3a742e730", "chat-2572"]]);
-/** Where a sender outside a trial sends its findings about a test chat. */
-export const FINDINGS_CHAT = "01a162bc-47b4-770b-a9fc-19c3a742e730";
+export interface TrialRunners { runners: ReadonlyMap<string, string>; findings?: string }
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The runners of a clean-room-chats.json value; a missing or malformed field reads as none. */
+export function parseTrialRunners(value: unknown): TrialRunners {
+  const runners = isRecord(value) && isRecord(value.runners)
+    ? new Map(Object.entries(value.runners).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : new Map<string, string>();
+  const findings = isRecord(value) && typeof value.findings === "string" && value.findings ? value.findings : undefined;
+  return findings ? { runners, findings } : { runners };
+}
+
+/** clean-room-chats.json as a whole, so a runners write keeps the `ids` and `at` that IdIndex writes, and IdIndex keeps the runners. */
+const chatsFile = (dataDir: string): JsonFile<Record<string, unknown>> => ({ path: join(dataDir, CLEAN_ROOM_CHATS_FILE), label: "Clean-room chat index",
+  initial: () => ({ ids: [] }), parse: value => isRecord(value) ? value : { ids: [] } });
+
+export async function readTrialRunners(dataDir: string): Promise<TrialRunners> {
+  return parseTrialRunners(await snapshotJsonFile(chatsFile(dataDir)).catch(() => ({})));
+}
+
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Setup's `--runners` and `--findings` flags: `<session id>=<name>` pairs split by commas, and the session that collects findings, which must be
+ * one of them. Undefined when neither flag is given, so the runners filed in clean-room-chats.json stay.
+ */
+export function runnerFlags(runnersFlag: string | undefined, findingsFlag: string | undefined): { runners: Record<string, string>; findings?: string } | undefined {
+  if (runnersFlag === undefined && findingsFlag === undefined) return undefined;
+  if (!runnersFlag) throw new Error("--findings needs --runners");
+  const runners: Record<string, string> = {};
+  for (const pair of runnersFlag.split(",")) {
+    const [id = "", ...name] = pair.split("=");
+    if (!SESSION_ID.test(id.trim()) || !name.join("=").trim()) throw new Error(`--runners takes <session id>=<name> pairs, got ${pair}`);
+    runners[id.trim()] = name.join("=").trim();
+  }
+  const findings = findingsFlag?.trim();
+  if (findings && !(findings in runners)) throw new Error(`--findings ${findings} is none of the --runners`);
+  return findings ? { runners, findings } : { runners };
+}
+
+/** Setup's write: the runners and `findings` replace the filed ones, and no `findings` clears it. */
+export async function fileTrialRunners(dataDir: string, runners: Readonly<Record<string, string>>, findings?: string): Promise<void> {
+  await transactJsonFile(chatsFile(dataDir), state => { state.runners = { ...runners }; if (findings) state.findings = findings; else delete state.findings; });
+}
 
 export const CLEAN_ROOM_SUBJECTS_FILE = "clean-room-subjects.json";
 
@@ -70,6 +111,8 @@ export interface TrialSources {
   /** The running test chats: clean-room-chats.json less the archived ones, since teardown archives each test chat and its trial is then over. */
   trials(): Promise<readonly string[]>;
   subjects(): Promise<Record<string, Subject>>;
+  /** The standing runners setup filed in clean-room-chats.json. */
+  runners(): Promise<TrialRunners>;
   /** The chat chat-jobs.json files a session under, such as a root job, a resumed job or a fixture; undefined for any other session. */
   chatOf(session: string): Promise<string | undefined>;
   /** The test chat's agents (`SessionRow.agents`) and the session ids of its duty jobs. */
@@ -104,9 +147,15 @@ export type Verdict = { go: true; trial?: string } | { go: false; trial: string;
 
 const ids = (...values: (string | undefined)[]): string[] => [...new Set(values.filter((value): value is string => !!value))];
 
+/** The sessions that run `trial`: the standing runners and the trial owner its subject entry files. */
+export async function runnersOf(sources: TrialSources, trial: string): Promise<string[]> {
+  const [{ runners }, subjects] = await Promise.all([sources.runners(), sources.subjects()]);
+  return ids(...runners.keys(), subjects[trial]?.owner);
+}
+
 /**
- * The wall of a running trial. A message into a trial's tree goes only from that tree or from one of its runners (`TRIAL_RUNNERS` and the
- * trial owner its subject entry files); a message out of a trial's tree goes only to that tree or to one of its runners.
+ * The wall of a running trial. A message into a trial's tree goes only from that tree or from one of its runners (`runnersOf`); a message out
+ * of a trial's tree goes only to that tree or to one of its runners.
  */
 export async function judgeCrossing(sources: TrialSources, message: Crossing): Promise<Verdict> {
   const senders = ids(message.from, message.fromRoot);
@@ -114,12 +163,13 @@ export async function judgeCrossing(sources: TrialSources, message: Crossing): P
   const [fromTrial, toTrial] = await Promise.all([trialOf(sources, senders), trialOf(sources, targets)]);
   if (fromTrial === toTrial) return fromTrial ? { go: true, trial: fromTrial } : { go: true };
   const runs = async (trial: string, sessions: readonly string[]) => {
-    const runners = new Set([...TRIAL_RUNNERS.keys(), ...ids((await sources.subjects())[trial]?.owner)]);
+    const runners = new Set(await runnersOf(sources, trial));
     return sessions.some(session => runners.has(session));
   };
   if (toTrial && !await runs(toTrial, senders)) {
+    const { runners, findings } = await sources.runners();
     return { go: false, trial: toTrial, reason: `agent_message refused: ${message.to} is ${message.to === toTrial ? "" : `in the tree of `}the clean-room trial chat ${toTrial}, ` +
-      `and a message from outside the trial voids it. Send your findings to chat-2572 (${FINDINGS_CHAT}) instead.` };
+      `and a message from outside the trial voids it.` + (findings ? ` Send your findings to ${runners.get(findings) ?? "the findings chat"} (${findings}) instead.` : "") };
   }
   if (fromTrial && !await runs(fromTrial, targets)) {
     return { go: false, trial: fromTrial, reason: `agent_message refused: a clean-room trial starts no outside work, so this session of trial chat ${fromTrial} ` +
@@ -128,7 +178,7 @@ export async function judgeCrossing(sources: TrialSources, message: Crossing): P
   return { go: true, trial: (toTrial ?? fromTrial)! };
 }
 
-/** `TrialSources` from a chat service's files: its clean-room and archived chats, the subject index and job registry in `dataDir`, its catalog rows and its duty runs. */
+/** `TrialSources` from a chat service's files: its clean-room and archived chats with the standing runners, the subject index and job registry in `dataDir`, its catalog rows and its duty runs. */
 export function trialSources(dataDir: string, read: { archived(): Promise<ReadonlySet<string>>; rows(): Promise<readonly { id: string; agents?: readonly { sessionId?: string; link?: string }[] }[]>;
   runs?(id: string): Promise<readonly { job?: { id: string } }[]> }): TrialSources {
   const chats = new IdIndex(join(dataDir, CLEAN_ROOM_CHATS_FILE), "Clean-room chat index");
@@ -141,6 +191,7 @@ export function trialSources(dataDir: string, read: { archived(): Promise<Readon
       return listed.filter(id => !archived.has(id));
     },
     subjects: () => readSubjects(dataDir),
+    runners: () => readTrialRunners(dataDir),
     chatOf: session => jobs.chatIdOf(session).catch(() => undefined),
     participants: async id => ({ agents: (await read.rows()).find(row => row.id === id)?.agents ?? [],
       dutyJobs: (await read.runs?.(id) ?? []).flatMap(run => run.job ? [run.job.id] : []) }),

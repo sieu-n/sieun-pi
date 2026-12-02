@@ -7,6 +7,9 @@
  * so every run is torn down (owner 10-18: "btw when blind test done always clean up").
  *
  *   node --import tsx scripts/clean-room/clean-room.ts setup --scenario checkin-real-task --criteria <file> --cwd <repo> --name <chat name> --every-min <n> --run <dir> [--chat <id>]
+ *     [--runners <session id>=<name>,... --findings <session id>]
+ *     (--runners files the sessions that run every trial in clean-room-chats.json, and --findings the one of them that collects findings;
+ *     without them the filed runners stay, see src/clean-room-subjects.ts)
  *     (setup that stopped before its window line runs again with the same --run: it finds each create's outcome and never builds the project
  *     again; --chat adopts a chat in its own folder without building anything; a scenario with a control chat also takes --control-name <name>;
  *     a scenario with deferAdmission makes the chat empty, files it, makes its fixtures and seeds its board before the head's first message,
@@ -54,7 +57,7 @@ import { jobDirs, ownedPaths } from "./owned-evidence.ts";
 import { readSessionFile, type RunState, type Scenario, type ScenarioModel, type SessionEvent, sessionFiles } from "./session-read.ts";
 import { endUnits, recordUnits, userSystemd } from "./trial-units.ts";
 import { fileTrialHarness, fileTrialName, keepTrialHarness, seedTrialHarness } from "../../src/trial-harness.ts";
-import { CLEAN_ROOM_SUBJECTS_FILE, fileSubjects, forgetSubjects } from "../../src/clean-room-subjects.ts";
+import { CLEAN_ROOM_SUBJECTS_FILE, fileSubjects, fileTrialRunners, forgetSubjects, runnerFlags } from "../../src/clean-room-subjects.ts";
 import { archiveTestPages } from "./wiki-pages.ts";
 import { killHooks } from "./token-hook-resume.ts";
 import { keepWakes } from "./waiting-session.ts";
@@ -282,6 +285,11 @@ async function setup(flags: Record<string, string>): Promise<void> {
   // Setup registers the criteria from the clock and the file before it makes anything, so nobody types a time or hash into them.
   const registered = registerCriteria(run, criteria);
   log(run, `registered the criteria ${criteria} at ${registered.registeredAt} with sha256 ${registered.sha256} in ${REGISTRATION_FILE}`);
+  const standing = runnerFlags(flags.runners, flags.findings);
+  if (standing) {
+    await fileTrialRunners(DATA, standing.runners, standing.findings);
+    log(run, `filed the runners ${Object.entries(standing.runners).map(([id, name]) => `${name} (${id})`).join(", ")}${standing.findings ? ` with findings to ${standing.findings}` : ""} in ${CLEAN_ROOM_CHATS_FILE}`);
+  }
   // A setup that stopped before its window line runs again with the same run folder: the project it built and its creates come from the
   // pending file, and nothing is built twice. --chat adopts a chat by id in the folder its session runs in and builds nothing either.
   const earlier = existsSync(pendingFile(run)) ? readJson<Pending>(pendingFile(run)) : undefined;
@@ -328,7 +336,7 @@ async function setup(flags: Record<string, string>): Promise<void> {
     const at = Date.now();
     await fileSubjects(DATA, Object.fromEntries([{ id: chat, name }, ...(madeControl ? [madeControl] : [])].map(one => [one.id, { owner, run: resolve(run), name: one.name, at }])));
     log(run, `filed the trial owner ${owner} in ${CLEAN_ROOM_SUBJECTS_FILE}, so it reaches the chat past the trial's wall`);
-  } else log(run, `no trial owner: neither CLEAN_ROOM_SESSION nor RLM_SESSION_DIR names a session, so only the standing runners reach the chat past the trial's wall`);
+  } else log(run, `no trial owner: neither CLEAN_ROOM_SESSION nor RLM_SESSION_DIR names a session, so only the runners filed in ${CLEAN_ROOM_CHATS_FILE} reach the chat past the trial's wall`);
   log(run, `filed ${harness}, seeded from the published global harness store, as the global harness store of the trial's sessions`);
   if (control && madeControl) {
     await setCheckIn(srv, madeControl.id, { pause: "forever" });
