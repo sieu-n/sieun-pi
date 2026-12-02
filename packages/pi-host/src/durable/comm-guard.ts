@@ -94,11 +94,11 @@ export function commPostRefusal(text: string, turn: CommPostTurn): string | unde
       "or in one line over short `- ` bullets when it holds several points, and put the detail on a wiki page with `wiki.write` in ipython, linked in the same post as `full list → [name](wiki:<path>)`. " +
       "If he must see this table as it is, send the very same text again and it goes out (c98).";
   }
-  const source = sourceCode(text);
+  const source = turn.owner ? sourceCode(text) : undefined;
   if (source && !turn.sourceResent) {
     return `${SOURCE_MARK}: ${source}. Say what the code does in plain words with one real example and its real values, such as a list entry and ` +
       "the row it saved, and keep files, functions and code for a wiki page you link (c280). If the post is for another agent, or he asked for " +
-      "this code, send the very same text again and it goes out (c98).";
+      "this code, a command, a key or a log line itself, send the very same text again and it goes out as it is (c98, c111, c176).";
   }
   const crammed = crammedLine(text);
   if (crammed && !turn.crammedResent) {
@@ -128,11 +128,21 @@ const FILE_PATH = /(?:~|\.{1,2})?\/?\b[\w.-]+(?:\/[\w.-]+)+\.(?:ts|tsx|js|mjs|cj
  * (p305, c280). Its p306, the tour's three todos and the saved row's values in plain words, is the shape he asked for.
  */
 export function sourceCode(text: string): string | undefined {
-  const prose = text.replace(/```mermaid\n[\s\S]*?```/g, "");
-  const fence = /^[ \t]*```(\w*)/m.exec(prose);
-  if (fence) return fence[1] ? `a \`\`\`${fence[1]} block` : "a code block";
+  if (/^\s*@/.test(text)) return undefined;
+  const blocks = [...text.matchAll(/^[ \t]*```([\w-]*)[^\n]*\n([\s\S]*?)^[ \t]*```/gm)];
+  const code = blocks.find(([, lang, body]) => SOURCE_LANG.test(lang!) || (!lang && CODE_LINE.test(body!)));
+  if (code) return code[1] ? `a \`\`\`${code[1]} block` : "a code block";
+  const prose = blocks.reduce((rest, [block]) => rest.replace(block, " "), text);
   return FILE_PATH.exec(prose.replace(/\]\([^)]*\)/g, "]").replace(/\b(?:https?|wiki|job|thread):\S+/g, " "))?.[0];
 }
+
+/**
+ * A fence language that holds source or a saved record. A command, a config value, a log line or a key he asked for (```bash, ```yaml,
+ * ```text, as c111 and c176 have him paste and ask for them) is no source, and neither is an unlabeled block with no line of code in it.
+ */
+const SOURCE_LANG = /^(?:ts|tsx|typescript|js|jsx|javascript|mjs|cjs|json|jsonc|py|python|svelte|vue|go|rs|rust|sql|java|kt|kotlin|swift|rb|ruby|php|c|cpp|cs|ex|exs|elixir|html|css|diff)$/i;
+/** A line that reads as source in an unlabeled block: a declaration, an arrow, or a line that ends in a brace or a semicolon. */
+const CODE_LINE = /^\s*(?:import|export|const|let|var|function|def|class|return)\b|=>|[{};]\s*$/m;
 
 /** A list item, a quote, a table row or a heading, which `crammedLine` leaves alone. */
 const NOT_PROSE = /^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+|>|\||#)/;

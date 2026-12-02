@@ -208,4 +208,12 @@ test("a post that points at source code is held once, and a real example in plai
   assert.ok(refusal.startsWith(SOURCE_MARK + ": a ```ts block. Say what the code does in plain words"), refusal);
   assert.equal(commPostRefusal(P303, { ...owner, sourceResent: true }), undefined, "the very same text again goes out (c98)");
   assert.equal(commPostRefusal(P306, owner), undefined);
+  assert.match(refusal, /he asked for this code, a command, a key or a log line itself, send the very same text again and it goes out as it is/);
+  // A command, a config value or a log line he asked for is no source (c111, c176), and neither is a post to another agent.
+  assert.equal(sourceCode("run this on the box:\n```bash\nnode scripts/release-apps-chat.mjs cb4a57a07\n```"), undefined);
+  assert.equal(sourceCode("the key is set:\n```yaml\nVENT_URL: http://127.0.0.1:4100\n```"), undefined);
+  assert.equal(sourceCode("the log says:\n```\n2026-12-02T13:16:05Z hand-over done in 4.8 s\n```"), undefined);
+  assert.equal(sourceCode("it looks like this:\n```\nconst steps = ['data-key'];\n```"), "a code block");
+  assert.equal(sourceCode("@agent factory the list is in `convex/onboarding/catalog.ts`"), undefined);
+  assert.equal(commPostRefusal(P303, { owner: false, handed: false, asked: false }), undefined, "a turn no owner or member post started");
 });

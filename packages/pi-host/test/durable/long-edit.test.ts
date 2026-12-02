@@ -57,6 +57,7 @@ test("an edit that runs long and holds a table gets one note with both, and one 
 test("an edit that points at source code is held once with a note that asks for a real example in plain words (c280, #1128-api-portal-v2-dev p305)", () => {
   const held = new Set<string>();
   const edit = "yep, hard-coded, one list.\n```ts\n'data-key': { app: 'portal', per: 'org' },\n```";
-  assert.match(editHold(edit, held) ?? "", /^Not edited, it points at source code, a ```ts block\. Say what the code does in plain words with one real example and its real values/);
+  assert.match(editHold(edit, held) ?? "", /^Not edited, it points at source code, a ```ts block\. Say what the code does in plain words with one real example and its real values[\s\S]*unless he asked for this code, a command, a key or a log line itself, or the post is for another agent/);
+  assert.equal(editHold("run this:\n```bash\nnode scripts/release-apps-chat.mjs cb4a57a07\n```", new Set()), undefined, "a command he asked for edits at once");
   assert.equal(editHold(edit, held), undefined, "the resend edits the post");
 });

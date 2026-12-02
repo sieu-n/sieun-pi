@@ -36,7 +36,8 @@ export function editHold(edit: string, held: Set<string>): string | undefined {
     long.length ? `Keep the post within ${ROOM_LONG_WORDS} words: the answer on its own line, short items, a nested detail only for a fact its ` +
       "item lacks, and the rest on a wiki page you link." : "",
     table ? "Say the result in a line or a few short bullets, and put a table he must see on a wiki page you link. A design he asked for keeps its table in the post (c278)." : "",
-    source ? "Say what the code does in plain words with one real example and its real values, and keep files, functions and code for a wiki page you link (c280)." : "",
+    source ? "Say what the code does in plain words with one real example and its real values, and keep files, functions and code for a wiki page you link (c280), " +
+      "unless he asked for this code, a command, a key or a log line itself, or the post is for another agent (c111, c176)." : "",
   ];
   return `Not edited, ${why.filter(Boolean).join(", and ")}. ${fix.filter(Boolean).join(" ")} Sending the very same text again edits it as it is (c98).`;
 }
