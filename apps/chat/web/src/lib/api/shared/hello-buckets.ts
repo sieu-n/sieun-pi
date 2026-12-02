@@ -7,10 +7,11 @@
  * thread's time when it last changed (server/threads.ts `jobTime`). The hello therefore carries each thread's newest job time once in
  * `times`, and an item with that time goes as its `Timed` form, with the time's key replaced by `"@t": 1` in its place.
  *
- * Each list splits by id into `HELLO_BUCKETS` buckets, and a bucket's digest is FNV-1a over its timed items' JSON in id order. The page
- * sends the digests of the timed items of its last hello when it opens the socket (live.svelte.ts), and the hello carries the items of
- * each bucket whose digest differs, with their bucket numbers in `partial`; the page swaps those buckets and puts each thread's time back.
- * Equal digests mean equal timed items, so the lists equal a whole hello's.
+ * Each list splits by id into `HELLO_BUCKETS` buckets. A bucket's digest is FNV-1a over the hashes of its timed items' JSON in id order,
+ * each hash FNV-1a over one item's JSON (`bucketDigest`). The page sends the digests of the timed items of its last hello when it opens
+ * the socket (live.svelte.ts), and the hello carries the items of each bucket whose digest differs, with their bucket numbers in
+ * `partial`; the page swaps those buckets and puts each thread's time back. Equal digests mean equal timed items, so the lists equal a
+ * whole hello's.
  */
 
 /** The lists a hello may send in part; `agents` and the sidebar always go whole. */
@@ -68,14 +69,18 @@ export function untimed<T extends Keyed>(list: PartialList, items: readonly Time
   });
 }
 
-function fnv(text: string): number {
-  let hash = 0x811c9dc5;
+const FNV_START = 0x811c9dc5;
+
+/** FNV-1a over `text`, from `hash`. */
+function fnvOnto(hash: number, text: string): number {
   for (let i = 0; i < text.length; i++) {
     hash ^= text.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193);
   }
-  return hash >>> 0;
+  return hash;
 }
+
+const fnv = (text: string): number => fnvOnto(FNV_START, text) >>> 0;
 
 export const bucketOf = (id: string): number => fnv(id) % HELLO_BUCKETS;
 
@@ -88,12 +93,39 @@ export function byBucket<T extends Keyed>(items: readonly T[]): T[][] {
   return groups;
 }
 
-/** One bucket's digest as 8 hex digits from its items' JSON in id order, for a caller that holds each item's JSON (server/hello-lists.ts). */
-export const digestOfJson = (json: readonly string[]): string => fnv(json.join("\n")).toString(16).padStart(8, "0");
+/**
+ * 8 hex digits: FNV-1a over the 4 bytes of each row's hash, lowest first, in the rows' id order. A row's hash is `fnv` of its JSON, which
+ * holds its id.
+ */
+function joinHashes(hashes: readonly number[]): string {
+  let hash = FNV_START;
+  for (const row of hashes) {
+    for (let shift = 0; shift < 32; shift += 8) hash = Math.imul(hash ^ ((row >>> shift) & 0xff), 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
 
-/** One bucket's digest as 8 hex digits: FNV-1a over its items' JSON in id order. */
+/** One bucket's digest as 8 hex digits from its items' JSON in id order, for a caller that holds each item's JSON (server/hello-lists.ts). */
+export const digestOfJson = (json: readonly string[]): string => joinHashes(json.map(fnv));
+
+/**
+ * Each digested item's row hash by the item. A list's rows are never changed in place (indexed-list.svelte.ts puts a changed row's new
+ * object in its place), so an item's hash stays its hash while the item lives, and the map keeps 4 bytes of it, not its JSON. Until 12-02 a
+ * digest stringified every item of its bucket and joined their JSON: a page that nobody touched stringified about 12,400 of 17,000 rows at
+ * each 30 s keep of its lists (stores.svelte.ts `keepHeld`), 10.7 M characters a minute, and joined 14.5 MB a minute in WebKit
+ * (~/work/p466-mac-memory/webkit/ahead/alloc).
+ */
+const hashOf = new WeakMap<Keyed, number>();
+
+function itemHash(item: Keyed): number {
+  let hash = hashOf.get(item);
+  if (hash === undefined) hashOf.set(item, (hash = fnv(JSON.stringify(item))));
+  return hash;
+}
+
+/** One bucket's digest as 8 hex digits, from its items' row hashes in id order. */
 export function bucketDigest(items: readonly Keyed[]): string {
-  return digestOfJson([...items].sort(byId).map(item => JSON.stringify(item)));
+  return joinHashes([...items].sort(byId).map(itemHash));
 }
 
 /** Each bucket's digest as 8 hex digits, all in one string. */
