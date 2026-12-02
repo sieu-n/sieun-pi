@@ -37,11 +37,11 @@ import { AgentMessageEntry, threadEnv, threadRegistry } from "./registry.ts";
 import { SPEAKING_TOOLS, type PrimeChat } from "./prime-chat.ts";
 import { PrimeRoots } from "./prime-roots.ts";
 import { jobTitle } from "./job-title.ts";
-import { peekDoc } from "./doc-peek.ts";
+import { peekDoc, peekFirstEntries } from "./doc-peek.ts";
 import { chunkScans } from "./chunked-scan.ts";
 import { LiveTasks } from "./pool-wait.ts";
 import { accountWaitIn, type AccountWait } from "./account-wait.ts";
-import { FirstEntries } from "./first-entry.ts";
+import type { FirstEntries } from "./first-entry.ts";
 import { loopSlices, rlmChildName, testReach, type DurableRlm, type PiRootView, type RlmThread, type RootRow } from "./rlm.ts";
 import type { DurableRules } from "./rules.ts";
 import type { PoolLabels } from "./pool-labels.ts";
@@ -869,32 +869,29 @@ export class DurableThreads {
     const usage: UsageRow[] = [];
     const tasks = new Map<number, TaskInput>();
     let preview: string | undefined;
-    const firsts = new FirstEntries(this.fileOf(id));
+    const tasked = conversations.filter(record => record.owner && !record.parent).map(record => record.id);
+    const firsts = await peekFirstEntries(this.fileOf(id), tasked, line => this.log(line));
     // A turn of the loop between conversations: in one go, 72ba1ed2's 445 held it 369 ms on 11-23 (~/work/pi-host-stalls/e-cold-tree/).
     const next = loopSlices();
-    try {
-      for (const record of conversations) {
-        await next();
-        const conversation = await harness.conversation(record.id, context);
-        if (!conversation) continue;
-        if (record.owner) {
-          // The task is the conversation's first input; one sent as an agent message (8116f3dd on) already names its sender.
-          const first = await firstEntry(conversation, record, firsts, 8, isInput);
-          tasks.set(record.id, { owner: record.owner.conversationId, ...(first ? { entry: first.kind === "pi.user" ? first.id : NO_TASK_INPUT } : {}) });
-        }
-        let cursor: Parameters<Conversation["entries"]>[2];
-        do {
-          const page = await conversation.entries({ order: "ascending", minEntryId: (mark + 1) as EntryRecord["id"] }, PAGE_MAX, cursor, context);
-          for (const entry of page.items) {
-            this.collect(id, entry, now, entries, usage, tasks);
-            if (record.id === ROOT_CONVERSATION_ID) preview = previewText(entry, now) ?? preview;
-          }
-          cursor = page.next;
-          if (cursor !== undefined) await next();
-        } while (cursor !== undefined);
+    for (const record of conversations) {
+      await next();
+      const conversation = await harness.conversation(record.id, context);
+      if (!conversation) continue;
+      if (record.owner) {
+        // The task is the conversation's first input; one sent as an agent message (8116f3dd on) already names its sender.
+        const first = await firstEntry(conversation, record, firsts, 8, isInput);
+        tasks.set(record.id, { owner: record.owner.conversationId, ...(first ? { entry: first.kind === "pi.user" ? first.id : NO_TASK_INPUT } : {}) });
       }
-    } finally {
-      firsts.close();
+      let cursor: Parameters<Conversation["entries"]>[2];
+      do {
+        const page = await conversation.entries({ order: "ascending", minEntryId: (mark + 1) as EntryRecord["id"] }, PAGE_MAX, cursor, context);
+        for (const entry of page.items) {
+          this.collect(id, entry, now, entries, usage, tasks);
+          if (record.id === ROOT_CONVERSATION_ID) preview = previewText(entry, now) ?? preview;
+        }
+        cursor = page.next;
+        if (cursor !== undefined) await next();
+      } while (cursor !== undefined);
     }
     this.index.addEntries(id, entries.sort((a, b) => a.entryId - b.entryId), usage);
     const root = conversations.find(c => c.id === ROOT_CONVERSATION_ID);
@@ -1461,22 +1458,19 @@ export class DurableThreads {
       return depth;
     };
     const nodes: TreeNode[] = [];
-    const firsts = new FirstEntries(open.file);
+    const cold = records.filter(record => !record.parent && !open.treeNodes.has(record.id)).map(record => record.id);
+    const firsts = await peekFirstEntries(open.file, cold, line => this.log(line));
     // A turn of the loop between built nodes: a cold tree of 72ba1ed2's 445 held it 424 ms in one go on 11-23 (~/work/pi-host-stalls/e-cold-tree/).
     const next = loopSlices();
-    try {
-      for (const record of records) {
-        const kept = open.treeNodes.get(record.id);
-        if (kept) {
-          nodes.push({ ...kept, depth: depthOf(record.id), ...(record.id === ROOT_CONVERSATION_ID ? { name: this.info(id).name } : {}) });
-          continue;
-        }
-        await next();
-        const node = await this.treeNode(open, record, depthOf(record.id), firsts);
-        if (node) nodes.push(node);
+    for (const record of records) {
+      const kept = open.treeNodes.get(record.id);
+      if (kept) {
+        nodes.push({ ...kept, depth: depthOf(record.id), ...(record.id === ROOT_CONVERSATION_ID ? { name: this.info(id).name } : {}) });
+        continue;
       }
-    } finally {
-      firsts.close();
+      await next();
+      const node = await this.treeNode(open, record, depthOf(record.id), firsts);
+      if (node) nodes.push(node);
     }
     return nodes;
   }

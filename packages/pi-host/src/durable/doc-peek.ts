@@ -12,6 +12,9 @@
  * 686 ms each while its thread ran on a core 8 to 19 ms. A write lock another connection holds on the file did the same, for up to the 5 s
  * busy timeout (~/work/pi-host-stalls/q-sqlite-exec/report.md). One worker serves the process, started at the first read; if it fails, the
  * reads waiting on it and later ones run on the loop as before.
+ *
+ * The same worker reads the first entries of an open thread's conversations for `tree` and `backfill` (`peekFirstEntries`), because that
+ * read held the loop 32.5 s on 12-02 (first-entry.ts).
  */
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -19,12 +22,15 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createSession, type ConversationId } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { ChatDoc } from "./chat-doc.ts";
+import { FirstEntries, readFirstEntries } from "./first-entry.ts";
 
 export interface DocPeek {
   file: string;
   conversation: ConversationId;
   name: string;
 }
+
+type Read = { peek: DocPeek } | { firsts: { file: string; conversations: number[] } };
 
 type Reply = { id: number; value: JsonValue | null } | { id: number; error: string };
 
@@ -38,12 +44,16 @@ async function readDoc({ file, conversation, name }: DocPeek): Promise<JsonValue
   }
 }
 
+async function run(read: Read): Promise<JsonValue | null> {
+  return "peek" in read ? readDoc(read.peek) : readFirstEntries(read.firsts.file, read.firsts.conversations);
+}
+
 const WORKER_MARK = "pi-host doc peek";
 
 if (!isMainThread && workerData === WORKER_MARK && parentPort) {
   const port = parentPort;
-  port.on("message", ({ id, peek }: { id: number; peek: DocPeek }) => {
-    readDoc(peek).then(
+  port.on("message", ({ id, read }: { id: number; read: Read }) => {
+    run(read).then(
       value => port.postMessage({ id, value } satisfies Reply),
       (error: unknown) => port.postMessage({ id, error: error instanceof Error ? error.message : String(error) } satisfies Reply),
     );
@@ -89,19 +99,28 @@ function started(): Worker {
   return fresh;
 }
 
-/** A closed thread's doc, read on the worker; when the worker fails, read here, which `log` says. */
-export async function peekDoc(peek: DocPeek, log?: (line: string) => void): Promise<JsonValue | null> {
+/** A read on the worker; when the worker fails, read here, which `log` says. */
+async function onWorker(read: Read, log?: (line: string) => void): Promise<JsonValue | null> {
   try {
     return await new Promise<JsonValue | null>((resolve, reject) => {
       const id = nextId++;
       pending.set(id, { resolve, reject });
       const target = started();
       target.ref();
-      target.postMessage({ id, peek });
+      target.postMessage({ id, read });
     });
   } catch (error) {
     if (!(error instanceof WorkerDown)) throw error;
-    log?.(`doc peek on its worker failed, reading on the loop: ${error.message}`);
-    return readDoc(peek);
+    log?.(`${"peek" in read ? "doc peek" : "first entries read"} on its worker failed, reading on the loop: ${error.message}`);
+    return run(read);
   }
+}
+
+/** A closed thread's doc, read on the worker. */
+export const peekDoc = (peek: DocPeek, log?: (line: string) => void): Promise<JsonValue | null> => onWorker({ peek }, log);
+
+/** The first own entries of `conversations` in a thread file, read on the worker; none is read when the list is empty. */
+export async function peekFirstEntries(file: string, conversations: number[], log?: (line: string) => void): Promise<FirstEntries> {
+  if (!conversations.length) return new FirstEntries([]);
+  return new FirstEntries((await onWorker({ firsts: { file, conversations } }, log)) as [number, string][]);
 }

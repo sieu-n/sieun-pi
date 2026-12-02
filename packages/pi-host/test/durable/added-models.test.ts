@@ -64,7 +64,7 @@ test("a thread set with jobs moves its root and each job on the root's old model
       faux.setResponses(Array.from({ length: 12 }, () => ({ messages }: { messages: Message[] }) => {
         const first = messages.find(m => m.role === "user");
         const text = typeof first?.content === "string" ? first.content : (first?.content ?? []).map(c => (c.type === "text" ? c.text : "")).join("");
-        if (text === "spawn" && messages.at(-1)?.role === "user") return fauxAssistantMessage([fauxToolCall("subagent", { task: "check the canary", name: "canary" })], { stopReason: "toolUse" });
+        if (text === "spawn" && messages.at(-1) === first) return fauxAssistantMessage([fauxToolCall("subagent", { task: "check the canary", name: "canary" })], { stopReason: "toolUse" });
         return fauxAssistantMessage("ok");
       }));
       const models = createModels();

@@ -57,11 +57,20 @@ async function until(threads: DurableThreads, thread: string, id: number, done: 
   }
 }
 
-/** A faux answer that waits for `release`, so a run stays running until the test lets it end. */
+/** A faux answer that waits for `release` or the run's abort, so a run stays running until the test lets it end or aborts it. */
 function held(text: string): { step: FauxResponseStep; release: () => void } {
   let release!: () => void;
   const gate = new Promise<void>(resolve => (release = resolve));
-  return { step: async () => { await gate; return fauxAssistantMessage(text); }, release };
+  return {
+    step: async (_context, options) => {
+      await new Promise<void>(resolve => {
+        void gate.then(resolve);
+        options?.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return fauxAssistantMessage(text);
+    },
+    release,
+  };
 }
 
 test("a second tree read builds no node again, and a commit to one conversation rebuilds only that node", async () => {
