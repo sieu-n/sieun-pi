@@ -125,7 +125,7 @@ const railwayDeps = (token: string | undefined): Deps => ({
   env: token === undefined ? {} : { RAILWAY_API_TOKEN: token },
   exec: async (_file, _args, options) => options.env?.RAILWAY_API_TOKEN && options.env.HOME !== "/home/sieun"
     ? { code: 1, stdout: "", stderr: "Unauthorized. Please check that your RAILWAY_API_TOKEN is valid", ms: 0 }
-    : { code: 0, stdout: "Logged in as Sieun Park (owner-a@example.com)", stderr: "", ms: 0 },
+    : { code: 0, stdout: "Logged in as Alex Kim (owner-a@example.com)", stderr: "", ms: 0 },
 });
 
 test("railway_auth fails a broken RAILWAY_API_TOKEN that the OAuth login would hide", async () => {
@@ -135,7 +135,7 @@ test("railway_auth fails a broken RAILWAY_API_TOKEN that the OAuth login would h
 
 test("railway_auth calls whoami again after a connection error and names the network, never a new token, when both fail", async () => {
   const unreached = { code: 1, stdout: "", stderr: "Failed to fetch: error sending request for url (https://backboard.railway.com/graphql/v2) client error (Connect)", ms: 0 };
-  const answers = [unreached, { code: 0, stdout: "Logged in as Sieun Park (owner-a@example.com)", stderr: "", ms: 0 }];
+  const answers = [unreached, { code: 0, stdout: "Logged in as Alex Kim (owner-a@example.com)", stderr: "", ms: 0 }];
   assert.equal((await railwayAuth.run({ ...railwayDeps("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), exec: async () => answers.shift()! })).status, "pass");
   let calls = 0;
   const outcome = await railwayAuth.run({ ...railwayDeps("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), exec: async () => { calls++; return unreached; } });
@@ -172,7 +172,7 @@ test("railway_auth reads RAILWAY_API_TOKEN from agent.env when the env lacks it"
   const outcome = await railwayAuth.run({
     ...railwayDeps(undefined),
     readFile: async path => { read.push(path); return '# account token\nexport FOO=1\nRAILWAY_API_TOKEN="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"\n'; },
-    exec: async (_file, _args, options) => { tokens.push(options.env?.RAILWAY_API_TOKEN); return { code: 0, stdout: "Logged in as Sieun Park (owner-a@example.com)", stderr: "", ms: 0 }; },
+    exec: async (_file, _args, options) => { tokens.push(options.env?.RAILWAY_API_TOKEN); return { code: 0, stdout: "Logged in as Alex Kim (owner-a@example.com)", stderr: "", ms: 0 }; },
   });
   assert.equal(outcome.status, "pass", JSON.stringify(outcome));
   assert.deepEqual(read, ["/home/sieun/.config/sieun-pi/agent.env"]);

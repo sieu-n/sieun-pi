@@ -1013,7 +1013,7 @@ INCIDENT = (
     "await page.getByRole('button', {name: /^Send/}).last().click(); await sleep(2500);"
 )
 # The second send, "Hi Thomas" at 2026-10-10 07:19:18Z, nine minutes after c37 was recorded: the cell the "iwf ticket chase" child ran, verbatim
-# (session 01a1245e, child sub-5bbdac13, line 29). INCIDENT above is the first send, "Hello Ryan" at 05:25:31Z (session 01a12443, line 62).
+# (session 01a1245e, child sub-5bbdac13, line 29). INCIDENT above is the first send, "Hello Sam" at 05:25:31Z (session 01a12443, line 62).
 INCIDENT_2 = (
     "await page.getByRole('button',{name:/^Send/}).last().click(); await sleep(3000);\n"
     "return JSON.stringify(await page.evaluate(()=>({sent:document.body.innerText.includes('Message sent'), t:new Date().toISOString()})))"
