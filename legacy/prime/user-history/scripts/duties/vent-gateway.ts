@@ -1,8 +1,8 @@
 import { realpathSync } from "node:fs";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { adminQuery, convexBackend, CONVEX_ROWS, type ConvexTier, type EnvRead, readEnvRow } from "./convex-admin.ts";
@@ -26,7 +26,7 @@ import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty
  *   sits in a deployment other than Vent, read with the cutover's env-name listers (sessions/2026/10/18/1610-vent-cutover-all-callers/data)
  *   plus Convex env lists, the tier files at origin/main and the dev/sieun tip, and us-metal01's env files, containers and units, read from
  *   the names-only points its Komodo Procedure m01-env-names writes to prod ClickHouse, never over root ssh (c146); a read older than 26 h
- *   is a source error.
+ *   is a source error. The duty helpers' own code counts too, as `duty <file>` for each provider key name it quotes (DUTY_CODE_DIRS).
  * - no_prod_traffic_sites, shown with no target: of the through sites that run in prod (not CODE_ONLY_ROWS), how many prod Vent logged no
  *   successful vent.call for in the share script's last 7 days. It proves use, so it swings with demand (c67); the duty JSON lists no metric
  *   for it, so it never misses (10-22: it read 3 for Notion, Telegram and the Slack incoming webhook, which no customer had connected yet).
@@ -172,7 +172,39 @@ export const CLIPROXY_SERVER = (location: string, name: string) => /^CLIPROXY_(A
  */
 export function inScope(location: string): boolean {
   if (VENT_OWN.test(location) || CLIPROXY_OWN.test(location) || OTHER_PROJECT_PLACES.some(place => place.test(location))) return false;
-  return /^(convex |railway auto-sns-crawler\/|vercel auto-sns-|github (secrets|variables) (repo|env )|tier |box |container |unit )/.test(location);
+  return /^(convex |railway auto-sns-crawler\/|vercel auto-sns-|github (secrets|variables) (repo|env )|tier |box |container |unit |duty )/.test(location);
+}
+
+/**
+ * The duty helpers' own code, which reads keys out of auto-sns-agent's tier files with dotenvx: this folder and apps/chat/scripts/duties.
+ * On 12-02 dm-store-prod.ts and portal-docs-send.ts read the prod CLERK_SECRET_KEY from apps/vent/.env and called api.clerk.com around Vent,
+ * which no other source of this duty saw. This file is left out, because its key lists name keys as data and read none.
+ */
+const HERE = fileURLToPath(import.meta.url);
+const SIEUN_PI = join(dirname(HERE), "../../../../..");
+export const DUTY_CODE_DIRS = [dirname(HERE), join(SIEUN_PI, "apps/chat/scripts/duties")];
+const DUTY_CODE_FILE = /\.(ts|mts|mjs|js|py)$/;
+const QUOTED_SECRET = /["'`]([A-Z][A-Z0-9]*_[A-Z0-9_]*(?:KEY|TOKEN|SECRET))["'`]/g;
+
+/** `duty <file>` locations with every quoted KEY, TOKEN or SECRET name each duty code file names; the shared filter keeps the provider keys. */
+export function dutyKeyNames(files: Record<string, string>): Record<string, string[]> {
+  const locations: Record<string, string[]> = {};
+  for (const [path, text] of Object.entries(files)) {
+    const names = [...new Set([...text.matchAll(QUOTED_SECRET)].map(match => match[1]!))];
+    if (names.length) locations[`duty ${path}`] = names;
+  }
+  return locations;
+}
+
+export async function dutyCodeFiles(): Promise<Record<string, string>> {
+  const files: Record<string, string> = {};
+  for (const dir of DUTY_CODE_DIRS) {
+    for (const name of await readdir(dir)) {
+      if (!DUTY_CODE_FILE.test(name) || /\.test\./.test(name) || join(dir, name) === HERE) continue;
+      files[relative(SIEUN_PI, join(dir, name))] = await readFile(join(dir, name), "utf8");
+    }
+  }
+  return files;
 }
 
 export interface ShareSite { row: number; app: string; provider: string; runs_in: string; status: string; direct?: string[]; exception?: string | null }
@@ -605,6 +637,7 @@ async function keyListing(): Promise<KeyListing> {
       locations[`tier ${path}`] = [...new Set([...(locations[`tier ${path}`] ?? []), ...names])];
     }
   })().catch((error: unknown) => { unreadable[`tier files at ${ref}`] = errorText(error); }));
+  tasks.push(dutyCodeFiles().then(files => { Object.assign(locations, dutyKeyNames(files)); }, (error: unknown) => { unreadable["duty helper code"] = errorText(error); }));
   let classOf: ClassOf | undefined;
   tasks.push((async () => {
     const scan = await import(pathToFileURL(join(REPO, "scripts/ci/vent-key-scan.mjs")).href) as {

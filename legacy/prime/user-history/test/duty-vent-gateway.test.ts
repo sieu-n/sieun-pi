@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { boxLocations, convexEnvNames, metalLocations, inScope, providerKey, removedProviderRefs, STORE_NAMES, TEST_SENDS_SQL, TIP, UNMEASURED, VENT_SHARE, ventMetrics, webhookVerdicts, type ShareResult, type VentReads } from "../scripts/duties/vent-gateway.ts";
+import { boxLocations, convexEnvNames, DUTY_CODE_DIRS, dutyCodeFiles, dutyKeyNames, metalLocations, inScope, providerKey, removedProviderRefs, STORE_NAMES, TEST_SENDS_SQL, TIP, UNMEASURED, VENT_SHARE, ventMetrics, webhookVerdicts, type ShareResult, type VentReads } from "../scripts/duties/vent-gateway.ts";
 
 const site = (row: number, status: string, extra: object = {}) => ({ row, app: "convex", provider: "Stripe", runs_in: "Convex staging, prod", status, ...extra });
 const TABLES = 'INTEGRATIONS: dict[str, Integration] = {\n    "zernio": Integration(ZERNIO, "ZERNIO_API_KEY"),\n    "cliproxy-openai": Integration(OPENAI, "CLIPROXY_API_KEY"),\n}\n';
@@ -147,6 +147,22 @@ test("the box reader's stopped containers, host units and services.env tokens co
 });
 
 // Owner rule c181 (10-27): apps call B2 and PostHog directly, so their keys sit in app tiers and on the box and never count.
+test("a duty helper that quotes a provider key name counts, and its Vent caller keys, other projects' keys and this file do not (12-02)", async () => {
+  const locations = dutyKeyNames({
+    "legacy/prime/user-history/scripts/duties/dm-store-prod.ts": 'const secret = await dotenv("CLERK_SECRET_KEY", "apps/vent/.env");\nVENT_KEY: await search("E2E_PROD_READER_VENT_KEY"),\npk: "PUBLIC_CLERK_PUBLISHABLE_KEY"',
+    "legacy/prime/user-history/scripts/duties/slack-green-emails.ts": 'infraSecret("SLACK_GREEN_RESEND_API_KEY")',
+    "legacy/prime/user-history/scripts/duties/estate-reads.ts": '["get", "GRAFANA_READ_VENT_KEY", "-f", ".env"]',
+  });
+  const result = ventMetrics(reads({ keys: { locations, unreadable: {} } }), 1);
+  assert.equal(result.metrics.provider_keys_outside_vent, 1);
+  assert.match(result.flagged!.find(slice => slice.kind === "key_outside_vent")!.excerpt!, /^duty legacy\/prime\/user-history\/scripts\/duties\/dm-store-prod\.ts still holds CLERK_SECRET_KEY$/);
+  assert.equal(DUTY_CODE_DIRS.length, 2);
+  const files = await dutyCodeFiles();
+  assert.ok(Object.keys(files).some(path => path === "legacy/prime/user-history/scripts/duties/vent-share.py"));
+  assert.ok(!Object.keys(files).some(path => path.endsWith("vent-gateway.ts") || path.includes(".test.")));
+  assert.ok(Object.keys(files).some(path => path.startsWith("apps/chat/scripts/duties/")));
+});
+
 test("B2 and PostHog keys outside Vent do not count (c181)", () => {
   const keys = { locations: {
     "tier apps/crawler-v3/.env": ["B2_KEY_ID", "B2_APP_KEY", "RAW_ARCHIVE_URL", "BACKBLAZE_APPLICATION_KEY"],
