@@ -438,6 +438,146 @@ export function animations() {
 }
 
 /**
+ * Names who makes big arrays and tables in the ways `listMakers` does not see, for a page that still allocates large blocks while it
+ * sits: `Array(n)` and `new Array(n)` of 2,000 or more, Object.keys, values, entries and fromEntries of that many, a Set or Map made
+ * with or grown to 2,049 entries (where the engine gives its table 4,096 slots), and each spread or for-of over an array, Set or Map
+ * of 2,000 or more (the iterator's caller; a spread through a hooked iterator grows its array as a push does, so this hook names
+ * callers and its run's bytes are not the page's). `makers2` on a mark is the 14 busiest as [count, mean rows, "what < callers"].
+ */
+export function moreMakers() {
+  const made = new Map();
+  const note = (rows, name) => {
+    const frames = String(new Error().stack).split("\n").filter(line => line.includes("/assets/")).map(line => line.trim().replace(/^at /, "").replace(/https?:\/\/[^/]+\/assets\//g, "").replace(/[()]/g, ""));
+    const key = `${name} < ${frames.slice(0, 4).join(" < ")}`;
+    const sum = made.get(key) ?? made.set(key, [0, 0]).get(key);
+    sum[0]++;
+    sum[1] += rows;
+  };
+  const NativeArray = Array;
+  const sized = (args) => { if (args.length === 1 && typeof args[0] === "number" && args[0] >= 2000) note(args[0], "Array(n)"); };
+  window.Array = new Proxy(NativeArray, {
+    construct(target, args, newTarget) { sized(args); return Reflect.construct(target, args, newTarget); },
+    apply(target, self, args) { sized(args); return Reflect.apply(target, self, args); },
+  });
+  for (const name of ["keys", "values", "entries", "fromEntries"]) {
+    const native = Object[name];
+    Object[name] = function (...args) {
+      const out = native.apply(this, args);
+      const rows = name === "fromEntries" ? 0 : out.length;
+      if (rows >= 2000) note(rows, `Object.${name}`);
+      return out;
+    };
+  }
+  for (const [Kind, method, name] of [[Set, "add", "Set"], [Map, "set", "Map"]]) {
+    let proto = Kind.prototype;
+    while (!Object.hasOwn(proto, "size")) proto = Object.getPrototypeOf(proto);
+    const sizeOf = Object.getOwnPropertyDescriptor(proto, "size").get;
+    const native = proto[method];
+    proto[method] = function (...args) {
+      const before = sizeOf.call(this);
+      const out = native.apply(this, args);
+      if (before === 2048 && sizeOf.call(this) === 2049) note(2049, `${name} to 2,049`);
+      return out;
+    };
+    for (const how of ["values", "keys", "entries", Symbol.iterator]) {
+      const iterate = proto[how];
+      proto[how] = function (...args) {
+        const rows = sizeOf.call(this);
+        if (rows >= 2000) note(rows, `iterate a ${name}`);
+        return iterate.apply(this, args);
+      };
+    }
+  }
+  const iterate = NativeArray.prototype[Symbol.iterator];
+  NativeArray.prototype[Symbol.iterator] = function (...args) {
+    if (this.length >= 2000) note(this.length, "spread or for-of of an array");
+    return iterate.apply(this, args);
+  };
+  const counts = window.__wkCounts;
+  window.__wkCounts = () => ({
+    ...(counts?.() ?? {}),
+    makers2: JSON.stringify([...made].sort((a, b) => b[1][0] - a[1][0]).slice(0, 14).map(([key, [n, rows]]) => [n, Math.round(rows / n), key.slice(0, 300)])),
+  });
+}
+
+/**
+ * Says how much the page keeps on disk at each mark, for laying beside its live bytes: every IndexedDB database of the origin by
+ * store, and chat.pages by cache, as `kept_<name>` (records) and `keptK_<name>` (thousand characters: string lengths and 8 a
+ * number, by a walk that allocates nothing beyond the read itself), `keptK` for all of them, and `localK` for localStorage.
+ * The page restores the chat.pages caches timeline, replies, their patches, kept and the hello buckets into memory at a load
+ * (stores.svelte.ts `restore`), and reads chat.skills when it reads the skills ahead.
+ * With `window.__wkDropKeptAt = n` set by another hook, it deletes before its n-th mark, and at each mark after it on that page
+ * load, every record but the hello buckets (`hello-bucket` and `hello` of chat.pages, which are the lists every page holds), so the
+ * next load restores the lists and nothing else: `dropped` on a mark is the count of records deleted.
+ */
+export function keptSizes() {
+  const weigh = (value, depth = 0) => {
+    if (typeof value === "string") return value.length;
+    if (value === null || typeof value !== "object") return 8;
+    if (value instanceof Blob) return value.size;
+    if (depth > 14) return 0;
+    let sum = 2;
+    if (Array.isArray(value)) { for (let i = 0; i < value.length; i++) sum += weigh(value[i], depth + 1) + 1; return sum; }
+    for (const key in value) sum += key.length + 3 + weigh(value[key], depth + 1);
+    return sum;
+  };
+  const clean = (name) => String(name).replace(/[^a-z0-9]/gi, "_");
+  let last = {};
+  let marks = 0;
+  /** One database: its records by store (chat.pages by cache), deleted as they are counted when `drop`. */
+  const read = (name, out, drop) => new Promise((resolve) => {
+    const open = indexedDB.open(name);
+    open.onerror = () => resolve();
+    open.onsuccess = () => {
+      const db = open.result;
+      const stores = [...db.objectStoreNames];
+      if (!stores.length) { db.close(); return resolve(); }
+      try {
+        const tx = db.transaction(stores, drop ? "readwrite" : "readonly");
+        for (const storeName of stores) {
+          const cursor = tx.objectStore(storeName).openCursor();
+          cursor.onsuccess = () => {
+            const at = cursor.result;
+            if (!at) return;
+            const paged = name === "chat.pages" && at.value && typeof at.value === "object" && "cache" in at.value;
+            const label = clean(paged ? at.value.cache : `${name}_${storeName}`);
+            const size = weigh(paged ? at.value.value : at.value);
+            out[`kept_${label}`] = (out[`kept_${label}`] ?? 0) + 1;
+            out[`keptB_${label}`] = (out[`keptB_${label}`] ?? 0) + size;
+            out.keptB += size;
+            if (drop && !(paged && (at.value.cache === "hello-bucket" || at.value.cache === "hello"))) { at.delete(); out.dropped = (out.dropped ?? 0) + 1; }
+            at.continue();
+          };
+        }
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = tx.onabort = () => { db.close(); resolve(); };
+      } catch { db.close(); resolve(); }
+    };
+  });
+  window.__wkBeforeMark = async () => {
+    marks++;
+    const drop = Boolean(window.__wkDropKeptAt && marks >= window.__wkDropKeptAt && !sessionStorage.getItem("wk-kept-dropped-load"));
+    const out = { keptB: 0 };
+    const names = (await indexedDB.databases?.().catch(() => []) ?? []).map(one => one.name).filter(Boolean);
+    for (const name of names.length ? names : ["chat.pages", "chat.skills", "chat.usage", "chat.heldImages"]) await read(name, out, drop);
+    let local = 0;
+    for (let i = 0; i < localStorage.length; i++) local += (localStorage.getItem(localStorage.key(i)) ?? "").length;
+    const sent = { localK: Math.round(local / 1000) };
+    for (const [key, value] of Object.entries(out)) sent[key.startsWith("keptB") ? key.replace("keptB", "keptK") : key] = key.startsWith("keptB") ? Math.round(value / 1000) : value;
+    last = sent;
+  };
+  // The drop holds for one page load: the load after it must be free to keep what it reads.
+  addEventListener("pagehide", () => { if (window.__wkDropKeptAt && marks >= window.__wkDropKeptAt) sessionStorage.setItem("wk-kept-dropped-load", "1"); });
+  const counts = window.__wkCounts;
+  window.__wkCounts = () => ({ ...(counts?.() ?? {}), ...last });
+}
+
+/** Tells `keptSizes` to delete what the page keeps, but for the hello buckets, from the page's ninth mark on, so the reload after it restores the lists alone. */
+export function dropKept() {
+  window.__wkDropKeptAt = 9;
+}
+
+/**
  * A timeline of the big things a page takes in, for laying beside the shim's live bytes a second: each socket frame of 20,000
  * characters or more by its type, each IndexedDB read of that weight by its store and cache, and each answer of a request of that
  * size by its path. `causes` on a mark is what came since the mark before it, as [epoch ms, what, thousand characters].
@@ -545,4 +685,128 @@ export function arrayForms() {
   };
   const counts = window.__wkCounts;
   window.__wkCounts = () => ({ ...(counts?.() ?? {}), ...last });
+}
+
+/**
+ * Counts the runs of three makers of whole-list work, for an A/B of their cuts. Each is found by what it does and not by where it sits
+ * in a build, so one hook reads two builds alike:
+ *   mk_jobsByAgent, mk_jobsByAgentRows   Maps that took a group `[job]` under that job's own agent id (stores.svelte.ts jobsByAgent
+ *                                        makes one Map a run), and the jobs put into such groups
+ *   mk_awayThreads, mk_awayRows          for-of passes over a list of 1,000 or more rows by the code that tests hostState === "away"
+ *                                        (stores.svelte.ts awayThreads), and the rows passed
+ *   mk_jobsByAgentPasses                 for-of passes over such a list by the code that reads `.agent?.id` and pushes, a second count of
+ *                                        jobsByAgent that sees a run the Map count would miss
+ *   mk_apply, mk_applyRows               arrays of 1,000 or more rows made inside a method named apply (list-burst.ts Burst.apply), by
+ *                                        Array(n), map, filter, slice, concat, toSorted, with, toSpliced or Array.from
+ *   mk_swap, mk_swapRows                 the same inside a method named swap (indexed-list.svelte.ts IndexedList.swap)
+ *   mk_sites                             a JSON text of [count, mean rows, label, "frame < frame"] for the busiest sites counted, to check
+ * A pass is told from its caller's own text: before a mark the hook reads the chunk a caller sits in and looks at the 130 characters
+ * from the pass. A pass written as an indexed loop is not seen, so read the cut's diff before trusting a zero.
+ */
+export function threeMakers() {
+  const total = { mk_jobsByAgent: 0, mk_jobsByAgentRows: 0, mk_awayThreads: 0, mk_awayRows: 0, mk_jobsByAgentPasses: 0, mk_apply: 0, mk_applyRows: 0, mk_swap: 0, mk_swapRows: 0 };
+  const sites = new Map();
+  const frames = () => String(new Error().stack).split("\n").filter(line => line.includes("/assets/")).map(line => line.trim().replace(/^at /, "").replace(/https?:\/\/[^/]+\/assets\//g, "").replace(/[()]/g, ""));
+  const site = (label, rows, stack) => {
+    const key = `${label}\t${stack.slice(0, 3).join(" < ")}`;
+    const sum = sites.get(key) ?? sites.set(key, [0, 0]).get(key);
+    sum[0]++;
+    sum[1] += rows;
+  };
+  // jobsByAgent by its Map: a group of one job set under the job's own agent id.
+  const maps = new WeakSet();
+  const groups = new WeakSet();
+  let mapProto = Map.prototype;
+  while (!Object.hasOwn(mapProto, "size")) mapProto = Object.getPrototypeOf(mapProto);
+  const mapSet = mapProto.set;
+  mapProto.set = function (key, value) {
+    if (Array.isArray(value) && value.length === 1 && value[0] !== null && typeof value[0] === "object" && value[0].agent && value[0].agent.id === key) {
+      if (!maps.has(this)) {
+        maps.add(this);
+        total.mk_jobsByAgent++;
+        site("jobsByAgent", 0, frames());
+      }
+      groups.add(value);
+      total.mk_jobsByAgentRows++;
+    }
+    return mapSet.call(this, key, value);
+  };
+  const push = Array.prototype.push;
+  Array.prototype.push = function (...args) {
+    if (groups.has(this)) total.mk_jobsByAgentRows += args.length;
+    return push.apply(this, args);
+  };
+  // Whole-list arrays made inside a method named apply or swap.
+  const made = (rows) => {
+    if (!(rows >= 1000)) return;
+    const stack = frames();
+    const names = stack.slice(0, 2).map(frame => frame.split("@")[0]);
+    const label = names[0] === "swap" ? "swap" : names.includes("apply") ? "apply" : "";
+    if (!label) return;
+    total[`mk_${label}`]++;
+    total[`mk_${label}Rows`] += rows;
+    site(label, rows, stack);
+  };
+  for (const name of ["map", "filter", "slice", "concat", "toSorted", "with", "toSpliced"]) {
+    const native = Array.prototype[name];
+    if (!native) continue;
+    Array.prototype[name] = function (...args) {
+      const out = native.apply(this, args);
+      made(out.length);
+      return out;
+    };
+  }
+  const from = Array.from;
+  Array.from = function (...args) {
+    const out = from.apply(this, args);
+    made(out.length);
+    return out;
+  };
+  const NativeArray = Array;
+  const sized = (args) => { if (args.length === 1 && typeof args[0] === "number") made(args[0]); };
+  window.Array = new Proxy(NativeArray, {
+    construct(target, args, newTarget) { sized(args); return Reflect.construct(target, args, newTarget); },
+    apply(target, self, args) { sized(args); return Reflect.apply(target, self, args); },
+  });
+  // for-of passes over a big list, kept by caller until a mark tells which maker each caller is.
+  const passes = new Map();
+  const iterate = NativeArray.prototype[Symbol.iterator];
+  NativeArray.prototype[Symbol.iterator] = function (...args) {
+    if (this.length >= 1000) {
+      const stack = frames();
+      const sum = passes.get(stack[0]) ?? passes.set(stack[0], [0, 0, stack]).get(stack[0]);
+      sum[0]++;
+      sum[1] += this.length;
+    }
+    return iterate.apply(this, args);
+  };
+  const chunks = new Map();
+  const labels = new Map();
+  const before = window.__wkBeforeMark;
+  window.__wkBeforeMark = async (tag) => {
+    await before?.(tag);
+    for (const frame of passes.keys()) {
+      if (labels.has(frame) || !frame) continue;
+      const at = /([^@\s]+\.js):(\d+):(\d+)$/.exec(frame);
+      if (!at) { labels.set(frame, ""); continue; }
+      if (!chunks.has(at[1])) chunks.set(at[1], await fetch(`/assets/${at[1]}`).then(answer => answer.text()).catch(() => ""));
+      const line = chunks.get(at[1]).split("\n")[Number(at[2]) - 1] ?? "";
+      const text = line.slice(Math.max(0, Number(at[3]) - 20), Number(at[3]) + 110);
+      labels.set(frame, /hostState\s*===?\s*[`"']away/.test(text) ? "awayThreads" : /\.agent\?\.id[^]{0,80}\.push\(/.test(text) ? "jobsByAgentPasses" : "");
+    }
+    total.mk_awayThreads = total.mk_awayRows = total.mk_jobsByAgentPasses = 0;
+    for (const [frame, [n, rows, stack]] of passes) {
+      const label = labels.get(frame);
+      if (!label) continue;
+      total[`mk_${label}`] += n;
+      if (label === "awayThreads") total.mk_awayRows += rows;
+      sites.set(`${label}\t${stack.slice(0, 3).join(" < ")}`, [n, rows]);
+    }
+  };
+  const counts = window.__wkCounts;
+  window.__wkCounts = () => ({
+    ...(counts?.() ?? {}),
+    ...total,
+    mk_sites: JSON.stringify([...sites].sort((a, b) => b[1][0] - a[1][0]).slice(0, 10).map(([key, [n, rows]]) => [n, n ? Math.round(rows / n) : 0, ...key.split("\t").map(part => part.slice(0, 220))])),
+  });
 }
