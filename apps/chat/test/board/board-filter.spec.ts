@@ -67,7 +67,7 @@ test("Find and Filter cut a plan to the matching steps, keep the path above each
   await expect(page.locator('[data-step="p7"]')).toBeVisible();
 
   await plan.getByRole("button", { name: "Filter" }).click();
-  await expect(page.getByRole("menuitemcheckbox", { name: /Needs your go/ })).toBeDisabled();
+  await expect(page.getByRole("menuitemcheckbox", { name: "Needs your go 1" })).toBeEnabled();
   await page.getByRole("menuitemcheckbox", { name: "Blocked" }).click();
   await page.keyboard.press("Escape");
   await expect(plan.getByRole("button", { name: "Filter 1" })).toBeVisible();
