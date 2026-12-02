@@ -1,6 +1,10 @@
+import { existsSync } from "node:fs";
 import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type InsideProcess, leftoverSource, SHARED_TMP } from "./job-leftovers.ts";
+import { hostExecFile } from "./spawn-host.ts";
 import { removeTree } from "./walk-tree.ts";
 
 /**
@@ -12,13 +16,22 @@ import { removeTree } from "./walk-tree.ts";
  * Removing them took /tmp to 2.7 GB and swap to 9.8 GB.
  * An entry goes once nothing at or below it changed for the idle window (idleEvictionMinutes, the time after which an idle session stops), no
  * live socket lies in it, no session the daemon holds loaded or that waits on a board.wake names it in its transcript since the entry's birth,
- * and no process holds it (worker-footprint.py `--inside`). The sweep signals no process: a process whose files, cwd, arguments or environment
- * lie in an entry keeps it, because on 10-19 at 02:06Z a job's end SIGTERMed four release processes of other jobs that only named a shared
- * helper's folder. Old files of the tsx cache go the same way, since a missing one is only compiled again.
+ * no live pi-host thread names it (`piHostNamed`), and no process holds it (worker-footprint.py `--inside`). The sweep signals no process: a
+ * process whose files, cwd, arguments or environment lie in an entry keeps it, because on 10-19 at 02:06Z a job's end SIGTERMed four release
+ * processes of other jobs that only named a shared helper's folder. Old files of the tsx cache go the same way, since a missing one is only
+ * compiled again.
  */
 
 export interface TmpEntry { path: string; name: string; bornMs: number; changedMs: number; liveSocket: boolean }
 export interface Keeper { sessionFile: string }
+/** Why an idle entry stays: a live socket in it, a Prime session or a pi-host thread that names it, or a process that holds it. */
+export type KeptBy =
+  | { kind: "socket" }
+  | { kind: "prime"; session: string }
+  | { kind: "pi-host"; thread: string }
+  | { kind: "process"; pid: number; command: string };
+export interface Kept { path: string; by: KeptBy }
+export interface Removed { path: string; bornMs: number; changedMs: number; bytes: number }
 export interface TmpSweepSource {
   /** The top-level entries of `root` our user owns, except shared ones (SHARED_TMP) and symlinks, with their newest change at or below. */
   entries: () => Promise<readonly TmpEntry[]>;
@@ -26,8 +39,11 @@ export interface TmpSweepSource {
   keepers: () => Promise<readonly Keeper[]>;
   /** The entries of `root` a transcript names from `sinceMs` on (at least), as `namedIn` finds them. */
   namedSince: (file: string, sinceMs: number, root: string) => Promise<Set<string>>;
+  /** The names of these entries a live pi-host thread names since the entry's birth, each with that thread's id (`piHostNamed`). */
+  piHostNamed: (entries: readonly TmpEntry[], root: string) => Promise<ReadonlyMap<string, string>>;
   inside: (paths: readonly string[]) => Promise<readonly InsideProcess[]>;
-  remove: (paths: readonly string[]) => Promise<readonly string[]>;
+  /** Deletes these entries; returns the ones it deleted with the bytes each held. */
+  remove: (entries: readonly TmpEntry[]) => Promise<readonly Removed[]>;
   /** Deletes the files of the shared compile caches unchanged and unread since `beforeMs`; returns their bytes. */
   pruneCaches: (beforeMs: number) => Promise<number>;
   root: string;
@@ -35,7 +51,7 @@ export interface TmpSweepSource {
   now: () => number;
 }
 
-export interface TmpSweep { removed: readonly string[]; cacheBytes: number }
+export interface TmpSweep { removed: readonly Removed[]; kept: readonly Kept[]; cacheBytes: number }
 
 const CACHES = /^tsx-\d+$/;
 const TMP_NAME = "[A-Za-z0-9._+@-]+";
@@ -50,24 +66,38 @@ export function namedIn(text: string, root: string): Set<string> {
   return new Set([...text.matchAll(new RegExp(`${escaped(root)}/(${TMP_NAME})`, "g"))].map(match => match[1]!));
 }
 
-/** One sweep: returns what it deleted. With idle eviction off, nothing goes. */
+/** One sweep: returns what it deleted and why each idle entry it left stays. With idle eviction off, nothing goes. */
 export async function sweepTmp(source: TmpSweepSource): Promise<TmpSweep> {
   const idleMs = source.idleMs();
-  if (idleMs === null) return { removed: [], cacheBytes: 0 };
+  if (idleMs === null) return { removed: [], kept: [], cacheBytes: 0 };
   const cutoff = source.now() - idleMs;
   const cacheBytes = await source.pruneCaches(cutoff).catch(() => 0);
-  let stale = (await source.entries()).filter(entry => entry.changedMs < cutoff && !entry.liveSocket);
-  if (!stale.length) return { removed: [], cacheBytes };
+  const idle = (await source.entries()).filter(entry => entry.changedMs < cutoff);
+  const kept: Kept[] = idle.filter(entry => entry.liveSocket).map(entry => ({ path: entry.path, by: { kind: "socket" } }));
+  let stale = idle.filter(entry => !entry.liveSocket);
+  const keep = (by: (entry: TmpEntry) => KeptBy | undefined): void => {
+    stale = stale.filter(entry => {
+      const reason = by(entry);
+      if (reason) kept.push({ path: entry.path, by: reason });
+      return !reason;
+    });
+  };
+  if (!stale.length) return { removed: [], kept, cacheBytes };
   const since = Math.min(...stale.map(entry => entry.bornMs));
   for (const keeper of await source.keepers()) {
     if (!stale.length) break;
     const named = await source.namedSince(keeper.sessionFile, since, source.root).catch(() => new Set<string>());
-    stale = stale.filter(entry => !named.has(entry.name));
+    keep(entry => named.has(entry.name) ? { kind: "prime", session: basename(keeper.sessionFile, ".jsonl") } : undefined);
   }
-  if (!stale.length) return { removed: [], cacheBytes };
-  const held = new Set((await source.inside(stale.map(entry => entry.path))).map(entry => entry.dir));
-  const free = stale.map(entry => entry.path).filter(path => !held.has(path));
-  return { removed: free.length ? await source.remove(free) : [], cacheBytes };
+  if (stale.length) {
+    const threads = await source.piHostNamed(stale, source.root);
+    keep(entry => { const thread = threads.get(entry.name); return thread ? { kind: "pi-host", thread } : undefined; });
+  }
+  if (!stale.length) return { removed: [], kept, cacheBytes };
+  const held = new Map<string, InsideProcess>();
+  for (const holder of await source.inside(stale.map(entry => entry.path))) if (!held.has(holder.dir)) held.set(holder.dir, holder);
+  keep(entry => { const holder = held.get(entry.path); return holder ? { kind: "process", pid: holder.pid, command: holder.command } : undefined; });
+  return { removed: stale.length ? await source.remove(stale) : [], kept, cacheBytes };
 }
 
 /** The bound unix socket paths of live sockets (Linux /proc/net/unix); null where it cannot be read, so every socket counts as live. */
@@ -204,32 +234,123 @@ export function keepersOf(rows: readonly { sessionId: string; sessionFile?: stri
   return rows.flatMap(row => row.sessionFile && ((row.activeSessionId !== undefined && row.lifecycle !== "archived") || waking.has(row.sessionId)) ? [{ sessionFile: row.sessionFile }] : []);
 }
 
-/** Runs `sweepTmp` every `everyMs` on /tmp, one sweep at a time, and logs what each one freed. Returns the stop. */
+/** pi-host's thread index on this box, which apps/chat's sw factory threads and their jobs write (packages/pi-host/src/durable/index-db.ts). */
+export const PI_HOST_INDEX = join(homedir(), ".prime", "agent", "pi-host", "durable", "index.sqlite");
+/**
+ * A pi-host thread keeps the entries it names while it wrote in the last day or waits on a wake. pi-host closes a thread's file after 10
+ * idle minutes and has no loaded row as the Prime daemon has, so the window is the brief of 12-02: agent factory's driver made the bare
+ * remote /tmp/api-portal-landing.git for a test fixture, left it idle over 15 minutes between runs, and the sweep deleted it at 09:40Z,
+ * 10:30Z and 11:10Z on 12-02 while thread 72ba1ed2 still used it.
+ */
+export const PI_HOST_LIVE_MS = 24 * 3_600_000;
+/**
+ * How long before an entry's birth a mention of it still counts: a tool call is stamped with its model turn, before the call makes the
+ * entry. Over 130,151 tool calls in pi-host's index in the two days to 12-02 the result came at most 5,468 s after the turn's stamp.
+ */
+export const PI_HOST_BIRTH_SLACK_MS = 2 * 3_600_000;
+
+/** The FTS5 phrase that finds `path` in pi-host's `entries` table (unicode61 splits on every character but letters and digits), or null. */
+export function ftsPhrase(path: string): string | null {
+  const words = path.match(/[A-Za-z0-9]+/g);
+  return words && words.length > 1 ? `"${words.join(" ")}"` : null;
+}
+
+/**
+ * The names of `entries` that a live pi-host thread (`PI_HOST_LIVE_MS`) names since the entry's birth, each with the first such thread's id.
+ * One FTS5 phrase query per entry finds the candidate rows, and `namedIn` on each row's text decides, so `/tmp/ab` never keeps `/tmp/ab.c`.
+ * Each query runs between two turns of the event loop, since node:sqlite blocks it: 20,758 such queries over the index took 17 s on 12-02.
+ */
+export async function piHostNamed(file: string, entries: readonly TmpEntry[], root: string, now: number): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  if (!entries.length || !existsSync(file)) return found;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const rows = db.prepare(`SELECT thread, text FROM entries WHERE entries MATCH ? AND at >= ?
+      AND thread IN (SELECT id FROM threads WHERE updated_at >= ? OR wake_active = 1 OR wake_at IS NOT NULL)`);
+    for (const entry of entries) {
+      const phrase = ftsPhrase(`${root}/${entry.name}`);
+      if (!phrase) continue;
+      for (const row of rows.iterate(phrase, entry.bornMs - PI_HOST_BIRTH_SLACK_MS, now - PI_HOST_LIVE_MS) as Iterable<{ thread: string; text: string }>) {
+        if (namedIn(row.text, root).has(entry.name)) { found.set(entry.name, row.thread); break; }
+      }
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  } finally { db.close(); }
+  return found;
+}
+
+/** The disk bytes of the tree at `path` from `du`, which runs outside the chat's thread pool as `removeTree` does; 0 when it fails. */
+function treeBytes(path: string): Promise<number> {
+  return new Promise(resolve => {
+    hostExecFile("du", ["-s", "-B1", "--", path], {}, (error, stdout) => resolve(error ? 0 : Number.parseInt(String(stdout), 10) || 0));
+  });
+}
+
+const ago = (ms: number): string => ms < 3_600_000 ? `${Math.round(ms / 60_000)} min` : ms < 48 * 3_600_000 ? `${(ms / 3_600_000).toFixed(1)} h` : `${Math.round(ms / 86_400_000)} d`;
+const size = (bytes: number): string => bytes < 1024 ** 2 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+
+/** What a kept entry's log line says keeps it. */
+export function keptWhy(by: KeptBy): string {
+  switch (by.kind) {
+    case "socket": return "a live socket lies in it";
+    case "prime": return `Prime session ${by.session} names it`;
+    case "pi-host": return `pi-host thread ${by.thread} names it`;
+    case "process": return `process ${by.pid} (${by.command.slice(0, 80)}) holds it`;
+  }
+}
+
+/** How often one kept entry's reason is logged again. */
+const KEPT_LOG_EVERY_MS = 24 * 3_600_000;
+
+/**
+ * The log lines of one sweep: a total, a line per deleted entry with its age, idle time and size, and a line per kept idle entry whose
+ * reason `logged` has not shown in a day. `logged` drops the entries no longer kept.
+ */
+export function sweepLines(swept: TmpSweep, now: number, logged: Map<string, number>): string[] {
+  const lines: string[] = [];
+  if (swept.removed.length || swept.cacheBytes) {
+    const bytes = swept.removed.reduce((sum, entry) => sum + entry.bytes, 0);
+    lines.push(`tmp sweep: deleted ${swept.removed.length} entries nobody held or named (${size(bytes)}), pruned ${(swept.cacheBytes / 1024 ** 2).toFixed(0)} MB of compile cache`);
+  }
+  for (const entry of swept.removed) lines.push(`tmp sweep: deleted ${entry.path}, born ${ago(now - entry.bornMs)} ago, unchanged ${ago(now - entry.changedMs)}, ${size(entry.bytes)}`);
+  const kept = new Set(swept.kept.map(entry => entry.path));
+  for (const path of logged.keys()) if (!kept.has(path)) logged.delete(path);
+  for (const entry of swept.kept) {
+    if (now - (logged.get(entry.path) ?? -Infinity) < KEPT_LOG_EVERY_MS) continue;
+    logged.set(entry.path, now);
+    lines.push(`tmp sweep: kept ${entry.path}, ${keptWhy(entry.by)}`);
+  }
+  return lines;
+}
+
+/** Runs `sweepTmp` every `everyMs` on /tmp, one sweep at a time, and logs what each one freed and kept. Returns the stop. */
 export function startTmpSweep(input: { rows: () => readonly { sessionId: string; sessionFile?: string; activeSessionId?: string; lifecycle?: string }[];
-  waking: () => Promise<ReadonlySet<string>>; idleMs: () => number | null; log: (line: string) => void; everyMs: number; root?: string }): () => void {
+  waking: () => Promise<ReadonlySet<string>>; idleMs: () => number | null; log: (line: string) => void; everyMs: number; root?: string; piHostIndex?: string }): () => void {
   const root = input.root ?? "/tmp";
   const source: TmpSweepSource = {
     root, idleMs: input.idleMs, now: () => Date.now(),
     entries: () => { const idleMs = input.idleMs(); return tmpEntries(root, Date.now() - (idleMs ?? 0)); },
     keepers: async () => keepersOf(input.rows(), await input.waking().catch(() => new Set<string>())),
     namedSince,
+    piHostNamed: (entries, under) => piHostNamed(input.piHostIndex ?? PI_HOST_INDEX, entries, under, Date.now()),
     inside: paths => leftoverSource.inside(paths),
-    remove: async paths => {
-      const removed: string[] = [];
-      for (const path of paths) if (await removeTree(path)) removed.push(path);
+    remove: async entries => {
+      const removed: Removed[] = [];
+      for (const entry of entries) {
+        const bytes = await treeBytes(entry.path);
+        if (await removeTree(entry.path)) removed.push({ path: entry.path, bornMs: entry.bornMs, changedMs: entry.changedMs, bytes });
+      }
       return removed;
     },
     pruneCaches: beforeMs => pruneCaches(root, beforeMs),
   };
+  const logged = new Map<string, number>();
   let running = false;
   const run = () => {
     if (running) return;
     running = true;
-    void sweepTmp(source).then(swept => {
-      if (!swept.removed.length && !swept.cacheBytes) return;
-      const shown = swept.removed.slice(0, 5).join(", ") + (swept.removed.length > 5 ? ` and ${swept.removed.length - 5} more` : "");
-      input.log(`tmp sweep: deleted ${swept.removed.length} entries nobody held or named${shown ? ` (${shown})` : ""}, pruned ${(swept.cacheBytes / 1024 ** 2).toFixed(0)} MB of compile cache`);
-    }).catch(error => input.log(`tmp sweep: ${error instanceof Error ? error.message : String(error)}`)).finally(() => { running = false; });
+    void sweepTmp(source).then(swept => { for (const line of sweepLines(swept, Date.now(), logged)) input.log(line); })
+      .catch(error => input.log(`tmp sweep: ${error instanceof Error ? error.message : String(error)}`)).finally(() => { running = false; });
   };
   const timer = setInterval(run, input.everyMs);
   timer.unref();

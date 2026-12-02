@@ -3,14 +3,16 @@
 // it and no process holds it, and keeps one with a live socket. It signals no process (10-19 02:06Z: a job's end SIGTERMed four release processes
 // of other jobs that only named a shared helper's folder).
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { getHeapStatistics } from "node:v8";
-import type { InsideProcess } from "../src/job-leftovers.ts";
-import { keepersOf, namedIn, namedSince, pruneCaches, sweepTmp, tmpEntries, type TmpEntry, type TmpSweepSource } from "../src/tmp-sweep.ts";
+import { ThreadIndex } from "../../../../packages/pi-host/src/durable/index-db.ts";
+import { type InsideProcess, leftoverSource } from "../src/job-leftovers.ts";
+import { keepersOf, namedIn, namedSince, piHostNamed, pruneCaches, sweepLines, sweepTmp, tmpEntries, type TmpEntry, type TmpSweepSource } from "../src/tmp-sweep.ts";
 
 const HOUR = 3_600_000;
 
@@ -25,27 +27,115 @@ test("a sweep deletes the stale entries no keeper names and no process holds, si
   const source: TmpSweepSource = {
     root: "/tmp", idleMs: () => 10 * 60_000, now: () => now,
     entries: async () => [entry("cs", 14 * HOUR), entry("fresh", 60_000), entry("sock", 3 * HOUR, { liveSocket: true }), entry("named", 5 * HOUR),
-      entry("p8iso-old", 6 * HOUR), entry("served", 4 * HOUR), entry("kernel-cwd", 4 * HOUR), entry("pm2-cwd", 4 * HOUR)],
-    keepers: async () => [{ sessionFile: "a.jsonl" }],
+      entry("p8iso-old", 6 * HOUR), entry("served", 4 * HOUR), entry("kernel-cwd", 4 * HOUR), entry("pm2-cwd", 4 * HOUR), entry("fixture.git", 2 * HOUR)],
+    keepers: async () => [{ sessionFile: "/s/a.jsonl" }],
     namedSince: async (file, since, root) => { read.push([file, since]); return namedIn('ran "python3 /tmp/named/x.py" and ls /tmp/cs-other /tmp/nope', root); },
+    piHostNamed: async entries => new Map(entries.some(entry => entry.name === "fixture.git") ? [["fixture.git", "72ba1ed2"]] : []),
     inside: async paths => {
       assert.deepEqual([...paths].sort(), ["/tmp/cs", "/tmp/kernel-cwd", "/tmp/p8iso-old", "/tmp/pm2-cwd", "/tmp/served"]);
       return [proc(11, "/tmp/p8iso-old"), proc(12, "/tmp/p8iso-old"), proc(13, "/tmp/served", { session: "01a14fbe-0000-7000-8000-000000000001" }),
         proc(14, "/tmp/kernel-cwd", { prime: true }), proc(15, "/tmp/pm2-cwd", { shared: true })];
     },
-    remove: async paths => { removed = paths; return paths; },
+    remove: async entries => { removed = entries.map(entry => entry.path); return entries.map(entry => ({ ...entry, bytes: 8192 })); },
     pruneCaches: async () => 4096,
   };
   const swept = await sweepTmp(source);
   assert.deepEqual([...removed].sort(), ["/tmp/cs"]);
   assert.equal(swept.cacheBytes, 4096);
-  assert.deepEqual(read, [["a.jsonl", now - 20 * HOUR]]);
+  assert.deepEqual(read, [["/s/a.jsonl", now - 20 * HOUR]]);
+  assert.deepEqual(Object.fromEntries(swept.kept.map(entry => [entry.path, entry.by])), {
+    "/tmp/sock": { kind: "socket" }, "/tmp/named": { kind: "prime", session: "a" }, "/tmp/fixture.git": { kind: "pi-host", thread: "72ba1ed2" },
+    "/tmp/p8iso-old": { kind: "process", pid: 11, command: "x" }, "/tmp/served": { kind: "process", pid: 13, command: "x" },
+    "/tmp/kernel-cwd": { kind: "process", pid: 14, command: "x" }, "/tmp/pm2-cwd": { kind: "process", pid: 15, command: "x" },
+  });
 
   read = [];
   removed = [];
   const off = await sweepTmp({ ...source, idleMs: () => null });
-  assert.deepEqual(off, { removed: [], cacheBytes: 0 });
+  assert.deepEqual(off, { removed: [], kept: [], cacheBytes: 0 });
   assert.deepEqual(read, []);
+});
+
+test("a sweep logs each deletion with its age and size, and each kept entry's reason once a day", () => {
+  const now = Date.parse("2026-12-02T12:00:00Z");
+  const logged = new Map<string, number>();
+  const swept = { cacheBytes: 0, removed: [{ path: "/tmp/old", bornMs: now - 3 * HOUR, changedMs: now - 20 * 60_000, bytes: 3 * 1024 ** 2 }],
+    kept: [{ path: "/tmp/fixture.git", by: { kind: "pi-host", thread: "72ba1ed2" } }, { path: "/tmp/run", by: { kind: "process", pid: 7, command: "node --test" } }] } as const;
+  assert.deepEqual(sweepLines(swept, now, logged), [
+    "tmp sweep: deleted 1 entries nobody held or named (3.0 MB), pruned 0 MB of compile cache",
+    "tmp sweep: deleted /tmp/old, born 3.0 h ago, unchanged 20 min, 3.0 MB",
+    "tmp sweep: kept /tmp/fixture.git, pi-host thread 72ba1ed2 names it",
+    "tmp sweep: kept /tmp/run, process 7 (node --test) holds it",
+  ]);
+  const quiet = { cacheBytes: 0, removed: [], kept: swept.kept };
+  assert.deepEqual(sweepLines(quiet, now + HOUR, logged), [], "a kept reason shows once a day");
+  assert.deepEqual(sweepLines(quiet, now + 25 * HOUR, logged).length, 2);
+  sweepLines({ cacheBytes: 0, removed: [], kept: [] }, now + 26 * HOUR, logged);
+  assert.equal(logged.size, 0, "an entry no longer kept leaves the log state");
+});
+
+// 12-02 us-metal02: agent factory's driver (pi-host thread 72ba1ed2) made the bare remote /tmp/api-portal-landing.git for a test fixture and
+// named it in its transcript, and the sweep deleted it at 09:40Z, 10:30Z and 11:10Z, since only Prime sessions counted as keepers.
+test("a live pi-host thread that names an entry since its birth keeps it, through pi-host's own index", { skip: process.platform !== "linux" }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "tmp-sweep-pi-"));
+  const file = `${root}-index.sqlite`;
+  t.after(() => { rmSync(root, { recursive: true, force: true }); for (const suffix of ["", "-wal", "-shm"]) rmSync(file + suffix, { force: true }); });
+  for (const name of ["api-portal-landing.git", "api-portal-landing", "old-thread", "reborn", "nobody"]) mkdirSync(join(root, name));
+  const now = Date.now();
+  const index = new ThreadIndex(file);
+  const thread = (id: string, updatedAt: number) => index.insertThread({ id, name: id, provider: "p", modelId: "m", thinkingLevel: "medium", cwd: "/", createdAt: updatedAt, updatedAt });
+  thread("live", now - HOUR);
+  thread("stale", now - 30 * HOUR);
+  index.addEntries("live", [
+    { thread: "live", conversation: 0, entryId: 1, kind: "pi.tool-result", author: "tool:bash", at: now - 5 * HOUR, text: `made ${root}/reborn` },
+    { thread: "live", conversation: 3, entryId: 2, kind: "pi.assistant", author: "m", at: now - HOUR,
+      text: `ipython {"code":"bash('git init --bare ${root}/api-portal-landing.git')"}` },
+  ], []);
+  index.addEntries("stale", [{ thread: "stale", conversation: 0, entryId: 1, kind: "pi.tool-result", author: "tool:bash", at: now - 60_000, text: `cd ${root}/old-thread` }], []);
+  index.close();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const source: TmpSweepSource = {
+    root, idleMs: () => 50, now: () => Date.now(),
+    entries: () => tmpEntries(root, Date.now() - 50),
+    keepers: async () => [], namedSince: async () => new Set(),
+    piHostNamed: (entries, under) => piHostNamed(file, entries, under, Date.now()),
+    inside: async () => [],
+    remove: async entries => { for (const entry of entries) rmSync(entry.path, { recursive: true }); return entries.map(entry => ({ ...entry, bytes: 0 })); },
+    pruneCaches: async () => 0,
+  };
+  const swept = await sweepTmp(source);
+  assert.deepEqual(swept.kept.map(entry => [entry.path.slice(root.length + 1), entry.by]), [["api-portal-landing.git", { kind: "pi-host", thread: "live" }]]);
+  assert.deepEqual(swept.removed.map(entry => entry.path.slice(root.length + 1)).sort(), ["api-portal-landing", "nobody", "old-thread", "reborn"],
+    "a name that only starts the same, a thread that wrote nothing in a day and a mention hours before the entry's birth keep nothing");
+  assert.equal(existsSync(join(root, "api-portal-landing.git")), true);
+});
+
+// worker-footprint.py `--inside` reads each process's cwd, open files, mapped files, arguments and environment from /proc, so a test run whose
+// cwd or TMPDIR lies in an entry keeps it while it runs.
+test("a running process whose cwd or TMPDIR lies in an entry keeps it, through the real footprint helper", { skip: process.platform !== "linux" }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "tmp-sweep-proc-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const name of ["cwd-held", "tmpdir-held", "idle"]) mkdirSync(join(root, name));
+  const children = [spawn("sleep", ["60"], { cwd: join(root, "cwd-held"), stdio: "ignore" }),
+    spawn("sleep", ["60"], { cwd: "/", env: { ...process.env, TMPDIR: join(root, "tmpdir-held") }, stdio: "ignore" })];
+  t.after(() => { for (const child of children) child.kill(); });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const source: TmpSweepSource = {
+    root, idleMs: () => 50, now: () => Date.now(),
+    entries: () => tmpEntries(root, Date.now() - 50),
+    keepers: async () => [], namedSince: async () => new Set(), piHostNamed: async () => new Map(),
+    inside: paths => leftoverSource.inside(paths),
+    remove: async entries => entries.map(entry => ({ ...entry, bytes: 0 })),
+    pruneCaches: async () => 0,
+  };
+  const swept = await sweepTmp(source);
+  assert.deepEqual(swept.removed.map(entry => entry.path), [join(root, "idle")]);
+  const by = new Map(swept.kept.map(entry => [entry.path.slice(root.length + 1), entry.by]));
+  assert.deepEqual([...by.keys()].sort(), ["cwd-held", "tmpdir-held"]);
+  const cwd = by.get("cwd-held"), env = by.get("tmpdir-held");
+  assert.ok(cwd?.kind === "process" && env?.kind === "process");
+  assert.equal(cwd.pid, children[0]!.pid);
+  assert.equal(env.pid, children[1]!.pid);
 });
 
 test("the keepers are the loaded sessions and the ones a board.wake waits on", () => {
