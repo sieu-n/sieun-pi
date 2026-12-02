@@ -32,6 +32,9 @@ const NODE_FILE = join(HERE, "kernel-node.py");
 // kernel-git.py puts git-child/git first on PATH on the owner's Mac, so a kernel's git grep skips binary files (11-08: a take-in git grep held
 // 41.94 GB there). It has its own flag for the same reason.
 const GIT_FILE = join(HERE, "kernel-git.py");
+// kernel-park.py lists a direct RLM child whose turn waits on pi-pool or a provider quota as running and waiting, also after the idle unload
+// stopped its worker (12-02: a wiki dream job read 14 such writers as completed and deleted them). It has its own flag for the same reason.
+const PARK_FILE = join(HERE, "kernel-park.py");
 
 export const PRELUDE_SOURCE = `
 import sys
@@ -89,6 +92,12 @@ if not getattr(sys, "global_rules_kernel_git", False):
         exec(compile(open(${JSON.stringify(GIT_FILE)}).read(), ${JSON.stringify(GIT_FILE)}, "exec"), {"__name__": "global_rules_kernel_git", "__file__": ${JSON.stringify(GIT_FILE)}})
     except Exception as error:
         print(f"global-rules: the kernel git wrapper did not load: {error}", file=sys.stderr)
+if not getattr(sys, "global_rules_kernel_park", False):
+    sys.global_rules_kernel_park = True
+    try:
+        exec(compile(open(${JSON.stringify(PARK_FILE)}).read(), ${JSON.stringify(PARK_FILE)}, "exec"), {"__name__": "global_rules_kernel_park", "__file__": ${JSON.stringify(PARK_FILE)}})
+    except Exception as error:
+        print(f"global-rules: the kernel park view did not load: {error}", file=sys.stderr)
 _convex_report = getattr(sys, "global_rules_convex_report", None)
 if _convex_report:
     _convex_report()
