@@ -369,6 +369,16 @@ const withStatus = <T extends { status: RunStatus }>(list: T[], item: T | undefi
  */
 const LIST_BUILD_GAP_MS = 100;
 
+/**
+ * How long after an event changed the lists the page puts the buckets it changed into IndexedDB (`Global.keepHeld`). Until 12-02 only a
+ * hello wrote them, so a load after a long quiet socket named the digests of its last hello and got every change since again: a box page
+ * that sat 25 min on live :5184 got a 3.24 MB hello at its reload, and a tailnet page 2.91 MB after the 01:12Z release on 12-02
+ * (~/work/d2-box-hellos/summary.md). Live changed 259 buckets in those 25 min, about 10 a minute, so a load now gets at most this long's
+ * changes, about 5 buckets. One keep digests the lists' changed buckets in 20 to 35 ms at 5,940 jobs and 8,368 conversations
+ * (us-metal02 at load 300, keep-bench.mts there), so it runs at most once in this time.
+ */
+const LIST_KEEP_GAP_MS = 30_000;
+
 const indexBy = <T extends { id: string }>(list: readonly T[]): Map<string, T> => new Map(list.map(item => [item.id, item]));
 /** The server's order of the job list (threads.ts `newestFirst`), which a hello's merged buckets keep. */
 const newestFirst = (a: AgentSummary, b: AgentSummary): number => b.updatedAt - a.updatedAt;
@@ -449,7 +459,9 @@ class Global {
   /** The last hello's lists with its thread times, and the ids an event named since, from which `heldNow` digests only what changed. */
   private sinceHello: { held: HelloHeld<AgentSummary, ConversationSummary>; touched: Set<string> } | undefined;
   /** The lists `heldNow` last made and the lists it made them from, so tries without a list change in between digest nothing again. */
-  private heldMemo: { jobs: readonly AgentSummary[]; conversations: readonly ConversationSummary[]; lists: HeldLists } | undefined;
+  private heldMemo: { jobs: readonly AgentSummary[]; conversations: readonly ConversationSummary[]; held: HelloHeld<AgentSummary, ConversationSummary> } | undefined;
+  /** The next `keepHeld`, set while an event changed the lists since the last one. */
+  private keepTimer: ReturnType<typeof setTimeout> | undefined;
 
   /**
    * A big hello and the items of its `list_part` messages so far, with the number still to come (server/app.ts `helloMessages`). The lists,
@@ -602,14 +614,36 @@ class Global {
    * the events keep current, in their timed form under the times the jobs give, as the server makes them (server/hello-lists.ts).
    */
   private heldNow(): HeldLists | undefined {
-    if (!this.ready) return this.lastHello;
+    return this.ready ? this.heldCurrent() : this.lastHello;
+  }
+
+  /** The lists the page holds now in their timed form, with their thread times (hello-keep.ts `heldNow`). */
+  private heldCurrent(): HelloHeld<AgentSummary, ConversationSummary> {
     this.settle();
     const memo = this.heldMemo;
-    if (memo?.jobs === this.jobs && memo.conversations === this.conversations) return memo.lists;
-    const { jobs, conversations } = heldNow(this.sinceHello?.held, this.sinceHello?.touched ?? new Set(), this.jobs, this.conversations);
-    const lists = { jobs, conversations };
-    this.heldMemo = { jobs: this.jobs, conversations: this.conversations, lists };
-    return lists;
+    if (memo?.jobs === this.jobs && memo.conversations === this.conversations) return memo.held;
+    const held = heldNow(this.sinceHello?.held, this.sinceHello?.touched ?? new Set(), this.jobs, this.conversations);
+    this.heldMemo = { jobs: this.jobs, conversations: this.conversations, held };
+    return held;
+  }
+
+  private keepSoon(): void {
+    if (this.keepTimer === undefined) this.keepTimer = setTimeout(() => this.keepHeld(), LIST_KEEP_GAP_MS);
+  }
+
+  /**
+   * Puts the buckets the events changed since the last hello or keep into IndexedDB, so the next page load names the lists as they are
+   * now. The lists it keeps become the base the next socket open digests from, and the lists IndexedDB holds for the next hello.
+   */
+  private keepHeld(): void {
+    this.keepTimer = undefined;
+    const stored = this.lastHello;
+    if (!this.ready || this.restDue || !stored || !this.sinceHello?.touched.size) return;
+    const held = this.heldCurrent();
+    keepBuckets("jobs", held.jobs, bucketsDiffering(stored.jobs, held.jobs, []));
+    keepBuckets("conversations", held.conversations, bucketsDiffering(stored.conversations, held.conversations, []));
+    this.lastHello = held;
+    this.sinceHello = { held, touched: new Set() };
   }
 
   start(): void {
@@ -763,6 +797,7 @@ class Global {
         default:
           break;
       }
+      if (this.sinceHello?.touched.size) this.keepSoon();
     });
     live.start();
   }
