@@ -405,7 +405,23 @@ export interface KeySplit { keys: number; none: number; ms?: Pair; wait?: Pair; 
  * `load` (room "other" when its address showed no room), timed from the navigation's start, and `files`, the bytes of the page's own
  * /assets/ files it fetched (api-speed.ts `pageLoads`).
  */
-export interface OpenPaint { ms: number; room: RoomKind; drew: "kept" | "server"; hid?: number; load?: true; files?: number; after?: number }
+export interface OpenPaint { ms: number; room: RoomKind; drew: "kept" | "server"; hid?: number; load?: true; files?: number; marks?: LoadMarks; after?: number }
+
+/**
+ * A page load's marks in ms from the navigation's start (web/src/lib/input-delay.ts `LoadMarks`): the HTML's last byte, its own files' last
+ * byte, main.ts's start, the kept pages read and the mount.
+ */
+export interface LoadMarks { html: number; files: number; main: number; kept: number; mount: number }
+const MARKS = ["html", "files", "main", "kept", "mount"] as const;
+
+/** A load's `marks` rounded, undefined when the open has none, null when one is wrong. */
+function marksOf(raw: unknown): LoadMarks | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object") return null;
+  const marks = raw as Record<string, unknown>;
+  if (!MARKS.every(key => ms(marks[key]))) return null;
+  return Object.fromEntries(MARKS.map(key => [key, Math.round(marks[key] as number)])) as unknown as LoadMarks;
+}
 
 const ms = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const oneOf = <T extends string>(value: unknown, all: readonly T[]): value is T => all.includes(value as T);
@@ -461,11 +477,12 @@ function opensOf(raw: unknown): OpenPaint[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: OpenPaint[] = [];
   for (const one of raw) {
-    const { ms: took, room, drew, hid, load, files, after } = (one ?? {}) as Record<string, unknown>;
+    const { ms: took, room, drew, hid, load, files, marks: rawMarks, after } = (one ?? {}) as Record<string, unknown>;
+    const marks = marksOf(rawMarks);
     if (!(ms(took) && oneOf(room, ["channel", "dm", "thread", "other"] as const) && oneOf(drew, ["kept", "server"] as const) && (hid === undefined || ms(hid))
-      && (load === undefined ? files === undefined : load === true && ms(files)) && (after === undefined || (ms(after) && after >= took)))) return undefined;
+      && (load === undefined ? files === undefined && marks === undefined : load === true && ms(files) && marks !== null) && (after === undefined || (ms(after) && after >= took)))) return undefined;
     out.push({
-      ms: Math.round(took), room, drew, ...(hid ? { hid: Math.round(Math.min(hid, took)) } : {}), ...(load === true ? { load: true as const, files: Math.round(files as number) } : {}),
+      ms: Math.round(took), room, drew, ...(hid ? { hid: Math.round(Math.min(hid, took)) } : {}), ...(load === true ? { load: true as const, files: Math.round(files as number), ...(marks ? { marks } : {}) } : {}),
       ...(after === undefined ? {} : { after: Math.round(after) }),
     });
   }

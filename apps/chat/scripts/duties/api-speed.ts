@@ -40,7 +40,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { PageEventsReport } from "../../server/page-events.ts";
-import type { InputDelay, KeySplit, RequestTiming } from "../../server/request-log.ts";
+import type { InputDelay, KeySplit, OpenPaint, RequestTiming } from "../../server/request-log.ts";
 import { parseStarts, RESTART_WINDOW_MS, restartHits } from "../restart-walk-hits.ts";
 import type { Item } from "../../web/src/lib/api/types.ts";
 import { light } from "./light.ts";
@@ -206,10 +206,27 @@ export function openPaints(inputs: readonly InputDelay[]): { count: number; p90?
  * rather than taking all of them from the browser's cache. A box browser's load counts nowhere. On 12-02 no log held his first screens
  * (~/work/p486-first-screen/summary.md).
  */
-export function pageLoads(inputs: readonly InputDelay[]): { count: number; p90?: number; max?: number; fetched: number } {
+export function pageLoads(inputs: readonly InputDelay[]): { count: number; p90?: number; max?: number; fetched: number; split?: LoadSplit } {
   const loads = inputs.filter(input => input.via === "tailnet").flatMap(input => input.opens ?? []).filter(open => open.load);
   const waits = loads.map(open => Math.max(0, open.ms - (open.hid ?? 0))).sort((a, b) => a - b);
-  return { count: waits.length, ...(waits.length ? { p90: percentile(waits, 0.9), max: waits.at(-1)! } : {}), fetched: loads.filter(open => (open.files ?? 0) > 0).length };
+  const split = loadSplit(loads);
+  return { count: waits.length, ...(waits.length ? { p90: percentile(waits, 0.9), max: waits.at(-1)! } : {}), fetched: loads.filter(open => (open.files ?? 0) > 0).length, ...(split ? { split } : {}) };
+}
+
+/**
+ * The p50 of each part of his page loads that carry marks (request-log.ts `LoadMarks`): the HTML, his own files after it, the bundle's run,
+ * the kept pages read from IndexedDB, the mount, and the wait from the mount to the first frame, or to the rows for a room.
+ */
+export type LoadSplit = { loads: number; html: number; files: number; run: number; kept: number; mount: number; paint: number };
+
+function loadSplit(loads: readonly OpenPaint[]): LoadSplit | undefined {
+  const marked = loads.flatMap(open => (open.marks ? [{ ...open.marks, ms: open.ms }] : []));
+  if (!marked.length) return undefined;
+  const p50 = (part: (m: (typeof marked)[number]) => number) => percentile(marked.map(m => Math.max(0, part(m))).sort((a, b) => a - b), 0.5);
+  return {
+    loads: marked.length, html: p50(m => m.html), files: p50(m => m.files - m.html), run: p50(m => m.main - Math.max(m.files, m.html)),
+    kept: p50(m => m.kept - m.main), mount: p50(m => m.mount - m.kept), paint: p50(m => m.ms - m.mount),
+  };
 }
 
 /** A line some view waited on, or showed at once: a call that reached the server and was neither a read ahead nor a Not delivered line. */
@@ -671,7 +688,7 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
       ...Object.entries({ slowest: slowest[0], search, messages, replies, send }).flatMap(([key, speed]) => (speed ? [[key, `${speed.route}: ${speed.source}${key === "search" ? firstRowsNote : ""}`]] : [])),
       ["threadOpen", `the owner's devices, ${opens.count} opens from his click or key to their rows on screen, ${opens.kept} drawn from the page's kept copy and ${
         opens.server} after the server answered, by kind ${JSON.stringify(opens.rooms)}${opens.max === undefined ? "" : `, the worst ${opens.max} ms`}; thread_open_call_p90_ms is the larger call p90 of messages and replies`],
-      ["pageLoad", `the owner's devices, ${loads.count} page loads from the navigation's start to the rows of the room they showed, ${loads.fetched} of them fetched some of the page's own files rather than taking all from the browser's cache${loads.max === undefined ? "" : `, the worst ${loads.max} ms`}`],
+      ["pageLoad", `the owner's devices, ${loads.count} page loads from the navigation's start to the rows of the room they showed, ${loads.fetched} of them fetched some of the page's own files rather than taking all from the browser's cache${loads.max === undefined ? "" : `, the worst ${loads.max} ms`}${loads.split ? `; p50 ms of each part over ${loads.split.loads} loads with marks: html ${loads.split.html}, files ${loads.split.files}, bundle run ${loads.split.run}, kept pages ${loads.split.kept}, mount ${loads.split.mount}, to paint ${loads.split.paint}` : ""}`],
       ["typing", `the owner's devices, ${typing.keys} keys in ${typing.minutes} minutes of the composer, by timing form ${JSON.stringify(typing.forms)} and engine ${JSON.stringify(typing.engines)}${typing.max === undefined ? "" : `, the worst ${typing.max} ms`}; scroll frames over 50 ms a minute over his ${typing.scrollMinutes} minutes of scrolling${typing.split ? `; ${typing.split}` : ""}`],
     ]),
     network: net,

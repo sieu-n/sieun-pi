@@ -56,7 +56,25 @@ export type RoomKind = "channel" | "dm" | "thread" | "other";
  * page load `load` and the bytes of its own files it fetched. `after` is the ms of the MessageChannel task after the same frame when a
  * task the page set in that frame ran before it, the end every open had before 12-02.
  */
-export type OpenPaint = { ms: number; room: RoomKind; drew: "kept" | "server"; hid?: number; load?: true; files?: number; after?: number };
+export type OpenPaint = { ms: number; room: RoomKind; drew: "kept" | "server"; hid?: number; load?: true; files?: number; marks?: LoadMarks; after?: number };
+
+/**
+ * Where a page load's time went, each mark in ms from the navigation's start: the HTML's last byte (`html`), the last byte of the page's own
+ * /assets/ files (`files`), main.ts's first line after the bundle ran (`main`), the kept pages read from IndexedDB (`kept`) and the mount
+ * (`mount`). On 12-02 his Mac app's release reloads took 1.0 to 3.6 s and no line said which part (~/work/d2-page-load/summary.md).
+ */
+export type LoadMarks = { html: number; files: number; main: number; kept: number; mount: number };
+
+const markAt = (name: string): number => Math.round(performance.getEntriesByName(name, "mark")[0]?.startTime ?? 0);
+
+function loadMarks(): LoadMarks {
+  const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  const files = performance.getEntriesByType("resource").filter(entry => new URL(entry.name, location.href).pathname.startsWith("/assets/"));
+  return {
+    html: Math.round(nav?.responseEnd ?? 0), files: Math.round(Math.max(0, ...files.map(entry => (entry as PerformanceResourceTiming).responseEnd))),
+    main: markAt("main"), kept: markAt("main:kept"), mount: markAt("main:mount"),
+  };
+}
 
 /**
  * The body bytes the page fetched of its own /assets/ files so far, from Resource Timing: 0 when the browser's cache held every one. A file
@@ -466,7 +484,7 @@ function watchOpens(took: (open: OpenPaint) => void): void {
   addEventListener("blur", () => (acted = undefined));
 
   /** An open still waiting for its rows; a page load whose address shows no room or thread has no `view` and ends at its first frame. */
-  type Waiting = { view?: View; thread: boolean; at: number; sawLoading: boolean; hid: number; hiddenAt?: number; files?: number };
+  type Waiting = { view?: View; thread: boolean; at: number; sawLoading: boolean; hid: number; hiddenAt?: number; files?: number; marks?: LoadMarks };
   let waiting: Waiting | undefined;
   let shown = viewOf(location.hash);
 
@@ -479,7 +497,7 @@ function watchOpens(took: (open: OpenPaint) => void): void {
   let painted: (Waiting & { ms?: number }) | undefined;
   const ended = (done: Waiting, ms: number, after?: number) => took({
     ms, room: done.view ? kindOf(done.view, done.thread) : "other", drew: done.sawLoading ? "server" : "kept", ...(done.hid ? { hid: Math.min(ms, Math.round(done.hid)) } : {}),
-    ...(done.files === undefined ? {} : { load: true as const, files: done.files }), ...(after !== undefined && after > ms ? { after } : {}),
+    ...(done.files === undefined ? {} : { load: true as const, files: done.files, ...(done.marks ? { marks: done.marks } : {}) }), ...(after !== undefined && after > ms ? { after } : {}),
   });
   channel.port1.onmessage = () => {
     const done = painted;
@@ -515,7 +533,7 @@ function watchOpens(took: (open: OpenPaint) => void): void {
   // home, counts too, as room "other" at its first frame: his first line of 12-02 (page coj8ekxd) had no load, and its only reads at the
   // load were Later, his settings and reads ahead, so it showed no room.
   {
-    waiting = { ...(shown ? { view: shown } : {}), thread: false, at: 0, sawLoading: false, hid: 0, files: fetchedFiles(), ...(document.visibilityState === "hidden" ? { hiddenAt: 0 } : {}) };
+    waiting = { ...(shown ? { view: shown } : {}), thread: false, at: 0, sawLoading: false, hid: 0, files: fetchedFiles(), marks: loadMarks(), ...(document.visibilityState === "hidden" ? { hiddenAt: 0 } : {}) };
     looking = true;
     requestAnimationFrame(check);
   }

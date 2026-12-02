@@ -11,6 +11,8 @@ import { warmMarkdown } from "$lib/ui/markdown";
 import { openLinksOutside } from "$lib/shell/desktop";
 import { watchInputDelay } from "$lib/input-delay";
 
+// The page load's marks (input-delay.ts `LoadMarks`): the bundle has run, the kept pages are read, and the views are mounted.
+performance.mark("main");
 const target = document.getElementById("app");
 if (!target) throw new Error("index.html has no #app element");
 /** Waits for a later task, so the work after it starts a task of its own. */
@@ -23,6 +25,7 @@ const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 setTimeout(warmMarkdown, 0);
 // The kept pages come first, so the room and the thread of the address show from them in the first frame.
 await restorePages();
+performance.mark("main:kept");
 // The sidebar's Later read goes out before the views mount, so the refreshes behind the kept pages and panels wait in the lane behind it
 // (client.ts): on 11-21 a board refresh (42 KB) that started 44 ms ahead of it held it about 570 ms on a connection back in slow start
 // (~/work/p155-readahead/lane-summary.md).
@@ -32,6 +35,7 @@ watchNotices();
 holdImages(document.body);
 await nextTask();
 export default mount(App, { target });
+performance.mark("main:mount");
 openLinksOutside();
 storeFirstViewAhead();
 watchInputDelay();
