@@ -20,6 +20,7 @@ import { ReadAhead, type Ahead } from "./read-ahead.ts";
 import { bucketsDiffering, HELLO_BUCKET_CACHE, HeldList, heldNow, keepBuckets, keptLists, OLD_RECORD, type HelloHeld } from "./hello-keep.ts";
 import { Burst } from "./list-burst.ts";
 import { IndexedList } from "./indexed-list.svelte.ts";
+import { RowGroups } from "./row-groups.ts";
 import { timeOnto, withTime } from "./shared/row-times.ts";
 import { linksOnto } from "./shared/host-links.ts";
 import { mergeBuckets, untimed, type Timed } from "./shared/hello-buckets.ts";
@@ -402,8 +403,10 @@ class Global {
   private readonly awayJobs: AwayJobs<AgentSummary> = new AwayJobs(() => this.jobList.rows, () => (this.awayMoved = ++this.awaySeen));
   private awayMoved = $state(0);
   private awaySeen = 0;
+  /** Each agent's jobs in the jobs list's order, which the list's changes keep by their rows (row-groups.ts). */
+  private readonly jobGroups = new RowGroups<AgentSummary>((job) => job.agent?.id, "first");
   /** The jobs and the conversations with their rows by id, which take an event's change by its ids (indexed-list.svelte.ts). */
-  private readonly jobList = new IndexedList<AgentSummary>(this.awayJobs);
+  private readonly jobList = new IndexedList<AgentSummary>(this.jobGroups, this.awayJobs);
   private readonly conversationList = new IndexedList<ConversationSummary>();
   readonly agentsById = $derived(indexBy(this.agents));
   get jobs(): AgentSummary[] {
@@ -446,17 +449,10 @@ class Global {
     void this.awayMoved;
     return this.awayJobs.get(thread) ?? this.awayAgents.get(thread);
   }
-  readonly jobsByAgent = $derived.by(() => {
-    const out = new Map<string, AgentSummary[]>();
-    for (const job of this.jobs) {
-      const agent = job.agent?.id;
-      if (!agent) continue;
-      const list = out.get(agent);
-      if (list) list.push(job);
-      else out.set(agent, [job]);
-    }
-    return out;
-  });
+  /** The jobs of one agent. It reads `jobs`, so what reads it runs again when the list changes; an agent whose jobs did not change keeps its array. */
+  jobsOf(agent: string): readonly AgentSummary[] {
+    return this.jobGroups.get(agent, this.jobs);
+  }
   forYouCount = $state(0);
   ready = $state(false);
   private started = false;
@@ -888,7 +884,7 @@ export const jobs = {
   /** The jobs of one registered agent, nested ones included. */
   of(agent: AgentId): readonly AgentSummary[] {
     global.start();
-    return global.now.jobsByAgent.get(agent) ?? [];
+    return global.now.jobsOf(agent);
   },
   /**
    * Whether the list holds every job the server lists: false before the hello and while a fresh page holds a hello's first cut (`restDue`),
