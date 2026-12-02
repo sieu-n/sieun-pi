@@ -24,7 +24,7 @@ test("a rows read that times out leaves prod_read_error_pct measured from the re
   const query = (async (body: { expr?: string }) => body.expr ? series : [{ schema: { fields: [{ name: "value" }] }, data: { values: [[]] } }]) as never;
   const data = await measure({
     query, authError: null, now: Date.parse("2026-11-02T10:00:00Z"),
-    keys: async () => ["instagram:account:a"], stagingKeys: async () => [], screen: async () => [],
+    live: async () => [{ org: "org_a", grp: "0123456789abcdef", targets: 1 }], keys: async () => ["instagram:account:a"], stagingWorkspaces: async () => [], screen: async () => [],
     rows: async () => { throw new Error("Grafana HTTP 400: canceling statement due to statement timeout"); },
     receipts: async () => { assert.ok(RECEIPTS_SQL.includes("watch_target_claims")); return "receipt\tok\t95\nreceipt\terror\t5\n"; },
     staging: async () => "",
@@ -47,7 +47,7 @@ test("prod_read_error_pct reports its window: lastEventAt is the end of the newe
   ].join("\n");
   const data = await measure({
     query, authError: null, now: hour("2026-11-04T05:30:00Z"),
-    keys: async () => [], stagingKeys: async () => [], screen: async () => [],
+    live: async () => [], keys: async () => [], stagingWorkspaces: async () => [], screen: async () => [],
     rows: async () => "", receipts: async () => receipts, staging: async () => "",
   });
   const out = report(data, metrics);

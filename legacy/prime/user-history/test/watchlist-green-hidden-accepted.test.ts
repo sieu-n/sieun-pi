@@ -16,7 +16,7 @@ function row(over: Partial<WatchRow>): WatchRow {
 
 function owner(rows: WatchRow[]) {
   const keys = rows.map(r => `${r.platform}:${r.kind === "posts" ? "account" : r.kind}:${r.target}`);
-  const out = report({ now: NOW, errors: [], keys, rows, streams: [], screen: [{ keys: 1, ms: 100, status: 200 }] } as never, metrics);
+  const out = report({ now: NOW, errors: [], workspaces: [{ org: "org_a", keys }], rows, streams: [], screen: [{ keys: 1, ms: 100, status: 200 }] } as never, metrics);
   const flag = (kind: string) => (out.flagged ?? []).find(f => f.kind === kind)?.excerpt ?? "";
   return { metrics: out.metrics, detail: out.metrics, hiddenLine: flag("owner_hidden"), risks: flag("watchlist_risks") };
 }
@@ -57,7 +57,7 @@ test("a wave of hidden owner watches is one Watchlist risk while each stays gree
   const { metrics, risks } = owner(rows);
   assert.equal(metrics.owner_green_pct, 100);
   assert.equal(metrics.watchlist_risks, 1);
-  assert.match(risks, /1 hidden wave \(101 owner watches read hidden/);
+  assert.match(risks, /1 hidden wave \(101 watches read hidden/);
 });
 
 test("d2 counts the accounts the Watchlist foot says need a look, and the t31 states among them stay green with no risk (11-20, 775 against 398)", () => {

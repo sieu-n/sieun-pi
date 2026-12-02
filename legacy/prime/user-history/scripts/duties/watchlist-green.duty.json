@@ -1,11 +1,11 @@
 {
   "name": "Watchlist green",
   "ownerWords": "your no.1 goal is to make this screen functional all green, including collabs. do whatever it takes, grind.\n\nanyhow, conclusion should be a stable pipeline capable of 100k pages/day or 10k pages/hour, use Convex efficiently (you know the proposal and implementation of the async jobs and sidecar api thing right cost shouldn't balloon), and most importantly staging and prod watchlist all green.",
-  "goal": "Every account in the owner's prod Watchlist (org_3IrtoOAEP0nk1aCQHGVME02Dy6E) shows green for posts and collabs: each watch has an unpaused prod monitor row that the Status column draws checked (its last read ok, and a collab row not idle past its own due time), and no chip reads Stopped. Staging's Watchlist rows are green too, finished prod reads rarely end in error, and no standing risk on wiki apps/crawler-v3/engage-reads-and-watchlist-risks fires: a Stopped chip on a live account, a Kafka stream near or off its size limit, an owner collab watch prod does not read, or an owner org group page read over 10 s on its first read or 3 s warm.",
+  "goal": "Every account in every prod Watchlist the crawl gate admits (each workspace in Convex org/customerWorkspaces:gateOrgs whose watch group wants crawler targets) shows green for posts and collabs: each watch has an unpaused prod monitor row that the Status column draws checked (its last read ok, and a collab row not idle past its own due time), and no chip reads Stopped. Staging's Watchlist rows are green too, finished prod reads rarely end in error, and no standing risk on wiki apps/crawler-v3/engage-reads-and-watchlist-risks fires: a Stopped chip on a live account, a Kafka stream near or off its size limit, an owner collab watch prod does not read, or a group page of the biggest workspace read over 10 s on its first read or 3 s warm.",
   "metrics": [
     {
       "key": "owner_green_pct",
-      "label": "Watchlist accounts the Status column draws checked",
+      "label": "Watchlist accounts the Status column draws checked, summed over every admitted workspace",
       "op": ">=",
       "target": 100,
       "unit": "%",
@@ -28,7 +28,7 @@
     },
     {
       "key": "watchlist_risks",
-      "label": "Watchlist risks firing: owner watches reading Stopped, Kafka streams near or off their size limit, owner collab watches prod does not read, and an owner org group page whose first read takes over 10 s or warm read over 3 s",
+      "label": "Watchlist risks firing: watches reading Stopped, Kafka streams near or off their size limit, collab watches prod does not read, and a group page of the biggest workspace whose first read takes over 10 s or warm read over 3 s",
       "op": "<=",
       "target": 0
     }

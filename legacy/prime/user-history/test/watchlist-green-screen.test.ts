@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { REPO } from "../scripts/duties/estate-reads.ts";
-import { type ScreenChunk, GROUP_CALLER, GROUP_FIRST_READ_LIMIT_S, GROUP_WARM_READ_LIMIT_S, PROD_GROUP_URL, SCREEN, SCREEN_SAMPLE, type WatchData, SUMMARY_URL, groupRead, readCrawlerKey, report, screenFailed, screenKeys, screenRead } from "../scripts/duties/watchlist-green.ts";
+import { type ScreenChunk, groupCaller, GROUP_FIRST_READ_LIMIT_S, GROUP_WARM_READ_LIMIT_S, PROD_GROUP_URL, SCREEN, SCREEN_SAMPLE, type WatchData, SUMMARY_URL, groupRead, readCrawlerKey, report, screenFailed, screenKeys, screenRead } from "../scripts/duties/watchlist-green.ts";
 
 const metrics = [
   { key: "owner_green_pct", target: 100, direction: "min" },
@@ -50,7 +50,7 @@ test("screenFailed keeps chunks that were not a 200 or ran past the budget", () 
 });
 
 function data(screen: ScreenChunk[]): WatchData {
-  return { now: 0, keys: ["instagram:account:a"], errors: [], streams: [], screen,
+  return { now: 0, workspaces: [{ org: "org_a", keys: ["instagram:account:a"] }], errors: [], streams: [], screen,
     rows: [{ platform: "instagram", kind: "posts", target: "a", paused: false, lastOutcome: "ok", lastRunAt: 0, lastStopReason: "", lastErrorCode: "",
       isPrivate: false, errStreak: 0, nextDueAt: 86_400_000, running: false, firstWalk: false, lastOkAt: 0, addedAt: 0, renamed: false }] };
 }
@@ -84,7 +84,7 @@ test("a first group read past 10 s or a warm one past 3 s adds one Watchlist ris
 test("a supply hold scores open rows not green as the Watchlist paints them Waiting, and the flag names its code and start (11-09)", () => {
   const base = data([{ keys: 25, status: 200, ms: 800 }]);
   const gone = { ...base.rows![0]!, target: "b", lastOutcome: "gone" };
-  const held = report({ ...base, keys: ["instagram:account:a", "instagram:account:b"], rows: [base.rows![0]!, gone],
+  const held = report({ ...base, workspaces: [{ org: "org_a", keys: ["instagram:account:a", "instagram:account:b"] }], rows: [base.rows![0]!, gone],
     hold: { pausedBy: ["supply_hold"], holds: [{ code: "proxy_unreachable", provider: "geonode", gateway: "us-08:12001", since: Date.UTC(2026, 10, 9, 8, 44, 58) }] } }, metrics);
   assert.equal(held.metrics.owner_green_pct, 50);
   const starved = { ...base.rows![0]!, lastOutcome: "starved", lastOkAt: -3 * 86_400_000, addedAt: -9 * 86_400_000 };
@@ -103,9 +103,9 @@ test("groupRead reads every page of the org in order as a member, following next
     const next = sent.after ? null : "instagram:posts:b";
     return new Response(JSON.stringify({ data: { rows: [{ key: "k" }], next } }), { status: 200 });
   }) as typeof fetch;
-  const pages = await groupRead(fetcher, "k", "d3fde08b431c5e52", AbortSignal.timeout(5_000));
+  const pages = await groupRead(fetcher, "k", "d3fde08b431c5e52", groupCaller("org_a"), AbortSignal.timeout(5_000));
   assert.deepEqual(pages.map(page => [page.keys, page.status]), [[1, 200], [1, 200]]);
-  assert.deepEqual(asked, [{ after: undefined, caller: GROUP_CALLER }, { after: "instagram:posts:b", caller: GROUP_CALLER }]);
+  assert.deepEqual(asked, [{ after: undefined, caller: "member:org_a:d2" }, { after: "instagram:posts:b", caller: "member:org_a:d2" }]);
 });
 
 test("readCrawlerKey decrypts the prod crawler key from the auto-sns-agent checkout by default", { skip: !existsSync(join(REPO, "apps/crawler-v3/.env.keys")) }, async () => {
