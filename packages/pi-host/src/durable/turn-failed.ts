@@ -11,7 +11,8 @@
  *    (`apps/chat/server/rooms.ts` `readFeedThread`) posts in the room in the thread of that post, and agent factory's work thread gets
  *    `failureNotice`.
  * 2. A job's agent's work thread gets `failureNotice`, so a job never reads as working while it is dead.
- * 3. A work thread, or a thread with no agent, sends `failureNotice` to agent factory's work thread. No thread tells itself, since that
+ * 3. A work thread, or a thread with no agent, sends `failureNotice` to the work thread of the platform agent, the one whose apps/chat
+ *    record holds the `platform` role (agent factory on 12-02); while no agent holds it, the thread logs that and tells no one. No thread tells itself, since that
  *    input would start a run on the same context and fail again, so agent factory's own work thread tells its DM comm thread, which tells
  *    the owner: on 11-23 its 11 failed compaction turns only logged "run failed with no one to tell".
  *
@@ -26,7 +27,7 @@ import type { Context } from "@earendil-works/chord/context";
 import type { ImageContent, Message, TextContent } from "@earendil-works/pi-ai";
 import { AssistantEntry, ROOT_CONVERSATION_ID, ToolResultEntry, type CommitChange, type Cursor, type EntryRecord, type Harness, type Storage, type SubmissionDraft, type SubmissionRecord } from "@earendil-works/pi-durable";
 import { DatabaseSync } from "node:sqlite";
-import { PLATFORM_AGENT, type AgentRef } from "./agent-profile.ts";
+import type { AgentRef, PlatformAgent } from "./agent-profile.ts";
 import { TOLD } from "./turn-end.ts";
 
 /**
@@ -39,9 +40,10 @@ export function roomLine(told: string | undefined, error: string): string {
   return `I couldn't read this post because of an error on my side${reason ? `: ${reason}` : "."}`;
 }
 
-/** The name `roomLine` gives the work thread that `failureTarget` picks. */
-export function toldName(ref: AgentRef | undefined): string {
-  return failureTarget(ref) === PLATFORM_AGENT.id ? PLATFORM_AGENT.name : failureTarget(ref);
+/** The name `roomLine` gives the work thread that `failureTarget` picks: the platform agent's name, else the agent id. */
+export function toldName(ref: AgentRef | undefined, platform: PlatformAgent | undefined): string | undefined {
+  const target = failureTarget(ref, platform);
+  return target !== undefined && target === platform?.id ? platform.name : target;
 }
 
 /**
@@ -116,9 +118,12 @@ export function rootFailed(changes: readonly CommitChange[]): boolean | undefine
   return failed;
 }
 
-/** Who hears of a failed run: an agent's work thread by agent id. */
-export function failureTarget(ref: AgentRef | undefined): string {
-  return ref?.role === "job" ? ref.agent : PLATFORM_AGENT.id;
+/**
+ * Who hears of a failed run, by agent id: a job's own agent, else the platform agent (`PlatformAgent`, from apps/chat's agent list), or
+ * undefined when that agent is not known, which the caller logs.
+ */
+export function failureTarget(ref: AgentRef | undefined, platform: PlatformAgent | undefined): string | undefined {
+  return ref?.role === "job" ? ref.agent : platform?.id;
 }
 
 /** The agent message a failed run sends: the thread, its role and the error, so the reader can open it. */

@@ -22,6 +22,7 @@ import { withCacheShape } from "../../src/durable/cache-shape.ts";
 import { followed, skillsUpdate, textUpdate, UPDATED_SECTIONS, updateSection } from "../../src/durable/section-updates.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-section-updates-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -151,6 +152,7 @@ const sectionsOf = (entries: readonly EntryRecord[]): Sections[] =>
 function threadsOn(f: ReturnType<typeof fixture>) {
   const requests: Message[][] = [];
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(f.root, "durable"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });

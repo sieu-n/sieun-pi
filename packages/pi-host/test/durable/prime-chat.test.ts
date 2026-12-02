@@ -47,6 +47,7 @@ import { EDIT_MESSAGE_DESCRIPTION, EDIT_MESSAGE_TOOL, SET_EMOJI_TOOL } from "../
 import { SEND_MESSAGE_TOOL } from "../../src/durable/send-message.ts";
 import { SET_ROOM_MEMBER_TOOL } from "../../src/durable/room-members.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const context = BACKGROUND_CONTEXT;
 const dir = mkdtempSync(join(tmpdir(), "pi-host-prime-chat-"));
@@ -233,7 +234,7 @@ test("after the cut-over, another sender's input gets no note in a thread with n
       system = messages.filter(message => message.role === "system");
       return fauxAssistantMessage("ok");
     });
-    if (ref) await harness.commit(tx => applyAgentRole(tx, ref), context);
+    if (ref) await harness.commit(tx => applyAgentRole(tx, ref, PLATFORM), context);
     await (await root.submit({ type: "input", content: "hi" }, context)).wait(context);
     await harness.close(context);
     return system;

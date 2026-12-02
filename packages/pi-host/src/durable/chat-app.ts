@@ -7,6 +7,7 @@
 import type { CheckInSetting, CheckInSettings } from "../../../../legacy/prime/user-history/src/checkin-settings.ts";
 import type { ChatAgent, ChatBoard, OwnerTodo } from "../../../../legacy/prime/user-history/src/shared/types.ts";
 import type { ForMeItem, ForMeList, ForMeStatus, SearchResult } from "../../../../apps/chat/web/src/lib/api/types.ts";
+import { platformAgentOf, type PlatformAgent } from "./agent-profile.ts";
 import type { LaterChange } from "./later.ts";
 import type { PostImages } from "./post-images.ts";
 
@@ -92,6 +93,11 @@ export class ChatApp {
       if (typeof found?.thread === "string" && found.thread) return found.thread;
     }
     return undefined;
+  }
+
+  /** The agent whose record holds the platform role, from apps/chat's agent list (`GET /api/agents`); throws the line that says why not. */
+  async platformAgent(signal?: AbortSignal): Promise<PlatformAgent> {
+    return platformAgentOf(await this.call<unknown>("GET", "/api/agents", undefined, signal));
   }
 
   /**

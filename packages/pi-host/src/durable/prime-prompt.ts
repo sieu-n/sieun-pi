@@ -38,7 +38,7 @@ import { hostRules } from "./scoped-rules.ts";
 import { rulesFor } from "./global-rules.ts";
 import { COMM_BRIEF } from "./room-post.ts";
 import { WORK_BRIEF } from "./work-brief.ts";
-import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, harnessSessionOf, threadAgent, workInstructions, type AgentRef } from "./agent-profile.ts";
+import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, harnessSessionOf, threadAgent, type AgentRef } from "./agent-profile.ts";
 import { BRIEF_SECTION, coldAt, TASK_CORRECTIONS_SECTION, THREAD_SECTION } from "./cache-shape.ts";
 import { skillsListText } from "./skill-lists.ts";
 import { withFolderFiles, type ContextFile } from "./context-files.ts";
@@ -399,9 +399,12 @@ export function cutBase(text: string, cuts: readonly BaseCut[], at: { tools: rea
   }, text);
 }
 
-/** A work root's texts whose cited ids its corrections block leaves out beside the work brief's: the agent's brief and the role text. */
-export function workCites(ref: AgentRef): string[] {
-  return [briefFile(ref)?.content ?? "", workInstructions(ref)];
+/**
+ * A work root's texts whose cited ids its corrections block leaves out beside the work brief's: the agent's brief and the role text, as the
+ * root's agent holds it (`applyAgentRole`), since that text names the platform agent that only apps/chat knows.
+ */
+export function workCites(ref: AgentRef, roleText: string | undefined): string[] {
+  return [briefFile(ref)?.content ?? "", roleText ?? ""];
 }
 
 /** A comm root's context files: no CLAUDE.md, and the global rules file with only the rules a comm thread reads (`global-rules.ts`). */
@@ -681,6 +684,8 @@ export interface PromptAt {
   cwd: string;
   /** The thread's agent, from the `agent.ref` doc of its root conversation. */
   agent?: AgentRef;
+  /** The root conversation's role text (`instructions` of its agent, `roleFields`), whose cited ids a work root's corrections block leaves out. */
+  roleText?: string;
   /** The thread: its file for "Conversation log:", its name for a child's lines. */
   thread?: { id: string; file: string; name: string };
   /** The input a job's digest is ranked by. */
@@ -729,7 +734,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     // A context whose base prompt still names the thread keeps Prime's layout, so its sections stay the bytes the cache holds for it.
     ownLast: at.moves || !(typeof shown.preamble === "string" && shown[THREAD_SECTION] === undefined && (!at.thread || shown.preamble.includes(at.thread.file))),
     ...(comm ? { comm, brief: COMM_BRIEF } : {}),
-    ...(work && at.agent ? { work, brief: WORK_BRIEF, cites: workCites(at.agent) } : {}),
+    ...(work && at.agent ? { work, brief: WORK_BRIEF, cites: workCites(at.agent, at.roleText) } : {}),
     ...(rootJob ? { rootJob } : {}),
     // A context that shows Prime's progress paragraph keeps its base prompt whole until it moves, as it keeps its depth, so a warm cache holds.
     ...(typeof shown.preamble === "string" && shown.preamble.includes(PROGRESS_CUT.from) && !at.moves ? { keepBase: true } : {}),
@@ -800,6 +805,7 @@ export function primePrompt(options: PrimePromptOptions): Extension {
       cwd: input.agent.cwd ?? (input.env as { cwd?: string } | undefined)?.cwd ?? thread?.cwd ?? process.cwd(),
       ...(thread ? { thread: { id: thread.id, file: thread.file, name: thread.name() } } : {}),
       ...(agent ? { agent } : {}),
+      ...(input.agent.instructions ? { roleText: input.agent.instructions } : {}),
       ...(query ? { query } : {}),
       ...(task ? { task } : {}),
       ...place,
@@ -851,7 +857,7 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     // its brief still holds in full.
     // A work root's block also hides the ids its agent's brief and role text cite (`workCites`), as its first build did.
     const agent = root ? await threadAgent(input.read, context) : undefined;
-    const cites = agent?.role === "work" ? workCites(agent) : [];
+    const cites = agent?.role === "work" ? workCites(agent, input.agent.instructions) : [];
     const brief = typeof input.shown.guidance === "string" || cites.length ? briefCorrections([...typeof input.shown.guidance === "string" ? [input.shown.guidance] : CHAT_BRIEF, ...cites]) : BRIEF_CORRECTIONS;
     const chat = root ? ledgerPrompt(ledger, brief) ?? "" : "";
     // The root of an agent's job thread holds a job's block. One that began before it read as a job holds the chat's, and is compared with that.

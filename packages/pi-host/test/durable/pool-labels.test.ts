@@ -22,6 +22,7 @@ import type { AgentRef } from "../../src/durable/agent-profile.ts";
 import { PoolLabels, threadClass, type PoolLabelCalls } from "../../src/durable/pool-labels.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { fauxRespond, MODEL, PLAIN_INPUT } from "./crash-scenario.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const POOL_CLI = join(here, "..", "..", "..", "pi-pool", "bin", "pi-pool");
@@ -93,6 +94,7 @@ test("a comm thread runs in its work thread's pool tree, the work tree is high, 
   const turns = new TurnQueue({ bin });
   const labels = new PoolLabels(turns, line => process.stderr.write(`${line}\n`));
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(scratch, "durable"), defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: scratch, idleCloseMs: 0, primeRoots: null,
     models: id => {
       const models = createModels();

@@ -75,9 +75,12 @@ export const COMM_REMOVED_TOOLS = ["write", "edit", "bash", "subagent", "list_sa
 /** Whether a room is a group room, a channel (`ch_`) or a Solo room (`so_`), whose posts the owner and other agents share. */
 const isGroupRoom = (room: string): boolean => room.startsWith("ch_") || room.startsWith("so_");
 
-/** The root conversation's instructions for a comm thread: the DM text for a `dm_` room, the group text for a channel or a Solo room. */
-export function commInstructions(ref: { agent: string; room: string; work: string }): string {
-  return isGroupRoom(ref.room) ? groupCommInstructions(ref) : dmCommInstructions(ref);
+/**
+ * The root conversation's instructions for a comm thread: the DM text for a `dm_` room, the group text for a channel or a Solo room, with the
+ * platform agent's steps (`platformFeedbackStep`, `memoryStep`) by `platform`.
+ */
+export function commInstructions(ref: { agent: string; room: string; work: string }, platform: PlatformAgent): string {
+  return isGroupRoom(ref.room) ? groupCommInstructions(ref, platform) : dmCommInstructions(ref, platform);
 }
 
 /**
@@ -336,10 +339,27 @@ function slackPostStep(): string {
   ]) + "\nReal posts from our rooms, bad and then good:\n\n" + roomExamples();
 }
 
-/** The agent that owns sw factory itself, apps/chat and pi-host, which the other agents bring the owner's feedback on it. */
-export const PLATFORM_AGENT = { id: "ag_agent-factory", name: "agent factory" } as const;
-/** Agent factory's DM comm thread by the name apps/chat gives it (`agents.ts` `commCreate`), which another agent's DM comm thread sends to. */
-export const PLATFORM_DM_COMM = `${PLATFORM_AGENT.name} · DM`;
+/**
+ * The agent that owns sw factory itself, apps/chat and pi-host, which the other agents bring the owner's feedback on it: the one whose
+ * apps/chat record holds the `platform` role (GET /api/agents `roles`, set with PUT /api/agents/:id/roles), by its id and its name.
+ */
+export interface PlatformAgent { id: string; name: string }
+/** The platform agent's DM comm thread by the name apps/chat gives it (`agents.ts` `commCreate`), which another agent's DM comm thread sends to. */
+export const platformDmComm = (platform: PlatformAgent): string => `${platform.name} · DM`;
+
+/**
+ * The platform agent among apps/chat's agent rows (GET /api/agents), or an error whose line says the rows hold none, several or no list.
+ * No id stands in for it (c281): a reader that gets the error logs it and goes without.
+ */
+export function platformAgentOf(rows: unknown): PlatformAgent {
+  if (!Array.isArray(rows)) throw new Error("GET /api/agents answered no agent list, so no platform agent is known");
+  const found = (rows as { id?: unknown; name?: unknown; roles?: unknown }[])
+    .filter(row => Array.isArray(row.roles) && row.roles.includes("platform") && isId(row.id) && isId(row.name));
+  if (found.length === 1) return { id: found[0]!.id as string, name: found[0]!.name as string };
+  throw new Error(found.length
+    ? `several agents hold the platform role in GET /api/agents: ${found.map(row => String(row.id)).join(", ")}`
+    : "no agent holds the platform role in GET /api/agents; the owner sets it with PUT /api/agents/:id/roles {\"roles\":[\"platform\"]}");
+}
 /**
  * Where the owner's feedback on how agents write or behave goes so that it reaches every agent: one agent's memory reaches only that agent.
  * On 11-20 agent factory saved p97 ("이런거 말할떄는 가장 흥미로운거 하나는 제대로 설명해야지^^") only to its own memory, and the owner asked under it
@@ -360,11 +380,11 @@ export const SHARED_STYLE_TEXT = "the sw-factory skill (skills/sw-factory/SKILL.
  *    any pi-host root by its exact name, and posts agent factory's answer in the DM when it comes back.
  * 3. Agent factory's own comm threads hand such feedback to the work thread and answer where it came from.
  */
-function platformFeedbackStep(ref: { agent: string; room: string }): string | undefined {
-  const name = PLATFORM_AGENT.name;
+function platformFeedbackStep(ref: { agent: string; room: string }, platform: PlatformAgent): string | undefined {
+  const name = platform.name;
   const what = "how agents write or behave, such as the shape, format, length or tone of a post, how a list or an explanation should look or the reactions, and how a post renders or the app works";
   const counts = "A correction of how you wrote a post counts too, also when he aims it at you only, because such a rule holds for every agent. ";
-  if (ref.agent === PLATFORM_AGENT.id) {
+  if (ref.agent === platform.id) {
     return `Feedback about sw factory itself is your agent's work: ${what}. It comes from the owner here, from another agent that tags you on a post he commented on, or from another agent's DM comm thread as an agent message. ` +
       "Hand it to your work thread as a task with his words and the id of the post he means, such as dm_vent/p12 or ch_1a2b3c4d/p12. " +
       `The work thread looks at that post and fixes the cause: in apps/chat when it is the rendering, and when it is how agents write or behave, in the shared text every agent loads, ${SHARED_STYLE_TEXT}, never only in one agent's memory. It checks the fix with a blind fresh session (c84) and reports. ` +
@@ -377,7 +397,7 @@ function platformFeedbackStep(ref: { agent: string; room: string }): string | un
       `${name} fixes it and answers in that thread. Follow his feedback in your own later posts too.`;
   }
   return `When the owner's post is about sw factory itself rather than your agent's work, such as ${what}, pass it to ${name}, the way a person pings the platform team in Slack. ${counts}` +
-    `Send \`await agent_message.send(text, receiver_role="sibling", receiver_name=${JSON.stringify(PLATFORM_DM_COMM)})\` with his point in a few words and the post he means as ${ref.room}/p<number>, such as ${ref.room}/p12. ` +
+    `Send \`await agent_message.send(text, receiver_role="sibling", receiver_name=${JSON.stringify(platformDmComm(platform))})\` with his point in a few words and the post he means as ${ref.room}/p<number>, such as ${ref.room}/p12. ` +
     `Put 👀 on his post and reply in one plain sentence with what you understood, with \`reply_to\` set to his post's [message id] (c224). When ${name}'s answer comes back as an agent message, edit that reply into the answer with \`edit_message("reply:${ref.room}/<his post's [message id]>", <the whole post>)\`, in one short post that says it is from ${name}, and take 👀 off his post. Follow his feedback in your own later posts too.`;
 }
 
@@ -390,14 +410,14 @@ function forMeStep(room: string): string {
  * The step that has a comm thread keep the owner's rules and facts in its agent's memory, since it is the thread that reads his words first
  * and the work thread and jobs see only what it hands on (c228).
  */
-function memoryStep(ref: { agent: string }): string {
+function memoryStep(ref: { agent: string }, platform: PlatformAgent): string {
   const agent = agentName(ref);
   const save = `When the owner gives a rule, a correction or a lasting fact for ${agent}'s work, such as a URL, a sign-in, a command or how something must work, save it to ${agent}'s memory in that turn with his words and the post's message id: find the entry that covers it with \`rlm.harness.search("<topic words>", "memory")\`, then \`rlm.harness.update_memory(id, title, content)\` it or \`rlm.harness.create_memory(title, content)\`. A standing ask, such as \"keep advising X\", \"always do Y\" or \"from now on Z\", is such a rule, so save it the same way; a one-off task or answer is not memory. An ask to review, watch or monitor an area also becomes a duty, so your hand-over asks the work thread to add or update the duty that reruns it each day (#dev-api-portal p25), on top of the two common duties every agent has: the check-in every 3 hours and the daily Area review (c249). When the same turn also records the rule with correction_add, call correction_add first and name the id it returns, such as c238, in the memory entry. `;
   const scope = "A rule about one project or product stays in memory, and a general rule, such as how agents write or behave in a room, also goes into the shared skills, as the refine-harness skill says (#sw-factory-build p110). ";
-  if (ref.agent === PLATFORM_AGENT.id) {
+  if (ref.agent === platform.id) {
     return save + scope + `Every other agent brings such general feedback to you, so putting it into ${SHARED_STYLE_TEXT} is your agent's job: save it to memory and hand it to your work thread as the step above says, in the same turn.`;
   }
-  return save + scope + `So for feedback on how agents write or behave, save it for your own posts and also bring it to ${PLATFORM_AGENT.name} as the step above says, since only ${PLATFORM_AGENT.name} puts it into the text every agent loads.`;
+  return save + scope + `So for feedback on how agents write or behave, save it for your own posts and also bring it to ${platform.name} as the step above says, since only ${platform.name} puts it into the text every agent loads.`;
 }
 
 /** How a comm thread and a work thread hand a screen on, for `shotLine`. */
@@ -429,7 +449,7 @@ function plusStep(lines: string[], step: string | undefined): string[] {
   return [...lines, `${last + 1}. ${step}`];
 }
 
-function dmCommInstructions(ref: { agent: string; room: string; work: string }): string {
+function dmCommInstructions(ref: { agent: string; room: string; work: string }, platform: PlatformAgent): string {
   const [eyes, react, status, hand, quiet, followUp] = workSteps(JSON.stringify(ref.work), ref.room);
   return plusStep(plusStep([
     `You are agent ${ref.agent}'s comm thread in room ${ref.room}. You talk with the owner. The work thread ${ref.work} does the agent's work.`,
@@ -446,10 +466,10 @@ function dmCommInstructions(ref: { agent: string; room: string; work: string }):
     `10. ${richPostStep()}`,
     `11. ${followUp}`,
     `12. ${shotLine(COMM_SHOT.what, COMM_SHOT.back)}`,
-  ], platformFeedbackStep(ref)), memoryStep(ref)).join("\n");
+  ], platformFeedbackStep(ref, platform)), memoryStep(ref, platform)).join("\n");
 }
 
-function groupCommInstructions(ref: { agent: string; room: string; work: string }): string {
+function groupCommInstructions(ref: { agent: string; room: string; work: string }, platform: PlatformAgent): string {
   const [eyes, react, status, hand, quiet, followUp] = workSteps(JSON.stringify(ref.work), ref.room);
   return plusStep(plusStep([
     `You are agent ${ref.agent}'s comm thread in room ${ref.room}, a group chat that the owner and other agents share. The work thread ${ref.work} does the agent's work.`,
@@ -471,7 +491,7 @@ function groupCommInstructions(ref: { agent: string; room: string; work: string 
     `14. ${richPostStep()}`,
     `15. ${followUp}`,
     `16. ${shotLine(COMM_SHOT.what, COMM_SHOT.back)}`,
-  ], platformFeedbackStep(ref)), memoryStep(ref)).join("\n");
+  ], platformFeedbackStep(ref, platform)), memoryStep(ref, platform)).join("\n");
 }
 
 /**
@@ -480,7 +500,7 @@ function groupCommInstructions(ref: { agent: string; room: string; work: string 
  * Since 12-02 (p467) each line holds one rule in sentences of at most 35 words. The owner's words behind the duty and page lines are in
  * skills/sw-factory/references/duties.md, and this text keeps each rule with its post id.
  */
-export function workInstructions(ref: { agent: string; comm?: string; dir?: string }): string {
+export function workInstructions(ref: { agent: string; comm?: string; dir?: string }, platform: PlatformAgent): string {
   return [
     `You are agent ${ref.agent}'s work thread. You do not talk with people, so you have no tell_owner tool.`,
     ref.comm
@@ -526,7 +546,7 @@ export function workInstructions(ref: { agent: string; comm?: string; dir?: stri
     "Its optional `helper` is a script you write that prints `lights`, a few `red`, `amber` or `green` numbers (the board skill's `references/plan-and-duties.md`). " +
       "Each run starts one job of yours with the text and the lights, and a red light is yours until it reads green or he holds it on a For you todo (c75).",
     "The owner's words behind these duties and pages are in `~/.prime/agent/skills/sw-factory/references/duties.md`.",
-    ...ref.agent === PLATFORM_AGENT.id ? [
+    ...ref.agent === platform.id ? [
       "Your comm threads and the other agents bring you the owner's feedback on how agents write or behave. " +
         `It is yours to put into ${SHARED_STYLE_TEXT}. One agent's memory reaches no other agent.`,
       "Add the rule there with his words and the post's id, push, send the pi-host sha for release, and check it with a blind fresh session as the sw-factory skill says (c84). " +
@@ -559,10 +579,20 @@ export const JOB_REMOVED_TOOLS = ["tell_owner", "correction_add", "poteto_mode",
  */
 export const WORK_REMOVED_TOOLS = ["tell_owner", "send_message", "save_message", "remind_me", "list_saved_messages", "poteto_mode"] as const;
 
-/** The tools filter, offered tools and instructions a ref's role gives the root conversation; a job gets the filter alone. */
-export function roleFields(ref: AgentRef | undefined): RoleFields {
-  if (ref?.role === "comm") return { tools: { remove: [...COMM_REMOVED_TOOLS] }, modelTools: { add: [STOP_WORK_TOOL] }, instructions: commInstructions(ref) };
-  if (ref?.role === "work") return { tools: { remove: [...WORK_REMOVED_TOOLS] }, instructions: workInstructions(ref) };
+/** Whether a ref's role text names the platform agent, so its caller must know that agent (`roleFields`): a comm or a work thread's. */
+export const needsPlatform = (ref: AgentRef | undefined): ref is AgentRef & { role: "comm" | "work" } => ref?.role === "comm" || ref?.role === "work";
+
+/**
+ * The tools filter, offered tools and instructions a ref's role gives the root conversation; a job gets the filter alone. A comm or work
+ * ref's text needs `platform` (`needsPlatform`), and throws without it.
+ */
+export function roleFields(ref: AgentRef | undefined, platform?: PlatformAgent): RoleFields {
+  const known = (): PlatformAgent => {
+    if (!platform) throw new Error(`the role text of ${ref?.agent}'s ${ref?.role} thread names the platform agent, and none was given`);
+    return platform;
+  };
+  if (ref?.role === "comm") return { tools: { remove: [...COMM_REMOVED_TOOLS] }, modelTools: { add: [STOP_WORK_TOOL] }, instructions: commInstructions(ref, known()) };
+  if (ref?.role === "work") return { tools: { remove: [...WORK_REMOVED_TOOLS] }, instructions: workInstructions(ref, known()) };
   if (ref?.role === "job") return { tools: { remove: [...JOB_REMOVED_TOOLS] } };
   return {};
 }
@@ -590,8 +620,8 @@ export const AgentRoleDoc = defineDoc<AppliedRole>({
  * kept all eight of `JOB_REMOVED_TOOLS` and the wake note that tells it to call tell_owner after its job prompt said not to message the
  * owner, and called none of the eight in 1,884 tool calls (d10, ~/work/d10-261202/duty-job-agent-factory.md).
  */
-export async function applyAgentRole(tx: Tx, ref: AgentRef | undefined): Promise<void> {
-  const want = roleFields(ref);
+export async function applyAgentRole(tx: Tx, ref: AgentRef | undefined, platform?: PlatformAgent): Promise<void> {
+  const want = roleFields(ref, platform);
   const state = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID) as AgentState;
   const applied = await tx.doc(AgentRoleDoc, ROOT_CONVERSATION_ID) as AppliedRole;
   for (const field of ROLE_FIELDS) {

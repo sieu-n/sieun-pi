@@ -16,7 +16,7 @@ import { AgentDoc, ROOT_CONVERSATION_ID, type AgentState, type EntryRecord } fro
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { PRIME_BASE_PROMPT } from "@sieun-pi/pi-family/preamble";
 import { WORK_BRIEF } from "../../src/durable/work-brief.ts";
-import { agentHarnessDir, AgentRoleDoc, briefFile, commInstructions, conversationHarnessDir, MODEL_POST, parseAgentRef, PLATFORM_AGENT, roleFields, ROOM_EXAMPLES, SHARED_STYLE_TEXT, WORK_REMOVED_TOOLS, workInstructions, type AppliedRole } from "../../src/durable/agent-profile.ts";
+import { agentHarnessDir, AgentRoleDoc, briefFile, commInstructions, conversationHarnessDir, MODEL_POST, parseAgentRef, platformAgentOf, roleFields, ROOM_EXAMPLES, SHARED_STYLE_TEXT, WORK_REMOVED_TOOLS, workInstructions, type AppliedRole } from "../../src/durable/agent-profile.ts";
 import { threadHarnessDir } from "../../src/durable/prime-harness.ts";
 import { commPostRefusal } from "../../src/durable/comm-guard.ts";
 import { relayWords } from "../../src/durable/relay-line.ts";
@@ -25,6 +25,7 @@ import { EDIT_MESSAGE_DESCRIPTION } from "../../src/durable/room-tools.ts";
 import { primeModules, primePromptParts, primeResources } from "../../src/durable/prime-prompt.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 /** The sw-factory skill's duties reference, which holds the owner's words behind the work role text's duty and page lines. */
 const DUTIES_REF = readFileSync(new URL("../../../../skills/sw-factory/references/duties.md", import.meta.url), "utf8");
@@ -71,6 +72,7 @@ function threadsOn(f: ReturnType<typeof fixture>, name: string) {
     return fauxAssistantMessage("ok");
   };
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, name, "durable"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
@@ -115,16 +117,36 @@ test("an agent.ref value reads as an agent only in its exact shape", () => {
   assert.equal(conversationHarnessDir({ id: "t", file }, 3, { agent: "a", dir: "/a/vent", role: "work" }), "/a/vent/harness");
 });
 
+test("the platform agent is the one apps/chat's agent list gives the platform role, and its name and id come from that row (c281)", () => {
+  const rows = [{ id: "ag_vent", name: "vent" }, { id: "ag_studio", name: "studio", roles: ["platform"] }, { id: "ag_agent-factory", name: "agent factory", roles: [] }];
+  const platform = platformAgentOf(rows);
+  assert.deepEqual(platform, { id: "ag_studio", name: "studio" });
+  const dm = commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w1" }, platform);
+  assert.match(dm, /receiver_name="studio · DM"/);
+  assert.match(dm, /bring it to studio as the step above says, since only studio puts it/);
+  assert.doesNotMatch(dm, /agent factory/, "no typed name stands in for the record's");
+  assert.match(commInstructions({ agent: "ag_vent", room: "ch_1a2b3c4d", work: "w1" }, platform), /tag @studio for it/);
+  assert.match(commInstructions({ agent: "ag_studio", room: "dm_studio", work: "w1" }, platform), /Feedback about sw factory itself is your agent's work/);
+  assert.doesNotMatch(commInstructions({ agent: "ag_agent-factory", room: "dm_agent-factory", work: "w1" }, platform), /Feedback about sw factory itself is your agent's work/);
+  assert.match(workInstructions({ agent: "ag_studio", comm: "c1" }, platform), /Your duty "Agents keep their duties"/);
+  assert.doesNotMatch(workInstructions({ agent: "ag_agent-factory", comm: "c1" }, platform), /Your duty "Agents keep their duties"/);
+  assert.throws(() => platformAgentOf(rows.slice(0, 1)), /no agent holds the platform role in GET \/api\/agents/);
+  assert.throws(() => platformAgentOf([...rows, { id: "ag_two", name: "two", roles: ["platform"] }]), /several agents hold the platform role in GET \/api\/agents: ag_studio, ag_two/);
+  assert.throws(() => platformAgentOf({ error: "down" }), /no agent list/);
+  assert.throws(() => roleFields({ agent: "ag_vent", dir: "/a/vent", role: "work" }), /names the platform agent, and none was given/);
+  assert.deepEqual(roleFields({ agent: "ag_vent", dir: "/a/vent", role: "job" }).instructions, undefined, "a job's ref needs no platform agent");
+});
+
 test("feedback on sw factory goes to agent factory: a tag in a group room, an agent message from a DM, and agent factory hands it to its work thread", () => {
-  const other = commInstructions({ agent: "ag_search-product-misc", room: "ch_1a2b3c4d", work: "w1" });
+  const other = commInstructions({ agent: "ag_search-product-misc", room: "ch_1a2b3c4d", work: "w1" }, PLATFORM);
   assert.match(other, /tag @agent factory for it/);
   assert.match(other, /ch_1a2b3c4d\/p12/);
-  const dm = commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w1" });
+  const dm = commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w1" }, PLATFORM);
   assert.doesNotMatch(dm, /@agent factory/, "a DM post names no one");
   assert.match(dm, /receiver_name="agent factory · DM"/, "a DM sends it to agent factory's DM comm thread");
   assert.match(dm, /dm_vent\/p12/);
   for (const room of ["ch_1a2b3c4d", "dm_agent-factory"]) {
-    const own = commInstructions({ agent: "ag_agent-factory", room, work: "w1" });
+    const own = commInstructions({ agent: "ag_agent-factory", room, work: "w1" }, PLATFORM);
     assert.match(own, /Hand it to your work thread as a task with his words and the id of the post he means/);
     assert.doesNotMatch(own, /tag @agent factory|pass it to agent factory/);
     assert.match(own, /back to that comm thread/);
@@ -133,24 +155,24 @@ test("feedback on sw factory goes to agent factory: a tag in a group room, an ag
 
 test("owner feedback on how agents write reaches every agent: others bring it to agent factory, which puts it into the shared skill and role text", () => {
   for (const ref of [{ agent: "ag_vent", room: "dm_vent", work: "w1" }, { agent: "ag_search-product-misc", room: "ch_1a2b3c4d", work: "w1" }]) {
-    const text = commInstructions(ref);
+    const text = commInstructions(ref, PLATFORM);
     assert.match(text, /A correction of how you wrote a post counts too, also when he aims it at you only/);
     assert.match(text, /save it for your own posts and also bring it to agent factory/);
     assert.match(text, /general rule, such as how agents write or behave in a room, also goes into the shared skills, as the refine-harness skill says \(#sw-factory-build p110\)/);
   }
   for (const room of ["ch_1a2b3c4d", "dm_agent-factory"]) {
-    const own = commInstructions({ agent: "ag_agent-factory", room, work: "w1" });
+    const own = commInstructions({ agent: "ag_agent-factory", room, work: "w1" }, PLATFORM);
     assert.ok(own.includes(SHARED_STYLE_TEXT));
     assert.match(own, /skills\/sw-factory\/SKILL\.md[\s\S]*never only in one agent's memory[\s\S]*blind fresh session \(c84\)/);
     assert.match(own, /is your agent's job: save it to memory and hand it to your work thread/);
   }
-  assert.match(workInstructions({ agent: "ag_agent-factory", comm: "c-1" }), /yours to put into the sw-factory skill[\s\S]*agent-profile\.ts[\s\S]*blind fresh session[\s\S]*p110/);
-  assert.doesNotMatch(workInstructions({ agent: "ag_vent", comm: "c-1" }), /sw-factory skill/);
+  assert.match(workInstructions({ agent: "ag_agent-factory", comm: "c-1" }, PLATFORM), /yours to put into the sw-factory skill[\s\S]*agent-profile\.ts[\s\S]*blind fresh session[\s\S]*p110/);
+  assert.doesNotMatch(workInstructions({ agent: "ag_vent", comm: "c-1" }, PLATFORM), /sw-factory skill/);
 });
 
 test("a work thread keeps its agent's llm-wiki pages current with its code in the same task (owner, #sw-factory-build p223, c245)", () => {
   for (const agent of ["ag_vent", "ag_agent-factory"]) {
-    const text = workInstructions({ agent, comm: "c1" });
+    const text = workInstructions({ agent, comm: "c1" }, PLATFORM);
     assert.match(text, /Your agent owns its llm-wiki pages[\s\S]*update that page in the same task and stamp its last_verified[\s\S]*\(c245\)/);
     assert.match(text, /its agents\/ folder \(#sw-factory-build p223\)\./);
   }
@@ -160,7 +182,7 @@ test("a work thread keeps its agent's llm-wiki pages current with its code in th
 
 test("an owner ask to review or watch an area becomes a daily duty that reruns it, and every area keeps a live duty (owner, #dev-api-portal p25, p27)", () => {
   for (const agent of ["ag_vent", "ag_agent-factory"]) {
-    const text = workInstructions({ agent, comm: "c1" });
+    const text = workInstructions({ agent, comm: "c1" }, PLATFORM);
     assert.match(text, /Your agent owns its area through duties, so every area the owner gave it has at least one live duty that keeps it \(#dev-api-portal p25, p27\)\./);
     assert.match(text, /When he asks you to review, check, watch or monitor an area, add a duty in that turn that reruns his ask each day[\s\S]*no `schedule`, so it runs daily \(c66\)/);
     assert.ok(text.includes(`POST http://127.0.0.1:5184/api/agents/${agent}/duties`), "the duty route names the agent's own id");
@@ -173,32 +195,32 @@ test("an owner ask to review or watch an area becomes a daily duty that reruns i
   }
   assert.match(DUTIES_REF, /#dev-api-portal p25: "your duty is to keep watching and monitoring this\. think of duty as copy pasting this prompt every day\." and p27: "make sure all other agents are well behaved in terms of keeping their responsibilities"/);
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
-    assert.match(commInstructions({ agent: "ag_vent", room, work: "w1" }), /An ask to review, watch or monitor an area also becomes a duty, so your hand-over asks the work thread to add or update the duty that reruns it each day \(#dev-api-portal p25\), on top of the two common duties every agent has: the check-in every 3 hours and the daily Area review \(c249\)\./);
+    assert.match(commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM), /An ask to review, watch or monitor an area also becomes a duty, so your hand-over asks the work thread to add or update the duty that reruns it each day \(#dev-api-portal p25\), on top of the two common duties every agent has: the check-in every 3 hours and the daily Area review \(c249\)\./);
   }
 });
 
 test("every agent keeps two common duties, the 3-hourly check-in and the daily Area review, and agent factory checks all agents keep them (owner, #sw-factory-build p234, c249)", () => {
   for (const agent of ["ag_vent", "ag_agent-factory"]) {
-    const text = workInstructions({ agent, comm: "c1" });
+    const text = workInstructions({ agent, comm: "c1" }, PLATFORM);
     assert.match(text, /Every agent also has two common duties \(c249, #sw-factory-build p234\)\. Its check-in every 3 hours pushes the open steps and todos on its board to done\. Its daily "Area review" duty reviews the whole area as the person who owns it would/);
     assert.match(text, /updates its llm-wiki pages, agent files and memory so his frustrations do not repeat\. Keep both live, and when an Area review job runs, do that review in full\./);
   }
   assert.match(DUTIES_REF, /#sw-factory-build p234 \(msg mwwklmfk, c249\): "ALL THREADS SHOULD COMMONLY have 2 duties that - every 3 hour push completing tasks in the TODO board - every day checks their area of responsiblity/);
-  assert.match(workInstructions({ agent: "ag_agent-factory", comm: "c1" }), /Your duty "Agents keep their duties" checks that every agent keeps both common duties and a duty for each area the owner gave it \(c249, #sw-factory-build p234\)\. When it misses, fix the agent's duties and the sw-factory skill\./);
+  assert.match(workInstructions({ agent: "ag_agent-factory", comm: "c1" }, PLATFORM), /Your duty "Agents keep their duties" checks that every agent keeps both common duties and a duty for each area the owner gave it \(c249, #sw-factory-build p234\)\. When it misses, fix the agent's duties and the sw-factory skill\./);
   assert.ok(DUTIES_REF.includes("AND AT A META LEVEL, @agent factory your duty is to make sure all agents are working like this as intended"));
-  assert.doesNotMatch(workInstructions({ agent: "ag_vent", comm: "c1" }), /Agents keep their duties/);
+  assert.doesNotMatch(workInstructions({ agent: "ag_vent", comm: "c1" }, PLATFORM), /Agents keep their duties/);
 });
 
 test("a group comm thread, like a DM one, ends every turn with no text, since the room shows only its posts (p128 trace, 11-21)", () => {
-  const group = commInstructions({ agent: "ag_search-product-misc", room: "ch_4c388a00", work: "w1" });
+  const group = commInstructions({ agent: "ag_search-product-misc", room: "ch_4c388a00", work: "w1" }, PLATFORM);
   assert.match(group, /The room shows nothing else you write, so end every turn with no text, also after a post, a reaction or a hand-over, and never sum up what you did\./);
   assert.doesNotMatch(group, /state your final answer/, "the comm preamble no longer holds Prime's final answer line, so the role text names none");
-  assert.match(commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w1" }), /End a turn that posts nothing, such as one your reaction answers, with no text/);
+  assert.match(commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w1" }, PLATFORM), /End a turn that posts nothing, such as one your reaction answers, with no text/);
 });
 
 test("a work thread names a channel comm thread as its main one when its agent has no DM comm thread, and keeps no tell_owner (p128 trace, 11-21)", () => {
   const ref = { agent: "ag_search-product-misc", dir: "/a/search-product-misc", role: "work" as const, comm: "5d50e997" };
-  const fields = roleFields(ref);
+  const fields = roleFields(ref, PLATFORM);
   assert.deepEqual(fields.tools, { remove: [...WORK_REMOVED_TOOLS] });
   assert.match(fields.instructions ?? "", /no tell_owner tool/);
   assert.match(fields.instructions ?? "", /Send it no acknowledgment or progress note/);
@@ -207,12 +229,12 @@ test("a work thread names a channel comm thread as its main one when its agent h
 });
 
 test("a new agent's work thread holds the work role before its comm thread exists, so its first turn has no tell_owner (d3 recall, 11-22)", () => {
-  const fields = roleFields({ agent: "ag_vent", dir: "/a/vent", role: "work" });
+  const fields = roleFields({ agent: "ag_vent", dir: "/a/vent", role: "work" }, PLATFORM);
   assert.deepEqual(fields.tools, { remove: [...WORK_REMOVED_TOOLS] });
   // The five a work thread never calls go too, and set_room_member stays (d10, 12-02): no work role text names one of the five.
   assert.deepEqual([...WORK_REMOVED_TOOLS], ["tell_owner", "send_message", "save_message", "remind_me", "list_saved_messages", "poteto_mode"]);
   for (const ref of [{ agent: "ag_vent", dir: "/a/vent", role: "work" as const }, { agent: "ag_vent", dir: "/a/vent", role: "work" as const, comm: "c1" }]) {
-    assert.doesNotMatch(roleFields(ref).instructions ?? "", /send_message|save_message|remind_me|list_saved_messages|poteto_mode/);
+    assert.doesNotMatch(roleFields(ref, PLATFORM).instructions ?? "", /send_message|save_message|remind_me|list_saved_messages|poteto_mode/);
   }
   assert.match(fields.instructions ?? "", /You are agent ag_vent's work thread\. You do not talk with people, so you have no tell_owner tool[\s\S]*comm threads are not made yet, so answer an input that came from no comm thread in your last text/);
   assert.doesNotMatch(fields.instructions ?? "", /receiver_name="undefined"|main comm thread/);
@@ -220,13 +242,13 @@ test("a new agent's work thread holds the work role before its comm thread exist
 
 test("a list of options opens with the pick, explains it with an example and how it fits, and gives each other one line (owner, #sw-factory-build p97)", () => {
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
-    assert.match(commInstructions({ agent: "ag_vent", room, work: "w1" }), /When you list options, open with your pick and its reason, explain that one with how it works, a concrete example and how it would fit, and give each other option one line on what it would mean for him, as more bullets of the same list \(#sw-factory-build p97: "이런거 말할떄는 가장 흥미로운거 하나는 제대로 설명해야지\^\^"\)\./);
+    assert.match(commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM), /When you list options, open with your pick and its reason, explain that one with how it works, a concrete example and how it would fit, and give each other option one line on what it would mean for him, as more bullets of the same list \(#sw-factory-build p97: "이런거 말할떄는 가장 흥미로운거 하나는 제대로 설명해야지\^\^"\)\./);
   }
 });
 
 test("a room post answers first, breaks into lines and keeps the agent's process to itself (owner p57, p159 and c234)", () => {
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
-    const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    const text = commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM);
     assert.match(text, /Write each post like a coworker types in Slack: the answer first in a plain sentence/);
     // d4's 17:41 KST checklist run of 11-23 opened "All clear to ship." over a bullet that counted 7 uncommitted files and 8 untracked paths.
     // The example is no answer to a blind ask: with "three of the four are clear, but 15 files are uncommitted" in the text, all 5 checklist
@@ -268,25 +290,25 @@ test("a room post answers first, breaks into lines and keeps the agent's process
   }
   assert.doesNotMatch(EDIT_MESSAGE_DESCRIPTION, /checklist of what you will check|topic|at most 20/);
   assert.match(EDIT_MESSAGE_DESCRIPTION, /Use it to correct or complete a post[\s\S]*never a status of jobs or plans\. You can edit only your own posts/);
-  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /an edit only fills in results and the answer, never a status of your jobs or plans/);
-  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /Start a job that writes a page or report from other jobs' findings only after those jobs have reported/);
+  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }, PLATFORM), /an edit only fills in results and the answer, never a status of your jobs or plans/);
+  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }, PLATFORM), /Start a job that writes a page or report from other jobs' findings only after those jobs have reported/);
   // In the blind set of 12-01 the work thread wrote 3 of 5 edited answers to a four-part ask as label bullets with no answer line,
   // and two more edits opened "Done:" and "Pick:". The comm text held these rules and the work text did not.
-  const work = workInstructions({ agent: "ag_vent", comm: "c1" });
+  const work = workInstructions({ agent: "ag_vent", comm: "c1" }, PLATFORM);
   assert.match(work, /In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet\. The answer line reads like a Slack line, never a verdict before a colon, such as "Done:" or "Pick:", nor "Yes, it's \.\.\." with a side fact\. A bullet stops at two sentences, and a further fact goes in a nested `  - ` bullet or is left out\. No labels, such as a bullet that opens "Retries:" or a last line behind "Detail:"\.\n/);
   // The check of 12-01 on release-6bee71b: 2 of 3 edits still held a bullet of three or more sentences, and the work text did not say
   // where the third fact goes.
   // The work thread reads each of these rules in the words the comm thread reads.
   for (const words of ["ut the answer on its own line and each further point on its own line or `- ` bullet", "The answer line reads like a Slack line", "never a verdict before a colon", "A bullet stops at two sentences", "goes in a nested `  - ` bullet or is left out", "No labels, such as "]) {
     assert.ok(work.includes(words), words);
-    assert.ok(commInstructions({ agent: "ag_vent", room: "ch_1a2b3c4d", work: "w1" }).includes(words), words);
+    assert.ok(commInstructions({ agent: "ag_vent", room: "ch_1a2b3c4d", work: "w1" }, PLATFORM).includes(words), words);
   }
 });
 
 test("after its last edit the work thread takes 👀 off and marks the For item itself, and each comm text says so and waits for no report (p467, 12-01)", () => {
   // In the 14 days to 11-30 a work thread sent its comm thread 249 one-line reports after an edit of its own. They started 235 comm turns,
   // 47 of them cold, for $105.24, and the turn took 👀 off and marked the item (~/work/p467-prompt-slop/edit-report/REPORT.md).
-  const work = workInstructions({ agent: "ag_vent", comm: "c1" });
+  const work = workInstructions({ agent: "ag_vent", comm: "c1" }, PLATFORM);
   // The two calls come in a later request than the edit. In the 12-01 blind set the reply lint refused the first `edit_message` in 6 of 6
   // runs, and one low run sent the edit, `set_emoji` and `mark_message` in one request: 👀 was off and the item marked 6.3 s before the
   // answer was in (~/work/p467-prompt-slop/edit-report/blind/blind-results.md).
@@ -311,9 +333,9 @@ test("after its last edit the work thread takes 👀 off and marks the For item 
     "the thread so far with the edited answer, an earlier report and its page.",
     "It checks the fix with a blind fresh session (c84) and reports.",
   ];
-  for (const agent of ["ag_vent", PLATFORM_AGENT.id]) {
+  for (const agent of ["ag_vent", PLATFORM.id]) {
     for (const room of ["dm_vent", "ch_1a2b3c4d", "so_1a2b3c4d"]) {
-      const comm = commInstructions({ agent, room, work: "w1" });
+      const comm = commInstructions({ agent, room, work: "w1" }, PLATFORM);
       // The work thread's two calls name his post by the id the comm thread puts in the task.
       assert.ok(comm.includes(`edit_message("reply:${room}/<his post's [message id]>", <the whole post>)`), room);
       for (const said of [
@@ -360,7 +382,7 @@ test("the role text shows the four pairs whose rule no guard checks, and the sw-
   assert.match(at("Several questions in one post"), /#dev-api-portal p10[\s\S]*p52/, "p10 answered out of order, and he asked again in p52");
   assert.match(at("A list of options"), /#sw-factory-build p97/, "the options post written after his p97");
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
-    const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    const text = commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM);
     for (const pair of ROOM_EXAMPLES) {
       assert.ok(text.includes(`${pair.case}. Bad (${pair.bad.at}):\n${quoted(pair.bad.text)}\nGood (${pair.good.at}):\n${quoted(pair.good.text)}`), pair.case);
     }
@@ -391,7 +413,7 @@ test("a bullet stops at two sentences, shown by a real pair from no blind ask (o
 test("no post promises a result: a first reply says what the agent understood and any fact it holds, and every good example ends on a fact (owner, ch_30b50688/p4, c224; #1124-cost-management p21, msg mww1eid8, c104)", () => {
   const skill = skillRefs();
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
-    const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    const text = commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM);
     // From 11-25 to 11-28 this line said to post nothing when the look found no fact, and 9 comm turns in 3 days then posted nothing (c224).
     assert.match(text, /👀 alone is never your first reply: when the look found no fact yet, that one sentence is the whole post, and it goes out in the turn that hands the task over\.\n- It says what he wants, never what you or the work thread do next\.\n/);
     assert.doesNotMatch(text, /post nothing: your 👀 shows the work|\(no post: 👀|post nothing about it yet/);
@@ -427,23 +449,23 @@ test("no post promises a result: a first reply says what the agent understood an
 
 test("a post to him says what he would see, names no metric key or job name, and lets its own board's id follow the thing as a chip (owner, dm_fable-auditor p15 and p16, 11-24; c145)", () => {
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
-    const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    const text = commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM);
     assert.match(text, /Say what he would see, in words he uses, one fact per sentence: a post to him never names a file, a function, a metric key, a job name or another word we made up[\s\S]*a thing he was not told about gets his words, as in "the two creator searches your chat sent at 16:22", never "both lookups" \(c138\)\./);
     assert.match(text, /your own board's id may follow as the chip the room makes of it \(c145\)[\s\S]*Another agent's ids stay out/);
-    assert.equal(text, commInstructions({ agent: "ag_vent", room, work: "w1" }), "the role text is the same on every build, so the cached prefix holds (c41)");
+    assert.equal(text, commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM), "the role text is the same on every build, so the cached prefix holds (c41)");
   }
-  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /An edit reads like the comm thread's posts: what he would see, in his words, with no file, function, metric key or job name, and a thing only a report named, such as "both lookups", gets his words \(c138\)\. A duty or step id of your own board comes only after the thing it names\./);
+  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }, PLATFORM), /An edit reads like the comm thread's posts: what he would see, in his words, with no file, function, metric key or job name, and a thing only a report named, such as "both lookups", gets his words \(c138\)\. A duty or step id of your own board comes only after the thing it names\./);
   assert.match(skillRefs(), /^A duty or sweep result, bad \(dm_fable-auditor p14\)/m, "the sweep post he called slop is a bad example in the skill's references");
 });
 
 test("a post answers each of his questions in his order before any fix or status, and the work thread's edit does too (owner, #dev-api-portal p52, 11-28)", () => {
   const skill = readFileSync(new URL("../../../../skills/sw-factory/references/writing-in-rooms.md", import.meta.url), "utf8");
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
-    const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    const text = commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM);
     assert.match(text, /When his post asks several questions, answer each one in his order, starting with the first, and put a fix, a status or what you changed after those answers, never in their place\./);
     assert.match(text, /\n- When he asks whether, when or why something changed, say yes or no, the date, the cause, which is his own ask when that caused it, and how it is now \(#dev-api-portal p52: "이게 언제 바뀌었고, - 왜 \(어떤 계기로\) 바뀌었고, - 지금은 어떻고"\)\.\n/);
   }
-  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /When his post asks several questions, the edit answers each one in his order before any fix or status/);
+  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }, PLATFORM), /When his post asks several questions, the edit answers each one in his order before any fix or status/);
   assert.match(skill, /When his post asks several questions, the reply answers each one, in his order, starting with the first\.\n   A fix, a status or what the agent changed comes after those answers, never instead of them\./);
   const pair = ROOM_EXAMPLES.find(example => example.case === "Several questions in one post");
   assert.ok(pair, "the several-questions pair is in the examples");
@@ -458,7 +480,7 @@ test("a post answers each of his questions in his order before any fix or status
 });
 
 test("a DM and a group room get each shared step from one source, and the step on files says what a comm thread can do (p467, 11-30)", () => {
-  const steps = (room: string) => commInstructions({ agent: "ag_vent", room, work: "w1" }).split(/\n(?=\d{1,2}\. )/).slice(1).map(step => step.replace(/^\d+\. /, "").replaceAll(room, "<room>"));
+  const steps = (room: string) => commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM).split(/\n(?=\d{1,2}\. )/).slice(1).map(step => step.replace(/^\d+\. /, "").replaceAll(room, "<room>"));
   const dm = steps("dm_vent");
   const group = steps("ch_1a2b3c4d");
   // A DM differs in three steps: who hears of a notice, how it speaks to the owner, and how feedback on sw factory reaches agent factory.
@@ -466,15 +488,15 @@ test("a DM and a group room get each shared step from one source, and the step o
   assert.equal(dm.length, 14);
   assert.equal(group.length, 18);
   for (const room of ["dm_vent", "ch_1a2b3c4d", "so_1a2b3c4d"]) {
-    const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    const text = commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM);
     // A comm thread has the read tool and ipython: 37 of 74 channel comm threads ran bash() in the 14 days to 11-29.
     // A comm thread has the read tool and ipython for look-ups, and a test or a build goes to the work thread: 11 of 84 fresh comm threads
     // ran a test file themselves on 12-01 while the line said "run a command".
     assert.ok(text.includes(`You can open a file with the read tool and look things up with \`bash()\` in ipython, using ${COMM_SHELL}, to answer or to take a first look. You change no file, run no test or build and start no subagent: that work goes to the work thread, so you have no write, edit, bash or subagent tool.`));
     assert.doesNotMatch(text, /You do not edit files|opens? no file|cannot open a file/);
   }
-  assert.match(commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w1" }), /is a notice from pi-host, not the owner's turn\. Tell the owner about it only when he asked for that result or it needs his decision \(c117\)\. Otherwise end the turn without a message\./);
-  assert.match(commInstructions({ agent: "ag_vent", room: "ch_1a2b3c4d", work: "w1" }), /is a notice from pi-host\. Tell the room about it only when the owner or a member asked for that result or it needs the owner's decision \(c117\)\. Otherwise end the turn without a message\./);
+  assert.match(commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w1" }, PLATFORM), /is a notice from pi-host, not the owner's turn\. Tell the owner about it only when he asked for that result or it needs his decision \(c117\)\. Otherwise end the turn without a message\./);
+  assert.match(commInstructions({ agent: "ag_vent", room: "ch_1a2b3c4d", work: "w1" }, PLATFORM), /is a notice from pi-host\. Tell the room about it only when the owner or a member asked for that result or it needs the owner's decision \(c117\)\. Otherwise end the turn without a message\./);
 });
 
 test("the files line stops no look-up the comm brief lists, so a comm thread still answers \"which Python version does it need?\" from the file (p467, 12-01)", () => {
@@ -482,7 +504,7 @@ test("the files line stops no look-up the comm brief lists, so a comm thread sti
   const lookUps = COMM_BRIEF[0]!.split(", and hand anything longer")[0]!;
   assert.ok(lookUps.endsWith("such as a file, the board, a work report, a room's posts or `attach_image`"), lookUps);
   for (const room of ["dm_vent", "ch_1a2b3c4d", "so_1a2b3c4d"]) {
-    const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    const text = commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM);
     const line = text.slice(text.indexOf("You can open a file with the read tool"), text.indexOf("so you have no write, edit, bash or subagent tool."));
     const [can, cannot] = line.split(" You change no file");
     // What it can do: open the file and run each command of the brief's list, to answer.
@@ -499,7 +521,7 @@ test("the files line stops no look-up the comm brief lists, so a comm thread sti
 test("an answer to an older post is named by tell_owner's own reply_to text, and the role text asks for no quote of it (owner, #dev-app-search-prospect p33, 11-21)", () => {
   // The role text said it a second time until 12-02, when the line made room for the design line (c278); room-post.test.ts checks the tool's text.
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
-    const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    const text = commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM);
     assert.doesNotMatch(text, /quoted as `> /);
   }
 });
@@ -508,14 +530,14 @@ test("a design he asks for shows in the post: a proposed row of values that were
   // On 12-02 fable auditor's p285 answered his p283 in 30 s with four claims, such as "fits what exists, with one name clash", and the first
   // version of its next post, p287, showed a saved row whose every value it had made up.
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
-    const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    const text = commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM);
     assert.ok(text.includes("\n- When he asks you to propose a design, the answer shows the design in the post at any length (\"elaborate..? slop slop\", c278): the table with one example row marked as proposed and built of values you read, a real example of each concept, what action saves a row and a ```mermaid diagram. A row you show as saved comes from a real read.\n"), "the design line, whole and on its own line");
     assert.ok(text.includes("This replaces c104's line that an explanation goes on a wiki page. A diagram or explanation he asks for goes in the post, and so does a design, with its longer form on a page (c83)."));
     assert.doesNotMatch(text, /only a design or plan he must decide on goes on a page/);
     // In p530's blind after arm all 3 first replies still added a fact and a pick, as the hand-over line asked, so that line says it too.
     assert.ok(text.includes("a fact you know now when the look found one. For a design ask, that sentence is the whole first reply, and its question ends the answer."));
   }
-  assert.ok(workInstructions({ agent: "ag_vent", comm: "c1" }).includes("\nAn edit that answers an ask for a design shows it in the post at any length: the table with one example row marked as proposed and built from values you read, a real example of each concept, what action saves a row and a ```mermaid diagram (c278). A row you show as saved comes from a real read. Its open question ends it on its own line, after your pick.\n"));
+  assert.ok(workInstructions({ agent: "ag_vent", comm: "c1" }, PLATFORM).includes("\nAn edit that answers an ask for a design shows it in the post at any length: the table with one example row marked as proposed and built from values you read, a real example of each concept, what action saves a row and a ```mermaid diagram (c278). A row you show as saved comes from a real read. Its open question ends it on its own line, after your pick.\n"));
   assert.ok(skillRefs().includes("A design proposal, bad (#1128-api-portal-v2-dev p285"), "the sw-factory skill's references show p285 and p287");
   // c280: how something is built shows a real example in plain words; p291 named files, p306 showed the tour and the saved row.
   const built = skillPair(skillRefs(), "How something is built");
@@ -652,15 +674,15 @@ test("a role text that a release changed reaches the thread on its first open, i
     const entries = await after.systems(id);
     await after.ask(id, "second");
     const prompt = getCurrentSystemPrompt(after.roots[0]!);
-    assert.ok(prompt.includes(commInstructions(ref)), "the request carries this release's role text");
+    assert.ok(prompt.includes(commInstructions(ref, PLATFORM)), "the request carries this release's role text");
     assert.doesNotMatch(prompt, /older release/);
     const added = (await after.systems(id)).slice(entries.length);
     assert.deepEqual(added.map(sections => Object.keys(sections)), [["instructions"]], "only the role section changes");
-    assert.equal(added[0]!.instructions, `<instructions>\n${commInstructions(ref)}\n</instructions>`);
+    assert.equal(added[0]!.instructions, `<instructions>\n${commInstructions(ref, PLATFORM)}\n</instructions>`);
     const first = (messages: Message[]) => getSystemMessageText(messages[0] as Parameters<typeof getSystemMessageText>[0]);
     assert.equal(first(after.roots[0]!), first(before.roots[0]!), "the first system message, the cached prefix, is unchanged");
     const open = await after.threads.thread(id);
-    assert.equal((await open.harness.snapshot(AgentRoleDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT))?.instructions, commInstructions(ref));
+    assert.equal((await open.harness.snapshot(AgentRoleDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT))?.instructions, commInstructions(ref, PLATFORM));
   } finally {
     await after.threads.shutdown();
   }
@@ -679,10 +701,10 @@ test("a role text that a release changed reaches the thread on its first open, i
 test("a thing he was never told about gets his words, and a fault an edit names keeps its fix and where that stands (owner, #dev-app-search-prospect p92, 12-02, c138)", () => {
   // Crawler guy's work thread edited p89 into "Both chat lookups today timed out ...", a count only its job's report held, and the edit
   // hold for job status took out its only line about the fix; he answered "slop slop slop wdtm “Both” chat lookups? how fix the search thing".
-  const work = workInstructions({ agent: "ag_vent", comm: "c1" });
+  const work = workInstructions({ agent: "ag_vent", comm: "c1" }, PLATFORM);
   assert.ok(work.includes('a thing only a report named, such as "both lookups", gets his words (c138).'));
   assert.ok(work.includes('never a status of your jobs or plans (c234), but a fault it names keeps what fixes it and where that stands, such as "the fix is built and waits on your go".'));
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
-    assert.ok(commInstructions({ agent: "ag_vent", room, work: "w1" }).includes('a thing he was not told about gets his words, as in "the two creator searches your chat sent at 16:22", never "both lookups" (c138).'));
+    assert.ok(commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM).includes('a thing he was not told about gets his words, as in "the two creator searches your chat sent at 16:22", never "both lookups" (c138).'));
   }
 });

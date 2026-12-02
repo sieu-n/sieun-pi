@@ -45,7 +45,7 @@ import type { FirstEntries } from "./first-entry.ts";
 import { loopSlices, rlmChildName, testReach, type DurableRlm, type PiRootView, type RlmThread, type RootRow } from "./rlm.ts";
 import type { DurableRules } from "./rules.ts";
 import type { PoolLabels } from "./pool-labels.ts";
-import { AGENT_REF_DOC, applyAgentRole, parseAgentRef, threadAgent } from "./agent-profile.ts";
+import { AGENT_REF_DOC, applyAgentRole, needsPlatform, parseAgentRef, threadAgent, type AgentRef, type PlatformAgent } from "./agent-profile.ts";
 import { testFence } from "./test-fence.ts";
 import { InputDropped, jobChain, RlmChildDoc, textOfMessage } from "./children.ts";
 import { commExtension, noteHanded, noteHeard, RoomEditsDoc, type CommHost, type CommSubmit, type RootItem } from "./comm.ts";
@@ -103,6 +103,11 @@ export interface DurableThreadsOptions {
   pool?: Pick<PoolLabels, "agent" | "submitted" | "closed">;
   /** An agent's work thread by agent id, which hears of a run that failed with no answer (`turn-failed.ts`); pi-host asks apps/chat. */
   agentWork?: (agent: string) => Promise<string | undefined>;
+  /**
+   * The agent whose apps/chat record holds the platform role (`PlatformAgent`), which a comm or work thread's role text names and which
+   * hears of a failed run that is not a job's; pi-host asks apps/chat (`ChatApp.platformAgent`). It throws the line that says why not.
+   */
+  platformAgent?: () => Promise<PlatformAgent>;
 }
 
 export interface ThreadInfo extends ThreadRow {
@@ -366,6 +371,26 @@ export class DurableThreads {
 
   private log(line: string): void {
     this.options.log?.(`durable: ${line}`);
+  }
+
+  /** The platform agent from apps/chat (`options.platformAgent`), or the error that says why it is not known. */
+  private async platformAgent(): Promise<PlatformAgent> {
+    if (!this.options.platformAgent) throw new Error("this pi-host asks no chat server for the platform agent");
+    return this.options.platformAgent();
+  }
+
+  /**
+   * The platform agent a ref's role text needs (`needsPlatform`): `{}` for a ref that needs none, else `{ platform }`, or `undefined` after
+   * the line that says why it is not known goes to the log, since no id stands in for it.
+   */
+  private async rolePlatform(thread: string, ref: AgentRef | undefined): Promise<{ platform?: PlatformAgent } | undefined> {
+    if (!needsPlatform(ref)) return {};
+    try {
+      return { platform: await this.platformAgent() };
+    } catch (error) {
+      this.log(`${thread} role text of ${ref.agent}'s ${ref.role} thread not applied: no platform agent: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
   }
 
   fileOf(id: string): string {
@@ -667,7 +692,9 @@ export class DurableThreads {
       if (root.id !== ROOT_CONVERSATION_ID) throw new Error(`${file}: the root conversation is ${root.id}`);
       // The role from this release's code, so a role whose tools or text changed reaches the thread on its first open after the restart.
       const ref = await threadAgent(harness, context);
-      if (ref) await harness.commit(tx => applyAgentRole(tx, ref), context);
+      // Without the platform agent the thread keeps the role it holds, and the log says why (`rolePlatform`).
+      const role = ref && await this.rolePlatform(id, ref);
+      if (ref && role) await harness.commit(tx => applyAgentRole(tx, ref, role.platform), context);
       // The pool tree before the first request after the open, which `harness.resume()` below may start.
       if (this.options.pool) this.options.pool.agent({ id, name: name() }, ref, ref?.role === "comm" ? await this.sessionOf(harness, ROOT_CONVERSATION_ID) : undefined);
       const tasks = await this.backfill(id, harness);
@@ -720,7 +747,10 @@ export class DurableThreads {
         // next poll and writes the same ref (apps/chat/server/agents.ts `fileSpawned`), which came after the first request for 5 of 5 such
         // threads on 11-29 and 11-30, so each began with the chat's brief and corrections block.
         const starter = await threadAgent((await this.thread(id)).harness, context);
-        if (starter) await this.docPut(created.id, AGENT_REF_DOC, { agent: starter.agent, dir: starter.dir, ...(starter.test ? { test: true } : {}), role: "job" });
+        if (starter) {
+          const test = starter.test ? { test: true, ...starter.overlays ? { overlays: starter.overlays } : {} } : {};
+          await this.docPut(created.id, AGENT_REF_DOC, { agent: starter.agent, dir: starter.dir, ...test, role: "job" });
+        }
         await this.submit(created.id, { text: input.prompt, entry: { kind: "agent.message", data: { from: id, via: "rlm.create_session" } } });
         return { id: created.id, name: created.name, file: this.fileOf(created.id), model: `${created.provider}/${created.modelId}` };
       },
@@ -1010,16 +1040,25 @@ export class DurableThreads {
     const first = failed[0]!;
     try {
       const ref = await threadAgent(open.harness, context);
+      let platform: PlatformAgent | undefined;
+      if (ref?.role !== "job") {
+        try {
+          platform = await this.platformAgent();
+        } catch (error) {
+          this.log(`${open.id} failure notice: no platform agent to tell: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      const agent = failureTarget(ref, platform);
       let work: string | undefined;
       try {
-        work = await this.options.agentWork?.(failureTarget(ref));
+        work = agent === undefined ? undefined : await this.options.agentWork?.(agent);
       } catch (error) {
-        this.log(`${open.id} failure notice: ${failureTarget(ref)}'s work thread did not resolve: ${error instanceof Error ? error.message : String(error)}`);
+        this.log(`${open.id} failure notice: ${agent}'s work thread did not resolve: ${error instanceof Error ? error.message : String(error)}`);
       }
-      // Agent factory's own work thread would tell itself, so its DM comm thread hears and tells the owner.
+      // The platform agent's own work thread would tell itself, so its DM comm thread hears and tells the owner.
       const toComm = work === open.id && ref?.role === "work" ? ref.comm : undefined;
       const target = toComm ?? work;
-      const told = target && target !== open.id ? toldName(ref) : undefined;
+      const told = target && target !== open.id ? toldName(ref, platform) : undefined;
       const post = ref?.role === "comm" ? failed.map(input => roomPost(input.requestId, ref.room)).findLast(Boolean) : undefined;
       if (post && !isRetry(first)) {
         const model = await lastModel(open.harness, context);
@@ -1574,6 +1613,11 @@ export class DurableThreads {
   async docPut(id: string, name: string, value: unknown, conversation?: number, opts: { newerOnly?: boolean } = {}): Promise<boolean> {
     const open = await this.thread(id);
     const target = (conversation ?? ROOT_CONVERSATION_ID) as ConversationId;
+    const isRef = name === AGENT_REF_DOC && target === ROOT_CONVERSATION_ID;
+    // A comm or work ref's role text names the platform agent, so the write waits for it and fails with the line that says why it is not
+    // known: the ref and its role go in together or not at all.
+    const role = isRef ? await this.rolePlatform(id, parseAgentRef(value)) : {};
+    if (!role) throw new Error(`${id}: the agent.ref was not written, since its role text needs the platform agent and none is known (see the pi-host log)`);
     let written = true;
     await open.harness.commit(async tx => {
       const draft = await tx.doc(ChatDoc, target, name, null);
@@ -1582,7 +1626,7 @@ export class DurableThreads {
         return;
       }
       draft.value = value as never;
-      if (name === AGENT_REF_DOC && target === ROOT_CONVERSATION_ID) await applyAgentRole(tx, parseAgentRef(value));
+      if (isRef) await applyAgentRole(tx, parseAgentRef(value), role.platform);
     }, context);
     if (!written) return false;
     if (name === AGENT_REF_DOC && target === ROOT_CONVERSATION_ID && this.options.pool) {

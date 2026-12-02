@@ -28,6 +28,7 @@ import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { cell, firstUser, lastText, rlmOptions, say, until } from "./rlm-rig.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-spawn-depth-"));
 process.env.HOME = join(dir, "home");
@@ -76,6 +77,7 @@ test("a job of a job is told depth 2 with no spawn guide, and the kernel refuses
   };
   const options = rlmOptions(dir);
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, "threads"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
@@ -115,6 +117,7 @@ test("a thread an agent's thread starts with rlm.create_session reads as that ag
   let work = "";
   const options = rlmOptions(dir);
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, "sessions"),
     models: threadId => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });

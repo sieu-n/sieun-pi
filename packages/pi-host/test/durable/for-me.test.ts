@@ -22,6 +22,7 @@ import { itemText, LIST_FOR_ME_TOOL, listText, MARK_MESSAGE_TOOL } from "../../s
 import { ChatDoc } from "../../src/durable/chat-doc.ts";
 import { roomTools } from "../../src/durable/room-tools.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const context = BACKGROUND_CONTEXT;
 const dir = mkdtempSync(join(tmpdir(), "pi-host-for-me-"));
@@ -202,7 +203,7 @@ test("in a comm thread, a closing call after the turn's post ends the turn with 
 
 test("both comm texts ask the thread to read its pending list at a turn's start, handle its own room's items and mark each one handled", () => {
   for (const room of ["dm_vent", "ch_1a2b3c4d", "so_plan"]) {
-    const lines = commInstructions({ agent: "ag_vent", room, work: "vent" }).split("\n");
+    const lines = commInstructions({ agent: "ag_vent", room, work: "vent" }, PLATFORM).split("\n");
     const line = lines.find(l => l.includes("list_for_me_messages"))!;
     assert.match(line, /^\d+\. When a turn starts, read your pending For list with `list_for_me_messages\(\)`\./, "a numbered step of its own, wherever role text edits put it");
     assert.ok(line.includes(`Handle the items of room ${room},`), line);

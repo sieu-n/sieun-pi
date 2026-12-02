@@ -30,6 +30,7 @@ import { UNITS_ENV, fenceArgv, fenceOf, testFence } from "../../src/durable/test
 import { UNIT_TAG_DIR } from "../../src/durable/owner-tag.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { call, cell, lastText, results, rlmOptions, say, until } from "./rlm-rig.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-test-fence-"));
 const home = join(dir, "home");
@@ -113,6 +114,7 @@ before(async () => {
   writeFileSync(join(app, ".git", "info", "exclude"), ".env.local\n");
   rlm = await DurableRlm.load(rlmOptions(dir));
   threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, "durable"), defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: scratch, rlm,
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });

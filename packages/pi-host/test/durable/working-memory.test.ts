@@ -20,6 +20,7 @@ import { commInstructions, workInstructions } from "../../src/durable/agent-prof
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { readWorkingMemory } from "../../src/durable/working-memory.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-working-memory-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -56,6 +57,7 @@ function threadsOn(f: ReturnType<typeof fixture>) {
     return fauxAssistantMessage("ok");
   };
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(f.root, "durable"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
@@ -203,11 +205,11 @@ test("the work thread, which writes the file, and a root job keep the text their
 });
 
 test("the work thread's role text names the file and has it rewrite it, and a comm thread answers status from it first", () => {
-  const work = workInstructions({ agent: "ag_vent", comm: "c-1", dir: "/agents/vent" });
+  const work = workInstructions({ agent: "ag_vent", comm: "c-1", dir: "/agents/vent" }, PLATFORM);
   // On 12-01 API portal's file was 22 hours old after 70 turn ends, which it took as board-only updates (~/work/p467-prompt-slop/for-agents/working-memory-age.md).
   assert.match(work, /You alone write your agent's working memory, `\/agents\/vent\/working-memory\.md`[\s\S]*Before you end a turn in which anything in it changed, rewrite the whole file with the write tool\. That includes a turn that only took a job's report, a duty note or a sibling's relay, when it changed what is open or waiting\./);
   assert.match(work, /every comm thread of your agent reads it in full[^\n]* A job reads only where the file is, so put each fact a job needs from it in the job's brief\.\n/);
   assert.match(work, /Keep it near 4 KB[\s\S]*leave step detail, job names, shas and logs on the board/);
-  const comm = commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w-1" });
+  const comm = commInstructions({ agent: "ag_vent", room: "dm_vent", work: "w-1" }, PLATFORM);
   assert.match(comm, /Answer a status question, such as what the agent works on, from its working memory[\s\S]*agent_observe\.get_agent\("w-1"\)`[\s\S]*only when the question needs what it does this minute/);
 });

@@ -23,6 +23,7 @@ import { COMM_BRIEF } from "../../src/durable/room-post.ts";
 import { threadRegistry } from "../../src/durable/registry.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const context = BACKGROUND_CONTEXT;
 const dir = mkdtempSync(join(tmpdir(), "pi-host-prime-prompt-"));
@@ -276,6 +277,7 @@ test("a comm thread's root goes without claude-rules, CLAUDE.md, the chat's long
   mkdirSync(folder, { recursive: true });
   const roots: Message[][] = [];
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, "comm", "durable"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
@@ -342,6 +344,7 @@ test("pi-host's threads run with it: the thread file is the conversation log, an
   let prompt = "";
   let sent: Message[] = [];
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, "threads-durable"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
@@ -382,6 +385,7 @@ test("a thread moved to a new cwd runs its next request there: its tools, its Wo
   writeFileSync(join(project, "AGENTS.md"), "# Project rules\n\nCommit only your own files.\n");
   let prompt = "";
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, "move-durable"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
@@ -451,7 +455,8 @@ test("conversationPromptInput builds a work root, a comm root and a job of an ag
   writeFileSync(join(agentFolder, "brief.md"), "Keep the server running.\n");
   const thread = { id: "t1", file: join(dir, "t1.sqlite"), name: "keeper" };
   const options = { agentDir: join(dir, "agent-input-dir") };
-  const work = conversationPromptInput(options, { conversationId: 1, cwd: dir, thread, agent: { agent: "ag_keeper", dir: agentFolder, role: "work" } });
+  const roleText = workInstructions({ agent: "ag_keeper", dir: agentFolder }, PLATFORM);
+  const work = conversationPromptInput(options, { conversationId: 1, cwd: dir, thread, agent: { agent: "ag_keeper", dir: agentFolder, role: "work" }, roleText });
   assert.equal(work.depth, 0);
   assert.equal(work.agent, "keeper");
   assert.equal(work.agentBrief?.content, "Keep the server running.\n");
@@ -459,7 +464,7 @@ test("conversationPromptInput builds a work root, a comm root and a job of an ag
   assert.equal(work.comm, undefined);
   assert.equal(work.work, true);
   const workRef = { agent: "ag_keeper", dir: agentFolder, role: "work" as const };
-  assert.deepEqual(work.cites, ["Keep the server running.\n", workInstructions(workRef)], "its block also hides the ids its brief and role text cite");
+  assert.deepEqual(work.cites, ["Keep the server running.\n", roleText], "its block also hides the ids its brief and role text cite, the role text as the root holds it");
   assert.equal(work.keepBase, undefined);
   const running = { conversationId: ROOT_CONVERSATION_ID, cwd: dir, thread, agent: workRef, shown: { preamble: "As the user-facing root agent, when work follows a plan, ..." } };
   assert.equal(conversationPromptInput(options, running).keepBase, true, "a context that shows the paragraph keeps it");

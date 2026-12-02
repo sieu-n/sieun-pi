@@ -24,6 +24,7 @@ import { conversationPromptInput, NEW_CORRECTIONS_SECTION, primePromptParts, TAS
 import { holdsUpdates, UPDATED_SECTIONS, updateSection } from "../../src/durable/section-updates.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-context-move-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -65,6 +66,7 @@ function threadsOn(f: ReturnType<typeof fixture>) {
   const time = { now: Date.parse("2026-12-01T00:00:00Z") };
   const requests: { messages: Message[]; at: number }[] = [];
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(f.root, "durable"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });

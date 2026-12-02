@@ -35,6 +35,7 @@ import { SET_EMOJI_TOOL } from "../../src/durable/room-tools.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { WORK_BRIEF } from "../../src/durable/work-brief.ts";
 import { MODEL } from "./crash-scenario.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const context = BACKGROUND_CONTEXT;
 const dir = mkdtempSync(join(tmpdir(), "pi-host-root-job-"));
@@ -142,6 +143,7 @@ test("a job thread goes without the tools that speak to the owner from before it
   const f = fixture("thread");
   const roots: Message[][] = [];
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, "thread", "durable"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });

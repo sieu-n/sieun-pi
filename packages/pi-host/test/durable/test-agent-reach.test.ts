@@ -23,6 +23,7 @@ import { DurableRlm, TEST_BROADCAST, testReach, type RlmThread } from "../../src
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { inputs, rlmOptions, say, until } from "./rlm-rig.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-test-agent-reach-"));
 process.env.HOME = join(dir, "home");
@@ -72,6 +73,7 @@ before(async () => {
   rlm = await DurableRlm.load({ ...rlmOptions(dir), chatUrl: `http://127.0.0.1:${(chat.address() as { port: number }).port}` });
   const prime = { list: async () => ({ roots: [PRIME] }), send: async (id: string, text: string) => { primeSends.push({ id, text }); return {}; } };
   threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, "durable"), defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: dir, rlm, primeRoots: prime as unknown as PrimeRoots,
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });

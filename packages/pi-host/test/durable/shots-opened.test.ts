@@ -11,6 +11,7 @@ import test, { after } from "node:test";
 import { commInstructions, workInstructions } from "../../src/durable/agent-profile.ts";
 import { noteReadImage } from "../../src/durable/prime-chat.ts";
 import { attachedPaths, noteOpened, SHOTS_OPENED_FILE } from "../../src/durable/shots-opened.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-shots-opened-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -40,11 +41,11 @@ test("an image the read tool returned is noted for the thread's agent, and a tex
 });
 
 test("the work role and both comm roles ask for the look before a screenshot is posted or a UI job is reported done (c118)", () => {
-  const work = workInstructions({ agent: "ag_vent", comm: "c1" });
+  const work = workInstructions({ agent: "ag_vent", comm: "c1" }, PLATFORM);
   assert.match(work, /Before you report a UI job done or put its screenshot in an edit or a report, open each screenshot yourself with `await attach_image\(path\)` in ipython\. Compare its frame, spacing, buttons and how much text it needs to explain itself with the reference he or the brief names, or else with the same kind of screen in the real app \(c118\)\./);
   assert.match(work, /A job's own look at its shot is not yours\. A screen that looks unlike its reference goes back to its job with what differs, never to him as done/);
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
-    const comm = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    const comm = commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM);
     assert.match(comm, /\d+\. Before you post a screenshot or say what a screen looks like, open each screenshot yourself with `await attach_image\(path\)` in ipython/);
     assert.match(comm, /goes back to the work thread with what differs, never to him as done\. No post calls a screen "like" a reference you did not open beside it\./);
   }

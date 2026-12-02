@@ -31,6 +31,7 @@ import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { cell, inputs, results, rlmOptions, say, textOf, until } from "./rlm-rig.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-refine-"));
 process.env.HOME = join(dir, "home");
@@ -90,6 +91,7 @@ function model(messages: Message[]): ReturnType<typeof say> {
 
 test("refine.run schedules, the settle plans and applies, and the notice arrives as an input; global writes the global store", { timeout: 180_000 }, async () => {
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, "threads"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
@@ -159,6 +161,7 @@ test("in an agent's thread, auto-refine reviews after the turn interval and writ
     state.entries.memory.proxy_reads = shared("proxy_reads", "Crawls leave through the paid proxy.");
   });
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, "threads-auto"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
@@ -206,6 +209,7 @@ test("in an agent's thread, a general standard goes to a skill route that starts
   writeFileSync(settings, JSON.stringify({ ...(kept ? JSON.parse(kept) : {}), autoRefine: { turnInterval: 2, cooldownMs: 0 } }));
   const folder = join(dir, "agents", "seo");
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, "threads-route"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
@@ -246,6 +250,7 @@ test("in an agent's thread, a general standard goes to a skill route that starts
 test("a test agent's refine sends no skill route and writes only its own store, also when asked for global", { timeout: 180_000 }, async () => {
   const folder = join(dir, "agents", "blind");
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, "threads-test-agent"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
@@ -296,6 +301,7 @@ test("an auto-refine gives its pi-pool working slot back when it ends", { timeou
   const tree = (id: string) => `pi-durable:${id}`;
   const folder = join(dir, "agents", "vent-pool");
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, "threads-pool"),
     models: id => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });

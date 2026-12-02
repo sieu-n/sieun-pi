@@ -30,6 +30,7 @@ import { conversationPromptInput, NEW_CORRECTIONS_SECTION, primePromptParts } fr
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { WORK_BRIEF, WORK_BRIEF_CORRECTIONS, WORK_CHANGES, workBrief } from "../../src/durable/work-brief.ts";
 import { MODEL } from "./crash-scenario.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-work-brief-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -125,7 +126,7 @@ test("the work brief follows the chat brief bullet by bullet, and a bullet the c
 });
 
 test("the work brief names no tool or reply a work thread lacks, and keeps the lines a work thread acts on", () => {
-  assert.match(JSON.stringify(roleFields({ agent: "ag_vent", dir: "/a/vent", role: "work" }).tools), new RegExp(`"remove":\\[[^\\]]*"${TELL_OWNER_TOOL}"`), "a work root has no tell_owner");
+  assert.match(JSON.stringify(roleFields({ agent: "ag_vent", dir: "/a/vent", role: "work" }, PLATFORM).tools), new RegExp(`"remove":\\[[^\\]]*"${TELL_OWNER_TOOL}"`), "a work root has no tell_owner");
   const text = WORK_BRIEF.join("\n");
   assert.doesNotMatch(text, /tell_owner|This session is a chat|first reply|the fold he opens|reply_to/);
   // What reaches the owner from a work thread, and when a report goes to a comm thread (c117).
@@ -182,7 +183,7 @@ function fixture(name: string) {
   return { root, agentDir, cwd, bundled, folder, ledgerDir };
 }
 /** An id the work role text cites and neither brief does, so only the role text hides it from a work root's block. */
-const ROLE_ID = [...workInstructions({ agent: "ag_vent", dir: "/a/vent" }).matchAll(/\bc\d+\b/g)].map(match => match[0]).find(id => !BRIEF_CORRECTIONS.has(id) && !WORK_BRIEF_CORRECTIONS.has(id))!;
+const ROLE_ID = [...workInstructions({ agent: "ag_vent", dir: "/a/vent" }, PLATFORM).matchAll(/\bc\d+\b/g)].map(match => match[0]).find(id => !BRIEF_CORRECTIONS.has(id) && !WORK_BRIEF_CORRECTIONS.has(id))!;
 const persona = (agentDir: string) => `Work in poteto-mode: read ${join(agentDir, "skills/poteto-mode/SKILL.md")} before your first step.`;
 const guidance = (lines: readonly string[]) => `# Additional Guidance\n\n${lines.map(line => `- ${line}`).join("\n")}`;
 
@@ -195,7 +196,9 @@ test("a rule the work brief no longer cites prints in a work root's corrections 
   const f = fixture("block");
   const options = { agentDir: f.agentDir, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir };
   const text = async (agent?: AgentRef) => Object.fromEntries((await primePromptParts(conversationPromptInput(options,
-    { conversationId: ROOT_CONVERSATION_ID, cwd: f.cwd, thread: { id: "t1", file: join(dir, "t1.sqlite"), name: "keeper" }, ...(agent ? { agent } : {}) }))).map(part => [part.key, part.text]));
+    { conversationId: ROOT_CONVERSATION_ID, cwd: f.cwd, thread: { id: "t1", file: join(dir, "t1.sqlite"), name: "keeper" }, ...(agent ? { agent } : {}),
+      // A work root's agent holds its role text (`applyAgentRole`), which the request reads as `roleText`.
+      ...(agent?.role === "work" ? { roleText: workInstructions(agent, PLATFORM) } : {}) }))).map(part => [part.key, part.text]));
   const work = await text({ agent: "ag_vent", dir: f.folder, role: "work" });
   assert.equal(work.guidance, guidance([...WORK_BRIEF, persona(f.agentDir)]));
   assert.match(work.corrections!, /^- c97 A reply may split into two messages\.$/m, "the block prints the rule the work brief stopped citing");
@@ -216,6 +219,7 @@ test("a work thread that began with the chat brief keeps it and its block until 
   const f = fixture("pinned");
   const requests: Message[][] = [];
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(f.root, "durable"),
     models: () => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });

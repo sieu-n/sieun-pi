@@ -26,6 +26,7 @@ import { DurableThreads } from "../../src/durable/threads.ts";
 import { clearsOnItsOwn, failedInputs, rootFailed, roomLine, TURN_FAILED_VIA } from "../../src/durable/turn-failed.ts";
 import { TOLD } from "../../src/durable/turn-end.ts";
 import { MODEL } from "./crash-scenario.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "pi-host-turn-failed-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -48,6 +49,7 @@ test("a failed comm run posts one room line in the post's thread, tells agent fa
   const failing = new Set<string>();
   const ids: { factory?: string; work?: string } = {};
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(scratch, "durable"), defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: scratch, primeRoots: null,
     models: id => {
       const models = createModels();
@@ -123,6 +125,7 @@ test("with no one to tell, the room line gives the error and names no one, and a
   // A compose dev instance with no API key: no agent factory, and every run ends on the token hook's message.
   const NO_KEY = "No model credential for anthropic: set ANTHROPIC_API_KEY in .env and run docker compose up -d.";
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(scratch, "durable-alone"), defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: scratch, primeRoots: null,
     models: () => {
       const models = createModels();
@@ -167,6 +170,7 @@ test("a post whose run failed on an error that clears on its own gets its one re
   assert.equal(clearsOnItsOwn(BAD_IMAGE), false);
   let calls = 0;
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(scratch, "durable-transient"), defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: scratch, primeRoots: null,
     models: () => {
       const models = createModels();
@@ -201,6 +205,7 @@ test("agent factory's failed work thread tells its DM comm thread and reads fail
   let fixed = false;
   const ids: { factory?: string } = {};
   const threads = new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(scratch, "durable-self"), defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: scratch, primeRoots: null,
     models: id => {
       const models = createModels();
@@ -258,6 +263,7 @@ test("a start clears a failed flag that an older build wrote on a stop and keeps
   const ids: { stopped?: string; broken?: string } = {};
   let sent = 0;
   const make = () => new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: at, defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: scratch, primeRoots: null,
     models: id => {
       const models = createModels();
@@ -304,5 +310,45 @@ test("a start clears a failed flag that an older build wrote on a stop and keeps
     assert.equal(second.info(ids.broken!).status, "failed");
   } finally {
     await second.shutdown();
+  }
+});
+
+test("with no agent holding the platform role, a comm or work ref write fails with its line, a job's ref still writes, and a failed run logs why and tells no one", async () => {
+  const NONE = "no agent holds the platform role in GET /api/agents; the owner sets it with PUT /api/agents/:id/roles";
+  const lines: string[] = [];
+  const asked: string[] = [];
+  const threads = new DurableThreads({
+    platformAgent: async () => { throw new Error(NONE); },
+    log: line => lines.push(line),
+    dir: join(scratch, "durable-no-platform"), defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: scratch, primeRoots: null,
+    models: () => {
+      const models = createModels();
+      const faux = fauxProvider({ provider: "anthropic", models: [{ id: MODEL.modelId }] });
+      faux.setResponses(Array.from({ length: 20 }, () => () => fauxAssistantMessage([], { stopReason: "error", errorMessage: BAD_IMAGE })));
+      models.setProvider(faux.provider);
+      return models;
+    },
+    settings: () => ({ ...durableSettings({ baseDelayMs: 5, maxAgentDelayMs: 20 }), stream: {} }),
+    agentWork: async (agent: string): Promise<string | undefined> => { asked.push(agent); return undefined; },
+  });
+  const work = await threads.create({ name: "vent" });
+  const comm = await threads.create({ name: "vent · DM" });
+  const job = await threads.create({ name: "vent job" });
+  try {
+    await assert.rejects(threads.docPut(work.id, "agent.ref", { agent: "ag_vent", dir, role: "work", comm: comm.id }), /its role text needs the platform agent and none is known/);
+    await assert.rejects(threads.docPut(comm.id, "agent.ref", { agent: "ag_vent", dir, role: "comm", room: "dm_vent", work: work.id }), /none is known/);
+    assert.equal(await threads.docGet(work.id, "agent.ref"), null, "the ref and its role go in together or not at all");
+    assert.ok(lines.some(line => line.includes(`${work.id} role text of ag_vent's work thread not applied: no platform agent: ${NONE}`)), lines.join("\n"));
+    await threads.docPut(job.id, "agent.ref", { agent: "ag_vent", dir, role: "job" });
+
+    // A thread with no agent tells the platform agent's work thread, so with none known it asks for no work thread and logs why.
+    const plain = await threads.create({ name: "plain" });
+    const run = await threads.submit(plain.id, { text: "hi" });
+    assert.equal((await threads.wait(plain.id, run.submission)).status, "unanswered");
+    await until(async () => (lines.some(line => line.includes(`${plain.id} run failed with no one to tell`)) ? true : undefined), "the no one to tell line");
+    assert.ok(lines.some(line => line.includes(`${plain.id} failure notice: no platform agent to tell: ${NONE}`)), lines.join("\n"));
+    assert.deepEqual(asked, [], "no typed agent id stands in for the platform agent");
+  } finally {
+    await threads.shutdown();
   }
 });

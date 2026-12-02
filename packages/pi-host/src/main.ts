@@ -129,8 +129,10 @@ const durable = values["no-durable"] ? undefined : new DurableCommands(new Durab
     release: (threadId, session) => turns.release({ root: pool.tree(threadId), session }),
   },
   pool,
-  // A run that fails with no answer tells its agent's work thread, or agent factory's (durable/turn-failed.ts).
+  // A run that fails with no answer tells its agent's work thread, or the platform agent's (durable/turn-failed.ts).
   agentWork: agent => new ChatApp().agentWork(agent),
+  // The agent whose apps/chat record holds the platform role, which role texts name and failed runs tell (agent-profile.ts `PlatformAgent`).
+  platformAgent: () => new ChatApp().platformAgent(),
   // Every thread's system prompt is a Prime chat's, built from this agent dir's AGENTS.md, skills, harness and the chat's ledger.
   prompt: { agentDir, tools: promptTools() },
   ...(chat ? { chat } : {}),

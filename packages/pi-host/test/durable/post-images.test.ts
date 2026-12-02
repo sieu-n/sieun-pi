@@ -32,6 +32,7 @@ import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { cell, inputs, results, rlmOptions, say, textOf, until } from "./rlm-rig.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-post-images-"));
 process.env.HOME = join(dir, "home");
@@ -201,6 +202,7 @@ function workModel(messages: Message[]): ReturnType<typeof say> {
 
 function threadsIn(name: string): DurableThreads {
   return new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, name),
     models: threadId => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });

@@ -30,6 +30,7 @@ import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { call, cell, context, inputs, results, rlmOptions, say, textOf, until } from "./rlm-rig.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-comm-"));
 process.env.HOME = join(dir, "home");
@@ -117,6 +118,7 @@ function commModel(messages: Message[]): ReturnType<typeof say> {
 
 function threadsIn(name: string): DurableThreads {
   return new DurableThreads({
+    platformAgent: async () => PLATFORM,
     dir: join(dir, name),
     models: threadId => {
       const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
@@ -190,45 +192,45 @@ test("an agent.ref sets the root's tools and instructions for its role in its co
     const comm = { agent: "ag_vent", dir: folder, role: "comm", room: "dm_vent", work: "w-1" } as const;
     await threads.docPut(thread.id, "agent.ref", comm);
     assert.deepEqual((({ tools, modelTools, instructions }) => ({ tools, modelTools, instructions }))(await state()), {
-      tools: { remove: ["write", "edit", "bash", "subagent", "list_saved_messages", "poteto_mode", "send_message"] }, modelTools: { add: [STOP_WORK_TOOL] }, instructions: commInstructions(comm),
+      tools: { remove: ["write", "edit", "bash", "subagent", "list_saved_messages", "poteto_mode", "send_message"] }, modelTools: { add: [STOP_WORK_TOOL] }, instructions: commInstructions(comm, PLATFORM),
     });
     assert.deepEqual(changes.sort(), ["agent.role", "chat.doc", "pi.agent"], "the ref, the agent and pi-host's record change in one commit");
     const tools = await offered();
     for (const name of COMM_REMOVED_TOOLS) assert.ok(!tools.includes(name), name);
     assert.ok(tools.includes(STOP_WORK_TOOL) && tools.includes("read"), tools.join(", "));
     // The role text names stop_work, so that tool stays, and it names none of the tools the filter takes beside the coding tools.
-    for (const room of ["dm_vent", "ch_1a2b3c4d"]) assert.doesNotMatch(commInstructions({ ...comm, room }), /list_saved_messages|poteto_mode|send_message/, room);
-    assert.match(commInstructions(comm), /comm thread in room dm_vent[\s\S]*receiver_name="w-1"[\s\S]*stop_work[\s\S]*c117[\s\S]*tell_owner/);
+    for (const room of ["dm_vent", "ch_1a2b3c4d"]) assert.doesNotMatch(commInstructions({ ...comm, room }, PLATFORM), /list_saved_messages|poteto_mode|send_message/, room);
+    assert.match(commInstructions(comm, PLATFORM), /comm thread in room dm_vent[\s\S]*receiver_name="w-1"[\s\S]*stop_work[\s\S]*c117[\s\S]*tell_owner/);
     for (const room of ["dm_vent", "so_1a2b3c4d", "ch_1a2b3c4d"]) {
-      assert.match(commInstructions({ ...comm, room }), /When you hand a task over, name his post's \[message id\] in the task, and post nothing that only reports the hand-over[\s\S]*the one post for his ask: a question the work needs goes at its end/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /When you hand a task over, name his post's \[message id\] in the task, and post nothing that only reports the hand-over[\s\S]*the one post for his ask: a question the work needs goes at its end/, room);
       // Rule 5 and the comm preamble say these things now, so the role text no longer names what it replaces (d10, 12-02).
-      assert.doesNotMatch(commInstructions({ ...comm, room }), /replaces the base prompt's|replaces rule 5's table|config\/AGENTS\.md rule 5|about 8 nodes/, room);
-      assert.match(commInstructions({ ...comm, room }), /put 👀 on it with `set_emoji\(message_id, "eyes", true\)`\. 👀 means its work still runs, so keep it on through a first reply[\s\S]*take it off with `set_emoji\(message_id, "eyes", false\)` when the work ends[\s\S]*A post you answer in full in this turn, such as a quick question, gets the answer and no 👀/, room);
-      assert.doesNotMatch(commInstructions({ ...comm, room }), /also when more work goes on after the reply/, room);
-      assert.match(commInstructions({ ...comm, room }), /A follow-up in a thread you already worked on[\s\S]*within a minute from what you already hold[\s\S]*```mermaid block[\s\S]*Keep 👀 on[\s\S]*steer the job that did it if that job still runs, else to start one job that starts from its findings, never a fresh round of research jobs/, room);
+      assert.doesNotMatch(commInstructions({ ...comm, room }, PLATFORM), /replaces the base prompt's|replaces rule 5's table|config\/AGENTS\.md rule 5|about 8 nodes/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /put 👀 on it with `set_emoji\(message_id, "eyes", true\)`\. 👀 means its work still runs, so keep it on through a first reply[\s\S]*take it off with `set_emoji\(message_id, "eyes", false\)` when the work ends[\s\S]*A post you answer in full in this turn, such as a quick question, gets the answer and no 👀/, room);
+      assert.doesNotMatch(commInstructions({ ...comm, room }, PLATFORM), /also when more work goes on after the reply/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /A follow-up in a thread you already worked on[\s\S]*within a minute from what you already hold[\s\S]*```mermaid block[\s\S]*Keep 👀 on[\s\S]*steer the job that did it if that job still runs, else to start one job that starts from its findings, never a fresh round of research jobs/, room);
       // The work role text says when a page writer starts, so the hand-over does not repeat it in every task.
-      assert.doesNotMatch(commInstructions({ ...comm, room }), /a job that writes a page or report from other jobs' findings/, room);
-      assert.match(commInstructions({ ...comm, room }), /take a first look and reply with tell_owner, `reply_to` set to his post \(c224[\s\S]*one plain sentence that shows you got it, with what he wants in your own words[\s\S]*👀 alone is never your first reply:/, room);
-      assert.match(commInstructions({ ...comm, room }), /put no ✅ on a post you replied to\. Put ✅ on a post only for a quick ask you did where a reply would add nothing, such as "pin that", and take 👀 off then too\./, room);
-      assert.match(commInstructions({ ...comm, room }), /Then take 👀 off\./, room);
-      assert.doesNotMatch(commInstructions({ ...comm, room }), /white_check_mark|swap 👀 for ✅/, room);
-      assert.match(commInstructions({ ...comm, room }), /Keep ✅ and 👀 out of your post text too/, room);
-      assert.match(commInstructions({ ...comm, room }), /End on the words, with no sign-off emoji, and say what a JSON or log line shows instead of pasting it\./, room);
-      assert.match(commInstructions({ ...comm, room }), /edit it yourself only if the answer is missing, and post again only for a new question to him\.\n- If your first reply did not go out, post the answer from the report as your one post/, room);
-      assert.match(commInstructions({ ...comm, room }), /React to posts with fitting emoji[\s\S]*👍 to acknowledge[\s\S]*When a reaction says it all[\s\S]*react and post nothing\./, room);
-      assert.match(commInstructions({ ...comm, room }), /post nothing that only reports the hand-over: your 👀 already shows it\./, room);
-      assert.doesNotMatch(commInstructions({ ...comm, room }), /in progress/, room);
-      assert.match(commInstructions({ ...comm, room }), /rule 5[\s\S]*asks for a diagram[\s\S]*draw it yourself as a ```mermaid block in your post, and one short sentence beside it\. This replaces c104's line that an explanation goes on a wiki page\. A diagram or explanation he asks for goes in the post[\s\S]*\(c83\)/, room);
-      assert.doesNotMatch(commInstructions({ ...comm, room }), /short plain sentences/, room);
-      assert.match(commInstructions({ ...comm, room }), /coworker types in Slack[\s\S]*the answer first in a plain sentence[\s\S]*When two of his posts wait for you and each asks its own thing, answer each with its own tell_owner call whose `reply_to` is that post, and merge them only when the second adds to or corrects the first\.[\s\S]*tables unless he asks\.\n- A second group of bullets opens with a full sentence too[\s\S]*Detail goes on a wiki page linked in a sentence of the post/, room);
-      assert.doesNotMatch(commInstructions({ ...comm, room }), /tables, links|diagram, table or link/, room);
-      assert.match(commInstructions({ ...comm, room }), /Put the answer on its own line and each further point on its own line or `- ` bullet, never in one paragraph/, room);
-      assert.doesNotMatch(commInstructions({ ...comm, room }), /bullet reports/, room);
-      assert.match(commInstructions({ ...comm, room }), /That first reply is one plain sentence that shows you got it[\s\S]*A checklist lists only results he cares about/, room);
-      assert.match(commInstructions({ ...comm, room }), new RegExp(`last edit of your post, \`edit_message\\("reply:${room}/<his post's \\[message id\\]>", <the whole post>\\)\`, carries the answer and that it posts nothing new, or, if your first reply did not go out, that its report to you leads with the answer\\.`), room);
+      assert.doesNotMatch(commInstructions({ ...comm, room }, PLATFORM), /a job that writes a page or report from other jobs' findings/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /take a first look and reply with tell_owner, `reply_to` set to his post \(c224[\s\S]*one plain sentence that shows you got it, with what he wants in your own words[\s\S]*👀 alone is never your first reply:/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /put no ✅ on a post you replied to\. Put ✅ on a post only for a quick ask you did where a reply would add nothing, such as "pin that", and take 👀 off then too\./, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /Then take 👀 off\./, room);
+      assert.doesNotMatch(commInstructions({ ...comm, room }, PLATFORM), /white_check_mark|swap 👀 for ✅/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /Keep ✅ and 👀 out of your post text too/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /End on the words, with no sign-off emoji, and say what a JSON or log line shows instead of pasting it\./, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /edit it yourself only if the answer is missing, and post again only for a new question to him\.\n- If your first reply did not go out, post the answer from the report as your one post/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /React to posts with fitting emoji[\s\S]*👍 to acknowledge[\s\S]*When a reaction says it all[\s\S]*react and post nothing\./, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /post nothing that only reports the hand-over: your 👀 already shows it\./, room);
+      assert.doesNotMatch(commInstructions({ ...comm, room }, PLATFORM), /in progress/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /rule 5[\s\S]*asks for a diagram[\s\S]*draw it yourself as a ```mermaid block in your post, and one short sentence beside it\. This replaces c104's line that an explanation goes on a wiki page\. A diagram or explanation he asks for goes in the post[\s\S]*\(c83\)/, room);
+      assert.doesNotMatch(commInstructions({ ...comm, room }, PLATFORM), /short plain sentences/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /coworker types in Slack[\s\S]*the answer first in a plain sentence[\s\S]*When two of his posts wait for you and each asks its own thing, answer each with its own tell_owner call whose `reply_to` is that post, and merge them only when the second adds to or corrects the first\.[\s\S]*tables unless he asks\.\n- A second group of bullets opens with a full sentence too[\s\S]*Detail goes on a wiki page linked in a sentence of the post/, room);
+      assert.doesNotMatch(commInstructions({ ...comm, room }, PLATFORM), /tables, links|diagram, table or link/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /Put the answer on its own line and each further point on its own line or `- ` bullet, never in one paragraph/, room);
+      assert.doesNotMatch(commInstructions({ ...comm, room }, PLATFORM), /bullet reports/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /That first reply is one plain sentence that shows you got it[\s\S]*A checklist lists only results he cares about/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), new RegExp(`last edit of your post, \`edit_message\\("reply:${room}/<his post's \\[message id\\]>", <the whole post>\\)\`, carries the answer and that it posts nothing new, or, if your first reply did not go out, that its report to you leads with the answer\\.`), room);
     }
     for (const room of ["so_1a2b3c4d", "ch_1a2b3c4d"]) {
-      const group = commInstructions({ ...comm, room });
+      const group = commInstructions({ ...comm, room }, PLATFORM);
       assert.match(group, new RegExp(`comm thread in room ${room}, a group chat[\\s\\S]*header[\\s\\S]*concerns your agent[\\s\\S]*without a message[\\s\\S]*tell_owner[\\s\\S]*@<name>[\\s\\S]*why and about[\\s\\S]*receiver_name="w-1"[\\s\\S]*stop_work[\\s\\S]*c117`));
       assert.doesNotMatch(group, /You talk with the owner\./);
     }
@@ -240,15 +242,15 @@ test("an agent.ref sets the root's tools and instructions for its role in its co
     const work = { agent: "ag_vent", dir: folder, role: "work", comm: "c-1" } as const;
     await threads.docPut(thread.id, "agent.ref", work);
     const asWork = await state();
-    assert.deepEqual([asWork.tools, asWork.modelTools, asWork.instructions], [{ remove: [...WORK_REMOVED_TOOLS] }, undefined, workInstructions(work)]);
-    assert.match(workInstructions(work), /work thread[\s\S]*comm thread c-1[\s\S]*comm thread that handed it[\s\S]*no acknowledgment or progress note[\s\S]*sibling:<name>[\s\S]*receiver_name="c-1"/);
-    assert.match(workInstructions(work), /A follow-up on earlier work[\s\S]*steer it with[\s\S]*mode="steer"[\s\S]*else start one job whose brief points at that job's findings/);
-    assert.match(workInstructions(work), /writes a page or report from other jobs' findings only after those jobs have reported/);
+    assert.deepEqual([asWork.tools, asWork.modelTools, asWork.instructions], [{ remove: [...WORK_REMOVED_TOOLS] }, undefined, workInstructions(work, PLATFORM)]);
+    assert.match(workInstructions(work, PLATFORM), /work thread[\s\S]*comm thread c-1[\s\S]*comm thread that handed it[\s\S]*no acknowledgment or progress note[\s\S]*sibling:<name>[\s\S]*receiver_name="c-1"/);
+    assert.match(workInstructions(work, PLATFORM), /A follow-up on earlier work[\s\S]*steer it with[\s\S]*mode="steer"[\s\S]*else start one job whose brief points at that job's findings/);
+    assert.match(workInstructions(work, PLATFORM), /writes a page or report from other jobs' findings only after those jobs have reported/);
 
     const fresh = { agent: "ag_vent", dir: folder, role: "work" } as const;
     await threads.docPut(thread.id, "agent.ref", fresh);
     const plain = await state();
-    assert.deepEqual([plain.tools, plain.modelTools, plain.instructions], [{ remove: [...WORK_REMOVED_TOOLS] }, undefined, workInstructions(fresh)], "a work ref with no comm yet keeps the work role");
+    assert.deepEqual([plain.tools, plain.modelTools, plain.instructions], [{ remove: [...WORK_REMOVED_TOOLS] }, undefined, workInstructions(fresh, PLATFORM)], "a work ref with no comm yet keeps the work role");
 
     await open.root.configure({ instructions: "the owner's own words" }, context);
     await threads.docPut(thread.id, "agent.ref", comm);
@@ -525,7 +527,7 @@ test("a Solo room's comm thread hands the same work thread tasks, gets its own n
     const roomRef = { agent: "ag_vent", dir: folder, role: "comm", room: "so_1a2b3c4d", work: ids.work } as const;
     await threads.docPut(ids.room, "agent.ref", roomRef);
     const open = await threads.thread(ids.room);
-    assert.equal((await open.harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, context))?.instructions, commInstructions(roomRef));
+    assert.equal((await open.harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, context))?.instructions, commInstructions(roomRef, PLATFORM));
     const roomNotices = async () => inputs(await rootEntries(threads, ids.room)).filter(input => /^\[work-(done|failed)/.test(input.text));
     const roomHands = async () => (await open.harness.inspect(context)).tasks.filter(task => task.record.kind === HAND_TASK).length;
 
