@@ -614,7 +614,10 @@ async function frames(ctx, { webkit, out, label, room, nav, busy, jobs, loadAvg,
   // -framessidebar: whether the sidebar costs a key its frame under the busy replay (p495, the strip from the sidebar's bottom), 6 busy
   // rounds a case. The -again copies run the same page twice, so the gap between two copies shows the spread at the same seconds.
   const sidebarRun = /-framessidebar/.test(label);
-  const cases = sidebarRun ? [
+  // -framesplan: the cases of <sweep data>/p495/frames-<label>.json, [{ name, css?, scale?, client? }] (client: a folder of
+  // <sweep data>/clients), each with every record of WebKit's inspector Timeline kept (scrollTrace) and its layer tree after the rounds.
+  const planned = /-framesplan/.test(label);
+  const cases = planned ? JSON.parse(readFileSync(join(dirname(dirname(out)), "p495", `frames-${label}.json`), "utf8")).map(one => ({ scale: 2, ...one })) : sidebarRun ? [
     { name: "aged", scale: 2 },
     { name: "aged-hidden-sidebar", scale: 2, css: '[data-testid="sidebar"]{display:none!important}' },
     { name: "aged-again", scale: 2 },
@@ -654,6 +657,7 @@ async function frames(ctx, { webkit, out, label, room, nav, busy, jobs, loadAvg,
       } else {
         const context = await browser.newContext({ viewport: { width: 1512, height: 945 }, deviceScaleFactor: one.scale, ignoreHTTPSErrors: true });
         context.setDefaultTimeout(60_000);
+        if (one.client) await context.addCookies([{ name: "sweep-client", value: one.client, url: ctx.base }]);
         await context.route("**/*", route_ => (route_.request().method() === "GET" ? route_.continue() : route_.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true}' })));
         await context.addInitScript(meter, { tauri: true, own: true });
         page = await context.newPage();
@@ -674,6 +678,8 @@ async function frames(ctx, { webkit, out, label, room, nav, busy, jobs, loadAvg,
       // WebKit's Timeline gives each Paint record with the quad it painted, in CSS px.
       const painted = [];
       let phase = "before";
+      let trace;
+      if (planned && !one.empty) trace = await scrollTrace(page);
       if ((why || sidebarRun) && !one.empty) {
         const impl = page._connection.toImpl(page);
         const wk = (impl.delegate ?? impl._delegate)._session;
@@ -704,6 +710,15 @@ async function frames(ctx, { webkit, out, label, room, nav, busy, jobs, loadAvg,
         phase = "after";
         writeFileSync(join(out, `typing-scroll-paints-${one.name}.json`), JSON.stringify(painted));
         delete result.paintPhases;
+      } else if (planned) {
+        result.rounds = await measureLoad(page, "busy", {
+          busy, jobs, rounds: Number(process.env.WALK_FRAMES_ROUNDS ?? 6),
+          onRound: (raw, _scored, n) => writeFileSync(join(out, `typing-scroll-frames-${one.name}.jsonl`), JSON.stringify({ load: `busy${n}`, ...raw }) + "\n", { flag: "a" }),
+        });
+        if (trace) {
+          writeFileSync(join(out, `typing-scroll-records-${one.name}.json`), JSON.stringify(trace.records));
+          result.layers = await trace.layers();
+        }
       } else if (sidebarRun) {
         phase = "busy";
         result.rounds = await measureLoad(page, "busy", { busy, jobs, rounds: Number(process.env.WALK_FRAMES_ROUNDS ?? 6), onRound: (raw, _scored, n) => writeFileSync(join(out, `typing-scroll-frames-${one.name}.jsonl`), JSON.stringify({ load: `busy${n}`, ...raw }) + "\n", { flag: "a" }) });
@@ -724,6 +739,48 @@ async function frames(ctx, { webkit, out, label, room, nav, busy, jobs, loadAvg,
     }
   }));
   save(results);
+}
+
+/**
+ * WebKit's inspector Timeline on `page`, for the -framesplan run: every record flat as [type, start s, end s, depth, epoch ms when it
+ * came, extra], where extra is a Paint's clip quad in CSS px or a TimeStamp's message. A round's console.timeStamp("p495-sync <now>")
+ * ties the Timeline's clock to the page's performance.now(). `layers()` gives the layer tree with each layer's compositing reasons.
+ */
+async function scrollTrace(page) {
+  const impl = page._connection.toImpl(page);
+  const wk = (impl.delegate ?? impl._delegate)._session;
+  const records = [];
+  const walk = (record, depth) => {
+    const extra = record.type === "Paint" ? record.data?.clip : record.type === "TimeStamp" ? record.data?.message : undefined;
+    records.push([record.type, record.startTime, record.endTime, depth, Date.now(), extra]);
+    for (const child of record.children ?? []) walk(child, depth + 1);
+  };
+  wk.on("Timeline.eventRecorded", ({ record }) => walk(record, 0));
+  await wk.send("Timeline.enable");
+  await wk.send("Timeline.start", {});
+  await page.evaluate(() => {
+    const T = window.__ts;
+    const on = Object.getOwnPropertyDescriptor(T, "on");
+    let value = T.on;
+    if (!on || on.get) return;
+    Object.defineProperty(T, "on", { get: () => value, set: (next) => { if (next && !value) console.timeStamp(`p495-sync ${performance.now()}`); value = next; }, configurable: true });
+  });
+  const layers = async () => {
+    const { root } = await wk.send("DOM.getDocument", {});
+    const { layers: list } = await wk.send("LayerTree.layersForNode", { nodeId: root.nodeId });
+    const result = [];
+    for (const layer of list) {
+      let node = "(no node)", reasons = {};
+      try {
+        const { object } = await wk.send("DOM.resolveNode", { nodeId: layer.nodeId });
+        node = (await wk.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: nodeName.toString(), returnByValue: true })).result.value;
+      } catch { /* node gone */ }
+      try { reasons = (await wk.send("LayerTree.reasonsForCompositingLayer", { layerId: layer.layerId })).compositingReasons; } catch { /* layer gone */ }
+      result.push({ size: `${Math.round(layer.compositedBounds.width)}x${Math.round(layer.compositedBounds.height)}`, at: `${Math.round(layer.bounds.x)},${Math.round(layer.bounds.y)}`, mb: Math.round((layer.memory ?? 0) / 104857.6) / 10, reasons: Object.keys(reasons).filter(key => reasons[key]), node });
+    }
+    return result;
+  };
+  return { records, layers };
 }
 
 /** The sidebar's working dots held still, the case the -frameshop run sets beside the page as it is. */
