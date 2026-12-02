@@ -7,6 +7,10 @@
  * A key in the composer counts from its keydown's `timeStamp` until the task after the next frame, a requestAnimationFrame and then a
  * MessageChannel post, which runs after that frame's paint. Where the engine has Event Timing (`form: "event"`), a key whose entry came, one
  * of 16 ms or more, takes the entry's duration, which ends at the frame's presentation; the rest keep the frame measure (`form: "raf"`).
+ * Where Event Timing runs, each key also splits its longest entry into the wait before our handlers, our handlers and the rest until the
+ * frame's presentation (`KeySplit`), and keys typed in a search or filter field get the same split apart from the composer's, as a
+ * control on the same page. A minute also stamps about 20 frames to read the display's frame time. On 12-02 his Chrome posted a key p90 of
+ * 56 ms in a page 4 minutes old, every value a multiple of 8 ms, and nothing said which part of a key it was.
  * A scroll of a message list runs from its first wheel, touchmove or scroll event until 150 ms pass with none, and stamps every frame in it.
  * While a minute is open, a 100 ms timer counts the main thread's gaps over 50 ms; WebKit has no longtask entries.
  *
@@ -26,6 +30,10 @@
 import { MESSAGES_VIEWS, parseHash } from "./router.svelte";
 
 const COMPOSER = "[data-testid=composer-input]";
+/** The control keys: a search or filter field (ui/SearchField.svelte), such as the ⌘K box, a plain input on the same page as the composer. */
+const CONTROL = "input[type=search]";
+/** Frames the page stamps once a minute to read the display's frame time. */
+const FRAME_SAMPLES = 21;
 const LIST = "[data-testid=timeline]";
 const THREAD = "[data-testid=thread-pane]";
 const SCROLL_END_MS = 150;
@@ -73,12 +81,37 @@ export type InputMinute = {
   form: "event" | "raf";
   /** The opens whose rows painted in this minute; a minute with none leaves the field out. */
   opens?: OpenPaint[];
+  /** Where Event Timing runs: the parts of the composer keys and of the control keys typed in a search or filter field (`KeySplit`). */
+  keySplit?: KeySplit;
+  ctlSplit?: KeySplit;
+  /** The median gap of about 20 requestAnimationFrame callbacks stamped in this minute while the page was visible: 17 at 60 Hz, 8 at 120 Hz. */
+  frameMs?: number;
 };
+
+/** A p50 and a p90 in whole ms. */
+export type Pair = [number, number];
+
+/**
+ * One minute of keys split by their longest Event Timing entry: `wait` from the key's event to the start of our handlers, `handlers` while
+ * they ran, `toFrame` from their end to the frame's presentation, and `ms` the entry's whole duration. An entry comes only at 16 ms or more,
+ * so `none` counts the keys with none, which the pairs leave out, and `types` counts which event type each key's longest entry was.
+ */
+export type KeySplit = { keys: number; none: number; ms?: Pair; wait?: Pair; handlers?: Pair; toFrame?: Pair; types: Record<string, number> };
+
+/** The longest Event Timing entry of one key so far. */
+type Longest = { type: string; ms: number; wait: number; handlers: number; toFrame: number };
+type Key = { control: boolean; index?: number; longest?: Longest };
+/** An Event Timing entry with the interactionId the spec gives it, which TypeScript's DOM types still leave out. */
+type EventEntry = PerformanceEventTiming & { interactionId?: number };
 
 type Minute = {
   keyMs: number[];
   /** Each key's index in `keyMs` by its event's timeStamp, which an Event Timing entry's startTime repeats. */
-  byStamp: Map<number, number>;
+  byStamp: Map<number, Key>;
+  /** Each key by the interactionId of its keydown entry, which its keyup and, in Chromium, its keypress share. */
+  byInteraction: Map<number, Key>;
+  keys: Key[];
+  frameMs?: number;
   frames: number;
   slowFrames: number;
   slowMs: number;
@@ -90,7 +123,7 @@ type Minute = {
   opens: OpenPaint[];
 };
 
-const freshMinute = (): Minute => ({ keyMs: [], byStamp: new Map(), frames: 0, slowFrames: 0, slowMs: 0, frameMax: 0, gaps: 0, gapMax: 0, rooms: new Map(), page: "visible", opens: [] });
+const freshMinute = (): Minute => ({ keyMs: [], byStamp: new Map(), byInteraction: new Map(), keys: [], frames: 0, slowFrames: 0, slowMs: 0, frameMax: 0, gaps: 0, gapMax: 0, rooms: new Map(), page: "visible", opens: [] });
 
 /**
  * The engine from a feature only it has, since a user agent string can name another: Chromium alone takes `-webkit-app-region`, and WebKit
@@ -102,6 +135,33 @@ function roomOf(target: Element): RoomKind {
   if (target.closest(THREAD)) return "thread";
   const id = /^#\/c\/([^/?]+)/.exec(location.hash)?.[1] ?? "";
   return id.startsWith("dm_") ? "dm" : id.startsWith("ch_") ? "channel" : "other";
+}
+
+/** Keeps the entry when it is the key's longest so far; on a tie the first stays, the keydown before the keypress that shares its frame. */
+function keep(key: Key, entry: PerformanceEventTiming): void {
+  if (key.longest && key.longest.ms >= entry.duration) return;
+  const end = entry.startTime + entry.duration;
+  key.longest = {
+    type: entry.name, ms: entry.duration, wait: Math.max(0, entry.processingStart - entry.startTime), handlers: Math.max(0, entry.processingEnd - entry.processingStart),
+    toFrame: Math.max(0, end - entry.processingEnd),
+  };
+}
+
+/** The p50 and p90 of some ms, taken the way server/request-log.ts takes a minute's key p50 and p90. */
+function pair(values: number[]): Pair | undefined {
+  if (!values.length) return undefined;
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = (q: number) => Math.round(sorted[Math.max(0, Math.ceil(q * sorted.length) - 1)]!);
+  return [at(0.5), at(0.9)];
+}
+
+function splitOf(keys: Key[]): KeySplit | undefined {
+  if (!keys.length) return undefined;
+  const longest = keys.flatMap(key => (key.longest ? [key.longest] : []));
+  const types: Record<string, number> = {};
+  for (const entry of longest) types[entry.type] = (types[entry.type] ?? 0) + 1;
+  const parts = { ms: pair(longest.map(e => e.ms)), wait: pair(longest.map(e => e.wait)), handlers: pair(longest.map(e => e.handlers)), toFrame: pair(longest.map(e => e.toFrame)) };
+  return { keys: keys.length, none: keys.length - longest.length, ...(longest.length ? parts : {}), types };
 }
 
 const busiestRoom = (minute: Minute): RoomKind => [...minute.rooms].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "other";
@@ -131,7 +191,21 @@ export function watchInputDelay(): void {
     flushTimer = setTimeout(() => flush(false), minuteMs);
     lastTick = performance.now();
     tickTimer = setInterval(tick, TICK_MS);
+    sampleFrames(minute);
     return minute;
+  };
+
+  /** Stamps FRAME_SAMPLES frames and keeps their median gap on the minute, unless the page hid or the minute closed before the last one. */
+  const sampleFrames = (sampled: Minute) => {
+    if (document.visibilityState === "hidden") return;
+    const stamps: number[] = [];
+    const next = (at: number) => {
+      if (minute !== sampled || document.visibilityState === "hidden") return;
+      stamps.push(at);
+      if (stamps.length < FRAME_SAMPLES) return void requestAnimationFrame(next);
+      sampled.frameMs = pair(stamps.slice(1).map((stamp, n) => stamp - stamps[n]!))![0];
+    };
+    requestAnimationFrame(next);
   };
 
   const tick = () => {
@@ -159,6 +233,12 @@ export function watchInputDelay(): void {
     else post(false);
   };
 
+  const splits = (done: Minute): Pick<InputMinute, "keySplit" | "ctlSplit"> => {
+    const keySplit = splitOf(done.keys.filter(key => !key.control));
+    const ctlSplit = splitOf(done.keys.filter(key => key.control));
+    return { ...(keySplit ? { keySplit } : {}), ...(ctlSplit ? { ctlSplit } : {}) };
+  };
+
   const flush = (leaving: boolean) => {
     clearTimeout(flushTimer);
     clearInterval(tickTimer);
@@ -166,11 +246,12 @@ export function watchInputDelay(): void {
     minute = undefined;
     if (!done) return;
     const keyMs = done.keyMs.filter(Number.isFinite);
-    if (keyMs.length || done.frames || done.opens.length) {
+    if (keyMs.length || done.keys.length || done.frames || done.opens.length) {
       unsent.push({
         id: `${pageName}.${++count}`, keyMs, frames: done.frames, slowFrames: done.slowFrames, slowMs: Math.round(done.slowMs), frameMax: Math.round(done.frameMax),
         gaps: done.gaps, gapMax: done.gapMax, ageH: Math.round(performance.now() / 36_000) / 100, room: busiestRoom(done), page: done.page, engine, tauri,
         form: eventTiming ? "event" : "raf", ...(done.opens.length ? { opens: done.opens } : {}),
+        ...(eventTiming ? splits(done) : {}), ...(done.frameMs === undefined ? {} : { frameMs: done.frameMs }),
       });
     }
     if (leaving) post(true);
@@ -209,20 +290,47 @@ export function watchInputDelay(): void {
 
   document.addEventListener("keydown", (event) => {
     const target = event.target;
-    if (!(target instanceof Element) || !target.closest(COMPOSER)) return;
+    if (!(target instanceof Element)) return;
+    if (!target.closest(COMPOSER)) {
+      if (!target.matches(CONTROL)) return;
+      const current = open();
+      current.page = document.visibilityState === "hidden" ? "hidden" : "visible";
+      lastInput = performance.now();
+      const key: Key = { control: true };
+      current.keys.push(key);
+      current.byStamp.set(event.timeStamp, key);
+      return;
+    }
     const current = seen(target, performance.now());
     const index = current.keyMs.push(Number.NaN) - 1;
-    current.byStamp.set(event.timeStamp, index);
+    const key: Key = { control: false, index };
+    current.keys.push(key);
+    current.byStamp.set(event.timeStamp, key);
     if (!waiting.length) requestAnimationFrame(frame);
     waiting.push({ minute: current, index, at: event.timeStamp });
   }, { capture: true, passive: true });
 
+  // A key's entries: its keydown's, and in Chromium its keypress's, carry the keydown's timeStamp as startTime; its keyup's shares the
+  // keydown's interactionId. A batch can hold a key's keyup before the keydown that names the interaction, so the stamps go first.
   if (eventTiming) {
     new PerformanceObserver((list) => {
-      if (!minute) return;
-      for (const entry of list.getEntries()) {
-        const index = entry.name === "keydown" ? minute.byStamp.get(entry.startTime) : undefined;
-        if (index !== undefined) minute.keyMs[index] = Math.round(entry.duration);
+      const current = minute;
+      if (!current) return;
+      const entries = list.getEntries() as EventEntry[];
+      const rest: EventEntry[] = [];
+      for (const entry of entries) {
+        const key = current.byStamp.get(entry.startTime);
+        if (!key) {
+          rest.push(entry);
+          continue;
+        }
+        if (entry.name === "keydown" && entry.interactionId) current.byInteraction.set(entry.interactionId, key);
+        if (entry.name === "keydown" && key.index !== undefined) current.keyMs[key.index] = Math.round(entry.duration);
+        keep(key, entry);
+      }
+      for (const entry of rest) {
+        const key = entry.interactionId ? current.byInteraction.get(entry.interactionId) : undefined;
+        if (key) keep(key, entry);
       }
     }).observe({ type: "event", durationThreshold: 16 } as PerformanceObserverInit);
   }

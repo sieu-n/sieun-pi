@@ -66,6 +66,29 @@ test("inputDelays keeps only minutes whose every field is right", () => {
   assert.deepEqual(inputDelays(null), []);
 });
 
+test("inputDelays keeps a minute's Event Timing parts and frame time rounded, still takes a line without them, and drops a minute with a bad part", () => {
+  const good = minute("s.1", [24, 56], { form: "event", engine: "chromium", tauri: false });
+  const keySplit = { keys: 2, none: 0, ms: [24, 56], wait: [1.4, 3], handlers: [2, 4.6], toFrame: [20, 49], types: { keydown: 1, keypress: 1 } };
+  const ctlSplit = { keys: 5, none: 5, types: {} };
+  const [line] = inputDelays({ input: [{ ...good, keySplit, ctlSplit, frameMs: 16.7 }] });
+  assert.deepEqual([line!.keySplit, line!.ctlSplit, line!.frameMs], [{ ...keySplit, wait: [1, 3], handlers: [2, 5] }, ctlSplit, 17]);
+  const [old] = inputDelays({ input: [good] });
+  assert.equal(["keySplit", "ctlSplit", "frameMs"].some(field => field in old!), false, "a line from before the parts has none of them");
+  for (const bad of [{ keySplit: [] }, { keySplit: { ...keySplit, none: 3 } }, { keySplit: { ...keySplit, wait: [1] } }, { keySplit: { ...keySplit, paint: [1, 2] } }, { ctlSplit: { keys: 1, none: 0, types: { "key down": 1 } } }, { ctlSplit: { keys: 1, none: 0 } }, { frameMs: -1 }])
+    assert.deepEqual(inputDelays({ input: [{ ...good, ...bad }] }), [], JSON.stringify(bad));
+});
+
+test("the speed duty prints his last minute's composer and control parts and frame time beside his typing delay", () => {
+  const now = Date.UTC(2026, 11, 2, 1);
+  const line = (at: number, extra: Partial<InputDelay>) => ({ at, src: "input", via: "tailnet", ...minute(`t.${at}`, [48, 56], { form: "event", engine: "chromium", tauri: false }), keys: 2, ...extra }) as InputDelay;
+  const keySplit = { keys: 2, none: 0, ms: [48, 56], wait: [1, 2], handlers: [3, 5], toFrame: [44, 50], types: { keydown: 2 } } as KeySplitLine;
+  const typing = typingDelay([line(now - 1000, { keySplit, ctlSplit: { keys: 4, none: 3, ms: [16, 16], wait: [0, 0], handlers: [1, 1], toFrame: [15, 15], types: { keydown: 1 } }, frameMs: 8, ageH: 0.07 }), line(now - 5000, {}), line(now - 9000, { keySplit: { ...keySplit, keys: 9 } })]);
+  assert.equal(typing.split, "his last minute with Event Timing parts, 2026-12-02T00:59:59.000Z on a page 0.07 h old: the composer 2 keys, 0 with no entry of 16 ms or more, p50/p90 ms whole 48/56, wait 1/2, handlers 3/5, to frame 44/50 by longest entry type {\"keydown\":2}; the search field control 4 keys, 3 with no entry of 16 ms or more, p50/p90 ms whole 16/16, wait 0/0, handlers 1/1, to frame 15/15 by longest entry type {\"keydown\":1}; frame time 8 ms");
+  assert.equal(typingDelay([line(now, {})]).split, undefined, "a line without parts prints none");
+});
+
+type KeySplitLine = NonNullable<InputDelay["keySplit"]>;
+
 test("his typing delay p90 counts every key of his minutes, so a busy minute weighs more than a slow short one; a walk's minute counts nowhere", () => {
   const dir = tempDir();
   mkdirSync(join(dir, "requests"));

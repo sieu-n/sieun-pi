@@ -357,7 +357,21 @@ export interface InputDelay {
   keys: number; keyP50?: number; keyP90?: number; keyMax?: number; keyMs: number[];
   frames: number; slowFrames: number; slowMs: number; frameMax: number; gaps: number; gapMax: number;
   ageH: number; room: RoomKind; page: "visible" | "hidden"; engine: "webkit" | "chromium" | "other"; tauri: boolean; form: "event" | "raf";
+  /** Where Event Timing runs, the composer keys' parts and a search or filter field's keys' parts (`KeySplit`); a line from before 12-02 has none. */
+  keySplit?: KeySplit; ctlSplit?: KeySplit;
+  /** The display's frame time, the median gap of about 20 frames the page stamped in this minute while visible. */
+  frameMs?: number;
 }
+
+/** A p50 and a p90 in whole ms. */
+export type Pair = [number, number];
+
+/**
+ * One minute of keys split by their longest Event Timing entry (web input-delay.ts `KeySplit`): `wait` before our handlers, `handlers`,
+ * `toFrame` from their end to the frame's presentation and `ms` the whole entry, each as p50 and p90 over the keys with an entry; `none`
+ * counts the keys with no entry of 16 ms or more, and `types` the event type of each key's longest entry.
+ */
+export interface KeySplit { keys: number; none: number; ms?: Pair; wait?: Pair; handlers?: Pair; toFrame?: Pair; types: Record<string, number> }
 
 /**
  * One open the page timed (web input-delay.ts `watchOpens`): `ms` from the owner's click or key that changed the address to the task after
@@ -377,9 +391,11 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
   const input = (body as { input?: unknown } | null)?.input;
   if (!Array.isArray(input)) return [];
   return input.flatMap(raw => {
-    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form, opens } = (raw ?? {}) as Record<string, unknown>;
+    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form, opens, keySplit, ctlSplit, frameMs } = (raw ?? {}) as Record<string, unknown>;
     const paints = opensOf(opens);
-    if (!paints) return [];
+    const split = splitOf(keySplit);
+    const ctl = splitOf(ctlSplit);
+    if (!paints || split === null || ctl === null || !(frameMs === undefined || ms(frameMs))) return [];
     if (!(typeof id === "string" && /^[\w.-]{1,40}$/.test(id) && Array.isArray(keyMs) && keyMs.every(ms) && [frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH].every(ms)
       && oneOf(room, ["channel", "dm", "thread", "other"] as const) && oneOf(page, ["visible", "hidden"] as const) && oneOf(engine, ["webkit", "chromium", "other"] as const)
       && typeof tauri === "boolean" && oneOf(form, ["event", "raf"] as const))) return [];
@@ -390,8 +406,25 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
       id, keys: keys.length, ...(keys.length ? { keyP50: at(0.5), keyP90: at(0.9), keyMax: sorted.at(-1) } : {}), keyMs: keys,
       frames: frames as number, slowFrames: slowFrames as number, slowMs: slowMs as number, frameMax: frameMax as number, gaps: gaps as number, gapMax: gapMax as number,
       ageH: ageH as number, room, page, engine, tauri, form, ...(paints.length ? { opens: paints } : {}),
+      ...(split ? { keySplit: split } : {}), ...(ctl ? { ctlSplit: ctl } : {}), ...(frameMs === undefined ? {} : { frameMs: Math.round(frameMs as number) }),
     }];
   });
+}
+
+/** A minute's `keySplit` or `ctlSplit` with every field checked and rounded: undefined when the line has none, null when one is wrong. */
+function splitOf(raw: unknown): KeySplit | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const { keys, none, types, ...pairs } = raw as Record<string, unknown>;
+  if (!(ms(keys) && ms(none) && none <= keys && types && typeof types === "object" && !Array.isArray(types))) return null;
+  const typeCounts = Object.entries(types as Record<string, unknown>);
+  if (!typeCounts.every(([type, count]) => /^[a-z]{1,20}$/.test(type) && ms(count))) return null;
+  const out: KeySplit = { keys: Math.round(keys), none: Math.round(none), types: Object.fromEntries(typeCounts.map(([type, count]) => [type, Math.round(count as number)])) };
+  for (const [part, value] of Object.entries(pairs)) {
+    if (!(["ms", "wait", "handlers", "toFrame"] as const).includes(part as "ms") || !(Array.isArray(value) && value.length === 2 && value.every(ms))) return null;
+    out[part as "ms" | "wait" | "handlers" | "toFrame"] = [Math.round(value[0]), Math.round(value[1])];
+  }
+  return out;
 }
 
 /** A minute's `opens`, each with every field checked and its ms rounded: none for a minute without the field, undefined when one is wrong. */

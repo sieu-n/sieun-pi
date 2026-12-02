@@ -12,7 +12,12 @@ import { expect, test, webkit, type APIRequestContext, type Browser, type Page }
 const MINUTE_MS = 15_000;
 const KEYS = 50;
 
-type Minute = { id: string; keyMs: number[]; frames: number; slowFrames: number; slowMs: number; frameMax: number; gaps: number; gapMax: number; ageH: number; room: string; page: string; engine: string; tauri: boolean; form: string };
+type Pair = [number, number];
+type Split = { keys: number; none: number; ms?: Pair; wait?: Pair; handlers?: Pair; toFrame?: Pair; types: Record<string, number> };
+type Minute = {
+  id: string; keyMs: number[]; frames: number; slowFrames: number; slowMs: number; frameMax: number; gaps: number; gapMax: number; ageH: number; room: string; page: string; engine: string;
+  tauri: boolean; form: string; keySplit?: Split; ctlSplit?: Split; frameMs?: number;
+};
 type Post = { input: Minute[]; at: number };
 
 test.describe.configure({ mode: "serial" });
@@ -104,6 +109,52 @@ async function measure(browser: Browser, baseURL: string, request: APIRequestCon
 
 test("one minute of typing and scrolling reaches the request log as one line in Chrome", async ({ browser, baseURL, request }) => {
   await measure(browser, baseURL!, request, false, "chromium");
+});
+
+/** A keydown listener of the page that runs this many ms, so every key gets an Event Timing entry and its handlers part is known. */
+const SLOW_KEY_MS = 20;
+
+test("in Chrome a minute splits each key's longest Event Timing entry for the composer and for the ⌘K field, with the entry types and the frame time", async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addInitScript(({ minute, slow }) => {
+    Object.assign(window, { __inputDelayMinuteMs: minute });
+    addEventListener("keydown", () => {
+      const until = performance.now() + slow;
+      while (performance.now() < until);
+    }, { capture: true });
+  }, { minute: MINUTE_MS, slow: SLOW_KEY_MS });
+  const page = await context.newPage();
+  const posts = watchPosts(page);
+  await page.goto(`${baseURL}/#/c/${room}`);
+  const box = page.getByTestId("composer-input").first();
+  await box.click();
+  await page.keyboard.type("y".repeat(20), { delay: 40 });
+  await page.keyboard.press("Control+k");
+  const field = page.locator("[data-search-palette]").getByRole("combobox");
+  await field.waitFor();
+  await field.click();
+  await page.keyboard.type("posts", { delay: 60 });
+  await page.keyboard.type("tw", { delay: 60 });
+  await expect.poll(() => posts.length, { timeout: MINUTE_MS + 15_000 }).toBeGreaterThan(0);
+  const line = posts[0]!.input[0]!;
+  console.log(`chromium split: ${JSON.stringify({ keySplit: line.keySplit, ctlSplit: line.ctlSplit, frameMs: line.frameMs, keys: line.keyMs.length })}`);
+  // The composer took 20 keys and the Control and k that opened the ⌘K box, and the box the other 7.
+  expect(line.keyMs.length, "only the composer's keys count in keyMs").toBe(22);
+  const check = (split: Split | undefined, keys: number) => {
+    expect(split).toBeDefined();
+    expect(split!.keys).toBe(keys);
+    expect(split!.none, "a key whose handlers ran 20 ms always has an entry").toBe(0);
+    expect(Object.values(split!.types).reduce((a, b) => a + b, 0)).toBe(keys);
+    for (const type of Object.keys(split!.types)) expect(["keydown", "keypress", "beforeinput", "input", "keyup"]).toContain(type);
+    expect(split!.handlers![0]).toBeGreaterThanOrEqual(SLOW_KEY_MS);
+    for (const part of [split!.ms!, split!.wait!, split!.handlers!, split!.toFrame!]) expect(part[0] <= part[1] && part.every(Number.isInteger)).toBe(true);
+    expect(split!.ms![1]).toBeGreaterThanOrEqual(split!.handlers![1]);
+  };
+  check(line.keySplit, 22);
+  check(line.ctlSplit, 7);
+  expect(line.frameMs, "the display's frame time").toBeGreaterThan(3);
+  expect(line.frameMs).toBeLessThan(60);
+  await context.close();
 });
 
 test("one minute of typing and scrolling reaches the request log as one line in WebKit as the Mac app", async ({ baseURL, request }) => {
