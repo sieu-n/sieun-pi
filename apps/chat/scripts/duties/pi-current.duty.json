@@ -1,6 +1,6 @@
 {
  "name": "pi-host runs the newest Pi",
- "text": "\"- did we fork Pi?\n- is it auto updated?\" (owner, #sw-factory-build p242, 11-26, mwwkwh63)\n\"yeah weekly duty sound good.\" (owner, #sw-factory-build p245, 11-26, mwwkxdqq, his answer to \"I'd add a weekly duty that tries the newest Pi on a test host and bumps the pin when our tests pass. Sound right?\")\npi-host runs the newest upstream Pi on every box, and its copy of Prime's harness matches the Prime release the daemon runs.\nHe would open Settings > About and check that no box shows a newer Pi than the one it runs.",
+ "text": "\"- did we fork Pi?\n- is it auto updated?\" (owner, #sw-factory-build p242, 11-26, mwwkwh63)\n\"yeah weekly duty sound good.\" (owner, #sw-factory-build p245, 11-26, mwwkxdqq, his answer to \"I'd add a weekly duty that tries the newest Pi on a test host and bumps the pin when our tests pass. Sound right?\")\npi-host runs the newest upstream Pi on every box, and its copy of Prime's harness matches the Prime release the daemon runs.\nHe would open Settings > About and check that no box shows a newer Pi than the one it runs.\npi-host on us-metal02 has no stall of 60 s or more in 7 days without a named cause in pi-current.ts NAMED_STALLS (p494, after the 12-01 freeze).",
  "schedule": {
   "kind": "every",
   "minutes": 10080
