@@ -8,7 +8,7 @@ import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.
 import { dutyChat } from "./duty-chat.ts";
 
 /**
- * The precheck of a chat's alert duty (`node --import tsx scripts/duties/prod-alerts.ts`, for the chat in DUTY_CHAT): alerts_firing counts the Grafana rules
+ * The precheck of a chat's alert duty (`node --import tsx scripts/duties/prod-alerts.ts [chat id]`, for the chat in its argument or else in DUTY_CHAT): alerts_firing counts the Grafana rules
  * the alert bridge holds as firing for the chat, read from its state (alert-bridge.json), and flags each with the session the bridge sent it
  * to, the chat's own thread since 11-07. The owner, 10-18: a firing alert feeds a duty, "things are meant to be first written in plan -> achieved -> cleared & written on duty
  * for maintanence only", and the bridge stopped filing plan steps for alerts.
@@ -26,7 +26,7 @@ export function alertsFiring(rules: readonly Tracked[], at: number): { count: nu
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("prod-alerts: OUTPUT_FILE is not set\n"); process.exit(2); }
-  const chat = dutyChat();
+  const chat = dutyChat(process.env, process.argv[2]);
   const at = Date.now();
   const result: PrecheckOutput = { metrics: {}, flagged: [] };
   try {

@@ -264,7 +264,7 @@ async function main(): Promise<void> {
   if (!output) { process.stderr.write("slack-green-numbers: OUTPUT_FILE is not set\n"); process.exit(2); }
   const env = await readFile(join(REPO, "scripts/seo-agent/.env"), "utf8").then(parseEnv, () => ({} as Record<string, string>));
   const dataDir = process.env.AGENT_CHAT_DATA_DIR || join(homedir(), ".prime/agent/browser-chat");
-  await writeFile(output, JSON.stringify(await measureNumbers({ fetch, now: Date.now, dataDir, env }, dutyChat()), null, 2) + "\n");
+  await writeFile(output, JSON.stringify(await measureNumbers({ fetch, now: Date.now, dataDir, env }, dutyChat(process.env, process.argv[2])), null, 2) + "\n");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();

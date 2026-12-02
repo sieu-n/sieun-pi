@@ -963,7 +963,7 @@ async function main(): Promise<void> {
   let query: DsQuery | null = null;
   let authError: string | null = null;
   try { query = grafanaClient(fetch, await readGrafanaAuth(), now, signal); } catch (error) { authError = error instanceof Error ? error.message : String(error); }
-  const data = await measure({ now, chat: dutyChat(), state, query, authError,
+  const data = await measure({ now, chat: dutyChat(process.env, process.argv[2]), state, query, authError,
     registry: async () => JSON.parse(await readFile(REGISTRY_FILE, "utf8")),
     board: chat => new BoardStore(join(homedir(), ".prime/agent/browser-chat")).read(chat) as never,
     declared: gitDeclaredCaps(args => run("git", ["-C", REPO, ...args], signal)),

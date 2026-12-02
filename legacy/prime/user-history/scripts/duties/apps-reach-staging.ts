@@ -162,7 +162,7 @@ export async function measureStaging(deps: StagingDeps): Promise<StagingOutput> 
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("apps-reach-staging: OUTPUT_FILE is not set\n"); process.exit(2); }
-  const result = await measureStaging({ now: Date.now, read: path => readFile(path, "utf8"), repo: REPO, board: join(homedir(), ".prime/agent/browser-chat/boards", `${dutyChat()}.json`) });
+  const result = await measureStaging({ now: Date.now, read: path => readFile(path, "utf8"), repo: REPO, board: join(homedir(), ".prime/agent/browser-chat/boards", `${dutyChat(process.env, process.argv[2])}.json`) });
   await writeFile(output, JSON.stringify(result, null, 2) + "\n");
 }
 

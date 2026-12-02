@@ -535,7 +535,7 @@ export async function measure(chatId: string): Promise<PrecheckOutput> {
 }
 
 async function main(): Promise<void> {
-  const chatId = dutyChat();
+  const chatId = dutyChat(process.env, process.argv[2]);
   const text = JSON.stringify(await measure(chatId), null, 2) + "\n";
   if (process.env.OUTPUT_FILE) await writeFile(process.env.OUTPUT_FILE, text);
   else process.stdout.write(text);
