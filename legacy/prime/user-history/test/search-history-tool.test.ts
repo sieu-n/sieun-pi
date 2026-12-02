@@ -30,7 +30,11 @@ test("a job in chat A finds chat B's messages and reads around B's hit through s
   Object.assign(process.env, { PRIME_AGENT_CODING_AGENT_DIR: join(root, "agent"), PI_CODING_AGENT_DIR: join(root, "agent"), AGENT_CHAT_DATA_DIR: root,
     SIEUN_PI_HOSTS: join(root, "no-hosts.json"), PI_HISTORY_SOCKET: join(root, "history.sock") });
   writeFileSync(join(root, "chat-jobs.json"), JSON.stringify({ jobs: {} }));
-  writeFileSync(join(root, "settings.json"), JSON.stringify({ box: "us-metal02", peers: join(root, "no-hosts.json"), durableIndexes: [] }));
+  // The test's own private-tool-threads.json: the default under ~/.pi/agent is missing in release-chat's empty home, and its warning broke the
+  // first answer line there (release-chat 4b076df, 12-02 22:17Z).
+  writeFileSync(join(root, "private-tool-threads.json"), JSON.stringify({ agents: {} }));
+  writeFileSync(join(root, "settings.json"), JSON.stringify({ box: "us-metal02", peers: join(root, "no-hosts.json"), durableIndexes: [],
+    privateToolThreads: join(root, "private-tool-threads.json") }));
   makeIndex(join(root, "history.db"), [
     { session: A, name: "frontend bro", path: join(prime, "sessions", `${A}.jsonl`) },
     { session: JOB, root: A, parent: A, depth: 1, name: "relay timeout job", path: jobFile },
