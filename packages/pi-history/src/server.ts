@@ -10,16 +10,21 @@ import { DatabaseSync } from "node:sqlite";
 import { PEER_WAIT_HEADER, socketPath } from "./client.ts";
 import { parseQuery, QueryError, type Query } from "./core/query.ts";
 import { parseRef, ReadError, type ReadAnswer } from "./core/read.ts";
+import { privateThreads } from "./core/exclude.ts";
 import { type Hit, mergePages, type Page, pageAsk, type PageAsk, type Ranked } from "./core/search.ts";
 import type { SearchAnswer, SearchJob, SearchReply } from "./query-worker.ts";
 import { callerRoot, chatOf, expandHome, familyRoots, type HostEntry, hostsFile, localRoots, readHosts, readSettings, readTestSends, readTestThreads, RegistryReader, registrySource,
   settingsPath, type Settings, sieunPiConfig } from "./core/scope.ts";
 
-export interface BoxState { ok: boolean; error?: string; tookMs: number; newestAt?: number; backfillPct: number; bytesTotal?: number; lagP50Ms?: number; lagP99Ms?: number }
+/** `warning`: why the box searched with a gap, such as an unread private-tool-threads.json (exclude.ts `privateThreads`). */
+export interface BoxState { ok: boolean; error?: string; warning?: string; tookMs: number; newestAt?: number; backfillPct: number; bytesTotal?: number; lagP50Ms?: number;
+  lagP99Ms?: number }
 export interface SearchResult { hits: Hit[]; total: number; nextCursor?: string; tookMs: number; boxes: Record<string, BoxState>; scope: "all" | "family" }
 export interface Status {
   box: string; files: number; docs: number; bytesIndexed: number; bytesTotal: number; backfillPct: number; newestAt?: number;
   lagP50Ms?: number; lagP99Ms?: number; queryP50Ms?: number; queryP99Ms?: number; dbBytes: number; peers: Record<string, BoxState>;
+  /** Why the indexer stopped adding docs (core/indexer.ts `IndexStatus.policyError`). */
+  policyError?: string;
 }
 /** What a peer answers with `local=1`: its ranked hits unmerged, so the asking box merges every source with one rule. */
 interface PeerPage { ranked: Ranked[]; total: number; box: BoxState }
@@ -27,6 +32,7 @@ interface PeerPage { ranked: Ranked[]; total: number; box: BoxState }
 /** The indexer's own reading (core/indexer.ts `IndexStatus`); the server reads the same numbers from the database when it runs alone. */
 export interface IndexerState {
   files: number; docs: number; bytesIndexed: number; bytesTotal: number; backfillPct: number; newestAt?: number; lagP50Ms?: number; lagP99Ms?: number; dbBytes: number;
+  policyError?: string;
 }
 
 /** What src/main.ts hands over: the database, the socket, this box's name and the running indexer. */
@@ -121,8 +127,19 @@ export async function startServer(options: ServerOptions): Promise<{ close(): Pr
 
   const boxState = (tookMs: number): BoxState => {
     const status = localStatus(false);
+    const hidden = privateThreads(settingsOf());
     return { ok: true, tookMs, ...status.newestAt ? { newestAt: status.newestAt } : {}, backfillPct: status.backfillPct, bytesTotal: status.bytesTotal,
-      ...status.lagP50Ms !== undefined ? { lagP50Ms: status.lagP50Ms } : {}, ...status.lagP99Ms !== undefined ? { lagP99Ms: status.lagP99Ms } : {} };
+      ...status.lagP50Ms !== undefined ? { lagP50Ms: status.lagP50Ms } : {}, ...status.lagP99Ms !== undefined ? { lagP99Ms: status.lagP99Ms } : {},
+      ..."warning" in hidden ? { warning: hidden.warning } : {} };
+  };
+  let warned = "";
+  /** The private agents' threads for a search or read; an unread list logs its line once and hides nothing. */
+  const hiddenThreads = (settings: Settings): string[] => {
+    const hidden = privateThreads(settings);
+    if ("threads" in hidden) return hidden.threads;
+    if (hidden.warning !== warned) process.stderr.write(`${new Date().toISOString()} ${hidden.warning}\n`);
+    warned = hidden.warning;
+    return [];
   };
 
   /** This box's index reading: the indexer's when it runs here, else counted from the database (tests, a read-only copy). */
@@ -132,7 +149,8 @@ export async function startServer(options: ServerOptions): Promise<{ close(): Pr
     if (options.indexer) {
       const own = options.indexer.status();
       return { files: own.files, docs: own.docs, bytesIndexed: own.bytesIndexed, bytesTotal: own.bytesTotal, backfillPct: own.backfillPct,
-        ...own.newestAt ? { newestAt: own.newestAt } : {}, ...own.lagP50Ms !== undefined ? { lagP50Ms: own.lagP50Ms, lagP99Ms: own.lagP99Ms } : {}, dbBytes: own.dbBytes, ...timing };
+        ...own.newestAt ? { newestAt: own.newestAt } : {}, ...own.lagP50Ms !== undefined ? { lagP50Ms: own.lagP50Ms, lagP99Ms: own.lagP99Ms } : {}, dbBytes: own.dbBytes, ...timing,
+        ...own.policyError !== undefined ? { policyError: own.policyError } : {} };
     }
     const handle = index();
     const sizes = handle.prepare("SELECT count(*) AS files, coalesce(sum(min(indexed_to, size)), 0) AS done, coalesce(sum(size), 0) AS total FROM files").get() as Record<string, number>;
@@ -174,7 +192,7 @@ export async function startServer(options: ServerOptions): Promise<{ close(): Pr
   const localPages = async (query: Query, ask: PageAsk, roots: string[] | null, settings: Settings, skip: readonly string[]): Promise<Page[]> => {
     await warm;
     const job = { dbPath: options.dbPath, box: settings.box, durableIndexes: settings.durableIndexes, query, ask, roots, testSends: readTestSends(settings.testSends),
-      skip: [...skip] };
+      skip: [...skip], hidden: hiddenThreads(settings) };
     const [hits, count] = await Promise.all([run<Extract<SearchAnswer, { op: "hits" }>>({ ...job, op: "hits" }), run<Extract<SearchAnswer, { op: "count" }>>({ ...job, op: "count" })]);
     return [{ hits: hits.prime, total: count.total }, ...hits.durable];
   };
@@ -279,7 +297,7 @@ export async function startServer(options: ServerOptions): Promise<{ close(): Pr
     }
     await warm;
     const answer = await run<Extract<SearchAnswer, { op: "read" }>>({ op: "read", dbPath: options.dbPath, box: settings.box, durableIndexes: settings.durableIndexes,
-      ref, before, after, roots });
+      ref, before, after, roots, hidden: hiddenThreads(settings) });
     return answer.read;
   };
 

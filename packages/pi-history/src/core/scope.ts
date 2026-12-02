@@ -22,6 +22,20 @@ export interface Settings {
   testSends: string;
   /** The chat's list of walk test agents' threads (apps/chat/server/test-reach.ts `testThreads`). */
   testThreads: string;
+  /** The chat's list of the threads of agents whose tool output stays out of search (apps/chat `privateTools`), read by exclude.ts. */
+  privateToolThreads: string;
+  /** `excludeToolOutput`, or why it is unusable. The indexer stops on the reason, because a list that is not there excludes nothing. */
+  excludeToolOutput: ToolExclusion | { error: string };
+}
+
+/** The Prime chats whose tool calls and results stay out of the index, because they carry secrets (exclude.ts `ToolOutputPolicy`). */
+export interface ToolExclusion { chats: string[] }
+
+function toolExclusion(path: string, raw: { excludeToolOutput?: unknown } | null): ToolExclusion | { error: string } {
+  const shape = `excludeToolOutput {"chats": [<Prime chat ids>]}, [] for none`;
+  if (!raw) return { error: `pi-history: ${path} is missing; it must set ${shape}` };
+  const chats = (raw.excludeToolOutput as { chats?: unknown } | undefined)?.chats;
+  return Array.isArray(chats) && chats.every(chat => typeof chat === "string") ? { chats } : { error: `pi-history: ${path} must set ${shape}` };
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -55,7 +69,7 @@ export function readSettings(path = settingsPath()): Settings {
   let key = "missing";
   try { const stat = statSync(path); key = `${stat.mtimeMs}:${stat.size}`; } catch {}
   if (cached?.key === `${path}:${key}`) return cached.settings;
-  let raw: Partial<Settings> = {};
+  let raw: Partial<Settings> & { excludeToolOutput?: unknown } = {};
   if (key !== "missing") raw = JSON.parse(readFileSync(path, "utf8")) as Partial<Settings>;
   const peers = typeof raw.peers === "string" ? raw.peers : "hosts.json";
   const box = typeof raw.box === "string" && raw.box ? raw.box
@@ -65,6 +79,9 @@ export function readSettings(path = settingsPath()): Settings {
     durableIndexes: (Array.isArray(raw.durableIndexes) ? raw.durableIndexes.map(String) : ["~/.prime/agent/pi-host/durable/index.sqlite"]).map(expandHome),
     testSends: expandHome(typeof raw.testSends === "string" && raw.testSends ? raw.testSends : "~/.pi/agent/chat/test-sends.json"),
     testThreads: expandHome(typeof raw.testThreads === "string" && raw.testThreads ? raw.testThreads : "~/.pi/agent/chat/test-threads.json"),
+    privateToolThreads: expandHome(typeof raw.privateToolThreads === "string" && raw.privateToolThreads ? raw.privateToolThreads
+      : "~/.pi/agent/chat/private-tool-threads.json"),
+    excludeToolOutput: toolExclusion(path, key === "missing" ? null : raw),
   };
   cached = { key: `${path}:${key}`, settings };
   return settings;

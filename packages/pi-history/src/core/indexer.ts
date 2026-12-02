@@ -48,6 +48,8 @@ export interface IndexStatus {
   /** From the watch event or sweep that found new bytes to their commit, the indexer's own share of lag. */
   delayP50Ms?: number;
   delayP99Ms?: number;
+  /** Why the tool output policy is unread; the indexer adds nothing until it reads again, so no excluded tool doc gets in. */
+  policyError?: string;
 }
 
 interface FileRow {
@@ -109,6 +111,7 @@ export class Indexer {
   private readonly watchRecentMs: number;
   private readonly log: (line: string) => void;
   private readonly policy?: ToolPolicy;
+  private policyError?: string;
   private readonly purged = new Set<string>();
 
   private readonly rows = new Map<string, FileRow>();
@@ -207,7 +210,7 @@ export class Indexer {
 
   /** Resolves once every known file is indexed to its last newline. */
   async idle(): Promise<void> {
-    while (this.pumping || this.hot.size || this.backlog.length) {
+    while (this.policyError === undefined && (this.pumping || this.hot.size || this.backlog.length)) {
       if (!this.pumping) this.kick();
       await this.pumping;
     }
@@ -248,18 +251,26 @@ export class Indexer {
       delayP50Ms: percentile(delays, 50),
       delayP99Ms: percentile(delays, 99),
       stepP99Ms: percentile(steps, 99),
+      ...this.policyError !== undefined ? { policyError: this.policyError } : {},
     };
   }
 
-  /** Reads the registry again and drops the tool docs of every excluded root not purged yet. Running it twice changes nothing. */
-  async applyPolicy(): Promise<void> {
-    if (!this.policy) return;
+  /**
+   * Reads the registry again and drops the tool docs of every excluded root not purged yet. Running it twice changes nothing. False while
+   * the policy is unread, when the pump adds nothing until a sweep reads it again.
+   */
+  async applyPolicy(): Promise<boolean> {
+    if (!this.policy) return true;
     try {
       await this.policy.refresh();
     } catch (err) {
-      this.log(`pi-history: tool output policy unread: ${(err as Error).message}`);
-      return;
+      const message = (err as Error).message;
+      if (message !== this.policyError) this.log(`pi-history: tool output policy unread, indexing stopped: ${message}`);
+      this.policyError = message;
+      return false;
     }
+    if (this.policyError !== undefined) this.log("pi-history: tool output policy read again, indexing goes on");
+    this.policyError = undefined;
     const began = performance.now();
     for (const root of this.policy.excludedRoots()) {
       if (this.purged.has(root)) continue;
@@ -269,6 +280,7 @@ export class Indexer {
     }
     const took = Math.round(performance.now() - began);
     if (took >= SLOW_MS) this.log(`pi-history: slow tool output policy pass ${took} ms`);
+    return true;
   }
 
   private purgeTools(root: string): number {
@@ -425,7 +437,7 @@ export class Indexer {
     if (this.pumping || this.stopped) return;
     this.pumping = this.pump().finally(() => {
       this.pumping = undefined;
-      if (!this.stopped && (this.hot.size || this.backlog.length)) this.kick();
+      if (!this.stopped && this.policyError === undefined && (this.hot.size || this.backlog.length)) this.kick();
     });
   }
 
@@ -433,9 +445,9 @@ export class Indexer {
     while (!this.stopped) {
       const path: string | undefined = this.hot.size ? this.hot.values().next().value : this.backlog[0];
       if (path === undefined) break;
-      if (this.policy && !this.rows.has(path) && this.policy.refreshedAt <= (this.seen.get(path)?.mtime ?? Date.now())) {
-        await this.applyPolicy();
-      }
+      const policy = this.policy;
+      const stale = policy && (this.policyError !== undefined || (!this.rows.has(path) && policy.refreshedAt <= (this.seen.get(path)?.mtime ?? Date.now())));
+      if (stale && !(await this.applyPolicy())) break;
       let done = true;
       const began = performance.now();
       try {

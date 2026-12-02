@@ -1,23 +1,51 @@
-import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { chatOf, readSettings, type Registry, RegistryReader, registrySource, settingsPath } from "./scope.ts";
-
-/** Vent: the owner keeps its tool calls and results out of the index because they carry secrets (board todo t113, 10-28). */
-export const DEFAULT_EXCLUDED_CHATS = ["01a14dd5-e9d3-705d-bd63-245c21b2eee2"];
+import { chatOf, readSettings, type Registry, RegistryReader, registrySource, type Settings, type ToolExclusion } from "./scope.ts";
 
 export const TOOL_KINDS = ["tool_call", "tool_result"] as const;
 
-/** settings.json `excludeToolOutput.chats`, read on each call, or the default list. */
-export function excludedChats(path = settingsPath()): Set<string> {
-  try {
-    const raw = JSON.parse(readFileSync(path, "utf8")) as { excludeToolOutput?: { chats?: unknown } };
-    const chats = raw.excludeToolOutput?.chats;
-    if (Array.isArray(chats)) return new Set(chats.map(String));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+/**
+ * settings.json `excludeToolOutput`, the owner's list since board todo t113 (10-28), or an error with its one line. Vent's tool output
+ * carries secrets, and a missing list would let them into the index.
+ */
+export function toolExclusion(settings: Settings = readSettings()): ToolExclusion {
+  const value = settings.excludeToolOutput;
+  if ("error" in value) throw new Error(value.error);
+  return value;
+}
+
+/** The private agents' threads, or the one line that says the list is unread and their tool rows may show. */
+export type PrivateThreads = { threads: string[] } | { warning: string };
+
+let privateCache: { key: string; read: PrivateThreads } | null = null;
+
+/**
+ * Every thread of the agents the chat flags `privateTools`, from its private-tool-threads.json (`Settings.privateToolThreads`), read again
+ * when the file changes. pi-host's index keeps a tool call's arguments inside its assistant entry (pi-host durable/threads.ts
+ * `describeEntry`), so a search leaves both the tool-result and the assistant entries of these threads out. A missing or torn file still
+ * lets the search run, and its warning goes into every answer.
+ */
+export function privateThreads(settings: Settings = readSettings()): PrivateThreads {
+  const path = settings.privateToolThreads;
+  let key = "missing";
+  try { const stat = statSync(path); key = `${path}:${stat.mtimeMs}:${stat.size}`; } catch {}
+  if (privateCache?.key === key) return privateCache.read;
+  const unread = (why: string): PrivateThreads => ({ warning: `pi-history: ${path} ${why}, so the tool rows of private agents may show` });
+  let read: PrivateThreads;
+  if (key === "missing") read = unread("is missing");
+  else {
+    try {
+      const agents = (JSON.parse(readFileSync(path, "utf8")) as { agents?: unknown }).agents;
+      const lists = agents && typeof agents === "object" ? Object.values(agents) : null;
+      read = lists && lists.every(list => Array.isArray(list) && list.every(thread => typeof thread === "string"))
+        ? { threads: [...new Set((lists as string[][]).flat())] } : unread("has no agents map of thread lists");
+    } catch (error) {
+      read = unread(`is unreadable (${(error as Error).message})`);
+    }
   }
-  return new Set(DEFAULT_EXCLUDED_CHATS);
+  privateCache = { key, read };
+  return read;
 }
 
 const NAME_LINE = /"type":"session_info"[^\n]*?"name":"((?:[^"\\]|\\.)*)"/;
@@ -48,7 +76,7 @@ export class ToolOutputPolicy {
   async refresh(): Promise<void> {
     const started = Date.now();
     const registry = await this.reader.read();
-    const chats = excludedChats();
+    const chats = new Set(toolExclusion().chats);
     const basis = JSON.stringify([[...chats], registry.jobs]);
     if (basis !== this.basis) {
       this.basis = basis;

@@ -70,6 +70,7 @@ test("a Vent tree keeps its user and assistant text in the index and never its t
   assert.equal(secretDocs(), 12, "an index built with no policy holds the Vent tool docs the service has to purge");
   before.db.close();
 
+  writeFileSync(join(t.home, "settings.json"), JSON.stringify({ excludeToolOutput: { chats: [VENT] } }));
   const socket = join(t.home, "history.sock");
   const child = spawn(process.execPath, [MAIN, "--db", dbPath, "--socket", socket, ...t.dirs.flatMap((d) => ["--dir", d])], {
     stdio: ["ignore", "ignore", "inherit"],
@@ -108,6 +109,7 @@ test("the policy judges each root once per registry, and judges again when the r
   const reader = { read: async () => registry } as unknown as RegistryReader;
   const policy = new ToolOutputPolicy(db, t.dirs[0]!, reader);
   process.env.PI_HISTORY_SETTINGS = join(t.home, "settings.json");
+  writeFileSync(process.env.PI_HISTORY_SETTINGS, JSON.stringify({ excludeToolOutput: { chats: [VENT] } }));
   await policy.refresh();
   assert.deepEqual(policy.excludedRoots(), [VENT]);
   const first = scans;

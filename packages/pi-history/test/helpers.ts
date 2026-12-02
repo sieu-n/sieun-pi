@@ -16,6 +16,9 @@ export function tempHome(): { home: string; dirs: string[]; rootFile: string; ch
   homes.push(home);
   const dirs = [join(home, "sessions"), join(home, "session-artifacts"), join(home, "pi-sessions")];
   for (const d of dirs) mkdirSync(d, { recursive: true });
+  // The service under this HOME reads this file, and stops indexing while excludeToolOutput is not set (core/exclude.ts `toolExclusion`).
+  mkdirSync(join(home, ".config", "pi-history"), { recursive: true });
+  writeFileSync(join(home, ".config", "pi-history", "settings.json"), JSON.stringify({ excludeToolOutput: { chats: [] } }));
   const rootFile = join(home, "sessions", `${ROOT}.jsonl`);
   const childFile = join(home, "session-artifacts", ROOT, "sub-0000aaaa", "sub-0000bbbb", `${CHILD}.jsonl`);
   mkdirSync(dirname(childFile), { recursive: true });

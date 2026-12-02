@@ -334,14 +334,17 @@ const DURABLE_KINDS: Record<string, Kind> = {
   "pi.compaction": "summary", "prime.custom": "notice",
 };
 export const durableKind = (name: string): Kind => DURABLE_KINDS[name] ?? "notice";
+/** The durable kinds that hold tool output: a tool result, and an assistant entry, whose text carries its tool calls' arguments. */
+export const DURABLE_TOOL_KINDS = ["pi.tool-result", "pi.assistant"];
 const durableKinds = (kinds: readonly Kind[]): string[] => Object.entries(DURABLE_KINDS).filter(([, kind]) => kinds.includes(kind)).map(([name]) => name);
 
 /**
  * Hits and the exact total from one pi-host durable index (packages/pi-host/src/durable/index-db.ts), opened read-only. `skip` names threads
- * to leave out, the walk test agents' threads for a real agent (scope.ts `readTestThreads`).
+ * to leave out, the walk test agents' threads for a real agent (scope.ts `readTestThreads`). `hidden` names threads whose tool output stays
+ * out (exclude.ts `hiddenThreads`).
  */
 export function searchDurable(db: DatabaseSync, index: number, box: string, query: Query, ask: PageAsk, roots: string[] | null, testSends: readonly TestSend[] = [],
-  skip: readonly string[] = []): Page {
+  skip: readonly string[] = [], hidden: readonly string[] = []): Page {
   const f = query.filters;
   // A durable entry has no session id file and no error flag, so a query that needs either finds nothing there.
   if (!query.match || query.sessionIds.length || f.isError) return { hits: [], total: 0 };
@@ -371,6 +374,10 @@ export function searchDurable(db: DatabaseSync, index: number, box: string, quer
   }
   if (roots) { where.sql.push("e.thread IN (SELECT value FROM json_each(?))"); where.values.push(JSON.stringify(roots)); }
   if (skip.length) { where.sql.push("e.thread NOT IN (SELECT value FROM json_each(?))"); where.values.push(JSON.stringify(skip)); }
+  if (hidden.length) {
+    where.sql.push("NOT (e.kind IN (SELECT value FROM json_each(?)) AND e.thread IN (SELECT value FROM json_each(?)))");
+    where.values.push(JSON.stringify(DURABLE_TOOL_KINDS), JSON.stringify(hidden));
+  }
   const from = "entries e LEFT JOIN threads t ON t.id = e.thread";
   const key = "(CAST(e.at AS INTEGER) * 1024 + e.rowid % 1024)";
   // The page's ids are picked first by key or score alone, and only they get their columns and snippet. With the snippet in the sorting

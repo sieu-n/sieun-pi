@@ -28,7 +28,9 @@ export function hitLine(hit: Hit): string {
 
 export function resultText(result: SearchResult): string {
   const down = Object.entries(result.boxes).filter(([, state]) => !state.ok).map(([box, state]) => `${box} (${state.error ?? "no answer"})`);
-  const head = `${result.hits.length} of ${result.total} hits, ${result.tookMs} ms, scope ${result.scope}.` + (down.length ? ` Not searched: ${down.join(", ")}.` : "");
+  const warnings = Object.entries(result.boxes).filter(([, state]) => state.warning).map(([box, state]) => ` Warning on ${box}: ${state.warning}.`);
+  const head = `${result.hits.length} of ${result.total} hits, ${result.tookMs} ms, scope ${result.scope}.` + (down.length ? ` Not searched: ${down.join(", ")}.` : "")
+    + warnings.join("");
   if (!result.hits.length) return `${head} Try fewer words or remove a filter.`;
   return [head, ...result.hits.map(hitLine)].join("\n");
 }

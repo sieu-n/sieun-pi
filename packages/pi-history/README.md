@@ -10,8 +10,13 @@ The indexer reads every file named `<uuid>.jsonl` or `<prefix>_<uuid>.jsonl` und
 `src/core/extract.ts` turns each line into docs of eight kinds: user, assistant, thinking, tool_call, tool_result, agent_message, notice and summary.
 It skips base64 images, thinking signatures, the `details` copy of tool output, bookkeeping entries and the custom messages in its `BOILERPLATE` list.
 Tool results stay whole.
-A chat named in settings.json `excludeToolOutput.chats` keeps no tool_call or tool_result docs, for its root, its root jobs in chat-jobs.json and every subagent under them, and the default list holds Vent (`01a14dd5-e9d3-705d-bd63-245c21b2eee2`), whose tool output carries secrets.
+A chat named in settings.json `excludeToolOutput.chats` keeps no tool_call or tool_result docs, for its root, its root jobs in chat-jobs.json and every subagent under them.
+The code holds no default list, and `[]` names no chat.
+While `excludeToolOutput` is missing or malformed the indexer adds nothing, logs the reason once and shows it as `policyError` in `GET /v1/status`.
 On each start and each sweep the indexer reads chat-jobs.json again and drops the tool docs of any root that has joined an excluded chat.
+A search of pi-host's durable index leaves out the tool-result and assistant entries of every thread in the chat's `private-tool-threads.json`, the threads of each agent flagged `privateTools`, because pi-host writes a tool call's arguments into its assistant entry.
+The settings key `privateToolThreads` moves that file from `~/.pi/agent/chat/private-tool-threads.json`.
+While the file is missing or torn a search still answers, and each box's state and the search_history header carry a warning that private tool rows may show.
 The FTS5 table `fts` indexes `text` and `kind`, so a search can leave out thinking with `NOT kind : "thinking"` and count hits without reading `docs`.
 
 ## How it follows the files

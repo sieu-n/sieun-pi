@@ -1,7 +1,7 @@
 /** The messages around one hit, from the docs table of the box that holds it or from a durable thread index. */
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type { Kind } from "./query.ts";
-import { durableKind } from "./search.ts";
+import { DURABLE_TOOL_KINDS, durableKind } from "./search.ts";
 
 export interface ReadMessage { at: number; kind: Kind; author: string; tool?: string; text: string; hit?: boolean }
 export interface ReadAnswer { box: string; session: string; thread: string; messages: ReadMessage[] }
@@ -51,13 +51,19 @@ export function readPrime(db: DatabaseSync, box: string, ref: Extract<Ref, { sou
 }
 
 /** The same from a pi-host durable index, where an entry's neighbours are the thread's entries by rowid. */
-export function readDurable(db: DatabaseSync, box: string, ref: Extract<Ref, { source: "durable" }>, before: number, after: number, roots: string[] | null): ReadAnswer {
+/** `hidden` names threads whose tool output stays out (exclude.ts `hiddenThreads`): their tool and assistant entries are never read. */
+export function readDurable(db: DatabaseSync, box: string, ref: Extract<Ref, { source: "durable" }>, before: number, after: number, roots: string[] | null,
+  hidden: readonly string[] = []): ReadAnswer {
   const hit = db.prepare("SELECT rowid AS id, thread, kind, author, CAST(at AS INTEGER) AS at, text FROM entries WHERE rowid = ?").get(ref.id) as Row | undefined;
   if (!hit) throw new ReadError(404, `No durable entry ${ref.id} on ${box}.`);
   if (roots && !roots.includes(String(hit.thread))) throw new ReadError(403, `${String(hit.thread)} is outside this session's chat family.`);
+  const toolsOut = hidden.includes(String(hit.thread));
+  if (toolsOut && DURABLE_TOOL_KINDS.includes(String(hit.kind))) throw new ReadError(403, `${String(hit.thread)} keeps its tool output out of search.`);
   const columns = "rowid AS id, kind, author, CAST(at AS INTEGER) AS at, text";
-  const older = db.prepare(`SELECT ${columns} FROM entries WHERE thread = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?`).all(String(hit.thread), ref.id, before) as Row[];
-  const newer = db.prepare(`SELECT ${columns} FROM entries WHERE thread = ? AND rowid > ? ORDER BY rowid LIMIT ?`).all(String(hit.thread), ref.id, after) as Row[];
+  const kept = toolsOut ? `AND kind NOT IN (${DURABLE_TOOL_KINDS.map(() => "?").join(", ")})` : "";
+  const kinds = toolsOut ? DURABLE_TOOL_KINDS : [];
+  const older = db.prepare(`SELECT ${columns} FROM entries WHERE thread = ? AND rowid < ? ${kept} ORDER BY rowid DESC LIMIT ?`).all(String(hit.thread), ref.id, ...kinds, before) as Row[];
+  const newer = db.prepare(`SELECT ${columns} FROM entries WHERE thread = ? AND rowid > ? ${kept} ORDER BY rowid LIMIT ?`).all(String(hit.thread), ref.id, ...kinds, after) as Row[];
   const name = db.prepare("SELECT name FROM threads WHERE id = ?").get(String(hit.thread)) as Row | undefined;
   return {
     box, session: String(hit.thread), thread: name?.name ? String(name.name) : String(hit.thread),

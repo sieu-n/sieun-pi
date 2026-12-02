@@ -10,8 +10,9 @@ import type { Query } from "./core/query.ts";
 import { countPrime, type Page, type PageAsk, primeHits, type Ranked, searchDurable, type TestSend } from "./core/search.ts";
 import { type ReadAnswer, ReadError, readDurable, readPrime, type Ref } from "./core/read.ts";
 
-interface JobBase { dbPath: string; box: string; durableIndexes: string[]; query: Query; ask: PageAsk; roots: string[] | null; testSends?: TestSend[]; skip?: string[] }
-interface ReadJob { op: "read"; dbPath: string; box: string; durableIndexes: string[]; ref: Ref; before: number; after: number; roots: string[] | null }
+/** `hidden`: the durable threads whose tool output stays out (exclude.ts `hiddenThreads`). */
+interface JobBase { dbPath: string; box: string; durableIndexes: string[]; query: Query; ask: PageAsk; roots: string[] | null; testSends?: TestSend[]; skip?: string[]; hidden: string[] }
+interface ReadJob { op: "read"; dbPath: string; box: string; durableIndexes: string[]; ref: Ref; before: number; after: number; roots: string[] | null; hidden: string[] }
 export type SearchJob = (JobBase & { op: "hits" }) | (JobBase & { op: "count" }) | ReadJob | { op: "open"; dbPath: string };
 export type SearchAnswer = { op: "hits"; prime: Ranked[]; durable: Page[] } | { op: "count"; total: number } | { op: "read"; read: ReadAnswer } | { op: "open" };
 export type SearchReply = { answer: SearchAnswer } | { error: string; status?: number };
@@ -40,13 +41,13 @@ export function runJob(job: SearchJob): SearchAnswer {
     if (ref.source === "prime") return { op: "read", read: readPrime(prime, job.box, ref, job.before, job.after, job.roots) };
     const durable = job.durableIndexes[ref.index] ? handle(job.durableIndexes[ref.index]!) : null;
     if (!durable) throw new ReadError(404, `No durable index ${ref.index} on ${job.box}.`);
-    return { op: "read", read: readDurable(durable, job.box, ref, job.before, job.after, job.roots) };
+    return { op: "read", read: readDurable(durable, job.box, ref, job.before, job.after, job.roots, job.hidden) };
   }
   return {
     op: "hits", prime: primeHits(prime, job.box, job.query, job.ask, job.roots),
     durable: job.durableIndexes.flatMap((path, at) => {
       const db = handle(path);
-      return db ? [searchDurable(db, at, job.box, job.query, job.ask, job.roots, job.testSends, job.skip)] : [];
+      return db ? [searchDurable(db, at, job.box, job.query, job.ask, job.roots, job.testSends, job.skip, job.hidden)] : [];
     }),
   };
 }
