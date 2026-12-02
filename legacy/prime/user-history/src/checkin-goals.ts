@@ -671,7 +671,7 @@ export function goalPromptLine(push: GoalPush): string {
 }
 
 /**
- * Whether a step's duty field links it to a standing duty's metric, which reads it as that metric's fix (`liveFix`, `dutyFixes`). The check-in
+ * Whether a step's duty field links it to a standing duty's metric, which reads it as that metric's fix (`liveFixKeys`, `dutyFixes`). The check-in
  * never moves such a step to the goal's push link: between 16:19Z and 18:19Z on 10-19 a check-in set CI and RepoOps' p258 from
  * d1/push_to_verdict_p90_min to "checkin/goal_gaps", and the CI system duty read off target with no linked step in every d9 run after it.
  */

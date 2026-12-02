@@ -30,7 +30,7 @@ import { effectiveRun, metricStreaks, missStreak, newestReading, stillMissed } f
 import { type PrimeEvent, primeWords, readCallLogs, readPrimeEvents } from "./prime-call-logs.ts";
 import { missedKeys, parseDutyLink } from "../../src/shared/duty-fixes.ts";
 import { boardMetricsClean } from "../../src/checkin-findings.ts";
-import { dutyHold, withLinkedBoards } from "../../src/shared/todo-hold.ts";
+import { dutyHold, type NamedChat, withLinkedBoards } from "../../src/shared/todo-hold.ts";
 import type { HostHold } from "../../src/shared/host-hold.ts";
 import { readsTheShare } from "./duty-fleet.ts";
 import type { PrimeCall, PrimeCallOutcome } from "../../src/prime-calls.ts";
@@ -1494,23 +1494,24 @@ export function liveStuckIds(at: number, flagged: readonly FlaggedSlice[] | unde
 }
 
 /**
- * Whether a red duty has a live fix now: an open step on the chat's live board linked to one of the newest run's missed metrics
- * (`<dutyId>/<metric>`), whose owner sleeps on a board.wake or wrote its transcript after that run was measured, as `liveStuck` reads a step owner.
+ * The metrics of a red duty that have a live fix now: each metric with an open step on the chat's live board linked to it (`<dutyId>/<metric>`),
+ * whose owner sleeps on a board.wake or wrote its transcript after the newest run was measured, as `liveStuck` reads a step owner. Each metric
+ * needs its own step (c75): until 12-03 one live step covered the whole duty, so at 15:01Z on 12-02 d9 read Prospect feature bro's d1 as fixed
+ * through p402 on prod_capacity_pages_day while fleet_ig_killed_pct read 20% with no step of its own.
  * A run's `fixes[].live` is frozen when it ran: at 07:25Z on 10-18 d7 flagged launch main bro's d1 and d3 from 05:21Z runs while deep walks 99
  * (p125), hand run lanes autoscale (p145) and undesigned hand writes cause (p146) slept on CI run wakes, and Crawler VP's d1 from its 07:13Z
  * run while census canary run (p364) slept on one. A step's owner is its session and every live job of the chat that carries its job's name
  * (`stepSessions`). With no board read, the run's own record is all there is.
  */
-export function liveFix(run: DutyRunRecord, dutyId: string, board: ChatBoard | null | undefined, activity: ReadonlyMap<string, number>,
-  waking: ReadonlySet<string>, named: ReadonlyMap<string, readonly string[]> = new Map()): boolean {
-  if (!board) return Object.values(run.fixes ?? {}).some(fix => fix.live);
-  const missed = new Set(missedKeys(effectiveRun(run)));
+export function liveFixKeys(run: DutyRunRecord, dutyId: string, board: ChatBoard | null | undefined, activity: ReadonlyMap<string, number>,
+  waking: ReadonlySet<string>, named: ReadonlyMap<string, readonly string[]> = new Map()): Set<string> {
+  if (!board) return new Set(Object.entries(run.fixes ?? {}).filter(([, fix]) => fix.live).map(([key]) => key));
   const measuredAt = run.after?.at ?? run.at;
-  let live = false;
+  const live = new Set<string>();
   walk(board.plan, item => {
     const link = item.duty ? parseDutyLink(item.duty) : null;
-    if (live || !link || link.duty !== dutyId || (missed.size > 0 && !missed.has(link.metric)) || !OPEN.has(item.status)) return;
-    live = stepSessions(item, named).some(session => waking.has(session) || (activity.get(session) ?? 0) > measuredAt);
+    if (!link || link.duty !== dutyId || live.has(link.metric) || !OPEN.has(item.status)) return;
+    if (stepSessions(item, named).some(session => waking.has(session) || (activity.get(session) ?? 0) > measuredAt)) live.add(link.metric);
   });
   return live;
 }
@@ -1542,6 +1543,12 @@ export type PlanInputs = Pick<Inputs, "now" | "chats" | "boards" | "ownerActivit
   hosts?: ReadonlyMap<string, string>;
   /** Each box Tailscale reads offline (`hostHolds`); absent: no box is held. */
   holds?: ReadonlyMap<string, HostHold>;
+  /**
+   * The chats a step's wait can name, the :5184 chats among them, with the boards of those the waits name (`linkedAppsBoards`), so a wait on a
+   * :5184 chat's open For you todo holds a red metric's fix step as a Prime chat's todo does. Absent: the Prime chats and their boards. On 12-03
+   * Prospect feature bro's d1/fleet_ig_killed_pct waited on Crawler guy's t8, a :5184 todo.
+   */
+  linked?: { chats: readonly NamedChat[]; boards: ReadonlyMap<string, ChatBoard | null> };
 };
 /**
  * An open step a check-in held on an offline box (`host_held`), or a red duty of a chat that runs there: its chat, step or duty id and the box.
@@ -1681,6 +1688,7 @@ export function planCounts(input: PlanInputs): { stuck: StuckSteps[]; redDuties:
       items: [...value > 0 ? liveStuckIds(at!, run!.flagged, board, input.ownerActivity ?? new Map(), input.waking) : [], ...returned] };
   }).filter(entry => entry.value > 0);
   const lagging: LaggingDuty[] = [];
+  const linkBoards = input.linked ? new Map([...input.boards ?? [], ...input.linked.boards]) : input.boards ?? new Map();
   const ownerHeld: { chat: string; duty: string; line: string }[] = [];
   const redDuties = input.chats.flatMap(chat => chat.duties.flatMap(duty => {
     // A duty that reads the fleet's share (d9) misses only as the other duties miss, and this count judges each of those on its own line, as
@@ -1710,21 +1718,24 @@ export function planCounts(input: PlanInputs): { stuck: StuckSteps[]; redDuties:
     if (missed.length && !owed.length) return [];
     // Each owed metric whose open fix step an open For you todo or the owner's own sign-in prompt holds (`dutyHold`) waits on the owner and leaves the line: at 11:25Z on 10-24
     // d9 named d5/owner_fixes, whose p919 waited on t97, beside d5/skills_or_tools_to_fix, the one miss nobody owned.
-    const linked = board ? withLinkedBoards(board, chat.id, input.boards!, input.chats) : undefined;
+    const linked = board ? withLinkedBoards(board, chat.id, linkBoards, input.linked?.chats ?? input.chats) : undefined;
     const holds = owed.map(key => ({ key, hold: dutyHold(duty.id, [key], linked) }));
     const waits = holds.filter(entry => entry.hold).map(entry => `${entry.key} waits on the owner (${entry.hold})`).join(", ");
     if (waits) ownerHeld.push({ chat: chat.id, duty: duty.id, line: `${chat.name}: ${duty.name} (${duty.id}) ${waits}, so it owes no fix job` });
     const left = holds.filter(entry => !entry.hold).map(entry => entry.key);
     if (owed.length && !left.length) return [];
-    if (liveFix(newest, duty.id, board, input.ownerActivity ?? new Map(), live, input.named?.get(chat.id))) return [];
+    // A red run that names no missed metric is fixed by a live step on any of its metrics.
+    const fixed = liveFixKeys(newest, duty.id, board, input.ownerActivity ?? new Map(), live, input.named?.get(chat.id));
+    const unfixed = left.filter(key => !fixed.has(key));
+    if (left.length ? !unfixed.length : fixed.size > 0) return [];
     // A chat that runs on an offline box gets no duty job and no push until the box answers: from 00:30Z on 10-26 slack green guy's d1 read
     // red on the Mac's chat, every run's start read "the catalog does not list the chat", and d9 counted it as the one stuck duty. It waits for the box as a step whose job runs there does (`host_held`).
     // A duty whose newest run since that reading could not measure because a box it reads is offline waits for that box too (`awayRunHold`).
     const box = input.hosts?.get(chat.id);
     const hold = (box === undefined ? undefined : input.holds?.get(box)) ?? awayRunHold(own, input.holds);
     if (hold) { hostHeld.push({ chat, id: duty.id, host: hold.host, duty: duty.name }); return []; }
-    const links = left.map(key => `${duty.id}/${key}`);
-    return [{ chat: chat.id, duty: duty.id, keys: left, line: `${chat.name}: ${duty.name} read off target in ${missStreak(own) === 1 ? "its last run" : `its last ${missStreak(own)} runs`}, and no open step linked to it ` +
+    const links = unfixed.map(key => `${duty.id}/${key}`);
+    return [{ chat: chat.id, duty: duty.id, keys: unfixed, line: `${chat.name}: ${duty.name} read off target in ${missStreak(own) === 1 ? "its last run" : `its last ${missStreak(own)} runs`}, and no open step linked to it ` +
       `(duty field ${links.length ? links.join(" or ") : `${duty.id}/<metricKey>`}) has a live owner now${waits ? `, while ${waits}` : ""}` }];
   }));
   return { stuck, redDuties, lagging, hostHeld, ownerHeld };
@@ -2726,7 +2737,7 @@ export async function sessionDefault(file = join(homedir(), ".prime/agent/settin
  * The chats, live boards and step owners `planCounts` reads, from the chat service's data dir. Only the owner's chats (`ownerChats`): an archived
  * or clean-room test chat stays out of his counts and the job's messages. `names` titles a chat; one it lacks reads as its short id.
  */
-export async function planInputs(dataDir: string, now: number, names: ReadonlyMap<string, string>): Promise<Required<Omit<PlanInputs, "now" | "away" | "hosts" | "holds">> & { now: number; pausedChats: Set<string> }> {
+export async function planInputs(dataDir: string, now: number, names: ReadonlyMap<string, string>): Promise<Required<Omit<PlanInputs, "now" | "away" | "hosts" | "holds" | "linked">> & { now: number; pausedChats: Set<string> }> {
   const ids = await ownerChats(dataDir);
   const store = new DutyStore(dataDir);
   const settings = checkInSettings(join(dataDir, "check-in-settings.json"));

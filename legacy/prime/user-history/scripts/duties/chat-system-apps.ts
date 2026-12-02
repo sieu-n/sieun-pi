@@ -1,5 +1,7 @@
 import { type DutyRow, worst } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
 import { BASE } from "./apps-chat.ts";
+import type { ChatBoard } from "../../src/shared/types.ts";
+import { linkedBoards, type NamedChat } from "../../src/shared/todo-hold.ts";
 import type { FleetDuty } from "./duty-fleet.ts";
 
 /**
@@ -31,6 +33,24 @@ export async function readAppsChats(base = BASE, get: Get = getJson): Promise<{ 
   } catch (error) {
     return { chats: [], error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/**
+ * The boards of the :5184 chats (`apps`) that the Prime boards' waits name (`linkedBoards`, names resolved by `chats`), each read once from
+ * `GET /api/agents/:id/board`; null for one that cannot be read. d9 reads them so a fix step that waits on a :5184 chat's open For you todo,
+ * such as Crawler guy's t8, is held by it.
+ */
+export async function linkedAppsBoards(boards: ReadonlyMap<string, ChatBoard | null>, apps: ReadonlySet<string>, chats: readonly NamedChat[],
+  base = BASE, get: Get = getJson): Promise<Map<string, ChatBoard | null>> {
+  const reads = new Map<string, Promise<ChatBoard | null>>();
+  const read = (id: string): Promise<ChatBoard | null> => {
+    if (!apps.has(id)) return Promise.resolve(null);
+    const known = reads.get(id) ?? get(`${base}/api/agents/${encodeURIComponent(id)}/board`).then(body => (body as { board?: ChatBoard }).board ?? null, () => null);
+    reads.set(id, known);
+    return known;
+  };
+  for (const [id, board] of boards) if (board) await linkedBoards(board, id, read, chats);
+  return new Map(await Promise.all([...reads].map(async ([id, board]) => [id, await board] as const)));
 }
 
 /**

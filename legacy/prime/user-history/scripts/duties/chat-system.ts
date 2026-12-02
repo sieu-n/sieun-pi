@@ -38,7 +38,7 @@ import { CLEAN_ROOM_CHATS_FILE } from "../../src/chat-corrections.ts";
 import { peerReach, readTailscaleStatus } from "../../src/host-reach.ts";
 import { type AwayHost, hostHolds } from "../../src/shared/host-hold.ts";
 import { stepIds } from "../../src/shared/step-ids.ts";
-import { appsFleetDuties, greenPct, movedPrimeChats, readAppsChats } from "./chat-system-apps.ts";
+import { appsFleetDuties, greenPct, linkedAppsBoards, movedPrimeChats, readAppsChats } from "./chat-system-apps.ts";
 import { trainRepo } from "../../src/checkin-load.ts";
 import { dueWaits, dueWords, landCarry, waitOnCommits } from "./due-waits.ts";
 
@@ -1066,7 +1066,9 @@ async function main(): Promise<void> {
   const { self, away } = await awayHosts();
   const owners = withCatalogOwners(plan, jobs, now, rows);
   plan.poolWaiting = new Set([...plan.poolWaiting, ...await mirroredParkOwners(plan.boards, owners.named, parsed, now, relayTail(new Set(away.map(host => host.name))))]);
-  const owned = planCounts({ ...plan, ...owners, away: new Set(away.map(host => host.name)), hosts: copyHosts([...parsed, ...await mirroredSessions()], self), holds: hostHolds(away) });
+  const linkChats = [...plan.chats.filter(chat => !moved.has(chat.id)), ...apps.chats.map(chat => ({ id: chat.id, name: chat.name }))];
+  const appsLinks = { chats: linkChats, boards: await linkedAppsBoards(plan.boards, appsIds, linkChats) };
+  const owned = planCounts({ ...plan, ...owners, away: new Set(away.map(host => host.name)), hosts: copyHosts([...parsed, ...await mirroredSessions()], self), holds: hostHolds(away), linked: appsLinks });
   const runsByChat = new Map(plan.chats.map(chat => [chat.id, chat.runs]));
   const poolCut = await poolCutJobs(owned.redDuties, runsByChat, id => listedSessions(copies, [id]).get(id)?.file);
   const measuring = await measuringRuns(dataDir, owned.redDuties, now);
@@ -1096,7 +1098,8 @@ async function main(): Promise<void> {
   const lastOutput = lastRun?.detail ? JSON.parse(await readFile(lastRun.detail, "utf8").catch(() => "{}")) as Partial<PrecheckOutput> : {};
   const asked = new Set((lastOutput.verify ?? []).map(ask => `${ask.chat}/${ask.duty}`));
   // A wait that names another chat's open todo holds its step, wherever that chat runs (`withLinkedBoards`).
-  const linked = (chat: string): ChatBoard | null => { const board = plan.boards.get(chat); return board ? withLinkedBoards(board, chat, plan.boards, plan.chats) : null; };
+  const linkBoards = new Map([...plan.boards, ...appsLinks.boards]);
+  const linked = (chat: string): ChatBoard | null => { const board = plan.boards.get(chat); return board ? withLinkedBoards(board, chat, linkBoards, linkChats) : null; };
   // A wait on a land or promote whose commits the branch already carries holds nothing (`dueWaits`), read by content in the train's checkout.
   const waitBoards = new Map(plan.chats.filter(chat => !moved.has(chat.id)).map(chat => [chat.id, linked(chat.id)] as const));
   let waitsOnLands = false;
