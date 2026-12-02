@@ -1,0 +1,91 @@
+import { expect, type Page, test } from "@playwright/test";
+import { open, tag } from "./helpers";
+
+/**
+ * A room the page keeps opens at its newest rows, and the history above them draws a few rows a frame after that (Timeline.svelte
+ * CHUNK_ROWS), so no task right after the open builds every older row at once. On 12-02 a kept #sw-factory-build open drew the whole
+ * history in one timer task of 51 to 353 ms right after its rows painted, and Chromium ran that task before the open measure's own task, so
+ * the page posted the open about 90 ms after its rows showed (~/work/d2-kept-open/summary.md). The spec opens a channel of 40 posts from the
+ * kept copy and counts its rows in every frame: no frame may add more than CHUNK_ROWS rows after the first, every post is drawn at the end,
+ * and the open the page posts (input-delay.ts) ends before the last row drew. A page loaded at an address with no room posts its load
+ * as room "other".
+ */
+const MINUTE_MS = 2000;
+const POSTS = 40;
+const FIRST_ROWS = 16;
+const CHUNK_ROWS = 8;
+
+type Open = { ms: number; room: string; drew: string; load?: true; after?: number };
+
+async function channel(page: Page, name: string, posts: number): Promise<string> {
+  const room = ((await (await page.request.post("/api/rooms", { data: { kind: "channel", name: `${name}-${tag()}`, members: [] } })).json()) as { id: string }).id;
+  for (let n = 1; n <= posts; n++) {
+    const sent = await page.request.post(`/api/c/${room}/send`, { data: { text: `post ${n} of ${name}`, requestId: crypto.randomUUID() } });
+    expect(sent.ok()).toBe(true);
+  }
+  return room;
+}
+
+function openLines(page: Page): Open[] {
+  const opens: Open[] = [];
+  const seen = new Set<string>();
+  page.on("request", (request) => {
+    if (request.method() !== "POST" || !request.url().endsWith("/api/timings")) return;
+    for (const minute of (request.postDataJSON() as { input?: { id: string; opens?: Open[] }[] } | null)?.input ?? []) {
+      if (seen.has(minute.id)) continue;
+      seen.add(minute.id);
+      opens.push(...(minute.opens ?? []));
+    }
+  });
+  return opens;
+}
+
+test("a kept room's history above draws a few rows a frame, and the open ends before it", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.addInitScript((minute) => Object.assign(window, { __inputDelayMinuteMs: minute }), MINUTE_MS);
+  const opens = openLines(page);
+  const big = await channel(page, "chunks", POSTS);
+  const other = await channel(page, "chunks-b", 1);
+  await open(page, `#/c/${big}`);
+  await expect(page.locator(`[data-conversation="${big}"] [data-message-id]`)).toHaveCount(POSTS);
+  await page.locator(`a[data-sidebar-row][href="#/c/${other}"]`).first().click();
+  await expect(page.locator(`[data-conversation="${other}"] [data-message-id]`)).toHaveCount(1);
+  // The open of the small room reaches the page's next minute first, so the open counted below is the big room's.
+  await expect.poll(() => opens.filter((one) => !one.load).length, { timeout: MINUTE_MS + 15_000 }).toBe(1);
+
+  // Count the big room's rows in every frame from the click until all are drawn, with the time of each frame from the click.
+  await page.evaluate((room) => {
+    const counts: { t: number; rows: number }[] = [];
+    Object.assign(window, { __counts: counts });
+    let start = 0;
+    addEventListener("click", (event) => (start = event.timeStamp), { capture: true, once: true });
+    const frame = () => {
+      if (start) counts.push({ t: performance.now() - start, rows: document.querySelectorAll(`[data-conversation="${room}"] [data-message-id]`).length });
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }, big);
+  const before = opens.length;
+  await page.locator(`a[data-sidebar-row][href="#/c/${big}"]`).first().click();
+  await expect(page.locator(`[data-conversation="${big}"] [data-message-id]`)).toHaveCount(POSTS);
+  await expect.poll(() => opens.slice(before).filter((one) => !one.load).length, { timeout: MINUTE_MS + 15_000 }).toBe(1);
+  const counts = (await page.evaluate(() => (window as unknown as { __counts: { t: number; rows: number }[] }).__counts)).filter((one) => one.rows > 0);
+  console.log(`frames: ${JSON.stringify(counts.slice(0, 12))} open: ${JSON.stringify(opens.slice(before))}`);
+  const first = counts[0]!;
+  expect(first.rows, "the open's first frame draws its newest rows").toBe(FIRST_ROWS);
+  const steps = counts.slice(1).map((one, index) => one.rows - counts[index]!.rows);
+  expect(Math.max(...steps), `rows added a frame: ${steps.join(",")}`).toBeLessThanOrEqual(CHUNK_ROWS);
+  const done = counts.find((one) => one.rows === POSTS)!;
+  const kept = opens.slice(before).find((one) => !one.load)!;
+  expect(kept).toMatchObject({ room: "channel", drew: "kept" });
+  expect(kept.ms, `the open read ${kept.ms} ms and the last rows drew at ${Math.round(done.t)} ms`).toBeLessThan(done.t);
+});
+
+test("a page loaded at an address with no room posts its load as room other", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.addInitScript((minute) => Object.assign(window, { __inputDelayMinuteMs: minute }), MINUTE_MS);
+  const opens = openLines(page);
+  await page.goto("/#/c/unreads");
+  await expect.poll(() => opens.filter((one) => one.load).length, { timeout: MINUTE_MS + 15_000 }).toBe(1);
+  expect(opens.find((one) => one.load)).toMatchObject({ room: "other", load: true });
+});
