@@ -456,7 +456,7 @@ const freePort = (): Promise<number> => new Promise((done, fail) => {
  * Every spec under test/ on the release's own build, started the way scripts/spec-clean.mjs starts a Playwright run with no file swapped
  * in: the release's playwright with scripts/spec-clean/playwright.config.ts, which serves the release's web/dist and keeps vite's cache,
  * the traces and the report in the run's folder. spec-clean.mjs itself asks git what changed since the release, and a release folder is
- * no repo. The folder runs once with no retry, then each file with a failed test runs alone, and only a file that fails alone counts:
+ * no repo. The folder runs once with no retry, then each file with a failed test runs alone up to twice, and only a file that fails both counts:
  * on 12-02 a run of test/channel, test/shell and test/agents at box load 79 to 144 failed 23 tests in 17.0 min, in 10 files on the base,
  * and 3 of those 10 passed alone (~/work/p466-mac-memory/base-reds).
  */
@@ -479,8 +479,14 @@ async function specFailures(release: string, scratch: string): Promise<Measured<
   const failed: SpecFailures["failed"] = [];
   const flaked: string[] = [];
   for (const [n, { file }] of folder.failed.entries()) {
-    const alone = await specRun(`alone-${n}`, [`test/${file}`]);
-    if ("notMeasured" in alone) failed.push(folder.failed[n]!);
+    // Two alone runs: on 12-02 at box load 205 to 321 timeline.spec.ts, upload-progress.spec.ts, hop-frames.spec.ts and layer-tree.spec.ts
+    // failed one alone run on release 9940343, whose web code matched b4572c3, where the first three passed alone and the fourth never failed.
+    let alone: Measured<SpecFailures> | undefined;
+    for (const run of [1, 2]) {
+      alone = await specRun(`alone-${n}-${run}`, [`test/${file}`]);
+      if (!("notMeasured" in alone) && !alone.failed.length) break;
+    }
+    if (!alone || "notMeasured" in alone) failed.push(folder.failed[n]!);
     else if (alone.failed.length) failed.push(...alone.failed);
     else flaked.push(file);
   }
