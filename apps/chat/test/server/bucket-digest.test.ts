@@ -12,9 +12,14 @@ import { test } from "node:test";
 import { helloLists } from "../../server/hello-lists.ts";
 import { bucketsDiffering, HELLO_BUCKET_CACHE, heldNow, HeldList, keptLists } from "../../web/src/lib/api/hello-keep.ts";
 import {
-  bucketDigest, byBucket, digestOfJson, digests, HELLO_BUCKETS, PARTIAL_LISTS, threadTimes, timed, untimed,
+  bucketDigest, byBucket, digestOfJson, digests, HELLO_BUCKETS, mergeBuckets, PARTIAL_LISTS, threadTimes, timed, untimed,
 } from "../../web/src/lib/api/shared/hello-buckets.ts";
 import type { AgentSummary, ConversationSummary } from "../../web/src/lib/api/types.ts";
+import { AwayJobs } from "../../web/src/lib/api/away-threads.ts";
+import { Burst } from "../../web/src/lib/api/list-burst.ts";
+import { RowGroups } from "../../web/src/lib/api/row-groups.ts";
+import { linksOnto } from "../../web/src/lib/api/shared/host-links.ts";
+import { timeOnto, withTime } from "../../web/src/lib/api/shared/row-times.ts";
 
 type Row = { id: string; [key: string]: unknown };
 
@@ -223,4 +228,81 @@ test("buckets IndexedDB keeps with digests from before 12-02 are rewritten at th
     const kept = new HeldList(list.items, Array.from({ length: HELLO_BUCKETS }, (_, bucket) => list.digestOf(bucket)));
     assert.deepEqual(bucketsDiffering(kept, new HeldList(items), []), [], `${name}: the next keep rewrites none`);
   }
+});
+
+/** Freezes `value` and every object under it, so a write to any field of a row throws in this module's strict mode. */
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const field of Object.values(value)) deepFreeze(field);
+  }
+  return value;
+}
+
+/**
+ * A row's hash stays right only while nothing writes to the row after it was digested. Every row here is frozen, the ones the list code
+ * makes too, and a round of hello, job, job_removed, conversation, times, status and hosts events goes through the page's list code as
+ * stores.svelte.ts calls it (indexed-list.svelte.ts's apply is Burst.apply plus its watchers, which a node test cannot load), then a keep,
+ * a merge and the digests. A write to a row would throw.
+ */
+test("the page's list code writes to no row: a round of events over frozen rows throws nothing and digests as whole lists do", () => {
+  const page = liveSized();
+  const jobs0 = deepFreeze(page.jobs.slice(0, 3000));
+  const conversations0 = deepFreeze(page.conversations.slice(0, 3000));
+  const groups = new RowGroups<AgentSummary>(job => job.agent?.id, "first");
+  let jobs: AgentSummary[] = jobs0;
+  const away = new AwayJobs<AgentSummary>(() => jobs);
+  const watchers = [groups, away];
+  const jobsById = new Map(jobs.map(job => [job.id, job]));
+  let conversations: ConversationSummary[] = conversations0;
+  const conversationsById = new Map(conversations.map(row => [row.id, row]));
+  for (const watcher of watchers) watcher.reset(jobs);
+  const first = heldNow(undefined, new Set(), jobs, conversations);
+  first.jobs.held();
+  first.conversations.held();
+  const jobBurst = new Burst<AgentSummary>("first");
+  const conversationBurst = new Burst<ConversationSummary>("last");
+  const apply = () => {
+    const changes = jobBurst.changes(jobsById);
+    jobs = deepFreeze(jobBurst.apply(jobs, jobsById));
+    for (const watcher of watchers) for (const [before, after] of changes) watcher.change(before, after);
+    conversations = deepFreeze(conversationBurst.apply(conversations, conversationsById));
+  };
+  const touched = new Set<string>();
+  for (let n = 0; n < 60; n++) {
+    const job = jobs[n * 37]!;
+    jobBurst.put(deepFreeze({ ...job, status: "working", updatedAt: 1_797_000_000_000 + n, preview: `round ${n}` }), jobsById);
+    const conversation = conversations[n * 41]!;
+    conversationBurst.put(deepFreeze({ ...conversation, preview: `post ${n}` }), conversationsById);
+    timeOnto(jobBurst, jobsById, "updatedAt", { at: 1_798_000_000_000 + n, ids: [jobs[n * 7 + 1]!.id] });
+    timeOnto(conversationBurst, conversationsById, "lastActivityAt", { at: 1_798_000_000_000 + n, ids: [conversations[n * 9 + 2]!.id] });
+    const status = jobsById.get(jobs[n * 11 + 3]!.id)!;
+    jobBurst.put(deepFreeze({ ...status, status: "idle" }), jobsById);
+    if (n % 10 === 0) jobBurst.remove(jobs[n * 13 + 5]!.id);
+    for (const id of [job.id, conversation.id, status.id]) touched.add(id);
+    apply();
+  }
+  deepFreeze(withTime(jobs, { at: 1_799_000_000_000, ids: [jobs[0]!.id] }));
+  const host = jobs[0]!.host;
+  const linked = linksOnto(jobs, { [host]: { state: "away", seenAt: 1_799_000_000_000 } }, "job");
+  jobs = deepFreeze(linked.list);
+  for (const id of linked.ids) touched.add(id);
+  for (const watcher of watchers) watcher.reset(jobs);
+  assert.ok(away.get(jobs[0]!.thread), "the box went away");
+  assert.ok(groups.get(jobs[0]!.agent!.id, jobs).length > 0);
+  const kept = heldNow(first, touched, jobs, conversations);
+  const differ = { jobs: bucketsDiffering(first.jobs, kept.jobs, []), conversations: bucketsDiffering(first.conversations, kept.conversations, []) };
+  assert.ok(differ.jobs.length > 0 && differ.conversations.length > 0);
+  const times = threadTimes(jobs);
+  assert.equal(kept.jobs.held(), digests(timed("jobs", jobs, times)), "the kept digests are the lists' as they are now");
+  assert.equal(kept.conversations.held(), digests(timed("conversations", conversations, times)));
+  // A hello swaps some buckets for its rows and the page puts each thread's time back.
+  const hello = deepFreeze(timed("jobs", jobs.slice(0, 200).map(job => ({ ...job, preview: "from the hello" })), times));
+  const merged = deepFreeze(mergeBuckets(kept.jobs.items, differ.jobs, hello));
+  const back = deepFreeze(untimed("jobs", merged, times));
+  assert.equal(back.length, merged.length);
+  // Every row digested above is frozen, so nothing wrote to it after its hash was kept, and its digest equals a fresh copy's.
+  const copies = (list: readonly Row[]) => list.map(row => JSON.parse(JSON.stringify(row)) as Row);
+  assert.equal(digests(jobs), digests(copies(jobs as unknown as Row[])));
+  assert.equal(digests(conversations), digests(copies(conversations as unknown as Row[])));
 });
