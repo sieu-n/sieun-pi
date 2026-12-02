@@ -36,11 +36,12 @@
  * (`cardLights`), and `more` holds the other three for the duty's job.
  *
  * Its output also lists each agent's red and amber duties (duty-health.ts `dutyColors`) and the wiki clutter of the owner's p237 (msg
- * mwwksq7v, `wikiClutter`), read from the wiki config's content root and agents mount. STATE_FILE keeps when each item was first listed,
+ * mwwksq7v, `wikiClutter`), read from the wiki config's content root and agents mount, with the standing agents of `--standing` (default
+ * STANDING_AGENTS_FILE, `standingAgents`) counted as live. STATE_FILE keeps when each item was first listed,
  * so an item says since when it stands (`listedSince`).
  *
  * Usage: OUTPUT_FILE=<file> [STATE_FILE=<file>] node --import tsx scripts/duties/agent-boards.ts [--server http://127.0.0.1:5184]
- *   [--areas <file>] [--asks <file>] [--past <file>] [--returns <file>] [--wiki <file>] [--data-dir <dir>]
+ *   [--areas <file>] [--asks <file>] [--past <file>] [--returns <file>] [--wiki <file>] [--standing <file>] [--data-dir <dir>]
  * The output is `{ lights, more, counts, flagged }`, the first light the headline. Without OUTPUT_FILE it prints to stdout.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -366,11 +367,22 @@ export function listedSince(flagged: readonly Flag[], seen: Readonly<Record<stri
 
 /** A path segment that carries a date or a session, job or run stamp, such as `queue-waits-2026-10-15.html` or `d7-261126-052811`. */
 export const DATED = /20\d\d-\d\d-\d\d|^20\d\d[-_]?\d\d[-_]?\d\d|\d{6}[-_]\d{4,6}|(?:session|job|run)[-_]?\d{3,}/i;
+/** The folder under the wiki's agents/ mount that shows the shape of a brief (its README's `TEMPLATE/brief.md`); it is no agent and no clutter. */
+export const TEMPLATE_FOLDER = "TEMPLATE";
+/** The standing agents' manifest as install.sh copies it beside the wake.sh that reads it (sieun-pi components/standing-agents). */
+export const STANDING_AGENTS_FILE = join(homedir(), ".prime/agent/standing-agents/standing-agents.json");
+
 /**
- * Folders under the wiki's agents/ mount that belong to no sw factory agent and are no clutter: the template new agents copy, and
- * harness-keeper, a Prime standing agent that keeps its folder here and is not in GET /api/agents.
+ * The names of the Prime standing agents, such as harness-keeper, read from the manifest wake.sh wakes them from. A standing agent keeps its
+ * folder under agents/ and is not in GET /api/agents, so its folder is no clutter. A manifest that does not read throws, so a lost file never
+ * turns a standing agent's folder into an orphan nor hides a real one.
  */
-export const AGENT_FOLDERS_KEPT = new Set(["TEMPLATE", "harness-keeper"]);
+export function standingAgents(file: string): string[] {
+  const manifest = JSON.parse(readFileSync(file, "utf8")) as { agents?: unknown };
+  const names = Array.isArray(manifest.agents) ? manifest.agents.map(entry => (entry as { name?: unknown } | null)?.name) : null;
+  if (!names || names.some(name => typeof name !== "string" || !name)) throw new Error(`${file} holds no "agents" list of named standing agents`);
+  return names as string[];
+}
 /** A moved page's redirect stub (apps/wiki movePage): the page left, and the tree shows no row for it. */
 const REDIRECT_STUB = /^<!--wiki\s*\{[^\n]*"moved_to"\s*:/;
 /** The curated wiki folders read for dated pages; experiments/ is left out, because its folders start with a date by design. */
@@ -384,7 +396,7 @@ export const CURATED_FOLDERS = ["apps", "domains", "projects"] as const;
  */
 export function wikiClutter(agentFolders: readonly string[], liveSlugs: ReadonlySet<string>, pages: readonly { path: string; text: string }[]): { counts: Record<string, number>; flagged: Flag[] } {
   const flagged: Flag[] = [];
-  const orphans = agentFolders.filter(name => !name.startsWith(".") && !AGENT_FOLDERS_KEPT.has(name) && !liveSlugs.has(name)).sort();
+  const orphans = agentFolders.filter(name => !name.startsWith(".") && name !== TEMPLATE_FOLDER && !liveSlugs.has(name)).sort();
   for (const name of orphans) flagged.push({ kind: "orphan_agent_folder", sig: `agents/${name}`, item: `agents/${name}`, excerpt: `agents/${name}/ belongs to no live agent` });
   const unitOf = (path: string): string | null => {
     const parts = path.split("/");
@@ -587,7 +599,7 @@ async function get<T>(server: string, path: string): Promise<T> {
 }
 
 if (isMain(import.meta.url)) {
-  const { values } = parseArgs({ options: { server: { type: "string" }, areas: { type: "string" }, asks: { type: "string" }, past: { type: "string" }, returns: { type: "string" }, wiki: { type: "string" }, "data-dir": { type: "string" } } });
+  const { values } = parseArgs({ options: { server: { type: "string" }, areas: { type: "string" }, asks: { type: "string" }, past: { type: "string" }, returns: { type: "string" }, wiki: { type: "string" }, standing: { type: "string" }, "data-dir": { type: "string" } } });
   const server = values.server ?? process.env.APPS_CHAT_URL ?? "http://127.0.0.1:5184";
   const areasFile = values.areas ?? process.env.AREAS_FILE ?? join(homedir(), "work/agent-duties/areas.json");
   const asksFile = values.asks ?? process.env.ASKS_FILE ?? join(homedir(), "work/agent-duties/asks.json");
@@ -631,7 +643,7 @@ if (isMain(import.meta.url)) {
     const working = (await get<(Agent & { updatedAt?: number })[]>(server, "/api/agents?test=1")).filter(agent => agent.test && !agent.archived && now - (agent.updatedAt ?? 0) < DAY_MS);
     const slugs = new Set(await Promise.all([...live, ...working].map(async agent => basename((await get<{ dir?: string }>(server, `/api/agents/${agent.id}/folder`).catch(() => null))?.dir ?? agent.id.replace(/^ag_/, "")))));
     const wiki = readWiki(values.wiki ?? process.env.WIKI_CONFIG ?? join(homedir(), ".config/sieun-pi/wiki.json"));
-    const clutter = wikiClutter(wiki.agentFolders, slugs, wiki.pages);
+    const clutter = wikiClutter(wiki.agentFolders, new Set([...slugs, ...standingAgents(values.standing ?? STANDING_AGENTS_FILE)]), wiki.pages);
     const past = readPastProblems(pastFile);
     const strayPast = past.filter(problem => !known.has(problem.agent));
     if (strayPast.length) throw new Error(`${pastFile} names ${strayPast.map(problem => `"${problem.agent}" (${problem.id})`).join(", ")}, which is no agent: use an id or name from GET /api/agents`);

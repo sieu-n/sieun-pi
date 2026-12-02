@@ -107,6 +107,23 @@ test("the helper reads the duty's last runs in LAST_RUNS_FILE, in the state fold
   }
 });
 
+test("the helper reads its agent in DUTY_AGENT, and a duty of no agent runs with none, also when the server's env has one", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "duty-helper-agent-"));
+  const before = process.env.DUTY_AGENT;
+  try {
+    const helper = `node -e 'require("fs").writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ lights: [{ label: "agent", value: process.env.DUTY_AGENT ?? "none", color: "green" }] }))'`;
+    const mine = await helperRun({ duty: duty(helper), cwd: dir, dir, at: Date.now(), trigger: "hand", lastRuns: [], tag: "agent-1", agent: "ag_designer" });
+    assert.deepEqual(mine.lights, [{ label: "agent", value: "ag_designer", color: "green" }]);
+    process.env.DUTY_AGENT = "ag_server";
+    const none = await helperRun({ duty: duty(helper), cwd: dir, dir, at: Date.now() + 1000, trigger: "hand", lastRuns: [], tag: "agent-2" });
+    assert.deepEqual(none.lights, [{ label: "agent", value: "none", color: "green" }]);
+  } finally {
+    if (before === undefined) delete process.env.DUTY_AGENT;
+    else process.env.DUTY_AGENT = before;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the brief is the duty's text, the run's lights and the two closing lines, and the message to a working job is the lights alone", () => {
   const run: DutyRun = { at: Date.parse("2026-11-30T06:30:00+09:00"), trigger: "schedule", ms: 40, detail: "/d/d1-261130-063000.json",
     lights: [{ label: "slowest api p90 ms", value: 1305, target: "at most 1000", color: "red" }, { label: "state", value: "up", color: "amber" }] };

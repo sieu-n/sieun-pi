@@ -1,7 +1,7 @@
 /**
- * One duty run: the duty's helper runs in the agent's home folder, in its own systemd unit, with STATE_FILE, LAST_RUNS_FILE and
- * OUTPUT_FILE, and the run keeps the lights it printed (`helperRun`). The run then starts one job with the brief below, or sends the lights
- * to the duty's last job when that job still works (`Boards.runDutyOnce`). The job decides what the lights need.
+ * One duty run: the duty's helper runs in the agent's home folder, in its own systemd unit, with STATE_FILE, LAST_RUNS_FILE, OUTPUT_FILE
+ * and DUTY_AGENT, and the run keeps the lights it printed (`helperRun`). The run then starts one job with the brief below, or sends the
+ * lights to the duty's last job when that job still works (`Boards.runDutyOnce`). The job decides what the lights need.
  */
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -48,10 +48,12 @@ const UNIT_ENV = new Set(["INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID",
 
 /**
  * Starts the duty's helper with /bin/sh in `cwd`, the agent's home folder, with STATE_FILE, LAST_RUNS_FILE and OUTPUT_FILE, and the folder
- * of this server's node first in PATH. `tag` names the transient unit, such as `ag_agent-d3-261122-153000`. The helper is stopped once it
- * has run for the duty's schedule gap (`gapMs`), since one helper per duty runs at a time.
+ * of this server's node first in PATH. DUTY_AGENT is the id of the agent whose duty it is (`duty.agent`), so a helper reads its own agent
+ * from the run and types no agent, room or chat id of its own; a duty of no agent runs with no DUTY_AGENT. `tag` names the transient
+ * unit, such as `ag_agent-d3-261122-153000`. The helper is stopped once it has run for the duty's schedule gap (`gapMs`), since one helper
+ * per duty runs at a time.
  */
-export async function launchHelper(duty: Pick<Duty, "id" | "schedule"> & { helper: string }, cwd: string, dir: string, outputFile: string, lastRuns: readonly DutyRun[], tag: string, wrap: readonly string[] = []): Promise<HelperLaunch> {
+export async function launchHelper(duty: Pick<Duty, "id" | "schedule"> & { helper: string; agent?: string }, cwd: string, dir: string, outputFile: string, lastRuns: readonly DutyRun[], tag: string, wrap: readonly string[] = []): Promise<HelperLaunch> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const stateFile = join(dir, `${duty.id}.state.json`);
   const base = outputFile.replace(/\.json$/, "");
@@ -63,7 +65,8 @@ export async function launchHelper(duty: Pick<Duty, "id" | "schedule"> & { helpe
   await copyFile(stateFile, nextState).catch(async () => writeFile(nextState, "{}", { mode: 0o600 }));
   await writeFile(lastRunsFile, JSON.stringify(lastRuns), { mode: 0o600 });
   await Promise.all([rm(outputFile, { force: true }), rm(files.exit, { force: true })]);
-  const env = { ...process.env, PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter), STATE_FILE: nextState, LAST_RUNS_FILE: lastRunsFile, OUTPUT_FILE: outputFile };
+  // An undefined DUTY_AGENT leaves the variable out of both the unit's env file and a spawned child's env, a server's own value too.
+  const env = { ...process.env, PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter), STATE_FILE: nextState, LAST_RUNS_FILE: lastRunsFile, OUTPUT_FILE: outputFile, DUTY_AGENT: duty.agent };
   await writeFile(files.script, [
     `${[...wrap, "/bin/sh", "-c", duty.helper].map(shellQuote).join(" ")} </dev/null >/dev/null 2>${shellQuote(files.stderr)}`,
     `printf '%s\\n' "$?" >${shellQuote(`${files.exit}.part`)}`,
@@ -189,6 +192,8 @@ export async function clearHelper(launch: HelperLaunch): Promise<void> {
  */
 export async function helperRun(input: {
   duty: Duty; cwd: string; dir: string; at: number; trigger: DutyRun["trigger"]; lastRuns: readonly DutyRun[]; tag: string;
+  /** The id of the agent whose duty it is, the helper's DUTY_AGENT. */
+  agent?: string;
   resume?: HelperLaunch; launched?: (launch: HelperLaunch) => void; signal?: AbortSignal;
   /** The argv a test agent's helper runs under, its fence (`Boards.helperFence`); a real agent's helper runs as it is. */
   wrap?: () => Promise<readonly string[]>;
@@ -200,7 +205,7 @@ export async function helperRun(input: {
   try {
     let launch = input.resume;
     if (!launch) {
-      launch = await launchHelper({ ...duty, helper: duty.helper }, input.cwd, input.dir, detail, input.lastRuns, input.tag, await input.wrap?.() ?? []);
+      launch = await launchHelper({ ...duty, helper: duty.helper, ...(input.agent ? { agent: input.agent } : {}) }, input.cwd, input.dir, detail, input.lastRuns, input.tag, await input.wrap?.() ?? []);
       input.launched?.(launch);
     }
     const reading = await waitHelper(duty, launch, input.signal);

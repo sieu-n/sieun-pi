@@ -13,7 +13,7 @@
  *
  * Three lights (c133: one headline and at most three more; the rest is in the output for the job):
  *   his UI notes of the last day not in the virev-design skill, the headline (`sortNotes`): his posts of the last 24 h in real rooms,
- *     outside the rooms of `otherRooms`, that are about a screen and that the skill does not hold. A post is about a screen when the kinds
+ *     outside the rooms of other code bases (`otherRepoRooms`), that are about a screen and that the skill does not hold. A post is about a screen when the kinds
  *     file of ask-reads.ts (~/work/ask-reads/kinds.json) labels it ui_build or ui_judge, or, with no label there, when it has one of
  *     DESIGN_WORDS. The skill holds a post when its files quote QUOTE_WORDS words of it in a row, when the notes file
  *     (~/work/designer/design-notes.json) lists the post under a note whose `match` words the skill holds, or when that file's
@@ -54,12 +54,13 @@
  *   curl -sS -H 'content-type: application/json' -d "{\"action\":\"set\",\"duty\":$(cat scripts/duties/app-looks.duty.json)}" http://127.0.0.1:5184/api/agents/ag_5180-designer/duties
  * Usage: OUTPUT_FILE=<file> node --import tsx scripts/duties/app-looks.ts [--screens <file>] [--rules <file>] [--notes <file>] [--kinds <file>]
  *   [--skill <virev-design folder>] [--db <chat.sqlite>] [--ledger <corrections.json>] [--repo <auto-sns-agent checkout>] [--shots <dir>]
- *   [--no-walk] [--no-tests] [--now <ISO time>]
+ *   [--no-walk] [--no-tests] [--now <ISO time>] [--agent <agent id>]
+ * The duty runner passes the duty's agent in DUTY_AGENT (apps/chat server/duty-run.ts); `--agent` names it for a run by hand.
  */
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -84,7 +85,7 @@ const RULE_COUNT_DAYS = 30;
 
 export interface Screen { name: string; path: string; expect: string }
 export interface App { name: string; folder: string; base: string; signedOut?: string; screens: Screen[] }
-export interface ScreensFile { reference: App; apps: App[]; notWalked: { app: string; folder: string; why: string }[]; otherRooms: { room: string; name: string; why: string }[] }
+export interface ScreensFile { reference: App; apps: App[]; notWalked: { app: string; folder: string; why: string }[] }
 /** One button or link with a fill or a border: its drawn corner radius, height and text size in px (0 with no text), and how many lines of its own text its box fits. */
 export interface Shape { text: string; radius: number; height: number; font: number; lines: number; cls: string }
 export interface ScreenRead {
@@ -189,10 +190,43 @@ export function quotedRun(text: string, skill: string): number {
   return best;
 }
 
-/** His posts of the window about a screen: by the kinds file's label where it has one, else by DESIGN_WORDS. */
-export function uiPosts(posts: readonly OwnerPost[], kinds: Readonly<Record<string, { kind?: string }>>, otherRooms: readonly string[]): OwnerPost[] {
+/** An agent row of chat.sqlite as `otherRepoRooms` reads it: its id, its home checkout and its DM. */
+export interface RoomAgent { id: string; home?: string; room?: string }
+/** A room row of chat.sqlite as `otherRepoRooms` reads it: its id and its member agents. */
+export interface MemberRoom { id: string; members?: { agent: string }[] }
+
+/**
+ * The rooms whose posts are about another code base than the duty agent's: rooms where agents work and none of them works in the duty
+ * agent's repo. A room's agents are its members, and for a DM the agent whose DM it is. A repo is the last folder of an agent's home,
+ * since one checkout sits at a Mac path and a box path. On 12-02 this left out #sw-factory-build, whose UI posts are about sw factory's
+ * own client in sieun-pi, as the screens file's typed room had. An agent that is missing or has no home throws.
+ */
+export function otherRepoRooms(agents: readonly RoomAgent[], rooms: readonly MemberRoom[], agentId: string): string[] {
+  const repoOf = (agent: RoomAgent | undefined): string | null => (agent?.home ? basename(agent.home.replace(/\/+$/, "")) : null);
+  const own = repoOf(agents.find(agent => agent.id === agentId));
+  if (!own) throw new Error(`no agent ${agentId} with a home in chat.sqlite, so the rooms of its repo are unknown`);
+  const byId = new Map(agents.map(agent => [agent.id, agent]));
+  return rooms.filter(room => {
+    const inRoom = [...(room.members ?? []).map(member => byId.get(member.agent)), ...agents.filter(agent => agent.room === room.id)].filter((agent): agent is RoomAgent => agent !== undefined);
+    return inRoom.length > 0 && !inRoom.some(agent => repoOf(agent) === own);
+  }).map(room => room.id);
+}
+
+/** The agents and rooms of chat.sqlite for `otherRepoRooms`. */
+export function roomAgents(dbPath: string): { agents: RoomAgent[]; rooms: MemberRoom[] } {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const bodies = (table: string) => (db.prepare(`SELECT id, body FROM ${table}`).all() as { id: string; body: string }[]).map(row => ({ ...JSON.parse(row.body) as Record<string, unknown>, id: row.id }));
+    return { agents: bodies("agents_agents") as unknown as RoomAgent[], rooms: bodies("rooms_rooms") as unknown as MemberRoom[] };
+  } finally {
+    db.close();
+  }
+}
+
+/** His posts of the window about a screen: by the kinds file's label where it has one, else by DESIGN_WORDS, and none in a room of `leftOut`. */
+export function uiPosts(posts: readonly OwnerPost[], kinds: Readonly<Record<string, { kind?: string }>>, leftOut: readonly string[]): OwnerPost[] {
   return posts.filter(post => {
-    if (otherRooms.includes(post.room)) return false;
+    if (leftOut.includes(post.room)) return false;
     const kind = kinds[`${post.room}:${post.id}`]?.kind;
     return kind ? kind === "ui_build" || kind === "ui_judge" : DESIGN_WORDS.test(post.text);
   });
@@ -505,6 +539,7 @@ if (isMain(import.meta.url)) {
   const { values } = parseArgs({ options: {
     screens: { type: "string" }, rules: { type: "string" }, notes: { type: "string" }, kinds: { type: "string" }, skill: { type: "string" }, db: { type: "string" },
     ledger: { type: "string" }, repo: { type: "string" }, shots: { type: "string" }, "no-walk": { type: "boolean" }, "no-tests": { type: "boolean" }, now: { type: "string" },
+    agent: { type: "string" },
   } });
   const now = values.now ? Date.parse(values.now) : Date.now();
   const file = JSON.parse(readFileSync(values.screens ?? join(HERE, "app-looks.screens.json"), "utf8")) as ScreensFile;
@@ -534,10 +569,13 @@ if (isMain(import.meta.url)) {
     const warnings = existsSync(kindsFile) ? [] : [`the kinds file ${kindsFile} is missing, so his UI posts were found by DESIGN_WORDS alone`];
     const notesFile = values.notes ?? join(homedir(), "work/designer/design-notes.json");
     const listed = parseNotesFile(readJson<unknown>(notesFile, {}), notesFile);
-    const otherRooms = file.otherRooms.map(row => row.room);
-    const ui = uiPosts(posts, kinds, otherRooms);
+    const agentId = values.agent ?? process.env.DUTY_AGENT;
+    if (!agentId) throw new Error("no agent: the duty runner sets DUTY_AGENT, and a run by hand passes --agent <agent id>");
+    const { agents, rooms } = roomAgents(dbPath);
+    const leftOut = otherRepoRooms(agents, rooms, agentId);
+    const ui = uiPosts(posts, kinds, leftOut);
     const ruleCounts = Object.fromEntries(rules.map(rule => [rule.key, 0]));
-    for (const post of uiPosts(month, kinds, otherRooms)) for (const key of rulesIn(rules, post.text)) ruleCounts[key]!++;
+    for (const post of uiPosts(month, kinds, leftOut)) for (const key of rulesIn(rules, post.text)) ruleCounts[key]!++;
     notes = {
       read: posts.length, ui, ...sortNotes(ui, skill, listed, rules, corrections), ruleCounts,
       ...repeatsError ? { repeatsError } : {}, inTestRooms: read.inTestRooms.filter(inWindow).length, ...month.length ? { newest: month.reduce((a, b) => (b.at > a.at ? b : a)) } : {}, warnings,

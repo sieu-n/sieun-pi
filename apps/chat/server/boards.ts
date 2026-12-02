@@ -966,7 +966,7 @@ export class Boards {
     const agent = this.agents.record(chat);
     const dutiesDir = join(this.dir(chat), "duties");
     const record = await helperRun({
-      duty, cwd: home ?? process.cwd(), dir: dutiesDir, at, trigger, lastRuns: (before.runs[dutyId] ?? []).slice(0, 10),
+      duty, cwd: home ?? process.cwd(), dir: dutiesDir, at, trigger, lastRuns: (before.runs[dutyId] ?? []).slice(0, 10), ...(agent ? { agent: agent.id } : {}),
       ...(agent?.test ? { wrap: () => this.helperFence(agent, home ?? process.cwd(), dutiesDir) } : {}),
       tag: `${chat.slice(0, 8)}-${duty.id}-${runStamp(at)}`, signal: this.stopping.signal, ...(resume ? { resume: resume.launch } : {}),
       launched: launch => this.save(chat, Boards.pend(this.file(chat), dutyId, { at, trigger, launch })),

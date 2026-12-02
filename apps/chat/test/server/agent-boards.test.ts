@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   agentBoards, agentPattern, askHeld, asksTo, cardLights, headlineThenWorst, ongoingAsk, dutyCoverage, listedSince, liveDuty, newDuty, overdueDuty, pauseReason, planOpenSince, readAreas, readAsks, readWiki, stalePause,
-  wikiClutter,
+  standingAgents, wikiClutter,
   type Ask,
 } from "../../scripts/duties/agent-boards.ts";
 import { blindChecks, dutiesNotKept, dutyColors, lastCalls, lightReads, readPastProblems, readReturns, redAgain, replay, returnsOf, type PastProblem } from "../../scripts/duties/duty-health.ts";
@@ -218,13 +218,25 @@ test("wiki clutter: agent folders of no live agent, and dated one-off pages no c
   assert.match(out.flagged[5]!.excerpt, /root-free-space-2026-10-25-0156 \(2 pages\) is a dated one-off page/);
 });
 
-test("wiki clutter skips a dated page that moved away, which leaves only a redirect stub, and the kept harness-keeper folder", () => {
+test("wiki clutter skips a dated page that moved away, which leaves only a redirect stub, and a standing agent's folder passed as live", () => {
   const stub = (to: string) => `<!--wiki\n${JSON.stringify({ title: "Root free space", moved_to: to, superseded_by: to })}\n-->\n<h1>Root free space</h1>\n`;
-  const out = wikiClutter(["harness-keeper", "seo"], new Set(["seo"]), [
+  const out = wikiClutter(["harness-keeper", "seo"], new Set(["seo", "harness-keeper"]), [
     { path: "domains/devops/root-free-space-2026-10-25/index.html", text: stub("archive/domains/devops/root-free-space-2026-10-25/index.html") },
     { path: "domains/devops/queue-waits-2026-10-15.html", text: "<h1>Queue waits</h1>" },
   ]);
   assert.deepEqual(out.flagged.map(flag => [flag.kind, flag.item]), [["dated_page", "domains/devops/queue-waits-2026-10-15.html"]]);
+});
+
+test("wiki clutter keeps no agent folder by a name typed in code: a standing agent's folder is kept only when the manifest names it", () => {
+  assert.deepEqual(wikiClutter(["TEMPLATE", "harness-keeper"], new Set(), []).flagged.map(flag => flag.item), ["agents/harness-keeper"]);
+  const dir = mkdtempSync(join(tmpdir(), "standing-"));
+  const file = join(dir, "standing-agents.json");
+  writeFileSync(file, JSON.stringify({ comment: "c", agents: [{ name: "keeper-b", kind: "wake" }, { name: "keeper-a", kind: "wake" }] }));
+  assert.deepEqual(standingAgents(file), ["keeper-b", "keeper-a"]);
+  assert.deepEqual(wikiClutter(["keeper-a", "harness-keeper"], new Set(standingAgents(file)), []).flagged.map(flag => flag.item), ["agents/harness-keeper"]);
+  writeFileSync(file, JSON.stringify({ agents: [{ kind: "wake" }] }));
+  assert.throws(() => standingAgents(file), /holds no "agents" list of named standing agents/);
+  assert.throws(() => standingAgents(join(dir, "missing.json")), /ENOENT/);
 });
 
 test("readWiki reads the agents mount and the curated folders named in wiki.json", () => {

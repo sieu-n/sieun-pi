@@ -121,7 +121,8 @@ The duties hold the upkeep in his words.
 4. Amber is for a number close to its target and for one the run could not measure, such as 0 samples or a box that is away. mcp's d1 read 100% success on 6 of 7 days with no customer call.
 5. An item the helper leaves out or cannot read is never green. Devops guy's bill check left PostHog out for 26 days because its source wrote no price, and a warehouse copy billed $555 unseen (owner #1124-cost-management p52 and p54).
 6. `$STATE_FILE` is the helper's own JSON state between runs, and `$LAST_RUNS_FILE` holds the duty's last 10 runs, newest first.
-7. A helper that exits non-zero or writes no valid JSON gives a run with no lights, and its job gets the error text.
+7. `$DUTY_AGENT` is the id of the agent whose duty it is. A helper reads its own agent there and types no agent, room or chat id.
+8. A helper that exits non-zero or writes no valid JSON gives a run with no lights, and its job gets the error text.
 
 ## A run
 

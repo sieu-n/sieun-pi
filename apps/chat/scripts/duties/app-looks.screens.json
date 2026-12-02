@@ -1,5 +1,5 @@
 {
- "_about": "The screens the designer's duty \"Every app looks like Virev\" walks each morning (app-looks.ts). `reference` is virev.ai itself, as demo.virev.ai serves it with no login, plus the style pages that draw every shared part; the screen map of the virev-design skill names the same screens. `apps` are the other Virev apps a box browser reaches with no login. `expect` is words the rendered screen shows, in its title or its text. `signedOut` is what an app shows in place of a screen that needs a sign-in. `notWalked` says which apps the walk leaves out and why. `otherRooms` are the rooms whose UI posts are about sw factory's own client, which is agent factory's and no Virev app.",
+ "_about": "The screens the designer's duty \"Every app looks like Virev\" walks each morning (app-looks.ts). `reference` is virev.ai itself, as demo.virev.ai serves it with no login, plus the style pages that draw every shared part; the screen map of the virev-design skill names the same screens. `apps` are the other Virev apps a box browser reaches with no login. `expect` is words the rendered screen shows, in its title or its text. `signedOut` is what an app shows in place of a screen that needs a sign-in. `notWalked` says which apps the walk leaves out and why.",
  "reference": {
   "name": "virev.ai",
   "folder": "apps/search",
@@ -174,13 +174,6 @@
    "app": "5180",
    "folder": "apps/virev-demo",
    "why": "It runs on the Mac only. demo.virev.ai, the reference above, is its public copy."
-  }
- ],
- "otherRooms": [
-  {
-   "room": "ch_14ad7a70",
-   "name": "#sw-factory-build",
-   "why": "His UI posts there are about sw factory's own client (sieun-pi apps/chat/web)."
   }
  ]
 }

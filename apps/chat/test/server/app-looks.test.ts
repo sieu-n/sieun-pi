@@ -6,7 +6,8 @@
  *    shows its app's signed-out words is counted apart.
  * 3. The duty has three lights. A light with nothing behind it is amber "not measured": no screen walked, no reference control, his posts
  *    not read. A count of 0 off-shape controls from a run in which a screen was not read is amber and says how many.
- * 4. His UI posts come from the kinds file's label where it has one, else from DESIGN_WORDS, never from a room of `otherRooms`.
+ * 4. His UI posts come from the kinds file's label where it has one, else from DESIGN_WORDS, never from a room where only agents of
+ *    another repo than the duty's agent work (`otherRepoRooms`). The duty's agent comes from DUTY_AGENT, and a run with none fails loudly.
  * 5. The skill holds a post it quotes QUOTE_WORDS words of, a post under a listed note whose words it holds, and a post listed as no
  *    design note.
  * 6. A note repeats a rule when it matches the rule's patterns and the rule was given before it, by a ledger correction in force or by
@@ -28,7 +29,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  DESIGN_WORDS, givenRules, heldBy, looksOutput, needsSignIn, notRendered, offShapes, oneLine, ownerPosts, QUOTE_WORDS, quotedRun, repeatsOf, rulesIn, shapeKey, sortNotes,
+  DESIGN_WORDS, givenRules, heldBy, looksOutput, needsSignIn, notRendered, offShapes, oneLine, otherRepoRooms, ownerPosts, QUOTE_WORDS, quotedRun, repeatsOf, rulesIn, shapeKey, sortNotes,
   parseNotesFile, strictFindings, uiPosts, unheldNotes, wrongSource, type DesignRule, type NotesFile, type OwnerPost, type ScreenRead, type ScreensFile, type Shape,
 } from "../../scripts/duties/app-looks.ts";
 
@@ -140,6 +141,43 @@ test("his UI posts come from the kinds file's label, else from DESIGN_WORDS, and
   assert.deepEqual(uiPosts(posts, kinds, ["ch_sw"]).map(one => one.id), ["p1", "p3"], "p1 by its label, p3 by its words; p2's label says past, p4 has no word, p5 is sw factory's room");
 });
 
+test("the rooms left out are those where agents work and none works in the duty agent's repo, read from its home on any box", () => {
+  const rooms = [
+    { id: "ch_app", members: [{ agent: "ag_designer" }] },
+    { id: "ch_mixed", members: [{ agent: "ag_factory" }, { agent: "ag_designer" }] },
+    { id: "ch_sw", members: [{ agent: "ag_factory" }] },
+    { id: "dm_factory" },
+    { id: "dm_designer" },
+    { id: "ch_nobody" },
+    { id: "ch_gone", members: [{ agent: "ag_archived_long_ago" }] },
+  ];
+  assert.deepEqual(otherRepoRooms(AGENTS, rooms, "ag_designer"), ["ch_sw", "dm_factory"]);
+  assert.deepEqual(otherRepoRooms(AGENTS, rooms, "ag_factory"), ["ch_app", "dm_designer"]);
+  assert.throws(() => otherRepoRooms(AGENTS, rooms, "ag_nobody"), /no agent ag_nobody with a home in chat\.sqlite/);
+});
+
+test("run as a script, his UI posts in a room of another repo's agents are left out, and a run with no agent fails loudly", () => {
+  const now = Date.parse("2026-12-01T06:02:00Z"), hour = 3_600_000;
+  const skill = join(dir, "virev-design-rooms");
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(skill, "SKILL.md"), "Rules.\n");
+  const ledger = join(dir, "corrections-rooms.json");
+  writeFileSync(ledger, JSON.stringify({ corrections: [{ id: "c48", at: "2026-10-12T05:00:00Z", status: "active" }] }));
+  const db = chatDb("repos.sqlite", [["ch_app", "dev-app", { members: [{ agent: "ag_designer" }] }], ["ch_sw", "sw-factory-build", { members: [{ agent: "ag_factory" }] }]], [
+    ["ch_app", "p1", "owner", "the sidebar is ugly", now - hour],
+    ["ch_sw", "p1", "owner", "the room list container is ugly", now - hour],
+  ]);
+  const files = { skill, ledger, kinds: join(dir, "no-kinds.json"), notes: join(dir, "no-notes.json"), db };
+  const read = runHelper(files);
+  assert.deepEqual([read.metrics.owner_posts_24h, read.metrics.ui_notes_24h], [2, 1], "the ch_sw post is about sieun-pi, where only agent factory works");
+  const byHand = runHelper({ ...files, agent: "ag_factory" }, null);
+  assert.equal(byHand.metrics.ui_notes_24h, 1, "--agent names the agent of a run by hand");
+  const none = runHelper(files, null);
+  assert.ok(none.flagged.some(flag => flag.kind === "source_error" && /no agent: the duty runner sets DUTY_AGENT, and a run by hand passes --agent <agent id>/.test(flag.excerpt)),
+    JSON.stringify(none.flagged));
+  assert.deepEqual(none.lights.slice(0, 2).map(one => one.value), ["not measured", "not measured"]);
+});
+
 test("the skill holds a post it quotes, a post under a listed note whose words it holds, and a post listed as no design note", () => {
   const skill = 'Rule 5. "this bento layout is almost always bad choice. again. look at Virev design" (p72). Follow the real screen.\nA platform always shows its coloured mark.';
   const bento = post("ch_a", "p72", "also remove this bullshit,\n\nand this bento layout is almost always bad choice. again. look at Virev design");
@@ -215,11 +253,20 @@ test("the strict run's report gives each failed test as a finding, and a listed 
   assert.deepEqual(strictFindings(report, ["tests/unit/no-filler.test.ts", "tests/unit/boxed-sections.test.ts"]), { error: "vitest wrote no result for tests/unit/boxed-sections.test.ts" });
 });
 
-/** A chat.sqlite with the two tables the helper reads. Each room is [id, name, flags], each post [room, id, author, text, at, more]. */
+/** The agents every test database holds: the designer, whose duty runs, in the app repo, and a sw factory builder in sieun-pi. */
+const AGENTS = [
+  { id: "ag_designer", home: "/Users/me/Documents/Github/auto-sns-agent", room: "dm_designer" },
+  { id: "ag_factory", home: "/home/me/src/sieun-pi/", room: "dm_factory" },
+];
+
+/** A chat.sqlite with the three tables the helper reads. Each room is [id, name, flags], each post [room, id, author, text, at, more]. */
 function chatDb(name: string, roomRows: [string, string, object?][], postRows: [string, string, string, string, number, object?][]): string {
   const file = join(dir, name);
   const db = new DatabaseSync(file);
-  db.exec("CREATE TABLE rooms_rooms (id TEXT PRIMARY KEY, ord INTEGER, kind, body TEXT); CREATE TABLE posts (room TEXT, id TEXT, ord INTEGER, seq INTEGER, body TEXT)");
+  db.exec("CREATE TABLE rooms_rooms (id TEXT PRIMARY KEY, ord INTEGER, kind, body TEXT); CREATE TABLE posts (room TEXT, id TEXT, ord INTEGER, seq INTEGER, body TEXT); " +
+    "CREATE TABLE agents_agents (id TEXT PRIMARY KEY, ord INTEGER, room TEXT, work_thread TEXT, body TEXT)");
+  const agent = db.prepare("INSERT INTO agents_agents VALUES (?, ?, ?, '', ?)");
+  AGENTS.forEach((one, ord) => agent.run(one.id, ord, one.room, JSON.stringify(one)));
   const room = db.prepare("INSERT INTO rooms_rooms VALUES (?, ?, 'channel', ?)");
   roomRows.forEach(([id, roomName, flags], ord) => room.run(id, ord, JSON.stringify({ name: roomName, kind: "channel", ...flags })));
   const add = db.prepare("INSERT INTO posts VALUES (?, ?, ?, 0, ?)");
@@ -262,11 +309,12 @@ test("a missing ledger leaves the repeats light not measured, and a true 0 over 
   assert.match(quiet.flagged[0]!.excerpt, /His newest post in a real room is #ch_019df6e1 p37 of 11-30 11:14 KST\. 111 posts under his name in the window are in test rooms/);
 });
 
-/** The script as the duty runner starts it, with no walk and no tests, against the files of `at`. */
-function runHelper(args: Record<string, string>): { lights: { label: string; value: number | string; color: string }[]; metrics: Record<string, number>; flagged: { kind: string; excerpt: string }[] } {
+/** The script as the duty runner starts it, for the designer's duty with no walk and no tests, against the files of `at`. */
+function runHelper(args: Record<string, string>, agent: string | null = "ag_designer"): { lights: { label: string; value: number | string; color: string }[]; metrics: Record<string, number>; flagged: { kind: string; excerpt: string }[] } {
   const output = join(dir, `out-${Math.random().toString(36).slice(2)}.json`);
+  const { DUTY_AGENT: _unset, ...env } = process.env;
   const run = spawnSync(process.execPath, [join(duties, "app-looks.ts"), "--no-walk", "--no-tests", "--now", "2026-12-01T06:02:00Z", ...Object.entries(args).flatMap(([key, value]) => [`--${key}`, value])],
-    { encoding: "utf8", env: { ...process.env, OUTPUT_FILE: output } });
+    { encoding: "utf8", env: { ...env, OUTPUT_FILE: output, ...(agent ? { DUTY_AGENT: agent } : {}) } });
   assert.equal(run.status, 0, run.stderr);
   return JSON.parse(readFileSync(output, "utf8")) as ReturnType<typeof runHelper>;
 }
@@ -340,7 +388,8 @@ test("the screens file names every screen, each rule's patterns compile, and the
     for (const one of app.screens) assert.ok(one.name && one.path.startsWith("/") && one.expect.trim(), `${app.name} ${one.name}`);
     assert.equal(new Set(app.screens.map(one => one.name)).size, app.screens.length, `${app.name} names a screen twice`);
   }
-  for (const row of [...file.notWalked, ...file.otherRooms]) assert.ok(row.why.trim());
+  for (const row of file.notWalked) assert.ok(row.why.trim());
+  assert.equal("otherRooms" in file, false, "the screens file types no room: the rooms come from the duty's agent");
   const { rules } = JSON.parse(readFileSync(join(duties, "app-looks.rules.json"), "utf8")) as { rules: DesignRule[] };
   assert.equal(new Set(rules.map(rule => rule.key)).size, rules.length);
   for (const rule of rules) {
