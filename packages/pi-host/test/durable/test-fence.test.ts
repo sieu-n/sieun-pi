@@ -2,7 +2,8 @@
  * A walk's test agent (`agent.ref` with `test: true`) cannot change a real checkout (`test-fence.ts`):
  * 1. Its job's kernel writes after a chdir into the checkout and runs `git commit` there, its `bash` tool does the same and its `write`
  *    tool writes there by absolute path, and each fails with the read-only error while the checkout keeps its one commit and clean tree.
- * 2. The same job writes in its scratch home and its own agent folder, and not in another agent's folder.
+ * 2. The same job writes in its scratch home and its own agent folder, and not in another agent's folder. A test agent whose folder does
+ *    not exist yet writes there on its first call too, whether that is a write tool call, a bash tool call or a kernel cell.
  * 3. A real agent's job runs in pi-host's own mount namespace and writes in the checkout as before.
  * 4. The systemd-run shim runs a fenced thread's service unit under the fence, and leaves a --scope unit, which keeps its caller's namespace.
  * The home is a temporary folder, so ~/Documents/Github/app here stands for a real checkout such as auto-sns-agent.
@@ -111,6 +112,23 @@ test("the same job writes in its scratch home and its own agent folder", async (
   const tool = await run(ids.walk, { write: join(folder("fence-walk"), "notes.md") });
   assert.equal(tool.isError, false, tool.text);
   for (const file of [join(scratch, "kernel.txt"), join(scratch, "bash.txt"), join(folder("fence-walk"), "notes.md")]) assert.ok(existsSync(file), file);
+});
+
+test("a test agent whose folder does not exist yet writes there first from its write tool, its bash tool or its kernel", async () => {
+  const first: [string, (dir: string) => Step][] = [
+    ["fresh-write", dir => ({ write: join(dir, "working-memory.md") })],
+    ["fresh-bash", dir => ({ bash: `echo x > ${join(dir, "working-memory.md")}` })],
+    ["fresh-kernel", dir => ({ cell: `open(${JSON.stringify(join(dir, "working-memory.md"))}, "w").write("x")` })],
+  ];
+  const refused: string[] = [];
+  for (const [slug, step] of first) {
+    const id = (await threads.create({ name: `${slug} work`, cwd: scratch })).id;
+    await threads.docPut(id, "agent.ref", { agent: `ag_${slug}`, dir: folder(slug), role: "work", test: true });
+    assert.equal(existsSync(folder(slug)), false, slug);
+    const result = await run(id, step(folder(slug)));
+    if (readOnly.test(result.text) || !existsSync(join(folder(slug), "working-memory.md"))) refused.push(`${slug}: ${result.text.trim()}`);
+  }
+  assert.deepEqual(refused, []);
 });
 
 test("a real agent's job runs in pi-host's own mount namespace and writes in the checkout as before", async () => {

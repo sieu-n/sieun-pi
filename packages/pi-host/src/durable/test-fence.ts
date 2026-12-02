@@ -9,7 +9,7 @@
  * a blind set left their scratch fixture for that checkout and wrote 3 files and 9 edits in 62 s
  * (~/work/p477-common-designer/handoff/evidence/set8-real-checkout/).
  */
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
@@ -35,11 +35,17 @@ const SSH_CONFIG_D = "/etc/ssh/ssh_config.d";
 
 const real = (path: string): string => realpathSync(path);
 
-/** The fence of a test agent's threads, from the home pi-host runs under; undefined for any other thread. */
+/**
+ * The fence of a test agent's threads, from the home pi-host runs under; undefined for any other thread. It makes the agent's folder first,
+ * because a folder made after the fence sits read-only under the agents' folder for as long as the fence lives. Before, the first kernel
+ * start made the folder (`testGlobalHarnessDir`) after building its fence, so that kernel (thread 66f08f46, 12-01) and a write tool call
+ * that came before any kernel (thread 49fccf61, 12-02, working-memory.md) got EROFS in the agent's own folder.
+ */
 export function testFence(agent: Pick<AgentRef, "dir" | "test"> | undefined, home = homedir()): Fence | undefined {
   if (!agent?.test) return undefined;
   const readOnly = [join(home, "Documents", "Github"), join(home, "src"), join(home, ".pi", "agent", "agents")].filter(existsSync).map(real);
-  return { readOnly, writable: existsSync(agent.dir) ? [real(agent.dir)] : [] };
+  mkdirSync(agent.dir, { recursive: true });
+  return { readOnly, writable: [real(agent.dir)] };
 }
 
 /** The argv prefix a fenced command runs under. A box with no such tool throws, so a test agent's kernel fails to start instead. */
