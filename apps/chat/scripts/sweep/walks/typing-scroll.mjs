@@ -424,6 +424,32 @@ export function tracer(cdp, file) {
   };
 }
 
+/**
+ * Rig only, never in the app: the timeline scroller's own layer, which the owner's engines make by themselves. The Mac app's WebKit
+ * composites every overflow scroller (AsyncOverflowScrollingEnabled is on for PLATFORM(COCOA) in WebKit's UnifiedWebPreferences.yaml), and
+ * Chromium at 2 device pixels a px gives div.feed an OverflowScrolling layer. The rig's WPE gives it none, so each scroll frame repainted
+ * the whole feed into the root layer (wks3: 493/678 ms p50/p90 a frame, 111/184 ms with this rule). Every WebKit page of this walk gets
+ * it, and each WebKit result names it in `rigCss`. The app does not ship it, because a forced layer costs memory on his Mac (p466).
+ */
+export const RIG_SCROLLER_LAYER = { name: "mac-scroller-layer", css: '[data-testid="timeline"]{will-change:transform}' };
+
+/** Runs in the page before its own code: adds the rig's CSS once the document has its head. */
+function addRigCss(css) {
+  addEventListener("DOMContentLoaded", () => {
+    const style = document.createElement("style");
+    style.dataset.rig = "";
+    style.textContent = css;
+    document.head.append(style);
+  });
+}
+
+/** Gives a WebKit context the scroller layer of the Mac app's WebKit; returns the name each result carries, none for Chromium. */
+export async function macScrollerLayer(context, isWebkit) {
+  if (!isWebkit) return undefined;
+  await context.addInitScript(addRigCss, RIG_SCROLLER_LAYER.css);
+  return RIG_SCROLLER_LAYER.name;
+}
+
 /** Opens the page on `route`: the route refuses every call but a GET until the load, then the page's own fetch does, Network off. */
 async function openPage(isWebkit, browser, base, route, client) {
   const context = await browser.newContext({ viewport: { width: 1512, height: 945 }, deviceScaleFactor: 2, ignoreHTTPSErrors: true });
@@ -433,6 +459,7 @@ async function openPage(isWebkit, browser, base, route, client) {
   await context.route("**/*", route_ => (route_.request().method() === "GET" ? route_.continue() : route_.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true}' })));
   // `own`: a release in the middle of the walk must not make the page call itself stale and reload itself at a quiet moment.
   await context.addInitScript(meter, { tauri: true, own: true });
+  const rigCss = await macScrollerLayer(context, isWebkit);
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.length < 30 && errors.push(String(error).slice(0, 200)));
@@ -448,7 +475,7 @@ async function openPage(isWebkit, browser, base, route, client) {
   } catch (error) { errors.push(`Network.disable: ${String(error).slice(0, 160)}`); }
   if (!isWebkit) cdp = await context.newCDPSession(page);
   await composer(page).waitFor();
-  return { context, page, errors, cdp };
+  return { context, page, errors, cdp, rigCss };
 }
 
 /** The busy frames as [t, text] from the recording, the room's id put in place of `fromRoom`. */
@@ -554,7 +581,7 @@ export default async function run(ctx) {
         const cell = `${engine.name()}-${pageAge}-${load}${name ? `-${name}` : ""}`;
         const rawFile = join(out, `typing-scroll-${cell}.jsonl`);
         const traceFile = cdp && (pageAge === "old" || load === "quiet") ? join(out, `typing-scroll-${cell}.trace.json`) : undefined;
-        const result = { engine: version, page: pageAge, load, arm: name || undefined, client: client ?? undefined, busyFrames: busy.length, loadBefore: loadAvg(), started: new Date().toISOString() };
+        const result = { engine: version, page: pageAge, load, arm: name || undefined, client: client ?? undefined, rigCss: opened.rigCss, busyFrames: busy.length, loadBefore: loadAvg(), started: new Date().toISOString() };
         results.push(result);
         try {
           // A busy load runs rounds back to back for the recording's minutes; quiet runs 2 rounds (6 in an -ab run, so each arm gets as
@@ -650,6 +677,7 @@ async function frames(ctx, { webkit, out, label, room, nav, busy, jobs, loadAvg,
       if (one.empty) {
         const context = await browser.newContext({ viewport: { width: 1512, height: 945 }, deviceScaleFactor: one.scale });
         await context.addInitScript(meter, { tauri: false });
+        result.rigCss = await macScrollerLayer(context, true);
         page = await context.newPage();
         // A data: URL, so the page script runs in this document: setContent's document.open drops every window listener, the key
         // stamps' too (frames1 read 0 keys on the control).
@@ -660,6 +688,7 @@ async function frames(ctx, { webkit, out, label, room, nav, busy, jobs, loadAvg,
         if (one.client) await context.addCookies([{ name: "sweep-client", value: one.client, url: ctx.base }]);
         await context.route("**/*", route_ => (route_.request().method() === "GET" ? route_.continue() : route_.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true}' })));
         await context.addInitScript(meter, { tauri: true, own: true });
+        result.rigCss = await macScrollerLayer(context, true);
         page = await context.newPage();
         await page.goto(`${ctx.base}/#/${room}`);
         await page.getByRole("navigation").first().waitFor();
@@ -858,6 +887,7 @@ async function hop(ctx, { chromium, webkit, out, label, room, nav, busy, loadAvg
       context.setDefaultTimeout(60_000);
       await context.route("**/*", route_ => (route_.request().method() === "GET" ? route_.continue() : route_.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true}' })));
       await context.addInitScript(meter, { tauri: true, own: true });
+      result.rigCss = await macScrollerLayer(context, isWebkit);
       const page = await context.newPage();
       const impl = page._connection.toImpl(page);
       const delegate = impl.delegate ?? impl._delegate;
@@ -1040,6 +1070,7 @@ async function paints(ctx, { chromium, webkit, out, room, nav, busy, jobs, loadA
     results.push(result);
     try {
       const opened = await openPage(engine === webkit, browser, ctx.base, room);
+      result.rigCss = opened.rigCss;
       const { page } = opened;
       for (const route of nav.compressed) await go(page, route).catch(() => {});
       await go(page, room);

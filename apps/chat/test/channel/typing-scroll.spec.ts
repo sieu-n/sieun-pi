@@ -86,6 +86,7 @@ test("typing and scroll on a room as big as #sw-factory-build", async ({ request
           return existsSync(file) ? route.fulfill({ path: file }) : route.fulfill({ status: 404, body: `no ${pathname} in ${WEB}` });
         });
         await context.addInitScript(walk.meter, { tauri: true, own: !!WEB });
+        const rigCss: string | undefined = await walk.macScrollerLayer(context, name === "webkit");
         const page: Page = await context.newPage();
         const errors: string[] = [];
         page.on("pageerror", error => errors.length < 30 && errors.push(String(error).slice(0, 200)));
@@ -104,7 +105,7 @@ test("typing and scroll on a room as big as #sw-factory-build", async ({ request
         const cdp = name === "chromium" ? await context.newCDPSession(page) : undefined;
         for (const load of LOADS) {
           const cell = `fixture-${name}-${pageAge}-${load}`;
-          const result: Record<string, unknown> = { engine: `${name} ${browser.version()}`, page: pageAge, load, web: WEB ?? "the fixture's build", loadBefore: Number(readFileSync("/proc/loadavg", "utf8").split(" ")[0]) };
+          const result: Record<string, unknown> = { engine: `${name} ${browser.version()}`, page: pageAge, load, web: WEB ?? "the fixture's build", rigCss, loadBefore: Number(readFileSync("/proc/loadavg", "utf8").split(" ")[0]) };
           results.push(result);
           try {
             const rounds = load === "busy" ? Math.max(1, Math.floor((BUSY_MIN * 60) / 38)) : load === "quiet" ? 2 : 1;
