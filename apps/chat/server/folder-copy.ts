@@ -21,7 +21,7 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { MemoryAnswer, MemoryRequest } from "../../../packages/pi-harness/src/core/memory-store.ts";
 import type { HarnessEntry } from "../../../packages/pi-harness/src/core/store.ts";
-import { AgentFolders, agentFolderDir, harnessPath, type BoxFiles, type FolderFile } from "./agent-folder.ts";
+import { AgentFolders, agentFolderDir, harnessPath, testScratchNames, type BoxFiles, type FolderFile } from "./agent-folder.ts";
 import type { AgentRecord } from "./agent-store.ts";
 import { isSealed } from "./disk.ts";
 
@@ -183,6 +183,10 @@ export class FolderCopies {
         const key = `drop ${agent.id}@${box}`;
         try {
           if (await this.deps.files(box).removeFolder(dir)) this.deps.log(`removed archived test agent ${agent.id}'s folder ${dir} on ${box}`);
+          // Its work and comm threads' own ~/scratch folders there, by exact name (c273).
+          for (const name of testScratchNames(agent)) {
+            if (await this.deps.files(box).removeScratch(name)) this.deps.log(`removed archived test agent ${agent.id}'s scratch folder ~/scratch/${name} on ${box}`);
+          }
           if (this.failing.delete(key)) this.deps.log(`removing archived test agent folders on ${box} works again`);
         } catch (error) {
           if (!this.failing.has(key)) this.deps.log(`could not remove archived test agent ${agent.id}'s folder ${dir} on ${box}, each round tries again: ${error instanceof Error ? error.message : String(error)}`);

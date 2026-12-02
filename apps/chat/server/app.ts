@@ -1929,6 +1929,7 @@ export class App {
     return {
       get: async path => relay().fileGet(path), put: async (path, text) => relay().filePut(path, text), memory: async (dir, request) => relay().memory(dir, request),
       removeFolder: async path => relay().folderRemove(path),
+      removeScratch: async name => relay().scratchRemove(name),
     };
   }
 

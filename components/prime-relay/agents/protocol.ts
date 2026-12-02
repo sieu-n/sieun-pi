@@ -78,6 +78,12 @@ export function defaultProjects(home: string): string[] {
 export interface InstructionsArgs { cwd: string }
 export interface InstructionsAnswer { cwdExists: boolean; files: ConfigFile[] }
 
+/**
+ * A thread conversation's own scratch folder name, `<thread uuid>-<conversation>`, under ~/scratch on a box. `folder_remove {scratch}` takes
+ * only such a name, as an archived test agent's work and comm threads leave theirs there (c273, 12-02).
+ */
+export const SCRATCH_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[1-9][0-9]*$/;
+
 export type ServerOp = DurableOp | "watch" | "unwatch" | "check" | "box_info" | "file_get" | "file_put" | "folder_remove" | "memory" | "instructions";
 export type RelayOp = "chat_http";
 

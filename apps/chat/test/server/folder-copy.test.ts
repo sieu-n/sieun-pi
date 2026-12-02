@@ -128,6 +128,12 @@ describe("a round between two folders on disk", () => {
         calls.push({ box: name, op: "removeFolder", what: path });
         return disk.removeFolder(path);
       },
+      // Recorded only: the disk's removeScratch works in the box's real ~/scratch.
+      removeScratch: async scratch => {
+        gate();
+        calls.push({ box: name, op: "removeScratch", what: scratch });
+        return false;
+      },
     };
   };
 

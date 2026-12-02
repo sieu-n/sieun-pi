@@ -59,7 +59,7 @@ async function call<T = any>(method: string, path: string, body?: unknown): Prom
 
 /** Every path the fake Mac holds under the agent's folder: its files and its memory stores. */
 const onMac = (slug: string) => [...relay.files.keys(), ...relay.memories.keys()].filter(path => path.startsWith(`${MAC_AGENTS}/${slug}/`));
-const removeCalls = () => relay.calls.filter(c => c.op === "folder_remove").map(c => (c.args as { path: string }).path);
+const removeCalls = () => relay.calls.filter(c => c.op === "folder_remove" && (c.args as { path?: string }).path).map(c => (c.args as { path: string }).path);
 
 async function makeOnMac(name: string, test: boolean): Promise<AgentSummary> {
   const made = await call<AgentSummary>("POST", "/api/agents", { name, host: "mac", brief: `The brief of ${name}.`, ...(test ? { test: true } : {}) });
@@ -118,6 +118,31 @@ test("an archived test agent of the Mac loses its folder there, and a real agent
   relay.files.set(`${MAC_AGENTS}/mac-walk/working-memory.md`, "Written after the archive.");
   await running!.app.copies.all();
   assert.deepEqual(onMac("mac-walk"), []);
+});
+
+test("an archived test agent's work and comm threads lose their own ~/scratch folders on its box and here, by exact name only", async () => {
+  // On 12-02 a Mac walk agent's work thread kept ~/scratch/<thread>-1 there after its archive (c273).
+  const walk = await makeOnMac("mac scratch walk", true);
+  const real = await makeOnMac("mac scratch designer", false);
+  const record = running!.app.agents.record(walk.id)!;
+  record.comm = { ...record.comm, dm_mac_scratch_walk: "0a1b2c3d-0000-4000-8000-00000000c0aa" };
+  const own = [`${record.workThread}-1`, "0a1b2c3d-0000-4000-8000-00000000c0aa-1"];
+  const kept = [`${record.workThread}-2`, `${running!.app.agents.record(real.id)!.workThread}-1`, `${record.workThread}-1-copy`];
+  for (const name of [...own, ...kept]) relay.scratch.add(name);
+  // A local test agent's folders sit in this box's own ~/scratch, the folder above the agents dir in a test.
+  const here = await call<AgentSummary>("POST", "/api/agents", { name: "local scratch walk", test: true });
+  const hereThread = running!.app.agents.record(here.body.id)!.workThread;
+  const scratch = join(dataDir, "scratch");
+  for (const name of [`${hereThread}-1`, `${hereThread}-2`, `${hereThread}-1.bak`]) mkdirSync(join(scratch, name), { recursive: true });
+
+  await archive(walk);
+  await archive(real);
+  await archive(here.body);
+  await running!.app.copies.all();
+  assert.deepEqual([...relay.scratch].sort(), [...kept].sort(), "only the archived test agent's own work and comm folders go on the Mac");
+  assert.ok(own.every(name => relay.scratchRemoved.includes(name)));
+  assert.equal(existsSync(join(scratch, `${hereThread}-1`)), false, "the local test agent's work thread folder goes here");
+  assert.ok(existsSync(join(scratch, `${hereThread}-2`)) && existsSync(join(scratch, `${hereThread}-1.bak`)), "no other name goes");
 });
 
 test("with the Mac away the folder stays, also over a restart, and the first round after the Mac is back removes it", async () => {
@@ -182,5 +207,25 @@ test("the relay's folder_remove removes one agent folder directly under the agen
     assert.ok(existsSync(join(agentsDir, "keep", "harness")) && existsSync(join(root, "checkout")));
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the relay's folder_remove with scratch removes one ~/scratch folder by its exact <thread>-<conversation> name and refuses any other", async () => {
+  const home = mkdtempSync(join(tmpdir(), "apps-chat-scratch-remove-"));
+  const was = process.env.HOME;
+  process.env.HOME = home;
+  const name = "7a53d0e1-415b-4e8e-9892-30cc4cc4792e-1";
+  try {
+    for (const dir of [name, `${name}2`, "keep"]) mkdirSync(join(home, "scratch", dir, "inner"), { recursive: true });
+    assert.deepEqual(await folderRemove({ scratch: name }, join(home, "agents")), { removed: true });
+    assert.equal(existsSync(join(home, "scratch", name)), false);
+    assert.deepEqual(await folderRemove({ scratch: name }, join(home, "agents")), { removed: false });
+    for (const bad of ["keep", "..", "", `${name}/inner`, `../${name}`, "7a53d0e1-415b-4e8e-9892-30cc4cc4792e-0", "*", 7]) {
+      await assert.rejects(folderRemove({ scratch: bad }, join(home, "agents")), /scratch takes one/, String(bad));
+    }
+    assert.ok(existsSync(join(home, "scratch", `${name}2`)) && existsSync(join(home, "scratch", "keep")));
+  } finally {
+    process.env.HOME = was;
+    rmSync(home, { recursive: true, force: true });
   }
 });

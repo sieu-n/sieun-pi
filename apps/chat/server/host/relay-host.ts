@@ -691,6 +691,10 @@ export class RelayHost implements Host {
   async folderRemove(path: string): Promise<boolean> {
     return ((await this.call("folder_remove", { path })) as { removed: boolean }).removed;
   }
+  /** Removes the one ~/scratch folder on the box of this `<thread>-<conversation>` name (prime-relay `folder_remove {scratch}`). */
+  async scratchRemove(name: string): Promise<boolean> {
+    return ((await this.call("folder_remove", { scratch: name })) as { removed: boolean }).removed;
+  }
   /** A request on an agent's memory store on the box (prime-relay `memory` op). */
   async memory(dir: string, request: MemoryRequest): Promise<MemoryAnswer> {
     return (await this.call("memory", { dir, request })) as MemoryAnswer;

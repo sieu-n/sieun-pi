@@ -11,12 +11,14 @@
  * written whole through that box's relay, which takes no lock.
  */
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { AgentFolder, AgentId, AgentMemoryFolder, ConfigFile, HarnessEntryView, MemoryInput } from "../web/src/lib/api/types.ts";
 import { folderContextFiles } from "../../../packages/pi-host/src/durable/context-files.ts";
 import { memoryDbPath, memoryRequest, memoryTerms, type MemoryAnswer, type MemoryRequest } from "../../../packages/pi-harness/src/core/memory-store.ts";
 import { migrateMemory, parseState, updateState, type HarnessEntry, type HarnessState } from "../../../packages/pi-harness/src/core/store.ts";
 import type { AgentRecord, RoomId } from "./agent-store.ts";
+import { SCRATCH_NAME } from "../../../components/prime-relay/agents/protocol.ts";
 
 const PREVIEW_CAP = 400;
 
@@ -307,6 +309,26 @@ export interface BoxFiles {
   memory(dir: string, request: MemoryRequest): Promise<MemoryAnswer>;
   /** Removes one agent folder there with what is in it, and answers whether it was there (prime-relay `folder_remove` op). */
   removeFolder(path: string): Promise<boolean>;
+  /** Removes the one ~/scratch folder there of this exact `<thread>-<conversation>` name (prime-relay `folder_remove {scratch}`). */
+  removeScratch(name: string): Promise<boolean>;
+}
+
+/**
+ * The ~/scratch folders a test agent's own threads keep on its box, by exact name: the root conversation of its work thread and of each comm
+ * thread. A job's end deletes its own, and the archive deletes these (c273): on 12-02 a Mac walk agent's work thread kept its folder after it.
+ */
+export function testScratchNames(agent: Pick<AgentRecord, "workThread" | "comm">): string[] {
+  return [agent.workThread, ...Object.values(agent.comm ?? {})].map(thread => `${thread}-1`).filter(name => SCRATCH_NAME.test(name));
+}
+
+/** Removes one ~/scratch folder of this box by its exact name; false when the name is no `<thread>-<conversation>` or it was not there. */
+export function removeLocalScratch(name: string, home = homedir()): boolean {
+  // Destructive on shared state: one folder of ~/scratch with a thread conversation's name, never a pattern or a deeper path.
+  if (!SCRATCH_NAME.test(name)) return false;
+  const dir = join(home, "scratch", name);
+  const there = existsSync(dir);
+  rmSync(dir, { recursive: true, force: true });
+  return there;
 }
 
 /** A memory entry as Prime's writer makes it, with the owner or an agent as its source. */
@@ -511,6 +533,7 @@ export function diskFiles(): BoxFiles {
       rmSync(path, { recursive: true, force: true });
       return there;
     },
+    removeScratch: async name => removeLocalScratch(name),
   };
 }
 

@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AgentId, AgentSummary, RunStatus, ThinkingLevel } from "../web/src/lib/api/types.ts";
-import { AGENT_REF_DOC, agentFolderDir, agentRef, commRef, sameRef, type AgentRef } from "./agent-folder.ts";
+import { AGENT_REF_DOC, agentFolderDir, agentRef, commRef, removeLocalScratch, sameRef, testScratchNames, type AgentRef } from "./agent-folder.ts";
 import { freeSlug, isGroupRoom, isUntitled, type AgentRecord, type AgentStore, type RoomId, type TakenOver } from "./agent-store.ts";
 import { DEFAULT_MODEL, DEFAULT_THINKING, type Config } from "./config.ts";
 import type { LinkState } from "./host/relay-host.ts";
@@ -614,6 +614,14 @@ export class Agents {
   /** Removes a test agent's folder under this box's agents dir, where the wiki mount reads it; folder-copy.ts `dropSpent` does it on other boxes. */
 
   private dropTestFolder(record: AgentRecord): void {
+    // Its work and comm threads' own ~/scratch folders on this box, by exact name (c273); a job's end removes a job's own.
+    for (const name of testScratchNames(record)) {
+      try {
+        removeLocalScratch(name, this.scratchHome);
+      } catch (error) {
+        this.log(`could not remove test agent ${record.id}'s scratch folder ~/scratch/${name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     const dir = join(this.config.agentsDir, record.slug);
     if (!record.slug || dirname(dir) !== this.config.agentsDir || !existsSync(dir)) return;
     try {
@@ -621,6 +629,16 @@ export class Agents {
     } catch (error) {
       this.log(`could not remove test agent ${record.id}'s folder ${dir}: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /**
+   * The home whose ~/scratch holds this box's thread folders: the one above `<home>/.pi/agent/agents`, the box's agents dir. A server with its
+   * agents dir anywhere else, as a test's, reads the folder above that dir as its home, so it never removes a folder of the box's own ~/scratch.
+   */
+  private get scratchHome(): string {
+    const suffix = join(".pi", "agent", "agents");
+    const dir = this.config.agentsDir;
+    return dir.endsWith(`/${suffix}`) ? dir.slice(0, -suffix.length - 1) : dirname(dir);
   }
 
   /**

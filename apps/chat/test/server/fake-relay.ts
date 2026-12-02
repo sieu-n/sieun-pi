@@ -24,6 +24,9 @@ export class FakeRelay {
   noMemoryOp = false;
   /** While true the relay answers `folder_remove` as one from before p521 does. */
   noFolderRemove = false;
+  /** The box's ~/scratch folders by name, which `folder_remove {scratch}` removes, and each name it was asked for. */
+  readonly scratch = new Set<string>();
+  readonly scratchRemoved: string[] = [];
   readonly info: BoxInfo;
   /** While true every link is closed as soon as it opens, as when the box is offline. */
   down = false;
@@ -163,6 +166,11 @@ export class FakeRelay {
       }
       case "folder_remove": {
         if (this.noFolderRemove) throw new Error("unknown op folder_remove");
+        if (rest.scratch !== undefined) {
+          // prime-relay ops.ts folderRemove {scratch}: one ~/scratch folder of the box by its exact name.
+          this.scratchRemoved.push(rest.scratch as string);
+          return { removed: this.scratch.delete(rest.scratch as string) };
+        }
         // prime-relay ops.ts folderRemove: one agent folder with every file and memory store in it.
         const dir = `${rest.path as string}/`;
         const inside = (path: string) => path.startsWith(dir);
