@@ -280,11 +280,13 @@ test("d7 reads a red duty's fix steps and their owners on the live board now, no
   const read = (waking: string[], activity: [string, string][] = []) => measure({ now: Date.parse("2026-10-18T07:25:00Z"), watch: [], log: { holds: [] }, chats, boards,
     ownerActivity: new Map(activity.map(([session, at]) => [session, Date.parse(at)])), waking: new Set(waking) });
   assert.equal(read(["deep-walks-99", "lanes-autoscale", "hand-writes", "census-canary-run"]).metrics.stuck_duties, 0);
-  assert.equal(read(["lanes-autoscale", "census-canary-run"], [["checkpoints", "2026-10-18T07:20:00Z"]]).metrics.stuck_duties, 1,
+  assert.equal(read(["lanes-autoscale", "hand-writes", "census-canary-run"], [["checkpoints", "2026-10-18T07:20:00Z"]]).metrics.stuck_duties, 1,
     "p139 fixes a metric d1 met, so only p125's owner can make d1 live");
-  assert.equal(read(["deep-walks-99", "lanes-autoscale"], [["census-canary-run", "2026-10-18T07:24:00Z"]]).metrics.stuck_duties, 0,
+  assert.equal(read(["deep-walks-99", "lanes-autoscale", "census-canary-run"]).metrics.stuck_duties, 1,
+    "p145 fixes hand_run_processes and does not cover undesigned_hand_fixes, whose p146 owner sleeps on no wake");
+  assert.equal(read(["deep-walks-99", "lanes-autoscale", "hand-writes"], [["census-canary-run", "2026-10-18T07:24:00Z"]]).metrics.stuck_duties, 0,
     "an owner that wrote after the run is live");
-  assert.equal(read(["deep-walks-99", "lanes-autoscale"], [["census-canary-run", "2026-10-18T07:00:00Z"]]).metrics.stuck_duties, 1,
+  assert.equal(read(["deep-walks-99", "lanes-autoscale", "hand-writes"], [["census-canary-run", "2026-10-18T07:00:00Z"]]).metrics.stuck_duties, 1,
     "census canary run wrote last before the 07:13Z run and has no wake");
   const none = measure({ now: Date.parse("2026-10-18T07:25:00Z"), watch: [], log: { holds: [] }, chats }).metrics.stuck_duties;
   assert.equal(none, 3, "with no board read, the runs' own records stand");
