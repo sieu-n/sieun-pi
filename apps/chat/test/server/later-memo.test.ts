@@ -68,8 +68,8 @@ async function roundTrip(kinds: string): Promise<{ dataDir: string; lines: strin
   assert.equal(back.status, 200, back.body.error);
   assert.deepEqual(back.body.item, removed, "Undo of an unsave puts the memo back");
 
-  const note = await save(s, { note: "renew the domain", memo: "the card ends in 4242" });
-  assert.equal(note.body.item.memo, "the card ends in 4242", "a reminder takes a memo");
+  const note = await save(s, { note: "renew the domain", memo: "the card ends in 0000" });
+  assert.equal(note.body.item.memo, "the card ends in 0000", "a reminder takes a memo");
   assert.equal((await save(s, { note: "call the bank", memo: "" })).body.item.memo, undefined, "a blank memo is no memo");
 
   await s.app.moves.get("later")?.flushExports();
@@ -86,9 +86,9 @@ test("the memo round-trips and survives a restart from the JSON files", async ()
   const { dataDir, items, post, note } = await roundTrip("");
   try {
     assert.equal(items.find(i => i.id === `dm_vent:${post}`)?.memo, "read before the Thursday call");
-    assert.equal(items.find(i => i.id === note)?.memo, "the card ends in 4242");
+    assert.equal(items.find(i => i.id === note)?.memo, "the card ends in 0000");
     const file = JSON.parse(readFileSync(join(dataDir, "later", "owner.json"), "utf8")) as { items: LaterItem[] };
-    assert.equal(file.items.find(i => i.id === note)?.memo, "the card ends in 4242");
+    assert.equal(file.items.find(i => i.id === note)?.memo, "the card ends in 0000");
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
@@ -99,7 +99,7 @@ test("the memo round-trips and survives a restart from chat.sqlite", async () =>
   try {
     assert.deepEqual(lines.filter(line => /^chat db: later .*imported \d+ records/.test(line)), [], "the restart reads the rows, not the file");
     assert.equal(items.find(i => i.id === `dm_vent:${post}`)?.memo, "read before the Thursday call");
-    assert.equal(items.find(i => i.id === note)?.memo, "the card ends in 4242");
+    assert.equal(items.find(i => i.id === note)?.memo, "the card ends in 0000");
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }

@@ -14,7 +14,7 @@ const OAUTH = "Anthropic answered 403: OAuth authentication is currently not all
 
 function row(extra: Record<string, unknown>) {
   const base = {
-    id: "virev5", email: "claude-virev5@slack.green", label: "claude-virev5@slack.green", usage: "0%/0%", reason: null, usable: true, current: false, pinned: false,
+    id: "virev5", email: "pool-v05@example.com", label: "pool-v05@example.com", usage: "0%/0%", reason: null, usable: true, current: false, pinned: false,
     session_pct: 0, weekly_pct: 0, score: 1, windows: [{ kind: "session", label: "5h", pct: 3, resets_at: null }], usage_at: S(NOW - 6 * 86400_000), ...extra,
   };
   return parsePoolRows({ provider: "anthropic", rows: [base] }, "anthropic")[0]!;
@@ -87,7 +87,7 @@ test("a click's answer next to the button: Updated, the age of the read that sta
   const unpaid = row({ reason: "cooldown 23h", usable: false, cooldown_reason: "oauth not allowed for organization", plan_block: "unpaid" });
   const signedOut = row({ reason: "needs-reauth", usable: false });
   for (const r of [unpaid, signedOut]) assert.deepEqual(readAnswer(read("failed", { reason: OAUTH }), NOW, r), { label: "Checked", tone: "plain", hint: null });
-  const cleared = "claude1@slack.green's store was cleared after a failed refresh (needs reauth)";
+  const cleared = "pool01@example.com's store was cleared after a failed refresh (needs reauth)";
   const off = row({ reason: "disabled", usable: false, disabled: true, read_failed_at: S(NOW - 60_000), read_error: cleared });
   assert.equal(readAnswer(read("failed", { reason: cleared }), NOW, off)!.label, "Checked");
   assert.equal(failedReadTag(off, NOW)!.label, "Signed out", "an Off row whose sign-in ended says so");

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { answerHeaders, callerHeaders, callHeaders, upgradeHead } from "../../scripts/tailnet-front.mjs";
 
-const owner = callerHeaders("100.66.173.18", { LoginName: "sieunpark77@gmail.com", DisplayName: "Sieun Park" });
+const owner = callerHeaders("100.66.173.18", { LoginName: "owner-a@example.com", DisplayName: "Sieun Park" });
 
 test("a call's own Tailscale and X-Forwarded headers are dropped before the front names the caller", () => {
   const headers = callHeaders({
@@ -11,7 +11,7 @@ test("a call's own Tailscale and X-Forwarded headers are dropped before the fron
   }, owner);
   assert.deepEqual(headers, {
     "accept-encoding": "br", host: "box.ts.net:5184", "x-forwarded-for": "100.66.173.18", "x-forwarded-proto": "https",
-    "tailscale-user-login": "sieunpark77@gmail.com", "tailscale-user-name": "Sieun Park", "x-forwarded-host": "box.ts.net:5184",
+    "tailscale-user-login": "owner-a@example.com", "tailscale-user-name": "Sieun Park", "x-forwarded-host": "box.ts.net:5184",
   });
 });
 
@@ -25,7 +25,7 @@ test("a live socket's upgrade drops the client's own caller headers and carries 
   const head = upgradeHead("GET", "/api/live?page=x", ["Host", "box.ts.net:5184", "Tailscale-User-Login", "forged@example.com", "X-Forwarded-For", "1.2.3.4", "Upgrade", "websocket"], owner);
   assert.equal(head, [
     "GET /api/live?page=x HTTP/1.1", "Host: box.ts.net:5184", "Upgrade: websocket", "x-forwarded-for: 100.66.173.18", "x-forwarded-proto: https",
-    "tailscale-user-login: sieunpark77@gmail.com", "tailscale-user-name: Sieun Park",
+    "tailscale-user-login: owner-a@example.com", "tailscale-user-name: Sieun Park",
   ].join("\r\n") + "\r\n\r\n");
 });
 
