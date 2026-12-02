@@ -227,7 +227,7 @@ export function railPages(railTs: string, catalogTs: string): string[] {
  *  whose replay has no real input, and the 12-01 run failed to fill it ("Element is not an <input>"). */
 export interface RunSpec { page: string; fill?: string; label?: RegExp; button: RegExp; open?: RegExp }
 export const RUN_PAGES: readonly RunSpec[] = [
-  { page: "/playground/email-finder", open: /^Find an email$/, label: /handle/i, fill: "mrbeast", button: /^Find emails/ },
+  { page: "/playground/email-finder", open: /^Find (?:an email|emails)$/, label: /handle/i, fill: "mrbeast", button: /^Find emails/ },
   { page: "/dashboard/explorer?platform=instagram", label: /handle or profile link/i, fill: "natgeo", button: /^Run\b/ },
 ];
 export const FAILED_CALL: RunSpec = { page: "/dashboard/explorer?platform=instagram", label: /handle or profile link/i, fill: "zz_no_such_account_4417", button: /^Run\b/ };
