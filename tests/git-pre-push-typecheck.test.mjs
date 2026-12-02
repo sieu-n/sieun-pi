@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+// On 12-02 bde91af78, d9615daf3 and 69a46f0f3 each reached main with an error in apps/chat's server typecheck, and no chat app release could go out.
+// pre-push now typechecks the pushed commit, read from the commit even where the working tree differs.
+const hooks = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../scripts/git-hooks");
+const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+const TSCONFIG = JSON.stringify({ compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", strict: true, noEmit: true, allowImportingTsExtensions: true, types: [] }, include: ["./**/*.ts"] });
+const GOOD = "export const port: number = 5184;\n";
+const BAD = 'export const port: number = "5184";\n';
+
+function repo(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), "sieun-pi-pre-push-tsc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const work = path.join(dir, "work");
+  const origin = path.join(dir, "origin.git");
+  const env = { ...cleanEnv, PI_POOL_DIR: path.join(dir, "no-pool"), XDG_CACHE_HOME: path.join(dir, "cache") };
+  const run = (args, extra = {}) => spawnSync("git", args, { cwd: work, encoding: "utf8", env: { ...env, ...extra } });
+  const git = (args, extra) => {
+    const result = run(args, extra);
+    assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  const write = (file, text) => {
+    mkdirSync(path.dirname(path.join(work, file)), { recursive: true });
+    writeFileSync(path.join(work, file), text);
+  };
+  spawnSync("git", ["init", "-q", "--bare", "-b", "main", origin], { env: cleanEnv });
+  mkdirSync(work);
+  git(["init", "-q", "-b", "main"]);
+  git(["config", "user.email", "test@example.com"]);
+  git(["config", "user.name", "Test"]);
+  git(["config", "core.hooksPath", hooks]);
+  git(["remote", "add", "origin", origin]);
+  write("apps/chat/server/tsconfig.json", TSCONFIG);
+  write("apps/chat/server/port.ts", GOOD);
+  write("README.md", "# fixture\n");
+  git(["add", "-A"]);
+  git(["commit", "-q", "-m", "base"]);
+  git(["push", "-q", "origin", "main"]);
+  const remoteHead = () => spawnSync("git", ["rev-parse", "main"], { cwd: origin, encoding: "utf8", env: cleanEnv }).stdout.trim();
+  /** The private-index flow with no write to the working tree: stage blobs on the tip, commit-tree, so the commit differs from the files on disk. */
+  const privateCommit = (files, message) => {
+    const index = { GIT_INDEX_FILE: path.join(dir, "index-private") };
+    const tip = git(["rev-parse", "origin/main"]);
+    git(["read-tree", tip], index);
+    for (const [file, text] of Object.entries(files)) {
+      const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: work, input: text, encoding: "utf8", env }).stdout.trim();
+      git(["update-index", "--add", "--cacheinfo", `100644,${blob},${file}`], index);
+    }
+    const tree = git(["write-tree"], index);
+    return git(["commit-tree", tree, "-p", tip, "-m", message]);
+  };
+  const push = (sha, flags = []) => run(["push", "-q", ...flags, "origin", `${sha}:refs/heads/main`]);
+  return { git, write, remoteHead, privateCommit, push };
+}
+
+test("pre-push refuses a commit with a type error in apps/chat/server, naming the file and line", (t) => {
+  const r = repo(t);
+  const before = r.remoteHead();
+  const sha = r.privateCommit({ "apps/chat/server/port.ts": BAD }, "fix(apps/chat): port is text");
+  const result = r.push(sha);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, new RegExp(`pre-push: refused ${sha.slice(0, 9)}, because apps/chat's server typecheck`));
+  assert.match(result.stderr, /apps\/chat\/server\/port\.ts\(1,14\): error TS2322/);
+  assert.equal(r.remoteHead(), before);
+});
+
+test("pre-push lets a clean server change and a docs-only change through", (t) => {
+  const r = repo(t);
+  const clean = r.privateCommit({ "apps/chat/server/port.ts": "export const port: number = 5185;\n" }, "fix(apps/chat): port 5185");
+  assert.equal(r.push(clean).status, 0);
+  assert.equal(r.remoteHead(), clean);
+  const docs = r.privateCommit({ "README.md": "# fixture\n\nMore words.\n" }, "docs: more words");
+  assert.equal(r.push(docs).status, 0);
+  assert.equal(r.remoteHead(), docs);
+});
+
+test("pre-push skips the typecheck for a docs-only push, even on a main that already fails it", (t) => {
+  const r = repo(t);
+  const bad = r.privateCommit({ "apps/chat/server/port.ts": BAD }, "fix(apps/chat): port is text");
+  assert.equal(r.push(bad, ["--no-verify"]).status, 0);
+  const docs = r.privateCommit({ "README.md": "# fixture\n\nMore words.\n" }, "docs: more words");
+  const result = r.push(docs);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /server typecheck/);
+});
+
+test("pre-push judges the commit, not the working tree", async (t) => {
+  await t.test("a clean commit passes while the working tree holds a type error", (t) => {
+    const r = repo(t);
+    r.write("apps/chat/server/port.ts", BAD);
+    r.write("apps/chat/server/scratch.ts", "export const x: string = 1;\n");
+    const sha = r.privateCommit({ "apps/chat/server/port.ts": "export const port: number = 5185;\n" }, "fix(apps/chat): port 5185");
+    const result = r.push(sha);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(r.remoteHead(), sha);
+  });
+  await t.test("a commit with a type error is refused while the working tree is clean", (t) => {
+    const r = repo(t);
+    const sha = r.privateCommit({ "apps/chat/server/added.ts": "import { port } from './port.ts';\nexport const name: string = port;\n" }, "feat(apps/chat): name");
+    const result = r.push(sha);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /apps\/chat\/server\/added\.ts\(2,14\): error TS2322/);
+  });
+});
+
+test("pre-push finds an error in a file the push left alone, after a pass filled the check's cache", (t) => {
+  const r = repo(t);
+  const user = r.privateCommit({ "apps/chat/server/user.ts": "import { port } from './port.ts';\nexport const next: number = port + 1;\n" }, "feat(apps/chat): next port");
+  assert.equal(r.push(user).status, 0);
+  r.git(["fetch", "-q", "origin"]);
+  const sha = r.privateCommit({ "apps/chat/server/port.ts": 'export const port: string = "5184";\n' }, "fix(apps/chat): port is text");
+  const result = r.push(sha);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /apps\/chat\/server\/user\.ts\(2,14\): error TS2322/);
+});
