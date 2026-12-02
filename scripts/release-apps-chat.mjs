@@ -181,6 +181,24 @@ async function takeLock(home, request) {
   return release;
 }
 
+/**
+ * Each package.json above an archived path, so the release reads a file as the same kind of module, ES or CommonJS, as the checkout does.
+ * Without packages/pi-host/package.json the server typecheck built fence.ts as CommonJS and failed bde91af78 with TS1470, which the checkout's tsc passed.
+ */
+function packageFiles(repo, sha, paths) {
+  const listed = spawnSync("git", ["-C", repo, "ls-tree", "-r", "-z", "--name-only", sha], { env: gitEnv, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const tracked = new Set(listed.stdout.split("\0").filter(file => file.endsWith("package.json")));
+  const found = new Set();
+  for (const file of paths) {
+    for (let dir = dirname(file); ; dir = dirname(dir)) {
+      const pkg = dir === "." ? "package.json" : `${dir}/package.json`;
+      if (tracked.has(pkg)) found.add(pkg);
+      if (dir === ".") break;
+    }
+  }
+  return [...found];
+}
+
 async function archive(repo, sha, into) {
   const tar = spawn("tar", ["-x", "-C", into], { stdio: ["pipe", "inherit", "inherit"] });
   // A commit from before the hand-over holds no socket unit, and git archive fails on a path the commit lacks.
@@ -195,7 +213,7 @@ async function archive(repo, sha, into) {
   const cacheShape = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${shape}`], { env: gitEnv }).status === 0 ? [shape] : [];
   const fence = ["packages/pi-host/src/durable/fence.ts", "packages/pi-host/src/durable/fence-net.ts", "packages/pi-host/src/durable/fence-bin/net-init"];
   const fenceFiles = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${fence[0]}`], { env: gitEnv }).status === 0 ? fence : [];
-  const source = spawn("git", ["-C", repo, "archive", "--format=tar", sha, "apps/chat", "config/allowed-models.ts", "packages/pi-host/src/durable/index-db.ts", "deploy/linux/sieun-pi-apps-chat.service", ...socket, ...skillLists, ...cacheShape,
+  const paths = ["apps/chat", "config/allowed-models.ts", "packages/pi-host/src/durable/index-db.ts", "deploy/linux/sieun-pi-apps-chat.service", ...socket, ...skillLists, ...cacheShape,
     // scripts/duties/relay-posts.ts counts room posts with pi-host's relay words, the ones its comm guard refuses.
     "packages/pi-host/src/durable/relay-line.ts",
     // It reads an owner post as asking the way the comm guard does (comm-guard.ts asks), so a progress post that answers him is no relay.
@@ -223,7 +241,8 @@ async function archive(repo, sha, into) {
     // scripts/duties/app-looks.ts names the types of the box browser and of API portal's sloppy UI read, which the server typecheck resolves.
     "legacy/prime/user-history/scripts/duties/box-browser.ts", "legacy/prime/user-history/scripts/duties/portal-sloppy-ui.ts",
     // server/main.ts imports utils/http1-fetch/http1-fetch.mjs first, and the gates run its entries test on the commit.
-    ...http1Fetch], { stdio: ["ignore", "pipe", "inherit"], env: gitEnv });
+    ...http1Fetch];
+  const source = spawn("git", ["-C", repo, "archive", "--format=tar", sha, ...paths, ...packageFiles(repo, sha, paths)], { stdio: ["ignore", "pipe", "inherit"], env: gitEnv });
   source.stdout.pipe(tar.stdin);
   const codes = await Promise.all([source, tar].map(child => new Promise(done => child.on("close", done))));
   if (codes.some(code => code !== 0)) throw new Error(`git archive ${sha} | tar -x failed (${codes.join(", ")})`);
