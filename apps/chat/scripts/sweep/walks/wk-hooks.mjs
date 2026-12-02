@@ -692,10 +692,12 @@ export function arrayForms() {
  * in a build, so one hook reads two builds alike:
  *   mk_jobsByAgent, mk_jobsByAgentRows   Maps that took a group `[job]` under that job's own agent id (stores.svelte.ts jobsByAgent
  *                                        makes one Map a run), and the jobs put into such groups
- *   mk_awayThreads, mk_awayRows          for-of passes over a list of 1,000 or more rows by the code that tests hostState === "away"
- *                                        (stores.svelte.ts awayThreads), and the rows passed
+ *   mk_awayThreads, mk_awayRows          for-of passes over a list of 1,000 or more rows by the code that tests hostState against "away"
+ *                                        (stores.svelte.ts awayThreads; since 1b7596625 away-threads.ts reset and #lastIn), and the rows passed
  *   mk_jobsByAgentPasses                 for-of passes over such a list by the code that reads `.agent?.id` and pushes, a second count of
  *                                        jobsByAgent that sees a run the Map count would miss
+ *   mk_groupedPasses                     for-of passes over such a list by the code that calls `.keyOf(` (row-groups.ts #grouped, two passes
+ *                                        a whole grouping, since 6b1eaabb9, where the Map count reads only the one kept Map)
  *   mk_apply, mk_applyRows               arrays of 1,000 or more rows made inside a method named apply (list-burst.ts Burst.apply), by
  *                                        Array(n), map, filter, slice, concat, toSorted, with, toSpliced or Array.from
  *   mk_swap, mk_swapRows                 the same inside a method named swap (indexed-list.svelte.ts IndexedList.swap)
@@ -704,7 +706,7 @@ export function arrayForms() {
  * from the pass. A pass written as an indexed loop is not seen, so read the cut's diff before trusting a zero.
  */
 export function threeMakers() {
-  const total = { mk_jobsByAgent: 0, mk_jobsByAgentRows: 0, mk_awayThreads: 0, mk_awayRows: 0, mk_jobsByAgentPasses: 0, mk_apply: 0, mk_applyRows: 0, mk_swap: 0, mk_swapRows: 0 };
+  const total = { mk_jobsByAgent: 0, mk_jobsByAgentRows: 0, mk_awayThreads: 0, mk_awayRows: 0, mk_jobsByAgentPasses: 0, mk_groupedPasses: 0, mk_apply: 0, mk_applyRows: 0, mk_swap: 0, mk_swapRows: 0 };
   const sites = new Map();
   const frames = () => String(new Error().stack).split("\n").filter(line => line.includes("/assets/")).map(line => line.trim().replace(/^at /, "").replace(/https?:\/\/[^/]+\/assets\//g, "").replace(/[()]/g, ""));
   const site = (label, rows, stack) => {
@@ -792,9 +794,9 @@ export function threeMakers() {
       if (!chunks.has(at[1])) chunks.set(at[1], await fetch(`/assets/${at[1]}`).then(answer => answer.text()).catch(() => ""));
       const line = chunks.get(at[1]).split("\n")[Number(at[2]) - 1] ?? "";
       const text = line.slice(Math.max(0, Number(at[3]) - 20), Number(at[3]) + 110);
-      labels.set(frame, /hostState\s*===?\s*[`"']away/.test(text) ? "awayThreads" : /\.agent\?\.id[^]{0,80}\.push\(/.test(text) ? "jobsByAgentPasses" : "");
+      labels.set(frame, /hostState\s*[!=]==?\s*[`"']away/.test(text) ? "awayThreads" : /\.agent\?\.id[^]{0,80}\.push\(/.test(text) ? "jobsByAgentPasses" : /\.keyOf\(/.test(text) ? "groupedPasses" : "");
     }
-    total.mk_awayThreads = total.mk_awayRows = total.mk_jobsByAgentPasses = 0;
+    total.mk_awayThreads = total.mk_awayRows = total.mk_jobsByAgentPasses = total.mk_groupedPasses = 0;
     for (const [frame, [n, rows, stack]] of passes) {
       const label = labels.get(frame);
       if (!label) continue;
