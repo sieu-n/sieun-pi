@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // On 12-02 bde91af78, d9615daf3 and 69a46f0f3 each reached main with an error in apps/chat's server typecheck, and no chat app release could go out.
 // pre-push now typechecks the pushed commit, read from the commit even where the working tree differs.
@@ -57,7 +57,33 @@ function repo(t) {
     return git(["commit-tree", tree, "-p", tip, "-m", message]);
   };
   const push = (sha, flags = []) => run(["push", "-q", ...flags, "origin", `${sha}:refs/heads/main`]);
-  return { git, write, remoteHead, privateCommit, push };
+  /**
+   * A push whose hook sees `files` saved to the working tree right after its first `git ls-files --others`, as another job's save can land while the check runs.
+   * Git puts its exec path first on a hook's PATH, so the hook's node loads a module that wraps spawnSync instead of a git on PATH.
+   */
+  const pushWhileSaving = (sha, files) => {
+    const preload = path.join(dir, "save-while-checking.mjs");
+    writeFileSync(preload, [
+      'import childProcess from "node:child_process";',
+      'import { writeFileSync } from "node:fs";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      "const spawnSync = childProcess.spawnSync;",
+      `const files = ${JSON.stringify(Object.entries(files).map(([file, text]) => [path.join(work, file), text]))};`,
+      "let saved = false;",
+      "childProcess.spawnSync = (command, args, options) => {",
+      "  const result = spawnSync(command, args, options);",
+      '  if (!saved && command === "git" && args?.includes("--others")) {',
+      "    saved = true;",
+      "    for (const [file, text] of files) writeFileSync(file, text);",
+      "  }",
+      "  return result;",
+      "};",
+      "syncBuiltinESMExports();",
+      "",
+    ].join("\n"));
+    return run(["push", "-q", "origin", `${sha}:refs/heads/main`], { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` });
+  };
+  return { git, write, remoteHead, privateCommit, push, pushWhileSaving };
 }
 
 test("pre-push refuses a commit with a type error in apps/chat/server, naming the file and line", (t) => {
@@ -107,6 +133,55 @@ test("pre-push judges the commit, not the working tree", async (t) => {
     const result = r.push(sha);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /apps\/chat\/server\/added\.ts\(2,14\): error TS2322/);
+  });
+});
+
+// On 12-02 23:12 KST the hook refused a clean heap-report.ts fix with input-delay.test.ts(113,57) TS2353: another job's uncommitted
+// TextKind field sat in request-log.ts and its test, and the hook read one of the two from the commit and the other from the working tree.
+const KIND = "export type Kind = { a: number };\n";
+const KIND_B = "export type Kind = { a: number; b?: number };\n";
+const USE = 'import type { Kind } from "./kind.ts";\nexport const k: Kind = { a: 1 };\n';
+const USE_B = 'import type { Kind } from "./kind.ts";\nexport const k: Kind = { a: 1, b: 2 };\n';
+
+test("pre-push reads every file of the program from the pushed commit, whatever the working tree holds", async (t) => {
+  const base = (t) => {
+    const r = repo(t);
+    const sha = r.privateCommit({ "apps/chat/server/kind.ts": KIND, "apps/chat/server/use.ts": USE }, "feat(apps/chat): kind");
+    assert.equal(r.push(sha).status, 0);
+    r.git(["fetch", "-q", "origin"]);
+    r.git(["reset", "-q", "--hard", "origin/main"]);
+    return r;
+  };
+  await t.test("a clean commit passes while the tree holds another job's edit of a type and of its user, uncommitted", (t) => {
+    const r = base(t);
+    r.write("apps/chat/server/kind.ts", KIND_B);
+    r.write("apps/chat/server/use.ts", USE_B);
+    const sha = r.privateCommit({ "apps/chat/server/port.ts": "export const port: number = 5185;\n" }, "fix(apps/chat): port 5185");
+    const result = r.push(sha);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(r.remoteHead(), sha);
+  });
+  await t.test("a clean commit passes when another job saves the type's user while the check runs", (t) => {
+    const r = base(t);
+    r.write("apps/chat/server/kind.ts", KIND_B);
+    const sha = r.privateCommit({ "apps/chat/server/port.ts": "export const port: number = 5185;\n" }, "fix(apps/chat): port 5185");
+    const result = r.pushWhileSaving(sha, { "apps/chat/server/use.ts": USE_B });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(r.remoteHead(), sha);
+  });
+  await t.test("a clean commit passes while the tree holds an untracked new file that fails types", (t) => {
+    const r = base(t);
+    r.write("apps/chat/server/new.test.ts", 'import type { Kind } from "./kind.ts";\nexport const k: Kind = { a: "1" };\n');
+    const sha = r.privateCommit({ "apps/chat/server/port.ts": "export const port: number = 5185;\n" }, "fix(apps/chat): port 5185");
+    const result = r.push(sha);
+    assert.equal(result.status, 0, result.stderr);
+  });
+  await t.test("a commit that breaks types is refused with file and line while the tree is clean of the change", (t) => {
+    const r = base(t);
+    const sha = r.privateCommit({ "apps/chat/server/use.ts": USE_B }, "feat(apps/chat): k sets b");
+    const result = r.push(sha);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /apps\/chat\/server\/use\.ts\(2,32\): error TS2353/);
   });
 });
 

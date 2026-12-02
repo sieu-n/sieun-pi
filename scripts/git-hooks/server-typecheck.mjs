@@ -2,7 +2,8 @@
 // pre-push: refuses a push whose tip fails apps/chat's server typecheck, `tsc --noEmit -p server/tsconfig.json`.
 // Hard limit, shared state: a main that fails it stops every apps/chat release for every job.
 // On 12-02 bde91af78 (fence.ts TS1470), d9615daf3 (request-log.ts TS2345) and 69a46f0f3 (reload.ts TS2488) each did, and main could not release for over an hour.
-// It checks the pushed commit and copies no repo (c193): the program reads the checkout, and every file where the commit differs from the working tree reads from the commit.
+// It checks the pushed commit and copies no repo (c193): every file of the program that the commit tracks reads as the commit holds it, and a file it lacks does not exist.
+// On 12-02 23:12 KST an earlier version read files the commit shared with the tree from disk, and another job's save during the check failed a clean push.
 // It runs only when the pushed commits change a file of that program, a TypeScript file they delete, or the tsconfig.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -28,9 +29,9 @@ function loadTs() {
 const TS_FILE = /\.(?:[cm]?ts|tsx)$/;
 const MAYBE_TS = /\.(?:[cm]?[tj]s|tsx|json)$/;
 
-function git(args, cwd, input) {
-  const result = spawnSync("git", args, { cwd, input, encoding: "utf8", maxBuffer: 1024 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
-  if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
+function git(args, cwd, input, encoding = "utf8") {
+  const result = spawnSync("git", args, { cwd, input, encoding, maxBuffer: 1024 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${String(result.stderr).trim()}`);
   return result.stdout;
 }
 
@@ -43,63 +44,77 @@ export function rangePaths(cwd, commits) {
   return [...paths];
 }
 
+const blobSha = (bytes) => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+
 /**
- * The commit's view of the checkout: absolute path to its text in the commit, or null where the commit lacks a file the working tree has.
- * A path missing from the map reads from disk, so node_modules and other ignored files come from the checkout.
+ * The pushed commit's files, so the program never reads a file another job saved in the shared checkout, before or during the check.
+ * Each file the commit tracks reads from disk only when its bytes hash to the commit's blob, and from git otherwise.
+ * A file outside the checkout, an ignored one such as node_modules, or one under a tracked symlink reads from disk; any other file the commit lacks does not exist.
  */
-export function commitOverlay(cwd, commit) {
-  const differs = zlist(git(["-c", "core.quotePath=false", "diff", "--no-renames", "-z", "--name-only", commit], cwd));
-  const untracked = zlist(git(["ls-files", "-z", "--others", "--exclude-standard"], cwd));
-  const overlay = new Map(untracked.map((file) => [path.join(cwd, file), null]));
-  if (differs.length === 0) return overlay;
-  const inCommit = new Map();
-  for (const entry of zlist(git(["ls-tree", "-z", "--full-tree", commit, "--", ...differs], cwd))) {
-    const [meta, file] = entry.split("\t");
-    const [, type, sha] = meta.split(" ");
-    if (type === "blob") inCommit.set(file, sha);
+export function commitView(cwd, commit) {
+  const blobs = new Map();
+  const links = new Set();
+  const children = new Map();
+  const node = (dir) => children.get(dir) ?? children.set(dir, { files: new Set(), directories: new Set() }).get(dir);
+  node(cwd);
+  for (const entry of zlist(git(["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--full-tree", commit], cwd))) {
+    const tab = entry.indexOf("\t");
+    const [mode, type, sha] = entry.slice(0, tab).split(" ");
+    if (type !== "blob") continue;
+    const file = path.join(cwd, entry.slice(tab + 1));
+    if (mode === "120000") links.add(file);
+    else {
+      blobs.set(file, sha);
+      node(path.dirname(file)).files.add(path.basename(file));
+    }
+    for (let dir = path.dirname(file); dir !== cwd && !node(path.dirname(dir)).directories.has(path.basename(dir)); dir = path.dirname(dir)) {
+      node(path.dirname(dir)).directories.add(path.basename(dir));
+      node(dir);
+    }
   }
-  const shas = [...new Set(inCommit.values())];
+  const ignored = new Set(zlist(git(["-c", "core.quotePath=false", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], cwd)).map((file) => path.join(cwd, file).replace(/\/$/, "")));
+  const onDisk = new Map();
+  const fromDisk = (file) => {
+    let found = onDisk.get(file);
+    if (found !== undefined) return found;
+    found = file === cwd ? false : !file.startsWith(cwd + path.sep) || ignored.has(file) || links.has(file) || fromDisk(path.dirname(file));
+    onDisk.set(file, found);
+    return found;
+  };
   const texts = new Map();
-  const batch = spawnSync("git", ["cat-file", "--batch"], { cwd, input: shas.join("\n") + "\n", maxBuffer: 1024 * 1024 * 1024 });
-  if (batch.status !== 0) throw new Error(`git cat-file --batch failed: ${batch.stderr.toString().trim()}`);
-  for (let at = 0; texts.size < shas.length;) {
-    const eol = batch.stdout.indexOf(10, at);
-    const [sha, type, size] = batch.stdout.toString("utf8", at, eol).split(" ");
-    if (type !== "blob") throw new Error(`git cat-file --batch read ${sha} as ${type}`);
-    texts.set(sha, batch.stdout.toString("utf8", eol + 1, eol + 1 + Number(size)));
-    at = eol + 2 + Number(size);
-  }
-  for (const file of differs) overlay.set(path.join(cwd, file), inCommit.has(file) ? texts.get(inCommit.get(file)) : null);
-  return overlay;
+  const read = (file) => {
+    const sha = blobs.get(file);
+    if (sha === undefined) return fromDisk(file) ? ts.sys.readFile(file) : undefined;
+    let text = texts.get(file);
+    if (text !== undefined) return text;
+    let bytes = null;
+    try { bytes = readFileSync(file); } catch {}
+    if (bytes === null || blobSha(bytes) !== sha) bytes = Buffer.from(git(["cat-file", "blob", sha], cwd, undefined, "buffer"));
+    text = bytes.toString("utf8");
+    texts.set(file, text);
+    return text;
+  };
+  return { blobs, children, fromDisk, read };
 }
 
-/** A compiler host and config host that read the commit through `overlay` and the checkout for the rest. */
-function overlayHost(options, overlay) {
-  const dirs = new Set();
-  for (const [file, text] of overlay) {
-    if (text === null) continue;
-    for (let dir = path.dirname(file); !dirs.has(dir) && dir !== path.dirname(dir); dir = path.dirname(dir)) dirs.add(dir);
-  }
+/** A compiler host and config host that read the commit through `view`. */
+function commitHost(options, view) {
   const host = ts.createIncrementalCompilerHost(options);
-  const fileExists = (file) => (overlay.has(file) ? overlay.get(file) !== null : ts.sys.fileExists(file));
-  const readFile = (file) => (overlay.has(file) ? (overlay.get(file) ?? undefined) : ts.sys.readFile(file));
-  const directoryExists = (dir) => dirs.has(dir) || ts.sys.directoryExists(dir);
+  const fileExists = (file) => view.blobs.has(file) || (view.fromDisk(file) && ts.sys.fileExists(file));
+  const directoryExists = (dir) => view.children.has(dir) || (view.fromDisk(dir) && ts.sys.directoryExists(dir));
   const entries = (dir) => {
-    const files = new Set();
-    const directories = new Set();
+    const own = view.children.get(dir);
+    const files = new Set(own?.files);
+    const directories = new Set(own?.directories);
     let found = [];
     try { found = readdirSync(dir, { withFileTypes: true }); } catch {}
     for (const entry of found) {
       const full = path.join(dir, entry.name);
+      if (!view.fromDisk(full)) continue;
       let stat = entry;
       if (entry.isSymbolicLink()) try { stat = statSync(full); } catch { continue; }
       if (stat.isDirectory()) directories.add(entry.name);
-      else if (stat.isFile() && !(overlay.has(full) && overlay.get(full) === null)) files.add(entry.name);
-    }
-    for (const [file, text] of overlay) {
-      if (text === null) continue;
-      if (path.dirname(file) === dir) files.add(path.basename(file));
-      else if (file.startsWith(dir + path.sep)) directories.add(file.slice(dir.length + 1).split(path.sep)[0]);
+      else if (stat.isFile()) files.add(entry.name);
     }
     return { files: [...files], directories: [...directories] };
   };
@@ -107,11 +122,11 @@ function overlayHost(options, overlay) {
     ts.matchFiles(root, extensions, excludes, includes, ts.sys.useCaseSensitiveFileNames, ts.sys.getCurrentDirectory(), depth, entries, (p) => p);
   Object.assign(host, {
     fileExists,
-    readFile,
+    readFile: view.read,
     directoryExists,
     readDirectory,
     getDirectories: (dir) => entries(dir).directories,
-    realpath: (file) => (overlay.has(file) || dirs.has(file) ? file : ts.sys.realpath ? ts.sys.realpath(file) : file),
+    realpath: (file) => (view.fromDisk(file) && ts.sys.realpath ? ts.sys.realpath(file) : file),
   });
   return host;
 }
@@ -125,15 +140,15 @@ const buildInfo = (configPath) => path.join(process.env.XDG_CACHE_HOME || path.j
 /** The commit's server program: its file names and its diagnostics on demand. */
 export function serverProgram(cwd, commit) {
   loadTs();
-  const overlay = commitOverlay(cwd, commit);
+  const view = commitView(cwd, commit);
   const configPath = path.join(cwd, TSCONFIG);
-  const configHost = overlayHost({}, overlay);
+  const configHost = commitHost({}, view);
   const configText = configHost.readFile(configPath);
   if (configText === undefined) return null;
   const json = ts.parseConfigFileTextToJson(configPath, configText);
   const config = ts.parseJsonConfigFileContent(json.config ?? {}, { ...configHost, useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames, onUnRecoverableConfigFileDiagnostic: () => {} }, path.dirname(configPath), undefined, configPath);
   const options = { ...config.options, incremental: true, tsBuildInfoFile: buildInfo(configPath) };
-  const host = overlayHost(options, overlay);
+  const host = commitHost(options, view);
   host.writeFile = (file, text) => {
     mkdirSync(path.dirname(file), { recursive: true });
     const temp = `${file}.${process.pid}`;
