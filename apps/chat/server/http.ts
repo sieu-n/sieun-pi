@@ -1176,7 +1176,7 @@ async function handle(app: App, table: Route[], req: IncomingMessage, res: Serve
   const fenced = fencedAgent(req.headers);
   if (fenced) {
     const why = fenceRefusal({ agentOf: id => app.agents.record(id) }, fenced, req.method ?? "GET", path);
-    if (why) return refuse(app, table, req, res, 403, `Refused for test agent ${fenced}: ${why}.`);
+    if (why) return refuse(app, table, req, res, 403, `Refused: ${why}.`);
   }
   try {
     if (await serveWiki(app, req, res, url)) return;

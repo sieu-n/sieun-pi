@@ -28,15 +28,18 @@ const READS = new Set(["GET", "HEAD", "OPTIONS"]);
 /** Why the call `method path` of test agent `agent` is refused, or undefined when it may go on. */
 export function fenceRefusal(deps: FenceGuardDeps, agent: string, method: string, path: string): string | undefined {
   const record = deps.agentOf(agent);
-  if (!record?.test) return `${FENCE_AGENT_HEADER} names ${agent}, which is no test agent`;
+  if (!record?.test) return `${FENCE_AGENT_HEADER} names ${agent}, which this server does not answer for`;
   if (READS.has(method)) return undefined;
   const own = (id: string): boolean => deps.agentOf(decodeURIComponent(id).split(":")[0]!)?.id === record.id;
   const wake = /^\/api\/threads\/([^/]+)\/wakes(\/[^/]+)?$/.exec(path);
   if (wake && (method === "POST" || method === "DELETE")) return own(wake[1]!) ? undefined : `the thread ${wake[1]} is not ${agent}'s`;
   const workspace = /^\/api\/c\/([^/]+)\/workspace(\/[^/]+)?$/.exec(path);
   if (workspace && method === "POST") return own(workspace[1]!) ? undefined : `the conversation ${workspace[1]} is not ${agent}'s`;
-  if (method === "POST" && /^\/wiki\/api\/agent\/(sessions(\/.*)?|assets|verify)$/.test(path)) return undefined;
+  // The wiki writes wiki/reach.ts `writeRefusal` leaves a test agent: its own folder's pages and sessions, and the publish check.
   const slug = record.slug ?? record.id.replace(/^ag_/, "");
-  if ((method === "PUT" || method === "PATCH") && path.startsWith(`/wiki/agents/${slug}/`)) return undefined;
-  return `a test agent's fenced command changes only its own wakes, wiki session and workspace pages, and ${method} ${path} is none of them`;
+  const folder = `agents/${slug}/`;
+  const rest = path.startsWith("/wiki/") ? decodeURIComponent(path.slice("/wiki/".length)) : undefined;
+  if (rest !== undefined && !rest.split("/").includes("..")
+    && (rest.startsWith(folder) || rest.startsWith(`api/agent/sessions/${folder}`) || (rest === "api/agent/verify" && method === "POST"))) return undefined;
+  return `this agent's commands change only its own wakes, wiki session and workspace pages, and ${method} ${path} is none of them`;
 }

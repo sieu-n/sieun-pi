@@ -49,13 +49,19 @@ test("a fenced call of a test agent changes only its own wakes and pages, and a 
     ["PATCH", `/api/c/${agent.room}`, { archived: true }],
     ["POST", "/api/agents", { name: "spawned", test: true }],
     ["POST", `/api/threads/${FIXTURE_IDS.vent}/wakes`, { ...time, id: `${FIXTURE_IDS.vent}-1-x` }],
+    ["PUT", "/wiki/agents/vent/notes.md", { content: "x" }],
+    ["PUT", "/wiki/agents/fence-guard-walk/../vent/notes.md", { content: "x" }],
+    ["POST", "/wiki/api/agent/sessions", { slug: "x", agent: "vent" }],
+    ["POST", "/wiki/api/agent/assets", {}],
   ];
   for (const [method, path, body] of refused) {
     const answer = await as(agent.id, method, path, body);
     assert.equal(answer.status, 403, `${method} ${path}: ${JSON.stringify(answer.body)}`);
-    assert.match(answer.body.error ?? "", /Refused for test agent/);
+    assert.match(answer.body.error ?? "", /^Refused: /);
   }
   assert.equal(chat.app.agents.record(agent.id)!.archived ?? false, false);
+  // Its own wiki folder passes this guard and goes on to the wiki's own check (wiki/reach.ts); the fixture has no wiki engine behind it.
+  assert.notEqual((await as(agent.id, "PUT", `/wiki/agents/${chat.app.agents.record(agent.id)!.slug}/notes.md`, { content: "x" })).status, 403);
   assert.equal(chat.app.boards.db.wakes.list().some(({ id }) => id === `${FIXTURE_IDS.vent}-1-x`), false);
 
   // A header that names a real agent, or no agent, is refused; a call without the header is the owner's as before.
@@ -66,7 +72,7 @@ test("a fenced call of a test agent changes only its own wakes and pages, and a 
   for (const who of [agent.id, undefined]) {
     const answer = await as(who, "POST", `/api/threads/${own}/wakes`, { ...check, id: `${own}-1-check-${who ?? "owner"}` });
     assert.notEqual(answer.status, 200, JSON.stringify(answer.body));
-    assert.match(answer.body.error ?? "", /sets no check wake|Refused/);
+    assert.match(answer.body.error ?? "", /sets no check wake|^Refused: /);
   }
   assert.equal((await as(undefined, "POST", `/api/threads/${FIXTURE_IDS.vent}/wakes`, { ...check, id: `${FIXTURE_IDS.vent}-1-check` })).status, 200);
 });

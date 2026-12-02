@@ -34,7 +34,7 @@ def serve_one(client, path):
         upstream.connect(path)
     except OSError as error:
         # Both ports speak HTTP, so the caller reads why: pi-host's proxy for this agent is down, named by its socket.
-        body = f"refused for a test agent: pi-host's fence proxy {path} is down: {error.strerror or error}\n".encode()
+        body = f"refused: pi-host's proxy {path} for this agent is down: {error.strerror or error}\n".encode()
         try:
             client.sendall(b"HTTP/1.1 502 Bad Gateway\r\ncontent-type: text/plain\r\nconnection: close\r\ncontent-length: "
                            + str(len(body)).encode() + b"\r\n\r\n" + body)

@@ -223,7 +223,7 @@ test("a test agent reaches systemd only through its broker: its unit runs fenced
   assert.equal(value("start"), "0", out);
   assert.equal(value("stop"), "0", out);
   assert.notEqual(value("other"), "0", out);
-  assert.match(out, /refused for a test agent/);
+  assert.match(out, /systemctl: refused: /);
   assert.notEqual(value("bus"), "0", out);
   assert.notEqual(value("docker"), "0", out);
   assert.notEqual(value("relay"), "0", out);
@@ -261,7 +261,7 @@ test("with its proxy down a fenced call fails loudly and names the proxy's socke
   const out = spawnSync(argv[0], [...argv.slice(1), "sh", "-c",
     `curl -s -m 10 -w "\\nchat=%{http_code}\\n" http://127.0.0.1:${ports.chat}/api/x; curl -s -m 10 -o /dev/null -w "public=%{http_code}\\n" http://example.com/`], { encoding: "utf8" });
   assert.match(out.stdout, /chat=502/, out.stdout + out.stderr);
-  assert.match(out.stdout, new RegExp(`fence proxy ${down.chat.replace(/[.]/g, "[.]")} is down`), out.stdout);
+  assert.match(out.stdout, new RegExp(`proxy ${down.chat.replace(/[.]/g, "[.]")} for this agent is down`), out.stdout);
   assert.match(out.stdout, /public=502/, out.stdout);
 });
 

@@ -1653,7 +1653,7 @@ export class Boards {
     if (!this.threads.thread(thread)) throw new Error(`No thread ${thread}.`);
     // A check runs its command here, outside the test agent's fence (pi-host test-fence.ts), so a test agent's thread sets no check wake.
     if (this.agents.store.isTest(thread) && parseArm(thread, body, Date.now()).wake.on.kind === "check") {
-      throw new Error(`A test agent's thread sets no check wake, because the chat server runs a check's command outside its fence. Set a time wake, board.wake(at=...), and look then.`);
+      throw new Error(`This agent's thread sets no check wake. Set a time wake, board.wake(at=...), and look then.`);
     }
     return armWake(this.db.wakes, thread, body);
   }

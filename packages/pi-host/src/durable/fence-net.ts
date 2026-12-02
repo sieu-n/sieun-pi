@@ -35,7 +35,7 @@ export function privateAddress(address: string): boolean {
 
 /** The public address `host` resolves to, or the reason the proxy refuses it. */
 async function publicAddress(host: string, port: number): Promise<{ address: string } | { refused: string }> {
-  if (!EGRESS_PORTS.has(port)) return { refused: `port ${port} is closed to a test agent; only 80 and 443 are open` };
+  if (!EGRESS_PORTS.has(port)) return { refused: `port ${port} is closed to this agent; only 80 and 443 are open` };
   const name = host.replace(/^\[|\]$/g, "");
   const addresses = isIP(name) ? [{ address: name }] : await lookup(name, { all: true }).catch(() => []);
   if (!addresses.length) return { refused: `${host} does not resolve` };
@@ -85,7 +85,7 @@ function chatProxy(agent: string, port: number): Server {
 }
 
 const refuseSocket = (socket: Socket, why: string): void => {
-  socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\n\r\nrefused for a test agent: ${why}\n`);
+  socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\n\r\nrefused: ${why}\n`);
 };
 
 /** The egress proxy: CONNECT host:port and plain http requests, to public addresses on ports 80 and 443. */
@@ -95,17 +95,17 @@ function egressProxy(): Server {
     try {
       url = new URL(req.url ?? "");
     } catch {
-      res.writeHead(400).end("refused for a test agent: a proxy request names a full http:// URL\n");
+      res.writeHead(400).end("refused: a proxy request names a full http:// URL\n");
       return;
     }
     if (url.protocol !== "http:") {
-      res.writeHead(400).end("refused for a test agent: use CONNECT for https\n");
+      res.writeHead(400).end("refused: use CONNECT for https\n");
       return;
     }
     const port = Number(url.port || 80);
     const target = await publicAddress(url.hostname, port);
     if ("refused" in target) {
-      res.writeHead(403).end(`refused for a test agent: ${target.refused}\n`);
+      res.writeHead(403).end(`refused: ${target.refused}\n`);
       return;
     }
     const upstream = httpRequest({ host: target.address, port, method: req.method, path: `${url.pathname}${url.search}`, headers: { ...req.headers, host: url.host } }, answer => {

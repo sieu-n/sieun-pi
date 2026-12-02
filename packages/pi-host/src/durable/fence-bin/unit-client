@@ -23,7 +23,7 @@ name = os.path.basename(sys.argv[0])
 route = "/ctl" if name == "systemctl" else "/run"
 path = os.environ.get("PI_HOST_UNITS")
 if not path:
-    sys.stderr.write(f"{name}: a test agent reaches systemd only through its unit broker, and PI_HOST_UNITS is not set.\n")
+    sys.stderr.write(f"{name}: this agent reaches systemd only through pi-host's unit broker, and PI_HOST_UNITS is not set.\n")
     sys.exit(1)
 try:
     cwd = os.getcwd()

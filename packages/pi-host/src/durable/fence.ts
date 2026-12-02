@@ -112,6 +112,11 @@ export const fenceDir = (): string =>
  */
 export const fencedRelaySocket = (agent: string, session: string): string =>
   join(fenceDir(), "k", createHash("sha1").update(agent).digest("hex").slice(0, 8), `${session}.sock`);
+/**
+ * A macOS fenced command's own temp folder, its TMPDIR: the one folder of socket files it may connect to besides the rule judges', since
+ * his own temp folder also holds the Prime daemon's socket and Aside's SingletonSocket, and a sandbox regex does not match a socket path.
+ */
+export const fencedTmp = (agent: string): string => join(fenceDir(), "t", createHash("sha1").update(agent).digest("hex").slice(0, 8));
 /** The file inside the fence that holds the agent's id, which the chat server reads through /proc/<pid>/root. */
 export const whoami = (): string => join(fenceDir(), "whoami");
 
@@ -217,7 +222,7 @@ const isDir = (path: string): boolean => {
 /** The argv prefix a fenced command runs under. A box with no such tool throws, so a test agent's kernel fails to start instead. */
 export function fenceArgv(fence: Fence, platform = process.platform): string[] {
   if (platform === "linux") {
-    if (!existsSync(BWRAP)) throw new Error(`A test agent's commands run under bwrap to keep his home read-only, and ${BWRAP} is missing.`);
+    if (!existsSync(BWRAP)) throw new Error(`This agent's commands run under bwrap, and ${BWRAP} is missing.`);
     const empty = fenceFile("empty", "");
     const net = fence.net;
     const proxy = `http://127.0.0.1:${PROXY_PORT}`;
@@ -241,14 +246,16 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
     ];
   }
   if (platform === "darwin") {
-    if (!existsSync(SANDBOX_EXEC)) throw new Error(`A test agent's commands run under sandbox-exec to keep his home read-only, and ${SANDBOX_EXEC} is missing.`);
+    if (!existsSync(SANDBOX_EXEC)) throw new Error(`This agent's commands run under sandbox-exec, and ${SANDBOX_EXEC} is missing.`);
     const tcp = fence.net?.tcp;
     const proxy = tcp && `http://127.0.0.1:${tcp.proxy}`;
+    const tmp = tcp && fence.agent ? fencedTmp(fence.agent) : undefined;
+    if (tmp) mkdirSync(tmp, { recursive: true, mode: 0o700 });
     const vars = tcp ? [`PI_HOST_CHAT_URL=http://127.0.0.1:${tcp.chat}`, ...["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].map(name => `${name}=${proxy}`),
-      "NO_PROXY=", "no_proxy=", "NODE_USE_ENV_PROXY=1"] : [];
+      "NO_PROXY=", "no_proxy=", "NODE_USE_ENV_PROXY=1", ...tmp ? [`TMPDIR=${realOf(tmp)}/`] : []] : [];
     return ["/usr/bin/env", ...fence.unset.flatMap(name => ["-u", name]), ...vars, SANDBOX_EXEC, "-p", sandboxProfile(fence)];
   }
-  throw new Error(`A test agent's commands need a fence, and pi-host has none for ${platform}.`);
+  throw new Error(`This agent's commands need a sandbox, and pi-host has none for ${platform}.`);
 }
 
 /**
@@ -267,11 +274,15 @@ export function sandboxProfile(fence: Fence): string {
     fence.sockets.length ? `(deny network-outbound ${paths(fence.sockets)})` : "",
     '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))',
     '(deny process-exec (literal "/usr/bin/security") (literal "/bin/launchctl") (literal "/usr/bin/open") (literal "/usr/bin/osascript"))',
-    // A socket file in his temp folder stays open, where the kernel's rule judges listen (sieun-rules kernel-guard.py), less the Prime daemon's.
+    // Socket files only in its own TMPDIR (`fencedTmp`) and the kernel's rule judges' folder (sieun-rules kernel-guard.py): his temp folder
+    // also holds the Prime daemon's socket and Aside's SingletonSocket, which opens a window on his screen (c103).
     ...fence.net?.tcp ? [
       `(deny network-outbound)(allow network-outbound (remote ip "localhost:${fence.net.tcp.chat}") (remote ip "localhost:${fence.net.tcp.proxy}")`
-        + ` (remote unix-socket (subpath ${JSON.stringify(realOf(tmpdir()))})))`,
-      `(deny network-outbound (remote unix-socket (subpath ${JSON.stringify(join(realOf(tmpdir()), `prime-agent-${process.getuid?.() ?? "user"}`))})))`,
+        // One `remote unix-socket` filter per folder: with two paths in one, a probe on his Mac connected only under the first.
+        + [join(realOf(tmpdir()), `global-rules-${process.getuid?.() ?? "user"}`), ...fence.agent ? [realOf(fencedTmp(fence.agent))] : []]
+          .map(path => ` (remote unix-socket (subpath ${JSON.stringify(path)}))`).join("") + ")",
+      // A copy of launchctl, open or osascript outside /usr/bin: launchd's own services, LaunchServices, which opens apps, and Apple events.
+      '(deny mach-lookup (global-name-prefix "com.apple.xpc.launchd") (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb"))(deny appleevent-send)',
     ] : [],
   ].join("");
 }

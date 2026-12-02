@@ -85,9 +85,9 @@ function parseRun(args: readonly string[]): { options: Word[]; command: string[]
   }
   const command = args.slice(i);
   for (const option of options) {
-    if (RUN_REFUSED.has(option.flag)) return `${option.flag} is not open to a test agent`;
+    if (RUN_REFUSED.has(option.flag)) return `${option.flag} is not open to this agent`;
     if (RUN_LOCAL.has(option.flag)) local = true;
-    if ((option.flag === "-p" || option.flag === "--property") && /^\s*Exec/i.test(option.value ?? "")) return `the property ${option.value} runs a command outside the fence`;
+    if ((option.flag === "-p" || option.flag === "--property") && /^\s*Exec/i.test(option.value ?? "")) return `the property ${option.value} runs a command outside this agent's sandbox`;
     if (option.flag === "--working-directory") workdir = option.value;
     if (option.flag === "-d" || option.flag === "--same-dir") sameDir = true;
   }
@@ -130,7 +130,7 @@ const run = (file: string, args: string[], options: { cwd: string; env: NodeJS.P
     });
   });
 
-const refuse = (command: string, why: string): Answer => ({ code: 1, stdout: "", stderr: `${command}: refused for a test agent: ${why}.\n` });
+const refuse = (command: string, why: string): Answer => ({ code: 1, stdout: "", stderr: `${command}: refused: ${why}.\n` });
 
 /** Answers one systemd-run line of a fenced caller of `agent`. */
 export async function brokerRun(request: Request, agent: string, fenceFor: (scope: FenceScope) => Fence): Promise<Answer> {
@@ -153,7 +153,7 @@ export async function brokerCtl(request: Request, agent: string, fenceFor: (scop
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     const flag = arg.startsWith("--") ? arg.split("=")[0]! : arg;
-    if (CTL_REFUSED.has(flag)) return refuse("systemctl", `${flag} is not open to a test agent`);
+    if (CTL_REFUSED.has(flag)) return refuse("systemctl", `${flag} is not open to this agent`);
     if (arg === "--user") continue;
     words.push(arg);
     if (arg.startsWith("-")) {
