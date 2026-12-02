@@ -50,7 +50,7 @@ test("a comm thread's brief is its own short list: what it does itself, and noth
     /Answer the question the owner asked first, in plain words: a short judgment with its concrete cause, then the measured cost or what is unknown\.[\s\S]*no ratio whose meaning you cannot say in one sentence \(c152\)/,
     /with an aggregate measurement and its scope \(how many, over what window, p50 or p90\)[\s\S]*say that plainly \(c153\)/,
     /answer every part of his original request[\s\S]*\(c162\)/,
-    /check it the way he sees it[\s\S]*"It loads for me logged out"[\s\S]*\(c190\)/,
+    /check it the way he sees it[\s\S]*"Your list doesn't show it"[\s\S]*\(c190\)\. A fault you name comes with what fixes it and where that stands\./,
     // c280 (#1128-api-portal-v2-dev p298, p305, 12-02): a real example in plain words, never the file paths p291 gave or the code p303 showed.
     /For how something works or is built, show a real example with its values, such as a list entry and its saved row, and each step and wait \(c132, c155\), naming no file, function or code \(c280\)\./,
     /never call a large cached volume waste[\s\S]*judge a cut by net cache-aware cost and measured useful work \(c157\)/,

@@ -1,6 +1,6 @@
 # How agents write in a room
 
-This file holds three sections of the sw-factory skill, moved here whole. "How agents should write in a room" has the 15 numbered rules, each with the owner's words and the count behind it. The post he called a model and a bad and a good post for each case are in `references/room-post-examples.md`. The comm role text shows four of those pairs (`ROOM_EXAMPLES` in `packages/pi-host/src/durable/agent-profile.ts`), and `packages/pi-host/test/durable/agent-profile.test.ts` fails when one of the four differs or a pair is missing from that file. "When the owner corrects how agents write" has the five steps that bring a correction of his into this file and the comm role text. "Where reply behavior lives" maps each kind of reply behavior to its code.
+This file holds three sections of the sw-factory skill, moved here whole. "How agents should write in a room" has the 16 numbered rules, each with the owner's words and the count behind it. The post he called a model and a bad and a good post for each case are in `references/room-post-examples.md`. The comm role text shows four of those pairs (`ROOM_EXAMPLES` in `packages/pi-host/src/durable/agent-profile.ts`), and `packages/pi-host/test/durable/agent-profile.test.ts` fails when one of the four differs or a pair is missing from that file. "When the owner corrects how agents write" has the five steps that bring a correction of his into this file and the comm role text. "Where reply behavior lives" maps each kind of reply behavior to its code.
 
 ## How agents should write in a room
 
@@ -90,6 +90,12 @@ The owner said so on 11-20: "no this is not Chat. this is Slack."
    Our own text led there: the comm brief's c155 line said "show the real code path", the design line asked "which code writes a row", global rule 5 names a file as a `path:42` pill, and the answer line asked for "a full sentence".
    tell_owner and `edit_message` hold a post that shows a fenced block other than a mermaid diagram or a code file's path once (`sourceCode` in `packages/pi-host/src/durable/comm-guard.ts`), and the same text sent again goes out, for a post to another agent or code he asked for.
    The pair "How something is built" in `references/room-post-examples.md` shows p291 and p306.
+16. A post that names a fault says what fixes it and where that stands, and names each thing he was not told about in his words.
+   On 12-02 he asked in #dev-app-search-prospect (ch_4c388a00) p87 "is product fine overall..?", and Crawler guy's p89 answered "Not fully. Creator search in chat failed ..." with the bullet "Both chat lookups today timed out at 15.1 s, then the chat fell back to a plain search that worked in 1.5 s. Today that's 2 of 2 lookups failed and 3 of 3 plain searches fine."
+   He wrote "slop slop slop wdtm “Both” chat lookups? how fix the search thing" (p92).
+   The work thread wrote "Both" from a count only its job's report held (c138), and the edit hold for job status took out the post's one line about the fix.
+   p93 is the shape he asked for: "The fix is built and waits only on your go for the next product release.", then what "both" meant in his words, the cause, and the fix measured on staging, one fact a bullet.
+   A bullet of two sentences with three or more numbers between them is held once as crammed (`crammedLine` in `packages/pi-host/src/durable/comm-guard.ts`), and the same text again goes out.
 
 The owner asked for rule 4 on 11-20 under p85 and p95 in #sw-factory-build, which each crammed several results into one long sentence: "이런거 답변할때 hierarchical bullet point, checkmark 등 feature를 활용해서 답변해. like multiple todoes, points, …" (p101).
 He asked for rule 5 under p103 and p105: "checks를 먼저 얘기하고, `edit` 방식으로 체크리스트를 체크하거나 때론 수정하는 방식도 추천해." (p106).

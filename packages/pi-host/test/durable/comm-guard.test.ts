@@ -217,3 +217,13 @@ test("a post that points at source code is held once, and a real example in plai
   assert.equal(sourceCode("@agent factory the list is in `convex/onboarding/catalog.ts`"), undefined);
   assert.equal(commPostRefusal(P303, { owner: false, handed: false, asked: false }), undefined, "a turn no owner or member post started");
 });
+
+
+test("a bullet of two sentences with three or more numbers crams, and a bullet of one fact does not (owner, #dev-app-search-prospect p92 on Crawler guy's p89, 12-02)", () => {
+  const p89 = "Not fully. Creator search in chat failed because the crawler's database query hit its 15 second limit, so it's on us.\n- Both chat lookups today timed out at 15.1 s, then the chat fell back to a plain search that worked in 1.5 s. Today that's 2 of 2 lookups failed and 3 of 3 plain searches fine.";
+  assert.match(crammedLine(p89) ?? "", /^- Both chat lookups today timed out at 15\.1 s/);
+  // p93, the answer he got after he asked: one fact a bullet.
+  const p93 = "The fix is built and waits only on your go for the next product release.\n- \"Both\" meant the two creator searches your chat sent to the crawler around 16:22 KST today. Each one timed out after 15 seconds.\n- The fix adds those indexes. On staging the same searches now answer in 11 ms and 93 ms.";
+  assert.equal(crammedLine(p93), undefined);
+  assert.equal(crammedLine("- 175 of 178 routes work, and 11 of 11 real customer calls just returned data."), undefined, "one sentence with two numbers");
+});

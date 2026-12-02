@@ -170,13 +170,23 @@ const NUMBER = /\$?\d[\d,.]*/;
  */
 export function crammedLine(text: string): string | undefined {
   return text.replace(/```[\s\S]*?```/g, "").split("\n").find(line => {
-    if (!line.trim() || NOT_PROSE.test(line)) return false;
-    const plain = plainLine(line);
+    if (!line.trim()) return false;
+    const item = BULLET_ITEM.exec(line);
+    if (!item && NOT_PROSE.test(line)) return false;
+    const plain = plainLine(item ? line.slice(item[0].length) : line);
     const sentences = plain.split(/(?<=[.!?])\s+(?=\S)/).filter(part => /\w/.test(part)).length;
     const numbered = plain.split(/(?<=[.!?;])\s+|,\s+|\s+→\s+|\s[-–]\s/).filter(part => NUMBER.test(part)).length;
-    return sentences >= 3 || numbered >= 3;
+    return item ? sentences >= 2 && numbered >= 3 : sentences >= 3 || numbered >= 3;
   })?.trim();
 }
+
+/**
+ * A bullet's marker. A bullet of two sentences with three or more numbers between them crams too: on 12-02 Crawler guy's
+ * #dev-app-search-prospect p89 put "- Both chat lookups today timed out at 15.1 s, then the chat fell back to a plain search that worked in
+ * 1.5 s. Today that's 2 of 2 lookups failed and 3 of 3 plain searches fine." in one bullet, and the owner wrote "slop slop slop" (p92).
+ * Over the 7 days to 12-02 this holds 13 bullets in 10 of 466 agent room posts (~/work/p530-design-proposal-posts/p537/cause.md).
+ */
+const BULLET_ITEM = /^[ \t]*[-*+][ \t]+(?:\[[ xX]\][ \t]+)?/;
 
 /** How an edit held for a crammed line opens. */
 export const CRAMMED_EDIT_MARK = "Not edited, one line crams several results";

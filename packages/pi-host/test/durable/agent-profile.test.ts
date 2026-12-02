@@ -428,11 +428,11 @@ test("no post promises a result: a first reply says what the agent understood an
 test("a post to him says what he would see, names no metric key or job name, and lets its own board's id follow the thing as a chip (owner, dm_fable-auditor p15 and p16, 11-24; c145)", () => {
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
-    assert.match(text, /Say what he would see, in words he uses, one fact per sentence: a post to him never names a file, a function, a metric key, a job name or another word we made up[\s\S]*never uses a duty or step id as the name of the thing/);
+    assert.match(text, /Say what he would see, in words he uses, one fact per sentence: a post to him never names a file, a function, a metric key, a job name or another word we made up[\s\S]*a thing he was not told about gets his words, as in "the two creator searches your chat sent at 16:22", never "both lookups" \(c138\)\./);
     assert.match(text, /your own board's id may follow as the chip the room makes of it \(c145\)[\s\S]*Another agent's ids stay out/);
     assert.equal(text, commInstructions({ agent: "ag_vent", room, work: "w1" }), "the role text is the same on every build, so the cached prefix holds (c41)");
   }
-  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /An edit reads like the comm thread's posts: what he would see, in his words, with no file, function, metric key or job name\. A duty or step id of your own board comes only after the thing it names\./);
+  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /An edit reads like the comm thread's posts: what he would see, in his words, with no file, function, metric key or job name, and a thing only a report named, such as "both lookups", gets his words \(c138\)\. A duty or step id of your own board comes only after the thing it names\./);
   assert.match(skillRefs(), /^A duty or sweep result, bad \(dm_fable-auditor p14\)/m, "the sweep post he called slop is a bad example in the skill's references");
 });
 
@@ -672,5 +672,17 @@ test("a role text that a release changed reaches the thread on its first open, i
     assert.equal((await again.systems(id)).length, entries.length, "an unchanged role sends no new system entry");
   } finally {
     await again.threads.shutdown();
+  }
+});
+
+
+test("a thing he was never told about gets his words, and a fault an edit names keeps its fix and where that stands (owner, #dev-app-search-prospect p92, 12-02, c138)", () => {
+  // Crawler guy's work thread edited p89 into "Both chat lookups today timed out ...", a count only its job's report held, and the edit
+  // hold for job status took out its only line about the fix; he answered "slop slop slop wdtm “Both” chat lookups? how fix the search thing".
+  const work = workInstructions({ agent: "ag_vent", comm: "c1" });
+  assert.ok(work.includes('a thing only a report named, such as "both lookups", gets his words (c138).'));
+  assert.ok(work.includes('never a status of your jobs or plans (c234), but a fault it names keeps what fixes it and where that stands, such as "the fix is built and waits on your go".'));
+  for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
+    assert.ok(commInstructions({ agent: "ag_vent", room, work: "w1" }).includes('a thing he was not told about gets his words, as in "the two creator searches your chat sent at 16:22", never "both lookups" (c138).'));
   }
 });

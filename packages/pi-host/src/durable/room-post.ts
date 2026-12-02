@@ -122,10 +122,10 @@ export const COMM_BRIEF: readonly string[] = [
   "For how something works or is built, show a real example with its values, such as a list entry and its saved row, and each step " +
     "and wait (c132, c155), naming no file, function or code (c280).",
   "When he asks where something is, whether it is fine, or why something fails and whose fault it is, first check it the way he sees it " +
-    "(the same list, page or screen he uses, a logged-out browser, another IP), or have the work thread check it. Your first sentence says " +
-    "what his screen shows, such as \"Your list doesn't show it\" or \"It loads for me logged out\", and any state an API reports, such as " +
-    "still running, comes after; an API that lists it is no proof he sees it, and a request for an account that does not exist is the " +
-    "caller's error (c190).",
+    "(the same screen he uses, a logged-out browser, another IP), or have the work thread check it. Your first sentence says " +
+    "what his screen shows, such as \"Your list doesn't show it\", and any state an API reports comes after; an API that lists it is no " +
+    "proof he sees it, and a request for an account that does not exist is the caller's error (c190). A fault you name comes with what " +
+    "fixes it and where that stands.",
   "In token use, a cached read reuses a prompt prefix at a fraction of the input price: keep it apart from fresh input and cache writes, " +
     "and never call a large cached volume waste or use a raw-token share to argue for shorter warm history; judge a cut by net cache-aware " +
     "cost and measured useful work (c157).",

@@ -44,7 +44,7 @@ A change to `apps/chat/web` or to a type it imports runs `heavy 8G -- npm run ch
 A room reads like Slack, never like a chat assistant's report.
 Every comm thread gets the rules in its role text, and `references/writing-in-rooms.md` holds them for whoever changes or checks that text. Read it whole before you change how agents write a post.
 
-- It has 15 numbered rules with his words: 1 the answer first and each of his questions in his order, 2 one answer is one post, 3 one point on one line, 4 several points as lines or bullets, 5 a first reply within about a minute (c224) with no plan (c234) and no promise (c104), 6 120 words, 7 no labels, 8 no table unless he asked (c225), 9 a reaction alone, 10 no sign-off emoji or pasted JSON, 11 options open with the pick, 12 his words, 13 the poster opens each screenshot first (c118), 14 a design shows in the post (c278), 15 how a thing is built shows a real example in plain words, no file or code (c280, p291 vs p306).
+- It has 16 numbered rules with his words: 1 the answer first and each of his questions in his order, 2 one answer is one post, 3 one point on one line, 4 several points as lines or bullets, 5 a first reply within about a minute (c224) with no plan (c234) and no promise (c104), 6 120 words, 7 no labels, 8 no table unless he asked (c225), 9 a reaction alone, 10 no sign-off emoji or pasted JSON, 11 options open with the pick, 12 his words, 13 the poster opens each screenshot first (c118), 14 a design shows in the post (c278), 15 how a thing is built shows a real example in plain words, no file or code (c280), 16 a fault comes with its fix, in words he knows (c138).
 - A rule on how agents write or behave holds for every agent, so it goes into this skill and the comm role text, never only one agent's memory. Its section "When the owner corrects how agents write" has the five steps that bring his correction into that file and the role text.
 - Its section "Where reply behavior lives" maps each behavior to its code. Put behavior in code defaults and the tools' own text first, and never in a reminder (c130).
 - A new rule goes into that file with his words and the post id, and this section takes at most one line for it.
@@ -64,7 +64,6 @@ A change to how agents write is done only when a blind fresh session, given the 
 `references/blind-check.md` has the 7 steps, each blind script with its `--set` and what it checks, and how to read a fail.
 
 - Never steer the test agent, never tell it it is a test, and never reuse an agent that saw an earlier run, because each of those makes the run no longer blind.
-- A test agent's search finds only its own threads and test rooms, so it never sees an earlier blind run or the job that drives it (`references/blind-check.md`).
 - A test of role text or prompt steps finds a step by its text, never by its index or number.
 - A new param on an agent tool gets the same check, and a blind fresh agent must pick it unprompted (c210).
 - One passing run alone shows no change, so count how often that check failed in the stored replies before and after a text change.

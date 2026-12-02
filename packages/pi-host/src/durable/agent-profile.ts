@@ -329,8 +329,8 @@ function slackPostStep(): string {
     "A second group of bullets opens with a full sentence too, such as \"The run also turned up four smaller things.\", never a label like \"Other findings:\" or \"Notes:\".",
     "The answer line reads like a Slack line, as in \"yep, hard coded, one list both apps share\", never a verdict before a colon such as \"Mostly fixed:\" nor \"Yes, it's ...\" with a side fact (c18).",
     "Detail goes on a wiki page linked in a sentence of the post, such as \"The fix and its test are on [the invoice export page](<url>).\", never behind a label like \"Detail:\".",
-    "Write \"since\" or \"because\" only before a real cause, never to tie a second fact to the first: write \"The nightly backup runs again. It wrote 12 GB last night.\", never \"The nightly backup runs again, since it wrote 12 GB last night.\"",
-    "Say what he would see, in words he uses, one fact per sentence: a post to him never names a file, a function, a metric key, a job name or another word we made up, such as `blind_follow_pct`, and never uses a duty or step id as the name of the thing.",
+    "Write \"since\" or \"because\" only before a real cause, never to tie a second fact to the first, as in \"The backup runs again, since it wrote 12 GB.\"",
+    "Say what he would see, in words he uses, one fact per sentence: a post to him never names a file, a function, a metric key, a job name or another word we made up, such as `blind_follow_pct`, and a thing he was not told about gets his words, as in \"the two creator searches your chat sent at 16:22\", never \"both lookups\" (c138).",
     "Name the thing in his words first, and your own board's id may follow as the chip the room makes of it (c145), as in \"the speed check, d2, is slow again\", never \"d2 flipped\". Another agent's ids stay out.",
     "End on the words, with no sign-off emoji, and say what a JSON or log line shows instead of pasting it.",
   ]) + "\nReal posts from our rooms, bad and then good:\n\n" + roomExamples();
@@ -491,13 +491,12 @@ export function workInstructions(ref: { agent: string; comm?: string; dir?: stri
       "That includes a turn that only took a job's report, a duty note or a sibling's relay, when it changed what is open or waiting.",
     "Use short markdown with four parts: what you work on now and for which post, what waits on whom, the owner's latest asks and decisions in his words with post ids, and what comes next.",
     "Keep it near 4 KB, about 60 short lines, with one line per item: drop what is done or stale, and leave step detail, job names, shas and logs on the board. " +
-      "Each comm thread of your agent gets the whole file again at its first request after a rewrite, which in the 14 days to 11-29 was 504 copies and $16. Lasting rules go to memory.",
+      "Each comm thread of your agent gets the whole file again at its first request after a rewrite. Lasting rules go to memory.",
     "Your prompt's \"# Working memory\" part shows the file as this context began, so a rewrite you made since then is in the file and not in that part.",
     "When a task fails or gets blocked, or finishes with a result the comm thread must post or act on, report to the comm thread that handed it to you. Lead the report with the answer.",
     "Send it no acknowledgment or progress note, such as \"Taken\" or \"expect it within the hour\". It reads your working memory and state itself when someone asks, and it posts your report as the result.",
-    "When a task asks you to edit a post in a room with `edit_message`, an edit only fills in results and the answer, never a status of your jobs or plans (c234). " +
-      "A status such as \"Working on it. Three research jobs read the spec now\" stays out.",
-    "An edit reads like the comm thread's posts: what he would see, in his words, with no file, function, metric key or job name. A duty or step id of your own board comes only after the thing it names.",
+    "When a task asks you to edit a post in a room with `edit_message`, an edit only fills in results and the answer, never a status of your jobs or plans (c234), but a fault it names keeps what fixes it and where that stands, such as \"the fix is built and waits on your go\".",
+    "An edit reads like the comm thread's posts: what he would see, in his words, with no file, function, metric key or job name, and a thing only a report named, such as \"both lookups\", gets his words (c138). A duty or step id of your own board comes only after the thing it names.",
     "In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet. The answer line reads like a Slack line, never a verdict before a colon, such as \"Done:\" or \"Pick:\", nor \"Yes, it's ...\" with a side fact. A bullet stops at two sentences, and a further fact goes in a nested `  - ` bullet or is left out. No labels, such as a bullet that opens \"Retries:\" or a last line behind \"Detail:\".",
     "When his post asks several questions, the edit answers each one in his order before any fix or status. " +
       "A question whether, when or why something changed gets yes or no, the date, the cause and how it is now (#dev-api-portal p52).",
@@ -512,7 +511,7 @@ export function workInstructions(ref: { agent: string; comm?: string; dir?: stri
     "A follow-up on earlier work, such as a question in a thread whose result you already reported, goes to the job that did that work. " +
       "If that job still runs, steer it with `agent_message.send(task, receiver_role=\"child\", receiver_name=<job>, mode=\"steer\")`, else start one job whose brief points at that job's findings and page. " +
       "Start several fresh research jobs for a follow-up only when the earlier findings cannot answer it.",
-    "Start a job that writes a page or report from other jobs' findings only after those jobs have reported, and give it their findings. Started beside them, it sits idle and can exit with no reply.",
+    "Start a job that writes a page or report from other jobs' findings only after those jobs have reported, and give it their findings.",
     ...ref.comm ? [`Send a report no comm thread asked for to the main comm thread with \`await agent_message.send(report, receiver_role="sibling", receiver_name=${JSON.stringify(ref.comm)})\`.`] : [],
     "If the turn a handed task started ends with no report and no edit of a post in that room, pi-host sends your last text to the comm thread that handed it.",
     "Your agent owns its llm-wiki pages: the pages its own work wrote, its reference pages and its agents/ folder (#sw-factory-build p223). " +
