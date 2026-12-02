@@ -4,7 +4,7 @@
  * (~/work/p101-search-rtt/before-200ms.json). The pool is the server's feed of recent messages (GET /api/search/recent) and the hits of
  * the answer on screen. The server's answer replaces these rows when it comes, so the final results are the server's.
  */
-import { passes, type Filters } from "./filters.ts";
+import { passing, type Filters } from "./filters.ts";
 import type { Hit } from "./hit-view.ts";
 
 const fold = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
@@ -25,7 +25,10 @@ const escapeHtml = (text: string): string => text.replace(/&/g, "&amp;").replace
  * `snippetOf` under search-snippet.ts `safeSnippet`), which imports node:sqlite and so cannot load in the page.
  */
 export function localSnippet(text: string, terms: readonly string[], size = 36): string {
-  const words = [...text.matchAll(/[\p{L}\p{N}]+/gu)].map(m => ({ at: m.index, end: m.index + m[0].length, hit: terms.some(t => fold(m[0]).startsWith(t)) }));
+  const words = [...text.matchAll(/[\p{L}\p{N}]+/gu)].map(m => {
+    const word = fold(m[0]);
+    return { at: m.index, end: m.index + m[0].length, hit: terms.some(t => word.startsWith(t)) };
+  });
   if (!words.length) return escapeHtml(text.slice(0, 200));
   const first = Math.max(0, words.findIndex(w => w.hit));
   const from = Math.max(0, Math.min(first - Math.floor(size / 4), words.length - size));
@@ -42,22 +45,40 @@ export function localSnippet(text: string, terms: readonly string[], size = 36):
   return `${out}${escapeHtml(text.slice(cursor, end))}${end < text.length ? "…" : ""}`;
 }
 
-/** One message of the pool: its hit, its plain text and that text's folded words, read once. */
+/** One message of the pool: its hit, its plain text and that text's folded words in code unit order, read once. */
 export type LocalEntry = { hit: Hit; plain: string; words: readonly string[] };
 
 export function entryOf(hit: Hit): LocalEntry {
   const plain = plainOf(hit.text ?? hit.snippet);
-  return { hit, plain, words: fold(plain).match(/[\p{L}\p{N}]+/gu) ?? [] };
+  return { hit, plain, words: (fold(plain).match(/[\p{L}\p{N}]+/gu) ?? []).sort() };
 }
 
-/** How many words of the entry start with a query word, or 0 when one query word starts none: the server's rule for a document it has not indexed yet (`docMatches`). */
+/** The index of the first of the sorted words that is not below `word`. */
+function firstFrom(words: readonly string[], word: string): number {
+  let low = 0;
+  let high = words.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (words[middle]! < word) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/**
+ * How many words of the entry start with a query word, or 0 when one query word starts none: the server's rule for a document it has not
+ * indexed yet (`docMatches`). The words that start with a term sit together in the sorted words, from the first one not below the term.
+ * Each key scored about 1,600 feed posts, and a word-by-word count took 6 ms a key in node (p495).
+ */
 function score(entry: LocalEntry, terms: readonly string[]): number {
+  const words = entry.words;
   let total = 0;
   for (const term of terms) {
-    let count = 0;
-    for (const word of entry.words) if (word.startsWith(term)) count++;
-    if (!count) return 0;
-    total += count;
+    let at = firstFrom(words, term);
+    const from = at;
+    while (at < words.length && words[at]!.startsWith(term)) at++;
+    if (at === from) return 0;
+    total += at - from;
   }
   return total;
 }
@@ -73,13 +94,14 @@ export type LocalQuery = { q: string; filters: Filters; sort?: "relevance" | "re
 export function localHits(onScreen: readonly Hit[], feed: readonly LocalEntry[], query: LocalQuery): Hit[] {
   const terms = queryWords(query.q);
   if (!terms.length) return [];
-  const inScope = (entry: LocalEntry) => passes(entry.hit, query.filters);
+  const passes = passing(query.filters);
+  const inScope = (entry: LocalEntry) => passes(entry.hit);
   const kept = onScreen.map(entryOf).filter(entry => inScope(entry) && score(entry, terms) > 0);
   const seen = new Set(kept.map(entry => entry.hit.id));
   const found = feed.flatMap(entry => {
-    if (seen.has(entry.hit.id) || !inScope(entry)) return [];
+    if (seen.has(entry.hit.id)) return [];
     const points = score(entry, terms);
-    return points ? [{ entry, points }] : [];
+    return points && inScope(entry) ? [{ entry, points }] : [];
   }).sort((a, b) => b.points - a.points || b.entry.hit.at - a.entry.hit.at).map(one => one.entry);
   const all = [...kept, ...found];
   if (query.sort === "recent") all.sort((a, b) => b.hit.at - a.hit.at);

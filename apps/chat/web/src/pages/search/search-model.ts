@@ -336,6 +336,37 @@ export const messageGroupLabel = (sort: Sort, scoped = false) => (!scoped ? "Mes
 
 const nonEmpty = (group: Group): Group[] => (group.rows.length ? [group] : []);
 
+/**
+ * The chats, DMs, channels and agents whose name matches, at most `NAMED_ROWS`: live before archived, then by how well the name matches,
+ * then by activity. A key reads every name of the list, about 8,400 with the jobs on live on 12-02, so a row is built only for the names
+ * it shows: building one for each of the 107 rooms and a map of all 8,400 was a fifth of a Cmd K key's script on live on 12-02 (p495).
+ */
+export function namedRows(conversations: readonly Conversation[], people: readonly Person[], text: string): Row[] {
+  type Named = ({ kind: "conversation"; conversation: Conversation } | { kind: "agent"; person: Person; room: string }) & { rank: number; archived: boolean; at: number };
+  const found: Named[] = [];
+  const listedIds = new Set<string>();
+  for (const conversation of conversations) {
+    if (conversation.kind === "job") continue;
+    listedIds.add(conversation.id);
+    const rank = matchName(conversation.name, text)?.rank;
+    if (rank !== undefined) found.push({ kind: "conversation", conversation, rank, archived: !!conversation.archived, at: activity(conversation) });
+  }
+  const agents = people.flatMap(person => {
+    if (person.kind !== "agent" || !person.conversationId || listedIds.has(person.conversationId)) return [];
+    const rank = matchName(person.name, text)?.rank;
+    return rank === undefined ? [] : [{ person, rank, room: person.conversationId }];
+  });
+  // An agent whose DM the list leaves out ranks by the activity of the conversation with its DM's id, the last one when ids repeat.
+  const lastAt = new Map<string, number>(agents.map(agent => [agent.room, 0]));
+  if (lastAt.size) for (const conversation of conversations) if (lastAt.has(conversation.id)) lastAt.set(conversation.id, activity(conversation));
+  for (const { person, rank, room } of agents) found.push({ kind: "agent", person, room, rank, archived: !!person.archived, at: lastAt.get(room) ?? 0 });
+  return found
+    .sort((a, b) => a.rank - b.rank || b.at - a.at)
+    .sort((a, b) => Number(a.archived) - Number(b.archived))
+    .slice(0, NAMED_ROWS)
+    .map(one => (one.kind === "conversation" ? conversationRow(one.conversation, text) : personRow(one.person, text, { type: "open", conversation: one.room }, one.person.detail ?? "Agent")));
+}
+
 export function buildGroups(input: SearchInput): Group[] {
   const open = prompt(input.text);
   const needle = open?.needle.replace(/^[@#]/, "") ?? "";
@@ -455,25 +486,7 @@ export function buildGroups(input: SearchInput): Group[] {
 
   if (filtered) return [seeAll(input), ...thisConversation, messages];
 
-  // Chats, DMs, channels and agents rank together: live before archived, then by how well the name matches, then by activity.
-  type Named = { row: Row; name: string; archived: boolean; at: number };
-  const listed: Named[] = input.conversations
-    .filter(conversation => conversation.kind !== "job")
-    .map(conversation => ({ row: conversationRow(conversation, text), name: conversation.name, archived: !!conversation.archived, at: activity(conversation) }));
-  const listedIds = new Set(input.conversations.filter(conversation => conversation.kind !== "job").map(conversation => conversation.id));
-  const lastAt = new Map(input.conversations.map(conversation => [conversation.id, activity(conversation)]));
-  const agents: Named[] = input.people
-    .filter(person => person.kind === "agent" && person.conversationId && !listedIds.has(person.conversationId))
-    .map(person => ({
-      row: personRow(person, text, { type: "open", conversation: person.conversationId! }, person.detail ?? "Agent"),
-      name: person.name,
-      archived: !!person.archived,
-      at: lastAt.get(person.conversationId!) ?? 0,
-    }));
-  const named = ranked([...listed, ...agents], one => one.name, text, (a, b) => b.at - a.at)
-    .sort((a, b) => Number(a.archived) - Number(b.archived))
-    .slice(0, NAMED_ROWS)
-    .map(one => one.row);
+  const named = namedRows(input.conversations, input.people, text);
   // Pages go under the messages: their answer comes in its own request at least 150 ms after the key, and above the messages it pushed the
   // message rows down 125 px under the pointer in a rig walk on live on 12-01 (p488). He searches for messages first (#sw-factory-build p284).
   return [seeAll(input), ...thisConversation, ...(named.length ? [{ label: "Conversations", rows: named }] : []), messages, ...pagesGroup(input, text)];

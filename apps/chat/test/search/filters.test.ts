@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Hit } from "../../web/src/pages/search/hit-view.ts";
 import {
-  dateLabel, dateRanges, filterParams, filterQuery, hasFilters, hitPlace, MENU_PLACES, NO_FILTERS, passes, PLACES, readFilters, ROW_PLACES, searchPlaces, toggleFrom, togglePlace,
+  dateLabel, dateRanges, filterParams, filterQuery, hasFilters, hitPlace, MENU_PLACES, NO_FILTERS, passing, PLACES, readFilters, ROW_PLACES, searchPlaces, toggleFrom, togglePlace,
   withoutLast, withoutMenuPlaces, type Filters,
 } from "../../web/src/pages/search/filters.ts";
 
@@ -57,9 +57,9 @@ test("the page's own rows pass by the places the request asks for", () => {
   const hit = (over: Partial<Hit>) => ({ where: "root", kind: "post", at: 1, author: { id: "owner", name: "You", kind: "owner" }, conversation: { id: "c", kind: "channel", name: "c" }, ...over }) as Hit;
   const reply = hit({ where: "thread" });
   const tool = hit({ where: "tool", kind: "tool", conversation: { id: "t:4", kind: "job", name: "job" } });
-  assert.deepEqual([reply, tool].map(one => passes(one, NO_FILTERS)), [true, false], "channels and DMs with nothing lit");
-  assert.deepEqual([reply, tool].map(one => passes(one, { ...NO_FILTERS, place: ["tools"] })), [false, true]);
-  assert.deepEqual([reply, tool].map(one => passes(one, { ...NO_FILTERS, in: "t:4" })), [false, true], "one conversation whole");
+  assert.deepEqual([reply, tool].map(passing(NO_FILTERS)), [true, false], "channels and DMs with nothing lit");
+  assert.deepEqual([reply, tool].map(passing({ ...NO_FILTERS, place: ["tools"] })), [false, true]);
+  assert.deepEqual([reply, tool].map(passing({ ...NO_FILTERS, in: "t:4" })), [false, true], "one conversation whole");
 });
 
 test("the address holds the filters as comma lists and reads back the same filters", () => {

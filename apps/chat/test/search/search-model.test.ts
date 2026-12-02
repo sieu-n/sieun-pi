@@ -4,7 +4,8 @@ import { snippetPieces } from "../../web/src/pages/search/match.ts";
 import { NO_FILTERS, readFilters } from "../../web/src/pages/search/filters.ts";
 import { shortAge } from "../../web/src/pages/search/hit-view.ts";
 import { inChannels, namedChannel } from "../../web/src/pages/search/in-channels.ts";
-import { channelMatches, newestLive, NO_HITS, peopleMatches } from "../../web/src/pages/search/search-model.ts";
+import { matchName } from "../../web/src/pages/search/match.ts";
+import { channelMatches, namedRows, newestLive, NO_HITS, peopleMatches } from "../../web/src/pages/search/search-model.ts";
 import { answered, buildGroups, distinctRecent, RECENT_SEARCHES, recentKey, SEE_ALL, type Conversation, type Hit, type Person, type RecentSearch, type SearchInput } from "../../web/src/pages/search/search-model.ts";
 
 const conversations: Conversation[] = [
@@ -42,6 +43,47 @@ test("the newest live conversations are the ones a stable sort by activity puts 
     }));
     const sorted = list.filter(one => !one.archived).sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
     for (const count of [1, 4, 10]) assert.deepEqual(newestLive(list, count).map(one => one.id), sorted.slice(0, count).map(one => one.id));
+  }
+});
+
+test("the named rows are the ones the old rule gave, which matched and ranked a row for every listed room", () => {
+  type Ranked = { key: string; name: string; archived: boolean; at: number };
+  const oldRule = (list: readonly Conversation[], named: readonly Person[], text: string): string[] => {
+    const listed: Ranked[] = list.filter(one => one.kind !== "job").map(one => ({ key: `conversation:${one.id}`, name: one.name, archived: !!one.archived, at: one.lastActivityAt ?? 0 }));
+    const listedIds = new Set(list.filter(one => one.kind !== "job").map(one => one.id));
+    const lastAt = new Map(list.map(one => [one.id, one.lastActivityAt ?? 0]));
+    const agents: Ranked[] = named
+      .filter(person => person.kind === "agent" && person.conversationId && !listedIds.has(person.conversationId))
+      .map(person => ({ key: `person:${person.id}`, name: person.name, archived: !!person.archived, at: lastAt.get(person.conversationId!) ?? 0 }));
+    return [...listed, ...agents]
+      .flatMap(one => {
+        const rank = matchName(one.name, text)?.rank;
+        return rank === undefined ? [] : [{ one, rank }];
+      })
+      .sort((a, b) => a.rank - b.rank || b.one.at - a.one.at)
+      .map(({ one }) => one)
+      .sort((a, b) => Number(a.archived) - Number(b.archived))
+      .slice(0, 3)
+      .map(one => one.key);
+  };
+  const words = ["deploy", "deploy relay", "relay", "vent", "pi", "hosts relay job", "x", "de re"];
+  for (let round = 0; round < 300; round++) {
+    const list: Conversation[] = Array.from({ length: round % 50 }, (_, n) => ({
+      id: `r${n % 45}`,
+      kind: (["solo", "channel", "dm", "job"] as const)[n % 4]!,
+      name: `${words[(n * 7 + round) % words.length]} ${n % 3 ? "#ops" : "vent"}`,
+      lastActivityAt: n % 5 ? Math.floor(Math.random() * 6) : undefined,
+      archived: Math.random() < 0.2,
+    }));
+    const named: Person[] = Array.from({ length: 8 }, (_, n) => ({
+      id: `ag${n}`,
+      name: `${words[(n + round) % words.length]} agent`,
+      kind: "agent",
+      conversationId: n % 4 === 3 ? undefined : `r${(n * 11 + round) % 60}`,
+      archived: n % 5 === 0,
+    }));
+    for (const text of ["de", "relay", "vent", "pi re", "agent", "zzz"])
+      assert.deepEqual(namedRows(list, named, text).map(row => row.key), oldRule(list, named, text), `round ${round}, text ${text}`);
   }
 });
 

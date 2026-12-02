@@ -72,7 +72,7 @@ test("the page cuts and marks a snippet as the server does", () => {
     }
   }
   assert.equal(plainOf("a &lt;b&gt; <mark>c</mark> &amp; d"), "a <b> c & d");
-  assert.equal(entryOf(hit("x", "Über <mark>Relay</mark>", 1)).words.join(" "), "uber relay");
+  assert.equal(entryOf(hit("x", "Über <mark>Relay</mark>", 1)).words.join(" "), "relay uber");
 });
 
 test("the palette lists the page's matches while the server has not answered, with no count and no more row", () => {
@@ -106,4 +106,23 @@ test("with filters set, the keystroke rows keep only hits the page can tell pass
   // after and before are KST days: the reply at 23:00 KST on 11-19 is in 11-19, whatever the box's zone.
   assert.deepEqual(ids({ after: "2026-11-19" }), ["root", "reply"]);
   assert.deepEqual(ids({ before: "2026-11-20" }), ["reply", "old"]);
+});
+
+test("a keystroke ranks the feed by the count of words each query word starts, as a word-by-word count gives", () => {
+  const vocabulary = ["relay", "rel", "relays", "über", "ubersicht", "pi", "pihost", "π", "日本", "日本語", "a1", "a", "zz", "😀ok"];
+  for (let round = 0; round < 200; round++) {
+    const hits = Array.from({ length: 12 }, (_, n) => hit(`h${n}`, Array.from({ length: (n * 7 + round) % 9 }, (_, k) => vocabulary[(n * 5 + k * 3 + round) % vocabulary.length]).join(" ") || "zz", n));
+    const feed = feedOf(...hits);
+    for (const q of ["rel", "relay pi", "uber", "日本", "a", "a1 zz", "π rel", "ok", "zz zz"]) {
+      const terms = queryWords(q);
+      const counted = (one: Hit) => {
+        const words = entryOf(one).words;
+        const each = terms.map(term => words.filter(word => word.startsWith(term)).length);
+        return each.includes(0) ? 0 : each.reduce((sum, count) => sum + count, 0);
+      };
+      const expected = hits.map(one => ({ one, points: counted(one) })).filter(row => row.points)
+        .sort((a, b) => b.points - a.points || b.one.at - a.one.at).slice(0, 20).map(row => row.one.id);
+      assert.deepEqual(localHits([], feed, { q, filters: NO_FILTERS, limit: 20 }).map(one => one.id), expected, `round ${round}, q ${q}`);
+    }
+  }
 });

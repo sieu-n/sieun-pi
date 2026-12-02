@@ -162,17 +162,24 @@ const kstDayStart = (day: string): number => Date.parse(`${day}T00:00:00Z`) - KS
  * Whether the page can tell for itself that a hit passes the filters, so the Cmd K keystroke rows (local-index.ts) show only hits the
  * server's answer could hold. It cannot tell for an agent in `from`, whose work the server matches through its threads too
  * (server/search.ts), or for a mark in `has`, which a hit does not carry, so such a hit reads as not passing and the server's answer brings it.
+ * The filters are read once: a key tests every post the page holds, and reading the dialog's state proxy and building the place list for
+ * each post took about a sixth of a Cmd K key's script on live on 12-02 (p495).
  */
-export function passes(hit: Hit, filters: Filters): boolean {
-  if (filters.has.length) return false;
-  if (filters.in && hit.conversation.id !== filters.in) return false;
-  if (filters.after && hit.at < kstDayStart(filters.after)) return false;
-  if (filters.before && hit.at >= kstDayStart(filters.before)) return false;
-  const places = searchPlaces(filters);
-  if (places.length && !places.includes(hitPlace(hit))) return false;
-  if (!filters.from.length) return true;
-  const owner = hit.author.kind === "owner";
-  return filters.from.some(one => (one === "owner" && owner) || (one === "agents" && !owner));
+export function passing(filters: Filters): (hit: Hit) => boolean {
+  if (filters.has.length) return () => false;
+  const { in: scope, after, before } = filters;
+  const from = new Set(filters.from);
+  const places = new Set(searchPlaces(filters));
+  const afterMs = after ? kstDayStart(after) : undefined;
+  const beforeMs = before ? kstDayStart(before) : undefined;
+  return hit => {
+    if (scope && hit.conversation.id !== scope) return false;
+    if (afterMs !== undefined && hit.at < afterMs) return false;
+    if (beforeMs !== undefined && hit.at >= beforeMs) return false;
+    if (places.size && !places.has(hitPlace(hit))) return false;
+    if (!from.size) return true;
+    return hit.author.kind === "owner" ? from.has("owner") : from.has("agents");
+  };
 }
 
 export type DateRange = { id: string; label: string; after?: string; before?: string };
