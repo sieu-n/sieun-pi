@@ -587,6 +587,13 @@ function kindOf(view: View, thread: boolean): RoomKind {
   return kind === "dm" ? "dm" : kind === "channel" ? "channel" : "other";
 }
 
+let screenDrawn: () => void = () => undefined;
+/**
+ * Settles once the page load's open ended, or a later address dropped it, so main.ts loads the pages the first screen does not draw after
+ * it (lib/shell/lazy-pages.svelte.ts) and they take none of that screen's link.
+ */
+export const firstScreen = new Promise<void>(resolve => (screenDrawn = resolve));
+
 /**
  * Times each open of a room or a thread panel (see the top of this file) and hands it to `took` once its rows painted. A new open, or an
  * address that no longer shows the waited list, drops the one still waiting.
@@ -609,10 +616,13 @@ function watchOpens(took: (open: OpenPaint) => void): void {
   const scheduler = (globalThis as { scheduler?: { postTask?: (task: () => void, options: { priority: "user-blocking" }) => Promise<void> } }).scheduler;
   const channel = new MessageChannel();
   let painted: (Waiting & { ms?: number }) | undefined;
-  const ended = (done: Waiting, ms: number, after?: number) => took({
-    ms, room: done.view ? kindOf(done.view, done.thread) : "other", drew: done.sawLoading ? "server" : "kept", ...(done.hid ? { hid: Math.min(ms, Math.round(done.hid)) } : {}),
-    ...(done.files === undefined ? {} : { load: true as const, files: done.files, ...(done.marks ? { marks: done.marks } : {}) }), ...(after !== undefined && after > ms ? { after } : {}),
-  });
+  const ended = (done: Waiting, ms: number, after?: number) => {
+    screenDrawn();
+    took({
+      ms, room: done.view ? kindOf(done.view, done.thread) : "other", drew: done.sawLoading ? "server" : "kept", ...(done.hid ? { hid: Math.min(ms, Math.round(done.hid)) } : {}),
+      ...(done.files === undefined ? {} : { load: true as const, files: done.files, ...(done.marks ? { marks: done.marks } : {}) }), ...(after !== undefined && after > ms ? { after } : {}),
+    });
+  };
   channel.port1.onmessage = () => {
     const done = painted;
     painted = undefined;
@@ -659,7 +669,10 @@ function watchOpens(took: (open: OpenPaint) => void): void {
     const roomOpen = !!next && next.room !== before?.room;
     const threadOpen = !!next?.thread && !roomOpen && next.thread !== before?.thread;
     if (!next || (!roomOpen && !threadOpen)) {
-      if (waiting && (next?.room !== waiting.view?.room || (waiting.thread && next?.thread !== waiting.view?.thread))) waiting = undefined;
+      if (waiting && (next?.room !== waiting.view?.room || (waiting.thread && next?.thread !== waiting.view?.thread))) {
+        waiting = undefined;
+        screenDrawn();
+      }
       return;
     }
     const at = acted ?? event.timeStamp;

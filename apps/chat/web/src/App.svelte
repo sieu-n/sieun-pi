@@ -21,16 +21,8 @@
   import ChannelPage from "$pages/channel/ChannelPage.svelte";
   import RenameChannelDialog from "$pages/channel/RenameChannelDialog.svelte";
   import AgentProfileCard from "$pages/agents/AgentProfileCard.svelte";
-  import AgentsPage from "$pages/agents/AgentsPage.svelte";
-  import BoardPage from "$pages/board/BoardPage.svelte";
-  import ForYouPage from "$pages/board/ForYouPage.svelte";
-  import LaterPage from "$pages/later/LaterPage.svelte";
-  import WikiPage from "$pages/wiki/WikiPage.svelte";
-  import UnreadsPage from "$pages/unreads/UnreadsPage.svelte";
-  import DraftsPage from "$pages/drafts/DraftsPage.svelte";
-  import SettingsPage from "$pages/settings/SettingsPage.svelte";
-  import SearchDialog from "$pages/search/SearchDialog.svelte";
-  import SearchPage from "$pages/search/SearchPage.svelte";
+  import { PAGES } from "$lib/shell/lazy-pages.svelte";
+  import LazyView from "$lib/shell/LazyView.svelte";
   import ArtifactViewer from "$lib/shell/ArtifactViewer.svelte";
   import { me } from "$lib/api";
   import { isStale, pageEntry } from "$lib/api/stale";
@@ -107,21 +99,15 @@
 
 <Shell>
   {#if router.route.page === "messages"}
-    {#if router.messagesView === "for-you"}<ForYouPage />{:else if router.messagesView === "saved"}<LaterPage />{:else if router.messagesView === "wiki"}<WikiPage />{:else if router.messagesView === "drafts"}<DraftsPage />{:else if router.messagesView === "unreads"}<UnreadsPage />{:else}<ChannelPage />{/if}
-  {:else if router.route.page === "agents"}
-    <AgentsPage />
-  {:else if router.route.page === "board"}
-    <BoardPage />
-  {:else if router.route.page === "settings"}
-    <SettingsPage />
-  {:else if router.route.page === "search"}
-    <SearchPage />
+    {#if router.messagesView && router.messagesView !== "new"}<LazyView page={PAGES[router.messagesView]} />{:else}<ChannelPage />{/if}
+  {:else if router.route.page === "agents" || router.route.page === "board" || router.route.page === "settings" || router.route.page === "search"}
+    <LazyView page={PAGES[router.route.page]} />
   {:else if router.route.page === "ui"}
     {#await import("$lib/ui/gallery/Gallery.svelte") then m}<m.default />{/await}
   {/if}
 </Shell>
 
-<SearchDialog open={search.isOpen} scope={search.scope} query={search.query} onclose={() => search.close()} />
+{#if search.isOpen || PAGES.searchDialog.component}<LazyView page={PAGES.searchDialog} props={{ open: search.isOpen, scope: search.scope, query: search.query, onclose: () => search.close() }} />{/if}
 {#if renameDialog.target}<RenameChannelDialog target={renameDialog.target} onclose={() => renameDialog.close()} />{/if}
 {#if profileCard.target}{#key profileCard.target}<AgentProfileCard {...profileCard.target} onclose={() => profileCard.close()} />{/key}{/if}
 <ArtifactViewer />

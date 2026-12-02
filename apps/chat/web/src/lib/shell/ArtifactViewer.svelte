@@ -10,7 +10,8 @@
   import { modKey } from "$lib/ui/keyboard";
   import { toast } from "$lib/ui/toast.svelte";
   import BoardPanel from "$pages/board/BoardPanel.svelte";
-  import SkillPane from "$pages/skills/SkillPane.svelte";
+  import { PAGES } from "./lazy-pages.svelte";
+  import LazyView from "./LazyView.svelte";
   import { skillView } from "$pages/skills/skill-view.svelte";
   import { boardHref } from "$pages/board/chips";
   import ThreadPane from "$pages/channel/ThreadPane.svelte";
@@ -500,7 +501,7 @@
         {#if dialogView.kind === "block"}
           {#if block}<div class="block-view"><Markdown text={block.markdown} {context} {onartifact} {onmention} /></div>{/if}
         {:else if dialogView.kind === "skill"}
-          <SkillPane id={dialogView.id} />
+          <LazyView page={PAGES.skillPane} props={{ id: dialogView.id }} />
         {:else if dialogView.kind === "thread"}
           <ThreadPane threadKey={dialogView.id} draftKey={roomDraftKey(dialogView.id)} {context} oncopylink={copyItemLink} onthread={(key) => openView({ kind: "thread", id: key })} {onmention} onboardid={(id, chatId) => openView({ kind: "board", chatId, focus: id })} {onartifact} />
         {:else if dialogView.kind === "board"}

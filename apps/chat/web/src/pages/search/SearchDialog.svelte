@@ -54,6 +54,13 @@
   let list = $state<HTMLDivElement>();
   let now = $state(new Date());
   const listId = "search-results";
+  /** The server's first page for each request of this opening, so a key taken back or typed again shows its answer with no request. */
+  const answers = new Map<string, SearchResult>();
+  /**
+   * The last removal from the recent searches, which the palette offers to undo in its own line: an app toast sits outside the modal
+   * dialog, where the browser makes it inert, so its Undo could not be clicked while the palette is open. Cmd Z in the empty field undoes it too.
+   */
+  let undo = $state<{ text: string; before: RecentSearch[] } | undefined>();
 
   // This and the request below run before the DOM updates, so a keystroke's request leaves before any row renders and its rows render
   // once, with the page's own matches: as an $effect it waited behind a render of the old rows and went before a second one (p156).
@@ -129,9 +136,6 @@
       controller.abort();
     };
   });
-
-  /** The server's first page for each request of this opening, so a key taken back or typed again shows its answer with no request. */
-  const answers = new Map<string, SearchResult>();
 
   const owner = $derived(me.value?.owner);
   const people = $derived<Person[]>([
@@ -324,12 +328,6 @@
   function forgetDraft() {
     recentSearches.last = { text: "", filters: NO_FILTERS };
   }
-
-  /**
-   * The last removal from the recent searches, which the palette offers to undo in its own line: an app toast sits outside the modal
-   * dialog, where the browser makes it inert, so its Undo could not be clicked while the palette is open. Cmd Z in the empty field undoes it too.
-   */
-  let undo = $state<{ text: string; before: RecentSearch[] } | undefined>();
 
   function forget(search: RecentSearch) {
     undo = { text: `Removed “${search.q || "a filter search"}” from recent searches.`, before: recentSearches.remove(search) };

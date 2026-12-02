@@ -9,7 +9,8 @@ import { storeFirstViewAhead } from "./pages/usage/reports";
 import { holdImages } from "$lib/held-images";
 import { warmMarkdown } from "$lib/ui/markdown";
 import { openLinksOutside } from "$lib/shell/desktop";
-import { watchInputDelay } from "$lib/input-delay";
+import { watchInputDelay, firstScreen } from "$lib/input-delay";
+import { pageOf, loadPagesAfter } from "$lib/shell/lazy-pages.svelte";
 
 // The page load's marks (input-delay.ts `LoadMarks`): the bundle has run, the kept pages are read, and the views are mounted.
 performance.mark("main");
@@ -23,6 +24,8 @@ const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
  * (~/work/p300-channel-open/trace-summary.md), which held the open's first answers behind it.
  */
 setTimeout(warmMarkdown, 0);
+// A lazy page at the address fetches while IndexedDB reads; the rest wait for the first screen (lib/shell/lazy-pages.svelte.ts).
+void pageOf(location.hash)?.load().catch(() => undefined);
 // The kept pages come first, so the room and the thread of the address show from them in the first frame.
 await restorePages();
 performance.mark("main:kept");
@@ -39,3 +42,4 @@ performance.mark("main:mount");
 openLinksOutside();
 storeFirstViewAhead();
 watchInputDelay();
+loadPagesAfter(firstScreen);
