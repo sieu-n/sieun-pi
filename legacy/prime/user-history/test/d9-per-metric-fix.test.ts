@@ -37,7 +37,7 @@ test("a live step on one missed metric leaves the other missed metric with no st
 });
 
 test("a live step on each missed metric leaves no red duty", () => {
-  const p405: PlanItem = { ...p404, id: "p405", status: "doing", waitFor: undefined, sessionId: JOB };
+  const p405: PlanItem = { id: "p405", text: p404.text, status: "doing", children: [], duty: "d1/fleet_ig_killed_pct", sessionId: JOB };
   assert.equal(planCounts(inputs([p402, p405])).redDuties.length, 0);
 });
 
