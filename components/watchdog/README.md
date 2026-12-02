@@ -12,7 +12,7 @@ The watchdog finds Prime Agent sessions that stopped making progress and recover
 | `wd_procs.py` | Process readings from one `ps` table and per-pid `lsof`, swap and load, and the parked shells that wedge a tool call. |
 | `wd_daemon.py` | The daemon socket client that clears a phantom turn, and the tmux drivers of the interactive UI. |
 | `wd_heartbeats.py` | The re-arm of rlm heartbeats that a killed session close cancelled. |
-| `repl_guard.py` | It re-applies `repl-guard.patch` or `repl-guard-pre-mem.patch` (prime-agent#3447) after a Prime update rewrites `rlm/repl.py`. |
+| `repl_guard.py` | It re-applies `repl-guard.patch` or `repl-guard-pre-mem.patch` (prime-agent#3447) after a Prime update rewrites `rlm/repl.py`. When no patch fits, it warns devops guy's work thread, which it reads from apps/chat's `GET /api/agents` (through the agent relay's chat proxy on the Mac). |
 | `fleet_triage.py` | A read-only triage table of every live session, used by the Mac's 30-minute heartbeat. |
 
 ## The model probe

@@ -1,4 +1,4 @@
-import json, subprocess, tempfile, unittest
+import http.server, json, socket, subprocess, tempfile, threading, unittest
 from pathlib import Path
 import importlib.util
 spec = importlib.util.spec_from_file_location('repl_guard', str(Path(__file__).resolve().parents[1] / 'repl_guard.py'))
@@ -26,7 +26,7 @@ class GuardTest(unittest.TestCase):
                 return subprocess.run(cmd, **kw)
             return subprocess.CompletedProcess(cmd, 0 if py_ok else 1, '', '')
         return g.check(repl=self.repl, patches=patches or [self.patch], py=Path('/bin/true'), run=run,
-                       send=lambda s, m: self.sent.append((s, m)), state_file=self.d / 'state.json')
+                       send=lambda s, m: self.sent.append((s, m)), state_file=self.d / 'state.json', thread=lambda: 'work-thread')
 
     def test_guarded_file_is_left_alone(self):
         self.repl.write_text(GUARDED)
@@ -61,16 +61,71 @@ class GuardTest(unittest.TestCase):
             sent.append(session)
             return answers.pop(0)
         run = lambda cmd, **kw: subprocess.run(cmd, **kw)
-        first = g.check(repl=self.repl, patches=[self.patch], py=Path('/bin/true'), run=run, send=send, state_file=self.d / 'state.json')
-        second = g.check(repl=self.repl, patches=[self.patch], py=Path('/bin/true'), run=run, send=send, state_file=self.d / 'state.json')
+        with AgentsServer([{'id': 'ag_devops-guy', 'thread': 'thread-of-today'}]) as url:
+            look = lambda: g.alert_thread(url)
+            first = g.check(repl=self.repl, patches=[self.patch], py=Path('/bin/true'), run=run, send=send, state_file=self.d / 'state.json', thread=look)
+            second = g.check(repl=self.repl, patches=[self.patch], py=Path('/bin/true'), run=run, send=send, state_file=self.d / 'state.json', thread=look)
         self.assertEqual((first.get('alert_error'), second.get('alerted')), ('chat service answered 502', True))
-        self.assertEqual(sent, ['76b58e4d-b23b-49f9-aa73-625b4bbcdd64'] * 2)
+        self.assertEqual(sent, ['thread-of-today'] * 2)
+
+    def test_the_warning_goes_to_the_work_thread_the_agents_list_names_now(self):
+        # c281, 12-02: the thread came from a typed copy of devops guy's work thread id, so a replaced thread would get no warning.
+        with AgentsServer([{'id': 'ag_vent', 'thread': 'vent-thread'}, {'id': 'ag_devops-guy', 'thread': 'replaced-thread'}]) as url:
+            self.assertEqual(g.alert_thread(url), 'replaced-thread')
+
+    def test_a_failed_lookup_sends_nothing_and_says_why_in_one_line(self):
+        self.repl.write_text("something else entirely\n")
+        run = lambda cmd, **kw: subprocess.run(cmd, **kw)
+        sent = []
+        send = lambda session, message: sent.append(session) or {'deliveryStatus': 'delivered'}
+        with AgentsServer([{'id': 'ag_vent', 'thread': 'vent-thread'}]) as url:
+            missing = g.check(repl=self.repl, patches=[self.patch], py=Path('/bin/true'), run=run, send=send,
+                              state_file=self.d / 'state.json', thread=lambda: g.alert_thread(url))
+        down = g.check(repl=self.repl, patches=[self.patch], py=Path('/bin/true'), run=run, send=send,
+                       state_file=self.d / 'state.json', thread=lambda: g.alert_thread(closed_port_url()))
+        self.assertEqual(sent, [])
+        self.assertIn('lists no agent ag_devops-guy with a work thread', missing['alert_error'])
+        self.assertIn('failed (URLError', down['alert_error'])
+        self.assertNotIn('\n', missing['alert_error'] + down['alert_error'])
+        self.assertNotIn('alerted', missing)
+        again = g.check(repl=self.repl, patches=[self.patch], py=Path('/bin/true'), run=run, send=send,
+                        state_file=self.d / 'state.json', thread=lambda: 'found-later')
+        self.assertEqual((again.get('alerted'), sent), (True, ['found-later']))
 
     def test_a_patch_that_breaks_the_import_is_rolled_back(self):
         self.repl.write_text(ORIG)
         res = self.run_check(py_ok=False)
         self.assertEqual(res['status'], 'failed')
         self.assertEqual(self.repl.read_text(), ORIG)
+
+
+class AgentsServer:
+    """apps/chat's GET /api/agents on a free 127.0.0.1 port, answering the given rows; the base URL inside `with`."""
+    def __init__(self, rows):
+        body = json.dumps(rows).encode()
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if self.path == '/api/agents' else 404)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(body if self.path == '/api/agents' else b'{}')
+            def log_message(self, *args):
+                pass
+        self.server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+
+    def __enter__(self):
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return f'http://127.0.0.1:{self.server.server_address[1]}'
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def closed_port_url():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return f'http://127.0.0.1:{s.getsockname()[1]}'
 
 
 if __name__ == '__main__':
