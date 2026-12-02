@@ -78,6 +78,8 @@ The owner said so on 11-20: "no this is not Chat. this is Slack."
    p287's first version showed the row "org Virev, todo Make an API key, done 12-02 15:50, by Sieun" for a table that does not exist, with every value made up.
    So a proposed row says it is proposed and holds only values that were read, such as an id he linked or a real id in code, and a row shown as saved comes from a real read.
    The pair "A design proposal" in `references/room-post-examples.md` shows p285 and p287.
+   In the blind check of this rule on 12-02 (p530), one comm thread's hand-over told its work thread "keep it under 120 words ... the table + one example row + mermaid can be in the post or on the linked page", and its answer showed claims and a link, so the role text says the design goes in the post at any length.
+   In the same check all 3 first replies still added a fact or a name clash and a pick, as the hand-over line's "a fact you know now" asked, so that line says a design's first reply is the one sentence alone.
 
 The owner asked for rule 4 on 11-20 under p85 and p95 in #sw-factory-build, which each crammed several results into one long sentence: "이런거 답변할때 hierarchical bullet point, checkmark 등 feature를 활용해서 답변해. like multiple todoes, points, …" (p101).
 He asked for rule 5 under p103 and p105: "checks를 먼저 얘기하고, `edit` 방식으로 체크리스트를 체크하거나 때론 수정하는 방식도 추천해." (p106).

@@ -240,7 +240,7 @@ test("a room post answers first, breaks into lines and keeps the agent's process
     assert.doesNotMatch(text, /A first reply gives the answer/);
     assert.match(text, /A checklist lists only results he cares about, each with its result, and you fill them in by editing that post with `edit_message`\./);
     assert.match(text, /\n- A question to him leads with your own pick \(dm_agent-factory p54: "follow-up question 물어도 돼 괜찮아 대신 primary suggestion은 꼭 두고"\)\.\n/);
-    assert.match(text, /\n- Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post \(c224, #dev-search-general p4: "이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해"\)\.\n- That first reply is one plain sentence that shows you got it, with what he wants in your own words, as in "got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work", and on the next line a fact you know now when the look found one\.\n/);
+    assert.match(text, /\n- Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post \(c224, #dev-search-general p4: "이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해"\)\.\n- That first reply is one plain sentence that shows you got it, with what he wants in your own words, as in "got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work", and on the next line a fact you know now when the look found one\. For a design ask, that sentence is the whole first reply \(c278\)\.\n/);
     assert.match(text, /\n- In the task, tell the work thread that its last edit of your post, `edit_message\("reply:[a-z0-9_]+\/<his post's \[message id\]>", <the whole post>\)`, carries the answer and that it posts nothing new, or, if your first reply did not go out, that its report to you leads with the answer\.\n/);
     // The work role text holds what an edit may carry and when a page writer starts, so the hand-over no longer repeats them in every task.
     assert.doesNotMatch(text, /never a status of its jobs or plans|starts only after those jobs report/);
@@ -507,11 +507,13 @@ test("a design he asks for shows in the post: a proposed row of values that were
   // version of its next post, p287, showed a saved row whose every value it had made up.
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
-    assert.ok(text.includes("\n- When he asks you to propose a design, your first reply only says what he wants, and the answer shows the design (\"elaborate..? slop slop\", c278): the table with one example row marked as proposed and built from values you read, a real example of each concept, which code writes a row and a ```mermaid diagram, never a claim like \"fits what exists\". A row you show as saved comes from a real read.\n"), "the design line, whole and on its own line");
+    assert.ok(text.includes("\n- When he asks you to propose a design, the answer shows the design in the post at any length (\"elaborate..? slop slop\", c278): the table with one example row marked as proposed and built of values you read, a real example of each concept, which code writes a row and a ```mermaid diagram. A row you show as saved comes from a real read.\n"), "the design line, whole and on its own line");
     assert.ok(text.includes("This replaces c104's line that an explanation goes on a wiki page. A diagram or explanation he asks for goes in the post, and so does a design, with its longer form on a page (c83)."));
     assert.doesNotMatch(text, /only a design or plan he must decide on goes on a page/);
+    // In p530's blind after arm all 3 first replies still added a fact and a pick, as the hand-over line asked, so that line says it too.
+    assert.ok(text.includes("a fact you know now when the look found one. For a design ask, that sentence is the whole first reply (c278)."));
   }
-  assert.ok(workInstructions({ agent: "ag_vent", comm: "c1" }).includes("\nAn edit that answers an ask for a design shows it as the comm thread's post would: the table with one example row marked as proposed and built from values you read, a real example of each concept, which code writes a row and a ```mermaid diagram (c278). A row you show as saved comes from a real read.\n"));
+  assert.ok(workInstructions({ agent: "ag_vent", comm: "c1" }).includes("\nAn edit that answers an ask for a design shows it in the post at any length: the table with one example row marked as proposed and built from values you read, a real example of each concept, which code writes a row and a ```mermaid diagram (c278). A row you show as saved comes from a real read.\n"));
   assert.ok(skillRefs().includes("A design proposal, bad (#1128-api-portal-v2-dev p285"), "the sw-factory skill's references show p285 and p287");
 });
 

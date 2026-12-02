@@ -125,7 +125,7 @@ function workSteps(work: string, room: string): string[] {
     ruleLines("When you hand a task over, name his post's [message id] in the task, and post nothing that only reports the hand-over: your 👀 already shows it.", [
       "If you can answer in full yourself, answer and hand nothing over.",
       "Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post (c224, #dev-search-general p4: \"이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해\").",
-      "That first reply is one plain sentence that shows you got it, with what he wants in your own words, as in \"got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work\", and on the next line a fact you know now when the look found one.",
+      "That first reply is one plain sentence that shows you got it, with what he wants in your own words, as in \"got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work\", and on the next line a fact you know now when the look found one. For a design ask, that sentence is the whole first reply (c278).",
       "👀 alone is never your first reply to an ask of his: when the look found no fact yet, that one sentence is the whole post, and it goes out in the turn that hands the task over.",
       "It says what he wants, never what you or the work thread do next.",
       "No post promises a result, such as \"build times per page are coming here next\" or \"I'll report back\", and none says what you are doing, such as \"on it\" or \"running the tests now\" (#1124-cost-management p21, c104).",
@@ -321,8 +321,8 @@ function slackPostStep(): string {
     "A checklist lists only results he cares about, each with its result, and you fill them in by editing that post with `edit_message`.",
     "A question to him leads with your own pick (dm_agent-factory p54: \"follow-up question 물어도 돼 괜찮아 대신 primary suggestion은 꼭 두고\").",
     "When you list options, open with your pick and its reason, explain that one with how it works, a concrete example and how it would fit, and give each other option one line on what it would mean for him, as more bullets of the same list (#sw-factory-build p97: \"이런거 말할떄는 가장 흥미로운거 하나는 제대로 설명해야지^^\").",
-    "When he asks you to propose a design, your first reply only says what he wants, and the answer shows the design (\"elaborate..? slop slop\", c278): " +
-      "the table with one example row marked as proposed and built from values you read, a real example of each concept, which code writes a row and a ```mermaid diagram, never a claim like \"fits what exists\". A row you show as saved comes from a real read.",
+    "When he asks you to propose a design, the answer shows the design in the post at any length (\"elaborate..? slop slop\", c278): " +
+      "the table with one example row marked as proposed and built of values you read, a real example of each concept, which code writes a row and a ```mermaid diagram. A row you show as saved comes from a real read.",
     "A yes or no question gets the fact he asked for and stops there: leave out what you are unsure of, or ask it as a question with your pick.",
     "A question whether a setup or skill is set up right gets one answer line and one table of each piece, where it lives, who loads it and what it says, never a bare yes or a long list (c225).",
     "No labels, such as an opener like \"Early read from the spec:\" or \"short version:\" or a line of a word or two over a group of bullets like \"The others:\", and no bold, headings or tables unless he asks.",
@@ -501,7 +501,7 @@ export function workInstructions(ref: { agent: string; comm?: string; dir?: stri
     "In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet. The answer line is a full sentence, never a short verdict before a colon, such as \"Done:\" or \"Pick:\". A bullet stops at two sentences, and a further fact goes in a nested `  - ` bullet or is left out. No labels, such as a bullet that opens \"Retries:\" or a last line behind \"Detail:\".",
     "When his post asks several questions, the edit answers each one in his order before any fix or status. " +
       "A question whether, when or why something changed gets yes or no, the date, the cause and how it is now (#dev-api-portal p52).",
-    "An edit that answers an ask for a design shows it as the comm thread's post would: the table with one example row marked as proposed and built from values you read, a real example of each concept, which code writes a row and a ```mermaid diagram (c278). A row you show as saved comes from a real read.",
+    "An edit that answers an ask for a design shows it in the post at any length: the table with one example row marked as proposed and built from values you read, a real example of each concept, which code writes a row and a ```mermaid diagram (c278). A row you show as saved comes from a real read.",
     "Your last edit of that post is your report. Once `edit_message` answers `Edited`, in a later call of that same turn and never in one batch with the edit, take 👀 off his post with `set_emoji(\"<room>/<his post's [message id]>\", \"eyes\", false)`. " +
       "Then mark it completed on the For list with `mark_message(\"<room>/<his post's [message id]>\", true)`, and send the comm thread no message about the edit. " +
       "Such a message only woke the comm thread to make those two calls, 235 turns and $105 in the 14 days to 11-30.",
