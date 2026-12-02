@@ -30,6 +30,10 @@
 // returns for it, runs/<label>/pull-<arm>.json).
 // "hooks": { "<name>": "<function source>" } of an arm runs each function in the page before the page's own code, for counters and
 // switches; hooks.mjs beside this file holds the ones the p466 runs used.
+// "quickLoad": true starts the phases once the sidebar is drawn, so marks cover the minutes in which the page still reads ahead. With
+// "peakEvery": ms the page's socket is closed that often; "peakPlain": true leaves the next socket to name the lists the page holds
+// (the hello of a socket that came back), and "peakMax": n ends the closes after n. With "heard": true every mark carries the
+// socket frames by type and `helloChars`, the characters of every hello with its list parts.
 // A phase { "name", "timeline": [{ "t": ms, "route" }], "length": ms, "every": ms } is a day at its real times: each open at its
 // offset from the start, a mark with the shim's sample every `every` ms. An arm with "client": "live" gets the build the server
 // serves at each load, reloads itself at a release by the page's own path once its last open is "awayAfter" ms old, and marks each
@@ -194,6 +198,8 @@ function driver(plan) {
         const type = /^\{"type":"(\w+)"/.exec(event.data.slice(0, 40))?.[1] ?? "other";
         heard[`ev_${type}`] = (heard[`ev_${type}`] ?? 0) + 1;
         heard.evKB += event.data.length / 1024;
+        // The characters of every hello with its list parts, so two marks give what one socket return brought.
+        if (type === "hello" || type === "list_part") heard.helloChars = (heard.helloChars ?? 0) + event.data.length;
         if (type === "hello") {
           void mark("hello");
           // "afterHello": a mark with the shim's sample that long after each hello, to lay beside the one before it.
@@ -267,14 +273,17 @@ function driver(plan) {
     state.loads++;
     save();
     for (let from = Date.now(); !document.querySelector("nav, [role=navigation]") && Date.now() - from < 120_000;) await sleep(200);
-    await settle(5000, 120_000);
-    // The sidebar's rooms are read ahead after the first hello: the load is over when the count of kept pages stood still for 10 s.
-    for (let last = -1, still = Date.now(), from = Date.now(); Date.now() - from < 240_000;) {
-      const n = await kept();
-      if (n !== last) { last = n; still = Date.now(); } else if (Date.now() - still > 10_000) break;
-      await sleep(1000);
+    // "quickLoad": true starts the phases once the sidebar is drawn, for a run that reads the minutes while the page still reads ahead.
+    if (!plan.quickLoad) {
+      await settle(5000, 120_000);
+      // The sidebar's rooms are read ahead after the first hello: the load is over when the count of kept pages stood still for 10 s.
+      for (let last = -1, still = Date.now(), from = Date.now(); Date.now() - from < 240_000;) {
+        const n = await kept();
+        if (n !== last) { last = n; still = Date.now(); } else if (Date.now() - still > 10_000) break;
+        await sleep(1000);
+      }
+      await settle(3000, 120_000);
     }
-    await settle(3000, 120_000);
     await sleep(plan.restAfterLoad ?? 15_000);
     await mark(state.loads === 1 ? "fresh" : "reloaded", state.left ?? {});
     dropping = Boolean(plan.drop);
@@ -283,10 +292,12 @@ function driver(plan) {
       state.peaks ??= 0;
       save();
       setInterval(() => {
-        if (Date.now() < state.peakT0 + (state.peaks + 1) * plan.peakEvery) return;
+        if (Date.now() < state.peakT0 + (state.peaks + 1) * plan.peakEvery || (plan.peakMax && state.peaks >= plan.peakMax)) return;
         state.peaks++;
         save();
-        forceWhole = true;
+        // "peakPlain": true only closes the socket, so the next one names the lists the page holds and takes the hello of a socket
+        // that came back, as his page does after a link drop. "peakMax" ends the closes after that many.
+        forceWhole = !plan.peakPlain;
         void mark("peak", { peaks: state.peaks });
         for (const socket of sockets) if (socket.readyState <= 1) socket.close();
       }, 5000);
@@ -587,7 +598,7 @@ class Arm {
     const root = join(this.data, "clients", this.spec.client);
     const index = this.spec.client === "live" ? "" : readFileSync(join(root, "index.html"), "utf8");
     const live = this.spec.client === "live";
-    const plan = { phases: this.spec.phases, hooks: this.spec.hooks, restAfterLoad: this.spec.restAfterLoad, live, awayAfter: this.spec.awayAfter, afterHello: this.spec.afterHello, drop: this.spec.drop, peakEvery: this.spec.peakEvery, still: this.spec.still, heard: this.spec.heard };
+    const plan = { phases: this.spec.phases, hooks: this.spec.hooks, restAfterLoad: this.spec.restAfterLoad, quickLoad: this.spec.quickLoad, live, awayAfter: this.spec.awayAfter, afterHello: this.spec.afterHello, drop: this.spec.drop, peakEvery: this.spec.peakEvery, peakPlain: this.spec.peakPlain, peakMax: this.spec.peakMax, still: this.spec.still, heard: this.spec.heard };
     const withDriver = html => html.replace("<head>", `<head><script>(${driver.toString()})(${JSON.stringify(plan).replace(/</g, "\\u003c")})</script>`);
     const page = live ? "" : withDriver(index);
     if (!live && page === index) throw new Error(`${root}/index.html has no <head>`);

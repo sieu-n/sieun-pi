@@ -1026,3 +1026,247 @@ export function imagesShown() {
     };
   };
 }
+
+/**
+ * Counts the page's own calls by what the client says they are (p466, the read-ahead arm): each batch the page posts to /api/timings
+ * names every call with `bg` "ahead" (a read ahead), "shown" (a refresh behind a shown page) or neither (a call he waits on). The size
+ * of a call comes from its Resource Timing entry (decoded body bytes). A read over the live socket is in no batch, so those are counted
+ * apart by their answer frames' characters. Rides on every mark: aheadN and aheadKB, aheadRooms (distinct /api/c/<id> read ahead), shownN and shownKB, ownN and
+ * ownKB, accountsN (GET /api/accounts*, whatever its kind), sockReadN and sockReadKB (reads over the socket), and unsized
+ * (calls with no size found). It reads no body and wraps no constructor.
+ */
+export function aheadCount() {
+  const sum = { aheadN: 0, aheadKB: 0, aheadRooms: 0, shownN: 0, shownKB: 0, ownN: 0, ownKB: 0, accountsN: 0, sockReadN: 0, sockReadKB: 0, unsized: 0 };
+  const rooms = new Set();
+  const sizes = new Map();
+  const push = (key, size) => (sizes.get(key) ?? sizes.set(key, []).get(key)).push(size);
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      const url = new URL(entry.name, location.href);
+      if (url.pathname.startsWith("/api/")) push(url.pathname, entry.decodedBodySize || entry.encodedBodySize || 0);
+    }
+  }).observe({ type: "resource", buffered: true });
+  const asked = new Map();
+  const heard = new WeakSet();
+  const sendFrame = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (data) {
+    if (!heard.has(this)) {
+      heard.add(this);
+      this.addEventListener("message", (event) => {
+        if (typeof event.data !== "string" || !event.data.startsWith('{"type":"answer"')) return;
+        const id = Number(/"id":(\d+)/.exec(event.data.slice(0, 60))?.[1]);
+        const path = asked.get(id);
+        if (path === undefined) return;
+        asked.delete(id);
+        sum.sockReadN++;
+        sum.sockReadKB += event.data.length / 1024;
+      });
+    }
+    if (typeof data === "string" && data.startsWith('{"type":"read"')) {
+      try { const frame = JSON.parse(data); asked.set(frame.id, frame.path); } catch { /* not a read */ }
+    }
+    return sendFrame.call(this, data);
+  };
+  let pending = [];
+  const settle = () => {
+    pending = pending.filter(([kind, path, tries]) => {
+      const size = sizes.get(path)?.shift();
+      if (size === undefined) { if (tries < 3) return true; sum.unsized++; return false; }
+      sum[`${kind}KB`] += size / 1024;
+      return false;
+    }).map(([kind, path, tries]) => [kind, path, tries + 1]);
+  };
+  const take = (samples) => {
+    for (const sample of samples) {
+      if (sample.m !== "GET") continue;
+      const kind = sample.bg === "ahead" ? "ahead" : sample.bg === "shown" ? "shown" : "own";
+      const path = String(sample.p ?? "");
+      sum[`${kind}N`]++;
+      if (path.startsWith("/api/accounts")) sum.accountsN++;
+      const room = kind === "ahead" ? /^\/api\/c\/([^/?]+)/.exec(path)?.[1] : undefined;
+      if (room) rooms.add(room);
+      pending.push([kind, path, 0]);
+    }
+    sum.aheadRooms = rooms.size;
+    settle();
+  };
+  const plain = window.fetch;
+  window.fetch = (input, init) => {
+    if (String(init?.method).toUpperCase() === "POST" && String(input).split("?")[0].endsWith("/api/timings") && typeof init.body === "string") {
+      try { take(JSON.parse(init.body).samples ?? []); } catch { /* not the page's batch */ }
+    }
+    return plain(input, init);
+  };
+  const counts = window.__wkCounts;
+  window.__wkCounts = () => {
+    settle();
+    return { ...(counts?.() ?? {}), ...Object.fromEntries(Object.entries(sum).map(([key, value]) => [key, Math.round(value)])) };
+  };
+}
+
+/**
+ * Counts what the page's own code asks the engine to make, since the load, so two marks give a rate (p466, the allocation arm). The
+ * shim sees native frames only; this names the JS side. Totals are exact and ride on every mark as `<kind>N` and `<kind>U`:
+ *   jsonParse, jsonStringify   calls and characters (the input of a parse, the result of a stringify)
+ *   responseText               Response.text() answers and their characters
+ *   socket                     socket frames and their characters
+ *   idbPut, idbGet             IndexedDB put and add values, and get and getAll results, weighed by walking them (string lengths, 8 a number)
+ *   clone                      structuredClone calls, weighed the same way
+ *   newMap, newSet             Maps and Sets made, and the entries they were made with
+ *   arrays                     arrays that map, filter, slice, concat, flat, flatMap, toSorted, toSpliced, with, Array.from, Object.keys,
+ *                              Object.values and Object.entries returned, and their rows
+ * `allocSites` is a JSON text of the eight busiest callers of each kind as [kind, calls, units, "what < caller < caller"]. A caller is
+ * read from a stack at every call for the JSON, IndexedDB and clone kinds, at every 8th Map or Set and every 32nd array (that call
+ * then counts for 8 or 32), so read a Map or array site as a share. The hook slows the page; its browser gives counts and no bytes.
+ */
+export function allocRate() {
+  let inside = false;
+  const totals = new Map();
+  const sites = new Map();
+  const turn = new Map();
+  const where = (what) => {
+    const out = [what];
+    for (const line of String(new Error().stack).split("\n")) {
+      if (!line.includes("/assets/")) continue;
+      out.push(line.trim().replace(/^at /, "").replace(/https?:\/\/[^/]+\/assets\//g, "").replace(/[()]/g, ""));
+      if (out.length === 4) break;
+    }
+    return out.join(" < ");
+  };
+  const count = (kind, units, every, what = "") => {
+    if (inside) return;
+    inside = true;
+    try {
+      const total = totals.get(kind) ?? totals.set(kind, [0, 0]).get(kind);
+      total[0]++;
+      total[1] += units;
+      const n = (turn.get(kind) ?? 0) + 1;
+      turn.set(kind, n % every);
+      if (n % every === 0) {
+        const key = `${kind}\t${where(what)}`;
+        const site = sites.get(key) ?? sites.set(key, [0, 0]).get(key);
+        site[0] += every;
+        site[1] += units * every;
+      }
+    } finally { inside = false; }
+  };
+  const weigh = (top) => {
+    let chars = 0;
+    let budget = 400_000;
+    const seen = new Set();
+    const walk = (value) => {
+      if (budget-- <= 0) return;
+      if (typeof value === "string") { chars += value.length + 2; return; }
+      if (typeof value === "number" || typeof value === "boolean") { chars += 8; return; }
+      if (value === null || typeof value !== "object" || seen.has(value)) return;
+      seen.add(value);
+      if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer || value instanceof Blob) { chars += value.byteLength ?? value.size ?? 0; return; }
+      if (Array.isArray(value)) { for (let at = 0; at < value.length; at++) walk(value[at]); return; }
+      for (const key in value) { chars += key.length + 3; walk(value[key]); }
+    };
+    const was = inside;
+    inside = true;
+    try { walk(top); } catch { /* a value that throws on read */ } finally { inside = was; }
+    return chars;
+  };
+  const parse = JSON.parse;
+  JSON.parse = function (text, reviver) {
+    if (typeof text === "string") count("jsonParse", text.length, 1);
+    return parse.call(this, text, reviver);
+  };
+  const stringify = JSON.stringify;
+  JSON.stringify = function (...args) {
+    const out = stringify.apply(this, args);
+    if (typeof out === "string") count("jsonStringify", out.length, 1);
+    return out;
+  };
+  const text = Response.prototype.text;
+  Response.prototype.text = function () {
+    return text.call(this).then((body) => { count("responseText", body.length, 1); return body; });
+  };
+  const Socket = window.WebSocket;
+  window.WebSocket = class extends Socket {
+    constructor(...args) {
+      super(...args);
+      this.addEventListener("message", (event) => {
+        if (typeof event.data === "string") count("socket", event.data.length, 1, /^\{"type":"(\w+)"/.exec(event.data.slice(0, 40))?.[1] ?? "other");
+      });
+    }
+  };
+  for (const name of ["put", "add"]) {
+    const native = IDBObjectStore.prototype[name];
+    IDBObjectStore.prototype[name] = function (value, ...rest) {
+      if (!inside) count("idbPut", weigh(value), 1, `store ${this.name}`);
+      return native.call(this, value, ...rest);
+    };
+  }
+  for (const name of ["get", "getAll"]) {
+    const native = IDBObjectStore.prototype[name];
+    IDBObjectStore.prototype[name] = function (...args) {
+      const request = native.apply(this, args);
+      const store = this.name;
+      if (!inside) request.addEventListener("success", () => count("idbGet", weigh(request.result), 1, `store ${store} ${name}`));
+      return request;
+    };
+  }
+  if (typeof window.structuredClone === "function") {
+    const clone = window.structuredClone;
+    window.structuredClone = function (value, ...rest) {
+      if (!inside) count("clone", weigh(value), 1);
+      return clone.call(this, value, ...rest);
+    };
+  }
+  const sizeOf = { Map: Object.getOwnPropertyDescriptor(Map.prototype, "size").get, Set: Object.getOwnPropertyDescriptor(Set.prototype, "size").get };
+  for (const name of ["Map", "Set"]) {
+    const Native = window[name];
+    window[name] = new Proxy(Native, {
+      construct(target, args, newTarget) {
+        const out = Reflect.construct(target, args, newTarget);
+        // The native size: a subclass's own `size` getter may read a private field that its constructor has not set yet.
+        if (!inside) count(`new${name}`, sizeOf[name].call(out), 8);
+        return out;
+      },
+    });
+  }
+  for (const name of ["map", "filter", "slice", "concat", "flat", "flatMap", "toSorted", "toSpliced", "with"]) {
+    const native = Array.prototype[name];
+    if (typeof native !== "function") continue;
+    Object.defineProperty(Array.prototype, name, {
+      configurable: true, writable: true, enumerable: false,
+      value: function (...args) {
+        const out = native.apply(this, args);
+        if (!inside) count("arrays", out.length, 32, name);
+        return out;
+      },
+    });
+  }
+  const from = Array.from;
+  Array.from = function (...args) {
+    const out = from.apply(this, args);
+    if (!inside && Array.isArray(out)) count("arrays", out.length, 32, "Array.from");
+    return out;
+  };
+  for (const name of ["keys", "values", "entries"]) {
+    const native = Object[name];
+    Object[name] = function (value) {
+      const out = native(value);
+      if (!inside) count("arrays", out.length, 32, `Object.${name}`);
+      return out;
+    };
+  }
+  const counts = window.__wkCounts;
+  window.__wkCounts = () => {
+    inside = true;
+    try {
+      const out = { ...(counts?.() ?? {}) };
+      for (const [kind, [n, units]] of totals) { out[`${kind}N`] = n; out[`${kind}U`] = units; }
+      const by = new Map();
+      for (const [key, [n, units]] of sites) {
+        const [kind, site] = key.split("\t");
+        (by.get(kind) ?? by.set(kind, []).get(kind)).push([kind, n, units, site.slice(0, 170)]);
+      }
+      out.allocSites = stringify([...by.values()].flatMap(list => list.sort((a, b) => b[2] - a[2] || b[1] - a[1]).slice(0, 8)));
+      return out;
+    } finally { inside = false; }
+  };
+}
