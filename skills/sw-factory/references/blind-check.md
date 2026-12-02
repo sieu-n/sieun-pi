@@ -11,9 +11,10 @@ A new param on an agent tool gets the same check: its tool and param text say wh
 
 1. Write the ideal replies first, as before and after pairs from real posts, before you change any prompt.
 2. Change the code defaults and tool text, test them, push to sieun-pi main, and release apps/chat and pi-host on every box.
-   Only agent factory's work thread runs `scripts/install-pi-host-box.mjs`, because it warns the jobs that run a blind, walk or sweep unit and those that asked, sends no notice to a quiet thread (a cold request to a quiet work thread costs $2.21 at the median), restarts pi-host-relay and checks the release live, and on 11-23 a job's own install of bf752a7a restarted pi-host with no warning, voided a blind run and left the relay on the old release.
-   Any other thread sends agent factory the pushed pi-host or pi-rlm sha with one line on what it changes and what could break.
+   Only agent factory's work thread runs `scripts/install-pi-host-box.mjs`, because it restarts pi-host-relay and checks the release live, and on 11-23 a job's own install of bf752a7a restarted pi-host, voided a blind run and left the relay on the old release.
+   Any other thread sends agent factory the pushed pi-host or pi-rlm sha with a line on what it changes and could break.
    A push of `config/AGENTS.md`, or a saved edit of it or of `config/settings.shared.json` in the metal shared checkout, is in every new session's prompt within a minute, so tell the owners of running blind runs the minute it lands, and they mark or rerun the runs that straddle it.
+   A blind driver records the pi-host and chat app releases at each run's start and end, reads the hand-overs in its window (`journalctl --user -u sieun-pi-apps-chat.service | grep 'took the port'`, and `SIGTERM: disposing` and `listening` in `~/.prime/agent/pi-host/host.log`), and reruns a run that crossed one without waiting to be told, since a releasing job cannot message another job.
 3. Run `node apps/chat/scripts/blind-replies.mjs --out ~/work/<job>/blind-runs.jsonl` against live :5184, and `node apps/chat/scripts/blind-reactions.mjs --out ~/work/<job>/reaction-runs.jsonl` for reactions and threads.
    For lists, run `blind-replies.mjs --set lists --cwd /home/sieun/src/sieun-pi`, which asks for a multi-result check and a one-line answer.
    For a list of options (rule 11), run `blind-replies.mjs --set options`, which asks what other apps do for a feature.
