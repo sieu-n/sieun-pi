@@ -5,7 +5,7 @@
  */
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { asks, asksTable, commPostRefusal, CRAMMED_MARK, crammedLine, crammedResent, hasTable, relayEdit, RELAY_EDIT_MARK, tableResent, TABLE_MARK, turnAsked, turnAskedTable, turnStartedAt } from "../../src/durable/comm-guard.ts";
+import { asks, asksTable, commPostRefusal, CRAMMED_MARK, crammedLine, crammedResent, hasTable, relayEdit, RELAY_EDIT_MARK, sourceCode, SOURCE_MARK, tableResent, TABLE_MARK, turnAsked, turnAskedTable, turnStartedAt } from "../../src/durable/comm-guard.ts";
 import { relayWords } from "../../src/durable/relay-line.ts";
 
 /** Agent posts from the room logs that relay the agent's own work, with the kind each one reads as. */
@@ -188,4 +188,24 @@ test("a post that crams several results on one line is held once, and the very s
   assert.equal(crammedResent([{ role: "user", content: "cost?" }, call("a", P13), held("a")], `${P13} edited`), false, "a changed text is checked again");
   assert.equal(crammedResent([call("a", P13), held("a"), { role: "user", content: "and now?" }, call("b", P13)], P13), false, "a new turn holds it again");
   assert.equal(tableResent([{ role: "user", content: "cost?" }, call("a", P13), held("a"), call("b", P13)], P13), false, "a crammed hold is no table hold");
+});
+
+
+/** API portal's p303 of 12-02, under which the owner wrote "Never ever point to source code here im cto" (#1128-api-portal-v2-dev p305, c280). */
+const P303 = "yep, hard-coded, one list in `convex/onboarding/catalog.ts`. the portal's key step looks like this:\n```ts\n'data-key': { app: 'portal', per: 'org', page: '/dashboard/keys' },\n```\nwhen you make a key, it saves this row:\n```json\n{ \"kind\": \"todo\", \"id\": \"data-key\" }\n```";
+/** p291, which named three files in place of an example (his p298, "이럴때 실제 예시를 보여주라니까???? Slop slop slop"). */
+const P291 = "Yes, each app hard-codes its own list in code, and each works out \"done\" its own way.\n- The portal's 4 steps are a list in `apps/api-portal/src/lib/get-started/steps.ts`.";
+/** p306, the shape he asked for: the real example in plain words. */
+const P306 = "got it, no code. yep, it's one hard-coded list of todos and tours that both apps share.\n- the portal's \"First steps\" tour is make an API key, first call and add funds.\n- when someone makes a key, one row saves: the \"make an API key\" todo, portal, that org, done at 18:26.";
+
+test("a post that points at source code is held once, and a real example in plain words, a mermaid diagram or a wiki link goes out (owner, #1128-api-portal-v2-dev p298 and p305, c280)", () => {
+  assert.equal(sourceCode(P303), "a ```ts block");
+  assert.equal(sourceCode(P291), "apps/api-portal/src/lib/get-started/steps.ts");
+  assert.equal(sourceCode(P306), undefined);
+  assert.equal(sourceCode("I'd keep one table.\n```mermaid\nflowchart TD\n  A --> B\n```\nThe page is [the design](wiki:agents/x/jobs/design.html)."), undefined);
+  const owner = { owner: true, handed: false, asked: true };
+  const refusal = commPostRefusal(P303, owner) ?? "";
+  assert.ok(refusal.startsWith(SOURCE_MARK + ": a ```ts block. Say what the code does in plain words"), refusal);
+  assert.equal(commPostRefusal(P303, { ...owner, sourceResent: true }), undefined, "the very same text again goes out (c98)");
+  assert.equal(commPostRefusal(P306, owner), undefined);
 });

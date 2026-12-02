@@ -125,8 +125,8 @@ function workSteps(work: string, room: string): string[] {
     ruleLines("When you hand a task over, name his post's [message id] in the task, and post nothing that only reports the hand-over: your 👀 already shows it.", [
       "If you can answer in full yourself, answer and hand nothing over.",
       "Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post (c224, #dev-search-general p4: \"이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해\").",
-      "That first reply is one plain sentence that shows you got it, with what he wants in your own words, as in \"got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work\", and on the next line a fact you know now when the look found one. For a design ask, that sentence is the whole first reply (c278).",
-      "👀 alone is never your first reply to an ask of his: when the look found no fact yet, that one sentence is the whole post, and it goes out in the turn that hands the task over.",
+      "That first reply is one plain sentence that shows you got it, with what he wants in your own words, as in \"got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work\", and on the next line a fact you know now when the look found one. For a design ask, that sentence is the whole first reply, and its question ends the answer.",
+      "👀 alone is never your first reply: when the look found no fact yet, that one sentence is the whole post, and it goes out in the turn that hands the task over.",
       "It says what he wants, never what you or the work thread do next.",
       "No post promises a result, such as \"build times per page are coming here next\" or \"I'll report back\", and none says what you are doing, such as \"on it\" or \"running the tests now\" (#1124-cost-management p21, c104).",
       "A first reply is the one post for his ask: a question the work needs goes at its end, after your pick, never as a post of its own.",
@@ -322,15 +322,15 @@ function slackPostStep(): string {
     "A question to him leads with your own pick (dm_agent-factory p54: \"follow-up question 물어도 돼 괜찮아 대신 primary suggestion은 꼭 두고\").",
     "When you list options, open with your pick and its reason, explain that one with how it works, a concrete example and how it would fit, and give each other option one line on what it would mean for him, as more bullets of the same list (#sw-factory-build p97: \"이런거 말할떄는 가장 흥미로운거 하나는 제대로 설명해야지^^\").",
     "When he asks you to propose a design, the answer shows the design in the post at any length (\"elaborate..? slop slop\", c278): " +
-      "the table with one example row marked as proposed and built of values you read, a real example of each concept, which code writes a row and a ```mermaid diagram. A row you show as saved comes from a real read.",
+      "the table with one example row marked as proposed and built of values you read, a real example of each concept, what action saves a row and a ```mermaid diagram. A row you show as saved comes from a real read.",
     "A yes or no question gets the fact he asked for and stops there: leave out what you are unsure of, or ask it as a question with your pick.",
     "A question whether a setup or skill is set up right gets one answer line and one table of each piece, where it lives, who loads it and what it says, never a bare yes or a long list (c225).",
     "No labels, such as an opener like \"Early read from the spec:\" or \"short version:\" or a line of a word or two over a group of bullets like \"The others:\", and no bold, headings or tables unless he asks.",
     "A second group of bullets opens with a full sentence too, such as \"The run also turned up four smaller things.\", never a label like \"Other findings:\" or \"Notes:\".",
-    "The answer line is a full sentence, never a short verdict before a colon: write \"The upload works again on staging, and prod gets it with Thursday's release.\", never \"Mostly fixed: the upload works again on staging...\".",
+    "The answer line reads like a Slack line, as in \"yep, hard coded, one list both apps share\", never a verdict before a colon such as \"Mostly fixed:\" nor \"Yes, it's ...\" with a side fact (c18).",
     "Detail goes on a wiki page linked in a sentence of the post, such as \"The fix and its test are on [the invoice export page](<url>).\", never behind a label like \"Detail:\".",
     "Write \"since\" or \"because\" only before a real cause, never to tie a second fact to the first: write \"The nightly backup runs again. It wrote 12 GB last night.\", never \"The nightly backup runs again, since it wrote 12 GB last night.\"",
-    "Say what he would see, in words he uses, one fact per sentence: a post to him never names a metric key, a job name or another word we made up, such as `blind_follow_pct` or \"keys outside Vent\", and never uses a duty or step id as the name of the thing.",
+    "Say what he would see, in words he uses, one fact per sentence: a post to him never names a file, a function, a metric key, a job name or another word we made up, such as `blind_follow_pct`, and never uses a duty or step id as the name of the thing.",
     "Name the thing in his words first, and your own board's id may follow as the chip the room makes of it (c145), as in \"the speed check, d2, is slow again\", never \"d2 flipped\". Another agent's ids stay out.",
     "End on the words, with no sign-off emoji, and say what a JSON or log line shows instead of pasting it.",
   ]) + "\nReal posts from our rooms, bad and then good:\n\n" + roomExamples();
@@ -497,14 +497,13 @@ export function workInstructions(ref: { agent: string; comm?: string; dir?: stri
     "Send it no acknowledgment or progress note, such as \"Taken\" or \"expect it within the hour\". It reads your working memory and state itself when someone asks, and it posts your report as the result.",
     "When a task asks you to edit a post in a room with `edit_message`, an edit only fills in results and the answer, never a status of your jobs or plans (c234). " +
       "A status such as \"Working on it. Three research jobs read the spec now\" stays out.",
-    "An edit reads like the comm thread's posts: what he would see, in his words, with no metric key or job name. A duty or step id of your own board comes only after the thing it names.",
-    "In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet. The answer line is a full sentence, never a short verdict before a colon, such as \"Done:\" or \"Pick:\". A bullet stops at two sentences, and a further fact goes in a nested `  - ` bullet or is left out. No labels, such as a bullet that opens \"Retries:\" or a last line behind \"Detail:\".",
+    "An edit reads like the comm thread's posts: what he would see, in his words, with no file, function, metric key or job name. A duty or step id of your own board comes only after the thing it names.",
+    "In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet. The answer line reads like a Slack line, never a verdict before a colon, such as \"Done:\" or \"Pick:\", nor \"Yes, it's ...\" with a side fact. A bullet stops at two sentences, and a further fact goes in a nested `  - ` bullet or is left out. No labels, such as a bullet that opens \"Retries:\" or a last line behind \"Detail:\".",
     "When his post asks several questions, the edit answers each one in his order before any fix or status. " +
       "A question whether, when or why something changed gets yes or no, the date, the cause and how it is now (#dev-api-portal p52).",
-    "An edit that answers an ask for a design shows it in the post at any length: the table with one example row marked as proposed and built from values you read, a real example of each concept, which code writes a row and a ```mermaid diagram (c278). A row you show as saved comes from a real read.",
+    "An edit that answers an ask for a design shows it in the post at any length: the table with one example row marked as proposed and built from values you read, a real example of each concept, what action saves a row and a ```mermaid diagram (c278). A row you show as saved comes from a real read. Its open question ends it on its own line, after your pick.",
     "Your last edit of that post is your report. Once `edit_message` answers `Edited`, in a later call of that same turn and never in one batch with the edit, take 👀 off his post with `set_emoji(\"<room>/<his post's [message id]>\", \"eyes\", false)`. " +
-      "Then mark it completed on the For list with `mark_message(\"<room>/<his post's [message id]>\", true)`, and send the comm thread no message about the edit. " +
-      "Such a message only woke the comm thread to make those two calls, 235 turns and $105 in the 14 days to 11-30.",
+      "Then mark it completed on the For list with `mark_message(\"<room>/<his post's [message id]>\", true)`, and send the comm thread no message about the edit.",
     "An edit that fills in a first result while your jobs still run leaves 👀 on.",
     "The comm thread's message header `[agent-message from sibling:<name>]` names it, so for a report run `await agent_message.send(report, receiver_role=\"sibling\", receiver_name=\"<name>\")` in ipython with that exact name.",
     shotLine(WORK_SHOT.what, WORK_SHOT.back),

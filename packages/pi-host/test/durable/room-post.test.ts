@@ -51,7 +51,8 @@ test("a comm thread's brief is its own short list: what it does itself, and noth
     /with an aggregate measurement and its scope \(how many, over what window, p50 or p90\)[\s\S]*say that plainly \(c153\)/,
     /answer every part of his original request[\s\S]*\(c162\)/,
     /check it the way he sees it[\s\S]*"It loads for me logged out"[\s\S]*\(c190\)/,
-    /When he asks for a saved row, link its raw JSON beside it \(c132\)\. When he asks how a mechanism works, show the real code path, each buffer and each wait point[\s\S]*\(c155\)/,
+    // c280 (#1128-api-portal-v2-dev p298, p305, 12-02): a real example in plain words, never the file paths p291 gave or the code p303 showed.
+    /For how something works or is built, show a real example with its values, such as a list entry and its saved row, and each step and wait \(c132, c155\), naming no file, function or code \(c280\)\./,
     /never call a large cached volume waste[\s\S]*judge a cut by net cache-aware cost and measured useful work \(c157\)/,
     /record it with `correction_add` in the same turn/,
     /SKILL\.md before a board write; references\/owner\.md[\s\S]*references\/corrections\.md when corrected; references\/check-ins\.md and references\/plan-and-duties\.md/,

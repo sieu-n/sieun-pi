@@ -240,7 +240,7 @@ test("a room post answers first, breaks into lines and keeps the agent's process
     assert.doesNotMatch(text, /A first reply gives the answer/);
     assert.match(text, /A checklist lists only results he cares about, each with its result, and you fill them in by editing that post with `edit_message`\./);
     assert.match(text, /\n- A question to him leads with your own pick \(dm_agent-factory p54: "follow-up question 물어도 돼 괜찮아 대신 primary suggestion은 꼭 두고"\)\.\n/);
-    assert.match(text, /\n- Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post \(c224, #dev-search-general p4: "이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해"\)\.\n- That first reply is one plain sentence that shows you got it, with what he wants in your own words, as in "got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work", and on the next line a fact you know now when the look found one\. For a design ask, that sentence is the whole first reply \(c278\)\.\n/);
+    assert.match(text, /\n- Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post \(c224, #dev-search-general p4: "이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해"\)\.\n- That first reply is one plain sentence that shows you got it, with what he wants in your own words, as in "got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work", and on the next line a fact you know now when the look found one\. For a design ask, that sentence is the whole first reply, and its question ends the answer\.\n/);
     assert.match(text, /\n- In the task, tell the work thread that its last edit of your post, `edit_message\("reply:[a-z0-9_]+\/<his post's \[message id\]>", <the whole post>\)`, carries the answer and that it posts nothing new, or, if your first reply did not go out, that its report to you leads with the answer\.\n/);
     // The work role text holds what an edit may carry and when a page writer starts, so the hand-over no longer repeats them in every task.
     assert.doesNotMatch(text, /never a status of its jobs or plans|starts only after those jobs report/);
@@ -260,7 +260,9 @@ test("a room post answers first, breaks into lines and keeps the agent's process
     assert.match(text, /In a reply of more than one line, the first line holds the answer alone, and the first fact behind it goes on the next line: "The invoice export works again\." and then "It broke when the date column moved\." on its own line/);
     // A natural blind run on 11-25 ended its post with "Detail and flow: https://...", a label in front of the link.
     assert.match(text, /Detail goes on a wiki page linked in a sentence of the post, such as "The fix and its test are on \[the invoice export page\]\(<url>\)\.", never behind a label like "Detail:"\./);
-    assert.match(text, /The answer line is a full sentence, never a short verdict before a colon: write "The upload works again on staging, and prod gets it with Thursday's release\.", never "Mostly fixed: /);
+    // His p302 on 12-02, under API portal's "Yes, it's a hard-coded list in code, and my p291 was out of date, because ...": "Yes blah blah
+    // 이런거 집어치우고 Slack message 처럼 보내라니까? 다시" (c18).
+    assert.match(text, /The answer line reads like a Slack line, as in "yep, hard coded, one list both apps share", never a verdict before a colon such as "Mostly fixed:" nor "Yes, it's \.\.\." with a side fact \(c18\)\./);
     assert.match(text, /Keep ✅ and 👀 out of your post text too\./);
     assert.doesNotMatch(text, /your first post is the plan|tick each item|item per step|list what still needs proof|in the first few words|topic bullets|\b80 words|\b120 words/);
   }
@@ -271,11 +273,11 @@ test("a room post answers first, breaks into lines and keeps the agent's process
   // In the blind set of 12-01 the work thread wrote 3 of 5 edited answers to a four-part ask as label bullets with no answer line,
   // and two more edits opened "Done:" and "Pick:". The comm text held these rules and the work text did not.
   const work = workInstructions({ agent: "ag_vent", comm: "c1" });
-  assert.match(work, /In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet\. The answer line is a full sentence, never a short verdict before a colon, such as "Done:" or "Pick:"\. A bullet stops at two sentences, and a further fact goes in a nested `  - ` bullet or is left out\. No labels, such as a bullet that opens "Retries:" or a last line behind "Detail:"\.\n/);
+  assert.match(work, /In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet\. The answer line reads like a Slack line, never a verdict before a colon, such as "Done:" or "Pick:", nor "Yes, it's \.\.\." with a side fact\. A bullet stops at two sentences, and a further fact goes in a nested `  - ` bullet or is left out\. No labels, such as a bullet that opens "Retries:" or a last line behind "Detail:"\.\n/);
   // The check of 12-01 on release-6bee71b: 2 of 3 edits still held a bullet of three or more sentences, and the work text did not say
   // where the third fact goes.
   // The work thread reads each of these rules in the words the comm thread reads.
-  for (const words of ["ut the answer on its own line and each further point on its own line or `- ` bullet", "The answer line is a full sentence, never a short verdict before a colon", "A bullet stops at two sentences", "goes in a nested `  - ` bullet or is left out", "No labels, such as "]) {
+  for (const words of ["ut the answer on its own line and each further point on its own line or `- ` bullet", "The answer line reads like a Slack line", "never a verdict before a colon", "A bullet stops at two sentences", "goes in a nested `  - ` bullet or is left out", "No labels, such as "]) {
     assert.ok(work.includes(words), words);
     assert.ok(commInstructions({ agent: "ag_vent", room: "ch_1a2b3c4d", work: "w1" }).includes(words), words);
   }
@@ -288,7 +290,7 @@ test("after its last edit the work thread takes 👀 off and marks the For item 
   // The two calls come in a later request than the edit. In the 12-01 blind set the reply lint refused the first `edit_message` in 6 of 6
   // runs, and one low run sent the edit, `set_emoji` and `mark_message` in one request: 👀 was off and the item marked 6.3 s before the
   // answer was in (~/work/p467-prompt-slop/edit-report/blind/blind-results.md).
-  assert.match(work, /Your last edit of that post is your report\. Once `edit_message` answers `Edited`, in a later call of that same turn and never in one batch with the edit, take 👀 off his post with `set_emoji\("<room>\/<his post's \[message id\]>", "eyes", false\)`\. Then mark it completed on the For list with `mark_message\("<room>\/<his post's \[message id\]>", true\)`, and send the comm thread no message about the edit\. /);
+  assert.match(work, /Your last edit of that post is your report\. Once `edit_message` answers `Edited`, in a later call of that same turn and never in one batch with the edit, take 👀 off his post with `set_emoji\("<room>\/<his post's \[message id\]>", "eyes", false\)`\. Then mark it completed on the For list with `mark_message\("<room>\/<his post's \[message id\]>", true\)`, and send the comm thread no message about the edit\.\n/);
   assert.match(work, /\nAn edit that fills in a first result while your jobs still run leaves 👀 on\.\n/);
   assert.match(work, /When a task fails or gets blocked, or finishes with a result the comm thread must post or act on, report to the comm thread that handed it to you\. Lead the report with the answer\.\n/);
   // pi-host's notice follows the same rule (`comm.ts` workNotice, and comm.test.ts "an edit the work thread got through ...").
@@ -391,7 +393,7 @@ test("no post promises a result: a first reply says what the agent understood an
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
     // From 11-25 to 11-28 this line said to post nothing when the look found no fact, and 9 comm turns in 3 days then posted nothing (c224).
-    assert.match(text, /👀 alone is never your first reply to an ask of his: when the look found no fact yet, that one sentence is the whole post, and it goes out in the turn that hands the task over\.\n- It says what he wants, never what you or the work thread do next\.\n/);
+    assert.match(text, /👀 alone is never your first reply: when the look found no fact yet, that one sentence is the whole post, and it goes out in the turn that hands the task over\.\n- It says what he wants, never what you or the work thread do next\.\n/);
     assert.doesNotMatch(text, /post nothing: your 👀 shows the work|\(no post: 👀|post nothing about it yet/);
     assert.match(text, /\n- No post promises a result, such as "build times per page are coming here next" or "I'll report back", and none says what you are doing, such as "on it" or "running the tests now" \(#1124-cost-management p21, c104\)\.\n/);
     assert.match(text, /If your first reply did not go out, post the answer from the report as your one post, with `reply_to` set to his post\.\n- Then take 👀 off\.\n/);
@@ -426,11 +428,11 @@ test("no post promises a result: a first reply says what the agent understood an
 test("a post to him says what he would see, names no metric key or job name, and lets its own board's id follow the thing as a chip (owner, dm_fable-auditor p15 and p16, 11-24; c145)", () => {
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
-    assert.match(text, /Say what he would see, in words he uses, one fact per sentence: a post to him never names a metric key, a job name or another word we made up[\s\S]*never uses a duty or step id as the name of the thing/);
+    assert.match(text, /Say what he would see, in words he uses, one fact per sentence: a post to him never names a file, a function, a metric key, a job name or another word we made up[\s\S]*never uses a duty or step id as the name of the thing/);
     assert.match(text, /your own board's id may follow as the chip the room makes of it \(c145\)[\s\S]*Another agent's ids stay out/);
     assert.equal(text, commInstructions({ agent: "ag_vent", room, work: "w1" }), "the role text is the same on every build, so the cached prefix holds (c41)");
   }
-  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /An edit reads like the comm thread's posts: what he would see, in his words, with no metric key or job name\. A duty or step id of your own board comes only after the thing it names\./);
+  assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /An edit reads like the comm thread's posts: what he would see, in his words, with no file, function, metric key or job name\. A duty or step id of your own board comes only after the thing it names\./);
   assert.match(skillRefs(), /^A duty or sweep result, bad \(dm_fable-auditor p14\)/m, "the sweep post he called slop is a bad example in the skill's references");
 });
 
@@ -502,19 +504,23 @@ test("an answer to an older post is named by tell_owner's own reply_to text, and
   }
 });
 
-test("a design he asks for shows in the post: a proposed row of values that were read, a real example of each concept, which code writes a row and a diagram (owner, #1128-api-portal-v2-dev p286, c278)", () => {
+test("a design he asks for shows in the post: a proposed row of values that were read, a real example of each concept, what action saves a row and a diagram (owner, #1128-api-portal-v2-dev p286, c278)", () => {
   // On 12-02 fable auditor's p285 answered his p283 in 30 s with four claims, such as "fits what exists, with one name clash", and the first
   // version of its next post, p287, showed a saved row whose every value it had made up.
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
-    assert.ok(text.includes("\n- When he asks you to propose a design, the answer shows the design in the post at any length (\"elaborate..? slop slop\", c278): the table with one example row marked as proposed and built of values you read, a real example of each concept, which code writes a row and a ```mermaid diagram. A row you show as saved comes from a real read.\n"), "the design line, whole and on its own line");
+    assert.ok(text.includes("\n- When he asks you to propose a design, the answer shows the design in the post at any length (\"elaborate..? slop slop\", c278): the table with one example row marked as proposed and built of values you read, a real example of each concept, what action saves a row and a ```mermaid diagram. A row you show as saved comes from a real read.\n"), "the design line, whole and on its own line");
     assert.ok(text.includes("This replaces c104's line that an explanation goes on a wiki page. A diagram or explanation he asks for goes in the post, and so does a design, with its longer form on a page (c83)."));
     assert.doesNotMatch(text, /only a design or plan he must decide on goes on a page/);
     // In p530's blind after arm all 3 first replies still added a fact and a pick, as the hand-over line asked, so that line says it too.
-    assert.ok(text.includes("a fact you know now when the look found one. For a design ask, that sentence is the whole first reply (c278)."));
+    assert.ok(text.includes("a fact you know now when the look found one. For a design ask, that sentence is the whole first reply, and its question ends the answer."));
   }
-  assert.ok(workInstructions({ agent: "ag_vent", comm: "c1" }).includes("\nAn edit that answers an ask for a design shows it in the post at any length: the table with one example row marked as proposed and built from values you read, a real example of each concept, which code writes a row and a ```mermaid diagram (c278). A row you show as saved comes from a real read.\n"));
+  assert.ok(workInstructions({ agent: "ag_vent", comm: "c1" }).includes("\nAn edit that answers an ask for a design shows it in the post at any length: the table with one example row marked as proposed and built from values you read, a real example of each concept, what action saves a row and a ```mermaid diagram (c278). A row you show as saved comes from a real read. Its open question ends it on its own line, after your pick.\n"));
   assert.ok(skillRefs().includes("A design proposal, bad (#1128-api-portal-v2-dev p285"), "the sw-factory skill's references show p285 and p287");
+  // c280: how something is built shows a real example in plain words; p291 named files, p306 showed the tour and the saved row.
+  const built = skillPair(skillRefs(), "How something is built");
+  assert.match(built.bad, /apps\/api-portal\/src\/lib\/get-started\/steps\.ts/);
+  assert.doesNotMatch(built.good, /`|\/[\w-]+\.\w+/);
 });
 
 

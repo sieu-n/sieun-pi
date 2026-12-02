@@ -53,3 +53,10 @@ test("an edit that runs long and holds a table gets one note with both, and one 
   assert.equal(note.match(/Sending the very same text again/g)?.length, 1);
   assert.equal(editHold(both, held), undefined, "the resend edits the post");
 });
+
+test("an edit that points at source code is held once with a note that asks for a real example in plain words (c280, #1128-api-portal-v2-dev p305)", () => {
+  const held = new Set<string>();
+  const edit = "yep, hard-coded, one list.\n```ts\n'data-key': { app: 'portal', per: 'org' },\n```";
+  assert.match(editHold(edit, held) ?? "", /^Not edited, it points at source code, a ```ts block\. Say what the code does in plain words with one real example and its real values/);
+  assert.equal(editHold(edit, held), undefined, "the resend edits the post");
+});

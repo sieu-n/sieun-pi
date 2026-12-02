@@ -42,6 +42,8 @@ export interface CommPostTurn {
   tableResent?: boolean;
   /** Whether this very text was held for a crammed line already in this turn, so sending it again sends it (`crammedResent`). */
   crammedResent?: boolean;
+  /** Whether this very text was held for its source code already in this turn, so sending it again sends it (`sourceResent`). */
+  sourceResent?: boolean;
 }
 
 /**
@@ -92,6 +94,12 @@ export function commPostRefusal(text: string, turn: CommPostTurn): string | unde
       "or in one line over short `- ` bullets when it holds several points, and put the detail on a wiki page with `wiki.write` in ipython, linked in the same post as `full list → [name](wiki:<path>)`. " +
       "If he must see this table as it is, send the very same text again and it goes out (c98).";
   }
+  const source = sourceCode(text);
+  if (source && !turn.sourceResent) {
+    return `${SOURCE_MARK}: ${source}. Say what the code does in plain words with one real example and its real values, such as a list entry and ` +
+      "the row it saved, and keep files, functions and code for a wiki page you link (c280). If the post is for another agent, or he asked for " +
+      "this code, send the very same text again and it goes out (c98).";
+  }
   const crammed = crammedLine(text);
   if (crammed && !turn.crammedResent) {
     return `${CRAMMED_MARK}: "${crammed.length > 120 ? `${crammed.slice(0, 117)}...` : crammed}" holds several results in a row, and a room reads like Slack. ` +
@@ -106,6 +114,25 @@ export function commPostRefusal(text: string, turn: CommPostTurn): string | unde
 export const TABLE_MARK = "Not sent, it holds a table nobody asked for";
 /** How a post held for a crammed line opens. */
 export const CRAMMED_MARK = "Not sent, one line crams several results";
+/** How a post held for showing source code opens. */
+export const SOURCE_MARK = "Not sent, it points at source code";
+
+/** A file path with a code file's extension, such as `apps/api-portal/src/lib/get-started/steps.ts` or `convex/apiPortal/keys.ts:42`. */
+const FILE_PATH = /(?:~|\.{1,2})?\/?\b[\w.-]+(?:\/[\w.-]+)+\.(?:ts|tsx|js|mjs|cjs|svelte|py|go|rs|sql|sh|css|json|ya?ml|toml)\b(?::\d+)?/;
+
+/**
+ * The first piece of source a post shows to the owner, or undefined: a fenced block other than a ```mermaid diagram, or a code file's path
+ * outside a link. On 12-02 API portal answered his "in our current code how is things like this being implemented? is it hard coded?"
+ * (#1128-api-portal-v2-dev p290) with three file paths (p291), and he wrote "이럴때 실제 예시를 보여주라니까???? Slop slop slop" (p298). Its
+ * p303 then showed `convex/onboarding/catalog.ts`, a ts block and a json row, and he wrote "Never ever point to source code here im cto"
+ * (p305, c280). Its p306, the tour's three todos and the saved row's values in plain words, is the shape he asked for.
+ */
+export function sourceCode(text: string): string | undefined {
+  const prose = text.replace(/```mermaid\n[\s\S]*?```/g, "");
+  const fence = /^[ \t]*```(\w*)/m.exec(prose);
+  if (fence) return fence[1] ? `a \`\`\`${fence[1]} block` : "a code block";
+  return FILE_PATH.exec(prose.replace(/\]\([^)]*\)/g, "]").replace(/\b(?:https?|wiki|job|thread):\S+/g, " "))?.[0];
+}
 
 /** A list item, a quote, a table row or a heading, which `crammedLine` leaves alone. */
 const NOT_PROSE = /^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+|>|\||#)/;
@@ -189,6 +216,9 @@ export const tableResent = (messages: readonly TurnCall[], text: string): boolea
 
 /** Whether a speaking call with this very text was held for a crammed line earlier in the turn. */
 export const crammedResent = (messages: readonly TurnCall[], text: string): boolean => heldResent(messages, text, CRAMMED_MARK);
+
+/** Whether a speaking call with this very text was held for its source code earlier in the turn. */
+export const sourceResent = (messages: readonly TurnCall[], text: string): boolean => heldResent(messages, text, SOURCE_MARK);
 
 /** Whether a speaking call with this very text was held with this mark earlier in the turn; a blocked call's result wraps the mark in a harness line. */
 function heldResent(messages: readonly TurnCall[], text: string, mark: string): boolean {

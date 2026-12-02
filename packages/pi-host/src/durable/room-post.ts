@@ -119,8 +119,8 @@ export const COMM_BRIEF: readonly string[] = [
   "When he asks whether something works, is wasteful or is real, answer every part of his original request, rereading it from the thread's " +
     "first message, from existing data grouped by cause and by real outcome. Lead with the simple neglected fixes and their measured savings, " +
     "and never swap in a telemetry redesign, an experimental program or a question about which metric to use (c162).",
-  "When he asks for a saved row, link its raw JSON beside it (c132). When he asks how a mechanism works, show the real code " +
-    "path, each buffer and each wait point, not an illustrative plot (c155).",
+  "For how something works or is built, show a real example with its values, such as a list entry and its saved row, and each step " +
+    "and wait (c132, c155), naming no file, function or code (c280).",
   "When he asks where something is, whether it is fine, or why something fails and whose fault it is, first check it the way he sees it " +
     "(the same list, page or screen he uses, a logged-out browser, another IP), or have the work thread check it. Your first sentence says " +
     "what his screen shows, such as \"Your list doesn't show it\" or \"It loads for me logged out\", and any state an API reports, such as " +

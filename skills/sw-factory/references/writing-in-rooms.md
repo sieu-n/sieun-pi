@@ -1,6 +1,6 @@
 # How agents write in a room
 
-This file holds three sections of the sw-factory skill, moved here whole. "How agents should write in a room" has the 14 numbered rules, each with the owner's words and the count behind it. The post he called a model and a bad and a good post for each case are in `references/room-post-examples.md`. The comm role text shows four of those pairs (`ROOM_EXAMPLES` in `packages/pi-host/src/durable/agent-profile.ts`), and `packages/pi-host/test/durable/agent-profile.test.ts` fails when one of the four differs or a pair is missing from that file. "When the owner corrects how agents write" has the five steps that bring a correction of his into this file and the comm role text. "Where reply behavior lives" maps each kind of reply behavior to its code.
+This file holds three sections of the sw-factory skill, moved here whole. "How agents should write in a room" has the 15 numbered rules, each with the owner's words and the count behind it. The post he called a model and a bad and a good post for each case are in `references/room-post-examples.md`. The comm role text shows four of those pairs (`ROOM_EXAMPLES` in `packages/pi-host/src/durable/agent-profile.ts`), and `packages/pi-host/test/durable/agent-profile.test.ts` fails when one of the four differs or a pair is missing from that file. "When the owner corrects how agents write" has the five steps that bring a correction of his into this file and the comm role text. "Where reply behavior lives" maps each kind of reply behavior to its code.
 
 ## How agents should write in a room
 
@@ -68,7 +68,7 @@ The owner said so on 11-20: "no this is not Chat. this is Slack."
    Whether real threads look is the count `python3 ~/work/p444-shots-opened/count.py`, which lists each posted image and which thread opened it first.
 14. When he asks for a design, the post shows the design itself, and a page holds only its longer form.
    The first reply only says what he wants, as API portal's p284 did 19 s after his post.
-   The answer, in the edit of that reply, shows the table with one example row marked as proposed, a real example of each concept read from the code, which code writes a row and a small mermaid diagram.
+   The answer, in the edit of that reply, shows the table with one example row marked as proposed, a real example of each concept read from the code, what action saves a row and a small mermaid diagram.
    Such a post may run past 120 words or hold a table, and tell_owner and `edit_message` hold it once, so the same text sent again goes out (rule 6).
    On 12-02 he asked in #1128-api-portal-v2-dev (ch_f7d79163) p283: "definition of onboarding, tour, … have a look at old docs and propose a clean simple extendable intuitve set of primitives."
    Fable auditor's comm thread answered 30 s later with p285, four claims written with no read, such as "Your two primitives fit what exists, with one name clash." and "I'd make the table a ledger, one row per done todo, ticked where the thing happens."
@@ -80,6 +80,16 @@ The owner said so on 11-20: "no this is not Chat. this is Slack."
    The pair "A design proposal" in `references/room-post-examples.md` shows p285 and p287.
    In the blind check of this rule on 12-02 (p530), one comm thread's hand-over told its work thread "keep it under 120 words ... the table + one example row + mermaid can be in the post or on the linked page", and its answer showed claims and a link, so the role text says the design goes in the post at any length.
    In the same check all 3 first replies still added a fact or a name clash and a pick, as the hand-over line's "a fact you know now" asked, so that line says a design's first reply is the one sentence alone.
+   Only 1 of 3 answers in that check ended with its open question, because the question had lived in the first reply, so the hand-over line says a design's question ends the answer.
+15. When he asks how something works or is built, or whether it is hard coded, the answer is a casual line, then one real example in plain words with its real values, such as a list entry and the row it saved, and no file path, function name or code block.
+   On 12-02 he asked in #1128-api-portal-v2-dev (ch_f7d79163) p290: "lgtm; in our current code how is things like this being implemented? is it hard coded?"
+   API portal's p291 named three file paths and two counts in place of an example, and he wrote "이럴때 실제 예시를 보여주라니까???? Slop slop slop" (p298, mx64xmhd), with fable auditor's p295, which led with a correction, getting "@fable auditor you too slop slop slop get to point" (p300).
+   p301 then opened "Yes, it's a hard-coded list in code, and my p291 was out of date, because ..." over a ts block and a json row, and he wrote "Yes blah blah 이런거 집어치우고 Slack message 처럼 보내라니까? 다시" (p302, mx64z2pa, c18).
+   p303 kept a file path and two code blocks, and he wrote "Never ever point to source code here im cto" (p305, mx64zky8, c280).
+   p306 is the shape he asked for: "got it, no code. yep, it's one hard-coded list of todos and tours that both apps share.", the tour's three todos, and the saved row's values in plain words.
+   Our own text led there: the comm brief's c155 line said "show the real code path", the design line asked "which code writes a row", global rule 5 names a file as a `path:42` pill, and the answer line asked for "a full sentence".
+   tell_owner and `edit_message` hold a post that shows a fenced block other than a mermaid diagram or a code file's path once (`sourceCode` in `packages/pi-host/src/durable/comm-guard.ts`), and the same text sent again goes out, for a post to another agent or code he asked for.
+   The pair "How something is built" in `references/room-post-examples.md` shows p291 and p306.
 
 The owner asked for rule 4 on 11-20 under p85 and p95 in #sw-factory-build, which each crammed several results into one long sentence: "이런거 답변할때 hierarchical bullet point, checkmark 등 feature를 활용해서 답변해. like multiple todoes, points, …" (p101).
 He asked for rule 5 under p103 and p105: "checks를 먼저 얘기하고, `edit` 방식으로 체크리스트를 체크하거나 때론 수정하는 방식도 추천해." (p106).

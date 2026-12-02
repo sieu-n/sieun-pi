@@ -2,7 +2,7 @@
 
 This file holds every bad and good pair of real room posts, and the post the owner called a model. Open it before you change the comm role text's post step (`slackPostStep` in `packages/pi-host/src/durable/agent-profile.ts`), before you judge a blind reply, and when a post of your own was held and you want to see the shape that goes out.
 
-The owner asked for the pairs on 11-21: "few shot example을 좀 넣어봐 이런것들은" (dm_agent-factory, msg mwqvt8s4). Until 11-30 the role text showed all 13 pairs and the model post in every request of every comm thread, 1,305 of that step's 2,199 words. Now it shows the four pairs under "The four pairs the role text shows", because no guard checks their rule and he corrected each one. The ten under "The pairs only this file shows" have a guard that holds or refuses the bad shape, or a rule line in the role text that says it alone.
+The owner asked for the pairs on 11-21: "few shot example을 좀 넣어봐 이런것들은" (dm_agent-factory, msg mwqvt8s4). Until 11-30 the role text showed all 13 pairs and the model post in every request of every comm thread, 1,305 of that step's 2,199 words. Now it shows the four pairs under "The four pairs the role text shows", because no guard checks their rule and he corrected each one. The eleven under "The pairs only this file shows" have a guard that holds or refuses the bad shape, or a rule line in the role text that says it alone.
 
 `packages/pi-host/test/durable/agent-profile.test.ts` fails when one of the four differs from `ROOM_EXAMPLES`, when one of the nine that left the role text or the model post is missing here, or when a fifth pair enters the role text. A pair moves between the two groups only with a blind run before and after, as `references/blind-check.md` says. Each post is cut to its first lines where the rest adds nothing.
 
@@ -236,6 +236,25 @@ flowchart TD
 - A tour would be a title and its todos. virev.ai's AI group today holds `mcp`, `chat-ask` and `api-key`.
 - virev.ai's 28 steps and the portal's 4 would become todos, and its 7 groups tours.
 ````
+
+The rule is that how something is built shows a real example in plain words (c280), which a role text line and the comm brief say. The bad post is p291, which named files in place of an example.
+
+How something is built, bad (#1128-api-portal-v2-dev p291, under his p290) and then good (#1128-api-portal-v2-dev p306, after his p298, p302 and p305).
+
+```markdown
+Yes, each app hard-codes its own list in code, and each works out "done" its own way.
+- The portal's 4 steps are a list in `apps/api-portal/src/lib/get-started/steps.ts`, and the words for each empty page are in `apps/api-portal/src/lib/onboarding/pages.ts`.
+- The portal saves no progress. Each step checks your keys, balance or call history whenever the page loads.
+- virev.ai's 28 steps and 7 groups are a list in `apps/search/src/lib/parts/model.ts`.
+- virev.ai saves progress in one `searchProductParts` row per member.
+```
+
+```markdown
+got it, no code. yep, it's one hard-coded list of todos and tours that both apps share.
+- the portal's "First steps" tour is make an API key, first call and add funds.
+- when someone makes a key, one row saves: the "make an API key" todo, portal, that org, done at 18:26.
+- that's on local dev, and prod gets it with the next promote.
+```
 
 ## The post he called a model
 

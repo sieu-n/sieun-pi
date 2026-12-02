@@ -65,7 +65,7 @@ import { shipImages } from "./local-images.ts";
 import { speak } from "./speak.ts";
 import { ChatApp } from "./chat-app.ts";
 import { CommHandedDoc } from "./comm.ts";
-import { commPostRefusal, crammedResent, tableResent, turnAsked, turnAskedTable, turnStartedAt, type CommPostTurn } from "./comm-guard.ts";
+import { commPostRefusal, crammedResent, sourceResent, tableResent, turnAsked, turnAskedTable, turnStartedAt, type CommPostTurn } from "./comm-guard.ts";
 import { unpostedReply, unpostedReplyRequest } from "./comm-reply.ts";
 import { ROOM_LONG, ROOM_TELL_OWNER_DESCRIPTION, ROOM_TELL_OWNER_PARAMETERS, roomIdNote } from "./room-post.ts";
 import { durableTool, loadPiExtension, piContext, type LoadedPiExtension, type PiSession, type PiTool, type PiToolResult } from "./pi-extensions.ts";
@@ -332,7 +332,7 @@ async function commTurn(chat: PrimeChat, thread: ChatThread, call: { id: string;
     const handedAt = (await harness.snapshot(CommHandedDoc, ROOT_CONVERSATION_ID, context))?.at ?? 0;
     const startedAt = turnStartedAt(messages as never);
     const handed = handedAt > 0 && startedAt !== undefined && handedAt >= startedAt;
-    return { text, turn: { owner, asked: turnAsked(messages as never), tableAsked: turnAskedTable(messages as never), tableResent: tableResent(messages as never, text), crammedResent: crammedResent(messages as never, text), handed } };
+    return { text, turn: { owner, asked: turnAsked(messages as never), tableAsked: turnAskedTable(messages as never), tableResent: tableResent(messages as never, text), crammedResent: crammedResent(messages as never, text), sourceResent: sourceResent(messages as never, text), handed } };
   } catch {
     return undefined;
   }

@@ -6,7 +6,7 @@
  * under it "아오 씨발 겁나 길어" (p8, c242). This file imports only reply-lint and comm-guard, which the apps/chat release carries too.
  */
 import { longReply } from "../../../../legacy/prime/user-history/src/shared/reply-lint.ts";
-import { hasTable } from "./comm-guard.ts";
+import { hasTable, sourceCode } from "./comm-guard.ts";
 
 /**
  * A room post's word cap for tell_owner's long check (`longReply`, list markers not counted), above a Prime chat's 80. On 11-21 the owner
@@ -27,13 +27,16 @@ export function editHold(edit: string, held: Set<string>): string | undefined {
   if (held.has(edit)) return undefined;
   const long = longReply(edit, ROOM_LONG_WORDS);
   const table = hasTable(edit);
-  if (!long.length && !table) return undefined;
+  const source = sourceCode(edit);
+  if (!long.length && !table && !source) return undefined;
   held.add(edit);
-  const why = [long.length ? `it runs long, with ${long.join(" and ")}` : "", table ? "it holds a table, which a room's thread pane cuts off" : ""];
+  const why = [long.length ? `it runs long, with ${long.join(" and ")}` : "", table ? "it holds a table, which a room's thread pane cuts off" : "",
+    source ? `it points at source code, ${source}` : ""];
   const fix = [
     long.length ? `Keep the post within ${ROOM_LONG_WORDS} words: the answer on its own line, short items, a nested detail only for a fact its ` +
       "item lacks, and the rest on a wiki page you link." : "",
     table ? "Say the result in a line or a few short bullets, and put a table he must see on a wiki page you link. A design he asked for keeps its table in the post (c278)." : "",
+    source ? "Say what the code does in plain words with one real example and its real values, and keep files, functions and code for a wiki page you link (c280)." : "",
   ];
   return `Not edited, ${why.filter(Boolean).join(", and ")}. ${fix.filter(Boolean).join(" ")} Sending the very same text again edits it as it is (c98).`;
 }
