@@ -6,7 +6,6 @@ import { createHash } from "node:crypto";
 import { type Dirent, existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 
 /**
  * The ways out of a fenced command (`fence-net.ts`): the chat proxy for the chat server's port and the egress proxy. On Linux each is a
@@ -52,11 +51,20 @@ const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
  * /etc/ssh/ssh_config.d/20-systemd-ssh-proxy.conf with "Bad owner or permissions" (us-metal02, 12-01), so the folder is an empty tmpfs.
  */
 const SSH_CONFIG_D = "/etc/ssh/ssh_config.d";
-const BIN = (name: string): string => fileURLToPath(new URL(`./fence-bin/${name}`, import.meta.url));
+/**
+ * The folder of fence-bin's scripts. The module that loads this one names it with `fenceBin`, test-fence.ts in pi-host and boards.ts in
+ * apps/chat, because apps/chat's server typecheck builds this file as CommonJS, where import.meta fails it (TS1470, release of 5b2e3f496).
+ */
+let binDir: string | undefined;
+export const fenceBin = (dir: string): void => { binDir = dir; };
+const BIN = (name: string): string => {
+  if (!binDir) throw new Error("fence.ts: the fence-bin folder is not set; call fenceBin(<its folder>) before a fenced command.");
+  return join(binDir, name);
+};
 /** The client that stands in for systemd-run and systemctl inside the fence on Linux (`fence-units.ts`). */
-const UNIT_CLIENT = BIN("unit-client");
+const UNIT_CLIENT = (): string => BIN("unit-client");
 /** The first process of a fenced command with its own network: it forwards the chat port and the proxy port, then runs the command. */
-const NET_INIT = BIN("net-init");
+const NET_INIT = (): string => BIN("net-init");
 const SYSTEMD_RUN = "/usr/bin/systemd-run";
 const SYSTEMCTL = "/usr/bin/systemctl";
 
@@ -236,13 +244,13 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       "--tmpfs", RUN,
       ...fence.binds.flatMap(path => ["--bind", path, path]),
       ...fence.agent ? ["--ro-bind", fenceFile(join("id", fence.agent.replace(/[^\w.-]/g, "_")), fence.agent), whoami()] : [],
-      ...fence.units ? ["--ro-bind", fence.units, fence.units, "--ro-bind", UNIT_CLIENT, SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT, SYSTEMCTL, "--setenv", UNITS_ENV, fence.units] : [],
+      ...fence.units ? ["--ro-bind", fence.units, fence.units, "--ro-bind", UNIT_CLIENT(), SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT(), SYSTEMCTL, "--setenv", UNITS_ENV, fence.units] : [],
       ...net ? ["--unshare-net", "--ro-bind", net.chat, net.chat, "--ro-bind", net.proxy, net.proxy] : [],
       ...net ? ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].flatMap(name => ["--setenv", name, proxy]) : [],
       ...net ? ["--setenv", "NO_PROXY", "127.0.0.1,localhost,::1", "--setenv", "no_proxy", "127.0.0.1,localhost,::1", "--setenv", "NODE_USE_ENV_PROXY", "1"] : [],
       ...fence.unset.flatMap(name => ["--unsetenv", name]),
       "--",
-      ...net ? [NET_INIT, net.chat, String(net.chatPort), net.proxy, String(PROXY_PORT), "--"] : [],
+      ...net ? [NET_INIT(), net.chat, String(net.chatPort), net.proxy, String(PROXY_PORT), "--"] : [],
     ];
   }
   if (platform === "darwin") {

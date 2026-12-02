@@ -8,7 +8,7 @@
  * reaches the thread that set it. Check-in jobs are server/check-in-job.ts, wakes server/wakes.ts.
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import type { AgentSummary, BoardOp, BoardRow, BoardView, BoardWrite, ChatBoard, CheckInPatch, CheckInView, DutyAction, ForYouItem, PlanItem } from "../web/src/lib/api/types.ts";
 import { applyBoardOp, BOARD_PREFIX, emptyBoard, rewordedAsks, idsTop, needsGo, nextIds, parseBoard, parseBoardOps, stepGo } from "../web/src/lib/api/shared/chat-board.ts";
 import { snoozed, waitingAsks } from "../web/src/lib/api/shared/snooze.ts";
@@ -34,8 +34,11 @@ import { StepOwners, type StuckShared } from "./step-owners.ts";
 import { armWake, parseArm, startThreadWakes, wakeSession, wakeTarget, type BoxCheckRun, type ThreadWakeOptions, type Wake } from "./wakes.ts";
 import type { WakeStore } from "./wakes-db.ts";
 import type { AgentRecord } from "./agent-store.ts";
-import { fenceArgv, fenceOf } from "../../../packages/pi-host/src/durable/fence.ts";
+import { fenceArgv, fenceBin, fenceOf } from "../../../packages/pi-host/src/durable/fence.ts";
 import { fenceNet } from "../../../packages/pi-host/src/durable/fence-net.ts";
+
+// pi-host fence.ts runs net-init from this folder for a test agent's duty helper (`Boards.helperFence`).
+fenceBin(resolve(import.meta.dirname, "../../../packages/pi-host/src/durable/fence-bin"));
 
 export const BOARD_DOC = "chat.board";
 
