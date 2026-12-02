@@ -46,7 +46,7 @@ import { Outbox, type OutboxRow } from "./outbox.ts";
 import { DbOutboxLog, JsonOutboxLog, OUTBOX } from "./outbox-db.ts";
 import { boxCwd, projectCwd, projectList, usualProject } from "./projects.ts";
 import { agentPost, react, ReactionError, reactionInput, reactionList, reactionsOf, reactionText } from "./reactions.ts";
-import { memberRefusal, sendRefusal } from "./test-reach.ts";
+import { memberRefusal, searchReach, sendRefusal } from "./test-reach.ts";
 import { doneInput, markDone, threadRootOf } from "./thread-done.ts";
 import { markPin, pinInput, pinnedPosts } from "./pins.ts";
 import { forwardInput, forwardOf } from "./forward.ts";
@@ -1278,7 +1278,11 @@ export class App {
     if (!roomThread) {
       // A read shows nothing the search does not. On 11-30 the jobs of three blind runs made 16 read_post calls on a channel their agent
       // was not in, each refused, and then read the same posts with search_messages (~/work/p454-ask-definition/p454-job-history-tools).
-      if (read && (this.groups.row(room) || this.agents.record(room)?.room === room)) return { record, room, via: thread, id: message.slice(slash + 1) };
+      // A walk's test agent reads only the rooms its search reaches (test-reach.ts `searchReach`): on 12-02 a blind run's work thread read
+      // the owner's post ch_4c388a00/p100, the very thread its ask replayed, by the id the corrections ledger gave it.
+      const reach = record.test ? searchReach(this.agentStore, record.workThread) : undefined;
+      const open = !reach || [...reach.channels, ...reach.solos, ...reach.dms].includes(room);
+      if (read && open && (this.groups.row(room) || this.agents.record(room)?.room === room)) return { record, room, via: thread, id: message.slice(slash + 1) };
       if (read) {
         throw new ReactionError(404, `No channel, Solo room or DM has the id ${room}; ${tool} reads a post in one of those, such as ch_1a2b3c4d/p12 or dm_vent/p7. ` +
           `A search hit inside a job or thread, with an id that ends in /e and a number, is read with search_messages, in: that job and full: true.`);

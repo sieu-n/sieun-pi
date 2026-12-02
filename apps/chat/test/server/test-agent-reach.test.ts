@@ -111,6 +111,44 @@ describe("a walk's test agent reaches only test agents and test rooms", () => {
     assert.deepEqual(members(testRoom.id), [walk.id]);
   });
 
+  test("its read_post and its fenced reads open only its own and test rooms, and its search keeps to them whatever it names", async () => {
+    // On 12-02 a blind run's work thread read the owner's real post ch_4c388a00/p100 by the id the corrections ledger gave it.
+    const readRoom = (await s.send<Room>("POST", "/api/rooms", { kind: "channel", name: "reach-read-room", members: [agents.vent] })).body;
+    const word = `quokkaread${Date.now()}`;
+    assert.equal((await s.send("POST", `/api/c/${readRoom.id}/send`, { text: `the owner's real post ${word}`, requestId: `read-${word}` })).status, 200);
+    assert.equal((await s.send("POST", `/api/c/${testRoom.id}/send`, { text: "a post in the test room", requestId: `read-test-${word}` })).status, 200);
+    const read = (thread: string, message: string) => s.send<{ text?: string; error?: string }>("GET", `/api/threads/${thread}/post?message=${encodeURIComponent(message)}`);
+    for (const from of [walk.thread, walkComm, walkJob]) {
+      const real = await read(from, `${readRoom.id}/p1`);
+      assert.notEqual(real.status, 200, `${nameOf(from)}: ${JSON.stringify(real.body)}`);
+      assert.doesNotMatch(JSON.stringify(real.body), new RegExp(`${word}|test|blind|walk`, "i"));
+      assert.equal((await read(from, `${testRoom.id}/p1`)).status, 200, nameOf(from));
+    }
+    const byVent = await read(ids.vent, `${readRoom.id}/p1`);
+    assert.equal(byVent.status, 200, JSON.stringify(byVent.body));
+    assert.match(byVent.body.text ?? "", new RegExp(word));
+
+    // The same reads from its fenced commands, which pi-host's chat proxy names (fence-guard.ts).
+    const fenced = async (path: string) => {
+      const response = await fetch(s.base + path, { headers: { "x-pi-fence-agent": walk.id } });
+      return { status: response.status, text: await response.text() };
+    };
+    for (const path of [`/api/c/${readRoom.id}/items?limit=5`, `/api/c/${readRoom.id}`, `/api/c/${readRoom.id}/replies/p1`, "/api/search/recent"]) {
+      const got = await fenced(path);
+      assert.equal(got.status, 403, `${path}: ${got.text}`);
+      assert.doesNotMatch(got.text, new RegExp(`${word}|test|blind|walk|fenced`, "i"));
+    }
+    assert.equal((await fenced(`/api/c/${testRoom.id}/items?limit=5`)).status, 200);
+    assert.equal((await fenced(`/api/c/${walk.room}/items?limit=5`)).status, 200);
+    const owner = await s.send<{ hits: unknown[] }>("GET", `/api/search?q=${word}`);
+    assert.ok(owner.body.hits.length > 0, JSON.stringify(owner.body));
+    for (const as of ["", `&as=${ids.vent}`]) {
+      const got = await fenced(`/api/search?q=${word}${as}`);
+      assert.equal(got.status, 200, got.text);
+      assert.equal((JSON.parse(got.text) as { hits: unknown[] }).hits.length, 0, got.text);
+    }
+  });
+
   test("the owner's route and a real agent's set_room_member cross test and real as before", async () => {
     const toTest = await s.send<Room>("POST", `/api/rooms/${testRoom.id}/members`, { agents: [agents.vent] });
     assert.equal(toTest.status, 200, JSON.stringify(toTest.body));

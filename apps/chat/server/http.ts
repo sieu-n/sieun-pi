@@ -46,7 +46,7 @@ import { chatDbRoutes } from "./chat-db-routes.ts";
 import { serveWiki } from "./wiki/routes.ts";
 import { WikiEngine } from "./wiki/engine.ts";
 import { WikiPageList } from "./wiki/pages.ts";
-import { wikiHidden } from "./test-reach.ts";
+import { searchReach, wikiHidden } from "./test-reach.ts";
 import { fencedAgent, fenceRefusal } from "./fence-guard.ts";
 import { sharedIn } from "./wiki/shared.ts";
 import { WORKSPACE_ROUTE } from "./wiki/workspaces.ts";
@@ -1175,8 +1175,19 @@ async function handle(app: App, table: Route[], req: IncomingMessage, res: Serve
   // A call from a test agent's fenced command, which pi-host's chat proxy names (fence-guard.ts).
   const fenced = fencedAgent(req.headers);
   if (fenced) {
-    const why = fenceRefusal({ agentOf: id => app.agents.record(id) }, fenced, req.method ?? "GET", path);
+    const reach = (agent: string) => {
+      const record = app.agents.record(agent);
+      const found = record && searchReach(app.agentStore, record.workThread);
+      return found && record ? { rooms: [...found.channels, ...found.solos, ...found.dms], threads: [...found.threads, ...Object.values(record.comm ?? {})] } : undefined;
+    };
+    const why = fenceRefusal({ agentOf: id => app.agents.record(id), reach }, fenced, req.method ?? "GET", path);
     if (why) return refuse(app, table, req, res, 403, `Refused: ${why}.`);
+    // Its search reads as its own work thread, whatever `as` it names (search.ts `run`), as its search_messages tool does.
+    const work = app.agents.record(fenced)?.workThread;
+    if (path === "/api/search" && work) {
+      url.searchParams.set("as", work);
+      req.url = `${path}?${url.searchParams}`;
+    }
   }
   try {
     if (await serveWiki(app, req, res, url)) return;

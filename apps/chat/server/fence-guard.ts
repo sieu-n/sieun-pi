@@ -21,6 +21,11 @@ export function fencedAgent(headers: Record<string, string | string[] | undefine
 export interface FenceGuardDeps {
   /** The agent id an agent id, room or thread id belongs to, and whether that agent is a test agent. */
   agentOf(id: string): { id: string; slug?: string; test?: boolean } | undefined;
+  /**
+   * The rooms and threads the test agent's search reaches (test-reach.ts `searchReach`, with its comm threads), which its reads of a room
+   * keep to: on 12-02 a blind run read the owner's real thread that its ask replayed (ch_4c388a00/p100).
+   */
+  reach?(agent: string): { rooms: readonly string[]; threads: readonly string[] } | undefined;
 }
 
 const READS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -29,7 +34,14 @@ const READS = new Set(["GET", "HEAD", "OPTIONS"]);
 export function fenceRefusal(deps: FenceGuardDeps, agent: string, method: string, path: string): string | undefined {
   const record = deps.agentOf(agent);
   if (!record?.test) return `${FENCE_AGENT_HEADER} names ${agent}, which this server does not answer for`;
-  if (READS.has(method)) return undefined;
+  if (READS.has(method)) {
+    // A room's posts, replies and outputs, and the owner's search feed, which no `as` keeps to its reach.
+    if (path === "/api/search/recent") return `the recent search feed is not open to this agent`;
+    const room = /^\/api\/c\/([^/]+)(?:\/|$)/.exec(path)?.[1];
+    const reach = room === undefined ? undefined : deps.reach?.(record.id);
+    if (room !== undefined && (!reach || ![...reach.rooms, ...reach.threads].includes(decodeURIComponent(room)))) return `no room ${decodeURIComponent(room)} is open to this agent`;
+    return undefined;
+  }
   const own = (id: string): boolean => deps.agentOf(decodeURIComponent(id).split(":")[0]!)?.id === record.id;
   const wake = /^\/api\/threads\/([^/]+)\/wakes(\/[^/]+)?$/.exec(path);
   if (wake && (method === "POST" || method === "DELETE")) return own(wake[1]!) ? undefined : `the thread ${wake[1]} is not ${agent}'s`;
