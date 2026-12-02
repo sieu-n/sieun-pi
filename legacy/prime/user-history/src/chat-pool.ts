@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { createConnection } from "node:net";
@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { NO_MODEL_ROOM, PLAN_BLOCKS, POOL_PRIORITIES, TURN_KINDS, type PlanBlock, type NoModelRoom, type NoModelRoomSetting, type AccountAction, type AgentQueueReading, type AgentQueueSession, type AgentQueueWorking, type AgentQueuedSession, type AccountLogin, type AccountResets, type AccountsView, type PoolAccount, type PoolConfig, type PoolPriority, type PoolProvider, type PoolSetRecord,
   type PoolResolution, type PoolSelection, type TurnKind, type PoolWait, type PoolWindow, type UsageRefresh, type UsageRefreshAccount, type ClaudeState } from "./shared/pool-types.ts";
+import { hostExecFile } from "./spawn-host.ts";
 
 /**
  * The installed pi-pool CLI (`~/.local/bin/pi-pool`, a link into ~/.local/share/pi-pool/current), never the copy in this checkout: the chat
@@ -128,7 +129,7 @@ async function runQuick(args: string[]): Promise<string> {
 
 function run(args: string[], timeout = 15000): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(poolExecutable(), args, { timeout, maxBuffer: 4 * 1024 * 1024, env: poolEnv() }, (error, stdout, stderr) => {
+    hostExecFile(poolExecutable(), args, { timeout, maxBuffer: 4 * 1024 * 1024, env: poolEnv() }, (error, stdout, stderr) => {
       if (error) { reject(new Error("pi-pool failed: " + (String(stderr).trim() || reportedError(String(stdout)) || error.message).slice(0, 300))); return; }
       resolve(stdout);
     });
@@ -138,7 +139,7 @@ function run(args: string[], timeout = 15000): Promise<string> {
 /** For commands that answer in JSON on stdout whatever their exit code (`reset`, `resets`). */
 function runJson(args: string[], timeout: number): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
-    execFile(poolExecutable(), args, { timeout, maxBuffer: 4 * 1024 * 1024, env: poolEnv() }, (error, stdout, stderr) => {
+    hostExecFile(poolExecutable(), args, { timeout, maxBuffer: 4 * 1024 * 1024, env: poolEnv() }, (error, stdout, stderr) => {
       let value: unknown = null;
       try { value = JSON.parse(String(stdout)); } catch { /* reported below */ }
       if (isRecord(value)) { resolve(value); return; }
@@ -227,15 +228,19 @@ export function askHookd(socket: string, script: string, args: readonly string[]
   });
 }
 
-/** One pi-pool command as {code, out, err}: through hookd when it answers, else the CLI process, which is all that runs until hookd is installed. */
-async function poolPart(args: readonly string[], timeout = 15000): Promise<PoolPart> {
+/**
+ * One pi-pool command as {code, out, err}: through hookd when it answers, else the CLI process, which is all that runs until hookd is installed.
+ * The CLI forks from the spawn host (src/spawn-host.ts), as `run` and `runJson` do. At 07:51:03Z on 12-02 hookd did not answer while the box
+ * used 66 GB of swap, and the chat's own fork of this CLI held its main thread 19.0 s in spawn (CPU profile pid2277763), d7's 19.1 s stall.
+ */
+export async function poolPart(args: readonly string[], timeout = 15000): Promise<PoolPart> {
   const env = poolEnv();
   const executable = poolExecutable();
   const script = await realpath(executable).catch(() => executable);
   const said = await askHookd(join(poolDir(), "hook.sock"), script, args, env);
   if (said) return said;
   return new Promise(resolve => {
-    execFile(executable, [...args], { timeout, maxBuffer: 4 * 1024 * 1024, env }, (error, stdout, stderr) => {
+    hostExecFile(executable, [...args], { timeout, maxBuffer: 4 * 1024 * 1024, env }, (error, stdout, stderr) => {
       const code = !error ? 0 : typeof error.code === "number" ? error.code : 1;
       resolve({ code, out: String(stdout), err: String(stderr) || (error && typeof error.code !== "number" ? error.message : "") });
     });
