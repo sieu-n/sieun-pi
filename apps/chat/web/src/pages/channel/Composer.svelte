@@ -6,7 +6,7 @@
   import AvatarStack from "$lib/ui/AvatarStack.svelte";
   import Checkbox from "$lib/ui/Checkbox.svelte";
   import AttachedFile from "$lib/ui/AttachedFile.svelte";
-  import { forget, shownOf, uploadOf } from "$lib/api/upload-progress.svelte";
+  import { copyOf, forget, shownOf, uploadOf } from "$lib/api/upload-progress.svelte";
   import IconButton from "$lib/ui/IconButton.svelte";
   import Picker from "$lib/ui/Picker.svelte";
   import Popover from "$lib/ui/Popover.svelte";
@@ -480,7 +480,7 @@
   {#if attachments.length}
     <div class="attachments">
       {#each attachments as a, index (a.image.preview)}
-        <AttachedFile src={shownOf(a.image.preview)} name={a.file.name} mimeType={a.image.mimeType} size={a.file.size} upload={uploadOf(a.image.preview)} onremove={() => removeAttachment(index)} />
+        <AttachedFile src={shownOf(a.image.preview)} bitmap={copyOf(a.image.preview)} name={a.file.name} mimeType={a.image.mimeType} size={a.file.size} upload={uploadOf(a.image.preview)} onremove={() => removeAttachment(index)} />
       {/each}
     </div>
   {/if}

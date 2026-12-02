@@ -19,8 +19,15 @@ export interface Upload {
   readonly state: UploadState;
   /** Starts the upload again (`Attached.ref`), which a failed one needs and a running or finished one ignores. */
   readonly retry: () => void;
-  /** What to draw in place of the preview: a HEIC photo's JPEG, which Chrome can draw and the HEIC itself it cannot. */
+  /**
+   * What to draw in place of the preview: the PNG of the copy attached-copy.ts makes of a large image, `WAITING` until it comes, or a HEIC
+   * photo's JPEG, which Chrome can draw and the HEIC itself it cannot.
+   */
   readonly shown?: string;
+  /** What the lightbox opens in place of the preview: a HEIC photo's JPEG. */
+  readonly full?: string;
+  /** The copy attached-copy.ts decoded, which the thumb draws and the pending post draws until `shown` holds its PNG. */
+  readonly copy?: ImageBitmap;
   /** Stops the upload for good and frees the link, as when he removes the file before the send. */
   readonly abort?: () => void;
 }
@@ -29,8 +36,17 @@ const uploads = new SvelteMap<string, Upload>();
 
 export const uploadOf = (preview: string): Upload | undefined => uploads.get(preview);
 
-/** The URL to draw for `preview`: its JPEG for a HEIC photo, else the preview itself. */
+/** What the thumb and the sent message draw while the copy of a large image is made: a 1 x 1 transparent GIF, so nothing decodes the file. */
+export const WAITING = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+
+/** The URL to draw for `preview`: its copy, `WAITING` or a HEIC photo's JPEG, else the preview itself. */
 export const shownOf = (preview: string): string => uploads.get(preview)?.shown ?? preview;
+
+/** The URL the lightbox opens for `preview`: a HEIC photo's JPEG, else the file itself. */
+export const fullOf = (preview: string): string => uploads.get(preview)?.full ?? preview;
+
+/** The decoded copy to draw for `preview`, if attached-copy.ts made one. */
+export const copyOf = (preview: string): ImageBitmap | undefined => uploads.get(preview)?.copy;
 
 /** The share of the upload sent, 0 to 100, while it runs. */
 export const percentOf = (state: UploadState): number =>
@@ -45,17 +61,25 @@ export function setUpload(preview: string, state: UploadState): void {
   if (upload) uploads.set(preview, { ...upload, state });
 }
 
-export function setShown(preview: string, shown: string): void {
+export function setCopy(preview: string, copy: ImageBitmap): void {
   const upload = uploads.get(preview);
-  if (upload) uploads.set(preview, { ...upload, shown });
+  if (upload) uploads.set(preview, { ...upload, copy });
+  else copy.close();
 }
 
-/** Drops a file he removed before the send, stops its upload, and frees the JPEG made for it. */
+export function setShown(preview: string, shown: string, full?: string): void {
+  const upload = uploads.get(preview);
+  if (upload) uploads.set(preview, { ...upload, shown, ...(full ? { full } : {}) });
+  else if (shown.startsWith("blob:") && shown !== preview) URL.revokeObjectURL(shown);
+}
+
+/** Drops a file he removed before the send or a sent one the page no longer draws, stops its upload, and frees the copies made for it. */
 export function forget(preview: string): void {
   const upload = uploads.get(preview);
   uploads.delete(preview);
   upload?.abort?.();
-  if (upload?.shown) URL.revokeObjectURL(upload.shown);
+  for (const url of new Set([upload?.shown, upload?.full])) if (url?.startsWith("blob:") && url !== preview) URL.revokeObjectURL(url);
+  upload?.copy?.close();
 }
 
 /** An upload stopped because the page lost its link to the chat server; it goes again once the link is back (client.ts `attach`). */

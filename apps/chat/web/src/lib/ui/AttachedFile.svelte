@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Upload } from "$lib/api/upload-progress.svelte";
+  import { drawBitmap } from "./bitmap";
   import FileCard from "./FileCard.svelte";
   import IconButton from "./IconButton.svelte";
   import UploadRing from "./UploadRing.svelte";
@@ -7,6 +8,8 @@
   type Props = {
     /** What the thumb draws: the preview, or a HEIC photo's JPEG (upload-progress.svelte.ts `shownOf`). */
     src: string;
+    /** The image's decoded copy (lib/api/attached-copy.ts), drawn in place of `src` when the page made one. */
+    bitmap?: ImageBitmap | undefined;
     name: string;
     mimeType: string;
     size?: number | undefined;
@@ -17,7 +20,7 @@
     /** Shows an x that drops the file, as the composer does before the send. */
     onremove?: () => void;
   };
-  let { src, name, mimeType, size, upload, onretry, onremove }: Props = $props();
+  let { src, bitmap, name, mimeType, size, upload, onretry, onremove }: Props = $props();
 
   const image = $derived(mimeType.startsWith("image/"));
   const busy = $derived(upload && upload.state.kind !== "done" ? upload.state : undefined);
@@ -30,7 +33,13 @@
 
 <div class="attachment" class:image class:busy={!!busy} data-attachment data-upload={upload?.state.kind}>
   {#if image}
-    <div class="thumb"><img {src} alt={name} class:drawn={drawn === src} onload={(e) => (drawn = e.currentTarget.getAttribute("src") ?? undefined)} /></div>
+    <div class="thumb">
+      {#if bitmap}
+        <canvas use:drawBitmap={{ bitmap, cover: true }}>{name}</canvas>
+      {:else}
+        <img {src} alt={name} class:drawn={drawn === src} onload={(e) => (drawn = e.currentTarget.getAttribute("src") ?? undefined)} />
+      {/if}
+    </div>
   {:else}
     <FileCard {name} {mimeType} {size} />
   {/if}
@@ -67,10 +76,17 @@
     object-fit: cover;
     transition: opacity var(--duration-fast) var(--ease-standard);
   }
+  .thumb canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    transition: opacity var(--duration-fast) var(--ease-standard);
+  }
   .thumb img:not(.drawn) {
     visibility: hidden;
   }
-  .busy .thumb img {
+  .busy .thumb img,
+  .busy .thumb canvas {
     opacity: 0.6;
   }
   .state {

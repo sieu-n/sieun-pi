@@ -135,7 +135,8 @@ test("a reload after a send with an image shows the room and its thread from the
   await page.keyboard.type(`root ${word}`);
   await page.keyboard.press("Enter");
   const root = row(page, "p1");
-  await expect(root.locator(".images img")).toHaveAttribute("src", /^blob:/);
+  // The post draws the page's copy until the server's sized copy is decoded (sent-previews.svelte.ts), then that copy.
+  await expect(root.locator(".images img")).toHaveAttribute("src", /^(blob:|\/api\/uploads\/)/);
 
   await page.evaluate((id) => (location.hash = `#/c/${id}?thread=p1`), room.id);
   const pane = page.getByTestId("thread-pane");
@@ -146,7 +147,7 @@ test("a reload after a send with an image shows the room and its thread from the
   await page.keyboard.type(`reply ${word}`);
   await page.keyboard.press("Enter");
   const answer = pane.locator('[data-message-id="p2"]');
-  await expect(answer.locator(".images img")).toHaveAttribute("src", /^blob:/);
+  await expect(answer.locator(".images img")).toHaveAttribute("src", /^(blob:|\/api\/uploads\/)/);
   await expect.poll(() => keeps(page, "timeline", (key) => key === room.id, '"replies":1')).toBe(true);
   await expect.poll(() => keeps(page, "replies", (key) => key === `${room.id}\u0000p1`, `reply ${word}`)).toBe(true);
   const kept = (await keptPages(page)).filter((kept) => kept.key.startsWith(room.id));

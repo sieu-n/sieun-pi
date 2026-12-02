@@ -23,7 +23,8 @@ import type { SavedLayout, SidebarLayout } from "./types.ts";
 import type { ConversationPrefs, PrefsPatch } from "./types.ts";
 import { pageReloading } from "./reload.ts";
 import { shrink } from "./shrink.ts";
-import { LinkLost, linkDown, setShown, setUpload, track, whenLinkLost } from "./upload-progress.svelte.ts";
+import { LinkLost, linkDown, setCopy, setShown, setUpload, track, WAITING, whenLinkLost } from "./upload-progress.svelte.ts";
+import { copyFile, decodeCopy } from "./attached-copy.ts";
 import { measure } from "./attached-size.svelte.ts";
 
 export class ApiError extends Error {
@@ -792,8 +793,23 @@ export function attach(file: Blob): Attached {
     throw error;
   }));
   track(preview, () => (tapped ? tapped() : void ref().catch(() => undefined)), () => removed.abort());
-  // The thumb and the sent message draw the JPEG that shrink.ts makes of a HEIC photo, under the same preview key.
-  if (heic(file)) void smaller.then(({ blob }) => (blob.type === "image/jpeg" ? setShown(preview, URL.createObjectURL(blob)) : undefined));
+  // The thumb, the sent message and the lightbox draw the JPEG that shrink.ts makes of a HEIC photo, under the same preview key.
+  if (heic(file)) {
+    void smaller.then(({ blob }) => {
+      if (blob.type !== "image/jpeg") return;
+      const jpeg = URL.createObjectURL(blob);
+      setShown(preview, jpeg, jpeg);
+    });
+  } else if (facts.name === undefined && (file.type === "image/png" || file.type === "image/jpeg")) {
+    // They draw a large PNG or JPEG from its copy (attached-copy.ts), and nothing before it, so the page never decodes the file at full size.
+    setShown(preview, WAITING);
+    void decodeCopy(file).then(async (copy) => {
+      if (!copy) return setShown(preview, preview);
+      setCopy(preview, copy);
+      const png = await copyFile(copy);
+      setShown(preview, png ? URL.createObjectURL(png) : preview);
+    });
+  }
   // The sent message's box has the photo's shape from its first frame: the picked file's size now, the uploaded copy's once shrink.ts ends.
   if (facts.name === undefined) {
     const picked = measure(preview, file);

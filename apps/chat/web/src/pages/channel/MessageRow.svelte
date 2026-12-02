@@ -8,7 +8,8 @@
   import FileCard from "$lib/ui/FileCard.svelte";
   import AttachedFile from "$lib/ui/AttachedFile.svelte";
   import UploadRing from "$lib/ui/UploadRing.svelte";
-  import { shownOf, uploadOf, type Upload } from "$lib/api/upload-progress.svelte";
+  import { copyOf, fullOf, shownOf, uploadOf, WAITING, type Upload } from "$lib/api/upload-progress.svelte";
+  import { drawBitmap } from "$lib/ui/bitmap";
   import { attachedSize } from "$lib/api/attached-size.svelte";
   import { previewOf } from "$lib/api/sent-previews.svelte";
   import Lightbox from "$lib/ui/Lightbox.svelte";
@@ -390,16 +391,19 @@
     <div class="images">
       {#each pictures as image, index (image.url + index)}
         {@const sized = sizedImage(image.url, IMAGE_WIDTH.attached)}
-        {@const preview = previewOf(image.url, sized)}
-        {@const shown = preview ?? shownOf(image.url)}
+        {@const kept = previewOf(image.url, sized)}
+        {@const mine = kept ?? (sized ? undefined : image.url)}
+        {@const copy = mine && shownOf(mine) === WAITING ? copyOf(mine) : undefined}
         {@const upload = uploadOf(image.url)}
         {@const busy = upload && upload.state.kind !== "done" ? upload.state : undefined}
         {@const box = image.width && image.height ? { width: image.width, height: image.height } : attachedSize(image.url)}
-        <button type="button" class="image" class:uploading={!!busy} data-upload={upload?.state.kind} aria-label={busy?.kind === "failed" ? `Upload image ${index + 1} again` : `View image ${index + 1}`} onclick={() => (busy?.kind === "failed" && upload ? uploadAgain(upload) : (lightbox = shown))}>
-          {#if box}
-            <img class="sized" src={BLANK_IMAGE} data-src={preview ?? sized?.src ?? shown} data-srcset={preview ? undefined : sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" width={box.width} height={box.height} style:--w={box.width} style:--h={box.height} />
+        <button type="button" class="image" class:uploading={!!busy} data-upload={upload?.state.kind} aria-label={busy?.kind === "failed" ? `Upload image ${index + 1} again` : `View image ${index + 1}`} onclick={() => (busy?.kind === "failed" && upload ? uploadAgain(upload) : (lightbox = mine ? fullOf(mine) : image.url))}>
+          {#if copy}
+            <canvas class="sized" use:drawBitmap={{ bitmap: copy }} style:--w={copy.width} style:--h={copy.height}>Attached image {index + 1}</canvas>
+          {:else if box}
+            <img class="sized" src={BLANK_IMAGE} data-src={mine ? shownOf(mine) : sized?.src} data-srcset={mine ? undefined : sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" width={box.width} height={box.height} style:--w={box.width} style:--h={box.height} />
           {:else}
-            <img class="unsized" src={BLANK_IMAGE} data-src={preview ?? sized?.src ?? shown} data-srcset={preview ? undefined : sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" />
+            <img class="unsized" src={BLANK_IMAGE} data-src={mine ? shownOf(mine) : sized?.src} data-srcset={mine ? undefined : sized?.srcset} alt="Attached image {index + 1}" loading="lazy" decoding="async" />
           {/if}
           {#if busy}<span class="upload"><UploadRing state={busy} name="image {index + 1}" /></span>{/if}
         </button>
@@ -789,7 +793,8 @@
     background: var(--surface-inset);
     cursor: zoom-in;
   }
-  .image img {
+  .image img,
+  .image canvas {
     --cap: 280px;
     display: block;
     max-width: 280px;
@@ -803,7 +808,8 @@
   .image.uploading[data-upload="failed"] {
     cursor: pointer;
   }
-  .image.uploading img {
+  .image.uploading img,
+  .image.uploading canvas {
     opacity: 0.6;
   }
   .upload {
@@ -814,7 +820,8 @@
     pointer-events: none;
   }
   /* An image whose size the server read from its header draws its box at the shown size before its bytes arrive, so the rows below never move. */
-  .image img.sized {
+  .image img.sized,
+  .image canvas.sized {
     width: min(calc(var(--w) * 1px), var(--cap), calc(var(--cap) * var(--w) / var(--h)));
     height: auto;
     aspect-ratio: var(--w) / var(--h);
@@ -1170,12 +1177,14 @@
   .slack .image {
     border-radius: 8px;
   }
-  .slack .image img {
+  .slack .image img,
+  .slack .image canvas {
     --cap: 360px;
     max-width: min(360px, calc(100cqi - 2px));
     max-height: 360px;
   }
-  .slack .image img.sized {
+  .slack .image img.sized,
+  .slack .image canvas.sized {
     width: min(calc(var(--w) * 1px), var(--cap), calc(100cqi - 2px), calc(var(--cap) * var(--w) / var(--h)));
   }
   .slack .image img.unsized {
