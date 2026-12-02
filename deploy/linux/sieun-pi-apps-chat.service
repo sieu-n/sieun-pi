@@ -1,7 +1,7 @@
 # apps/chat, the new chat app on pi-host, beside the live chat (:5182) and the canary (:5183), never replacing either.
 # It runs the installed release under ~/.local/share/sieun-pi-apps-chat/current, which scripts/release-apps-chat.mjs builds from a commit on origin main.
 # Its own state (channels, read marks, duties) lives in ~/.pi/agent/chat; every thread lives in pi-host's durable files.
-# Tailnet: tailscale serve --bg --https=5184 http://127.0.0.1:5184
+# Tailnet: the Komodo service tailnet-front (apps/chat/scripts/tailnet-front.mjs) serves https :5184 on the tailnet addresses and passes it here.
 # sieun-pi-apps-chat.socket holds the port, so a call that comes while no process accepts waits instead of being refused. A release reloads
 # this unit: the running server starts its successor on the socket and hands over to it (server/handoff.ts), and the port never closes.
 # The unit before the hand-over is deploy/linux/rollback/sieun-pi-apps-chat.service; its comment has the one command that puts it back.
