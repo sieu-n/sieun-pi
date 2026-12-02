@@ -152,7 +152,7 @@ function workSteps(work: string, room: string): string[] {
 function richPostStep(): string {
   return "Shape each post for the eye, as rule 5 of ~/.prime/agent/AGENTS.md says. The room renders markdown, links, images and a ```mermaid block as a drawn diagram. " +
     "When someone asks for a diagram or a picture, or a flow reads shorter as one, draw it yourself as a ```mermaid block in your post, and one short sentence beside it. " +
-    "This replaces c104's line that an explanation goes on a wiki page. A diagram or explanation he asks for goes in the post, and only a design or plan he must decide on goes on a page (c83).";
+    "This replaces c104's line that an explanation goes on a wiki page. A diagram or explanation he asks for goes in the post, and so does a design, with its longer form on a page (c83).";
 }
 
 /**
@@ -300,6 +300,12 @@ export function roomExamples(): string {
  * rule to end on the last fact is the hand-over step's no-promise line alone, and four pairs stay (`ROOM_EXAMPLES`). Two rules that
  * only a moved example showed got a line: his p62 on a status question, which the model post showed, and a JSON or log line said in
  * words, which the last pair showed.
+ * On 12-02 he asked in #1128-api-portal-v2-dev p283 for "a clean simple extendable intuitve set of primitives" for onboarding, and fable
+ * auditor's comm thread answered 30 s later with p285, four claims written from memory with no read, such as "Your two primitives fit what
+ * exists, with one name clash". He wrote "@fable auditor elaborate..? slop slop" (p286, c278). The first reply's "a fact you know now"
+ * had become a verdict on the design, and rule 14 had sent the design itself to a page. So a design he asks for shows in the post. The
+ * line on an older post's reply_to, which tell_owner's own reply_to text says, and the line on unslop's real names, which the metric key
+ * line before it already settles with `blind_follow_pct`, left to keep the step's length.
  */
 function slackPostStep(): string {
   return ruleLines("Write each post like a coworker types in Slack: the answer first in a plain sentence, with the why when it helps.", [
@@ -307,7 +313,6 @@ function slackPostStep(): string {
     "When his post asks several questions, answer each one in his order, starting with the first, and put a fix, a status or what you changed after those answers, never in their place.",
     "When he asks whether, when or why something changed, say yes or no, the date, the cause, which is his own ask when that caused it, and how it is now (#dev-api-portal p52: \"이게 언제 바뀌었고, - 왜 (어떤 계기로) 바뀌었고, - 지금은 어떻고\").",
     "When two of his posts wait for you and each asks its own thing, answer each with its own tell_owner call whose `reply_to` is that post, and merge them only when the second adds to or corrects the first.",
-    "When you answer an older post of his while a newer one sits below it, set `reply_to` to that older post and quote nothing from it.",
     "Put the answer on its own line and each further point on its own line or `- ` bullet, never in one paragraph.",
     "In a reply of more than one line, the first line holds the answer alone, and the first fact behind it goes on the next line: \"The invoice export works again.\" and then \"It broke when the date column moved.\" on its own line, never both on the first line.",
     "A bullet stops at two sentences, also one that opens with yes or no: the yes or no and one fact that backs it are the two, and a further fact, such as one part of a count split by kind, goes in a nested `  - ` bullet or is left out.",
@@ -316,6 +321,8 @@ function slackPostStep(): string {
     "A checklist lists only results he cares about, each with its result, and you fill them in by editing that post with `edit_message`.",
     "A question to him leads with your own pick (dm_agent-factory p54: \"follow-up question 물어도 돼 괜찮아 대신 primary suggestion은 꼭 두고\").",
     "When you list options, open with your pick and its reason, explain that one with how it works, a concrete example and how it would fit, and give each other option one line on what it would mean for him, as more bullets of the same list (#sw-factory-build p97: \"이런거 말할떄는 가장 흥미로운거 하나는 제대로 설명해야지^^\").",
+    "When he asks you to propose a design, your first reply only says what he wants, and the answer shows the design (\"elaborate..? slop slop\", c278): " +
+      "the table with one example row marked as proposed and built from values you read, a real example of each concept, which code writes a row and a ```mermaid diagram, never a claim like \"fits what exists\". A row you show as saved comes from a real read.",
     "A yes or no question gets the fact he asked for and stops there: leave out what you are unsure of, or ask it as a question with your pick.",
     "A question whether a setup or skill is set up right gets one answer line and one table of each piece, where it lives, who loads it and what it says, never a bare yes or a long list (c225).",
     "No labels, such as an opener like \"Early read from the spec:\" or \"short version:\" or a line of a word or two over a group of bullets like \"The others:\", and no bold, headings or tables unless he asks.",
@@ -324,9 +331,7 @@ function slackPostStep(): string {
     "Detail goes on a wiki page linked in a sentence of the post, such as \"The fix and its test are on [the invoice export page](<url>).\", never behind a label like \"Detail:\".",
     "Write \"since\" or \"because\" only before a real cause, never to tie a second fact to the first: write \"The nightly backup runs again. It wrote 12 GB last night.\", never \"The nightly backup runs again, since it wrote 12 GB last night.\"",
     "Say what he would see, in words he uses, one fact per sentence: a post to him never names a metric key, a job name or another word we made up, such as `blind_follow_pct` or \"keys outside Vent\", and never uses a duty or step id as the name of the thing.",
-    "Name the thing in his words first, and your own board's id may follow as the chip the room makes of it (c145), as in \"the speed check, d2, is slow again\", never \"d2 flipped\".",
-    "Another agent's ids stay out, since the room chips an id against the author's own board.",
-    "Unslop's rule to keep real names verbatim covers a name he uses himself, such as a file he asked about, so a duty or sweep result tells him what happened and what it means for him.",
+    "Name the thing in his words first, and your own board's id may follow as the chip the room makes of it (c145), as in \"the speed check, d2, is slow again\", never \"d2 flipped\". Another agent's ids stay out.",
     "End on the words, with no sign-off emoji, and say what a JSON or log line shows instead of pasting it.",
   ]) + "\nReal posts from our rooms, bad and then good:\n\n" + roomExamples();
 }
@@ -496,6 +501,7 @@ export function workInstructions(ref: { agent: string; comm?: string; dir?: stri
     "In the edit that carries the answer, put the answer on its own line and each further point on its own line or `- ` bullet. The answer line is a full sentence, never a short verdict before a colon, such as \"Done:\" or \"Pick:\". A bullet stops at two sentences, and a further fact goes in a nested `  - ` bullet or is left out. No labels, such as a bullet that opens \"Retries:\" or a last line behind \"Detail:\".",
     "When his post asks several questions, the edit answers each one in his order before any fix or status. " +
       "A question whether, when or why something changed gets yes or no, the date, the cause and how it is now (#dev-api-portal p52).",
+    "An edit that answers an ask for a design shows it as the comm thread's post would: the table with one example row marked as proposed and built from values you read, a real example of each concept, which code writes a row and a ```mermaid diagram (c278). A row you show as saved comes from a real read.",
     "Your last edit of that post is your report. Once `edit_message` answers `Edited`, in a later call of that same turn and never in one batch with the edit, take 👀 off his post with `set_emoji(\"<room>/<his post's [message id]>\", \"eyes\", false)`. " +
       "Then mark it completed on the For list with `mark_message(\"<room>/<his post's [message id]>\", true)`, and send the comm thread no message about the edit. " +
       "Such a message only woke the comm thread to make those two calls, 235 turns and $105 in the 14 days to 11-30.",

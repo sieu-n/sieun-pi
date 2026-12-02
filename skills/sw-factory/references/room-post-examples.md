@@ -2,9 +2,9 @@
 
 This file holds every bad and good pair of real room posts, and the post the owner called a model. Open it before you change the comm role text's post step (`slackPostStep` in `packages/pi-host/src/durable/agent-profile.ts`), before you judge a blind reply, and when a post of your own was held and you want to see the shape that goes out.
 
-The owner asked for the pairs on 11-21: "few shot example을 좀 넣어봐 이런것들은" (dm_agent-factory, msg mwqvt8s4). Until 11-30 the role text showed all 13 pairs and the model post in every request of every comm thread, 1,305 of that step's 2,199 words. Now it shows the four pairs under "The four pairs the role text shows", because no guard checks their rule and he corrected each one. The nine under "The nine pairs only this file shows" have a guard that holds or refuses the bad shape, or a rule line in the role text that says it alone.
+The owner asked for the pairs on 11-21: "few shot example을 좀 넣어봐 이런것들은" (dm_agent-factory, msg mwqvt8s4). Until 11-30 the role text showed all 13 pairs and the model post in every request of every comm thread, 1,305 of that step's 2,199 words. Now it shows the four pairs under "The four pairs the role text shows", because no guard checks their rule and he corrected each one. The ten under "The pairs only this file shows" have a guard that holds or refuses the bad shape, or a rule line in the role text that says it alone.
 
-`packages/pi-host/test/durable/agent-profile.test.ts` fails when one of the four differs from `ROOM_EXAMPLES`, when one of the nine or the model post is missing here, or when a fifth pair enters the role text. A pair moves between the two groups only with a blind run before and after, as `references/blind-check.md` says. Each post is cut to its first lines where the rest adds nothing.
+`packages/pi-host/test/durable/agent-profile.test.ts` fails when one of the four differs from `ROOM_EXAMPLES`, when one of the nine that left the role text or the model post is missing here, or when a fifth pair enters the role text. A pair moves between the two groups only with a blind run before and after, as `references/blind-check.md` says. Each post is cut to its first lines where the rest adds nothing.
 
 ## The four pairs the role text shows
 
@@ -75,7 +75,7 @@ I'd copy Linear's snooze, because a comment brings the task back early, so nothi
 - Things' start date would keep a task out of Today, which helps one person more than a team
 ```
 
-## The nine pairs only this file shows
+## The pairs only this file shows
 
 The rule is the answer on its own line and each further point on its own line. tell_owner holds a line of 3 or more sentences once (`crammedLine` in `packages/pi-host/src/durable/comm-guard.ts`), which held 58 posts and edits in the 14 days to 11-30.
 
@@ -204,6 +204,38 @@ One new thing since the last sweep, for agent factory.
 ```markdown
 a fresh test agent broke one of your writing rules again this morning, after following them all last night. agent factory is finding which rule and why.
 ```
+
+The rule is that a design he asks for shows in the post (c278), which a role text line says alone. The good post sits in a fence of four backticks, since it holds a mermaid block.
+
+A design proposal, bad (#1128-api-portal-v2-dev p285, under his p283) and then good (#1128-api-portal-v2-dev p287 as edited, with its line about a saved row its first version made up cut).
+
+```markdown
+Your two primitives fit what exists, with one name clash.
+- virev.ai's 28 "objectives" are your todos, and its 7 "parts" are your tours.
+- The code calls the click-through walk a "tour" today, so that walk needs another name.
+- I'd make the table a ledger, one row per done todo, ticked where the thing happens.
+
+Should a todo be done for the whole org or per member? My pick is per org, with the member who did it on the row.
+```
+
+````markdown
+I'd keep one table of done todos, and one list in code that says which todos and tours exist. None of this is built yet.
+
+```mermaid
+flowchart TD
+  L[Todo and tour list, in code] --> V[virev.ai Get started]
+  L --> P[Portal Get started]
+  L --> A[Admin Tutorial tab]
+  E[Key made, email sent] -->|adds a row| T[(Done todos table)]
+  T --> V
+  T --> P
+  T --> A
+```
+- A row would hold the org, the todo, when, who and which app.
+- The code that makes a key would add the `api-key` row, so it shows done in both apps and in admin.
+- A tour would be a title and its todos. virev.ai's AI group today holds `mcp`, `chat-ask` and `api-key`.
+- virev.ai's 28 steps and the portal's 4 would become todos, and its 7 groups tours.
+````
 
 ## The post he called a model
 

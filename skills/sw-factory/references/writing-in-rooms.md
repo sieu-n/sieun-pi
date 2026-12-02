@@ -1,6 +1,6 @@
 # How agents write in a room
 
-This file holds three sections of the sw-factory skill, moved here whole. "How agents should write in a room" has the 13 numbered rules, each with the owner's words and the count behind it. The post he called a model and a bad and a good post for each case are in `references/room-post-examples.md`. The comm role text shows four of those pairs (`ROOM_EXAMPLES` in `packages/pi-host/src/durable/agent-profile.ts`), and `packages/pi-host/test/durable/agent-profile.test.ts` fails when one of the four differs or a pair is missing from that file. "When the owner corrects how agents write" has the five steps that bring a correction of his into this file and the comm role text. "Where reply behavior lives" maps each kind of reply behavior to its code.
+This file holds three sections of the sw-factory skill, moved here whole. "How agents should write in a room" has the 14 numbered rules, each with the owner's words and the count behind it. The post he called a model and a bad and a good post for each case are in `references/room-post-examples.md`. The comm role text shows four of those pairs (`ROOM_EXAMPLES` in `packages/pi-host/src/durable/agent-profile.ts`), and `packages/pi-host/test/durable/agent-profile.test.ts` fails when one of the four differs or a pair is missing from that file. "When the owner corrects how agents write" has the five steps that bring a correction of his into this file and the comm role text. "Where reply behavior lives" maps each kind of reply behavior to its code.
 
 ## How agents should write in a room
 
@@ -48,7 +48,7 @@ The owner said so on 11-20: "no this is not Chat. this is Slack."
 7. Lowercase and a fitting emoji are fine, and labels, bold and headings are out, including an opener such as "Early read from the spec:" or "short version:", which a blind run on 11-21 opened with, and a line of a word or two over a group of bullets, such as "The others:", which a blind run on 11-23 put over its other options.
    A second group of bullets opens with a full sentence too, such as "The run also turned up four smaller things.", never a label such as "Other findings:" or "Notes:", which a d4 blind run on 11-28 put over the second group of a coverage answer.
    The answer line is a full sentence and never a short verdict before a colon, so "The upload works again on staging, and prod gets it with Thursday's release." replaces "Mostly fixed: the upload works again on staging...", a shape three d4 blind replies on 11-23 and 11-25 opened with.
-8. A post holds no table unless he asked for one or asked whether a setup or skill is set up right, which gets one answer line and one table of each piece, where it lives, who loads it and what it says, never a bare yes or a long list (c225). Other detail goes on a wiki page linked in a sentence of the same post, such as "The fix and its test are on [the invoice export page](<url>).", never behind a label such as "Detail and flow:", which a blind run on 11-25 put in front of its link.
+8. A post holds no table unless he asked for one, asked for a design (rule 14) or asked whether a setup or skill is set up right, which gets one answer line and one table of each piece, where it lives, who loads it and what it says, never a bare yes or a long list (c225). Other detail goes on a wiki page linked in a sentence of the same post, such as "The fix and its test are on [the invoice export page](<url>).", never behind a label such as "Detail and flow:", which a blind run on 11-25 put in front of its link.
    A yes or no question gets the fact he asked for and stops there, and anything the agent is unsure of is left out or asked as a question with its pick.
 9. When a reaction says it all, the agent reacts and posts nothing.
 10. A post ends on its words with no sign-off emoji such as 👍 or 🎉, and it says what a JSON or log line shows instead of pasting it, as the pair "Data from a file or log" in `references/room-post-examples.md` shows.
@@ -66,6 +66,18 @@ The owner said so on 11-20: "no this is not Chat. this is Slack."
    The blind check is `node apps/chat/scripts/blind-shot.mjs --cwd <empty scratch folder>`, which hands a fresh agent a builder's report with six section shots, one of them plainly bad.
    A fresh agent passed it 6 of 6 on the release before the rule, since a short context looks without being told, so a pass only shows no regression.
    Whether real threads look is the count `python3 ~/work/p444-shots-opened/count.py`, which lists each posted image and which thread opened it first.
+14. When he asks for a design, the post shows the design itself, and a page holds only its longer form.
+   The first reply only says what he wants, as API portal's p284 did 19 s after his post.
+   The answer, in the edit of that reply, shows the table with one example row marked as proposed, a real example of each concept read from the code, which code writes a row and a small mermaid diagram.
+   Such a post may run past 120 words or hold a table, and tell_owner and `edit_message` hold it once, so the same text sent again goes out (rule 6).
+   On 12-02 he asked in #1128-api-portal-v2-dev (ch_f7d79163) p283: "definition of onboarding, tour, … have a look at old docs and propose a clean simple extendable intuitve set of primitives."
+   Fable auditor's comm thread answered 30 s later with p285, four claims written with no read, such as "Your two primitives fit what exists, with one name clash." and "I'd make the table a ledger, one row per done todo, ticked where the thing happens."
+   He wrote "@fable auditor elaborate..? slop slop" (p286, msg mx5rnt7b, c278).
+   Two lines of the role text led there. The first reply's "a fact you know now" became a verdict on the design, and step 14's "only a design or plan he must decide on goes on a page (c83)" left the post with claims alone.
+   Its next post, p287, showed a diagram and the real todos of virev.ai's AI group, `mcp`, `chat-ask` and `api-key`, and he answered "lgtm" (p290).
+   p287's first version showed the row "org Virev, todo Make an API key, done 12-02 15:50, by Sieun" for a table that does not exist, with every value made up.
+   So a proposed row says it is proposed and holds only values that were read, such as an id he linked or a real id in code, and a row shown as saved comes from a real read.
+   The pair "A design proposal" in `references/room-post-examples.md` shows p285 and p287.
 
 The owner asked for rule 4 on 11-20 under p85 and p95 in #sw-factory-build, which each crammed several results into one long sentence: "이런거 답변할때 hierarchical bullet point, checkmark 등 feature를 활용해서 답변해. like multiple todoes, points, …" (p101).
 He asked for rule 5 under p103 and p105: "checks를 먼저 얘기하고, `edit` 방식으로 체크리스트를 체크하거나 때론 수정하는 방식도 추천해." (p106).

@@ -428,7 +428,6 @@ test("a post to him says what he would see, names no metric key or job name, and
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
     assert.match(text, /Say what he would see, in words he uses, one fact per sentence: a post to him never names a metric key, a job name or another word we made up[\s\S]*never uses a duty or step id as the name of the thing/);
     assert.match(text, /your own board's id may follow as the chip the room makes of it \(c145\)[\s\S]*Another agent's ids stay out/);
-    assert.match(text, /Unslop's rule to keep real names verbatim covers a name he uses himself/);
     assert.equal(text, commInstructions({ agent: "ag_vent", room, work: "w1" }), "the role text is the same on every build, so the cached prefix holds (c41)");
   }
   assert.match(workInstructions({ agent: "ag_vent", comm: "c1" }), /An edit reads like the comm thread's posts: what he would see, in his words, with no metric key or job name\. A duty or step id of your own board comes only after the thing it names\./);
@@ -495,12 +494,25 @@ test("the files line stops no look-up the comm brief lists, so a comm thread sti
   }
 });
 
-test("an answer to an older post names it with reply_to and quotes nothing (owner, #dev-app-search-prospect p33, 11-21)", () => {
+test("an answer to an older post is named by tell_owner's own reply_to text, and the role text asks for no quote of it (owner, #dev-app-search-prospect p33, 11-21)", () => {
+  // The role text said it a second time until 12-02, when the line made room for the design line (c278); room-post.test.ts checks the tool's text.
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
-    assert.match(text, /When you answer an older post of his while a newer one sits below it, set `reply_to` to that older post and quote nothing from it/);
     assert.doesNotMatch(text, /quoted as `> /);
   }
+});
+
+test("a design he asks for shows in the post: a proposed row of values that were read, a real example of each concept, which code writes a row and a diagram (owner, #1128-api-portal-v2-dev p286, c278)", () => {
+  // On 12-02 fable auditor's p285 answered his p283 in 30 s with four claims, such as "fits what exists, with one name clash", and the first
+  // version of its next post, p287, showed a saved row whose every value it had made up.
+  for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
+    const text = commInstructions({ agent: "ag_vent", room, work: "w1" });
+    assert.ok(text.includes("\n- When he asks you to propose a design, your first reply only says what he wants, and the answer shows the design (\"elaborate..? slop slop\", c278): the table with one example row marked as proposed and built from values you read, a real example of each concept, which code writes a row and a ```mermaid diagram, never a claim like \"fits what exists\". A row you show as saved comes from a real read.\n"), "the design line, whole and on its own line");
+    assert.ok(text.includes("This replaces c104's line that an explanation goes on a wiki page. A diagram or explanation he asks for goes in the post, and so does a design, with its longer form on a page (c83)."));
+    assert.doesNotMatch(text, /only a design or plan he must decide on goes on a page/);
+  }
+  assert.ok(workInstructions({ agent: "ag_vent", comm: "c1" }).includes("\nAn edit that answers an ask for a design shows it as the comm thread's post would: the table with one example row marked as proposed and built from values you read, a real example of each concept, which code writes a row and a ```mermaid diagram (c278). A row you show as saved comes from a real read.\n"));
+  assert.ok(skillRefs().includes("A design proposal, bad (#1128-api-portal-v2-dev p285"), "the sw-factory skill's references show p285 and p287");
 });
 
 

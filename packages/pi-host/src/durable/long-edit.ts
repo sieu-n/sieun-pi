@@ -33,7 +33,7 @@ export function editHold(edit: string, held: Set<string>): string | undefined {
   const fix = [
     long.length ? `Keep the post within ${ROOM_LONG_WORDS} words: the answer on its own line, short items, a nested detail only for a fact its ` +
       "item lacks, and the rest on a wiki page you link." : "",
-    table ? "Say the result in a line or a few short bullets, and put a table he must see on a wiki page you link." : "",
+    table ? "Say the result in a line or a few short bullets, and put a table he must see on a wiki page you link. A design he asked for keeps its table in the post (c278)." : "",
   ];
   return `Not edited, ${why.filter(Boolean).join(", and ")}. ${fix.filter(Boolean).join(" ")} Sending the very same text again edits it as it is (c98).`;
 }

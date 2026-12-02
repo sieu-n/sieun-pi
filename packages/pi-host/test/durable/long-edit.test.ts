@@ -40,7 +40,7 @@ test("the post the owner called a model, 81 words with its promise line cut, edi
 test("an edit with a table is held once, and the very same text sent again goes out (11-22 blind-reactions run)", () => {
   const held = new Set<string>();
   const result = "Yes, both pass, with 10 of 10 tests green.\n\n| Test file | Pass | Fail |\n|---|---|---|\n| `reactions.test.ts` | 6 | 0 |";
-  assert.match(editHold(result, held) ?? "", /^Not edited, it holds a table, which a room's thread pane cuts off\. Say the result/);
+  assert.match(editHold(result, held) ?? "", /^Not edited, it holds a table, which a room's thread pane cuts off\. Say the result.*A design he asked for keeps its table in the post \(c278\)/);
   assert.equal(editHold(result, held), undefined, "the resend edits the post");
   assert.equal(editHold(MODEL_POST, new Set()), undefined, "a post with bullets and no table edits at once");
 });
