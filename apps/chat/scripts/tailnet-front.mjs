@@ -109,6 +109,10 @@ const main = async (port, upstreamPort) => {
     else req.pipe(up);
   });
 
+  // Node closes an idle HTTP/1.1 connection after 5 s by default, and on 12-02 his Mac's probe lost its kept connection at its first 10 s
+  // pause. tailscale serve kept idle connections open, so this does too; HTTP/2 sessions have no idle limit.
+  server.keepAliveTimeout = 0;
+
   server.on("upgrade", async (req, socket, head) => {
     const extra = await caller(socket);
     const up = connect(upstream, () => {
