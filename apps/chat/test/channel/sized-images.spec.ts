@@ -56,7 +56,11 @@ test("a forwarded post's image loads as a sized copy, no larger than twice the b
 
   await open(page, `#/c/${room}`);
   const image = conversation(page).locator(`[data-forward="${room}:${post}"] .images img`);
-  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), { timeout: 15_000 }).toBeGreaterThan(0);
+  // The card's image is built with markdown.ts BLANK_IMAGE, a 1 x 1 GIF, and gets its real src from held-images.ts (c659463b0), so the wait
+  // is for that copy to load, not for any image.
+  await expect
+    .poll(() => image.evaluate((img: HTMLImageElement) => (img.complete && !img.currentSrc.startsWith("data:") ? img.naturalWidth : 0)), { timeout: 15_000 })
+    .toBeGreaterThan(0);
   const drawn = await image.evaluate((img: HTMLImageElement) => ({ src: img.currentSrc, natural: [img.naturalWidth, img.naturalHeight], box: [img.clientWidth, img.clientHeight] }));
   expect(drawn.src, "the card loads a sized copy").toMatch(/\/api\/uploads\/[^?]+\?w=\d+$/);
   expect(drawn.box).toEqual([240, 150]);
