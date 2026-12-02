@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerHeaders, callerHeaders, callHeaders, upgradeHead } from "../../scripts/tailnet-front.mjs";
+import { answerHeaders, callerHeaders, callHeaders, LISTEN_OPTIONS, upgradeHead } from "../../scripts/tailnet-front.mjs";
 
 const owner = callerHeaders("100.66.173.18", { LoginName: "owner-a@example.com", DisplayName: "Sieun Park" });
 
@@ -33,4 +33,8 @@ test("an HTTP/2 answer drops the hand-over's Connection: close, and an HTTP/1.1 
   const answer = { "content-type": "application/json", connection: "close", "keep-alive": "timeout=100" };
   assert.deepEqual(answerHeaders(answer, true), { "content-type": "application/json" });
   assert.deepEqual(answerHeaders(answer, false), answer);
+});
+
+test("the front's listeners send each write at once, so an HTTP/1.1 answer and a live socket's upgrade wait no extra round trip", () => {
+  assert.deepEqual(LISTEN_OPTIONS, { noDelay: true });
 });

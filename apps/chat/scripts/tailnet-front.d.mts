@@ -5,3 +5,4 @@ export function callerHeaders(ip: string, who: WhoIs | null): Record<string, str
 export function callHeaders(headers: Headers, caller: Record<string, string>): Headers;
 export function answerHeaders(headers: Headers, http2: boolean): Headers;
 export function upgradeHead(method: string, url: string, rawHeaders: string[], caller: Record<string, string>): string;
+export const LISTEN_OPTIONS: { noDelay: boolean };

@@ -430,16 +430,18 @@ export interface OpenPaint { ms: number; room: RoomKind; drew: "kept" | "server"
  * A page load's marks in ms from the navigation's start (web/src/lib/input-delay.ts `LoadMarks`): the HTML's last byte, its own files' last
  * byte, main.ts's start, the kept pages read and the mount.
  */
-export interface LoadMarks { html: number; files: number; main: number; kept: number; mount: number }
+export interface LoadMarks { html: number; files: number; main: number; kept: number; mount: number; dns?: number; tcp?: number; tls?: number; first?: number }
 const MARKS = ["html", "files", "main", "kept", "mount"] as const;
+/** The HTML request's own marks (input-delay.ts `LoadWire`), which a page before them leaves out. */
+const WIRE = ["dns", "tcp", "tls", "first"] as const;
 
 /** A load's `marks` rounded, undefined when the open has none, null when one is wrong. */
 function marksOf(raw: unknown): LoadMarks | undefined | null {
   if (raw === undefined) return undefined;
   if (!raw || typeof raw !== "object") return null;
   const marks = raw as Record<string, unknown>;
-  if (!MARKS.every(key => ms(marks[key]))) return null;
-  return Object.fromEntries(MARKS.map(key => [key, Math.round(marks[key] as number)])) as unknown as LoadMarks;
+  if (!MARKS.every(key => ms(marks[key])) || !WIRE.every(key => marks[key] === undefined || ms(marks[key]))) return null;
+  return Object.fromEntries([...MARKS, ...WIRE].flatMap(key => (marks[key] === undefined ? [] : [[key, Math.round(marks[key] as number)]]))) as unknown as LoadMarks;
 }
 
 const ms = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;

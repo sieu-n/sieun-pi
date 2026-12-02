@@ -70,7 +70,14 @@ export type OpenPaint = { ms: number; room: RoomKind; drew: "kept" | "server"; h
  * /assets/ files (`files`), main.ts's first line after the bundle ran (`main`), the kept pages read from IndexedDB (`kept`) and the mount
  * (`mount`). On 12-02 his Mac app's release reloads took 1.0 to 3.6 s and no line said which part (~/work/d2-page-load/summary.md).
  */
-export type LoadMarks = { html: number; files: number; main: number; kept: number; mount: number };
+export type LoadMarks = { html: number; files: number; main: number; kept: number; mount: number } & Partial<LoadWire>;
+
+/**
+ * How the HTML's own request spent its time, each in ms from the navigation's start: the DNS answer (`dns`), the TCP connection
+ * (`tcp`), the TLS handshake (`tls`) and the first byte (`first`). A load on a kept connection reads all four near 0. On 12-02 his phone's
+ * cold load took 2,543 ms to the HTML's last byte, about 7 round trips, and no mark said where (~/work/d2-page-load/summary.md).
+ */
+export type LoadWire = { dns: number; tcp: number; tls: number; first: number };
 
 const markAt = (name: string): number => Math.round(performance.getEntriesByName(name, "mark")[0]?.startTime ?? 0);
 
@@ -78,6 +85,7 @@ function loadMarks(): LoadMarks {
   const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
   const files = performance.getEntriesByType("resource").filter(entry => new URL(entry.name, location.href).pathname.startsWith("/assets/"));
   return {
+    ...(nav ? { dns: Math.round(nav.domainLookupEnd), tcp: Math.round(nav.secureConnectionStart || nav.connectEnd), tls: Math.round(nav.connectEnd), first: Math.round(nav.responseStart) } : {}),
     html: Math.round(nav?.responseEnd ?? 0), files: Math.round(Math.max(0, ...files.map(entry => (entry as PerformanceResourceTiming).responseEnd))),
     main: markAt("main"), kept: markAt("main:kept"), mount: markAt("main:mount"),
   };

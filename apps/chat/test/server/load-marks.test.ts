@@ -15,6 +15,9 @@ const marks = { html: 260.4, files: 760, main: 1010, kept: 1180, mount: 1290 };
 test("the request log keeps a load's marks rounded and drops a load whose marks are wrong or an open that has marks with no load", () => {
   const load = { ms: 1400, room: "other", drew: "kept", load: true, files: 245000, marks };
   assert.deepEqual(inputDelays({ input: [minute([load])] })[0]!.opens, [{ ms: 1400, room: "other", drew: "kept", load: true, files: 245000, marks: { ...marks, html: 260 } }]);
+  const wire = { dns: 3.2, tcp: 200, tls: 410, first: 620 };
+  assert.deepEqual(inputDelays({ input: [minute([{ ...load, marks: { ...marks, ...wire } }])] })[0]!.opens![0]!.marks, { ...marks, html: 260, ...wire, dns: 3 }, "a load keeps the HTML request's own marks");
+  assert.deepEqual(inputDelays({ input: [minute([{ ...load, marks: { ...marks, tls: "x" } }])] }), [], "a wrong wire mark drops the minute");
   assert.deepEqual(inputDelays({ input: [minute([{ ...load, marks: undefined }])] })[0]!.opens, [{ ms: 1400, room: "other", drew: "kept", load: true, files: 245000 }], "a load from a page before the marks");
   for (const bad of [{ ...load, marks: { ...marks, kept: -1 } }, { ...load, marks: { html: 1 } }, { ...load, marks: "x" }, { ms: 50, room: "thread", drew: "kept", marks }])
     assert.deepEqual(inputDelays({ input: [minute([bad])] }), [], JSON.stringify(bad));

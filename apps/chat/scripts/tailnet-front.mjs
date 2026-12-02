@@ -50,6 +50,13 @@ export const upgradeHead = (method, url, rawHeaders, caller) => {
   return `${lines.join("\r\n")}\r\n\r\n`;
 };
 
+/**
+ * The kernel listeners' options. Without `noDelay` a TLS socket's small writes wait for the ACK of the one before (Nagle): on 12-02 a
+ * fresh HTTP/1.1 connection from his MacBook Air got its first answer byte two round trips after TLS, 384 ms p50 over 8 paired rounds, and
+ * 208 ms with it. Each live socket's upgrade goes over HTTP/1.1 (~/work/d2-page-load/summary.md).
+ */
+export const LISTEN_OPTIONS = { noDelay: true };
+
 const localapi = path => new Promise((resolve, reject) => {
   const req = request({ socketPath: "/var/run/tailscale/tailscaled.sock", path, headers: { host: "local-tailscaled.sock" } }, res => {
     const parts = [];
@@ -128,7 +135,7 @@ const main = async (port, upstreamPort) => {
   // its connections to the one TLS server. While `tailscale serve --https=<port>` holds the port, or tailscaled has not put the address
   // up yet at boot, the bind fails and is tried again each second, so the switch from tailscale serve is its one `off` command.
   const listen = host => {
-    const listener = createServer(socket => server.emit("connection", socket));
+    const listener = createServer(LISTEN_OPTIONS, socket => server.emit("connection", socket));
     listener.once("error", error => {
       if (error.code !== "EADDRINUSE" && error.code !== "EADDRNOTAVAIL") throw error;
       setTimeout(() => listen(host), 1000);
