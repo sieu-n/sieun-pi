@@ -17,6 +17,12 @@ type Entry = { left: number; value?: AccountsView; flight?: Promise<AccountsView
 type Asked = { of: PoolOf; shown: boolean; resolve: (view: AccountsView) => void; reject: (error: unknown) => void };
 
 const entries = new Map<string, Entry>();
+/**
+ * The threads whose pool answered once, so a read of one after its answer left `entries` still goes as a refresh behind a shown chip. A key
+ * costs bytes, and the answer it replaces about 44 K characters: a page on live :5184 kept 14 answers, 621 K characters, after 40 thread opens
+ * (p466, run p466wk-dose2).
+ */
+const answered = new Set<string>();
 let asked: Asked[] = [];
 
 const param = (name: string, value: string | null) => `${name}=${encodeURIComponent(value ?? "")}`;
@@ -29,24 +35,34 @@ const onePath = ({ thread, model }: PoolOf): string => {
 /** The pool for `of`; `fresh` reads it again however new the last answer is, as after the owner changed the thread's account. */
 export function accountsView(of: PoolOf, fresh = false): Promise<AccountsView> {
   const key = `${of.thread ?? ""}\u0000${of.model ?? ""}`;
+  const now = performance.now();
+  for (const [held, { left, flight }] of entries) if (!flight && now - left >= READ_AGAIN_MS) entries.delete(held);
   let entry = entries.get(key);
   if (!entry) entries.set(key, (entry = { left: -Infinity }));
   if (entry.flight) return entry.flight;
-  if (!fresh && entry.value && performance.now() - entry.left < READ_AGAIN_MS) return Promise.resolve(entry.value);
+  if (!fresh && entry.value && now - entry.left < READ_AGAIN_MS) return Promise.resolve(entry.value);
   const mine = entry;
-  mine.left = performance.now();
-  const shown = mine.value !== undefined;
+  mine.left = now;
+  const shown = answered.has(key);
   const flight: Promise<AccountsView> = new Promise<AccountsView>((resolve, reject) => {
     if (!asked.length) queueMicrotask(send);
     asked.push({ of, shown, resolve, reject });
   }).then(view => {
     mine.value = view;
+    answered.add(key);
     return view;
   }).finally(() => {
     if (mine.flight === flight) mine.flight = undefined;
   });
   mine.flight = flight;
   return flight;
+}
+
+/** How many threads the page keeps an answer or a read for, and the characters of JSON its answers hold (test/accounts/views-held.test.ts). */
+export function heldViews(): { entries: number; chars: number } {
+  let chars = 0;
+  for (const { value } of entries.values()) chars += value ? JSON.stringify(value).length : 0;
+  return { entries: entries.size, chars };
 }
 
 /** Sends what the chips asked in this task: one thread as GET /api/accounts, several as GET /api/accounts/views. */
