@@ -185,13 +185,24 @@ function connect(path: string): Promise<Socket> {
   });
 }
 
-async function hasSystemdRun(): Promise<boolean> {
-  if (process.platform !== "linux" || !process.env.XDG_RUNTIME_DIR) return false;
-  return new Promise(r => {
+let userManager: Promise<boolean> | undefined;
+
+/**
+ * Whether a systemd user manager runs, asked once per process while the answer is yes. Each `spawn` runs on the event loop, and on 12-02
+ * between 15:00 and 17:35Z this check's spawn at every kernel start was the top frame of 8 pi-host loop stalls, 6.8 s in all, at box load
+ * over 600. A no is asked again at the next start, so a user manager that comes up later is used.
+ */
+export function hasSystemdRun(): Promise<boolean> {
+  if (process.platform !== "linux" || !process.env.XDG_RUNTIME_DIR) return Promise.resolve(false);
+  userManager ??= new Promise<boolean>(r => {
     const p = spawn("systemctl", ["--user", "is-system-running"], { stdio: "ignore" });
     p.on("error", () => r(false));
     p.on("exit", code => r(code === 0 || code === 1));
+  }).then(yes => {
+    if (!yes) userManager = undefined;
+    return yes;
   });
+  return userManager;
 }
 
 /** What a relay start that has no socket yet waits on: `systemd-run` until the user manager started its scope, then the relay it became. */
