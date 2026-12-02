@@ -70,14 +70,26 @@ test("a kept room's history above draws a few rows a frame, and the open ends be
       requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
+    // A frame's rows as the browser paints them: a ResizeObserver reports each new row after that frame's animation frame callbacks and
+    // layout, before its paint. The task after a frame can also see rows a task queued before it drew, which no frame painted yet.
+    const painted: { rows: number; fills: boolean }[] = [];
+    Object.assign(window, { __painted: painted });
+    const rows = new ResizeObserver(() => {
+      const feed = document.querySelector(`[data-conversation="${room}"] [data-testid=timeline]`);
+      if (start) painted.push({ rows: document.querySelectorAll(`[data-conversation="${room}"] [data-message-id]`).length, fills: !!feed && feed.scrollHeight > feed.clientHeight });
+    });
+    new MutationObserver(() => {
+      for (const row of document.querySelectorAll(`[data-conversation="${room}"] [data-message-id]`)) rows.observe(row);
+    }).observe(document.body, { childList: true, subtree: true });
   }, big);
   const before = opens.length;
   await page.locator(`a[data-sidebar-row][href="#/c/${big}"]`).first().click();
   await expect(page.locator(`[data-conversation="${big}"] [data-message-id]`)).toHaveCount(POSTS);
   await expect.poll(() => opens.slice(before).filter((one) => !one.load).length, { timeout: MINUTE_MS + 15_000 }).toBe(1);
   const counts = (await page.evaluate(() => (window as unknown as { __counts: { t: number; rows: number; fills: boolean }[] }).__counts)).filter((one) => one.rows > 0);
-  console.log(`frames: ${JSON.stringify(counts.slice(0, 12))} open: ${JSON.stringify(opens.slice(before))}`);
-  const first = counts[0]!;
+  const painted = (await page.evaluate(() => (window as unknown as { __painted: { rows: number; fills: boolean }[] }).__painted)).filter((one) => one.rows > 0);
+  console.log(`frames: ${JSON.stringify(counts.slice(0, 12))} painted: ${JSON.stringify(painted.slice(0, 6))} open: ${JSON.stringify(opens.slice(before))}`);
+  const first = painted[0]!;
   expect(first.rows >= FIRST_ROWS && first.rows < POSTS, `the open's first frame draws its newest rows and not the history: ${first.rows}`).toBe(true);
   expect(first.fills, "the first frame's rows fill the feed, so it shows no gap").toBe(true);
   const steps = counts.slice(1).map((one, index) => one.rows - counts[index]!.rows);
