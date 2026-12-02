@@ -26,6 +26,8 @@ const call = async <T = any>(method: string, path: string, body?: unknown): Prom
 const SKILL = { kind: "git", repo: "sieun-pi", path: "skills/wiki" } as const;
 
 test("the platform role is one fact on one record: set, listed on GET /api/agents, refused for a second agent, and dropped with []", async () => {
+  // The fixture's AI harness VP holds the role, as agent factory does live; drop it to read the role with no holder.
+  s.app.agents.rolesSet(s.app.agents.holder("platform"), []);
   assert.throws(() => s.app.agents.holder("platform"), /No agent holds the platform role; set it on one with PUT \/api\/agents\/:id\/roles/);
   assert.throws(() => seedOwner(SKILL, () => s.app.agents.holder("platform").id), /No agent holds the platform role/, "a sieun-pi skill goes to nobody while no agent holds it");
 

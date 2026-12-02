@@ -257,6 +257,8 @@ export function seedFixture(host: FixtureHost, dataDir: string, now = Date.now()
     { input: ventPage, delivered: "seed-dm-vent-page", why: "answer", call: { id: "call_v4", entry: ventTell, text: "No. The Mac sleeps every night, so a page would wake you for nothing; I log it and flag a gap over an hour on the board." } },
   ]);
   agent(harness, vp.slice(3), join(dataDir, "work", "harness"), [{ input: harnessAsk, answer: harnessAnswer, why: "blocker" }]);
+  // The platform role, as agent factory holds it live: the Prompt tab, skills folds and owner-style read its holder and fail with none.
+  store.agents.agents.find(record => record.id === vp)!.roles = ["platform"];
   store.agents.aliases[ids.cutover] = vp;
   store.agents.aliases[ids.uptimeDuty] = vp;
   agent(crawler, "crawler-vp", join(dataDir, "work", "crawler"), [{ input: crawlerAsk, answer: crawlerRich }, { input: crawlerMove }]);

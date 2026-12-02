@@ -16,8 +16,6 @@ import { start, type Running } from "./helpers.ts";
 let s: Running;
 before(async () => {
   s = await start({ wordMs: 0 });
-  // A comm or work root's role text names the platform agent, which the page reads from the record that holds the role.
-  s.app.agents.rolesSet(s.app.agents.record(agents.harness)!, ["platform"]);
 });
 after(async () => {
   await s.close();
