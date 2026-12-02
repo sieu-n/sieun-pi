@@ -31,6 +31,7 @@ import { endLoadWait, loadWaitNote } from "../src/load-wait.ts";
 import { recordPrompt } from "../src/prompt-capture.ts";
 import { PROMPT_BREAKS_LOG, promptBreak, promptShape, type PromptShape } from "../src/prompt-breaks.ts";
 import { shortCache, withShortCache } from "../src/cache-ttl.ts";
+import { withSessionLinesLast } from "../src/session-lines.ts";
 import { onUpstreamPi } from "../src/pi-runtime.ts";
 import { SHARED_LEDGER_REFUSAL, sharedDataDir, sharedLedgerOnly } from "../src/shared-data-dir.ts";
 import { REQUIREMENT_STATUSES, type ChatAgent, type ThreadMessage } from "../src/shared/types.ts";
@@ -214,6 +215,10 @@ export default function historyExtension(pi: ExtensionAPI): void {
       const short = withShortCache(payload);
       if (short) payload = short;
     } catch { /* the TTL Prime set */ }
+    try {
+      const shared = withSessionLinesLast(payload, ctx.sessionManager.getSessionId());
+      if (shared) payload = shared;
+    } catch { /* the system prompt in Prime's order */ }
     try {
       const shape = promptShape(payload, Date.now());
       const broke = shape && lastShape ? promptBreak(ctx.sessionManager.getSessionId(), lastShape, shape) : null;
