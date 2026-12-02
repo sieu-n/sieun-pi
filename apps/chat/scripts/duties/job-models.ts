@@ -1,5 +1,6 @@
 /**
- * The agent's jobs that started on Fable in the last 24 h, for every agent's Area review (area-review.ts), from the one store of model
+ * The agent's jobs that started on Fable in the last 24 h, for the Area review (area-review.ts) of an agent whose work thread runs another
+ * model than the job default, from the one store of model
  * calls, ClickHouse `ai_usage.model_calls` (server/usage-store.ts). A job is any session of the agent other than its work and comm threads'
  * own conversations: rlm.spawn jobs, subagents, duty jobs and check-in jobs. A job counts on the model of its first call, so a job moved
  * to Opus after it started on Fable still counts.
@@ -26,6 +27,35 @@ const DAY_MS = 86_400_000;
 const LOOKBACK_MS = 7 * DAY_MS;
 export const FABLE_JOBS_LABEL = "jobs started on Fable, 24 h";
 const QUOTED = 10;
+
+/**
+ * The model a job starts on when its spawn names none: `defaultModel` of Prime's settings.json in the agent dir pi-host runs with, else
+ * Opus 5.5, as pi-host models.ts `primeDefaults` and `jobDefaults` read it. This file cannot import models.ts, which loads pi-ai.
+ */
+export function jobDefaultModel(agentDir = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".prime/agent")): string {
+  try {
+    const { defaultModel } = JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8")) as { defaultModel?: unknown };
+    if (typeof defaultModel === "string" && defaultModel) return defaultModel;
+  } catch { /* a missing or broken file gives pi-host's fallback too */ }
+  return "claude-opus-5-5";
+}
+
+/**
+ * The model the agent's own work thread runs, from the chat server's GET /api/agents, or undefined when the server does not say. Only an
+ * agent whose thread runs another model than the job default gets the light: for the others a job that names no model runs the thread's
+ * model anyway, so the light could only read 0. On 12-02 that was agent factory, on Fable 5.2 by the owner's pick, and fable auditor.
+ */
+export async function agentThreadModel(server: string, agentId: string, get: typeof fetch = fetch): Promise<string | undefined> {
+  try {
+    const res = await get(`${server}/api/agents`, { signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) return undefined;
+    const agents = await res.json() as { id?: string; model?: { id?: unknown } }[];
+    const model = Array.isArray(agents) ? agents.find(one => one.id === agentId)?.model?.id : undefined;
+    return typeof model === "string" ? model : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** One job of the window: its thread, conversation, the model of its first call and when that call was. */
 export interface JobStart { thread: string; name: string; session: string; model: string; at: number }
