@@ -124,6 +124,23 @@ test("after a reload, the feed kept in IndexedDB shows a row at the key before t
   await expect(count(page)).toHaveText("1 message");
 });
 
+test("keys typed right as Cmd K opens on the last search replace its text, and none is lost", async ({ page }) => {
+  await page.goto("/#/c/ch_general");
+  await expect(page.getByTestId("nav-capsule")).toBeVisible();
+  await page.keyboard.press(`${mod}+k`);
+  await field(page).fill("relay");
+  await page.keyboard.press("Escape");
+  await expect(palette(page)).toBeHidden();
+  // Each frame comes 150 ms late, as on a busy Mac or WebKit at box load 300, so the keys land before the dialog's next frame.
+  await page.evaluate(() => {
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = callback => raf(time => void setTimeout(() => callback(time), 150));
+  });
+  await page.keyboard.press(`${mod}+k`);
+  await page.keyboard.type("canary");
+  await expect(field(page)).toHaveValue("canary");
+});
+
 test("once the answer lands, no message row moves when the Pages group comes in", async ({ page }) => {
   await page.goto("/#/c/ch_general");
   await expect(page.getByTestId("nav-capsule")).toBeVisible();

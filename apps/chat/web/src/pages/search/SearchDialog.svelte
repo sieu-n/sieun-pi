@@ -71,7 +71,14 @@
     undo = undefined;
     answers.clear();
     recentMessages.refresh();
-    if (again) void tick().then(() => requestAnimationFrame(() => input?.select()));
+    // Only while the field still holds that text: a key typed before the frame would be selected and replaced by the next key, and on 12-02
+    // a rig walk in WebKit typed "sw-factory-build" and got "w-factory-build" (~/work/p155-sweep/runs/p488-after4).
+    // It is selected as soon as the field holds it, before any key's task, and again after the dialog's focus in the next frame.
+    if (again)
+      void tick().then(() => {
+        input?.select();
+        requestAnimationFrame(() => input?.value === again.text && input.select());
+      });
   });
 
   function reopened(): { text: string; filters: Filters; sort: Sort } | undefined {

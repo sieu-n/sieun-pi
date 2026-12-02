@@ -68,7 +68,8 @@ async function one(browser, ctx, shot) {
   await page.locator("button.search-pill").waitFor();
   // The page reads the recent-message feed once it is idle, as on his Mac after a load.
   await page.waitForTimeout(4000);
-  for (const query of QUERIES) {
+  // One search: type `query` key by key in a fresh Cmd K and log every frame; `label` names it in the output and the shots.
+  const search = async (query, label) => {
     await page.locator("button.search-pill").click();
     const palette = page.locator("[data-search-palette]");
     const field = palette.getByRole("combobox");
@@ -97,10 +98,10 @@ async function one(browser, ctx, shot) {
     });
     await field.pressSequentially(query, { delay: 150 });
     // The frame right after the last key: the rows the page drew before the server's answer.
-    await page.screenshot({ path: `${shot}-${query}-1-key.png` });
+    await page.screenshot({ path: `${shot}-${label}-1-key.png` });
     await palette.getByTestId("search-count").waitFor({ timeout: 15_000 }).catch(() => undefined);
     await page.waitForTimeout(1200);
-    await page.screenshot({ path: `${shot}-${query}-2-answer.png` });
+    await page.screenshot({ path: `${shot}-${label}-2-answer.png` });
     const log = await page.evaluate(() => window.__p488);
     const last = log.frames.at(-1);
     // Whether the first message row of the final words changed, or moved on the screen, after it first showed: a jump under the pointer.
@@ -114,13 +115,20 @@ async function one(browser, ctx, shot) {
       if (!firstTop.has(key)) firstTop.set(key, top);
       else if (firstTop.get(key) !== top) moved.add(`${key} ${firstTop.get(key)}->${top}`);
     }
-    out.queries[query] = {
+    out.queries[label] = {
       keys: perKey(log), count: last.count, rows: last.rows, firstRowChanged: new Set(shown.map(f => f.first)).size > 1, firstRowYs: [...new Set(shown.map(f => f.y))],
       pagesShown: last.pages, pagesAfterCount: !!answered[0] && !answered[0].pages && last.pages, movedAfterCount: [...moved],
     };
     await page.keyboard.press("Escape");
     await page.waitForTimeout(500);
-  }
+  };
+  for (const query of QUERIES) await search(query, query);
+  // A reload with the same profile, as every release does to his page: the feed comes back from IndexedDB, so the first search after
+  // it should show rows before the server answers, with no wait for the feed's read.
+  await page.reload();
+  await page.locator("button.search-pill").waitFor();
+  await page.waitForTimeout(1000);
+  await search(QUERIES[0], `${QUERIES[0]}-after-reload`);
   out.errors = errors;
   await context.close();
   return out;
