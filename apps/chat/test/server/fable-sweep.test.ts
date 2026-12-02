@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { after, test } from "node:test";
 import {
-  dutyContext, dutyFinding, jobFindings, lastEntries, lastMoved, parkedTrees, postFindings, reportState, sentBy, stalledSteps, turnOf, unraised,
+  dutyContext, dutyFinding, jobFindings, lastEntries, lastMoved, parkedTrees, postFindings, reportState, sendsOf, sentBy, stalledSteps, turnOf, unraised,
   waitsForAccount, worthALook, type AgentWait, type Item, type Job, type PlanItem, type Post,
 } from "../../scripts/duties/fable-sweep.ts";
 import { parseLights, type DutyRow, type DutyRun, type Light } from "../../web/src/lib/api/shared/duty.ts";
@@ -201,53 +201,45 @@ test("a sweep after one that was not passed on lists that sweep's items as fresh
   assert.deepEqual(unraised({ raised: { a: 1 } }).raised, { a: 1 }, "a state with no last sweep changes nothing");
 });
 
-test("the last sweep is red only when its job sent a report for his DM and no post followed", () => {
+test("the last sweep is red only when its job made a send_message call and no DM post followed", () => {
   const since = now - 180 * MIN;
   const auditor = { id: "ag_fable-auditor", kind: "chat" };
-  const state = (dm: Post[], job?: { status?: string; said?: string[] }) => reportState({ dm, agent: auditor.id, since, ...(job ? { job } : {}) });
+  const state = (dm: Post[], job?: { status?: string; sends?: string[] }) => reportState({ dm, agent: auditor.id, since, ...(job ? { job } : {}) });
   const atBar = ["A paying customer gets 500 on every search since 02:10."];
-  assert.equal(state([], { status: "idle", said: atBar }), "unposted", "an item at his bar and no post");
-  assert.equal(state([reply("p1", 200, { author: auditor })], { status: "idle", said: atBar }), "unposted", "a post before the sweep is an older sweep's");
-  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "idle", said: atBar }), "posted");
-  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "working", said: atBar }), "posted", "the job reported, its post is in the DM, and it works on");
-  assert.equal(state([], { status: "failed", said: [] }), "unposted");
+  assert.equal(state([], { status: "idle", sends: atBar }), "unposted", "a call and no post");
+  assert.equal(state([reply("p1", 200, { author: auditor })], { status: "idle", sends: atBar }), "unposted", "a post before the sweep is an older sweep's");
+  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "idle", sends: atBar }), "posted");
+  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "working", sends: atBar }), "posted", "the job reported, its post is in the DM, and it works on");
+  assert.equal(state([], { status: "sleeping", sends: atBar }), "unposted", "a call from a finished turn owes its post while the job sleeps");
+  assert.equal(state([], { status: "failed", sends: [] }), "unposted");
   assert.equal(state([]), "unposted", "a sweep that started no job passed nothing on");
 });
 
-test("a sweep whose job reported nothing at his bar owes no DM post", () => {
+test("a sweep job that made no send_message call owes no DM post, whatever its final text says", () => {
   const since = now - 180 * MIN;
   const auditor = { id: "ag_fable-auditor", kind: "chat" };
-  const state = (dm: Post[], job?: { status?: string; said?: string[] }) => reportState({ dm, agent: auditor.id, since, ...(job ? { job } : {}) });
-  assert.equal(state([], { status: "idle", said: ["nothing to report"] }), "nothing", "the 01:34 KST job of 11-30, which the 04:34 KST sweep read red");
-  assert.equal(state([], { status: "idle", said: ["Nothing to report."] }), "nothing");
-  assert.equal(state([post("p2", 10)], { status: "idle", said: [] }), "nothing", "the job ended and sent nothing");
-  assert.equal(state([], { said: [] }), "nothing", "a job the list no longer holds has ended");
-  assert.equal(state([], { status: "sleeping", said: ["nothing to report"] }), "nothing", "it answered, and now holds the next sweep's lights");
-  for (const status of ["working", "sleeping", "away"]) assert.equal(state([], { status, said: [] }), "waiting");
-  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "sleeping", said: [] }), "waiting", "a DM post while the sweep's job has sent nothing is another post, such as a reply to the owner (11-30 07:34 KST)");
-  assert.equal(state([], { status: "idle" }), "unread", "what the job sent could not be read");
+  const state = (dm: Post[], job?: { status?: string; sends?: string[] }) => reportState({ dm, agent: auditor.id, since, ...(job ? { job } : {}) });
+  assert.equal(state([post("p2", 10)], { status: "idle", sends: [] }), "nothing", "the job ended and made no call");
+  assert.equal(state([], { sends: [] }), "nothing", "a job the list no longer holds has ended");
+  assert.equal(state([], { status: "idle", sends: ["nothing to report"] }), "nothing", "the relay drops a bare \"nothing to report\" send, so it owes no post");
+  for (const status of ["working", "sleeping", "away"]) assert.equal(state([], { status, sends: [] }), "waiting");
+  assert.equal(state([reply("p1", 170, { author: auditor })], { status: "sleeping", sends: [] }), "waiting", "a DM post while the sweep's job has made no call is another post, such as a reply to the owner (11-30 07:34 KST)");
+  assert.equal(state([], { status: "idle" }), "unread", "the job's turns could not be read");
 });
 
-test("a sweep job's first text that says nothing went to his DM owes no post, in each way its jobs wrote it from 11-22 to 12-02", () => {
-  const since = now - 180 * MIN;
-  const state = (said: string[]) => reportState({ dm: [], agent: "ag_fable-auditor", since, job: { status: "idle", said } });
-  // The 21:41 KST sweep of 12-01, which the 00:41 KST sweep of 12-02 read red, 1 report.
-  assert.equal(state([
-    "I sent no post to the owner's DM, because nothing in the sweep meets the bar. No customer is hurt now, no money is being lost, and no item needs a call only he can make.\n\n- One new item came up in the 21:41 KST sweep, and it went to agent factory.",
-    "Agent factory already knows about its red duty \"Owner style reaches every agent\" and is fixing it, so this needs nothing more from me now.\n\nThe next sweep will check this duty's lights again. Nothing here meets the bar for the owner's DM, so I sent him nothing.",
-  ]), "nothing");
-  for (const first of [
-    "Nothing for his DM from the sweeps of 07:34 to 22:36 KST. One item was still open: his posts 13 and 14 in #ops-playground reached no agent.",
-    "Nothing needed work in this run, so I sent nothing to the owner or to any agent.",
-  ]) assert.equal(state([first]), "nothing", first);
-  assert.equal(state(["nothing to report", "Saved a memory note: jobs on the Mac that retry the token hook timeout mean the Mac is away, and they need no message."]), "nothing",
-    "a follow-up after the report is no report (11-25 22:25 KST)");
-  for (const report of [
-    "4 things from this sweep, none urgent.\n- [thread open walk] finished at 10:42 KST on 11-20 but still reads working.",
-    "A paying customer's username fix still waits on a prod promote, plus three smaller items.",
-    "This sweep is 8 h late, and five duties are off target.",
-    "Your p4 and p5 in #1124-cost-management had no answer after 10 min at 07:20 KST, and Vent counts 37 provider keys outside it.",
-  ]) assert.equal(state([report]), "unposted", report);
+/** The turn of the 09:41 KST sweep job of 12-02 (9e7c5e50), as GET /api/c/<job>/items gave it: a final text and no send_message call. */
+const sweep0941 = [
+  { kind: "message", at: Date.parse("2026-12-02T00:41:29.164Z"), text: "# The Everything at a glance duty of fable auditor" },
+  { kind: "turn", at: Date.parse("2026-12-02T00:41:29.409Z"), live: false, text: "Nothing reached the bar for his DM this run, so I sent no post and no agent messages.\n\n- The sweep found 9 new items.\n" +
+    "- The duty jobs of 7 of them already fixed them and reported green: designer d2, CRM developer VP d2, vent d3, devops guy d4, Search product misc. d5, API portal d9 and devops guy d12." },
+];
+
+test("the 09:41 KST sweep of 12-02, whose job wrote that nothing reached the bar and made no call, reads nothing (the 12:41 KST sweep read it red)", () => {
+  const since = Date.parse("2026-12-02T00:41:27.039Z");
+  assert.deepEqual(sendsOf(sweep0941), []);
+  assert.equal(reportState({ dm: [], agent: "ag_fable-auditor", since, job: { status: "idle", sends: sendsOf(sweep0941) } }), "nothing");
+  assert.deepEqual(sendsOf([...sweep0941, { kind: "turn", sent: ["One customer gets 500s."] }, { kind: "turn", live: true, sent: ["still typing"] }]), ["One customer gets 500s."],
+    "only the calls of finished turns count");
 });
 
 test("what a job sent is the send_message texts of its finished turns, and the answer of a turn before its first send_message", () => {
@@ -569,9 +561,11 @@ test("a sweep reads whether the sweep before it reached the DM, lists red duties
     assert.equal(unposted.lastSweep?.report, "unposted");
     assert.deepEqual(unposted.items.filter(i => i.fresh).map(i => i.sig).sort(), ["duty:ag_crawler-guy/d2", "duty:ag_seo/d1", "duty:ag_seo/d2"]);
 
-    // The job reported with nothing at his bar and the DM holds no post: green, and the last sweep's items stay raised (c241).
-    for (const sent of [["nothing to report"], []]) {
-      routes["/api/c/j-sweep/items"] = said(...sent);
+    // The job made no call the relay passes and the DM holds no post: green, and the last sweep's items stay raised (c241). The last case
+    // is the 09:41 KST sweep job of 12-02, a final text that nothing reached the bar and no call, which the 12:41 KST sweep read red.
+    const finalTextOnly = { items: sweep0941.map(item => ({ ...item, at: sweepAt + (item.kind === "turn" ? 2 * MIN : -400) })) };
+    for (const items of [said("nothing to report"), said(), finalTextOnly]) {
+      routes["/api/c/j-sweep/items"] = items;
       writeFileSync(stateFile, JSON.stringify(lastSweep));
       const quiet = await sweep();
       assert.deepEqual([quiet.lights[0]!.value, quiet.lights[0]!.color, quiet.lastSweep?.report, quiet.counts.items_fresh], ["0 reports", "green", "nothing", 1]);

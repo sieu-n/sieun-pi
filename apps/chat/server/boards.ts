@@ -16,7 +16,7 @@ import { newestAskFirst } from "../web/src/lib/api/shared/board-lists.ts";
 import { boardDelta, boardKey, boardStep } from "../web/src/lib/api/shared/board-delta.ts";
 import { CHECK_IN_DUTY_ID, KEPT_RUNS, due, morningTime, nextRun, nextRunAt, upsertDuty, worst, type Duty, type DutyRecords, type DutyRow, type DutyRun } from "../web/src/lib/api/shared/duty.ts";
 import { cardRow, type DutyCardRow } from "../web/src/lib/api/shared/duty-card.ts";
-import { clearHelper, dutyBrief, dutyJobName, helperRun, isDutyJobName, lightsMessage, runStamp, type HelperLaunch } from "./duty-run.ts";
+import { clearHelper, dutyBrief, dutyJobName, helperRun, isDutyJobName, lightsMessage, relayed, runStamp, type HelperLaunch } from "./duty-run.ts";
 import { fromOldFile, type OldDuty, type OldRun } from "./duty-convert.ts";
 import type { ChatAgent } from "../web/src/lib/api/shared/types.ts";
 import type { Agents } from "./agents.ts";
@@ -1197,7 +1197,7 @@ export class Boards {
     }
     const done = settledEntries(read);
     for (const sent of sentMessages(done)) {
-      if (/^nothing to report\.?$/i.test(sent.text)) continue;
+      if (!relayed(sent.text)) continue;
       await this.host.submit(this.threadOf(chat), {
         text: `[${tag}] ${sent.text}`, whenBusy: "followUp", requestId: `${key}:${job}:${sent.id}`, entry: { kind: "agent.message", data: { from: job, via: tag } },
       });

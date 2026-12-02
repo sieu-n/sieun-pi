@@ -50,10 +50,10 @@
  *
  * Lights:
  *   "last sweep's report for his DM with no post", the headline, target at most 0 reports. Each sweep checks the sweep before it
- *     (`reportState`): red, 1 report, when that sweep's job sent a report, which is the post for his DM, and the agent's DM holds no
- *     post of the agent's after it. Green when the job sent none or its first text says nothing went to his DM (`NOTHING_FOR_HIM`, such as
- *     "nothing to report"), since nothing met his bar (c241), and when
- *     the post is there. Amber while that job has sent nothing and still works, and "not measured" when what it sent could not be read.
+ *     (`reportState`) by the send_message calls of that sweep's job, never by the words of its final text: red, 1 report, when the job
+ *     made a call the server relays, which is the post for his DM, and the agent's DM holds no post of the agent's after the sweep. Green
+ *     when the post is there, and when the job ended with no such call, since nothing met his bar (c241). Amber while the job has made no
+ *     call and still works, and "not measured" when its turns could not be read.
  *     The fresh items of a sweep that reads red or amber are fresh again in this one, so they are in the items file the job reads now.
  *   "minutes since the sweep before", target at most 195, the 180 min schedule plus 15 min.
  * This sweep's fresh count is no light: it is what the sweep found, which the agent does not control, and it has no target (c67). It is
@@ -87,6 +87,7 @@ import type { Wake } from "../../../../legacy/prime/user-history/src/wakes.ts";
 import { boardHold } from "../../../../legacy/prime/user-history/src/unmoved-steps.ts";
 import type { HoldingTodo } from "../../../../legacy/prime/user-history/src/shared/todo-hold.ts";
 import type { PlanItem as BoardItem } from "../../../../legacy/prime/user-history/src/shared/types.ts";
+import { relayed } from "../../server/duty-run.ts";
 import { owedWakesOf } from "../../server/wakes-db.ts";
 import { worst, type DutyRow, type DutyRun, type Light } from "../../web/src/lib/api/shared/duty.ts";
 
@@ -467,40 +468,26 @@ export function unraised(state: SweepState): SweepState {
 }
 
 /**
- * A sweep job's answer that nothing met the owner's bar: the words its how-to gives ("nothing to report") and the ways its jobs wrote it from
- * 11-22 to 12-02, such as "Nothing for his DM from the sweeps of ...", "I sent no post to the owner's DM, because nothing in the sweep meets
- * the bar" and "Nothing needed work in this run, so I sent nothing to the owner". Each of the 30 sweep jobs of those days that sent text
- * opens with one of these, or with the report itself ("4 things from this sweep, none urgent.").
+ * Whether the sweep before this one passed its findings on, from the send_message calls of its job (`sends`, the relayed calls of its
+ * finished turns after `since`, absent when they could not be read). Each call is a report for the owner's DM, since the job sends none
+ * when no item meets his bar (c241, d1's text). "nothing": the job made no call and has ended. "posted": it made one and the agent's DM
+ * holds a post of the agent's after `since`. "unposted": it made one and no DM post followed, the job failed, or the sweep has no job.
+ * "waiting": the job made no call and still works, sleeps or sits on a box that is away. "unread": its turns could not be read.
+ * Until 12-02 this read the job's final text against a list of the ways sweep jobs wrote "nothing for his DM", and each new way read as a
+ * report with no post: the 21:41 KST sweep of 12-01 and the 09:41 KST sweep of 12-02 ("Nothing reached the bar for his DM this run, so I
+ * sent no post") both read red, and the next sweep raised their items again.
  */
-export const NOTHING_FOR_HIM = /^nothing to report\b|^nothing (?:needed work|for (?:his|the owner's) DM)\b|\bsent (?:no post|nothing) to (?:the owner|his DM)|\bsent (?:him|the owner) nothing\b|\bnothing (?:here |in the sweep |in this sweep )?meets (?:the|his) bar\b/i;
-
-/**
- * Whether the sweep before this one passed its findings on. The sweep job's report is the post for the owner's DM, and it sends none, or
- * "nothing to report", when no item meets his bar (c241), so `said`, what the job sent after `since`, says whether an item was at his bar.
- * "nothing": the job sent no report or "nothing to report", so no post is owed, whatever the DM holds. "posted": the job sent a report
- * and the agent's DM holds a post of the agent's after `since`. "unposted": the job sent a report and no DM post followed, the job
- * failed, or the sweep has no job. "waiting": the job has sent nothing yet and still works, sleeps or sits on a box that is away.
- * "unread": what the job sent could not be read (`said` is absent).
- * On 11-30 the 04:34 KST sweep read red, 2 findings not passed on, while the 01:34 KST job had answered "nothing to report": the server
- * marks a job `reported` once its first turn settles, whatever it said, and this function read that mark as a report with no post. The
- * 07:34 KST sweep then read the 04:34 KST sweep as posted from the agent's 04:51 KST reply to the owner in the DM, while that sweep's
- * job had waited for a model account with no turn.
- * On 12-02 the 00:41 KST sweep read red, 1 report, for the 21:41 KST sweep, whose job had sent "I sent no post to the owner's DM, because
- * nothing in the sweep meets the bar": only the exact words "nothing to report" counted as nothing, and any follow-up text after them
- * counted as a report too. Now the first text decides, read with `NOTHING_FOR_HIM`.
- */
-export function reportState(input: { dm: readonly Post[]; agent: string; since: number; job?: { status?: string; said?: readonly string[] } }): "posted" | "nothing" | "waiting" | "unposted" | "unread" {
+export function reportState(input: { dm: readonly Post[]; agent: string; since: number; job?: { status?: string; sends?: readonly string[] } }): "posted" | "nothing" | "waiting" | "unposted" | "unread" {
   const { job } = input;
   if (!job || job.status === "failed") return "unposted";
-  if (!job.said) return "unread";
-  // The job's first text is its report; later ones are its follow-ups, such as "Saved a memory note" after "nothing to report".
-  const report = job.said.map(text => text.trim()).find(Boolean);
-  if (report && !NOTHING_FOR_HIM.test(report)) {
-    return input.dm.some(post => post.author.id === input.agent && post.at > input.since) ? "posted" : "unposted";
-  }
-  const live = job.status === "working" || job.status === "sleeping" || onAwayBox(job.status);
-  return live && !job.said.length ? "waiting" : "nothing";
+  if (!job.sends) return "unread";
+  if (job.sends.some(relayed)) return input.dm.some(post => post.author.id === input.agent && post.at > input.since) ? "posted" : "unposted";
+  return job.status === "working" || job.status === "sleeping" || onAwayBox(job.status) ? "waiting" : "nothing";
 }
+
+/** The texts of a job's send_message calls in its finished turns, oldest first: `sent` lists a turn's calls, and is absent on a turn before the first. */
+export const sendsOf = (items: readonly { kind: string; live?: boolean; sent?: string[] }[]): string[] =>
+  items.flatMap(item => item.kind === "turn" && !item.live ? item.sent ?? [] : []);
 
 /**
  * What a job said in its finished turns, oldest first: each send_message text, and the answer text of a turn from before the job's first
@@ -621,10 +608,10 @@ if (isMain(import.meta.url)) {
     const dm = await get<{ items: Post[] }>(server, `/api/c/${self.room}/items?limit=20`);
     const job = previous?.job;
     const status = job && jobs.find(each => each.id === job.id)?.status;
-    // What the job sent for that sweep: its finished turns from after the sweep. A read that fails leaves `said` out.
-    const turns = job && await get<{ items: { kind: string; at?: number; live?: boolean; text?: string; sent?: string[] }[] }>(server, `/api/c/${job.id}/items?limit=50`).catch(() => undefined);
-    const said = turns && sentBy(turns.items.filter(item => (item.at ?? 0) > last.at));
-    report = reportState({ dm: dm.items, agent: self.id, since: last.at, ...(job ? { job: { ...(status ? { status } : {}), ...(said ? { said } : {}) } } : {}) });
+    // The job's send_message calls for that sweep: those of its finished turns from after the sweep. A read that fails leaves `sends` out.
+    const turns = job && await get<{ items: { kind: string; at?: number; live?: boolean; sent?: string[] }[] }>(server, `/api/c/${job.id}/items?limit=50`).catch(() => undefined);
+    const sends = turns && sendsOf(turns.items.filter(item => (item.at ?? 0) > last.at));
+    report = reportState({ dm: dm.items, agent: self.id, since: last.at, ...(job ? { job: { ...(status ? { status } : {}), ...(sends ? { sends } : {}) } } : {}) });
   }
   // A peek judges the last sweep's own items, and a sweep after one that was not passed on lists that sweep's items again.
   const { fresh, next } = worthALook(items, values.peek || report === "unposted" || report === "waiting" || report === "unread" ? unraised(state) : state, now);

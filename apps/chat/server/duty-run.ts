@@ -225,6 +225,13 @@ function readingOf(duty: Pick<Duty, "helper">, run: DutyRun): string {
   return [...run.lights.length ? [lightLines(run.lights)] : ["The helper printed no lights."], ...redLines(run.red), `The helper's full output: ${run.detail}. The helper: ${duty.helper}.`].join("\n");
 }
 
+/**
+ * Whether the server passes a duty or check-in job's send_message text on to the work thread (boards.ts `relaySends`): every text but
+ * the bare words "nothing to report", the way a job's brief said to send nothing before it said to make no call. The fable sweep's
+ * headline reads the same rule, so a send the relay drops never reads as a report that owes a post.
+ */
+export const relayed = (text: string): boolean => !/^nothing to report\.?$/i.test(text.trim());
+
 /** The brief of the job a duty run starts: the duty's text, this run's lights, and that the job decides what they need. */
 export function dutyBrief(input: { duty: Duty; agent: string; run: DutyRun; boardApi: string; stalled?: { name: string; at: number } }): string {
   const { duty, agent, run, boardApi, stalled } = input;
