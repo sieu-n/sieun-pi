@@ -137,11 +137,12 @@ test("All unreads lists a room that is new only through a thread reply, with the
 test("a thread above the loaded feed with new replies has a bar that opens it", async ({ page }) => {
   // 62 sends come before the page opens.
   test.setTimeout(90_000);
-  // The posts go in before Vent joins, so none of them gets an answer, and the first is 60 posts above the channel's newest page of 50.
+  // The posts go in before Vent joins, and the first is 60 posts above the channel's newest page of 50. Vent joins on mentions only, because
+  // a member that wakes on every post gets each post no agent heard (group-rooms.ts `hand`) and would answer all 61.
   const { room, name } = await channel(page, []);
   const root = await send(page, room, { text: `old question ${name}` });
   for (let n = 1; n <= 60; n++) await send(page, room, { text: `post ${n} of ${name}` });
-  await page.request.post(`/api/rooms/${room}/members`, { data: { agents: ["ag_vent"] } });
+  await page.request.post(`/api/rooms/${room}/members`, { data: { agents: ["ag_vent"], wakeOn: "none" } });
   await send(page, room, { text: `@Vent any news? ${name}`, threadRoot: root, mentions: ["ag_vent"] });
   await ventReplies(page, room, root);
 
