@@ -26,6 +26,7 @@ import { loadPrimeChat, type PrimeChat } from "./durable/prime-chat.ts";
 import { DurableRules } from "./durable/rules.ts";
 import { primeModules, promptTools } from "./durable/prime-prompt.ts";
 import { DurableRlm } from "./durable/rlm.ts";
+import { secretsReady } from "./durable/fence.ts";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { HOST_SOCKET_ENV } from "./api.ts";
@@ -168,6 +169,9 @@ await durable?.threads.start().catch(error => host.log(`durable recovery failed:
 host.log(`provider modules loaded: ${providers.map(row => `${row.api} ${row.ms} ms${row.error ? ` (${row.error})` : ""}`).join(", ")}`);
 host.log(`listening on ${socketPath} (pid ${process.pid}, agent dir ${agentDir}, ${extensions.length} extensions)`);
 if (durable) host.log(durableCompactionLine(agentDir));
+// The list of his checkouts' secret files, which each test agent's fence hides: built once here off the loop, so the first fenced kernel
+// waits on a walk already under way, and kept fresh behind the loop after it (fence.ts `secretsReady`).
+if (durable) void secretsReady().catch(error => host.log(`fence secrets walk failed: ${error instanceof Error ? error.message : String(error)}`));
 await host.recoverInboxes().catch(error => host.log(`inbox recovery failed: ${error instanceof Error ? error.message : String(error)}`));
 
 let stopping = false;

@@ -34,7 +34,7 @@ import { StepOwners, type StuckShared } from "./step-owners.ts";
 import { armWake, parseArm, startThreadWakes, wakeSession, wakeTarget, type BoxCheckRun, type ThreadWakeOptions, type Wake } from "./wakes.ts";
 import type { WakeStore } from "./wakes-db.ts";
 import type { AgentRecord } from "./agent-store.ts";
-import { fenceArgv, fenceBin, fenceOf } from "../../../packages/pi-host/src/durable/fence.ts";
+import { fenceArgv, fenceBin, fenceOf, secretsReady } from "../../../packages/pi-host/src/durable/fence.ts";
 import { fenceNet } from "../../../packages/pi-host/src/durable/fence-net.ts";
 
 // pi-host fence.ts runs net-init from this folder for a test agent's duty helper (`Boards.helperFence`).
@@ -1645,6 +1645,8 @@ export class Boards {
    * may set itself, and this server runs it outside pi-host. Its network reaches this server only as the agent (fence-guard.ts).
    */
   private async helperFence(agent: AgentRecord, cwd: string, dir: string): Promise<string[]> {
+    // Its checkouts' secret files, walked off this server's loop (pi-host fence.ts `secretsReady`).
+    await secretsReady();
     const fence = fenceOf({ agent: agent.id, dir: this.agents.folderDirOn(agent) }, { cwd, sessionDir: dir });
     if (process.platform !== "linux") return fenceArgv(fence);
     return fenceArgv({ ...fence, net: await fenceNet(agent.id, this.helperChatPort, "apps-chat") });

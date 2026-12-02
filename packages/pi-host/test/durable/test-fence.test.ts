@@ -18,7 +18,7 @@ import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -26,7 +26,7 @@ import { fauxProvider, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
-import { UNITS_ENV, fenceArgv, fenceOf } from "../../src/durable/test-fence.ts";
+import { UNITS_ENV, fenceArgv, fenceOf, testFence } from "../../src/durable/test-fence.ts";
 import { UNIT_TAG_DIR } from "../../src/durable/owner-tag.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { call, cell, lastText, results, rlmOptions, say, until } from "./rlm-rig.ts";
@@ -273,6 +273,45 @@ test("a test agent's network reaches the chat only as itself and public addresse
   assert.match(real, /chat=200/);
   assert.match(real, /other=0/);
   assert.deepEqual(seen, ["ag_fence-walk", undefined]);
+});
+
+test("a test agent's fence walks a 20,000-entry checkout for secret files off pi-host's loop", async () => {
+  // From 08:30Z to 10:28Z 12-02 the sync walk of his checkouts was 58 of 67 loop stall lines on us-metal02 (p531); 20,000 entries in 5,000
+  // folders took 120 to 290 ms of readdirSync there.
+  const big = join(dir, "big-home");
+  const checkout = join(big, "src", "big");
+  for (let n = 0; n < 5000; n++) {
+    const folder = join(checkout, `pkg${n % 50}`, `d${n}`);
+    mkdirSync(folder, { recursive: true });
+    for (let f = 0; f < 3; f++) writeFileSync(join(folder, `f${f}.ts`), "");
+  }
+  writeFileSync(join(checkout, "pkg7", ".env"), "TOKEN=p525\n");
+  // Three homes that reach the one checkout, each its own first walk: the box's own load moves a single reading by up to about 60 ms (its
+  // idle loop read 11 to 59 ms at load 300), and the old sync walk read 155 to 290 ms on every try.
+  const homes = [big, `${big}-2`, `${big}-3`];
+  for (const home of homes.slice(1)) symlinkSync(big, home);
+  const worst: number[] = [];
+  for (const [n, home] of homes.entries()) {
+    let last = performance.now();
+    let gap = 0;
+    const tick = setInterval(() => {
+      const now = performance.now();
+      gap = Math.max(gap, now - last);
+      last = now;
+    }, 2);
+    try {
+      await new Promise(done => setTimeout(done, 20));
+      gap = 0;
+      last = performance.now();
+      const fence = await testFence({ agent: `ag_fence-big-${n}`, dir: join(big, ".pi", "agent", "agents", `fence-big-${n}`), test: true }, {}, home, "linux");
+      await new Promise(done => setTimeout(done, 20));
+      assert.ok(fence?.hidden.includes(realpathSync(join(checkout, "pkg7", ".env"))), JSON.stringify(fence?.hidden));
+    } finally {
+      clearInterval(tick);
+    }
+    worst.push(Math.round(gap));
+  }
+  assert.ok(Math.min(...worst) < 50, `the loop was held ${worst.join(", ")} ms`);
 });
 
 test("with its proxy down a fenced call fails loudly and names the proxy's socket", () => {

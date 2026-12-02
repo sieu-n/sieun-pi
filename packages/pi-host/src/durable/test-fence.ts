@@ -24,7 +24,7 @@ import { err, FileError, type Result } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { AgentRef } from "./agent-profile.ts";
 import { CHAT_URL_ENV, DEFAULT_CHAT_URL } from "./chat-app.ts";
-import { type Fence, fenceArgv, fenceBin, fenceOf, type FenceScope, inside, realOf, refusal } from "./fence.ts";
+import { type Fence, fenceArgv, fenceBin, fenceOf, type FenceScope, inside, realOf, refusal, secretsReady } from "./fence.ts";
 import { fenceNet } from "./fence-net.ts";
 import { brokerSocket, unitBroker } from "./fence-units.ts";
 
@@ -38,6 +38,7 @@ fenceBin(resolve(import.meta.dirname, "fence-bin"));
  */
 export async function testFence(agent: Pick<AgentRef, "agent" | "dir" | "test"> | undefined, scope: FenceScope & { chatUrl?: string } = {}, home = homedir(), platform = process.platform): Promise<Fence | undefined> {
   if (!agent?.test) return undefined;
+  await secretsReady(home);
   const fence = fenceOf(agent, scope, home, platform);
   const chat = new URL(scope.chatUrl ?? (process.env[CHAT_URL_ENV] || DEFAULT_CHAT_URL));
   const net = await fenceNet(agent.agent, Number(chat.port || 80), "pi-host", platform);

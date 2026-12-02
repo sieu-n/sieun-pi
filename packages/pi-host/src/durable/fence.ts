@@ -4,6 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { type Dirent, existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
@@ -128,10 +129,71 @@ export const fencedTmp = (agent: string): string => join(fenceDir(), "t", create
 /** The file inside the fence that holds the agent's id, which the chat server reads through /proc/<pid>/root. */
 export const whoami = (): string => join(fenceDir(), "whoami");
 
-/** The secret files of his checkouts, read at most once a minute: each checkout's tree to depth 6, without node_modules, .git and .cache. */
+/**
+ * The secret files of his checkouts: each checkout's tree to depth 6, without node_modules, .git and .cache. `secretsReady` walks them off
+ * the loop and keeps the list, and `fenceOf` serves the kept list and starts a new walk behind it once the list is a minute old. Before,
+ * `fenceOf` walked them with readdirSync on pi-host's loop once a minute: from 08:30Z to 10:28Z 12-02 that walk was 58 of 67 loop stall
+ * lines, 55.6 of 63.5 s, about one 1 s stall a minute while a blind set ran (p531).
+ */
 let secrets: { at: number; home: string; files: string[] } | undefined;
+let walking: { home: string; done: Promise<void> } | undefined;
+const SECRETS_FRESH_MS = 60_000;
+const SKIPPED = ["node_modules", ".git", ".cache"];
+const isSecret = (name: string): boolean => SECRET_FILE.test(name) && !EXAMPLE.test(name);
+
+const checkoutsOf = (home: string): string[] => [join(home, "Documents", "Github"), join(home, "src")].filter(existsSync).map(real);
+
+/**
+ * One folder at a time, with a turn of the loop after each: when every folder's readdir ran at once, their answers came back in one long
+ * poll phase, and 20,000 entries in 5,000 folders held the loop 937 ms (test-fence.test.ts).
+ */
+async function walkSecrets(root: string, files: string[]): Promise<void> {
+  const queue: [string, number][] = [[root, 0]];
+  for (let next = queue.shift(); next; next = queue.shift()) {
+    const [dir, depth] = next;
+    let names: Dirent[];
+    try {
+      names = await readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of names) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < 6 && !SKIPPED.includes(entry.name)) queue.push([path, depth + 1]);
+      } else if (entry.isFile() && isSecret(entry.name)) files.push(path);
+    }
+    await new Promise<void>(done => setImmediate(done));
+  }
+}
+
+function walkBehind(home: string): Promise<void> {
+  if (walking?.home === home) return walking.done;
+  const at = Date.now();
+  const files: string[] = [];
+  const done = (async () => {
+    for (const root of checkoutsOf(home)) await walkSecrets(root, files);
+  })().then(() => {
+    secrets = { at, home, files };
+  }).finally(() => {
+    if (walking?.done === done) walking = undefined;
+  });
+  walking = { home, done };
+  return done;
+}
+
+/** Settles once `home`'s secret files are kept; a kept list a minute old is served while a new walk runs behind it. */
+export async function secretsReady(home = homedir()): Promise<void> {
+  if (secrets?.home !== home) return walkBehind(home);
+  if (Date.now() - secrets.at >= SECRETS_FRESH_MS) void walkBehind(home);
+}
+
 function repoSecrets(roots: readonly string[], home: string): string[] {
-  if (secrets && secrets.home === home && Date.now() - secrets.at < 60_000) return secrets.files;
+  if (secrets?.home === home) {
+    if (Date.now() - secrets.at >= SECRETS_FRESH_MS) void walkBehind(home);
+    return secrets.files;
+  }
+  // No kept list for this home, as for a caller that did not await `secretsReady`: walk here, once.
   const files: string[] = [];
   const walk = (dir: string, depth: number): void => {
     let names: Dirent[];
@@ -143,8 +205,8 @@ function repoSecrets(roots: readonly string[], home: string): string[] {
     for (const entry of names) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (depth < 6 && !["node_modules", ".git", ".cache"].includes(entry.name)) walk(path, depth + 1);
-      } else if (entry.isFile() && SECRET_FILE.test(entry.name) && !EXAMPLE.test(entry.name)) files.push(path);
+        if (depth < 6 && !SKIPPED.includes(entry.name)) walk(path, depth + 1);
+      } else if (entry.isFile() && isSecret(entry.name)) files.push(path);
     }
   };
   for (const root of roots) walk(root, 0);
@@ -201,7 +263,7 @@ export function fenceOf(agent: { agent?: string; dir: string }, scope: FenceScop
     ...made, ...CACHES.map(dir => join(home, dir)).filter(existsSync), ...scope.sessionDir && existsSync(scope.sessionDir) ? [scope.sessionDir] : [],
   ].map(real);
   if (cwd && existsSync(cwd) && inside(cwd, homeScratch) && cwd !== homeScratch) writable.push(cwd);
-  const checkouts = [join(home, "Documents", "Github"), join(home, "src")].filter(existsSync).map(real);
+  const checkouts = checkoutsOf(home);
   // Each checkout's .cache, which holds its CI caches and the pm2 dev daemon's sockets.
   // By its real path: ~/Documents/Github/sieun-pi links to ~/src/sieun-pi on us-metal02, and bwrap failed to make the mount point under the
   // link, so no test agent's kernel started there on 12-02 (release-5b2e3f4). Each real folder once, as both names reach the same one.
