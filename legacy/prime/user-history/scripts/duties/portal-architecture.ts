@@ -11,7 +11,7 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  * The api-portal agent's "Portal architecture" precheck (`node --import tsx scripts/duties/portal-architecture.ts`). No model call, reads only.
  * The owner asked in #dev-api-portal p23 (mwwhn4a3) "api portal 관련 테이블이랑 아케텍쳐 쭉 정리해봐 is it clean and follows our standard in
  * general?" and then (mwwk8mcw) "think of duty as copy pasting this prompt every day". Each duty run redoes that review, rewrites wiki
- * agents/api-portal/architecture.html and writes STATUS_FILE, one row per open standards problem with its severity. This script reads both:
+ * apps/api-portal/architecture.html and writes STATUS_FILE, one row per open standards problem with its severity. This script reads both:
  * high_problems_open counts the high rows (hurts customers, loses money or hides failures) that are not fixed on prod, review_age_h is the
  * hours since the older of the file's checkedAt and the page's last_verified, and problems_open counts every row not fixed.
  * The card's lights (`architectureLights`) are those three numbers. High problems open is the headline, at most 0. Problems open is at most
@@ -22,7 +22,7 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  */
 
 export const STATUS_FILE = process.env.PORTAL_ARCH_STATUS_FILE || join(homedir(), "work/api-portal/arch-review/status.json");
-export const PAGE = "agents/api-portal/architecture.html";
+export const PAGE = "apps/api-portal/architecture.html";
 /** The "could not measure" value the other api-portal prechecks print, so a missing source never reads on target. */
 export const UNMEASURED = 999999;
 /** A review this old is redone: a daily slot reads it about 24 h after the last run's review, a push run 2 h after reads it fresh. */
