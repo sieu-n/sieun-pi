@@ -206,6 +206,23 @@
    */
   let barInside = $state(false);
   let barCompact = $state(false);
+  /**
+   * A mouse sets the bar up on its first move over the row, not on the enter a scroll fires as rows slide under a still pointer. On 12-02
+   * that enter mounted a bar in each row the pointer crossed and forced a style and layout read, about half the elements restyled in each
+   * frame of a Chromium scroll. A row that already has its bar places it again on the enter, and a touch or pen sets it up there too.
+   */
+  let moved = false;
+  function enter(event: PointerEvent) {
+    if (active || event.pointerType !== "mouse") activate();
+  }
+  function move() {
+    if (moved) return;
+    moved = true;
+    if (!active) activate();
+  }
+  function leave() {
+    moved = false;
+  }
   function activate() {
     active = true;
     if (!rowEl) return;
@@ -518,7 +535,7 @@
 {/snippet}
 
 {#if slack}
-  <li bind:this={rowEl} data-action-host tabindex="-1" class="row slack" class:eager class:pinned={!!pinned} class:own class:first class:done={!!done} class:pending class:picking={picking || menuOpen} data-own-post={editable ? "" : undefined} data-message-id={item.id} data-kind={item.kind} data-flash={flash ? "" : undefined} data-live={live || undefined} onpointerenter={activate} onfocusin={activate} onclickcapture={altClick}>
+  <li bind:this={rowEl} data-action-host tabindex="-1" class="row slack" class:eager class:pinned={!!pinned} class:own class:first class:done={!!done} class:pending class:picking={picking || menuOpen} data-own-post={editable ? "" : undefined} data-message-id={item.id} data-kind={item.kind} data-flash={flash ? "" : undefined} data-live={live || undefined} onpointerenter={enter} onpointermove={move} onpointerleave={leave} onfocusin={activate} onclickcapture={altClick}>
     <div class="gutter">
       {#if first}
         {@render authorAvatar(36)}
@@ -584,7 +601,7 @@
     {#if active && !editing}{@render actionBar()}{/if}
   </li>
 {:else}
-  <li bind:this={rowEl} data-action-host tabindex="-1" class="row" class:eager class:own class:first class:done={!!done} class:pending class:picking={picking || menuOpen} data-own-post={editable ? "" : undefined} data-message-id={item.id} data-kind={item.kind} data-flash={flash ? "" : undefined} data-live={live || undefined} onpointerenter={activate} onfocusin={activate} onclickcapture={altClick}>
+  <li bind:this={rowEl} data-action-host tabindex="-1" class="row" class:eager class:own class:first class:done={!!done} class:pending class:picking={picking || menuOpen} data-own-post={editable ? "" : undefined} data-message-id={item.id} data-kind={item.kind} data-flash={flash ? "" : undefined} data-live={live || undefined} onpointerenter={enter} onpointermove={move} onpointerleave={leave} onfocusin={activate} onclickcapture={altClick}>
     {#if first}
       <div class="byline">
         {#if !own && item.author.kind !== "owner"}<Icon name="robot" size={13} />{/if}

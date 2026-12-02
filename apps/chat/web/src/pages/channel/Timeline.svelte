@@ -632,11 +632,20 @@
   .day-rows > :global(li) {
     content-visibility: auto;
     contain-intrinsic-size: auto none auto 160px;
+    overflow-clip-margin: 40px;
   }
-  /* Containment clips what a row draws outside itself, so a row that shows its hover toolbar above its top edge drops it. */
-  .day-rows > :global(li.eager),
-  .day-rows > :global(li:is(:hover, :focus-within, .picking)) {
+  .day-rows > :global(li.eager) {
     content-visibility: visible;
+  }
+  /*
+   * Containment clips what a row draws outside itself, and the hover bar sits up to 32 px above a row's top edge. overflow-clip-margin
+   * moves that clip out, so a hovered row keeps its containment. WebKit has no overflow-clip-margin, so there a hovered row still drops it:
+   * on 12-02 in Chromium that switch added about 0.4 ms of style and 0.3 ms of layout to each frame of a scroll under a still pointer.
+   */
+  @supports not (overflow-clip-margin: 1px) {
+    .day-rows > :global(li:is(:hover, :focus-within, .picking)) {
+      content-visibility: visible;
+    }
   }
   .edge {
     display: flex;
