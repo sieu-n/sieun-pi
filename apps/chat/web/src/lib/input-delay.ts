@@ -34,6 +34,11 @@ const COMPOSER = "[data-testid=composer-input]";
 const CONTROL = "input[type=search]";
 /** Frames the page stamps once a minute to read the display's frame time. */
 const FRAME_SAMPLES = 21;
+/**
+ * A key this soon after an open's rows painted may wait behind Timeline's draw of the history above them, one timer task of 51 to 353 ms
+ * in Chromium after a kept channel's rows show (the speed check's kept room job, 12-02), so the minute counts such keys apart.
+ */
+const AFTER_OPEN_MS = 1000;
 const LIST = "[data-testid=timeline]";
 const THREAD = "[data-testid=thread-pane]";
 const SCROLL_END_MS = 150;
@@ -86,6 +91,8 @@ export type InputMinute = {
   ctlSplit?: KeySplit;
   /** The median gap of about 20 requestAnimationFrame callbacks stamped in this minute while the page was visible: 17 at 60 Hz, 8 at 120 Hz. */
   frameMs?: number;
+  /** The composer keys typed within AFTER_OPEN_MS after an open's rows painted, and the p90 of their `keyMs`; a minute with none has no field. */
+  afterOpen?: { keys: number; p90: number };
 };
 
 /** A p50 and a p90 in whole ms. */
@@ -100,7 +107,7 @@ export type KeySplit = { keys: number; none: number; ms?: Pair; wait?: Pair; han
 
 /** The longest Event Timing entry of one key so far. */
 type Longest = { type: string; ms: number; wait: number; handlers: number; toFrame: number };
-type Key = { control: boolean; index?: number; longest?: Longest };
+type Key = { control: boolean; index?: number; longest?: Longest; afterOpen?: true };
 /** An Event Timing entry with the interactionId the spec gives it, which TypeScript's DOM types still leave out. */
 type EventEntry = PerformanceEventTiming & { interactionId?: number };
 
@@ -183,6 +190,7 @@ export function watchInputDelay(): void {
   let tickTimer: ReturnType<typeof setInterval> | undefined;
   let lastTick = 0;
   let lastInput = 0;
+  let lastOpenPaint = Number.NEGATIVE_INFINITY;
   const unsent: InputMinute[] = [];
 
   const open = (): Minute => {
@@ -239,6 +247,11 @@ export function watchInputDelay(): void {
     return { ...(keySplit ? { keySplit } : {}), ...(ctlSplit ? { ctlSplit } : {}) };
   };
 
+  const afterOpenOf = (done: Minute): Pick<InputMinute, "afterOpen"> => {
+    const ms = done.keys.flatMap(key => (key.afterOpen && key.index !== undefined && Number.isFinite(done.keyMs[key.index]) ? [done.keyMs[key.index]!] : []));
+    return ms.length ? { afterOpen: { keys: ms.length, p90: pair(ms)![1] } } : {};
+  };
+
   const flush = (leaving: boolean) => {
     clearTimeout(flushTimer);
     clearInterval(tickTimer);
@@ -251,7 +264,7 @@ export function watchInputDelay(): void {
         id: `${pageName}.${++count}`, keyMs, frames: done.frames, slowFrames: done.slowFrames, slowMs: Math.round(done.slowMs), frameMax: Math.round(done.frameMax),
         gaps: done.gaps, gapMax: done.gapMax, ageH: Math.round(performance.now() / 36_000) / 100, room: busiestRoom(done), page: done.page, engine, tauri,
         form: eventTiming ? "event" : "raf", ...(done.opens.length ? { opens: done.opens } : {}),
-        ...(eventTiming ? splits(done) : {}), ...(done.frameMs === undefined ? {} : { frameMs: done.frameMs }),
+        ...(eventTiming ? splits(done) : {}), ...(done.frameMs === undefined ? {} : { frameMs: done.frameMs }), ...afterOpenOf(done),
       });
     }
     if (leaving) post(true);
@@ -303,7 +316,7 @@ export function watchInputDelay(): void {
     }
     const current = seen(target, performance.now());
     const index = current.keyMs.push(Number.NaN) - 1;
-    const key: Key = { control: false, index };
+    const key: Key = { control: false, index, ...(event.timeStamp - lastOpenPaint < AFTER_OPEN_MS ? { afterOpen: true as const } : {}) };
     current.keys.push(key);
     current.byStamp.set(event.timeStamp, key);
     if (!waiting.length) requestAnimationFrame(frame);
@@ -371,6 +384,7 @@ export function watchInputDelay(): void {
   watchOpens((paint) => {
     open().opens.push(paint);
     lastInput = performance.now();
+    lastOpenPaint = lastInput;
   });
 
   addEventListener("pagehide", () => flush(true));

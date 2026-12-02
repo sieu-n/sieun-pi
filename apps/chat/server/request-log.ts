@@ -361,6 +361,8 @@ export interface InputDelay {
   keySplit?: KeySplit; ctlSplit?: KeySplit;
   /** The display's frame time, the median gap of about 20 frames the page stamped in this minute while visible. */
   frameMs?: number;
+  /** The composer keys typed within 1 s after an open's rows painted, and the p90 of their ms; a minute with none has no field. */
+  afterOpen?: { keys: number; p90: number };
 }
 
 /** A p50 and a p90 in whole ms. */
@@ -391,11 +393,12 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
   const input = (body as { input?: unknown } | null)?.input;
   if (!Array.isArray(input)) return [];
   return input.flatMap(raw => {
-    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form, opens, keySplit, ctlSplit, frameMs } = (raw ?? {}) as Record<string, unknown>;
+    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form, opens, keySplit, ctlSplit, frameMs, afterOpen } = (raw ?? {}) as Record<string, unknown>;
     const paints = opensOf(opens);
     const split = splitOf(keySplit);
     const ctl = splitOf(ctlSplit);
-    if (!paints || split === null || ctl === null || !(frameMs === undefined || ms(frameMs))) return [];
+    const soon = afterOpen as { keys?: unknown; p90?: unknown } | undefined;
+    if (!paints || split === null || ctl === null || !(frameMs === undefined || ms(frameMs)) || !(soon === undefined || (typeof soon === "object" && soon && ms(soon.keys) && ms(soon.p90)))) return [];
     if (!(typeof id === "string" && /^[\w.-]{1,40}$/.test(id) && Array.isArray(keyMs) && keyMs.every(ms) && [frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH].every(ms)
       && oneOf(room, ["channel", "dm", "thread", "other"] as const) && oneOf(page, ["visible", "hidden"] as const) && oneOf(engine, ["webkit", "chromium", "other"] as const)
       && typeof tauri === "boolean" && oneOf(form, ["event", "raf"] as const))) return [];
@@ -407,6 +410,7 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
       frames: frames as number, slowFrames: slowFrames as number, slowMs: slowMs as number, frameMax: frameMax as number, gaps: gaps as number, gapMax: gapMax as number,
       ageH: ageH as number, room, page, engine, tauri, form, ...(paints.length ? { opens: paints } : {}),
       ...(split ? { keySplit: split } : {}), ...(ctl ? { ctlSplit: ctl } : {}), ...(frameMs === undefined ? {} : { frameMs: Math.round(frameMs as number) }),
+      ...(soon ? { afterOpen: { keys: Math.round(soon.keys as number), p90: Math.round(soon.p90 as number) } } : {}),
     }];
   });
 }
@@ -422,7 +426,8 @@ function splitOf(raw: unknown): KeySplit | undefined | null {
   const out: KeySplit = { keys: Math.round(keys), none: Math.round(none), types: Object.fromEntries(typeCounts.map(([type, count]) => [type, Math.round(count as number)])) };
   for (const [part, value] of Object.entries(pairs)) {
     if (!(["ms", "wait", "handlers", "toFrame"] as const).includes(part as "ms") || !(Array.isArray(value) && value.length === 2 && value.every(ms))) return null;
-    out[part as "ms" | "wait" | "handlers" | "toFrame"] = [Math.round(value[0]), Math.round(value[1])];
+    const [low, high] = value as [number, number];
+    out[part as "ms" | "wait" | "handlers" | "toFrame"] = [Math.round(low), Math.round(high)];
   }
   return out;
 }

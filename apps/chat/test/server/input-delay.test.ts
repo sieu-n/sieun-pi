@@ -70,11 +70,11 @@ test("inputDelays keeps a minute's Event Timing parts and frame time rounded, st
   const good = minute("s.1", [24, 56], { form: "event", engine: "chromium", tauri: false });
   const keySplit = { keys: 2, none: 0, ms: [24, 56], wait: [1.4, 3], handlers: [2, 4.6], toFrame: [20, 49], types: { keydown: 1, keypress: 1 } };
   const ctlSplit = { keys: 5, none: 5, types: {} };
-  const [line] = inputDelays({ input: [{ ...good, keySplit, ctlSplit, frameMs: 16.7 }] });
-  assert.deepEqual([line!.keySplit, line!.ctlSplit, line!.frameMs], [{ ...keySplit, wait: [1, 3], handlers: [2, 5] }, ctlSplit, 17]);
+  const [line] = inputDelays({ input: [{ ...good, keySplit, ctlSplit, frameMs: 16.7, afterOpen: { keys: 2, p90: 120.4 } }] });
+  assert.deepEqual([line!.keySplit, line!.ctlSplit, line!.frameMs, line!.afterOpen], [{ ...keySplit, wait: [1, 3], handlers: [2, 5] }, ctlSplit, 17, { keys: 2, p90: 120 }]);
   const [old] = inputDelays({ input: [good] });
-  assert.equal(["keySplit", "ctlSplit", "frameMs"].some(field => field in old!), false, "a line from before the parts has none of them");
-  for (const bad of [{ keySplit: [] }, { keySplit: { ...keySplit, none: 3 } }, { keySplit: { ...keySplit, wait: [1] } }, { keySplit: { ...keySplit, paint: [1, 2] } }, { ctlSplit: { keys: 1, none: 0, types: { "key down": 1 } } }, { ctlSplit: { keys: 1, none: 0 } }, { frameMs: -1 }])
+  assert.equal(["keySplit", "ctlSplit", "frameMs", "afterOpen"].some(field => field in old!), false, "a line from before the parts has none of them");
+  for (const bad of [{ keySplit: [] }, { keySplit: { ...keySplit, none: 3 } }, { keySplit: { ...keySplit, wait: [1] } }, { keySplit: { ...keySplit, paint: [1, 2] } }, { ctlSplit: { keys: 1, none: 0, types: { "key down": 1 } } }, { ctlSplit: { keys: 1, none: 0 } }, { frameMs: -1 }, { afterOpen: { keys: 1 } }, { afterOpen: 3 }])
     assert.deepEqual(inputDelays({ input: [{ ...good, ...bad }] }), [], JSON.stringify(bad));
 });
 
@@ -85,6 +85,7 @@ test("the speed duty prints his last minute's composer and control parts and fra
   const typing = typingDelay([line(now - 1000, { keySplit, ctlSplit: { keys: 4, none: 3, ms: [16, 16], wait: [0, 0], handlers: [1, 1], toFrame: [15, 15], types: { keydown: 1 } }, frameMs: 8, ageH: 0.07 }), line(now - 5000, {}), line(now - 9000, { keySplit: { ...keySplit, keys: 9 } })]);
   assert.equal(typing.split, "his last minute with Event Timing parts, 2026-12-02T00:59:59.000Z on a page 0.07 h old: the composer 2 keys, 0 with no entry of 16 ms or more, p50/p90 ms whole 48/56, wait 1/2, handlers 3/5, to frame 44/50 by longest entry type {\"keydown\":2}; the search field control 4 keys, 3 with no entry of 16 ms or more, p50/p90 ms whole 16/16, wait 0/0, handlers 1/1, to frame 15/15 by longest entry type {\"keydown\":1}; frame time 8 ms");
   assert.equal(typingDelay([line(now, {})]).split, undefined, "a line without parts prints none");
+  assert.equal(typingDelay([line(now, { afterOpen: { keys: 3, p90: 180 } }), line(now - 1000, { afterOpen: { keys: 2, p90: 90 } })]).split, "5 of his keys came within 1 s after an open, their minutes' p90 up to 180 ms");
 });
 
 type KeySplitLine = NonNullable<InputDelay["keySplit"]>;
