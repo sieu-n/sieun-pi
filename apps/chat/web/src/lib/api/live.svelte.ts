@@ -9,9 +9,10 @@
  * 2.6 s after the network came back. So a page that has heard nothing for `QUIET_MS` asks the server for a pong, drops a socket that does
  * not answer, and tries a new one until one opens, at once when the browser says it is online or the page shows again.
  */
-import { ApiError, RIDE_OUT_MS, retryNow } from "./client.ts";
+import { ApiError, pageName, RIDE_OUT_MS, retryNow } from "./client.ts";
 import { holdsEvents, type EventsSent } from "./shared/event-marks.ts";
 import { LiveItems } from "./shared/item-delta.ts";
+import { pageEntry } from "./stale.ts";
 import type { ConversationId, LiveCommand, LiveEvent } from "./types.ts";
 
 /**
@@ -188,6 +189,10 @@ class Live {
     // And a box's link as one `hosts` event, in place of every row of the box again (shared/host-links.ts).
     url.searchParams.set("hosts", "boxes");
     if (this.lived !== undefined) url.searchParams.set("lived", String(Math.round(this.lived / 1000)));
+    // The page's name, as its timing lines carry it, and its build, which the server's hello line names (app.ts `helloPage`).
+    url.searchParams.set("page", pageName);
+    const web = pageEntry();
+    if (web) url.searchParams.set("web", web);
     let socket: WebSocket;
     try {
       socket = new WebSocket(url);

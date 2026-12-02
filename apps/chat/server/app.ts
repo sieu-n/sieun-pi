@@ -2196,7 +2196,7 @@ export class App {
       const lists = first ? firstCut(whole, this.hello.base!, held.getAll("open")) : whole;
       const messages = helloMessages({ type: "hello", me: this.me(), sidebar, agents: this.threads.agents(), events, ...(first ? { rest: true as const } : {}) }, lists, this.helloPartChars);
       for (const message of messages) if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);
-      this.log(helloNote(messages, lists, first, held.get("lived"), req ? viaOf(req) : "local"));
+      this.log(helloNote(messages, lists, first, helloPage(held, req)));
     });
     socket.on("message", data => {
       let command: LiveCommand;
@@ -2398,18 +2398,35 @@ export { modelRef };
 export const HELLO_PART_CHARS = 128 * 1024;
 
 /**
- * The journal line of one hello: its characters and `list_part` count, the kind, the buckets a partial hello resent, how many seconds the
- * page's last socket lived (`?lived=`, web live.svelte.ts) and where the page runs. Until 12-02 no line gave a hello's size with its socket's
- * age, and a walk's own pages measured hellos only after sockets of 3 to 33 min, since releases came that often (p486).
+ * Which page a socket is: how many seconds its last socket lived (`?lived=`), its name and web build (`?page=`, `?web=`, web live.svelte.ts),
+ * the browser its user agent names, where it runs, and the peer port, which `ss -tnp` on the box ties to a process. On 12-01 and 12-02 box
+ * pages got hellos of 1.2 to 6.0 MB at hand-overs and no line said which page they were (~/work/d2-box-hellos/summary.md).
  */
-export function helloNote(messages: readonly string[], lists: HelloLists, first: boolean, lived: string | null, via: ClientVia): string {
+export type HelloPage = { lived: number | undefined; page: string | null; web: string | null; ua: string | null; via: ClientVia; port: number | undefined };
+
+export function helloPage(held: URLSearchParams, req: IncomingMessage | undefined): HelloPage {
+  const lived = Number(held.get("lived") ?? NaN);
+  const web = held.get("web");
+  return {
+    lived: Number.isFinite(lived) ? lived : undefined, page: held.get("page"), web: web && (/index-([^./]+)\.js$/.exec(web)?.[1] ?? web),
+    ua: /\b(HeadlessChrome|Edg|Chrome|Firefox|Safari)\//.exec(String(req?.headers["user-agent"] ?? ""))?.[1] ?? null,
+    via: req ? viaOf(req) : "local", port: req?.socket.remotePort,
+  };
+}
+
+/**
+ * The journal line of one hello: its characters and `list_part` count, the kind, the buckets a partial hello resent, and which page got it
+ * (`helloPage`). Until 12-02 no line gave a hello's size with its socket's age, and a walk's own pages measured hellos only after sockets of
+ * 3 to 33 min, since releases came that often (p486).
+ */
+export function helloNote(messages: readonly string[], lists: HelloLists, first: boolean, page: HelloPage): string {
   const chars = messages.reduce((sum, message) => sum + message.length, 0);
   const partial = lists.partial;
-  const seconds = lived === null ? NaN : Number(lived);
+  const known = Object.fromEntries(Object.entries(page).filter(([, value]) => value !== undefined && value !== null));
   return `hello ${JSON.stringify({
     chars, parts: messages.length - 1, kind: first ? "first" : partial ? "partial" : "whole",
     ...(partial ? { buckets: Object.fromEntries(PARTIAL_LISTS.map(name => [name, partial[name]?.length ?? 0])) } : {}),
-    ...(Number.isFinite(seconds) ? { lived: seconds } : {}), via,
+    ...known,
   })}`;
 }
 

@@ -148,7 +148,7 @@ const timings: Timing[] = [];
  * the owner's Safari lost the answer to a stored batch ("Load failed") and posted the same 11 and 5 lines again in its next batch, which
  * the speed duty counted twice (requests/2026-11-25.jsonl).
  */
-const pageName = Math.random().toString(36).slice(2, 10);
+export const pageName = Math.random().toString(36).slice(2, 10);
 let timingCount = 0;
 let timingsTimer: ReturnType<typeof setTimeout> | undefined;
 

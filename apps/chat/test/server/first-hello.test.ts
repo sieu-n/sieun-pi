@@ -63,14 +63,19 @@ test("a page that names the digests it holds gets no first cut", async () => {
   live.close();
 });
 
-test("each hello logs its characters, list parts, kind and how long the page's last socket lived", async () => {
-  const notes = () => logged.filter(line => line.startsWith("hello ")).map(line => JSON.parse(line.slice(6)) as { chars: number; parts: number; kind: string; lived?: number; via: string });
+test("each hello logs its characters, list parts, kind, how long the page's last socket lived and which page it is", async () => {
+  type Note = { chars: number; parts: number; kind: string; lived?: number; page?: string; web?: string; via: string; port?: number };
+  const notes = () => logged.filter(line => line.startsWith("hello ")).map(line => JSON.parse(line.slice(6)) as Note);
   const from = notes().length;
-  const live = await s.live("?lived=5460");
+  const live = await s.live("?lived=5460&page=k3x9q2ab&web=%2Fassets%2Findex-Bq7Zx1aP.js");
   const hello = (await live.waitFor(e => e.type === "hello")) as Extract<LiveEvent, { type: "hello" }>;
   await live.waitFor(() => notes().length > from);
   const note = notes()[from]!;
-  assert.deepEqual({ parts: note.parts, kind: note.kind, lived: note.lived, via: note.via }, { parts: hello.parts ?? 0, kind: "whole", lived: 5460, via: "local" });
+  assert.deepEqual(
+    { parts: note.parts, kind: note.kind, lived: note.lived, page: note.page, web: note.web, via: note.via },
+    { parts: hello.parts ?? 0, kind: "whole", lived: 5460, page: "k3x9q2ab", web: "Bq7Zx1aP", via: "local" },
+  );
+  assert.ok(Number.isInteger(note.port) && note.port! > 0, `the line names the socket's peer port, which ss -tnp ties to a process: ${note.port}`);
   assert.ok(note.chars > 1000, `the line counts the hello's characters: ${note.chars}`);
   live.close();
   const first = await s.live("?first=1");
