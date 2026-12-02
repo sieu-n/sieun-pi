@@ -16,8 +16,7 @@
       "node",
       "--import",
       "tsx",
-      "scripts/duties/prod-alerts.ts",
-      "01a1164b-4a2d-742d-b27a-82f086ed0200"
+      "scripts/duties/prod-alerts.ts"
     ],
     "cwd": "../..",
     "timeoutMs": 60000

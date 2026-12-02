@@ -302,6 +302,11 @@ export const ERROR_RUNS_TARGET = 3;
  * serially and was made parallel to fit the old hard cap of 120 s.
  */
 export const PRECHECK_TARGET_MS = 120_000;
+/**
+ * The env var the duty runner (src/chat-duty-run.ts) sets on every precheck to the id of the chat that owns the duty, so no precheck types
+ * its own chat's id (rule c281). scripts/duties/duty-chat.ts reads it.
+ */
+export const DUTY_CHAT_ENV = "DUTY_CHAT";
 
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;

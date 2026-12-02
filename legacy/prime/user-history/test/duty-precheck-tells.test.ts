@@ -35,6 +35,7 @@ test("d9's pushes go out as server notices when its precheck ends, before and wh
     const precheck = join(dir, "precheck.mjs");
     await writeFile(precheck, `import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(join(dir, "mode.txt"))}, process.env.PRECHECK_MODE ?? "");
+writeFileSync(${JSON.stringify(join(dir, "chat.txt"))}, process.env.DUTY_CHAT ?? "");
 writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ metrics: { duties_green_pct: 45.7 }, tells: ${JSON.stringify([...tells, { chat: "gone", text: "x" }, { chat: CI, session: "01a1562a-job", text: "[d9 push] to the job" }])} }));`);
     const store = new DutyStore(dir);
     const duty: Duty = {
@@ -66,6 +67,8 @@ writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ metrics: { duties_green_
     duties.close();
     assert.deepEqual(events, [`tell 01a1180e ${tag}`, `tell 01a11a24 ${tag}`, "tell 01a1180e job 01a1562a-job [d9 push] to the job", "job start"]);
     assert.equal(await readFile(join(dir, "mode.txt"), "utf8"), "run");
+    // The runner names the chat that owns the duty, so no precheck types its own chat's id (rule c281).
+    assert.equal(await readFile(join(dir, "chat.txt"), "utf8"), CHAT);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import { dutyChat } from "./duty-chat.ts";
 
 /**
  * The Apps reach staging duty's precheck (`node --import tsx scripts/duties/apps-reach-staging.ts`) for the frontend chat. The headline,
@@ -17,8 +18,6 @@ import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.
  */
 
 const REPO = process.env.LLM_WIKI_REPO || join(homedir(), "Documents/Github/auto-sns-agent");
-export const CHAT_ID = "01a11ba8-9d2c-727c-8ded-38f819ca9f29";
-const BOARD = join(homedir(), ".prime/agent/browser-chat/boards", `${CHAT_ID}.json`);
 export const LINE_FILE = "apps/virev-demo/lines/staging.json";
 /** The 6 Prospect apps: their key in the Staging line and the word todos and plan steps use for them. */
 export const APPS = [
@@ -163,7 +162,7 @@ export async function measureStaging(deps: StagingDeps): Promise<StagingOutput> 
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("apps-reach-staging: OUTPUT_FILE is not set\n"); process.exit(2); }
-  const result = await measureStaging({ now: Date.now, read: path => readFile(path, "utf8"), repo: REPO, board: BOARD });
+  const result = await measureStaging({ now: Date.now, read: path => readFile(path, "utf8"), repo: REPO, board: join(homedir(), ".prime/agent/browser-chat/boards", `${dutyChat()}.json`) });
   await writeFile(output, JSON.stringify(result, null, 2) + "\n");
 }
 

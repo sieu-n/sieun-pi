@@ -12,6 +12,7 @@ import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.
 import { credentialWaitAt } from "../../src/shared/credential-wait.ts";
 import { parseStartSkill, startMessage } from "../../src/shared/start-skill.ts";
 import { asideRepl } from "./aside-repl.ts";
+import { dutyChat } from "./duty-chat.ts";
 import { browseInAside } from "./chat-page-mac-probe.ts";
 import { macAway, macSilent } from "./mac-reach.ts";
 
@@ -534,7 +535,7 @@ export async function measure(chatId: string): Promise<PrecheckOutput> {
 }
 
 async function main(): Promise<void> {
-  const chatId = process.env.CHAT_PAGE_THREAD || "01a14d31-6ec0-7005-bbe8-c38b7ae73cfb";
+  const chatId = dutyChat();
   const text = JSON.stringify(await measure(chatId), null, 2) + "\n";
   if (process.env.OUTPUT_FILE) await writeFile(process.env.OUTPUT_FILE, text);
   else process.stdout.write(text);

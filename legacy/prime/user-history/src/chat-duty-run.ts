@@ -10,7 +10,7 @@ import { WAIT_READ_TREES } from "./idle-unload.ts";
 import { GOAL_PUSH_LINK } from "./checkin-goals.ts";
 import { goalReadingOps } from "./goal-readings.ts";
 import { isWikiDreamJob } from "./chat-pool-priority.ts";
-import { type AfterMeasure, CHECK_IN_DUTY, CHECK_IN_DUTY_ID, dailySlot, dutyDue, ERROR_RUNS_TARGET, errorStreak, headlineMetric, hostAwayOf, judge, outsideWaitOf, nextRunAt, outputReadings, overrunWords, parseSchedule, type Duty, type DutyJobRef,
+import { type AfterMeasure, CHECK_IN_DUTY, CHECK_IN_DUTY_ID, dailySlot, DUTY_CHAT_ENV, dutyDue, ERROR_RUNS_TARGET, errorStreak, headlineMetric, hostAwayOf, judge, outsideWaitOf, nextRunAt, outputReadings, overrunWords, parseSchedule, type Duty, type DutyJobRef,
   type DutyCut, type DutyMetric, type DutyRunRecord, type DutySchedule, type DutyTrigger, type DutyView, type FixLink, type FlaggedSlice, type PrecheckOutput, type PrecheckOverrun, STILL_WORKING, verdictMetrics } from "./shared/chat-duties.ts";
 import { briefFindings, headlineWords } from "./shared/brief-cap.ts";
 import { CHECK_IN_PREFIX } from "./shared/chat-feed.ts";
@@ -729,7 +729,7 @@ export class Duties {
       const dir = this.store.chatDir(chatId);
       const name = `${run.duty}-${runStamp(at)}-continue`;
       const lastRuns = (await this.store.runs(chatId)).filter(entry => entry.duty === run.duty && entry.verdict !== "skipped").slice(0, 10);
-      const output = await this.precheck(duty, dir, join(dir, `${name}.json`), lastRuns, "after");
+      const output = await this.precheck(chatId, duty, dir, join(dir, `${name}.json`), lastRuns, "after");
       const judged = judge(duty.metrics, output, { now: at, runs: lastRuns });
       const file = await this.writeDetail(chatId, name, [`# ${duty.name} precheck of ${new Date(at).toISOString()}, run again for the continue of ${run.job.name}`,
         `Measured against the targets: ${judged.summary}.`, `The full precheck output is ${join(dir, `${name}.json`)}.`, flaggedSection(output.flagged ?? [])]);
@@ -884,7 +884,7 @@ export class Duties {
     if (!duty) return null;
     const lastRuns = (await this.store.runs(chatId)).filter(run => run.duty === dutyId && run.verdict !== "skipped").slice(0, 10);
     const dir = this.store.chatDir(chatId);
-    const output = await this.precheck(duty, dir, join(dir, `${dutyId}.after.json`), lastRuns, "after");
+    const output = await this.precheck(chatId, duty, dir, join(dir, `${dutyId}.after.json`), lastRuns, "after");
     const readings = outputReadings(duty.readings, output);
     const hostAway = hostAwayOf(output);
     return { at, ...judge(duty.metrics, output, { now: at, runs: lastRuns }), ...readings ? { readings } : {}, ...hostAway ? { hostAway } : {} };
@@ -1726,7 +1726,7 @@ export class Duties {
       return ms > duty.precheck.timeoutMs ? { overrun: { ms, targetMs: duty.precheck.timeoutMs } } : {};
     };
     try {
-      const output = await this.precheck(duty, dir, detail, previous.slice(0, 10));
+      const output = await this.precheck(chatId, duty, dir, detail, previous.slice(0, 10));
       await this.sendTells(chatId, dutyId, output.tells);
       await this.startVerifies(chatId, dutyId, output.verify);
       const judged = judge(duty.metrics, output, { now: started, runs: previous });
@@ -1824,10 +1824,11 @@ export class Duties {
   /**
    * Runs the precheck with the file contract; its state advances only when a scheduled run's precheck exits 0 with a valid output. An after-job
    * measure (`after`) reads the state but keeps none, so the next run's precheck counts from the same point, and it has its own files, so it can
-   * run beside a run of the same duty. PRECHECK_MODE tells the precheck which one it is, since only a run sends its `tells`. Throws with the
+   * run beside a run of the same duty. PRECHECK_MODE tells the precheck which one it is, since only a run sends its `tells`. DUTY_CHAT names
+   * the chat that owns the duty, so a precheck reads its own chat's board or alerts without typing the id (rule c281). Throws with the
    * reason otherwise.
    */
-  private async precheck(duty: Duty, dir: string, outputFile: string, lastRuns: readonly DutyRunRecord[], mode: "run" | "after" = "run"): Promise<PrecheckOutput> {
+  private async precheck(chatId: string, duty: Duty, dir: string, outputFile: string, lastRuns: readonly DutyRunRecord[], mode: "run" | "after" = "run"): Promise<PrecheckOutput> {
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const stateFile = join(dir, `${duty.id}.state.json`);
     const nextState = join(dir, `${duty.id}.state.${mode === "run" ? "next" : "after"}.json`);
@@ -1839,7 +1840,7 @@ export class Duties {
     const file = command === "node" ? this.host.node ?? process.execPath : command!;
     const stderrFile = `${outputFile.replace(/\.json$/, "")}.stderr.log`;
     try {
-      try { await this.spawnPrecheck(duty, dir, file, args, stderrFile, { STATE_FILE: nextState, LAST_RUNS_FILE: lastRunsFile, OUTPUT_FILE: outputFile, PRECHECK_MODE: mode }); }
+      try { await this.spawnPrecheck(duty, dir, file, args, stderrFile, { STATE_FILE: nextState, LAST_RUNS_FILE: lastRunsFile, OUTPUT_FILE: outputFile, PRECHECK_MODE: mode, [DUTY_CHAT_ENV]: chatId }); }
       catch (error) {
         const tail = (await readFile(stderrFile, "utf8").catch(() => "")).trim().split("\n").slice(-3).join(" ").slice(0, 300);
         throw new Error(`${message(error)}${tail ? `: ${tail}` : ""} (all of stderr: ${stderrFile})`);

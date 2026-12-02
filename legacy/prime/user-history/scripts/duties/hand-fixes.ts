@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { BoardStore } from "../../src/chat-board-store.ts";
 import type { DutyMetric, FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import { dutyChat } from "./duty-chat.ts";
 import { type DsQuery, DAY, PG, REPO, SOURCE_DEADLINE_MS, grafanaClient, num, readGrafanaAuth, settle, sqlRows, unmeasuredFlag, utc } from "./estate-reads.ts";
 
 /**
@@ -24,8 +25,6 @@ import { type DsQuery, DAY, PG, REPO, SOURCE_DEADLINE_MS, grafanaClient, num, re
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DUTY_FILE = join(HERE, "hand-fixes.duty.json");
 export const REGISTRY_FILE = join(HERE, "hand-fixes.faults.json");
-/** launch main bro, the chat whose board holds goal p96 and the design steps. */
-export const CHAT = "01a11bd7-072f-7591-ad1d-f123c276cde5";
 // us-metal01 over the tailnet; its public port 22 closes (auto-sns-agent 28fe2c45c4, ssh step 3).
 const BOX = "root@us-metal01.tail0c093d.ts.net";
 
@@ -238,13 +237,13 @@ export function stepState(fault: Fault, refs: ReadonlyMap<string, RefState>): St
   return "none";
 }
 
-/** Each step ref's status from the boards (`pN` is this chat's), or null when that board or step is missing. */
-export function stepRefs(faults: readonly Fault[], boards: ReadonlyMap<string, ReadonlyMap<string, BoardStep>>): Map<string, RefState> {
+/** Each step ref's status from the boards (`pN` is `chat`'s, the duty's own), or null when that board or step is missing. */
+export function stepRefs(faults: readonly Fault[], boards: ReadonlyMap<string, ReadonlyMap<string, BoardStep>>, chat: string): Map<string, RefState> {
   const refs = new Map<string, RefState>();
   for (const ref of faults.flatMap(fault => fault.designs)) {
     if (ref.startsWith("branch:") || ref.startsWith("commit:")) continue;
-    const [chat, step] = ref.includes("/") ? ref.split("/") as [string, string] : [CHAT, ref];
-    refs.set(ref, { kind: "step", status: boards.get(chat)?.get(step)?.status ?? null });
+    const [board, step] = ref.includes("/") ? ref.split("/") as [string, string] : [chat, ref];
+    refs.set(ref, { kind: "step", status: boards.get(board)?.get(step)?.status ?? null });
   }
   return refs;
 }
@@ -854,6 +853,8 @@ function flattenSteps(items: readonly { id: string; status?: string; job?: strin
 
 export interface HandDeps {
   now: number; state: HandState; query: DsQuery | null; authError: string | null;
+  /** The chat that owns the duty (DUTY_CHAT), whose board holds goal p96 and the design steps: launch main bro since 10-14. */
+  chat: string;
   registry: () => Promise<unknown>;
   /** One chat's board, or null when it has none. */
   board: (chat: string) => Promise<{ plan?: unknown[] } | null>;
@@ -885,7 +886,7 @@ export async function measure(deps: HandDeps): Promise<HandData> {
     accountId: num(row.account_id) ?? 0, at: num(row.at) ?? 0, outcome: String(row.outcome ?? ""), errorCode: String(row.error_code ?? ""), actor: String(row.actor ?? ""), detail: String(row.detail ?? "") })));
   const [registry, board, box, mac, prodAudit, stagingAudit, prodEvents, stagingEvents] = await Promise.all([
     step("registry", async () => parseRegistry(await deps.registry())),
-    step("board", async () => { const board = await deps.board(CHAT); if (!board) throw new Error(`no board for chat ${CHAT}`); return board; }),
+    step("board", async () => { const board = await deps.board(deps.chat); if (!board) throw new Error(`no board for chat ${deps.chat}`); return board; }),
     step("box", async () => ({ ...parseBox(await deps.box()), runnerImage: await deps.runnerImage() })),
     step("mac", deps.mac),
     query ? audit("prod") : undefined, query ? audit("staging") : undefined,
@@ -898,9 +899,9 @@ export async function measure(deps: HandDeps): Promise<HandData> {
   if (registry && board) {
     const refs = await step("board", async () => {
       const chats = new Set(registry.faults.flatMap(fault => fault.designs).filter(ref => /^[0-9a-f-]{36}\//.test(ref)).map(ref => ref.split("/")[0]!));
-      const boards = new Map<string, Map<string, BoardStep>>([[CHAT, flattenSteps((board.plan ?? []) as never[])]]);
+      const boards = new Map<string, Map<string, BoardStep>>([[deps.chat, flattenSteps((board.plan ?? []) as never[])]]);
       for (const chat of chats) { const other = await deps.board(chat); if (other) boards.set(chat, flattenSteps((other.plan ?? []) as never[])); }
-      const refs = stepRefs(registry.faults, boards);
+      const refs = stepRefs(registry.faults, boards, deps.chat);
       for (const ref of new Set(registry.faults.flatMap(fault => fault.designs).filter(item => /^(?:branch|commit):/.test(item))))
         refs.set(ref, { kind: "git", exists: await deps.gitRef(ref) });
       return refs;
@@ -962,7 +963,7 @@ async function main(): Promise<void> {
   let query: DsQuery | null = null;
   let authError: string | null = null;
   try { query = grafanaClient(fetch, await readGrafanaAuth(), now, signal); } catch (error) { authError = error instanceof Error ? error.message : String(error); }
-  const data = await measure({ now, state, query, authError,
+  const data = await measure({ now, chat: dutyChat(), state, query, authError,
     registry: async () => JSON.parse(await readFile(REGISTRY_FILE, "utf8")),
     board: chat => new BoardStore(join(homedir(), ".prime/agent/browser-chat")).read(chat) as never,
     declared: gitDeclaredCaps(args => run("git", ["-C", REPO, ...args], signal)),

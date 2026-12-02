@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DutyRunRecord, FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import { dutyChat } from "./duty-chat.ts";
 import { allRows } from "./hogql-rows.ts";
 import { parseEnv } from "./local-dev-uptime.ts";
 
@@ -25,8 +26,6 @@ import { parseEnv } from "./local-dev-uptime.ts";
  */
 
 const REPO = process.env.SLACK_GREEN_REPO || join(homedir(), "Documents/Github/slack-green");
-/** The slack green guy chat, whose sibling duties this checks. */
-export const CHAT = process.env.SLACK_GREEN_CHAT || "01a11b0b-7c15-73da-9481-8de15903eab4";
 const SUPABASE_URL = "https://pcpcicvhrcazmlpjrqho.supabase.co";
 const POSTHOG = "https://us.posthog.com";
 /** "Slack Green conversion by source" and "Slack Green acquisition funnel", the two the owner reads (slack-green scripts/seo-agent/README.md). */
@@ -244,7 +243,8 @@ export async function readDashboards(deps: NumbersDeps, ids: readonly number[], 
   return lists.map(list => list.error ? { id: list.id, error: list.error } : { id: list.id, tiles: tiles.filter(tile => tile.dashboard === list.id) });
 }
 
-export async function measureNumbers(deps: NumbersDeps, chat = CHAT): Promise<PrecheckOutput> {
+/** `chat` is the slack green guy chat that owns the duty (DUTY_CHAT), whose sibling duties this checks. */
+export async function measureNumbers(deps: NumbersDeps, chat: string): Promise<PrecheckOutput> {
   const now = deps.now();
   const errors: string[] = [];
   const fail = (what: string) => (error: unknown): undefined => { errors.push(`${what}: ${message(error)}`); return undefined; };
@@ -264,7 +264,7 @@ async function main(): Promise<void> {
   if (!output) { process.stderr.write("slack-green-numbers: OUTPUT_FILE is not set\n"); process.exit(2); }
   const env = await readFile(join(REPO, "scripts/seo-agent/.env"), "utf8").then(parseEnv, () => ({} as Record<string, string>));
   const dataDir = process.env.AGENT_CHAT_DATA_DIR || join(homedir(), ".prime/agent/browser-chat");
-  await writeFile(output, JSON.stringify(await measureNumbers({ fetch, now: Date.now, dataDir, env }), null, 2) + "\n");
+  await writeFile(output, JSON.stringify(await measureNumbers({ fetch, now: Date.now, dataDir, env }, dutyChat()), null, 2) + "\n");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();
