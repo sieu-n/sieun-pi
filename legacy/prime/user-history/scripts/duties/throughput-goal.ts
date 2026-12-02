@@ -70,9 +70,16 @@ export function lights(out: PrecheckOutput & { n: Record<string, number> }, rows
     return { ...one, value: `${counted}; ${holds.join(", ")}`, color: one.color === "red" ? "red" : "amber" };
   });
 }
-/** Crawler guy, the sw factory agent that owns the crawler since 11-24; apps/chat serves its board from its work thread's root conversation. */
-export const AGENT_ID = "ag_crawler-guy";
-export const BOARD_URL = `${BASE}/api/agents/${AGENT_ID}/board`;
+/**
+ * The duty's agent, which the duty runner passes in DUTY_AGENT (apps/chat server/duty-run.ts); its board holds the re-read goal. The helper
+ * types no agent id of its own (c281).
+ */
+export function dutyAgent(env: NodeJS.ProcessEnv = process.env): string {
+  const agent = env.DUTY_AGENT;
+  if (!agent) throw new Error("throughput-goal: DUTY_AGENT is not set; the duty runner sets it, and a run by hand passes DUTY_AGENT=<agent id>");
+  return agent;
+}
+export const boardUrl = (agent: string): string => `${BASE}/api/agents/${agent}/board`;
 const CH = "estate_ch_prod";
 /**
  * Rows still in the ClickHouse writer's queue (about 1,000 records, 10-19 15:17Z) would count short, so the census failure window ends at the
@@ -953,6 +960,9 @@ export async function measure(query: DsQuery | null, api: GrafanaApi | null, aut
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("throughput-goal: OUTPUT_FILE is not set\n"); process.exit(2); }
+  let agent: string;
+  try { agent = dutyAgent(); } catch (error) { process.stderr.write(`${(error as Error).message}\n`); process.exit(2); }
+  const board = boardUrl(agent);
   const now = Date.now();
   let query: DsQuery | null = null;
   let api: GrafanaApi | null = null;
@@ -964,10 +974,10 @@ async function main(): Promise<void> {
     api = grafanaApi(fetch, auth, signal);
   } catch (error) { authError = error instanceof Error ? error.message : String(error); }
   const readBoard = async (): Promise<BoardItem[]> => {
-    const response = await fetch(BOARD_URL);
-    if (!response.ok) throw new Error(`${BOARD_URL} answered ${response.status}`);
+    const response = await fetch(board);
+    if (!response.ok) throw new Error(`${board} answered ${response.status}`);
     const plan = ((await response.json()) as { board?: { plan?: BoardItem[] } }).board?.plan;
-    if (!plan) throw new Error(`${BOARD_URL} answered no board plan`);
+    if (!plan) throw new Error(`${board} answered no board plan`);
     return plan;
   };
   const data = await measure(query, api, authError, now, readBoard);
