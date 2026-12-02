@@ -61,11 +61,13 @@ export function buildFiles(html: string, base: string): BuildFile[] {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const origin = new URL(base).origin;
   const files = new Map<string, BuildFile>();
-  for (const tag of doc.querySelectorAll<HTMLScriptElement | HTMLLinkElement>('script[type="module"][src], link[rel="modulepreload"][href], link[rel="stylesheet"][href], link[rel="preload"][href][as]')) {
-    const url = new URL(tag.getAttribute(tag instanceof HTMLScriptElement ? "src" : "href")!, base);
+  for (const tag of Array.from(doc.querySelectorAll('script[type="module"][src], link[rel="modulepreload"][href], link[rel="stylesheet"][href], link[rel="preload"][href][as]'))) {
+    const script = tag.tagName === "SCRIPT";
+    const url = new URL(tag.getAttribute(script ? "src" : "href")!, base);
     if (url.origin !== origin || !url.pathname.startsWith("/assets/") || files.has(url.href)) continue;
-    const rel = tag instanceof HTMLScriptElement || tag.rel === "modulepreload" ? "modulepreload" : "preload";
-    const as = rel === "modulepreload" ? undefined : tag.rel === "stylesheet" ? "style" : tag.getAttribute("as")!;
+    const kind = tag.getAttribute("rel");
+    const rel = script || kind === "modulepreload" ? "modulepreload" : "preload";
+    const as = rel === "modulepreload" ? undefined : kind === "stylesheet" ? "style" : tag.getAttribute("as")!;
     const type = tag.getAttribute("type") ?? undefined;
     files.set(url.href, { href: url.href, rel, ...(as ? { as } : {}), ...(rel === "preload" && type ? { type } : {}) });
   }
