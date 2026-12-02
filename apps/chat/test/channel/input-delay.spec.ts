@@ -14,9 +14,10 @@ const KEYS = 50;
 
 type Pair = [number, number];
 type Split = { keys: number; none: number; ms?: Pair; wait?: Pair; handlers?: Pair; toFrame?: Pair; types: Record<string, number> };
+type TextKind = { keys: number; ms: Pair; gap: Pair; late: number; first: number };
 type Minute = {
   id: string; keyMs: number[]; frames: number; slowFrames: number; slowMs: number; frameMax: number; gaps: number; gapMax: number; ageH: number; room: string; page: string; engine: string;
-  tauri: boolean; form: string; keySplit?: Split; cmdkSplit?: Split; ctlSplit?: Split; frameMs?: number;
+  tauri: boolean; form: string; keySplit?: Split; cmdkSplit?: Split; ctlSplit?: Split; frameMs?: number; textKeys?: { plain?: TextKind; ime?: TextKind };
 };
 type Post = { input: Minute[]; at: number };
 
@@ -164,6 +165,107 @@ test("one minute of typing and scrolling reaches the request log as one line in 
   const browser = await webkit.connect(ws!);
   try {
     await measure(browser, baseURL!, request, true, "webkit");
+  } finally {
+    await browser.close();
+  }
+});
+
+/** The ms the test holds each key's text after its keydown, longer than SLOW_MS (50) in input-delay.ts. */
+const LATE_MS = 120;
+const LATE_KEYS = 8;
+
+/**
+ * Types LATE_KEYS keys whose text comes LATE_MS after the keydown: the page's own capture listener cancels each key and inserts its letter
+ * later with execCommand, which fires a real beforeinput and input. The keydown's own Event Timing entry ends well before the text shows.
+ */
+async function lateKeys(browser: Browser, baseURL: string, engine: string): Promise<TextKind[]> {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addInitScript(({ minute, late }) => {
+    Object.assign(window, { __inputDelayMinuteMs: minute });
+    addEventListener("keydown", (event) => {
+      if (event.key.length !== 1 || !(event.target instanceof HTMLElement) || !event.target.isContentEditable) return;
+      event.preventDefault();
+      setTimeout(() => document.execCommand("insertText", false, event.key), late);
+    }, { capture: true });
+  }, { minute: MINUTE_MS, late: LATE_MS });
+  const page = await context.newPage();
+  const posts = watchPosts(page);
+  await page.goto(`${baseURL}/#/c/${room}`);
+  const box = page.getByTestId("composer-input").first();
+  await box.click();
+  await page.keyboard.type("l".repeat(LATE_KEYS), { delay: 300 });
+  await expect(box).toHaveText("l".repeat(LATE_KEYS));
+  const kinds = await textKinds(posts, "plain", LATE_KEYS);
+  await context.close();
+  console.log(`${engine} late text: ${JSON.stringify(posts.flatMap(post => post.input.map(line => ({ keyMs: line.keyMs, textKeys: line.textKeys }))))}`);
+  expect(posts.flatMap(post => post.input).some(line => line.textKeys?.ime), "no key's text counts as an input method's").toBe(false);
+  return kinds;
+}
+
+/**
+ * The minutes' text keys of one kind once they hold `keys` keys. A loaded box can split the keys over two minutes: on 12-02 at a load of
+ * about 600 on 80 cores the first minute held 3 of the 8.
+ */
+async function textKinds(posts: Post[], kind: "plain" | "ime", keys: number): Promise<TextKind[]> {
+  const kinds = () => posts.flatMap(post => post.input.flatMap(line => line.textKeys?.[kind] ?? []));
+  await expect.poll(() => kinds().reduce((sum, one) => sum + one.keys, 0), { timeout: 2 * MINUTE_MS + 15_000 }).toBe(keys);
+  return kinds();
+}
+
+const checkLate = (kinds: TextKind[]) => {
+  for (const kind of kinds) {
+    expect(kind, "every key's input came over 50 ms after its keydown, after it").toMatchObject({ late: kind.keys, first: 0 });
+    expect(kind.gap[0], "keydown to input").toBeGreaterThanOrEqual(LATE_MS);
+    expect(kind.ms[0], "keydown to the frame after the text").toBeGreaterThanOrEqual(LATE_MS);
+  }
+};
+
+test("in Chrome a key whose text comes late counts from its keydown to the frame after its text", async ({ browser, baseURL }) => {
+  checkLate(await lateKeys(browser, baseURL!, "chromium"));
+});
+
+/** Keys an input method took, as WebKit on the Mac hands them to the page: the composition's beforeinput and input, then the keydown. */
+const IME_KEYS = 6;
+const IME_WAIT_MS = 80;
+
+test("in WebKit a key whose text comes late counts from its keydown, and an input method's text that comes before its keydown joins that keydown", async ({ baseURL }) => {
+  const ws = process.env.INPUT_DELAY_WEBKIT_WS;
+  test.skip(!ws, "INPUT_DELAY_WEBKIT_WS names no WebKit run-server");
+  test.setTimeout(240_000);
+  const browser = await webkit.connect(ws!);
+  try {
+    checkLate(await lateKeys(browser, baseURL!, "webkit"));
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await context.addInitScript(({ minute }) => Object.assign(window, { __inputDelayMinuteMs: minute, __TAURI_INTERNALS__: {} }), { minute: MINUTE_MS });
+    const page = await context.newPage();
+    const posts = watchPosts(page);
+    await page.goto(`${baseURL}/#/c/${room}`);
+    const box = page.getByTestId("composer-input").first();
+    await box.click();
+    // Each keydown is made when the key is pressed, so its timeStamp is the press; its composition text reaches the page IME_WAIT_MS later
+    // and the keydown itself after that, with keyCode 229, as WebViewImpl::interpretKeyEvent sends them.
+    await page.evaluate(async ({ keys, wait }) => {
+      const el = document.activeElement as HTMLElement;
+      const syllables = ["안", "녕", "하", "세", "요", "오"];
+      for (let n = 0; n < keys; n++) {
+        const down = new KeyboardEvent("keydown", { key: "Process", bubbles: true, cancelable: true, isComposing: true });
+        Object.defineProperty(down, "keyCode", { get: () => 229 });
+        await new Promise(done => setTimeout(done, wait));
+        const data = syllables[n % syllables.length];
+        el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, data, inputType: "insertCompositionText", isComposing: true }));
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, data, inputType: "insertCompositionText", isComposing: true }));
+        el.dispatchEvent(down);
+        await new Promise(done => setTimeout(done, 150));
+      }
+    }, { keys: IME_KEYS, wait: IME_WAIT_MS });
+    const kinds = await textKinds(posts, "ime", IME_KEYS);
+    console.log(`webkit input method: ${JSON.stringify(posts.flatMap(post => post.input.map(line => ({ engine: line.engine, keyMs: line.keyMs, textKeys: line.textKeys }))))}`);
+    expect(posts.flatMap(post => post.input).every(line => line.engine === "webkit" && !line.textKeys?.plain)).toBe(true);
+    for (const kind of kinds) {
+      expect(kind, "each composition joins the keydown after it, never the key before").toMatchObject({ first: kind.keys, late: kind.keys });
+      expect(kind.gap[0]).toBeGreaterThanOrEqual(IME_WAIT_MS);
+    }
+    await context.close();
   } finally {
     await browser.close();
   }

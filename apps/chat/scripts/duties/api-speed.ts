@@ -40,7 +40,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { PageEventsReport } from "../../server/page-events.ts";
-import type { InputDelay, KeySplit, OpenPaint, RequestTiming } from "../../server/request-log.ts";
+import type { InputDelay, KeySplit, OpenPaint, RequestTiming, TextKind } from "../../server/request-log.ts";
 import { parseStarts, RESTART_WINDOW_MS, restartHits } from "../restart-walk-hits.ts";
 import type { Item } from "../../web/src/lib/api/types.ts";
 import { light } from "./light.ts";
@@ -151,7 +151,7 @@ export function readInputDelays(dir: string, now: number, windowMs: number, log:
  * 200 times a minute of one, and the frames over 50 ms a minute in the minutes he scrolled. A box browser's minute, such as a walk's, counts
  * nowhere. With no key of his the typing value is unset, so its light reads not measured.
  */
-export function typingDelay(inputs: readonly InputDelay[]): { keys: number; minutes: number; p90?: number; max?: number; scrollMinutes: number; slowFramesPerMin?: number; forms: Record<string, number>; engines: Record<string, number>; split?: string } {
+export function typingDelay(inputs: readonly InputDelay[]): { keys: number; minutes: number; p90?: number; max?: number; scrollMinutes: number; slowFramesPerMin?: number; forms: Record<string, number>; engines: Record<string, number>; split?: string; text?: string } {
   const own = inputs.filter(input => input.via === "tailnet");
   const keys = own.flatMap(input => input.keyMs).sort((a, b) => a - b);
   const scrolled = own.filter(input => input.frames > 0);
@@ -160,8 +160,27 @@ export function typingDelay(inputs: readonly InputDelay[]): { keys: number; minu
     keys: keys.length, minutes: own.length, ...(keys.length ? { p90: percentile(keys, 0.9), max: keys.at(-1)! } : {}), scrollMinutes: scrolled.length,
     ...(scrolled.length ? { slowFramesPerMin: Math.round((scrolled.reduce((sum, input) => sum + input.slowFrames, 0) / scrolled.length) * 10) / 10 } : {}),
     forms: tally(input => input.form), engines: tally(input => `${input.engine}${input.tauri ? " in the Mac app" : ""}`),
-    ...splitText(own),
+    ...splitText(own), ...textText(own),
   };
+}
+
+/**
+ * His composer keys from the keydown to the frame after the text changed (request-log.ts `TextKind`), plain and an input method's apart,
+ * as one sentence: the keys over the window, how many had their input over 50 ms after the keydown and how many reached the page before
+ * their keydown, the highest minute p50 and p90, and his last minute's pairs.
+ */
+function textText(own: readonly InputDelay[]): { text?: string } {
+  const minutes = own.filter(input => input.textKeys).sort((a, b) => a.at - b.at);
+  const one = (name: string, pick: (input: InputDelay) => TextKind | undefined) => {
+    const all = minutes.flatMap(input => { const kind = pick(input); return kind ? [{ at: input.at, kind }] : []; });
+    if (!all.length) return "";
+    const sum = (part: "keys" | "late" | "first") => all.reduce((total, row) => total + row.kind[part], 0);
+    const last = all.at(-1)!.kind;
+    return `${name} ${sum("keys")} keys in ${all.length} minutes, ${sum("late")} with the input over 50 ms after the keydown, ${sum("first")} with the text before the keydown, minute p50/p90 ms up to ${
+      Math.max(...all.map(row => row.kind.ms[0]))}/${Math.max(...all.map(row => row.kind.ms[1]))}, last minute ${last.ms[0]}/${last.ms[1]} with keydown to input ${last.gap[0]}/${last.gap[1]}`;
+  };
+  const parts = [one("plain", input => input.textKeys?.plain), one("input method", input => input.textKeys?.ime)].filter(Boolean);
+  return parts.length ? { text: `keydown to the frame after the text changed, with no threshold: ${parts.join("; ")}` } : {};
 }
 
 /**
@@ -689,7 +708,7 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
       ["threadOpen", `the owner's devices, ${opens.count} opens from his click or key to their rows on screen, ${opens.kept} drawn from the page's kept copy and ${
         opens.server} after the server answered, by kind ${JSON.stringify(opens.rooms)}${opens.max === undefined ? "" : `, the worst ${opens.max} ms`}; thread_open_call_p90_ms is the larger call p90 of messages and replies`],
       ["pageLoad", `the owner's devices, ${loads.count} page loads from the navigation's start to the rows of the room they showed, ${loads.fetched} of them fetched some of the page's own files rather than taking all from the browser's cache${loads.max === undefined ? "" : `, the worst ${loads.max} ms`}${loads.split ? `; p50 ms of each part over ${loads.split.loads} loads with marks: html ${loads.split.html}, files ${loads.split.files}, bundle run ${loads.split.run}, kept pages ${loads.split.kept}, mount ${loads.split.mount}, to paint ${loads.split.paint}` : ""}`],
-      ["typing", `the owner's devices, ${typing.keys} keys in ${typing.minutes} minutes of the composer, by timing form ${JSON.stringify(typing.forms)} and engine ${JSON.stringify(typing.engines)}${typing.max === undefined ? "" : `, the worst ${typing.max} ms`}; scroll frames over 50 ms a minute over his ${typing.scrollMinutes} minutes of scrolling${typing.split ? `; ${typing.split}` : ""}`],
+      ["typing", `the owner's devices, ${typing.keys} keys in ${typing.minutes} minutes of the composer, by timing form ${JSON.stringify(typing.forms)} and engine ${JSON.stringify(typing.engines)}${typing.max === undefined ? "" : `, the worst ${typing.max} ms`}; scroll frames over 50 ms a minute over his ${typing.scrollMinutes} minutes of scrolling${typing.split ? `; ${typing.split}` : ""}${typing.text ? `; ${typing.text}` : ""}`],
     ]),
     network: net,
     routes: speeds,

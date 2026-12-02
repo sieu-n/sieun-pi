@@ -383,7 +383,16 @@ export interface InputDelay {
   frameMs?: number;
   /** The composer keys typed within 1 s after an open's rows painted, and the p90 of their ms; a minute with none has no field. */
   afterOpen?: { keys: number; p90: number };
+  /** The composer keys whose text changed, plain and an input method's apart (`TextKind`); a line from before 12-02 has none. */
+  textKeys?: { plain?: TextKind; ime?: TextKind };
 }
+
+/**
+ * The composer keys of one kind whose text changed in a minute (web input-delay.ts `TextKind`), with no threshold: `ms` from the keydown to
+ * the frame after the key's last text change and `gap` from the keydown to that change's input event, each as p50 and p90, `late` the keys
+ * whose gap passed 50 ms and `first` the keys whose text reached the page before their keydown, as WebKit on the Mac sends an input method's.
+ */
+export interface TextKind { keys: number; ms: Pair; gap: Pair; late: number; first: number }
 
 /** A p50 and a p90 in whole ms. */
 export type Pair = [number, number];
@@ -431,8 +440,10 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
   const input = (body as { input?: unknown } | null)?.input;
   if (!Array.isArray(input)) return [];
   return input.flatMap(raw => {
-    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form, opens, keySplit, cmdkSplit, ctlSplit, frameMs, afterOpen } = (raw ?? {}) as Record<string, unknown>;
+    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form, opens, keySplit, cmdkSplit, ctlSplit, frameMs, afterOpen, textKeys } = (raw ?? {}) as Record<string, unknown>;
     const paints = opensOf(opens);
+    const text = textKeysOf(textKeys);
+    if (text === null) return [];
     const split = splitOf(keySplit);
     const ctl = splitOf(ctlSplit);
     const cmdk = splitOf(cmdkSplit);
@@ -449,9 +460,25 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
       frames: frames as number, slowFrames: slowFrames as number, slowMs: slowMs as number, frameMax: frameMax as number, gaps: gaps as number, gapMax: gapMax as number,
       ageH: ageH as number, room, page, engine, tauri, form, ...(paints.length ? { opens: paints } : {}),
       ...(split ? { keySplit: split } : {}), ...(cmdk ? { cmdkSplit: cmdk } : {}), ...(ctl ? { ctlSplit: ctl } : {}), ...(frameMs === undefined ? {} : { frameMs: Math.round(frameMs as number) }),
-      ...(soon ? { afterOpen: { keys: Math.round(soon.keys as number), p90: Math.round(soon.p90 as number) } } : {}),
+      ...(soon ? { afterOpen: { keys: Math.round(soon.keys as number), p90: Math.round(soon.p90 as number) } } : {}), ...(text ? { textKeys: text } : {}),
     }];
   });
+}
+
+/** A minute's `textKeys` with every field checked and rounded: undefined when the line has none, null when one is wrong. */
+function textKeysOf(raw: unknown): InputDelay["textKeys"] | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out: NonNullable<InputDelay["textKeys"]> = {};
+  const pairOf = (value: unknown): Pair | undefined => (Array.isArray(value) && value.length === 2 && value.every(ms) ? [Math.round(value[0]), Math.round(value[1])] : undefined);
+  for (const [kind, one] of Object.entries(raw)) {
+    if (kind !== "plain" && kind !== "ime") return null;
+    const { keys, ms: took, gap, late, first } = (one ?? {}) as Record<string, unknown>;
+    const [msPair, gapPair] = [pairOf(took), pairOf(gap)];
+    if (!(ms(keys) && keys > 0 && msPair && gapPair && ms(late) && late <= keys && ms(first) && first <= keys)) return null;
+    out[kind] = { keys: Math.round(keys), ms: msPair, gap: gapPair, late: Math.round(late), first: Math.round(first) };
+  }
+  return out.plain || out.ime ? out : null;
 }
 
 /** A minute's `keySplit` or `ctlSplit` with every field checked and rounded: undefined when the line has none, null when one is wrong. */

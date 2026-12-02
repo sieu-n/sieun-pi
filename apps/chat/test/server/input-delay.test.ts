@@ -93,6 +93,21 @@ test("the speed duty prints his last minute's composer and control parts and fra
 
 type KeySplitLine = NonNullable<InputDelay["keySplit"]>;
 
+test("inputDelays keeps a minute's text keys rounded, plain and input method apart, and the speed duty prints them beside his typing delay", () => {
+  const good = minute("x.1", [16, 24], { form: "event" });
+  const textKeys = { plain: { keys: 40, ms: [14.6, 22], gap: [0.4, 1], late: 0, first: 0 }, ime: { keys: 30, ms: [18, 41.2], gap: [9, 30], late: 2, first: 30 } };
+  const [line] = inputDelays({ input: [{ ...good, textKeys }] });
+  assert.deepEqual(line!.textKeys, { plain: { keys: 40, ms: [15, 22], gap: [0, 1], late: 0, first: 0 }, ime: { keys: 30, ms: [18, 41], gap: [9, 30], late: 2, first: 30 } });
+  assert.equal("textKeys" in inputDelays({ input: [good] })[0]!, false, "a line from before 12-02 has none");
+  for (const bad of [{ textKeys: {} }, { textKeys: [] }, { textKeys: { typed: textKeys.plain } }, { textKeys: { ime: { ...textKeys.ime, late: 31 } } }, { textKeys: { ime: { ...textKeys.ime, gap: [-1, 3] } } }, { textKeys: { plain: { ...textKeys.plain, ms: [1] } } }, { textKeys: { plain: { ...textKeys.plain, keys: 0 } } }])
+    assert.deepEqual(inputDelays({ input: [{ ...good, ...bad }] }), [], JSON.stringify(bad));
+  const now = Date.UTC(2026, 11, 2, 6);
+  const at = (ms: number, text?: InputDelay["textKeys"]) => ({ at: now - ms, src: "input", via: "tailnet", ...good, id: `x.${ms}`, keys: 2, ...(text ? { textKeys: text } : {}) }) as InputDelay;
+  const typing = typingDelay([at(1000, { ime: { keys: 10, ms: [20, 36], gap: [8, 20], late: 1, first: 10 } }), at(70_000, line!.textKeys), at(90_000)]);
+  assert.equal(typing.text, "keydown to the frame after the text changed, with no threshold: plain 40 keys in 1 minutes, 0 with the input over 50 ms after the keydown, 0 with the text before the keydown, minute p50/p90 ms up to 15/22, last minute 15/22 with keydown to input 0/1; input method 40 keys in 2 minutes, 3 with the input over 50 ms after the keydown, 40 with the text before the keydown, minute p50/p90 ms up to 20/41, last minute 20/36 with keydown to input 8/20");
+  assert.equal(typingDelay([at(1000)]).text, undefined, "a window with no text keys prints none");
+});
+
 test("his typing delay p90 counts every key of his minutes, so a busy minute weighs more than a slow short one; a walk's minute counts nowhere", () => {
   const dir = tempDir();
   mkdirSync(join(dir, "requests"));

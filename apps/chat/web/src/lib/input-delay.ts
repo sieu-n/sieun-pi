@@ -11,6 +11,9 @@
  * presentation (`KeySplit`), and keys typed in the ⌘K box and in other search or filter fields get the same split apart from the
  * composer's, as controls on the same page. A minute also stamps about 20 frames to read the display's frame time. On 12-02 his Chrome posted a key p90 of
  * 56 ms in a page 4 minutes old, every value a multiple of 8 ms, and nothing said which part of a key it was.
+ * Each composer key whose text changed also counts, with no threshold, from its keydown to the frame after its text changed (`TextKind`),
+ * apart for an input method's text, since in his Mac app on 12-02 a Korean key's input entry joined the key before it and read about the
+ * time between two keys (keySplit ms p90 129 ms in the minute he typed most of p240 and p243, 24 to 48 ms in his other minutes).
  * A scroll of a message list runs from its first wheel, touchmove or scroll event until 150 ms pass with none, and stamps every frame in it.
  * While a minute is open, a 100 ms timer counts the main thread's gaps over 50 ms; WebKit has no longtask entries.
  *
@@ -48,6 +51,8 @@ const SCROLL_END_MS = 150;
 /** A frame or a main-thread gap this long is one the owner can see: three missed frames at 60 Hz. */
 const SLOW_MS = 50;
 const TICK_MS = 100;
+/** The input types a key does not type: a paste, a drop, a link, a format or an undo, which the toolbar and the mouse make too. */
+const NOT_TYPED = /Paste|Drop|Link|Yank|^format|^history/;
 
 export type RoomKind = "channel" | "dm" | "thread" | "other";
 
@@ -119,7 +124,22 @@ export type InputMinute = {
   frameMs?: number;
   /** The composer keys typed within AFTER_OPEN_MS after an open's rows painted, and the p90 of their `keyMs`; a minute with none has no field. */
   afterOpen?: { keys: number; p90: number };
+  /**
+   * The composer keys whose text changed, apart by kind (`TextKind`): `plain` for text the key typed itself, `ime` for an input method's
+   * text, such as a Korean syllable while it is being composed. A minute with no such key has no field, and one with no key of a kind leaves
+   * that kind out.
+   */
+  textKeys?: { plain?: TextKind; ime?: TextKind };
 };
+
+/**
+ * The composer keys of one kind whose text changed in a minute, with no Event Timing threshold. `ms` runs from the keydown's timeStamp to
+ * the frame that drew the key's last text change: the end of the change's input entry when one came, which is 16 ms or more, else the
+ * requestAnimationFrame callback of the next frame. A MessageChannel task after that frame waited behind the page's other tasks: on a
+ * loaded box on 12-02 it read 276 ms p50 where the keydown entries read 190. `gap` runs from the keydown's timeStamp to that input event's timeStamp. `late` counts the keys whose gap passed
+ * SLOW_MS, and `first` the keys whose text reached the page before their keydown did, which WebKit on the Mac does for an input method.
+ */
+export type TextKind = { keys: number; ms: Pair; gap: Pair; late: number; first: number };
 
 /** A p50 and a p90 in whole ms. */
 export type Pair = [number, number];
@@ -136,7 +156,13 @@ export type KeySplit = { keys: number; none: number; ms?: Pair; wait?: Pair; han
 type Field = "composer" | "cmdk" | "filter";
 /** One Event Timing entry of a key, as `PerformanceEventTiming` gives it. */
 type Seen = { name: string; start: number; processingStart: number; processingEnd: number; duration: number };
-type Key = { field: Field; stamp: number; index?: number; entries: Seen[]; afterOpen?: true };
+/** A key; `ime` marks a keydown with keyCode 229, one an input method took. */
+type Key = { field: Field; stamp: number; index?: number; entries: Seen[]; afterOpen?: true; ime?: true };
+/**
+ * One text change of a field, its input event: the event's timeStamp and its beforeinput's, whether an input method made it, the key it
+ * belongs to once known, the time of the next frame's requestAnimationFrame callback, and whether it came before its key's keydown.
+ */
+type Change = { field: Field; stamp: number; before?: number; ime: boolean; key?: Key; frameAt?: number; first?: true };
 /** An Event Timing entry with the interactionId the spec gives it, which TypeScript's DOM types still leave out. */
 type EventEntry = PerformanceEventTiming & { interactionId?: number };
 
@@ -147,8 +173,15 @@ type Minute = {
   /** Each key by the interactionId of its keydown entry, which an engine may give its keypress too. */
   byInteraction: Map<number, Key>;
   keys: Key[];
-  /** The last key of each field, which its beforeinput and input events belong to. */
+  /** The last key of each field. */
   last: Partial<Record<Field, Key>>;
+  /** The text changes of the minute, and in WebKit an input method's changes that wait for their keydown, by field. */
+  changes: Change[];
+  held: Partial<Record<Field, Change[]>>;
+  /** The timeStamp of each field's beforeinput whose input has not come yet. */
+  beforeStamp: Partial<Record<Field, number>>;
+  /** The beforeinput and input entries by their startTime, which the event's timeStamp repeats, joined to their keys when the minute closes. */
+  textEntries: Map<number, Seen[]>;
   frameMs?: number;
   frames: number;
   slowFrames: number;
@@ -161,7 +194,7 @@ type Minute = {
   opens: OpenPaint[];
 };
 
-const freshMinute = (): Minute => ({ keyMs: [], byStamp: new Map(), byInteraction: new Map(), keys: [], last: {}, frames: 0, slowFrames: 0, slowMs: 0, frameMax: 0, gaps: 0, gapMax: 0, rooms: new Map(), page: "visible", opens: [] });
+const freshMinute = (): Minute => ({ keyMs: [], byStamp: new Map(), byInteraction: new Map(), keys: [], last: {}, changes: [], held: {}, beforeStamp: {}, textEntries: new Map(), frames: 0, slowFrames: 0, slowMs: 0, frameMax: 0, gaps: 0, gapMax: 0, rooms: new Map(), page: "visible", opens: [] });
 
 /**
  * The engine from a feature only it has, since a user agent string can name another: Chromium alone takes `-webkit-app-region`, and WebKit
@@ -182,10 +215,46 @@ function fieldOf(target: Element): Field | undefined {
   return target.closest(CMDK) ? "cmdk" : "filter";
 }
 
+const seenOf = (entry: PerformanceEventTiming): Seen => ({ name: entry.name, start: entry.startTime, processingStart: entry.processingStart, processingEnd: entry.processingEnd, duration: entry.duration });
+
 /** Adds an entry to its key once; a keyup is a later frame of its own, so it stays out. */
-function keep(key: Key, entry: PerformanceEventTiming): void {
-  if (entry.name === "keyup" || key.entries.some(seen => seen.name === entry.name && seen.start === entry.startTime)) return;
-  key.entries.push({ name: entry.name, start: entry.startTime, processingStart: entry.processingStart, processingEnd: entry.processingEnd, duration: entry.duration });
+function keep(key: Key, entry: Seen): void {
+  if (entry.name === "keyup" || key.entries.some(seen => seen.name === entry.name && seen.start === entry.start)) return;
+  key.entries.push(entry);
+}
+
+/**
+ * Joins each text change still held for its keydown to the field's last key, then hands every joined change's beforeinput and input
+ * entries to its key, so a key's parts count the entries of its own text and never those of the key after it.
+ */
+function settle(done: Minute): void {
+  for (const [field, held] of Object.entries(done.held) as [Field, Change[]][]) {
+    for (const change of held) change.key = done.keys.findLast(key => key.field === field && key.stamp <= change.stamp);
+  }
+  done.held = {};
+  for (const change of done.changes) {
+    if (!change.key) continue;
+    for (const stamp of [change.before, change.stamp]) for (const seen of stamp === undefined ? [] : done.textEntries.get(stamp) ?? []) keep(change.key, seen);
+  }
+}
+
+/** The composer keys whose text changed, as `TextKind` by kind; a key whose last change's frame had not come when the minute closed stays out. */
+function textKeysOf(done: Minute): Pick<InputMinute, "textKeys"> {
+  const byKey = new Map<Key, Change[]>();
+  for (const change of done.changes) if (change.key?.field === "composer") byKey.set(change.key, [...(byKey.get(change.key) ?? []), change]);
+  const rows: Record<"plain" | "ime", { ms: number; gap: number; first: boolean }[]> = { plain: [], ime: [] };
+  for (const [key, changes] of byKey) {
+    const last = changes.reduce((a, b) => (b.stamp > a.stamp ? b : a));
+    const entryEnd = Math.max(0, ...(done.textEntries.get(last.stamp) ?? []).map(seen => seen.start + seen.duration));
+    const end = entryEnd || last.frameAt;
+    if (end === undefined) continue;
+    rows[key.ime || changes.some(change => change.ime) ? "ime" : "plain"].push({ ms: Math.max(0, end - key.stamp), gap: Math.max(0, last.stamp - key.stamp), first: changes.some(change => change.first) });
+  }
+  const kind = (all: { ms: number; gap: number; first: boolean }[]): TextKind | undefined => (all.length ? {
+    keys: all.length, ms: pair(all.map(row => row.ms))!, gap: pair(all.map(row => row.gap))!, late: all.filter(row => row.gap > SLOW_MS).length, first: all.filter(row => row.first).length,
+  } : undefined);
+  const [plain, ime] = [kind(rows.plain), kind(rows.ime)];
+  return plain || ime ? { textKeys: { ...(plain ? { plain } : {}), ...(ime ? { ime } : {}) } } : {};
 }
 
 /** A key's parts over its entries, and the type of its longest entry, the first on a tie; none for a key with no entry. */
@@ -305,12 +374,13 @@ export function watchInputDelay(): void {
     minute = undefined;
     if (!done) return;
     const keyMs = done.keyMs.filter(Number.isFinite);
+    settle(done);
     if (keyMs.length || done.keys.length || done.frames || done.opens.length) {
       unsent.push({
         id: `${pageName}.${++count}`, keyMs, frames: done.frames, slowFrames: done.slowFrames, slowMs: Math.round(done.slowMs), frameMax: Math.round(done.frameMax),
         gaps: done.gaps, gapMax: done.gapMax, ageH: Math.round(performance.now() / 36_000) / 100, room: busiestRoom(done), page: done.page, engine, tauri,
         form: eventTiming ? "event" : "raf", ...(done.opens.length ? { opens: done.opens } : {}),
-        ...(eventTiming ? splits(done) : {}), ...(done.frameMs === undefined ? {} : { frameMs: done.frameMs }), ...afterOpenOf(done),
+        ...(eventTiming ? splits(done) : {}), ...(done.frameMs === undefined ? {} : { frameMs: done.frameMs }), ...afterOpenOf(done), ...textKeysOf(done),
       });
     }
     if (leaving) post(true);
@@ -347,41 +417,80 @@ export function watchInputDelay(): void {
     channel.port2.postMessage(0);
   };
 
+  // A text change belongs to the key that typed it. In Chromium, and for a key WebKit types itself, that is its field's last keydown, which
+  // ran just before. WebKit on the Mac sends an input method's text to the page before the key's keydown, which then comes with keyCode 229
+  // (WebViewImpl::interpretKeyEvent calls setCompositionAsync while the input method handles the key and sends the key after it; the
+  // InputMethodUsesCorrectKeyEventOrder setting that changes this is off, and stays off for Korean 2-Set). So in WebKit an input method's
+  // change waits for the next keydown of its field and joins it when that keydown has keyCode 229 and a timeStamp no later than the
+  // change's. Until 12-02 every change joined the field's last key, so in his Mac app each Korean key's input entry joined the key before it.
+  const imeFirst = engine === "webkit";
+  const claim = (current: Minute, key: Key) => {
+    const previous = current.last[key.field];
+    current.last[key.field] = key;
+    const held = current.held[key.field];
+    if (!held?.length) return;
+    current.held[key.field] = [];
+    for (const change of held) {
+      if (key.ime && change.stamp >= key.stamp) Object.assign(change, { key, first: true as const });
+      else change.key = current.keys.findLast(one => one !== key && one.field === key.field && one.stamp <= change.stamp) ?? previous;
+    }
+  };
+
+  let framing: Change[] = [];
+  const textFrame = (at: number) => {
+    for (const change of framing) change.frameAt = at;
+    framing = [];
+  };
+
+  document.addEventListener("beforeinput", (event) => {
+    const field = event.target instanceof Element ? fieldOf(event.target) : undefined;
+    if (field) open().beforeStamp[field] = event.timeStamp;
+  }, { capture: true, passive: true });
+  document.addEventListener("input", (event) => {
+    const field = event.target instanceof Element ? fieldOf(event.target) : undefined;
+    if (!field) return;
+    const current = open();
+    lastInput = performance.now();
+    const before = current.beforeStamp[field];
+    delete current.beforeStamp[field];
+    if (!(event instanceof InputEvent) || NOT_TYPED.test(event.inputType)) return;
+    const ime = event.isComposing || event.inputType.includes("Composition");
+    const change: Change = { field, stamp: event.timeStamp, ime, ...(before === undefined ? {} : { before }) };
+    current.changes.push(change);
+    if (imeFirst && ime) (current.held[field] ??= []).push(change);
+    else change.key = current.last[field];
+    if (!framing.length) requestAnimationFrame(textFrame);
+    framing.push(change);
+  }, { capture: true, passive: true });
+
   document.addEventListener("keydown", (event) => {
     const target = event.target;
     const field = target instanceof Element ? fieldOf(target) : undefined;
     if (!field) return;
+    const ime = event.keyCode === 229 ? { ime: true as const } : {};
     if (field !== "composer") {
       const current = open();
       current.page = document.visibilityState === "hidden" ? "hidden" : "visible";
       lastInput = performance.now();
-      const key: Key = { field, stamp: event.timeStamp, entries: [] };
+      const key: Key = { field, stamp: event.timeStamp, entries: [], ...ime };
       current.keys.push(key);
-      current.last[field] = key;
+      claim(current, key);
       current.byStamp.set(event.timeStamp, key);
       return;
     }
     const current = seen(target as Element, performance.now());
     const index = current.keyMs.push(Number.NaN) - 1;
-    const key: Key = { field, stamp: event.timeStamp, index, entries: [], ...(event.timeStamp - lastOpenPaint < AFTER_OPEN_MS ? { afterOpen: true as const } : {}) };
+    const key: Key = { field, stamp: event.timeStamp, index, entries: [], ...ime, ...(event.timeStamp - lastOpenPaint < AFTER_OPEN_MS ? { afterOpen: true as const } : {}) };
     current.keys.push(key);
-    current.last[field] = key;
+    claim(current, key);
     current.byStamp.set(event.timeStamp, key);
     if (!waiting.length) requestAnimationFrame(frame);
     waiting.push({ minute: current, index, at: event.timeStamp });
   }, { capture: true, passive: true });
 
-  // A key's beforeinput and input events carry their own timeStamp, which their entries' startTime repeats, so each joins the last key of
-  // its field. Its keydown's entry, and in Chromium its keypress's, carry the keydown's timeStamp; another engine may tie a keypress by the
-  // keydown's interactionId only, and a batch can hold it before the keydown that names the interaction, so the stamps go first.
-  for (const type of ["beforeinput", "input"]) {
-    document.addEventListener(type, (event) => {
-      const current = minute;
-      const field = current && event.target instanceof Element ? fieldOf(event.target) : undefined;
-      const key = field && current?.last[field];
-      if (key) current.byStamp.set(event.timeStamp, key);
-    }, { capture: true, passive: true });
-  }
+  // A key's keydown entry, and in Chromium its keypress's, carry the keydown's timeStamp; another engine may tie a keypress by the keydown's
+  // interactionId only, and a batch can hold it before the keydown that names the interaction, so the stamps go first. Beforeinput and
+  // input entries carry their own event's timeStamp and wait in `textEntries` until the minute closes and knows each change's key.
   if (eventTiming) {
     new PerformanceObserver((list) => {
       const current = minute;
@@ -389,6 +498,11 @@ export function watchInputDelay(): void {
       const entries = list.getEntries() as EventEntry[];
       const rest: EventEntry[] = [];
       for (const entry of entries) {
+        if (entry.name === "beforeinput" || entry.name === "input") {
+          const same = current.textEntries.get(entry.startTime) ?? [];
+          if (!same.some(seen => seen.name === entry.name)) current.textEntries.set(entry.startTime, [...same, seenOf(entry)]);
+          continue;
+        }
         const key = current.byStamp.get(entry.startTime);
         if (!key) {
           rest.push(entry);
@@ -396,11 +510,11 @@ export function watchInputDelay(): void {
         }
         if (entry.name === "keydown" && entry.interactionId) current.byInteraction.set(entry.interactionId, key);
         if (entry.name === "keydown" && key.index !== undefined) current.keyMs[key.index] = Math.round(entry.duration);
-        keep(key, entry);
+        keep(key, seenOf(entry));
       }
       for (const entry of rest) {
         const key = entry.interactionId ? current.byInteraction.get(entry.interactionId) : undefined;
-        if (key) keep(key, entry);
+        if (key) keep(key, seenOf(entry));
       }
     }).observe({ type: "event", durationThreshold: 16 } as PerformanceObserverInit);
   }
