@@ -26,6 +26,7 @@ import { shrink } from "./shrink.ts";
 import { LinkLost, linkDown, setCopy, setShown, setUpload, track, WAITING, whenLinkLost } from "./upload-progress.svelte.ts";
 import { copyFile, decodeCopy } from "./attached-copy.ts";
 import { measure } from "./attached-size.svelte.ts";
+import { xhr, type Answer, type Progress } from "./upload-request.ts";
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -534,33 +535,6 @@ function call<T>(method: string, path: string, body?: unknown, signal?: AbortSig
  * change (board ops, a duty run or set, skills moves) and a write whose answer is its Undo (Mark all as read, a For mark of many).
  */
 const twice = <T>(method: string, path: string, body?: unknown, wait?: Wait, progress?: Progress): Promise<T> => call<T>(method, path, body, undefined, wait, true, progress);
-
-/** The bytes of a Blob body sent so far, of all of them, for a call whose upload the page draws (`attach`). */
-type Progress = (sent: number, total: number) => void;
-
-/** What `send` reads of an answer, from fetch or from the XMLHttpRequest of a call with `Progress`. */
-type Answer = { status: number; text: string; header: (name: string) => string | null };
-
-/**
- * A Blob body whose sent bytes the page draws goes through XMLHttpRequest, since fetch tells the page nothing until the answer: on the owner's
- * phone link, 0.35 MB/s up at a 230 ms round trip on 12-01, a 6 MB photo showed no change for about 17 s. A network error rejects as fetch
- * does, with a TypeError, so `send` tries it again as it would a fetch. Same-origin, it sends the page's cookies, so it takes the page's
- * connection rather than the owner's own one (`ownConnection`).
- */
-function xhr(method: string, path: string, body: Blob, signal: AbortSignal | undefined, progress: Progress): Promise<Answer> {
-  return new Promise((resolve, reject) => {
-    const request = new XMLHttpRequest();
-    request.open(method, path);
-    request.setRequestHeader("content-type", body.type || "application/octet-stream");
-    request.upload.onprogress = (e) => progress(e.loaded, e.lengthComputable ? e.total : body.size);
-    request.onload = () => resolve({ status: request.status, text: request.responseText, header: (name) => request.getResponseHeader(name) });
-    request.onerror = () => reject(new TypeError(`${method} ${path} did not reach the server`));
-    request.onabort = () => reject(signal?.reason ?? new DOMException("The upload was stopped", "AbortError"));
-    signal?.addEventListener("abort", () => request.abort(), { once: true });
-    progress(0, body.size);
-    request.send(body);
-  });
-}
 
 /** A signal that aborts when either does: the lane's stop or the caller's own deadline. */
 const either = (a: AbortSignal | undefined, b: AbortSignal | undefined): AbortSignal | undefined => (a && b ? AbortSignal.any([a, b]) : a ?? b);
