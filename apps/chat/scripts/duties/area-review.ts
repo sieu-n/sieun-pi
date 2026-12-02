@@ -18,8 +18,8 @@
  *     `gradeStore` agent factory's d3 "Agent memory" uses (memory-ideal.ts). Each miss is a `memory_off_row` item that says how to settle
  *     it, and the area_review item names the command the job runs after it changes memory. From 11-26 to 11-28 the review rewrote entries
  *     its row still expected in the old words, nothing told it, and d3 turned red at 07:31 KST on each of the three mornings.
- *   web_type_errors and shell_specs_failing, for agent factory only (`OWN_CHECKS`): what svelte-check of apps/chat/web counts and how many
- *     spec files under test/shell fail, both on the live release (web-checks.ts). Nothing ran either check, and on 11-29 main had carried
+ *   web_type_errors, spec_files_red and spec_files_flaked, for agent factory only (`OWN_CHECKS`): what svelte-check of apps/chat/web counts
+ *     and how many spec files under test/ fail alone, both on the live release (web-checks.ts). Nothing ran either check, and on 11-29 main had carried
  *     11 svelte-check errors and one failing spec file since 11-24. A count above 0 is one flagged item with the first lines, and a check
  *     that could not run leaves its key out, so it reads not measured, with one item that names the reason.
  *   test_files_red and pi_host_test_files_red, for agent factory only, each with a light of its own after the headline: the test files
@@ -261,7 +261,7 @@ export type OwnChecks = Readonly<Record<string, (agentId: string) => Promise<Are
  * its output is what it was before this table.
  */
 export const OWN_CHECKS: OwnChecks = {
-  // Agent factory owns apps/chat, whose web client's type check and shell specs no release runs, and pi-host, whose failed kernel starts
+  // Agent factory owns apps/chat, whose web client's type check and Playwright specs no release runs, and pi-host, whose failed kernel starts
   // no number counted.
   "ag_agent-factory": async agentId => {
     const web = webCheckReview(agentId, await runWebChecks());

@@ -1,7 +1,9 @@
 /**
  * The two page checks agent factory's Area review reads each morning (area-review.ts `OWN_CHECKS`), on the live apps/chat release:
  *   web_type_errors: what svelte-check of apps/chat/web counts, errors plus warnings, since the web's `npm run check` fails on both.
- *   shell_specs_failing: how many spec files under test/shell have a failed test.
+ *   spec_files_red: how many Playwright spec files under test/ have a test that fails when its file runs alone. The whole folder runs once
+ *     with no retry, and each file with a failed test runs again alone; spec_files_flaked counts the files that then passed. Until 12-02 this
+ *     ran test/shell only, and on 12-02 7 files under test/channel failed alone on main with no check that said so (p523).
  * No release, daily check or duty ran either one. On 11-29 main carried 11 svelte-check errors and one failing spec file
  * (test/shell/first-hello.spec.ts) from four commits of 11-24, 11-25 and 11-29, and one error was a fault the owner saw for 4 days:
  * AgentsPage.svelte sent `working` where the read ahead takes `status`, so each agent's configuration and For list were read ahead once per
@@ -32,8 +34,9 @@ import { isMain } from "./main-module.ts";
 
 /** What svelte-check counted, and one `file:line message` line per error or warning it printed. */
 export interface TypeErrors { errors: number; warnings: number; lines: string[] }
-/** The spec files with a failed test, each with the titles of those tests, and how many tests ran. */
-export interface SpecFailures { ran: number; failed: { file: string; tests: string[] }[] }
+/** The spec files with a failed test, each with the titles of those tests, and how many tests ran. `flaked` names the files of `failed` in a
+ * folder run that passed when they ran alone; `specFailures` sets it, and a single report leaves it out. */
+export interface SpecFailures { ran: number; failed: { file: string; tests: string[] }[]; flaked?: string[] }
 /** A check's result, or why it could not run. A reason never becomes a number: the review leaves the metric's key out, so it reads not measured. */
 export type Measured<T> = T | { notMeasured: string };
 export interface WebChecks { release: string; types: Measured<TypeErrors>; specs: Measured<SpecFailures> }
@@ -137,17 +140,16 @@ export function webCheckReview(agentId: string, checks: WebChecks, command = `no
       });
     }
   }
-  if ("notMeasured" in specs) unread("shell_specs_failing", specs.notMeasured);
+  if ("notMeasured" in specs) unread("spec_files_red", specs.notMeasured);
   else {
-    metrics.shell_specs_failing = specs.failed.length;
+    metrics.spec_files_red = specs.failed.length;
+    metrics.spec_files_flaked = specs.flaked?.length ?? 0;
     if (specs.failed.length) {
-      // A test can fail here and pass when its file runs alone. On 11-29 sidebar-sections.spec.ts:75 failed both tries in 1 of 6 runs of the
-      // clean release c5ef250, at load 50, and passed in the 5 at load 23 to 44. A spec like that hides a real failure, so the item counts it.
       const names = specs.failed.slice(0, QUOTED).map(({ file, tests }) => `${file} (${cut(tests.join(", "), 200)})`).join("; ");
       flagged.push({
-        kind: "shell_specs_failing", sig: `${agentId}:shell_specs_failing:${release}`,
-        excerpt: `${some(specs.failed.length, "spec file")} under apps/chat/test/shell ${specs.failed.length === 1 ? "has" : "have"} a failed test on the live release ${release}, of ${some(specs.ran, "test")} run: ${names}. ` +
-          `Fix each one today: the page when the spec is right, and the spec when the page changed on purpose or the test passes once its file runs alone. Then release. \`${command}\` prints every failed test.`,
+        kind: "spec_files_red", sig: `${agentId}:spec_files_red:${release}`,
+        excerpt: `${some(specs.failed.length, "spec file")} under apps/chat/test ${specs.failed.length === 1 ? "has" : "have"} a test that fails when its file runs alone on the live release ${release}, of ${some(specs.ran, "test")} run: ${names}. ` +
+          `Fix each one today: the page when the spec is right, and the spec when the page changed on purpose. Then release. \`${command}\` prints every failed test.`,
       });
     }
   }
@@ -389,23 +391,38 @@ const freePort = (): Promise<number> => new Promise((done, fail) => {
 });
 
 /**
- * The specs under test/shell on the release's own build, started the way scripts/spec-clean.mjs starts a Playwright run with no file
- * swapped in: the release's playwright with scripts/spec-clean/playwright.config.ts, which serves the release's web/dist and keeps vite's
- * cache, the traces and the report in the run's folder. spec-clean.mjs itself asks git what changed since the release, and a release
- * folder is no repo.
+ * Every spec under test/ on the release's own build, started the way scripts/spec-clean.mjs starts a Playwright run with no file swapped
+ * in: the release's playwright with scripts/spec-clean/playwright.config.ts, which serves the release's web/dist and keeps vite's cache,
+ * the traces and the report in the run's folder. spec-clean.mjs itself asks git what changed since the release, and a release folder is
+ * no repo. The folder runs once with no retry, then each file with a failed test runs alone, and only a file that fails alone counts:
+ * on 12-02 a run of test/channel, test/shell and test/agents at box load 79 to 144 failed 23 tests in 17.0 min, in 10 files on the base,
+ * and 3 of those 10 passed alone (~/work/p466-mac-memory/base-reds).
  */
 async function specFailures(release: string, scratch: string): Promise<Measured<SpecFailures>> {
   const app = join(release, "apps/chat");
   const needs = ["node_modules/@playwright/test/cli.js", "scripts/spec-clean/playwright.config.ts", "web/dist/index.html"].map(file => join(app, file));
   const missing = needs.find(file => !existsSync(file));
   if (missing) return { notMeasured: `${missing} is missing` };
-  const report = join(scratch, "report.json");
-  const ran = await run(process.execPath, [needs[0]!, "test", "-c", needs[1]!, "test/shell", "--reporter=json"], { cwd: app, env: {
-    ...childEnv(), SPEC_CLEAN_RELEASE: app, SPEC_CLEAN_OVERLAY: "{}", SPEC_CLEAN_RUN_DIR: scratch, SPEC_CLEAN_MODE: "redirect", SPEC_CLEAN_WEB_DIR: join(app, "web/dist"),
-    SPEC_CLEAN_ADDED_SPECS: "[]", CHAT_SERVER_URL: `http://127.0.0.1:${await freePort()}`, CHAT_WEB_PORT: String(await freePort()), CHAT_PW_OUTPUT: join(scratch, "pw"),
-    PLAYWRIGHT_JSON_OUTPUT_NAME: report,
-  } });
-  return (existsSync(report) ? parseSpecReport(readFileSync(report, "utf8")) : null) ?? { notMeasured: `the spec run wrote no report (${ended(ran)})` };
+  const specRun = async (name: string, filter: string[]): Promise<Measured<SpecFailures>> => {
+    const report = join(scratch, `${name}.json`);
+    const ran = await run(process.execPath, [needs[0]!, "test", "-c", needs[1]!, ...filter, "--retries=0", "--reporter=json"], { cwd: app, env: {
+      ...childEnv(), SPEC_CLEAN_RELEASE: app, SPEC_CLEAN_OVERLAY: "{}", SPEC_CLEAN_RUN_DIR: scratch, SPEC_CLEAN_MODE: "redirect", SPEC_CLEAN_WEB_DIR: join(app, "web/dist"),
+      SPEC_CLEAN_ADDED_SPECS: "[]", CHAT_SERVER_URL: `http://127.0.0.1:${await freePort()}`, CHAT_WEB_PORT: String(await freePort()), CHAT_PW_OUTPUT: join(scratch, `pw-${name}`),
+      PLAYWRIGHT_JSON_OUTPUT_NAME: report,
+    } });
+    return (existsSync(report) ? parseSpecReport(readFileSync(report, "utf8")) : null) ?? { notMeasured: `the spec run ${filter.join(" ") || "of test/"} wrote no report (${ended(ran)})` };
+  };
+  const folder = await specRun("all", []);
+  if ("notMeasured" in folder) return folder;
+  const failed: SpecFailures["failed"] = [];
+  const flaked: string[] = [];
+  for (const [n, { file }] of folder.failed.entries()) {
+    const alone = await specRun(`alone-${n}`, [`test/${file}`]);
+    if ("notMeasured" in alone) failed.push(folder.failed[n]!);
+    else if (alone.failed.length) failed.push(...alone.failed);
+    else flaked.push(file);
+  }
+  return { ran: folder.ran, failed, flaked };
 }
 
 /**

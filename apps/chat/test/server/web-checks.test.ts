@@ -1,5 +1,5 @@
 /**
- * Agent factory's Area review reads svelte-check and the shell specs on the live release (scripts/duties/web-checks.ts): on 11-29 main had
+ * Agent factory's Area review reads svelte-check and the Playwright specs on the live release (scripts/duties/web-checks.ts): on 11-29 main had
  * carried 11 svelte-check errors and one failing spec file since 11-24, and nothing ran either check. These tests read saved tool output,
  * so they start no svelte-check and no browser. The svelte-check texts are what 4.7.7 printed on 11-29 for release c5ef250 and for a copy
  * with one planted error.
@@ -62,13 +62,13 @@ test("a report of no test run, or text that is no report, is no result", () => {
 const clean: WebChecks = { release: "c5ef250", types: { errors: 0, warnings: 0, lines: [] }, specs: { ran: 132, failed: [] } };
 
 test("a clean release reads 0 for both and flags nothing", () => {
-  assert.deepEqual(webCheckReview("ag_agent-factory", clean), { metrics: { web_type_errors: 0, shell_specs_failing: 0 }, flagged: [] });
+  assert.deepEqual(webCheckReview("ag_agent-factory", clean), { metrics: { web_type_errors: 0, spec_files_red: 0, spec_files_flaked: 0 }, flagged: [] });
 });
 
 test("errors read as their count with one item that quotes the first 5 lines and names the command for the rest", () => {
   const lines = Array.from({ length: 11 }, (_, n) => `src/pages/P${n}.svelte:${n + 1} Type 'string' is not assignable to type 'number'.`);
   const review = webCheckReview("ag_agent-factory", { ...clean, types: { errors: 10, warnings: 1, lines } }, "node web-checks.ts");
-  assert.deepEqual(review.metrics, { web_type_errors: 11, shell_specs_failing: 0 });
+  assert.deepEqual(review.metrics, { web_type_errors: 11, spec_files_red: 0, spec_files_flaked: 0 });
   assert.equal(review.flagged.length, 1);
   const [item] = review.flagged;
   assert.equal(item!.kind, "web_type_errors");
@@ -81,11 +81,13 @@ test("errors read as their count with one item that quotes the first 5 lines and
   assert.match(one.flagged[0]!.excerpt, /In full: src\/pages\/P0\.svelte:1 /);
 });
 
-test("failing spec files read as their count with one item that names each file and its failed tests", () => {
-  const review = webCheckReview("ag_agent-factory", { ...clean, specs: { ran: 132, failed: [{ file: "shell/first-hello.spec.ts", tests: ["a hello fills the sidebar"] }] } });
-  assert.deepEqual(review.metrics, { web_type_errors: 0, shell_specs_failing: 1 });
-  assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [["shell_specs_failing", "ag_agent-factory:shell_specs_failing:c5ef250"]]);
-  assert.match(review.flagged[0]!.excerpt, /^1 spec file under apps\/chat\/test\/shell has a failed test on the live release c5ef250, of 132 tests run: shell\/first-hello\.spec\.ts \(a hello fills the sidebar\)\. /);
+test("spec files red alone read as their count with one item that names each file and its failed tests, and a file that passed alone only counts as flaked", () => {
+  const review = webCheckReview("ag_agent-factory", { ...clean, specs: { ran: 520, failed: [{ file: "channel/kept-pages.spec.ts", tests: ["a reload shows the room"] }], flaked: ["shell/sidebar-sections.spec.ts"] } });
+  assert.deepEqual(review.metrics, { web_type_errors: 0, spec_files_red: 1, spec_files_flaked: 1 });
+  assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [["spec_files_red", "ag_agent-factory:spec_files_red:c5ef250"]]);
+  assert.match(review.flagged[0]!.excerpt, /^1 spec file under apps\/chat\/test has a test that fails when its file runs alone on the live release c5ef250, of 520 tests run: channel\/kept-pages\.spec\.ts \(a reload shows the room\)\. /);
+  const flakedOnly = webCheckReview("ag_agent-factory", { ...clean, specs: { ran: 520, failed: [], flaked: ["shell/sidebar-sections.spec.ts"] } });
+  assert.deepEqual([flakedOnly.metrics, flakedOnly.flagged], [{ web_type_errors: 0, spec_files_red: 0, spec_files_flaked: 1 }, []]);
 });
 
 test("a check that could not run leaves its key out and flags one source_error with the reason", () => {
@@ -97,13 +99,13 @@ test("a check that could not run leaves its key out and flags one source_error w
   ];
   for (const notMeasured of reasons) {
     const review = webCheckReview("ag_agent-factory", { ...clean, types: { notMeasured } });
-    assert.deepEqual(review.metrics, { shell_specs_failing: 0 }, notMeasured);
+    assert.deepEqual(review.metrics, { spec_files_red: 0, spec_files_flaked: 0 }, notMeasured);
     assert.deepEqual(review.flagged, [{ kind: "source_error", sig: "ag_agent-factory:web_type_errors:not_measured", excerpt: `web_type_errors was not measured: ${notMeasured}` }]);
   }
   for (const notMeasured of ["the spec run wrote no report (exit 1, stderr ending \"Error: spawn ENOENT\")", "the spec run ran no test: Error: Timed out waiting 120000ms from config.webServer."]) {
     const review = webCheckReview("ag_agent-factory", { ...clean, specs: { notMeasured } });
     assert.deepEqual(review.metrics, { web_type_errors: 0 }, notMeasured);
-    assert.deepEqual(review.flagged, [{ kind: "source_error", sig: "ag_agent-factory:shell_specs_failing:not_measured", excerpt: `shell_specs_failing was not measured: ${notMeasured}` }]);
+    assert.deepEqual(review.flagged, [{ kind: "source_error", sig: "ag_agent-factory:spec_files_red:not_measured", excerpt: `spec_files_red was not measured: ${notMeasured}` }]);
   }
 });
 
@@ -393,7 +395,7 @@ test("only an agent in the table gets the web numbers, and another agent's revie
   assert.equal(JSON.stringify(await read("ag_probe")), JSON.stringify(before));
   assert.equal(JSON.stringify(await read("ag_probe", table)), JSON.stringify(before));
   assert.deepEqual(ran, []);
-  assert.ok(!("web_type_errors" in before.metrics) && !("shell_specs_failing" in before.metrics));
+  assert.ok(!("web_type_errors" in before.metrics) && !("spec_files_red" in before.metrics));
   assert.deepEqual(before.flagged.map(flag => flag.kind), ["area_review", "owner_post"]);
 
   const owner = await read("ag_owner", table);
