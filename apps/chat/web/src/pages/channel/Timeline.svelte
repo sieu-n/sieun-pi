@@ -161,11 +161,16 @@
   });
   $effect(() => () => cancelAnimationFrame(bottomFrame));
 
+  /**
+   * Whether the history above still has to draw. The draw's effect reads only this, because `loading` comes in as a getter on the parent's
+   * page object, which is new at each change of the room, so an effect that read `loading` itself restarted at each change, true or false.
+   * On 12-02 a room whose newest post changed in every frame never drew its oldest post 30 frames after the open, in 3 of 3 spec runs.
+   */
+  const drawing = $derived(!full && !loading && !!scroller);
   // The draw of the history runs on across changes of the rows, so it reads them untracked, and new rows at the bottom leave `hidden` as
-  // it is. On 12-02 a room that got a post every 100 ms restarted the draw at each change and counted the new posts against it, and its
-  // oldest post had not drawn 3 s after the open in 7 of 9 opens at box load 250 (~/work/d2-kept-open/starve-base.log).
+  // it is.
   $effect(() => {
-    if (full || loading || !scroller) return;
+    if (!drawing) return;
     if (untrack(() => rows.length) <= FIRST_ROWS) {
       full = true;
       return;

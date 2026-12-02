@@ -110,62 +110,63 @@ test("a page loaded at an address with no room posts its load as room other", as
   expect(opens.find((one) => one.load)).toMatchObject({ room: "other", load: true });
 });
 
-test("the history above draws while a post arrives every 100 ms", async ({ page }) => {
+test("the history above draws while the newest post changes in every frame", async ({ page }) => {
   test.setTimeout(90_000);
   await starveCheck(page);
 });
 
 /**
- * Opens a kept room of 40 posts while another post arrives every 100 ms, as a working agent's room changes rows several times a second,
- * and counts the frames from the click until its oldest post draws. Before 12-02 each change of the rows restarted the history's draw from
- * its first frame and each new post took one row from it: the oldest post had not drawn 3 s after the open in 7 of 9 opens at box load
- * 250 (~/work/d2-kept-open/starve-base.log). The history needs 5 chunks here, one a frame, so 30 frames leave room for a loaded box.
+ * Opens a kept room of 40 posts while the page's socket brings a change of its newest post in every frame, as a working agent's room
+ * changes a row many times a second, and counts the frames from the click until the room's oldest post draws. Before Timeline's `drawing`
+ * gate (12-02), each change of the room restarted the history's draw through the `loading` prop's getter, and the oldest post had not
+ * drawn 30 frames after the open in 3 of 3 runs. The history needs 5 chunks here, one a frame, so 30 frames leave room for a loaded box.
  */
 export async function starveCheck(page: Page): Promise<number> {
+  await page.addInitScript(() => {
+    const Socket = window.WebSocket;
+    window.WebSocket = class extends Socket {
+      constructor(...args: ConstructorParameters<typeof WebSocket>) {
+        super(...args);
+        Object.assign(window, { __socket: this });
+      }
+    };
+  });
   const big = await channel(page, "starve", POSTS);
   const other = await channel(page, "starve-b", 1);
   await open(page, `#/c/${big}`);
   await expect(page.locator(`[data-conversation="${big}"] [data-message-id]`)).toHaveCount(POSTS);
   const oldest = await page.locator(`[data-conversation="${big}"] [data-message-id]`).first().getAttribute("data-message-id");
+  const newest = ((await (await page.request.get(`/api/c/${big}/items`)).json()) as { items: { id: string; text: string }[] }).items.at(-1)!;
   await page.locator(`a[data-sidebar-row][href="#/c/${other}"]`).first().click();
   await expect(page.locator(`[data-conversation="${other}"] [data-message-id]`)).toHaveCount(1);
-  let sending = true;
-  const sends = (async () => {
-    for (let n = 0; sending; n++) {
-      await page.request.post(`/api/c/${big}/send`, { data: { text: `late post ${n}`, requestId: crypto.randomUUID() } });
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  })();
-  await page.waitForTimeout(500);
-  // Frames from the click, and the frame and the count of new posts when the oldest post was first in the page.
-  await page.evaluate(({ room, oldest }) => {
-    const seen = { frames: 0, at: -1, late: 0, started: false };
+  // In each frame, the socket hands the page the newest post with new text, and the frame count runs from the click.
+  await page.evaluate(({ room, oldest, newest }) => {
+    const socket = (window as unknown as { __socket: WebSocket }).__socket;
+    const seen = { frames: 0, at: -1, started: false };
     Object.assign(window, { __starve: seen });
     addEventListener("click", () => (seen.started = true), { capture: true, once: true });
+    let n = 0;
     const frame = () => {
       if (seen.started) seen.frames++;
-      if (seen.at < 0) requestAnimationFrame(frame);
+      const items = [{ ...newest, text: `${newest.text} (${n++})` }];
+      socket.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ type: "items", conversation: room, items }) }));
+      if (seen.at < 0 && seen.frames <= 60) requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
     new MutationObserver((_, observer) => {
       if (!seen.started || !document.querySelector(`[data-conversation="${room}"] [data-message-id="${oldest}"]`)) return;
       seen.at = seen.frames;
-      seen.late = document.querySelectorAll(`[data-conversation="${room}"] [data-message-id]`).length - 40;
       observer.disconnect();
     }).observe(document.body, { childList: true, subtree: true });
-  }, { room: big, oldest });
+  }, { room: big, oldest, newest });
+  await page.waitForTimeout(300);
   await page.locator(`a[data-sidebar-row][href="#/c/${big}"]`).first().click();
-  let seen = { frames: 0, at: -1, late: 0 };
-  try {
-    await expect.poll(async () => {
-      seen = await page.evaluate(() => (window as unknown as { __starve: { frames: number; at: number; late: number } }).__starve);
-      return seen.at >= 0 || seen.frames > FRAMES;
-    }, { timeout: 30_000 }).toBe(true);
-  } finally {
-    sending = false;
-    await sends;
-  }
-  console.log(`starve: the oldest post drew in frame ${seen.at} after the click, with ${seen.late} new posts in the room (frames counted: ${seen.frames})`);
-  expect(seen.at >= 0 && seen.at <= FRAMES, `the oldest post draws within ${FRAMES} frames while posts keep arriving: frame ${seen.at}`).toBe(true);
+  let seen = { frames: 0, at: -1 };
+  await expect.poll(async () => {
+    seen = await page.evaluate(() => (window as unknown as { __starve: { frames: number; at: number } }).__starve);
+    return seen.at >= 0 || seen.frames > FRAMES;
+  }, { timeout: 30_000 }).toBe(true);
+  console.log(`starve: the oldest post drew in frame ${seen.at} after the click (frames counted: ${seen.frames})`);
+  expect(seen.at >= 0 && seen.at <= FRAMES, `the oldest post draws within ${FRAMES} frames while the rows keep changing: frame ${seen.at}`).toBe(true);
   return seen.at;
 }
