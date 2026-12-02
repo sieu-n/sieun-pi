@@ -186,3 +186,41 @@ test("on the Mac, every app a kit-check.mjs SCOPED table names runs its check wi
   writeFileSync(join(table, "packages/config/kit-check.test.mjs"), "import { scopedOnMac } from './kit-check.mjs';\n// svelte-check\n");
   assert.deepEqual(await kernel("node --test --test-isolation=none packages/config/kit-check.test.mjs", table), { block: false });
 });
+
+// 12-02 at 09:51 KST a job's `heap` over ssh froze the owner's sw factory window for 3.8 s while he used it (global rule 6).
+test("on us-metal02, heap, sample, leaks, spindump and vmmap sent to the Mac over ssh run with a note that names ps, footprint and top", async () => {
+  process.env.GLOBAL_RULES_PLATFORM = "linux";
+  for (const text of [
+    "ssh mac 'heap 4821'",
+    "ssh mac 'pgrep -n sw-factory | xargs echo; sample 4821 3 -file /tmp/s.txt'",
+    "ssh mac 'cd /tmp && leaks 4821 | head -40'",
+    "ssh mac 'sudo spindump 4821 2 -o /tmp/spin.txt'",
+    "ssh sieunpark@100.66.173.18 vmmap --summary 4821",
+  ]) {
+    const r = await kernel(text, root);
+    assert.equal(r.block, false, text);
+    assert.match(r.warning ?? "", /Mac heavy check: `(?:heap|sample|leaks|spindump|vmmap)[^`]*` runs on the owner's Mac over `ssh /, text);
+    assert.match(r.warning, /pauses or samples a live process/, text);
+    assert.match(r.warning, /3\.8 s/, text);
+    assert.match(r.warning, /`ps`, `footprint` and `top`/, text);
+  }
+  assert.equal(guard.onToolCall(event("bash", "ssh mac 'heap 4821'", "c5"), { cwd: root }), undefined);
+  assert.match(guard.onToolResult({ toolCallId: "c5", content: [] }).content[0].text, /`heap` runs on the owner's Mac over `ssh mac`/);
+  process.env.GLOBAL_RULES_PLATFORM = "darwin";
+  assert.match((await kernel("heap 4821", root)).warning ?? "", /`heap` runs here on the owner's Mac/);
+});
+
+test("ps, footprint and top over the same ssh, heap on us-metal02 and a path or printed word that only holds a probe's name get no note", async () => {
+  process.env.GLOBAL_RULES_PLATFORM = "linux";
+  for (const text of [
+    "ssh mac 'ps -o rss= -p 4821'",
+    "ssh mac 'footprint --sample 1 4821'",
+    "ssh mac 'top -l 1 -o mem -n 10'",
+    "heap 4821",
+    "sample 4821 3",
+    "ssh us-metal01 'heap 4821'",
+    "ssh mac 'cat ~/heap/notes.txt && ls /tmp/heapdump.json'",
+    "ssh mac 'echo \"run heap and vmmap later\"'",
+    "ssh mac 'python3 ~/scratch/sample.py'",
+  ]) assert.deepEqual(await kernel(text, root), { block: false }, text);
+});

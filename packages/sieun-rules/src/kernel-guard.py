@@ -71,7 +71,8 @@ CAP_HINT = re.compile(
 BROWSER_HINT = re.compile(r"\bpython|playwright|puppeteer|\b(?:uv|npm|pnpm|yarn)\b") if (os.environ.get("GLOBAL_RULES_PLATFORM") or sys.platform) == "darwin" else None
 # On the owner's Mac a whole-project type check or test suite runs with a note that names the off-Mac command (heavy-check.ts, rule 6),
 # and on another host one it sends to the Mac over ssh does; node, npx and shell scripts reach the judge through SHELL_HINT already.
-HEAVY_WORDS = r"svelte-check|\btsgo\b|\btsc\b|vitest|\bturbo\b|\b(?:npm|pnpm|yarn|bun)\b"
+# The same note covers heap, sample, leaks, spindump and vmmap, which pause or sample a live process on the Mac.
+HEAVY_WORDS = r"svelte-check|\btsgo\b|\btsc\b|vitest|\bturbo\b|\b(?:npm|pnpm|yarn|bun)\b|\b(?:heap|sample|leaks|spindump|vmmap)\b"
 HEAVY_HINT = re.compile(HEAVY_WORDS if (os.environ.get("GLOBAL_RULES_PLATFORM") or sys.platform) == "darwin" else rf"\bssh\b[\s\S]*(?:{HEAVY_WORDS})")
 # A kill by pattern (pkill, killall, or kill fed by pgrep, pidof or ps), which kill.ts judges as the tool_call guard does, so a command
 # a cell builds at run time is refused too; on 10-29 a pattern kill on the owner's Mac closed a Prime worker's 43 sessions.

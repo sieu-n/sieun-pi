@@ -19,6 +19,8 @@ import { SHELLS, effective, expandVars, lex, shellScript, stripHeredocs } from "
  * held 5.17 GB while the Mac swapped out 10,686 pages/s, with no note, because the check ran on the Mac while the kernel ran on the box.
  * It notes `vercel inspect` the same way: on 11-06 at 18:30:10Z one started by the chat 'sep launch!! (product guy)' reached 4.41 GB within
  * 20 s while the Mac swapped out 6,868.7 pages/s, and its note names vercel-deployment.sh, which reads the same deployment state with curl.
+ * It notes `heap`, `sample`, `leaks`, `spindump` and `vmmap` too, each of which pauses or samples a live process: on 12-02 at 09:51 KST a
+ * job's `heap` over ssh froze the owner's sw factory window for 3.8 s while he used it, and he restarted the app.
  */
 const PREFIX = "Mac heavy check:";
 export const HEAVY_COST =
@@ -44,6 +46,11 @@ const LIGHT_DEPLOYMENT = fileURLToPath(new URL("./vercel-deployment.sh", import.
 export const VERCEL_INSPECT_COST =
 	"On 11-06 at 18:30:10Z one `vercel inspect` on the owner's Mac reached 4.41 GB within 20 s while the Mac swapped out 6,868.7 pages/s; " +
 	"the same command peaked at 108 to 160 MB on us-metal02 under Vercel CLI 41 to 65 and Node 25 and 26, so the Mac-side cause is still open.";
+
+/** macOS tools that pause or sample a live process (global rule 6), matched as the command that runs. */
+const PROBES = new Set(["heap", "sample", "leaks", "spindump", "vmmap"]);
+export const PROBE_COST =
+	"On 12-02 at 09:51 KST a job's `heap` over ssh froze the owner's sw factory window for 3.8 s while he used it, and he restarted the app.";
 
 function readFile(path: string): string | null {
 	try {
@@ -162,7 +169,7 @@ interface Hit {
 	command: string;
 	cwd: string;
 	why: string;
-	kind: "check" | "vercel";
+	kind: "check" | "vercel" | "probe";
 	ssh?: string;
 }
 
@@ -240,6 +247,10 @@ function judge(text: string, depth: number, out: Hit[], start: string, vars: Map
 			hit("it loads the whole Vercel CLI to read one deployment", "vercel");
 			continue;
 		}
+		if (PROBES.has(name)) {
+			hit("it pauses or samples a live process", "probe");
+			continue;
+		}
 		const why = JS_RUNNERS.has(name) ? checkScript(args, cwd, own) : wholeRun(name.replace(/\.(?:c|m)?js$/, ""), args);
 		if (why) hit(why);
 	}
@@ -273,15 +284,19 @@ export function offMac(command: string, cwd: string): string {
 }
 
 /**
- * One note per command in `text` that runs a whole-project type check or test suite or `vercel inspect` on the owner's Mac: every such command
- * on the Mac, and on another host each one it sends to the Mac over ssh.
+ * One note per command in `text` that runs a whole-project type check or test suite, `vercel inspect` or a process probe on the owner's
+ * Mac: every such command on the Mac, and on another host each one it sends to the Mac over ssh.
  */
 export function judgeHeavyCheck(text: string, cwd: string): string[] {
 	const hits: Hit[] = [];
 	judge(text, 0, hits, cwd, new Map(), onMac() ? "" : null);
 	const seen = new Set<string>();
 	const where = (h: Hit): string => h.ssh ? `on the owner's Mac over \`ssh ${h.ssh}\`` : "here on the owner's Mac";
-	return hits.filter((h) => !seen.has(h.command) && seen.add(h.command)).map((h) => h.kind === "vercel"
+	return hits.filter((h) => !seen.has(h.command) && seen.add(h.command)).map((h) => h.kind === "probe"
+		? `${PREFIX} \`${h.command.slice(0, 200)}\` runs ${where(h)}, and ${h.why}. It runs now. ${PROBE_COST} ` +
+			"Next time read memory with `ps`, `footprint` and `top`, and run one of these only when the same call first shows " +
+			"the display off and `UserIsActive` 0 in `pmset -g assertions`."
+		: h.kind === "vercel"
 		? `${PREFIX} \`${h.command.slice(0, 200)}\` runs ${where(h)}, and ${h.why}. It runs now. ${VERCEL_INSPECT_COST} ` +
 			`Next time read the deployment's state, URL, commit and aliases with \`sh '${LIGHT_DEPLOYMENT}' <dpl id, URL or alias> [team slug]\`, ` +
 			"which curls the Vercel REST API and peaked at 16 MB on us-metal02; for build logs, run `vercel inspect --logs` on us-metal02 over ssh."
