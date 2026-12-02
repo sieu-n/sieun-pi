@@ -47,6 +47,7 @@ import { serveWiki } from "./wiki/routes.ts";
 import { WikiEngine } from "./wiki/engine.ts";
 import { WikiPageList } from "./wiki/pages.ts";
 import { wikiHidden } from "./test-reach.ts";
+import { fencedAgent, fenceRefusal } from "./fence-guard.ts";
 import { sharedIn } from "./wiki/shared.ts";
 import { WORKSPACE_ROUTE } from "./wiki/workspaces.ts";
 import { answering, compressibleFile, KeptJson, listedEntries, sendCompressed, sendFileCompressed, sendKeptJson, warmKeptJson } from "./compress.ts";
@@ -1171,6 +1172,12 @@ function json(res: ServerResponse, status: number, value: unknown): void {
 async function handle(app: App, table: Route[], req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://x");
   const path = url.pathname;
+  // A call from a test agent's fenced command, which pi-host's chat proxy names (fence-guard.ts).
+  const fenced = fencedAgent(req.headers);
+  if (fenced) {
+    const why = fenceRefusal({ agentOf: id => app.agents.record(id) }, fenced, req.method ?? "GET", path);
+    if (why) return refuse(app, table, req, res, 403, `Refused for test agent ${fenced}: ${why}.`);
+  }
   try {
     if (await serveWiki(app, req, res, url)) return;
     if (path.startsWith("/api/images/")) return await serveEntryImage(app, path, res);

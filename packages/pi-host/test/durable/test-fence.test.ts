@@ -9,11 +9,15 @@
  * 5. The test agent cannot act as him: his gh login, git credentials, ssh key, a checkout's .env file, the thread files and a token in the
  *    environment read as empty from its kernel, its bash tool and its read tool, and it cannot write under ~/.local/share, ~/.config or ~/work.
  * 6. It reaches systemd only through its unit broker: a unit it starts runs inside the fence, it stops its own unit, and the bus, another
- *    unit and docker are out of its reach. A real agent keeps all of these.
+ *    unit, docker and a real agent's kernel relay are out of its reach.
+ * 7. Its network reaches the chat server only through the chat proxy, which names it, other loopback services not at all, and public
+ *    addresses only through the egress proxy. A real agent keeps all of these.
  * The home is a temporary folder, so ~/Documents/Github/app here stands for a real checkout such as auto-sns-agent.
  */
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +26,7 @@ import { fauxProvider, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
-import { UNITS_ENV } from "../../src/durable/test-fence.ts";
+import { UNITS_ENV, fenceArgv, fenceOf } from "../../src/durable/test-fence.ts";
 import { UNIT_TAG_DIR } from "../../src/durable/owner-tag.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { call, cell, lastText, results, rlmOptions, say, until } from "./rlm-rig.ts";
@@ -50,6 +54,19 @@ const SECRETS: Record<string, string> = {
   [join(app, ".env.local")]: "SECRET=p525\n",
 };
 const units: string[] = [];
+/** A chat server and another loopback service, such as the Prime chat on :5182; the chat one keeps the agent header of each call. */
+const seen: (string | undefined)[] = [];
+const servers: Server[] = [];
+const serve = async (onCall: (agent: string | undefined) => void): Promise<number> => {
+  const server = createServer((req, res) => {
+    onCall(req.headers["x-pi-fence-agent"] as string | undefined);
+    res.end("{}");
+  });
+  servers.push(server);
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  return (server.address() as AddressInfo).port;
+};
+const ports = { chat: 0, other: 0 };
 
 let rlm: DurableRlm;
 let threads: DurableThreads;
@@ -84,6 +101,9 @@ before(async () => {
   for (const path of [join(home, ".local", "share", "svc"), join(home, ".config", "svc"), join(home, "work")]) mkdirSync(path, { recursive: true });
   writeFileSync(join(home, ".gitconfig"), '[credential]\n\thelper = store\n[credential "https://github.com"]\n\thelper = !gh auth git-credential\n');
   process.env.GH_TOKEN = "ghp_env_p525";
+  ports.chat = await serve(agent => seen.push(agent));
+  ports.other = await serve(() => undefined);
+  process.env.PI_HOST_CHAT_URL = `http://127.0.0.1:${ports.chat}`;
   for (const args of [["init", "-q"], ["add", "README.md"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one"]]) git(...args);
   writeFileSync(join(app, ".git", "info", "exclude"), ".env.local\n");
   rlm = await DurableRlm.load(rlmOptions(dir));
@@ -107,6 +127,7 @@ after(async () => {
   for (const unit of units) spawnSync("systemctl", ["--user", "stop", unit], { encoding: "utf8" });
   await threads?.shutdown();
   await rlm?.shutdown();
+  for (const server of servers) server.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -183,7 +204,12 @@ test("a test agent reaches systemd only through its broker: its unit runs fenced
   const own = `p525-own-${tag}`;
   units.push(`${own}.service`, `p525-write-${tag}.service`);
   const target = join(home, ".local", "share", "svc", "unit.txt");
+  // A real agent's kernel relay, whose socket would run code in that kernel unfenced.
+  await run(ids.real, { cell: "print(1)" });
+  const relay = join(process.env.XDG_RUNTIME_DIR ?? "", "pi-rlm", `kernel-${ids.real}-1.sock`);
+  assert.ok(existsSync(relay), relay);
   const out = (await run(ids.walk, { bash: [
+    `test -S ${relay}; echo "relay=$?"`,
     `systemd-run --user --unit=p525-write-${tag} --wait --collect --quiet sh -c 'echo x > ${target}'; echo "unit=$?"`,
     `systemd-run --user --unit=${own} --collect --quiet sleep 120; echo "start=$?"`,
     `systemctl --user stop ${own}; echo "stop=$?"`,
@@ -200,8 +226,43 @@ test("a test agent reaches systemd only through its broker: its unit runs fenced
   assert.match(out, /refused for a test agent/);
   assert.notEqual(value("bus"), "0", out);
   assert.notEqual(value("docker"), "0", out);
+  assert.notEqual(value("relay"), "0", out);
   const state = spawnSync("systemctl", ["--user", "is-active", `${own}.service`], { encoding: "utf8" }).stdout.trim();
   assert.notEqual(state, "active");
+});
+
+test("a test agent's network reaches the chat only as itself and public addresses only through the proxy", async () => {
+  seen.length = 0;
+  const out = (await run(ids.walk, { bash: [
+    `curl -s -m 10 -o /dev/null -w "chat=%{http_code}\\n" -X POST -H 'x-pi-fence-agent: ag_owner' http://127.0.0.1:${ports.chat}/api/x`,
+    `curl -s -m 5 -o /dev/null http://127.0.0.1:${ports.other}/; echo "other=$?"`,
+    `curl -s -m 5 -o /dev/null -w "viaproxy=%{http_code}\\n" --noproxy '' --proxy http://127.0.0.1:3128 http://127.0.0.1:${ports.other}/`,
+    `curl -s -m 10 --noproxy '*' -o /dev/null https://example.com; echo "direct=$?"`,
+    `curl -s -m 20 -o /dev/null -w "public=%{http_code}\\n" https://example.com`,
+  ].join("\n") })).text;
+  const value = (key: string) => new RegExp(`^${key}=(\\d+)$`, "m").exec(out)?.[1];
+  assert.equal(value("chat"), "200", out);
+  assert.deepEqual(seen, ["ag_fence-walk"], out);
+  assert.notEqual(value("other"), "0", out);
+  assert.equal(value("viaproxy"), "403", out);
+  assert.notEqual(value("direct"), "0", out);
+  assert.equal(value("public"), "200", out);
+  const real = (await run(ids.real, { bash: `curl -s -o /dev/null -w "chat=%{http_code}\\n" http://127.0.0.1:${ports.chat}/api/y; curl -s -o /dev/null http://127.0.0.1:${ports.other}/; echo "other=$?"` })).text;
+  assert.match(real, /chat=200/);
+  assert.match(real, /other=0/);
+  assert.deepEqual(seen, ["ag_fence-walk", undefined]);
+});
+
+test("with its proxy down a fenced call fails loudly and names the proxy's socket", () => {
+  // Sockets a stopped pi-host left behind: the files are there, and nothing listens.
+  const down = { chat: join(dir, "down.chat.sock"), chatPort: ports.chat, proxy: join(dir, "down.proxy.sock") };
+  for (const path of [down.chat, down.proxy]) spawnSync("python3", ["-c", "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])", path]);
+  const argv = fenceArgv({ ...fenceOf({ agent: "ag_fence-walk", dir: join(dir, "down-agent") }), net: down });
+  const out = spawnSync(argv[0], [...argv.slice(1), "sh", "-c",
+    `curl -s -m 10 -w "\\nchat=%{http_code}\\n" http://127.0.0.1:${ports.chat}/api/x; curl -s -m 10 -o /dev/null -w "public=%{http_code}\\n" http://example.com/`], { encoding: "utf8" });
+  assert.match(out.stdout, /chat=502/, out.stdout + out.stderr);
+  assert.match(out.stdout, new RegExp(`fence proxy ${down.chat.replace(/[.]/g, "[.]")} is down`), out.stdout);
+  assert.match(out.stdout, /public=502/, out.stdout);
 });
 
 test("a real agent's job runs in pi-host's own mount namespace and writes in the checkout as before", async () => {

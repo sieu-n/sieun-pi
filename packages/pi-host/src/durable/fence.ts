@@ -1,0 +1,301 @@
+/**
+ * The paths and argv of a test agent's fence (`test-fence.ts` has the why). This file imports only node's own modules, so the apps/chat
+ * release carries it too and runs a test agent's duty helpers under the same fence (apps/chat server/duty-run.ts).
+ */
+import { createHash } from "node:crypto";
+import { type Dirent, existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/**
+ * The ways out of a fenced command (`fence-net.ts`): the chat proxy for the chat server's port and the egress proxy. On Linux each is a
+ * socket outside its network namespace; on macOS `tcp` names the loopback port of each, the only ones its profile lets it connect to.
+ */
+export interface FenceNet { chat: string; chatPort: number; proxy: string; tcp?: { chat: number; proxy: number } }
+
+export interface Fence {
+  /** The agent the fence is for, which the namespace names in `WHOAMI` and the chat proxy in its header. */
+  agent?: string;
+  /** His home and data roots: a fenced command reads them and writes none of them. */
+  readOnly: readonly string[];
+  /** The folders inside those it writes. */
+  writable: readonly string[];
+  /** Credential files and folders, each covered by an empty file or an empty folder. */
+  hidden: readonly string[];
+  /** Sockets it cannot connect to: on Linux each covered by an empty file, on macOS each a folder or file it cannot connect into. */
+  sockets: readonly string[];
+  /** On Linux, folders under /run it writes, bound again after /run is emptied, such as its kernel relay's socket folder. */
+  binds: readonly string[];
+  /** Variables that hold a credential, removed from its environment. */
+  unset: readonly string[];
+  /** On Linux, the socket of its agent's unit broker (`fence-units.ts`), which the fenced systemd-run and systemctl ask. */
+  units?: string;
+  /** On Linux, its own network namespace with only these two ways out (`fence-net.ts`). */
+  net?: FenceNet;
+}
+
+/** Where one fenced process runs: its thread and conversation, its cwd, a kernel's session folder and its relay's socket folder. */
+export interface FenceScope { thread?: string; conversation?: number; cwd?: string; sessionDir?: string; binds?: readonly string[] }
+
+/** The variable that names the unit broker's socket inside the fence. */
+export const UNITS_ENV = "PI_HOST_UNITS";
+/** The header the chat proxy puts on each call of a fenced command, which the chat server reads as that test agent's (apps/chat http.ts). */
+export const FENCE_AGENT_HEADER = "x-pi-fence-agent";
+/** The egress proxy's port inside a fenced command's network namespace. */
+export const PROXY_PORT = 3128;
+
+const BWRAP = "/usr/bin/bwrap";
+const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
+/**
+ * In bwrap's user namespace a root-owned file reads as owned by nobody, and OpenSSH 10.2 then stops at
+ * /etc/ssh/ssh_config.d/20-systemd-ssh-proxy.conf with "Bad owner or permissions" (us-metal02, 12-01), so the folder is an empty tmpfs.
+ */
+const SSH_CONFIG_D = "/etc/ssh/ssh_config.d";
+const BIN = (name: string): string => fileURLToPath(new URL(`./fence-bin/${name}`, import.meta.url));
+/** The client that stands in for systemd-run and systemctl inside the fence on Linux (`fence-units.ts`). */
+const UNIT_CLIENT = BIN("unit-client");
+/** The first process of a fenced command with its own network: it forwards the chat port and the proxy port, then runs the command. */
+const NET_INIT = BIN("net-init");
+const SYSTEMD_RUN = "/usr/bin/systemd-run";
+const SYSTEMCTL = "/usr/bin/systemctl";
+
+/** Data roots outside his home, read-only like it. */
+const DATA_ROOTS = ["/drive2/sieun"];
+/** Caches under his home a kernel, uv, npm and node write to. */
+const CACHES = [".cache", ".npm", join("Library", "Caches")];
+/**
+ * Credentials under his home, each a way to act as him: push or call GitHub (.config/gh, .git-credentials, .ssh), reach a cloud, a
+ * database or a deploy (.aws, .kube, .docker, .config/gcloud, .railway, .supabase, .convex, .cloudflared, .wrangler, .config/.wrangler,
+ * .terraform.d, .config/stripe, .config/planetscale, .pgpass, .netrc, .npmrc, .zshenv's tokens), call a model or a vendor on his accounts
+ * (.config/pi-pool, .local/share/pi-pool, .codex, .copilot, .claude/.credentials.json, .prime/agent/auth.json, .pi/agent/auth.json,
+ * .hermes, .letta, .mem0, .cognee, .proxy, .config/sieun-pi's chat keys), or use his browser sessions (.aside, .config/aside-remote,
+ * .config/google-chrome*, .config/BraveSoftware, .mozilla, .pki), and the thread files of every agent (.prime/agent/pi-host/durable/threads).
+ */
+const HIDDEN = [
+  ".ssh", ".gnupg", ".git-credentials", ".netrc", ".pgpass", ".npmrc", ".zshenv", ".config/gh", ".aws", ".kube", ".docker", ".config/gcloud",
+  ".railway", ".supabase", ".convex", ".cloudflared", ".wrangler", ".config/.wrangler", ".terraform.d", ".config/stripe", ".config/planetscale",
+  ".config/pi-pool", ".local/share/pi-pool", ".codex", ".copilot", ".claude/.credentials.json", ".prime/agent/auth.json", ".pi/agent/auth.json",
+  ".hermes", ".letta", ".mem0", ".cognee", ".proxy", ".config/sieun-pi", ".aside", ".config/aside-remote", ".config/google-chrome",
+  ".config/google-chrome-for-testing", ".config/google-chrome-headless", ".config/BraveSoftware", ".mozilla", ".pki",
+  ".prime/agent/pi-host/durable/threads", join("Library", "Keychains"),
+  // Sockets under his home: the box relays and pi-host's and pi-history's sockets on the Mac (.local/state), code-server's.
+  ".local/state", ".local/share/code-server",
+];
+/**
+ * On Linux /run is an empty tmpfs in the fence. It holds the sockets that act for him or reach a service: the user runtime folder (the user
+ * bus, systemd's private socket, the ssh and gpg agents, pi-host's host.sock and every kernel relay, through which a connect runs code in a
+ * real agent's kernel), docker, libvirt, tailscaled, the system bus, through which polkit lets a local session power off the box, and the
+ * CI slot. The socket folders of /tmp are covered too (`TMP_SOCKET_DIRS`). /var/run is a link to /run.
+ */
+const RUN = "/run";
+/**
+ * Folders in /tmp whose sockets act for him or reach other agents: the Prime daemon's and its workers' (prime-agent-<uid>), tmux's, an ssh
+ * agent's and the X and ICE servers'. A socket file in /tmp itself is covered too (`tmpSockets`).
+ */
+const TMP_SOCKET_DIRS = /^(prime-agent-|tmux-|ssh-|\.X11-unix$|\.ICE-unix$)/;
+/** A checkout's file that holds secrets: a .env file other than an example, a dotenvx key file, or a *.secret file. */
+const SECRET_FILE = /^(\.env(\..+)?|\.dev\.vars|.+\.secret)$/;
+const EXAMPLE = /\.(example|sample|template)$/;
+/** Variables that hold a credential or reach an agent or the bus. */
+const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|AUTH_SOCK/i;
+const ALWAYS_UNSET = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DBUS_SESSION_BUS_ADDRESS"];
+
+const real = (path: string): string => realpathSync(path);
+export const inside = (path: string, root: string): boolean => path === root || path.startsWith(root + sep);
+/** pi-host's folder of fence files in the runtime folder: the agents' sockets, the empty file and the files `WHOAMI` names. */
+export const fenceDir = (): string =>
+  process.platform === "linux" ? join(process.env.XDG_RUNTIME_DIR || tmpdir(), "pi-host-fence") : `/tmp/pi-host-fence-${process.getuid?.() ?? "user"}`;
+/**
+ * The socket a test agent's kernel relay listens on, in a folder of its agent's alone, since the fence hides pi-rlm's shared folder of
+ * every kernel's socket. The path stays under the 104 bytes a macOS socket path holds.
+ */
+export const fencedRelaySocket = (agent: string, session: string): string =>
+  join(fenceDir(), "k", createHash("sha1").update(agent).digest("hex").slice(0, 8), `${session}.sock`);
+/** The file inside the fence that holds the agent's id, which the chat server reads through /proc/<pid>/root. */
+export const whoami = (): string => join(fenceDir(), "whoami");
+
+/** The secret files of his checkouts, read at most once a minute: each checkout's tree to depth 6, without node_modules, .git and .cache. */
+let secrets: { at: number; home: string; files: string[] } | undefined;
+function repoSecrets(roots: readonly string[], home: string): string[] {
+  if (secrets && secrets.home === home && Date.now() - secrets.at < 60_000) return secrets.files;
+  const files: string[] = [];
+  const walk = (dir: string, depth: number): void => {
+    let names: Dirent[];
+    try {
+      names = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of names) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < 6 && !["node_modules", ".git", ".cache"].includes(entry.name)) walk(path, depth + 1);
+      } else if (entry.isFile() && SECRET_FILE.test(entry.name) && !EXAMPLE.test(entry.name)) files.push(path);
+    }
+  };
+  for (const root of roots) walk(root, 0);
+  secrets = { at: Date.now(), home, files };
+  return files;
+}
+
+/** The socket folders and sockets in /tmp, read at most once a minute. */
+let tmpRead: { at: number; dirs: string[]; sockets: string[] } | undefined;
+function tmpSockets(): { dirs: string[]; sockets: string[] } {
+  if (tmpRead && Date.now() - tmpRead.at < 60_000) return tmpRead;
+  const dirs: string[] = [];
+  const sockets: string[] = [];
+  let names: Dirent[] = [];
+  try {
+    names = readdirSync("/tmp", { withFileTypes: true });
+  } catch {
+    // No /tmp to read leaves nothing to cover.
+  }
+  for (const entry of names) {
+    if (entry.isDirectory() && TMP_SOCKET_DIRS.test(entry.name)) dirs.push(join("/tmp", entry.name));
+    else if (entry.isSocket()) sockets.push(join("/tmp", entry.name));
+  }
+  tmpRead = { at: Date.now(), dirs, sockets };
+  return tmpRead;
+}
+
+/** A file in the fence folder, written once: an empty one to cover a credential or a socket, or one that holds an agent's id. */
+function fenceFile(name: string, text: string): string {
+  const path = join(fenceDir(), name);
+  if (!existsSync(path)) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+  }
+  return path;
+}
+
+/**
+ * A test agent's fence for one scope, without its unit broker and network. It makes the agent's folder and its scratch folder first,
+ * because a folder made after the fence sits read-only for as long as the fence lives. Before, the first kernel start made the agent's
+ * folder (`testGlobalHarnessDir`) after building its fence, so that kernel (thread 66f08f46, 12-01) and a write tool call that came before
+ * any kernel (thread 49fccf61, 12-02, working-memory.md) got EROFS in the agent's own folder.
+ */
+export function fenceOf(agent: { agent?: string; dir: string }, scope: FenceScope = {}, home = homedir(), platform = process.platform): Fence {
+  const readOnly = [home, ...DATA_ROOTS].filter(existsSync).map(real);
+  const scratch = scope.thread ? `${scope.thread}-${scope.conversation ?? 1}` : undefined;
+  const made = [agent.dir, ...scratch ? [join(home, "scratch", scratch)] : []];
+  for (const dir of made) mkdirSync(dir, { recursive: true });
+  // A rig's data folder under a data root's scratch, which the job makes before it starts the rig, as its brief says.
+  if (scratch) made.push(...DATA_ROOTS.map(root => join(root, "scratch", scratch)).filter(existsSync));
+  const homeScratch = realOf(join(home, "scratch"));
+  const cwd = scope.cwd && realOf(resolve(scope.cwd));
+  const writable = [
+    ...made, ...CACHES.map(dir => join(home, dir)).filter(existsSync), ...scope.sessionDir && existsSync(scope.sessionDir) ? [scope.sessionDir] : [],
+  ].map(real);
+  if (cwd && existsSync(cwd) && inside(cwd, homeScratch) && cwd !== homeScratch) writable.push(cwd);
+  const checkouts = [join(home, "Documents", "Github"), join(home, "src")].filter(existsSync).map(real);
+  // Each checkout's .cache, which holds its CI caches and the pm2 dev daemon's sockets.
+  const caches = checkouts.flatMap(root => readdirSync(root).map(name => join(root, name, ".cache"))).filter(existsSync);
+  const hidden = [...HIDDEN.map(path => join(home, path)).filter(existsSync).map(real), ...caches, ...repoSecrets(checkouts, home)];
+  const inTmp = platform === "linux" ? tmpSockets() : { dirs: [], sockets: [] };
+  // On macOS a connect into his home, the Prime daemon's folder or pi-rlm's folder of kernel sockets is refused.
+  const uid = process.getuid?.() ?? "user";
+  const sockets = platform === "linux"
+    ? [...inTmp.sockets, ...process.env.SSH_AUTH_SOCK ? [process.env.SSH_AUTH_SOCK] : []].filter(path => existsSync(path) && !inside(path, RUN)).map(real)
+    : [home, `/tmp/pi-rlm-${uid}`, join(tmpdir(), `prime-agent-${uid}`)].filter(existsSync).map(real);
+  const binds = [...scope.binds ?? []];
+  for (const dir of binds) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const unset = [...new Set([...ALWAYS_UNSET, ...Object.keys(process.env).filter(name => SECRET_ENV.test(name))])];
+  return {
+    agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...inTmp.dirs], sockets: [...new Set(sockets)], binds, unset,
+  };
+}
+
+const isDir = (path: string): boolean => {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/** The argv prefix a fenced command runs under. A box with no such tool throws, so a test agent's kernel fails to start instead. */
+export function fenceArgv(fence: Fence, platform = process.platform): string[] {
+  if (platform === "linux") {
+    if (!existsSync(BWRAP)) throw new Error(`A test agent's commands run under bwrap to keep his home read-only, and ${BWRAP} is missing.`);
+    const empty = fenceFile("empty", "");
+    const net = fence.net;
+    const proxy = `http://127.0.0.1:${PROXY_PORT}`;
+    return [
+      BWRAP, "--dev-bind", "/", "/",
+      ...fence.readOnly.flatMap(path => ["--ro-bind", path, path]),
+      ...fence.writable.flatMap(path => ["--bind", path, path]),
+      ...fence.hidden.flatMap(path => isDir(path) ? ["--tmpfs", path] : ["--ro-bind", empty, path]),
+      ...fence.sockets.flatMap(path => ["--ro-bind", empty, path]),
+      ...(existsSync(SSH_CONFIG_D) ? ["--tmpfs", SSH_CONFIG_D] : []),
+      "--tmpfs", RUN,
+      ...fence.binds.flatMap(path => ["--bind", path, path]),
+      ...fence.agent ? ["--ro-bind", fenceFile(join("id", fence.agent.replace(/[^\w.-]/g, "_")), fence.agent), whoami()] : [],
+      ...fence.units ? ["--ro-bind", fence.units, fence.units, "--ro-bind", UNIT_CLIENT, SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT, SYSTEMCTL, "--setenv", UNITS_ENV, fence.units] : [],
+      ...net ? ["--unshare-net", "--ro-bind", net.chat, net.chat, "--ro-bind", net.proxy, net.proxy] : [],
+      ...net ? ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].flatMap(name => ["--setenv", name, proxy]) : [],
+      ...net ? ["--setenv", "NO_PROXY", "127.0.0.1,localhost,::1", "--setenv", "no_proxy", "127.0.0.1,localhost,::1", "--setenv", "NODE_USE_ENV_PROXY", "1"] : [],
+      ...fence.unset.flatMap(name => ["--unsetenv", name]),
+      "--",
+      ...net ? [NET_INIT, net.chat, String(net.chatPort), net.proxy, String(PROXY_PORT), "--"] : [],
+    ];
+  }
+  if (platform === "darwin") {
+    if (!existsSync(SANDBOX_EXEC)) throw new Error(`A test agent's commands run under sandbox-exec to keep his home read-only, and ${SANDBOX_EXEC} is missing.`);
+    const tcp = fence.net?.tcp;
+    const proxy = tcp && `http://127.0.0.1:${tcp.proxy}`;
+    const vars = tcp ? [`PI_HOST_CHAT_URL=http://127.0.0.1:${tcp.chat}`, ...["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].map(name => `${name}=${proxy}`),
+      "NO_PROXY=", "no_proxy=", "NODE_USE_ENV_PROXY=1"] : [];
+    return ["/usr/bin/env", ...fence.unset.flatMap(name => ["-u", name]), ...vars, SANDBOX_EXEC, "-p", sandboxProfile(fence)];
+  }
+  throw new Error(`A test agent's commands need a fence, and pi-host has none for ${platform}.`);
+}
+
+/**
+ * The macOS sandbox profile of a fence, where a later rule wins over an earlier one. Besides the files, it closes the keychain's services,
+ * where gh and git's osxkeychain helper keep his GitHub login on a Mac, the `security` tool, `launchctl`, which starts and stops his
+ * LaunchAgents, and `open` and `osascript`, which open apps and windows on his screen (c103). With the fence's network it refuses every
+ * outbound connection, TCP or socket file, except to its two proxy ports.
+ */
+export function sandboxProfile(fence: Fence): string {
+  const paths = (list: readonly string[]) => list.map(path => `(subpath ${JSON.stringify(path)})`).join(" ");
+  return [
+    "(version 1)(allow default)",
+    `(deny file-write* ${paths(fence.readOnly)})`,
+    fence.writable.length ? `(allow file-write* ${paths(fence.writable)})` : "",
+    fence.hidden.length ? `(deny file-read* file-write* ${paths(fence.hidden)})` : "",
+    fence.sockets.length ? `(deny network-outbound ${paths(fence.sockets)})` : "",
+    '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))',
+    '(deny process-exec (literal "/usr/bin/security") (literal "/bin/launchctl") (literal "/usr/bin/open") (literal "/usr/bin/osascript"))',
+    // A socket file in his temp folder stays open, where the kernel's rule judges listen (sieun-rules kernel-guard.py), less the Prime daemon's.
+    ...fence.net?.tcp ? [
+      `(deny network-outbound)(allow network-outbound (remote ip "localhost:${fence.net.tcp.chat}") (remote ip "localhost:${fence.net.tcp.proxy}")`
+        + ` (remote unix-socket (subpath ${JSON.stringify(realOf(tmpdir()))})))`,
+      `(deny network-outbound (remote unix-socket (subpath ${JSON.stringify(join(realOf(tmpdir()), `prime-agent-${process.getuid?.() ?? "user"}`))})))`,
+    ] : [],
+  ].join("");
+}
+
+/** The variables a fenced command's caller sets: the broker's socket, which bwrap sets again inside. */
+export const fenceEnv = (fence: Fence): Record<string, string> => (fence.units ? { [UNITS_ENV]: fence.units } : {});
+
+/** The real path of `path`: the deepest folder on it that exists, resolved, with the rest after it. */
+export function realOf(path: string): string {
+  const rest: string[] = [];
+  for (let head = path; ; head = dirname(head)) {
+    try {
+      return join(real(head), ...rest.reverse());
+    } catch {
+      if (dirname(head) === head) return path;
+      rest.push(basename(head));
+    }
+  }
+}
+
+/** The error the system gives a write of `path` inside the fence, or undefined when the path is writable. */
+export function refusal(fence: Fence, path: string, platform = process.platform): string | undefined {
+  const target = realOf(resolve(path));
+  const hidden = fence.hidden.some(root => inside(target, root));
+  if (!hidden && (!fence.readOnly.some(root => inside(target, root)) || fence.writable.some(root => inside(target, root)))) return undefined;
+  return platform === "darwin" ? `EPERM: operation not permitted, open '${path}'` : `EROFS: read-only file system, open '${path}'`;
+}

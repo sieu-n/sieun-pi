@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fenceArgv, type Fence, type FenceScope } from "./test-fence.ts";
+import { fenceArgv, fenceDir, type Fence, type FenceScope } from "./fence.ts";
 
 const SYSTEMD_RUN = "/usr/bin/systemd-run";
 const SYSTEMCTL = "/usr/bin/systemctl";
@@ -189,11 +189,14 @@ function parseRequest(text: string): Request {
 
 const brokers = new Map<string, Promise<string>>();
 
+/** Where `agent`'s unit broker listens. */
+export const brokerSocket = (agent: string): string => join(fenceDir(), "units", `${agent.replace(/[^\w.-]/g, "_")}.sock`);
+
 /** The socket of `agent`'s unit broker, started on first use in this pi-host process. */
 export function unitBroker(agent: string, fenceFor: (scope: FenceScope) => Fence): Promise<string> {
   const known = brokers.get(agent);
   if (known) return known;
-  const path = join(process.env.XDG_RUNTIME_DIR || tmpdir(), "pi-host-fence", `${agent.replace(/[^\w.-]/g, "_")}.sock`);
+  const path = brokerSocket(agent);
   const started = new Promise<string>((done, fail) => {
     mkdirSync(join(path, ".."), { recursive: true });
     if (existsSync(path)) unlinkSync(path);

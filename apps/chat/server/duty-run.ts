@@ -51,7 +51,7 @@ const UNIT_ENV = new Set(["INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID",
  * of this server's node first in PATH. `tag` names the transient unit, such as `ag_agent-d3-261122-153000`. The helper is stopped once it
  * has run for the duty's schedule gap (`gapMs`), since one helper per duty runs at a time.
  */
-export async function launchHelper(duty: Pick<Duty, "id" | "schedule"> & { helper: string }, cwd: string, dir: string, outputFile: string, lastRuns: readonly DutyRun[], tag: string): Promise<HelperLaunch> {
+export async function launchHelper(duty: Pick<Duty, "id" | "schedule"> & { helper: string }, cwd: string, dir: string, outputFile: string, lastRuns: readonly DutyRun[], tag: string, wrap: readonly string[] = []): Promise<HelperLaunch> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const stateFile = join(dir, `${duty.id}.state.json`);
   const base = outputFile.replace(/\.json$/, "");
@@ -65,7 +65,7 @@ export async function launchHelper(duty: Pick<Duty, "id" | "schedule"> & { helpe
   await Promise.all([rm(outputFile, { force: true }), rm(files.exit, { force: true })]);
   const env = { ...process.env, PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter), STATE_FILE: nextState, LAST_RUNS_FILE: lastRunsFile, OUTPUT_FILE: outputFile };
   await writeFile(files.script, [
-    `/bin/sh -c ${shellQuote(duty.helper)} </dev/null >/dev/null 2>${shellQuote(files.stderr)}`,
+    `${[...wrap, "/bin/sh", "-c", duty.helper].map(shellQuote).join(" ")} </dev/null >/dev/null 2>${shellQuote(files.stderr)}`,
     `printf '%s\\n' "$?" >${shellQuote(`${files.exit}.part`)}`,
     `mv ${shellQuote(`${files.exit}.part`)} ${shellQuote(files.exit)}`,
   ].join("\n") + "\n", { mode: 0o600 });
@@ -190,6 +190,8 @@ export async function clearHelper(launch: HelperLaunch): Promise<void> {
 export async function helperRun(input: {
   duty: Duty; cwd: string; dir: string; at: number; trigger: DutyRun["trigger"]; lastRuns: readonly DutyRun[]; tag: string;
   resume?: HelperLaunch; launched?: (launch: HelperLaunch) => void; signal?: AbortSignal;
+  /** The argv a test agent's helper runs under, its fence (`Boards.helperFence`); a real agent's helper runs as it is. */
+  wrap?: () => Promise<readonly string[]>;
 }): Promise<DutyRun> {
   const { duty, at, trigger } = input;
   if (!duty.helper) return { at, trigger, ms: 0, lights: [] };
@@ -198,7 +200,7 @@ export async function helperRun(input: {
   try {
     let launch = input.resume;
     if (!launch) {
-      launch = await launchHelper({ ...duty, helper: duty.helper }, input.cwd, input.dir, detail, input.lastRuns, input.tag);
+      launch = await launchHelper({ ...duty, helper: duty.helper }, input.cwd, input.dir, detail, input.lastRuns, input.tag, await input.wrap?.() ?? []);
       input.launched?.(launch);
     }
     const reading = await waitHelper(duty, launch, input.signal);

@@ -31,8 +31,11 @@ import { retryWait, type Outbox } from "./outbox.ts";
 import type { SearchSplit } from "./search-engine.ts";
 import { yieldLoop, type Threads } from "./threads.ts";
 import { StepOwners, type StuckShared } from "./step-owners.ts";
-import { armWake, startThreadWakes, wakeSession, wakeTarget, type BoxCheckRun, type ThreadWakeOptions, type Wake } from "./wakes.ts";
+import { armWake, parseArm, startThreadWakes, wakeSession, wakeTarget, type BoxCheckRun, type ThreadWakeOptions, type Wake } from "./wakes.ts";
 import type { WakeStore } from "./wakes-db.ts";
+import type { AgentRecord } from "./agent-store.ts";
+import { fenceArgv, fenceOf } from "../../../packages/pi-host/src/durable/fence.ts";
+import { fenceNet } from "../../../packages/pi-host/src/durable/fence-net.ts";
 
 export const BOARD_DOC = "chat.board";
 
@@ -957,8 +960,11 @@ export class Boards {
     }
     // The helper and the duty job run in the agent's home, so the job reads the AGENTS.md chain of the repo it fixes.
     const home = this.homeOf(chat);
+    const agent = this.agents.record(chat);
+    const dutiesDir = join(this.dir(chat), "duties");
     const record = await helperRun({
-      duty, cwd: home ?? process.cwd(), dir: join(this.dir(chat), "duties"), at, trigger, lastRuns: (before.runs[dutyId] ?? []).slice(0, 10),
+      duty, cwd: home ?? process.cwd(), dir: dutiesDir, at, trigger, lastRuns: (before.runs[dutyId] ?? []).slice(0, 10),
+      ...(agent?.test ? { wrap: () => this.helperFence(agent, home ?? process.cwd(), dutiesDir) } : {}),
       tag: `${chat.slice(0, 8)}-${duty.id}-${runStamp(at)}`, signal: this.stopping.signal, ...(resume ? { resume: resume.launch } : {}),
       launched: launch => this.save(chat, Boards.pend(this.file(chat), dutyId, { at, trigger, launch })),
     });
@@ -1628,10 +1634,27 @@ export class Boards {
    * that armed it. Until 11-20 a job thread aliased to an agent had its wakes set on the agent's work thread, where its conversation is missing,
    * so the 22 job wakes set there from 10-29 to 11-19 failed on every tick and their jobs slept until someone messaged them.
    */
+  /** The chat server's own port, which a test agent's fenced duty helper reaches through its chat proxy. */
+  helperChatPort = 5184;
+
+  /**
+   * The fence a test agent's duty helper runs under, the one pi-host gives its kernels (pi-host fence.ts): a helper is a command the agent
+   * may set itself, and this server runs it outside pi-host. Its network reaches this server only as the agent (fence-guard.ts).
+   */
+  private async helperFence(agent: AgentRecord, cwd: string, dir: string): Promise<string[]> {
+    const fence = fenceOf({ agent: agent.id, dir: this.agents.folderDirOn(agent) }, { cwd, sessionDir: dir });
+    if (process.platform !== "linux") return fenceArgv(fence);
+    return fenceArgv({ ...fence, net: await fenceNet(agent.id, this.helperChatPort, "apps-chat") });
+  }
+
   async addWake(id: string, body: Record<string, unknown>): Promise<ReturnType<typeof armWake>> {
     const thread = this.wakeThread(id);
     if (!this.threads.thread(thread)) await this.threads.refresh().catch(() => undefined);
     if (!this.threads.thread(thread)) throw new Error(`No thread ${thread}.`);
+    // A check runs its command here, outside the test agent's fence (pi-host test-fence.ts), so a test agent's thread sets no check wake.
+    if (this.agents.store.isTest(thread) && parseArm(thread, body, Date.now()).wake.on.kind === "check") {
+      throw new Error(`A test agent's thread sets no check wake, because the chat server runs a check's command outside its fence. Set a time wake, board.wake(at=...), and look then.`);
+    }
     return armWake(this.db.wakes, thread, body);
   }
 

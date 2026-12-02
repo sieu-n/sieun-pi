@@ -70,6 +70,7 @@ import { jobDefaults } from "./models.ts";
 import { refineModule } from "./refine.ts";
 import { stablePath } from "./release-path.ts";
 import { ownerTag } from "./owner-tag.ts";
+import { fencedRelaySocket } from "./fence.ts";
 import { fenceArgv, fenceEnv, testFence } from "./test-fence.ts";
 import { track } from "../loop-stall.ts";
 import { hostApi } from "../api.ts";
@@ -446,7 +447,9 @@ export class DurableRlm {
     progress("Starting Python kernel...");
     const skills = await this.pythonSkills(slot.thread.cwd);
     const { python, binDir } = await kernelPython(this.options.venvRoot ?? join(this.options.agentDir, "pi-host", "durable"), skills, progress);
-    const paths = relayPaths(slot.artifactDir, slot.session);
+    const agent = await threadAgent(slot.thread.harness(), context);
+    // A test agent's relay listens in its agent's own folder of sockets, since its fence hides the folder of every other kernel's.
+    const paths = { ...relayPaths(slot.artifactDir, slot.session), ...(agent?.test ? { socket: fencedRelaySocket(agent.agent, slot.session) } : {}) };
     let leftover = false;
     if (!slot.cleared) {
       slot.cleared = true;
@@ -455,9 +458,11 @@ export class DurableRlm {
     }
     const sep = process.platform === "win32" ? ";" : ":";
     const env = baseEnv();
-    const agent = await threadAgent(slot.thread.harness(), context);
     // A test agent's kernel, and every bash() child of it, runs inside its fence (`test-fence.ts`).
-    const fence = await testFence(agent, { thread: slot.thread.id, conversation: slot.conversation, cwd: slot.thread.cwd, sessionDir: slot.artifactDir });
+    const fence = await testFence(agent, {
+      thread: slot.thread.id, conversation: slot.conversation, cwd: slot.thread.cwd, sessionDir: slot.artifactDir, binds: [dirname(paths.socket)],
+      chatUrl: this.options.chatUrl ?? process.env[CHAT_URL_ENV] ?? DEFAULT_CHAT_URL,
+    });
     Object.assign(env, {
       PYTHONPATH: [...[RUNTIME_SRC, ...skills.map(s => s.src)].map(stablePath), env.PYTHONPATH].filter(Boolean).join(sep),
       PYTHONUNBUFFERED: "1",

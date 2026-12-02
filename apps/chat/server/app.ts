@@ -487,6 +487,7 @@ export class App {
       duties: (chatId, duties) => this.broadcast({ type: "duties", chatId, duties }),
     }, log);
     this.boards.selfUrl = `http://127.0.0.1:${config.port}`;
+    this.boards.helperChatPort = config.port;
     this.agentLater = new AgentLater({
       later: this.later, wakes, postsOf: room => this.agentStore.postsOf(room), principal: id => this.threads.principal(id),
       label: (record, room) => {
