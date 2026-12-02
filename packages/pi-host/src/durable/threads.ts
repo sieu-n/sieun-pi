@@ -169,6 +169,12 @@ export interface SubmitResult {
 /** The steps of a thread's close, in order: the wait for its open, its watches, its kernels (`DurableRlm.closeThread`), its Harness. */
 const CLOSE_STEPS = ["opening", "watchers", "kernels", "harness"] as const;
 type CloseStep = (typeof CLOSE_STEPS)[number];
+/**
+ * How long a shutdown waits for one thread's Harness close (`closeHarness`). The close joins every task invocation after it aborts them, so
+ * one that never looks at its abort holds the close: on 12-02 at 08:10:26Z thread 36846f8e's close passed pi-host's 30 s bound and the stop
+ * exited 1. In the 9 stops on us-metal02 before it, from 12-01 18:41Z to 12-02 07:06Z, no thread's harness step took over 1 s.
+ */
+const SHUTDOWN_HARNESS_MS = 5_000;
 const scheduled = (input: SubmitInput): boolean => input.entry?.data.via === "wake" || input.entry?.data.from === "heartbeat";
 
 interface Watcher {
@@ -1131,11 +1137,40 @@ export class DurableThreads {
       open.watchers.clear();
       this.options.pool?.closed(id);
       await this.closeStep(id, "kernels", async () => this.options.rlm?.closeThread(id, reason).catch(error => this.log(`${id} kernels did not close: ${error instanceof Error ? error.message : String(error)}`)));
-      await this.closeStep(id, "harness", () => open.harness.close(context).catch(error => this.log(`${id} close failed: ${error instanceof Error ? error.message : String(error)}`)));
+      await this.closeStep(id, "harness", () => this.closeHarness(open, reason));
       this.leases.release(open.file);
     } finally {
       this.closeSteps.delete(id);
     }
+  }
+
+  /**
+   * Closes the thread's Harness. A shutdown waits for it at most SHUTDOWN_HARNESS_MS and then leaves it to pi-host's exit: each task that
+   * still runs stays `running` in the file, and the next open counts it cut off once and runs it again. The line names the tasks that ran
+   * when the close began, read before the close seals the Harness.
+   */
+  private async closeHarness(open: OpenThread, reason: string): Promise<void> {
+    let running: string | undefined;
+    if (reason === "shutdown") {
+      void open.harness.inspect(context).then(view => {
+        running = view.tasks.filter(task => task.state.kind === "running").map(({ record }) => {
+          const phase = (record.state as { checkpoint?: { phase?: unknown } }).checkpoint?.phase;
+          return `${record.id} ${record.kind}${typeof phase === "string" ? ` (${phase})` : ""} in ${record.conversationId}`;
+        }).join(", ") || "none";
+      }, () => undefined);
+    }
+    const closed = open.harness.close(context).then(() => true, error => {
+      this.log(`${open.id} close failed: ${error instanceof Error ? error.message : String(error)}`);
+      return true;
+    });
+    if (reason !== "shutdown") {
+      await closed;
+      return;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const ended = await Promise.race([closed, new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), SHUTDOWN_HARNESS_MS); })]);
+    clearTimeout(timer);
+    if (!ended) this.log(`${open.id} harness close passed ${SHUTDOWN_HARNESS_MS} ms and is left to the exit; tasks running when it began: ${running ?? "not read"}`);
   }
 
   /** Runs one step of a thread's close, which `closingNow` names while it runs and `shutdown` times. */
