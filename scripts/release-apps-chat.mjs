@@ -199,8 +199,8 @@ function packageFiles(repo, sha, paths) {
   return [...found];
 }
 
-async function archive(repo, sha, into) {
-  const tar = spawn("tar", ["-x", "-C", into], { stdio: ["pipe", "inherit", "inherit"] });
+/** The repo paths a release copies from `sha`: the server's files outside apps/chat, its service units, and each package.json above them. */
+export function archivePaths(repo, sha) {
   // A commit from before the hand-over holds no socket unit, and git archive fails on a path the commit lacks.
   const socket = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:deploy/linux/${SOCKET}`], { env: gitEnv }).status === 0 ? [`deploy/linux/${SOCKET}`] : [];
   // server/skills-model.ts reads which skills each sw factory thread kind lists from pi-host's own two lists (skill-lists.ts), so the
@@ -242,7 +242,12 @@ async function archive(repo, sha, into) {
     "legacy/prime/user-history/scripts/duties/box-browser.ts", "legacy/prime/user-history/scripts/duties/portal-sloppy-ui.ts",
     // server/main.ts imports utils/http1-fetch/http1-fetch.mjs first, and the gates run its entries test on the commit.
     ...http1Fetch];
-  const source = spawn("git", ["-C", repo, "archive", "--format=tar", sha, ...paths, ...packageFiles(repo, sha, paths)], { stdio: ["ignore", "pipe", "inherit"], env: gitEnv });
+  return [...paths, ...packageFiles(repo, sha, paths)];
+}
+
+async function archive(repo, sha, into) {
+  const tar = spawn("tar", ["-x", "-C", into], { stdio: ["pipe", "inherit", "inherit"] });
+  const source = spawn("git", ["-C", repo, "archive", "--format=tar", sha, ...archivePaths(repo, sha)], { stdio: ["ignore", "pipe", "inherit"], env: gitEnv });
   source.stdout.pipe(tar.stdin);
   const codes = await Promise.all([source, tar].map(child => new Promise(done => child.on("close", done))));
   if (codes.some(code => code !== 0)) throw new Error(`git archive ${sha} | tar -x failed (${codes.join(", ")})`);
@@ -540,7 +545,7 @@ async function main() {
   if (released) await testsAfter(options.repo, home, released.name, released.before, released.sha);
 }
 
-main().catch(error => {
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch(error => {
   log(error.message);
   process.exit(error instanceof UsageError ? 2 : error instanceof Refused ? 3 : error instanceof Unpublished ? 4 : error instanceof NotUp ? 5 : 1);
 });
