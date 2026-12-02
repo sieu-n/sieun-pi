@@ -24,7 +24,7 @@ import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { OwnerMark, TurnTicket } from "@sieun-pi/pi-pool/durable";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { Leases, SessionLockedError } from "../lease.ts";
 import { statusOf, ThreadIndex, type IndexedEntry, type IndexRead, type SearchPage, type SearchQuery, type ThreadRow, type ThreadStatus, type UsageRow } from "./index-db.ts";
@@ -45,7 +45,7 @@ import type { FirstEntries } from "./first-entry.ts";
 import { loopSlices, rlmChildName, testReach, type DurableRlm, type PiRootView, type RlmThread, type RootRow } from "./rlm.ts";
 import type { DurableRules } from "./rules.ts";
 import type { PoolLabels } from "./pool-labels.ts";
-import { AGENT_REF_DOC, applyAgentRole, needsPlatform, parseAgentRef, threadAgent, type AgentRef, type PlatformAgent } from "./agent-profile.ts";
+import { AGENT_REF_DOC, applyAgentRole, ChatNoAnswer, needsPlatform, parseAgentRef, threadAgent, type AgentRef, type PlatformAgent } from "./agent-profile.ts";
 import { testFence } from "./test-fence.ts";
 import { InputDropped, jobChain, RlmChildDoc, textOfMessage } from "./children.ts";
 import { commExtension, noteHanded, noteHeard, RoomEditsDoc, type CommHost, type CommSubmit, type RootItem } from "./comm.ts";
@@ -57,6 +57,17 @@ import { clearsOnItsOwn, failedInputs, failureNotice, rootFailed, failureTarget,
 const context: Context = BACKGROUND_CONTEXT;
 const PREVIEW_CHARS = 200;
 const PAGE_MAX = 500;
+/** The last platform agent apps/chat gave this store, and since when it gave that one (`DurableThreads.platformAgent`). */
+interface KeptPlatform extends PlatformAgent { since: number }
+const PLATFORM_FILE = "platform-agent.json";
+/** `platform-agent.json` as an earlier run wrote it; a missing or unreadable file keeps nothing. */
+function readKeptPlatform(file: string): KeptPlatform | undefined {
+  let value: unknown;
+  try { value = JSON.parse(readFileSync(file, "utf8")); } catch { return undefined; }
+  const { id, name, since } = (value ?? {}) as { id?: unknown; name?: unknown; since?: unknown };
+  return typeof id === "string" && id && typeof name === "string" && name && typeof since === "number" ? { id, name, since } : undefined;
+}
+
 /** A doc value's `rev`, such as a chat.board's, for `docPut`'s newerOnly; a value with none counts as older than any. */
 const revOf = (value: unknown): number =>
   typeof value === "object" && value !== null && typeof (value as { rev?: unknown }).rev === "number" ? (value as { rev: number }).rev : -Infinity;
@@ -105,7 +116,8 @@ export interface DurableThreadsOptions {
   agentWork?: (agent: string) => Promise<string | undefined>;
   /**
    * The agent whose apps/chat record holds the platform role (`PlatformAgent`), which a comm or work thread's role text names and which
-   * hears of a failed run that is not a job's; pi-host asks apps/chat (`ChatApp.platformAgent`). It throws the line that says why not.
+   * hears of a failed run that is not a job's; pi-host asks apps/chat (`ChatApp.platformAgent`). It throws the line that says why not, as a
+   * `ChatNoAnswer` when apps/chat gave no answer, and then the one this store last read stands in (`<dir>/platform-agent.json`).
    */
   platformAgent?: () => Promise<PlatformAgent>;
 }
@@ -359,12 +371,17 @@ export class DurableThreads {
   /** Holds each new request and tool call once `shutdown` starts, so the close cuts none of them midway (`drain-gate.ts`). */
   private readonly gate = drainGate(() => this.closing);
   private readonly primeRoots: PrimeRoots | undefined;
+  /** The file that keeps the last platform agent apps/chat gave, so a restart while apps/chat is down still knows it (`platformAgent`). */
+  private readonly platformFile: string;
+  private keptPlatform: KeptPlatform | undefined;
 
   constructor(private readonly options: DurableThreadsOptions) {
     this.primeRoots = options.primeRoots === null ? undefined : options.primeRoots ?? (options.rlm ? new PrimeRoots() : undefined);
     this.threadsDir = join(options.dir, "threads");
     mkdirSync(this.threadsDir, { recursive: true, mode: 0o700 });
     this.index = new ThreadIndex(join(options.dir, "index.sqlite"));
+    this.platformFile = join(options.dir, PLATFORM_FILE);
+    this.keptPlatform = readKeptPlatform(this.platformFile);
     this.idleCloseMs = options.idleCloseMs ?? 10 * 60_000;
     this.now = options.now ?? Date.now;
   }
@@ -373,10 +390,32 @@ export class DurableThreads {
     this.options.log?.(`durable: ${line}`);
   }
 
-  /** The platform agent from apps/chat (`options.platformAgent`), or the error that says why it is not known. */
+  /**
+   * The platform agent from apps/chat (`options.platformAgent`), or the error that says why it is not known. Each read is kept in memory and
+   * in `platformFile`. When apps/chat gives no answer (`ChatNoAnswer`), as for some seconds at each of its releases and restarts and before
+   * it starts on a cold box, the kept one stands in with a log line; with none kept, the error goes on.
+   */
   private async platformAgent(): Promise<PlatformAgent> {
     if (!this.options.platformAgent) throw new Error("this pi-host asks no chat server for the platform agent");
-    return this.options.platformAgent();
+    let platform: PlatformAgent;
+    try {
+      platform = await this.options.platformAgent();
+    } catch (error) {
+      const kept = this.keptPlatform;
+      if (!(error instanceof ChatNoAnswer) || !kept) throw error;
+      this.log(`platform agent: ${error.message}; using ${kept.id} (${kept.name}), kept since ${new Date(kept.since).toISOString()}`);
+      return { id: kept.id, name: kept.name };
+    }
+    if (platform.id !== this.keptPlatform?.id || platform.name !== this.keptPlatform.name) {
+      this.keptPlatform = { id: platform.id, name: platform.name, since: this.now() };
+      try {
+        writeFileSync(`${this.platformFile}.next`, `${JSON.stringify(this.keptPlatform)}\n`, { mode: 0o600 });
+        renameSync(`${this.platformFile}.next`, this.platformFile);
+      } catch (error) {
+        this.log(`platform agent: ${platform.id} not kept in ${this.platformFile}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return platform;
   }
 
   /**

@@ -7,7 +7,7 @@
 import type { CheckInSetting, CheckInSettings } from "../../../../legacy/prime/user-history/src/checkin-settings.ts";
 import type { ChatAgent, ChatBoard, OwnerTodo } from "../../../../legacy/prime/user-history/src/shared/types.ts";
 import type { ForMeItem, ForMeList, ForMeStatus, SearchResult } from "../../../../apps/chat/web/src/lib/api/types.ts";
-import { platformAgentOf, type PlatformAgent } from "./agent-profile.ts";
+import { ChatNoAnswer, platformAgentOf, type PlatformAgent } from "./agent-profile.ts";
 import type { LaterChange } from "./later.ts";
 import type { PostImages } from "./post-images.ts";
 
@@ -95,9 +95,19 @@ export class ChatApp {
     return undefined;
   }
 
-  /** The agent whose record holds the platform role, from apps/chat's agent list (`GET /api/agents`); throws the line that says why not. */
+  /**
+   * The agent whose record holds the platform role, from apps/chat's agent list (`GET /api/agents`); throws the line that says why not, as
+   * a `ChatNoAnswer` when the chat server gave no HTTP answer at all.
+   */
   async platformAgent(signal?: AbortSignal): Promise<PlatformAgent> {
-    return platformAgentOf(await this.call<unknown>("GET", "/api/agents", undefined, signal));
+    let rows: unknown;
+    try {
+      rows = await this.call<unknown>("GET", "/api/agents", undefined, signal);
+    } catch (error) {
+      if ((error as { status?: unknown }).status !== undefined) throw error;
+      throw new ChatNoAnswer(`the chat server at ${this.base} gave no answer to GET /api/agents: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+    return platformAgentOf(rows);
   }
 
   /**

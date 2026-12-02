@@ -18,11 +18,12 @@ import { parseArgs } from "node:util";
 import { fauxAssistantMessage, fauxProvider, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
-import type { AgentRef } from "./agent-profile.ts";
+import type { AgentRef, PlatformAgent } from "./agent-profile.ts";
 import { conversationPromptInput, primePromptParts, promptTools } from "./prime-prompt.ts";
 import { DurableThreads } from "./threads.ts";
 
 const MODEL = { provider: "anthropic", modelId: "claude-opus-5-5" };
+const PLATFORM: PlatformAgent = { id: "ag_boot-check", name: "boot check" };
 
 /** Runs the check against `agentDir` and returns each kind with the length of the system prompt its follow-up request got. */
 export async function promptBootCheck(agentDir: string): Promise<Record<string, number>> {
@@ -47,6 +48,8 @@ export async function promptBootCheck(agentDir: string): Promise<Record<string, 
       return models;
     },
     defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: cwd, prompt,
+    // The work and comm role texts name the platform agent; the check's own agent stands in, so it asks no live chat server.
+    platformAgent: async () => PLATFORM,
   });
   const refs: Record<string, AgentRef | null> = {
     chat: null,

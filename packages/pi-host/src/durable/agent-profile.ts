@@ -365,6 +365,13 @@ export function platformAgentOf(rows: unknown): PlatformAgent {
     ? `several agents hold the platform role in GET /api/agents: ${found.map(row => String(row.id)).join(", ")}`
     : "no agent holds the platform role in GET /api/agents; the owner sets it with PUT /api/agents/:id/roles {\"roles\":[\"platform\"]}");
 }
+
+/**
+ * GET /api/agents got no HTTP answer: the chat server was down, as it is for some seconds at each release hand-over and restart, or it
+ * passed the read's timeout. A reader then takes the platform agent it last read (`DurableThreads` keeps it); an answer that names no
+ * platform agent is a plain error, and no kept value stands in for it.
+ */
+export class ChatNoAnswer extends Error {}
 /**
  * Where the owner's feedback on how agents write or behave goes so that it reaches every agent: one agent's memory reaches only that agent.
  * On 11-20 agent factory saved p97 ("이런거 말할떄는 가장 흥미로운거 하나는 제대로 설명해야지^^") only to its own memory, and the owner asked under it
