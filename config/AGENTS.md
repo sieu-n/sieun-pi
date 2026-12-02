@@ -19,6 +19,8 @@
    - Prove a Mac change yourself with a check he cannot see, such as a `SELECT 1` through the same tunnel with the CLI, a throwaway keychain or a read of the item you wrote.
    - Run training, benchmarks, model runs, whole-project test suites or type checks and other heavy compute on us-metal02, never on the owner's Mac. That holds also when a brief or the owner names his MacBook, MPS or its GPU. For a MacBook number, cite a published benchmark of its chip as an estimate (c202).
    - On 11-03 a job's MPS model runs on his Mac held up to 30.8 GB of its 32 GB and made 43 minutes unusable.
+   - On his Mac, never run `heap`, `sample`, `leaks`, `spindump` or `vmmap` on one of his live processes while he is active, because each pauses or samples it; read memory with `ps`, `footprint` and `top`.
+   - Run one of those reads only when the same ssh call first shows the display off and `UserIsActive` 0 in `pmset -g assertions`, as a job's `heap` on 12-02 froze his sw factory window for 3.8 s while he used it.
    - To wait for a CI run or a time across a turn end, call `board.wake(run=<id>)` or `board.wake(at=<time>)` and end the turn.
    - Never end a turn while `ci-run-status --wait`, `gh run watch`, a `sleep` or a `bash()` handle that runs for hours, such as a sampler, still runs, because it keeps the kernel and worker in memory.
    - When an `await` on a `bash()` handle raises `StillRunning` after 120 s, the command runs on, so end the turn.
