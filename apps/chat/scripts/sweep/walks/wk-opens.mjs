@@ -478,10 +478,70 @@ class Arm {
         size = now;
       }
     }
+    if (this.spec.gcAt && query.tag === this.spec.gcAt && !this.collected && this.wk) {
+      // One full collection through the inspector at the first mark of this tag, and nothing else asked of it: does the engine give
+      // back what a sitting page keeps? The mark is read 3 s after it and carries `collected`.
+      this.collected = true;
+      try {
+        await this.wk.send("Heap.enable").catch(() => {});
+        await this.wk.send("Heap.gc");
+        await sleep(3000);
+        extra.collected = 1;
+      } catch (error) { this.errors.push(`gc: ${String(error).slice(0, 160)}`); }
+    }
     if (this.spec.mode === "pw-reads" && this.page) extra.reads = await this.inspectorReads().catch(error => ({ error: String(error).slice(0, 160) }));
+    if (this.spec.layers && this.wk) extra.layers = await this.layerRows().catch(error => ({ error: String(error).slice(0, 160) }));
     const line = this.read(query.tag, extra);
     this.ctx?.mark(`wk-opens:${this.name}:${query.tag}${query.lap ? ` lap ${query.lap}` : ""} navs ${query.navs} web ${line.web?.total} fast ${JSON.stringify(line.maps?.["[anon:WKFastMalloc]"] ?? null)} live ${line.shim?.liveMB ?? "-"}`);
+    if (query.tag === "done" && this.spec.heapSnapshot && this.wk) {
+      // After the last memory mark, and only then: one heap snapshot through the inspector, for the classes the page holds and who holds them.
+      try {
+        await this.wk.send("Heap.enable").catch(() => {});
+        await this.wk.send("Heap.gc").catch(() => {});
+        await sleep(1500);
+        const { snapshotData } = await this.wk.send("Heap.snapshot", {});
+        writeFileSync(join(dirname(this.file), `heap-${this.name}.json`), snapshotData);
+        this.read("heap-snapshot", { chars: snapshotData.length });
+      } catch (error) { this.errors.push(`heap snapshot: ${String(error).slice(0, 160)}`); }
+    }
+    if (query.tag === "done" && this.spec.pullAtDone && this.page) {
+      // What a hook gathered in the page and a mark's query cannot carry, such as recorded socket frames: one expression, read once at the end.
+      try { writeFileSync(join(dirname(this.file), `pull-${this.name}.json`), JSON.stringify(await this.page.evaluate(this.spec.pullAtDone))); }
+      catch (error) { this.errors.push(`pull: ${String(error).slice(0, 160)}`); }
+    }
     if (query.tag === "done") { this.done = true; this.finish(); }
+  }
+
+  /**
+   * The page's compositing layers through the inspector, for an arm that asks whether a pane leaves layers behind: their count, the
+   * bytes the engine says they hold, the pixels they cover as bytes at the window's device scale (4 bytes a pixel), and the 12 largest
+   * with the element each belongs to. An arm with this reads no memory row: the inspector is in use at every mark.
+   */
+  async layerRows() {
+    const scale = (this.spec.window?.scale ?? 2) ** 2 * 4;
+    const { root } = await this.wk.send("DOM.getDocument", {});
+    const { layers } = await this.wk.send("LayerTree.layersForNode", { nodeId: root.nodeId });
+    const rows = [];
+    for (const layer of layers) {
+      const row = { w: layer.compositedBounds.width, h: layer.compositedBounds.height, engine: layer.memory ?? 0, paints: layer.paintCount, node: "" };
+      rows.push(row);
+    }
+    const order = layers.map((layer, at) => [layer, rows[at]]).sort((a, b) => b[1].w * b[1].h - a[1].w * a[1].h).slice(0, 12);
+    for (const [layer, row] of order) {
+      try {
+        const { object } = await this.wk.send("DOM.resolveNode", { nodeId: layer.nodeId });
+        const { result } = await this.wk.send("Runtime.callFunctionOn", { objectId: object.objectId, returnByValue: true,
+          functionDeclaration: "function() { const e = this.nodeType === 1 ? this : this.parentElement; if (!e) return String(this.nodeName); const pane = e.closest('[data-testid=\"thread-pane\"]'); return (pane ? 'pane ' : '') + e.tagName.toLowerCase() + (e.dataset?.testid ? '[' + e.dataset.testid + ']' : '') + (typeof e.className === 'string' && e.className ? '.' + e.className.split(/\\s+/).slice(0, 3).join('.') : ''); }" });
+        row.node = String(result.value).slice(0, 90);
+      } catch { /* the node left */ }
+    }
+    return {
+      count: layers.length,
+      drawing: rows.filter(row => row.engine > 0).length,
+      engineMB: Math.round(rows.reduce((sum, row) => sum + row.engine, 0) / 104857.6) / 10,
+      pixelMB: Math.round(rows.filter(row => row.engine > 0).reduce((sum, row) => sum + row.w * row.h * scale, 0) / 104857.6) / 10,
+      top: order.map(([, row]) => row),
+    };
   }
 
   /** What the page-memory walk asks of the inspector at a full reading. */
@@ -603,6 +663,7 @@ class Arm {
       this.page.on("crash", () => { this.exited = "crash"; this.finish(); });
       const impl = this.page._connection.toImpl(this.page);
       this.wk = (impl.delegate ?? impl._delegate)._session;
+      if (this.spec.layers) await this.wk.send("LayerTree.enable").catch(() => {});
       if (this.spec.mode === "pw-reads") {
         this.wk.on("Memory.trackingUpdate", ({ event }) => { this.wkMemory = Object.fromEntries(event.categories.map(one => [one.type, Math.round(one.size / 104857.6) / 10])); });
         for (const method of ["Memory.enable", "Memory.startTracking", "LayerTree.enable", "Heap.enable"]) await this.wk.send(method);

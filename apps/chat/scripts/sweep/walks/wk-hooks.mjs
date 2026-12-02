@@ -812,3 +812,217 @@ export function threeMakers() {
     mk_sites: JSON.stringify([...sites].sort((a, b) => b[1][0] - a[1][0]).slice(0, 10).map(([key, [n, rows]]) => [n, n ? Math.round(rows / n) : 0, ...key.split("\t").map(part => part.slice(0, 220))])),
   });
 }
+
+/**
+ * Says what every Map and Set of the page holds, by the place that made it, for a run that asks which of the client's caches an open
+ * fills: each `new Map()` and `new Set()` is kept by a weak reference under its maker (the first two frames of the client's own code,
+ * function@chunk:line:column; on an unminified build these carry the source's names, and the line of the chunk names the variable or
+ * the field). At every tenth mark and at the last one, `caches` on the mark is a JSON text of the 60 makers in the client's own code
+ * that hold most and the 10 of Svelte's runtime, as
+ * [maker, live instances, entries in all, characters], where characters is the size of the entries as JSON would write them (strings
+ * by length, numbers as 8, a node of the document, a function or a promise as 0, each object once). Arrays and plain objects that are
+ * no Map's value are not seen; a heap snapshot covers those. The stack taken at each `new` costs time, so read no delay from this page.
+ */
+export function cacheSizes() {
+  let made = [];
+  const site = () => String(new Error().stack).split("\n").filter(line => line.includes("/assets/")).slice(0, 2).map(line => line.trim().replace(/^at /, "").replace(/https?:\/\/[^/]+\/assets\//g, "").replace(/[()]/g, "")).join(" < ");
+  for (const name of ["Map", "Set"]) {
+    const Native = window[name];
+    window[name] = new Proxy(Native, {
+      construct(target, args, newTarget) {
+        const out = Reflect.construct(target, args, newTarget);
+        made.push([new WeakRef(out), `${name} < ${site()}`]);
+        if (made.length % 20000 === 0) made = made.filter(([ref]) => ref.deref());
+        return out;
+      },
+    });
+  }
+  const sizeOf = (top) => {
+    const seen = new WeakSet();
+    let chars = 0;
+    let budget = 3_000_000;
+    const walk = (value, depth) => {
+      if (budget-- <= 0) return;
+      if (typeof value === "string") { chars += value.length + 2; return; }
+      if (typeof value === "number" || typeof value === "boolean") { chars += 8; return; }
+      if (value === null || typeof value !== "object" || depth > 12) return;
+      if (seen.has(value)) return;
+      seen.add(value);
+      if (typeof Node !== "undefined" && value instanceof Node) return;
+      if (typeof value.then === "function") return;
+      if (Array.isArray(value)) { for (const one of value) walk(one, depth + 1); return; }
+      if (value instanceof Map) { for (const [key, one] of value) { walk(key, depth + 1); walk(one, depth + 1); } return; }
+      if (value instanceof Set) { for (const one of value) walk(one, depth + 1); return; }
+      let keys;
+      try { keys = Object.keys(value); } catch { return; }
+      for (const key of keys) {
+        chars += key.length + 3;
+        let one;
+        try { one = value[key]; } catch { continue; }
+        walk(one, depth + 1);
+      }
+    };
+    walk(top, 0);
+    return chars;
+  };
+  let marks = 0;
+  let last = "[]";
+  const read = () => {
+    made = made.filter(([ref]) => ref.deref());
+    const by = new Map();
+    for (const [ref, key] of made) {
+      const held = ref.deref();
+      if (!held) continue;
+      const sum = by.get(key) ?? by.set(key, [0, 0, 0]).get(key);
+      sum[0]++;
+      sum[1] += held.size;
+      if (held.size) sum[2] += sizeOf(held);
+    }
+    // Svelte's own Maps (its branches, batches and proxies) reach the components' state, so they would fill the list: 10 of them, 60 of the rest.
+    const sorted = [...by].sort((a, b) => b[1][2] - a[1][2]);
+    const runtime = ([key]) => /^(Map|Set) < \w+@live\.svelte/.test(key);
+    last = JSON.stringify([...sorted.filter(one => !runtime(one)).slice(0, 60), ...sorted.filter(runtime).slice(0, 10)].map(([key, [n, entries, chars]]) => [key.slice(0, 130), n, entries, chars]));
+  };
+  const before = window.__wkBeforeMark;
+  window.__wkBeforeMark = async (tag) => {
+    await before?.(tag);
+    marks++;
+    if (marks % 10 === 0 || tag === "done") read();
+  };
+  const counts = window.__wkCounts;
+  window.__wkCounts = () => ({ ...(counts?.() ?? {}), caches: last, cachesAt: marks - (marks % 10), madeLive: made.length });
+}
+
+/**
+ * Keeps what the page's sockets bring, for a run that replays it later: every frame's time, size, type and conversation, and the whole
+ * text of each `items`, `items_delta`, `status`, `queue` and `waits` frame, up to 40 MB of text. `window.__wkFrames()` gives them (a
+ * plan's `pullAtDone`), with the pane's thread as the page shows it. A mark carries the frames and characters so far.
+ */
+export function recordFrames() {
+  const frames = [];
+  let kept = 0;
+  let chars = 0;
+  const Native = window.WebSocket;
+  window.WebSocket = new Proxy(Native, {
+    construct(target, args) {
+      const socket = new target(...args);
+      socket.addEventListener("message", (message) => {
+        const text = String(message.data);
+        chars += text.length;
+        let type = "?";
+        let conversation;
+        try { ({ type, conversation } = JSON.parse(text)); } catch { /* not JSON */ }
+        const whole = /^(items|items_delta|status|queue|waits)$/.test(type) && kept < 40_000_000;
+        if (whole) kept += text.length;
+        frames.push({ t: Math.round(performance.now()), n: text.length, type, conversation, ...(whole ? { text } : {}) });
+      });
+      return socket;
+    },
+  });
+  window.__wkFrames = () => ({ frames, pane: document.querySelector('[data-testid="thread-pane"]')?.dataset.thread ?? null, href: location.href });
+  const counts = window.__wkCounts;
+  window.__wkCounts = () => ({ ...(counts?.() ?? {}), frames: frames.length, frameChars: chars, pane: document.querySelector('[data-testid="thread-pane"]')?.dataset.thread ?? "none" });
+}
+
+/**
+ * Feeds the page's own socket handler a recorded stream, so a pane hears an agent's answer grow with no agent and nothing sent to the
+ * server: /assets/wk-replay.json of the client folder holds { "to": "<conversation the frames are addressed to>", "frames": [{ "t": ms,
+ * "text": "<frame as the server sent it>" }] }, the first of them a whole `items` list. Starting 15 s after the load, each frame goes
+ * to `socket.onmessage` at its recorded time with its conversation set to `to`, and after the last one the stream starts again at the
+ * first, for as long as the page lives; "speed": n of the file plays the gaps n times shorter. A mark carries the frames fed, their
+ * characters and the loops done.
+ */
+export function replayFrames() {
+  let socket = null;
+  const Native = window.WebSocket;
+  window.WebSocket = new Proxy(Native, {
+    construct(target, args) {
+      socket = new target(...args);
+      return socket;
+    },
+  });
+  let fed = 0;
+  let chars = 0;
+  let loops = 0;
+  let missed = 0;
+  let state = "waiting";
+  const start = async () => {
+    const plan = await (await fetch("/assets/wk-replay.json")).json();
+    const frames = plan.frames.map(one => ({ t: one.t, text: JSON.stringify({ ...JSON.parse(one.text), conversation: plan.to }) }));
+    state = `playing ${frames.length}`;
+    const play = (at) => {
+      if (at >= frames.length) { loops++; setTimeout(() => play(0), 1000); return; }
+      const one = frames[at];
+      if (socket?.readyState === 1 && socket.onmessage) { socket.onmessage({ data: one.text }); fed++; chars += one.text.length; }
+      else missed++;
+      const next = frames[at + 1];
+      setTimeout(() => play(at + 1), next ? Math.max(0, next.t - one.t) / (plan.speed ?? 1) : 0);
+    };
+    play(0);
+  };
+  setTimeout(() => start().catch(error => { state = `failed ${String(error).slice(0, 80)}`; }), 15_000);
+  const counts = window.__wkCounts;
+  window.__wkCounts = () => ({ ...(counts?.() ?? {}), fed, fedChars: chars, loops, missed, replay: state, pane: document.querySelector('[data-testid="thread-pane"]')?.dataset.thread ?? "none" });
+}
+
+/**
+ * Lists the script chunks the page loaded, for a run that asks which lazily loaded code an open brings in: a mark carries `scripts`
+ * (how many /assets/*.js files the page fetched so far), `scriptKB` (their sizes as fetched, decoded) and `scriptNames` (their file
+ * names in load order, as one text).
+ */
+export function scriptsLoaded() {
+  const seen = new Map();
+  const read = () => {
+    for (const entry of performance.getEntriesByType("resource")) {
+      const name = entry.name.split("/assets/")[1];
+      if (name && /\.js(\?|$)/.test(name) && !seen.has(name)) seen.set(name, entry.decodedBodySize || entry.transferSize || 0);
+    }
+  };
+  try { performance.setResourceTimingBufferSize(4000); } catch { /* the default buffer */ }
+  const counts = window.__wkCounts;
+  window.__wkCounts = () => {
+    read();
+    return { ...(counts?.() ?? {}), scripts: seen.size, scriptKB: Math.round([...seen.values()].reduce((sum, size) => sum + size, 0) / 1024), scriptNames: [...seen.keys()].join(" ").slice(0, 6000) };
+  };
+}
+
+/**
+ * Counts the pictures the page showed, for a run whose threads have image attachments: once a second it reads the document's <img>
+ * elements that loaded from /api/uploads or /api/images, and keeps each distinct address with its natural size. A mark carries
+ * `imgNow` (such elements in the document now), `imgNowMB` (their natural pixels at 4 bytes each), `imgPeak` and `imgPeakMB` (the
+ * most at one read), `imgSeen` and `imgSeenMB` (distinct addresses shown since the load), and from the page's resource entries
+ * `imgFetched` and `imgFetchedKB` (requests of those two routes and the bytes they transferred).
+ */
+export function imagesShown() {
+  const seen = new Map();
+  let peak = 0;
+  let peakBytes = 0;
+  let now = 0;
+  let nowBytes = 0;
+  const ours = src => /\/api\/(uploads|images)\//.test(src);
+  const read = () => {
+    now = 0;
+    nowBytes = 0;
+    for (const img of document.images) {
+      const src = img.currentSrc || img.src;
+      if (!ours(src) || !img.naturalWidth) continue;
+      const bytes = img.naturalWidth * img.naturalHeight * 4;
+      now++;
+      nowBytes += bytes;
+      seen.set(src, bytes);
+    }
+    if (nowBytes > peakBytes) { peak = now; peakBytes = nowBytes; }
+  };
+  setInterval(read, 1000);
+  try { performance.setResourceTimingBufferSize(4000); } catch { /* the default buffer */ }
+  const MB = bytes => Math.round(bytes / 104857.6) / 10;
+  const counts = window.__wkCounts;
+  window.__wkCounts = () => {
+    read();
+    const fetched = performance.getEntriesByType("resource").filter(entry => ours(entry.name));
+    return {
+      ...(counts?.() ?? {}), imgNow: now, imgNowMB: MB(nowBytes), imgPeak: peak, imgPeakMB: MB(peakBytes), imgSeen: seen.size, imgSeenMB: MB([...seen.values()].reduce((sum, bytes) => sum + bytes, 0)),
+      imgFetched: fetched.length, imgFetchedKB: Math.round(fetched.reduce((sum, entry) => sum + (entry.transferSize || entry.encodedBodySize || 0), 0) / 1024),
+    };
+  };
+}
