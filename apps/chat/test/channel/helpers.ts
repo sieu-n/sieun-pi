@@ -43,6 +43,8 @@ export const rgb = (page: Page, selector: string, prop: string) =>
  * `{ input }` with no `samples` (input-delay.ts, since 4d3b4c869), so such a post carries none.
  */
 export const timingLines = <T>(body: unknown): T[] => (body as { samples?: T[] } | null)?.samples ?? [];
+/** A POST /api/timings that carries timing lines. A pagehide posts both kinds, and the `{ input }` post may come first. */
+export const postsTimingLines = (r: { url(): string; postDataJSON(): unknown }): boolean => r.url().endsWith("/api/timings") && timingLines(r.postDataJSON()).length > 0;
 
 /** The comm thread that answers an agent's DM (agent-model.md phase 4): DM turns run there, and its work thread gets only handed work. */
 export async function commThread(request: APIRequestContext, agentId: string, room: string): Promise<string> {

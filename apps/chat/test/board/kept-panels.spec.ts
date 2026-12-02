@@ -1,4 +1,4 @@
-import { timingLines } from "../channel/helpers";
+import { postsTimingLines, timingLines } from "../channel/helpers";
 import { HARNESS_AGENT, expect, resetFixture, test } from "./helpers";
 
 /**
@@ -99,7 +99,7 @@ test("a panel read ahead and its unchanged refresh are logged as background", as
   await settle(page);
 
   // The page posts its last batch of waits as it goes away.
-  const batch = page.waitForRequest((r) => r.url().endsWith("/api/timings"));
+  const batch = page.waitForRequest(postsTimingLines);
   await page.evaluate(() => dispatchEvent(new Event("pagehide")));
   await batch;
   // A turn an earlier spec on this server started, such as duties.spec's Add duty DM, may add a job between the two reads; such a refresh
@@ -238,7 +238,7 @@ test("a jobs refresh that moved only a job's time, activity line or place in the
   await expect.poll(() => reads).toBe(2);
   await settle(page);
 
-  const batch = page.waitForRequest((r) => r.url().endsWith("/api/timings"));
+  const batch = page.waitForRequest(postsTimingLines);
   await page.evaluate(() => dispatchEvent(new Event("pagehide")));
   await batch;
   expect(samples.filter((s) => s.p === jobs).map((s) => s.bg ?? "waited")).toEqual(["ahead", "shown"]);

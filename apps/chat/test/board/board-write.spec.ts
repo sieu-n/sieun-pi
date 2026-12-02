@@ -1,6 +1,6 @@
 import type { Locator, Page, Request } from "@playwright/test";
 import WebSocket from "ws";
-import { timingLines } from "../channel/helpers";
+import { postsTimingLines, timingLines } from "../channel/helpers";
 import { HARNESS_AGENT, expect, resetFixture, test } from "./helpers";
 
 /**
@@ -32,7 +32,7 @@ async function linesFromNow(page: Page): Promise<() => Promise<Line[]>> {
   page.on("request", take);
   return async () => {
     // A page that made no call since has no batch to post.
-    const posted = page.waitForRequest(r => r.url().endsWith("/api/timings"), { timeout: 3_000 }).catch(() => undefined);
+    const posted = page.waitForRequest(postsTimingLines, { timeout: 3_000 }).catch(() => undefined);
     await page.evaluate(() => dispatchEvent(new Event("pagehide")));
     await posted;
     page.off("request", take);
