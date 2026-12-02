@@ -71,6 +71,23 @@ function tree(root) {
   return all;
 }
 
+/**
+ * Waits for Ubuntu's WebKitGTK in the rig's container, up to 10 minutes. The walk runs as a plain user, so it cannot install a
+ * package: a helper on the host does it as the container's root once the container is up
+ * (docker exec -u 0 p155-sweep-rig-<label> apt-get install -y libwebkitgtk-6.0-4). The answer is the installed versions, or what is missing.
+ */
+let ubuntuInstall;
+async function ubuntuWebKit() {
+  if (ubuntuInstall !== undefined) return ubuntuInstall;
+  const browser = "/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/MiniBrowser";
+  for (let from = Date.now(); !existsSync(browser) && Date.now() - from < 600_000;) await sleep(2000);
+  // The package's last files land a moment after its first.
+  await sleep(5000);
+  try { ubuntuInstall = existsSync(browser) ? String(execFileSync("dpkg-query", ["-W", "libwebkitgtk-6.0-4", "libjavascriptcoregtk-6.0-1"])).trim().replace(/\s+/g, " ") : "not installed after 10 minutes"; }
+  catch (error) { ubuntuInstall = `no version: ${String(error).slice(0, 200)}`; }
+  return ubuntuInstall;
+}
+
 const kindOf = cmdline => (/WebProcess/.test(cmdline) ? "web" : /NetworkProcess/.test(cmdline) ? "network" : /GPUProcess/.test(cmdline) ? "gpu" : /MiniBrowser/.test(cmdline) ? "ui" : "other");
 
 /** Every process under `root` with its kind and its MB of Pss, swap and anonymous memory. */
@@ -647,6 +664,16 @@ class Arm {
     if (this.spec.mode === "bare") {
       const profile = `/tmp/wk-${basename(this.out)}-${this.name}`;
       // The browser is a start script and four processes, so it gets a process group of its own, which stop() ends as a whole.
+      if (this.spec.engine === "ubuntu") {
+        // Ubuntu's own WebKitGTK, whose debug symbols Ubuntu publishes, so the shim's call stacks get function names (Playwright's
+        // build is stripped). Its MiniBrowser has no headless switch and takes no window size: it runs under Xvfb in GTK's default
+        // window, 1024 by 768, with its sandbox off, as the container's root cannot make bubblewrap's namespaces.
+        this.installLog = await ubuntuWebKit();
+        mkdirSync(profile, { recursive: true });
+        Object.assign(env, { HOME: profile, XDG_DATA_HOME: join(profile, "data"), XDG_CACHE_HOME: join(profile, "cache"), XDG_CONFIG_HOME: join(profile, "config"),
+          WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1", GDK_BACKEND: "x11", NO_AT_BRIDGE: "1", LIBGL_ALWAYS_SOFTWARE: "1", ...(this.spec.env ?? {}) });
+        this.child = spawn("xvfb-run", ["-a", "-s", "-screen 0 2048x1536x24", "/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/MiniBrowser", ...(this.spec.args ?? []), url], { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+      } else
       this.child = spawn(webkit.executablePath(), ["--headless", `--user-data-dir=${profile}`, ...(this.spec.args ?? []), url], { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
       this.log = "";
       for (const stream of [this.child.stdout, this.child.stderr]) stream.on("data", (chunk) => { if (this.log.length < 20_000) this.log += chunk; });
@@ -744,7 +771,7 @@ export default async function run(ctx) {
   const limit = new Promise((resolve) => { limitTimer = setTimeout(() => resolve("limit"), (plan.maxMinutes ?? 120) * 60_000); });
   await Promise.all(arms.map(arm => Promise.race([arm.finished, limit]).then(async (how) => {
     await arm.stop().catch(error => arm.errors.push(`stop: ${String(error).slice(0, 160)}`));
-    results.push({ name: arm.name, done: arm.done, marks: arm.marks, exited: arm.exited, limit: how === "limit", errors: arm.errors, log: arm.log?.slice(0, 4000) });
+    results.push({ name: arm.name, done: arm.done, marks: arm.marks, exited: arm.exited, limit: how === "limit", errors: arm.errors, log: arm.log?.slice(0, 4000), ...(arm.installLog ? { install: arm.installLog } : {}) });
     save();
     ctx.mark(`wk-opens:${arm.name}:${arm.done ? "done" : `ended early ${arm.exited ?? how ?? ""}`}`);
   })));
