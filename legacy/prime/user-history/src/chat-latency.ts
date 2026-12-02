@@ -38,6 +38,8 @@ export interface ChatLatency {
   gapMs?: number;
   gapRunMs?: number;
   gapWaitMs?: number;
+  /** The work the main thread started inside that gap, by the names its callers gave `noteWork`; absent when none was named. */
+  gapRan?: string[];
 }
 
 export type GcKind = "major" | "minor" | "incremental" | "weak";
@@ -100,14 +102,28 @@ const readSched = (): ThreadSched | null => {
  */
 const CPU_PROBE_MS = 50;
 let lastTick: { at: number; sched: ThreadSched } | null = null;
-let longestGap: { ms: number; runMs: number; waitMs: number } | null = null;
+let longestGap: { ms: number; runMs: number; waitMs: number; ran: string[] } | null = null;
+
+/**
+ * The last main-thread runs that named themselves, so the longest gap says which of them it held. At 06:55Z on 12-02 the loop stalled 2.4 s,
+ * 2.3 s of it on a CPU, and only a service.log line 6 s before it ("hosts: copy mac: full list answered") hinted that the Mac's full list ran.
+ */
+const recentWork: { name: string; at: number }[] = [];
+const RECENT_WORK = 32;
+/** Marks the start of a main-thread run that may be long, such as a copy's full list or the catalog's index; `at` is for a test. */
+export function noteWork(name: string, at = performance.now()): void {
+  recentWork.push({ name, at });
+  if (recentWork.length > RECENT_WORK) recentWork.shift();
+}
+
 /** Takes one tick at `at` ms; exported so a test can feed readings. */
 export function noteCpuTick(at: number, sched: ThreadSched | null): void {
   if (!sched) return;
   const last = lastTick;
   lastTick = { at, sched };
   if (!last || at - last.at <= (longestGap?.ms ?? 0)) return;
-  longestGap = { ms: at - last.at, runMs: (sched.run - last.sched.run) / 1e6, waitMs: (sched.wait - last.sched.wait) / 1e6 };
+  const ran = [...new Set(recentWork.filter(work => work.at >= last.at && work.at <= at).map(work => work.name))];
+  longestGap = { ms: at - last.at, runMs: (sched.run - last.sched.run) / 1e6, waitMs: (sched.wait - last.sched.wait) / 1e6, ran };
 }
 const probeCpu = (): void => { noteCpuTick(performance.now(), readSched()); };
 
@@ -194,7 +210,8 @@ export function peekLatency(): ChatLatency | undefined {
     ...slowestRemote.ms ? { remoteMs: slowestRemote.ms, remote: slowestRemote.route } : {},
     ...slowestSend.ms ? { sendMs: slowestSend.ms, send: slowestSend.route } : {}, loopMs: Math.max(Math.round(loop.max / 1e6), foldedLoopMs),
     ...longestGc ? { gcMs: Math.round(longestGc.ms), gc: longestGc.kind } : {}, poolMs: Math.round(poolWait()),
-    ...longestGap ? { gapMs: Math.round(longestGap.ms), gapRunMs: Math.round(longestGap.runMs), gapWaitMs: Math.round(longestGap.waitMs) } : {} };
+    ...longestGap ? { gapMs: Math.round(longestGap.ms), gapRunMs: Math.round(longestGap.runMs), gapWaitMs: Math.round(longestGap.waitMs),
+      ...longestGap.ran.length ? { gapRan: longestGap.ran } : {} } : {} };
 }
 
 /** The latency since the last take, then starts a new window; undefined before the server timed its first request. */
@@ -224,5 +241,5 @@ export function foldLatency(other: ChatLatency): void {
   foldedLoopMs = Math.max(foldedLoopMs, other.loopMs);
   if (other.gcMs !== undefined && other.gc && other.gcMs > (longestGc?.ms ?? 0)) longestGc = { ms: other.gcMs, kind: other.gc };
   longestPool = Math.max(longestPool, other.poolMs ?? 0);
-  if (other.gapMs !== undefined && other.gapMs > (longestGap?.ms ?? 0)) longestGap = { ms: other.gapMs, runMs: other.gapRunMs ?? 0, waitMs: other.gapWaitMs ?? 0 };
+  if (other.gapMs !== undefined && other.gapMs > (longestGap?.ms ?? 0)) longestGap = { ms: other.gapMs, runMs: other.gapRunMs ?? 0, waitMs: other.gapWaitMs ?? 0, ran: other.gapRan ?? [] };
 }

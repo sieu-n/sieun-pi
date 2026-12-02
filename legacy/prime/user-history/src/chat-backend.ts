@@ -211,7 +211,7 @@ export function chatDefaultsStore(agentDir: string): ChatDefaultsStore {
  * `hosts`: the other boxes in hosts.json, whose sessions join the catalog and whose commands go to their own daemons.
  * `copyFile`: where this box's session copy is kept across restarts (`SessionPeer`), so a restart serves the sidebar before any list.
  * `saveAgents`: the chats' agents go to AGENTS_FILE in the data dir at the stop, so the next start answers agents reads before its first projection.
- * `listInWorker`: each full list of this box's sessions runs in a worker thread (`Catalog.listsInWorker`).
+ * `listInWorker`: each full list of this box's and the other boxes' sessions runs in a worker thread (`Catalog.listsInWorker`, `HostCatalogs.listsInWorker`).
  * `watchFrom`: the minute watch starts when it resolves: a start that takes over from a running chat (src/chat-handoff.ts) leaves the watch to
  * that chat until it answers the port, so one process writes each minute's line.
  */
@@ -240,6 +240,7 @@ export async function createChatBackend(options: { socketPath?: string; dataDir?
   const cleanRoomChats = new IdIndex(join(dataDir, CLEAN_ROOM_CHATS_FILE), "Clean-room chat index");
   const dutyLog = (line: string) => process.stderr.write(`${new Date().toISOString()} ${line}\n`);
   const relays = relayRecord(join(dataDir, "relayed.json"));
+  if (options.hosts) options.hosts.listsInWorker = options.listInWorker === true;
   const catalog = new Catalog(socketPath, readState, labels, { ids: () => chats.ids(), checkIns: () => chats.checkIns(), links: (id, name) => chats.links(id, name), briefs: () => chats.briefs(), archivedIds: () => chats.archivedIds(), roster: children => { if (!quiet) void relayHops(relays, [...children.values()].flat(), dutyLog).catch(error => dutyLog(`relay: hops: ${error instanceof Error ? error.message : String(error)}`)); return chats.roster(children); } }, new ThreadOrigins(created, cleanRoomChats), options.hosts ?? null, options.copyFile ?? null, options.saveAgents ? join(dataDir, AGENTS_FILE) : null);
   catalog.listsInWorker = options.listInWorker === true;
   const boards = new BoardStore(dataDir);

@@ -33,10 +33,11 @@ const count = (value: unknown): value is number => typeof value === "number" && 
 /** A watch line's chat latency checked at the edge; undefined when absent or malformed. */
 export function chatLatency(value: unknown): ChatLatency | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { readMs, read, loopMs, gcMs, gc, poolMs, gapMs, gapRunMs, gapWaitMs } = value as Record<string, unknown>;
+  const { readMs, read, loopMs, gcMs, gc, poolMs, gapMs, gapRunMs, gapWaitMs, gapRan } = value as Record<string, unknown>;
+  const ran = Array.isArray(gapRan) && gapRan.length && gapRan.every(name => typeof name === "string") ? { gapRan: gapRan as string[] } : {};
   const kind = gc === "major" || gc === "minor" || gc === "incremental" || gc === "weak" ? gc : undefined;
   return count(readMs) && count(loopMs) ? { readMs, loopMs, ...typeof read === "string" ? { read } : {}, ...count(gcMs) && kind ? { gcMs, gc: kind } : {},
-    ...count(poolMs) ? { poolMs } : {}, ...count(gapMs) && count(gapRunMs) && count(gapWaitMs) ? { gapMs, gapRunMs, gapWaitMs } : {} } : undefined;
+    ...count(poolMs) ? { poolMs } : {}, ...count(gapMs) && count(gapRunMs) && count(gapWaitMs) ? { gapMs, gapRunMs, gapWaitMs, ...ran } : {} } : undefined;
 }
 
 /**
@@ -55,7 +56,8 @@ export function gapWords(latency: ChatLatency): string {
   const { gapMs, gapRunMs, gapWaitMs } = latency;
   if (gapMs === undefined || gapRunMs === undefined || gapWaitMs === undefined || gapMs * 2 < latency.loopMs) return "";
   const blocked = Math.max(0, gapMs - gapRunMs - gapWaitMs);
-  return `, its main thread running ${seconds(gapRunMs)}, waiting ${seconds(gapWaitMs)} for a CPU and blocked ${seconds(blocked)}`;
+  const ran = latency.gapRan?.length ? `, in ${latency.gapRan.join(", ")}` : "";
+  return `, its main thread running ${seconds(gapRunMs)}, waiting ${seconds(gapWaitMs)} for a CPU and blocked ${seconds(blocked)}${ran}`;
 }
 
 /** The chat service's read slower than SLOW_READ_MS in a line `own` says the box wrote; every read it times is a route of the chat service's own code. */

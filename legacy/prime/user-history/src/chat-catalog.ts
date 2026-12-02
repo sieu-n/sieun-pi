@@ -6,6 +6,7 @@ import { parseSkillBlock, type SessionSummary } from "prime-agent";
 import { FIRST_TASK_CHARS, keptFirst, taskText } from "./first-task.ts";
 import { DaemonClient, onPiHost } from "./daemon-sdk.ts";
 import { fullListInWorker } from "./full-list.ts";
+import { noteWork } from "./chat-latency.ts";
 import type { ChatLabels } from "./chat-labels.ts";
 import { keptChatAgents, queuedBelowIndex, stepSessions, withPoolBelow, withQueue, withRates, withSlotParks, withWaits, type SubagentSession } from "./chat-agents.ts";
 import { RowOrder } from "./catalog-rows.ts";
@@ -1068,6 +1069,7 @@ export class Catalog {
 
   /** The rows of this box's copy and the other boxes' copies, as the catalog reads them. */
   private index(rows: readonly SessionSummary[]): void {
+    noteWork("catalog index");
     if (this.incrementalIndex && this.sessionIndex.ready) {
       const change = this.sessionIndex.update(this.segments(rows));
       if (change) this.commitIndex(change);
@@ -1187,6 +1189,7 @@ export class Catalog {
   }
 
   private async project(): Promise<{ rows: SessionRow[]; tags: SessionsEvent["tags"] }> {
+    noteWork("catalog projection");
     // The time this projection's own code holds the main thread: its wall time without the awaits (`projectionLine`).
     let own = 0;
     let ran = performance.now();

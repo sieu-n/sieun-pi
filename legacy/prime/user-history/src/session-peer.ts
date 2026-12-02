@@ -4,6 +4,7 @@ import { performance } from "node:perf_hooks";
 import type { SessionSummary } from "prime-agent";
 import type { DaemonClient } from "./daemon-sdk.ts";
 import { parseSummaries, PROJECTION_SLICE_MS } from "./chat-catalog.ts";
+import { noteWork } from "./chat-latency.ts";
 import { keptFirst } from "./first-task.ts";
 
 /**
@@ -84,6 +85,39 @@ export function agentIdOf(row: Pick<SessionSummary, "runtimeKind" | "rlmChildId"
     return parent ? `${parent}#${row.rlmChildId}` : row.rlmChildId;
   }
   return row.sessionId;
+}
+
+/** True when two JSON values hold the same data; a row from a list or a clone has only plain objects, arrays and primitives. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === (b as unknown[]).length && a.every((value, at) => sameJson(value, (b as unknown[])[at]));
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) if (!Object.hasOwn(b, key) || !sameJson((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false;
+  return true;
+}
+
+/**
+ * A full list's rows by rowKey, in the copy's order with new keys after, each row equal to the copy's row kept as that same object. The
+ * catalog's index, its projections, the other boxes' mirrored rows and the save's JSON all key on row objects, so a list that made every row
+ * new made them all run on every row. Each 30 min Mac list did that to its 2,864 rows: the chat's loop stalled 270 ms in the median of 246
+ * such minutes from 11-18 to 12-02 against 103 ms in all minutes, and 2.4 s at 06:55Z on 12-02 with a 1.1 s minor GC. In a scratch serve
+ * with both boxes' copies that day, one of ten such lists held the loop 2.5 s in one SessionIndex.update, and with the rows kept no list held
+ * it over 74 ms. Comparing takes about 65 ms for this box's 12,992 rows, so it gives the loop a turn every PROJECTION_SLICE_MS.
+ */
+export async function keptRows(copy: ReadonlyMap<string, SessionSummary>, listed: readonly SessionSummary[]): Promise<Map<string, SessionSummary>> {
+  const fresh = new Map(listed.map(row => [rowKey(row), row]));
+  const rows = new Map<string, SessionSummary>();
+  let slice = performance.now();
+  for (const [key, row] of copy) {
+    const now = fresh.get(key);
+    if (now === undefined) continue;
+    rows.set(key, sameJson(row, now) ? row : now);
+    if (performance.now() - slice >= PROJECTION_SLICE_MS) { await new Promise<void>(resolve => { setImmediate(resolve); }); slice = performance.now(); }
+  }
+  for (const [key, row] of fresh) if (!rows.has(key)) rows.set(key, row);
+  return rows;
 }
 
 /** Every live row's agent id to its row key, so a later removal finds its row. */
@@ -415,7 +449,8 @@ export class SessionPeer {
     this.fullList ??= (async () => {
       const started = Date.now();
       const rows = await this.request(true);
-      this.rows = new Map(rows.map(row => [rowKey(row), row]));
+      noteWork(`copy ${this.name}: full list`);
+      this.rows = await keptRows(this.rows, rows);
       this.agents = liveAgents(this.rows);
       this.listed = true;
       this.synced = true;

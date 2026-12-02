@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { performance } from "node:perf_hooks";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
-import { noteCpuTick, takeLatency, timeRead } from "../src/chat-latency.ts";
+import { noteCpuTick, noteWork, takeLatency, timeRead } from "../src/chat-latency.ts";
 import { harnessSlow, slowChat } from "../src/harness-slow.ts";
 
 const box = { box: "us-metal02", own: true, from: 0, to: 1, misses: [], faults: [] };
@@ -44,4 +44,21 @@ test("the flag says what the main thread did in the stall, and a stall it spent 
   const ran = { ...waited, gapRunMs: 1100, gapWaitMs: 60 };
   assert.equal(slowChat(true, ran)?.loopMs, 1182);
   assert.deepEqual(harnessSlow({ ...box, latency: { ...waited, gapMs: 300 } }), ["the chat's event loop stalled 1.2 s"], "a gap shorter than half the stall is another one");
+});
+
+test("the longest gap names the work that started in it, and the flag says it", () => {
+  timeRead({ method: "POST" } as IncomingMessage, {} as ServerResponse, "/");
+  const t0 = performance.now() + 10_000;
+  noteCpuTick(t0, { run: 0, wait: 0 });
+  takeLatency();
+  noteWork("catalog projection", t0 + 20);
+  noteCpuTick(t0 + 50, { run: 40e6, wait: 0 });
+  noteWork("copy mac: full list", t0 + 60);
+  noteWork("catalog index", t0 + 70);
+  noteWork("catalog index", t0 + 80);
+  noteCpuTick(t0 + 2400, { run: 2340e6, wait: 3e6 });
+  const taken = takeLatency();
+  assert.deepEqual(taken?.gapRan, ["copy mac: full list", "catalog index"]);
+  assert.deepEqual(harnessSlow({ ...box, latency: { ...taken, loopMs: 2366, gcMs: 1069, gc: "minor" } }),
+    ["the chat's event loop stalled 2.4 s (a minor GC took 1.1 s), its main thread running 2.3 s, waiting 0 s for a CPU and blocked 0 s, in copy mac: full list, catalog index"]);
 });

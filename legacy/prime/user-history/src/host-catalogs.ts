@@ -1,7 +1,8 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { type SessionSummary } from "prime-agent";
-import { DaemonClient } from "./daemon-sdk.ts";
+import { DaemonClient, onPiHost } from "./daemon-sdk.ts";
+import { fullListInWorker } from "./full-list.ts";
 import { waitedOnHost } from "./chat-latency.ts";
 import { mirrorFile, pruneMirror } from "./host-mirror.ts";
 import { HostReach, seenAgo } from "./host-reach.ts";
@@ -72,6 +73,12 @@ export class HostCatalogs {
    */
   /** A new client for each full list of a box (`PeerOptions.fullClient`); a test that fakes a box's client points this at it. */
   fullListClient: (host: Host) => DaemonClient = host => new DaemonClient(this.bridge.socketPath(host.name));
+  /**
+   * Each full list of another box runs in a worker thread (src/full-list.ts), as this box's does (`Catalog.listsInWorker`); the live serve
+   * sets it. On the main thread the Mac's 2,864-row answer was read and parsed every 30 min, about 60 ms of main-thread time per list in a
+   * scratch serve with both boxes' copies on 12-02.
+   */
+  listsInWorker = false;
 
   constructor(readonly registry: HostsRegistry, private readonly bridge: HostBridge, readonly self: Host | null = selfHost(registry),
     private readonly log: (line: string) => void = () => {}, copies = false,
@@ -79,7 +86,8 @@ export class HostCatalogs {
     for (const host of registry.hosts) {
       if (host.name === self?.name) continue;
       const client = new DaemonClient(bridge.socketPath(host.name));
-      const peer = new SessionPeer({ name: host.name, client, fullClient: () => this.fullListClient(host), file: copies ? copyPath(host.name) : null, deadlines: { socketMs: 5000, helloMs: 10_000, subscribeMs: 30_000 },
+      const peer = new SessionPeer({ name: host.name, client, fullClient: () => this.fullListClient(host),
+        fullList: () => this.listsInWorker && !onPiHost ? fullListInWorker(bridge.socketPath(host.name), { socketMs: 5000, helloMs: 10_000 }) : null, file: copies ? copyPath(host.name) : null, deadlines: { socketMs: 5000, helloMs: 10_000, subscribeMs: 30_000 },
         changeMs: CHANGE_DEBOUNCE_MS, reconnectMs: RECONNECT_MS, pollMs: REMOTE_POLL_MS, reach: () => this.away(host), log: line => this.log(`hosts: ${line}`),
         onChange: () => { if (copies) this.pruneCopies(host.name); this.onChange(); } });
       this.remotes.set(host.name, { host, client, peer });
