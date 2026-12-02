@@ -98,6 +98,13 @@ export class WikiPageList {
   private readonly now: () => number;
   private kept: { at: number; list: Omit<WikiPages, "query" | "refreshing"> } | undefined;
   private reading: Promise<void> | undefined;
+  /**
+   * The end of the last search sent to the engine or waiting to be sent. The engine runs a search on its one main thread, so a second one
+   * sent beside it only waits there, where the engine misses its caller's drop at times (2 of 8 in the 363159ab9 test) and every page read waits behind it. measured: on 12-02 at
+   * 06:33Z, 330 searches sat in the engine's accept queue and 340 sockets of this server stayed open to it, the engine main thread was 90%
+   * in searchPages, and every wiki read timed out (alert devbox-wiki-public-down).
+   */
+  private searched: Promise<void> = Promise.resolve();
 
   constructor(engine: Engine, now: () => number = Date.now) {
     this.engine = engine;
@@ -113,7 +120,7 @@ export class WikiPageList {
     const size = Math.min(Math.max(1, Math.floor(limit) || DEFAULT_LIMIT), MAX_LIMIT);
     const shown = (row: WikiPageRow): boolean => !hidden(row.path);
     if (query) {
-      const found = await rows(this.engine, `/api/agent/search?${new URLSearchParams({ q: query, limit: String(POOL), includeSessions: "true" })}`, signal);
+      const found = await this.search(query, signal);
       const ranked = found.filter(shown).map((row, at) => ({ row, at, rank: titleRank(row.title, query) })).sort((a, b) => a.rank - b.rank || a.at - b.at);
       return { query, favorites: [], pages: ranked.slice(0, size).map(one => one.row), refreshing: false };
     }
@@ -121,6 +128,23 @@ export class WikiPageList {
     else if (this.now() - this.kept.at >= FRESH_MS) void this.read().catch(() => undefined);
     const { list } = this.kept!;
     return { query, favorites: list.favorites.filter(shown), pages: list.pages.filter(shown).slice(0, size), refreshing: this.reading !== undefined };
+  }
+
+  /**
+   * One engine search at a time, in the order they came. A search whose caller left while it waited is never sent, and Cmd K drops its
+   * search at each key, so a burst of keys costs the engine about one search.
+   */
+  private async search(query: string, signal?: AbortSignal): Promise<WikiPageRow[]> {
+    const before = this.searched;
+    let done = (): void => undefined;
+    this.searched = new Promise<void>(resolve => (done = resolve));
+    try {
+      await before;
+      signal?.throwIfAborted();
+      return await rows(this.engine, `/api/agent/search?${new URLSearchParams({ q: query, limit: String(POOL), includeSessions: "true" })}`, signal);
+    } finally {
+      done();
+    }
   }
 
   /** One read of the list at a time; a call that comes while one runs shares it. */

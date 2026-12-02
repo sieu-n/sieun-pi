@@ -149,3 +149,37 @@ test("a search its caller dropped closes its engine connection, so the engine ca
   });
   await closed;
 });
+
+test("the engine runs one search at a time, and a search whose caller left while it waited is never sent", async () => {
+  const sent: string[] = [];
+  let running = 0;
+  let most = 0;
+  const releases: Array<() => void> = [];
+  const stub = {
+    async call(_method: string, path: string) {
+      sent.push(new URLSearchParams(path.split("?")[1]).get("q")!);
+      running += 1;
+      most = Math.max(most, running);
+      await new Promise<void>(resolve => releases.push(resolve));
+      running -= 1;
+      return { status: 200, body: { results: [{ path: IDEAL, title: "Ideal", updated: "2026-11-20" }] } };
+    },
+  };
+  const list = new WikiPageList(stub);
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  const left = new AbortController();
+  const first = list.get("i");
+  const dropped = list.get("id", 20, undefined, left.signal);
+  const last = list.get("ide");
+  await turn();
+  assert.deepEqual(sent, ["i"]);
+  left.abort();
+  releases.shift()!();
+  await first;
+  await assert.rejects(dropped, { name: "AbortError" });
+  await turn();
+  assert.deepEqual(sent, ["i", "ide"]);
+  releases.shift()!();
+  assert.deepEqual((await last).pages.map(p => p.path), [IDEAL]);
+  assert.equal(most, 1);
+});
