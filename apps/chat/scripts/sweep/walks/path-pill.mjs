@@ -67,6 +67,7 @@ async function one(browser, engine, ctx, width, shot) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error).slice(0, 200)));
   const views = {};
+  const frames = {};
   try {
     for (const [view, hash, scope] of [
       ["timeline", `#/c/${ROOM}`, "section.conversation"],
@@ -76,14 +77,27 @@ async function one(browser, engine, ctx, width, shot) {
       const post = page.locator(`${scope} [data-message-id="${POST}"]`);
       await post.locator("a.path-pill").nth(2).waitFor();
       await post.evaluate((el) => el.scrollIntoView({ block: "center" }));
-      await page.waitForTimeout(800);
+      frames[view] = await page.evaluate(settled);
       views[view] = await post.evaluate(read);
       await page.screenshot({ path: `${shot}-${view}.png` });
     }
   } finally {
     await context.close();
   }
-  return { views, refused, errors };
+  return { views, frames, refused, errors };
+}
+
+/**
+ * Waits until the page has drawn two frames and its animations, such as the thread pane's slide-in, have ended, and says how long that took.
+ * A cold headless WebKit in a new container drew no frame for 3.4 s after the pane opened (p535, 12-02: requestAnimationFrame did not fire),
+ * so the fresh pass shot the channel under a pane still at its first keyframe, opacity 0. A phone's display draws every frame.
+ */
+async function settled() {
+  const start = performance.now();
+  const frame = () => new Promise((done) => requestAnimationFrame(done));
+  await Promise.race([frame().then(frame), new Promise((done) => setTimeout(done, 15_000))]);
+  await Promise.race([Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished)), new Promise((done) => setTimeout(done, 5_000))]);
+  return Math.round(performance.now() - start);
 }
 
 /** Each path pill's line boxes, and whether the words before it and the mark after it share its first and last line (the spec's check). */
