@@ -1,5 +1,5 @@
 import { expect, test, type Route } from "@playwright/test";
-import { open, tag } from "./helpers";
+import { open, tag, timingLines } from "./helpers";
 
 /**
  * A short page that opens at its bottom reads the page above it on its own. Nobody waits on that read, since the open's rows already show,
@@ -35,7 +35,7 @@ test("the read of older rows a short page fills itself with is a read ahead, and
   // Every batch of timing lines, the one the 10 s timer posts while the spec runs on a loaded box as well as the last one on pagehide.
   const samples: Sample[] = [];
   page.on("request", (r) => {
-    if (r.url().endsWith("/api/timings")) samples.push(...((r.postDataJSON() as { samples?: Sample[] }).samples ?? []));
+    if (r.url().endsWith("/api/timings")) samples.push(...timingLines<Sample>(r.postDataJSON()));
   });
 
   await open(page, `#/c/${room}`);

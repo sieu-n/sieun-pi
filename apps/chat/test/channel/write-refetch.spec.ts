@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { open, tag } from "./helpers";
+import { open, tag, timingLines } from "./helpers";
 
 /**
  * The read that follows one of the owner's writes, such as the member list after Add, is a call he waits on (client.ts `wroteNow`): it
@@ -148,8 +148,10 @@ test("the Threads tab's rooms read after a remove and its Undo is logged as a wa
   await expect(chip).toBeVisible();
   const config = `/api/agents/${agent.id}/config`;
   const batches: { p: string; m: string; bg?: string }[][] = [];
+  // An input minute posted to the same path carries no timing lines, so it counts as no batch.
   page.on("request", (r) => {
-    if (r.url().endsWith("/api/timings")) batches.push((r.postDataJSON() as { samples: { p: string; m: string; bg?: string }[] }).samples);
+    const lines = r.url().endsWith("/api/timings") ? timingLines<{ p: string; m: string; bg?: string }>(r.postDataJSON()) : [];
+    if (lines.length) batches.push(lines);
   });
   const flush = async () => {
     const before = batches.length;

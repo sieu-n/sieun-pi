@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
-import { composerInput, conversation, open, tag } from "./helpers";
+import { composerInput, conversation, open, tag, timingLines } from "./helpers";
 
 /**
  * A release restarts the chat server, and its port is closed until the new one listens: 2.45 s at p50 over the 195 restarts from 11-15 to
@@ -67,8 +67,7 @@ async function bridge(page: Page, server: Server, onCall: (path: string) => Prom
   await page.route(url => url.pathname.startsWith("/api/"), async route => {
     const url = new URL(route.request().url());
     if (url.pathname === "/api/timings") {
-      const body = route.request().postDataJSON() as { samples?: { m: string; p: string; err?: string }[] } | null;
-      for (const sample of body?.samples ?? []) if (sample.err) errors.push(`${sample.m} ${sample.p}: ${sample.err}`);
+      for (const sample of timingLines<{ m: string; p: string; err?: string }>(route.request().postDataJSON())) if (sample.err) errors.push(`${sample.m} ${sample.p}: ${sample.err}`);
       await route.fulfill({ json: { ok: true } });
       return;
     }
@@ -186,8 +185,7 @@ test("a bare 502 under a reaction, a post edit and a delete is tried again, and 
   const post = sent.item.id;
   const errors: string[] = [];
   await page.route(url => url.pathname === "/api/timings", async route => {
-    const body = route.request().postDataJSON() as { samples?: { m: string; p: string; err?: string }[] } | null;
-    for (const sample of body?.samples ?? []) if (sample.err) errors.push(`${sample.m} ${sample.p}: ${sample.err}`);
+    for (const sample of timingLines<{ m: string; p: string; err?: string }>(route.request().postDataJSON())) if (sample.err) errors.push(`${sample.m} ${sample.p}: ${sample.err}`);
     await route.fulfill({ json: { ok: true } });
   });
   const seen = new Map<string, number>();

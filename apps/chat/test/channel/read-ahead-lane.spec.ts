@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { liveHello, open, tag, VENT } from "./helpers";
+import { liveHello, open, tag, timingLines, VENT } from "./helpers";
 
 /**
  * The lane in client.ts that every read ahead goes through. On 11-21 the owner's POST /read, a 4 ms handler, waited 1.1 to 4.7 s behind
@@ -86,7 +86,7 @@ test("a read ahead on its way goes on when the owner's call starts, goes out onc
     navigator.sendBeacon = () => false;
   });
   const samples: { p: string; err?: string; bg?: string }[] = [];
-  page.on("request", (r) => (r.url().endsWith("/api/timings") ? samples.push(...(r.postDataJSON() as { samples: typeof samples }).samples) : undefined));
+  page.on("request", (r) => (r.url().endsWith("/api/timings") ? samples.push(...timingLines<(typeof samples)[number]>(r.postDataJSON())) : undefined));
   await lane(page);
   const aheadHeld = await hold(page, /\/api\/rooms\?lane=2$/);
   const failed: string[] = [];

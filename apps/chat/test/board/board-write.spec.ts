@@ -1,5 +1,6 @@
 import type { Locator, Page, Request } from "@playwright/test";
 import WebSocket from "ws";
+import { timingLines } from "../channel/helpers";
 import { HARNESS_AGENT, expect, resetFixture, test } from "./helpers";
 
 /**
@@ -26,7 +27,7 @@ async function linesFromNow(page: Page): Promise<() => Promise<Line[]>> {
   await page.waitForTimeout(300);
   const lines: Line[] = [];
   const take = (request: Request) => {
-    if (request.url().endsWith("/api/timings")) lines.push(...(request.postDataJSON() as { samples: Line[] }).samples);
+    if (request.url().endsWith("/api/timings")) lines.push(...timingLines<Line>(request.postDataJSON()));
   };
   page.on("request", take);
   return async () => {

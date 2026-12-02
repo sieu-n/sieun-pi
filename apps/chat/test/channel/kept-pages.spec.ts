@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
-import { composerInput, conversation, open, row, tag } from "./helpers";
+import { composerInput, conversation, open, row, tag, timingLines } from "./helpers";
 
 /**
  * A new release reloads the page when the owner switches away (reload.ts). On 11-20, 197 ms from the box, four such loads from 06:43 to
@@ -43,7 +43,7 @@ type Sample = { p: string; bg?: string; why?: string };
 const timings = (page: Page): Sample[] => {
   const samples: Sample[] = [];
   page.on("request", (r) => {
-    if (r.url().endsWith("/api/timings")) samples.push(...(r.postDataJSON() as { samples: Sample[] }).samples);
+    if (r.url().endsWith("/api/timings")) samples.push(...timingLines<Sample>(r.postDataJSON()));
   });
   return samples;
 };

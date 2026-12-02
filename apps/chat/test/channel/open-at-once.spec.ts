@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { conversation, open, row, tag } from "./helpers";
+import { conversation, open, row, tag, timingLines } from "./helpers";
 
 /**
  * Opens that waited one round trip on 11-21, about 210 ms from Korea (d2 run of 11-22 06:30 KST, requests/2026-11-21.jsonl): a work
@@ -107,7 +107,7 @@ test("a kept page that grew past the server's page refreshes with no change, and
 
   const samples: { p: string; bg?: string }[] = [];
   page.on("request", (r) => {
-    if (r.url().endsWith("/api/timings")) samples.push(...(r.postDataJSON() as { samples: { p: string; bg?: string }[] }).samples);
+    if (r.url().endsWith("/api/timings")) samples.push(...timingLines<{ p: string; bg?: string }>(r.postDataJSON()));
   });
   const refreshed = page.waitForResponse((r) => r.url().includes(`/api/c/${room.id}/items`));
   await page.evaluate(() => location.reload());

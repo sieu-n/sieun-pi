@@ -1,3 +1,4 @@
+import { timingLines } from "../channel/helpers";
 import { HARNESS_AGENT, expect, resetFixture, test } from "./helpers";
 
 /**
@@ -81,7 +82,7 @@ test("a panel read ahead and its unchanged refresh are logged as background", as
   // The page posts a batch 10 s after its first line, so a slow load sends the reads ahead in an earlier batch than the refreshes.
   const samples: { p: string; bg?: string }[] = [];
   page.on("request", (r) => {
-    if (r.method() === "POST" && new URL(r.url()).pathname === "/api/timings") samples.push(...(r.postDataJSON() as { samples: typeof samples }).samples);
+    if (r.method() === "POST" && new URL(r.url()).pathname === "/api/timings") samples.push(...timingLines<(typeof samples)[number]>(r.postDataJSON()));
   });
   const reads = panelReads.filter((path) => !path.endsWith("/config") && !live.includes(path));
   const socket = socketAnswers(page);
@@ -215,7 +216,7 @@ test("a jobs refresh that moved only a job's time, activity line or place in the
   });
   const samples: { p: string; bg?: string }[] = [];
   page.on("request", (r) => {
-    if (r.method() === "POST" && new URL(r.url()).pathname === "/api/timings") samples.push(...(r.postDataJSON() as { samples: typeof samples }).samples);
+    if (r.method() === "POST" && new URL(r.url()).pathname === "/api/timings") samples.push(...timingLines<(typeof samples)[number]>(r.postDataJSON()));
   });
   const jobs = `${AGENT}/agents`;
   let reads = 0;

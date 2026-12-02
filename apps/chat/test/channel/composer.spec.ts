@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { commThread, composerInput, conversation, FRONTEND, open, row, tag, VENT_JOB, VENT } from "./helpers";
+import { commThread, composerInput, conversation, FRONTEND, open, row, tag, timingLines, VENT_JOB, VENT } from "./helpers";
 
 test("Enter sends, Shift Enter adds a line, and the answer lands in a new bubble", async ({ page }) => {
   await open(page, `#/c/${FRONTEND}`);
@@ -157,7 +157,7 @@ const timingSamples = (page: import("@playwright/test").Page): Sample[] => {
   const samples: Sample[] = [];
   void page.route(/\/api\/timings$/, async (route) => {
     const body = route.request().postDataBuffer();
-    if (route.request().method() === "POST" && body) samples.push(...((JSON.parse(body.toString()) as { samples?: Sample[] }).samples ?? []));
+    if (route.request().method() === "POST" && body) samples.push(...timingLines<Sample>(JSON.parse(body.toString())));
     await route.continue().catch(() => undefined);
   });
   return samples;

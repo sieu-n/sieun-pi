@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { conversation, open, row, VENT, VENT_JOB } from "./helpers";
+import { conversation, open, row, timingLines, VENT, VENT_JOB } from "./helpers";
 
 /**
  * The owner reads :5184 from Korea at a 197 ms round trip (11-19). On that day a room's first page took him 403 to 455 ms and a thread's
@@ -73,7 +73,7 @@ test("a read ahead and an unchanged refresh are logged as background, and a firs
   // came, so each pagehide posts what the page holds by then until that line is among them.
   const samples: { p: string; bg?: string }[] = [];
   page.on("request", (r) => {
-    if (r.url().endsWith("/api/timings")) samples.push(...(r.postDataJSON() as { samples: { p: string; bg?: string }[] }).samples);
+    if (r.url().endsWith("/api/timings")) samples.push(...timingLines<{ p: string; bg?: string }>(r.postDataJSON()));
   });
   const of = (path: string) => samples.filter((s) => s.p === path).map((s) => s.bg ?? "waited");
   await expect.poll(async () => {

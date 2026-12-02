@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { timingLines } from "../channel/helpers";
 import { agentPage, uniqueName } from "./helpers.ts";
 
 /**
@@ -15,7 +16,7 @@ function timingSamples(page: Page): Sample[] {
   const samples: Sample[] = [];
   void page.route(/\/api\/timings$/, async (route) => {
     const body = route.request().postDataBuffer();
-    if (route.request().method() === "POST" && body) samples.push(...((JSON.parse(body.toString()) as { samples?: Sample[] }).samples ?? []));
+    if (route.request().method() === "POST" && body) samples.push(...timingLines<Sample>(JSON.parse(body.toString())));
     await route.continue().catch(() => undefined);
   });
   return samples;
