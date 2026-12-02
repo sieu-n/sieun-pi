@@ -4,6 +4,7 @@ import { readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { loadSkillsFromDir } from "prime-agent";
 import { CorrectionLedger, fixRefs, repeatsBetween, type ChatHistory } from "../../src/chat-corrections.ts";
@@ -69,6 +70,8 @@ export interface HarnessDeps {
   harnessFixes: HarnessFixes;
   /** The Prime Agent transcript files that changed since the given time, for the reads of `transcripts` roots. */
   transcripts: (since: number) => Promise<string[]>;
+  /** The pi-host index (HOST_INDEX) whose sw factory entries also count as reads of `transcripts` roots (hostReads). */
+  hostIndex: string;
   /** When the skill directory's SKILL.md was added (`gitSkillAdded`), undefined when that cannot be read, which leaves the skill counted. */
   added: (dir: string) => Promise<number | undefined>;
   smoke: SmokeEnv;
@@ -148,24 +151,26 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const strings = (value: unknown): string[] => typeof value === "string" ? [value] : Array.isArray(value) ? value.flatMap(strings) : isRecord(value) ? Object.values(value).flatMap(strings) : [];
 
-/** What transcriptReads keeps between runs: the bytes of each transcript already read and the newest read of each skill. */
-export interface ReadState { version: number; offsets: Record<string, number>; reads: Record<string, string> }
+/**
+ * What the read scans keep between runs: the bytes of each transcript already read, the last pi-host index row read (`host`) and the newest
+ * read of each skill.
+ */
+export interface ReadState { version: number; offsets: Record<string, number>; host: number; reads: Record<string, string> }
 /** Bump when the read rules change, so the next run reads every transcript again. */
 export const READS_VERSION = 3;
 export const READS_FILE = "harness-skill-reads.json";
+/** The sw factory (pi-host) search index on the chat box, which holds every entry of every sw factory thread and its jobs. */
+export const HOST_INDEX = join(homedir(), ".prime/agent/pi-host/durable/index.sqlite");
 
 /**
- * The reads of `transcripts` root skills in Prime Agent transcripts since `since`, as view events with the path `<skill id>/`: an assistant tool
- * call whose arguments name `skills/<name>/...` (a SKILL.md, a reference, a script) or call `<importName>.<function>(`, a user message that
- * loads `<skill name="<name>"` (Prime's `/skill:<name>`), and a tool result that shows the skill's SKILL.md frontmatter (`---\nname: <name>`).
- * A path in a brief or a tool result is no read. The frontmatter rule catches a path the call builds from a list of names, such as
- * f'.../skills/{n}/SKILL.md', which is how er-truthset read principle-sequence-verifiable-units on 10-28 while d5 flagged it unread.
- * It reads each file from the offset `state` holds and moves the offsets and reads forward, because 14 days of transcripts were 8 GB on
- * 10-15 and a full read took 44 s, while a day's appended bytes are about a seventh of that.
+ * The read rules shared by Prime transcripts and the pi-host index, each writing the newest read of a skill into `state.reads`: a tool call
+ * whose arguments name `skills/<name>/...` (a SKILL.md, a reference, a script), run `read-skill.mjs <id>` or call `<importName>.<function>(`, a
+ * user message that loads `<skill name="<name>"` (Prime's `/skill:<name>`), and a tool result that shows the skill's SKILL.md frontmatter
+ * (`---\nname: <name>`). Undefined when no root tracks transcript reads.
  */
-export async function transcriptReads(files: readonly string[], skills: readonly Skill[], roots: readonly SkillRoot[], since: number, state: ReadState): Promise<View[]> {
+function readRules(skills: readonly Skill[], roots: readonly SkillRoot[], state: ReadState) {
   const tracked = skills.filter(skill => roots.some(root => root.transcripts && root.name === skill.root));
-  if (!tracked.length) return [];
+  if (!tracked.length) return undefined;
   const byName = new Map(tracked.map(skill => [skill.id.slice(skill.root.length + 1), skill.id]));
   const byImport = new Map(tracked.filter(skill => skill.importName).map(skill => [skill.importName!, skill.id]));
   const names = [...byName.keys()].map(escape).join("|");
@@ -173,7 +178,31 @@ export async function transcriptReads(files: readonly string[], skills: readonly
   const wrapper = new RegExp(`read-skill\\.mjs\\s+["']?(${names})(?![\\w-])`, "g");
   const call = byImport.size ? new RegExp(`(?<![\\w.])(${[...byImport.keys()].map(escape).join("|")})\\.\\w+\\(`, "g") : null;
   const read = (id: string | undefined, ts: string) => { if (id && ts > (state.reads[id] ?? "")) state.reads[id] = ts; };
-  const needles = ["skills/", "read-skill.mjs", "<skill name=", "\\nname: ", ...[...byImport.keys()].map(name => `${name}.`)].map(text => ({ text }));
+  return {
+    words: [...byName.keys(), ...byImport.keys()],
+    imports: [...byImport.keys()],
+    call(args: string, ts: string) {
+      for (const match of args.matchAll(path)) read(byName.get(match[1]!), ts);
+      for (const match of args.matchAll(wrapper)) read(byName.get(match[1]!), ts);
+      if (call) for (const match of args.matchAll(call)) read(byImport.get(match[1]!), ts);
+    },
+    user(text: string, ts: string) { for (const match of text.matchAll(/<skill name="([^"]+)"/g)) read(byName.get(match[1]!), ts); },
+    result(text: string, ts: string) { for (const match of text.matchAll(FRONTMATTER_NAME)) read(byName.get(match[1]!), ts); },
+  };
+}
+
+/**
+ * The reads of `transcripts` root skills in Prime Agent transcripts since `since`, as view events with the path `<skill id>/`, by the rules of
+ * readRules. A path in a brief or a tool result is no read. The frontmatter rule catches a path the call builds from a list of names, such as
+ * f'.../skills/{n}/SKILL.md', which is how er-truthset read principle-sequence-verifiable-units on 10-28 while d5 flagged it unread.
+ * It reads each file from the offset `state` holds and moves the offsets and reads forward, because 14 days of transcripts were 8 GB on
+ * 10-15 and a full read took 44 s, while a day's appended bytes are about a seventh of that. The returned views also carry the reads hostReads
+ * put into `state` before it.
+ */
+export async function transcriptReads(files: readonly string[], skills: readonly Skill[], roots: readonly SkillRoot[], since: number, state: ReadState): Promise<View[]> {
+  const rules = readRules(skills, roots, state);
+  if (!rules) return [];
+  const needles = ["skills/", "read-skill.mjs", "<skill name=", "\\nname: ", ...rules.imports.map(name => `${name}.`)].map(text => ({ text }));
   const offsets: Record<string, number> = {};
   for (const file of files) {
     const { offset } = await readAppended(file, state.offsets[file] ?? 0, needles, line => {
@@ -188,22 +217,11 @@ export async function transcriptReads(files: readonly string[], skills: readonly
       const ts = new Date(at).toISOString();
       const { role, content } = entry.message;
       if (!Array.isArray(content)) return;
-      if (role === "assistant") {
-        for (const block of content) {
-          if (!isRecord(block) || block.type !== "toolCall") continue;
-          const args = strings(block.arguments).join("\n");
-          for (const match of args.matchAll(path)) read(byName.get(match[1]!), ts);
-          for (const match of args.matchAll(wrapper)) read(byName.get(match[1]!), ts);
-          if (call) for (const match of args.matchAll(call)) read(byImport.get(match[1]!), ts);
-        }
-      } else if (role === "user") {
-        for (const block of content) {
-          if (isRecord(block) && typeof block.text === "string") for (const match of block.text.matchAll(/<skill name="([^"]+)"/g)) read(byName.get(match[1]!), ts);
-        }
-      } else if (role === "toolResult") {
-        for (const block of content) {
-          if (isRecord(block) && typeof block.text === "string") for (const match of block.text.matchAll(FRONTMATTER_NAME)) read(byName.get(match[1]!), ts);
-        }
+      for (const block of content) {
+        if (!isRecord(block)) continue;
+        if (role === "assistant" && block.type === "toolCall") rules.call(strings(block.arguments).join("\n"), ts);
+        else if (role === "user" && typeof block.text === "string") rules.user(block.text, ts);
+        else if (role === "toolResult" && typeof block.text === "string") rules.result(block.text, ts);
       }
     });
     offsets[file] = offset;
@@ -212,6 +230,38 @@ export async function transcriptReads(files: readonly string[], skills: readonly
   const sinceIso = new Date(since).toISOString();
   for (const [id, ts] of Object.entries(state.reads)) if (ts < sinceIso) delete state.reads[id];
   return Object.entries(state.reads).map(([id, ts]) => ({ path: `${id}/`, ts }));
+}
+
+/** One tool call line of a pi-host `pi.assistant` entry, which the index writes as `<tool name> <JSON arguments>` on a line of its own. */
+const HOST_CALL = /^[\w.-]+ \{.*\}$/gm;
+
+/**
+ * Puts the skill reads of sw factory threads and their jobs since `since` into `state.reads`, by the rules of readRules, from the pi-host index's
+ * `entries` table: the tool call lines of `pi.assistant` entries, `pi.user` entries and `pi.tool-result` entries. It reads only the rows after
+ * `state.host` and moves it to the newest row. Until 12-03 d5 read only Prime transcripts, so it flagged prime:principle-laziness-protocol as
+ * unread since 11-18, while sw factory threads read its SKILL.md for real work on 11-20, 11-22, 11-23 and 11-25.
+ */
+export function hostReads(index: string, skills: readonly Skill[], roots: readonly SkillRoot[], since: number, state: ReadState): void {
+  const rules = readRules(skills, roots, state);
+  if (!rules) return;
+  const db = new DatabaseSync(index, { readOnly: true });
+  try {
+    const match = rules.words.map(word => `"${word.replaceAll('"', "")}"`).join(" OR ");
+    const rows = db.prepare(`SELECT rowid, kind, at, text FROM entries WHERE entries MATCH ? AND rowid > ? AND at >= ?
+      AND kind IN ('pi.assistant', 'pi.user', 'pi.tool-result')`).iterate(match, state.host, since) as Iterable<{ rowid: number; kind: string; at: number; text: string }>;
+    let last = state.host;
+    for (const row of rows) {
+      last = Math.max(last, Number(row.rowid));
+      const ts = new Date(Number(row.at)).toISOString();
+      if (row.kind === "pi.assistant") for (const line of row.text.match(HOST_CALL) ?? []) rules.call(line, ts);
+      else if (row.kind === "pi.user") rules.user(row.text, ts);
+      else rules.result(row.text, ts);
+    }
+    const top = db.prepare("SELECT max(rowid) AS top FROM entries").get() as { top: number | null };
+    state.host = Math.max(last, Number(top.top ?? 0));
+  } finally {
+    db.close();
+  }
 }
 
 /**
@@ -239,17 +289,23 @@ export function gitSkillAdded(dir: string): Promise<number | undefined> {
     (error, stdout) => { const seconds = Number(stdout.trim()); resolve(!error && seconds > 0 ? seconds * 1000 : undefined); }));
 }
 
-const readKinds = (root: SkillRoot | undefined) => [root?.views && "view event", root?.transcripts && "agent read in a Prime transcript"].filter(Boolean).join(" or ");
+const readKinds = (root: SkillRoot | undefined) => [root?.views && "view event", root?.transcripts && "agent read in a Prime transcript or sw factory thread"].filter(Boolean).join(" or ");
 
 export async function measureHarness(deps: HarnessDeps): Promise<PrecheckOutput & { skills: Skill[]; smoke: SkillSmoke[] }> {
   const skills = await readSkills(deps.roots);
   const sinceMs = deps.now - UNREAD_DAYS * DAY;
   const since = new Date(sinceMs).toISOString();
   let reads: View[] = [];
+  let hostError: string | undefined;
   if (deps.roots.some(root => root.transcripts)) {
     const file = join(deps.dataDir, READS_FILE);
     const saved = await readFile(file, "utf8").then(text => JSON.parse(text) as ReadState, () => null);
-    const state: ReadState = saved?.version === READS_VERSION ? saved : { version: READS_VERSION, offsets: {}, reads: {} };
+    const state: ReadState = saved?.version === READS_VERSION ? { ...saved, host: saved.host ?? 0 } : { version: READS_VERSION, offsets: {}, host: 0, reads: {} };
+    try {
+      hostReads(deps.hostIndex, skills, deps.roots, sinceMs, state);
+    } catch (error) {
+      hostError = `no data: the sw factory reads in ${deps.hostIndex} could not be read, so unread_14d counts only Prime transcript reads: ${error instanceof Error ? error.message : String(error)}`;
+    }
     reads = await transcriptReads(await deps.transcripts(sinceMs), skills, deps.roots, sinceMs, state);
     await writeFile(file, JSON.stringify(state) + "\n");
   }
@@ -277,6 +333,7 @@ export async function measureHarness(deps: HarnessDeps): Promise<PrecheckOutput 
   // A cache check that throws leaves both shares out, so the judge reads them as not measured, and the skill checks still report.
   const cache = await deps.cache().catch((error: unknown) => ({ metrics: {}, flagged: [otelFailure(Object.keys(WINDOWS) as CacheMetric[], error)] }));
   const untracked = skills.filter(skill => skill.lastRead === undefined).length;
+  if (hostError) flagged.push({ kind: "unread_14d_host", excerpt: hostError.slice(0, EXCERPT_MAX) });
   if (untracked) flagged.push({ kind: "untracked", excerpt: `${untracked} skills have no read tracking (no llm-wiki view events for their root), so unread_14d leaves them out` });
   const prune = new Set([...failures.map(result => result.skill), ...unread.map(skill => skill.id)]);
   const skillsToPrune = prune.size + pairs.filter(pair => !prune.has(pair.a) && !prune.has(pair.b)).length;
@@ -463,7 +520,7 @@ async function main(): Promise<void> {
     return [];
   }) : []];
   const { skills, smoke, ...result } = await measureHarness({ roots, views, dataDir, now: Date.now(), cache,
-    history, commitTime: gitCommitTime(fixRepos(AUTO_SNS)), harnessFixes: await readHarnessFixes(harnessDirs()), transcripts: since => primeTranscripts(homedir(), since), added: gitSkillAdded, smoke: { python } });
+    history, commitTime: gitCommitTime(fixRepos(AUTO_SNS)), harnessFixes: await readHarnessFixes(harnessDirs()), transcripts: since => primeTranscripts(homedir(), since), hostIndex: HOST_INDEX, added: gitSkillAdded, smoke: { python } });
   result.flagged = [...result.flagged ?? [], ...macNoData(macErrors)];
   await writeFile(output, JSON.stringify(result, null, 2) + "\n");
   if (process.env.DETAILS_FILE) await writeFile(process.env.DETAILS_FILE, JSON.stringify({ skills: skills.map(({ description: _, ...skill }) => skill), smoke }, null, 2) + "\n");

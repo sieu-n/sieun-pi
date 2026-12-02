@@ -2,10 +2,11 @@
 // f'/home/sieun/.prime/agent/skills/{n}/SKILL.md' with n taken from a list, a path the skills/<name> pattern never sees.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { markReads, measureHarness, OVERLAP_MIN, overlaps, READS_VERSION, transcriptReads, type ReadState, type Skill, type SkillRoot } from "../scripts/duties/harness-health.ts";
+import { hostReads, markReads, measureHarness, OVERLAP_MIN, overlaps, READS_VERSION, transcriptReads, type ReadState, type Skill, type SkillRoot } from "../scripts/duties/harness-health.ts";
 
 const roots: SkillRoot[] = [{ name: "prime", dir: "/skills", transcripts: true }];
 const skill = (name: string): Skill => ({ id: `prime:${name}`, root: "prime", dir: `/skills/${name}`, description: "" });
@@ -18,7 +19,7 @@ const result = (ts: string, text: string) => ({ type: "message", timestamp: ts, 
 async function reads(entries: object[], tracked = skills, under = roots): Promise<Record<string, string>> {
   const file = join(mkdtempSync(join(tmpdir(), "skill-reads-")), "session.jsonl");
   writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join("\n") + "\n");
-  const state: ReadState = { version: READS_VERSION, offsets: {}, reads: {} };
+  const state: ReadState = { version: READS_VERSION, offsets: {}, host: 0, reads: {} };
   return Object.fromEntries((await transcriptReads([file], tracked, under, since, state)).map(view => [view.path, view.ts]));
 }
 
@@ -67,7 +68,7 @@ test("a never-read skill added within 14 days stays out of unread_14d and is lis
   const added: Record<string, number> = { young: Date.parse("2026-11-20T07:07:19Z"), old: Date.parse("2026-10-01T00:00:00Z") };
   const output = await measureHarness({ roots: [{ name: "prime", dir, transcripts: true }], views: async () => [], dataDir: mkdtempSync(join(tmpdir(), "young-data-")), now,
     cache: async () => ({ metrics: {}, flagged: [] }), history: async () => ({ owner: [], refines: [] }), commitTime: async () => undefined, harnessFixes: new Map(),
-    transcripts: async () => [], added: async skillDir => added[skillDir.split("/").pop()!], smoke: { python: "python3" } });
+    transcripts: async () => [], hostIndex: hostIndex([]), added: async skillDir => added[skillDir.split("/").pop()!], smoke: { python: "python3" } });
   assert.equal(output.metrics.unread_14d, 2);
   assert.deepEqual(output.flagged!.filter(slice => slice.kind === "unread_14d").map(slice => slice.excerpt.split(" ")[0]), ["prime:old", "prime:unknown"]);
   assert.deepEqual(output.flagged!.filter(slice => slice.kind === "unread_young").map(slice => slice.excerpt),
@@ -81,4 +82,63 @@ test("auto-sns-agent's routing line makes no two skills overlap (d5, 11-30)", ()
     described("stack/sveltekit", "Use when you plan, write, review or debug SvelteKit or Svelte 5 code, and load it at plan time, before you read the code: .svelte files, runes, .svelte.ts modules, routes, load functions, hooks, actions, SSR, forms, svelte.config.js and Tailwind 4."),
   ], OVERLAP_MIN);
   assert.deepEqual(pairs, []);
+});
+
+/** A pi-host index with the `entries` table of packages/pi-host/src/durable/index-db.ts, holding the given rows. */
+function hostIndex(rows: { kind: string; at: string; text: string }[]): string {
+  const file = join(mkdtempSync(join(tmpdir(), "host-index-")), "index.sqlite");
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE VIRTUAL TABLE entries USING fts5(text, thread UNINDEXED, conversation UNINDEXED, entry_id UNINDEXED, kind UNINDEXED, author UNINDEXED, at UNINDEXED,
+    tokenize = 'unicode61 remove_diacritics 2')`);
+  const insert = db.prepare("INSERT INTO entries (text, thread, conversation, entry_id, kind, author, at) VALUES (?, 't', 1, ?, ?, 'a', ?)");
+  rows.forEach((row, i) => insert.run(row.text, i + 1, row.kind, Date.parse(row.at)));
+  db.close();
+  return file;
+}
+
+// On 12-03 d5 flagged prime:principle-laziness-protocol as unread since 11-18, while sw factory threads read its SKILL.md for real work on
+// 11-20, 11-22, 11-23 and 11-25 (devops guy's job below), because the read scan saw only Prime transcripts.
+test("a sw factory thread's read of a SKILL.md in the pi-host index keeps the skill out of unread_14d", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "host-skills-"));
+  for (const name of ["principle-laziness-protocol", "arena"]) {
+    mkdirSync(join(dir, name));
+    writeFileSync(join(dir, name, "SKILL.md"), `---\nname: ${name}\ndescription: The ${name} skill.\n---\n`);
+  }
+  const index = hostIndex([
+    { kind: "pi.assistant", at: "2026-11-25T19:55:44.135Z", text: `ipython ${JSON.stringify({ code: "r = await bash('cat /home/sieun/.prime/agent/skills/principle-laziness-protocol/SKILL.md | head -60')" })}` },
+    { kind: "agent.message", at: "2026-11-26T00:00:00.000Z", text: "[task from parent] Read /home/sieun/.prime/agent/skills/arena/SKILL.md first." },
+    { kind: "pi.assistant", at: "2026-11-26T00:01:00.000Z", text: "I will read skills/arena/SKILL.md next.\nwiki_read {\"path\":\"notes.md\"}" },
+  ]);
+  const output = await measureHarness({ roots: [{ name: "prime", dir, transcripts: true }], views: async () => [], dataDir: mkdtempSync(join(tmpdir(), "host-data-")),
+    now: Date.parse("2026-12-02T19:30:00Z"), cache: async () => ({ metrics: {}, flagged: [] }), history: async () => ({ owner: [], refines: [] }), commitTime: async () => undefined,
+    harnessFixes: new Map(), transcripts: async () => [], hostIndex: index, added: async () => Date.parse("2026-10-01T00:00:00Z"), smoke: { python: "python3" } });
+  assert.deepEqual(output.flagged!.filter(slice => slice.kind === "unread_14d").map(slice => slice.excerpt.split(" ")[0]), ["prime:arena"]);
+  assert.equal(output.metrics.unread_14d, 1);
+  assert.equal(output.skills.find(skill => skill.id === "prime:principle-laziness-protocol")?.lastRead, "2026-11-25T19:55:44.135Z");
+});
+
+test("the pi-host scan reads frontmatter and skill loads, and each run reads only the rows after the last one", () => {
+  const tracked = [skill("principle-sequence-verifiable-units"), skill("arena")];
+  const index = hostIndex([
+    { kind: "pi.tool-result", at: "2026-10-28T20:36:56.128Z", text: "---\nname: principle-sequence-verifiable-units\ndescription: x\n---\n" },
+    { kind: "pi.user", at: "2026-10-28T21:00:00.000Z", text: '<skill name="arena" location="/skills/arena/SKILL.md">' },
+  ]);
+  const state: ReadState = { version: READS_VERSION, offsets: {}, host: 0, reads: {} };
+  hostReads(index, tracked, roots, since, state);
+  assert.deepEqual(state.reads, { "prime:principle-sequence-verifiable-units": "2026-10-28T20:36:56.128Z", "prime:arena": "2026-10-28T21:00:00.000Z" });
+  assert.equal(state.host, 2);
+  state.reads = {};
+  hostReads(index, tracked, roots, since, state);
+  assert.deepEqual(state.reads, {});
+});
+
+test("a pi-host index that cannot be read is a no-data item, and the Prime reads still count", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "host-missing-"));
+  mkdirSync(join(dir, "arena"));
+  writeFileSync(join(dir, "arena", "SKILL.md"), "---\nname: arena\ndescription: The arena skill.\n---\n");
+  const output = await measureHarness({ roots: [{ name: "prime", dir, transcripts: true }], views: async () => [], dataDir: mkdtempSync(join(tmpdir(), "host-data-")),
+    now: Date.parse("2026-12-02T19:30:00Z"), cache: async () => ({ metrics: {}, flagged: [] }), history: async () => ({ owner: [], refines: [] }), commitTime: async () => undefined,
+    harnessFixes: new Map(), transcripts: async () => [], hostIndex: join(dir, "no-index.sqlite"), added: async () => Date.parse("2026-10-01T00:00:00Z"), smoke: { python: "python3" } });
+  assert.equal(output.flagged!.filter(slice => slice.kind === "unread_14d_host").length, 1);
+  assert.equal(output.metrics.unread_14d, 1);
 });
