@@ -18,7 +18,8 @@ test("the Board sidebar lists All boards, then the boards that wait on the owner
   const needsYou = sidebar(page).getByRole("region", { name: "Needs you" });
   await expect(needsYou.locator("a[data-sidebar-row]")).toHaveCount(3);
   await expect(row(page, HARNESS_AGENT)).toContainText("2");
-  await expect(row(page, HARNESS_AGENT)).toHaveAttribute("title", "AI harness developer environment VP: 2 asks for you");
+  // p4 "Deploy the chat to production" waits for the owner's go since b817c1a43 (c269: no prod release of the product ships until he says go).
+  await expect(row(page, HARNESS_AGENT)).toHaveAttribute("title", "AI harness developer environment VP: 2 asks for you, 1 step needs your go");
   await expect(page.getByTestId("main-panel").getByRole("heading", { name: "All boards" })).toBeVisible();
 });
 
