@@ -27,6 +27,10 @@
  *     each release journal, so a file stays red until a later release runs it green (web-checks.ts `liveTestsReview`). A light is amber while its file is missing or not done. test_files_flaked,
  *     pi_host_test_files_flaked and one item per file say what flaked on that release and in how many of the last releases; they move no
  *     light. Each item names its release.
+ *   jobs_on_fable_24h, a light of its own after the headline for every agent: the agent's jobs, subagents, duty and check-in jobs whose
+ *     first model call in the last 24 h ran on Fable, out of jobs_started_24h, from ClickHouse ai_usage.model_calls (job-models.ts). Until
+ *     12-01 a job that named no model took its thread's model, and 221 of agent factory's 225 sessions on 11-30 were Fable jobs (p483).
+ *     A store that does not answer leaves both keys out, so the light reads not measured, with one item that names the reason.
  *   kernel_starts_failed_24h and kernel_starts_slow_24h, for agent factory only: the Python kernel starts pi-host's log says failed, and the
  *     sessions whose start passed 30 s, in the last 24 h on this box (kernel-starts.ts). On 11-29 at least 6 sessions got no kernel and
  *     only two jobs' reports named it. A count above 0 is one flagged item with the first lines.
@@ -47,6 +51,7 @@ import { listMemory } from "../../../../packages/pi-harness/src/core/memory-stor
 import { liveAppDir, MEMORY_KEEP } from "../../server/common-duties.ts";
 import type { TakenOver } from "../../server/agent-store.ts";
 import type { Light } from "../../web/src/lib/api/shared/duty.ts";
+import { fableJobsReview, readJobStarts, type JobStarts } from "./job-models.ts";
 import { kernelStartReview, readKernelStarts } from "./kernel-starts.ts";
 import { light } from "./light.ts";
 import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
@@ -270,7 +275,9 @@ export const OWN_CHECKS: OwnChecks = {
  * and the corrections ledger, then runs the agent's own checks (`OWN_CHECKS`). Importing the file runs nothing (`isMain`), so another
  * helper or a test can call this.
  */
-export async function runAreaReview(options: { agent: string; db?: string; agentsDir?: string; ledger?: string; ideal?: string; server?: string; box?: string; now?: number; ownChecks?: OwnChecks }): Promise<AreaReview & { n: number; lights: Light[] }> {
+export async function runAreaReview(options: { agent: string; db?: string; agentsDir?: string; ledger?: string; ideal?: string; server?: string; box?: string; now?: number; ownChecks?: OwnChecks;
+  /** The agent's jobs of the last 24 h by its name in the model call store; a test passes its own. */
+  jobStarts?: (agentName: string, now: number) => Promise<JobStarts> }): Promise<AreaReview & { n: number; lights: Light[] }> {
   const now = options.now ?? Date.now();
   const dbPath = options.db ?? join(process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"), "chat.sqlite");
   const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -303,7 +310,9 @@ export async function runAreaReview(options: { agent: string; db?: string; agent
   const memoryRow = remote ? undefined : selfCheck(agentsDir, agent.slug, publicValuesOf(options.ideal ?? DEFAULT_IDEAL()));
   const ledgerPath = options.ledger ?? join(homedir(), ".prime/agent/browser-chat/corrections.json");
   const corrections = existsSync(ledgerPath) ? ((JSON.parse(readFileSync(ledgerPath, "utf8")) as { corrections?: Correction[] }).corrections ?? []) : [];
-  const review = reviewOf({ agent, corrections, posts, folder, now, aliases, ...(memoryRow ? { memoryRow } : {}) });
+  const folderReview = reviewOf({ agent, corrections, posts, folder, now, aliases, ...(memoryRow ? { memoryRow } : {}) });
+  const jobs = fableJobsReview(agent.id, await (options.jobStarts ?? readJobStarts)(agent.name, now));
+  const review = { ...folderReview, lights: [...folderReview.lights, ...jobs.lights], metrics: { ...folderReview.metrics, ...jobs.metrics }, flagged: [...folderReview.flagged, ...jobs.flagged] };
   const own = await (options.ownChecks ?? OWN_CHECKS)[agent.id]?.(agent.id);
   return own ? { ...review, lights: [...review.lights, ...own.lights ?? []], metrics: { ...review.metrics, ...own.metrics }, flagged: [...review.flagged, ...own.flagged] } : review;
 }

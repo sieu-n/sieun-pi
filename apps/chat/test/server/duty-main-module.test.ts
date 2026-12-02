@@ -42,7 +42,7 @@ test("area-review.ts run through a symlinked release writes OUTPUT_FILE", () => 
   db.close();
   const output = join(dir, "out.json");
   const run = spawnSync(process.execPath, [join(dir, "current", "area-review.ts"), "--agent", "ag_probe", "--db", join(dir, "chat.sqlite"), "--agents-dir", join(dir, "agents"), "--ledger", join(dir, "none.json")], {
-    encoding: "utf8", env: { ...process.env, OUTPUT_FILE: output },
+    encoding: "utf8", env: { ...process.env, OUTPUT_FILE: output, APPS_CHAT_USAGE_STORE: join(dir, "no-store.json") },
   });
   assert.equal(run.status, 0, run.stderr);
   assert.ok(existsSync(output), `no OUTPUT_FILE; stderr: ${run.stderr}`);
@@ -106,7 +106,7 @@ test("runAreaReview reads a Mac agent's folder through the server, and importing
   try {
     const { port } = server.address() as AddressInfo;
     // The metal folder for this slug does not exist, so a local read would see no memory; the review must ask the server instead.
-    const review = await runAreaReview({ agent: "ag_mac", db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "none.json"), server: `http://127.0.0.1:${port}`, box: "us-metal02" });
+    const review = await runAreaReview({ agent: "ag_mac", db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "none.json"), server: `http://127.0.0.1:${port}`, box: "us-metal02", jobStarts: async () => ({ jobs: [] }) });
     assert.equal(review.metrics.memory_changed_24h, 1);
     assert.equal(review.metrics.wiki_pages_touched_24h, 1);
     assert.equal(review.n, 2);
@@ -141,7 +141,7 @@ test("runAreaReview counts the corrections of the agent's threads by id, its nam
   ];
   writeFileSync(join(dir, "ledger.json"), JSON.stringify({ corrections: ledger }));
   mkdirSync(join(dir, "agents", "crawler-guy"), { recursive: true });
-  const review = await runAreaReview({ agent: "ag_crawler-guy", db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "ledger.json"), box: "", ideal: join(dir, "no-ideal.json"), ownChecks: {} });
+  const review = await runAreaReview({ agent: "ag_crawler-guy", db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "ledger.json"), box: "", ideal: join(dir, "no-ideal.json"), ownChecks: {}, jobStarts: async () => ({ jobs: [] }) });
   assert.equal(review.metrics.corrections_read, 6);
   assert.deepEqual(review.flagged.filter(flag => flag.kind === "correction_unsaved").map(flag => flag.sig), ["c1", "c2", "c3", "c4", "c6", "c9"]);
   assert.equal(agentCorrections(ledger, { name: "Crawler guy" }).length, 1, "with no threads and no takenOver only the name counts");

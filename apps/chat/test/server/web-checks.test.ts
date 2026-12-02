@@ -379,7 +379,7 @@ test("only an agent in the table gets the web numbers, and another agent's revie
   for (const id of ["ag_probe", "ag_owner"]) db.prepare("INSERT INTO agents_agents VALUES (?, ?)").run(id, JSON.stringify({ id, slug: id.slice(3), name: id.slice(3), room: `dm_${id.slice(3)}` }));
   db.prepare("INSERT INTO posts VALUES (?, ?, ?)").run("dm_probe", 1, JSON.stringify({ id: "p1", author: "owner", text: "hi", at: 1_000 }));
   db.close();
-  const read = (agent: string, ownChecks?: typeof OWN_CHECKS) => runAreaReview({ agent, db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "none.json"), now: 2_000, ...(ownChecks ? { ownChecks } : {}) });
+  const read = (agent: string, ownChecks?: typeof OWN_CHECKS) => runAreaReview({ agent, db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "none.json"), now: 2_000, jobStarts: async () => ({ jobs: [] }), ...(ownChecks ? { ownChecks } : {}) });
   const ran: string[] = [];
   const table: typeof OWN_CHECKS = { ag_owner: async agentId => {
     ran.push(agentId);
@@ -402,6 +402,6 @@ test("only an agent in the table gets the web numbers, and another agent's revie
   assert.deepEqual(owner.metrics, { ...plain.metrics, web_type_errors: 1 });
   assert.equal(owner.n, plain.n);
   assert.deepEqual(owner.lights, [...plain.lights, { label: RED_LABEL, value: "not measured", target: "at most 0", color: "amber" }]);
-  assert.equal(plain.lights.length, 1);
+  assert.equal(plain.lights.length, 2);
   assert.deepEqual(owner.flagged.map(flag => flag.kind), [...plain.flagged.map(flag => flag.kind), "web_type_errors", "source_error"]);
 });
