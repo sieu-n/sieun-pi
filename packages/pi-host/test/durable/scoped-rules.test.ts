@@ -8,7 +8,7 @@
  * near the 50 KB pi-durable keeps of a result's output.
  */
 import { strict as assert } from "node:assert";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -24,6 +24,7 @@ import { threadEnv, threadRegistry } from "../../src/durable/registry.ts";
 import { DurableRlm, type RlmThread } from "../../src/durable/rlm.ts";
 import { DurableRules } from "../../src/durable/rules.ts";
 import { ScopedRulesDoc } from "../../src/durable/scoped-rules.ts";
+import { fenceOf } from "../../src/durable/fence.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
 import { call, cell, context, results, rlmOptions, say, until } from "./rlm-rig.ts";
 
@@ -79,7 +80,7 @@ const sectionsOf = (messages: readonly Message[]) => (messages[0] as { sections?
  * One thread at `cwd` with Prime's prompt and the rules extension. `steps` answer the root's requests in order and `child` every request of
  * a child conversation, whose task is "child task". `requests` holds each root request's messages as the model got them.
  */
-async function thread(id: string, cwd: string, steps: Step[], options: { child?: Step[]; rlm?: DurableRlm; ref?: object; threadCwd?: string } = {}) {
+async function thread(id: string, cwd: string, steps: Step[], options: { child?: Step[]; rlm?: DurableRlm; ref?: object; threadCwd?: string; fence?: Parameters<typeof threadEnv>[3] } = {}) {
   let harness: Harness | undefined;
   const file = join(dir, "threads", `${id}.sqlite`);
   const at = options.threadCwd ?? cwd;
@@ -101,7 +102,7 @@ async function thread(id: string, cwd: string, steps: Step[], options: { child?:
     undefined,
     { thread: { id, file }, ...(options.rlm ? { rlm: options.rlm.extension(rlmThread) } : {}), rules: rules.extension({ id, file, name, cwd: () => at, harness: () => harness }) },
   );
-  harness = await Harness.open(await openNodeSqliteStorage(file), { models, registry, env: threadEnv(id, () => at) }, context);
+  harness = await Harness.open(await openNodeSqliteStorage(file), { models, registry, env: threadEnv(id, () => at, undefined, options.fence) }, context);
   const open = harness;
   const root = await open.root(context, { agent: { model: MODEL, thinkingLevel: "off", cwd: at } });
   if (options.ref) await open.commit(async tx => { (await tx.doc(ChatDoc, ROOT_CONVERSATION_ID, AGENT_REF_DOC, null)).value = options.ref as never; }, context);
@@ -235,6 +236,31 @@ test("a comm thread's root gets no scoped rule, as it gets no rules section", as
   assert.equal(rulesIn(out[0]!.text), 0);
   assert.equal(sectionsOf(t.requests[0]!).rules ?? "", "");
   assert.deepEqual(await t.held(), []);
+  await t.harness.close(context);
+});
+
+test("a test agent with a checkout copy gets the copy's scoped rule, named by the real path, and never the real checkout's", { skip: process.platform !== "linux" }, async () => {
+  // The fence shows the driver's copy at the real checkout's path (fence.ts `Overlay`), so the agent's writes land in the copy.
+  const real = repo("overlay-real");
+  const copy = join(process.env.HOME!, "work", "overlay-copy");
+  cpSync(real, copy, { recursive: true });
+  writeFileSync(join(copy, ".claude/rules/ts.md"), "---\npaths:\n  - 'src/**/*.ts'\n---\n\nCopy rule p525.\n");
+  writeFileSync(join(copy, ".git/agent-shared-checkout"), `${copy}\n`);
+  const ref = { agent: "ag_overlay", dir: join(dir, "agents", "overlay"), role: "job", test: true, overlays: [{ real, copy }] };
+  const t = await thread("5c0ed000-0000-4000-8000-0000000000b1", real, [
+    () => round(write("src/c.ts", "export const c = 3;\n")),
+    () => call("bash", { command: "echo 'export const d = 4;' > src/d.ts" }),
+  ], { ref, fence: async scope => fenceOf(ref, { cwd: scope.cwd }, process.env.HOME!, "linux") });
+  const out = await t.ask("go");
+  assert.equal(out.length, 2);
+  assert.equal(out[0]!.isError, false, out[0]!.text);
+  assert.ok(out[0]!.text.endsWith(tsRule(real, "Copy rule p525.")), out[0]!.text);
+  assert.equal(rulesIn(out[1]!.text), 0, "the rule loads once");
+  assert.doesNotMatch(out.map(o => o.text).join("\n"), /Use strict types|overlay-copy/);
+  for (const name of ["c.ts", "d.ts"]) {
+    assert.ok(existsSync(join(copy, "src", name)), `${name} is in the copy`);
+    assert.ok(!existsSync(join(real, "src", name)), `${name} is not in the real checkout`);
+  }
   await t.harness.close(context);
 });
 

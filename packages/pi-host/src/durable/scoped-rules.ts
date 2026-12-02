@@ -38,10 +38,11 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, ROOT_CONVERSATION_ID, type Harness, type HookApi, type ToolExecutionResult, type ToolHookCall } from "@earendil-works/pi-durable";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { render, SessionRules } from "../../../pi-claude-rules/src/core/rules.ts";
 import { cellStart, cellSteps } from "../../../sieun-rules/src/kernel-cwd.ts";
 import { threadAgent } from "./agent-profile.ts";
+import { inside, type Overlay, realOf } from "./fence.ts";
 import { contextSummary } from "./context-summary.ts";
 
 /** A rule file one context holds: the call whose result carries it, and the context's newest entry when it loaded. */
@@ -111,19 +112,36 @@ export interface CallRun {
   journalSince?: number;
 }
 
-/** The files a call wrote: those it names that changed since it started, and for an ipython cell those its session's journal names. */
-export function writtenPaths(call: ToolHookCall, ctx: Record<string, unknown>, run: CallRun, now = Date.now()): string[] {
+/**
+ * The files a call wrote: those it names that changed since it started, and for an ipython cell those its session's journal names. `at`
+ * gives the path where the file is on this box, the copy's for a test agent's overlaid checkout (`overlayPaths`).
+ */
+export function writtenPaths(call: ToolHookCall, ctx: Record<string, unknown>, run: CallRun, now = Date.now(), at: (path: string) => string = path => path): string[] {
   const host = hostRules();
-  const named = host.touched(call.name, call.arguments ?? {}, ctx);
+  const named = host.touched(call.name, call.arguments ?? {}, ctx).map(at);
   const out = new Set(named.filter(path => {
     const stat = statSync(path, { throwIfNoEntry: false });
     return stat?.isFile() === true && stat.ctimeMs >= run.since;
   }));
   if (call.name === "ipython") {
-    const roots = new Set([ctx.cwd as string, cellStart(ctx), ...named.map(path => dirname(path))].map(dir => host.rootOf(dir)).filter(root => root !== null));
+    const roots = new Set([typeof ctx.cwd === "string" ? at(ctx.cwd) : ctx.cwd as string, at(cellStart(ctx)), ...named.map(path => dirname(path))].map(dir => host.rootOf(dir)).filter(root => root !== null));
     for (const root of roots) for (const path of journalWrites(root, run.session, run.journalSince ?? run.since, now)) out.add(path);
   }
   return [...out];
+}
+
+/**
+ * For a test agent whose fence shows a driver's checkout copy at a real checkout's path (fence.ts `Overlay`): the path in the copy of a path
+ * the agent names, and back. Its writes land in the copy, so the real checkout's files never change and its rule files are not the agent's.
+ */
+export function overlayPaths(overlays: readonly Overlay[] | undefined): { at: (path: string) => string; back: (path: string) => string } {
+  const pairs = (overlays ?? []).map(o => ({ real: realOf(o.real), copy: realOf(o.copy) }));
+  const move = (path: string, from: "real" | "copy", to: "real" | "copy") => {
+    const target = realOf(path);
+    const pair = pairs.find(o => inside(target, o[from]));
+    return pair ? join(pair[to], relative(pair[from], target)) : path;
+  };
+  return pairs.length ? { at: path => move(path, "real", "copy"), back: path => move(path, "copy", "real") } : { at: path => path, back: path => path };
 }
 
 /**
@@ -134,10 +152,14 @@ export async function scopedRules(harness: Harness, call: ToolHookCall, result: 
   if (call.parent) return undefined;
   const input = call.arguments ?? {};
   if (!PATH_ARGUMENTS.some(key => typeof input[key] === "string")) return undefined;
-  if (api.conversationId === ROOT_CONVERSATION_ID && (await threadAgent(api, context))?.role === "comm") return undefined;
-  const written = writtenPaths(call, ctx, run);
+  const agent = await threadAgent(api, context);
+  if (api.conversationId === ROOT_CONVERSATION_ID && agent?.role === "comm") return undefined;
+  // A test agent with a checkout copy gets the copy's rule files, named by the real path its fence shows them at.
+  const paths = overlayPaths(agent?.test ? agent.overlays : undefined);
+  const written = writtenPaths(call, ctx, run, Date.now(), paths.at);
   if (!written.length) return undefined;
-  const matched = hostRules().rulesFor(written, ctx, new Set());
+  const view = typeof ctx.cwd === "string" ? { ...ctx, cwd: paths.at(ctx.cwd) } : ctx;
+  const matched = hostRules().rulesFor(written, view, new Set()).map(rule => ({ ...rule, file: paths.back(rule.file) }));
   if (!matched.length) return undefined;
   const summary = await contextSummary(harness, api.conversationId, context);
   if (!summary) return undefined;
