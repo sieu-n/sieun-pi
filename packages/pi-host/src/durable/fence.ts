@@ -324,7 +324,10 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
     const tmp = tcp && fence.agent ? fencedTmp(fence.agent) : undefined;
     if (tmp) mkdirSync(tmp, { recursive: true, mode: 0o700 });
     const vars = tcp ? [`PI_HOST_CHAT_URL=http://127.0.0.1:${tcp.chat}`, ...["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].map(name => `${name}=${proxy}`),
-      "NO_PROXY=", "no_proxy=", "NODE_USE_ENV_PROXY=1", ...tmp ? [`TMPDIR=${realOf(tmp)}/`] : []] : [];
+      // The chat proxy is a loopback port, which every client must reach straight: through the egress proxy it got "port <n> is closed"
+      // and every board, wiki and message call of a Mac test agent failed on release-65797a7 (p525 Mac walk, 12-02). The profile still
+      // refuses every other loopback port.
+      "NO_PROXY=127.0.0.1,localhost,::1", "no_proxy=127.0.0.1,localhost,::1", "NODE_USE_ENV_PROXY=1", ...tmp ? [`TMPDIR=${realOf(tmp)}/`] : []] : [];
     return ["/usr/bin/env", ...fence.unset.flatMap(name => ["-u", name]), ...vars, SANDBOX_EXEC, "-p", sandboxProfile(fence)];
   }
   throw new Error(`This agent's commands need a sandbox, and pi-host has none for ${platform}.`);
