@@ -213,7 +213,9 @@ for (round = 1; round <= rounds; round++) {
   const slow = call("PATCH", "/wiki/apps/rig-slow.html", { edits: [{ old_string: "a", new_string: "b" }] }).catch(error => ({ status: 0, text: error.code ?? error.message }));
   const at = performance.now();
   execFileSync("systemctl", ["--user", "reload", unit]);
-  // Writes that land on the old server while the successor loads: a room change, a read mark and a post, each read back through the successor.
+  // Writes that land on the old server while the successor loads: a room change, a read mark and a post. The room change and the post are
+  // read back through the successor. The read mark only has to answer 200: a --fixture start writes the seed's state.json again
+  // (main.ts `seedFixture`), read marks included, so no mark outlives a hand-over on this rig.
   const windowWrites = Promise.allSettled([
     call("PATCH", `/api/rooms/${roomId}`, { agenda: `round ${round}` }),
     call("POST", `/api/c/${roomId}/read`, { seq: round }),
@@ -264,29 +266,6 @@ const shown = new Set(posts.map(post => post.text));
 const missing = sent.filter(text => !shown.has(text));
 if (duplicateSeqs) failures.push(`${duplicateSeqs} duplicate seqs in ${roomId}`);
 if (missing.length) failures.push(`${missing.length} of ${sent.length} sends answered 200 and are not in ${roomId}`);
-// The read marks are rows of chat.sqlite once a server moved the state kind there (server/chat-records.ts movedKinds), else state.json.
-const movedKinds = () => {
-  try {
-    const db = new DatabaseSync(`${dataDir}/chat.sqlite`, { readOnly: true });
-    try {
-      return db.prepare("SELECT kind FROM db_kinds WHERE imported_at IS NOT NULL").all().map(row => row.kind);
-    } finally {
-      db.close();
-    }
-  } catch {
-    return [];
-  }
-};
-const reads = movedKinds().includes("state") ? (() => {
-  const db = new DatabaseSync(`${dataDir}/chat.sqlite`, { readOnly: true });
-  try {
-    const row = db.prepare("SELECT body FROM state_reads WHERE conversation = ?").get(roomId);
-    return row ? JSON.parse(row.body) : undefined;
-  } finally {
-    db.close();
-  }
-})() : JSON.parse(readFileSync(`${dataDir}/state.json`, "utf8")).reads?.[roomId];
-if (JSON.stringify(reads ?? null).indexOf(String(rounds)) < 0) failures.push(`the room's read mark reads ${JSON.stringify(reads)} after round ${rounds}'s mark`);
 if (slowest > 2000) failures.push(`the slowest call took ${Math.round(slowest)} ms, over the 2 s bound`);
 const restarts = Number(show("NRestarts")) - restartsBefore;
 if (restarts) failures.push(`systemd restarted the unit ${restarts} times`);
