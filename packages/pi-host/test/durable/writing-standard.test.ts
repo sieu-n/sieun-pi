@@ -17,6 +17,7 @@ import { withCacheShape } from "../../src/durable/cache-shape.ts";
 import { primePromptParts, WRITING_SKILL } from "../../src/durable/prime-prompt.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
+import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-writing-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -75,6 +76,7 @@ for (const role of ["comm", "work"] as const) {
       defaultThinkingLevel: "off",
       defaultCwd: f.cwd,
       prompt: { agentDir: f.agentDir, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir },
+      platformAgent: async () => PLATFORM,
     });
     const folder = join(dir, role, "agents", "vent");
     mkdirSync(folder, { recursive: true });
