@@ -1,0 +1,45 @@
+#!/usr/bin/python3
+# The systemd-run and systemctl of a test agent's fenced commands on Linux: test-fence.ts binds this file over /usr/bin/systemd-run and
+# /usr/bin/systemctl inside the fence, where the user bus is covered. It sends the line to the agent's unit broker (fence-units.ts) over
+# the socket in PI_HOST_UNITS and prints the answer, or runs the command itself when the broker answers with a command to run here.
+import http.client
+import json
+import os
+import socket
+import sys
+
+
+class UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("localhost", timeout=None)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(self.path)
+
+
+name = os.path.basename(sys.argv[0])
+route = "/ctl" if name == "systemctl" else "/run"
+path = os.environ.get("PI_HOST_UNITS")
+if not path:
+    sys.stderr.write(f"{name}: a test agent reaches systemd only through its unit broker, and PI_HOST_UNITS is not set.\n")
+    sys.exit(1)
+try:
+    cwd = os.getcwd()
+except OSError:
+    cwd = "/"
+body = json.dumps({"args": sys.argv[1:], "env": dict(os.environ), "cwd": cwd})
+try:
+    connection = UnixConnection(path)
+    connection.request("POST", route, body, {"Content-Type": "application/json"})
+    answer = json.loads(connection.getresponse().read())
+except OSError as error:
+    sys.stderr.write(f"{name}: the unit broker at {path} did not answer: {error}\n")
+    sys.exit(1)
+if "local" in answer:
+    os.chdir(answer.get("cwd") or cwd)
+    os.execvp(answer["local"][0], answer["local"])
+sys.stdout.write(answer.get("stdout", ""))
+sys.stderr.write(answer.get("stderr", ""))
+sys.exit(answer.get("code", 1))

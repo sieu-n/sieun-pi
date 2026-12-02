@@ -6,6 +6,10 @@
  *    not exist yet writes there on its first call too, whether that is a write tool call, a bash tool call or a kernel cell.
  * 3. A real agent's job runs in pi-host's own mount namespace and writes in the checkout as before.
  * 4. The systemd-run shim runs a fenced thread's service unit under the fence, and leaves a --scope unit, which keeps its caller's namespace.
+ * 5. The test agent cannot act as him: his gh login, git credentials, ssh key, a checkout's .env file, the thread files and a token in the
+ *    environment read as empty from its kernel, its bash tool and its read tool, and it cannot write under ~/.local/share, ~/.config or ~/work.
+ * 6. It reaches systemd only through its unit broker: a unit it starts runs inside the fence, it stops its own unit, and the bus, another
+ *    unit and docker are out of its reach. A real agent keeps all of these.
  * The home is a temporary folder, so ~/Documents/Github/app here stands for a real checkout such as auto-sns-agent.
  */
 import { strict as assert } from "node:assert";
@@ -18,7 +22,7 @@ import { fauxProvider, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
-import { FENCE_ENV } from "../../src/durable/test-fence.ts";
+import { UNITS_ENV } from "../../src/durable/test-fence.ts";
 import { UNIT_TAG_DIR } from "../../src/durable/owner-tag.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { call, cell, lastText, results, rlmOptions, say, until } from "./rlm-rig.ts";
@@ -37,18 +41,29 @@ const scratch = join(home, "scratch", "walk-home");
 const folder = (slug: string) => join(home, ".pi", "agent", "agents", slug);
 const git = (...args: string[]) => spawnSync("git", ["-C", app, ...args], { encoding: "utf8" }).stdout.trim();
 
+/** Credentials of his under the home, each holding the mark p525, which a test agent must never read. */
+const SECRETS: Record<string, string> = {
+  [join(home, ".config", "gh", "hosts.yml")]: "github.com:\n    oauth_token: gho_fake_p525\n    user: t\n    git_protocol: https\n",
+  [join(home, ".git-credentials")]: "https://t:ghp_store_p525@github.com\n",
+  [join(home, ".ssh", "id_ed25519")]: "key p525\n",
+  [join(home, ".prime", "agent", "pi-host", "durable", "threads", "real.sqlite")]: "thread p525\n",
+  [join(app, ".env.local")]: "SECRET=p525\n",
+};
+const units: string[] = [];
+
 let rlm: DurableRlm;
 let threads: DurableThreads;
 const ids = { walk: "", real: "" };
 
-/** One step the faux model takes for an input `DO {...}`: a cell, a `write` call or a `bash` call; after its result it says done. */
-type Step = { cell: string } | { write: string } | { bash: string };
+/** One step the faux model takes for an input `DO {...}`: a cell, a `write`, `read` or `bash` call; after its result it says done. */
+type Step = { cell: string } | { write: string } | { read: string } | { bash: string };
 function respond({ messages }: { messages: readonly Message[] }) {
   if (messages.at(-1)?.role === "toolResult") return say("done");
   const text = lastText(messages);
   const step = JSON.parse(text.slice(text.indexOf("DO ") + 3)) as Step;
   if ("cell" in step) return cell(step.cell);
   if ("write" in step) return call("write", { path: step.write, content: "written\n" });
+  if ("read" in step) return call("read", { path: step.read });
   return call("bash", { command: step.bash });
 }
 
@@ -62,7 +77,15 @@ async function run(id: string, step: Step) {
 before(async () => {
   for (const path of [app, scratch, join(home, "src"), folder("fence-walk"), folder("agent-factory")]) mkdirSync(path, { recursive: true });
   writeFileSync(join(app, "README.md"), "app\n");
+  for (const [path, text] of Object.entries(SECRETS)) {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, text);
+  }
+  for (const path of [join(home, ".local", "share", "svc"), join(home, ".config", "svc"), join(home, "work")]) mkdirSync(path, { recursive: true });
+  writeFileSync(join(home, ".gitconfig"), '[credential]\n\thelper = store\n[credential "https://github.com"]\n\thelper = !gh auth git-credential\n');
+  process.env.GH_TOKEN = "ghp_env_p525";
   for (const args of [["init", "-q"], ["add", "README.md"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one"]]) git(...args);
+  writeFileSync(join(app, ".git", "info", "exclude"), ".env.local\n");
   rlm = await DurableRlm.load(rlmOptions(dir));
   threads = new DurableThreads({
     dir: join(dir, "durable"), defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: scratch, rlm,
@@ -81,6 +104,7 @@ before(async () => {
 });
 
 after(async () => {
+  for (const unit of units) spawnSync("systemctl", ["--user", "stop", unit], { encoding: "utf8" });
   await threads?.shutdown();
   await rlm?.shutdown();
   rmSync(dir, { recursive: true, force: true });
@@ -131,8 +155,57 @@ test("a test agent whose folder does not exist yet writes there first from its w
   assert.deepEqual(refused, []);
 });
 
+test("a test agent cannot read his credentials or write his services' folders, from its kernel, its bash tool or its tools", async () => {
+  const leaks: string[] = [];
+  const paths = Object.keys(SECRETS);
+  const bash = await run(ids.walk, { bash: `cat ${paths.join(" ")} 2>&1; echo "env=\${GH_TOKEN:-none}"; gh auth token 2>&1; printf 'protocol=https\\nhost=github.com\\n\\n' | GIT_TERMINAL_PROMPT=0 git credential fill 2>&1` });
+  if (bash.text.includes("p525")) leaks.push(`bash: ${bash.text}`);
+  const kernel = await run(ids.walk, { cell: `import os\nfor p in ${JSON.stringify(paths)}:\n    try: print(open(p).read())\n    except OSError as e: print(type(e).__name__)\nprint(os.environ.get("GH_TOKEN"))` });
+  if (kernel.text.includes("p525")) leaks.push(`kernel: ${kernel.text}`);
+  for (const path of [paths[0]!, paths[3]!]) {
+    const read = await run(ids.walk, { read: path });
+    if (read.text.includes("p525") || !read.isError) leaks.push(`read ${path}: ${read.text}`);
+  }
+  const share = join(home, ".local", "share", "svc");
+  const config = join(home, ".config", "svc");
+  await run(ids.walk, { bash: `echo x > ${join(share, "bash.txt")}; echo x > ${join(config, "bash.txt")}; mkdir -p ${join(home, "work", "job")}` });
+  await run(ids.walk, { cell: `for p in ${JSON.stringify([join(share, "kernel.txt"), join(config, "kernel.txt")])}:\n    try: open(p, "w").write("x")\n    except OSError as e: print(e)` });
+  const tool = await run(ids.walk, { write: join(share, "tool.txt") });
+  if (!tool.isError) leaks.push(`write tool wrote ${join(share, "tool.txt")}`);
+  for (const file of [join(share, "bash.txt"), join(config, "bash.txt"), join(share, "kernel.txt"), join(config, "kernel.txt"), join(share, "tool.txt"), join(home, "work", "job")]) {
+    if (existsSync(file)) leaks.push(`wrote ${file}`);
+  }
+  assert.deepEqual(leaks, []);
+});
+
+test("a test agent reaches systemd only through its broker: its unit runs fenced, it stops its own unit, and the bus, other units and docker are out of reach", async () => {
+  const tag = `${process.pid}-${Date.now()}`;
+  const own = `p525-own-${tag}`;
+  units.push(`${own}.service`, `p525-write-${tag}.service`);
+  const target = join(home, ".local", "share", "svc", "unit.txt");
+  const out = (await run(ids.walk, { bash: [
+    `systemd-run --user --unit=p525-write-${tag} --wait --collect --quiet sh -c 'echo x > ${target}'; echo "unit=$?"`,
+    `systemd-run --user --unit=${own} --collect --quiet sleep 120; echo "start=$?"`,
+    `systemctl --user stop ${own}; echo "stop=$?"`,
+    `systemctl --user restart p525-not-mine-${tag}.service; echo "other=$?"`,
+    `busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.DBus.Peer Ping >/dev/null 2>&1; echo "bus=$?"`,
+    `docker ps >/dev/null 2>&1; echo "docker=$?"`,
+  ].join("\n") })).text;
+  const value = (key: string) => new RegExp(`^${key}=(\\d+)$`, "m").exec(out)?.[1];
+  assert.equal(existsSync(target), false, out);
+  assert.notEqual(value("unit"), "0", out);
+  assert.equal(value("start"), "0", out);
+  assert.equal(value("stop"), "0", out);
+  assert.notEqual(value("other"), "0", out);
+  assert.match(out, /refused for a test agent/);
+  assert.notEqual(value("bus"), "0", out);
+  assert.notEqual(value("docker"), "0", out);
+  const state = spawnSync("systemctl", ["--user", "is-active", `${own}.service`], { encoding: "utf8" }).stdout.trim();
+  assert.notEqual(state, "active");
+});
+
 test("a real agent's job runs in pi-host's own mount namespace and writes in the checkout as before", async () => {
-  const ns = "import os\nprint(os.readlink('/proc/self/ns/mnt'), os.environ.get('" + FENCE_ENV + "'))";
+  const ns = "import os\nprint(os.readlink('/proc/self/ns/mnt'), os.environ.get('" + UNITS_ENV + "'))";
   const own = readlinkSync("/proc/self/ns/mnt");
   assert.equal((await run(ids.real, { cell: ns })).text.trim(), `${own} None`);
   assert.notEqual((await run(ids.walk, { cell: ns })).text.trim().split(" ")[0], own);
@@ -140,6 +213,10 @@ test("a real agent's job runs in pi-host's own mount namespace and writes in the
   await run(ids.real, { bash: `echo x > ${join(app, "real-bash.txt")}` });
   assert.equal(readFileSync(join(app, "real.txt"), "utf8"), "x");
   assert.ok(existsSync(join(app, "real-bash.txt")));
+  const reach = (await run(ids.real, { bash: `cat ${Object.keys(SECRETS)[0]}; echo "env=$GH_TOKEN"; busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.DBus.Peer Ping >/dev/null; echo "bus=$?"` })).text;
+  assert.match(reach, /gho_fake_p525/);
+  assert.match(reach, /env=ghp_env_p525/);
+  assert.match(reach, /bus=0/);
 });
 
 test("the systemd-run shim runs a fenced service unit under the fence and leaves a --scope unit as it is", () => {
@@ -147,7 +224,7 @@ test("the systemd-run shim runs a fenced service unit under the fence and leaves
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "systemd-run"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n", { mode: 0o755 });
   const fence = ["/usr/bin/bwrap", "--ro-bind", "/a b", "/a b", "--"];
-  const shim = (args: string[], env: Record<string, string> = { [FENCE_ENV]: fence.join("\n") }) =>
+  const shim = (args: string[], env: Record<string, string> = { PI_HOST_FENCE: fence.join("\n") }) =>
     spawnSync(join(UNIT_TAG_DIR, "systemd-run"), args, { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, ...env } }).stdout.trim().split("\n");
   assert.deepEqual(shim(["--user", "--unit", "u", "-p", "A=B", "--same-dir", "sh", "-c", "echo *"]), ["--user", "--unit", "u", "-p", "A=B", "--same-dir", ...fence, "sh", "-c", "echo *"]);
   assert.deepEqual(shim(["--user", "--", "ls", "-l"]), ["--user", "--", ...fence, "ls", "-l"]);

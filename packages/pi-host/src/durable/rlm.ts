@@ -456,8 +456,8 @@ export class DurableRlm {
     const sep = process.platform === "win32" ? ";" : ":";
     const env = baseEnv();
     const agent = await threadAgent(slot.thread.harness(), context);
-    // A test agent's kernel, and every bash() child of it, runs with the real checkouts read-only (`test-fence.ts`).
-    const fence = testFence(agent);
+    // A test agent's kernel, and every bash() child of it, runs inside its fence (`test-fence.ts`).
+    const fence = await testFence(agent, { thread: slot.thread.id, conversation: slot.conversation, cwd: slot.thread.cwd, sessionDir: slot.artifactDir });
     Object.assign(env, {
       PYTHONPATH: [...[RUNTIME_SRC, ...skills.map(s => s.src)].map(stablePath), env.PYTHONPATH].filter(Boolean).join(sep),
       PYTHONUNBUFFERED: "1",

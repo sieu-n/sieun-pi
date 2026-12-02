@@ -68,11 +68,13 @@ export function threadRegistry(prompt?: PrimePromptOptions, chat?: { chat: Prime
  * thread's owner tag. On 11-20 the unit blind-replies-run4, which an agent factory thread started from its `bash` tool, named no owner,
  * because only the thread's kernel had the tag. A test agent's thread gets its read-only fence (`test-fence.ts`).
  */
-export const threadEnv = (threadId: string, defaultCwd: () => string, jobs?: (conversation: number) => Promise<readonly number[]>, fence?: () => Promise<Fence | undefined>) =>
+export const threadEnv = (threadId: string, defaultCwd: () => string, jobs?: (conversation: number) => Promise<readonly number[]>,
+  fence?: (scope: { cwd: string; conversationId?: number }) => Promise<Fence | undefined>) =>
   async (target: { cwd?: string; conversationId?: number }) => {
-    const fenced = await fence?.();
+    const cwd = target.cwd ?? defaultCwd();
+    const fenced = await fence?.({ cwd, ...(target.conversationId === undefined ? {} : { conversationId: target.conversationId }) });
     const options = {
-      cwd: target.cwd ?? defaultCwd(),
+      cwd,
       // With the conversation's job tag (`owner-tag.ts`), so a unit a job's `bash` tool starts stops with the job, as its kernel's do.
       shellEnv: {
         ...ownerTag(threadId, process.env.PATH ?? "", delimiter, undefined, target.conversationId === undefined ? [] : await jobs?.(target.conversationId) ?? []),

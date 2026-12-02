@@ -647,7 +647,7 @@ export class DurableThreads {
             jobs.catch(() => chains.delete(conversation));
           }
           return jobs ?? Promise.resolve([]);
-        }, async () => testFence(openHarness && await threadAgent(openHarness, context))),
+        }, async scope => testFence(openHarness && await threadAgent(openHarness, context), { thread: id, cwd: scope.cwd, ...(scope.conversationId === undefined ? {} : { conversation: scope.conversationId }) })),
         ...(this.options.settings === undefined ? {} : { settings: this.options.settings(id) }),
         onWake: next => {
           wake = next;
