@@ -56,6 +56,10 @@ function firstPrompt(branch: readonly SessionEntry[]): string {
   return "";
 }
 
+/** A message's role, time and tool call id, the same in the branch and in the context Prime builds from it. */
+const messageKey = (value: AgentMessage): string =>
+  `${value.role}@${value.timestamp}@${(value as { toolCallId?: unknown }).toolCallId ?? ""}`;
+
 /** The id a message placed now goes after: the newest message of the context, or its compaction when it has none yet. */
 export function anchorOf(branch: readonly SessionEntry[]): string | null {
   const compact = branch.findLastIndex(entry => entry.type === "compaction");
@@ -127,8 +131,23 @@ export function deliverCorrections(input: {
   const counted = live.filter(entry => !(entry.type === "custom_message" && entry.customType === "harness_digest" && !keptDigests.has(entry.id)) &&
     !(piHarness && !outcomesShown && entry.type === "custom_message" && entry.customType === "refinement_outcome") &&
     (entry.type === "compaction" || visible(entry)) && (entry.type !== "message" || sent(entry.message))).map(entry => entry.id);
+  // Prime writes a message to the session file in a queue that runs behind the agent loop, so a call can carry its newest tool results and
+  // reply before the branch has them. Counting from the end then put the block one or more messages too late, and the next call put it back:
+  // from 12-02 01:40Z to 12-03 03:30Z wiki dream 01a2343a rewrote its cache 94 times this way, 8.52M tokens (logs/prompt-breaks.jsonl). The
+  // count starts at the context's copy of the branch's newest message instead, found by its role, time and tool call id.
+  // A custom message gets a new time when Prime saves it, so the count starts at the newest saved user, assistant or tool result message
+  // and steps over the messages the branch holds after it.
+  const newest = live.findLast(entry => entry.type === "message" && counted.includes(entry.id));
+  const newestKey = newest?.type === "message" ? messageKey(newest.message) : null;
+  const saved = newestKey === null ? -1 : input.messages.findLastIndex(value => messageKey(value) === newestKey);
+  let end = input.messages.length;
+  if (saved >= 0) {
+    end = saved + 1;
+    for (let left = counted.length - 1 - counted.indexOf(newest!.id); end < input.messages.length && left > 0; end++) if (sent(input.messages[end]!)) left--;
+    while (end < input.messages.length && !sent(input.messages[end]!)) end++;
+  }
   const at = (after: string | null) => {
-    let index = input.messages.length;
+    let index = end;
     for (let left = counted.length - 1 - (after ? counted.indexOf(after) : -1); index > 0 && left > 0; index--) if (sent(input.messages[index - 1]!)) left--;
     return index;
   };
