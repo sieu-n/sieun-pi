@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { lateReading, measure } from "../scripts/duties/whole-system.ts";
-import { hostWatchLine, isLinuxReading, sample, type WatchLine, type WatchSource } from "../src/mac-usable-watch.ts";
+import { hostWatchLine, isLinuxReading, sample, UNREAD_AT_STOP, type WatchLine, type WatchSource } from "../src/mac-usable-watch.ts";
 
 const RUN = Date.parse("2026-12-03T05:43:28Z");
 const box = { kind: "linux", memSomeAvg10: 0, memFullAvg10: 0, cpuSomeAvg10: 0, swapoutsPerS: 0, runnablePerCore: 0.4, allowedCpus: 80 } as const;
@@ -94,4 +94,17 @@ test("the watch remembers the first missed minute and the next line that reaches
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+// Guards d7's run at 06:43Z on 12-03: a stop at 06:34:04Z wrote the Mac unread for the 06:33:30Z sample and again in its own 06:34:04Z sample,
+// the Mac read usable at 06:32:30Z and 06:34:30Z, and d7 counted 06:33Z unknown, 29 of 30 clean.
+test("a minute a stop wrote unread reads usable when the box read usable around it, past the stop's own unread sample", () => {
+  const watch = Array.from({ length: 30 }, (_, minute) => line(minute, "usable"));
+  const stopped = (at: number): WatchLine => ({ ...watch[0]!, at: new Date(at).toISOString(),
+    hosts: [{ ...watch[0]!.hosts![0]!, usable: null, error: UNREAD_AT_STOP }] });
+  watch[20] = stopped(minuteAt(20) + 30_000);
+  watch.splice(21, 0, stopped(minuteAt(21) + 4_000));
+  const out = run(watch);
+  assert.equal(out.metrics.unknown_min_30, 0);
+  assert.equal(out.metrics.clean_min_30, 30);
 });

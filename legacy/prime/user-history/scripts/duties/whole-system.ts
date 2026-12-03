@@ -84,12 +84,16 @@ const checked = (usable: HostUsable | null | undefined): { usable: HostUsable | 
  * wrote the Mac unread, Tailscale read it offline 20:22Z to 20:45Z and 20:47Z to 20:51Z, and d7 counted 20:46Z unknown, 29 of 30 clean.
  */
 export function usableAround(watch: readonly WatchLine[], box: string, from: number, to: number): boolean {
+  const viewOf = (line: WatchLine): HostView | undefined => hostViews(line).find(candidate => candidate.name === box);
   const reads = (line: WatchLine | undefined): boolean => {
-    const view = line && hostViews(line).find(candidate => candidate.name === box);
+    const view = line && viewOf(line);
     return !!view?.usable && !unusable(view.usable).length;
   };
-  return reads(watch.findLast(line => { const at = Date.parse(line.at); return at < from && at >= from - MINUTE; }))
-    && reads(watch.find(line => { const at = Date.parse(line.at); return at >= to && at < to + MINUTE; }));
+  // A line the same stop wrote unread is skipped: at 06:34:04Z on 12-03 a stop wrote the Mac unread for 06:33Z and again in its own sample
+  // for 06:34Z, the Mac read usable at 06:32:30Z and 06:34:30Z, and d7 counted 06:33Z unknown, 29 of 30 clean.
+  const judged = (line: WatchLine): boolean => viewOf(line)?.error !== UNREAD_AT_STOP;
+  return reads(watch.findLast(line => { const at = Date.parse(line.at); return at < from && at >= from - MINUTE && judged(line); }))
+    && reads(watch.find(line => { const at = Date.parse(line.at); return at >= to && at < to + MINUTE && judged(line); }));
 }
 
 /**
