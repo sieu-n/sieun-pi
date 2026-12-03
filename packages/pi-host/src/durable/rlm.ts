@@ -71,7 +71,7 @@ import { refineModule } from "./refine.ts";
 import { stablePath } from "./release-path.ts";
 import { ownerTag } from "./owner-tag.ts";
 import { fencedRelaySocket } from "./fence.ts";
-import { ownedInOwnScratch } from "./fence-owned.ts";
+import { ownedInOwnScratch, removeOwnScratch } from "./fence-owned.ts";
 import { fenceCommand, fenceEnv, testFence } from "./test-fence.ts";
 import { track } from "../loop-stall.ts";
 import { hostApi } from "../api.ts";
@@ -1151,9 +1151,14 @@ export class DurableRlm {
     try {
       const leftovers = await import("../../../../legacy/prime/user-history/src/job-leftovers.ts");
       // A test agent's ~/scratch paths name its own folder, never a real ~/scratch folder of the same name (`fence-owned.ts`).
-      if (agent?.test) await ownedInOwnScratch((await leftovers.sessionTree(artifactDirOf(threadFile, threadId, conversation))).ownedFiles, agent.dir);
+      const mine = agent?.test ? await ownedInOwnScratch((await leftovers.sessionTree(artifactDirOf(threadFile, threadId, conversation))).ownedFiles, agent.dir) : [];
       // Tracked, so a stall line names a job end that runs outside rlm.delete_subagent, such as an archive's (`endThread`).
-      const left = await track("job end", session, () => leftovers.endLeftovers(this.options.leftovers ?? leftovers.leftoverSource, artifactDirOf(threadFile, threadId, conversation), session));
+      let left = await track("job end", session, () => leftovers.endLeftovers(this.options.leftovers ?? leftovers.leftoverSource, artifactDirOf(threadFile, threadId, conversation), session));
+      // Then those paths and the job's own folder in the test agent's own folder, which the sweep leaves as it is outside its roots.
+      if (agent?.test) {
+        const gone = await removeOwnScratch(mine, agent.dir, [...new Set([`${threadId}-${conversation}`, session])]);
+        if (gone.length) left = { ...left, owned: [...left.owned, ...gone] };
+      }
       if (left.owned.length || left.units.length || left.kept?.length) this.log(`${session} ended: deleted ${left.owned.join(", ") || "nothing"}${left.units.length ? `, stopped ${left.units.join(", ")}` : ""}${left.kept?.length ? `, kept ${left.kept.join("; ")}` : ""}`);
       return left;
     } catch (error) {
