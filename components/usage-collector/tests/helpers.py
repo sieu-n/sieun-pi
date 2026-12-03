@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import http.server
 import json
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -36,6 +38,44 @@ class FakeSink:
 
     def rows(self) -> List[Dict[str, Any]]:
         return [json.loads(line) for body, _ in self.posts for line in body.splitlines()]
+
+
+class FakeChat:
+    """The chat server as a box's agent relay's chat proxy reaches it: POST /api/usage/agents on 127.0.0.1, named in the home's relay.json.
+    `names` is each thread's agent; `down` answers 503, as the proxy does with no live link."""
+
+    def __init__(self, home: Path, names: Dict[str, str]) -> None:
+        self.names = names
+        self.down = False
+        self.asked: List[List[str]] = []
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if fake.down or self.path != "/api/usage/agents":
+                    self.send_response(503 if fake.down else 404)
+                    self.end_headers()
+                    return
+                fake.asked.append(body["threads"])
+                answer = json.dumps({"agents": {t: fake.names[t] for t in body["threads"] if t in fake.names}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        relay = home / ".config/pi-host-relay/relay.json"
+        relay.parent.mkdir(parents=True, exist_ok=True)
+        relay.write_text(json.dumps({"chatProxyPort": self.server.server_address[1]}))
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
 
 
 def pi_host_db(home: Path, rows: List[tuple], threads: Dict[str, str]) -> Path:

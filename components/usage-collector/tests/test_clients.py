@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import FakeSink, assistant, pi_host_db, transcript
+from helpers import FakeChat, FakeSink, assistant, pi_host_db, transcript
 
 from usage_collector import core
 from usage_collector.clients import pi_host, prime
@@ -32,12 +32,15 @@ class ClientCase(unittest.TestCase):
 
 
 class PiHostTest(ClientCase):
+    """The home holds no chat server's data, as on the Mac: every agent name comes from the chat server through the relay's chat proxy."""
+
     def setUp(self) -> None:
         super().setUp()
-        chat = self.home / ".pi/agent/chat"
-        chat.mkdir(parents=True)
-        (chat / "agents.json").write_text(json.dumps({"v": 1, "agents": [
-            {"id": "ag_a", "name": "agent a", "workThread": "t-work", "comm": {"dm_a": "t-comm"}}], "aliases": {"t-job": "ag_a"}}))
+        self.chat = FakeChat(self.home, {"t-work": "agent a", "t-comm": "agent a", "t-job": "agent a"})
+
+    def tearDown(self) -> None:
+        self.chat.stop()
+        super().tearDown()
 
     def test_rows_keys_agents_and_cursor(self) -> None:
         pi_host_db(self.home, [("t-work", 1, T0, 0.001), ("t-comm", 1, T0 + 1, 0.002), ("t-job", 7, T0 + 2, 0), ("t-other", 2, T0 + 3, 0)],
@@ -89,25 +92,23 @@ class PiHostTest(ClientCase):
         self.assertEqual(sorted({row["source_key"] for row in self.sink.rows()}),
                          ["pi-host:h1:t-work:1", "pi-host:h1:t-work:2", "pi-host:h1:t-work:3"])
 
-    def test_chat_sqlite_agents(self) -> None:
-        chat = self.home / ".pi/agent/chat"
-        db = sqlite3.connect(str(chat / "chat.sqlite"))
-        db.executescript("CREATE TABLE db_kinds (kind TEXT PRIMARY KEY); INSERT INTO db_kinds VALUES ('agents');"
-                         "CREATE TABLE agents_agents (id TEXT PRIMARY KEY, ord INTEGER, room, work_thread, body TEXT);"
-                         "CREATE TABLE agents_aliases (thread TEXT PRIMARY KEY, ord INTEGER, agent, body TEXT);")
-        db.execute("INSERT INTO agents_agents VALUES ('ag_b', 0, 'dm_b', 't-b', ?)", (json.dumps({"id": "ag_b", "name": "agent b", "workThread": "t-b"}),))
-        db.execute("INSERT INTO agents_aliases VALUES ('t-bj', 0, 'ag_b', '\"ag_b\"')")
-        db.commit()
-        db.close()
-        self.assertEqual(pi_host.agent_by_thread(self.home), {"t-b": "agent b", "t-bj": "agent b"})
+    def test_a_box_with_no_chat_server_names_each_thread_that_has_an_agent(self) -> None:
+        self.assertFalse((self.home / ".pi/agent/chat").exists())
+        pi_host_db(self.home, [("t-work", 1, T0, 0), ("t-job", 2, T0 + 1, 0), ("t-other", 3, T0 + 2, 0)], {})
+        self.run_once(pi_host)
+        agents = {row["thread"]: row["agent"] for row in self.sink.rows()}
+        self.assertEqual(agents, {"t-work": "agent a", "t-job": "agent a", "t-other": ""})
+        self.assertEqual(self.chat.asked, [["t-job", "t-other", "t-work"]], "one ask per page, for the page's threads")
 
-    def test_a_failed_read_of_the_agent_rows_raises_and_never_reads_the_export(self) -> None:
-        db = sqlite3.connect(str(self.home / ".pi/agent/chat/chat.sqlite"))
-        db.executescript("CREATE TABLE db_kinds (kind TEXT PRIMARY KEY); INSERT INTO db_kinds VALUES ('agents');")
-        db.commit()
-        db.close()
-        with self.assertRaises(sqlite3.OperationalError):
-            pi_host.agent_by_thread(self.home)
+    def test_a_failed_read_of_the_agent_names_keeps_the_rows_for_the_next_pass(self) -> None:
+        pi_host_db(self.home, [("t-work", 1, T0, 0)], {})
+        self.chat.down = True
+        with self.assertRaises(OSError):
+            self.run_once(pi_host)
+        self.assertEqual(self.sink.rows(), [], "no row goes out with no agent")
+        self.chat.down = False
+        self.run_once(pi_host)
+        self.assertEqual([row["agent"] for row in self.sink.rows()], ["agent a"])
 
 
 class PrimeTest(ClientCase):

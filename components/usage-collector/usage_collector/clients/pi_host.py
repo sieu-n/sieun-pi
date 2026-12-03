@@ -1,15 +1,17 @@
 """pi-host threads: the `usage` table of ~/.prime/agent/pi-host/durable/index.sqlite, one row per model answer, read as apps/chat reads it
 (packages/pi-host/src/durable/index-db.ts readUsageRows): by rowid, on a read-only connection that never waits for pi-host's writes.
 
-The agent comes from the chat server's agent records on this box (apps/chat/server/agent-store.ts): an agent's work thread, its comm
-thread per room and every aliased root job thread name it. On a box with no chat server, such as the Mac, the agent stays empty.
+The agent comes from the chat server, which keeps every agent's threads on every box: an agent's work thread, its comm thread per room
+and every root job thread filed under it name it (apps/chat `POST /api/usage/agents`). Every box asks it the same way, through this box's
+agent relay's chat proxy, which forwards to the box the chat server runs on, so the Mac, which runs no chat server, names its rows too.
 """
 from __future__ import annotations
 
 import json
 import sqlite3
+import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Iterator
+from typing import Any, Dict, Iterator, List, Set
 
 from ..core import CHECKPOINT
 
@@ -23,43 +25,28 @@ def open_ro(path: Path) -> sqlite3.Connection:
     return db
 
 
-def agent_records(chat: Path) -> Dict[str, Any]:
-    """{agents, aliases} from chat.sqlite once the server keeps the agents kind there, else from agents.json.
-
-    A failed read of the rows raises, so the pass ends and the next one reads again: agents.json is then an export that stops a week
-    after the move, and a fall back to it would name threads from a stale file with no error."""
-    database = chat / "chat.sqlite"
-    if database.exists():
-        db = open_ro(database)
-        try:
-            kinds = {row[0] for row in db.execute("SELECT kind FROM db_kinds")}
-            if "agents" in kinds:
-                agents = [json.loads(row[0]) for row in db.execute("SELECT body FROM agents_agents ORDER BY ord")]
-                aliases = {row[0]: row[1] for row in db.execute("SELECT thread, agent FROM agents_aliases")}
-                return {"agents": agents, "aliases": aliases}
-        finally:
-            db.close()
+def chat_url(home: Path) -> str:
+    """The agent relay's chat proxy on this box, `chatProxyPort` in ~/.config/pi-host-relay/relay.json, 7792 when unset, the address a
+    Mac thread reaches the chat server by (scripts/install-pi-host-box.mjs `chatUrlFor`)."""
+    port = 7792
     try:
-        return json.loads((chat / "agents.json").read_text())
-    except (FileNotFoundError, ValueError):
-        return {"agents": [], "aliases": {}}
+        port = int(json.loads((home / ".config/pi-host-relay/relay.json").read_text()).get("chatProxyPort") or port)
+    except FileNotFoundError:
+        pass
+    return f"http://127.0.0.1:{port}"
 
 
-def agent_by_thread(home: Path) -> Dict[str, str]:
-    records = agent_records(home / ".pi/agent/chat")
-    names: Dict[str, str] = {}
-    by_id: Dict[str, str] = {}
-    for agent in records.get("agents") or []:
-        name = str(agent.get("name") or agent.get("slug") or agent.get("id") or "")
-        by_id[str(agent.get("id"))] = name
-        if agent.get("workThread"):
-            names[str(agent["workThread"])] = name
-        for thread in (agent.get("comm") or {}).values():
-            names.setdefault(str(thread), name)
-    for thread, agent_id in (records.get("aliases") or {}).items():
-        if agent_id in by_id:
-            names.setdefault(str(thread), by_id[agent_id])
-    return names
+def agent_names(home: Path, threads: List[str]) -> Dict[str, str]:
+    """The agent name of each thread that has one. A failed read raises, so the pass ends with its cursor kept and the next pass reads the
+    same rows again, rather than send them with no agent."""
+    request = urllib.request.Request(f"{chat_url(home)}/api/usage/agents", data=json.dumps({"threads": threads}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+    # 15 s is the chat proxy's own call limit for a thread's request (packages/pi-host/src/durable/chat-app.ts ChatApp).
+    with urllib.request.urlopen(request, timeout=15) as response:
+        agents = json.loads(response.read()).get("agents")
+    if not isinstance(agents, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in agents.items()):
+        raise ValueError(f"POST /api/usage/agents answered no {{thread: name}} map: {agents!r:.200}")
+    return agents
 
 
 def collect(ctx: Any) -> Iterator[Any]:
@@ -79,7 +66,8 @@ def collect(ctx: Any) -> Iterator[Any]:
                 after = cursor["after"]
         if top <= after:
             return
-        agents = agent_by_thread(ctx.home)
+        agents: Dict[str, str] = {}
+        asked: Set[str] = set()
         thread_names = {row[0]: row[1] for row in db.execute("SELECT id, name FROM threads")}
         while after < top:
             rows = db.execute(
@@ -91,6 +79,10 @@ def collect(ctx: Any) -> Iterator[Any]:
                 if last is not None:
                     ctx.state["cursor"] = {"after": last[0], "thread": last[1], "entry": last[2]}
                 break
+            new = sorted({row["thread"] for row in rows} - asked)
+            if new:
+                agents.update(agent_names(ctx.home, new))
+                asked.update(new)
             for row in rows:
                 provider, _, model = str(row["model"]).partition("/")
                 if not model:

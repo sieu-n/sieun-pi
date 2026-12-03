@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import assistant, pi_host_db, transcript
+from helpers import FakeChat, assistant, pi_host_db, transcript
 
 from usage_collector import cli
 from usage_collector.sink import DATABASE, TABLE, Sink
@@ -34,15 +34,14 @@ class RigTest(unittest.TestCase):
         self.config = root / "sink.json"
         self.config.write_text(json.dumps({"url": RIG, "table": self.table, "max_body_bytes": 2000}))
         self.home = root / "home"
-        chat = self.home / ".pi/agent/chat"
-        chat.mkdir(parents=True)
-        (chat / "agents.json").write_text(json.dumps({"v": 1, "agents": [{"id": "ag_a", "name": "agent a", "workThread": "t1"}], "aliases": {}}))
+        self.chat = FakeChat(self.home, {"t1": "agent a"})
         pi_host_db(self.home, [("t1", n, T0 + n, 0.001) for n in range(1, 21)], {"t1": "agent a"})
         prime = self.home / ".prime/agent"
         transcript(prime / "sessions/s1.jsonl", "s1", [assistant(f"e{n}", T0 + n, f"msg_{n}") for n in range(1, 16)], name="chat one")
         transcript(prime / "sessions/s2.jsonl", "s2", [assistant("e1", T0 + 1, "msg_1"), assistant("x1", T0 + 99, "msg_99")])
 
     def tearDown(self) -> None:
+        self.chat.stop()
         self.sink.query(f"DROP TABLE IF EXISTS {self.table}")
         self.dir.cleanup()
 
