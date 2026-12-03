@@ -12,7 +12,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { AREA_REVIEW_FILES } from "../../server/boards.ts";
-import { areaReviewDuty, liveAppDir } from "../../server/common-duties.ts";
+import { areaReviewDuty } from "../../server/common-duties.ts";
 import { absentAt, fenceCommand, fenceOf, secretsReady } from "../../../../packages/pi-host/src/durable/fence.ts";
 
 const linux = process.platform === "linux" && existsSync("/usr/bin/bwrap");
@@ -30,9 +30,11 @@ function imports(file: string, seen = new Set<string>()): Set<string> {
 const helperFile = (): string => areaReviewDuty("ag_x").helper.split(" ")[1]!;
 
 test("the kept list holds every module the Area review helper loads", () => {
-  const app = liveAppDir();
+  // The app folder this test sits in, so a release's checks read the helper and the list of the code they test; the live folder lacks a
+  // module the release adds (3713d1e0d's checks failed on pool-429s.ts).
+  const app = resolve(import.meta.dirname, "../..");
   const kept = new Set(AREA_REVIEW_FILES.map(file => realpathSync(join(app, file))));
-  for (const file of imports(realpathSync(helperFile()))) assert.ok(kept.has(file), `${file} is missing from AREA_REVIEW_FILES`);
+  for (const file of imports(realpathSync(join(app, "scripts/duties/area-review.ts")))) assert.ok(kept.has(file), `${file} is missing from AREA_REVIEW_FILES`);
 });
 
 test("a test agent away from sieun-pi loads its Area review helper in its fence", { skip: !linux && "bwrap runs on Linux only" }, async () => {
