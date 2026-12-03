@@ -743,6 +743,13 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       return { ...report, live };
     }),
     route("GET", "/api/usage/live", async (_r, _p, q) => usageLive(app.usage, { thread: str(q.get("thread")), host: str(q.get("host")), client: str(q.get("client")) })),
+    // Each thread's agent name, which sieun-pi components/usage-collector writes on every model call row; a box with no chat server, such as
+    // the Mac, asks through its agent relay's chat proxy.
+    route("POST", "/api/usage/agents", async (_r, _p, _q, body) => {
+      const { threads } = ((await body()) ?? {}) as { threads?: unknown };
+      if (!Array.isArray(threads) || !threads.every((thread): thread is string => typeof thread === "string")) throw new BadRequest("threads is a list of thread ids.");
+      return { agents: app.agents.agentNames(threads) };
+    }),
     ...accountRoutes(app, route),
     ...chatDbRoutes(() => app.moves, route),
     route("GET", "/api/hosts", async (_r, _p, q) => hostsReport(app.host, app.threads, app.config.box, app.config.socket, app.config.hostsFile, hostsQuery(q))),

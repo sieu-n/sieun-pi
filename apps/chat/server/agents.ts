@@ -304,6 +304,19 @@ export class Agents {
   }
 
   /**
+   * The name of the agent each thread belongs to, as its work thread, one of its comm threads or a root job thread filed under it, for the
+   * threads that have one. The usage collector on every box names each model call's agent with it (`POST /api/usage/agents`).
+   */
+  agentNames(threads: readonly string[]): Record<string, string> {
+    const names: Record<string, string> = {};
+    for (const thread of threads) {
+      const record = this.store.agentOf(thread) ?? this.store.agentByWorkThread(thread);
+      if (record) names[thread] = record.name || record.slug || record.id;
+    }
+    return names;
+  }
+
+  /**
    * Keeps who set the work thread's model after a change of its model or thinking level: the owner's own change records him on `model`, the
    * model the thread runs after it, and a new model from any other caller drops his record.
    */
