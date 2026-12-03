@@ -27,7 +27,7 @@ const keptPage = (page: Page, cache: string, key: string) =>
  * fixture's sidebar grows with each spec's channels.
  */
 const roomOnScreen = (page: Page, except: string) =>
-  page.evaluate((except) => [...document.querySelectorAll<HTMLElement>("a[data-sidebar-row][href^='#/c/']")].filter((link) => link.getAttribute("href") !== `#/c/${except}`).find((link) => {
+  page.evaluate((except) => [...document.querySelectorAll<HTMLElement>("a[data-sidebar-row]")].filter((link) => /^#\/c\/(ch|dm|so)_[^/?]+$/.test(link.getAttribute("href") ?? "") && link.getAttribute("href") !== `#/c/${except}`).find((link) => {
     let box: HTMLElement | null = link.parentElement;
     while (box && !(box.scrollHeight > box.clientHeight && getComputedStyle(box).overflowY !== "visible")) box = box.parentElement;
     const row = link.getBoundingClientRect();
