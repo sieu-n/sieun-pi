@@ -375,6 +375,14 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       app.agents.privateToolsSet(record, privateTools);
       return { agent: record.id, privateTools: record.privateTools === true };
     }),
+    // When the agent's threads load a path-scoped rule file (agent-store.ts `rulesAt`): "touch" at the first touch of its paths, "write" at the first write.
+    route("PUT", "/api/agents/:id/rules-at", async (_r, p, _q, body) => {
+      const record = folderAgent(p.id!);
+      const { rulesAt } = ((await body()) ?? {}) as { rulesAt?: unknown };
+      if (rulesAt !== "touch" && rulesAt !== "write") throw new BadRequest('rulesAt is "touch" to load a scoped rule file at the first touch of its paths, or "write" for the first write.');
+      app.agents.rulesAtSet(record, rulesAt);
+      return { agent: record.id, rulesAt: record.rulesAt ?? "write" };
+    }),
     // Files an existing thread under an agent as one of its threads (`Agents.alias`), such as an old thread its work was copied from.
     route("PUT", "/api/agents/:id/threads/:thread", async (_r, p) => {
       const record = folderAgent(p.id!);

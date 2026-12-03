@@ -31,15 +31,15 @@ export const AGENT_REF_DOC = "agent.ref";
  * `agent.ref`: the agent, its folder, and the thread's role (phase 4). The work thread names a comm thread once it has one, its DM's or
  * else its first room's, a root job filed under the agent is a job, and a comm thread names its room and the work thread it hands tasks to.
  * pi-host parses the same JSON and reads any other shape as no agent. `test` marks a walk's throwaway agent, whose refine pi-host keeps out of
- * shared skills and rules.
+ * shared skills and rules. `rulesAt: "touch"` makes pi-host load a path-scoped rule file at the first touch of its paths (`AgentRecord.rulesAt`).
  */
 export type AgentRef = (
   | { agent: AgentId; dir: string; role: "work"; comm?: string }
   | { agent: AgentId; dir: string; role: "job" }
   | { agent: AgentId; dir: string; role: "comm"; room: RoomId; work: string }
-) & { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[] };
+) & { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: "touch" };
 
-const REF_KEYS = ["agent", "dir", "role", "comm", "room", "work", "test", "corrections"] as const;
+const REF_KEYS = ["agent", "dir", "role", "comm", "room", "work", "test", "corrections", "rulesAt"] as const;
 
 /** Whether a doc value is this ref, field by field, so key order does not count; `overlays` by its pairs, kept paths and stand-in flag in order. */
 export const sameRef = (a: unknown, b: AgentRef): boolean => {
@@ -51,12 +51,14 @@ export const sameRef = (a: unknown, b: AgentRef): boolean => {
   return REF_KEYS.every(key => have[key] === want[key]) && pairs(have.overlays) === pairs(want.overlays) && hosts(have.refuseHosts) === hosts(want.refuseHosts);
 };
 
-/** The test flag, overlays and named corrections ledger a test agent's refs carry, and nothing for a real agent. */
-const testFields = (record: AgentRecord): { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[] } =>
-  record.test ? {
+/** The test flag, overlays and named corrections ledger a test agent's refs carry, and the `rulesAt` any agent's refs carry when it is set. */
+const testFields = (record: AgentRecord): { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: "touch" } => ({
+  ...record.test ? {
     test: true as const, ...record.overlays?.length ? { overlays: record.overlays } : {}, ...record.corrections ? { corrections: record.corrections } : {},
     ...record.refuseHosts?.length ? { refuseHosts: record.refuseHosts } : {},
-  } : {};
+  } : {},
+  ...record.rulesAt === "touch" ? { rulesAt: "touch" as const } : {},
+});
 
 export type HarnessKind = HarnessEntryView["kind"];
 /** Prime's `_KINDS`, in the order its `save` writes them. */

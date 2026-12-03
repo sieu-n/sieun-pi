@@ -342,6 +342,16 @@ export class Agents {
     this.store.saveAgents([record.workThread]);
   }
 
+  /**
+   * Makes the agent's threads load a path-scoped rule file at the first touch of its paths, or at the first write again with "write", which
+   * drops the field. The save changes the wanted refs, so the next sweep writes the new `agent.ref` into each of its threads.
+   */
+  rulesAtSet(record: AgentRecord, at: "touch" | "write"): void {
+    if (at === "touch") record.rulesAt = "touch";
+    else delete record.rulesAt;
+    this.store.saveAgents([record.workThread]);
+  }
+
   /** Keeps the agent's tool calls and tool output out of every search, or lets them back in with `on` false, which drops the field. */
   privateToolsSet(record: AgentRecord, on: boolean): void {
     if (on) record.privateTools = true;
@@ -432,7 +442,7 @@ export class Agents {
    * `test` makes the agent and its DM room a walk's test agent and room, which no owner list, live event or badge shows, before its first
    * `agent.ref` is written, so pi-host reads it as a test agent from the start.
    */
-  add(thread: DurableThread, agentsDir?: string, test = false, overlays?: readonly Overlay[], corrections?: string, refuseHosts?: readonly string[]): AgentRecord {
+  add(thread: DurableThread, agentsDir?: string, test = false, overlays?: readonly Overlay[], corrections?: string, refuseHosts?: readonly string[], rulesAt?: "touch"): AgentRecord {
     const known = this.ofWorkThread(thread.id);
     if (known) return known;
     const slug = freeSlug(thread.name || "agent", this.store.takenSlugs());
@@ -442,6 +452,7 @@ export class Agents {
       ...(test && overlays?.length ? { overlays: overlays.map(o => ({ real: o.real, copy: o.copy, ...o.keep?.length ? { keep: [...o.keep] } : {}, ...o.standIns ? { standIns: true as const } : {} })) } : {}),
       ...(test && corrections ? { corrections } : {}),
       ...(test && refuseHosts?.length ? { refuseHosts: [...refuseHosts] } : {}),
+      ...(test && rulesAt === "touch" ? { rulesAt } : {}),
     };
     this.store.agents.agents.push(record);
     this.store.agents.aliases[thread.id] = record.id;

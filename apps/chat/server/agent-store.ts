@@ -63,6 +63,11 @@ export interface AgentRecord {
    * carry the API keys it handles. Search reads `AgentStore.privateToolThreads`, and pi-history `private-tool-threads.json`.
    */
   privateTools?: true;
+  /**
+   * The agent's threads load a repo's path-scoped rule file at the first call that touches its paths, a read included, instead of the first
+   * write (pi-host scoped-rules.ts). `PUT /api/agents/:id/rules-at` sets it, or a test agent's create; absent is "write", the default.
+   */
+  rulesAt?: "touch";
 }
 
 /**

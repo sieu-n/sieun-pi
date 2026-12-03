@@ -1,7 +1,7 @@
 /**
- * A durable thread gets a path-scoped `.claude/rules` file at the first call of one of its conversations that touches a path the rule's
- * paths match, a read included (`scoped-rules.ts`, board steps p467 and p559). From 12-01 to 12-03 only a write loaded it, and in five
- * builder runs on 12-03 it came after the builder had written both files.
+ * A durable thread gets a path-scoped `.claude/rules` file the first time one of its conversations writes a file the rule's paths match, and
+ * an agent whose `agent.ref` says `rulesAt: "touch"` gets it at the first call that touches such a path, a read included (`scoped-rules.ts`,
+ * board steps p467 and p559). In five builder runs on 12-03 the rule came after the builder had written both files.
  *
  * The fixture repo holds one unscoped rule, one rule scoped to the .ts files under src and one scoped to the big folder that is 45 KB,
  * near the 50 KB pi-durable keeps of a result's output.
@@ -67,6 +67,8 @@ const rulesIn = (text: string) => text.split("(rule from .claude/rules").length 
 const write = (path: string, content: string) => fauxToolCall("write", { path, content });
 const edit = (path: string, oldText: string, newText: string) => fauxToolCall("edit", { path, edits: [{ oldText, newText }] });
 const round = (...calls: ReturnType<typeof fauxToolCall>[]) => fauxAssistantMessage(calls, { stopReason: "toolUse" });
+/** The `agent.ref` of a job of an agent whose rule files load at the first touch (`PUT /api/agents/:id/rules-at`), or with `at` another value. */
+const touchRef = (name: string, at: unknown = "touch") => ({ agent: `ag_${name}`, dir: join(dir, "agents", name), role: "job", rulesAt: at });
 
 let rules: DurableRules;
 before(async () => { rules = await DurableRules.load(); });
@@ -119,7 +121,36 @@ async function thread(id: string, cwd: string, steps: Step[], options: { child?:
   return { harness: open, root, requests, ask, entries, held };
 }
 
-test("a read outside the paths adds nothing, the first read under a rule's path adds the rule to that result once, and the request after it sends the same system message and the same earlier messages", async () => {
+test("by default a read, a shell read and a cell's read under a rule's path add nothing, and the first write carries the rule; a ref with rulesAt \"write\" reads the same", async () => {
+  await testPython();
+  const rlm = await DurableRlm.load(rlmOptions(dir));
+  const ids = ["5c0ed000-0000-4000-8000-0000000000ad", "5c0ed000-0000-4000-8000-0000000000ae"];
+  try {
+    for (const [at, id] of ids.entries()) {
+      const cwd = repo(`default-${at}`);
+      const t = await thread(id, cwd, [
+        () => call("read", { path: "src/a.ts" }),
+        () => call("bash", { command: "cat src/b.ts" }),
+        () => cell("print(open('src/a.ts').read())"),
+        () => round(edit("src/a.ts", "a = 1", "a = 2")),
+        () => call("read", { path: "src/b.ts" }),
+      ], { rlm, ...at ? { ref: touchRef("default-write", "write") } : {} });
+      const out = await t.ask("go");
+      assert.equal(out.length, 5);
+      assert.equal(out[0]!.text, "export const a = 1;\n", "a read adds nothing");
+      assert.equal(rulesIn(out[1]!.text) + rulesIn(out[2]!.text), 0, "nor does a shell read or a cell that opens the file to read it");
+      assert.ok(out[3]!.text.endsWith(tsRule(cwd)) && !out[3]!.isError, out[3]!.text);
+      assert.equal(rulesIn(out[4]!.text), 0);
+      assert.deepEqual(await t.held(), ["ts.md"]);
+      await t.harness.close(context);
+    }
+  } finally {
+    for (const id of ids) await rlm.closeThread(id, "idle");
+    await rlm.shutdown();
+  }
+});
+
+test("with rulesAt \"touch\" a read outside the paths adds nothing, the first read under a rule's path adds the rule to that result once, and the request after it sends the same system message and the same earlier messages", async () => {
   const cwd = repo("once");
   const t = await thread("5c0ed000-0000-4000-8000-0000000000a1", cwd, [
     () => call("read", { path: "docs/readme.md" }),
@@ -129,7 +160,7 @@ test("a read outside the paths adds nothing, the first read under a rule's path 
     () => round(edit("src/a.ts", "a = 1", "a = 2")),
     () => round(write(join(cwd, "src/c.ts"), "export const c = 3;\n")),
     () => call("bash", { command: "sed -i s/2/4/ src/b.ts" }),
-  ]);
+  ], { ref: touchRef("once") });
   const out = await t.ask("go");
   assert.equal(out.length, 7);
   assert.equal(out[0]!.text, "# Fixture\n", "a read no scoped rule matches adds nothing");
@@ -150,12 +181,12 @@ test("a read outside the paths adds nothing, the first read under a rule's path 
   await t.harness.close(context);
 });
 
-test("a shell command that reads a file under a rule's path loads the rule, and a second one adds nothing", async () => {
+test("with rulesAt \"touch\" a shell command that reads a file under a rule's path loads the rule, and a second one adds nothing", async () => {
   const cwd = repo("shell-read");
   const t = await thread("5c0ed000-0000-4000-8000-0000000000ab", cwd, [
     () => call("bash", { command: "cat src/a.ts" }),
     () => call("bash", { command: "wc -l src/b.ts" }),
-  ]);
+  ], { ref: touchRef("shell-read") });
   const out = await t.ask("go");
   assert.equal(out[0]!.text, `export const a = 1;\n${tsRule(cwd)}`);
   assert.equal(rulesIn(out[1]!.text), 0);
@@ -194,12 +225,12 @@ test("a rule of 45 KB reaches the model whole beside 21 KB of the command's own 
   await t.harness.close(context);
 });
 
-test("another conversation of the same thread gets the rule on its own first touch", async () => {
+test("with rulesAt \"touch\" another conversation of the same thread gets the rule on its own first touch", async () => {
   const cwd = repo("child");
   const t = await thread("5c0ed000-0000-4000-8000-0000000000a4", cwd, [
     () => round(edit("src/a.ts", "a = 1", "a = 2")),
     () => call("subagent", { task: "child task" }),
-  ], { child: [() => call("read", { path: "src/a.ts" }), () => round(edit("src/b.ts", "b = 2", "b = 3"))] });
+  ], { ref: touchRef("child"), child: [() => call("read", { path: "src/a.ts" }), () => round(edit("src/b.ts", "b = 2", "b = 3"))] });
   await t.ask("go");
   const childId = await until("the child's two calls", async () => {
     const conversations = await t.harness.commit(async tx => (await tx.scanConversations({}, 10)).items, context);
@@ -302,7 +333,7 @@ test("an edited rule file reaches the next context without a restart, and a runn
   await second.harness.close(context);
 });
 
-test("an ipython cell that opens a file under a rule's path loads the rule, one that writes through a name an earlier cell set loads it from the kernel's write journal, and a thread at home outside the repo gets the repo's unscoped rule at its first touch of the repo", async () => {
+test("with rulesAt \"touch\" an ipython cell that opens a file under a rule's path loads the rule; by default one that writes through a name an earlier cell set loads it from the kernel's write journal, and a thread at home outside the repo gets the repo's unscoped rule with it", async () => {
   await testPython();
   const rlm = await DurableRlm.load(rlmOptions(dir));
   const cwd = repo("kernel");
@@ -312,7 +343,7 @@ test("an ipython cell that opens a file under a rule's path loads the rule, one 
     const r = await thread(reader, cwd, [
       () => cell("print(open('src/a.ts').read())"),
       () => cell("print(open('src/b.ts').read())"),
-    ], { rlm });
+    ], { rlm, ref: touchRef("kernel") });
     const read = await r.ask("go");
     assert.equal(read.length, 2);
     assert.ok(read[0]!.text.includes("export const a = 1;") && read[0]!.text.includes(`[info] ${ruleText(cwd, "ts.md", "src/**/*.ts", "Use strict types.")}`), read[0]!.text);
@@ -328,12 +359,11 @@ test("an ipython cell that opens a file under a rule's path loads the rule, one 
     ], { rlm, threadCwd: dir });
     const out = await t.ask("go");
     assert.equal(out.length, 4);
-    assert.ok(out[0]!.text.includes(`[info] Contents of ${join(cwd, ".claude/rules/always.md")} (rule from .claude/rules). Follow it:\n\nAlways name the file you changed.`), "the repo's unscoped rule, which this thread's rules section lacks, at the cell's read of a repo file");
-    assert.equal(rulesIn(out[0]!.text), 1, "and no scoped rule, as docs/readme.md matches none");
-    assert.equal(rulesIn(out[1]!.text), 0, "a read of the rule file itself matches no glob");
+    assert.equal(rulesIn(out[0]!.text) + rulesIn(out[1]!.text), 0, "two cells that read repo files");
     assert.equal(readFileSync(join(cwd, "src/b.ts"), "utf8"), "export const b = 3;\n");
     assert.ok(out[2]!.text.includes(`[info] ${ruleText(cwd, "ts.md", "src/**/*.ts", "Use strict types.")}`), out[2]!.text);
-    assert.equal(rulesIn(out[2]!.text), 1);
+    assert.ok(out[2]!.text.includes(`[info] Contents of ${join(cwd, ".claude/rules/always.md")} (rule from .claude/rules). Follow it:\n\nAlways name the file you changed.`), "the repo's unscoped rule, which this thread's rules section lacks");
+    assert.equal(rulesIn(out[2]!.text), 2);
     assert.equal(rulesIn(out[3]!.text), 0, "a later write the cell spells adds nothing more");
     assert.deepEqual((await t.held()).sort(), ["always.md", "ts.md"]);
     await t.harness.close(context);

@@ -2049,12 +2049,13 @@ export class App {
    */
   async createAgent(input: {
     name?: string; brief?: string; model?: string; thinkingLevel?: string; cwd?: string; kind?: "chat" | "job"; parent?: string; test?: boolean; host?: string;
-    overlays?: unknown; corrections?: unknown; refuseHosts?: unknown;
+    overlays?: unknown; corrections?: unknown; refuseHosts?: unknown; rulesAt?: unknown;
   }, owner = false): Promise<AgentSummary> {
     const box = input.host ?? this.config.box;
     const overlays = this.overlaysOf(input, box);
     const corrections = this.correctionsOf(input, box);
     const refuseHosts = this.refuseHostsOf(input);
+    const rulesAt = this.rulesAtOf(input);
     let cwd: string;
     let agentsDir: string | undefined;
     // A root job filed under an agent on the same box works in that agent's home. A walk's test agent, made for no app, and every agent
@@ -2081,7 +2082,7 @@ export class App {
         if (input.parent) this.agents.alias(thread.id, input.parent);
         return;
       }
-      record = this.agents.add(thread, agentsDir, input.test === true, overlays, corrections, refuseHosts);
+      record = this.agents.add(thread, agentsDir, input.test === true, overlays, corrections, refuseHosts, rulesAt);
     });
     this.threads.put(created);
     // The answer does not wait for the new thread's first agent.ref: the outbox holds a send into the thread until it lands (outbox.ts
@@ -2149,6 +2150,17 @@ export class App {
     const hosts = parseRefuseHosts(input.refuseHosts);
     if (!hosts) throw new Error("A new agent's refuseHosts are a list of host names, each exact or a suffix written .example.com or *.example.com.");
     return hosts;
+  }
+
+  /**
+   * When a new test agent's threads load a path-scoped rule file (`AgentRecord.rulesAt`): "touch" at the first touch of its paths, "write",
+   * the default, at the first write. A real agent gets it by `PUT /api/agents/:id/rules-at` from its owner.
+   */
+  private rulesAtOf(input: { rulesAt?: unknown; test?: boolean; kind?: string; parent?: string }): "touch" | undefined {
+    if (input.rulesAt === undefined) return undefined;
+    if (input.test !== true || input.kind === "job" || input.parent) throw new Error("A new agent's rulesAt is for a test agent only, made with test: true; a real agent's owner sets it with PUT /api/agents/:id/rules-at.");
+    if (input.rulesAt !== "touch" && input.rulesAt !== "write") throw new Error('A new agent\'s rulesAt is "touch" or "write".');
+    return input.rulesAt === "touch" ? "touch" : undefined;
   }
 
   /**

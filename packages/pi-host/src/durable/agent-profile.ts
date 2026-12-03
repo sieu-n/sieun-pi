@@ -34,13 +34,15 @@ import { getHarnessStatePath, getLocalHarnessStateDir } from "./vendor/prime-har
  * throwaway agent (apps/chat `POST /api/agents {test: true}`), whose refine keeps every lesson in its own store (`refine.ts`). `overlays`, on a
  * test agent alone, names the checkout copies its fence shows at real checkout paths (`fence.ts` `Overlay`). `corrections`, on a test agent
  * alone, is the absolute path of the ledger its prompt, its board skill and its fence show in place of the owner's (`fence.ts` `NamedLedger`).
- * `refuseHosts`, on a test agent alone, are the hosts its egress proxy closes to it (`fence-net.ts` `parseRefuseHosts`).
+ * `refuseHosts`, on a test agent alone, are the hosts its egress proxy closes to it (`fence-net.ts` `parseRefuseHosts`). `rulesAt: "touch"`,
+ * on any agent, loads a path-scoped rule file at the first call that touches its paths, a read included, instead of the first write
+ * (`scoped-rules.ts`); apps/chat sets it with `PUT /api/agents/:id/rules-at` or at a test agent's create. Any other value reads as absent.
  */
 export type AgentRef = (
   | { agent: string; dir: string; role: "work"; comm?: string }
   | { agent: string; dir: string; role: "job" }
   | { agent: string; dir: string; role: "comm"; room: string; work: string }
-) & { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[] };
+) & { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: "touch" };
 export type AgentRole = AgentRef["role"];
 export const AGENT_REF_DOC = "agent.ref";
 
@@ -49,7 +51,7 @@ const isId = (value: unknown): value is string => typeof value === "string" && v
 /** The ref in a chat.doc value, or undefined for any other shape. */
 export function parseAgentRef(value: unknown): AgentRef | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { agent, dir, role, comm, room, work, test, overlays, corrections, refuseHosts } = value as Record<string, unknown>;
+  const { agent, dir, role, comm, room, work, test, overlays, corrections, refuseHosts, rulesAt } = value as Record<string, unknown>;
   if (!isId(agent) || typeof dir !== "string" || !isAbsolute(dir)) return undefined;
   // A real agent's ref with overlays reads as no ref, as does a test agent's with a pair that is not two absolute paths.
   const pairs = overlays === undefined ? undefined : test === true ? parseOverlays(overlays) : undefined;
@@ -59,7 +61,10 @@ export function parseAgentRef(value: unknown): AgentRef | undefined {
   // Likewise a ref with closed hosts that is not a test agent's or not a list of host names.
   const closed = refuseHosts === undefined ? undefined : test === true ? parseRefuseHosts(refuseHosts) : undefined;
   if (refuseHosts !== undefined && !closed) return undefined;
-  const flag = test === true ? { test, ...pairs ? { overlays: pairs } : {}, ...corrections ? { corrections } : {}, ...closed?.length ? { refuseHosts: closed } : {} } : {};
+  const flag = {
+    ...test === true ? { test, ...pairs ? { overlays: pairs } : {}, ...corrections ? { corrections } : {}, ...closed?.length ? { refuseHosts: closed } : {} } : {},
+    ...rulesAt === "touch" ? { rulesAt } : {},
+  };
   if (role === "job") return { agent, dir, role, ...flag };
   if (role === "work") {
     if (comm === undefined) return { agent, dir, role, ...flag };
