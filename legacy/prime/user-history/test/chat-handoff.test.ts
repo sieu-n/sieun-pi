@@ -8,11 +8,12 @@ import { request } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { descendants, serveArgs } from "../src/chat-handoff.ts";
-import { SLOW_READ_MS } from "../src/harness-slow.ts";
 
 const fixture = fileURLToPath(new URL("./handoff-fixture.ts", import.meta.url));
 
-const ask = (port: number, method = "GET"): Promise<{ who: string; pid: number; ms: number }> => new Promise((resolve, reject) => {
+/** One answer: who gave it, and for the successor whether its start had ended by then; `ms` only goes into a failure message. */
+type Answer = { who: string; pid: number; started?: boolean; ms: number };
+const ask = (port: number, method = "GET"): Promise<Answer> => new Promise((resolve, reject) => {
   const at = performance.now();
   const req = request({ host: "127.0.0.1", port, path: "/api/x", method, agent: false }, res => {
     let body = "";
@@ -36,9 +37,10 @@ test("a reload hands the port over: the running chat answers while the successor
   const { port } = await new Promise<{ port: number }>(resolve => old.once("message", value => resolve(value as { port: number })));
   const exited = new Promise<number | null>(resolve => old.once("exit", code => resolve(code)));
   old.send("go");
-  const reads: { who: string; pid: number; ms: number; starting: boolean }[] = [];
-  let write: { who: string } | undefined;
-  const until = Date.now() + 30_000;
+  const reads: (Answer & { starting: boolean })[] = [];
+  let write: Answer | undefined;
+  // A deadline well inside the test's 60 s, past the 12 s this took at load 517 on 80 cores, so a failure still prints the log.
+  const until = Date.now() + 50_000;
   while (Date.now() < until) {
     const starting = /only answers reads/.test(log) && !/took the port/.test(log);
     const read = { ...await ask(port), starting };
@@ -48,11 +50,13 @@ test("a reload hands the port over: the running chat answers while the successor
     if (read.who === "new" && reads.filter(entry => entry.who === "new").length >= 3) break;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
-  // The reads asked while the successor started: the running chat answered them, each within the owner's 1 s line, until the successor
-  // took the port at the end of its start.
+  // The reads asked while the successor started: the running chat answered them until the successor took the port at the end of its start.
   const during = reads.filter(entry => entry.starting);
+  const shown = (entries: Answer[]) => entries.map(entry => `${entry.who}${entry.started === false ? " (starting)" : ""} ${Math.round(entry.ms)} ms`).join(", ");
   assert.ok(during.filter(entry => entry.who === "old").length >= 5, `the running chat answered ${during.length} reads while the successor started\n${log}`);
-  assert.ok(Math.max(...during.map(entry => entry.ms)) < SLOW_READ_MS, `no read waited on the successor's busy start: ${during.map(entry => Math.round(entry.ms)).join(", ")}\n${log}`);
+  // No read waited on the successor's busy start: the successor answered reads only once its start had ended. The time a read took says
+  // nothing here, since with 30 copies of this test at load 236 a read the running chat answered before the hand-over began took 1963 ms.
+  assert.ok(reads.every(entry => entry.who === "old" || entry.started === true), `no read waited on the successor's busy start: ${shown(reads)}\n${log}`);
   assert.equal(write?.who, "new", "a write during the hand-over went to the successor, whose loops run");
   assert.equal(reads.at(-1)!.who, "new", log);
   assert.equal(await exited, 0, "the running chat exits once the successor took the port");

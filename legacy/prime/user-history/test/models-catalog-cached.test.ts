@@ -56,13 +56,23 @@ test("a thread's model picker answers from the last catalog while a busy worker 
 
   assert.ok((await hub.open(ID)).live, "the thread attached");
   assert.deepEqual((await hub.models(ID)).models.map(entry => entry.id), ["claude-opus-4-5"]);
+  // The fake daemon holds every catalog after the first until the test releases it, so a read that waited on the worker would never answer.
+  // The 30 s bound only ends such a read; a read that answers from the last catalog needs no time limit, and at load 590 one took over 500 ms.
   const waited = Symbol("waited");
-  const second = await Promise.race([hub.models(ID), new Promise(resolve => setTimeout(resolve, 500, waited))]);
+  const answered = async <T>(read: Promise<T>): Promise<T | typeof waited> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { return await Promise.race([read, new Promise<typeof waited>(resolve => { timer = setTimeout(resolve, 30_000, waited); })]); } finally { clearTimeout(timer); }
+  };
+  const second = await answered(hub.models(ID));
   assert.notEqual(second, waited, "the read waited on the worker's catalog");
   assert.deepEqual((second as { models: { id: string }[] }).models.map(entry => entry.id), ["claude-opus-4-5"]);
   assert.equal(catalogs, 2, "the read asked for a new catalog behind its answer");
+  // Wait on the hub's own read of the released catalog instead of a fixed sleep, which a loaded box outran.
+  const reading = (hub as unknown as { catalogRead: Promise<unknown> | null }).catalogRead;
+  assert.ok(reading, "the hub reads the next catalog behind its answer");
   held.shift()!();
-  await new Promise(resolve => setTimeout(resolve, 50));
-  const third = await Promise.race([hub.models(ID), new Promise(resolve => setTimeout(resolve, 500, waited))]);
+  await reading;
+  const third = await answered(hub.models(ID));
+  assert.notEqual(third, waited, "the read waited on the worker's catalog");
   assert.deepEqual((third as { models: { id: string }[] }).models.map(entry => entry.id), ["claude-opus-5-5"], "the next read carries the new catalog");
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,11 @@ function calledConnectionMethods(): string[] {
     for (const match of text.matchAll(/connection\.([a-zA-Z]+)\(/g)) names.add(match[1]!);
   }
   return [...names].sort();
+}
+
+/** Waits for a condition the host makes true. The 60 s bound only turns a hang into a failure that shows `state()`; it times no step. */
+async function until(done: () => boolean, state: () => string): Promise<void> {
+  for (const end = Date.now() + 60_000; !done(); await new Promise(r => setTimeout(r, 20))) if (Date.now() > end) assert.fail(state());
 }
 
 test("SIEUN_CHAT_BACKEND picks Prime unless it says pi-host, and refuses any other value", () => {
@@ -44,7 +49,7 @@ test("against a real pi-host: attach streams the snapshot in chunks, events arri
   mkdirSync(join(root, "ws"), { recursive: true });
   const socket = join(root, "host.sock");
   const host = spawn(process.execPath, ["--import", "tsx", "pi-host/src/main.ts", "--socket", socket, "--agent-dir", join(root, "agent"),
-    "--session-dir", join(root, "sessions"), "--cwd", join(root, "ws"), "--extension", "pi-host/test/fixtures/echo.ts", "--model", "echo/m"], {
+    "--session-dir", join(root, "sessions"), "--cwd", join(root, "ws"), "--no-default-extensions", "--extension", "pi-host/test/fixtures/echo.ts", "--model", "echo/m"], {
     cwd: piStack, env: { ...process.env, PI_OFFLINE: "1", PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" }, stdio: ["ignore", "ignore", "pipe"],
   });
   let log = "";
@@ -67,7 +72,8 @@ test("against a real pi-host: attach streams the snapshot in chunks, events arri
     for (let n = 0; n < 3; n++) {
       const sent = await control.request({ type: "prompt", activeSessionId: id, message: `warm ${n} ${"x".repeat(200)}` });
       assert.ok(sent.success);
-      await control.request({ type: "wait_for_idle", activeSessionId: id }, 20_000);
+      // No deadline of its own, as HostAgentConnection.waitForIdle; a turn took over 20 s at load 450 on 12-03, and the test's timeout catches a hang.
+      await control.request({ type: "wait_for_idle", activeSessionId: id }, 24 * 3600_000);
     }
 
     const connection = await HostAgentConnection.attach(await connect(), id, { deferSessionEvents: true, closeClientOnDispose: true });
@@ -77,19 +83,21 @@ test("against a real pi-host: attach streams the snapshot in chunks, events arri
     connection.subscribe(event => { events.push(event); });
     await connection.flushBufferedSessionEvents();
 
-    await connection.prompt("slow one");
-    await new Promise(r => setTimeout(r, 300));
+    // The echo turn waits for `gate`, so the session stays busy through the steer and the edit however slow the box is.
+    // A 1.5 s "slow" turn ended before a 3.1 s steer round trip at load 450 on 12-03, and the queue read [].
+    const gate = join(root, "gate");
+    await connection.prompt(`held one hold-file:${gate}`);
+    await until(() => events.some(event => event.type === "session_event" && event.event.type === "agent_start"), () => JSON.stringify(events));
     await connection.steer("first steer");
     const queue = await connection.getQueue();
     assert.deepEqual(queue.steering, ["first steer"]);
     assert.equal(await connection.mutateQueuedMessage("steering", 0, "first steer", { type: "replace", text: "edited steer" }), "applied");
     assert.deepEqual((await connection.getQueue()).steering, ["edited steer"]);
+    writeFileSync(gate, "");
     await connection.waitForIdle();
-    await new Promise(r => setTimeout(r, 300));
-    const texts = events.flatMap(event => event.type === "session_event" && event.event.type === "message_end"
+    const texts = () => events.flatMap(event => event.type === "session_event" && event.event.type === "message_end"
       ? [JSON.stringify((event.event.message as { content: unknown }).content)] : []);
-    assert.ok(texts.some(text => text.includes("echo: slow one")), texts.join("\n"));
-    assert.ok(texts.some(text => text.includes("edited steer")), texts.join("\n"));
+    await until(() => texts().some(text => text.includes("echo: held one")) && texts().some(text => text.includes("echo: edited steer")), () => texts().join("\n"));
     const ends = events.filter(event => event.type === "session_event" && event.event.type === "agent_end").length;
     assert.ok(ends >= 1);
 
@@ -105,8 +113,7 @@ test("against a real pi-host: attach streams the snapshot in chunks, events arri
     const watcher = await HostAgentConnection.attach(await connect(), id, {});
     watcher.subscribe(event => { closed.push(event); });
     await control.request({ type: "kill", activeSessionId: id });
-    for (let i = 0; i < 50 && !closed.some(event => event.type === "closed"); i++) await new Promise(r => setTimeout(r, 50));
-    assert.ok(closed.some(event => event.type === "closed"), JSON.stringify(closed));
+    await until(() => closed.some(event => event.type === "closed"), () => JSON.stringify(closed));
     await watcher.dispose();
   } finally {
     for (const client of clients) client.close();

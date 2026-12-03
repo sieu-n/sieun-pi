@@ -9,9 +9,10 @@ const START_MS = Number(process.env.FIXTURE_START_MS ?? 3000);
 /** One stall at the end of the successor's start, after the write the test sends during it opened its latency window. */
 const STALL_MS = Number(process.env.FIXTURE_STALL_MS ?? 0);
 const busy = (ms: number) => { const until = Date.now() + ms; while (Date.now() < until) { /* the start's own work */ } };
-const answer = (who: string) => (req: IncomingMessage, res: ServerResponse) => {
+/** `started` tells whether the successor's start had ended when it answered, so a test can tell a read the busy start held from a slow box. */
+const answer = (who: string, started?: () => boolean) => (req: IncomingMessage, res: ServerResponse) => {
   req.resume();
-  req.on("end", () => { res.end(JSON.stringify({ who, pid: process.pid, method: req.method })); });
+  req.on("end", () => { res.end(JSON.stringify({ who, pid: process.pid, method: req.method, started: started?.() })); });
 };
 
 const parent = handoffParent();
@@ -20,7 +21,8 @@ if (parent) {
   let ready!: () => void;
   const firstPass = new Promise<void>(resolve => { ready = resolve; });
   const shell = parent.shell(firstPass, line => process.stderr.write(line + "\n"), async () => true);
-  const serve = answer("new");
+  let started = false;
+  const serve = answer("new", () => started);
   let wrote!: () => void;
   const firstWrite = new Promise<void>(resolve => { wrote = resolve; });
   const taking = shell.take((req, res) => { timeRead(req, res, "/"); if (req.method !== "GET") wrote(); serve(req, res); }, () => {});
@@ -33,6 +35,7 @@ if (parent) {
   if (STALL_MS) { await firstWrite; await new Promise(resolve => setTimeout(resolve, 100)); await new Promise(resolve => setImmediate(resolve)); }
   busy(STALL_MS);
   await new Promise(resolve => setImmediate(resolve));
+  started = true;
   ready();
   await taking;
   process.stderr.write(`new ${process.pid} serves\nnew latency ${JSON.stringify(peekLatency() ?? null)}\n`);

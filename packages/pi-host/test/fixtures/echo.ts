@@ -1,8 +1,10 @@
 /**
  * A test extension: the `echo` provider answers each turn with `echo: <last user text>`. A text with "slow" waits 1.5 s first, so a test can
- * send into a busy session. A text with "boom" also throws from a timer 20 ms later, the extension timer fault of research probe P6.
+ * send into a busy session. A text with "hold-file:<path>" waits until that file exists, so a test holds the session busy for as long as it
+ * needs whatever the box's load. A text with "boom" also throws from a timer 20 ms later, the extension timer fault of research probe P6.
  */
 
+import { existsSync } from "node:fs";
 import { createFauxCore, fauxAssistantMessage, type AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 
@@ -17,6 +19,8 @@ const core = createFauxCore({ api: "echo-api", provider: "echo", tokensPerSecond
 const reply = async (context: unknown): Promise<AssistantMessage> => {
   const text = lastUserText(context as { messages: { role: string; content: unknown }[] });
   if (text.includes("slow")) await new Promise(resolve => setTimeout(resolve, 1500));
+  const hold = /hold-file:(\S+)/.exec(text)?.[1];
+  while (hold && !existsSync(hold)) await new Promise(resolve => setTimeout(resolve, 20));
   if (text.includes("boom")) setTimeout(() => { throw new Error("extension timer boom"); }, 20);
   return fauxAssistantMessage(`echo: ${text}`);
 };
