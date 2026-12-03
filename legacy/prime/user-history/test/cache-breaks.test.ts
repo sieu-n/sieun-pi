@@ -71,8 +71,9 @@ test("a store that does not answer leaves the break share unmeasured, never 0", 
 });
 
 test("d5 judges the break share and the daily read share, and the hourly read share is a reading with no target", async () => {
-  assert.deepEqual(duty.metrics.map(metric => metric.key), ["skills_or_tools_to_fix", "cache_break_share_24h", "cache_read_ratio_24h", "owner_fixes"]);
-  assert.deepEqual(duty.readings?.map(reading => reading.key), ["cache_read_ratio_1h"]);
+  // owner_fixes is a reading since 12-03: it counts sign-ins only the owner's own password passes, which c178 keeps off For you.
+  assert.deepEqual(duty.metrics.map(metric => metric.key), ["skills_or_tools_to_fix", "cache_break_share_24h", "cache_read_ratio_24h"]);
+  assert.deepEqual(duty.readings?.map(reading => reading.key), ["cache_read_ratio_1h", "owner_fixes"]);
   const low: Otel = { rows: async sql => sql.includes("stop_reason") ? [{ provider: "anthropic", stop_reason: "stop", value: MIN_CALLS }]
     : [{ kind: "input", value: 1_000 }, { kind: "cache_read", value: 50_000 }, { kind: "cache_write", value: 49_000 }].map(row => ({ box: "metal", provider: "anthropic", model: "m", ...row })) };
   const cache = await measureCache(low, { cache_read_ratio_24h: 94 }, end);

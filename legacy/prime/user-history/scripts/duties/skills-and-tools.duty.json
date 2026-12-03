@@ -1,7 +1,7 @@
 {
   "name": "Skills and tools",
   "ownerWords": "one more duty for Harness health, i want you to prune bloated skills, .. every day.\n\nSkills over 5000 words / SKILL.md files over 500 lines / 이런거좀 보지좀 마 의미없는거\n\n(10-10, c41) another of your duty in Skills and harness is to ensure no rogue plugin/bug is breaking the caching. the cache read ratio of hour/day should stay high.\n\nnext to harness health can you put skills are configured correctly \ni think in particular\n- computer use (Cua)\n- search tool\nis there more? idk",
-  "goal": "Every skill and tool agents use on this Mac works and is needed. Each tool is installed, signed in and answers a real call, computer use (Cua) and web search first. Each skill passes its smoke check, was read in 14 days and does no other skill's job. The prompt cache read share stays at 94% or more per day; the 10-10 cache bug gave 82 to 89% hours. Cache writes from breaks, calls inside their cache TTL that write more than the context they added, stay at 10% or less of all cache writes per day; from 11-25 to 12-01 they read 3.2 to 15.9%, and the hourly share is a reading, since one resumed 400k session moves it by 3 points. On 10-19 the precheck took 133 s on us-metal02, over its old 120 s limit, so the limit is 300 s. At 15:30Z Grafana held no prime_agent series, so both cache shares read 100 on no data; p719 fixes the feed and makes no data a miss.",
+  "goal": "Every skill and tool agents use on this Mac works and is needed. Each tool is installed, signed in and answers a real call, computer use (Cua) and web search first. Each skill passes its smoke check, was read in 14 days and does no other skill's job. The prompt cache read share stays at 94% or more per day; the 10-10 cache bug gave 82 to 89% hours. Cache writes from breaks, calls inside their cache TTL that write more than the context they added, stay at 10% or less of all cache writes per day; from 11-25 to 12-01 they read 3.2 to 15.9%, and the hourly share is a reading, since one resumed 400k session moves it by 3 points. On 10-19 the precheck took 133 s on us-metal02, over its old 120 s limit, so the limit is 300 s. At 15:30Z Grafana held no prime_agent series, so both cache shares read 100 on no data; p719 fixes the feed and makes no data a miss. owner_fixes is a reading, not a target: it counts sign-ins that wait on the owner's own password, which c178 keeps off For you, and from 11-23 to 12-03 krenerd77's Naver password held it at 1 for 22 runs that no agent could move.",
   "metrics": [
     {
       "key": "skills_or_tools_to_fix",
@@ -23,12 +23,6 @@
       "op": ">=",
       "target": 94,
       "unit": "%"
-    },
-    {
-      "key": "owner_fixes",
-      "label": "Fails that only the owner can fix",
-      "op": "<=",
-      "target": 0
     }
   ],
   "readings": [
@@ -36,6 +30,10 @@
       "key": "cache_read_ratio_1h",
       "label": "Prompt cache read share, last hour",
       "unit": "%"
+    },
+    {
+      "key": "owner_fixes",
+      "label": "Fails that only the owner can fix, a reading since he handles his own sign-ins (c178)"
     }
   ],
   "schedule": {
