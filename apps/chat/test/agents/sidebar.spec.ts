@@ -35,8 +35,14 @@ async function withStatuses(page: Page, statuses: Record<string, Agent["status"]
     server.onMessage((message) => {
       const event = JSON.parse(String(message)) as Json;
       if (event.type === "hello") {
-        (event.agents as Json[]).forEach(remember);
-        ws.send(JSON.stringify({ ...event, agents: (event.agents as Json[]).map(apply), jobs: (event.jobs as Json[]).map(calm) }));
+        // Since p558 a page that kept the agents gets none (`same`) or only those it does not hold in full (`delta.agents`, the rest as
+        // ids), and keeps its own rewritten copies of the others (shared/hello-parts.ts), so only full entries are rewritten here.
+        const delta = event.delta as { agents?: (string | Json)[] } | undefined;
+        const full = [...(event.agents as Json[] | undefined) ?? [], ...(delta?.agents ?? []).filter((entry): entry is Json => typeof entry !== "string")];
+        full.forEach(remember);
+        const agents = event.agents ? { agents: (event.agents as Json[]).map(apply) } : {};
+        const deltaAgents = delta?.agents ? { delta: { ...delta, agents: delta.agents.map((entry) => (typeof entry === "string" ? entry : apply(entry))) } } : {};
+        ws.send(JSON.stringify({ ...event, ...agents, ...deltaAgents, jobs: (event.jobs as Json[]).map(calm) }));
       } else if (event.type === "list_part") {
         ws.send(JSON.stringify({ ...event, jobs: (event.jobs as Json[]).map(calm) }));
       } else if (event.type === "job") {
