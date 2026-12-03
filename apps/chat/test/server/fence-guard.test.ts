@@ -1,6 +1,6 @@
 /**
  * A call from a test agent's fenced command, which pi-host's chat proxy names with `x-pi-fence-agent` (server/fence-guard.ts):
- * 1. reads as any local caller's, and of the writes makes only a wake on its own thread and its own wiki and workspace pages, so a board op,
+ * 1. reads only its own threads, agent and rooms, and of the writes makes only a wake on its own thread and its own wiki and workspace pages, so a board op,
  *    a duty set or run, a room post, a model change and a wake on another agent's thread are refused with 403;
  * 2. a header that names no test agent is refused, and a call without the header is untouched;
  * 3. a test agent's thread sets no check wake, whoever asks, since the server runs a check's command outside the fence.
@@ -35,9 +35,10 @@ test("a fenced call of a test agent changes only its own wakes and pages, and a 
   const time = { conversation: 1, on: { kind: "time", at: Date.now() + HOUR }, note: "look" };
   const check = { conversation: 1, on: { kind: "check", command: "true", every: 5, at: Date.now() + HOUR }, note: "check" };
 
-  // Its own wake and reads go through.
+  // Its own wake and reads go through, and another agent's duties stay closed (fence-lists.test.ts has the rest of its reads).
   assert.equal((await as(agent.id, "POST", `/api/threads/${own}/wakes`, { ...time, id: `${own}-1-own` })).status, 200);
-  assert.equal((await as(agent.id, "GET", `/api/agents/${FIXTURE_IDS.vent}/duties`)).status !== 403, true);
+  assert.notEqual((await as(agent.id, "GET", `/api/agents/${agent.id}/duties`)).status, 403);
+  assert.equal((await as(agent.id, "GET", `/api/agents/${FIXTURE_IDS.vent}/duties`)).status, 403);
 
   // Each write it has no business making is refused, and changes nothing.
   const refused: [string, string, unknown?][] = [

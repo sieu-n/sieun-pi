@@ -49,7 +49,7 @@ import { serveWiki } from "./wiki/routes.ts";
 import { WikiEngine } from "./wiki/engine.ts";
 import { WikiPageList } from "./wiki/pages.ts";
 import { searchReach, wikiHidden } from "./test-reach.ts";
-import { fencedAgent, fenceRefusal } from "./fence-guard.ts";
+import { fencedAgent, fenceRefusal, ownRows, type FenceScope } from "./fence-guard.ts";
 import { sharedIn } from "./wiki/shared.ts";
 import { WORKSPACE_ROUTE } from "./wiki/workspaces.ts";
 import { answering, compressibleFile, KeptJson, listedEntries, sendCompressed, sendFileCompressed, sendKeptJson, warmKeptJson } from "./compress.ts";
@@ -1255,12 +1255,12 @@ async function handle(app: App, table: Route[], req: IncomingMessage, res: Serve
   const path = url.pathname;
   // A call from a test agent's fenced command, which pi-host's chat proxy names (fence-guard.ts).
   const fenced = fencedAgent(req.headers);
+  const reach = (agent: string): FenceScope | undefined => {
+    const record = app.agents.record(agent);
+    const found = record && searchReach(app.agentStore, record.workThread);
+    return found && record ? { agent: record.id, rooms: [...found.channels, ...found.solos, ...found.dms], threads: [...found.threads, ...Object.values(record.comm ?? {})] } : undefined;
+  };
   if (fenced) {
-    const reach = (agent: string) => {
-      const record = app.agents.record(agent);
-      const found = record && searchReach(app.agentStore, record.workThread);
-      return found && record ? { rooms: [...found.channels, ...found.solos, ...found.dms], threads: [...found.threads, ...Object.values(record.comm ?? {})] } : undefined;
-    };
     const why = fenceRefusal({ agentOf: id => app.agents.record(id), reach }, fenced, req.method ?? "GET", path);
     if (why) return refuse(app, table, req, res, 403, `Refused: ${why}.`);
     // Its search reads as its own work thread, whatever `as` it names (search.ts `run`), as its search_messages tool does.
@@ -1301,7 +1301,10 @@ async function handle(app: App, table: Route[], req: IncomingMessage, res: Serve
           }
         };
         const ran = performance.now();
-        const value = await r.handler(req, params, url.searchParams, () => (parsed ??= timedBody()));
+        const answer = await r.handler(req, params, url.searchParams, () => (parsed ??= timedBody()));
+        // A test agent's fenced read of a list keeps its own rows (fence-guard.ts `ownRows`); the guard above let only its own reads through.
+        const scope = fenced ? reach(fenced) : undefined;
+        const value = scope ? ownRows(path, answer, scope) : answer;
         if (phase) phase.run = performance.now() - ran - (phase.body ?? 0);
         if (value instanceof KeptJson) return await sendKeptJson(res, { "content-type": "application/json; charset=utf-8" }, value);
         return json(res, 200, value ?? { ok: true });
