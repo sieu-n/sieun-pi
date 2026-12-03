@@ -14,20 +14,31 @@ import { holdLeaves } from "./leave.mjs";
 import { CHROME_ARGS, guardPage, refuseInNode } from "./platforms.mjs";
 import { startLoopbackTunnel } from "./loopback.mjs";
 
-// Chrome's profile lives in a folder named for this runner's pid, because Playwright makes it under os.tmpdir() and a
-// SIGKILLed runner cannot remove it. Each start removes the folders of runners that are gone.
+// Chrome's profile lives in a folder named for this runner's pid namespace and pid, because Playwright makes it under os.tmpdir()
+// and a SIGKILLed runner cannot remove it. Each start removes the folders of runners that are gone. A kernel in its own pid
+// namespace can share /tmp with kernels in others, where its runner's pid means nothing, so a start sweeps only folders of its
+// own namespace, and a folder named in the older aside-box-<pid>- form counts as the host's.
 const TMP = os.tmpdir();
+const PIDNS = (() => { try { return /\d+/.exec(fs.readlinkSync("/proc/self/ns/pid"))?.[0] ?? null; } catch { return null; } })();
 for (const name of fs.readdirSync(TMP)) {
-  const pid = Number(/^aside-box-(\d+)-/.exec(name)?.[1]);
-  if (!pid) continue;
-  try { process.kill(pid, 0); } catch (e) { if (e.code === "ESRCH") fs.rmSync(path.join(TMP, name), { recursive: true, force: true }); }
+  const [, ns = PIDNS, pid] = /^aside-box-(?:(\d+)-)?(\d+)-/.exec(name) ?? [];
+  if (!pid || ns !== PIDNS) continue;
+  try { process.kill(Number(pid), 0); } catch (e) { if (e.code === "ESRCH") fs.rmSync(path.join(TMP, name), { recursive: true, force: true }); }
 }
-const profileRoot = fs.mkdtempSync(path.join(TMP, `aside-box-${process.pid}-`));
+const profileRoot = fs.mkdtempSync(path.join(TMP, `aside-box-${PIDNS ? `${PIDNS}-` : ""}${process.pid}-`));
 // The REPL code's relative paths, as in page.screenshot({ path: "shot.png" }) or fs.writeFileSync("x.cpuprofile"), resolve
 // against this folder. The runner used to keep the skill's own folder as its cwd, and by 11-18 jobs had left 27 screenshots,
 // CPU profiles and websocket dumps there, untracked in the sieun-pi checkout.
-const OUT = path.join(os.homedir(), "work", "aside-box");
-fs.mkdirSync(OUT, { recursive: true });
+// Where ~/work is read-only or absent, the folder is ~/scratch/aside-box, else aside-box in the temp folder.
+const OUT = [path.join(os.homedir(), "work"), path.join(os.homedir(), "scratch"), TMP].map((dir) => path.join(dir, "aside-box")).find((dir) => {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.accessSync(dir, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+});
 process.chdir(OUT);
 process.env.TMPDIR = profileRoot;
 const cleanup = () => fs.rmSync(profileRoot, { recursive: true, force: true });

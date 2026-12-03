@@ -767,7 +767,8 @@ class BoxBrowserTests(Base):
         kids = subprocess.run(["ps", "-o", "pid=,args=", "--ppid", str(runner)], capture_output=True, text=True).stdout
         self.assertIn("Xvfb", kids)
         self.assertIn("chrome", kids)
-        profile = [n for n in os.listdir(tempfile.gettempdir()) if n.startswith(f"aside-box-{runner}-")]
+        pidns = os.readlink("/proc/self/ns/pid").strip("pid:[]")
+        profile = [n for n in os.listdir(tempfile.gettempdir()) if n.startswith(f"aside-box-{pidns}-{runner}-")]
         self.assertEqual(len(profile), 1)
         ab._box.proc.kill()
         ab._box.proc.wait()

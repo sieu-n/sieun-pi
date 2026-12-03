@@ -30,7 +30,7 @@ The same split holds on the Mac, and the box is us-metal02 (`ASIDE_BROWSER_BOX_H
 1. `open_tab(url)` for a page with no login starts this kernel's box runner on us-metal02 over `ssh -T`, which runs `box.mjs` from `~/.prime/agent/skills/aside-browser/box` there.
 2. That runner opens `ssh -D` back to the Mac (`ASIDE_BROWSER_LOOPBACK_HOST`, default `mac`) and sends Chrome's requests through it, so `http://localhost:5180`, `http://[::1]:5180` and `http://cc.localhost:5180` load the Mac's own servers with the Mac's uncommitted edits.
 3. The page renders on us-metal02, so it takes no memory in the owner's Aside, and `screenshot()` still writes its PNG on the Mac.
-4. A relative path in box code, as in `page.screenshot({path: 'shot.png'})`, lands in `~/work/aside-box/` on us-metal02, so give an absolute path in your workspace for a file you keep.
+4. A relative path in box code, as in `page.screenshot({path: 'shot.png'})`, lands in `~/work/aside-box/` on us-metal02, or in `~/scratch/aside-box/` where `~/work` is read-only, so give an absolute path in your workspace for a file you keep.
 
 On the Mac, with `ASIDE_BROWSER_BOX=0` every page opens in Aside, and nothing else may open a window there. The same setting on a Linux box makes box calls raise instead.
 
