@@ -356,6 +356,9 @@ describe("agents on another box", () => {
   });
 
   test("search finds a word that only a thread on the Mac holds, and keeps finding it with a note while the Mac is away", async () => {
+    // This test checks what the index holds, not how fast Meilisearch answers. A search it does not answer in 1 s comes from memory without
+    // the indexed entries, total 0 and partial: a Meilisearch slowed to 1.5 s fails this case so, as 2 of 14 runs at load ~500 did on 12-03.
+    s.app.searchEngine.meiliWaitMs = 60_000;
     await s.relay.host.submit(agent.thread, { text: "zebracorn lives only on the mac", requestId: "search-mac-1" });
     // The Mac's rows reach the one index with its next read, which `settled` makes now.
     await s.app.searchEngine.settled();
