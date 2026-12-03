@@ -244,6 +244,26 @@ def save_from_usage(account_id, checked_at, body):
         save_reset_status(account_id, {"checked_at": checked_at, "status": status})
 
 
+def drop_hold(account):
+    """A spent reset clears the windows Anthropic held the account for, so its stored 429 hold (`pi-pool limited`)
+    goes, as `pi-pool unlimited` drops it. Before this, 10 of the 33 resets spent on us-metal02 from 11-19 to 12-03
+    left the hold in place, and no tree took those accounts for 798 hours in all; claude16 and claude-virev11 sat
+    limited to their weekly reset at week 51% and 53% with at_limit false (p545). A real limit comes back on the
+    next 429. A pool flock busy past STATE_LOCK_TIMEOUT leaves the hold and says so in the log."""
+    try:
+        with limited.pool_lock():
+            state = registry.load_state()
+            limit = (state["providers"]["anthropic"].get("limits") or {}).pop(account.id, None)
+            if limit is None:
+                return
+            base.save_json(base.STATE, state)
+    except TimeoutError:
+        base.log("limit_drop_busy", provider="anthropic", account=account.label, reason="reset")
+        return
+    base.log("limit_dropped", provider="anthropic", account=account.label, reason="reset")
+    vending.book_opened("anthropic", [account.id])
+
+
 def reset_rows(accounts):
     """What `ls --json` shows per Claude account: the last grant read and any claim with an unknown outcome."""
     cache, claims = base.load_json(RESETS, {}) or {}, base.load_json(RESET_CLAIMS, {}) or {}
@@ -363,6 +383,7 @@ def cmd_reset(rest):
                 base.save_json(RESET_CLAIMS, claims)
                 base.log("reset_resolved", account=a.label, grant=claim["grant_id"], spent=spent)
                 if spent:
+                    drop_hold(a)
                     return done(0, "reset", "The earlier claim did spend the reset; usage limits were reset.", grant_id=claim["grant_id"])
                 claim = None
             elif grant_arg and grant_arg != claim["grant_id"]:
@@ -401,6 +422,8 @@ def cmd_reset(rest):
         if result is None or (retry and result not in ("reset", "already_used")):
             return done(3, "unknown", "The outcome is unknown; a reset may have been spent. Run the same reset again within "
                         "10 minutes to retry the same claim; after that the grant count settles it.", grant_id=claim["grant_id"])
+        if result == "reset":
+            drop_hold(a)
         return done(0 if result == "reset" else 1, result, RESET_MESSAGES[result], grant_id=claim["grant_id"])
     except ResetError as e:
         return done(1, "error", f"Not sent: {e}.")

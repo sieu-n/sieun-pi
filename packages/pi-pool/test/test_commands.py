@@ -66,10 +66,12 @@ class ResetClaims(unittest.TestCase):
         self.left, self.posts, self.answers = 1, [], []
         patches = [unittest.mock.patch.object(module, name, os.path.join(self.tmp, file)) for module, name, file in
                    ((limit_resets, "RESETS", "resets.json"), (limit_resets, "RESET_CLAIMS", "claims.json"),
-                    (limit_resets, "RESET_LOCK", "reset.lock"), (base, "LOCK", "lock"))]
+                    (limit_resets, "RESET_LOCK", "reset.lock"), (base, "LOCK", "lock"), (base, "STATE", "state.json"))]
+        self.opened = []
         patches += [unittest.mock.patch.object(base, "log", lambda *a, **k: None),
                     unittest.mock.patch.object(registry, "load_index", lambda provider: [self.account]),
-                    unittest.mock.patch.object(base, "config", lambda: {}),
+                    unittest.mock.patch.object(base, "config", lambda: CFG),
+                    unittest.mock.patch.object(vending, "book_opened", lambda provider, ids: self.opened.append((provider, ids))),
                     unittest.mock.patch.object(vending, "credential_for", lambda a, cfg: ("tok", "store")),
                     unittest.mock.patch.object(limit_resets, "anthropic_call", self.call)]
         for p in patches:
@@ -151,6 +153,22 @@ class ResetClaims(unittest.TestCase):
         self.assertAlmostEqual(entry["checked_at"], time.time(), delta=5)
         self.assertEqual((entry["error_at"], entry["status"]), (entry["checked_at"], {"eligible": True, "grants": []}))
         self.assertTrue(entry["error"])
+
+    def test_a_spent_reset_drops_the_accounts_stored_429_hold(self):
+        """p545, 12-02: a reset spent on claude16 left its 429 hold to the weekly reset, 3 days on."""
+        until = time.time() + 3 * 86400
+        state = registry.load_state()
+        state["providers"]["anthropic"]["limits"] = {"acc-1": {"until": until, "at": 1, "session": "s"},
+                                                     "acc-2": {"until": until, "at": 1, "session": "s"}}
+        base.save_json(base.STATE, state)
+        self.answers = [(200, {"result": "not_limited"})]
+        self.reset()
+        self.assertIn("acc-1", registry.load_state()["providers"]["anthropic"]["limits"])
+        self.answers = [(200, {"result": "reset"})]
+        code, out = self.reset()
+        self.assertEqual((code, out["result"]), (0, "reset"))
+        self.assertEqual(sorted(registry.load_state()["providers"]["anthropic"]["limits"]), ["acc-2"])
+        self.assertEqual(self.opened, [("anthropic", ["acc-1"])])
 
     def test_a_blocked_grant_sends_nothing(self):
         self.left = 0
