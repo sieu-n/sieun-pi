@@ -17,6 +17,8 @@ import { digestQueryTerms, formatDigest, memoryQuery, mergedHarnessState, neares
 
 interface StoreJob {
   agentDir: string;
+  /** The global store; default `<agentDir>/harness`, else a test agent's own (`agent-profile.ts` `globalHarnessOf`). */
+  globalDir?: string;
   /** The local store: the thread's, a conversation's or the agent's (`conversationHarnessDir`). */
   localDir?: string;
   flags: DigestFlags;
@@ -45,7 +47,7 @@ type Answer = { kind: "delivery"; delivery: DigestDelivery | undefined } | { kin
 type Reply = { id: number; answer: Answer } | { id: number; error: string };
 
 function run(job: Job): Answer {
-  const state = mergedHarnessState(job.agentDir, job.localDir, !job.agent);
+  const state = mergedHarnessState(job.agentDir, job.localDir, !job.agent, job.globalDir);
   // An agent's memory entries live in memory.sqlite in its harness folder (pi-harness `memory-store.ts`).
   const memoryDir = job.agent ? job.localDir : undefined;
   switch (job.kind) {

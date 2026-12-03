@@ -44,7 +44,7 @@ fenceKeep([...["python/src", "relay", "skills"].map(path => join(dirname(RUNTIME
  * The fence of a test agent's threads for one scope, with its unit broker and its own network on Linux; undefined for any other thread.
  * `chatUrl` is the chat server the scope's kernel or command calls, whose port the fence forwards to the chat proxy.
  */
-export async function testFence(agent: Pick<AgentRef, "agent" | "dir" | "test" | "overlays" | "corrections" | "refuseHosts"> | undefined, scope: FenceScope & { chatUrl?: string } = {}, home = homedir(), platform = process.platform): Promise<Fence | undefined> {
+export async function testFence(agent: Pick<AgentRef, "agent" | "dir" | "test" | "overlays" | "corrections" | "refuseHosts" | "harnessGlobal"> | undefined, scope: FenceScope & { chatUrl?: string } = {}, home = homedir(), platform = process.platform): Promise<Fence | undefined> {
   if (!agent?.test) return undefined;
   await secretsReady(home);
   const fence = setupFence(agent, scope, home, platform);

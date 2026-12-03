@@ -37,9 +37,9 @@ export type AgentRef = (
   | { agent: AgentId; dir: string; role: "work"; comm?: string }
   | { agent: AgentId; dir: string; role: "job" }
   | { agent: AgentId; dir: string; role: "comm"; room: RoomId; work: string }
-) & { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: "touch" };
+) & { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: "touch"; harnessGlobal?: string };
 
-const REF_KEYS = ["agent", "dir", "role", "comm", "room", "work", "test", "corrections", "rulesAt"] as const;
+const REF_KEYS = ["agent", "dir", "role", "comm", "room", "work", "test", "corrections", "rulesAt", "harnessGlobal"] as const;
 
 /** Whether a doc value is this ref, field by field, so key order does not count; `overlays` by its pairs, kept paths and stand-in flag in order. */
 export const sameRef = (a: unknown, b: AgentRef): boolean => {
@@ -51,11 +51,14 @@ export const sameRef = (a: unknown, b: AgentRef): boolean => {
   return REF_KEYS.every(key => have[key] === want[key]) && pairs(have.overlays) === pairs(want.overlays) && hosts(have.refuseHosts) === hosts(want.refuseHosts);
 };
 
-/** The test flag, overlays and named corrections ledger a test agent's refs carry, and the `rulesAt` any agent's refs carry when it is set. */
-const testFields = (record: AgentRecord): { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: "touch" } => ({
+/**
+ * The test flag, overlays, named corrections ledger and global harness store a test agent's refs carry, and the `rulesAt` any agent's refs
+ * carry when it is set.
+ */
+const testFields = (record: AgentRecord): { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: "touch"; harnessGlobal?: string } => ({
   ...record.test ? {
     test: true as const, ...record.overlays?.length ? { overlays: record.overlays } : {}, ...record.corrections ? { corrections: record.corrections } : {},
-    ...record.refuseHosts?.length ? { refuseHosts: record.refuseHosts } : {},
+    ...record.refuseHosts?.length ? { refuseHosts: record.refuseHosts } : {}, ...record.harnessGlobal ? { harnessGlobal: record.harnessGlobal } : {},
   } : {},
   ...record.rulesAt === "touch" ? { rulesAt: "touch" as const } : {},
 });

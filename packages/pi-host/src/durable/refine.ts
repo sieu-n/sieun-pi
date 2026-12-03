@@ -194,10 +194,12 @@ export function refineModule(options: RefineModuleOptions): HostModule {
     // A local store's memory entries live in memory.sqlite, whose revision `filesIdentity` adds to the file's identity.
     return cached(`${scope}:${file}`, file, () => readState(dir, scope), filesIdentity([dir]));
   };
-  const logOf = (): RefineResult[] => {
-    const file = resolve(join(globalDir, REFINEMENT_LOG));
-    return cached(`log:${file}`, file, () => readRefinementLog<RefineResult>(globalDir));
+  const logOf = (dir = globalDir): RefineResult[] => {
+    const file = resolve(join(dir, REFINEMENT_LOG));
+    return cached(`log:${file}`, file, () => readRefinementLog<RefineResult>(dir));
   };
+  /** The global store a call reads: a test agent's own when its driver named one (`HostCall.globalDir`), else the global store. */
+  const globalOf = (call: HostCall): string => call.globalDir ?? globalDir;
 
   const read = async (call: HostCall) => call.harness.snapshot(RefineDoc, call.conversation as ConversationId, context);
   const write = (call: HostCall, change: (doc: { pending: Pending | null; records: JsonObject[]; reviewed?: Reviewed }) => void) =>
@@ -218,8 +220,8 @@ export function refineModule(options: RefineModuleOptions): HostModule {
     const scope: Scope = ask.global && !call.test ? "global" : "local";
     const dir = scope === "global" ? globalDir : call.harnessDir;
     return exclusive(dir, async () => {
-      const records = mergeHistory(logOf(), ((await read(call))?.records ?? []) as unknown as RefineResult[]);
-      const global = stateOf(globalDir, "global");
+      const records = mergeHistory(logOf(globalOf(call)), ((await read(call))?.records ?? []) as unknown as RefineResult[]);
+      const global = stateOf(globalOf(call), "global");
       const local = stateOf(call.harnessDir, "local");
       const messages = await contextMessages(call);
       const text = await track("refine context", call.session, async () => conversationText(messages as never).slice(-PLANNER_CONVERSATION));
@@ -228,7 +230,7 @@ export function refineModule(options: RefineModuleOptions): HostModule {
       const about = (ask.about ?? ask.instructions ?? "").trim();
       // An agent's memory can hold tens of thousands of entries, so the planner sees the ones nearest the conversation, as the review does.
       const nearest = await harnessNearest({
-        agentDir: options.agentDir, localDir: call.harnessDir, flags: NO_DIGEST_FLAGS, ...(call.agent ? { agent: call.agent } : {}),
+        agentDir: options.agentDir, localDir: call.harnessDir, ...(call.globalDir ? { globalDir: call.globalDir } : {}), flags: NO_DIGEST_FLAGS, ...(call.agent ? { agent: call.agent } : {}),
         ...(scope === "local" && call.agent ? { local: { recent: [...recent, ask.instructions ?? ""], limit: REVIEW_LOCAL_ENTRIES } } : {}),
         global: { by: about ? [about] : recent, limit: PLAN_GLOBAL_ENTRIES },
       }, call.log);
@@ -275,13 +277,13 @@ export function refineModule(options: RefineModuleOptions): HostModule {
   /** Prime's review gate: asks the conversation's model whether the turns since the last review hold something to keep; records the review first. */
   const review = async (call: HostCall, due: { reason: AutoReason; turns: number; tail: number }, signal: AbortSignal) => {
     await write(call, d => { d.reviewed = { at: Date.now(), after: due.tail }; });
-    const records = mergeHistory(logOf(), ((await read(call))?.records ?? []) as unknown as RefineResult[]);
-    const state = mergeStates(stateOf(globalDir, "global"), stateOf(call.harnessDir, "local"));
+    const records = mergeHistory(logOf(globalOf(call)), ((await read(call))?.records ?? []) as unknown as RefineResult[]);
+    const state = mergeStates(stateOf(globalOf(call), "global"), stateOf(call.harnessDir, "local"));
     const messages = await contextMessages(call);
     const text = await track("auto-refine context", call.session, async () => conversationText(messages as never).slice(-REVIEW_CONVERSATION));
     // An agent's review sees its 40 local entries nearest the conversation, as Prime's VFn shows 40 per kind; the store keeps every entry.
     const localShown = call.agent
-      ? (await harnessNearest({ agentDir: options.agentDir, localDir: call.harnessDir, agent: call.agent, flags: NO_DIGEST_FLAGS, local: { recent: messages.slice(-4).map(textOfMessage), limit: REVIEW_LOCAL_ENTRIES } }, call.log)).local
+      ? (await harnessNearest({ agentDir: options.agentDir, localDir: call.harnessDir, ...(call.globalDir ? { globalDir: call.globalDir } : {}), agent: call.agent, flags: NO_DIGEST_FLAGS, local: { recent: messages.slice(-4).map(textOfMessage), limit: REVIEW_LOCAL_ENTRIES } }, call.log)).local
       : undefined;
     // A review shows no global entry, only each kind's count. It answers whether the turns hold a fact the conversation's own store
     // lacks, and a yes writes that store. Of 1,335 reviews of 11-24 to 11-30, 3 named a global entry, 2 entries in all, and neither was

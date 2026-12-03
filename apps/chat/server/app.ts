@@ -49,7 +49,7 @@ import { DbOutboxLog, JsonOutboxLog, OUTBOX } from "./outbox-db.ts";
 import { boxCwd, projectCwd, projectList, usualProject } from "./projects.ts";
 import { agentPost, react, ReactionError, reactionInput, reactionList, reactionsOf, reactionText } from "./reactions.ts";
 import { memberRefusal, searchReach, sendRefusal } from "./test-reach.ts";
-import { ledgerRefusal, OWN_TMP } from "../../../packages/pi-host/src/durable/fence.ts";
+import { harnessGlobalRefusal, isHarnessGlobal, ledgerRefusal, OWN_TMP } from "../../../packages/pi-host/src/durable/fence.ts";
 import { parseRefuseHosts } from "../../../packages/pi-host/src/durable/fence-net.ts";
 import { CHECKOUT_ROOTS, copyRefusal, keptPath, type Overlay, parseOverlays } from "../../../packages/pi-host/src/durable/fence.ts";
 import { doneInput, markDone, threadRootOf } from "./thread-done.ts";
@@ -2049,13 +2049,14 @@ export class App {
    */
   async createAgent(input: {
     name?: string; brief?: string; model?: string; thinkingLevel?: string; cwd?: string; kind?: "chat" | "job"; parent?: string; test?: boolean; host?: string;
-    overlays?: unknown; corrections?: unknown; refuseHosts?: unknown; rulesAt?: unknown;
+    overlays?: unknown; corrections?: unknown; refuseHosts?: unknown; rulesAt?: unknown; harnessGlobal?: unknown;
   }, owner = false): Promise<AgentSummary> {
     const box = input.host ?? this.config.box;
     const overlays = this.overlaysOf(input, box);
     const corrections = this.correctionsOf(input, box);
     const refuseHosts = this.refuseHostsOf(input);
     const rulesAt = this.rulesAtOf(input);
+    const harnessGlobal = this.harnessGlobalOf(input, box);
     let cwd: string;
     let agentsDir: string | undefined;
     // A root job filed under an agent on the same box works in that agent's home. A walk's test agent, made for no app, and every agent
@@ -2082,7 +2083,7 @@ export class App {
         if (input.parent) this.agents.alias(thread.id, input.parent);
         return;
       }
-      record = this.agents.add(thread, agentsDir, input.test === true, overlays, corrections, refuseHosts, rulesAt);
+      record = this.agents.add(thread, agentsDir, input.test === true, overlays, corrections, refuseHosts, rulesAt, harnessGlobal);
     });
     this.threads.put(created);
     // The answer does not wait for the new thread's first agent.ref: the outbox holds a send into the thread until it lands (outbox.ts
@@ -2150,6 +2151,21 @@ export class App {
     const hosts = parseRefuseHosts(input.refuseHosts);
     if (!hosts) throw new Error("A new agent's refuseHosts are a list of host names, each exact or a suffix written .example.com or *.example.com.");
     return hosts;
+  }
+
+  /**
+   * The global harness store a blind run's driver names for a new test agent, read in place of the owner's global store by its prompt's
+   * digest, its refines and its kernel's `rlm.harness` (pi-host fence.ts `harnessGlobalRefusal`): "empty", or an absolute path under ~/work or ~/scratch
+   * to a harness_state.json, which is checked here when it is on this server's box.
+   */
+  private harnessGlobalOf(input: { harnessGlobal?: unknown; test?: boolean; kind?: string; parent?: string }, box: string): string | undefined {
+    if (input.harnessGlobal === undefined) return undefined;
+    if (input.test !== true || input.kind === "job" || input.parent) throw new Error("A new agent's harness-global is for a test agent only, made with test: true.");
+    // A file on another box is checked by its shape alone, as this server cannot read that box's files.
+    const why = box === this.config.box ? harnessGlobalRefusal(input.harnessGlobal)
+      : isHarnessGlobal(input.harnessGlobal) ? undefined : `A new agent's harness-global is "empty" or the absolute path of a harness_state.json.`;
+    if (why) throw new Error(why);
+    return input.harnessGlobal as string;
   }
 
   /**

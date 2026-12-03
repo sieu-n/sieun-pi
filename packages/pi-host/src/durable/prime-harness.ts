@@ -82,8 +82,7 @@ const identityOf = (dirs: readonly string[]): string => dirs.map(dir => {
  * store keeps its memory entries in `memory.sqlite` (pi-harness `memory-store.ts`); `withMemory` adds them, as a thread's own small store
  * needs, while an agent's store, which can hold tens of thousands, leaves them to `formatDigest`'s ranked search.
  */
-export function mergedHarnessState(agentDir: string, localDir?: string, withMemory = false): HarnessState {
-  const globalDir = getGlobalHarnessStateDir(agentDir);
+export function mergedHarnessState(agentDir: string, localDir?: string, withMemory = false, globalDir = getGlobalHarnessStateDir(agentDir)): HarnessState {
   const key = `${globalDir}\0${localDir ?? ""}\0${withMemory}`;
   const identity = identityOf(localDir ? [globalDir, localDir] : [globalDir]) + (localDir && withMemory ? `|${memoryRevision(localDir)}` : "");
   const kept = states.get(key);

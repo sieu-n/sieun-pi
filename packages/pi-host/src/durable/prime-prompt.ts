@@ -39,7 +39,7 @@ import { hostRules } from "./scoped-rules.ts";
 import { rulesFor } from "./global-rules.ts";
 import { COMM_BRIEF } from "./room-post.ts";
 import { WORK_BRIEF } from "./work-brief.ts";
-import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, harnessSessionOf, threadAgent, type AgentRef } from "./agent-profile.ts";
+import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, globalHarnessOf, harnessSessionOf, threadAgent, type AgentRef } from "./agent-profile.ts";
 import { BRIEF_SECTION, coldAt, TASK_CORRECTIONS_SECTION, THREAD_SECTION } from "./cache-shape.ts";
 import { skillsListText } from "./skill-lists.ts";
 import { withFolderFiles, type ContextFile } from "./context-files.ts";
@@ -49,7 +49,7 @@ import { RlmChildDoc } from "./children.ts";
 import { contextSummary } from "./context-summary.ts";
 import { digestFlags, digestPrefix, HarnessDigestDoc, keptDeliveries, queryText, withDigests } from "./prime-harness.ts";
 import { follower, holdsUpdates, UPDATED_SECTIONS, updateSection } from "./section-updates.ts";
-import { HARNESS_DIGEST_SUFFIX } from "./vendor/prime-harness.ts";
+import { getGlobalHarnessStateDir, HARNESS_DIGEST_SUFFIX } from "./vendor/prime-harness.ts";
 import { ledgerRead } from "./own-ledger.ts";
 
 /**
@@ -143,6 +143,8 @@ export interface PrimePromptInput {
   ledgerFile?: string;
   /** The conversation's local harness store (`conversationHarnessDir`), merged over the global one in the digest. */
   harnessDir?: string;
+  /** The global store the digest reads; default `<agentDir>/harness`, else a test agent's own (`globalHarnessOf`). */
+  globalHarnessDir?: string;
   /** The thread's agent (`agentName`) when `harnessDir` is its store, which the digest shows as the agent's memory (`formatDigest`). */
   agent?: string;
   /** The thread's agent's `brief.md` (`briefFile`), rendered after the AGENTS.md files in "# Project Context". */
@@ -603,8 +605,8 @@ async function extraParts(input: PrimePromptInput, tools: readonly string[], { s
   if (!input.skip?.has("harness")) {
     // Ranked on the digest worker (`digest-worker.ts`), so a job's first request does not hold the loop.
     const digest = await harnessDigest({
-      agentDir: input.agentDir, ...(input.harnessDir ? { localDir: input.harnessDir } : {}), flags: digestFlags(tools, skills),
-      ...(input.query ? { query: input.query } : {}), ...(input.agent ? { agent: input.agent } : {}), ...(input.depth > 0 || input.rootJob ? { job: true } : {}),
+      agentDir: input.agentDir, ...(input.harnessDir ? { localDir: input.harnessDir } : {}), ...(input.globalHarnessDir ? { globalDir: input.globalHarnessDir } : {}),
+      flags: digestFlags(tools, skills), ...(input.query ? { query: input.query } : {}), ...(input.agent ? { agent: input.agent } : {}), ...(input.depth > 0 || input.rootJob ? { job: true } : {}),
       ...(input.comm ? { comm: true } : {}),
     });
     out.push({ key: "harness", text: digestPrefix(input.agent) + digest + HARNESS_DIGEST_SUFFIX, source: "Prime's formatHarnessStateForPrompt (vendor/prime-harness.ts) over <agentDir>/harness and the local store, with the agent's block in an agent's thread (prime-harness.ts formatDigest) (Prime: [harness-digest] message)" });
@@ -782,11 +784,14 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
   const harnessDir = at.thread ? conversationHarnessDir(at.thread, at.conversationId, at.agent) : at.agent && agentHarnessDir(at.agent);
   const shown = at.shown ?? {};
   const ledgerFile = at.agent && ledgerRead(at.agent);
+  const globalDir = getGlobalHarnessStateDir(options.agentDir);
+  const globalHarnessDir = globalHarnessOf(at.agent, globalDir);
   return {
     agentDir: options.agentDir,
     cwd: at.cwd,
     ...(at.thread ? { messagesPath: at.thread.file, parentName: at.thread.name, session: harnessSessionOf(at.thread.id, at.conversationId) } : {}),
     ...(harnessDir ? { harnessDir } : {}),
+    ...(globalHarnessDir !== globalDir ? { globalHarnessDir } : {}),
     ...(at.agent ? { agent: agentName(at.agent) } : {}),
     ...(at.agent?.test ? { test: true } : {}),
     ...(at.agent?.overlays?.length ? { overlays: at.agent.overlays } : {}),
@@ -1026,6 +1031,7 @@ export async function deliverHarnessDigest(options: PrimePromptOptions & { threa
   const held = (await harness.snapshot(HarnessDigestDoc, conversationId, context))?.deliveries ?? [];
   const next = await harnessDelivery({
     agentDir: options.agentDir, localDir: conversationHarnessDir(options.thread, conversationId, agent), flags: digestFlags(tools, skills),
+    ...(agent?.harnessGlobal ? { globalDir: globalHarnessOf(agent, getGlobalHarnessStateDir(options.agentDir)) } : {}),
     input: [input.text], recent: [...summary.recent], goal, delivered: keptDeliveries(summary.head?.id, held),
     after: summary.tail, now, ...(agent ? { agent: agentName(agent) } : {}), ...(agent?.role === "job" ? { job: true } : {}),
     ...(agent?.role === "comm" ? { comm: true } : {}),

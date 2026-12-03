@@ -20,6 +20,8 @@ export interface HostCall {
   readonly agent?: string;
   /** The thread's agent is a walk's throwaway test agent (`AgentRef.test`). */
   readonly test?: true;
+  /** The global store its reads use when it is not `<agentDir>/harness`: a test agent's own (`agent-profile.ts` `globalHarnessOf`). */
+  readonly globalDir?: string;
   readonly harness: Harness;
   /** The ipython call running now; absent for a request outside a cell and at a settle. */
   readonly api?: ToolExecutionApi;

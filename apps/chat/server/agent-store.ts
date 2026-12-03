@@ -47,6 +47,8 @@ export interface AgentRecord {
   overlays?: Overlay[];
   /** On a test agent alone, the absolute path of the corrections ledger shown in place of the owner's, as the driver named it at its create. */
   corrections?: string;
+  /** On a test agent alone, the global harness store it reads in place of the owner's: "empty" or an absolute path (pi-host fence.ts `harnessGlobalRefusal`). */
+  harnessGlobal?: string;
   /** On a test agent alone, the hosts its egress proxy closes to it, as the driver named them at its create (pi-host fence-net.ts `parseRefuseHosts`). */
   refuseHosts?: string[];
   /**

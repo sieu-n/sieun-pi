@@ -18,9 +18,9 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { AgentDoc, defineDoc, ROOT_CONVERSATION_ID, type AgentState, type ConversationId, type DocumentReader, type Tx } from "@earendil-works/pi-durable";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { type Overlay, parseOverlays } from "./fence.ts";
+import { HARNESS_EMPTY, isHarnessGlobal, type Overlay, parseOverlays } from "./fence.ts";
 import { parseRefuseHosts } from "./fence-net.ts";
 import { threadHarnessDir } from "./prime-harness.ts";
 import { ChatDoc } from "./chat-doc.ts";
@@ -37,12 +37,14 @@ import { getHarnessStatePath, getLocalHarnessStateDir } from "./vendor/prime-har
  * `refuseHosts`, on a test agent alone, are the hosts its egress proxy closes to it (`fence-net.ts` `parseRefuseHosts`). `rulesAt: "touch"`,
  * on any agent, loads a path-scoped rule file at the first call that touches its paths, a read included, instead of the first write
  * (`scoped-rules.ts`); apps/chat sets it with `PUT /api/agents/:id/rules-at` or at a test agent's create. Any other value reads as absent.
+ * `harnessGlobal`, on a test agent alone, is the global harness store it reads in place of the owner's (`fence.ts` `harnessGlobalRefusal`,
+ * `globalHarnessOf`).
  */
 export type AgentRef = (
   | { agent: string; dir: string; role: "work"; comm?: string }
   | { agent: string; dir: string; role: "job" }
   | { agent: string; dir: string; role: "comm"; room: string; work: string }
-) & { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: "touch" };
+) & { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: "touch"; harnessGlobal?: string };
 export type AgentRole = AgentRef["role"];
 export const AGENT_REF_DOC = "agent.ref";
 
@@ -51,7 +53,7 @@ const isId = (value: unknown): value is string => typeof value === "string" && v
 /** The ref in a chat.doc value, or undefined for any other shape. */
 export function parseAgentRef(value: unknown): AgentRef | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { agent, dir, role, comm, room, work, test, overlays, corrections, refuseHosts, rulesAt } = value as Record<string, unknown>;
+  const { agent, dir, role, comm, room, work, test, overlays, corrections, refuseHosts, rulesAt, harnessGlobal } = value as Record<string, unknown>;
   if (!isId(agent) || typeof dir !== "string" || !isAbsolute(dir)) return undefined;
   // A real agent's ref with overlays reads as no ref, as does a test agent's with a pair that is not two absolute paths.
   const pairs = overlays === undefined ? undefined : test === true ? parseOverlays(overlays) : undefined;
@@ -61,8 +63,13 @@ export function parseAgentRef(value: unknown): AgentRef | undefined {
   // Likewise a ref with closed hosts that is not a test agent's or not a list of host names.
   const closed = refuseHosts === undefined ? undefined : test === true ? parseRefuseHosts(refuseHosts) : undefined;
   if (refuseHosts !== undefined && !closed) return undefined;
+  // Likewise a ref with a global harness store that is not a test agent's or neither "empty" nor an absolute path.
+  if (harnessGlobal !== undefined && (test !== true || !isHarnessGlobal(harnessGlobal))) return undefined;
   const flag = {
-    ...test === true ? { test, ...pairs ? { overlays: pairs } : {}, ...corrections ? { corrections } : {}, ...closed?.length ? { refuseHosts: closed } : {} } : {},
+    ...test === true ? {
+      test, ...pairs ? { overlays: pairs } : {}, ...corrections ? { corrections } : {}, ...closed?.length ? { refuseHosts: closed } : {},
+      ...harnessGlobal ? { harnessGlobal: harnessGlobal as string } : {},
+    } : {},
     ...rulesAt === "touch" ? { rulesAt } : {},
   };
   if (role === "job") return { agent, dir, role, ...flag };
@@ -701,8 +708,21 @@ export const agentHarnessDir = (ref: AgentRef): string => getLocalHarnessStateDi
 export function testGlobalHarnessDir(ref: AgentRef, globalDir: string): string {
   const dir = join(ref.dir, "harness-global");
   mkdirSync(dir, { recursive: true });
-  if (existsSync(getHarnessStatePath(globalDir))) copyFileSync(getHarnessStatePath(globalDir), getHarnessStatePath(dir));
+  // The store its driver named (`harnessGlobal`), none for HARNESS_EMPTY, else the real one; a named file that is gone gives no entry.
+  const source = ref.harnessGlobal === HARNESS_EMPTY ? undefined : ref.harnessGlobal ?? getHarnessStatePath(globalDir);
+  if (source && existsSync(source)) copyFileSync(source, getHarnessStatePath(dir));
+  else if (ref.harnessGlobal) rmSync(getHarnessStatePath(dir), { force: true });
   return dir;
+}
+
+/**
+ * The global store a thread of `ref` reads in its digest and its refines: for a test agent whose driver named one (`harnessGlobal`), its own
+ * copy, made when missing and again at each kernel start (`testGlobalHarnessDir`); else `globalDir`, as before.
+ */
+export function globalHarnessOf(ref: AgentRef | undefined, globalDir: string): string {
+  if (!ref?.test || !ref.harnessGlobal) return globalDir;
+  const dir = join(ref.dir, "harness-global");
+  return existsSync(dir) ? dir : testGlobalHarnessDir(ref, globalDir);
 }
 
 /**

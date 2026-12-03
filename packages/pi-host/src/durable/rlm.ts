@@ -49,7 +49,7 @@ import piRlm, { baseEnv, BUSY_NO_UI, cellImages, formatCell, KERNEL_RESET, notic
 import type { Leftovers, LeftoverSource } from "../../../../legacy/prime/user-history/src/job-leftovers.ts";
 import { withKernelGuard } from "../../../sieun-rules/src/kernel-guard.ts";
 import { enabled } from "../../../sieun-rules/src/log.ts";
-import { agentName, type AgentRef, conversationHarnessDir, dropAgentRole, harnessSessionOf, testGlobalHarnessDir, threadAgent } from "./agent-profile.ts";
+import { agentName, type AgentRef, conversationHarnessDir, dropAgentRole, globalHarnessOf, harnessSessionOf, testGlobalHarnessDir, threadAgent } from "./agent-profile.ts";
 import { getGlobalHarnessStateDir } from "./vendor/prime-harness.ts";
 import { AgentMessageUnconfirmed, CHAT_URL_ENV, ChatApp, DEFAULT_CHAT_URL } from "./chat-app.ts";
 import { agentIdOf, artifactDirOf, childEnded, childWakes, childWork, closingThreads, DeliverTask, jobChain, RlmChildDoc, sessionOf, textOfMessage, type RlmChild } from "./children.ts";
@@ -719,6 +719,7 @@ export class DurableRlm {
       recordUsage: row => thread.recordUsage?.({ ...row, thread: thread.id, conversation: slot.conversation }),
       harnessDir: conversationHarnessDir(thread, slot.conversation, agent), ...(agent ? { agent: agentName(agent) } : {}),
       ...(agent?.test ? { test: true as const } : {}), ...(api ? { api } : {}), ...(models ? { models } : {}),
+      ...(agent?.harnessGlobal ? { globalDir: globalHarnessOf(agent, getGlobalHarnessStateDir(this.options.agentDir)) } : {}),
       running: () => this.running(slot),
       workOut: async () => {
         for (const child of await this.children(thread, slot.conversation)) {

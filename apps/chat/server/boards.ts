@@ -1660,7 +1660,7 @@ export class Boards {
   private async helperFence(agent: AgentRecord, cwd: string, dir: string): Promise<string[]> {
     // Its checkouts' secret files, walked off this server's loop (pi-host fence.ts `secretsReady`).
     await secretsReady();
-    const fence = setupFence({ agent: agent.id, dir: this.agents.folderDirOn(agent), ...agent.overlays ? { overlays: agent.overlays } : {}, ...agent.corrections ? { corrections: agent.corrections } : {} }, { cwd, sessionDir: dir });
+    const fence = setupFence({ agent: agent.id, dir: this.agents.folderDirOn(agent), ...agent.overlays ? { overlays: agent.overlays } : {}, ...agent.corrections ? { corrections: agent.corrections } : {}, ...agent.harnessGlobal ? { harnessGlobal: agent.harnessGlobal } : {} }, { cwd, sessionDir: dir });
     if (process.platform !== "linux") return fenceCommand(fence);
     return fenceCommand({ ...fence, net: await fenceNet(agent.id, this.helperChatPort, "apps-chat", process.platform, agent.refuseHosts) });
   }
