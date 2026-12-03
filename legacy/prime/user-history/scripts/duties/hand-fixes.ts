@@ -70,8 +70,13 @@ export interface FaultMatch {
 export interface Fault { id: string; title: string; designs: string[]; owner: string; match: FaultMatch; done_at?: string }
 /** config_sources names a supervised writer by config_audit.source, for an actor such as metal that also writes by hand. */
 /** engage_actor_prefixes names engage writers by the start of the actor, such as `alembic:` for a data migration's `alembic:<revision>`. */
+/**
+ * fill_keys_file is the auto-sns-agent file whose `NAME = "key"` lines name the crawler's run-once walks, and withFillActors reads it into
+ * fill_actors. Each walk writes config_audit with its key as actor and source, so a new walk reads as automatic with no registry edit: on 11-30
+ * contact_bad_local_fill and on 12-03 contact_www_fill (staging audit 26169) each read as an F34 repeat until someone listed it by hand.
+ */
 export interface Registry {
-  automatic_writers: { config_actors: string[]; config_sources?: string[]; engage_actors?: string[]; engage_actor_prefixes?: string[] };
+  automatic_writers: { config_actors: string[]; config_sources?: string[]; engage_actors?: string[]; engage_actor_prefixes?: string[]; fill_keys_file?: string; fill_actors?: string[] };
   exempt: { config_reason_regex: string; config_key_regex?: string; declared_cap_regex?: string; box_exec_regex?: string };
   faults: Fault[];
 }
@@ -199,9 +204,23 @@ const capsOnly = (fix: { keys: readonly string[] }, regex?: string): boolean => 
   return fix.keys.length > 0 && fix.keys.every(key => cap.test(key));
 };
 
+/** The run-once walk keys of a crawler-v3 backfill file: each top-level `NAME = "key"` string constant. */
+export const fillKeys = (text: string): string[] => [...text.matchAll(/^[A-Z][A-Z0-9_]* = "([a-z][a-z0-9_]*)"$/gm)].map(match => match[1]!);
+
+/** The registry with fill_actors read from its fill_keys_file; a file that does not read fails the registry source. */
+export async function withFillActors(value: unknown, read: (file: string) => Promise<string>): Promise<unknown> {
+  const registry = value as Registry;
+  const file = registry?.automatic_writers?.fill_keys_file;
+  if (!file) return value;
+  const keys = fillKeys(await read(file));
+  if (!keys.length) throw new Error(`fill_keys_file ${file} names no walk key`);
+  return { ...registry, automatic_writers: { ...registry.automatic_writers, fill_actors: keys } };
+}
+
 export function classifyConfig(fix: { actor: string; writer?: string; keys: readonly string[]; text: string; cleared?: boolean; declared?: boolean }, registry: Registry): Verdict {
   const automatic = registry.automatic_writers;
   if (automatic.config_actors.includes(fix.actor) || (fix.writer && automatic.config_sources?.includes(fix.writer))) return { kind: "automatic" };
+  if (fix.writer === fix.actor && automatic.fill_actors?.includes(fix.actor)) return { kind: "automatic" };
   if (new RegExp(registry.exempt.config_reason_regex).test(fix.text) || handsBack(fix) || capsOnly(fix, registry.exempt.config_key_regex) || fix.declared === true)
     return { kind: "exempt" };
   const named = NAMED_FAULT.exec(fix.text)?.[1];
@@ -964,7 +983,7 @@ async function main(): Promise<void> {
   let authError: string | null = null;
   try { query = grafanaClient(fetch, await readGrafanaAuth(), now, signal); } catch (error) { authError = error instanceof Error ? error.message : String(error); }
   const data = await measure({ now, chat: dutyChat(process.env, process.argv[2]), state, query, authError,
-    registry: async () => JSON.parse(await readFile(REGISTRY_FILE, "utf8")),
+    registry: async () => withFillActors(JSON.parse(await readFile(REGISTRY_FILE, "utf8")), file => run("git", ["-C", REPO, "show", `HEAD:${file}`], signal)),
     board: chat => new BoardStore(join(homedir(), ".prime/agent/browser-chat")).read(chat) as never,
     declared: gitDeclaredCaps(args => run("git", ["-C", REPO, ...args], signal)),
     gitRef: ref => run("git", ["-C", REPO, "rev-parse", "--verify", "--quiet", ref.startsWith("branch:") ? `refs/heads/${ref.slice(7)}` : `${ref.slice(7)}^{commit}`], signal).then(() => true, () => false),

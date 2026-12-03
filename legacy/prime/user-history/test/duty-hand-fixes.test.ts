@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { type DutyRunRecord, judge, parseDutyInput } from "../src/shared/chat-duties.ts";
 import { metricStreaks } from "../src/shared/duty-streak.ts";
-import { type AuditRow, type Deploy, type Fault, type HandData, type RefState, auditSql, classifyConfig, classifyEvent, groupEvents, designOnProd, gitDeclaredCaps, gitReleaseHolds, markDeclared, parseControlDefaults, groupAudit, handExecs, experimentExecs, filedAfter, isSessionProcess, nextState, startedByTest, hostWriters, oneOffs, parseBox, parseRegistry, releaseAt, report, WRITES, HOST_WRITES } from "../scripts/duties/hand-fixes.ts";
+import { type AuditRow, type Deploy, type Fault, type HandData, type RefState, auditSql, classifyConfig, classifyEvent, groupEvents, designOnProd, gitDeclaredCaps, gitReleaseHolds, markDeclared, parseControlDefaults, groupAudit, handExecs, experimentExecs, filedAfter, isSessionProcess, nextState, startedByTest, hostWriters, oneOffs, parseBox, parseRegistry, releaseAt, report, withFillActors, WRITES, HOST_WRITES } from "../scripts/duties/hand-fixes.ts";
 
 const DIR = join(import.meta.dirname, "..", "scripts", "duties");
 const AT = Date.parse("2026-10-16T05:08:27Z");
@@ -768,4 +768,17 @@ test("an engage.daily_pages write is design at prod's committed default and an F
   await markDeclared(data, new RegExp(reg.exempt.declared_cap_regex!), gitDeclaredCaps(git));
   const verdicts = groupAudit("prod", data.audit.prod!).map(fix => { const verdict = classifyConfig(fix, reg); return verdict.kind === "fault" ? verdict.fault.id : verdict.kind; });
   assert.deepEqual(verdicts, ["exempt", "F41"]);
+});
+
+// Guards the d3 false repeats of 11-30 (contact_bad_local_fill) and 12-03 (contact_www_fill, staging audit 26169): a new run-once walk named in
+// backfill.py reads as automatic with no registry edit, and a hand write that borrows its name from another source still counts.
+test("a run-once walk key from backfill.py writes as automatic, and the same actor from another source does not", async () => {
+  const backfill = 'CONTACT_BAD_LOCAL_FILL = "contact_bad_local_fill"\n#: The one walk\nCONTACT_WWW_FILL = "contact_www_fill"\nPASSES: dict[str, str] = {}\n';
+  const reg = parseRegistry(await withFillActors(JSON.parse(await readFile(join(DIR, "hand-fixes.faults.json"), "utf8")), async () => backfill));
+  assert.deepEqual(reg.automatic_writers.fill_actors, ["contact_bad_local_fill", "contact_www_fill"]);
+  const fix = (actor: string, writer: string) => classifyConfig({ actor, writer, keys: ["contact_points.retract"], text: "the host carries a stray www that a page on the bare host printed" }, reg);
+  assert.equal(fix("contact_www_fill", "contact_www_fill").kind, "automatic");
+  const hand = fix("contact_www_fill", "ops-api");
+  assert.equal(hand.kind === "fault" && hand.fault.id, "F34");
+  await assert.rejects(withFillActors(reg, async () => "x = 1\n"), /names no walk key/);
 });
