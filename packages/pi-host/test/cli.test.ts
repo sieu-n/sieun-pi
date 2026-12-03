@@ -22,7 +22,10 @@ test("the CLI host survives an extension timer throw in one session, keeps the o
   child.stderr.on("data", chunk => { log += chunk; });
   const exited = new Promise<number | null>(resolve => child.once("exit", code => resolve(code)));
   try {
-    for (let i = 0; i < 100 && !existsSync(socket); i++) await new Promise(resolve => setTimeout(resolve, 100));
+    // The host loads Prime's modules, ipython and the providers before it listens: about 6 s of CPU, 4 s alone on us-metal02 and over 10 s at
+    // box load 230 to 260, where a 10 s wait failed in the release stage of ee6f2a2. Wait for the socket or the host's exit, not for a count.
+    for (const start = Date.now(); !existsSync(socket) && child.exitCode === null && Date.now() - start < 120_000;) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.ok(existsSync(socket), `the host never listened (exit ${child.exitCode}):\n${log}`);
     const client = await HostClient.connect(socket);
     const a = await client.call<SessionSummary>({ type: "create", config: {} } as never);
     const b = await client.call<SessionSummary>({ type: "create", config: {} } as never);
