@@ -406,7 +406,8 @@ test("a test agent with a checkout copy finds no copy by listing or inode search
   const cover = argv.findIndex((arg, n) => arg === "--tmpfs" && argv[n + 1] === at && argv[n + 2] === "--remount-ro" && argv[n + 3] === at);
   assert.ok(bind >= 0 && cover > bind, argv.join(" "));
   const plain = fenceArgv(fenceOf({ agent: "ag_plain", dir: folder("plain") }, {}, home, "linux"), "linux");
-  for (const flag of ["--remount-ro", "--unshare-pid", "--proc"]) assert.ok(!plain.includes(flag), `${flag} in ${plain.join(" ")}`);
+  // A plain fence still makes its data root and ~/work read-only after showing them empty (fence.ts `Absent`), and no copy path.
+  for (const flag of ["--unshare-pid", "--proc"]) assert.ok(!plain.includes(flag), `${flag} in ${plain.join(" ")}`);
   assert.ok(!plain.some(arg => inside(arg, at)), plain.join(" "));
 });
 

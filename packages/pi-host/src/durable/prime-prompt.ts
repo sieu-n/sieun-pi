@@ -29,7 +29,7 @@
 import { existsSync, opendirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { inside, type Overlay, realOf } from "./fence.ts";
+import { awayFromSource, inside, type Overlay, realOf, SOURCE_SKILLS } from "./fence.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { bundledSkillsDir, primePackageDir } from "@sieun-pi/pi-family/paths";
 import { defineExtension, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, section, type ContextView, type ConversationId, type Extension, type Harness, type HookApi, type PromptInput } from "@earendil-works/pi-durable";
@@ -172,6 +172,8 @@ export interface PrimePromptInput {
   task?: string;
   /** A test agent's checkout copies (`fence.ts` `Overlay`): a cwd in a real checkout reads its AGENTS.md, skills and rules from the copy. */
   overlays?: readonly Overlay[];
+  /** A test agent's thread: away from sieun-pi its prompt lists none of `SOURCE_SKILLS` (fence.ts `awayFromSource`). */
+  test?: boolean;
 }
 
 /**
@@ -469,7 +471,8 @@ export async function primePromptParts(input: PrimePromptInput): Promise<PromptP
   const prime = await primeModules();
   const bundled = input.bundledSkillsDir ?? bundledSkillsDir();
   const at = overlaidCwd(input.cwd, input.overlays);
-  const read = await primeResources(input.agentDir, at.cwd, bundled);
+  const loaded = await primeResources(input.agentDir, at.cwd, bundled);
+  const read = input.test && awayFromSource(input.cwd, input.overlays) ? { ...loaded, skills: loaded.skills.filter(skill => !SOURCE_SKILLS.includes(skill.name)) } : loaded;
   const resources = at.cwd === input.cwd ? read : {
     ...read, skills: read.skills.map(skill => backOf(skill, at.back)), repoSkills: read.repoSkills.map(skill => backOf(skill, at.back)),
     contextFiles: read.contextFiles.map(file => ({ ...file, path: at.back(file.path) })), ...(read.writing ? { writing: { ...read.writing, path: at.back(read.writing.path) } } : {}),
@@ -785,6 +788,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     ...(at.thread ? { messagesPath: at.thread.file, parentName: at.thread.name, session: harnessSessionOf(at.thread.id, at.conversationId) } : {}),
     ...(harnessDir ? { harnessDir } : {}),
     ...(at.agent ? { agent: agentName(at.agent) } : {}),
+    ...(at.agent?.test ? { test: true } : {}),
     ...(at.agent?.overlays?.length ? { overlays: at.agent.overlays } : {}),
     ...(ledgerFile ? { ledgerFile } : {}),
     ...(at.query ? { query: at.query } : {}),

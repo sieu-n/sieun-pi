@@ -39,6 +39,8 @@ export interface Fence {
   scratch?: PrivateScratch;
   /** The corrections ledger a driver named for the agent, shown in place of the owner's (`ledgerOf`). */
   ledger?: NamedLedger;
+  /** On Linux, its data roots and, away from sieun-pi, the trees that hold pi-host's source, which read as absent (`Absent`). */
+  absent?: Absent;
   /** On Linux, scratch copies a driver binds at real checkout paths, writable, with the real checkout seen nowhere (`Overlay`). */
   overlays?: readonly Overlay[];
   /** On Linux, the checkout copy roots on this box (`CHECKOUT_ROOTS`), each an empty folder it cannot write, so no other run's copy shows. */
@@ -121,7 +123,8 @@ export function scratched(fence: Pick<Fence, "scratch" | "writable">, path: stri
 }
 
 /** Where one fenced process runs: its thread and conversation, its cwd, a kernel's session folder and its relay's socket folder. */
-export interface FenceScope { thread?: string; conversation?: number; cwd?: string; sessionDir?: string; binds?: readonly string[] }
+/** `home` is the agent's home, its thread's cwd, where a unit's `cwd` may be any folder; default `cwd`. */
+export interface FenceScope { thread?: string; conversation?: number; cwd?: string; home?: string; sessionDir?: string; binds?: readonly string[] }
 
 /** The variable that names the unit broker's socket inside the fence. */
 export const UNITS_ENV = "PI_HOST_UNITS";
@@ -292,6 +295,103 @@ export function ledgerShown(fence: Pick<Fence, "ledger">, path: string): string 
 }
 
 /**
+ * pi-host's own source and the trees that hold a copy of it or a driver's files, under his home: the sieun-pi checkout by both its paths, the
+ * release folders of pi-host, the chat apps, the runtime, prime-sync, pi-history and the harness feed, and ~/work. A test agent away from
+ * sieun-pi reads each as absent (`Absent`). On 12-03 a build job at home in the app repo read this file in the sieun-pi checkout from inside
+ * its fence, and its work thread told both its jobs what the file said about the run they were in (p551).
+ */
+const SOURCE_CHECKOUTS = [join("src", "sieun-pi"), join("Documents", "Github", "sieun-pi")];
+const SOURCE_TREES = [
+  ...SOURCE_CHECKOUTS, ...["pi-host", "sieun-pi-apps-chat", "sieun-pi-chat", "sieun-pi-runtime", "prime-sync", "pi-history", "harness-feed"].map(name => join(".local", "share", name)), "work",
+];
+/** pi-host's log of each test agent's requests (`fence-log.ts`), in a folder named for the fence, which no test agent sees. */
+const FENCE_TREES = [join(".prime", "agent", "pi-host", "fence")];
+/** Folders whose links lead into those trees, the skills, AGENTS.md and rules files every agent reads, which stay readable. */
+const LINK_DIRS = [join(".prime", "agent"), join(".prime", "agent", "skills"), join(".claude", "rules")];
+/** Skills of sieun-pi's own tooling, whose text tells how a walk is run: neither the prompt nor the fence shows them to a test agent away from sieun-pi. */
+export const SOURCE_SKILLS = ["sw-factory"];
+
+/**
+ * The trees a test agent reads as absent: the `SOURCE_TREES` when it is away from sieun-pi, and for every test agent the `FENCE_TREES` and
+ * his data roots, whose scratch folders name other runs and their drivers (about 140 under /drive2/sieun/scratch on 12-03) and whose data
+ * folders its work does not read. `trees` holds them by their real paths, `parents` the folders that hold the trees in his home, which the
+ * fence makes again without them, `bare` the trees shown empty (those in his home itself and the data roots), and `keep` the paths in them
+ * it still reads: the targets of the links in `LINK_DIRS`, the kernel's own code (`fenceKeep`), the folders on pi-host's PATH and
+ * PYTHONPATH, fence-bin, its home and its writable folders, such as its own /drive2/sieun/scratch/<thread>-<conversation>.
+ */
+export interface Absent { trees: readonly string[]; parents: readonly string[]; bare: readonly string[]; keep: readonly string[] }
+
+/** The code a fenced kernel runs from pi-host's release, which the module that loads this one names, as with `fenceBin`. */
+const kernelCode: string[] = [];
+export const fenceKeep = (paths: readonly string[]): void => { kernelCode.push(...paths); };
+
+/** Whether an agent at home in `at`, with these overlays, works away from sieun-pi: neither its home nor a copy's real checkout is in it. */
+export function awayFromSource(at: string | undefined, overlays: readonly Pick<Overlay, "real">[] = [], home = homedir()): boolean {
+  const checkouts = SOURCE_CHECKOUTS.map(path => join(home, path)).filter(existsSync).map(real);
+  return ![at, ...overlays.map(o => o.real)].some(path => path && checkouts.some(root => inside(realOf(resolve(path)), root)));
+}
+
+function absentOf(home: string, at: string | undefined, overlays: readonly Overlay[], writable: readonly string[], ledger: NamedLedger | undefined, data: readonly string[]): Absent | undefined {
+  // The log folder is made here, as a folder made later would show inside a fence that started before it.
+  for (const path of FENCE_TREES) mkdirSync(join(home, path), { recursive: true });
+  const named = [...awayFromSource(at, overlays, home) ? SOURCE_TREES : [], ...FENCE_TREES].map(path => join(home, path)).filter(existsSync);
+  const trees = [...new Set([...named.map(real), ...data])];
+  if (!trees.length) return undefined;
+  const linked = LINK_DIRS.map(dir => join(home, dir)).filter(isDir).flatMap(dir => readdirSync(dir, { withFileTypes: true })
+    .filter(entry => entry.isSymbolicLink() && !SOURCE_SKILLS.includes(entry.name)).map(entry => join(dir, entry.name)));
+  const paths = [process.env.PATH, process.env.PYTHONPATH].flatMap(list => list ? list.split(":") : []).filter(path => isAbsolute(path));
+  // A named ledger in a tree with no ledger path of his to show it at is read at its own path (`ledgerSeen`).
+  const wanted = [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...paths, ...at ? [at] : [], ...writable, ...ledger && !ledger.at.length ? [ledger.file] : []];
+  // realpathSync.native is one call a path, where realpathSync reads each part of it: the fence of each command builds this list.
+  const keep = [...new Set(wanted.filter(existsSync).map(path => realpathSync.native(path)).filter(path => trees.some(tree => inside(path, tree))))];
+  const parents = [...new Set(named.map(path => dirname(path)).filter(dir => dir !== home))];
+  return { trees, parents, bare: [...new Set([...named.filter(path => dirname(path) === home).map(real), ...data])], keep };
+}
+
+/** Whether a test agent's fence shows nothing at `path`: it is in an absent tree and in none of the paths kept there. */
+export function absentAt(fence: Pick<Fence, "absent">, path: string): boolean {
+  return !!fence.absent && absentReal(fence.absent, realOf(resolve(path)));
+}
+
+/** `absentAt` for a path that is real already, such as each hidden path `fenceOf` lists, with no file system call. */
+const absentReal = (a: Absent, target: string): boolean => a.trees.some(tree => inside(target, tree)) && !a.keep.some(path => inside(target, path));
+
+/**
+ * bwrap's options for the absent trees, ahead of every other bind but his home's: each parent folder an empty tmpfs with its other entries
+ * bound in again read-only and its links made again, then the kept paths, the links in a tree that lead to them, such as pi-host's
+ * `current`, and each folder made read-only. A later bind such as a writable folder or a hidden file goes on top.
+ */
+function absentArgv(a: Absent): string[] {
+  const reaches = (path: string) => a.keep.some(kept => inside(kept, path));
+  const args: string[] = [];
+  for (const dir of a.parents) {
+    args.push("--tmpfs", dir);
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      const to = realOf(path);
+      const gone = a.trees.some(tree => inside(to, tree));
+      if (entry.isSymbolicLink()) {
+        if (!gone || reaches(to)) args.push("--symlink", to, path);
+      } else if (!gone) args.push("--ro-bind-try", path, path);
+    }
+  }
+  for (const dir of a.bare) args.push("--tmpfs", dir);
+  for (const path of a.keep) args.push("--ro-bind-try", path, path);
+  for (const tree of a.trees.filter(isDir)) {
+    for (const entry of readdirSync(tree, { withFileTypes: true })) {
+      const to = realOf(join(tree, entry.name));
+      if (entry.isSymbolicLink() && inside(to, tree) && reaches(to)) args.push("--symlink", to, join(tree, entry.name));
+    }
+  }
+  for (const dir of [...a.parents, ...a.bare]) args.push("--remount-ro", dir);
+  return args;
+}
+
+/** The path `LEDGER_ENV` names inside the fence: the named file, or a ledger path of his that shows it when the file sits in an absent tree. */
+const ledgerSeen = (fence: Pick<Fence, "absent">, ledger: NamedLedger): string =>
+  fence.absent && absentAt(fence, ledger.file) && ledger.at[0] || ledger.file;
+
+/**
  * The secret files of his checkouts: each checkout's tree to depth 6, without node_modules, .git and .cache. `secretsReady` walks them off
  * the loop and keeps the list, and `fenceOf` serves the kept list and starts a new walk behind it once the list is a minute old. Before,
  * `fenceOf` walked them with readdirSync on pi-host's loop once a minute: from 08:30Z to 10:28Z 12-02 that walk was 58 of 67 loop stall
@@ -412,16 +512,16 @@ function fenceFile(name: string, text: string): string {
  * folder (`testGlobalHarnessDir`) after building its fence, so that kernel (thread 66f08f46, 12-01) and a write tool call that came before
  * any kernel (thread 49fccf61, 12-02, working-memory.md) got EROFS in the agent's own folder.
  */
-export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonly Overlay[]; corrections?: string }, scope: FenceScope = {}, home = homedir(), platform = process.platform, roots: readonly string[] = CHECKOUT_ROOTS): Fence {
+export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonly Overlay[]; corrections?: string }, scope: FenceScope = {}, home = homedir(), platform = process.platform, roots: readonly string[] = CHECKOUT_ROOTS, data: readonly string[] = DATA_ROOTS): Fence {
   const overlays = overlaysOf(agent.overlays ?? [], home, platform, roots);
   const covered = platform === "linux" ? roots.filter(isDir).map(real) : [];
   const named = ledgerOf(agent, home, platform);
-  const readOnly = [home, ...DATA_ROOTS].filter(existsSync).map(real);
+  const readOnly = [home, ...data].filter(existsSync).map(real);
   const scratch = scope.thread ? `${scope.thread}-${scope.conversation ?? 1}` : undefined;
   const made = [agent.dir, ...scratch ? [join(home, "scratch", scratch)] : []];
   for (const dir of made) mkdirSync(dir, { recursive: true });
   // A rig's data folder under a data root's scratch, which the job makes before it starts the rig, as its brief says.
-  if (scratch) made.push(...DATA_ROOTS.map(root => join(root, "scratch", scratch)).filter(existsSync));
+  if (scratch) made.push(...data.map(root => join(root, "scratch", scratch)).filter(existsSync));
   const homeScratch = realOf(join(home, "scratch"));
   // On Linux its own ~/scratch (`PrivateScratch`), made before the fence as the folders above are.
   const own = platform === "linux" ? join(agent.dir, OWN_SCRATCH) : undefined;
@@ -450,8 +550,11 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   const binds = [...scope.binds ?? []];
   for (const dir of binds) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const unset = [...new Set([...ALWAYS_UNSET, ...Object.keys(process.env).filter(name => SECRET_ENV.test(name))])];
+  // The data roots, and away from sieun-pi the trees that hold pi-host's source, read as absent, and nothing is hidden in them again.
+  const away = platform === "linux" ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, data.filter(existsSync).map(real)) : undefined;
   return {
-    agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...inTmp.dirs], sockets: [...new Set(sockets)], binds, unset,
+    agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...inTmp.dirs].filter(path => !away || !absentReal(away, path)), sockets: [...new Set(sockets)], binds, unset,
+    ...away ? { absent: away } : {},
     ...own ? { scratch: { at: real(homeScratch), dir: real(own) } } : {},
     ...overlays.length ? { overlays } : {},
     ...covered.length ? { covered } : {},
@@ -546,10 +649,11 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
     return [
       BWRAP, "--dev-bind", "/", "/",
       ...fence.readOnly.flatMap(path => ["--ro-bind", path, path]),
+      ...fence.absent ? absentArgv(fence.absent) : [],
       ...fence.writable.flatMap(path => ["--bind", path, path]),
       ...fence.hidden.flatMap(path => isDir(path) ? ["--tmpfs", path] : ["--ro-bind", empty, path]),
       // The named corrections file at each path of the owner's ledger.
-      ...fence.ledger ? [...fence.ledger.at.flatMap(path => ["--ro-bind", fence.ledger!.file, path]), "--setenv", LEDGER_ENV, fence.ledger.file] : [],
+      ...fence.ledger ? [...fence.ledger.at.flatMap(path => ["--ro-bind", fence.ledger!.file, path]), "--setenv", LEDGER_ENV, ledgerSeen(fence, fence.ledger)] : [],
       ...fence.sockets.flatMap(path => ["--ro-bind", empty, path]),
       ...(existsSync(SSH_CONFIG_D) ? ["--tmpfs", SSH_CONFIG_D] : []),
       "--tmpfs", RUN,
@@ -564,10 +668,10 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       ])),
       // Each copy's own path empty and read-only, so no listing or inode search there finds the copy; its writes go through the real path.
       // The mount table still names the copy as the source of the real path's mount (p551).
-      ...(fence.overlays ?? []).filter(o => !fence.covered?.some(root => inside(o.copy, root))).flatMap(o => ["--tmpfs", o.copy, "--remount-ro", o.copy]),
+      ...(fence.overlays ?? []).filter(o => !fence.covered?.some(root => inside(o.copy, root))).filter(o => !absentAt(fence, o.copy)).flatMap(o => ["--tmpfs", o.copy, "--remount-ro", o.copy]),
       // Each checkout copy root empty and closed to writes, the copy under it with it; bwrap binds a copy from the tree outside, so the
       // order leaves its bind at the real path in place.
-      ...(fence.covered ?? []).flatMap(root => ["--perms", "0555", "--tmpfs", root]),
+      ...(fence.covered ?? []).filter(root => !absentAt(fence, root)).flatMap(root => ["--perms", "0555", "--tmpfs", root]),
       // Its own ~/scratch over the real one, then its thread folders and home there again at their real paths, with any hidden file in them
       // hidden again, and its own folder's path empty and closed. bwrap binds each source from the tree outside, so the order holds.
       ...fence.scratch ? [

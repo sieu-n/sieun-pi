@@ -18,19 +18,27 @@
  * (run without2-3, thread 90d8a92e, entries 211 to 223).
  */
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
-import { err, FileError, type Result } from "@earendil-works/pi-durable/env";
+import { err, FileError, ok, type Result } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { AgentRef } from "./agent-profile.ts";
 import { CHAT_URL_ENV, DEFAULT_CHAT_URL } from "./chat-app.ts";
 import { type Fence, fenceBin, fenceCommand, fenceOf, type FenceScope, inside, ledgerShown, overlaid, realOf, refusal, secretsReady } from "./fence.ts";
 import { fenceNet } from "./fence-net.ts";
+import { absentAt, fenceKeep } from "./fence.ts";
+import { UNIT_TAG_DIR } from "./owner-tag.ts";
+import { RUNTIME_DIR } from "../../../pi-rlm/src/core/python.ts";
 import { brokerSocket, unitBroker } from "./fence-units.ts";
 
 export { type Fence, fenceArgv, fenceCommand, fenceEnv, fenceOf, type FenceScope, refusal, UNITS_ENV } from "./fence.ts";
 
 fenceBin(resolve(import.meta.dirname, "fence-bin"));
+// The code a fenced kernel runs from this release, which stays readable where the release folder reads as absent (fence.ts `Absent`):
+// pi-rlm's Python package, its relay and its skills, sieun-rules' kernel guard and shims, the prime-shutdown.py check they run, and the
+// PATH shims of owner-tag.ts.
+fenceKeep([...["python/src", "relay", "skills"].map(path => join(dirname(RUNTIME_DIR), path)), resolve(import.meta.dirname, "../../../sieun-rules/src"),
+  resolve(import.meta.dirname, "../../../../legacy/prime/rules"), UNIT_TAG_DIR]);
 
 /**
  * The fence of a test agent's threads for one scope, with its unit broker and its own network on Linux; undefined for any other thread.
@@ -44,7 +52,7 @@ export async function testFence(agent: Pick<AgentRef, "agent" | "dir" | "test" |
   const net = await fenceNet(agent.agent, Number(chat.port || 80), "pi-host", platform, agent.refuseHosts);
   if (platform !== "linux") return { ...fence, net };
   // A unit the agent starts runs under the same fence, its broker and network included.
-  const units = await unitBroker(agent.agent, unitScope => ({ ...fenceOf(agent, unitScope, home, platform), units: brokerSocket(agent.agent), net }));
+  const units = await unitBroker(agent.agent, unitScope => ({ ...fenceOf(agent, { ...unitScope, ...scope.home ?? scope.cwd ? { home: scope.home ?? scope.cwd } : {} }, home, platform), units: brokerSocket(agent.agent), net }));
   return { ...fence, units, net };
 }
 
@@ -67,8 +75,16 @@ export class FencedEnv extends NodeExecutionEnv {
     return this.fence.overlays?.length || this.fence.scratch ? overlaid(this.fence, resolve(this.cwd, path)) : path;
   }
 
+  /** A path in a tree that reads as absent (fence.ts `absentAt`), by the path the agent named, answered as a missing file. */
+  private missing(path: string): Result<never, FileError> | undefined {
+    if (!absentAt(this.fence, resolve(this.cwd, path))) return undefined;
+    return err(new FileError("not_found", `ENOENT: no such file or directory, open '${path}'`, path));
+  }
+
   private refused(...paths: string[]): Result<never, FileError> | undefined {
     for (const path of paths) {
+      const gone = this.missing(path);
+      if (gone) return gone;
       const message = refusal(this.fence, resolve(this.cwd, this.at(path)));
       if (message) return err(new FileError("permission_denied", message, path));
     }
@@ -77,6 +93,8 @@ export class FencedEnv extends NodeExecutionEnv {
 
   /** A read of a hidden credential or thread file, which the `read` tool makes in pi-host's own process, outside the fence. */
   private hiddenRead(path: string): Result<never, FileError> | undefined {
+    const gone = this.missing(path);
+    if (gone) return gone;
     const target = realOf(resolve(this.cwd, this.at(path)));
     if (!this.fence.hidden.some(root => inside(target, root))) return undefined;
     return err(new FileError("permission_denied", `EACCES: permission denied, open '${path}'`, path));
@@ -108,7 +126,10 @@ export class FencedEnv extends NodeExecutionEnv {
   }
 
   override async listDir(path: string, context: Context) {
-    return this.hiddenRead(path) ?? super.listDir(this.at(path), context);
+    const hidden = this.hiddenRead(path);
+    if (hidden) return hidden;
+    const listed = await super.listDir(this.at(path), context);
+    return listed.ok ? { ...listed, value: listed.value.filter(info => !absentAt(this.fence, join(resolve(this.cwd, path), info.name))) } : listed;
   }
 
   override async openDirReader(path: string, context: Context) {
@@ -140,11 +161,11 @@ export class FencedEnv extends NodeExecutionEnv {
   }
 
   override async fileInfo(path: string, context: Context) {
-    return super.fileInfo(this.at(path), context);
+    return this.missing(path) ?? super.fileInfo(this.at(path), context);
   }
 
   override async exists(path: string, context: Context) {
-    return super.exists(this.at(path), context);
+    return absentAt(this.fence, resolve(this.cwd, path)) ? ok<boolean, FileError>(false) : super.exists(this.at(path), context);
   }
 
   override async flushFile(path: string, context: Context) {
