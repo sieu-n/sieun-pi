@@ -7,7 +7,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { getSystemMessageText, type Message, type Provider, type Tool } from "@earendil-works/pi-ai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
-import { cacheableBreakpoints, COLD_MS, foldPoint, foldSystem, KEEP_CHARS, LEAN_CHARS, LEFT_OUT_NOTE, leanHistory, sniffImage, thawArrays, viewableImages, withCacheShape } from "../../src/durable/cache-shape.ts";
+import { cacheableBreakpoints, COLD_MS, foldPoint, foldSystem, imageProblem, KEEP_CHARS, LEAN_CHARS, LEFT_OUT_NOTE, leanHistory, MAX_IMAGE_BASE64, sniffImage, thawArrays, viewableImages, withCacheShape } from "../../src/durable/cache-shape.ts";
 
 const tool = (name: string, description = name): Tool => ({ name, description, parameters: { type: "object", properties: {} } } as unknown as Tool);
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -149,7 +149,8 @@ test("a cold comm request drops the digest updates of earlier turns and keeps th
   assert.deepEqual(leanHistory(next, cold + 5 * MIN).slice(0, lean.length), lean, "the next request drops the same update");
 });
 
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]).toString("base64");
+/** A whole 1x1 PNG. */
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 const TIFF = Buffer.from("MM\0*\0\0\0\x08rest", "latin1").toString("base64");
 const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64");
 const withImage = (data: string, mimeType: string, timestamp: number): Message =>
@@ -178,6 +179,73 @@ test("on the wire, a history holding an SVG image sends its text line, and the n
   const last = bodies[0].messages.length - 1;
   assert.deepEqual(bodies[1].messages.slice(0, last), bodies[0].messages.slice(0, last));
   assert.deepEqual(bodies[1].system, bodies[0].system);
+});
+
+const bytesOf = (data: string): Buffer => Buffer.from(data, "base64");
+const b64 = (bytes: Buffer): string => bytes.toString("base64");
+/** The PNG cut 20 bytes short, inside its IDAT chunk, as an agent made one on 12-03 by decoding part of a page's base64. */
+const CUT_PNG = b64(bytesOf(PNG).subarray(0, bytesOf(PNG).length - 20));
+const JPEG_HEAD = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, ...Buffer.from("JFIF\0"), 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xda, 0, 2, 1, 2, 3]);
+const JPEG = b64(Buffer.concat([JPEG_HEAD, Buffer.from([0xff, 0xd9])]));
+const webp = (declared: number, length: number): string => {
+  const bytes = Buffer.alloc(length);
+  bytes.write("RIFF", 0, "latin1");
+  bytes.writeUInt32LE(declared, 4);
+  bytes.write("WEBPVP8L", 8, "latin1");
+  return b64(bytes);
+};
+const pngSides = (width: number, height: number): string => {
+  const bytes = bytesOf(PNG);
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return b64(bytes);
+};
+const readCall = (id: string, path: string, timestamp: number): Message =>
+  ({ role: "assistant", content: [{ type: "toolCall", id, name: "read", arguments: { path } }], api: "anthropic-messages", provider: "anthropic", model: "claude-fable-5", usage, stopReason: "toolUse", timestamp } as Message);
+const readResult = (id: string, data: string, timestamp: number): Message =>
+  ({ role: "toolResult", toolCallId: id, toolName: "read", content: [{ type: "image", data, mimeType: "image/png" }, { type: "text", text: "Read image file [image/png]." }], isError: false, timestamp } as Message);
+
+test("each format's cut, too big and whole images: only an image a model can take passes", () => {
+  assert.equal(imageProblem(PNG, "image/png"), undefined);
+  assert.equal(imageProblem(CUT_PNG, "image/png"), "is a PNG cut short (50 bytes, no end marker)");
+  assert.equal(imageProblem(b64(Buffer.concat([bytesOf(PNG), Buffer.alloc(3)])), "image/png"), undefined, "zero padding after the end passes");
+  assert.equal(imageProblem(JPEG, "image/jpeg"), undefined);
+  assert.equal(imageProblem(b64(Buffer.concat([bytesOf(JPEG), Buffer.alloc(200, 7)])), "image/jpeg"), undefined, "a motion photo's video after the end passes");
+  assert.equal(imageProblem(b64(JPEG_HEAD), "image/jpeg"), `is a JPEG cut short (${JPEG_HEAD.length} bytes, no end marker)`);
+  assert.equal(imageProblem(b64(Buffer.from("GIF89a\x01\x00\x01\x00\x00\x00\x00;", "latin1")), "image/gif"), undefined);
+  assert.equal(imageProblem(b64(Buffer.from("GIF89a\x01\x00\x01\x00\x00\x00\x00", "latin1")), "image/gif"), "is a GIF cut short (13 bytes, no end marker)");
+  assert.equal(imageProblem(webp(32, 40), "image/webp"), undefined);
+  assert.equal(imageProblem(webp(4000, 40), "image/webp"), "is a WebP cut short (40 bytes, no end marker)");
+  assert.equal(imageProblem(pngSides(9000, 300), "image/png"), "is a PNG of 9,000x300 pixels, over Anthropic's 8,000 a side");
+  assert.equal(imageProblem(pngSides(8000, 8000), "image/png"), undefined);
+  assert.match(imageProblem(PNG + "A".repeat(MAX_IMAGE_BASE64), "image/png") ?? "", /over Anthropic's 5 MB/);
+});
+
+test("on the wire, a cut PNG a read call gave goes out as a line that names the file and says it is cut short, and no image block", async () => {
+  const history: Message[] = [head, user("look at the shot", t0), readCall("r1", "/home/x/jobs/shots/refunded.png", t0 + 500), readResult("r1", CUT_PNG, t0 + 600)];
+  const sent = JSON.stringify(bare(await wire(withCacheShape(anthropicProvider(), () => t0 + MIN), history)).messages);
+  assert.ok(sent.includes("[refunded.png is a PNG cut short (50 bytes, no end marker), not shown]"), sent);
+  assert.ok(!sent.includes('"image"'), "no image block goes out");
+  const [, other] = viewableImages([head, withImage(CUT_PNG, "image/png", t0)]);
+  assert.deepEqual((other as { content: unknown[] }).content[1], { type: "text", text: "[an image that is a PNG cut short (50 bytes, no end marker), not shown]" });
+});
+
+test("a thread whose stored history holds a cut image and the failed turn after it sends a request with no image on its next input", async () => {
+  const failed = { ...answer("", t0 + 700), content: [], stopReason: "error", errorMessage: '400 {"type":"error","error":{"type":"invalid_request_error","message":"Could not process image"}}' } as Message;
+  const stored: Message[] = [head, user("look", t0), readCall("r1", "/tmp/refunded.png", t0 + 500), readResult("r1", CUT_PNG, t0 + 600), failed, user("still there?", t0 + 5 * MIN)];
+  const body = bare(await wire(withCacheShape(anthropicProvider(), () => t0 + 5 * MIN), stored));
+  const sent = JSON.stringify(body.messages);
+  assert.ok(!sent.includes('"image"'), "no image block goes out");
+  assert.ok(sent.includes("refunded.png is a PNG cut short") && sent.includes("still there?"), sent);
+});
+
+test("a whole image goes out byte for byte with its own type", async () => {
+  const history: Message[] = [head, user("look", t0), readCall("r1", "/tmp/ok.png", t0 + 500), readResult("r1", PNG, t0 + 600)];
+  assert.equal(viewableImages(history), history, "the same array when every image is whole");
+  const blocks = JSON.parse(JSON.stringify(bare(await wire(withCacheShape(anthropicProvider(), () => t0 + MIN), history)).messages)).flatMap(
+    (message: { content: unknown }) => Array.isArray(message.content) ? message.content : []).flatMap((block: { type: string; content?: unknown }) =>
+    block.type === "tool_result" && Array.isArray(block.content) ? block.content : [block]).filter((block: { type: string }) => block.type === "image");
+  assert.deepEqual(blocks.map((block: { source: unknown }) => block.source), [{ type: "base64", media_type: "image/png", data: PNG }]);
 });
 
 /** Freezes `value` and everything in it, as pi-durable's `freezeJson` does with each entry it reads. */

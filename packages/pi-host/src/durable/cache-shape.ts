@@ -12,7 +12,7 @@
  *    requests right after such an update sent their history as fresh input (5d50e997's entries 222, 299, 308 and 332, each 160k to 274k
  *    tokens), and the next request wrote it again. So the breakpoint moves to the last block before it that Anthropic caches.
  * 3. Lean history. A comm thread's turns before that point lose their thinking and long tool texts (`leanHistory`, comm threads only).
- * 4. Images. An image part whose bytes are no type Anthropic takes goes out as a text line (`viewableImages`).
+ * 4. Images. An image part whose bytes are no type Anthropic takes, are cut off or pass its limits goes out as a text line (`viewableImages`).
  * 5. Encode. The payload the SDK encodes holds no frozen array, which would push V8's JSON.stringify off its fast path (`thawArrays`).
  * 6. Stable first. The sections that differ between two conversations of one agent go last, after a breakpoint of their own, so a new job
  *    reads the rest of its system prompt from an earlier job's cache (`stableFirst`, `splitSystem`).
@@ -20,6 +20,7 @@
  *    at its home gets, each before a breakpoint, then the agent's sections and the thread's. So a new thread reads the first two from
  *    another thread's cache, whichever agent it belongs to (`BOX_SECTIONS`, `HOME_SECTIONS`, `sharedFirst`).
  */
+import { basename } from "node:path";
 import { getCurrentSystemMessage, getSystemMessageText, type Message, type Provider } from "@earendil-works/pi-ai";
 
 type ImagePart = { type: "image"; data: string; mimeType: string };
@@ -34,27 +35,115 @@ export function sniffImage(data: string): string | undefined {
   return undefined;
 }
 
+/** Hard, a vendor limit: Anthropic answers 400 to an image over 5 MB of base64 or over 8000 pixels a side. */
+export const MAX_IMAGE_BASE64 = 5 * 1024 * 1024;
+export const MAX_IMAGE_SIDE = 8000;
+
+const FORMAT: Record<string, string> = { "image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WebP" };
+const IEND = Buffer.from("0000000049454e44ae426082", "hex");
+const EOI = Buffer.from([0xff, 0xd9]);
+const count = (n: number): string => n.toLocaleString("en-US");
+
+/** The number of bytes standard base64 `data` holds. */
+const byteLength = (data: string): number => Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+
+/** The last `n` bytes of base64 `data`, decoded from the 4-character group that holds the first of them. */
+function tailBytes(data: string, n: number): Buffer {
+  const from = Math.max(0, byteLength(data) - n);
+  const group = Math.floor(from / 3);
+  return Buffer.from(data.slice(group * 4), "base64").subarray(from - group * 3);
+}
+
+/** `bytes` without the zero bytes some writers pad a file's end with. */
+function unpadded(bytes: Buffer): Buffer {
+  let end = bytes.length;
+  while (end > 0 && bytes[end - 1] === 0) end--;
+  return bytes.subarray(0, end);
+}
+
 /**
- * An image part as a model can take it: the same part when its bytes are the type it names, the part relabelled when its bytes are
- * another type Anthropic takes, else a text line. On 11-22 the owner's TIFF screenshot in comm thread 5d50e997 made Anthropic answer
- * every turn with 400 "media_type: Input should be 'image/jpeg', 'image/png', 'image/gif' or 'image/webp'". The result reads only the
- * stored part, so each request sends the same bytes for it and the cache prefix holds.
+ * Whether a `type` image of `size` bytes reaches its format's end: PNG's IEND chunk, JPEG's end of image marker, GIF's trailer, or the length
+ * WebP's RIFF header gives. A PNG or JPEG with bytes after its end, such as a phone's motion photo, is read whole once, only when its tail has no end.
  */
-function viewable<P extends { type: string }>(part: P): P | ImagePart | { type: "text"; text: string } {
+function whole(data: string, type: string, head: Buffer, size: number): boolean {
+  const tail = unpadded(tailBytes(data, 64));
+  if (type === "image/png") return tail.includes(IEND) || Buffer.from(data, "base64").includes(IEND);
+  if (type === "image/jpeg") return tail.subarray(-2).equals(EOI) || Buffer.from(data, "base64").lastIndexOf(EOI) > 2;
+  if (type === "image/gif") return tail.at(-1) === 0x3b;
+  return head.length >= 8 && head.readUInt32LE(4) + 8 <= size;
+}
+
+/** The width and height a PNG, GIF or WebP header gives, or undefined; JPEG keeps its size in a segment that can sit far into the file. */
+function sides(head: Buffer, type: string): [number, number] | undefined {
+  if (type === "image/png" && head.length >= 24) return [head.readUInt32BE(16), head.readUInt32BE(20)];
+  if (type === "image/gif" && head.length >= 10) return [head.readUInt16LE(6), head.readUInt16LE(8)];
+  if (type !== "image/webp" || head.length < 30) return undefined;
+  const chunk = head.toString("latin1", 12, 16);
+  if (chunk === "VP8 ") return [head.readUInt16LE(26) & 0x3fff, head.readUInt16LE(28) & 0x3fff];
+  if (chunk === "VP8L") {
+    const bits = head.readUInt32LE(21);
+    return [(bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1];
+  }
+  if (chunk === "VP8X") return [head.readUIntLE(24, 3) + 1, head.readUIntLE(27, 3) + 1];
+  return undefined;
+}
+
+/** What keeps a model from taking an image whose first bytes show `type`, or undefined when nothing does. */
+export function imageProblem(data: string, type: string): string | undefined {
+  const size = byteLength(data);
+  const name = FORMAT[type] ?? type;
+  if (data.length > MAX_IMAGE_BASE64) return `is a ${name} of ${count(size)} bytes, over Anthropic's 5 MB for one image`;
+  const head = Buffer.from(data.slice(0, 40), "base64");
+  if (!whole(data, type, head, size)) return `is a ${name} cut short (${count(size)} bytes, no end marker)`;
+  const [width, height] = sides(head, type) ?? [0, 0];
+  if (width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE) {
+    return `is a ${name} of ${count(width)}x${count(height)} pixels, over Anthropic's ${count(MAX_IMAGE_SIDE)} a side`;
+  }
+  return undefined;
+}
+
+/** The file a `read` call named, for the result at `index` of `messages`, or undefined for another tool's result or a user message. */
+function readPath(messages: readonly Message[], index: number): string | undefined {
+  const result = messages[index]!;
+  if (result.role !== "toolResult" || result.toolName !== "read") return undefined;
+  for (let at = index - 1; at >= 0; at--) {
+    const message = messages[at]!;
+    if (message.role !== "assistant") continue;
+    const call = message.content.find(part => part.type === "toolCall" && part.id === result.toolCallId);
+    if (!call) continue;
+    const path = (call as { arguments?: { path?: unknown } }).arguments?.path;
+    return typeof path === "string" ? path : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * An image part as a model can take it: the same part when its bytes are a whole image of the type it names within Anthropic's limits, the
+ * part relabelled when its bytes are another type Anthropic takes, else a text line that says why, naming the file when a `read` call gave it.
+ * On 11-22 the owner's TIFF screenshot in comm thread 5d50e997 made Anthropic answer every turn with 400 "media_type: Input should be
+ * 'image/jpeg', 'image/png', 'image/gif' or 'image/webp'". On 12-03 a test agent's work thread 8ea7c77a read a PNG it had decoded from part of a page's base64, cut short at 48,834 bytes,
+ * and Anthropic answered every later turn with 400 "Could not process image". The result reads only the stored messages, so each request
+ * sends the same bytes for it and the cache prefix holds.
+ */
+function viewable<P extends { type: string }>(part: P, path: () => string | undefined): P | ImagePart | { type: "text"; text: string } {
   if (part.type !== "image") return part;
   const image = part as unknown as ImagePart;
   const seen = typeof image.data === "string" ? sniffImage(image.data) : undefined;
-  if (seen === image.mimeType) return part;
-  if (seen) return { ...image, mimeType: seen };
-  return { type: "text", text: `[an image of type ${image.mimeType || "unknown"}, not shown]` };
+  if (!seen) return { type: "text", text: `[an image of type ${image.mimeType || "unknown"}, not shown]` };
+  const problem = imageProblem(image.data, seen);
+  if (problem) {
+    const file = path();
+    return { type: "text", text: `[${file ? basename(file) : "an image that"} ${problem}, not shown]` };
+  }
+  return seen === image.mimeType ? part : { ...image, mimeType: seen };
 }
 
 /** The transcript with each image part `viewable`; the same array, and the same messages, when every image already is. */
 export function viewableImages(messages: readonly Message[]): readonly Message[] {
   let changed = false;
-  const out = messages.map((message): Message => {
+  const out = messages.map((message, index): Message => {
     if ((message.role !== "user" && message.role !== "toolResult") || !Array.isArray(message.content)) return message;
-    const content = (message.content as { type: string }[]).map(viewable);
+    const content = (message.content as { type: string }[]).map(part => viewable(part, () => readPath(messages, index)));
     if (content.every((part, at) => part === (message.content as unknown[])[at])) return message;
     changed = true;
     return { ...message, content } as Message;
