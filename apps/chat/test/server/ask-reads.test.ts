@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import {
-  agentsTable, callMatches, haystack, kindSystem, markOf, pageRows, parseDefinition, parseKind, staleRuleKeys, steered, unmarked,
+  agentsTable, callMatches, haystack, printedSkills, kindSystem, markOf, pageRows, parseDefinition, parseKind, staleRuleKeys, steered, unmarked,
   REAL_SCREEN, type Call, type Definition, type Mark,
 } from "../../scripts/duties/ask-reads.ts";
 
@@ -173,6 +173,19 @@ test("a skill read counts only when the call reads the skill's files and gets it
   assert.ok(!callMatches(skill, call("ipython", "print(open('/repo/.agents/skills/old-virev-design/SKILL.md').read())", 8090)), "a skill whose name ends the same is no read");
   const both = "await agent_message.send('read virev-design/SKILL.md', receiver_role='child', receiver_name='w')\nprint(open('/repo/.agents/skills/workflows/virev-design/SKILL.md').read())";
   assert.ok(callMatches(skill, call("ipython", both, 8090)), "a cell that sends a message and reads the skill itself made the read");
+});
+
+test("a general skill read-skill.mjs printed after the repo skill counts as read, and its name in the command alone does not (p548, 12-03)", () => {
+  const general = mark(live, "ui_build", "frontend-design");
+  const guidance = mark(live, "ui_build", "modern-web-guidance");
+  const result = "# Virev design\n...\n\n--- read-skill also prints ~/.prime/agent/skills/frontend-design/SKILL.md, the general skill this one names; this repo's skill wins where they differ ---\n\n# Frontend design\n";
+  assert.deepEqual(printedSkills(result), ["frontend-design"]);
+  assert.deepEqual(printedSkills("cat ~/.prime/agent/skills/frontend-design/SKILL.md\n--- read-skill also prints"), [], "a path with no line of read-skill's own is no print");
+  const loop = "for s in workflows/virev-design workflows/virev-design/references/components.md; do node scripts/skills/read-skill.mjs $s; done";
+  assert.ok(callMatches(general, { ...call("bash", loop, 17656), printed: printedSkills(result) }), "the loop's output held frontend-design whole");
+  assert.ok(!callMatches(general, call("bash", loop, 17656)), "a read of virev-design before read-skill.mjs printed frontend-design reads only virev-design");
+  assert.ok(!callMatches(guidance, { ...call("bash", loop, 17656), printed: printedSkills(result) }), "frontend-design printed is no read of modern-web-guidance");
+  assert.ok(!callMatches(general, { ...call("bash", loop, 212), printed: ["frontend-design"] }), "a short result is no read");
 });
 
 test("a shell loop over skill names that runs read-skill.mjs on each reads every skill in its list (#1128 p187, 12-01)", () => {

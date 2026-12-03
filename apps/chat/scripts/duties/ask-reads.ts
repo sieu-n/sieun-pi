@@ -171,7 +171,19 @@ export const pageRows = (def: Definition): { rows: object[]; rightSources: strin
 
 export type ThreadKind = "comm" | "work" | "job";
 /** One tool call of a transcript: `text` is its code, its command or its arguments as JSON, and `result` is kept only where a rule reads it. */
-export interface Call { id: string; name: string; text: string; resultChars: number; images: number; ts: number; entry: number; resultTs?: number; result?: string }
+export interface Call { id: string; name: string; text: string; resultChars: number; images: number; ts: number; entry: number; resultTs?: number; result?: string; printed?: string[] }
+
+/**
+ * The line the app repo's `scripts/skills/read-skill.mjs` prints before a general skill it prints after the repo skill read: virev-design
+ * brings frontend-design and frontend-implementation brings modern-web-guidance, since builders skipped the `cat` of each beside it in 15
+ * of 19 asks on 12-02 (p548). Its `COMPANION_MARK` there must stay the start of this line.
+ */
+const PRINTED_LINE = /^--- read-skill also prints \S*?\/skills\/([\w-]+)\/SKILL\.md\b/gm;
+
+/** The general skills a call's result holds whole after read-skill.mjs printed them, by the line it puts before each. */
+export function printedSkills(result: string): string[] {
+  return [...result.matchAll(PRINTED_LINE)].map(match => match[1]!);
+}
 
 const POST_TOOLS: ReadonlySet<string> = new Set(["tell_owner", "send_message", "edit_message"]);
 const SENDS = /agent_message\.send\(|rlm\.spawn\(|rlm\.create_session\(/;
@@ -267,6 +279,7 @@ export function callMatches(mark: Mark, call: Call, addresses: readonly string[]
     case "tool": return call.name === mark.tool;
     case "skill": {
       if (isText(call) || call.resultChars <= SKILL_RESULT_CHARS) return false;
+      if (call.printed?.includes(mark.skill)) return true;
       const text = withoutSent(call.text);
       const name = `(?<![\\w-])${escaped(mark.skill)}`;
       return new RegExp(`${name}/(?:SKILL\\.md|references/|playbooks/)|read-skill(?:\\.mjs)?["']?\\s+["']?(?:[\\w.-]+/)*${name}(?![\\w-])`).test(text) || loopReads(text, mark.skill);
@@ -409,6 +422,8 @@ export class ThreadFile {
           const result = textOf(message.content);
           call.resultChars = result.length;
           call.resultTs = message.timestamp;
+          const printed = printedSkills(result);
+          if (printed.length) call.printed = printed;
           call.images = Array.isArray(message.content) ? message.content.filter(part => (part as { type?: string }).type === "image").length : 0;
           if (call.name === "edit_message" || SENDS.test(call.text)) call.result = result;
         }
