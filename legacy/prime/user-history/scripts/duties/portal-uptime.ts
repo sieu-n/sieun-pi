@@ -23,8 +23,10 @@ import { type Refusal, type SearchProbe, readRefusals, refusalVerdict, searchVer
  * from job api-portal-health with the label env="production" (labels checked on 2026-10-12: env, instance, job, target).
  * The 24 h uptime and its newest failed round come from the probe rows in prod Convex instead, on the backend VITE_CONVEX_URL of
  * apps/api-portal/.env names (convex-admin.ts), so a gap in the Prometheus scrapes cannot hide a failed round.
- * It also makes one free signed-out GET of https://api.virev.ai/openapi.json as a second view that does not depend on Convex.
- * It makes one more signed-out GET of https://api.virev.ai/docs, because board goal p110 put the public docs on the same Scalar reference as
+ * The run makes no GET of its own that the Convex probe already makes: portal_openapi reads /openapi.json and portal_auth sends the
+ * unknown-key call (auto-sns-agent convex/apiPortal/healthProbe.ts). A stopped Convex stops that cron too, and then the row age and the
+ * skipped rounds turn red, so a second direct view of those two URLs adds nothing.
+ * It makes one signed-out GET of https://api.virev.ai/docs, because board goal p110 put the public docs on the same Scalar reference as
  * /dashboard/docs and this duty keeps it there (owner rule c110). A failed GET counts into probes_down_now. A page that is not Scalar counts only
  * once main's docs route renders ApiDocsExplorer (DOCS_ROUTE, read with repoFile), because before the portal promote that carries p110 prod serves
  * the hand-built page by design: from 10-29 to 10-30 main stayed at 416fae9ac8 while staging had the Scalar docs, and probes_down_now read 1
@@ -45,7 +47,7 @@ import { type Refusal, type SearchProbe, readRefusals, refusalVerdict, searchVer
  * The note's dm_senders_prod metric is left out: the owner chose reader accounts that send (board p12) over buying aiograpi senders (p6 dropped).
  * A source it cannot read gives 999999 for its counts and -1 for its share, a source_errors count and a flagged slice, never a good-looking value.
  * The card's lights (`uptimeLights`) are the three numbers the owner's question "지금 prod api.virev.ai 되고 있는거야?" needs: the 24 h uptime of
- * the three probe targets at 100%, the prod checks failing at 0 (probes_down_now, which also counts our house tools' refusals of the last
+ * the four TARGETS at 100%, the prod checks failing at 0 (probes_down_now, which also counts our house tools' refusals of the last
  * 24 h), and the newest prod check at most 15 min old. A number the run could
  * not read has n 0 and reads amber "not measured". env_keys_staging_only, portal_openapi_p90_ms and source_errors stay in `metrics` for the
  * duty's job, off the card. The duty's definition is portal-uptime.duty.json beside this file.
@@ -54,7 +56,6 @@ import { type Refusal, type SearchProbe, readRefusals, refusalVerdict, searchVer
 const REPO = process.env.LLM_WIKI_REPO || join(homedir(), "Documents/Github/auto-sns-agent");
 const GRAFANA = `${GRAFANA_VENT}/api/ds/query`;
 const PROM_UID = "estate_prometheus";
-const PORTAL_OPENAPI = "https://api.virev.ai/openapi.json";
 export const PUBLIC_DOCS = "https://api.virev.ai/docs";
 /**
  * What the server-rendered /docs holds when it is the Scalar reference (p110): the stylesheet chunk of ApiDocsExplorer, which bundles
@@ -64,21 +65,6 @@ export const PUBLIC_DOCS = "https://api.virev.ai/docs";
 export const SCALAR_MARKERS = ["ApiDocsExplorer", "Loading interactive reference"] as const;
 /** True when a /docs page is the Scalar reference: it carries at least one of SCALAR_MARKERS. */
 export const docsIsScalar = (html: string): boolean => SCALAR_MARKERS.some(marker => html.includes(marker));
-/**
- * The customer path behind every paid call: a key check on Convex. The run sends one well-formed key that no org holds, which a working
- * gateway refuses with 401 invalid_api_key before any crawl or charge (apps/api-portal/src/lib/server/gateway.ts). The openapi and /docs
- * GETs never touch Convex, so on 11-03 from 18:11Z, when Convex disabled the team, they stayed 200 while this call answered 503 auth_unavailable.
- */
-export const PORTAL_AUTH_URL = "https://api.virev.ai/v1/instagram/profile?q=instagram";
-export const UNKNOWN_KEY = `kb_live_${"0".repeat(32)}`;
-/** The signed GET of PORTAL_AUTH_URL with UNKNOWN_KEY: its status, the error code in its body, its time, the fetch error when it got no answer. */
-export interface AuthCheck { status: number; ms: number; code?: string; error?: string }
-/** What the key check adds to probes_down_now: 1 when it got no answer or a 5xx, else 0. */
-export function authVerdict(auth: AuthCheck, at: number): { down: number; flag?: FlaggedSlice } {
-  if (auth.status !== 0 && auth.status < 500) return { down: 0 };
-  const got = auth.error ?? `HTTP ${auth.status}${auth.code ? ` ${auth.code}` : ""}`;
-  return { down: 1, flag: { at, kind: "portal_auth", excerpt: `portal_auth: GET ${PORTAL_AUTH_URL} with an unknown well-formed key gave ${got} after ${auth.ms} ms, so every customer key check fails and paid calls get no data.` } };
-}
 /** The public docs route in auto-sns-agent; main ships the Scalar docs when this file renders ApiDocsExplorer. */
 export const DOCS_ROUTE = "apps/api-portal/src/routes/(marketing)/docs/+page.svelte";
 /** Whether main's DOCS_ROUTE renders ApiDocsExplorer, or the error text when repoFile read no file. */
@@ -105,7 +91,12 @@ export const ENV_REFS = ["main", DEV_REF] as const;
 export const UNMEASURED = 999999;
 /** The "could not measure" value of a share: below any target, so an unread uptime never looks on target the way 999999% would. */
 export const UNMEASURED_PCT = -1;
-export const TARGETS = ["crawler_health", "crawler_schema", "portal_openapi"] as const;
+/**
+ * The Convex probe targets every cron minute reads, the ones the uptime, the skipped rounds and the row age judge. portal_auth sends a
+ * well-formed key no org holds and passes on 401, the key check behind every paid call: on 11-03 from 18:11Z, when Convex disabled the
+ * team, /openapi.json stayed 200 while that call answered 503 auth_unavailable.
+ */
+export const TARGETS = ["crawler_health", "crawler_schema", "portal_openapi", "portal_auth"] as const;
 const SEL = 'env="production",job="api-portal-health"';
 /**
  * The 24 h uptime and the newest failed round come from the prod Convex table apiPortalHealthProbes, which the probe cron writes and keeps
@@ -211,7 +202,7 @@ export function rowUptime(rows: readonly ProbeRow[], now: number): { uptime: Ser
  * The note's portal_openapi_p90_ms <= 2000 is printed for the job but not scored, because no measurement or incident backs 2000 ms
  * (measured p90 on 2026-10-12 was 360 ms). The note's dm_senders_prod is left out, see the header.
  */
-/** The direct GET gives up at 15 s. measured: the slowest Convex probe of portal_openapi in the 7 d to 2026-10-22 took 2.2 s (api_probe_latency_ms). */
+/** The /docs GET gives up at 15 s. measured: the slowest Convex probe of portal_openapi in the 7 d to 2026-10-22 took 2.2 s (api_probe_latency_ms). */
 const PROBE_TIMEOUT_MS = 15_000;
 /** api-portal-probe-stale's 900 s, in minutes. */
 const STALE_MIN = 15;
@@ -252,16 +243,16 @@ export const blobFingerprint = (text: string): string =>
 
 /**
  * The precheck output with `n`, what each duty metric read (a key with n 0 reads not measured, amber, in lights.mjs): the probe
- * rounds the 24 h uptime judged, the checks probes_down_now read (probe targets, /docs and the key check), the probe series whose age was read,
+ * rounds the 24 h uptime judged, the checks probes_down_now read (probe targets, /docs and the first-day checks), the probe series whose age was read,
  * and the staging key names compared against prod. A metric that was not measured reads 0.
  */
 export type UptimeOutput = PrecheckOutput & { n: Record<string, number> };
 
-/** The duty's metrics from the query answers, the direct GET and the env files, with a flagged slice for each down target, gap and unread source. */
 /** The three first-day checks of 11-29, each the read or why it could not run; a check left out was not run. */
 export interface MoreChecks { docsSend?: DocsSendRead | { error: string }; search?: SearchProbe | { error: string }; refusals?: Refusal[] | { error: string } }
 
-export function uptimeMetrics(answers: Answers, direct: { status: number; ms: number; error?: string }, at: number, env: EnvFiles = {}, live?: LiveProd, docs?: DocsCheck, auth?: AuthCheck, stopped: readonly string[] = [], more: MoreChecks = {}): UptimeOutput {
+/** The duty's metrics from the query answers, the /docs GET and the env files, with a flagged slice for each down target, gap and unread source. */
+export function uptimeMetrics(answers: Answers, at: number, env: EnvFiles = {}, live?: LiveProd, docs?: DocsCheck, stopped: readonly string[] = [], more: MoreChecks = {}): UptimeOutput {
   const flagged: FlaggedSlice[] = [];
   let sourceErrors = 0;
   /** The series of one measure, or undefined after flagging why there are none. */
@@ -287,12 +278,10 @@ export function uptimeMetrics(answers: Answers, direct: { status: number; ms: nu
   const rowsFresh = rowAge !== undefined && rowAge.every(series => series.value <= STALE_MIN * 60);
   // The Prometheus scrape reads the same Convex rows through an http action, so with no scrape the newest fresh rows stand in for it.
   const up = read("up", TARGETS) ?? (rowsFresh ? rowSeries("rowUp") : undefined);
-  const offline = direct.status === 0 && Object.values(answers).every(answer => "error" in answer && !answer.error.startsWith("HTTP "));
+  const offline = docs?.status === 0 && Object.values(answers).every(answer => "error" in answer && !answer.error.startsWith("HTTP "));
   const docsRead = !offline && docs !== undefined ? docsVerdict(docs, at) : { down: 0 };
   if (docsRead.flag) flagged.push(docsRead.flag);
   if (docsRead.sourceError) sourceErrors++;
-  const authRead = !offline && auth !== undefined ? authVerdict(auth, at) : { down: 0 };
-  if (authRead.flag) flagged.push(authRead.flag);
   const sendRead = offline || !more.docsSend ? { down: 0 } : docsSendVerdict(more.docsSend, at);
   const searchRead = offline || !more.search ? { down: 0 } : "error" in more.search && !("ok" in more.search)
     ? { down: "unmeasured" as const, flag: { at, kind: "source_error", excerpt: `websearch probe: ${more.search.error}`.slice(0, 300) } } : searchVerdict(more.search as SearchProbe, at);
@@ -302,7 +291,7 @@ export function uptimeMetrics(answers: Answers, direct: { status: number; ms: nu
   for (const flag of [sendRead.flag, searchRead.flag, ...refusalRead.flags]) if (flag) flagged.push(flag);
   const firstDay = [sendRead.down, searchRead.down, refusalRead.down];
   sourceErrors += firstDay.filter(value => value === "unmeasured").length;
-  const known = authRead.down + (docsRead.down === UNMEASURED ? 0 : docsRead.down) + firstDay.reduce<number>((sum, value) => sum + (value === "unmeasured" ? 0 : value), 0);
+  const known = (docsRead.down === UNMEASURED ? 0 : docsRead.down) + firstDay.reduce<number>((sum, value) => sum + (value === "unmeasured" ? 0 : value), 0);
   const unread = docsRead.down === UNMEASURED || firstDay.includes("unmeasured");
   // A known failure is a floor on probes_down_now even when the probe targets were not read, so a dead Convex never reads as unmeasured only.
   const down = (up ?? []).filter(series => series.value < 1 && !stopped.includes(series.labels.target ?? ""));
@@ -329,13 +318,7 @@ export function uptimeMetrics(answers: Answers, direct: { status: number; ms: nu
   const p90 = read("p90", ["portal_openapi"]);
   metrics.portal_openapi_p90_ms = p90 ? Math.round(p90[0]!.value) : UNMEASURED;
 
-  metrics.portal_openapi_direct_ms = direct.ms;
-  if (offline) {
-    flagged.push({ at, kind: "mac_offline", excerpt: `this Mac reached neither obs.virev.ai nor api.virev.ai (${direct.error ?? "no answer"}), so the run measured nothing about prod; the prod series keep running and the next run reads them` });
-  } else if (direct.status !== 200) {
-    flagged.push({ at, kind: "direct_down", excerpt: `GET ${PORTAL_OPENAPI} from this Mac gave ${direct.error ?? `HTTP ${direct.status}`} after ${direct.ms} ms` });
-    if (up?.find(series => series.labels.target === "portal_openapi")?.value === 1) flagged.push({ at, kind: "disagree", excerpt: "the Convex probe says portal_openapi is up while the direct GET failed" });
-  }
+  if (offline) flagged.push({ at, kind: "box_offline", excerpt: `this box reached neither obs.virev.ai nor api.virev.ai (${docs?.error ?? "no answer"}), so the run measured nothing about prod; the prod series keep running and the next run reads them` });
   const stagingOnly = new Set<string>();
   let envRead = true;
   let keysCompared = 0;
@@ -362,7 +345,7 @@ export function uptimeMetrics(answers: Answers, direct: { status: number; ms: nu
   }
   metrics.env_keys_staging_only = envRead ? stagingOnly.size : UNMEASURED;
   metrics.source_errors = sourceErrors;
-  const checksRead = (up?.length ?? 0) + (!offline && docs !== undefined ? 1 : 0) + (!offline && auth !== undefined ? 1 : 0) +
+  const checksRead = (up?.length ?? 0) + (!offline && docs !== undefined ? 1 : 0) +
     (offline ? 0 : [more.docsSend, more.search, more.refusals].filter(check => check !== undefined).length);
   const n = {
     probe_uptime_24h_pct: (uptime ?? []).reduce((sum, series) => sum + (series.rounds ?? 0), 0),
@@ -375,7 +358,7 @@ export function uptimeMetrics(answers: Answers, direct: { status: number; ms: nu
 }
 
 
-/** A fetch error with its network code, so "fetch failed" from an offline Mac reads as ENETUNREACH or ENOTFOUND. */
+/** A fetch error with its network code, so "fetch failed" from an offline box reads as ENETUNREACH or ENOTFOUND. */
 export function errorText(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
   const cause = error.cause as { code?: string; errors?: { code?: string }[] } | undefined;
@@ -519,20 +502,10 @@ async function main(): Promise<void> {
     const message = errorText(error);
     Object.assign(answers, { uptime: { error: message }, lastDown: { error: message }, rowUp: { error: message }, rowAge: { error: message } });
   }
-  const start = Date.now();
-  const direct = await fetch(PORTAL_OPENAPI, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) })
-    .then(async response => { await response.arrayBuffer(); return { status: response.status, ms: Date.now() - start }; },
-      (error: unknown) => ({ status: 0, ms: Date.now() - start, error: errorText(error) }));
   const docsStart = Date.now();
   const page = await fetch(PUBLIC_DOCS, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) })
     .then(async response => ({ status: response.status, scalar: docsIsScalar(await response.text()), ms: Date.now() - docsStart }),
       (error: unknown) => ({ status: 0, scalar: false, ms: Date.now() - docsStart, error: errorText(error) }));
-  const authStart = Date.now();
-  const auth: AuthCheck = await fetch(PORTAL_AUTH_URL, { headers: { authorization: `Bearer ${UNKNOWN_KEY}` }, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) })
-    .then(async response => {
-      const body = await response.json().catch(() => null) as { error?: { code?: string } } | null;
-      return { status: response.status, ms: Date.now() - authStart, ...body?.error?.code ? { code: body.error.code } : {} };
-    }, (error: unknown) => ({ status: 0, ms: Date.now() - authStart, error: errorText(error) }));
   const main: MainDocs = await repoFile(DOCS_ROUTE, "main").then(text => text.includes("ApiDocsExplorer"), (error: unknown) => ({ error: errorText(error) }));
   const docs: DocsCheck = { ...page, main };
   const env: EnvFiles = Object.fromEntries(await Promise.all(ENV_REFS.map(async ref => {
@@ -541,7 +514,7 @@ async function main(): Promise<void> {
       return [ref, { prod: prod!, staging: staging! }] as const;
     } catch (error) { return [ref, { error: errorText(error) }] as const; }
   })));
-  const result = uptimeMetrics(answers, direct, now, env, await liveProdSource(env), docs, auth, stopped, await firstDay);
+  const result = uptimeMetrics(answers, now, env, await liveProdSource(env), docs, stopped, await firstDay);
   await writeFile(output, JSON.stringify({ lights: uptimeLights(result), ...result }, null, 2) + "\n");
 }
 

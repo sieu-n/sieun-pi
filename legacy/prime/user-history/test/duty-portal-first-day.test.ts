@@ -69,21 +69,21 @@ test("house tool refusals read every house org's keyed refusal codes over the 24
   assert.deepEqual(refusalVerdict([], AT), { down: 0, flags: [] });
 });
 
-const UP = [{ labels: { target: "crawler_health" }, value: 1 }, { labels: { target: "crawler_schema" }, value: 1 }, { labels: { target: "portal_openapi" }, value: 1 }];
+const UP = [{ labels: { target: "crawler_health" }, value: 1 }, { labels: { target: "crawler_schema" }, value: 1 }, { labels: { target: "portal_openapi" }, value: 1 }, { labels: { target: "portal_auth" }, value: 1 }];
 const ANSWERS = { up: UP, uptime: UP, age: UP.map(series => ({ ...series, value: 60 })), p90: [{ labels: { target: "portal_openapi" }, value: 400 }], lastDown: [] };
 const SEARCH_OK = { ok: true, step: "results" as const, status: 200, ms: 4000 };
 
 test("the three checks count into probes_down_now with their own items, and an unread one makes it unmeasured", () => {
-  const green = uptimeMetrics(ANSWERS, { status: 200, ms: 150 }, AT, {}, undefined, undefined, undefined, [], { docsSend: FIXED, search: SEARCH_OK, refusals: [] });
+  const green = uptimeMetrics(ANSWERS, AT, {}, undefined, undefined, [], { docsSend: FIXED, search: SEARCH_OK, refusals: [] });
   assert.equal(green.metrics.probes_down_now, 0);
-  assert.equal(green.n.probes_down_now, 6);
-  const red = uptimeMetrics(ANSWERS, { status: 200, ms: 150 }, AT, {}, undefined, undefined, undefined, [], {
+  assert.equal(green.n.probes_down_now, 7);
+  const red = uptimeMetrics(ANSWERS, AT, {}, undefined, undefined, [], {
     docsSend: OLD_BUNDLE, search: { ok: false, step: "submit", status: 503, code: "crawl_paused", ms: 300 },
     refusals: [{ org: "org_virev_websearch", status: 429, code: "rate_limited", calls: 8, firstAt: AT - 3_600_000 }] });
   assert.equal(red.metrics.probes_down_now, 3);
   assert.deepEqual(red.flagged!.map(row => row.kind).filter(kind => ["docs_send", "websearch_refused", "house_tool_refused"].includes(kind)), ["docs_send", "websearch_refused", "house_tool_refused"]);
-  const unread = uptimeMetrics(ANSWERS, { status: 200, ms: 150 }, AT, {}, undefined, undefined, undefined, [], { docsSend: FIXED, search: SEARCH_OK, refusals: { error: "Grafana HTTP 502" } });
+  const unread = uptimeMetrics(ANSWERS, AT, {}, undefined, undefined, [], { docsSend: FIXED, search: SEARCH_OK, refusals: { error: "Grafana HTTP 502" } });
   assert.equal(unread.metrics.probes_down_now, UNMEASURED);
-  const floor = uptimeMetrics(ANSWERS, { status: 200, ms: 150 }, AT, {}, undefined, undefined, undefined, [], { docsSend: OLD_BUNDLE, search: SEARCH_OK, refusals: { error: "Grafana HTTP 502" } });
+  const floor = uptimeMetrics(ANSWERS, AT, {}, undefined, undefined, [], { docsSend: OLD_BUNDLE, search: SEARCH_OK, refusals: { error: "Grafana HTTP 502" } });
   assert.equal(floor.metrics.probes_down_now, 1, "a known failure is a floor even when another check was not read");
 });
