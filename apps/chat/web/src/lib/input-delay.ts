@@ -120,6 +120,8 @@ export type InputMinute = {
   page: "visible" | "hidden";
   engine: "webkit" | "chromium" | "other";
   tauri: boolean;
+  /** A page whose main pointer is a finger, such as his phone's; a mouse page has no field. His loads came only as "chromium", so a phone load and a desktop Chrome load could not be told apart on 12-03. */
+  touch?: true;
   form: "event" | "raf";
   /** The opens whose rows painted in this minute; a minute with none leaves the field out. */
   opens?: OpenPaint[];
@@ -359,6 +361,7 @@ export function watchInputDelay(): void {
   const pageName = Math.random().toString(36).slice(2, 10);
   const engine = engineOf();
   const tauri = "__TAURI_INTERNALS__" in window;
+  const touch = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
   const eventTiming = typeof PerformanceObserver === "function" && (PerformanceObserver.supportedEntryTypes ?? []).includes("event");
   let count = 0;
   let minute: Minute | undefined;
@@ -439,7 +442,7 @@ export function watchInputDelay(): void {
     if (keyMs.length || done.keys.length || done.frames || done.opens.length) {
       unsent.push({
         id: `${pageName}.${++count}`, keyMs, frames: done.frames, slowFrames: done.slowFrames, slowMs: Math.round(done.slowMs), frameMax: Math.round(done.frameMax),
-        gaps: done.gaps, gapMax: done.gapMax, ageH: Math.round(performance.now() / 36_000) / 100, room: busiestRoom(done), page: done.page, engine, tauri,
+        gaps: done.gaps, gapMax: done.gapMax, ageH: Math.round(performance.now() / 36_000) / 100, room: busiestRoom(done), page: done.page, engine, tauri, ...(touch ? { touch: true as const } : {}),
         form: eventTiming ? "event" : "raf", ...(done.opens.length ? { opens: done.opens } : {}),
         ...(eventTiming ? splits(done) : {}), ...(done.frameMs === undefined ? {} : { frameMs: done.frameMs }), ...afterOpenOf(done), ...textKeysOf(done),
         ...(eventTiming ? frameSplitOf(done) : {}),

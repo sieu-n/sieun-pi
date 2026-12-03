@@ -380,6 +380,8 @@ export interface InputDelay {
   keys: number; keyP50?: number; keyP90?: number; keyMax?: number; keyMs: number[];
   frames: number; slowFrames: number; slowMs: number; frameMax: number; gaps: number; gapMax: number;
   ageH: number; room: RoomKind; page: "visible" | "hidden"; engine: "webkit" | "chromium" | "other"; tauri: boolean; form: "event" | "raf";
+  /** The page's main pointer is a finger, as on his phone (input-delay.ts `touch`). */
+  touch?: true;
   /** Where Event Timing runs, the parts (`KeySplit`) of the composer keys, of the ⌘K box's keys and of other search or filter fields' keys; a line from before 12-02 has none. */
   keySplit?: KeySplit; cmdkSplit?: KeySplit; ctlSplit?: KeySplit;
   /** The display's frame time, the median gap of about 20 frames the page stamped in this minute while visible. */
@@ -457,7 +459,7 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
   const input = (body as { input?: unknown } | null)?.input;
   if (!Array.isArray(input)) return [];
   return input.flatMap(raw => {
-    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, form, opens, keySplit, cmdkSplit, ctlSplit, frameMs, afterOpen, textKeys, frameSplit } = (raw ?? {}) as Record<string, unknown>;
+    const { id, keyMs, frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH, room, page, engine, tauri, touch, form, opens, keySplit, cmdkSplit, ctlSplit, frameMs, afterOpen, textKeys, frameSplit } = (raw ?? {}) as Record<string, unknown>;
     const paints = opensOf(opens);
     const text = textKeysOf(textKeys);
     const framed = frameSplitOf(frameSplit);
@@ -469,14 +471,14 @@ export function inputDelays(body: unknown): Omit<InputDelay, "at" | "src" | "via
     if (!paints || split === null || ctl === null || cmdk === null || !(frameMs === undefined || ms(frameMs)) || !(soon === undefined || (typeof soon === "object" && soon && ms(soon.keys) && ms(soon.p90)))) return [];
     if (!(typeof id === "string" && /^[\w.-]{1,40}$/.test(id) && Array.isArray(keyMs) && keyMs.every(ms) && [frames, slowFrames, slowMs, frameMax, gaps, gapMax, ageH].every(ms)
       && oneOf(room, ["channel", "dm", "thread", "other"] as const) && oneOf(page, ["visible", "hidden"] as const) && oneOf(engine, ["webkit", "chromium", "other"] as const)
-      && typeof tauri === "boolean" && oneOf(form, ["event", "raf"] as const))) return [];
+      && typeof tauri === "boolean" && (touch === undefined || touch === true) && oneOf(form, ["event", "raf"] as const))) return [];
     const keys = (keyMs as number[]).map(Math.round);
     const sorted = [...keys].sort((a, b) => a - b);
     const at = (q: number) => sorted[Math.max(0, Math.ceil(q * sorted.length) - 1)];
     return [{
       id, keys: keys.length, ...(keys.length ? { keyP50: at(0.5), keyP90: at(0.9), keyMax: sorted.at(-1) } : {}), keyMs: keys,
       frames: frames as number, slowFrames: slowFrames as number, slowMs: slowMs as number, frameMax: frameMax as number, gaps: gaps as number, gapMax: gapMax as number,
-      ageH: ageH as number, room, page, engine, tauri, form, ...(paints.length ? { opens: paints } : {}),
+      ageH: ageH as number, room, page, engine, tauri, ...(touch === true ? { touch: true as const } : {}), form, ...(paints.length ? { opens: paints } : {}),
       ...(split ? { keySplit: split } : {}), ...(cmdk ? { cmdkSplit: cmdk } : {}), ...(ctl ? { ctlSplit: ctl } : {}), ...(frameMs === undefined ? {} : { frameMs: Math.round(frameMs as number) }),
       ...(soon ? { afterOpen: { keys: Math.round(soon.keys as number), p90: Math.round(soon.p90 as number) } } : {}), ...(text ? { textKeys: text } : {}),
       ...(framed ? { frameSplit: framed } : {}),

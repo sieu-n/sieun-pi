@@ -81,6 +81,16 @@ test("inputDelays keeps a minute's Event Timing parts and frame time rounded, st
     assert.deepEqual(inputDelays({ input: [{ ...good, ...bad }] }), [], JSON.stringify(bad));
 });
 
+test("inputDelays keeps a touch page's mark, so a phone load reads apart from a desktop Chrome load, and drops a bad one", () => {
+  const good = minute("t.1", [40], { form: "event", engine: "chromium", tauri: false });
+  const [phone] = inputDelays({ input: [{ ...good, touch: true }] });
+  assert.equal(phone!.touch, true);
+  const [desk] = inputDelays({ input: [good] });
+  assert.equal("touch" in desk!, false);
+  assert.deepEqual(inputDelays({ input: [{ ...good, touch: "yes" }] }), []);
+  assert.deepEqual(inputDelays({ input: [{ ...good, touch: false }] }), []);
+});
+
 test("the speed duty prints his last minute's composer and control parts and frame time beside his typing delay", () => {
   const now = Date.UTC(2026, 11, 2, 1);
   const line = (at: number, extra: Partial<InputDelay>) => ({ at, src: "input", via: "tailnet", ...minute(`t.${at}`, [48, 56], { form: "event", engine: "chromium", tauri: false }), keys: 2, ...extra }) as InputDelay;
