@@ -83,8 +83,11 @@ class BoardOwnTests(unittest.TestCase):
                 board.own("/drive2/sieun/checkouts/x/y")
                 self.assertEqual(json.loads((session / "owned.json").read_text())["paths"], ["/drive2/sieun/checkouts/x/y"])
                 for refused in ["/drive2/sieun/checkouts", "/drive2/sieun/checkouts/", "/drive2/sieun/other", "/drive2/sieun/checkouts/../other/x"]:
-                    with self.assertRaises(ValueError, msg=refused):
+                    with self.assertRaises(ValueError, msg=refused) as caught:
                         board.own(refused)
+                    # A fenced builder reads this text, so it names no copy root (p551).
+                    self.assertNotIn("checkouts", str(caught.exception).replace(refused, ""))
+                self.assertNotIn("checkouts", board.own.__doc__)
 
 
 if __name__ == "__main__":

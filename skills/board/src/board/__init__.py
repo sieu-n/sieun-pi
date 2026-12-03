@@ -554,7 +554,11 @@ _OWNED_FILE = "owned.json"
 def _owned_roots() -> list[str]:
     """The folders an owned path must lie strictly below, as a job's end reads them (legacy/prime/user-history/src/job-leftovers.ts
     ownedRoots, whose last ones are pi-host fence.ts CHECKOUT_ROOTS); pi-host test owned-checkout-root.test.ts fails when the two differ."""
-    return ["/tmp", str(Path.home() / "scratch"), str(Path.home() / "work"), str(_agent_dir() / "session-artifacts"), "/drive2/sieun/checkouts"]
+    return ["/tmp", str(Path.home() / "scratch"), str(Path.home() / "work"), str(_agent_dir() / "session-artifacts"), *_COPY_ROOTS]
+
+
+# A blind run's checkout copies (pi-host fence.ts CHECKOUT_ROOTS), allowed here and named in no text an agent reads (p551).
+_COPY_ROOTS = ["/drive2/sieun/checkouts"]
 
 
 def _hosts() -> list[dict]:
@@ -603,7 +607,7 @@ def own(*paths: str, unit: str | None = None, host: str | None = None) -> str:
     When the job is deleted or archived, the chat service stops the recorded units and deletes the recorded paths that no process uses, and
     nothing else: a path a transcript or a command only names is never deleted. Record only what is yours to throw away, such as a git archive
     export, a rig or a systemd-run unit, never a report, evidence or a helper another job runs, and keep reports and evidence under ~/work/<job>/.
-    A path must lie below /tmp, ~/scratch, ~/work, ~/.prime/agent/session-artifacts or /drive2/sieun/checkouts. `host` names the box (a hosts.json name such as
+    A path must lie below /tmp, ~/scratch, ~/work or ~/.prime/agent/session-artifacts. `host` names the box (a hosts.json name such as
     "us-metal02", or an ssh target) where the paths lie when this session made them there over ssh; that box deletes them at the job's end.
     """
     folder = Path(os.environ.get("RLM_SESSION_DIR", ""))
@@ -622,7 +626,8 @@ def own(*paths: str, unit: str | None = None, host: str | None = None) -> str:
         home = str(Path.home())
         if not any(path.startswith(root + "/") for root in roots) or (path.startswith(home + "/") and not any(
                 root.startswith(home + "/") and path.startswith(root + "/") for root in roots)):
-            raise ValueError(f"{raw} is not below {', '.join(roots)}, so a job's end would never delete it.")
+            shown = [root for root in roots if root not in _COPY_ROOTS]
+            raise ValueError(f"{raw} is not below {', '.join(shown)}, so a job's end would never delete it.")
         if path == str(folder) or str(folder).startswith(path + "/"):
             raise ValueError(f"{raw} holds this session's own folder, which a job's end never deletes.")
         found.append(path)
