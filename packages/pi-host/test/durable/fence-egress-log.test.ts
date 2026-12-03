@@ -71,10 +71,15 @@ test("each request of the agent's proxy is one line in its egress log, a refused
   assert.match(out, /tunnel=200/, out);
   assert.match(out, /refused=403/, out);
   await egressLogsFlushed();
-  const [plain, tunnel, refused, tunnelRefused, ...rest] = lines(agent);
+  const all = lines(agent);
+  const [plain, tunnel, refused, tunnelRefused, ...rest] = all.filter(line => line.phase === "end");
   assert.deepEqual(rest, []);
-  assert.deepEqual({ ...plain, start: "", ms: 0 }, { agent, kind: "http", method: "GET", host: ROUTE, port: 80, status: 200, bytesIn: 5000, bytesOut: 0, start: "", ms: 0 });
+  assert.deepEqual({ ...plain, id: "", start: "", ms: 0 }, { agent, id: "", phase: "end", kind: "http", method: "GET", host: ROUTE, port: 80, status: 200, bytesIn: 5000, bytesOut: 0, start: "", ms: 0 });
+  // The two requests that reached the far side each have an open line before their end line, and the refused ones have none.
+  assert.deepEqual(all.filter(line => line.phase === "open").map(line => [line.id, line.status]), [[plain!.id, 200], [tunnel!.id, 200]]);
+  assert.equal(new Set(all.map(line => line.id)).size, 4);
   assert.equal(tunnel!.kind, "connect");
+  assert.equal(tunnel!.method, "CONNECT");
   assert.equal(tunnel!.status, 200);
   assert.equal(`${tunnel!.host}:${tunnel!.port}`, `${ROUTE}:80`);
   assert.ok(tunnel!.bytesIn > 5000 && tunnel!.bytesOut > 40, JSON.stringify(tunnel));
@@ -91,7 +96,7 @@ test("each request of the agent's proxy is one line in its egress log, a refused
   assert.match(write, /seen=1/, `the agent finds no log: ${write}`);
   assert.match(write, /ls=[1-9]/, `the agent finds no log folder: ${write}`);
   assert.match(write, /write=[1-9]/, write);
-  assert.equal(lines(agent).length, 4, "the agent's write and remove changed nothing");
+  assert.equal(lines(agent).length, 6, "the agent's write and remove changed nothing");
 });
 
 test("a log write that waits on the disk does not hold the proxy's loop, and its lines go out in order once it can", { skip: !LINUX }, async () => {
@@ -111,13 +116,13 @@ test("a log write that waits on the disk does not hold the proxy's loop, and its
   let text = "";
   try {
     const buffer = Buffer.alloc(65536);
-    while (text.split("\n").length < 4) text += buffer.toString("utf8", 0, (await pipe.read(buffer, 0, buffer.length)).bytesRead);
+    while (text.split("\n").length < 7) text += buffer.toString("utf8", 0, (await pipe.read(buffer, 0, buffer.length)).bytesRead);
     await egressLogsFlushed();
   } finally {
     await pipe.close();
   }
   const got = text.trim().split("\n").map(line => JSON.parse(line) as EgressLine);
-  assert.deepEqual(got.map(line => line.status), [200, 200, 200]);
+  assert.deepEqual(got.map(line => `${line.phase} ${line.status}`), ["open 200", "end 200", "open 200", "end 200", "open 200", "end 200"]);
 });
 
 /** The prompt job's list for its blind sets (p538), copied here: 19 exact virev.ai hosts and two suffixes, and the hosts that stay open. */

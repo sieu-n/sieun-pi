@@ -17,7 +17,7 @@ import { type AddressInfo, connect, isIP, type Socket } from "node:net";
 import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import { FENCE_AGENT_HEADER, fenceDir, type FenceNet } from "./fence.ts";
-import { logEgress } from "./fence-log.ts";
+import { egressId, logEgress } from "./fence-log.ts";
 
 /** Ports the egress proxy opens. */
 const EGRESS_PORTS = new Set([80, 443]);
@@ -133,13 +133,14 @@ const refuseSocket = (socket: Socket, why: string): void => {
 
 /**
  * The egress proxy of `agent`: CONNECT host:port and plain http requests, to public addresses on ports 80 and 443. Each request, refused
- * or not, puts one line in the agent's egress log once it ends (`fence-log.ts`).
+ * or not, puts an `end` line in the agent's egress log once it ends, and one that reaches the far side an `open` line before it, when the
+ * tunnel connects or the answer's head comes (`fence-log.ts`).
  */
 function egressProxy(agent: string): Server {
   const server = createServer(async (req: IncomingMessage, res) => {
     const start = new Date();
-    const line = { agent, kind: "http" as const, method: req.method, host: "", port: 0, bytesIn: 0, bytesOut: 0, reason: undefined as string | undefined, status: undefined as number | undefined };
-    res.once("close", () => logEgress({ ...line, status: line.status ?? res.statusCode, start: start.toISOString(), ms: Date.now() - start.getTime() }));
+    const line = { agent, id: egressId(), kind: "http" as const, method: req.method, host: "", port: 0, bytesIn: 0, bytesOut: 0, reason: undefined as string | undefined, status: undefined as number | undefined };
+    res.once("close", () => logEgress({ ...line, phase: "end", status: line.status ?? res.statusCode, start: start.toISOString(), ms: Date.now() - start.getTime() }));
     let url: URL;
     try {
       url = new URL(req.url ?? "");
@@ -174,6 +175,7 @@ function egressProxy(agent: string): Server {
     }
     const upstream = httpRequest({ host: target.address, port: target.port ?? line.port, method: req.method, path: `${url.pathname}${url.search}`, headers: { ...req.headers, host: url.host } }, answer => {
       res.writeHead(answer.statusCode ?? 502, answer.headers);
+      logEgress({ ...line, phase: "open", status: res.statusCode, bytesIn: 0, bytesOut: 0, start: start.toISOString(), ms: Date.now() - start.getTime() });
       answer.on("data", (chunk: Buffer) => { line.bytesIn += chunk.length; });
       answer.pipe(res);
     });
@@ -192,9 +194,10 @@ function egressProxy(agent: string): Server {
     const at = (req.url ?? "").lastIndexOf(":");
     const host = at > 0 ? req.url!.slice(0, at) : "";
     const port = Number(at > 0 ? req.url!.slice(at + 1) : NaN);
-    const log = (status: number, bytesIn: number, bytesOut: number, reason?: string) => logEgress({
-      agent, kind: "connect", host: host || (req.url ?? ""), port: Number.isInteger(port) ? port : 0, status, bytesIn, bytesOut,
-      start: start.toISOString(), ms: Date.now() - start.getTime(), ...reason ? { reason } : {},
+    const id = egressId();
+    const log = (status: number, bytesIn: number, bytesOut: number, reason?: string, phase: "open" | "end" = "end") => logEgress({
+      agent, id, phase, kind: "connect", method: "CONNECT", host: host || (req.url ?? ""), port: Number.isInteger(port) ? port : 0, status, bytesIn,
+      bytesOut, start: start.toISOString(), ms: Date.now() - start.getTime(), ...reason ? { reason } : {},
     });
     if (host && refusedHost(refuseLists.get(agent) ?? [], host)) {
       log(0, 0, 0, "refused-host");
@@ -213,6 +216,8 @@ function egressProxy(agent: string): Server {
     let reason: string | undefined;
     const upstream = connect(target.port ?? port, target.address, () => {
       status = 200;
+      // Its line now, since a client may keep the tunnel open for as long as it lives.
+      log(200, 0, 0, undefined, "open");
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head.length) upstream.write(head);
       upstream.pipe(client);
