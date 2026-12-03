@@ -47,11 +47,14 @@ installs it, runs daemon-reload and restarts the unit instead of a reload, and i
 that a new main process runs from the release, answers GET http://127.0.0.1:5184/api/ready and stays up for 8 s; when it does not, current goes
 back to the release before and the command exits 5.
 A release asked for within 30 min (JOIN_MS) of the unit's last start by a release joins one release instead of starting the unit
-itself: it checks its commit as above, adds it to <home>/due.json and ends with exit 0 and a line naming the due time, the unit
-<unit>-due-<HHMM>z and its log <home>/due-<HHMM>z.log, which ends with an exit=<code> line. The first one to join starts that unit, which
-at the due time runs this script with --due: it releases origin main's tip, unless the live release holds every joined commit by then.
---now starts the unit at once and names its caller in the log, for a broken live app or a fix the owner waits on. --rollback and
---no-restart never join.
+itself. It checks only rules 2 and 3 on its commit and runs no gate or test, adds the commit to <home>/due.json and ends with exit 0
+and a line naming the due time, the unit <unit>-due-<HHMM>z and its log <home>/due-<HHMM>z.log, which ends with an exit=<code> line. The
+first one to join starts that unit, which at the due time runs this script with --due: it releases origin main's tip with every gate and
+test above, unless the live release holds every joined commit by then. A commit on main that fails a gate stops that whole release, and
+the due log names it. To have your own commit checked before it joins, run --checks-only <sha> first.
+--now starts the unit at once and names its caller in the log, for a broken live app or a fix the owner waits on. --rollback never
+joins. A --no-restart release that points current at a commit whose server files differ from the release the unit runs joins the
+release due then, else starts one due 30 min after its own run, so current names what the server runs again by then.
 Prints the live release id on the last line, and nothing on stdout when it joined. Exit 1 on a failed build step, 2 on bad usage, 3 on a refused rollback, 4 on a commit not on origin main,
 5 on a start that did not stay up.`;
 
@@ -547,6 +550,23 @@ function dueTarget(repo, home) {
   return tip;
 }
 
+/**
+ * After a --no-restart release: when the unit runs a release whose server files differ from `sha`'s, joins the release due, else starts
+ * one due a whole window after now. On 11-30 current named release-3a8860a for 3 h 49 min while the unit ran
+ * release-0499823, which lacked 23781a46c, and a job that read current took its server fix for live (~/work/p466-mac-memory).
+ */
+function staleServer(repo, home, name, sha) {
+  const server = serving(home);
+  const running = server.cwd && !server.current ? releaseCommit(repo, dirname(dirname(server.cwd))) : null;
+  if (!running || running === sha) return;
+  const served = [...archivePaths(repo, sha), ...["apps/chat/scripts", "apps/chat/test", "apps/chat/docs"].map(path => `:(exclude)${path}`)];
+  const changed = (git(repo, ["diff", "--name-only", running, sha, "--", ...served]) ?? "").split("\n").filter(Boolean);
+  if (!changed.length) return;
+  const now = Date.now();
+  const due = joinRelease(repo, home, sha, now, now);
+  log(`current names ${name}, but ${UNIT} runs ${basename(dirname(dirname(server.cwd)))}, which lacks ${changed.length} of its server files such as ${changed[0]}; joined the release due at ${hhmm(Date.parse(due.at))}Z in unit ${due.unit}`);
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const home = process.env.APPS_CHAT_RELEASE_HOME ?? join(homedir(), ".local/share/sieun-pi-apps-chat");
@@ -630,6 +650,7 @@ async function main() {
       log(`${name} serves after a ${how}`);
       writeFileSync(join(home, "last-start.json"), `${JSON.stringify({ at: new Date(startedAt).toISOString(), release: name, how, by: options.due ? "the due release" : caller() })}\n`);
     }
+    if (!options.restart && !options.rollback) staleServer(options.repo, home, name, target);
     const held = prune(home, RELEASE_NAME, [name, before].filter(Boolean));
     if (held.length) log(`kept ${held.join(", ")}, since a live process still runs in it; a later release removes it`);
     released = before !== name && !prebuilt ? { name, before, sha: target } : null;

@@ -26,6 +26,8 @@ node "$HERE/${TEST:-rig-test.mjs}" "$U" "$PORT" "$DATA" ${TEST_ARGS:-5} > "$OUT/
 code=$?
 systemctl --user stop apps-chat-handoff-mover "$U" apps-chat-handoff-copy.socket
 systemctl --user stop apps-chat-handoff-copy-core.scope 2>/dev/null
+# A --no-restart release of the race joins a release due 30 min later (scripts/release-apps-chat.mjs), which must not outlive the copy unit.
+systemctl --user stop 'apps-chat-handoff-copy-due-*' 2>/dev/null
 journalctl --user -u "$U" -u apps-chat-handoff-copy-core.scope --since "-15 min" --no-pager -o short-iso-precise > "$OUT/journal.txt"
 rm -f "$UNITS/$U" "$UNITS/apps-chat-handoff-copy.socket"
 systemctl --user daemon-reload

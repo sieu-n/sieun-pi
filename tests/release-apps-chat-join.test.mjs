@@ -4,7 +4,7 @@
 // fakes on PATH that record their calls, so no unit starts. A run that does not join goes on to its build, which fails on the temp repo
 // (exit 1), so the tests read only what happened before it.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -25,7 +25,7 @@ for arg in "$@"; do case $arg in --unit=*) touch "${calls}/../active-\${arg#--un
 `, { mode: 0o755 });
 writeFileSync(join(bin, "systemctl"), `#!/bin/sh
 for arg in "$@"; do last=$arg; done
-case " $* " in *" is-active "*) [ -e "${root}/active-$last" ] || [ -e "${root}/active-$last.service" ]; exit $? ;; *" show "*) echo 0 ;; esac
+case " $* " in *" is-active "*) [ -e "${root}/active-$last" ] || [ -e "${root}/active-$last.service" ]; exit $? ;; *" show "*) echo "\${FAKE_MAINPID:-0}" ;; esac
 exit 0
 `, { mode: 0o755 });
 mkdirSync(calls);
@@ -55,7 +55,8 @@ const due = () => (existsSync(join(home, "due.json")) ? JSON.parse(readFileSync(
 const runCalls = () => readdirSync(calls).sort().map(file => readFileSync(join(calls, file), "utf8").split("\n"));
 
 function release(...args) {
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, APPS_CHAT_RELEASE_HOME: home, APPS_CHAT_RELEASE_UNIT: "test-copy.service", APPS_CHAT_RELEASE_PORT: "1", LC_PRIME_JOB: "t1:40/7" };
+  const extra = typeof args.at(-1) === "object" ? args.pop() : {};
+  const env = { ...extra, ...process.env, PATH: `${bin}:${process.env.PATH}`, APPS_CHAT_RELEASE_HOME: home, APPS_CHAT_RELEASE_UNIT: "test-copy.service", APPS_CHAT_RELEASE_PORT: "1", LC_PRIME_JOB: "t1:40/7" };
   delete env.LC_PRIME_SESSION;
   const result = spawnSync(process.execPath, [script, ...args, "--repo", repo], { encoding: "utf8", env, timeout: 60_000 });
   return { ...result, last: result.stderr.trim().split("\n").at(-1) };
@@ -128,4 +129,45 @@ test("--due starts nothing when the live release holds every joined commit, and 
   const tip = release("--due");
   assert.match(tip.stderr, new RegExp(`releasing main's tip ${c.slice(0, 7)} for ${b.slice(0, 7)} \\(t1:40/7\\), ${c.slice(0, 7)} \\(t1:40/7\\)\nrelease-apps-chat: release-${c.slice(0, 7)} is built already`));
   assert.equal(due(), null);
+});
+
+test("a --no-restart release joins the next release when the unit runs a release that lacks its server files, and only then", async () => {
+  rmSync(join(home, "due.json"), { force: true });
+  liveOn(c);
+  const app = join(home, `release-${c.slice(0, 7)}`, "apps/chat");
+  mkdirSync(app, { recursive: true });
+  const server = spawn("sleep", ["60"], { cwd: app, stdio: "ignore" });
+  try {
+    const touch = (name, path) => {
+      mkdirSync(join(repo, path, ".."), { recursive: true });
+      writeFileSync(join(repo, path), `${name}\n`);
+      git("-C", repo, "add", ".");
+      git("-C", repo, "commit", "-qm", name);
+      return git("-C", repo, "rev-parse", "HEAD");
+    };
+    const scriptOnly = touch("f", "apps/chat/scripts/f.ts");
+    const serverFile = touch("e", "apps/chat/server/e.ts");
+    git("-C", repo, "push", "-q", "origin", "main");
+    liveOn(scriptOnly);
+    liveOn(c);
+    const before = runCalls().length;
+    const quiet = release(scriptOnly, "--no-restart", { FAKE_MAINPID: String(server.pid) });
+    assert.equal(quiet.status, 0, quiet.stderr);
+    assert.doesNotMatch(quiet.stderr, /joined/);
+    assert.equal(due(), null);
+
+    // The quiet release pruned every folder no process runs in, so the next one's folder is made after it.
+    liveOn(serverFile);
+    liveOn(scriptOnly);
+    const stale = release(serverFile, "--no-restart", { FAKE_MAINPID: String(server.pid) });
+    assert.equal(stale.status, 0, stale.stderr);
+    assert.match(stale.stderr, new RegExp(`current names release-${serverFile.slice(0, 7)}, but test-copy.service runs release-${c.slice(0, 7)}, which lacks 1 of its server files such as apps/chat/server/e.ts; joined the release due at \\d\\d:\\d\\dZ in unit test-copy-due-\\d{4}z`));
+    assert.deepEqual(due().wanted.map(each => each.sha), [serverFile]);
+    const calls = runCalls();
+    assert.equal(calls.length, before + 1);
+    const sleep = Number(/^sleep (\d+);/.exec(calls.at(-1).at(-2))?.[1]);
+    assert.ok(sleep > 29 * 60 && sleep <= 30 * 60, String(sleep));
+  } finally {
+    server.kill();
+  }
 });
