@@ -27,6 +27,97 @@ export function readFence(app: App, caller: Caller): ReadFence | undefined {
   return { listed, named: test ? listed : () => false };
 }
 
+/**
+ * What a test agent reads of the wiki, kept to an allow list: the curated pages (`CURATED`, and the home page) and its own `agents/<slug>/`
+ * folder, which holds its notebook and every job folder its threads open (workspaces.ts). `closed` is every other content path, such as
+ * another agent's folder, a session folder, the archive and @code, which every read answers as missing and every list leaves out.
+ *
+ * On 12-03 a test agent's job (thread 066be432, conversation 28) called /wiki/api/agent/grep with the globs agents/** and
+ * sessions/2026/12/0x/** and got lines of real agents' working-memory.md, duty JSON and session pages. `readFence` hid only other test
+ * agents' folders, and a call with no x-pi-conversation, such as its httpx.get, read as an unknown caller with no fence at all.
+ */
+export interface OwnReach { open: Hidden; closed: Hidden }
+
+const CURATED = new Set(["apps", "domains", "projects", "experiments"]);
+
+export function ownReach(slug: string, spaces: readonly string[]): OwnReach {
+  const folder = `agents/${slug}`;
+  const open = (path: string): boolean => {
+    const clean = path.replace(/^\/+/, "");
+    if (clean.split("/").includes("..")) return false;
+    return clean === "index.html" || CURATED.has(clean.split("/")[0]!) || clean === folder || clean.startsWith(`${folder}/`);
+  };
+  const isContent = (path: string): boolean => {
+    const clean = path.replace(/^\/+/, "");
+    return clean === "index.html" || spaces.includes(clean.split("/")[0]!);
+  };
+  return { open, closed: path => isContent(path) && !open(path) };
+}
+
+/**
+ * What a test agent's read of each engine route gets, keyed by `engineRoute`: `pruned` answers with every row of a closed page left out and
+ * a named closed page as missing, `closed` answers as a missing page. A route this table does not hold answers as `closed`, and
+ * wiki-fence-reach.test.ts fails until each route of apps/wiki/src/routes and each agent API verb (params/agentVerb.ts) is in it.
+ * The page views are closed because their layout carries the folder rail and the owner's favorites; a read of a content path that asks
+ * for the page view gets its markdown (routes.ts `read`).
+ */
+export const FENCED_ROUTES: Record<string, "pruned" | "closed"> = {
+  "": "closed",
+  api: "closed",
+  "api/git-status": "closed",
+  "api/openapi-spec": "closed",
+  "api/playground": "closed",
+  "api/specs": "closed",
+  edit: "closed",
+  graph: "closed",
+  health: "closed",
+  lint: "closed",
+  // Its page bodies hold "## " and "# " lines of their own, so `prunedText` cannot tell where a closed page's body ends.
+  "llms-full.txt": "closed",
+  "llms.txt": "pruned",
+  page: "closed",
+  playground: "closed",
+  raw: "pruned",
+  skills: "closed",
+  specs: "closed",
+  timeline: "closed",
+  "api/agent/search": "pruned",
+  "api/agent/grep": "pruned",
+  "api/agent/find": "pruned",
+  "api/agent/tree": "pruned",
+  "api/agent/page": "pruned",
+  "api/agent/backlinks": "pruned",
+  "api/agent/recent": "pruned",
+  "api/agent/history": "pruned",
+  "api/agent/diff": "pruned",
+  "api/agent/openapi": "pruned",
+  "api/agent/graph": "closed",
+  "api/agent/context-pack": "closed",
+  "api/agent/verify": "closed",
+  "api/agent/activity": "closed",
+  "api/agent/changes": "closed",
+  "api/agent/stale": "closed",
+  "api/agent/supersede": "closed",
+  "api/agent/move": "closed",
+  "api/agent/restore": "closed",
+  "api/agent/sessions": "closed",
+  "api/agent/assets": "closed",
+  "api/agent/gaps": "closed",
+  "api/agent/watches": "closed",
+  "api/agent/lint": "closed",
+  "api/agent/health": "closed",
+  "api/agent/manifest": "closed",
+  "api/agent/favorites": "closed",
+  "api/agent/skill-metrics": "closed",
+};
+
+/** The `FENCED_ROUTES` key of an engine path under /wiki/: `api/agent/<verb>`, `api/<name>`, or its first segment. */
+export function engineRoute(rest: string): string {
+  const [first = "", second = "", third = ""] = rest.split("/");
+  if (first === "api" && second === "agent") return `api/agent/${third}`;
+  return first === "api" && second ? `api/${second}` : first;
+}
+
 /** The fields of an engine row that name a page: `path` in most rows, `id` in a graph node or session, `source` and `target` in an edge. */
 const PAGE_KEYS = ["path", "id", "source", "target", "pagePath"];
 

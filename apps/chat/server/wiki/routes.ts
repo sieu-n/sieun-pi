@@ -14,7 +14,8 @@ import type { App } from "../app.ts";
 import { WikiEngine, encodePath } from "./engine.ts";
 import { callerOf } from "./identity.ts";
 import { fromMarkdown, splitPage, toMarkdown } from "./markdown.ts";
-import { namedPage, pruned, prunedText, readFence, writeRefusal, type ReadFence } from "./reach.ts";
+import { fencedAgent } from "../fence-guard.ts";
+import { engineRoute, FENCED_ROUTES, namedPage, ownReach, pruned, prunedText, readFence, writeRefusal, type OwnReach, type ReadFence } from "./reach.ts";
 import { answer, readJsonBody, readText, send, WikiBodyError } from "./reply.ts";
 import { serveWorkspace, WORKSPACE_ROUTE } from "./workspaces.ts";
 
@@ -33,8 +34,20 @@ export async function serveWiki(app: App, req: IncomingMessage, res: ServerRespo
     if (path !== "/wiki" && !path.startsWith("/wiki/")) return false;
     const rest = decodeURIComponent(path.slice("/wiki/".length));
     const reading = req.method === "GET" || req.method === "HEAD";
-    const fence = reading ? readFence(app, await callerOf(app, req)) : undefined;
+    const tester = await testAgentOf(app, req);
+    const own = tester === undefined ? undefined : ownReach(tester, engine.config.spaces);
+    const fence = reading && !own ? readFence(app, await callerOf(app, req)) : undefined;
     if (!engine.isContent(rest)) {
+      if (own && rest === "api/agent/verify" && req.method === "POST") {
+        const body = readJsonBody(await readText(req));
+        if (typeof body.path === "string" && !own.open(body.path)) send(res, 404, { error: NOT_FOUND });
+        else answer(res, await engine.call("POST", "/api/agent/verify", body));
+        return true;
+      }
+      if (own && (reading || req.method === "OPTIONS")) {
+        await readOwn(engine, req, res, rest, `${path.slice("/wiki".length) || "/"}${url.search}`, url.searchParams, own);
+        return true;
+      }
       if (!reading && rest.startsWith("api/agent/")) {
         const refused = writeRefusal(await callerOf(app, req), rest);
         if (refused) {
@@ -47,8 +60,8 @@ export async function serveWiki(app: App, req: IncomingMessage, res: ServerRespo
       else await engine.proxy(req, res, enginePath);
       return true;
     }
-    if (fence?.named(rest)) send(res, 404, { error: NOT_FOUND });
-    else if (reading) await read(engine, req, res, rest, url.searchParams);
+    if (own && reading ? !own.open(rest) : fence?.named(rest)) send(res, 404, { error: NOT_FOUND });
+    else if (reading) await read(engine, req, res, rest, url.searchParams, !own);
     else if (req.method === "PUT" || req.method === "POST") await write(app, engine, req, res, rest, url.searchParams, req.method);
     else if (req.method === "PATCH") await patch(app, engine, req, res, rest, url.searchParams);
     else send(res, 405, { error: `${req.method} /wiki/<path> is not a verb here; use GET, PUT, POST or PATCH.` });
@@ -70,10 +83,26 @@ function wantsFormat(req: IncomingMessage, query: URLSearchParams): "page" | "md
   return /\btext\/markdown\b/.test(String(req.headers.accept ?? "")) ? "md" : "page";
 }
 
-async function read(engine: WikiEngine, req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams): Promise<void> {
-  const format = wantsFormat(req, query);
+/**
+ * The test agent a call comes from, by its slug: the agent pi-host's chat proxy stamps on a fenced call (fence-guard.ts), else the agent of
+ * the conversation the call names. Undefined for a real agent's call and the owner's.
+ */
+async function testAgentOf(app: App, req: IncomingMessage): Promise<string | undefined> {
+  const stamped = fencedAgent(req.headers);
+  if (stamped) {
+    const record = app.agents.record(stamped);
+    return record?.test ? record.slug : undefined;
+  }
+  const caller = await callerOf(app, req);
+  return caller.known === true && caller.agent.test === true ? caller.agent.slug : undefined;
+}
+
+/** `pageView` false answers a page's view with its markdown, since the view's layout carries the whole folder rail (reach.ts `FENCED_ROUTES`). */
+async function read(engine: WikiEngine, req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams, pageView: boolean): Promise<void> {
+  const view = PAGE_FILE.test(path) || !/\.[^/]+$/.test(path) ? "page" : "raw";
+  const asked = wantsFormat(req, query);
+  const format = asked === "page" && view === "page" && !pageView ? "md" : asked;
   if (format === "page") {
-    const view = PAGE_FILE.test(path) || !/\.[^/]+$/.test(path) ? "page" : "raw";
     const search = new URLSearchParams(query);
     search.delete("format");
     await engine.proxy(req, res, `/${view}/${encodePath(path)}${search.size ? `?${search}` : ""}`);
@@ -117,6 +146,27 @@ async function readFenced(engine: WikiEngine, req: IncomingMessage, res: ServerR
     const text = await response.text();
     res.writeHead(response.status, { "content-type": response.headers.get("content-type") ?? "text/plain; charset=utf-8", "cache-control": "no-store" });
     res.end(prunedText(text, fence.listed));
+    return;
+  }
+  await engine.proxy(req, res, enginePath);
+}
+
+/**
+ * An engine route read by a test agent (reach.ts `ownReach`): a route `FENCED_ROUTES` does not prune, or one that names a page outside its
+ * reach, answers as a missing page, and an agent API answer and llms.txt come back with only the rows of pages in its reach.
+ */
+async function readOwn(engine: WikiEngine, req: IncomingMessage, res: ServerResponse, rest: string, enginePath: string, query: URLSearchParams, own: OwnReach): Promise<void> {
+  const route = engineRoute(rest);
+  if (FENCED_ROUTES[route] !== "pruned" || namedPage(rest, query).some(path => !own.open(path))) return send(res, 404, { error: NOT_FOUND });
+  if (route.startsWith("api/agent/")) {
+    const got = await engine.call(req.method ?? "GET", enginePath);
+    return send(res, got.status, typeof got.body === "string" ? got.body : pruned(got.body, own.closed));
+  }
+  if (route === "llms.txt") {
+    const response = await fetch(engine.url(enginePath));
+    const text = await response.text();
+    res.writeHead(response.status, { "content-type": response.headers.get("content-type") ?? "text/plain; charset=utf-8", "cache-control": "no-store" });
+    res.end(prunedText(text, own.closed));
     return;
   }
   await engine.proxy(req, res, enginePath);
