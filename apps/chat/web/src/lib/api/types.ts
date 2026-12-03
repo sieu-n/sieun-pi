@@ -10,6 +10,7 @@ import type { SkillScan } from "./shared/skills.ts";
 import type { ReviewEvent } from "./shared/skills-review.ts";
 import type { SavedSettings } from "./shared/owner-settings.ts";
 import type { ThreadTimes, Timed } from "./shared/hello-buckets.ts";
+import type { HelloPart } from "./shared/hello-parts.ts";
 import type { EventsSent } from "./shared/event-marks.ts";
 import type { JobFilter } from "./shared/agent-jobs.ts";
 import type { SidebarRows } from "./shared/sidebar-rows.ts";
@@ -1173,6 +1174,11 @@ export type LiveEvent =
      * `withoutLinks`), so a box that went away or came back changes no bucket, and the page puts the links on its rows (`linksOnto`).
      */
     hosts?: BoxLinks;
+    /**
+     * The parts the page named as it holds them (`sd`, `ad`, `td`), which the server left out: live.svelte.ts puts the page's own back
+     * before any listener reads the hello, so a listener always finds `sidebar`, `agents` and `times` (shared/hello-parts.ts).
+     */
+    same?: HelloPart[];
     rows?: Partial<Record<"jobs" | "conversations", Record<number, string>>>;
     gone?: Partial<Record<"jobs" | "conversations", string[]>>;
     /**

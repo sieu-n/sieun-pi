@@ -65,6 +65,7 @@ import { parseLayout } from "../web/src/lib/api/shared/sidebar-layout.ts";
 import { answerTag } from "../web/src/lib/api/shared/answer-tag.ts";
 import { eventMark, type EventsSent } from "../web/src/lib/api/shared/event-marks.ts";
 import { parseMark, PARTIAL_LISTS, type PartialList } from "../web/src/lib/api/shared/hello-buckets.ts";
+import { HELLO_PARTS, PART_PARAM, partDigest, type HelloPart } from "../web/src/lib/api/shared/hello-parts.ts";
 import type { HeapSampler } from "./heap-report.ts";
 import { bucketItems, firstCut, helloLists, seenRows, type HelloBase, type HelloLists } from "./hello-lists.ts";
 import { ROW_MARKS, RowMarks } from "./row-marks.ts";
@@ -2303,7 +2304,10 @@ export class App {
         type: "hello" as const, me: this.me(), sidebar, agents: this.threads.agents(), events, n: this.marks.n,
         ...(client.hosts ? { hosts: this.threads.boxLinksNow() } : {}), ...(first ? { rest: true as const } : {}),
       };
-      const messages = helloMessages(head, lists, this.helloPartChars);
+      // The parts the page holds as the server would send them stay out (shared/hello-parts.ts).
+      const parts = { sidebar: head.sidebar, agents: head.agents, times: lists.times };
+      const same = HELLO_PARTS.filter(part => held.has(PART_PARAM[part]) && held.get(PART_PARAM[part]) === partDigest(parts[part]));
+      const messages = helloMessages(head, lists, this.helloPartChars, same);
       for (const message of messages) if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);
       this.log(helloNote(messages, lists, first, helloPage(held, req)));
     });
@@ -2580,6 +2584,7 @@ export function helloNote(messages: readonly string[], lists: HelloLists, first:
  */
 export function helloMessages(
   head: Pick<Extract<LiveEvent, { type: "hello" }>, "type" | "me" | "sidebar" | "agents" | "events" | "rest" | "n" | "hosts"> | { type: "lists" }, lists: HelloLists, budget: number,
+  same: readonly HelloPart[] = [],
 ): string[] {
   const empty = (): Record<PartialList, string[]> => ({ jobs: [], conversations: [] });
   const parts = [empty()];
@@ -2596,8 +2601,11 @@ export function helloMessages(
   }
   const body = (part: Record<PartialList, string[]>): string => `"jobs":[${part.jobs.join(",")}],"conversations":[${part.conversations.join(",")}]`;
   const [first, ...rest] = parts;
+  const whole: Record<string, unknown> = { ...head, times: lists.times };
+  // A part the page named as it holds it goes as its name in `same` (shared/hello-parts.ts).
+  for (const part of same) delete whole[part];
   const hello = JSON.stringify({
-    ...head, times: lists.times, ...(lists.partial ? { partial: lists.partial } : {}), ...(lists.rows ? { rows: lists.rows } : {}), ...(lists.gone ? { gone: lists.gone } : {}),
+    ...whole, ...(same.length ? { same } : {}), ...(lists.partial ? { partial: lists.partial } : {}), ...(lists.rows ? { rows: lists.rows } : {}), ...(lists.gone ? { gone: lists.gone } : {}),
     ...(rest.length ? { parts: rest.length } : {}),
   });
   return [`${hello.slice(0, -1)},${body(first!)}}`, ...rest.map(part => `{"type":"list_part",${body(part)}}`)];

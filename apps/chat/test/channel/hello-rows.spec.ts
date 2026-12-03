@@ -11,7 +11,7 @@ import { tag } from "./helpers.ts";
  * The route passes the page nothing but pongs while a room gets a post, so the page misses the room's row event, and then closes the
  * socket, as a lossy link ends it.
  */
-type Hello = { type: "hello"; n?: number; partial?: { jobs?: number[]; conversations?: number[] }; rows?: { jobs?: Record<string, string>; conversations?: Record<string, string> }; conversations: { id: string }[] };
+type Hello = { type: "hello"; n?: number; same?: string[]; sidebar?: unknown; agents?: unknown; times?: unknown; partial?: { jobs?: number[]; conversations?: number[] }; rows?: { jobs?: Record<string, string>; conversations?: Record<string, string> }; conversations: { id: string }[] };
 type Socket = { url: string; hello?: Hello; sent: string[]; got: string[]; missed: string[]; close: () => void };
 
 async function rig(page: Page, tamper?: (hello: Hello) => Hello): Promise<{ sockets: Socket[]; mute: (on: boolean) => void }> {
@@ -92,4 +92,29 @@ test("a bucket whose digest still differs after the rows goes in is asked for wh
   const ask = JSON.parse(next.sent.find(text => text.includes('"type":"buckets"'))!) as { buckets: { conversations?: number[] } };
   expect(ask.buckets.conversations).toEqual([Number(bucket)]);
   await expect.poll(() => next.got.some(text => text.startsWith('{"type":"buckets"')), { timeout: 10_000 }).toBe(true);
+});
+
+test("a socket that opens again with nothing changed gets no sidebar or agents back, and the page keeps its own", async ({ page }) => {
+  // Until 12-03 every hello carried the sidebar, the agents and the thread times: 52,375 characters on live with no changed row
+  // (shared/hello-parts.ts).
+  // Two loads and a reopen; at box load 500 on 12-03 one load's first hello alone took over 30 s, the config's limit.
+  test.setTimeout(90_000);
+  const { sockets } = await rig(page);
+  await page.goto("/");
+  await expect.poll(() => sockets[0]?.hello !== undefined, { timeout: 30_000 }).toBe(true);
+  const nav = page.getByRole("navigation", { name: "Conversations" });
+  await expect(nav).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(1_000);
+  const links = await nav.getByRole("link").count();
+  const opened = sockets.length;
+  sockets.at(-1)!.close();
+  await expect.poll(() => sockets.slice(opened).find(socket => socket.hello) !== undefined, { timeout: 30_000 }).toBe(true);
+  const next = sockets.slice(opened).find(socket => socket.hello)!;
+  const url = new URL(next.url).searchParams;
+  for (const param of ["sd", "ad", "td"]) expect(url.get(param), `the reopen names ${param}`).toMatch(/^[0-9a-f]+$/);
+  expect(next.hello!.same ?? [], "the parts the page holds stay out").toEqual(expect.arrayContaining(["sidebar", "agents"]));
+  for (const part of next.hello!.same ?? []) expect(part in next.hello!, `${part} is not sent`).toBe(false);
+  await page.waitForTimeout(1_000);
+  await expect(nav).toBeVisible();
+  expect(await nav.getByRole("link").count(), "the sidebar keeps its rooms").toBe(links);
 });

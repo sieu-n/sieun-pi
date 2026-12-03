@@ -15,6 +15,7 @@ import { after, test } from "node:test";
 import { helloLists, type HelloBase } from "../../server/hello-lists.ts";
 import { ALWAYS, RowMarks } from "../../server/row-marks.ts";
 import { seenRows } from "../../server/hello-lists.ts";
+import { HELLO_PARTS, PART_PARAM, partDigest } from "../../web/src/lib/api/shared/hello-parts.ts";
 import {
   bucketDigest, byBucket, digests, markParam, mergeHello, parseMark, threadTimes, timed, untimed, PARTIAL_LISTS,
 } from "../../web/src/lib/api/shared/hello-buckets.ts";
@@ -324,6 +325,46 @@ test("on the fixture server a page's mark holds across a restart on the same dat
       await s2.close();
     }
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("on the fixture server a return that names the sidebar, agents and times it holds gets none of them back when they are the same", async () => {
+  // Until 12-03 every hello carried all three: 52,375 characters on live with no changed row (~/work/d2-return-hello/fields.jsonl).
+  const dir = mkdtempSync(join(tmpdir(), "apps-chat-hello-parts-"));
+  const host = new FixtureHost();
+  seedFixture(host, dir);
+  const s = await start({ dataDir: dir, host });
+  try {
+    const query = "times=ids&hosts=boxes&sidebar=rows";
+    const first = await s.live(`?${query}`);
+    const hello = await helloOn(first);
+    first.close();
+    const held = pageHolds({ jobs: untimed("jobs", hello.jobs, hello.times) as never, conversations: untimed("conversations", hello.conversations, hello.times) as never });
+    const lists = `jobs=${digests(held.jobs)}&conversations=${digests(held.conversations)}&n=${markParam(hello.events.boot, hello.n!)}`;
+    const named = (sidebar: unknown, agents: unknown, times: unknown) =>
+      `${PART_PARAM.sidebar}=${partDigest(sidebar)}&${PART_PARAM.agents}=${partDigest(agents)}&${PART_PARAM.times}=${partDigest(times)}`;
+    const raw = async (url: string): Promise<{ text: string; hello: Hello }> => {
+      const live = await s.live(url);
+      const next = await helloOn(live);
+      live.close();
+      return { text: JSON.stringify(next), hello: next };
+    };
+
+    const same = await raw(`?${query}&${lists}&${named(hello.sidebar, hello.agents, held.times)}`);
+    assert.deepEqual(same.hello.same, ["sidebar", "agents", "times"]);
+    for (const part of HELLO_PARTS) assert.equal(part in same.hello, false, `${part} stays out`);
+    const whole = await raw(`?${query}&${lists}`);
+    assert.equal(whole.hello.same, undefined, "a page that names no part gets each");
+    assert.ok(same.text.length * 2 < whole.text.length, `${same.text.length} chars against ${whole.text.length}`);
+
+    // A part the page holds otherwise comes whole, and only that one.
+    const agents = hello.agents.map((agent, at) => (at === 0 ? { ...agent, name: `${agent.name} old` } : agent));
+    const one = await raw(`?${query}&${lists}&${named(hello.sidebar, agents, held.times)}`);
+    assert.deepEqual(one.hello.same, ["sidebar", "times"]);
+    assert.deepEqual(one.hello.agents, hello.agents);
+  } finally {
+    await s.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
