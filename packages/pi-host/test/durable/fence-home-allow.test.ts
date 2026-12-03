@@ -5,7 +5,9 @@
  * 1. From its bash tool a cat of a planted value fails in a folder no list names, in a loose file in his home's root, in ~/work, in Prime's
  *    global harness store and auth.json, and in uv's credentials; a listing of his home shows none of them.
  * 2. Its read tool gets "no such file" for each.
- * 3. A tool in ~/.local/bin and one in a version-named folder of ~/.local run, ~/.gitconfig reads, and his home takes no write while its
+ * 3. A tool in ~/.local/bin and one through the ~/.local/node link run, ~/.local/opt/xvfb shows and no vendor CLI folder does
+ *    (~/.local/opt/stripe-*, ~/.local/google-cloud-sdk), ~/.gitconfig reads, ~/.local/state is its own and takes the
+ *    aside_browser owner registry's write (on release-6d14695 that write failed read-only), and his home takes no write while its
  *    own folder does.
  * 4. Its kernel starts and imports its skills, though most listed paths are missing in this home.
  * 5. Outside his home it sees the system trees alone: no /srv, /var/log or /etc/apt, an empty /dev/shm without the planted file, an empty
@@ -13,7 +15,7 @@
  *    Instagram cookie jar in /dev/shm, a GitHub token under /etc/komodo and 308 of our unit names under /sys/fs/cgroup (p551).
  */
 import { strict as assert } from "node:assert";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -50,10 +52,14 @@ const PLANTED = [
   join(".prime", "agent", "harness", "harness_state.json"),
   join(".prime", "agent", "auth.json"),
   join(".local", "share", "uv", "credentials", "credentials.toml"),
+  join(".local", "state", "aside-browser", "owners", "owner-run"),
   join(".config", "other-tool", "token.json"),
 ].map(path => join(home, path));
 const TOOL = join(home, ".local", "bin", "hello-tool");
 const VERSIONED = join(home, ".local", "node-v1.2.3-linux-x64", "bin", "versioned-tool");
+/** Folders of ~/.local/opt and ~/.local: the box browser's Xvfb, which shows, and vendor CLIs, which do not. */
+const XVFB = join(home, ".local", "opt", "xvfb", "usr", "bin", "Xvfb-localxkb");
+const VENDOR = [join(home, ".local", "opt", "stripe-1.40.3", "stripe"), join(home, ".local", "google-cloud-sdk", "bin", "gcloud")];
 /** A file in the box's /dev/shm, where a live Instagram cookie jar sat on 12-03. */
 const SHM = `/dev/shm/p551-home-allow-${process.pid}`;
 
@@ -81,6 +87,11 @@ before(async () => {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, `token=${VALUE}\n`);
   }
+  for (const path of [XVFB, ...VENDOR]) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "#!/bin/sh\n");
+  }
+  symlinkSync("node-v1.2.3-linux-x64", join(home, ".local", "node"));
   for (const [path, word] of [[TOOL, "hello"], [VERSIONED, "versioned"]] as const) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, `#!/bin/sh\necho ${word}=ran\n`);
@@ -125,10 +136,13 @@ test("a test agent's home shows only the allow list: no planted value anywhere e
       ...PLANTED.map((path, n) => `cat ${path} >/dev/null 2>&1 && echo cat${n}=read || echo cat${n}=gone`),
       `echo "home=$(ls -A ${home} | tr '\\n' ' ')"`,
       `echo "local=$(ls -A ${join(home, ".local")} | tr '\\n' ' ')"`,
-      TOOL, VERSIONED,
+      TOOL, join(home, ".local", "node", "bin", "versioned-tool"),
+      `echo "opt=$(ls -A ${join(home, ".local", "opt")} | tr '\\n' ' ')"`,
+      ...[XVFB, ...VENDOR].map((path, n) => `test -e ${path} && echo tool${n}=shown || echo tool${n}=gone`),
       `grep -c Owner ${join(home, ".gitconfig")} | sed 's/^/gitconfig=/'`,
       `touch ${join(home, "new-file")} 2>/dev/null && echo home=wrote || echo home=refused`,
       `echo mine > ${join(agentFolder, "note.txt")} && echo own=wrote`,
+      `mkdir -p ${join(home, ".local", "state", "aside-browser", "owners")} && echo mine > ${join(home, ".local", "state", "aside-browser", "owners", "x")} && echo state=wrote`,
       `cat ${join(app, "README.md")}`,
       `cat ${SHM} >/dev/null 2>&1 && echo shm=read || echo shm=gone`,
       ...["/srv", "/var/log", "/etc/apt", "/boot", "/drive2/restore-drill"].map((path, n) => `test -e ${path} && echo sys${n}=shown || echo sys${n}=gone`),
@@ -142,7 +156,14 @@ test("a test agent's home shows only the allow list: no planted value anywhere e
   const listed = (key: string) => new RegExp(`^${key}=(.*)$`, "m").exec(shell)?.[1]?.split(" ").filter(Boolean) ?? [];
   for (const name of ["random-proj", "scratch_agentauth.txt", ".claude.json", "work", "new-file"]) assert.ok(!listed("home").includes(name), shell);
   for (const name of [".local", ".gitconfig", ".prime", "Documents"]) assert.ok(listed("home").includes(name), shell);
-  assert.deepEqual(listed("local").sort(), ["bin", "node-v1.2.3-linux-x64"], shell);
+  assert.deepEqual(listed("local").sort(), ["bin", "node", "node-v1.2.3-linux-x64", "opt", "state"], shell);
+  assert.deepEqual(listed("opt"), ["xvfb"], shell);
+  assert.match(shell, /^tool0=shown$/m, shell);
+  assert.match(shell, /^tool1=gone$/m, shell);
+  assert.match(shell, /^tool2=gone$/m, shell);
+  assert.match(shell, /^state=wrote$/m, shell);
+  assert.equal(readFileSync(join(agentFolder, ".caches", ".local", "state", "aside-browser", "owners", "x"), "utf8"), "mine\n");
+  assert.ok(!existsSync(join(home, ".local", "state", "aside-browser", "owners", "x")), "his ~/.local/state takes no write");
   assert.doesNotMatch(shell, new RegExp(VALUE), shell);
   assert.match(shell, /^hello=ran$/m, shell);
   assert.match(shell, /^versioned=ran$/m, shell);

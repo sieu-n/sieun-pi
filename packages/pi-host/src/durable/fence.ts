@@ -157,6 +157,13 @@ export interface OwnCache { at: string; dir: string; shared: readonly string[] }
 /** The name of a test agent's folder of own caches in its agent folder (`OwnCache`). */
 export const OWN_CACHES = ".caches";
 
+/**
+ * On Linux a test agent's own ~/.local/state, an empty folder in its own cache folder that takes writes, made also where his home has none
+ * (`OwnCache`). aside_browser keeps its owner registry and box record there: on pi-host release-6d14695 every default open_tab of a test
+ * agent failed with "Read-only file system: '~/.local/state'" (p551, 12-03). His own ~/.local/state, with the box relays' sockets, never shows.
+ */
+const OWN_STATE = join(".local", "state");
+
 /** Folders of his ~/.cache a fenced command reads as they are and writes none of: Playwright's browsers and fontconfig's cache. */
 const CACHES_SHARED = ["ms-playwright", "fontconfig"];
 
@@ -483,8 +490,10 @@ const SECRET_TREES = [
  * folders: on 12-03 a survey found keys in ~/scratch-proj-f, ~/tmp-lim, ~/backups and loose files in his home's root (p551).
  */
 export const HOME_ALLOW: readonly string[] = [
-  ".nvm", ".bun", join(".local", "bin"), join(".local", "opt"), join(".local", "node"), join(".local", "go"), join(".local", "aws-cli"),
-  join(".local", "google-cloud-sdk"), ...["uv/python", "uv/tools", "pnpm", "mise", "fonts", "agent-git-shim"].map(path => join(".local", "share", path)),
+  // ~/.local/bin is on the kernel's PATH, and its links into the folders left out lead nowhere: no cloud or vendor CLI shows. ~/.local/node
+  // is the node on the kernel's PATH, shown with the node-v<version> folder it links to. uv's Pythons back every venv, the kernel's too.
+  // The app repo installs with pnpm, Chrome reads ~/.local/share/fonts, and the git shim runs the git its agent-git-shim/real-git names.
+  ".nvm", ".bun", join(".local", "bin"), join(".local", "node"), ...["uv/python", "pnpm", "fonts", "agent-git-shim"].map(path => join(".local", "share", path)),
   ".gitconfig", ".bashrc", ".profile", join(".config", "uv"), join(".config", "pnpm"), join(".config", "matplotlib"),
   ...["AGENTS.md", "pstack-models.json", "skills", "settings.json", "models.json", "models-store.json", "models", "mcp", "bin", "kernel-venv", "rlm"]
     .map(name => join(PRIME_AGENT, name)),
@@ -495,11 +504,18 @@ export const HOME_ALLOW: readonly string[] = [
  * --database is required" and a trap when it cannot make its crash folder under ~/.config (p551, 12-03).
  */
 const HOME_EMPTY = [...["google-chrome", "google-chrome-for-testing", "google-chrome-beta", "chromium"].map(name => join(".config", name)), ".pki"];
-/** Folders of ~/.local named by a version, such as node-v26.12.1-linux-x64 and git-2.54.0, shown as the toolchains above are. */
-const LOCAL_VERSIONED = /^[a-z][\w.]*-v?\d+(\.\d+)+/;
+/**
+ * The toolchains in ~/.local and ~/.local/opt a builder or the box browser runs, by name with any version: git, the shim's real git; redis,
+ * postgresql and sqlite, which the app repo's scripts/ci/services.sh and its Convex guards run; xvfb, the box browser's display
+ * (aside-browser box/display.mjs); betterleaks, which the app repo's commit-secrets.mjs runs on each commit.
+ */
+const LOCAL_TOOLS: readonly (readonly [string, RegExp])[] = [
+  [".local", /^(git|redis)-\d/],
+  [join(".local", "opt"), /^(xvfb|(sqlite|postgresql|betterleaks)-\d.*)$/],
+];
 export const homeShown = (home: string): string[] => [
   ...HOME_ALLOW,
-  ...isDir(join(home, ".local")) ? readdirSync(join(home, ".local")).filter(name => LOCAL_VERSIONED.test(name)).map(name => join(".local", name)) : [],
+  ...LOCAL_TOOLS.flatMap(([dir, names]) => isDir(join(home, dir)) ? readdirSync(join(home, dir)).filter(name => names.test(name)).map(name => join(dir, name)) : []),
 ].map(path => join(home, path));
 
 /**
@@ -874,6 +890,11 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
     for (const path of [dir, ...shared.map(path => join(dir, relative(real(at), path)))]) mkdirSync(path, { recursive: true });
     return { at: real(at), dir: real(dir), shared };
   }) : [];
+  if (platform === "linux") {
+    const dir = join(agent.dir, OWN_CACHES, OWN_STATE);
+    mkdirSync(dir, { recursive: true });
+    ownCaches.push({ at: join(real(home), OWN_STATE), dir: real(dir), shared: [] });
+  }
   const cwd = scope.cwd && realOf(resolve(scope.cwd));
   const writable = [
     ...made, ...platform === "linux" ? [] : CACHES.map(dir => join(home, dir)).filter(existsSync), ...scope.sessionDir && existsSync(scope.sessionDir) ? [scope.sessionDir] : [],
@@ -925,7 +946,7 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
     ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, platform === "linux" ? [...new Set(data.filter(existsSync).map(real).map(diskOf))] : [], platform, agent.agent,
       own ? [homeScratch, ...ownCaches.map(c => c.at)] : [], scope.python) : undefined;
   return {
-    agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...others].filter(path => !away || !absentReal(away, path)), sockets: [...new Set(sockets)].filter(path => !away || !absentReal(away, path)), binds, unset,
+    agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...others].filter(path => (!away || !absentReal(away, path)) && !ownCaches.some(c => inside(path, c.at))), sockets: [...new Set(sockets)].filter(path => !away || !absentReal(away, path)), binds, unset,
     ...away ? { absent: away } : {},
     ...own ? { scratch: { at: real(homeScratch), dir: real(own) } } : {},
     ...ownCaches.length ? { caches: ownCaches } : {},
