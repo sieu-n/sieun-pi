@@ -509,7 +509,9 @@ def boot_time() -> float:
     try:
         return next(float(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines() if line.startswith("btime "))
     except (OSError, StopIteration, ValueError):
-        out = subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True, text=True).stdout
+        # macOS keeps sysctl in /usr/sbin, which the launchd job's PATH lacks: from 11-25 to 12-03 a dead install's lock made every Mac run
+        # call this and fail with FileNotFoundError 'sysctl', so the runtime and links steps stopped until the lock went by hand.
+        out = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.boottime"], capture_output=True, text=True).stdout
         found = re.search(r"sec = (\d+)", out)
         return float(found.group(1)) if found else 0.0
 
