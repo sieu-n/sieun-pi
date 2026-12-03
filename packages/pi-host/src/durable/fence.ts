@@ -737,6 +737,9 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       ...fence.sockets.flatMap(path => ["--ro-bind", empty, path]),
       ...(existsSync(SSH_CONFIG_D) ? ["--tmpfs", SSH_CONFIG_D] : []),
       "--tmpfs", RUN,
+      // pi-host's run folder empty as it is under /run, also when XDG_RUNTIME_DIR sits under /tmp, where the read-only bind of a shown /tmp
+      // entry left bwrap no place for the whoami file: a release's checks failed so with "Read-only file system" (p551, 12-03).
+      ...inside(fenceDir(), RUN) ? [] : ["--tmpfs", fenceDir()],
       ...fence.binds.flatMap(path => ["--bind", path, path]),
       // The copy at the real checkout's path, with the copy's hidden files bound above (`fenceOf`).
       ...(fence.overlays ?? []).flatMap(o => ["--bind", o.copy, o.real]),
