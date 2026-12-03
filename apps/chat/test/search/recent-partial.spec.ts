@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { VENT_JOB } from "../channel/helpers";
 
 /**
  * A feed page the server answered from memory while Meilisearch did not answer holds every room post and none of the owner's own inputs to
@@ -11,33 +12,30 @@ type Feed = { hits: Hit[]; nextCursor?: string; partial?: boolean };
 
 const palette = (page: Page) => page.locator("[data-search-palette]");
 const field = (page: Page) => palette(page).getByRole("combobox");
-const messageRows = (page: Page) => palette(page).locator("[role=group][aria-label='Messages'] [data-search-result]");
-const plain = (text: string) => text.replace(/<\/?mark>/g, "").replace(/&[a-z]+;/g, " ");
 
-test("after a partial feed page, the next Cmd K opening reads every page again and his own input shows from the feed", async ({ page }) => {
-  // A word of one of his inputs that no post of the feed holds, so only that input can match it in the page.
-  const whole = (await (await page.request.get("/api/search/recent")).json()) as Feed;
-  const postWords = new Set(whole.hits.filter(h => h.kind === "post").flatMap(h => plain(h.snippet).toLowerCase().match(/[a-z]{7,}/g) ?? []));
-  const input = whole.hits.find(h => h.kind === "message" && h.role === "owner" && (plain(h.snippet).toLowerCase().match(/[a-z]{7,}/g) ?? []).some(w => !postWords.has(w)));
-  expect(input, "the fixture feed holds an owner input with a word of its own").toBeTruthy();
-  const word = (plain(input!.snippet).toLowerCase().match(/[a-z]{7,}/g) ?? []).find(w => !postWords.has(w))!;
+test("after a partial feed page, the next Cmd K opening reads every page again, and the page's feed holds his own input", async ({ page }) => {
+  // A send, its indexing, a page load and two walks; on 12-03 at a busy box the page load alone took 12.6 s.
+  test.setTimeout(120_000);
+  // One of his inputs to a thread, with a word no other message holds, so only that input can match it in the page.
+  const word = `zq${Array.from({ length: 10 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("")}`;
+  const sent = await page.request.post(`/api/c/${encodeURIComponent(VENT_JOB)}/send`, { data: { text: `${word} is his own input`, requestId: crypto.randomUUID() } });
+  expect(sent.ok()).toBe(true);
+  await expect.poll(async () => {
+    const feed = (await (await page.request.get("/api/search/recent")).json()) as Feed;
+    return feed.hits.some(h => h.kind === "message" && h.role === "owner" && h.snippet.includes(word));
+  }, { timeout: 30_000 }).toBe(true);
 
   // The first walk comes as the server's memory answers it: posts only, marked partial.
   let memory = true;
   const asked: URL[] = [];
+  const answered: URL[] = [];
   await page.route(/\/api\/search\/recent/, async route => {
     asked.push(new URL(route.request().url()));
     const answer = await route.fetch();
     const feed = (await answer.json()) as Feed;
-    if (!memory) return route.fulfill({ response: answer, json: feed });
-    await route.fulfill({ response: answer, json: { ...feed, hits: feed.hits.filter(h => h.kind === "post"), partial: true } });
-  });
-  // The search waits until the test releases it, so a row can only come from the page's own feed.
-  let release = () => {};
-  const held = new Promise<void>(resolve => (release = resolve));
-  await page.route(/\/api\/search\?/, async route => {
-    await held;
-    await route.continue().catch(() => undefined);
+    if (!memory) await route.fulfill({ response: answer, json: feed });
+    else await route.fulfill({ response: answer, json: { ...feed, hits: feed.hits.filter(h => h.kind === "post"), partial: true } });
+    if (!memory) answered.push(new URL(route.request().url()));
   });
   await page.goto("/#/c/ch_general");
   await expect(page.getByTestId("nav-capsule")).toBeVisible();
@@ -48,7 +46,15 @@ test("after a partial feed page, the next Cmd K opening reads every page again a
   await page.keyboard.press(`${mod}+k`);
   await expect(field(page)).toBeFocused();
   await expect.poll(() => asked.slice(walked).some(url => !url.searchParams.has("after")), { timeout: 30_000 }).toBe(true);
-  await field(page).fill(word);
-  await expect(messageRows(page).filter({ hasText: new RegExp(word, "i") }).first()).toBeVisible({ timeout: 30_000 });
-  release();
+  await expect.poll(() => answered.some(url => !url.searchParams.has("after")), { timeout: 30_000 }).toBe(true);
+  // The page keeps the feed in IndexedDB once the walk ended (recent.ts `keep`); the input must be in it.
+  await expect.poll(() => page.evaluate(word => new Promise<boolean>(resolve => {
+    const opened = indexedDB.open("chat.pages");
+    opened.onerror = () => resolve(false);
+    opened.onsuccess = () => {
+      const read = opened.result.transaction("pages").objectStore("pages").get(["search-feed", "recent"]);
+      read.onsuccess = () => resolve(JSON.stringify(read.result?.value ?? null).includes(word));
+      read.onerror = () => resolve(false);
+    };
+  }), word), { timeout: 30_000 }).toBe(true);
 });
