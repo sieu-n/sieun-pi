@@ -13,7 +13,8 @@
  *
  * 1. The paths the call names (claude-rules' `touchedPaths`): a `path` or `file_path` argument, as the read, write and edit tools have, and
  *    each word with a slash in a shell command or a cell, read against the folder it runs in, that names a file or folder that exists. At
- *    the first touch each of them counts (`touchedPaths`). At the first write only a file whose change time is at or after the call's start
+ *    the first touch each of them counts (`touchedPaths`), and so does each folder a `cd`, `pushd`, `-C`, `os.chdir` or `cwd=` moves into
+ *    and each file the call names from there (`movedPaths`). At the first write only a file whose change time is at or after the call's start
  *    counts (`writtenPaths`): the write and edit tools, a shell `sed -i`, a redirect or a formatter, and a cell that spells the path it
  *    writes. A folder does not count there, since its change time moves when any session adds a file to it. On us-metal02 (ext4, Linux
  *    7.0) a file's change time sat at most 0.35 ms before a clock read taken just before the write, in 3,000 writes.
@@ -39,11 +40,11 @@
  */
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, ROOT_CONVERSATION_ID, type Harness, type HookApi, type ToolExecutionResult, type ToolHookCall } from "@earendil-works/pi-durable";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative } from "node:path";
-import { render, SessionRules } from "../../../pi-claude-rules/src/core/rules.ts";
-import { cellStart, cellSteps } from "../../../sieun-rules/src/kernel-cwd.ts";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { namedPaths, render, SessionRules, touchedPaths as namedFiles } from "../../../pi-claude-rules/src/core/rules.ts";
+import { cellStart, cellSteps, pathValue } from "../../../sieun-rules/src/kernel-cwd.ts";
 import { threadAgent } from "./agent-profile.ts";
 import { inKept, inside, type Overlay, realOf } from "./fence.ts";
 import { contextSummary } from "./context-summary.ts";
@@ -136,10 +137,99 @@ export function writtenPaths(call: ToolHookCall, ctx: Record<string, unknown>, r
   return [...new Set([...changed, ...cellWrites(call, ctx, run, now, at, named)])];
 }
 
-/** The files and folders a call touched: those it names, and for an ipython cell those its session's journal says it wrote. */
+/**
+ * The files and folders a call touched: those it names, the folders it moves into and the files it names from there (`movedPaths`), and
+ * for an ipython cell those its session's journal says it wrote.
+ */
 export function touchedPaths(call: ToolHookCall, ctx: Record<string, unknown>, run: CallRun, now = Date.now(), at: (path: string) => string = path => path): string[] {
-  const named = hostRules().touched(call.name, call.arguments ?? {}, ctx).map(at);
-  return [...new Set([...named, ...cellWrites(call, ctx, run, now, at, named)])];
+  const input = call.arguments ?? {};
+  const cwd = typeof ctx.cwd === "string" ? ctx.cwd : process.cwd();
+  const start = call.name === "ipython" ? cellStart(ctx) : cwd;
+  const named = namedFiles(call.name, input, cwd, { cellStart: () => start, cellSteps }, ctx).map(at);
+  const moved = movedPaths(call.name, input, cwd, start).map(at);
+  return [...new Set([...named, ...moved, ...cellWrites(call, ctx, run, now, at, named)])];
+}
+
+/**
+ * A child name no file has. A folder a call moves into is touched as this child, so only a glob that takes every file under the folder, such
+ * as `apps/api-portal/**`, matches it, and `**\/*.svelte` does not.
+ */
+export const ANY_FILE = "\u0000";
+
+const HOME_WORD = String.raw`(?:~|\$HOME|\$\{HOME\})?[\w.@+\-/]+`;
+/**
+ * A shell `cd` or `pushd`, and the folder of `-C`, `--dir`, `--directory`, `--prefix`, `--cwd` or `--work-tree`, as `git -C`, `make -C`,
+ * `pnpm -C` and `npm --prefix` take it. Each is read in a bash command and in a cell's text, where `bash('cd apps/x && ...')` spells it.
+ */
+const MOVES = new RegExp(String.raw`(?:^|[\s;&|(\`'"{])(?:cd|pushd)\s+(?:--\s+)?["']?(${HOME_WORD})|(?:^|\s)(?:-C|--dir|--directory|--prefix|--cwd|--work-tree)(?:\s+|=)["']?(${HOME_WORD})`, "g");
+/** A Python `cwd=` argument, as `subprocess.run(..., cwd=...)` takes it. */
+const CWD_ARGUMENT = /\bcwd\s*=\s*/g;
+
+const expandHome = (word: string): string => word.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir());
+
+/** The first of `bases` against which `word` names a folder, or null. */
+function folderAt(word: string, bases: readonly string[]): string | null {
+  const path = expandHome(word);
+  for (const base of isAbsolute(path) ? [""] : bases) {
+    const dir = resolve(base, path);
+    if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return dir;
+  }
+  return null;
+}
+
+/** The Python expression at `from`, up to the first comma, closing bracket or line end outside strings and brackets. */
+function argumentAt(code: string, from: number): string {
+  let depth = 0;
+  let quote = "";
+  for (let i = from; i < code.length; i++) {
+    const ch = code[i]!;
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = "";
+    } else if (ch === "'" || ch === '"') quote = ch;
+    else if ("([{".includes(ch)) depth++;
+    else if (depth === 0 && (ch === "," || ch === ")" || ch === "]" || ch === "}" || ch === "\n")) return code.slice(from, i);
+    else if (")]}".includes(ch)) depth--;
+  }
+  return code.slice(from);
+}
+
+/**
+ * The folders a call moves into, each as its `ANY_FILE` child, and the files it names relative to them that exist: after a `cd`, `pushd` or
+ * `-C` in a command or a cell, in a cell part after an `os.chdir` (`cellSteps`), and anywhere in a cell that passes `cwd=`. claude-rules'
+ * `touchedPaths` reads a command's paths against the folder the command starts in, so `cd apps/api-portal && sed -n 1,80p src/lib/x.ts`
+ * named `apps/api-portal/src/lib/x.ts` only here. It reads the call's own text and checks each folder and file it finds with one stat.
+ */
+export function movedPaths(toolName: string, input: Record<string, unknown>, cwd: string, start: string): string[] {
+  const parts: { text: string; cwd: string; moved: boolean }[] = [];
+  if (typeof input.command === "string") parts.push({ text: input.command, cwd, moved: false });
+  if (toolName === "ipython" && typeof input.code === "string") parts.push(...cellSteps(input.code, start).map((step, i) => ({ text: step.code, cwd: step.cwd, moved: i > 0 })));
+  const out = new Set<string>();
+  for (const part of parts) {
+    // An os.chdir before this part moved the cell there; claude-rules already read the part's paths against it.
+    const moved = part.moved ? folderAt(part.cwd, []) : null;
+    if (moved) out.add(join(moved, ANY_FILE));
+    const folders: { dir: string; from: number }[] = [];
+    let last = part.cwd;
+    for (const match of part.text.matchAll(MOVES)) {
+      const dir = folderAt(match[1] ?? match[2]!, [last, part.cwd]);
+      if (!dir) continue;
+      last = dir;
+      folders.push({ dir, from: match.index + match[0].length });
+    }
+    if (toolName === "ipython") {
+      for (const match of part.text.matchAll(CWD_ARGUMENT)) {
+        const value = pathValue(argumentAt(part.text, match.index + match[0].length), new Map());
+        const dir = value === null ? null : folderAt(value, [part.cwd]);
+        if (dir) folders.push({ dir, from: 0 });
+      }
+    }
+    for (const { dir, from } of folders) {
+      out.add(join(dir, ANY_FILE));
+      for (const path of namedPaths(part.text.slice(from), dir)) if (!out.has(path) && existsSync(path)) out.add(path);
+    }
+  }
+  return [...out];
 }
 
 /**
