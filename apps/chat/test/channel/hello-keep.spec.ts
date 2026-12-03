@@ -37,15 +37,19 @@ const HOOKS = () => {
 
 type Put = { cache: string; key: string; inHello: boolean };
 const puts = (page: Page) => page.evaluate(() => (window as unknown as { __helloPuts: Put[] }).__helloPuts);
-const keptKeys = async (page: Page) => new Set((await puts(page)).filter((p) => p.cache === "hello-bucket").map((p) => p.key)).size;
+/** The kept bucket records, keyed `<list>/<bucket>`; the same cache also holds the record `mark` since 7eb2f49fb (hello-keep.ts `keepMark`). */
+const keptBuckets = async (page: Page) => new Set((await puts(page)).filter((p) => p.cache === "hello-bucket" && p.key !== "mark").map((p) => p.key)).size;
+const keptMark = async (page: Page) => (await puts(page)).some((p) => p.cache === "hello-bucket" && p.key === "mark");
 
 test("the hello's task writes nothing to IndexedDB, and a reload names every kept bucket in its socket's URL", async ({ page }) => {
   await page.addInitScript(HOOKS);
   await open(page, "#/c/ch_cutover");
-  // A first load gets the whole lists and keeps both lists' 256 buckets, in idle time after the hello.
+  // A first load gets the whole lists and keeps both lists' 256 buckets, in idle time after the hello, then its mark.
   await expect.poll(async () => (await puts(page)).length, { timeout: 15_000 }).toBeGreaterThan(0);
   expect((await puts(page)).filter((p) => p.inHello)).toEqual([]);
-  await expect.poll(() => keptKeys(page), { timeout: 15_000 }).toBe(512);
+  await expect.poll(() => keptBuckets(page), { timeout: 15_000 }).toBe(512);
+  // The mark lands once every bucket did, so the reload names `?n=` too.
+  await expect.poll(() => keptMark(page), { timeout: 15_000 }).toBe(true);
 
   const socket = page.waitForEvent("websocket", (ws) => ws.url().includes("/api/live"));
   await page.reload();

@@ -147,7 +147,7 @@ export function keepBuckets(name: PartialList, list: HeldList<Keyed>, changed: r
 }
 
 function schedule(): void {
-  if (scheduled || !pending.size) return;
+  if (scheduled || (!pending.size && !pendingMark)) return;
   scheduled = true;
   holdReload(HOLD);
   idle(slice);
@@ -162,7 +162,7 @@ function slice(): void {
     pages.push({ key, value: { items: list.bucket(bucket), digest: list.digestOf(bucket) } });
     if (performance.now() - started >= DIGEST_MS) break;
   }
-  void pageDb.putMany(HELLO_BUCKET_CACHE, pages).finally(() => {
+  void (pages.length ? pageDb.putMany(HELLO_BUCKET_CACHE, pages) : Promise.resolve()).finally(() => {
     if (pending.size) schedule();
     else if (!scheduled) {
       putMark();
@@ -191,10 +191,13 @@ let pendingMark: KeptMark | undefined;
 /**
  * Keeps `mark` once every bucket a keep put before it landed, so a kept mark is never newer than a kept bucket. A load that finds an older
  * mark gets rows changed since it, more than it needs, and a bucket whose digest still differs after them is asked for whole.
+ * The mark goes in idle time too, also when no bucket waits: page-db.ts starts a put in the task that asks, and from 7eb2f49fb to the
+ * spec run of 12-03 a reload whose hello changed no bucket put the mark, with its sidebar and agents since a7b6525ff, in the hello's task
+ * (test/channel/hello-keep.spec.ts).
  */
 export function keepMark(mark: KeptMark): void {
   pendingMark = mark;
-  if (!pending.size && !scheduled) putMark();
+  schedule();
 }
 
 function putMark(): void {
