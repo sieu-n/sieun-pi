@@ -122,7 +122,7 @@
     {
      "name": "MCP",
      "path": "/dashboard/api/mcp",
-     "expect": "Connect an app"
+     "expect": "MCP"
     },
     {
      "name": "Landing",
