@@ -156,23 +156,70 @@ def pull_checkout(checkout: Path, url: str | None = None) -> str:
     branch = git(checkout, "symbolic-ref", "--short", "-q", "HEAD", check=False)
     if branch != "main":
         return f"checkout is on {branch or 'a detached HEAD'}, not main"
-    if url:
-        git(checkout, "fetch", "--quiet", url, "+refs/heads/main:refs/remotes/origin/main", env=remote_env(url))
-    else:
-        git(checkout, "fetch", "--quiet", "origin", "main")
+    try:
+        if url:
+            git(checkout, "fetch", "--quiet", url, "+refs/heads/main:refs/remotes/origin/main", env=remote_env(url))
+        else:
+            git(checkout, "fetch", "--quiet", "origin", "main")
+        via = ""
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        via = fetch_from_peer(checkout, error)
     head, remote = rev(checkout, "HEAD"), rev(checkout, "origin/main")
     if head == remote:
-        return f"at {head[:7]}"
+        return f"at {head[:7]}{via}"
     if _ancestor(checkout, remote, head):
-        return f"ahead of origin/main {remote[:7]} at {head[:7]}"
+        return f"ahead of origin/main {remote[:7]} at {head[:7]}{via}"
     check_drop(checkout, head, remote)
     if _ancestor(checkout, head, remote):
-        return f"pulled {head[:7]}..{remote[:7]}" + move_checkout(checkout, head, remote)
+        return f"pulled {head[:7]}..{remote[:7]}{via}" + move_checkout(checkout, head, remote)
     target, count = replay(checkout, head, remote)
     carried = move_checkout(checkout, head, target)
     if not count:
-        return f"pulled {head[:7]}..{remote[:7]}, whose local commits origin/main already holds" + carried
-    return f"rebased {count} local commits from {head[:7]} onto origin/main {remote[:7]} as {target[:7]}" + carried
+        return f"pulled {head[:7]}..{remote[:7]}, whose local commits origin/main already holds{via}" + carried
+    return f"rebased {count} local commits from {head[:7]} onto origin/main {remote[:7]} as {target[:7]}{via}" + carried
+
+
+# Each run links PEER_PATH under the home folder to its checkout, so another box reads this box's origin/main as <ssh>:<PEER_PATH>.
+PEER_PATH = ".local/share/prime-sync/checkout"
+PEER_SSH = "ssh -o BatchMode=yes -o ConnectTimeout=15"
+
+
+def link_checkout(checkout: Path) -> list[str]:
+    link = HOME / PEER_PATH
+    if os.path.islink(link) and os.readlink(link) == str(checkout):
+        return []
+    link.parent.mkdir(parents=True, exist_ok=True)
+    temporary = link.with_name(f".checkout.{os.getpid()}")
+    temporary.unlink(missing_ok=True)
+    temporary.symlink_to(checkout)
+    os.replace(temporary, link)
+    return [f"linked {link} to {checkout} for peers that cannot reach GitHub"]
+
+
+def fetch_from_peer(checkout: Path, error: Exception) -> str:
+    """When the GitHub fetch fails, take origin/main from the first box in hosts.json that answers over ssh, as its own run last fetched it.
+    The refspec has no +, so a peer behind this box is refused. On 12-03 the Mac sat on an IPv6-only Wi-Fi, github.com has no IPv6 address,
+    and every Mac fetch failed for hours while the tailnet to us-metal02 worked."""
+    misses = []
+    for name, ssh in peers():
+        try:
+            git(checkout, "fetch", "--quiet", f"{ssh}:{PEER_PATH}", "refs/remotes/origin/main:refs/remotes/origin/main",
+                env={**GIT_ENV, "GIT_SSH_COMMAND": PEER_SSH}, timeout=120)
+            return f", from {name}'s origin/main, because the GitHub fetch failed: {str(error)[:200]}"
+        except (RuntimeError, subprocess.TimeoutExpired) as miss:
+            misses.append(f"{name}: {str(miss)[-200:]}")
+    raise RuntimeError(f"{error}; no peer could send main ({'; '.join(misses) or 'hosts.json names no other box with ssh'})")
+
+
+def peers() -> list[tuple[str, str]]:
+    """(name, ssh) of each other box in sieun-pi's hosts registry that names an ssh login."""
+    try:
+        hosts = json.loads((HOME / ".config/sieun-pi/hosts.json").read_text()).get("hosts", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    me = host_name()
+    return [(host["name"], host["ssh"]) for host in hosts if isinstance(host, dict) and host.get("name") and host.get("name") != me
+            and isinstance(host.get("ssh"), str) and host["ssh"]]
 
 
 def _paths(checkout: Path, *args: str) -> list[str]:
@@ -1046,9 +1093,9 @@ def watch_block(report: dict, config: dict, paths: list[str]) -> None:
     if code.startswith(FOLLOWING) and INSTALLING in str(report.get("links")):
         code = str(report["links"])
     if code.startswith(FOLLOWING):
-        if state.get("todo") and config["forYouAgent"]:
-            board_ops(report, config["forYouAgent"], [{"op": "todo_update", "id": state["todo"], "done": True}])
-        state = {}
+        # A failed check-off keeps the state, so the next run tries again and the todo never stays open after its cause is gone.
+        if not (state.get("todo") and config["forYouAgent"]) or board_ops(report, config["forYouAgent"], [{"op": "todo_update", "id": state["todo"], "done": True}]):
+            state = {}
     else:
         state.setdefault("since", now)
         minutes = int((now - state["since"]) // 60)
@@ -1155,7 +1202,8 @@ def chat_url() -> str:
 
 def board_ops(report: dict, agent: str, ops: list[dict]) -> str:
     """Applies chat_board ops as the agent to a sw factory agent's board (apps/chat POST /api/agents/:id/board). Its summaries, one per line,
-    or "" after it put the failure in the report's watch lines."""
+    or after it put the failure in the report's watch lines, "refused: <why>" for a 4xx answer, such as a todo the owner removed, and "" for
+    no answer, which the next run tries again."""
     url = f"{chat_url()}/api/agents/{urllib.parse.quote(agent)}/board"
     request = urllib.request.Request(url, data=json.dumps({"ops": ops, "actor": "agent"}).encode(), headers={"Content-Type": "application/json"})
     try:
@@ -1163,6 +1211,9 @@ def board_ops(report: dict, agent: str, ops: list[dict]) -> str:
             return "\n".join(json.loads(response.read()).get("summaries", []))
     except urllib.error.HTTPError as error:
         failure = f"{error.code} {error.read().decode(errors='replace')[:300]}"
+        if 400 <= error.code < 500:
+            report.setdefault("watch", []).append(f"board write to {agent} at {url} was refused: {failure}")
+            return f"refused: {failure}"
     except (OSError, ValueError, AttributeError) as error:
         failure = f"{type(error).__name__}: {error}"
     report.setdefault("watch", []).append(f"board write to {agent} at {url} failed: {failure}")
@@ -1288,6 +1339,7 @@ def run() -> dict:
             return report
         steps = [("journal", lambda: mark_journal(config["checkout"])),
                  ("index", lambda: heal_index(config["checkout"])),
+                 ("peer", lambda: link_checkout(config["checkout"])),
                  ("code", lambda: pull_checkout(config["checkout"], config.get("checkoutRepo"))),
                  ("pending", lambda: retry_pending(config["checkout"], config["host"])),
                  ("runtime", lambda: follow_runtime(config["checkout"], HOME, config["agentDir"], config.get("runtimeInstaller"))),
@@ -1317,7 +1369,7 @@ def run() -> dict:
         before = {}
     again = str(report.get("links")).startswith("skipped: ") and report.get("links") == before.get("links")
     write_atomic(SHARE / "status.json", (json.dumps(report, indent=2) + "\n").encode(), 0o644)
-    if any(report.get(key) for key in ("journal", "index", "pending", "runtime", "links", "settings", "modes", "state", "watch") if not (key == "links" and again)) or str(report.get("code")).startswith(("pulled", "rebased", "skipped", "alert")) \
+    if any(report.get(key) for key in ("journal", "peer", "index", "pending", "runtime", "links", "settings", "modes", "state", "watch") if not (key == "links" and again)) or str(report.get("code")).startswith(("pulled", "rebased", "skipped", "alert")) \
             or str(report.get("bundle")).startswith("built") or "error" in json.dumps(report):
         with open(SHARE / "sync.log", "a") as log:
             log.write(json.dumps(report) + "\n")
