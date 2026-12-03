@@ -1211,6 +1211,14 @@ export class Threads {
     return [...this.list.values()].filter(row => !this.isComm(row.id) && !this.agentRecords?.store.isTest(row.id)).flatMap(row => this.rowConversations(row));
   }
 
+  /** The conversation rows of `threads`, a test agent's too, which `threadConversations` leaves out: its fenced list (fence-guard.ts `ownList`). */
+  threadRows(threads: readonly string[]): ConversationSummary[] {
+    return threads.flatMap(id => {
+      const row = this.list.get(id);
+      return row && !this.isComm(id) ? this.rowConversations(row) : [];
+    });
+  }
+
   /**
    * The threads that are root chats no agent holds, the `solo` rows of `threadConversations`, read with no summary built. Kept until the
    * thread list, the agent records or the thread kinds change: each search asked it, 1,000 to 2,000 threads, 0.4 to 1 ms on 11-23.

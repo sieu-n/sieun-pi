@@ -35,7 +35,7 @@ const READS = new Set(["GET", "HEAD", "OPTIONS"]);
 const OPEN_READS = new Set(["/api/ready", "/api/models", "/api/corrections", "/api/search"]);
 
 /**
- * The lists a test agent's fenced read gets cut to its own rows (`ownRows`). On 12-03 two blind runs' work threads read GET /api/agents
+ * The lists a test agent's fenced read gets built from its own rows (`ownList`). On 12-03 two blind runs' work threads read GET /api/agents
  * with curl, and its rows' previews showed the designer's and API portal's newest tool calls, one about agent factory's fresh-builder test
  * and one about its swap-in replay (threads 8a70cf2b entry 95, d06eb712 entry 273).
  */
@@ -44,25 +44,48 @@ const OWN_LISTS = new Set(["/api/agents", "/api/jobs", "/api/directory", "/api/r
 /** What a test agent's fenced reads show of the chat: its agent, its own threads and the rooms its search reaches. */
 export interface FenceScope { agent: string; threads: readonly string[]; rooms: readonly string[] }
 
-type Row = Record<string, unknown>;
-const rowsOf = (value: unknown): Row[] => (Array.isArray(value) ? value.filter((row): row is Row => Boolean(row) && typeof row === "object") : []);
-const idOf = (row: Row | undefined): string => (typeof row?.id === "string" ? row.id : "");
+type Listed = { archived?: boolean };
 
-/** The answer to a fenced read of `path` as its agent may see it: an `OWN_LISTS` list keeps its own rows, and any other answer stays. */
-export function ownRows(path: string, value: unknown, scope: FenceScope): unknown {
-  const mine = (row: Row): boolean => idOf(row) === scope.agent;
-  const myJob = (row: Row): boolean => idOf(row.agent as Row | undefined) === scope.agent;
-  const myRoom = (row: Row): boolean => scope.rooms.includes(idOf(row));
-  const myConversation = (row: Row): boolean => myRoom(row) || scope.threads.includes(idOf(row).split(":")[0]!);
-  if (path === "/api/agents") return rowsOf(value).filter(mine);
-  if (path === "/api/jobs") return rowsOf(value).filter(myJob);
-  if (path === "/api/rooms" || path === "/api/dms") return rowsOf(value).filter(myRoom);
-  if (path === "/api/conversations") return rowsOf(value).filter(myConversation);
-  if (path === "/api/directory") {
-    const lists = value && typeof value === "object" ? value as Row : {};
-    return { agents: rowsOf(lists.agents).filter(mine), jobs: rowsOf(lists.jobs).filter(myJob), rooms: rowsOf(lists.rooms).filter(myRoom) };
+/** What `ownList` reads of the chat: one agent's rows, a test agent's too, which the owner's lists leave out (http.ts `handle` wires it). */
+export interface OwnListDeps {
+  /** The agent's row (threads.ts `agent`). */
+  agent(id: string): Listed | undefined;
+  /** The agent's jobs (threads.ts `jobList` with `agent`). */
+  jobs(agent: string, archived: boolean): Listed[];
+  /** The channels and Solo rooms of `ids`, test rooms too (group-rooms.ts `list`). */
+  rooms(ids: readonly string[], archived: boolean): Listed[];
+  /** The agent's DM as a conversation row (rooms.ts `summaries`). */
+  dm(agent: string): Listed[];
+  /** The conversation rows of `threads`, a comm thread's none (threads.ts `threadRows`). */
+  threadRows(threads: readonly string[]): Listed[];
+  /** The conversation rows of the channels and Solo rooms of `ids` (group-rooms.ts `summaries`). */
+  roomRows(ids: readonly string[]): Listed[];
+}
+
+/** Whether a fenced read of `path` gets `ownList` in place of the route's answer. */
+export const isOwnList = (path: string): boolean => OWN_LISTS.has(path);
+
+/**
+ * The answer to a fenced read of an `OWN_LISTS` list, built from its agent's own rows alone: its agent, its jobs, the rooms its search
+ * reaches, its DM and its threads. Until 12-03 the route's answer was cut to its rows, but the owner's lists leave test agents out, so a
+ * probe on chat release-2581d97 read 0 agents, 0 rooms and a directory of 0 of each where a real agent finds itself.
+ */
+export function ownList(deps: OwnListDeps, path: string, query: URLSearchParams, scope: FenceScope): unknown {
+  const archived = query.get("archived") === "1";
+  const agent = deps.agent(scope.agent);
+  const agents = (all: boolean): Listed[] => (agent && (all || !agent.archived) ? [agent] : []);
+  if (path === "/api/agents") return agents(archived);
+  if (path === "/api/jobs") {
+    const named = query.get("agent");
+    return named && named !== scope.agent ? [] : deps.jobs(scope.agent, archived);
   }
-  return value;
+  if (path === "/api/rooms") return deps.rooms(scope.rooms, archived);
+  if (path === "/api/dms") return deps.dm(scope.agent);
+  if (path === "/api/conversations") {
+    return [...deps.dm(scope.agent), ...deps.threadRows(scope.threads), ...deps.roomRows(scope.rooms)].filter(row => archived || !row.archived);
+  }
+  if (path === "/api/directory") return { agents: agents(false), jobs: deps.jobs(scope.agent, false), rooms: deps.rooms(scope.rooms, false) };
+  return [];
 }
 
 /** Why the call `method path` of test agent `agent` is refused, or undefined when it may go on. */

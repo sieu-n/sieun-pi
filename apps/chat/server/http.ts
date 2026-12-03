@@ -49,7 +49,7 @@ import { serveWiki } from "./wiki/routes.ts";
 import { WikiEngine } from "./wiki/engine.ts";
 import { WikiPageList } from "./wiki/pages.ts";
 import { searchReach, wikiHidden } from "./test-reach.ts";
-import { fencedAgent, fenceRefusal, ownRows, type FenceScope } from "./fence-guard.ts";
+import { fencedAgent, fenceRefusal, isOwnList, ownList, type FenceScope, type OwnListDeps } from "./fence-guard.ts";
 import { sharedIn } from "./wiki/shared.ts";
 import { WORKSPACE_ROUTE } from "./wiki/workspaces.ts";
 import { answering, compressibleFile, KeptJson, listedEntries, sendCompressed, sendFileCompressed, sendKeptJson, warmKeptJson } from "./compress.ts";
@@ -1250,6 +1250,16 @@ function json(res: ServerResponse, status: number, value: unknown): void {
   sendCompressed(res, status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }, JSON.stringify(value));
 }
 
+/** One agent's rows of the chat's lists, a test agent's too, for its fenced reads (fence-guard.ts `ownList`). */
+const ownListDeps = (app: App): OwnListDeps => ({
+  agent: id => app.threads.agent(id),
+  jobs: (agent, archived) => app.threads.jobList({ archived, agent }),
+  rooms: (ids, archived) => app.groups.list({ test: true, archived }).filter(room => ids.includes(room.id)),
+  dm: agent => app.rooms.summaries(record => record.id === agent),
+  threadRows: threads => app.threads.threadRows(threads),
+  roomRows: ids => app.groups.summaries(row => ids.includes(row.id)),
+});
+
 async function handle(app: App, table: Route[], req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://x");
   const path = url.pathname;
@@ -1301,10 +1311,10 @@ async function handle(app: App, table: Route[], req: IncomingMessage, res: Serve
           }
         };
         const ran = performance.now();
-        const answer = await r.handler(req, params, url.searchParams, () => (parsed ??= timedBody()));
-        // A test agent's fenced read of a list keeps its own rows (fence-guard.ts `ownRows`); the guard above let only its own reads through.
-        const scope = fenced ? reach(fenced) : undefined;
-        const value = scope ? ownRows(path, answer, scope) : answer;
+        // A test agent's fenced read of a list gets its own rows alone (fence-guard.ts `ownList`); the guard above let only its own reads through.
+        const value = fenced && isOwnList(path)
+          ? ownList(ownListDeps(app), path, url.searchParams, reach(fenced) ?? { agent: fenced, threads: [], rooms: [] })
+          : await r.handler(req, params, url.searchParams, () => (parsed ??= timedBody()));
         if (phase) phase.run = performance.now() - ran - (phase.body ?? 0);
         if (value instanceof KeptJson) return await sendKeptJson(res, { "content-type": "application/json; charset=utf-8" }, value);
         return json(res, 200, value ?? { ok: true });

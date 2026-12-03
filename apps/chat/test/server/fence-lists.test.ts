@@ -54,46 +54,70 @@ describe("a test agent's fenced lists show only its own agent, threads, jobs and
   const rows = (text: string): Row[] => JSON.parse(text) as Row[];
   const agentOf = (row: Row): string | undefined => (typeof row.agent === "object" ? row.agent.id : row.agent);
 
-  test("each list keeps its own rows", async () => {
+  // Each list's text holds no other agent's, job's or room's id or name.
+  const none = (text: string) => assert.doesNotMatch(text, new RegExp(`${agents.vent}|${ids.vent}|lists other walk|${other.id}|${otherRoom.id}|${realRoom.id}|lists-real-room`));
+
+  // A real agent finds itself in each list, so an empty list read from inside the fence tells it apart (chat release-2581d97: agents 0,
+  // rooms 0, directory 0 of each).
+  test("GET /api/agents holds its own agent alone", async () => {
     assert.ok((await s.get<Row[]>("/api/agents")).some(row => row.id === agents.vent), "the owner's list holds a real agent");
     assert.ok((await s.get<Row[]>("/api/agents?test=1")).some(row => row.id === other.id), "and another test agent");
+    for (const path of ["/api/agents", "/api/agents?test=1", "/api/agents?archived=1"]) {
+      const got = await fenced(path);
+      assert.equal(got.status, 200, got.text);
+      assert.deepEqual(rows(got.text).map(row => row.id), [walk.id], path);
+      none(got.text);
+    }
+  });
 
-    const listed = await fenced("/api/agents?test=1");
-    assert.equal(listed.status, 200, listed.text);
-    assert.deepEqual(rows(listed.text).map(row => row.id), [walk.id]);
-    assert.deepEqual(rows((await fenced("/api/agents")).text), []);
-
+  test("GET /api/jobs holds its own jobs alone", async () => {
     assert.ok((await s.get<Row[]>("/api/jobs")).length > 0, "the owner's list holds real agents' jobs");
-    const jobs = await fenced("/api/jobs");
-    assert.equal(jobs.status, 200, jobs.text);
-    assert.deepEqual(rows(jobs.text), []);
-    const ownJobs = await fenced(`/api/jobs?agent=${walk.id}`);
-    assert.ok(rows(ownJobs.text).some(row => row.id === walkJob) && rows(ownJobs.text).every(row => agentOf(row) === walk.id), ownJobs.text);
+    for (const path of ["/api/jobs", `/api/jobs?agent=${walk.id}`, "/api/jobs?archived=1"]) {
+      const got = await fenced(path);
+      assert.equal(got.status, 200, got.text);
+      assert.ok(rows(got.text).some(row => row.id === walkJob), `${path}: ${got.text}`);
+      assert.ok(rows(got.text).every(row => agentOf(row) === walk.id), got.text);
+      none(got.text);
+    }
     assert.deepEqual(rows((await fenced(`/api/jobs?agent=${agents.vent}`)).text), []);
+    assert.deepEqual(rows((await fenced(`/api/jobs?agent=${other.id}`)).text), []);
+  });
 
-    const rooms = await fenced("/api/rooms?test=1");
-    assert.equal(rooms.status, 200, rooms.text);
-    assert.deepEqual(rows(rooms.text).map(row => row.id), [ownRoom.id]);
-    assert.equal(rows((await fenced("/api/rooms")).text).length, 0);
+  test("GET /api/directory holds its own agent, jobs and rooms alone", async () => {
+    const got = await fenced("/api/directory");
+    assert.equal(got.status, 200, got.text);
+    const lists = JSON.parse(got.text) as { agents: Row[]; jobs: Row[]; rooms: Row[] };
+    assert.deepEqual(lists.agents.map(row => row.id), [walk.id]);
+    assert.ok(lists.jobs.some(row => row.id === walkJob) && lists.jobs.every(row => agentOf(row) === walk.id), got.text);
+    assert.deepEqual(lists.rooms.map(row => row.id), [ownRoom.id]);
+    none(got.text);
+  });
 
-    const dms = await fenced("/api/dms");
-    assert.equal(dms.status, 200, dms.text);
-    assert.deepEqual(rows(dms.text).map(row => row.id), [walk.room]);
+  test("GET /api/rooms holds the rooms it is a member of alone", async () => {
+    for (const path of ["/api/rooms", "/api/rooms?test=1"]) {
+      const got = await fenced(path);
+      assert.equal(got.status, 200, got.text);
+      assert.deepEqual(rows(got.text).map(row => row.id), [ownRoom.id], path);
+      none(got.text);
+    }
+  });
 
-    const conversations = await fenced("/api/conversations?archived=1");
-    assert.equal(conversations.status, 200, conversations.text);
-    const shown = rows(conversations.text).map(row => row.id);
-    assert.ok(shown.every(id => [walk.thread, walkJob, walkComm, walk.room, ownRoom.id].includes(id.split(":")[0]!)), conversations.text);
+  test("GET /api/dms holds its own DM alone", async () => {
+    const got = await fenced("/api/dms");
+    assert.equal(got.status, 200, got.text);
+    assert.deepEqual(rows(got.text).map(row => row.id), [walk.room]);
+    none(got.text);
+  });
 
-    const directory = await fenced("/api/directory");
-    assert.equal(directory.status, 200, directory.text);
-    const lists = JSON.parse(directory.text) as { agents: Row[]; jobs: Row[]; rooms: Row[] };
-    assert.ok(lists.agents.every(row => row.id === walk.id), directory.text);
-    assert.ok(lists.jobs.every(row => agentOf(row) === walk.id), directory.text);
-    assert.ok(lists.rooms.every(row => row.id === ownRoom.id), directory.text);
-
-    for (const got of [listed, jobs, ownJobs, rooms, dms, conversations, directory]) {
-      assert.doesNotMatch(got.text, new RegExp(`${agents.vent}|${ids.vent}|lists other walk|${otherRoom.id}|${realRoom.id}|lists-real-room`));
+  test("GET /api/conversations holds its own DM, threads, jobs and rooms alone", async () => {
+    for (const path of ["/api/conversations", "/api/conversations?archived=1"]) {
+      const got = await fenced(path);
+      assert.equal(got.status, 200, got.text);
+      const shown = rows(got.text).map(row => row.id);
+      for (const own of [walk.room, walk.thread, walkJob, ownRoom.id]) assert.ok(shown.includes(own), `${path} holds ${own}: ${got.text}`);
+      assert.ok(shown.every(id => [walk.thread, walkJob, walk.room, ownRoom.id].includes(id.split(":")[0]!)), got.text);
+      assert.ok(!shown.includes(walkComm), "a comm thread is in no one's list");
+      none(got.text);
     }
   });
 
