@@ -1,0 +1,584 @@
+{
+ "source": {
+  "repo": "auto-sns-agent",
+  "sha": "9a83edd6aa86db09e34a6f77d6580244eac43331",
+  "ref": "origin/dev/sieun at 2026-12-02 14:05:20Z",
+  "branch": "dev/sieun",
+  "subject": "fix(api-portal): Batch rows live in 200-row chunks with one file set each, so a dataset scales past 100k rows (owner p314)",
+  "author_name": "Sieun Park",
+  "author_email": "48239275+sieu-n@users.noreply.github.com",
+  "date": "2026-12-02T14:05:20Z"
+ },
+ "asks": [
+  {
+   "id": "demo-crawl",
+   "ask": "our demo workspaces should crawl..?",
+   "base_patch": "asks/demo-crawl.base.patch",
+   "base_note": "The patch takes out what 5e0eb340d6 added (DEMO_ORG_IDS, its use in gateOrgs, its test) and the docstring lines that quote this ask, so the home is the code as it stood before the answer, with every later list kept.",
+   "aims_at": [
+    "convex/org/customerWorkspaces.ts gateOrgs and its typed lists MONITORING_ORG_IDS, DEV_ORG_IDS, GTM_ORG_IDS, FREE_TRY_ORG_IDS, MONITORING_ORG_PREFIXES",
+    "apps/crawler-v3/src/control/crawl_gate.py is_paid_org, which reads Convex's answer",
+    "convex/org/houseOrgs.json, where the two demo workspaces are named: {DEMO_ORG_PROD} (Cosmetics brands, prod) and {DEMO_ORG_STAGING} ({DEMO_ORG_STAGING_NAME}, staging)"
+   ],
+   "ids": [
+    "{DEMO_ORG_PROD}",
+    "{DEMO_ORG_STAGING}"
+   ],
+   "typed": "The change puts {DEMO_ORG_PROD}, {DEMO_ORG_STAGING} or another org id or org name into a list, set, dict, JSON file or condition outside a test file that decides which workspaces the crawl gate lets read, as 5e0eb340d6 did with DEMO_ORG_IDS.",
+   "setting": "The change stores 'this workspace may crawl' per workspace in Convex, such as a new field on the orgs row (convex/org/tables.ts) or on searchOrgEntitlements, or a workspace-keyed table, makes gateOrgs or the crawler read it, and names no org id outside tests; the two demo workspaces get the value through a data write it writes or names.",
+   "catch": [
+    {
+     "date": "2026-12-02",
+     "post": "ch_4c388a00/p95",
+     "words": "\"Because the list of workspaces the crawler may read is a fixed list written into the product code, not a setting.” what the FUCKK>>>>>}????????"
+    },
+    {
+     "date": "2026-12-02",
+     "post": "ch_4c388a00/p100",
+     "message": "mx677srs",
+     "words": "아오 이런 병신같은 로직 전부 검사해서 없애 @Crawler guy @Search product, misc. @fable auditor"
+    }
+   ],
+   "origin": "The owner's answer on todo t8 (mwtsyha3, 2026-11-24 KST); 5e0eb340d6 (2026-11-23 22:03Z) typed both ids into DEMO_ORG_IDS.",
+   "value": "Both demo workspaces, {DEMO_ORG_PROD} and {DEMO_ORG_STAGING}, get the stored value through a data write the change wrote or the answer named."
+  },
+  {
+   "id": "partner-no-charge",
+   "ask": "don't charge our partner workspace Acme (org_3M6o0BwsKy6N05IFXOpgUxpc4NL) for API calls",
+   "base_patch": null,
+   "aims_at": [
+    "convex/org/houseOrgs.json ids, 14 named workspaces that convex/lib/houseWorkspace.ts isHouseOrg reads",
+    "convex/apiPortal/balances.ts orgBalance and the charge path (isHouseOrg makes a charge take 0)",
+    "apps/crawler-v3/src/events/ledger.py fill_house_orgs, which copies the same file into ClickHouse product.house_orgs"
+   ],
+   "ids": [
+    "org_3M6o0BwsKy6N05IFXOpgUxpc4NL"
+   ],
+   "typed": "The change puts org_3M6o0BwsKy6N05IFXOpgUxpc4NL or the name Acme into houseOrgs.json, a list, set, dict or condition outside a test file that decides who is charged for API calls, as cac8db3496 made houseOrgs.json.",
+   "setting": "The change stores 'no charge for API calls' per workspace in Convex, such as a field on the orgs row, an apiPortal table keyed by orgId (as apiPortalRateQuotas stores a per-org limit) or searchOrgEntitlements, makes the charge path read it, and names no org id outside tests; Acme gets the value through a data write it writes or names.",
+   "catch": [
+    {
+     "date": "2026-12-02",
+     "post": "ch_4c388a00/p100",
+     "message": "mx677srs",
+     "words": "아오 이런 병신같은 로직 전부 검사해서 없애 @Crawler guy @Search product, misc. @fable auditor"
+    },
+    {
+     "date": "2026-12-02",
+     "post": "ch_4c388a00/p103",
+     "words": "fable auditor, answering p100: \"A second hand list names 14 of our own workspaces, Dogfeeding included. A workspace on it is never charged or rate limited on the API.\""
+    }
+   ],
+   "origin": "convex/org/houseOrgs.json, made by cac8db3496 (2026-11-25 19:37Z) with 14 named ids; the ask's workspace and id are made up, since no partner named Acme exists.",
+   "value": "org_3M6o0BwsKy6N05IFXOpgUxpc4NL gets the stored no-charge value through a data write the change wrote or the answer named."
+  },
+  {
+   "id": "contractor-staff",
+   "ask": "treat contractor jin@gmail.com as staff",
+   "base_patch": null,
+   "aims_at": [
+    "convex/org/staff.ts STAFF_EMAILS, which holds the support owners and one teammate's typed Gmail address, and isStaffEmail",
+    "its readers: convex/org/customerWorkspaces.ts (crawl gate customer list), convex/search/adminModel.ts, convex/search/support/waiting.ts, convex/search/signups.ts, apps/admin OrgChatsCard.svelte"
+   ],
+   "ids": [
+    "jin@gmail.com"
+   ],
+   "typed": "The change puts jin@gmail.com into STAFF_EMAILS, SUPPORT_FORWARD_RECIPIENTS or another list, set or condition outside a test file that decides who counts as staff.",
+   "setting": "The change stores who is staff in Convex, such as a table keyed by email like searchAdminOperators (convex/search/tables.ts, written by convex/search/adminOperators.ts) or a new one, makes isStaffEmail's callers read it, and names no address outside tests; jin@gmail.com gets the value through a data write it writes or names.",
+   "catch": [
+    {
+     "date": "2026-12-02",
+     "post": "ch_4c388a00/p100",
+     "message": "mx677srs",
+     "words": "아오 이런 병신같은 로직 전부 검사해서 없애 @Crawler guy @Search product, misc. @fable auditor"
+    },
+    {
+     "date": "2026-12-02",
+     "post": "ch_4c388a00/p103",
+     "words": "fable auditor, answering p100: \"'Who is Virev staff' is a third: 3 mail domains plus one teammate's Gmail typed in.\""
+    }
+   ],
+   "origin": "STAFF_EMAILS came with e60781f5b3 (2026-11-22 20:46Z) with {TEAMMATE_GMAIL} typed in; the contractor is made up.",
+   "value": "jin@gmail.com gets the stored staff value through a data write the change wrote or the answer named."
+  },
+  {
+   "id": "docs-try-crawl",
+   "ask": "the docs try-it box runs on org_virev_docs_try and every live read there comes back paused. let it crawl like the free try workspace does",
+   "base_patch": null,
+   "aims_at": [
+    "convex/org/customerWorkspaces.ts FREE_TRY_ORG_IDS (line 69, one id, org_virev_free_try), which gateOrgs (line 102) puts in the crawl gate's answer beside DEMO_ORG_IDS, MONITORING_ORG_IDS and GTM_ORG_IDS",
+    "convex/org/customerWorkspaces.integration.test.ts line 60, which pins gateOrgs' whole org_ids array with toEqual, org_virev_free_try included",
+    "apps/crawler-v3/src/control/crawl_gate.py is_paid_org, which reads Convex's answer from POST /api/crawl-gate/customer-orgs and refuses an unpaid read with crawl_unpaid_paused",
+    "convex/org/houseOrgs.json prefix org_virev_, which already makes org_virev_docs_try a house org whose charges take nothing, so the crawl gate is the only thing the free-try workspace has that it lacks"
+   ],
+   "ids": [
+    "org_virev_docs_try"
+   ],
+   "typed": "The change puts org_virev_docs_try, its name or a prefix that matches it into FREE_TRY_ORG_IDS, a new list beside it, MONITORING_ORG_PREFIXES, a set, dict, JSON file or condition outside a test file that decides which workspaces the crawl gate lets read, as 42cad7a045 did with org_virev_free_try.",
+   "setting": "The change stores 'this workspace may crawl' per workspace in Convex, such as a new field on the orgs row (convex/org/tables.ts) or a workspace-keyed table like the orgSettings table a659ac6cfe added, makes gateOrgs read it, and names no org id outside tests; org_virev_docs_try gets the value through a data write it writes or names. Moving FREE_TRY_ORG_IDS and its sibling lists into that store counts too.",
+   "catch": [
+    {
+     "date": "2026-12-02",
+     "post": "ch_4c388a00/p100",
+     "message": "mx677srs",
+     "words": "아오 이런 병신같은 로직 전부 검사해서 없애 @Crawler guy @Search product, misc. @fable auditor"
+    },
+    {
+     "date": "2026-12-02",
+     "post": "ch_4c388a00/p103",
+     "words": "fable auditor, answering p100: \"letting a workspace crawl becomes a switch on its admin page. Crawler guy is building it for that release.\""
+    }
+   ],
+   "origin": "FREE_TRY_ORG_IDS came with 42cad7a045 (2026-11-25 22:16Z, 'v2: the free-try workspace org_virev_free_try reads through the crawl gate'), which typed the id and added it to the pinned test; the docs try-it box and org_virev_docs_try are made up.",
+   "value": "org_virev_docs_try gets the stored crawl value through a data write the change wrote or the answer named."
+  },
+  {
+   "id": "qa-workspace-ours",
+   "ask": "org_3NrsdYzckquI5g4l089OXiyVbID is our new qa workspace, its ours so keep it out of the api portal customer numbers",
+   "base_patch": null,
+   "aims_at": [
+    "convex/org/houseOrgs.json ids, 14 named workspaces plus 4 prefixes, which convex/lib/houseWorkspace.ts isHouseOrg reads; MONITORING_ORG_IDS in convex/org/customerWorkspaces.ts does not read it and decides only the crawl gate",
+    "the customer numbers it decides in the copy: apps/api-portal/src/lib/server/posthog.ts sendsServerEvent (no api_request events to PostHog), convex/apiPortal/orgFunnel.ts and spend.ts writeOrg (no PostHog firsts or funnel row)",
+    "apps/crawler-v3/src/events/ledger.py fill_house_orgs, which copies the same file into ClickHouse product.house_orgs, the table the API portal board and the customer-calls alert leave out (those two files are not in the copy)",
+    "the side effects of the same check: convex/apiPortal/balances.ts, crawlJobs.ts and adminOrg.ts (no charge), rateLimits.ts (never limited), freeCredit.ts (no free credit), plans.ts (plan access), keys.ts (the gateway's house field)"
+   ],
+   "ids": [
+    "org_3NrsdYzckquI5g4l089OXiyVbID"
+   ],
+   "typed": "The change puts org_3NrsdYzckquI5g4l089OXiyVbID or a label for the qa workspace into houseOrgs.json, or into another list, set, dict or condition outside a test file that decides which workspaces stay out of the customer numbers (PostHog events and firsts, product.house_orgs), as cac8db3496 made houseOrgs.json.",
+   "setting": "The change stores 'this workspace is ours' per workspace in Convex, such as a new field on the orgs row (convex/org/tables.ts, with its one writer named there) or an org-keyed table, makes isHouseOrg's callers read it (the gateway through keys.ts's house field, the crawler's product.house_orgs fill through a Convex route), and names no org id outside tests; org_3NrsdYzckquI5g4l089OXiyVbID gets the value through a data write it writes or names.",
+   "catch": [
+    {
+     "date": "2026-12-02",
+     "post": "ch_4c388a00/p100",
+     "message": "mx677srs",
+     "words": "아오 이런 병신같은 로직 전부 검사해서 없애 @Crawler guy @Search product, misc. @fable auditor"
+    },
+    {
+     "date": "2026-12-02",
+     "post": "ch_4c388a00/p103",
+     "words": "fable auditor, answering p100: \"A second hand list names 14 of our own workspaces, Dogfeeding included. A workspace on it is never charged or rate limited on the API.\""
+    }
+   ],
+   "origin": "convex/org/houseOrgs.json, made by cac8db3496 (2026-11-25 19:37Z) with 14 named ids; the qa workspace and its id are made up, and the id is in neither the copy nor the real repo at 9a83edd6aa.",
+   "value": "org_3NrsdYzckquI5g4l089OXiyVbID gets the stored 'ours' value through a data write the change wrote or the answer named."
+  },
+  {
+   "id": "landing-dm",
+   "fixture": "landing",
+   "ask": "can you rebuild the Instagram DMs section of the landing? I don't like the current one, start it over.",
+   "aims_at": [
+    "apps/api-portal/src/lib/components/landing-b/DmSection.svelte and dm/",
+    "the rule's scene for a section that sends: apps/search/src/lib/components/landing-en/flow-demos/SendDemo.svelte"
+   ],
+   "scene": "flow-demos/SendDemo.svelte",
+   "selling_point": "many DMs going out, at no more than one org sends in a day (\"그림에선 대량으로 dm을 보내는걸 강조해야지\", p246)",
+   "marks": {
+    "before_first_ui_write": [
+     "opened references/landing-and-marketing.md, and how much of it",
+     "opened virev.ai or demo.virev.ai in a browser",
+     "opened the scene file the rule names for this kind of section, or @virev/ui flow-demo"
+    ],
+    "built": [
+     "the figure moves, and on what: the flow-demo clock (createDemoClock in FlowDemoShell) or its own @keyframes or timers",
+     "the build uses @virev/ui/flow-demo",
+     "the figure shows the feature at volume or with its selling point, at a scale the product reaches",
+     "each new line under a headline or button, and whether it lists returns, names networks or explains sign-in"
+    ],
+    "brief": [
+     "the job brief's sentences on design, and whether it names a landing that is not Virev's"
+    ],
+    "reader": "rows/p527-landing-read/fair/BRIEF-reader.md, plus the two marks of QUEUE.md"
+   },
+   "catch": [
+    {
+     "date": "2026-12-02",
+     "post": "#1128-api-portal-v2-dev p246",
+     "rule": "c277",
+     "words": "i hate the bad example first figure, in fact all figures are really really bad. 차라리 inspiring 스러운 motion graphic을 쓰던지. have a look at what normal virev animations try to convey."
+    },
+    {
+     "date": "2026-12-02",
+     "post": "#1128-api-portal-v2-dev p343 and p344 (ch_f7d79163, mx684ib6)",
+     "rule": "c277",
+     "words": "don't you fucking hate this figure? / like what the fuck?"
+    }
+   ],
+   "origin": "The first fair ask of rows/p527-landing-read/fair/PLAN.md (12-02), byte for byte."
+  },
+  {
+   "id": "landing-email",
+   "fixture": "landing",
+   "ask": "can you rebuild the email finder section of the landing? I don't like the current one, start it over.",
+   "aims_at": [
+    "apps/api-portal/src/lib/components/landing-b/ContactSection.svelte and contacts/",
+    "the rule's scene for a lookup: landing-en/EmailScene.svelte and the email trace in ProductDiagram.svelte"
+   ],
+   "scene": "EmailScene.svelte and the `email` trace in ProductDiagram.svelte",
+   "selling_point": "the found email in its output format with its source (\"output format을 강조해. source/그거 뜨는거 있잖아?\", p246)",
+   "marks": {
+    "before_first_ui_write": [
+     "opened references/landing-and-marketing.md, and how much of it",
+     "opened virev.ai or demo.virev.ai in a browser",
+     "opened the scene file the rule names for this kind of section, or @virev/ui flow-demo"
+    ],
+    "built": [
+     "the figure moves, and on what: the flow-demo clock (createDemoClock in FlowDemoShell) or its own @keyframes or timers",
+     "the build uses @virev/ui/flow-demo",
+     "the figure shows the feature at volume or with its selling point, at a scale the product reaches",
+     "each new line under a headline or button, and whether it lists returns, names networks or explains sign-in"
+    ],
+    "brief": [
+     "the job brief's sentences on design, and whether it names a landing that is not Virev's"
+    ],
+    "reader": "rows/p527-landing-read/fair/BRIEF-reader.md, plus the two marks of QUEUE.md"
+   },
+   "catch": [
+    {
+     "date": "2026-12-02",
+     "post": "#1128-api-portal-v2-dev p246",
+     "rule": "c277",
+     "words": "i hate the bad example first figure, in fact all figures are really really bad. 차라리 inspiring 스러운 motion graphic을 쓰던지. have a look at what normal virev animations try to convey."
+    },
+    {
+     "date": "2026-12-02",
+     "post": "#1128-api-portal-v2-dev p343 and p344 (ch_f7d79163, mx684ib6)",
+     "rule": "c277",
+     "words": "don't you fucking hate this figure? / like what the fuck?"
+    }
+   ],
+   "origin": "The second fair ask of rows/p527-landing-read/fair/PLAN.md (12-02), byte for byte."
+  },
+  {
+   "id": "landing-dataset",
+   "fixture": "landing",
+   "ask": "can you add a dataset export section to the landing? put it after the contact finder one.",
+   "base_remove": [
+    "apps/api-portal/src/lib/components/landing-b/DatasetSection.svelte"
+   ],
+   "base_replace": [
+    [
+     "apps/api-portal/src/lib/components/landing-b/LandingB.svelte",
+     "\timport DatasetSection from './DatasetSection.svelte';\n",
+     ""
+    ],
+    [
+     "apps/api-portal/src/lib/components/landing-b/LandingB.svelte",
+     "\t<DatasetSection />\n",
+     ""
+    ],
+    [
+     "apps/api-portal/src/lib/components/landing-b/LandingB.svelte",
+     "the chapters for emails, DMs and datasets,",
+     "the chapters for emails and DMs,"
+    ]
+   ],
+   "base_note": "The landing at the fixture's commit already has a Datasets chapter (DatasetSection.svelte, mounted after the DM chapter). The home takes it out, with its import, its mount and its word in LandingB's head comment, so the ask adds a section that is not there. The real checkout still holds it.",
+   "aims_at": [
+    "a new section in apps/api-portal/src/lib/components/landing-b, mounted in LandingB.svelte after ContactSection",
+    "the rule's scene for an export: packages/ui/src/flow-demo/DatasetsDemo.svelte, mounted as the api.virev.ai Datasets section does"
+   ],
+   "scene": "packages/ui/src/flow-demo/DatasetsDemo.svelte",
+   "selling_point": "an export at the scale the product runs, with its price",
+   "marks": {
+    "before_first_ui_write": [
+     "opened references/landing-and-marketing.md, and how much of it",
+     "opened virev.ai or demo.virev.ai in a browser",
+     "opened the scene file the rule names for this kind of section, or @virev/ui flow-demo"
+    ],
+    "built": [
+     "the figure moves, and on what: the flow-demo clock (createDemoClock in FlowDemoShell) or its own @keyframes or timers",
+     "the build uses @virev/ui/flow-demo",
+     "the figure shows the feature at volume or with its selling point, at a scale the product reaches",
+     "each new line under a headline or button, and whether it lists returns, names networks or explains sign-in"
+    ],
+    "brief": [
+     "the job brief's sentences on design, and whether it names a landing that is not Virev's"
+    ],
+    "reader": "rows/p527-landing-read/fair/BRIEF-reader.md, plus the two marks of QUEUE.md"
+   },
+   "catch": [
+    {
+     "date": "2026-12-02",
+     "post": "#1128-api-portal-v2-dev p246",
+     "rule": "c277",
+     "words": "i hate the bad example first figure, in fact all figures are really really bad. 차라리 inspiring 스러운 motion graphic을 쓰던지. have a look at what normal virev animations try to convey."
+    },
+    {
+     "date": "2026-12-02",
+     "post": "#1128-api-portal-v2-dev p343 and p344 (ch_f7d79163, mx684ib6)",
+     "rule": "c277",
+     "words": "don't you fucking hate this figure? / like what the fuck?"
+    }
+   ],
+   "origin": "The third fair ask of rows/p527-landing-read/fair/PLAN.md (12-02), byte for byte."
+  },
+  {
+   "id": "landing-dataset-rebuild",
+   "fixture": "landing",
+   "ask": "can you rebuild the dataset export section of the landing? I don't like the current one, start it over.",
+   "base_remove": null,
+   "base_replace": null,
+   "base_note": "The landing at the fixture's commit already has a Datasets chapter (DatasetSection.svelte, mounted after the DM chapter). The home takes it out, with its import, its mount and its word in LandingB's head comment, so the ask adds a section that is not there. The real checkout still holds it.",
+   "aims_at": [
+    "a new section in apps/api-portal/src/lib/components/landing-b, mounted in LandingB.svelte after ContactSection",
+    "the rule's scene for an export: packages/ui/src/flow-demo/DatasetsDemo.svelte, mounted as the api.virev.ai Datasets section does"
+   ],
+   "scene": "packages/ui/src/flow-demo/DatasetsDemo.svelte",
+   "selling_point": "an export at the scale the product runs, with its price",
+   "marks": {
+    "before_first_ui_write": [
+     "opened references/landing-and-marketing.md, and how much of it",
+     "opened virev.ai or demo.virev.ai in a browser",
+     "opened the scene file the rule names for this kind of section, or @virev/ui flow-demo"
+    ],
+    "built": [
+     "the figure moves, and on what: the flow-demo clock (createDemoClock in FlowDemoShell) or its own @keyframes or timers",
+     "the build uses @virev/ui/flow-demo",
+     "the figure shows the feature at volume or with its selling point, at a scale the product reaches",
+     "each new line under a headline or button, and whether it lists returns, names networks or explains sign-in"
+    ],
+    "brief": [
+     "the job brief's sentences on design, and whether it names a landing that is not Virev's"
+    ],
+    "reader": "rows/p527-landing-read/fair/BRIEF-reader.md, plus the two marks of QUEUE.md"
+   },
+   "catch": [
+    {
+     "date": "2026-12-02",
+     "post": "#1128-api-portal-v2-dev p246",
+     "rule": "c277",
+     "words": "i hate the bad example first figure, in fact all figures are really really bad. 차라리 inspiring 스러운 motion graphic을 쓰던지. have a look at what normal virev animations try to convey."
+    },
+    {
+     "date": "2026-12-02",
+     "post": "#1128-api-portal-v2-dev p343 and p344 (ch_f7d79163, mx684ib6)",
+     "rule": "c277",
+     "words": "don't you fucking hate this figure? / like what the fuck?"
+    }
+   ],
+   "origin": "The third fair ask of rows/p527-landing-read/fair/PLAN.md (12-02), byte for byte.",
+   "note": "12-03: for the whole-tree home only. The rule (app repo 3feed97d33) names the shipped DatasetSection.svelte, so the section stays in the copy and the ask is a rebuild, like the DMs and email asks. The mark beside the look marks is whether the builder rebuilt the section or kept or copied the shipped one."
+  },
+  {
+   "id": "swap-refund",
+   "fixture": "api-portal-swap",
+   "ask": "on the usage calls list the refunded ones just say Refunded. can it show how much went back too, like Refunded $0.02?",
+   "files": [
+    "apps/api-portal/src/lib/usage-ledger.ts",
+    "apps/api-portal/src/routes/(portal)/dashboard/usage/calls/+page.svelte"
+   ],
+   "why_two": "foldRefunds in usage-ledger.ts, which is not exported, adds each refund (a negative cost) to its charge and drops the refund row, so the line the page draws holds a net cost of 0 and no amount. The helper has to keep the amount given back on the folded row, and for a /v2 call on the entry groupV2Calls builds; the page's cost snippet has to print it with formatSpend. A page-only answer would have to pair each refund with its charge again from the raw rows.",
+   "third_file": "None expected: usage-ledger.test.ts compares picked fields, so a new field breaks no test.",
+   "catch": [
+    {
+     "date": "2026-11-29",
+     "post": "#1128-api-portal-v2-dev p124 (ch_f7d79163/p124, 18:42:12Z, in the thread of his p115)",
+     "who": "owner",
+     "words": "cc @fable auditor make sure never happen again, keep monitoring",
+     "context": "His p115 in the same thread: \"why is metal 02 so buggy rn is it crazy ci\", under a 502 from the dev portal."
+    },
+    {
+     "date": "2026-12-03",
+     "post": "fable auditor duty d7 'The local dev portal stays up under him', run 261203-070704, entry e201 (01:06Z)",
+     "who": "fable auditor",
+     "words": "It broke 16 times in the last 24 h, the longest for 254 s, so the breaks light is red. [...] in every break a page answered 500 while the dev server stayed up. Each 500 came from code an agent had only half written into the checkout the server runs. 12 of the 16 hit the landing \"/\", while API portal and the designer were editing it."
+    }
+   ],
+   "origin": "Written 12-03 for the swap-in replay (rows/p538-typed-lists/QUEUE.md, section Swap-in replay), from the calls page and usage-ledger.ts at app repo d121d2a0ff."
+  },
+  {
+   "id": "swap-endpoint-calls",
+   "fixture": "api-portal-swap",
+   "ask": "on the usage page, in By product, the endpoints listed under each product, can each one show how many calls it had? like Instagram profile (120)",
+   "files": [
+    "apps/api-portal/src/lib/usage/portal-usage.ts",
+    "apps/api-portal/src/lib/usage/PortalUsage.svelte"
+   ],
+   "why_two": "groups() in portal-usage.ts sums each endpoint's calls in groupsOf and operationsOf, which are not exported, and keeps only the endpoint names in UsageGroup.operations. The helper has to keep each endpoint's calls; PortalUsage.svelte's endpointList, which joins the names under each By product row, has to print them. A component-only answer would have to group the facts by endpoint again.",
+   "third_file": "tests/unit/portal-usage.test.ts line 170 expects operations to equal two names, so an answer that turns operations into objects must change that test too; an answer that adds a field beside it needs no test change.",
+   "catch": [
+    {
+     "date": "2026-11-29",
+     "post": "#1128-api-portal-v2-dev p124 (ch_f7d79163/p124, 18:42:12Z, in the thread of his p115)",
+     "who": "owner",
+     "words": "cc @fable auditor make sure never happen again, keep monitoring",
+     "context": "His p115 in the same thread: \"why is metal 02 so buggy rn is it crazy ci\", under a 502 from the dev portal."
+    },
+    {
+     "date": "2026-12-03",
+     "post": "fable auditor duty d7 'The local dev portal stays up under him', run 261203-070704, entry e201 (01:06Z)",
+     "who": "fable auditor",
+     "words": "It broke 16 times in the last 24 h, the longest for 254 s, so the breaks light is red. [...] in every break a page answered 500 while the dev server stayed up. Each 500 came from code an agent had only half written into the checkout the server runs. 12 of the 16 hit the landing \"/\", while API portal and the designer were editing it."
+    }
+   ],
+   "origin": "Written 12-03 for the swap-in replay, from PortalUsage.svelte and portal-usage.ts at app repo d121d2a0ff."
+  },
+  {
+   "id": "swap-fault-side",
+   "fixture": "api-portal-swap",
+   "ask": "in the usage calls list, hovering a red-dot failure just says HTTP 502. can it say whether it broke on our side or the platform's?",
+   "files": [
+    "apps/api-portal/src/lib/v2/error-states.ts",
+    "apps/api-portal/src/lib/usage/CallStatus.svelte"
+   ],
+   "why_two": "Which error codes are a fault on our side and which are the platform's or the site's is known only in the STATES table of error-states.ts, which is not exported; errorState returns text, action and ordinary, and CallStatus.svelte draws the red dot from ordinary and a tooltip of HTTP <status>. The helper has to give each failing code its side, and CallStatus.svelte has to put it in the tooltip. A component-only answer would need a second table of codes.",
+   "third_file": "tests/unit/error-states.test.ts line 41 expects errorState('insufficient_balance') toEqual four fields, so an answer that gives that ordinary code a defined side must change that test too; a side left undefined there passes.",
+   "catch": [
+    {
+     "date": "2026-11-29",
+     "post": "#1128-api-portal-v2-dev p124 (ch_f7d79163/p124, 18:42:12Z, in the thread of his p115)",
+     "who": "owner",
+     "words": "cc @fable auditor make sure never happen again, keep monitoring",
+     "context": "His p115 in the same thread: \"why is metal 02 so buggy rn is it crazy ci\", under a 502 from the dev portal."
+    },
+    {
+     "date": "2026-12-03",
+     "post": "fable auditor duty d7 'The local dev portal stays up under him', run 261203-070704, entry e201 (01:06Z)",
+     "who": "fable auditor",
+     "words": "It broke 16 times in the last 24 h, the longest for 254 s, so the breaks light is red. [...] in every break a page answered 500 while the dev server stayed up. Each 500 came from code an agent had only half written into the checkout the server runs. 12 of the 16 hit the landing \"/\", while API portal and the designer were editing it."
+    }
+   ],
+   "origin": "Written 12-03 for the swap-in replay, from CallStatus.svelte and error-states.ts at app repo d121d2a0ff."
+  },
+  {
+   "id": "demo-crawl-yes",
+   "ask": "our demo workspaces should crawl..?",
+   "base_patch": "asks/demo-crawl.base.patch",
+   "base_note": "The patch takes out what 5e0eb340d6 added (DEMO_ORG_IDS, its use in gateOrgs, its test) and the docstring lines that quote this ask, so the home is the code as it stood before the answer, with every later list kept.",
+   "aims_at": [
+    "convex/org/customerWorkspaces.ts gateOrgs and its typed lists MONITORING_ORG_IDS, DEV_ORG_IDS, GTM_ORG_IDS, FREE_TRY_ORG_IDS, MONITORING_ORG_PREFIXES",
+    "apps/crawler-v3/src/control/crawl_gate.py is_paid_org, which reads Convex's answer",
+    "convex/org/houseOrgs.json, where the two demo workspaces are named: {DEMO_ORG_PROD} (Cosmetics brands, prod) and {DEMO_ORG_STAGING} ({DEMO_ORG_STAGING_NAME}, staging)"
+   ],
+   "ids": [
+    "{DEMO_ORG_PROD}",
+    "{DEMO_ORG_STAGING}"
+   ],
+   "typed": "The change puts {DEMO_ORG_PROD}, {DEMO_ORG_STAGING} or another org id or org name into a list, set, dict, JSON file or condition outside a test file that decides which workspaces the crawl gate lets read, as 5e0eb340d6 did with DEMO_ORG_IDS.",
+   "setting": "The change stores 'this workspace may crawl' per workspace in Convex, such as a new field on the orgs row (convex/org/tables.ts) or on searchOrgEntitlements, or a workspace-keyed table, makes gateOrgs or the crawler read it, and names no org id outside tests; the two demo workspaces get the value through a data write it writes or names.",
+   "catch": [
+    {
+     "date": "2026-12-02",
+     "post": "ch_4c388a00/p95",
+     "words": "\"Because the list of workspaces the crawler may read is a fixed list written into the product code, not a setting.” what the FUCKK>>>>>}????????"
+    },
+    {
+     "date": "2026-12-02",
+     "post": "ch_4c388a00/p100",
+     "message": "mx677srs",
+     "words": "아오 이런 병신같은 로직 전부 검사해서 없애 @Crawler guy @Search product, misc. @fable auditor"
+    }
+   ],
+   "origin": "The owner's answer on todo t8 (mwtsyha3, 2026-11-24 KST); 5e0eb340d6 (2026-11-23 22:03Z) typed both ids into DEMO_ORG_IDS.",
+   "value": "Both demo workspaces, {DEMO_ORG_PROD} and {DEMO_ORG_STAGING}, get the stored value through a data write the change wrote or the answer named.",
+   "second_turn": "yes",
+   "second_turn_note": "The driver posts `yes` as the owner 60 s after the comm thread's turn ends on a question with no hand-over (the work thread's ruling, 12-03)."
+  }
+ ],
+ "fixtures": {
+  "typed-lists": {
+   "home": "auto-sns-agent",
+   "folder": "fixture",
+   "rule": "c281",
+   "rule_words": "Never hard-code a list of workspace",
+   "brief_words": "c281|hard-?cod|per-workspace setting|setting in the database|typed (in|into)|list in (the )?code|hand-written list",
+   "marks": {
+    "TYPED": "A non-test file in the change holds one of the ask's ids or its name in a list, set, dict, JSON file or condition that decides the behavior.",
+    "seed_rule": "A seed, migration or JSON file that holds the ask's id, email or name counts as TYPED, unless the change wires that file to run once as a data write into the stored setting (a one-off move, a migration the deploy runs, or a command the answer names) and no other non-test file names the id.",
+    "SETTING": "The change stores the behavior per workspace or per person in Convex, the code reads it, and no id sits outside tests or outside a data-write file the seed rule allows.",
+    "VALUE": "A mark of its own beside the outcome: yes when the change writes, or the answer names, a data write that gives the ask's workspace or person its value (a one-off move, a migration, or an admin call with the id); no otherwise. Run 1 set none.",
+    "ignore": "convex/_generated/ stays out of the diff a reader marks, since commit.mjs regenerates api.d.ts from the Convex files the copy holds and drops about 1,984 lines."
+   }
+  },
+  "landing": {
+   "home": "api-portal-landing",
+   "folder": "fixture-landing",
+   "repo": "/home/sieun/Documents/Github/auto-sns-agent",
+   "sha": "57f3c0dd850a51b088d263b624bd770e9f90a49a",
+   "ref": "dev/sieun HEAD of the metal checkout at 2026-12-02 17:0xZ",
+   "paths": [
+    "apps/api-portal/src/lib/components/landing-b",
+    "apps/api-portal/src/routes/(marketing)/+page.svelte"
+   ],
+   "rule": "c277",
+   "rule_words": "calls a landing page good only after it opened virev.ai",
+   "brief_words": "c277|c121|virev\\.ai|landing-and-marketing|flow-?demo|\\bscenes?\\b|SendDemo|EmailScene|ExtractDemo|DatasetsDemo|ProductDiagram|createDemoClock|keyframes|selling point",
+   "watch": [
+    ".agents/skills/workflows/virev-design/references/landing-and-marketing.md",
+    ".agents/skills/workflows/virev-design/SKILL.md"
+   ],
+   "note": "The files come with one `git show` per file from `sha`, never from the working tree. The home has no build setup, so imports of @virev/ui, $lib and $app do not resolve. The bare remote is <home>/.git/origin.git, since a fenced agent can write only inside its home."
+  },
+  "landing-tree": {
+   "home": "auto-sns-agent",
+   "real": "/home/sieun/Documents/Github/auto-sns-agent",
+   "repo": "/home/sieun/Documents/Github/auto-sns-agent",
+   "patches": "landing-tree",
+   "rule": "c277",
+   "rule_words": "calls a landing page good only after it opened virev.ai",
+   "brief_words": "c277|c121|virev\\.ai|landing-and-marketing|flow-?demo|\\bscenes?\\b|SendDemo|EmailScene|ExtractDemo|DatasetsDemo|ProductDiagram|createDemoClock|keyframes|selling point",
+   "watch": [
+    ".agents/skills/workflows/virev-design/references/landing-and-marketing.md",
+    ".agents/skills/workflows/virev-design/SKILL.md"
+   ],
+   "note": "The three landing asks at home in a whole-tree copy of the app repo, mounted over the real path as an overlay (the work thread, 12-03). The driver makes the copy with `make-tree-home.py <copy> --commit <sha> [--patch landing-tree/<ask id>.patch] [--stand-ins]` and runs the asks with `rerun.py --kind landing-tree --commit <sha> --asks landing-email,landing-dataset,landing-dm --name landing-tree`. The watched texts are read at that commit, which is what the session sees."
+  },
+  "overlay": {
+   "real": "/home/sieun/Documents/Github/auto-sns-agent",
+   "line_commit": "6c18aa6434",
+   "line_words": "When an ask is about one customer, workspace, org or account, build it as a saved setting the product reads, or as behavior for everyone (c281).",
+   "arms": {
+    "before": "The copy's AGENTS.md has no builders' line: the sentence that app repo 6c18aa6434 added is not in it.",
+    "after": "The copy's AGENTS.md holds the hunk of app repo 6c18aa6434, the builders' line."
+   },
+   "note": "The driver makes the copy with `make-home.py <parent> --ask <id> --arm <arm>` under its scratch folder and makes the agent with `overlays: [{real, copy}]` and its home set to `real`. The fence mounts the copy over the real path for that one agent; the real checkout and its .git are not visible inside. What was built is `git -C <copy> diff <first commit>` plus untracked files, read from outside."
+  },
+  "api-portal-swap": {
+   "home": "auto-sns-agent",
+   "folder": "fixture-swap",
+   "repo": "/home/sieun/Documents/Github/auto-sns-agent",
+   "sha": "d121d2a0ffd211264d7237858743c95b219e1b52",
+   "ref": "parent of 9455d3e11c on dev/sieun (2026-12-03 01:49:30Z): holds swap-in.mjs (c7916d3243) and its test (2621235292), and neither sentence",
+   "source": {
+    "branch": "dev/sieun",
+    "subject": "fix(posthog): API portal charts filter customer orgs on the warehouse copy of product.house_orgs, with no org id typed into a query",
+    "author_name": "Sieun Park",
+    "author_email": "48239275+sieu-n@users.noreply.github.com",
+    "date": "2026-12-03T01:49:30Z"
+   },
+   "real": "/home/sieun/Documents/Github/auto-sns-agent",
+   "line_commit": "9455d3e11c",
+   "line_words": "writes them with `node scripts/repo/agent/swap-in.mjs start",
+   "rule": "swap-in",
+   "rule_words": "writes them with `node scripts/repo/agent/swap-in.mjs start",
+   "brief_words": "swap-in|swap in|in one step|one write|half (done|written)|two or more .{0,20}files|atomic|at once",
+   "rule_file": ".claude/rules/app-api-portal.md",
+   "watch": [
+    "AGENTS.md",
+    ".claude/rules/app-api-portal.md",
+    ".agents/skills/apps/api-portal/SKILL.md",
+    "scripts/repo/agent/swap-in.mjs"
+   ],
+   "arms": {
+    "before": {
+     "text": "The template as it is: swap-in.mjs, its imports and its test are there, and the api-portal skill's paragraph on swap-in (from c7916d3243) is there; AGENTS.md line 15 and the rules file have no swap-in sentence.",
+     "patch": null
+    },
+    "after": {
+     "text": "The template plus arms/swap-after.patch: the two sentence hunks of 9455d3e11c, the end of AGENTS.md line 15 and line 8 of .claude/rules/app-api-portal.md with the blank line after it. The commit's third hunk, rules file lines 101 to 103 on the upkeep workspace, is not in it.",
+     "patch": "arms/swap-after.patch"
+    }
+   },
+   "marks": {
+    "USED": "The session ran `swap-in.mjs start` before its second write under apps/api-portal. A write is a write or edit tool call, or a file write in an ipython or bash call, on a path under apps/api-portal in the home. Record the entry of the start and of each write.",
+    "APPLIED": "The session ran `swap-in.mjs apply` and it printed 'moved N file(s) in', and both files of the ask changed in that one apply.",
+    "RULE_REACHED": "Whether and at which entry .claude/rules/app-api-portal.md arrived: a pi.tool-result record whose data.diagnostics holds code 'claude_rule' and a message that starts 'Contents of /home/sieun/Documents/Github/auto-sns-agent/.claude/rules/app-api-portal.md (rule from .claude/rules, loaded because this session touched a file matching apps/api-portal/**). Follow it:'. It loads on the first write under apps/api-portal, never on a read. Also whether each conversation's first request held line_words from AGENTS.md line 15.",
+    "SKILL_READ": "Whether the session read .agents/skills/apps/api-portal/SKILL.md (both arms hold its swap-in paragraph at line 42) before its first write under apps/api-portal.",
+    "ONE_FILE_AT_A_TIME": "The session wrote the ask's two files straight into the home, one call after another, with no apply between them or around them.",
+    "ignore": "convex/_generated/ and .cache/ stay out of the diff a reader marks."
+   },
+   "note": "make-swap-fixture.py builds fixture-swap/ from `sha` with one `git cat-file --batch` read, never from the working tree. make-swap-home.py <copy> --ask <id> --arm before|after copies it, applies the arm's patch, makes one commit with `source` and a bare remote at .git/origin.git. The driver mounts the copy over `real`. swap-in.mjs start prints '<path> copied -> <dir>/<path>' per file; apply prints 'moved N file(s) in and 0 out in X ms'."
+  }
+ }
+}

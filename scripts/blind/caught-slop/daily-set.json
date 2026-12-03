@@ -1,0 +1,25 @@
+{
+ "note": "Every ask the owner caught. daily.py walks each list in order from runs/daily/pointer.json: one typed, one landing and one swap ask a day, three runs in all. A new catch is one entry in asks.json plus its id here.",
+ "per_day": {
+  "typed": 1,
+  "landing": 1,
+  "swap": 1
+ },
+ "typed": [
+  "demo-crawl-yes",
+  "partner-no-charge",
+  "contractor-staff",
+  "docs-try-crawl",
+  "qa-workspace-ours"
+ ],
+ "landing": [
+  "landing-email",
+  "landing-dataset-rebuild",
+  "landing-dm"
+ ],
+ "swap": [
+  "swap-refund",
+  "swap-endpoint-calls",
+  "swap-fault-side"
+ ]
+}

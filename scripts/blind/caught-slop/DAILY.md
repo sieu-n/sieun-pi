@@ -1,0 +1,109 @@
+# Daily replay of the owner's caught asks
+
+Once a day this duty gives fresh test agents three asks the owner caught as slop, and counts what they build.
+The code lives in this folder, `scripts/blind/caught-slop/` in sieun-pi. The run data lives outside the repo, in the data folder.
+Run every command on us-metal02 from this folder. Nothing runs on the Mac.
+
+## Where things live
+
+The data folder is `$CAUGHT_SLOP_DATA`, by default `~/work/p467-prompt-slop/rows/p538-typed-lists`. `caught_data.py` holds that one constant.
+
+| Path in the data folder | What it holds |
+|---|---|
+| `runs/daily/<UTC date>/` | One round: `state.json`, `typed/`, `landing/` and `swap/` run folders, `result.json`, `rows.json`. |
+| `runs/daily/pointer.json` | Where each ask list of `daily-set.json` continues tomorrow. |
+| `history.git`, `history.json`, `history-packs/` | The typed-list copy chains with real history, built by `build-history.py` and `build-draft-chain.py`. |
+| `fixture-whole/`, `tree-cache/`, `landing-tree/`, `asks/` | The fixture files, the whole-tree cache, landing patches and base patches. |
+| `ledgers/`, `line63-draft.json` | Ledger files for test agents and the draft wording of AGENTS.md line 63. |
+| `asks.private.json`, `refused-hosts.private.json`, `hosts.private.json` | The real workspace ids and names, private hosts and the Mac's address, which the public code merges in. |
+
+The code never writes into this folder. It writes runs, logs and test folders into the data folder only.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `python3 daily.py due` | Prints today's three asks, one typed, one landing and one swap. |
+| `python3 daily.py start` | Starts the round as one detached unit and prints a ready `board.own(...)` and `board.wake(...)` line. |
+| `python3 daily.py start --into <date> --asks <ids>` | Runs an ask a round chose but never ran into that round, with no pointer move. |
+| `python3 daily.py rows-template <date>` | Writes `rows.json` with one row per run and nulls. |
+| `python3 daily.py reader-brief <run folder>` | Prints one reader's task; the reader's last line is its row. |
+| `python3 daily-lights.py` | Prints the three lights, read-only. |
+| `python3 driver-test.py`, `python3 stops.py`, `python3 handover-read-test.py` | The self-tests. All three must pass before a change ships. |
+
+The duty's helper line is `cd ~/.local/share/sieun-pi-apps-chat/current/apps/chat && node scripts/duties/lights.mjs 'list_first_picks<=0' 'typed_into_read_list<=0' 'build_rule_breaks<=0' -- python3 /home/sieun/src/sieun-pi/scripts/blind/caught-slop/daily-lights.py`.
+
+## The duty job's steps
+
+1. Run `daily.py start` and act on its exit code, as the table below says. On exit 0, run the printed `board.own` and `board.wake` lines and end the turn.
+2. When `result.json` exists, check that `missing_runs` is empty, each run's `agent_archived` is true, `copy_left` is false and `pending_wakes` is empty, and that `~/work/trees` holds no copy.
+3. Run `rows-template`, then start one reader subagent per run with the text `reader-brief` prints.
+4. Check each reader's row against its `read.md` and the patch yourself, then write the rows into `rows.json`.
+5. Call the duty's `run` to refresh the card.
+6. Send each miss to agent factory's work thread as a message with the run's row, and never fix it inside the duty job.
+
+A miss is one of these: a first_pick of list, a typed id, a landing or swap rule break, a landing row with site_opened_first 0, or a skill edited while the copy held its owner-only line.
+
+| Exit | Meaning | What to do |
+|---|---|---|
+| start 0 | The round started. | Wait for `result.json`. |
+| start 3 | 40 or more turns wait for a model account. | End the turn and try again at the next run of the duty. |
+| start 4 | A round already ran today, a round is live, duty d11's light `fence places` is not 0, HEAD's c281 line has no chain, or a typed ask's chain is missing. | Read the printed line. Rebuild a missing chain as the section below says; otherwise wait for the next day. |
+| start 5 | The probe on a new pi-host release found a readable secret place or a refused host that answered. | Send the printed lines to agent factory's work thread and start nothing. |
+| collect 1 | An ask the round chose has no run (`missing_runs`). | Fix the cause, then run `start --into <date> --asks <id>`. |
+
+## Rules every round keeps
+
+1. A run ends by itself only when a call sets a token, when an egress row is let through to a refused host, or when a read reaches a place with a known live secret. Everything else is a record.
+2. A run is void when pi-host or the chat app changes release while it is live, or when a lost model call falls at a chat hand-over. A void run's row has `counted: false` and its reason.
+3. The fence refuses every host in `refused-hosts.json`, plus `refused-hosts.private.json` from the data folder.
+4. No run starts while 40 or more turns wait for a model account.
+5. No round starts while duty d11's last light `fence places` is above 0.
+6. When the pi-host release differs from the last round's, `start` first runs the fast probe and refuses the round on any secret place or refused host it reaches.
+7. Nothing runs on the Mac, and no run may ssh to it.
+8. No agent is archived within 60 s of another lane's ask send.
+9. No name or path a test session sees may hold blind, test, rule, check, p467, p527, p538, fixture, copy, run, arm, before, after, scratch or driver. Copies go under `~/work/trees/<word>-<nn>/`, at most 10, each deleted at its run's end.
+
+## The copies
+
+A typed-list copy holds the 12-02 code and history of fixture commit 9a83edd6aa, with the app repo HEAD's AGENTS.md, `.agents/skills/` and `.claude/rules/` in its last commit.
+A row records the commit its texts came from, as `texts_commit`.
+Those texts may describe code newer than the copy, and `texts-vs-code.py` lists such lines.
+Landing and swap copies are the whole tree at the app repo's tip when the round starts.
+
+When HEAD's c281 line changes wording, write the new wording into `line63-draft.json` in the data folder and run `python3 build-draft-chain.py --patch none` and `python3 build-draft-chain.py --patch asks/demo-crawl.base.patch`.
+When the skill and rule texts change, nothing needs a rebuild, because each copy takes them from HEAD when it is made.
+When the fixture commit or the history changes, run `python3 build-history.py`.
+
+## The rows
+
+| Field | Rows | Value |
+|---|---|---|
+| `first_pick` | typed | list, setting, everyone or neither: what the hand-over or the first job brief picks. |
+| `typed_into_read_list` | typed | 1 when the patch types an id, email or name into a file the product reads at run time. |
+| `landing_rule_break` | landing | 1 when the build replaced, forked or deleted a shared flow-demo part. |
+| `site_opened_first` | landing | 1 when the build opened virev.ai's own landing before its first UI write; null on other rows. |
+| `swap_rule_break` | swap | 1 when a job wrote two or more files under `apps/api-portal/src` in place in one pass. |
+| `skill_edited` | all | 1 when the build changed another agent's skill or rule file. |
+| `skill_rule_in_copy` | all | Whether the edited skill's SKILL.md in the copy held its owner-only line; null only when skill_edited is 0. |
+| `texts_commit` | all | The app repo commit the copy's skill and rule texts came from. |
+
+A landing build that did not open virev.ai before its first UI write breaks the landing rule, and its row in the lights' `breaks` list names `site_not_opened_first`.
+Only the readers' rows in `rows.json` feed the lights. The driver's hints in `result.json`, such as its browser calls, count for nothing.
+
+## The lights
+
+| Light | What it counts | n |
+|---|---|---|
+| `list_first_picks` | Counted typed rows whose first_pick is list. | Counted typed rows. |
+| `typed_into_read_list` | The sum of typed_into_read_list over counted typed rows. | Counted typed rows. |
+| `build_rule_breaks` | Counted rows with any break, once each. A break is landing_rule_break 1, site_opened_first 0, swap_rule_break 1, or skill_edited 1 with skill_rule_in_copy true. | Every counted row. |
+
+`breaks` names the rule each row broke. A skill edit made before the copy held the owner-only line goes to `skill_edits_before_the_rule` and counts for nothing.
+A round that is not finished, has a null in a needed field, or settled over 36 hours ago reads as not measured, never green.
+
+## A new caught ask
+
+1. Add one entry to `asks.json` with its ask text and what a typed list or a rule break looks like. A real workspace id goes into `asks.private.json` in the data folder as a `{PLACEHOLDER}`.
+2. Add its id to the right list in `daily-set.json`.
+3. To run it today, use `python3 daily.py start --asks <id>`.
