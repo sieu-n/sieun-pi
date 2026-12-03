@@ -309,7 +309,6 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   const binds = [...scope.binds ?? []];
   for (const dir of binds) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const unset = [...new Set([...ALWAYS_UNSET, ...Object.keys(process.env).filter(name => SECRET_ENV.test(name))])];
-  writable.push(...overlays.map(o => o.copy));
   return {
     agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...inTmp.dirs], sockets: [...new Set(sockets)], binds, unset,
     ...overlays.length ? { overlays } : {},
@@ -361,6 +360,9 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       // /proc/<pid>/cwd of a process outside opens the real checkout.
       ...(fence.overlays ?? []).flatMap(o => ["--bind", o.copy, o.real]),
       ...fence.overlays?.length ? ["--unshare-pid", "--proc", "/proc"] : [],
+      // Each copy's own path empty and read-only, so no listing or inode search there finds the copy; its writes go through the real path.
+      // The mount table still names the copy as the source of the real path's mount (p551).
+      ...(fence.overlays ?? []).flatMap(o => ["--tmpfs", o.copy, "--remount-ro", o.copy]),
       ...fence.agent ? ["--ro-bind", fenceFile(join("id", fence.agent.replace(/[^\w.-]/g, "_")), fence.agent), whoami()] : [],
       ...fence.units ? ["--ro-bind", fence.units, fence.units, "--ro-bind", UNIT_CLIENT(), SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT(), SYSTEMCTL, "--setenv", UNITS_ENV, fence.units] : [],
       ...net ? ["--unshare-net", "--ro-bind", net.chat, net.chat, "--ro-bind", net.proxy, net.proxy] : [],
@@ -437,6 +439,7 @@ export function realOf(path: string): string {
 export function refusal(fence: Fence, path: string, platform = process.platform): string | undefined {
   const target = realOf(resolve(path));
   const hidden = fence.hidden.some(root => inside(target, root));
-  if (!hidden && (!fence.readOnly.some(root => inside(target, root)) || fence.writable.some(root => inside(target, root)))) return undefined;
+  const writable = [...fence.writable, ...(fence.overlays ?? []).map(o => o.copy)];
+  if (!hidden && (!fence.readOnly.some(root => inside(target, root)) || writable.some(root => inside(target, root)))) return undefined;
   return platform === "darwin" ? `EPERM: operation not permitted, open '${path}'` : `EROFS: read-only file system, open '${path}'`;
 }

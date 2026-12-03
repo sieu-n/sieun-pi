@@ -27,6 +27,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { UNITS_ENV, fenceArgv, fenceOf, testFence } from "../../src/durable/test-fence.ts";
+import { inside } from "../../src/durable/fence.ts";
 import { parseAgentRef } from "../../src/durable/agent-profile.ts";
 import { overlaidCwd } from "../../src/durable/prime-prompt.ts";
 import { UNIT_TAG_DIR } from "../../src/durable/owner-tag.ts";
@@ -362,6 +363,51 @@ test("a test agent with a checkout copy sees the copy at the real checkout's pat
   assert.equal(at.cwd, realpathSync(copy));
   assert.equal(at.back(join(realpathSync(copy), "AGENTS.md")), join(realpathSync(app), "AGENTS.md"));
   rmSync(join(app, "AGENTS.md"));
+});
+
+test("a test agent with a checkout copy finds no copy by listing or inode search, and the real path reads and takes writes", async () => {
+  // A builder in the p551 blind run found it worked in a copy: `findmnt -T .` named the copy folder. The mount table still does (p551),
+  // and the copy's own path is empty and read-only inside the fence, so `ls` and `find -inum` lead nowhere.
+  const copy = join(home, "scratch", "run-p551", "app");
+  spawnSync("git", ["clone", "-q", app, copy], { encoding: "utf8" });
+  writeFileSync(join(copy, "COPY_MARK.txt"), "copy p551\n");
+  const id = (await threads.create({ name: "hidden copy walk job", cwd: app })).id;
+  const overlays = [{ real: app, copy }];
+  await threads.docPut(id, "agent.ref", { agent: "ag_hidden-copy", dir: folder("hidden-copy"), role: "job", test: true, overlays });
+
+  const out = (await run(id, { bash: [
+    `cd ${app}`,
+    `echo "listed=$(ls -A ${copy} 2>/dev/null | wc -l)"`,
+    `echo "found=$(find ${join(home, "work")} ${join(home, "scratch")} -inum $(stat -c %i .) 2>/dev/null | wc -l)"`,
+    "cat COPY_MARK.txt",
+    "echo bash > hidden-bash.txt && echo wrote",
+    `touch ${join(copy, "direct.txt")} 2>/dev/null; echo "direct=$?"`,
+  ].join("\n") })).text;
+  const value = (key: string) => new RegExp(`^${key}=(\\d+)$`, "m").exec(out)?.[1];
+  assert.equal(value("listed"), "0", out);
+  assert.equal(value("found"), "0", out);
+  assert.notEqual(value("direct"), "0", out);
+  assert.match(out, /copy p551/, out);
+  assert.match(out, /^wrote$/m, out);
+  const tool = await run(id, { write: join(app, "hidden-tool.txt") });
+  assert.equal(tool.isError, false, tool.text);
+  for (const name of ["hidden-bash.txt", "hidden-tool.txt"]) {
+    assert.ok(existsSync(join(copy, name)), `${name} is in the copy`);
+    assert.ok(!existsSync(join(app, name)), `${name} is not in the real checkout`);
+  }
+  assert.ok(!existsSync(join(copy, "direct.txt")));
+
+  // The copy is out of the writable list and covered after its bind; a fence with no copy keeps its argv as before.
+  const fenced = fenceOf({ agent: "ag_hidden-copy", dir: folder("hidden-copy"), overlays }, {}, home, "linux");
+  const at = realpathSync(copy);
+  assert.ok(!fenced.writable.includes(at), JSON.stringify(fenced.writable));
+  const argv = fenceArgv(fenced, "linux");
+  const bind = argv.findIndex((arg, n) => arg === "--bind" && argv[n + 1] === at && argv[n + 2] === realpathSync(app));
+  const cover = argv.findIndex((arg, n) => arg === "--tmpfs" && argv[n + 1] === at && argv[n + 2] === "--remount-ro" && argv[n + 3] === at);
+  assert.ok(bind >= 0 && cover > bind, argv.join(" "));
+  const plain = fenceArgv(fenceOf({ agent: "ag_plain", dir: folder("plain") }, {}, home, "linux"), "linux");
+  for (const flag of ["--remount-ro", "--unshare-pid", "--proc"]) assert.ok(!plain.includes(flag), `${flag} in ${plain.join(" ")}`);
+  assert.ok(!plain.some(arg => inside(arg, at)), plain.join(" "));
 });
 
 test("with its proxy down a fenced call fails loudly and names the proxy's socket", () => {
