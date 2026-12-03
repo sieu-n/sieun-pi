@@ -17,7 +17,8 @@ import type {
 } from "../web/src/lib/api/types.ts";
 import type { AllowedModel } from "../../../config/allowed-models.ts";
 import type { FeedRow } from "../../../components/prime-relay/agents/protocol.ts";
-import { AgentFolders, diskFiles, type BoxFiles } from "./agent-folder.ts";
+import { AgentFolders, agentFolderDir, diskFiles, type BoxFiles } from "./agent-folder.ts";
+import { ownLedgerPath } from "../../../packages/pi-host/src/durable/own-ledger.ts";
 import { COPY_STATE_FILE, FolderCopies } from "./folder-copy.ts";
 import { BoxPrivateTools } from "./box-private-tools.ts";
 import { AgentStore, type AgentRecord, type MemberChange, type RoomDelivery, type RoomId, type RoomPost, type WakeOn } from "./agent-store.ts";
@@ -1961,6 +1962,16 @@ export class App {
     for (const thread of this.agents.jobThreads(record)) boxes.add(routing.boxOf(thread));
     boxes.delete(record.host);
     return [...boxes].filter(box => this.copies.dir(record, box) !== undefined);
+  }
+
+  /**
+   * The corrections ledger GET /api/corrections answers a test agent on another box of `routing` with: its own copy there (pi-host own-ledger.ts), read
+   * through that box's relay, as this box cannot see it. Its fence makes the copy before its first command runs, so no copy reads as an
+   * empty ledger, never as the owner's ledger on this box.
+   */
+  async awayLedger(record: AgentRecord): Promise<unknown> {
+    const file = await this.boxFiles(record.host).get(ownLedgerPath(agentFolderDir(this.agents.agentsDirOf(record), record)));
+    return file.exists && file.text ? JSON.parse(file.text) : { corrections: [] };
   }
 
   /** Files on another box, through its relay. */

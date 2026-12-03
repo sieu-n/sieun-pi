@@ -826,6 +826,7 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     route("GET", "/api/corrections", async req => {
       const fenced = fencedAgent(req.headers);
       const record = fenced ? app.agents.record(fenced) : undefined;
+      if (record?.test && app.routing && record.host !== app.config.box) return await app.awayLedger(record);
       const named = record ? ledgerRead({ ...record, dir: app.agents.folderDirOn(record) }) : undefined;
       return readJson(named ?? join(app.config.sharedDir, "corrections.json"), { corrections: [] });
     }),
