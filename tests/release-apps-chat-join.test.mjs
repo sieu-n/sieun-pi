@@ -25,7 +25,9 @@ for arg in "$@"; do case $arg in --unit=*) touch "${calls}/../active-\${arg#--un
 `, { mode: 0o755 });
 writeFileSync(join(bin, "systemctl"), `#!/bin/sh
 for arg in "$@"; do last=$arg; done
-case " $* " in *" is-active "*) [ -e "${root}/active-$last" ] || [ -e "${root}/active-$last.service" ]; exit $? ;; *" show "*) echo "\${FAKE_MAINPID:-0}" ;; esac
+case " $* " in *" is-active "*) [ -e "${root}/active-$last" ] || [ -e "${root}/active-$last.service" ]; exit $? ;; *" show "*) echo "\${FAKE_MAINPID:-0}" ;;
+  # A start is recorded and fails, so a run that starts the unit ends there instead of waiting 60 s for a new main process.
+  *" restart "*|*" reload "*) printf '%s\\n' "$*" >> "${root}/starts"; exit 9 ;; esac
 exit 0
 `, { mode: 0o755 });
 mkdirSync(calls);
@@ -169,5 +171,47 @@ test("a --no-restart release joins the next release when the unit runs a release
     assert.ok(sleep > 29 * 60 && sleep <= 30 * 60, String(sleep));
   } finally {
     server.kill();
+  }
+});
+
+
+test("a --due run after a --no-restart release starts current when the unit runs an older release, and starts nothing when it runs current", () => {
+  rmSync(join(home, "due.json"), { force: true });
+  writeFileSync(join(repo, "apps/chat/server/g.ts"), "g\n");
+  git("-C", repo, "add", ".");
+  git("-C", repo, "commit", "-qm", "g");
+  const sha = git("-C", repo, "rev-parse", "HEAD");
+  git("-C", repo, "push", "-q", "origin", "main");
+  const name = `release-${sha.slice(0, 7)}`;
+  liveOn(sha);
+  mkdirSync(join(home, name, "apps/chat"), { recursive: true });
+  liveOn(c);
+  const older = join(home, `release-${c.slice(0, 7)}`, "apps/chat");
+  mkdirSync(older, { recursive: true });
+  const starts = () => (existsSync(join(root, "starts")) ? readFileSync(join(root, "starts"), "utf8").trim().split("\n") : []);
+  const before = starts().length;
+  const stale = spawn("sleep", ["60"], { cwd: older, stdio: "ignore" });
+  try {
+    const quiet = release(sha, "--no-restart", { FAKE_MAINPID: String(stale.pid) });
+    assert.equal(quiet.status, 0, quiet.stderr);
+    assert.match(quiet.stderr, /joined the release due at/);
+    assert.deepEqual(due().wanted.map(each => each.sha), [sha]);
+    const run = release("--due", { FAKE_MAINPID: String(stale.pid) });
+    assert.doesNotMatch(run.stderr, /starts nothing/);
+    assert.match(run.stderr, new RegExp(`${name}, which current names, but test-copy.service's main process runs from ${older}; starting ${name}`));
+    assert.equal(starts().length, before + 1, run.stderr);
+    assert.equal(due(), null);
+  } finally {
+    stale.kill();
+  }
+  const fresh = spawn("sleep", ["60"], { cwd: join(home, name, "apps/chat"), stdio: "ignore" });
+  try {
+    writeFileSync(join(home, "due.json"), `${JSON.stringify({ wanted: [{ sha, by: "t1:40/7", at: new Date().toISOString() }] })}\n`);
+    const run = release("--due", { FAKE_MAINPID: String(fresh.pid) });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.last, new RegExp(`${name} holds every commit joined to this release .*so it starts nothing`));
+    assert.equal(starts().length, before + 1);
+  } finally {
+    fresh.kill();
   }
 });

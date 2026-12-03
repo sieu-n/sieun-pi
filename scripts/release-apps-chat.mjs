@@ -50,7 +50,7 @@ A release asked for within 30 min (JOIN_MS) of the unit's last start by a releas
 itself. It checks only rules 2 and 3 on its commit and runs no gate or test, adds the commit to <home>/due.json and ends with exit 0
 and a line naming the due time, the unit <unit>-due-<HHMM>z and its log <home>/due-<HHMM>z.log, which ends with an exit=<code> line. The
 first one to join starts that unit, which at the due time runs this script with --due: it releases origin main's tip with every gate and
-test above, unless the live release holds every joined commit by then. A commit on main that fails a gate stops that whole release, and
+test above, unless the release the unit's main process runs holds every joined commit by then (current when none runs). A commit on main that fails a gate stops that whole release, and
 the due log names it. To have your own commit checked before it joins, run --checks-only <sha> first.
 --now starts the unit at once and names its caller in the log, for a broken live app or a fix the owner waits on. --rollback never
 joins. A --no-restart release that points current at a commit whose server files differ from the release the unit runs joins the
@@ -536,15 +536,19 @@ function joinRelease(repo, home, sha, last, now) {
 }
 
 /**
- * The commit a --due run releases: origin main's tip, or null when the live release holds every joined commit by now, as after a --now
- * release. It takes <home>/due.json first, so a release asked for after this one joins the next window.
+ * The commit a --due run releases: origin main's tip, or null when the release the unit's main process runs holds every joined commit by
+ * now, as after a --now release. The release current names counts only when that process runs it or none runs: a --no-restart release
+ * points current at its commit and joins this run so the server moves onto it (`staleServer`). It takes <home>/due.json first, so a
+ * release asked for after this one joins the next window.
  */
 function dueTarget(repo, home) {
   const file = join(home, "due.json");
   const wanted = readJson(file)?.wanted ?? [];
   rmSync(file, { force: true });
-  const live = liveRelease(home);
-  const liveSha = live && releaseCommit(repo, resolve(home, live));
+  const server = serving(home);
+  const runs = server.cwd && !server.current ? dirname(dirname(server.cwd)) : null;
+  const live = runs ? basename(runs) : liveRelease(home);
+  const liveSha = live && releaseCommit(repo, runs ?? resolve(home, live));
   const missing = wanted.filter(each => !liveSha || !contains(repo, liveSha, each.sha));
   if (!missing.length) {
     log(`${live ?? "no release"} holds every commit joined to this release (${wanted.map(each => each.sha.slice(0, 7)).join(", ") || "none"}), so it starts nothing`);
