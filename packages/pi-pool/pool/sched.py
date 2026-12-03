@@ -22,7 +22,9 @@ from . import base, registry
 #   R5 wait: no account has a cell for the tree now, so it gets its own slot_at on
 #      the account that frees first: the first R4 cell at or after the account
 #      passes R2 again (now, or its real reset or 429 `until`), ordered by priority,
-#      then by wait start. Its own account wins a tie, so the tree keeps its cache.
+#      then by wait start. Its own account wins a tie, so the tree keeps its cache, and
+#      then the account of the cell it already holds, so a re-ask never trades its cell for
+#      another account's cell at the same time.
 #      A tree that comes back after its cell went stale keeps its wait start. A tree
 #      back after its cell passed asks for the current cell in this same order. A tree
 #      that asks before its cell takes an earlier one that opened for its rank.
@@ -405,10 +407,14 @@ def decide(tree, accounts, book, cooldowns, cfg, now):
         if tree.wait and tree.wait[0] == a.id and tree.wait[1] >= t0 and not cell_taken(
                 a, int(tree.wait[1] // slot_spacing(a, cfg)), tree, rank, book, cfg):
             t = min(t, max(tree.wait[1], now))
-        options.append((t, a.id != tree.current, -score(a, cfg, t, p, load), a.label, a))
+        # At a tie the tree's own account wins (R5), then the account of the cell it holds. On 12-02 (p545) a score
+        # that moved with load sent a waiting tree to another account's cell at the same time, and a tree there
+        # went a cell later.
+        options.append((t, a.id != tree.current, not tree.wait or a.id != tree.wait[0],
+                        -score(a, cfg, t, p, load), a.label, a))
     if not options:
         return Blocked(manual, why_not(by_id[manual]) or "busy") if manual else None
-    slot_at, _, _, _, slot_account = min(options, key=lambda o: o[:4])
+    slot_at, _, _, _, _, slot_account = min(options, key=lambda o: o[:5])
     if stuck:
         slot_at = min(slot_at, deadline)
     if slot_at == float("inf"):

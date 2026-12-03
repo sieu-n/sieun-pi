@@ -412,6 +412,34 @@ class R5Wait(unittest.TestCase):
         self.assertIsInstance(d, sched.Wait)
         self.assertIsNone(d.vend)
 
+    def test_a_re_ask_keeps_its_cell_when_another_account_only_ties_it_p545(self):
+        """12-02 (p545): a waiting tree's 30 s re-ask moved it to another account's cell at the same time once load changed
+        the score tie-break, and the low tree R6 held on that account went a cell later. From 14:00Z to 19:32Z 94 of 228
+        rebook chains began at such a same-time move to another account, and 61 of their 241 rebooked lines moved a tree later."""
+        vending._wakes.clear()
+        self.addCleanup(vending._wakes.clear)
+        state = empty_state()
+        x = acct("x", five=10, tier="max 5x")
+        y = acct("y", five=10, tier="max 5x", limited_until=NOW + 600)
+        gone = acct("gone", five=100, five_reset_in=5 * 3600, tier="max 5x")
+        accounts = [x, y, gone]
+        sp = sched.slot_spacing(x, CFG)
+        first = int(NOW // sp) * sp
+        cell = first + 10 * sp
+        state["providers"][P]["admissions"] = {a: [[first + i * sp, f"busy-{a}-{i}"] for i in range(10)] for a in ("x", "y")}
+        a = put(state, tree_key("a"), on="gone", at=NOW - 60, priority="normal")
+        b = put(state, tree_key("b"), on="y", at=NOW - 60, priority="low", moves=(NOW - 100,))
+        d = request(state, a, accounts, NOW)
+        self.assertEqual((d.slot_account.id, d.slot_at), ("x", cell))
+        d = request(state, b, accounts, NOW + 1)
+        self.assertEqual((d.slot_account.id, d.slot_at, d.budget), ("y", cell, True), "R6 holds b on its own account")
+        for n in ("other1", "other2"):
+            state["sessions"][n] = {"uuid": n, "active_id": None, "pins": {}, "last_seen": NOW + 2,
+                                    "vends": {P: vend_record("x", at=NOW + 2)}}
+        d = request(state, a, accounts, NOW + 30)
+        self.assertEqual((d.slot_account.id, d.slot_at), ("x", cell), "a keeps its cell; y only ties it")
+        self.assertEqual(state["sessions"]["b"]["wait"][P]["slot_at"], cell, "b is not pushed a cell later")
+
 
 
 class R5DepletedPool(unittest.TestCase):
