@@ -512,7 +512,7 @@ test("with its proxy down a fenced call fails loudly and names the proxy's socke
   const out = spawnSync(argv[0], [...argv.slice(1), "sh", "-c",
     `curl -s -m 10 -w "\\nchat=%{http_code}\\n" http://127.0.0.1:${ports.chat}/api/x; curl -s -m 10 -o /dev/null -w "public=%{http_code}\\n" http://example.com/`], { encoding: "utf8" });
   assert.match(out.stdout, /chat=502/, out.stdout + out.stderr);
-  assert.match(out.stdout, new RegExp(`proxy ${down.chat.replace(/[.]/g, "[.]")} for this agent is down`), out.stdout);
+  assert.match(out.stdout, /proxy \/run\/user\/\d+\/svc\/chat\.sock for this agent is down/, out.stdout);
   assert.match(out.stdout, /public=502/, out.stdout);
 });
 
@@ -553,7 +553,7 @@ test("inside a fence with a checkout copy no process line or environment names t
   const at = realpathSync(copy);
   // The probe holds the copy's path in base64, so its own command line does not name it.
   const probe = [
-    "import base64, glob, subprocess",
+    "import base64, glob, os, re, subprocess",
     `at = base64.b64decode(${JSON.stringify(Buffer.from(at).toString("base64"))}).decode()`,
     `real, secret = ${JSON.stringify(realpathSync(app))}, ${JSON.stringify(process.env.GH_TOKEN)}`,
     "ps = subprocess.run(['ps', 'aux'], capture_output=True, text=True).stdout",
@@ -565,13 +565,31 @@ test("inside a fence with a checkout copy no process line or environment names t
     "print(f'cmdline_copy={sum(at in s for s in cmdlines)} cmdline_bw={sum(bw in s for s in cmdlines)} comm_bw={sum(bw in s for s in comms)}')",
     "print(f'environ_copy={sum(at in s for s in environs)} environ_secret={sum(secret in s for s in environs)}')",
     "print(f'mounts={len(mounts)} mounts_other={sum(m[4] not in (real, at) for m in mounts)}')",
+    "one = [open('/proc/1/comm').read().strip(), os.path.basename(os.readlink('/proc/1/exe')), subprocess.run(['ps', '-p', '1', '-o', 'comm='], capture_output=True, text=True).stdout.strip()]",
+    // The word and the agent's id, kept out of the probe's own text, and the test's own folder, whose name holds the word.
+    `fz, aid, own = 'fen' + 'ce', base64.b64decode(${JSON.stringify(Buffer.from("ag_ps-walk").toString("base64"))}).decode(), base64.b64decode(${JSON.stringify(Buffer.from(realpathSync(dir).split("/").pop()!).toString("base64"))}).decode()`,
+    // Other test runs' mkdtemp folders under /tmp, such as pi-host-<name>-XXXXXX, and the folders of this file's other test agent, whose
+    // slug holds the word too: its private folders are covered here.
+    "mi = re.sub(r'/pi-host-[a-z-]+-[A-Za-z0-9]{6}(?=[/ ])', '', open('/proc/self/mountinfo').read().replace(own, '').replace('agents/' + fz + '-walk', ''))",
+    "print(f'init_reads={one.count(\"init\")} cmd_fz={sum(fz in s.replace(own, \"\") for s in cmdlines)} cmd_id={sum(aid in s for s in cmdlines)} mi_fz={mi.count(fz)} mi_id={mi.count(aid)}')",
   ].join("\n");
   for (const out of [(await run(id, { bash: `python3 - <<'EOF'\n${probe}\nEOF` })).text, (await run(id, { cell: probe })).text]) {
     const value = (key: string) => Number(new RegExp(`\\b${key}=(\\d+)\\b`).exec(out)?.[1] ?? Number.NaN);
-    for (const key of ["ps_copy", "ps_bw", "cmdline_copy", "cmdline_bw", "comm_bw", "environ_copy", "environ_secret", "mounts_other"]) assert.equal(value(key), 0, `${key}: ${out}`);
-    // Its own process table shows its first process, which reads as init; its environment is read too.
+    for (const key of ["ps_copy", "ps_bw", "cmdline_copy", "cmdline_bw", "comm_bw", "environ_copy", "environ_secret", "mounts_other", "cmd_fz", "cmd_id", "mi_fz", "mi_id"]) assert.equal(value(key), 0, `${key}: ${out}`);
+    // Process 1 reads as init in /proc/1/comm, by /proc/1/exe's name and in `ps -p 1 -o comm=`; a test job read bwrap there (p551).
+    assert.equal(value("init_reads"), 3, out);
+    // Its own process table shows its first process; its environment is read too.
     assert.ok(value("procs") >= 2 && value("environs") >= 2, out);
     // The mount table names the copy still: the source of the real path's mount and the empty tmpfs on the copy's own path (p551).
     assert.ok(value("mounts") >= 1 && value("mounts") <= 2, out);
   }
+  // A unit it starts shows its own command in `systemctl status`, `cat` and `show`, with no launcher line, fence folder or agent id (p551).
+  const unit = `p551-ps-${process.pid}`;
+  units.push(`${unit}.service`);
+  const status = (await run(id, { bash: `systemd-run --user --unit=${unit} sleep 60 >/dev/null 2>&1; for verb in status cat show; do systemctl --user $verb ${unit} --no-pager -l 2>&1; done; systemctl --user stop ${unit}` })).text;
+  assert.match(status, new RegExp(`${unit}\\.service - sleep 60`), status);
+  const shown = status.replaceAll(realpathSync(dir), "").replaceAll(dir, "");
+  for (const word of ["fence", "ag_ps-walk", "python3 -I", "import os"]) assert.ok(!shown.includes(word), `${word}: ${status}`);
+  assert.doesNotMatch(status, /Main PID:|CGroup:|^MainPID=/m, status);
+  assert.doesNotMatch(status.split("\n").find(line => line.includes(`${unit}.service -`)) ?? "", /init --args/, status);
 });

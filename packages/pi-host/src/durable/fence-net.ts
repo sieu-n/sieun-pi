@@ -19,7 +19,7 @@ import { type AddressInfo, connect, isIP, type Socket } from "node:net";
 import { networkInterfaces } from "node:os";
 import type { Readable } from "node:stream";
 import { dirname, join } from "node:path";
-import { FENCE_AGENT_HEADER, fenceDir, type FenceNet, heldNet, holderArgv, PROXY_PORT } from "./fence.ts";
+import { agentKey, FENCE_AGENT_HEADER, fenceDir, type FenceNet, heldNet, holderArgv, PROXY_PORT } from "./fence.ts";
 import { egressId, logEgress } from "./fence-log.ts";
 
 const SYSTEMD_RUN = "/usr/bin/systemd-run";
@@ -252,7 +252,7 @@ export function fenceNet(agent: string, chatPort: number, tag = "pi-host", platf
   const held = (net: Promise<FenceNet>) => (folder === undefined ? net : net.then(async got => ({ ...got, ...await holdNet(agent, got, folder) })));
   const known = nets.get(key);
   if (known) return held(known);
-  const base = join(fenceDir(), "net", `${agent.replace(/[^\w.-]/g, "_")}.${tag}`);
+  const base = join(fenceDir(), "net", `${agentKey(agent)}.${tag}`);
   const started = platform === "linux"
     ? Promise.all([listen(chatProxy(agent, chatPort), `${base}.chat.sock`), listen(egressProxy(agent), `${base}.proxy.sock`)]).then(([chat, proxy]) => ({ chat, chatPort, proxy }))
     : Promise.all([listenTcp(chatProxy(agent, chatPort)), listenTcp(egressProxy(agent))])

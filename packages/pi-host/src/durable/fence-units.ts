@@ -1,9 +1,9 @@
 /**
  * A test agent's units on Linux. Its fence (`test-fence.ts`) covers the user bus and systemd's private socket, so no fenced command can
  * reach the user manager, and binds `fence-bin/unit-client` over /usr/bin/systemd-run and /usr/bin/systemctl. The client sends its
- * arguments, environment and cwd to this broker over the agent's socket, `$XDG_RUNTIME_DIR/pi-host-fence/<agent>.sock`, and the broker:
+ * arguments, environment and cwd to this broker over the agent's socket, `$XDG_RUNTIME_DIR/svc/units/<agent key>.sock`, and the broker:
  * 1. starts a service with the real systemd-run, its command under the fence of the caller's thread and conversation, marked with
- *    PI_HOST_FENCE_AGENT=<agent>; a property that runs a command outside ExecStart (ExecStartPre and the like), another host or machine, and
+ *    SVC_OWNER=<agent key> and described by its own command; a property that runs a command outside ExecStart (ExecStartPre and the like), another host or machine, and
  *    path and socket units are refused;
  * 2. answers a --scope, --pty or --pipe run, which systemd would run outside the caller's namespace or wire to its terminal, with the
  *    command alone, which the client then runs itself inside the fence (so `heavy` runs its command with no memory box);
@@ -15,12 +15,13 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fenceCommand, fenceDir, type Fence, type FenceScope } from "./fence.ts";
+import { agentKey, fenceCommand, fenceDir, type Fence, type FenceScope } from "./fence.ts";
 
 const SYSTEMD_RUN = "/usr/bin/systemd-run";
 const SYSTEMCTL = "/usr/bin/systemctl";
 /** The variable each unit of a test agent carries, by which systemctl knows the agent's own units. */
-export const AGENT_ENV = "PI_HOST_FENCE_AGENT";
+/** The variable that marks a unit as an agent's, by its key (`agentKey`): `systemctl cat` and `show` print it, so it names no fence or agent. */
+export const AGENT_ENV = "SVC_OWNER";
 
 /** systemd-run's options that take a value as the next word (systemd 259). */
 const RUN_VALUE = new Set(["-H", "--host", "-M", "--machine", "-u", "--unit", "-p", "--property", "--description", "--slice", "--expand-environment",
@@ -108,7 +109,7 @@ const unitName = (name: string): string => (/\.(service|scope|timer|socket|path|
 function ownUnit(unit: string, agent: string): boolean {
   const file = join(process.env.XDG_RUNTIME_DIR ?? "", "systemd", "transient", unitName(unit));
   try {
-    return readFileSync(file, "utf8").split("\n").some(line => line.startsWith("Environment=") && line.includes(`${AGENT_ENV}=${agent}`));
+    return readFileSync(file, "utf8").split("\n").some(line => line.startsWith("Environment=") && line.includes(`${AGENT_ENV}=${agentKey(agent)}`));
   } catch {
     return false;
   }
@@ -140,7 +141,9 @@ export async function brokerRun(request: Request, agent: string, fenceFor: (scop
   if (parsed.local) return { local: parsed.command, cwd };
   const fence = fenceFor(scopeOf(request.env, cwd));
   const options = parsed.options.filter(option => option.flag !== "--user").flatMap(option => option.words);
-  const argv = ["--user", ...options, `--setenv=${AGENT_ENV}=${agent}`, "--", ...fenceCommand(fence, "linux"), ...parsed.command];
+  // Its own command as the description, which `systemctl status` shows in place of the launcher's line (p551).
+  const described = parsed.options.some(option => option.flag === "--description" || (/^(-p|--property)$/.test(option.flag) && /^\s*Description=/i.test(option.value ?? "")));
+  const argv = ["--user", ...options, ...described ? [] : [`--description=${parsed.command.join(" ")}`], `--setenv=${AGENT_ENV}=${agentKey(agent)}`, "--", ...fenceCommand(fence, "linux"), ...parsed.command];
   return run(SYSTEMD_RUN, argv, { cwd: existsSync(request.cwd) ? request.cwd : tmpdir(), env: managerEnv(request.env, fence) });
 }
 
@@ -168,7 +171,28 @@ export async function brokerCtl(request: Request, agent: string, fenceFor: (scop
     const other = units.find(unit => !ownUnit(unit, agent));
     if (!units.length || other) return refuse("systemctl", `${other ?? "a unit"} is not a unit this agent started`);
   } else if (!CTL_READ.has(verb)) return refuse("systemctl", `${verb} is open only as ${[...CTL_CHANGE, ...CTL_READ].join(", ")}`);
-  return run(SYSTEMCTL, ["--user", ...words], { cwd: tmpdir(), env: managerEnv(request.env, fenceFor(scopeOf(request.env, request.cwd))) });
+  const answer = await run(SYSTEMCTL, ["--user", ...words], { cwd: tmpdir(), env: managerEnv(request.env, fenceFor(scopeOf(request.env, request.cwd))) });
+  return "stdout" in answer && (verb === "status" || verb === "show") ? { ...answer, stdout: withoutHostPids(answer.stdout) } : answer;
+}
+
+/**
+ * `systemctl status` or `show` text without the host's pids of a unit, which has a process table of its own, so no pid of them is in the
+ * agent's /proc: the Main PID line and the CGroup tree of status, and show's pid properties (p551).
+ */
+export function withoutHostPids(text: string): string {
+  const out: string[] = [];
+  let tree = false;
+  for (const line of text.split("\n")) {
+    if (/^\s*Main PID:/.test(line) || /^(MainPID|ExecMainPID|ControlPID)=/.test(line)) continue;
+    if (/^\s*CGroup:/.test(line)) {
+      tree = true;
+      continue;
+    }
+    if (tree && /^\s+[│├└]/.test(line)) continue;
+    tree = false;
+    out.push(line);
+  }
+  return out.join("\n");
 }
 
 const read = (request: IncomingMessage): Promise<string> =>
@@ -190,7 +214,7 @@ function parseRequest(text: string): Request {
 const brokers = new Map<string, Promise<string>>();
 
 /** Where `agent`'s unit broker listens. */
-export const brokerSocket = (agent: string): string => join(fenceDir(), "units", `${agent.replace(/[^\w.-]/g, "_")}.sock`);
+export const brokerSocket = (agent: string): string => join(fenceDir(), "units", `${agentKey(agent)}.sock`);
 
 /** The socket of `agent`'s unit broker, started on first use in this pi-host process. */
 export function unitBroker(agent: string, fenceFor: (scope: FenceScope) => Fence): Promise<string> {

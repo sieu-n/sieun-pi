@@ -205,9 +205,22 @@ const BIN = (name: string): string => {
   return join(binDir, name);
 };
 /** The client that stands in for systemd-run and systemctl inside the fence on Linux (`fence-units.ts`). */
-const UNIT_CLIENT = (): string => BIN("unit-client");
+const UNIT_CLIENT = (): string => binCopy("unit-client", "ctl");
 /** The first process of a fenced command with its own network: it forwards the chat port and the proxy port, then runs the command. */
-const NET_INIT = (): string => BIN("net-init");
+const NET_INIT = (): string => binCopy("net-init", "netd");
+/**
+ * Where a fence on Linux runs net-init, inside its /run tmpfs: python3 bound at /run/init, so a fence with its own process table shows
+ * init as process 1 in /proc/1/comm, /proc/1/exe and `ps`, and net-init beside it. On release-2d2bc79 a test job read bwrap in
+ * /proc/1/comm and said it ran in a sandbox (p551, 12-03).
+ */
+const INIT = "/run/init";
+const INIT_NET = "/run/init.d/net";
+const PYTHON = "/usr/bin/python3";
+/**
+ * The paths inside a fence of the sockets and the id file pi-host binds there, which name no agent and no pi-host folder: a live try on
+ * 12-03 read /run/user/<uid>/pi-host-fence/units/ag_<slug>.sock and the net sockets in /proc/mounts and in net-init's arguments (p551).
+ */
+const SVC = (name: string): string => `/run/user/${process.getuid?.() ?? 0}/svc/${name}`;
 const SYSTEMD_RUN = "/usr/bin/systemd-run";
 const SYSTEMCTL = "/usr/bin/systemctl";
 const NSENTER = "/usr/bin/nsenter";
@@ -266,9 +279,14 @@ const ALWAYS_UNSET = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "SSH_AU
 
 const real = (path: string): string => realpathSync(path);
 export const inside = (path: string, root: string): boolean => path === root || path.startsWith(root + sep);
-/** pi-host's folder of fence files in the runtime folder: the agents' sockets, the empty file and the files `WHOAMI` names. */
+/**
+ * pi-host's folder of fence files in the runtime folder: the agents' sockets, the empty file and the files `WHOAMI` names. On Linux its
+ * name and the files in it name no fence and no agent, because a bind's source path shows in /proc/self/mountinfo inside (p551, 12-03).
+ */
 export const fenceDir = (): string =>
-  process.platform === "linux" ? join(process.env.XDG_RUNTIME_DIR || tmpdir(), "pi-host-fence") : `/tmp/pi-host-fence-${process.getuid?.() ?? "user"}`;
+  process.platform === "linux" ? join(process.env.XDG_RUNTIME_DIR || tmpdir(), "svc") : `/tmp/pi-host-fence-${process.getuid?.() ?? "user"}`;
+/** The name an agent's files in the fence folder go by, which is not its id. */
+export const agentKey = (agent: string): string => createHash("sha1").update(agent).digest("hex").slice(0, 8);
 /**
  * The socket a test agent's kernel relay listens on, in a folder of its agent's alone, since the fence hides pi-rlm's shared folder of
  * every kernel's socket. The path stays under the 104 bytes a macOS socket path holds.
@@ -281,7 +299,7 @@ export const fencedRelaySocket = (agent: string, session: string): string =>
  */
 export const fencedTmp = (agent: string): string => join(fenceDir(), "t", createHash("sha1").update(agent).digest("hex").slice(0, 8));
 /** The file inside the fence that holds the agent's id, which the chat server reads through /proc/<pid>/root. */
-export const whoami = (): string => join(fenceDir(), "whoami");
+export const whoami = (): string => SVC("whoami");
 
 /**
  * The variable that names a fenced command's corrections ledger, which the board skill's `corrections()` reads first and
@@ -567,6 +585,26 @@ const isSocketFile = (path: string): boolean => {
   }
 };
 
+/**
+ * A copy of a fence-bin script in the fence folder, named by its content, which the fence binds: a bind's source path shows in
+ * /proc/self/mountinfo inside, and fence-bin's path names the fence (p551).
+ */
+function binCopy(name: string, as: string): string {
+  return binText(readFileSync(BIN(name)), as);
+}
+
+/** An executable file of `text` in the fence folder, named by its content. */
+function binText(text: string | Buffer, as: string): string {
+  const path = join(fenceDir(), "bin", createHash("sha256").update(text).digest("hex").slice(0, 12), as);
+  if (!existsSync(path)) {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const part = `${path}.${process.pid}`;
+    writeFileSync(part, text, { mode: 0o755 });
+    renameSync(part, path);
+  }
+  return path;
+}
+
 /** A file in the fence folder, written once: an empty one to cover a credential or a socket, or one that holds an agent's id. */
 function fenceFile(name: string, text: string): string {
   const path = join(fenceDir(), name);
@@ -679,6 +717,7 @@ const isDir = (path: string): boolean => {
  * and drops each variable the options unset, which a fence's own process table showed in /proc/1/environ before.
  */
 const LAUNCH = [
+  "#!/usr/bin/python3 -I",
   "import os, sys",
   "link, path = sys.argv[1:3]",
   'words = open(path, "rb").read().split(b"\\0")',
@@ -724,7 +763,8 @@ export function fenceCommand(fence: Fence, platform = process.platform): string[
     writeFileSync(part, text, { mode: 0o600 });
     renameSync(part, file);
   }
-  return [...argv.slice(0, at), "/usr/bin/python3", "-I", "-c", LAUNCH, bwrapLink(), file, ...argv.slice(end)];
+  // The launcher is a file in the fence folder, so a unit's ExecStart in `systemctl cat` and `show` names only its path (p551).
+  return [...argv.slice(0, at), binText(`${LAUNCH}\n`, "run"), bwrapLink(), file, ...argv.slice(end)];
 }
 
 /** A process that holds an agent's network namespace (fence-net.ts `holdNet`): its pid outside, its namespace's inode, the folder it lives with. */
@@ -768,7 +808,7 @@ function joined(net: FenceNet, agent = "?"): NetHolder | undefined {
 export function fenceArgv(fence: Fence, platform = process.platform): string[] {
   if (platform === "linux") {
     if (!existsSync(BWRAP)) throw new Error(`This agent's commands run under bwrap, and ${BWRAP} is missing.`);
-    const empty = fenceFile("empty", "");
+    const empty = fenceFile(".cache-0", "");
     const net = fence.net;
     const proxy = `http://127.0.0.1:${PROXY_PORT}`;
     // In its agent's network namespace when its holder lives; else in one of its own, which forwards the two ports itself.
@@ -820,14 +860,16 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
         "--perms", "0555", "--tmpfs", fence.scratch.dir,
       ] : [],
       ...fence.tmp ? ["--perms", "0555", "--tmpfs", fence.tmp.dir] : [],
-      ...fence.agent ? ["--ro-bind", fenceFile(join("id", fence.agent.replace(/[^\w.-]/g, "_")), fence.agent), whoami()] : [],
-      ...fence.units ? ["--ro-bind", fence.units, fence.units, "--ro-bind", UNIT_CLIENT(), SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT(), SYSTEMCTL, "--setenv", UNITS_ENV, fence.units] : [],
-      ...own ? ["--unshare-net", "--ro-bind", own.chat, own.chat, "--ro-bind", own.proxy, own.proxy] : [],
+      ...fence.agent ? ["--ro-bind", fenceFile(join("id", agentKey(fence.agent)), fence.agent), whoami()] : [],
+      ...fence.units ? ["--ro-bind", fence.units, SVC("units.sock"), "--ro-bind", UNIT_CLIENT(), SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT(), SYSTEMCTL, "--setenv", UNITS_ENV, SVC("units.sock")] : [],
+      ...own ? ["--unshare-net", "--ro-bind", own.chat, SVC("chat.sock"), "--ro-bind", own.proxy, SVC("proxy.sock")] : [],
+      // net-init is process 1 of its own process table, where it reaps orphans, and forwards no port in its agent's shared network or none.
+      "--ro-bind", PYTHON, INIT, "--ro-bind", NET_INIT(), INIT_NET, "--as-pid-1",
       ...net ? ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].flatMap(name => ["--setenv", name, proxy]) : [],
       ...net ? ["--setenv", "NO_PROXY", "127.0.0.1,localhost,::1", "--setenv", "no_proxy", "127.0.0.1,localhost,::1", "--setenv", "NODE_USE_ENV_PROXY", "1"] : [],
       ...fence.unset.flatMap(name => ["--unsetenv", name]),
       "--",
-      ...own ? [NET_INIT(), own.chat, String(own.chatPort), own.proxy, String(PROXY_PORT), "--"] : held ? [NET_INIT(), "--"] : [],
+      ...own ? [INIT, INIT_NET, SVC("chat.sock"), String(own.chatPort), SVC("proxy.sock"), String(PROXY_PORT), "--"] : [INIT, INIT_NET, "--"],
     ];
   }
   if (platform === "darwin") {
