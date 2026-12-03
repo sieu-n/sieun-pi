@@ -37,6 +37,9 @@
  *   kernel_starts_failed_24h and kernel_starts_slow_24h, for agent factory only: the Python kernel starts pi-host's log says failed, and the
  *     sessions whose start passed 30 s, in the last 24 h on this box (kernel-starts.ts). On 11-29 at least 6 sessions got no kernel and
  *     only two jobs' reports named it. A count above 0 is one flagged item with the first lines.
+ *   public_files_with_private_emails, for agent factory only, with a light of its own: the files at sieun-pi's origin/main, a public GitHub
+ *     repo, that hold a Claude pool login or one of the owner's addresses (public-emails.ts). Job p526 found 60 on 12-02, and the cleanup of
+ *     12-03 took it to 0. A count above 0 is one flagged item that names the files.
  *
  * Usage: OUTPUT_FILE=<file> node <apps/chat>/scripts/duties/area-review.ts --agent <agent id> [--db <chat.sqlite>] [--agents-dir <dir>]
  *   [--ledger <corrections.json>] [--ideal <ideal.json>] [--server http://127.0.0.1:5184] [--box <this box>]
@@ -57,6 +60,7 @@ import type { Light } from "../../web/src/lib/api/shared/duty.ts";
 import type { AgentRole } from "../../web/src/lib/api/types.ts";
 import { agentThreadModel, fableJobsReview, jobDefaultModel, readJobStarts, type JobStarts } from "./job-models.ts";
 import { kernelStartReview, readKernelStarts } from "./kernel-starts.ts";
+import { publicEmailReview, readPublicEmails } from "./public-emails.ts";
 import { light } from "./light.ts";
 import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
 import { holders, type RoleAgent } from "./role-holder.ts";
@@ -274,7 +278,8 @@ export const OWN_CHECKS: OwnChecks = {
     const specs = specRunReview(agentId, readSpecRun(), startSpecRun());
     const kernels = kernelStartReview(agentId, readKernelStarts());
     const tests = liveTestsReview(agentId);
-    return { metrics: { ...web.metrics, ...specs.metrics, ...kernels.metrics, ...tests.metrics }, flagged: [...web.flagged, ...specs.flagged, ...kernels.flagged, ...tests.flagged], lights: [...specs.lights, ...tests.lights] };
+    const emails = publicEmailReview(agentId, readPublicEmails());
+    return { metrics: { ...web.metrics, ...specs.metrics, ...kernels.metrics, ...tests.metrics, ...emails.metrics }, flagged: [...web.flagged, ...specs.flagged, ...kernels.flagged, ...tests.flagged, ...emails.flagged], lights: [...specs.lights, ...tests.lights, ...emails.lights] };
   },
 };
 
