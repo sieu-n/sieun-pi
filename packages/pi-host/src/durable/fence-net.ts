@@ -16,6 +16,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { type AddressInfo, connect, isIP, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { FENCE_AGENT_HEADER, fenceDir, type FenceNet } from "./fence.ts";
+import { logEgress } from "./fence-log.ts";
 
 /** Ports the egress proxy opens. */
 const EGRESS_PORTS = new Set([80, 443]);
@@ -33,10 +34,16 @@ export function privateAddress(address: string): boolean {
     || v6.startsWith("feb") || v6.startsWith("ff");
 }
 
+/** Host names the egress proxy sends to a set address and port, past its public address check. Only a test sets one (fence-egress-log.test.ts). */
+const routes = new Map<string, { address: string; port: number }>();
+export const egressRoute = (host: string, to?: { address: string; port: number }): void => void (to ? routes.set(host, to) : routes.delete(host));
+
 /** The public address `host` resolves to, or the reason the proxy refuses it. */
-async function publicAddress(host: string, port: number): Promise<{ address: string } | { refused: string }> {
+async function publicAddress(host: string, port: number): Promise<{ address: string; port?: number } | { refused: string }> {
   if (!EGRESS_PORTS.has(port)) return { refused: `port ${port} is closed to this agent; only 80 and 443 are open` };
   const name = host.replace(/^\[|\]$/g, "");
+  const routed = routes.get(name);
+  if (routed) return routed;
   const addresses = isIP(name) ? [{ address: name }] : await lookup(name, { all: true }).catch(() => []);
   if (!addresses.length) return { refused: `${host} does not resolve` };
   const bad = addresses.find(entry => privateAddress(entry.address));
@@ -88,50 +95,80 @@ const refuseSocket = (socket: Socket, why: string): void => {
   socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\n\r\nrefused: ${why}\n`);
 };
 
-/** The egress proxy: CONNECT host:port and plain http requests, to public addresses on ports 80 and 443. */
-function egressProxy(): Server {
+/**
+ * The egress proxy of `agent`: CONNECT host:port and plain http requests, to public addresses on ports 80 and 443. Each request, refused
+ * or not, puts one line in the agent's egress log once it ends (`fence-log.ts`).
+ */
+function egressProxy(agent: string): Server {
   const server = createServer(async (req: IncomingMessage, res) => {
+    const start = new Date();
+    const line = { agent, kind: "http" as const, method: req.method, host: "", port: 0, bytesIn: 0, bytesOut: 0, reason: undefined as string | undefined };
+    res.once("close", () => logEgress({ ...line, status: res.statusCode, start: start.toISOString(), ms: Date.now() - start.getTime() }));
     let url: URL;
     try {
       url = new URL(req.url ?? "");
     } catch {
-      res.writeHead(400).end("refused: a proxy request names a full http:// URL\n");
+      line.reason = "a proxy request names a full http:// URL";
+      res.writeHead(400).end(`refused: ${line.reason}\n`);
       return;
     }
+    line.host = url.hostname;
+    line.port = Number(url.port || 80);
     if (url.protocol !== "http:") {
-      res.writeHead(400).end("refused: use CONNECT for https\n");
+      line.reason = "use CONNECT for https";
+      res.writeHead(400).end(`refused: ${line.reason}\n`);
       return;
     }
-    const port = Number(url.port || 80);
-    const target = await publicAddress(url.hostname, port);
+    const target = await publicAddress(url.hostname, line.port);
     if ("refused" in target) {
+      line.reason = target.refused;
       res.writeHead(403).end(`refused: ${target.refused}\n`);
       return;
     }
-    const upstream = httpRequest({ host: target.address, port, method: req.method, path: `${url.pathname}${url.search}`, headers: { ...req.headers, host: url.host } }, answer => {
+    const upstream = httpRequest({ host: target.address, port: target.port ?? line.port, method: req.method, path: `${url.pathname}${url.search}`, headers: { ...req.headers, host: url.host } }, answer => {
       res.writeHead(answer.statusCode ?? 502, answer.headers);
+      answer.on("data", (chunk: Buffer) => { line.bytesIn += chunk.length; });
       answer.pipe(res);
     });
     upstream.on("error", error => {
+      line.reason = error.message;
       if (!res.headersSent) res.writeHead(502);
       res.end(`proxy: ${error.message}\n`);
     });
+    // Counted from here, as a data listener puts the request in flowing mode and a chunk read before the pipe would be lost.
+    req.on("data", (chunk: Buffer) => { line.bytesOut += chunk.length; });
     req.pipe(upstream);
   });
   server.on("connect", async (req: IncomingMessage, client: Socket, head: Buffer) => {
+    const start = new Date();
     const at = (req.url ?? "").lastIndexOf(":");
     const host = at > 0 ? req.url!.slice(0, at) : "";
     const port = Number(at > 0 ? req.url!.slice(at + 1) : NaN);
+    const log = (status: number, bytesIn: number, bytesOut: number, reason?: string) => logEgress({
+      agent, kind: "connect", host: host || (req.url ?? ""), port: Number.isInteger(port) ? port : 0, status, bytesIn, bytesOut,
+      start: start.toISOString(), ms: Date.now() - start.getTime(), ...reason ? { reason } : {},
+    });
     const target = host && Number.isInteger(port) ? await publicAddress(host, port) : { refused: `CONNECT names host:port, not ${req.url}` };
-    if ("refused" in target) return refuseSocket(client, target.refused);
-    const upstream = connect(port, target.address, () => {
+    if ("refused" in target) {
+      log(403, 0, 0, target.refused);
+      return refuseSocket(client, target.refused);
+    }
+    let status = 502;
+    let reason: string | undefined;
+    const upstream = connect(target.port ?? port, target.address, () => {
+      status = 200;
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head.length) upstream.write(head);
       upstream.pipe(client);
       client.pipe(upstream);
     });
-    upstream.on("error", () => client.destroy());
+    upstream.once("close", () => log(status, upstream.bytesRead, upstream.bytesWritten, reason));
+    upstream.on("error", error => {
+      reason = error.message;
+      client.destroy();
+    });
     client.on("error", () => upstream.destroy());
+    client.once("close", () => upstream.destroy());
   });
   return server;
 }
@@ -148,8 +185,8 @@ export function fenceNet(agent: string, chatPort: number, tag = "pi-host", platf
   if (known) return known;
   const base = join(fenceDir(), "net", `${agent.replace(/[^\w.-]/g, "_")}.${tag}`);
   const started = platform === "linux"
-    ? Promise.all([listen(chatProxy(agent, chatPort), `${base}.chat.sock`), listen(egressProxy(), `${base}.proxy.sock`)]).then(([chat, proxy]) => ({ chat, chatPort, proxy }))
-    : Promise.all([listenTcp(chatProxy(agent, chatPort)), listenTcp(egressProxy())])
+    ? Promise.all([listen(chatProxy(agent, chatPort), `${base}.chat.sock`), listen(egressProxy(agent), `${base}.proxy.sock`)]).then(([chat, proxy]) => ({ chat, chatPort, proxy }))
+    : Promise.all([listenTcp(chatProxy(agent, chatPort)), listenTcp(egressProxy(agent))])
       .then(([chat, proxy]) => ({ chat: `127.0.0.1:${chat}`, chatPort, proxy: `127.0.0.1:${proxy}`, tcp: { chat, proxy } }));
   nets.set(key, started);
   started.catch(() => nets.delete(key));

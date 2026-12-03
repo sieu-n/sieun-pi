@@ -21,6 +21,7 @@ import { seedFixture } from "./fixture/seed.ts";
 import { warmPrompts } from "./agent-prompt.ts";
 import { HeapSampler } from "./heap-report.ts";
 import { StallProfiler } from "../../../packages/pi-host/src/stall-profile.ts";
+import { egressLogsFlushed } from "../../../packages/pi-host/src/durable/fence-log.ts";
 import { WikiEngine } from "./wiki/engine.ts";
 import { WikiPageList } from "./wiki/pages.ts";
 import { boostBeforeStop, DataLock, handOverOnHangup, keepUnitEnv, listening, reclaimMain, startWatchdog, systemdEnv, takeFromStray, tellSystemd } from "./handoff.ts";
@@ -56,6 +57,7 @@ let server: ReturnType<typeof serve> | undefined;
 const shutdown = async () => {
   if (server) log(`stop: ${await drain(server)}`);
   await stopApp();
+  await egressLogsFlushed();
   process.exit(0);
 };
 process.on("SIGTERM", () => void shutdown());

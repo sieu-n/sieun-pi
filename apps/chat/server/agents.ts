@@ -13,6 +13,7 @@ import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AgentId, AgentSummary, RunStatus, ThinkingLevel } from "../web/src/lib/api/types.ts";
 import { AGENT_REF_DOC, agentFolderDir, agentRef, commRef, removeLocalScratch, sameRef, testScratchNames, type AgentRef } from "./agent-folder.ts";
+import { removeEgressLog } from "../../../packages/pi-host/src/durable/fence-log.ts";
 import { freeSlug, isGroupRoom, isUntitled, type AgentRecord, type AgentRole, type AgentStore, type RoomId, type TakenOver } from "./agent-store.ts";
 import type { Overlay } from "../../../packages/pi-host/src/durable/fence.ts";
 import { DEFAULT_MODEL, DEFAULT_THINKING, type Config } from "./config.ts";
@@ -668,6 +669,12 @@ export class Agents {
       } catch (error) {
         this.log(`could not remove test agent ${record.id}'s scratch folder ~/scratch/${name}: ${error instanceof Error ? error.message : String(error)}`);
       }
+    }
+    // Its egress proxy's log (pi-host fence-log.ts), under the same home.
+    try {
+      removeEgressLog(record.id, this.scratchHome);
+    } catch (error) {
+      this.log(`could not remove test agent ${record.id}'s egress log: ${error instanceof Error ? error.message : String(error)}`);
     }
     const dir = join(this.config.agentsDir, record.slug);
     if (!record.slug || dirname(dir) !== this.config.agentsDir || !existsSync(dir)) return;

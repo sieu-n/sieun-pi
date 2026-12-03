@@ -695,6 +695,10 @@ export class RelayHost implements Host {
   async scratchRemove(name: string): Promise<boolean> {
     return ((await this.call("folder_remove", { scratch: name })) as { removed: boolean }).removed;
   }
+  /** Removes the egress log file of this agent id on the box (prime-relay `folder_remove {egress}`). */
+  async egressLogRemove(agent: string): Promise<boolean> {
+    return ((await this.call("folder_remove", { egress: agent })) as { removed: boolean }).removed;
+  }
   /** A request on an agent's memory store on the box (prime-relay `memory` op). */
   async memory(dir: string, request: MemoryRequest): Promise<MemoryAnswer> {
     return (await this.call("memory", { dir, request })) as MemoryAnswer;

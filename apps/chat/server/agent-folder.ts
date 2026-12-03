@@ -20,6 +20,7 @@ import { migrateMemory, parseState, updateState, type HarnessEntry, type Harness
 import type { AgentRecord, RoomId } from "./agent-store.ts";
 import type { Overlay } from "../../../packages/pi-host/src/durable/fence.ts";
 import { SCRATCH_NAME } from "../../../components/prime-relay/agents/protocol.ts";
+import { removeEgressLog } from "../../../packages/pi-host/src/durable/fence-log.ts";
 
 const PREVIEW_CAP = 400;
 
@@ -317,6 +318,8 @@ export interface BoxFiles {
   removeFolder(path: string): Promise<boolean>;
   /** Removes the one ~/scratch folder there of this exact `<thread>-<conversation>` name (prime-relay `folder_remove {scratch}`). */
   removeScratch(name: string): Promise<boolean>;
+  /** Removes the egress log file there of this agent id (prime-relay `folder_remove {egress}`, pi-host fence-log.ts). */
+  removeEgressLog(agent: string): Promise<boolean>;
 }
 
 /**
@@ -540,6 +543,7 @@ export function diskFiles(): BoxFiles {
       return there;
     },
     removeScratch: async name => removeLocalScratch(name),
+    removeEgressLog: async agent => removeEgressLog(agent),
   };
 }
 

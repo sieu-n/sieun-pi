@@ -187,6 +187,8 @@ export class FolderCopies {
           for (const name of testScratchNames(agent)) {
             if (await this.deps.files(box).removeScratch(name)) this.deps.log(`removed archived test agent ${agent.id}'s scratch folder ~/scratch/${name} on ${box}`);
           }
+          // Its egress log, last, since a relay from before it answers the call with an error.
+          if (await this.deps.files(box).removeEgressLog(agent.id)) this.deps.log(`removed archived test agent ${agent.id}'s egress log on ${box}`);
           if (this.failing.delete(key)) this.deps.log(`removing archived test agent folders on ${box} works again`);
         } catch (error) {
           if (!this.failing.has(key)) this.deps.log(`could not remove archived test agent ${agent.id}'s folder ${dir} on ${box}, each round tries again: ${error instanceof Error ? error.message : String(error)}`);

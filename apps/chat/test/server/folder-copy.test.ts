@@ -134,6 +134,11 @@ describe("a round between two folders on disk", () => {
         calls.push({ box: name, op: "removeScratch", what: scratch });
         return false;
       },
+      removeEgressLog: async agent => {
+        gate();
+        calls.push({ box: name, op: "removeEgressLog", what: agent });
+        return false;
+      },
     };
   };
 

@@ -27,6 +27,7 @@ import { DurableRules } from "./durable/rules.ts";
 import { primeModules, promptTools } from "./durable/prime-prompt.ts";
 import { DurableRlm } from "./durable/rlm.ts";
 import { secretsReady } from "./durable/fence.ts";
+import { egressLogsFlushed } from "./durable/fence-log.ts";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { HOST_SOCKET_ENV } from "./api.ts";
@@ -189,6 +190,7 @@ const stop = async (signal: string) => {
     process.exit(1);
   }, 30_000);
   await host.shutdown();
+  await egressLogsFlushed();
   server.close();
   try { unlinkSync(socketPath); } catch { /* already gone */ }
   clearTimeout(bound);

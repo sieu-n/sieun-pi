@@ -10,6 +10,7 @@ import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { instructionFiles } from "../../../apps/chat/server/agent-folder.ts";
 import { memoryRequest, type MemoryAnswer, type MemoryRequest } from "../../../packages/pi-harness/src/core/memory-store.ts";
 import { migrateMemory } from "../../../packages/pi-harness/src/core/store.ts";
+import { removeEgressLog } from "../../../packages/pi-host/src/durable/fence-log.ts";
 import { defaultProjects, SCRATCH_NAME, type BoxInfo, type InstructionsAnswer } from "./protocol.ts";
 
 /** How much of a check's output comes back; the same tail as legacy wakes.ts CHECK_TAIL. */
@@ -103,9 +104,11 @@ export async function filePut(args: Record<string, unknown>, agentsDir: string):
  * Removes a whole agent folder, a direct child of agentsDir, with what is in it; answers whether it was there. The chat server asks it only for
  * an archived test agent's folder (folder-copy.ts `dropSpent`), since archiving a test agent on this box left its folder here (p521, 12-02).
  * With `scratch` it removes that one folder of ~/scratch instead, by its exact name (`SCRATCH_NAME`): the archived test agent's work or comm
- * thread's own scratch folder, which its archive left on the Mac on 12-02 (c273).
+ * thread's own scratch folder, which its archive left on the Mac on 12-02 (c273). With `egress`, an agent id, it removes that agent's
+ * egress log file (pi-host fence-log.ts `removeEgressLog`).
  */
 export async function folderRemove(args: Record<string, unknown>, agentsDir: string): Promise<{ removed: boolean }> {
+  if (args.egress !== undefined) return { removed: removeEgressLog(String(args.egress)) };
   if (args.scratch !== undefined) {
     // Destructive on shared state: one ~/scratch folder named <thread uuid>-<conversation>, never a pattern, ~/scratch itself or a deeper path.
     if (typeof args.scratch !== "string" || !SCRATCH_NAME.test(args.scratch)) throw new Error("folder_remove scratch takes one <thread>-<conversation> name");
