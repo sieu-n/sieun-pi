@@ -84,7 +84,7 @@ async function relay(t: { after: (fn: () => unknown) => void }, mark: Mark) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const host: Host = { name: "mac", hostname: "mac", address: "127.0.0.1", relayPort: (server.address() as { port: number }).port, token: `file:${join(dir, "token")}`, daemonSocket, ssh: null, roles: {} };
-  const tunnel = await openDaemonTunnel(host);
+  const { socket: tunnel } = await openDaemonTunnel(host);
   t.after(() => { tunnel.destroy(); server.close(); daemon.close(); });
   const until = async (count: number) => { for (let wait = 0; got.length < count && wait < 600; wait++) await new Promise(resolve => setTimeout(resolve, 10)); };
   return { tunnel, got, logged, until };

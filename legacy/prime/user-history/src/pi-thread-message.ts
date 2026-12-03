@@ -5,7 +5,6 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import { decodeLineDeltas } from "../../../../components/prime-relay/line-delta.ts";
 import { header } from "../../../../packages/pi-rlm/src/core/bus/message.ts";
 import { type Host, loadHosts, openDaemonTunnel, selfHost } from "./hosts.ts";
 import { isMain } from "./main-module.ts";
@@ -81,7 +80,7 @@ async function open(route: Route): Promise<{ write: Duplex; read: NodeJS.Readabl
   const host: Host = { name: route.box, hostname: route.box, address: url.hostname, relayPort: Number(url.port), token: `file:${route.relay.tokenFile}`,
     daemonSocket: "/", ssh: null, roles: {} };
   const tunnel = await openDaemonTunnel(host);
-  return { write: tunnel, read: tunnel.pipe(decodeLineDeltas()) };
+  return { write: tunnel.socket, read: tunnel.lines };
 }
 
 /** One command's response data. A refused connection or a close before the answer is "pi-host did not answer", which the wrapper retries. */

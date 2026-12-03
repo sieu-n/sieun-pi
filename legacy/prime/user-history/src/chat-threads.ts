@@ -6,6 +6,7 @@ import { DaemonAgentConnection, DaemonClient } from "./daemon-sdk.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { type Catalog, parseSummaries } from "./chat-catalog.ts";
 import { waitedOnHost } from "./chat-latency.ts";
+import { REMOTE_HELLO_MS } from "./hosts.ts";
 import type { SubagentDelete } from "./chat-sources.ts";
 import { Dormancy, type IdleDetach, jobsHold, showsWork } from "./chat-dormancy.ts";
 import "./daemon-snapshot-count.ts";
@@ -303,7 +304,7 @@ export async function disposeConnection(connection: DaemonAgentConnection): Prom
  * DEFAULT_DAEMON_REQUEST_TIMEOUT_MS). The supervisor writes the hello as it takes the connection: 20 tries at 17:23Z on 10-18, load 57, got it
  * in 0 to 6 ms. The old 3 s failed two job wakes outright, 01a14f62 near 16:14:33Z and 01a14fef near 17:09:25Z ("Timed out after 3000ms
  * waiting for the Prime Agent daemon handshake"), each while the supervisor was between a worker's crash and its "Recovered worker" line (19 s
- * and 25 s). Another box's bridge keeps its 3 s: while the Mac's relay did not answer on 10-18, its hello never came (open 01a11ba8 on mac).
+ * and 25 s). Another box's daemon gets REMOTE_HELLO_MS (src/hosts.ts).
  */
 const LOCAL_HELLO_MS = 30_000;
 /**
@@ -808,7 +809,7 @@ export class ThreadHub {
     const client = new DaemonClient(host ? this.catalog.socketPathFor(host) : this.socketPath);
     try {
       await client.connect(3000);
-      await client.waitForHello(host ? 3000 : LOCAL_HELLO_MS);
+      await client.waitForHello(host ? REMOTE_HELLO_MS : LOCAL_HELLO_MS);
       // Events wait until `bind`, so `liveSnapshot` reads the attach snapshot as it came. Otherwise one event between the two made
       // getInitialSnapshot fetch get_messages and get_session_context, each the whole context with every image.
       const connection = await DaemonAgentConnection.attach(client, activeSessionId, { directTransport: false, supportsExtensionUi: false, sendClientEnv: false, ownedSession: false,
@@ -1927,7 +1928,7 @@ export class ThreadHub {
     if (!known) {
       try {
         const client = await this.hostDaemon(host);
-        if (!takesSavedArchive(client.hello ?? await client.waitForHello(host ? 3000 : LOCAL_HELLO_MS))) return undefined;
+        if (!takesSavedArchive(client.hello ?? await client.waitForHello(host ? REMOTE_HELLO_MS : LOCAL_HELLO_MS))) return undefined;
       } catch (error) { return { jobs: `${where} did not answer (${error instanceof Error ? error.message : String(error)})` }; }
     }
     for (let round = 0; round < 2; round++) {

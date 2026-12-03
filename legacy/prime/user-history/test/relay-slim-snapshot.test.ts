@@ -6,6 +6,7 @@ import { request } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inflateRawSync } from "node:zlib";
 import { test } from "node:test";
 import { createSnapshotTranscriptChunks } from "../node_modules/prime-agent/dist/modes/daemon/snapshot-transcript-cache.js";
 import type { Server } from "node:http";
@@ -41,7 +42,7 @@ test("the relay sends attach snapshots without the image data of all chunks but 
   const port = (relay.address() as { port: number }).port;
   const host: Host = { name: "mac", hostname: "mac", address: "127.0.0.1", relayPort: port, token: `file:${join(dir, "token")}`, daemonSocket, ssh: null, roles: {} };
 
-  const slim = await read(await openDaemonTunnel(host));
+  const slim = inflateRawSync(await read((await openDaemonTunnel(host)).socket));
   const plain = await read(await new Promise<Socket>((resolve, reject) => {
     const asked = request({ host: "127.0.0.1", port, path: "/v1/daemon", headers: { connection: "Upgrade", upgrade: "prime-daemon", authorization: `Bearer ${token}` } });
     asked.on("upgrade", (_response, socket, head) => { if (head.length) socket.unshift(head); resolve(socket); });

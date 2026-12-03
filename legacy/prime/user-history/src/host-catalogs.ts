@@ -6,7 +6,7 @@ import { fullListInWorker } from "./full-list.ts";
 import { waitedOnHost } from "./chat-latency.ts";
 import { mirrorFile, pruneMirror } from "./host-mirror.ts";
 import { HostReach, seenAgo } from "./host-reach.ts";
-import { HostBridge, selfHost, type Host, type HostsRegistry } from "./hosts.ts";
+import { HostBridge, REMOTE_HELLO_MS, selfHost, type Host, type HostsRegistry } from "./hosts.ts";
 import { SessionPeer } from "./session-peer.ts";
 import { copyPath, mirrorDir, mirrorPath } from "./host-copy-paths.ts";
 
@@ -87,7 +87,7 @@ export class HostCatalogs {
       if (host.name === self?.name) continue;
       const client = new DaemonClient(bridge.socketPath(host.name));
       const peer = new SessionPeer({ name: host.name, client, fullClient: () => this.fullListClient(host),
-        fullList: () => this.listsInWorker && !onPiHost ? fullListInWorker(bridge.socketPath(host.name), { socketMs: 5000, helloMs: 10_000 }) : null, file: copies ? copyPath(host.name) : null, deadlines: { socketMs: 5000, helloMs: 10_000, subscribeMs: 30_000 },
+        fullList: () => this.listsInWorker && !onPiHost ? fullListInWorker(bridge.socketPath(host.name), { socketMs: 5000, helloMs: REMOTE_HELLO_MS }) : null, file: copies ? copyPath(host.name) : null, deadlines: { socketMs: 5000, helloMs: REMOTE_HELLO_MS, subscribeMs: 30_000 },
         changeMs: CHANGE_DEBOUNCE_MS, reconnectMs: RECONNECT_MS, pollMs: REMOTE_POLL_MS, reach: () => this.away(host), probe: () => this.answersHello(host),
         log: line => this.log(`hosts: ${line}`),
         onChange: () => { if (copies) this.pruneCopies(host.name); this.onChange(); } });
@@ -100,7 +100,7 @@ export class HostCatalogs {
     const fresh = this.fullListClient(host);
     try {
       await fresh.reconnect(5000);
-      await fresh.waitForHello(10_000);
+      await fresh.waitForHello(REMOTE_HELLO_MS);
       return true;
     } catch { return false; } finally { fresh.close(); }
   }

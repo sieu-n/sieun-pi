@@ -11,13 +11,14 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostStats, poolReading, usableRaw } from "./host-stats.ts";
+import { DEFLATE_HEADER, deflateStream } from "./deflate.ts";
 import { DELTA_HEADER, encodeLineDeltas } from "./line-delta.ts";
 import { startGroupPush } from "./metrics-push.ts";
 import { firstPromptTunnel } from "./first-prompt.mjs";
 import { ownerTurnLines, piPoolLead, piPoolOwnerTurn, piPoolSet, SESSION } from "./owner-turn.mjs";
 import { SLIM_HEADER, slimSnapshots } from "./slim-snapshot.mjs";
 
-const VERSION = 6;
+const VERSION = 7;
 const UPGRADE = "prime-daemon";
 
 const expand = path => path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
@@ -265,15 +266,16 @@ export function createRelay(config, log = () => {}, { markOwnerTurn = piPoolOwne
     let opened = false;
     daemon.once("connect", () => {
       opened = true;
-      socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${UPGRADE}\r\n\r\n`);
-      if (head.length) daemon.write(head);
       const slim = request.headers[SLIM_HEADER] === "images";
       const deltas = request.headers[DELTA_HEADER] === "1";
+      const deflate = request.headers[DEFLATE_HEADER] === "1";
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${UPGRADE}\r\n${deflate ? `${DEFLATE_HEADER}: 1\r\n` : ""}\r\n`);
+      if (head.length) daemon.write(head);
       const firstPrompt = firstPromptTunnel(log);
       socket.pipe(firstPrompt.outbound).pipe(ownerTurnLines(markOwnerTurn, log)).pipe(daemon);
       // The daemon's bytes are read as they come and wait here for the box, never in the daemon's socket. When its socket backs up, the
       // supervisor drops a session's events and sends the whole snapshot again, and over the Mac link each resent snapshot backed it up anew.
-      const stages = [firstPrompt.inbound, ...(slim ? [slimSnapshots()] : []), ...(deltas ? [encodeLineDeltas()] : [])];
+      const stages = [firstPrompt.inbound, ...(slim ? [slimSnapshots()] : []), ...(deltas ? [encodeLineDeltas()] : []), ...(deflate ? [deflateStream()] : [])];
       for (let at = 1; at < stages.length; at++) stages[at - 1].pipe(stages[at]);
       const last = stages.at(-1);
       last.on("data", chunk => { socket.write(chunk); });
@@ -281,7 +283,7 @@ export function createRelay(config, log = () => {}, { markOwnerTurn = piPoolOwne
       const first = stages[0];
       daemon.on("data", chunk => { first.write(chunk); });
       daemon.on("end", () => first.end());
-      log(`tunnel open from ${socket.remoteAddress}${slim ? ", snapshots without older images" : ""}${deltas ? ", message updates as deltas" : ""}`);
+      log(`tunnel open from ${socket.remoteAddress}${slim ? ", snapshots without older images" : ""}${deltas ? ", message updates as deltas" : ""}${deflate ? ", deflated" : ""}`);
     });
     daemon.once("error", error => { if (opened) socket.destroy(); else refuse("502 Bad Gateway"); log(`daemon socket: ${error.message}`); });
     socket.once("error", () => daemon.destroy());

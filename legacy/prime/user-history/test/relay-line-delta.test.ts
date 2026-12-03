@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, inflateRawSync } from "node:zlib";
 import { decodeLineDeltas, encodeLineDeltas } from "../../../../components/prime-relay/line-delta.ts";
 import { HostBridge, type Host, openDaemonTunnel } from "../src/hosts.ts";
 
@@ -44,7 +44,10 @@ test("the relay sends each message update as a delta when the box asks, the brid
   await bridge.start();
   t.after(async () => { await bridge.close(); relay.close(); daemon.close(); });
 
-  const wire = await read(await openDaemonTunnel(host));
+  const tunnel = await openDaemonTunnel(host);
+  assert.ok(tunnel.deflated, "the relay deflated the stream the box asked deflated");
+  const deflated = await read(tunnel.socket);
+  const wire = inflateRawSync(deflated);
   const rebuilt = await read(createConnection(bridge.socketPath("mac")));
   const plain = await read(await new Promise<Socket>((resolve, reject) => {
     const asked = request({ host: "127.0.0.1", port, path: "/v1/daemon", headers: { connection: "Upgrade", upgrade: "prime-daemon", authorization: `Bearer ${token}` } });
@@ -59,7 +62,8 @@ test("the relay sends each message update as a delta when the box asks, the brid
   assert.equal(lines.length, sent.toString("utf8").trimEnd().split("\n").length);
   assert.equal(lines[1], other.trimEnd(), "a session's first update goes whole");
   assert.ok(lines.filter(line => line.startsWith('{"type":"prime_relay_line_delta"')).length >= 440, "the recorded updates after the first go as deltas");
-  assert.ok(wire.length * 10 < sent.length, `the wire carries ${wire.length} bytes for ${sent.length}`);
+  assert.ok(wire.length * 10 < sent.length, `the deltas are ${wire.length} bytes for ${sent.length}`);
+  assert.ok(deflated.length < wire.length, `the wire carries ${deflated.length} bytes for ${wire.length} of deltas`);
 });
 
 test("a delta whose session has no earlier update stops the stream, and an update after message_end goes whole", async () => {

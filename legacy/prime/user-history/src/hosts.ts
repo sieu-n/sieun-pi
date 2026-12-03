@@ -3,6 +3,8 @@ import { Agent, request as httpRequest } from "node:http";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir, hostname as osHostname } from "node:os";
 import { isAbsolute, join } from "node:path";
+import type { Readable } from "node:stream";
+import { DEFLATE_HEADER, inflateStream } from "../../../../components/prime-relay/deflate.ts";
 import { DELTA_HEADER, decodeLineDeltas } from "../../../../components/prime-relay/line-delta.ts";
 import type { AgentQueueKey } from "./chat-pool.ts";
 import { waitedOnHost } from "./chat-latency.ts";
@@ -277,26 +279,46 @@ export async function listHostDir(host: Host, path: string): Promise<HostDirEntr
 }
 
 /**
- * A byte stream to the host's daemon socket through its relay. It asks for attach snapshots whose chunks but the last carry no image data
- * (`slimSnapshots`), since this box reads a session's older messages from its copy of the file: frontend bro's snapshot went from 8.7 MB to 1.9 MB.
- * It also asks for each message update as a delta against the one before it (`encodeLineDeltas`), so a reader must pass the stream through
- * `decodeLineDeltas`, as HostBridge does.
+ * How long a connection to another box's daemon waits for its hello. From 11-03 to 12-03 the Mac answered 2,714 hellos through its relay, 50
+ * of them after more than 3 s and the slowest in 9.9 s, while 8,072 others hit the old 3 s deadline; on 12-03 at 08:16:59Z an attach failed at
+ * 3 s and its retry answered in 1.1 s. A relay that is down refuses the tunnel at once or fails its own 10 s timeout, so it waits no longer.
  */
-export async function openDaemonTunnel(host: Host, timeoutMs = 10_000): Promise<Socket> {
+export const REMOTE_HELLO_MS = 10_000;
+
+/**
+ * A byte stream to the host's daemon socket through its relay: `socket` carries the commands to the daemon, and `lines` gives the daemon's
+ * bytes as it wrote them. It asks for attach snapshots whose chunks but the last carry no image data (`slimSnapshots`), since this box reads a
+ * session's older messages from its copy of the file: frontend bro's snapshot went from 8.7 MB to 1.9 MB. It asks for each message update as a
+ * delta against the one before it (`encodeLineDeltas`), and for the whole stream deflated (`deflate.ts`), which `lines` inflates when the
+ * relay's 101 answer says it deflated. Over the Mac's DERP link on 12-03 the 7.1 MB full list took 256.8 s, and deflated it is 0.78 MB.
+ */
+export type DaemonTunnel = { socket: Socket; lines: Readable; deflated: boolean };
+
+export async function openDaemonTunnel(host: Host, timeoutMs = 10_000): Promise<DaemonTunnel> {
   const token = await hostToken(host);
-  return await new Promise((resolve, reject) => {
+  const opened = await new Promise<{ socket: Socket; deflated: boolean }>((resolve, reject) => {
     const request = httpRequest({ host: host.address, port: host.relayPort, path: "/v1/daemon", timeout: timeoutMs,
-      headers: { connection: "Upgrade", upgrade: UPGRADE, authorization: `Bearer ${token}`, [SLIM_HEADER]: "images", [DELTA_HEADER]: "1" } });
+      headers: { connection: "Upgrade", upgrade: UPGRADE, authorization: `Bearer ${token}`, [SLIM_HEADER]: "images", [DELTA_HEADER]: "1", [DEFLATE_HEADER]: "1" } });
     request.on("upgrade", (response, socket, head) => {
       socket.setTimeout(0);
       if (head.length) socket.unshift(head);
-      resolve(socket);
+      resolve({ socket, deflated: response.headers[DEFLATE_HEADER] === "1" });
     });
     request.on("response", response => { response.resume(); reject(new Error(`relay ${host.name} refused the daemon tunnel: ${response.statusCode}`)); });
     request.on("timeout", () => request.destroy(new Error(`relay ${host.name} (${host.address}:${host.relayPort}) did not answer in ${timeoutMs} ms`)));
     request.on("error", reject);
     request.end();
   });
+  const { socket, deflated } = opened;
+  const inflate = deflated ? inflateStream() : null;
+  const decoder = decodeLineDeltas();
+  if (inflate) {
+    socket.pipe(inflate).pipe(decoder);
+    inflate.on("error", error => decoder.destroy(error));
+  } else socket.pipe(decoder);
+  // The lines end once every byte the relay sent has passed; destroying them when the socket closed dropped the tail of a stream.
+  socket.on("close", () => { const first = inflate ?? decoder; if (!first.writableEnded) first.end(); });
+  return { socket, lines: decoder, deflated };
 }
 
 /** Whether a process answers at the unix socket `path`; a file left behind by a dead process refuses the connection. */
@@ -343,19 +365,16 @@ export class HostBridge {
         this.sockets.add(client);
         client.once("close", () => this.sockets.delete(client));
         client.pause();
-        openDaemonTunnel(host).then(remote => {
+        openDaemonTunnel(host).then(({ socket: remote, lines }) => {
           if (client.destroyed) { remote.destroy(); return; }
-          const decoder = decodeLineDeltas();
           client.pipe(remote);
-          remote.pipe(decoder).pipe(client);
-          decoder.on("error", error => {
+          lines.pipe(client);
+          lines.on("error", error => {
             this.options.log?.(`hosts: ${host.name}: ${error.message}`);
             client.destroy();
           });
           remote.on("error", () => client.destroy());
           client.on("error", () => remote.destroy());
-          // The client ends once the decoder has passed on every byte the relay sent; destroying it at once dropped the tail of a stream.
-          remote.on("close", () => { if (!decoder.writableEnded) decoder.end(); });
           client.on("close", () => remote.destroy());
         }, error => {
           this.options.log?.(`hosts: ${host.name}: ${error instanceof Error ? error.message : String(error)}`);
