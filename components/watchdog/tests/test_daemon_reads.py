@@ -59,6 +59,13 @@ print('ok')
         done = wd_common.pa('list', '--all', '--json')
         self.assertEqual((done.returncode, json.loads(done.stdout)['sessions'][0]['id'], self.ran()), (0, 'a1', [['reader', 'list', '--all']]))
 
+    def test_the_live_list_asks_the_reader_for_the_cut_rows_and_the_cli_for_every_row(self):
+        wd_common.daemon_reader = lambda: self.reader
+        wd_common.pa('list', '--all', '--json', '--live')
+        wd_common.daemon_reader = lambda: None
+        wd_common.pa('list', '--all', '--json', '--live')
+        self.assertEqual(self.ran(), [['reader', 'list', '--all', '--live'], ['cli', 'list', '--all', '--json']])
+
     def test_a_plain_send_goes_through_the_reader(self):
         wd_common.daemon_reader = lambda: self.reader
         done = wd_common.pa('send', '01a15f90-afb8-7434-814a-2e5fbcafb1ec', '[watchdog] continue')

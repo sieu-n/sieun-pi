@@ -136,8 +136,15 @@ def child_waits(r):
 
 
 def snapshot():
-    """One reading of every session + process/journal evidence."""
-    sessions = json.loads(pa('list', '--all', '--json').stdout)['sessions']
+    """-> (now, one record per live session with its process evidence, session uuid -> lifecycle of every listed session).
+
+    Only a live session gets a record, so only a live session's file is read: classify() reads any other one OK, and no recovery, notice or
+    re-arm touches it. On us-metal02 on 12-03 the list held 13,060 sessions and 229 were live, and tailing all of them cost 188.6 CPU-s
+    against 3.7 for the live ones (~/work/fable-waste-look-261203). The reader cuts each other row to its id and lifecycle, which took its print
+    from 116 MB to 2 MB and its peak from 1.4 GB to 0.84 GB, and gone_reason reads a tree root's lifecycle from those cut rows."""
+    rows = json.loads(pa('list', '--all', '--json', '--live').stdout)['sessions']
+    life = {s.get('sessionId'): s.get('lifecycle') for s in rows}
+    sessions = [s for s in rows if s.get('lifecycle') == 'live']
     now = dt.datetime.now(dt.timezone.utc)
     archived, test_chats = chat_ids('archived-chats.json'), chat_ids('clean-room-chats.json')
     recs, table = [], None
@@ -223,7 +230,7 @@ def snapshot():
         # attribution: the shell has been parked exactly as long as this session has been silent
         r['stuck_cell'] = [c for c in cache['all']
                            if abs(c['age_min'] - st) <= 5 and shell_belongs_to(c['pid'], r['pid'])]
-    return now, recs
+    return now, recs, life
 
 
 def mark_slot_parks(recs):
@@ -574,10 +581,9 @@ def _cycle(dry_run=False, verbose=True):
             prev = json.load(open(STATE_F)).get('by_id', {})
         except Exception:
             prev = {}
-    now, recs = snapshot()
+    now, recs, life = snapshot()
     parked = mark_slot_parks(recs)
     repeats, noticed = read_log()
-    life = {r['sid']: r['life'] for r in recs}
     shown = jobs = None
     for r in recs:
         r['noticed'] = (r['sid'], r.get('owed_since')) in noticed

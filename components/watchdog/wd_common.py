@@ -50,10 +50,12 @@ def daemon_reader():
 
 def pa(*args, timeout=180):
     """One prime-agent command. A list or a plain send goes through the daemon reader when this box has it; every other command, or any
-    command on a box without it, runs the CLI and runs once more when the daemon's hello missed its 3 s, since nothing was done then."""
+    command on a box without it, runs the CLI and runs once more when the daemon's hello missed its 3 s, since nothing was done then. A list
+    with `--live` gets each row that is not live cut to its sessionId and lifecycle from the reader, and every row whole from the CLI."""
     reader = daemon_reader()
-    if reader and args[:1] == ('list',) and set(args[1:]) <= {'--all', '--json'}:
-        return subprocess.run([*reader, 'list', *(['--all'] if '--all' in args else [])], capture_output=True, text=True, env=ENV, timeout=timeout)
+    if reader and args[:1] == ('list',) and set(args[1:]) <= {'--all', '--json', '--live'}:
+        return subprocess.run([*reader, 'list', *[a for a in ('--all', '--live') if a in args]], capture_output=True, text=True, env=ENV, timeout=timeout)
+    args = tuple(a for a in args if a != '--live') if args[:1] == ('list',) else args
     if reader and args[:1] == ('send',) and len(args) == 3 and not args[1].startswith('-'):
         done = subprocess.run([*reader, 'send', args[1], args[2]], capture_output=True, text=True, env=ENV, timeout=timeout)
         if done.returncode == 0:

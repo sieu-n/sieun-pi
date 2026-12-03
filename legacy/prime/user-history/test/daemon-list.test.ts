@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { daemonList, daemonSend, listRows } from "../src/daemon-list.ts";
+import { daemonList, daemonSend, listRows, liveRows } from "../src/daemon-list.ts";
 
 const HANDSHAKE = "Timed out after 3000ms waiting for the Prime Agent daemon handshake. Socket: /tmp/prime-agent-1001/daemon.sock.";
 
@@ -16,6 +16,12 @@ test("a daemon read that fails once is read again with the same options, and two
   await assert.rejects(daemonList({}, async () => { calls++; throw new Error(HANDSHAKE); }), /failed twice: .*handshake.*; .*handshake/);
   assert.equal(calls, 2);
   assert.deepEqual(listRows([{ sessionId: "s2" }]), [{ sessionId: "s2" }]);
+});
+
+test("the live cut keeps each live row whole and only the id and lifecycle of the others", () => {
+  const live = { sessionId: "s1", lifecycle: "live", activity: "idle", sessionFile: "/x/s1.jsonl" };
+  assert.deepEqual(liveRows([live, { sessionId: "s2", lifecycle: "archived", sessionFile: "/x/s2.jsonl", messageCount: 40 }, { sessionId: "s3", lifecycle: "draft" }]),
+    [live, { sessionId: "s2", lifecycle: "archived" }, { sessionId: "s3", lifecycle: "draft" }]);
 });
 
 /** Every script file under scripts/, walked. */
