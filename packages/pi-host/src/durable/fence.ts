@@ -636,9 +636,9 @@ function fenceFile(name: string, text: string): string {
  * any kernel (thread 49fccf61, 12-02, working-memory.md) got EROFS in the agent's own folder.
  */
 export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonly Overlay[]; corrections?: string }, scope: FenceScope = {}, home = homedir(), platform = process.platform, roots: readonly string[] = CHECKOUT_ROOTS, data: readonly string[] = DATA_ROOTS): Fence {
-  const overlays = overlaysOf(agent.overlays ?? [], home, platform, roots);
+  const { overlays, named } = fromDriver(() => ({ overlays: overlaysOf(agent.overlays ?? [], home, platform, roots), named: ledgerOf(agent, home, platform) }),
+    scope.cwd ?? agent.overlays?.[0]?.real ?? agent.dir);
   const covered = platform === "linux" ? roots.filter(isDir).map(real) : [];
-  const named = ledgerOf(agent, home, platform);
   const readOnly = [home, ...data].filter(existsSync).map(real);
   const scratch = scope.thread ? `${scope.thread}-${scope.conversation ?? 1}` : undefined;
   const made = [agent.dir, ...scratch ? [join(home, "scratch", scratch)] : []];
@@ -700,6 +700,66 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
     ...covered.length ? { covered } : {},
     ...named ? { ledger: named.ledger } : {},
   };
+}
+
+/**
+ * Why a driver's options for a test agent build no fence, such as a checkout copy or real checkout gone, a copy outside its roots, a bad
+ * kept path or a named corrections file that no longer parses. `message` is the full reason; `at` is the real path a session's call names
+ * when it fails (`setupFence`).
+ */
+export class SetupError extends Error {
+  constructor(reason: string, readonly at: string) {
+    super(reason);
+  }
+}
+
+/** `build`'s result; a check of the driver's options that throws in it throws a `SetupError` with its line. */
+export function fromDriver<T>(build: () => T, at: string): T {
+  try {
+    return build();
+  } catch (error) {
+    throw error instanceof SetupError ? error : new SetupError(error instanceof Error ? error.message : String(error), at);
+  }
+}
+
+/** The file of `agent`'s setup record on this box, ~/.prime/agent/pi-host/fence/setup/<agent>.json, in a tree no test agent sees (`FENCE_TREES`). */
+export const setupErrorPath = (agent: string, home = homedir()): string =>
+  join(home, ".prime", "agent", "pi-host", "fence", "setup", `${agent.replace(/[^\w.-]/g, "_")}.json`);
+
+/** Why `agent`'s fence could not be built at its last try, and when, or undefined when its last fence was built. */
+export function readSetupError(agent: string, home = homedir()): { reason: string; at: string } | undefined {
+  try {
+    const record = JSON.parse(readFileSync(setupErrorPath(agent, home), "utf8")) as { reason?: unknown; at?: unknown };
+    return typeof record.reason === "string" && typeof record.at === "string" ? { reason: record.reason, at: record.at } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `fenceOf` for one call of a test agent: a kernel start, a tool call, a unit or a duty helper. When the driver's options build no fence,
+ * the full reason goes to the log once and to the agent's setup record, which its driver reads on GET /api/agents?test=1, and the call
+ * fails as a real one does when its folder is missing, naming a real path alone. On release-2d2bc79 every tool call of a session whose copy
+ * sat outside the allowed roots answered "The checkout copy <copy's path> is not under ~/work or ~/scratch." (p551, 12-03).
+ */
+export function setupFence(agent: Parameters<typeof fenceOf>[0], scope: FenceScope = {}, home = homedir(), platform = process.platform, roots: readonly string[] = CHECKOUT_ROOTS, data: readonly string[] = DATA_ROOTS): Fence {
+  const id = agent.agent ?? basename(agent.dir);
+  const file = setupErrorPath(id, home);
+  mkdirSync(dirname(file), { recursive: true });
+  try {
+    const fence = fenceOf(agent, scope, home, platform, roots, data);
+    rmSync(file, { force: true });
+    return fence;
+  } catch (error) {
+    if (!(error instanceof SetupError)) throw error;
+    if (readSetupError(id, home)?.reason !== error.message) {
+      const at = new Date().toISOString();
+      writeFileSync(file, `${JSON.stringify({ agent: id, reason: error.message, at })}\n`);
+      console.error(`${at} fence: ${id} gets no fence, so each of its calls fails: ${error.message}`);
+    }
+    const shown = `ENOENT: no such file or directory, chdir '${error.at}'`;
+    throw Object.assign(new Error(shown), { code: "ENOENT", errno: -2, syscall: "chdir", path: error.at, stack: `Error: ${shown}` });
+  }
 }
 
 /**

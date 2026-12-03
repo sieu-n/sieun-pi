@@ -41,6 +41,7 @@ import type { InstallBody } from "../web/src/lib/api/shared/skills.ts";
 import { clientTimings, inputDelays, LoopStalls, queryOf, RequestLog, viaOf } from "./request-log.ts";
 import { MemoryLog, memoryNow, traceGc } from "./heap-report.ts";
 import { StallProfiler } from "../../../packages/pi-host/src/stall-profile.ts";
+import { readSetupError } from "../../../packages/pi-host/src/durable/fence.ts";
 import { ledgerRead } from "../../../packages/pi-host/src/durable/own-ledger.ts";
 import { accountRoutes, PoolError } from "./accounts.ts";
 import { chatDbRoutes } from "./chat-db-routes.ts";
@@ -345,7 +346,15 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       const num = (key: string) => (typeof b[key] === "number" ? { [key]: b[key] as number } : {});
       return app.host.complete({ prompt: b.prompt, ...text("system"), ...text("model"), ...text("thinking"), ...num("maxTokens"), ...num("timeoutMs") });
     }),
-    route("GET", "/api/agents", async (_r, _p, q) => app.threads.agents({ archived: q.get("archived") === "1", test: q.get("test") === "1" })),
+    route("GET", "/api/agents", async (req, _p, q) => {
+      const agents = app.threads.agents({ archived: q.get("archived") === "1", test: q.get("test") === "1" });
+      // A test agent's setup record (pi-host fence.ts `setupFence`) goes to its driver alone, since it names the driver's checkout copies.
+      if (q.get("test") !== "1" || fencedAgent(req.headers)) return agents;
+      return agents.map(agent => {
+        const setup = agent.test ? readSetupError(agent.id) : undefined;
+        return setup ? { ...agent, setupError: setup.reason } : agent;
+      });
+    }),
     route("GET", "/api/jobs", async (_r, _p, q) => {
       const agent = q.get("agent") as AgentId | null;
       if (agent && !app.threads.agent(agent)) throw new NotFound(`No agent ${agent}.`);
