@@ -1,8 +1,10 @@
 /**
  * Whom a walk's test agent (`POST /api/agents {test: true}`) reaches from its own threads, beside the rooms the owner or the walk put it in:
  * a thread of a test agent with agent_message.send (app.ts `agentMessageAsAgent`, and pi-host's `sendRoot` for a thread of its own box), and
- * a test agent in a test room with set_room_member (app.ts `memberAsAgent`). Each refusal is the tool's error, so the walk's transcript shows
- * the try. A real agent's calls and the owner's routes take no such check.
+ * a test agent in a test room with set_room_member (app.ts `memberAsAgent`). Any other thread, room or agent answers as a name that matches
+ * none, with the same words and no id or box: on 12-03 a refusal that named "agent factory · DM", its id and its box told a test agent the
+ * real thread exists, and on 12-02 the wiki's 403 told a blind run's job it was "a test agent" (~/work/p467-prompt-slop/role-text/blind/
+ * blind-results.md, "After 5bfd46d1f"). A real agent's calls and the owner's routes take no such check.
  *
  * In the 14 days to 11-30, 5 of the 1,427 agent messages test agents' threads sent on us-metal02 went to a real agent's thread: each a
  * test DM comm thread that handed its owner ask to "agent factory · DM", which answered it (~/work/p477-common-designer/reach/count-14d.txt).
@@ -10,14 +12,6 @@
  * posts there and wakes its members.
  */
 import type { AgentStore } from "./agent-store.ts";
-
-/**
- * The refusals read as any agent's would and never say the caller is a test agent: on 12-02 the wiki's 403 told a blind run's job it was
- * "a test agent", and its report said so (~/work/p467-prompt-slop/role-text/blind/blind-results.md, "After 5bfd46d1f").
- */
-export const sendRefusal = (target: string): string => `Not sent: ${target} is not a thread this agent can reach.`;
-
-export const memberRefusal = (why: string): string => `Nothing changed: ${why}`;
 
 /**
  * Which wiki pages a caller's reads leave out: every page in a test agent's `agents/<slug>/` folder, except the caller's own folder when

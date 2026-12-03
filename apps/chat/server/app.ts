@@ -48,7 +48,7 @@ import { Outbox, type OutboxRow } from "./outbox.ts";
 import { DbOutboxLog, JsonOutboxLog, OUTBOX } from "./outbox-db.ts";
 import { boxCwd, projectCwd, projectList, usualProject } from "./projects.ts";
 import { agentPost, react, ReactionError, reactionInput, reactionList, reactionsOf, reactionText } from "./reactions.ts";
-import { memberRefusal, searchReach, sendRefusal } from "./test-reach.ts";
+import { searchReach } from "./test-reach.ts";
 import { harnessGlobalRefusal, isHarnessGlobal, ledgerRefusal, OWN_TMP } from "../../../packages/pi-host/src/durable/fence.ts";
 import { parseRefuseHosts } from "../../../packages/pi-host/src/durable/fence-net.ts";
 import { CHECKOUT_ROOTS, copyRefusal, keptPath, type Overlay, parseOverlays } from "../../../packages/pi-host/src/durable/fence.ts";
@@ -1410,19 +1410,20 @@ export class App {
    * A pi-host root's agent_message.send to a thread its own pi-host does not run (pi-host rlm.ts `sendAcross`): `to` is the thread's id or
    * its exact name, and the submit goes to the box that runs it, through that box's relay as a room post does. NotFound when no thread has
    * that id or name, so pi-host answers "No sibling matches"; HostAway (503) when the box is away, and nothing is queued then. A walk's test
-   * agent's thread reaches only a test agent's thread (test-reach.ts).
+   * agent's thread reaches only a test agent's thread (test-reach.ts), and reads any other thread as one no thread matches: on 12-03 a
+   * refusal that named "agent factory · DM" with its id and box told a test agent that the real thread exists.
    */
   async agentMessageAsAgent(from: string, input: { to?: unknown; text?: unknown; requestId?: unknown; whenBusy?: unknown }): Promise<{ thread: string; name: string; box: string; submission: number }> {
     const to = typeof input.to === "string" ? input.to.trim() : "";
     if (!to || typeof input.text !== "string" || !input.text.trim()) throw new ReactionError(400, "An agent message is { to: <thread id or name>, text }.");
     const rows = this.threads.threadsList().filter(row => !row.archived && row.id !== from);
     const byId = rows.find(row => row.id === to);
-    const found = byId ? [byId] : rows.filter(row => row.name === to);
+    const named = byId ? [byId] : rows.filter(row => row.name === to);
+    const found = this.testAgentThread(from) ? named.filter(row => this.testAgentThread(row.id)) : named;
     if (!found.length) throw new NotFound(`No thread on any box has the id or name ${JSON.stringify(to)}.`);
     const where = (row: (typeof rows)[number]) => `${row.name} (${row.id}) on ${row.box ?? this.config.box}`;
     if (found.length > 1) throw new ReactionError(400, `${JSON.stringify(to)} names ${found.length} threads: ${found.map(where).join(", ")}; send to one full id.`);
     const target = found[0]!;
-    if (this.testAgentThread(from) && !this.testAgentThread(target.id)) throw new ReactionError(400, sendRefusal(where(target)));
     const box = target.box ?? this.config.box;
     // One line per try, so a count can group a send's tries by its requestId: pi-host answers a repeated one with the first submission.
     const said = `agent-message: ${typeof input.requestId === "string" && input.requestId ? input.requestId : "(no requestId)"} from ${from} to ${target.id} on ${box}`;
@@ -1657,13 +1658,12 @@ export class App {
     if (typeof input.room !== "string" || !input.room.trim()) throw new ReactionError(400, "set_room_member names the room, such as ch_1a2b3c4d or #general.");
     if (typeof input.agent !== "string" || !input.agent.trim()) throw new ReactionError(400, "set_room_member names the agent by its id, such as ag_vent, or its name.");
     if (typeof input.member !== "boolean") throw new ReactionError(400, "set_room_member's member is true to add the agent or false to remove it.");
+    // A test agent's call reads a real room or agent as one that does not exist, as its agent message reads a real thread.
     const row = this.groups.row(input.room.trim());
-    if (!row) throw new ReactionError(404, `No channel or Solo room ${input.room}; name it by its id, such as ch_1a2b3c4d, or as #name.`);
+    if (!row || (record.test && !row.test)) throw new ReactionError(404, `No channel or Solo room ${input.room}; name it by its id, such as ch_1a2b3c4d, or as #name.`);
     const target = this.threads.registered(input.agent.trim());
-    if (!target) throw new ReactionError(404, `No agent ${input.agent}; name a registered agent by its id, such as ag_vent, or its name.`);
+    if (!target || (record.test && !target.test)) throw new ReactionError(404, `No agent ${input.agent}; name a registered agent by its id, such as ag_vent, or its name.`);
     const where = roomLabel(row);
-    if (record.test && !row.test) throw new ReactionError(400, memberRefusal(`this agent cannot change who is in ${where}.`));
-    if (record.test && !target.test) throw new ReactionError(400, memberRefusal(`this agent cannot add or remove ${target.name}.`));
     if (input.member) {
       const { added } = this.addMembers(row.id, [target.id], undefined, record.id);
       const text = added.length ? `Added ${target.name} to ${where}; it hears every post there from now on.` : `${target.name} is already in ${where}; nothing changed.`;

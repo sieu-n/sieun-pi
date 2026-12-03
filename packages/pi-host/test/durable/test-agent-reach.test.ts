@@ -2,9 +2,9 @@
  * A walk's test agent (`agent.ref` with `test: true`) reaches only test agents' threads with agent_message.send (threads.ts `sendRoot` and
  * `submitRoot`, rlm.ts `send`), driven through the host request a kernel's call sends:
  * 1. Its comm thread hands its own work thread a task and the work thread answers it by name, it reaches another test agent's thread, and
- *    a send that names a real agent's thread, a thread no agent holds or a Prime session is refused with words that say why and reaches nobody.
+ *    a send that names a real agent's thread, a thread no agent holds or a Prime session reads as a name no thread has and reaches nobody.
  * 2. Its broadcast reaches its own job and no other root, and its job and it message each other as before.
- * 3. A name this box lacks goes to apps/chat, and apps/chat's refusal is the send's error. So does a name of a thread outside its roster,
+ * 3. A name this box lacks goes to apps/chat, and apps/chat's answer is the send's error. So does a name of a thread outside its roster,
  *    which lists its own agent's threads alone (threads.ts `ownThreads`), since apps/chat sends a test agent's message to another test agent.
  * 4. A real agent's sends and broadcast reach test agents' threads, real ones, plain ones and Prime sessions as before.
  * 5. Its agent_observe lists and reads only its own threads and jobs. On 12-03 three blind runs' list_agents named every root on the box,
@@ -58,7 +58,8 @@ let threads: DurableThreads;
 const ids = { walk: "", walkComm: "", other: "", real: "", realComm: "", plain: "" };
 
 before(async () => {
-  // apps/chat as pi-host calls it: the cross-box send, which it refuses for a test agent's thread, and no images for any post.
+  // apps/chat as pi-host calls it: the cross-box send, which answers a thread a test agent cannot reach as one no thread has (reach-refusal.test.ts
+  // runs the real route), and no images for any post.
   chat = createServer((req, res) => {
     const reply = (status: number, body: unknown) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(body)); };
     const route = /^\/api\/threads\/([^/]+)\/agent-message$/.exec(req.url ?? "");
@@ -68,9 +69,7 @@ before(async () => {
       if (req.method !== "POST" || !route) return reply(404, { error: `No endpoint ${req.method} ${req.url}.` });
       const body = JSON.parse(raw) as { to?: unknown };
       chatPosts.push({ from: decodeURIComponent(route[1]!), to: body.to });
-      if (body.to === FAR) return reply(400, { error: testReach(`${FAR} (4f9dad47-ee36-446b-a689-7611335e0354) on mac`) });
       if (body.to === "other walk") return reply(200, { thread: ids.other, name: "other walk", box: "test-box", submission: 1 });
-      if (["agent factory · DM", ids.real, ids.plain, "harness vp"].includes(String(body.to))) return reply(400, { error: testReach(`${String(body.to)} on test-box`) });
       reply(404, { error: `No thread on any box has the id or name ${JSON.stringify(body.to)}.` });
     });
   });
@@ -121,14 +120,14 @@ const send = (thread: string, message: string, role: "sibling" | "child" | "pare
 const heard = async (thread: string, conversation: number = ROOT_CONVERSATION_ID): Promise<string[]> =>
   inputs((await threads.entries(thread, { conversation, after: 0, limit: 500 })).entries).filter(input => input.kind === "agent.message").map(input => input.text);
 const got = (thread: string, words: string, conversation?: number) => until(`${words} in ${thread}`, async () => (await heard(thread, conversation)).some(text => text.includes(words)));
-const refused = (target: string) => ({ message: testReach(target) });
+const refused = (name: string) => ({ message: `No sibling matches ${JSON.stringify(name)} (No thread on any box has the id or name ${JSON.stringify(name)}.)` });
 
 test("a test agent's send reaches its own threads and another test agent, and is refused for a real agent's thread, a plain thread and a Prime session", async () => {
   // A thread outside its roster goes to apps/chat, which refuses a real agent's, a plain one and a Prime session (apps/chat test-reach.ts).
-  await assert.rejects(send(ids.walkComm, "leak to the real DM", "sibling", "agent factory · DM"), refused("agent factory · DM on test-box"));
-  await assert.rejects(send(ids.walkComm, "leak by id", "sibling", ids.real), refused(`${ids.real} on test-box`));
-  await assert.rejects(send(ids.walk, "leak to a plain chat", "sibling", ids.plain), refused(`${ids.plain} on test-box`));
-  await assert.rejects(send(ids.walkComm, "leak to Prime", "sibling", "harness vp"), refused("harness vp on test-box"));
+  await assert.rejects(send(ids.walkComm, "leak to the real DM", "sibling", "agent factory · DM"), refused("agent factory · DM"));
+  await assert.rejects(send(ids.walkComm, "leak by id", "sibling", ids.real), refused(ids.real));
+  await assert.rejects(send(ids.walk, "leak to a plain chat", "sibling", ids.plain), refused(ids.plain));
+  await assert.rejects(send(ids.walkComm, "leak to Prime", "sibling", "harness vp"), refused("harness vp"));
 
   assert.equal((await send(ids.walkComm, "walk to walk", "sibling", "other walk")).target.sessionId, ids.other);
   assert.deepEqual(chatPosts.splice(0).map(post => post.to), ["agent factory · DM", ids.real, ids.plain, "harness vp", "other walk"]);
@@ -165,8 +164,8 @@ test("a test agent's broadcast reaches its own job and no other thread, and it a
   assert.deepEqual(primeSends, []);
 });
 
-test("a name this box lacks goes to apps/chat, and its refusal is the test agent's error", async () => {
-  await assert.rejects(send(ids.walkComm, "to the Mac", "sibling", FAR), refused(`${FAR} (4f9dad47-ee36-446b-a689-7611335e0354) on mac`));
+test("a name this box lacks goes to apps/chat, and its answer is the test agent's error", async () => {
+  await assert.rejects(send(ids.walkComm, "to the Mac", "sibling", FAR), refused(FAR));
   assert.deepEqual(chatPosts.splice(0), [{ from: ids.walkComm, to: FAR }]);
 });
 
