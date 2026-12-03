@@ -26,7 +26,7 @@ import { readCallHandles, readFootprints, startMacUsableWatch } from "./mac-usab
 import { CallWatch } from "./hung-calls.ts";
 import { CallStopper, interruptCell, pidAlive } from "./hung-stop.ts";
 import { HostReach } from "./host-reach.ts";
-import { relayWatch } from "./hosts.ts";
+import { relayRecent, relayWatch } from "./hosts.ts";
 import { closeWriters, keyedRequest } from "./daemon-write.ts";
 import type { PromptCapture } from "./prompt-capture.ts";
 import { readHostCapture } from "./prompt-host-capture.ts";
@@ -403,7 +403,7 @@ export async function createChatBackend(options: { socketPath?: string; dataDir?
   const startWatch = () => startMacUsableWatch({ dataDir, rows: () => catalog.daemonRows(), chats: () => chats.ids(), title: id => catalog.title(id),
     idleClock: id => threads.idleClock(id), holds: id => threads.jobsHold(id),
     queue: queueReading, log: dutyLog, calls, ...scratch ? {} : { stop }, host: catalog.selfHostName() ?? hostname().split(".")[0]!.toLowerCase(),
-    remotes: () => catalog.remoteHosts().map(({ host, rows }) => ({ name: host.name, rows, read: pids => relayWatch(host, pids), reach: () => reach.reach(host.name) })) });
+    remotes: () => catalog.remoteHosts().map(({ host, rows }) => ({ name: host.name, rows, read: pids => relayWatch(host, pids), recent: since => relayRecent(host, since), reach: () => reach.reach(host.name) })) });
   const stopWatch = ownChatsOnly && !replay ? async () => {} : options.watchFrom ? startLater(options.watchFrom, startWatch) : startWatch();
   // Every agent message the service sends waits on disk until the daemon takes it, and one that may have gone is looked for before it goes
   // again (src/agent-outbox.ts). A scratch serve keeps its own folder, so it never delivers the live service's messages.

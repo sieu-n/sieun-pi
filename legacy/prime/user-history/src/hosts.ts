@@ -163,6 +163,22 @@ export async function relayWatch(host: Host, pids: readonly number[]): Promise<R
   return { usable, footprints: null, error };
 }
 
+/** A reading a box took itself (relay.mjs `usableRing`): when, and the raw reading as GET /v1/usable sends it. */
+export interface RecentReading { at: number; usable: unknown }
+
+/** The readings `host` took itself at or after `since` (GET /v1/usable/recent); none from a relay before version 6, which answers 404. */
+export async function relayRecent(host: Host, since: number): Promise<RecentReading[]> {
+  let body: unknown;
+  try {
+    body = await relayJson(host, `/v1/usable/recent?since=${Math.floor(since)}`);
+  } catch (error) {
+    if ((error as { status?: number }).status === 404) return [];
+    throw error;
+  }
+  const samples = isRecord(body) && Array.isArray(body.samples) ? body.samples as unknown[] : [];
+  return samples.flatMap(sample => isRecord(sample) && typeof sample.at === "number" && Number.isFinite(sample.at) ? [{ at: sample.at, usable: sample.usable }] : []);
+}
+
 /** Sets `host`'s turn queue lead list through its relay (POST /v1/lead, `pi-pool lead` there): those sessions' queued runs start first; [] clears it. */
 export async function relayLead(host: Host, sessions: readonly string[]): Promise<void> {
   await relayJson(host, "/v1/lead", { method: "POST", body: sessions.map(session => session + "\n").join(""), headers: { "content-type": "text/plain" } });

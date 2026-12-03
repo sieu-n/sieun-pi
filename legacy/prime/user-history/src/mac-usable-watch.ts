@@ -243,6 +243,12 @@ export interface WaitingTree { tree: string; oldestWaitS: number; slots: number 
  * `error` names a box whose relay did not answer, or whose footprint helper failed while `usable` still holds its reading; its worker numbers are
  * then unknown, not zero.
  */
+/**
+ * A reading a box took itself (relay.mjs `usableRing`) in a minute whose relay read failed, carried by the next line that reached the box, so
+ * d7 judges that minute from the box's own reading (whole-system.ts `lateReading`).
+ */
+export interface LateReading { at: string; usable: HostUsable }
+
 export interface HostWatchLine { name: string; usable: HostUsable | null; workers: number; workerGb: number; top: WorkerLine[]; live: number; working: number;
   /** Every worker of the box (`WorkerTree`); absent on lines written before 10-20 and when its relay or footprint helper did not answer. */
   byWorker?: WorkerTree[];
@@ -260,6 +266,8 @@ export interface HostWatchLine { name: string; usable: HostUsable | null; worker
   lingering?: LingerLine[];
   /** The Mac's open Aside tabs and the agents' share of them (`AsideTabs`); absent off macOS, when Aside did not answer and on lines written before 10-29. */
   asideTabs?: AsideTabs;
+  /** The readings the box took itself in earlier minutes whose relay read failed (`LateReading`); absent when none were missed. */
+  late?: LateReading[];
   /** The box's job rigs by footprint (`JobRig`), at most 5; absent when there are none and on lines written before 11-03. */
   jobRigs?: JobRig[];
   /** The box's chat trees by footprint with each one's largest process (`TreeLine`), at most 5; absent on lines written before 10-28 10:xxZ and when
@@ -781,8 +789,23 @@ export interface WatchSource {
 /** A relay's answer (hosts.ts `relayWatch`): the box's reading, and its workers' footprints or why they are missing. */
 export interface RemoteWatch { name: string; rows: readonly unknown[];
   read: (pids: readonly number[]) => Promise<{ usable: unknown; footprints: Footprints; error?: undefined } | { usable: unknown; footprints: null; error: string }>;
+  /** The readings the box took itself at or after a time (hosts.ts `relayRecent`); absent, a missed minute stays unread. */
+  recent?: (since: number) => Promise<readonly { at: number; usable: unknown }[]>;
   /** Whether Tailscale reads the box up; a box it reads offline is written offline, and its relay is not asked. */
   reach?: () => Promise<PeerReach> }
+
+/**
+ * The box's own readings from the minute of `since` up to the minute of `now`, parsed as of when each was taken; none when the ask fails, so
+ * a late read never costs the minute's own reading.
+ */
+async function lateReadings(recent: NonNullable<RemoteWatch["recent"]>, since: number, now: number): Promise<LateReading[]> {
+  const from = Math.floor(since / MINUTE) * MINUTE, to = Math.floor(now / MINUTE) * MINUTE;
+  const samples = await recent(from).catch(() => []);
+  return samples.flatMap(({ at, usable }) => {
+    const read = at >= from && at < to ? parseUsableRaw(usable, at) : null;
+    return read ? [{ at: new Date(at).toISOString(), usable: read }] : [];
+  });
+}
 
 /** The pids of the workers that host the rows' sessions. */
 const workerPids = (rows: readonly unknown[]): number[] => [...new Set(rows.map(parseRow).flatMap(row => row?.hosted && row.worker !== undefined ? [row.worker] : []))];
@@ -792,16 +815,20 @@ const workerPids = (rows: readonly unknown[]): number[] => [...new Set(rows.map(
  * reading and no footprints keeps the reading, and its worker numbers are unknown. Its `agents` come from the Mac pressure feed's groups, the
  * reading its Hosts card draws (host-stats.ts `memoryGroups`); a Linux box's relay sends no groups, so its `gb` is null.
  */
-export async function hostWatchLine(remote: RemoteWatch, input: { now: number; chats: ReadonlySet<string>; title: (id: string) => string | null; idleClock?: IdleClock; holds?: JobsHold }): Promise<HostWatchLine> {
+export async function hostWatchLine(remote: RemoteWatch, input: { now: number; chats: ReadonlySet<string>; title: (id: string) => string | null; idleClock?: IdleClock; holds?: JobsHold;
+  /** The first minute since which the box's relay reads failed (`sample`'s `missed`); the line then carries the box's own readings since. */
+  missedSince?: number }): Promise<HostWatchLine> {
   try {
     const reach = await remote.reach?.().catch(() => null);
     if (reach && !reach.online)
       return { name: remote.name, usable: null, workers: 0, workerGb: 0, top: [], live: 0, working: 0, swapGb: null, offline: true, error: `offline, Tailscale last seen ${seenAgo(input.now, reach.lastSeen)}` };
     const answer = await remote.read(workerPids(remote.rows));
     const usable = parseUsableRaw(answer.usable, input.now);
+    const lateRead = usable && input.missedSince !== undefined && remote.recent ? await lateReadings(remote.recent, input.missedSince, input.now) : [];
+    const late = lateRead.length ? { late: lateRead } : {};
     const agents = withThreads(agentLine(usable && !isLinuxReading(usable) && usable.groups ? { groups: [{ id: "agents", label: "", bytes: (usable.groups.agents ?? 0) * GB, top: [] },
       ...usable.groups.services !== undefined ? [{ id: "services" as const, label: "", bytes: usable.groups.services * GB, top: [] }] : []] } : null, remote.rows), usable, remote.rows);
-    if (answer.footprints === null) return { name: remote.name, usable, workers: 0, workerGb: 0, top: [], live: 0, working: 0, agents, swapGb: null, error: answer.error.slice(0, 200) };
+    if (answer.footprints === null) return { name: remote.name, usable, workers: 0, workerGb: 0, top: [], live: 0, working: 0, agents, swapGb: null, error: answer.error.slice(0, 200), ...late };
     const line = watchLine({ now: input.now, rows: remote.rows, footprints: answer.footprints, queue: null, chats: input.chats, title: input.title, cpuMs: 0, usable,
       ...input.idleClock ? { idleClock: input.idleClock } : {}, ...input.holds ? { holds: input.holds } : {} });
     const asideTabs = parseAsideTabs(answer.footprints.aside_tabs);
@@ -810,7 +837,7 @@ export async function hostWatchLine(remote: RemoteWatch, input: { now: number; c
       working: line.working, agents, swapGb: line.mac.swapGb,
       ...line.testBrowsers ? { testBrowsers: line.testBrowsers } : {}, ...line.strayServers ? { strayServers: line.strayServers } : {}, ...line.idlePm2 ? { idlePm2: line.idlePm2 } : {},
       ...line.lingering ? { lingering: line.lingering } : {}, ...line.trees?.length ? { trees: line.trees } : {}, ...line.kernelRigs ? { kernelRigs: line.kernelRigs } : {}, ...asideTabs ? { asideTabs } : {},
-      ...jobRigs.length ? { jobRigs } : {} };
+      ...jobRigs.length ? { jobRigs } : {}, ...late };
   } catch (error) {
     return { name: remote.name, usable: null, workers: 0, workerGb: 0, top: [], live: 0, working: 0, swapGb: null, error: (error instanceof Error ? error.message : String(error)).slice(0, 200) };
   }
@@ -836,7 +863,7 @@ const unreadHost = (name: string): HostWatchLine => ({ name, usable: null, worke
  * judges no call, since each kernel would be missing from them. The relay reads keep their own
  * 35 s bound, because the Mac's relay answered in 34 to 37 s at load 440 on 10-18.
  */
-export async function sample(source: WatchSource, stopping?: Promise<void>): Promise<WatchLine | null> {
+export async function sample(source: WatchSource, stopping?: Promise<void>, missed: Map<string, number> = new Map()): Promise<WatchLine | null> {
   const now = source.now ?? Date.now;
   const started = process.cpuUsage();
   const rows = source.rows();
@@ -853,10 +880,17 @@ export async function sample(source: WatchSource, stopping?: Promise<void>): Pro
     read("queue", () => source.queue().catch(() => null)), chatIds,
     (source.feed ?? readUsable)(at, cut, unread), read("memory", () => (source.memory ?? memoryByGroup)().catch(() => null)),
     chatIds.then(ids => Promise.all((source.remotes?.() ?? []).map(remote => {
-      const read = hostWatchLine(remote, { now: at, chats: ids, title: source.title, ...source.idleClock ? { idleClock: source.idleClock } : {}, ...source.holds ? { holds: source.holds } : {} });
+      const since = missed.get(remote.name);
+      const read = hostWatchLine(remote, { now: at, chats: ids, title: source.title, ...source.idleClock ? { idleClock: source.idleClock } : {}, ...source.holds ? { holds: source.holds } : {},
+        ...since === undefined ? {} : { missedSince: since } });
       return stopping ? Promise.race([read, stopping.then(() => unreadHost(remote.name))]) : read;
     }))), read("services", () => (source.services ?? listOrphanServices)().catch(() => [])),
     read("uplink", () => (source.uplink ?? readUplinkDark)(at).catch(() => false))]);
+  // A box read with no reading and not offline is a missed minute, kept until a read reaches the box and carries its own readings since.
+  for (const host of hosts) {
+    if (host.usable) missed.delete(host.name);
+    else if (!host.offline && host.error !== UNREAD_AT_STOP && !missed.has(host.name)) missed.set(host.name, at);
+  }
   const handed = servicesLine(services ?? []);
   const resumed = process.cpuUsage();
   const latency = takeLatency();
@@ -933,6 +967,7 @@ export function startMacUsableWatch(source: WatchSource, firstMs = 5_000): () =>
   const last = readLastSample(source.dataDir);
   if (last?.sched && !source.feed) seedSchedstat(last.sched);
   let lastAt = last?.at ?? null;
+  const missed = new Map<string, number>();
   let running: Promise<void> | null = null;
   let landed = false;
   let markStopping!: () => void;
@@ -949,7 +984,7 @@ export function startMacUsableWatch(source: WatchSource, firstMs = 5_000): () =>
   // fence SIGKILLs this process's helpers (chat-handoff.ts fenceHandedOver): at 17:54:30.014Z on 11-19 it killed the host the 17:54:30Z
   // sample read its footprints through, and 17:54Z had no line.
   const run = (fill = false, retry = true): Promise<void> => seeded.then(() => {
-    if (!fill || !written()) return sample(source, stopping);
+    if (!fill || !written()) return sample(source, stopping, missed);
     if (source.rows().length) landed = true;
     return null;
   }).then(line => { if (line) { landed = true; lastAt = Date.parse(line.at); } })

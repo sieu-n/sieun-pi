@@ -17,7 +17,7 @@ import { firstPromptTunnel } from "./first-prompt.mjs";
 import { ownerTurnLines, piPoolLead, piPoolOwnerTurn, piPoolSet, SESSION } from "./owner-turn.mjs";
 import { SLIM_HEADER, slimSnapshots } from "./slim-snapshot.mjs";
 
-const VERSION = 5;
+const VERSION = 6;
 const UPGRADE = "prime-daemon";
 
 const expand = path => path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
@@ -192,16 +192,49 @@ function send(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
+/** How many minute readings `usableRing` keeps: four 30-minute d7 windows. */
+const RING_MINUTES = 120;
+
+/**
+ * This box's own usability readings, one per `take`, the last `keep` of them. The relay takes one at the middle of each minute on macOS
+ * (`everyMinuteMiddle`), and the chat service on another box asks GET /v1/usable/recent for the minutes its relay reads did not reach. From
+ * 05:31Z to 05:44Z on 12-03 the Mac answered over Tailscale's hkg DERP relay at 0.2 to 4.6 s ping, 4 relay reads passed the 35 s abort or
+ * failed to connect, and d7 counted those minutes unknown while the Mac's pressure feed was fresh.
+ */
+export function usableRing(read, keep = RING_MINUTES, now = Date.now) {
+  const samples = [];
+  return {
+    take: async () => {
+      const at = now();
+      const usable = await read(at).catch(() => null);
+      if (usable === null) return;
+      samples.push({ at, usable });
+      if (samples.length > keep) samples.splice(0, samples.length - keep);
+    },
+    since: from => samples.filter(sample => sample.at >= from),
+  };
+}
+
+/** Runs `run` at hh:mm:30 of each minute, the phase the chat service's watch samples at (mac-usable-watch.ts `nextSampleAt`). */
+function everyMinuteMiddle(run) {
+  const arm = () => {
+    const now = Date.now();
+    setTimeout(() => { void Promise.resolve(run()).finally(arm); }, Math.floor((now - 30_000) / 60_000) * 60_000 + 90_000 - now).unref();
+  };
+  arm();
+}
+
 /**
  * The relay: checks the bearer token, tunnels `GET /v1/daemon` upgrades to the daemon socket (byte for byte, unless the client asks for slim
  * snapshots, `slimSnapshots`, or message update deltas, `encodeLineDeltas`, with a prompt's `ownerTurn` marked first, `ownerTurnLines`, and with a
  * create's `relayFirstPrompt` sent as soon as the create answers, `firstPromptTunnel`),
  * serves reads under the roots and the box's CPU, memory and turn queue, and writes the turn queue's lead list and settings. `markOwnerTurn`,
  * `lead`, `setPool` and `readPool` stand in for this box's pi-pool in tests, and `readUsable` for this box's usable reading, whose Linux rig
- * read walks every /proc pid and took 12 to 38 s per test at load 580 on us-metal02 on 12-03.
+ * read walks every /proc pid and took 12 to 38 s per test at load 580 on us-metal02 on 12-03. `recent` gives the box's own minute readings
+ * since a time (`usableRing`), none where no ring runs.
  */
 export function createRelay(config, log = () => {}, { markOwnerTurn = piPoolOwnerTurn, lead = piPoolLead, setPool = piPoolSet, readPool = poolReading,
-  readUsable = usableRaw } = {}) {
+  readUsable = usableRaw, recent = () => [] } = {}) {
   const server = createServer(async (request, response) => {
     try {
       if (!authorized(request, config.token)) return send(response, 401, { error: "unauthorized" });
@@ -209,6 +242,10 @@ export function createRelay(config, log = () => {}, { markOwnerTurn = piPoolOwne
       if (request.method === "GET" && url.pathname === "/v1/health") return send(response, 200, { ok: true, daemon: await daemonAnswers(config.daemonSocket) ? "answering" : "down", version: VERSION });
       if (request.method === "GET" && url.pathname === "/v1/host") return send(response, 200, await hostStats(readPool));
       if (request.method === "GET" && url.pathname === "/v1/usable") return send(response, 200, await readUsable());
+      if (request.method === "GET" && url.pathname === "/v1/usable/recent") {
+        const since = Number(url.searchParams.get("since"));
+        return Number.isFinite(since) ? send(response, 200, { samples: recent(since) }) : send(response, 400, { error: "since must be a time in ms" });
+      }
       if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/v1/file") return await serveFile(request, response, url, config.roots);
       if (request.method === "POST" && url.pathname === "/v1/watch") return await serveWatch(request, response, readUsable);
       if (request.method === "POST" && url.pathname === "/v1/lead") return await serveLead(request, response, lead);
@@ -330,7 +367,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.a
   const file = expand(process.argv[2] ?? "~/.config/prime-relay/relay.json");
   const config = loadConfig(file);
   const log = line => process.stderr.write(`${new Date().toISOString()} ${line}\n`);
-  createRelay(config, log).listen(config.port, config.listen, () => log(`prime-relay ${VERSION} on ${config.listen}:${config.port} for ${config.daemonSocket}`));
+  // Only macOS keeps a ring: the Mac's reading is a file read and one pmset call, while a Linux reading walks every /proc pid.
+  const ring = process.platform === "darwin" ? usableRing(usableRaw) : null;
+  if (ring) everyMinuteMiddle(ring.take);
+  createRelay(config, log, ring ? { recent: ring.since } : {}).listen(config.port, config.listen, () => log(`prime-relay ${VERSION} on ${config.listen}:${config.port} for ${config.daemonSocket}`));
   holdAwake(config.daemonSocket, log);
   startGroupPush(log);
 }

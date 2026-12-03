@@ -93,6 +93,20 @@ export function usableAround(watch: readonly WatchLine[], box: string, from: num
 }
 
 /**
+ * The reading `box` took itself in [from, to), carried by a later line whose relay read reached it (mac-usable-watch.ts `LateReading`), or
+ * null. A box that read itself that minute was up, so its own reading judges the minute: from 05:31Z to 05:44Z on 12-03 the relay could not
+ * reach the Mac in 4 minutes over Tailscale's hkg DERP relay while its pressure feed stayed fresh, and d7 counted them unknown, 25 of 30 clean.
+ */
+export function lateReading(watch: readonly WatchLine[], box: string, from: number, to: number): HostUsable | null {
+  for (const line of watch) {
+    if (Date.parse(line.at) < to) continue;
+    const late = line.hosts?.find(host => host.name === box)?.late?.find(read => { const at = Date.parse(read.at); return at >= from && at < to; });
+    if (late) return checked(late.usable).usable;
+  }
+  return null;
+}
+
+/**
  * Whether `view`'s swap shrank since the box's view in the last watch line before `line`, read within 2 minutes (mac-usable-watch.ts
  * `unusable`'s `swapFell`): at 10:27Z on 11-25 the Mac's swap went from 12.3 to 9.2 GB in a 7,690 swapouts a second minute at pressure 1.
  */
@@ -2109,8 +2123,8 @@ export function measure(input: Inputs): PrecheckOutput {
   const dirty: string[] = [];
   const busy: string[] = [];
   const unknownLines: string[] = [];
-  const perHost = new Map<string, { usable: number; unusable: number; unknown: number; offline: number }>();
-  const hostCount = (name: string) => { const known = perHost.get(name) ?? { usable: 0, unusable: 0, unknown: 0, offline: 0 }; perHost.set(name, known); return known; };
+  const perHost = new Map<string, { usable: number; unusable: number; unknown: number; offline: number; late: number }>();
+  const hostCount = (name: string) => { const known = perHost.get(name) ?? { usable: 0, unusable: 0, unknown: 0, offline: 0, late: 0 }; perHost.set(name, known); return known; };
   let uncleanUntil: number | undefined;
   for (let minute = 0; minute < 30; minute++) {
     const from = start + minute * MINUTE, to = from + MINUTE;
@@ -2124,8 +2138,11 @@ export function measure(input: Inputs): PrecheckOutput {
     const storms: string[] = [];
     if (line?.uplinkDark) darkMin.push(from);
     if (!line) { unwatched++; unknown.push("no watch line"); }
-    else for (const view of hostViews(line)) {
+    else for (const seen of hostViews(line)) {
+      const late = seen.usable || seen.offline ? null : lateReading(input.watch, seen.name, from, to);
+      const view: HostView = late ? { ...seen, usable: late } : seen;
       const count = hostCount(view.name);
+      if (late) count.late++;
       const flap = flapped(input.watch, view, from);
       const flat = flatBattery(view.usable);
       const dropped = !flap && droppedLink(hostCalls, view, from);
@@ -2345,7 +2362,8 @@ export function measure(input: Inputs): PrecheckOutput {
   for (const view of latest ? hostViews(latest) : []) {
     if (view.offline && !peaks.has(view.name)) flagged.push({ kind: HOST_AWAY, host: view.name, excerpt: `${view.name} is offline on Tailscale and read no swap in the window, so swap_gb_max_30_${view.name.replace(/[^A-Za-z0-9]+/g, "_")} is not measured` });
   }
-  const byHost = [...perHost].map(([name, count]) => `${name} read usable in ${count.usable}, unusable in ${count.unusable}, unknown in ${count.unknown} and offline in ${count.offline}`).join("; ");
+  const byHost = [...perHost].map(([name, count]) => `${name} read usable in ${count.usable}, unusable in ${count.unusable}, unknown in ${count.unknown} and offline in ${count.offline}` +
+    (count.late ? `, ${count.late} of them read from the box's own reading after its relay read failed` : "")).join("; ");
   flagged.push({ kind: "minutes", excerpt: `${clean} of the last 30 minutes ran clean and ${unknownMin} are unknown. ${byHost || "No box was read"} ` +
     `(${harness} unusable minutes on the harness side, ${ciMin} on CI's side, ${other} on the app or owner side, ${unattributed} with no cause read, ${unwatched} with no watch line, and ${rigMin} harness minutes went mostly to job rigs); a start, wake or parked job was held over ` +
     `10 min in ${held}; a turn sat queued while pi-pool had ${FREE_SLOTS} or more slots it could give it, or pi-pool refused a tree for over 10 min while an account took its class, in ${freeSlot}; ` +
