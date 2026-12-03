@@ -23,6 +23,7 @@ const socket = join(dir, "host.sock");
 const agentsDir = join(dir, "agents");
 const TOKEN = "t".repeat(40);
 const noop = () => {};
+const lines = [];
 let worker;
 let relay;
 let base;
@@ -45,7 +46,7 @@ before(async () => {
   writeFileSync(file, JSON.stringify({ listen: "127.0.0.1", port: 0, daemonSocket: socket, roots: [dir], tokenFile: join(dir, "token"), box: "testbox", agentsDir, chatProxyPort: 0 }));
   const config = loadAgentConfig(file);
   assert.equal(config.piHostSocket, socket);
-  relay = createAgentRelay(config, noop, { markOwnerTurn: async () => {}, lead: async () => {}, setPool: async () => {}, readPool: async () => ({}) });
+  relay = createAgentRelay(config, line => lines.push(line), { markOwnerTurn: async () => {}, lead: async () => {}, setPool: async () => {}, readPool: async () => ({}) });
   await listen(relay.relay, "127.0.0.1");
   await listen(relay.proxy, "127.0.0.1");
   base = `127.0.0.1:${port(relay.relay)}`;
@@ -235,6 +236,10 @@ test("a link dropped mid-delivery, then the same requestId again: pi-host keeps 
   // The frame is on the wire when the send callback runs, and the link drops before pi-host's answer can come back.
   first.ws.send(JSON.stringify({ type: "call", id: "s-drop", op: "durable_submit", args: { thread, text: "SLOW beta", requestId: "d:p2:ag_test" } }), () => first.ws.terminate());
   await first.closed;
+  for (let tries = 0; !lines.some(line => /^agents link closed by the chat server \(code 1006\) after \d+ s$/.test(line)); tries++) {
+    assert.ok(tries < 100, `the relay wrote no line for the dropped link: ${lines.join(" | ")}`);
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
 
   const second = new FakeServer();
   await second.welcome(alphaSeq);

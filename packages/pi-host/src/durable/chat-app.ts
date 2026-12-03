@@ -25,6 +25,15 @@ export type LocalImageState =
 /** apps/chat's answer to a speak (rooms.ts `SpeakAnswer`). */
 export type SpeakAnswer = { kind: "posted"; room: string; id: string } | { kind: "held"; text: string } | { kind: "unknown" };
 
+/**
+ * How long a cross-box agent message keeps trying while it gets no answer or a box's link to apps/chat is down (`ChatApp.agentMessage`):
+ * twice the longest gap from a drop to the next link while the Mac was awake on 12-03, 91 s.
+ */
+export const AGENT_MESSAGE_WAIT_MS = 180_000;
+
+/** A cross-box agent message whose tries all ended with no answer or a down link, and at least one of them may have arrived. */
+export class AgentMessageUnconfirmed extends Error {}
+
 export class ChatApp {
   constructor(readonly base: string = process.env[CHAT_URL_ENV] || DEFAULT_CHAT_URL, private readonly timeoutMs = 15_000) {}
 
@@ -113,14 +122,35 @@ export class ChatApp {
   /**
    * A root's agent message to a thread on another box (`POST /api/threads/:id/agent-message`), which apps/chat submits on that box through
    * its relay: the target thread, its box and the submission, or `{ missing }` with apps/chat's 404 text when no thread has that id or name.
+   *
+   * A try that gets no answer, or finds a box's link to apps/chat down, goes again with the same requestId until an answer comes or
+   * `waitMs` passes. pi-host answers a repeated requestId with the first submission, so a try that did arrive is not doubled. On 12-03 a
+   * send from the Mac reached its target at 05:33:57Z while its sender got "did not answer", and one at 05:42Z got "the link to the chat
+   * server closed" and was lost: the Mac's link dropped 19 times in 1.8 awake hours that day, and was back within 91 s each time.
    */
-  async agentMessage(thread: string, input: { to: string; text: string; requestId: string; whenBusy: "steer" | "followUp" }, signal?: AbortSignal):
+  async agentMessage(thread: string, input: { to: string; text: string; requestId: string; whenBusy: "steer" | "followUp" }, signal?: AbortSignal, waitMs = AGENT_MESSAGE_WAIT_MS):
     Promise<{ thread: string; name: string; box: string; submission: number } | { missing: string }> {
-    try {
-      return await this.call<{ thread: string; name: string; box: string; submission: number }>("POST", this.thread(thread, "agent-message"), input, signal);
-    } catch (error) {
-      if ((error as { status?: unknown }).status === 404) return { missing: (error as Error).message };
-      throw error;
+    const began = Date.now();
+    let tries = 0, unknown = 0, pause = 1_000;
+    for (;;) {
+      tries += 1;
+      try {
+        return await this.call<{ thread: string; name: string; box: string; submission: number }>("POST", this.thread(thread, "agent-message"), input, signal);
+      } catch (error) {
+        const status = (error as { status?: unknown }).status;
+        if (status === 404) return { missing: (error as Error).message };
+        if (signal?.aborted || (status !== undefined && status !== 502 && status !== 503)) throw error;
+        // No answer, or the relay's 502 for a link that closed under the call: the message may have arrived. A 503 says this try was not sent.
+        if (status !== 503) unknown += 1;
+        if (Date.now() - began + pause > waitMs) {
+          if (!unknown) throw error;
+          throw new AgentMessageUnconfirmed(`The message to ${JSON.stringify(input.to)} is not confirmed: ${tries} tries over ${Math.round((Date.now() - began) / 1000)} s got no answer ` +
+            `from apps/chat at ${this.base} or found a box's link to it down (last: ${error instanceof Error ? error.message : String(error)}). It may have arrived; ` +
+            `the tries carried one id, ${input.requestId}, so it arrived at most once.`);
+        }
+        await new Promise(resolve => setTimeout(resolve, pause));
+        pause = Math.min(pause * 2, 10_000);
+      }
     }
   }
 

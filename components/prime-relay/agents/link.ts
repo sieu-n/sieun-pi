@@ -38,6 +38,7 @@ export class AgentLink {
   private readonly ws: WebSocket;
   private readonly options: LinkOptions;
   private readonly onEnd: () => void;
+  private readonly openedAt = Date.now();
 
   constructor(ws: WebSocket, options: LinkOptions, onEnd: () => void) {
     this.ws = ws;
@@ -45,7 +46,14 @@ export class AgentLink {
     this.onEnd = onEnd;
     this.info = boxInfo(options.box, options.home, options.agentsDir);
     ws.on("message", (data, isBinary) => { if (!isBinary) void this.onFrame(String(data)); });
-    ws.on("close", () => this.end());
+    // Until 12-03 a link the chat server dropped left no line here, so the Mac's log could not date any of that day's 19 drops.
+    ws.on("close", (code, reason) => {
+      if (this.state !== "closed") {
+        options.log(`agents link closed by the chat server (code ${code}${reason.length ? `, ${String(reason)}` : ""}) after ${Math.round((Date.now() - this.openedAt) / 1000)} s` +
+          `${this.upCalls.size ? `, with ${this.upCalls.size} calls up unanswered` : ""}`);
+      }
+      this.end();
+    });
     ws.on("error", error => options.log(`agents link: ${error.message}`));
     void this.open();
   }

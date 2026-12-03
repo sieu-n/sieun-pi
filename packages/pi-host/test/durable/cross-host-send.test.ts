@@ -5,6 +5,10 @@
  * 2. A thread on a box that is away gives apps/chat's 503 text as the send's error.
  * 3. A name no box runs gives "No sibling matches" with apps/chat's 404 text.
  * 4. A local thread's name never reaches apps/chat.
+ * 5. A try with no answer, the relay's 502 for a link that closed under it, or its 503 with no live link goes again with the same requestId
+ *    until apps/chat answers; tries that never get an answer end in an error that says the message may have arrived, never "No sibling
+ *    matches". On 12-03 a send from the Mac arrived while its sender got "did not answer", and another got "the link to the chat server
+ *    closed" and was lost, while the Mac's link to apps/chat dropped and came back (~/work/mac-link-drops).
  * On 11-25 a send from metal to 5180 designer's work thread on the Mac failed with "No sibling matches", because only this box's roots listed.
  */
 import { strict as assert } from "node:assert";
@@ -32,6 +36,10 @@ process.env.PI_TELEMETRY = "0";
 
 const MAC_WORK = "4f9dad47-ee36-446b-a689-7611335e0354";
 const AWAY = "4f9dad47-0000-4000-8000-000000000002";
+/** Targets whose first try fails as the 12-03 sends did, then answer: no answer at all, the relay's 502 and its 503. */
+const FLAKY = { "no answer": "4f9dad47-0000-4000-8000-000000000003", "link closed": "4f9dad47-0000-4000-8000-000000000004", "no live link": "4f9dad47-0000-4000-8000-000000000005" };
+/** A target whose tries never get an answer. */
+const LOST = "4f9dad47-0000-4000-8000-000000000006";
 
 const posts: { thread: string; body: Record<string, unknown> }[] = [];
 let chat: Server;
@@ -48,13 +56,19 @@ before(async () => {
     req.on("end", () => {
       const body = JSON.parse(raw) as Record<string, unknown>;
       posts.push({ thread: decodeURIComponent(route[1]!), body });
+      const flaky = Object.entries(FLAKY).find(([, id]) => id === body.to);
+      if (body.to === LOST || (flaky && posts.filter(p => p.body.to === body.to).length === 1)) {
+        if (body.to === LOST || flaky![0] === "no answer") return void req.socket.destroy();
+        return flaky![0] === "link closed" ? reply(502, { error: "the link to the chat server closed" }) : reply(503, { error: "the relay has no live link to the chat server" });
+      }
+      if (flaky) return reply(200, { thread: flaky[1], name: flaky[0], box: "mac", submission: 9 });
       if (body.to === MAC_WORK || body.to === "5180 designer") return reply(200, { thread: MAC_WORK, name: "5180 designer", box: "mac", submission: 7 });
       if (body.to === AWAY) return reply(503, { error: `vent (${AWAY}) on mac is away now, so the message was not sent; send it again once mac is back.` });
       reply(404, { error: `No thread on any box has the id or name ${JSON.stringify(body.to)}.` });
     });
   });
   await new Promise<void>(resolve => chat.listen(0, "127.0.0.1", resolve));
-  rlm = await DurableRlm.load({ ...rlmOptions(dir), chatUrl: `http://127.0.0.1:${(chat.address() as { port: number }).port}` });
+  rlm = await DurableRlm.load({ ...rlmOptions(dir), chatUrl: `http://127.0.0.1:${(chat.address() as { port: number }).port}`, agentMessageWaitMs: 2_500 });
 });
 
 after(async () => {
@@ -72,7 +86,7 @@ async def attempt(name):
     except Exception as e:
         return {"error": str(e)}
 out = {}
-for name in ["${MAC_WORK}", "5180 designer", "${AWAY}", "nobody", "local"]:
+for name in ["${MAC_WORK}", "5180 designer", "${AWAY}", "nobody", "local", ${Object.values(FLAKY).map(id => `"${id}"`).join(", ")}, "${LOST}"]:
     out[name] = await attempt(name)
 print(json.dumps(out))
 `;
@@ -110,7 +124,17 @@ test("a sibling send to a thread on another box goes through apps/chat to that b
   assert.equal(out.local!.crossHost, null);
 
   const header = `[agent-message from sibling:agent factory (${sender.id}, a pi-host thread); answer with agent_message.send(text, receiver_role="sibling", receiver_name="${sender.id}")]`;
-  assert.deepEqual(posts.map(p => [p.thread, p.body.to, p.body.text, p.body.whenBusy]), [
+  for (const [why, id] of Object.entries(FLAKY)) {
+    assert.deepEqual(out[id], { ok: id, name: why, host: "mac", crossHost: true }, why);
+    const tries = posts.filter(p => p.body.to === id);
+    assert.equal(tries.length, 2, why);
+    assert.equal(tries[0]!.body.requestId, tries[1]!.body.requestId, why);
+  }
+  assert.match(out[LOST]!.error!, /^The message to "4f9dad47-0000-4000-8000-000000000006" is not confirmed: 2 tries over \d+ s got no answer .* It may have arrived/);
+  assert.equal(new Set(posts.filter(p => p.body.to === LOST).map(p => p.body.requestId)).size, 1);
+  assert.equal(posts.filter(p => p.body.to === AWAY).length, 2);
+
+  assert.deepEqual(posts.filter(p => p.body.to !== AWAY || p === posts.find(q => q.body.to === AWAY)).slice(0, 4).map(p => [p.thread, p.body.to, p.body.text, p.body.whenBusy]), [
     [sender.id, MAC_WORK, `${header}\n\nhello from metal`, "steer"],
     [sender.id, "5180 designer", `${header}\n\nhello from metal`, "steer"],
     [sender.id, AWAY, `${header}\n\nhello from metal`, "steer"],

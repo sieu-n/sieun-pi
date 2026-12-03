@@ -51,7 +51,7 @@ import { withKernelGuard } from "../../../sieun-rules/src/kernel-guard.ts";
 import { enabled } from "../../../sieun-rules/src/log.ts";
 import { agentName, type AgentRef, conversationHarnessDir, dropAgentRole, harnessSessionOf, testGlobalHarnessDir, threadAgent } from "./agent-profile.ts";
 import { getGlobalHarnessStateDir } from "./vendor/prime-harness.ts";
-import { CHAT_URL_ENV, ChatApp, DEFAULT_CHAT_URL } from "./chat-app.ts";
+import { AgentMessageUnconfirmed, CHAT_URL_ENV, ChatApp, DEFAULT_CHAT_URL } from "./chat-app.ts";
 import { agentIdOf, artifactDirOf, childEnded, childWakes, childWork, closingThreads, DeliverTask, jobChain, RlmChildDoc, sessionOf, textOfMessage, type RlmChild } from "./children.ts";
 import { childTitle } from "./job-title.ts";
 import { durableTool, loadPiExtension, type PiTool, type PiToolResult } from "./pi-extensions.ts";
@@ -285,6 +285,8 @@ export interface DurableRlmOptions {
   venvRoot?: string;
   /** apps/chat's URL, which the board skill reads and writes this thread's board through; default `PI_HOST_CHAT_URL`, else :5184. */
   chatUrl?: string;
+  /** How long a cross-box agent message keeps trying with no answer or a down link (chat-app.ts `AGENT_MESSAGE_WAIT_MS`); a test shortens it. */
+  agentMessageWaitMs?: number;
   /** What a job's end stops and deletes through (`endJob`); default Prime's `leftoverSource`. */
   leftovers?: LeftoverSource;
   /** The scheduler whose heartbeats a removed job loses (`forget`); default pi-host's own (`hostApi().scheduler`). */
@@ -1303,10 +1305,11 @@ export class DurableRlm {
     try {
       sent = await chat.agentMessage(slot.thread.id, {
         to: wanted, text: `${piThreadHeader(self.name, self.id)}\n\n${text}`, requestId: `agentmsg:${id}`, whenBusy: mode === "follow_up" ? "followUp" : "steer",
-      });
+      }, undefined, this.options.agentMessageWaitMs);
     } catch (error) {
-      // An answer from apps/chat, such as a 503 for a box that is away or a 400 for an ambiguous name, is the send's error.
-      if ((error as { status?: unknown }).status !== undefined) throw error;
+      // An answer from apps/chat, such as a 503 for a box that is away or a 400 for an ambiguous name, is the send's error, and so are tries
+      // that may have arrived (`AgentMessageUnconfirmed`), which "No sibling matches" would misreport.
+      if ((error as { status?: unknown }).status !== undefined || error instanceof AgentMessageUnconfirmed) throw error;
       return { missing: `apps/chat at ${chat.base} did not answer for the other boxes' threads: ${error instanceof Error ? error.message : String(error)}` };
     }
     if ("missing" in sent) return sent;
