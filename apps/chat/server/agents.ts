@@ -613,7 +613,11 @@ export class Agents {
         changed.push(record.id);
       }
     }
-    for (const record of this.archivedTests) this.dropTestFolder(record);
+    for (const record of this.archivedTests) {
+      // A test agent brought back keeps its folder, and this box's copy of it.
+      if (record.archived) this.dropTestFolder(record);
+      else this.archivedTests.delete(record);
+    }
     if (changed.length) {
       this.store.saveAgents(changed);
       this.store.saveRooms();

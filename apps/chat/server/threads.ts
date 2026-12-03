@@ -8,7 +8,7 @@ import type {
 } from "../web/src/lib/api/types.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
-import { statusOf, type AgentEvent, type CreateOptions, type DurableEvent, type DurableThread, type EntriesQuery, type EntryRecord, type Host, type ThreadStatus, type TreeNode } from "./host/types.ts";
+import { isHostAway, statusOf, type AgentEvent, type CreateOptions, type DurableEvent, type DurableThread, type EntriesQuery, type EntryRecord, type Host, type ThreadStatus, type TreeNode } from "./host/types.ts";
 import type { Changed, Store } from "./store.ts";
 import type { AgentRecord } from "./agent-store.ts";
 import { agentSummary, hostFields, isAgentId, isRoomId, rootRetrying, type AgentRows, type Agents } from "./agents.ts";
@@ -105,6 +105,23 @@ export interface LiveList { rev: number; items: Item[] }
 export interface ThreadChange { name?: string; model?: string; thinkingLevel?: string; archived?: boolean }
 
 /**
+ * The thread changes a box that was away could not take, kept across restarts and sent once its link is back (`Threads.sendAway`). On
+ * 12-03 the archive of the Mac test agent ag_p525-mac-walk3 met "mac is offline", the next list read showed its threads unarchived again,
+ * and its folders stayed on both boxes while the folder copy wrote its brief here each minute (p551).
+ */
+const AWAY_CHANGES_CACHE = "away-changes";
+type AwayChangesCache = { changes: [string, ThreadChange][] };
+
+/** The row with the change on it, as the list shows it before the host answers. */
+function changedRow(row: DurableThread, set: ThreadChange): DurableThread {
+  const [provider, ...model] = set.model?.split("/") ?? [];
+  return {
+    ...row, ...(set.name !== undefined ? { name: set.name } : {}), ...(set.archived !== undefined ? { archived: set.archived } : {}),
+    ...(set.thinkingLevel !== undefined ? { thinkingLevel: set.thinkingLevel } : {}), ...(provider ? { provider, modelId: model.join("/") } : {}),
+  };
+}
+
+/**
  * The agent, job and conversation rows of one list read that differ from the rows the read before sent only in their time, each as it is
  * now. A page takes them as their ids under the new time (web/src/lib/api/shared/row-times.ts).
  */
@@ -176,6 +193,8 @@ export class Threads {
   private readonly heardRuns = new Map<ConversationId, { status: TreeNode["status"]; read: number }>();
   /** Each thread's last change sent to its host, which its next change waits for. */
   private readonly changing = new Map<string, Promise<void>>();
+  /** The changes whose box was away, by thread, which each list read puts on the row until the box takes them (`AWAY_CHANGES_CACHE`). */
+  private readonly awayChanges: Map<string, ThreadChange>;
   private trees = new Map<string, { updatedAt: number; nodes: TreeNode[] }>();
   private agentCache = new Map<AgentId, string>();
   /** Agent and thread ids by name, for `principal`; refresh drops it. */
@@ -275,6 +294,8 @@ export class Threads {
     this.trees = new Map(cache.trees);
     this.cached = JSON.stringify(cache);
     for (const [id, time] of store.cache<JobTimesCache>(JOB_TIMES_CACHE, { times: [] }).times) this.jobTimes.set(id, time);
+    const away = store.cache<Partial<AwayChangesCache>>(AWAY_CHANGES_CACHE, {}).changes;
+    this.awayChanges = new Map(Array.isArray(away) ? away.filter(([thread, set]) => typeof thread === "string" && typeof set === "object" && set !== null) : []);
     this.tails = new TailCache({ entries: (thread, query) => this.entries(thread, query) }, 64, TURN_READ_CAP + 200 + WIDEN, join(store.dir, "cache", "tails"));
     this.scans = new Map(firstSendScans(store.cache<FirstSendsCache | Record<string, FirstSendScan>>(FIRST_SENDS_CACHE, {})));
     for (const [id, scan] of this.scans) if (scan.first !== undefined) this.firstSends.set(id, scan.first);
@@ -415,24 +436,52 @@ export class Threads {
   change(thread: string, set: ThreadChange): boolean {
     const row = this.list.get(thread);
     if (!row) return false;
-    const [provider, ...model] = set.model?.split("/") ?? [];
-    this.put({
-      ...row, ...(set.name !== undefined ? { name: set.name } : {}), ...(set.archived !== undefined ? { archived: set.archived } : {}),
-      ...(set.thinkingLevel !== undefined ? { thinkingLevel: set.thinkingLevel } : {}), ...(provider ? { provider, modelId: model.join("/") } : {}),
-      updatedAt: Math.max(Date.now(), row.updatedAt + 1),
-    });
+    this.put({ ...changedRow(row, set), updatedAt: Math.max(Date.now(), row.updatedAt + 1) });
+    // A change that still waits for an away box goes along, so the box ends with both.
+    this.send(thread, { ...this.awayChanges.get(thread), ...set });
+    return true;
+  }
+
+  /**
+   * Sends a change to the thread's host behind its earlier ones. A box that is away keeps the change in `awayChanges`, which each list read puts
+   * on the row and sends again once the box is up (`sendAway`); any other refusal reads the thread as it stands again.
+   */
+  private send(thread: string, set: ThreadChange): void {
     const sent: Promise<void> = (this.changing.get(thread) ?? Promise.resolve()).then(() => this.host.set(thread, set)).then(
-      // The answer to an earlier change would show the thread without the later ones until they land.
-      answered => { if (this.changing.get(thread) === sent) this.put(answered); },
+      answered => {
+        const kept = this.awayChanges.get(thread);
+        if (kept && Object.entries(kept).every(([field, value]) => set[field as keyof ThreadChange] === value)) this.keepAway(thread, undefined);
+        // The answer to an earlier change would show the thread without the later ones until they land.
+        if (this.changing.get(thread) === sent) this.put(answered);
+      },
       error => {
+        if (isHostAway(error)) {
+          if (!this.awayChanges.has(thread)) this.log(`change of ${thread} (${JSON.stringify(set)}) waits, ${error.box} is offline; it goes when ${error.box} is back`);
+          this.keepAway(thread, { ...this.awayChanges.get(thread), ...set });
+          return;
+        }
         this.log(`change of ${thread} (${JSON.stringify(set)}) failed, so the list reads it again: ${String(error)}`);
+        this.keepAway(thread, undefined);
         this.fresh.delete(thread);
         void this.poll();
       },
     );
     this.changing.set(thread, sent);
     void sent.finally(() => { if (this.changing.get(thread) === sent) this.changing.delete(thread); });
-    return true;
+  }
+
+  /** Sends each change that waited for its box, once the box reads up at a list read. */
+  private sendAway(): void {
+    for (const [thread, set] of this.awayChanges) {
+      if (this.changing.has(thread) || this.hostLinks.get(this.list.get(thread)?.box ?? this.box)?.state === "away") continue;
+      this.send(thread, set);
+    }
+  }
+
+  private keepAway(thread: string, set: ThreadChange | undefined): void {
+    if (set) this.awayChanges.set(thread, set);
+    else if (!this.awayChanges.delete(thread)) return;
+    this.store.saveCache(AWAY_CHANGES_CACHE, { changes: [...this.awayChanges] } satisfies AwayChangesCache);
   }
 
   /** Reads the thread list, and the tree of every thread whose file changed, and sends what changed. */
@@ -477,7 +526,8 @@ export class Threads {
     for (const [id, heard] of this.heardRuns) if (heard.read < reading) this.heardRuns.delete(id);
     const threads = listed.map(t => {
       const kept = this.fresh.get(t.id);
-      let row = t;
+      const waiting = this.awayChanges.get(t.id);
+      let row = waiting ? changedRow(t, waiting) : t;
       if (kept && (this.changing.has(t.id) || kept.updatedAt > t.updatedAt)) row = kept;
       else if (kept) this.fresh.delete(t.id);
       const heard = this.heard.get(t.id);
@@ -503,6 +553,7 @@ export class Threads {
     this.forget(changed, renamed);
     this.agentRecords?.dropUntitled(next);
     this.agentRecords?.follow(next);
+    this.sendAway();
     await this.agentRecords?.fileSpawned(next);
     this.saveListCache();
     // Each part below builds or compares every thread's summaries, and run back to back they held the event loop 130 to 200 ms on 11-23 with
