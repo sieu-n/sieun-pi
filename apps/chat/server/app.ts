@@ -2346,7 +2346,7 @@ export class App {
       };
       // The parts the page holds as the server would send them stay out (shared/hello-parts.ts).
       const parts = { sidebar: head.sidebar, agents: head.agents, times: lists.times };
-      const same = HELLO_PARTS.filter(part => held.has(PART_PARAM[part]) && held.get(PART_PARAM[part]) === partDigest(parts[part]));
+      const same = HELLO_PARTS.filter(part => held.has(PART_PARAM[part]) && held.get(PART_PARAM[part]) === partDigest(part, parts[part]));
       const messages = helloMessages(head, lists, this.helloPartChars, same);
       for (const message of messages) if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);
       this.log(helloNote(messages, lists, first, helloPage(held, req)));

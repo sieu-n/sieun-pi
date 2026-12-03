@@ -13,5 +13,13 @@ export type HelloPart = (typeof HELLO_PARTS)[number];
 /** The address parameter each part's digest goes in. */
 export const PART_PARAM: Record<HelloPart, string> = { sidebar: "sd", agents: "ad", times: "td" };
 
-/** A part's digest, of its JSON as the server sends it. A page whose copy differs in any byte, key order too, gets the part. */
-export const partDigest = (value: unknown): string => digestOfJson([JSON.stringify(value)]);
+/**
+ * A part's digest, of its JSON as the server sends it. A page whose sidebar or agents differ in any byte, key order too, gets the part.
+ * The thread times go in id order: the server builds them from its job list and the page from its own, newest first, so the same times
+ * came in another order, and on 12-03 his page got the times back on 5 returns with no changed row (32 KB each, journal 05:16 to 06:00Z).
+ */
+export function partDigest(part: HelloPart, value: unknown): string {
+  if (part !== "times") return digestOfJson([JSON.stringify(value)]);
+  const times = value as Record<string, number>;
+  return digestOfJson([JSON.stringify(Object.keys(times).sort().map(id => [id, times[id]]))]);
+}

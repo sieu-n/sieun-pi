@@ -343,7 +343,7 @@ test("on the fixture server a return that names the sidebar, agents and times it
     const held = pageHolds({ jobs: untimed("jobs", hello.jobs, hello.times) as never, conversations: untimed("conversations", hello.conversations, hello.times) as never });
     const lists = `jobs=${digests(held.jobs)}&conversations=${digests(held.conversations)}&n=${markParam(hello.events.boot, hello.n!)}`;
     const named = (sidebar: unknown, agents: unknown, times: unknown) =>
-      `${PART_PARAM.sidebar}=${partDigest(sidebar)}&${PART_PARAM.agents}=${partDigest(agents)}&${PART_PARAM.times}=${partDigest(times)}`;
+      `${PART_PARAM.sidebar}=${partDigest("sidebar", sidebar)}&${PART_PARAM.agents}=${partDigest("agents", agents)}&${PART_PARAM.times}=${partDigest("times", times)}`;
     const raw = async (url: string): Promise<{ text: string; hello: Hello }> => {
       const live = await s.live(url);
       const next = await helloOn(live);
@@ -351,7 +351,10 @@ test("on the fixture server a return that names the sidebar, agents and times it
       return { text: JSON.stringify(next), hello: next };
     };
 
-    const same = await raw(`?${query}&${lists}&${named(hello.sidebar, hello.agents, held.times)}`);
+    // The page builds its times from its own job list, newest first, so they come in another order than the server's.
+    const reordered = Object.fromEntries(Object.entries(held.times).reverse());
+    assert.notEqual(JSON.stringify(reordered), JSON.stringify(hello.times));
+    const same = await raw(`?${query}&${lists}&${named(hello.sidebar, hello.agents, reordered)}`);
     assert.deepEqual(same.hello.same, ["sidebar", "agents", "times"]);
     for (const part of HELLO_PARTS) assert.equal(part in same.hello, false, `${part} stays out`);
     const whole = await raw(`?${query}&${lists}`);

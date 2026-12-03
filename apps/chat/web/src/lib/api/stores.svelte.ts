@@ -703,7 +703,7 @@ class Global {
       // The sidebar, the agents and the thread times as the page holds them, which the hello leaves out when the server's are the same.
       const times = this.offered?.times;
       const parts = (this.offeredParts = this.ready && times && this.sidebar ? { sidebar: this.sidebar, agents: this.agents, times } : undefined);
-      const digests = parts ? Object.fromEntries(HELLO_PARTS.map(part => [PART_PARAM[part], partDigest(parts[part])])) : {};
+      const digests = parts ? Object.fromEntries(HELLO_PARTS.map(part => [PART_PARAM[part], partDigest(part, parts[part])])) : {};
       return { ...(lists ? { jobs: lists.jobs.held(), conversations: lists.conversations.held(), ...mark, ...digests } : { first: "1", open: openedThreads() }), boards: boardsParam(heldBoards()) };
     });
     live.filling(hello => {
