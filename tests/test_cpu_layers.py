@@ -162,19 +162,28 @@ class CpuProtectRefusals(unittest.TestCase):
         self.assertEqual(calls, ["ResetFailedUnit", "StartTransientUnit"])
         self.assertEqual(cpu.HEALTH.status()["refused_10min"], 0)
 
-    def test_a_refused_start_is_counted_in_the_status_file_and_its_moves_are_skipped(self):
-        cpu.subprocess.run = lambda argv, **_: subprocess.CompletedProcess(argv, 1, "", self.ALREADY)
+    def test_after_a_start_the_other_processes_move_on_the_next_pass(self):
+        """systemd answers before it makes the cgroup: at 01:37:43Z on 12-03 six moves right after a start failed with ENOENT."""
+        self.systemd(failed=False)
+        self.assertEqual(self.pass_moves(), [])
+        self.assertEqual(cpu.HEALTH.status()["refused_10min"], 0)
+
+    def pass_moves(self) -> list[int]:
         moved = []
         saved = cpu.main_pids, cpu.procs, cpu.move
         cpu.main_pids = lambda: {cpu.DAEMON: 10}
         rlm = ["/home/sieun/.prime/agent/kernel-venv/bin/python", "-m", "rlm.repl"]
-        cpu.procs = lambda path, only_comm=None: {20: (11, rlm)} if path == "unit" else {}
+        cpu.procs = lambda path, only_comm=None: {20: (11, rlm), 21: (11, rlm)} if path == "unit" else {}
         cpu.move = lambda pid, cgroup, source: moved.append(pid) or True
         try:
             cpu.run_once({cpu.DAEMON: "unit", cpu.TOOLS: f"{self.tmp.name}/missing-scope"}, ({}, frozenset({("", 0)})), 2, PUBLIC)
         finally:
             cpu.main_pids, cpu.procs, cpu.move = saved
-        self.assertEqual(moved, [])
+        return moved
+
+    def test_a_refused_start_is_counted_in_the_status_file_and_its_moves_are_skipped(self):
+        cpu.subprocess.run = lambda argv, **_: subprocess.CompletedProcess(argv, 1, "", self.ALREADY)
+        self.assertEqual(self.pass_moves(), [])
         cpu.HEALTH.write()
         status = json.loads(Path(f"{self.tmp.name}/status.json").read_text())
         self.assertEqual((status["refused_10min"], status["start_refused"], status["move_refused"]), (1, 1, 0))

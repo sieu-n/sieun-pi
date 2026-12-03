@@ -299,7 +299,10 @@ def run_once(paths: dict[str, str], known: tuple[dict[str, int | None], frozense
         pids = [pid for pid in pids if not (read(f"/proc/{pid}/comm") or "").startswith("(")]
         if not pids:
             continue
-        if to.endswith(".scope") and not os.path.isdir(paths[to]) and not start_scope(to, pids[0], user=to == TOOLS):
+        if to.endswith(".scope") and not os.path.isdir(paths[to]):
+            # systemd answers a start before it makes the scope's cgroup: at 01:37:43Z on 12-03 six moves right after one failed with ENOENT.
+            # The first pid joins with the start, and the others move on the next pass.
+            start_scope(to, pids[0], user=to == TOOLS)
             continue
         for pid in pids:
             source = next(paths[name] for name, found in groups.items() if pid in found)
