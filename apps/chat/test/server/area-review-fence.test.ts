@@ -13,7 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { AREA_REVIEW_FILES } from "../../server/boards.ts";
 import { areaReviewDuty } from "../../server/common-duties.ts";
-import { absentAt, fenceCommand, fenceOf, secretsReady } from "../../../../packages/pi-host/src/durable/fence.ts";
+import { absentAt, fenceCommand, fenceKeep, fenceOf, secretsReady } from "../../../../packages/pi-host/src/durable/fence.ts";
 
 const linux = process.platform === "linux" && existsSync("/usr/bin/bwrap");
 const dir = mkdtempSync(join(tmpdir(), "area-review-fence-"));
@@ -27,12 +27,11 @@ function imports(file: string, seen = new Set<string>()): Set<string> {
   return seen;
 }
 
-const helperFile = (): string => areaReviewDuty("ag_x").helper.split(" ")[1]!;
+// The app folder this test sits in, so a release's checks read the helper and the list of the code they test; the live release folder lacks a
+// module the release adds (3713d1e0d's checks failed on pool-429s.ts).
+const app = resolve(import.meta.dirname, "../..");
 
 test("the kept list holds every module the Area review helper loads", () => {
-  // The app folder this test sits in, so a release's checks read the helper and the list of the code they test; the live folder lacks a
-  // module the release adds (3713d1e0d's checks failed on pool-429s.ts).
-  const app = resolve(import.meta.dirname, "../..");
   const kept = new Set(AREA_REVIEW_FILES.map(file => realpathSync(join(app, file))));
   for (const file of imports(realpathSync(join(app, "scripts/duties/area-review.ts")))) assert.ok(kept.has(file), `${file} is missing from AREA_REVIEW_FILES`);
 });
@@ -43,7 +42,9 @@ test("a test agent away from sieun-pi loads its Area review helper in its fence"
   const fence = fenceOf({ agent: "ag_away", dir: mkdtempSync(join(dir, "agent-")) }, { cwd: home, sessionDir: mkdtempSync(join(dir, "duties-")) });
   // The fence is the away one: the checkout and the chat app's release folders read as absent.
   for (const path of [join(homedir(), "src", "sieun-pi"), join(homedir(), ".local", "share", "sieun-pi-apps-chat")].filter(existsSync)) assert.ok(absentAt(fence, path), path);
-  const helper = helperFile();
+  // boards.ts keeps these files under the live release folder; the helper here runs from this app folder, so its files are kept here too.
+  fenceKeep(AREA_REVIEW_FILES.map(file => join(app, file)));
+  const helper = areaReviewDuty("ag_x", app).helper.split(" ")[1]!;
   assert.equal(absentAt(fence, helper), false);
   const argv = fenceCommand(fence);
   const env = { ...process.env };
