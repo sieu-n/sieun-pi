@@ -398,6 +398,13 @@ export class SearchEngine {
   private sweepTimer?: ReturnType<typeof setInterval>;
   private lastSend = 0;
   private meili!: Meili;
+  /**
+   * Settles once a search can ask Meilisearch, which is before `start` has sent the posts that changed while no server ran. On 12-01 and
+   * 12-02 five searches in the first 16 s of a server waited past `MEILI_WAIT_MS` on `ready`, which then read the 12,753 post sums Meilisearch
+   * holds (1.6 s cold on 12-03), and answered from memory with no thread entry. A search in that window may find the copy of a post written
+   * or edited during the hand-over that Meilisearch already held, for the second or so until `ready`.
+   */
+  private open?: Promise<void>;
   /** While an empty index fills, every document is in `pending` and search reads only memory until the fill's tasks are done. */
   private filling = false;
   private fillTasks?: number[];
@@ -494,6 +501,9 @@ export class SearchEngine {
       if (cursor !== undefined) this.readCursors.set(source.box, cursor);
     }
     if (fresh) this.filling = true;
+    let opened = (): void => undefined;
+    const open = new Promise<void>(resolve => (opened = resolve));
+    const began = performance.now();
     this.ready = (async () => {
       const posts = this.deps.allPosts();
       const first = fresh ? await this.readAll(this.own) : undefined;
@@ -504,8 +514,12 @@ export class SearchEngine {
       if (held) this.staleTask = held.uid;
       if (!first) {
         if (stats.numberOfDocuments > 0) {
+          opened();
+          const openMs = Math.round(performance.now() - began);
           const changed = await this.changedPosts(posts);
           await this.putDocs(changed.docs, { hold: true, held: changed.held });
+          this.deps.log(`search: open for searches in ${openMs} ms; the ${posts.length} posts checked and ${changed.docs.length} changed ones sent ` +
+            `${Math.round(performance.now() - began)} ms after the start`);
           void this.markSystemInputs().catch(error => this.deps.log(`search: ${String(error)}`));
         } else {
           // Meilisearch lost its documents: fill it again, and read every other box again from its first row.
@@ -534,7 +548,10 @@ export class SearchEngine {
       void this.flagHidden();
       void this.scrubPrivate();
     })();
+    this.open = Promise.race([open, this.ready]);
+    this.open.catch(() => undefined);
     this.ready.catch(error => {
+      this.open = undefined;
       this.ready = undefined;
       this.deps.log(`search: Meilisearch did not open (${String(error)})`);
     });
@@ -1157,7 +1174,7 @@ export class SearchEngine {
         }
       }
       if (!this.filling) {
-        await this.ready;
+        await (this.open ?? this.ready);
         // The pending list as it stands is enough for this answer: a document Meilisearch already holds is read from memory once more.
         void this.settle().catch(error => this.deps.log(`search: ${String(error)}`));
       }
