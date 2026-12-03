@@ -153,16 +153,26 @@ else:
     def allpids():
         return [int(name) for name in os.listdir(PROC) if name.isdigit()]
 
+    UID = os.getuid()
+
     def procargs(pid):
-        """(argv, env) of a process from /proc/<pid>/cmdline and environ, or None when it is gone or not readable."""
+        """(argv, env) of a process from /proc/<pid>/cmdline and environ, or None when it is gone or not readable. Another user's process is
+        skipped before any read, since its environ is unreadable: each cmdline or environ read waits on that process's memory map lock, and
+        a box at load 400 to 520 holds about 1,900 such processes beside our own 850 (us-metal02, 12-03)."""
         try:
+            if UID and os.stat(f"{PROC}/{pid}").st_uid != UID:
+                return None
             with open(f"{PROC}/{pid}/cmdline", "rb") as file:
                 argv = file.read()
             with open(f"{PROC}/{pid}/environ", "rb") as file:
                 env = file.read()
         except OSError:
             return None
-        return [part.decode("utf-8", "replace") for part in argv.split(b"\0") if part], [part.decode("utf-8", "replace") for part in env.split(b"\0") if part]
+        return nul_split(argv), nul_split(env)
+
+    def nul_split(raw):
+        """The NUL-separated parts of `raw`, decoded in one call: a NUL is never inside a UTF-8 sequence, so this reads as a decode per part did."""
+        return [part for part in raw.decode("utf-8", "replace").split("\0") if part]
 
     def cwd_of(pid):
         """A process's working directory from /proc/<pid>/cwd, or None when unreadable."""
@@ -470,11 +480,14 @@ def handles(table, wanted):
     return found
 
 
-def held_paths(pid):
-    """(executable, cwd, open files and mapped files) of a process from Linux /proc; (None, []) on macOS, where only its arguments and environment
-    are read. A process keeps a file it mapped after it closes the fd, such as a native addon in a node_modules tree."""
+def held_paths(pid, parents):
+    """(executable, and the cwd, open files and mapped files that lie under one of `parents`) of a process from Linux /proc; (None, []) on macOS,
+    where only its arguments and environment are read. A process keeps a file it mapped after it closes the fd, such as a native addon in a
+    node_modules tree. The maps text is searched for the parents as bytes and split into lines only when one is there: parsing every line of
+    every process (21 MB from 840 processes) was half of an `--inside` call's CPU, and at load 400 to 520 on 12-03 such a call took 7 to 30 s."""
     if sys.platform == "darwin":
         return None, []
+    prefixes = tuple(parent + "/" for parent in parents)
     def link(name):
         try:
             return os.readlink(f"{PROC}/{pid}/{name}")
@@ -486,11 +499,13 @@ def held_paths(pid):
         fds = []
     held = [link("cwd")] + [link(f"fd/{fd}") for fd in fds]
     try:
-        with open(f"{PROC}/{pid}/maps", encoding="utf-8", errors="replace") as handle:
-            held += {fields[5].rstrip("\n") for fields in (line.split(None, 5) for line in handle) if len(fields) == 6 and fields[5].startswith("/")}
+        with open(f"{PROC}/{pid}/maps", "rb") as handle:
+            raw = handle.read()
+        if any(prefix.encode() in raw for prefix in prefixes):
+            held += {fields[5] for fields in (line.split(None, 5) for line in raw.decode("utf-8", "replace").splitlines()) if len(fields) == 6 and fields[5].startswith(prefixes)}
     except OSError:
         pass
-    return link("exe"), [path for path in held if path]
+    return link("exe"), [path for path in held if path and path.startswith(prefixes)]
 
 
 def inside(table, dirs):
@@ -514,11 +529,17 @@ def inside(table, dirs):
     for pid, (_, _, _, args) in table.items():
         if pid == os.getpid() or not args or named is None:
             continue
-        exe, held = held_paths(pid)
-        env = dict(entry.split("=", 1) for entry in args[1] if "=" in entry)
+        exe, held = held_paths(pid, parents)
         # A process of the rig itself: it runs from the dir, or its home or harness state lies there (an isolated Prime and its kernels).
-        own = {dir_of(exe), dir_of(args[0][0] if args[0] else None), dir_of(env.get("HOME")), dir_of(env.get("RLM_HARNESS_STATE_DIR"))} - {None}
-        hits = own | {dir_of(path) for path in held} | {match.group(1) + "/" + match.group(2) for text in args[0] + list(env.values()) for match in named.finditer(text)}
+        own = {dir_of(exe)} - {None}
+        hits = {dir_of(path) for path in held}
+        # Its arguments and environment are parsed only when one of them names a parent, as about 1 process in 40 does.
+        text = "\0".join(args[0] + args[1])
+        if any(parent in text for parent in parents):
+            env = dict(entry.split("=", 1) for entry in args[1] if "=" in entry)
+            own |= {dir_of(args[0][0] if args[0] else None), dir_of(env.get("HOME")), dir_of(env.get("RLM_HARNESS_STATE_DIR"))} - {None}
+            hits |= {match.group(1) + "/" + match.group(2) for text in args[0] + list(env.values()) for match in named.finditer(text)}
+        hits |= own
         for path in sorted(hits & wanted):
             rig = path in own
             entry = process(table, pid, {"dir": path, "session": None if rig else (harness(args[1]) or (None, None))[1],
