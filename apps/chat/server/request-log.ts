@@ -118,6 +118,8 @@ export interface RequestTiming {
    * those words, the page's held rows or the server's answer, whichever came first (web client.ts). The speed duty's search light reads it.
    */
   firstRows?: number;
+  /** On a client line of a Cmd K search, how many of the page's own rows its key showed before the answer (web SearchDialog.svelte). */
+  held?: number;
 }
 
 /**
@@ -258,7 +260,7 @@ export interface StallPart extends GcNote { stall: number; stallCpu?: number; st
 
 /** A client sample as POST /api/timings takes it; the server names its route. */
 export interface ClientTiming {
-  id?: string; m: string; p: string; s: number; ms: number; net?: number; enc?: number; stored?: number; err?: string; shown?: true; bg?: "ahead" | "shown"; page?: "visible" | "hidden" | "leaving"; hid?: number; q?: string; firstRows?: number;
+  id?: string; m: string; p: string; s: number; ms: number; net?: number; enc?: number; stored?: number; err?: string; shown?: true; bg?: "ahead" | "shown"; page?: "visible" | "hidden" | "leaving"; hid?: number; q?: string; firstRows?: number; held?: number;
   /** What a refresh behind a kept page changed on the screen, which made it his wait: `+p27,p26:thread+deliveries,-p3` (web stores.svelte.ts `changed`). */
   why?: string;
 }
@@ -348,11 +350,12 @@ export function clientTimings(body: unknown): ClientTiming[] {
   return samples.filter((sample): sample is ClientTiming => {
     const { m, p, s, ms } = (sample ?? {}) as Record<string, unknown>;
     return typeof m === "string" && typeof p === "string" && p.startsWith("/api/") && typeof s === "number" && typeof ms === "number" && Number.isFinite(ms) && ms >= 0;
-  }).map(({ id, m, p, s, ms, net, enc, stored, err, shown, bg, page, hid, q, why, firstRows }) => ({
+  }).map(({ id, m, p, s, ms, net, enc, stored, err, shown, bg, page, hid, q, why, firstRows, held }) => ({
     ...(typeof id === "string" && id && id.length <= 40 ? { id } : {}), m, p: p.split("?")[0]!, s, ms, ...(typeof net === "number" && Number.isFinite(net) && net >= 0 ? { net } : {}),
     ...(typeof enc === "number" && Number.isFinite(enc) && enc >= 0 ? { enc } : {}),
     ...(typeof stored === "number" && Number.isFinite(stored) && stored >= 0 ? { stored } : {}),
     ...(typeof firstRows === "number" && Number.isFinite(firstRows) && firstRows >= 0 ? { firstRows } : {}),
+    ...(Number.isInteger(held) && (held as number) >= 0 ? { held: held as number } : {}),
     ...(typeof err === "string" && err ? { err: err.slice(0, 500) } : {}), ...(shown === true ? { shown } : {}),
     ...(bg === "ahead" || bg === "shown" ? { bg } : {}), ...(typeof q === "string" && /^[\w.,-]{1,200}$/.test(q) ? { q } : {}),
     ...(page === "visible" || page === "hidden" || page === "leaving" ? { page } : {}),

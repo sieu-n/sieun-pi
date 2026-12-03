@@ -32,6 +32,12 @@ test("a client line keeps a why of item ids and field names and drops any other 
   assert.equal(dropped!.why, undefined);
 });
 
+// p488, 12-03: a search's line says how many of the page's own rows its key showed, so a slow first paint tells a miss from a slow render.
+test("a client line keeps a held count of 0 or more whole rows, and drops any other", () => {
+  const lines = clientTimings({ samples: [0, 10, -1, 2.5, "3"].map(held => ({ m: "GET", p: "/api/search", s: 200, ms: 300, held })) });
+  assert.deepEqual(lines.map(line => line.held), [0, 10, undefined, undefined, undefined]);
+});
+
 // p488, 12-01: the page times the owner's key to the first Cmd K rows it paints, which the speed duty's search light reads.
 test("a client line keeps a firstRows of 0 or more ms, rounded like ms on disk, and drops any other firstRows", async () => {
   const [kept, zero, negative, text, endless] = clientTimings({ samples: [

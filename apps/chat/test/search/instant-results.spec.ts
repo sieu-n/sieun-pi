@@ -63,6 +63,37 @@ async function watchFirstRow(page: Page, word: string): Promise<void> {
   }, word);
 }
 
+test("the first key of an opening paints at most 10 of the page's own rows before the answer, and its timing line says how many", async ({ page }) => {
+  await page.goto("/#/c/ch_general");
+  await expect(page.getByTestId("nav-capsule")).toBeVisible();
+  const fed = page.waitForResponse(response => response.url().includes("/api/search/recent") && response.ok());
+  await page.keyboard.press(`${mod}+k`);
+  await fed;
+  let release = () => {};
+  const held = new Promise<void>(resolve => (release = resolve));
+  await page.route(/\/api\/search\?/, async route => {
+    await held;
+    await route.continue().catch(() => undefined);
+  });
+  const posted: { p: string; held?: number; firstRows?: number; ms: number }[] = [];
+  await page.route(/\/api\/timings/, async route => {
+    posted.push(...((route.request().postDataJSON() as { samples: typeof posted }).samples));
+    await route.fulfill({ status: 200, json: { ok: true } });
+  });
+  await field(page).press("r");
+  await expect(palette(page).getByTestId("search-pending")).toBeVisible();
+  const shown = await messageRows(page).count();
+  expect(shown).toBeGreaterThan(0);
+  expect(shown).toBeLessThanOrEqual(10);
+  release();
+  await expect(count(page)).toBeVisible();
+  // The page posts its timing lines 10 s after the first of a batch (client.ts `sendTimings`).
+  await expect.poll(() => posted.find(line => line.p === "/api/search"), { timeout: 15_000 }).toBeTruthy();
+  const line = posted.find(one => one.p === "/api/search")!;
+  expect(line.held).toBe(shown);
+  expect(line.firstRows!).toBeLessThan(line.ms);
+});
+
 test("a post that landed after the feed's last read shows before the search answers, and its count follows", async ({ page }) => {
   const word = uniqueWord();
   const room = await channel(page);

@@ -37,6 +37,12 @@
   let { open, scope, query, onclose }: Props = $props();
 
   const PAGE = 20;
+  /**
+   * The page's own rows a key shows before the answer, about what the list shows without a scroll at 900 px; the answer brings the page of
+   * PAGE under them. A first key built 20 rows in its task, 70 to 140 ms of it in a rig profile on 12-03 (~/work/p155-sweep/runs/p488-fkprof),
+   * and on 12-02 the owner's first key of an opening painted its rows only after the answer, 266 ms after the key (requests ntcs0exl.1428).
+   */
+  const HELD_ROWS = 10;
   const icons: Record<Icon, string> = { chat: "chat", channel: "hash", calendar: "clock", search: "search", more: "more", page: "file", recent: "clock", link: "link", smile: "smile", pin: "pin", bookmark: "bookmark", filter: "filter" };
 
   let text = $state("");
@@ -78,6 +84,9 @@
     undo = undefined;
     answers.clear();
     recentMessages.refresh();
+    // The kept rooms' new posts are read for matching while the owner reaches for his first key, not in its task (kept-index.ts).
+    const idle = globalThis.requestIdleCallback ?? ((run: () => void) => setTimeout(run, 1));
+    idle(() => untrack(heldMessages));
     // Only while the field still holds that text: a key typed before the frame would be selected and replaced by the next key, and on 12-02
     // a rig walk in WebKit typed "sw-factory-build" and got "w-factory-build" (~/work/p155-sweep/runs/p488-after4).
     // It is selected as soon as the field holds it, before any key's task, and again after the dialog's focus in the next frame.
@@ -212,12 +221,12 @@
     }
     // The page's own matches show at this keystroke: the hits on screen that still match, then the feed's and the kept rooms' (kept-index.ts).
     // The server's answer replaces them, but for the rows down to the selection or the pointer (`show`).
-    const held = untrack(() => localHits(messages.state === "ready" || messages.state === "loading" ? messages.hits : [], heldMessages(), { q: params.q, filters, sort: params.sort, limit: PAGE }));
+    const held = untrack(() => localHits(messages.state === "ready" || messages.state === "loading" ? messages.hits : [], heldMessages(), { q: params.q, filters, sort: params.sort, limit: HELD_ROWS }));
     messages = { state: "loading", hits: held };
     // The search's timing line names when the first rows for these words were painted, which the speed duty's light reads (client.ts `Wait`).
     // A channel or agent row whose name matches is a real row too: of his 90 searches replayed on 12-01, 4 found no message and only a name
     // (~/work/p488-instant-results/replay.json).
-    const wait: Wait = {};
+    const wait: Wait = { held: held.length };
     const painted = () => afterPaint(() => (wait.firstRows ??= Math.round(performance.now() - since)));
     if (held.length || untrack(() => groups.some(group => group.label === "Conversations" && group.rows.length))) painted();
     // A newer keystroke or a close aborts this one's request, and an aborted request shows no error. The request leaves at the keystroke:
@@ -304,11 +313,34 @@
   // The conversations and message hits listed are read ahead, so the one the owner picks opens from the page's cache. A closed palette
   // lists nothing, which drops the reads still queued: the palette stays mounted with its last rows, and on 11-28 at 10:23 UTC his page
   // read 21 hits' pages, 10 of them in ch_e6bd8de7, 12 s after he had picked one and closed it (work/p324-dup-reads).
-  $effect(() => listedAhead(open ? rows.flatMap(row => (row.action.type === "open" ? [row.action] : [])) : []));
+  // The reads go after the rows paint, so their calls never hold a key's rows: on 12-03 the reads of a first key's 20 rows took 5 to 11 ms
+  // of its task in a rig profile (~/work/p155-sweep/runs/p488-fkprof), and rows that a quick next key replaces read nothing.
+  $effect(() => {
+    const listed = open ? rows.flatMap(row => (row.action.type === "open" ? [row.action] : [])) : [];
+    if (!listed.length) {
+      listedAhead([]);
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => (timer = setTimeout(() => listedAhead(listed), 0)));
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  });
 
+  /**
+   * A key that moves the selection scrolls its row into view; a selection that a new list put on its first row scrolls the list to the top
+   * only when it was scrolled. Before, every new list ran scrollIntoView, which laid out the whole dialog inside the key's task: 24 to 49 ms
+   * of a first key's 130 to 250 ms in a rig profile on 12-03 (~/work/p155-sweep/runs/p488-fkprof).
+   */
+  let moved = false;
+  let scrolled = false;
   $effect(() => {
     if (!active || !list) return;
-    list.querySelector(`[data-key="${CSS.escape(active)}"]`)?.scrollIntoView({ block: "nearest" });
+    if (moved) list.querySelector(`[data-key="${CSS.escape(active)}"]`)?.scrollIntoView({ block: "nearest" });
+    else if (scrolled) list.scrollTop = 0;
+    moved = false;
   });
 
   function close() {
@@ -433,12 +465,15 @@
       e.preventDefault();
       const step = e.key === "ArrowDown" ? 1 : -1;
       const next = index < 0 ? (step > 0 ? 0 : rows.length - 1) : (index + step + rows.length) % rows.length;
+      moved = true;
       active = rows[next]!.key;
     } else if (e.key === "Home" && e.ctrlKey && rows.length) {
       e.preventDefault();
+      moved = true;
       active = rows[0]!.key;
     } else if (e.key === "End" && e.ctrlKey && rows.length) {
       e.preventDefault();
+      moved = true;
       active = rows.at(-1)!.key;
     } else if (e.key === "Enter") {
       const row = rows[index];
@@ -498,7 +533,7 @@
         {/snippet}
       </FilterBar>
     </div>
-    <div class="scroll" bind:this={list}>
+    <div class="scroll" bind:this={list} onscroll={() => (scrolled = !!list && list.scrollTop > 0)}>
       {#if undo && !hasQuery}
         <p class="undo" role="status">
           <span>{undo.text}</span>

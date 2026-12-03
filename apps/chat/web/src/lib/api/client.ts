@@ -125,6 +125,8 @@ export type Wait = {
    * which the dialog sets after the paint (SearchDialog.svelte) and the speed duty's search light reads (p488).
    */
   firstRows?: number;
+  /** A Cmd K search: how many of the page's own rows its key showed before the answer, 0 when none matched. */
+  held?: number;
   /**
    * When the call last left the page (`performance.now()`), which `send` sets. A kept answer whose read left after the live socket opened
    * missed no event of it, so the socket's hello reads it no more (kept.svelte.ts `missed`).
@@ -166,6 +168,7 @@ function sendTimings(beacon = false): void {
   const body = JSON.stringify({
     samples: samples.map(({ wait, ...sample }) => ({
       ...sample, ...(wait?.background ? { bg: wait.background } : wait?.why ? { why: wait.why } : {}), ...(wait?.firstRows === undefined ? {} : { firstRows: wait.firstRows }),
+      ...(wait?.held === undefined ? {} : { held: wait.held }),
     })),
   });
   // The browser keeps 250 resource entries by default and then drops new ones, so each batch empties the buffer.
