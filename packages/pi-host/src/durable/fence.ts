@@ -130,8 +130,9 @@ export function overlaid(fence: Pick<Fence, "overlays" | "scratch" | "writable" 
 
 /**
  * A test agent's own ~/scratch: `dir`, a folder in its agent folder, is shown at `at`, the real ~/scratch, so `mkdir -p ~/scratch/<job>` works
- * there as for a real job, as the app repo's rules ask. Its own thread folders and a home under ~/scratch are bound in again at their real
- * paths, so a job's end still deletes them, and no other agent's or job's folder and no checkout copy under ~/scratch shows. The archive of a
+ * there as for a real job, as the app repo's rules ask. Its thread folders `<thread>-<conversation>` are made in `dir`, so each of its
+ * threads and jobs sees them all, and a home under ~/scratch is bound in again at its real path. No other agent's folder, no real job's
+ * folder and no checkout copy under ~/scratch shows. The archive of a
  * test agent removes its agent folder, `dir` with it. Before, a fenced `mkdir -p ~/scratch/<job>` failed with EROFS (p551).
  */
 export interface PrivateScratch { at: string; dir: string }
@@ -875,13 +876,16 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   const covered = platform === "linux" ? roots.filter(isDir).map(real) : [];
   const readOnly = [home, ...data].filter(existsSync).map(real);
   const scratch = scope.thread ? `${scope.thread}-${scope.conversation ?? 1}` : undefined;
-  const made = [agent.dir, ...scratch ? [join(home, "scratch", scratch)] : []];
-  for (const dir of made) mkdirSync(dir, { recursive: true });
+  // On Linux its own ~/scratch (`PrivateScratch`), made before the fence as the folders below are.
+  const own = platform === "linux" ? join(agent.dir, OWN_SCRATCH) : undefined;
+  // On Linux its thread folder sits in its own ~/scratch, which every thread and job of the agent shows whole, so a work thread reads the
+  // files of its job's folder, also one made after its kernel started. Before, each scope bound only its own folder at the real path, and
+  // the work thread of birch-iris-759 found its job's screenshot missing there at 06:40Z 12-03 and rebuilt it from a wiki page cut at 64 KiB.
+  const made = [agent.dir, ...scratch && !own ? [join(home, "scratch", scratch)] : []];
+  for (const dir of [...made, ...scratch && own ? [join(own, scratch)] : []]) mkdirSync(dir, { recursive: true });
   // A rig's data folder under a data root's scratch, which the job makes before it starts the rig, as its brief says.
   if (scratch) made.push(...data.map(root => join(root, "scratch", scratch)).filter(existsSync));
   const homeScratch = realOf(join(home, "scratch"));
-  // On Linux its own ~/scratch (`PrivateScratch`), made before the fence as the folders above are.
-  const own = platform === "linux" ? join(agent.dir, OWN_SCRATCH) : undefined;
   if (own) for (const dir of [homeScratch, own]) mkdirSync(dir, { recursive: true });
   // On Linux its own cache folders (`OwnCache`), made before the fence as well, with the mount points of the shared folders in them.
   const ownCaches = platform === "linux" ? CACHES.map(dir => join(home, dir)).filter(isDir).map(at => {
@@ -1238,7 +1242,7 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       // Each checkout copy root empty and closed to writes, the copy under it with it; bwrap binds a copy from the tree outside, so the
       // order leaves its bind at the real path in place.
       ...(fence.covered ?? []).filter(root => !absentAt(fence, root)).flatMap(root => ["--perms", "0555", "--tmpfs", root]),
-      // Its own ~/scratch over the real one, then its thread folders and home there again at their real paths, with any hidden file in them
+      // Its own ~/scratch over the real one, then a home there again at its real path, with any hidden file in it
       // hidden again, and its own folder's path empty and closed. bwrap binds each source from the tree outside, so the order holds.
       ...fence.scratch ? [
         "--bind", fence.scratch.dir, fence.scratch.at,

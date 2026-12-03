@@ -499,8 +499,9 @@ test("a test agent makes any folder under ~/scratch in its own place, sees no ot
     assert.equal(readFileSync(join(mine(name), "a", "f"), "utf8"), text, `${name} lands in the agent's own folder`);
     assert.ok(!existsSync(join(home, "scratch", name)), `${name} is not in the real ~/scratch`);
   }
-  assert.equal(readFileSync(join(own, "bash.txt"), "utf8"), "own\n");
-  assert.equal(readFileSync(join(own, "cell.txt"), "utf8"), "own");
+  // Its thread folder sits in its own ~/scratch, where its work thread and other jobs see it too (fence-thread-scratch.test.ts).
+  assert.equal(readFileSync(join(mine(`${id}-1`), "bash.txt"), "utf8"), "own\n");
+  assert.equal(readFileSync(join(mine(`${id}-1`), "cell.txt"), "utf8"), "own");
   assert.equal(readFileSync(join(realJob, "mark.txt"), "utf8"), "real job p551\n");
   rmSync(realJob, { recursive: true });
 });
