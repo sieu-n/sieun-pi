@@ -3,7 +3,7 @@
  * (work, comm, job and subagent), each command of its `bash` tool and each unit it starts runs in a mount namespace (bwrap on Linux,
  * sandbox-exec on macOS) where:
  * 1. his home and data roots are read-only, except its agent folder, its scratch folder `~/scratch/<thread>-<conversation>`, a home under
- *    ~/scratch, its kernel's session folder and the caches in `CACHES`; /tmp stays writable;
+ *    ~/scratch, its kernel's session folder and the caches in `CACHES`; /tmp stays writable; on Linux ~/scratch is its own (`PrivateScratch`);
  * 2. the credentials in `HIDDEN`, every `.env` and `.secret` file of his checkouts and the thread files are empty, and the variables that
  *    hold a credential are gone from its environment, so `gh`, `git push` and ssh have nothing to act as him with;
  * 3. the user bus, systemd's private socket, the ssh and gpg agents and docker are out of reach, so it starts and stops units only through
@@ -60,11 +60,11 @@ export class FencedEnv extends NodeExecutionEnv {
     this.fence = fence;
   }
 
-  /** The path the tool reads or writes: the copy's for a path in an overlaid checkout, else the path as given. */
+  /** The path the tool reads or writes: the copy's for a path in an overlaid checkout, its own folder's for one in its ~/scratch, else as given. */
   private at(path: string): string {
     const ledger = this.fence.ledger && ledgerShown(this.fence, resolve(this.cwd, path));
     if (ledger) return ledger;
-    return this.fence.overlays?.length ? overlaid(this.fence, resolve(this.cwd, path)) : path;
+    return this.fence.overlays?.length || this.fence.scratch ? overlaid(this.fence, resolve(this.cwd, path)) : path;
   }
 
   private refused(...paths: string[]): Result<never, FileError> | undefined {

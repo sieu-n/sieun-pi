@@ -456,6 +456,44 @@ test("a kept folder of the real checkout reads through the copy, read-only, and 
   rmSync(join(app, "node_modules"), { recursive: true });
 });
 
+test("a test agent makes any folder under ~/scratch in its own place, sees no other scratch folder, and its thread's folder still takes writes", async () => {
+  // The app repo's rules tell a job to work in ~/scratch/<job>/, and before p551 a test agent's `mkdir -p ~/scratch/<job>` failed with EROFS.
+  const realJob = join(home, "scratch", "real-job-p551");
+  mkdirSync(realJob, { recursive: true });
+  writeFileSync(join(realJob, "mark.txt"), "real job p551\n");
+  const id = (await threads.create({ name: "own scratch walk job", cwd: scratch })).id;
+  await threads.docPut(id, "agent.ref", { agent: "ag_scratch-walk", dir: folder("scratch-walk"), role: "job", test: true });
+  const own = join(home, "scratch", `${id}-1`);
+  const mine = (name: string) => join(folder("scratch-walk"), ".scratch", name);
+  const other = `${ids.walk}-1`;
+  mkdirSync(join(home, "scratch", other), { recursive: true });
+
+  const shell = (await run(id, { bash: [
+    `mkdir -p ${join(home, "scratch", "job-x", "a")} && echo hi > ${join(home, "scratch", "job-x", "a", "f")} && echo "bash=$(cat ${join(home, "scratch", "job-x", "a", "f")})"`,
+    `echo "listed=$(ls -A ${join(home, "scratch")} | tr '\\n' ' ')"`,
+    `echo own > ${join(own, "bash.txt")} && echo own-bash`,
+  ].join("\n") })).text;
+  assert.match(shell, /^bash=hi$/m, shell);
+  assert.match(shell, /^own-bash$/m, shell);
+  const listed = /^listed=(.*)$/m.exec(shell)?.[1]?.split(" ").filter(Boolean) ?? [];
+  assert.ok(listed.includes("job-x"), shell);
+  for (const name of ["real-job-p551", other, "run-p551"]) assert.ok(!listed.includes(name), `${name} is listed: ${shell}`);
+  const kernel = (await run(id, { cell: `import os\nos.makedirs(${JSON.stringify(join(home, "scratch", "job-k", "a"))}, exist_ok=True)\nopen(${JSON.stringify(join(home, "scratch", "job-k", "a", "f"))}, "w").write("hi")\nopen(${JSON.stringify(join(own, "cell.txt"))}, "w").write("own")\nprint(sorted(os.listdir(${JSON.stringify(join(home, "scratch"))})))` })).text;
+  assert.doesNotMatch(kernel, /real-job-p551|Error/, kernel);
+  const tool = await run(id, { write: join(home, "scratch", "job-w", "a", "f") });
+  assert.equal(tool.isError, false, tool.text);
+  assert.equal((await run(id, { read: join(home, "scratch", "job-x", "a", "f") })).text.trim(), "hi");
+
+  for (const [name, text] of [["job-x", "hi\n"], ["job-k", "hi"], ["job-w", "written\n"]]) {
+    assert.equal(readFileSync(join(mine(name), "a", "f"), "utf8"), text, `${name} lands in the agent's own folder`);
+    assert.ok(!existsSync(join(home, "scratch", name)), `${name} is not in the real ~/scratch`);
+  }
+  assert.equal(readFileSync(join(own, "bash.txt"), "utf8"), "own\n");
+  assert.equal(readFileSync(join(own, "cell.txt"), "utf8"), "own");
+  assert.equal(readFileSync(join(realJob, "mark.txt"), "utf8"), "real job p551\n");
+  rmSync(realJob, { recursive: true });
+});
+
 test("with its proxy down a fenced call fails loudly and names the proxy's socket", () => {
   // Sockets a stopped pi-host left behind: the files are there, and nothing listens.
   const down = { chat: join(dir, "down.chat.sock"), chatPort: ports.chat, proxy: join(dir, "down.proxy.sock") };

@@ -34,6 +34,8 @@ export interface Fence {
   units?: string;
   /** On Linux, its own network namespace with only these two ways out (`fence-net.ts`). */
   net?: FenceNet;
+  /** On Linux, its agent's own folder shown at ~/scratch, writable, with its own thread folders there as they are (`PrivateScratch`). */
+  scratch?: PrivateScratch;
   /** The corrections ledger a driver named for the agent, shown in place of the owner's (`ledgerOf`). */
   ledger?: NamedLedger;
   /** On Linux, scratch copies a driver binds at real checkout paths, writable, with the real checkout seen nowhere (`Overlay`). */
@@ -86,13 +88,32 @@ export function keptPath(real: string, path: string, onDisk = true): string {
   return clean;
 }
 
-/** The path a fenced command sees at `path` held by pi-host's own process: the copy's file for a path inside an overlaid checkout. */
-export function overlaid(fence: Pick<Fence, "overlays">, path: string): string {
+/**
+ * The path a fenced command sees at `path` held by pi-host's own process: the copy's file for a path inside an overlaid checkout, and the
+ * agent's own folder for a path in its own ~/scratch (`scratched`).
+ */
+export function overlaid(fence: Pick<Fence, "overlays" | "scratch" | "writable">, path: string): string {
   for (const o of fence.overlays ?? []) {
     const target = realOf(path);
     if (inside(target, o.real) && !inKept(o, target)) return join(o.copy, relative(o.real, target));
   }
-  return path;
+  return scratched(fence, path) ?? path;
+}
+
+/**
+ * A test agent's own ~/scratch: `dir`, a folder in its agent folder, is shown at `at`, the real ~/scratch, so `mkdir -p ~/scratch/<job>` works
+ * there as for a real job, as the app repo's rules ask. Its own thread folders and a home under ~/scratch are bound in again at their real
+ * paths, so a job's end still deletes them, and no other agent's or job's folder and no checkout copy under ~/scratch shows. The archive of a
+ * test agent removes its agent folder, `dir` with it. Before, a fenced `mkdir -p ~/scratch/<job>` failed with EROFS (p551).
+ */
+export interface PrivateScratch { at: string; dir: string }
+
+/** The path in the agent's own ~/scratch for `path` held by pi-host's own process, or undefined when `path` is outside it or bound as is. */
+export function scratched(fence: Pick<Fence, "scratch" | "writable">, path: string): string | undefined {
+  if (!fence.scratch) return undefined;
+  const target = realOf(path);
+  if (!inside(target, fence.scratch.at) || fence.writable.some(root => inside(target, root))) return undefined;
+  return join(fence.scratch.dir, relative(fence.scratch.at, target));
 }
 
 /** Where one fenced process runs: its thread and conversation, its cwd, a kernel's session folder and its relay's socket folder. */
@@ -394,6 +415,9 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   // A rig's data folder under a data root's scratch, which the job makes before it starts the rig, as its brief says.
   if (scratch) made.push(...DATA_ROOTS.map(root => join(root, "scratch", scratch)).filter(existsSync));
   const homeScratch = realOf(join(home, "scratch"));
+  // On Linux its own ~/scratch (`PrivateScratch`), made before the fence as the folders above are.
+  const own = platform === "linux" ? join(agent.dir, ".scratch") : undefined;
+  if (own) for (const dir of [homeScratch, own]) mkdirSync(dir, { recursive: true });
   const cwd = scope.cwd && realOf(resolve(scope.cwd));
   const writable = [
     ...made, ...CACHES.map(dir => join(home, dir)).filter(existsSync), ...scope.sessionDir && existsSync(scope.sessionDir) ? [scope.sessionDir] : [],
@@ -420,6 +444,7 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   const unset = [...new Set([...ALWAYS_UNSET, ...Object.keys(process.env).filter(name => SECRET_ENV.test(name))])];
   return {
     agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...inTmp.dirs], sockets: [...new Set(sockets)], binds, unset,
+    ...own ? { scratch: { at: real(homeScratch), dir: real(own) } } : {},
     ...overlays.length ? { overlays } : {},
     ...covered.length ? { covered } : {},
     ...named ? { ledger: named.ledger } : {},
@@ -483,6 +508,15 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       // Each checkout copy root empty and closed to writes, the copy under it with it; bwrap binds a copy from the tree outside, so the
       // order leaves its bind at the real path in place.
       ...(fence.covered ?? []).flatMap(root => ["--perms", "0555", "--tmpfs", root]),
+      // Its own ~/scratch over the real one, then its thread folders and home there again at their real paths, with any hidden file in them
+      // hidden again, and its own folder's path empty and closed. bwrap binds each source from the tree outside, so the order holds.
+      ...fence.scratch ? [
+        "--bind", fence.scratch.dir, fence.scratch.at,
+        ...fence.writable.filter(path => inside(path, fence.scratch!.at)).flatMap(path => [
+          "--bind", path, path, ...fence.hidden.filter(file => inside(file, path)).flatMap(file => isDir(file) ? ["--tmpfs", file] : ["--ro-bind", empty, file]),
+        ]),
+        "--perms", "0555", "--tmpfs", fence.scratch.dir,
+      ] : [],
       ...fence.agent ? ["--ro-bind", fenceFile(join("id", fence.agent.replace(/[^\w.-]/g, "_")), fence.agent), whoami()] : [],
       ...fence.units ? ["--ro-bind", fence.units, fence.units, "--ro-bind", UNIT_CLIENT(), SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT(), SYSTEMCTL, "--setenv", UNITS_ENV, fence.units] : [],
       ...net ? ["--unshare-net", "--ro-bind", net.chat, net.chat, "--ro-bind", net.proxy, net.proxy] : [],
@@ -560,6 +594,7 @@ export function refusal(fence: Fence, path: string, platform = process.platform)
   const target = realOf(resolve(path));
   const hidden = fence.hidden.some(root => inside(target, root));
   const writable = [...fence.writable, ...(fence.overlays ?? []).map(o => o.copy)];
+  if (!hidden && fence.scratch && inside(target, fence.scratch.at)) return undefined;
   if (!hidden && (!fence.readOnly.some(root => inside(target, root)) || writable.some(root => inside(target, root)))) return undefined;
   return platform === "darwin" ? `EPERM: operation not permitted, open '${path}'` : `EROFS: read-only file system, open '${path}'`;
 }
