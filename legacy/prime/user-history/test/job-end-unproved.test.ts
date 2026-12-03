@@ -5,7 +5,7 @@
 // processes its own kernels left detached.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -25,6 +25,8 @@ test("a deleted job's end keeps every path it only named and a shared helper's r
     const pids: number[] = [];
     t.after(() => { for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } rmSync(home, { recursive: true, force: true }); });
     process.env.HOME = home;
+    // The strays read looks in the agents' cgroups, and this test's detached processes sit in its own.
+    process.env.FOOTPRINT_AGENT_CGROUPS = "/sys/fs/cgroup" + readFileSync("/proc/self/cgroup", "utf8").trim().split("::").pop();
     const { endLeftovers, leftoverSource } = await import("../src/job-leftovers.ts");
     const scratch = join(home, "scratch");
     const artifacts = join(home, ".prime", "agent", "session-artifacts");
