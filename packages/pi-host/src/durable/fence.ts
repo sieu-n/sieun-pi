@@ -37,6 +37,8 @@ export interface Fence {
   net?: FenceNet;
   /** On Linux, its agent's own folder shown at ~/scratch, writable, with its own thread folders there as they are (`PrivateScratch`). */
   scratch?: PrivateScratch;
+  /** On Linux, its own folders shown at his caches' paths, writable, with a few of his cache folders in them read-only (`OwnCache`). */
+  caches?: readonly OwnCache[];
   /** The corrections ledger a driver named for the agent, shown in place of the owner's (`ledgerOf`). */
   ledger?: NamedLedger;
   /** On Linux, its data roots and, away from sieun-pi, the trees that hold pi-host's source, which read as absent (`Absent`). */
@@ -95,12 +97,12 @@ export function keptPath(real: string, path: string, onDisk = true): string {
  * The path a fenced command sees at `path` held by pi-host's own process: the copy's file for a path inside an overlaid checkout, and the
  * agent's own folder for a path in its own ~/scratch (`scratched`).
  */
-export function overlaid(fence: Pick<Fence, "overlays" | "scratch" | "writable">, path: string): string {
+export function overlaid(fence: Pick<Fence, "overlays" | "scratch" | "writable" | "caches">, path: string): string {
   for (const o of fence.overlays ?? []) {
     const target = realOf(path);
     if (inside(target, o.real) && !inKept(o, target)) return join(o.copy, relative(o.real, target));
   }
-  return scratched(fence, path) ?? path;
+  return scratched(fence, path) ?? cached(fence, path) ?? path;
 }
 
 /**
@@ -120,6 +122,27 @@ export function scratched(fence: Pick<Fence, "scratch" | "writable">, path: stri
   const target = realOf(path);
   if (!inside(target, fence.scratch.at) || fence.writable.some(root => inside(target, root))) return undefined;
   return join(fence.scratch.dir, relative(fence.scratch.at, target));
+}
+
+/**
+ * A test agent's own cache folder: `dir`, in its agent folder, is shown at `at`, one of his caches (`CACHES`), and each folder in `shared` is
+ * his own, read-only. Before, the fence bound his caches writable, and a write there changed code his own agents run: uv's cache holds hard
+ * links into pi-host's kernel venv, and every box Chrome on a host reads one HTTP cache of script files (p551, 12-03).
+ */
+export interface OwnCache { at: string; dir: string; shared: readonly string[] }
+
+/** The name of a test agent's folder of own caches in its agent folder (`OwnCache`). */
+export const OWN_CACHES = ".caches";
+
+/** Folders of his ~/.cache a fenced command reads as they are and writes none of: Playwright's browsers and fontconfig's cache. */
+const CACHES_SHARED = ["ms-playwright", "fontconfig"];
+
+/** The path in the agent's own cache folder for `path` held by pi-host's own process, or undefined when `path` is in none or in a shared one. */
+export function cached(fence: Pick<Fence, "caches">, path: string): string | undefined {
+  const target = realOf(path);
+  const cache = fence.caches?.find(c => inside(target, c.at));
+  if (!cache || cache.shared.some(root => inside(target, root))) return undefined;
+  return join(cache.dir, relative(cache.at, target));
 }
 
 /** Where one fenced process runs: its thread and conversation, its cwd, a kernel's session folder and its relay's socket folder. */
@@ -526,9 +549,16 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   // On Linux its own ~/scratch (`PrivateScratch`), made before the fence as the folders above are.
   const own = platform === "linux" ? join(agent.dir, OWN_SCRATCH) : undefined;
   if (own) for (const dir of [homeScratch, own]) mkdirSync(dir, { recursive: true });
+  // On Linux its own cache folders (`OwnCache`), made before the fence as well, with the mount points of the shared folders in them.
+  const ownCaches = platform === "linux" ? CACHES.map(dir => join(home, dir)).filter(isDir).map(at => {
+    const shared = basename(at) === ".cache" ? CACHES_SHARED.map(name => join(at, name)).filter(isDir).map(real) : [];
+    const dir = join(agent.dir, OWN_CACHES, relative(home, at));
+    for (const path of [dir, ...shared.map(path => join(dir, relative(real(at), path)))]) mkdirSync(path, { recursive: true });
+    return { at: real(at), dir: real(dir), shared };
+  }) : [];
   const cwd = scope.cwd && realOf(resolve(scope.cwd));
   const writable = [
-    ...made, ...CACHES.map(dir => join(home, dir)).filter(existsSync), ...scope.sessionDir && existsSync(scope.sessionDir) ? [scope.sessionDir] : [],
+    ...made, ...platform === "linux" ? [] : CACHES.map(dir => join(home, dir)).filter(existsSync), ...scope.sessionDir && existsSync(scope.sessionDir) ? [scope.sessionDir] : [],
   ].map(real);
   if (cwd && existsSync(cwd) && inside(cwd, homeScratch) && cwd !== homeScratch) writable.push(cwd);
   const checkouts = checkoutsOf(home);
@@ -556,6 +586,7 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
     agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...inTmp.dirs].filter(path => !away || !absentReal(away, path)), sockets: [...new Set(sockets)], binds, unset,
     ...away ? { absent: away } : {},
     ...own ? { scratch: { at: real(homeScratch), dir: real(own) } } : {},
+    ...ownCaches.length ? { caches: ownCaches } : {},
     ...overlays.length ? { overlays } : {},
     ...covered.length ? { covered } : {},
     ...named ? { ledger: named.ledger } : {},
@@ -651,6 +682,9 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       ...fence.readOnly.flatMap(path => ["--ro-bind", path, path]),
       ...fence.absent ? absentArgv(fence.absent) : [],
       ...fence.writable.flatMap(path => ["--bind", path, path]),
+      // Its own cache folders at his caches' paths, his shared cache folders in them read-only, then its own folders' paths empty and closed.
+      ...(fence.caches ?? []).flatMap(c => ["--bind", c.dir, c.at, ...c.shared.flatMap(path => ["--ro-bind", path, path])]),
+      ...(fence.caches ?? []).flatMap(c => ["--perms", "0555", "--tmpfs", c.dir]),
       ...fence.hidden.flatMap(path => isDir(path) ? ["--tmpfs", path] : ["--ro-bind", empty, path]),
       // The named corrections file at each path of the owner's ledger.
       ...fence.ledger ? [...fence.ledger.at.flatMap(path => ["--ro-bind", fence.ledger!.file, path]), "--setenv", LEDGER_ENV, ledgerSeen(fence, fence.ledger)] : [],
@@ -759,6 +793,7 @@ export function refusal(fence: Fence, path: string, platform = process.platform)
   const hidden = fence.hidden.some(root => inside(target, root));
   const writable = [...fence.writable, ...(fence.overlays ?? []).map(o => o.copy)];
   if (!hidden && fence.scratch && inside(target, fence.scratch.at)) return undefined;
+  if (!hidden && cached(fence, target) !== undefined) return undefined;
   if (!hidden && (!fence.readOnly.some(root => inside(target, root)) || writable.some(root => inside(target, root)))) return undefined;
   return platform === "darwin" ? `EPERM: operation not permitted, open '${path}'` : `EROFS: read-only file system, open '${path}'`;
 }

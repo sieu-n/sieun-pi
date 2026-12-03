@@ -6,7 +6,8 @@ Open this file for what differs in a box tab, the shared disk cache, `ASIDE_BOX_
 
 - Box tabs have targetIds `box-1`, `box-2` and so on, and they close when your kernel exits.
 - Each box browser is a separate Chrome with its own display and profile, so any number of agents can run one at once, and none of them sees another's cookies or tabs.
-- In a box tab, `snapshot()` returns Playwright's full AI snapshot with `[ref=eN]` ids, `annotatedScreenshot` has no ref boxes, `fs` is the box's real file system, and `page.setViewportSize()` works.
+- In a box tab, `snapshot()` returns Playwright's full AI snapshot with `[ref=eN]` ids, `annotatedScreenshot` has no ref boxes, and `page.setViewportSize()` works.
+- The box runner is a child process of your kernel, so it sees the files and network your kernel sees, and its `fs` reads and writes the same files as the kernel's own `open()`.
 
 ## Disk cache
 
