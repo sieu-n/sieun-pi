@@ -14,6 +14,7 @@ import { lookup } from "node:dns/promises";
 import { existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
 import { type AddressInfo, connect, isIP, type Socket } from "node:net";
+import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import { FENCE_AGENT_HEADER, fenceDir, type FenceNet } from "./fence.ts";
 import { logEgress } from "./fence-log.ts";
@@ -58,6 +59,20 @@ const refuseLists = new Map<string, readonly string[]>();
 const routes = new Map<string, { address: string; port: number }>();
 export const egressRoute = (host: string, to?: { address: string; port: number }): void => void (to ? routes.set(host, to) : routes.delete(host));
 
+/**
+ * Addresses a test adds as the box's own (fence-own-address.test.ts). The proxy reads the box's own from its interfaces at each request,
+ * since a public one, such as 155.254.27.166 on us-metal02, reached the box itself through the proxy on 12-03 (p551).
+ */
+const addedOwn = new Set<string>();
+export const ownAddressFor = (address: string, on = true): void => void (on ? addedOwn.add(address) : addedOwn.delete(address));
+const plain = (address: string): string => address.toLowerCase().replace(/^::ffff:/, "").replace(/%.*$/, "");
+function ownAddress(address: string): boolean {
+  const name = plain(address);
+  return addedOwn.has(name) || Object.values(networkInterfaces()).some(list => list?.some(entry => plain(entry.address) === name));
+}
+/** The reason a request to one of the box's own addresses gets, which ends its connection with no answer, as a closed host does. */
+const OWN_ADDRESS = "own-address";
+
 /** The public address `host` resolves to, or the reason the proxy refuses it. */
 async function publicAddress(host: string, port: number): Promise<{ address: string; port?: number } | { refused: string }> {
   if (!EGRESS_PORTS.has(port)) return { refused: `port ${port} is closed to this agent; only 80 and 443 are open` };
@@ -67,7 +82,8 @@ async function publicAddress(host: string, port: number): Promise<{ address: str
   const addresses = isIP(name) ? [{ address: name }] : await lookup(name, { all: true }).catch(() => []);
   if (!addresses.length) return { refused: `${host} does not resolve` };
   const bad = addresses.find(entry => privateAddress(entry.address));
-  return bad ? { refused: `${host} is ${bad.address}, a private or local address` } : { address: addresses[0]!.address };
+  if (bad) return { refused: `${host} is ${bad.address}, a private or local address` };
+  return addresses.some(entry => ownAddress(entry.address)) ? { refused: OWN_ADDRESS } : { address: addresses[0]!.address };
 }
 
 /** Starts `server` on a loopback TCP port of its own and answers the port. */
@@ -146,6 +162,11 @@ function egressProxy(agent: string): Server {
       return;
     }
     const target = await publicAddress(url.hostname, line.port);
+    if ("refused" in target && target.refused === OWN_ADDRESS) {
+      Object.assign(line, { reason: OWN_ADDRESS, status: 0 });
+      res.socket?.destroy();
+      return;
+    }
     if ("refused" in target) {
       line.reason = target.refused;
       res.writeHead(403).end(`refused: ${target.refused}\n`);
@@ -180,6 +201,10 @@ function egressProxy(agent: string): Server {
       return client.destroy();
     }
     const target = host && Number.isInteger(port) ? await publicAddress(host, port) : { refused: `CONNECT names host:port, not ${req.url}` };
+    if ("refused" in target && target.refused === OWN_ADDRESS) {
+      log(0, 0, 0, OWN_ADDRESS);
+      return client.destroy();
+    }
     if ("refused" in target) {
       log(403, 0, 0, target.refused);
       return refuseSocket(client, target.refused);

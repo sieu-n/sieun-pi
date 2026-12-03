@@ -72,7 +72,7 @@ export class FencedEnv extends NodeExecutionEnv {
   private at(path: string): string {
     const ledger = this.fence.ledger && ledgerShown(this.fence, resolve(this.cwd, path));
     if (ledger) return ledger;
-    return this.fence.overlays?.length || this.fence.scratch ? overlaid(this.fence, resolve(this.cwd, path)) : path;
+    return this.fence.overlays?.length || this.fence.scratch || this.fence.tmp ? overlaid(this.fence, resolve(this.cwd, path)) : path;
   }
 
   /** A path in a tree that reads as absent (fence.ts `absentAt`), by the path the agent named, answered as a missing file. */

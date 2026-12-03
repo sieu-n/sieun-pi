@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { ownLedger, ownerLedgerPath } from "./own-ledger.ts";
@@ -37,6 +37,11 @@ export interface Fence {
   net?: FenceNet;
   /** On Linux, its agent's own folder shown at ~/scratch, writable, with its own thread folders there as they are (`PrivateScratch`). */
   scratch?: PrivateScratch;
+  /**
+   * On Linux, its agent's own folder shown at /tmp, so no socket another process made in /tmp shows (`OWN_TMP`), and the entries of the
+   * real /tmp that hold its home or a folder it writes, shown again read-only, as a test's home, kernel venv and agent dir there are.
+   */
+  tmp?: PrivateScratch & { shown: readonly string[] };
   /** On Linux, its own folders shown at his caches' paths, writable, with a few of his cache folders in them read-only (`OwnCache`). */
   caches?: readonly OwnCache[];
   /** The corrections ledger a driver named for the agent, shown in place of the owner's (`ledgerOf`). */
@@ -97,12 +102,12 @@ export function keptPath(real: string, path: string, onDisk = true): string {
  * The path a fenced command sees at `path` held by pi-host's own process: the copy's file for a path inside an overlaid checkout, and the
  * agent's own folder for a path in its own ~/scratch (`scratched`).
  */
-export function overlaid(fence: Pick<Fence, "overlays" | "scratch" | "writable" | "caches">, path: string): string {
+export function overlaid(fence: Pick<Fence, "overlays" | "scratch" | "writable" | "caches" | "tmp">, path: string): string {
   for (const o of fence.overlays ?? []) {
     const target = realOf(path);
     if (inside(target, o.real) && !inKept(o, target)) return join(o.copy, relative(o.real, target));
   }
-  return scratched(fence, path) ?? cached(fence, path) ?? path;
+  return scratched(fence, path) ?? cached(fence, path) ?? ownTmp(fence, path) ?? path;
 }
 
 /**
@@ -143,6 +148,21 @@ export function cached(fence: Pick<Fence, "caches">, path: string): string | und
   const cache = fence.caches?.find(c => inside(target, c.at));
   if (!cache || cache.shared.some(root => inside(target, root))) return undefined;
   return join(cache.dir, relative(cache.at, target));
+}
+
+/**
+ * The name of a test agent's own /tmp folder in its agent folder, shown at /tmp in its fence on Linux and removed with the folder at its
+ * archive. The Prime chat's tmp sweep reads /tmp alone, so it never deletes it. On 12-03 a fenced command on us-metal02 connected to 53
+ * sockets in /tmp: 42 rule judges, pi-pool's hook daemon, five multiprocessing managers and four Chrome SingletonSockets, through which a
+ * command can make a live Chrome open a URL past the egress proxy (p551). Its kernel's rule judge starts in this folder (sieun-rules
+ * kernel-guard.py), where its later commands reach it.
+ */
+export const OWN_TMP = ".tmp";
+
+/** The path in the agent's own /tmp folder for `path` held by pi-host's own process, or undefined when `path` is outside it. */
+export function ownTmp(fence: Pick<Fence, "tmp">, path: string): string | undefined {
+  if (!fence.tmp || !inside(resolve(path), fence.tmp.at) || fence.tmp.shown.some(root => inside(resolve(path), root))) return undefined;
+  return join(fence.tmp.dir, relative(fence.tmp.at, resolve(path)));
 }
 
 /** Where one fenced process runs: its thread and conversation, its cwd, a kernel's session folder and its relay's socket folder. */
@@ -220,14 +240,11 @@ const HIDDEN = [
  * On Linux /run is an empty tmpfs in the fence. It holds the sockets that act for him or reach a service: the user runtime folder (the user
  * bus, systemd's private socket, the ssh and gpg agents, pi-host's host.sock and every kernel relay, through which a connect runs code in a
  * real agent's kernel), docker, libvirt, tailscaled, the system bus, through which polkit lets a local session power off the box, and the
- * CI slot. The socket folders of /tmp are covered too (`TMP_SOCKET_DIRS`). /var/run is a link to /run.
+ * CI slot. /tmp is its agent's own folder (`OWN_TMP`), and every other socket that listens on the box is covered (`listening`). /var/run
+ * is a link to /run.
  */
 const RUN = "/run";
-/**
- * Folders in /tmp whose sockets act for him or reach other agents: the Prime daemon's and its workers' (prime-agent-<uid>), tmux's, an ssh
- * agent's and the X and ICE servers'. A socket file in /tmp itself is covered too (`tmpSockets`).
- */
-const TMP_SOCKET_DIRS = /^(prime-agent-|tmux-|ssh-|\.X11-unix$|\.ICE-unix$)/;
+const TMP = "/tmp";
 /** A checkout's file that holds secrets: a .env file other than an example, a dotenvx key file, or a *.secret file. */
 const SECRET_FILE = /^(\.env(\..+)?|\.dev\.vars|.+\.secret)$/;
 const EXAMPLE = /\.(example|sample|template)$/;
@@ -469,8 +486,10 @@ function walkBehind(home: string): Promise<void> {
 
 /** Settles once `home`'s secret files are kept; a kept list a minute old is served while a new walk runs behind it. */
 export async function secretsReady(home = homedir()): Promise<void> {
-  if (secrets?.home !== home) return walkBehind(home);
-  if (Date.now() - secrets.at >= SECRETS_FRESH_MS) void walkBehind(home);
+  const sockets = process.platform === "linux" ? readListening() : undefined;
+  if (secrets?.home !== home) await walkBehind(home);
+  else if (Date.now() - secrets.at >= SECRETS_FRESH_MS) void walkBehind(home);
+  await sockets;
 }
 
 function repoSecrets(roots: readonly string[], home: string): string[] {
@@ -499,25 +518,27 @@ function repoSecrets(roots: readonly string[], home: string): string[] {
   return files;
 }
 
-/** The socket folders and sockets in /tmp, read at most once a minute. */
-let tmpRead: { at: number; dirs: string[]; sockets: string[] } | undefined;
-function tmpSockets(): { dirs: string[]; sockets: string[] } {
-  if (tmpRead && Date.now() - tmpRead.at < 60_000) return tmpRead;
-  const dirs: string[] = [];
-  const sockets: string[] = [];
-  let names: Dirent[] = [];
+/**
+ * The path of every socket that listens on this box, from /proc/net/unix, which `secretsReady` reads off the loop before each fence. A
+ * fence covers each one it would see, which reaches a socket under his home such as a test chat server's in ~/work, wherever it sits.
+ */
+let listening: string[] | undefined;
+const socketPaths = (text: string): string[] =>
+  [...new Set(text.split("\n").slice(1).map(line => line.trim().split(/\s+/)[7] ?? "").filter(path => path.startsWith("/")))];
+async function readListening(): Promise<void> {
   try {
-    names = readdirSync("/tmp", { withFileTypes: true });
+    listening = socketPaths(await readFile("/proc/net/unix", "utf8"));
   } catch {
-    // No /tmp to read leaves nothing to cover.
+    listening = [];
   }
-  for (const entry of names) {
-    if (entry.isDirectory() && TMP_SOCKET_DIRS.test(entry.name)) dirs.push(join("/tmp", entry.name));
-    else if (entry.isSocket()) sockets.push(join("/tmp", entry.name));
-  }
-  tmpRead = { at: Date.now(), dirs, sockets };
-  return tmpRead;
 }
+const isSocketFile = (path: string): boolean => {
+  try {
+    return statSync(path).isSocket();
+  } catch {
+    return false;
+  }
+};
 
 /** A file in the fence folder, written once: an empty one to cover a credential or a socket, or one that holds an agent's id. */
 function fenceFile(name: string, text: string): string {
@@ -571,11 +592,18 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   const shut = [...HIDDEN.map(path => join(home, path)).filter(existsSync).map(real), ...caches, ...repoSecrets(checkouts, home).filter(existsSync), ...named?.hidden ?? []];
   // A copy's own credential files, at the same place in it as in the real checkout, which its bind then carries to the real path.
   const hidden = [...shut, ...shut.flatMap(path => overlays.flatMap(o => inside(path, o.real) ? [join(o.copy, relative(o.real, path))] : [])).filter(existsSync)];
-  const inTmp = platform === "linux" ? tmpSockets() : { dirs: [], sockets: [] };
+  // On Linux its own /tmp (`OWN_TMP`), and other test agents' own /tmp, ~/scratch and cache folders hidden, as a socket in one shows there.
+  const ownTmpDir = platform === "linux" ? join(agent.dir, OWN_TMP) : undefined;
+  if (ownTmpDir) mkdirSync(ownTmpDir, { recursive: true, mode: 0o700 });
+  const others = ownTmpDir ? readdirSync(dirname(agent.dir)).map(name => join(dirname(agent.dir), name)).filter(dir => dir !== agent.dir)
+    .flatMap(dir => [OWN_TMP, OWN_SCRATCH, OWN_CACHES].map(name => join(dir, name))).filter(isDir).map(real) : [];
   // On macOS a connect into his home, the Prime daemon's folder or pi-rlm's folder of kernel sockets is refused.
   const uid = process.getuid?.() ?? "user";
+  // A socket in /tmp shows only when a bind brings it back, as a test's home there does.
+  const shown = (path: string): boolean => !inside(path, RUN) && (!inside(path, TMP) || readOnly.some(root => inside(path, root)))
+    && ![...writable, homeScratch, ...ownCaches.map(c => c.at), ...hidden, ...others].some(root => inside(path, root));
   const sockets = platform === "linux"
-    ? [...inTmp.sockets, ...process.env.SSH_AUTH_SOCK ? [process.env.SSH_AUTH_SOCK] : []].filter(path => existsSync(path) && !inside(path, RUN)).map(real)
+    ? (listening ?? socketPaths(readFileSync("/proc/net/unix", "utf8"))).filter(shown).filter(isSocketFile).map(real).filter(shown)
     : [home, `/tmp/pi-rlm-${uid}`, join(tmpdir(), `prime-agent-${uid}`)].filter(existsSync).map(real);
   const binds = [...scope.binds ?? []];
   for (const dir of binds) mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -583,10 +611,11 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   // The data roots, and away from sieun-pi the trees that hold pi-host's source, read as absent, and nothing is hidden in them again.
   const away = platform === "linux" ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, data.filter(existsSync).map(real)) : undefined;
   return {
-    agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...inTmp.dirs].filter(path => !away || !absentReal(away, path)), sockets: [...new Set(sockets)], binds, unset,
+    agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...others].filter(path => !away || !absentReal(away, path)), sockets: [...new Set(sockets)].filter(path => !away || !absentReal(away, path)), binds, unset,
     ...away ? { absent: away } : {},
     ...own ? { scratch: { at: real(homeScratch), dir: real(own) } } : {},
     ...ownCaches.length ? { caches: ownCaches } : {},
+    ...ownTmpDir ? { tmp: { at: TMP, dir: real(ownTmpDir), shown: [...new Set([...readOnly, ...writable].filter(path => inside(path, TMP) && path !== TMP).map(path => join(TMP, relative(TMP, path).split(sep)[0]!)))] } } : {},
     ...overlays.length ? { overlays } : {},
     ...covered.length ? { covered } : {},
     ...named ? { ledger: named.ledger } : {},
@@ -679,6 +708,8 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
     const proxy = `http://127.0.0.1:${PROXY_PORT}`;
     return [
       BWRAP, "--dev-bind", "/", "/",
+      // Its own /tmp first, so a later bind under /tmp, such as a test's home, shows in it.
+      ...fence.tmp ? ["--bind", fence.tmp.dir, fence.tmp.at, ...fence.tmp.shown.flatMap(path => ["--ro-bind", path, path])] : [],
       ...fence.readOnly.flatMap(path => ["--ro-bind", path, path]),
       ...fence.absent ? absentArgv(fence.absent) : [],
       ...fence.writable.flatMap(path => ["--bind", path, path]),
@@ -715,6 +746,7 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
         ]),
         "--perms", "0555", "--tmpfs", fence.scratch.dir,
       ] : [],
+      ...fence.tmp ? ["--perms", "0555", "--tmpfs", fence.tmp.dir] : [],
       ...fence.agent ? ["--ro-bind", fenceFile(join("id", fence.agent.replace(/[^\w.-]/g, "_")), fence.agent), whoami()] : [],
       ...fence.units ? ["--ro-bind", fence.units, fence.units, "--ro-bind", UNIT_CLIENT(), SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT(), SYSTEMCTL, "--setenv", UNITS_ENV, fence.units] : [],
       ...net ? ["--unshare-net", "--ro-bind", net.chat, net.chat, "--ro-bind", net.proxy, net.proxy] : [],
