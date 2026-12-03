@@ -115,7 +115,8 @@ describe("RelayHost", () => {
     const busy = new FakeRelay("busy", TOKEN);
     await busy.listening;
     mock.timers.enable({ apis: ["setInterval"] });
-    const talker = new RelayHost({ box: "busy", url: busy.url, token: TOKEN, dataDir: dir, redialWait: fast });
+    const said: string[] = [];
+    const talker = new RelayHost({ box: "busy", url: busy.url, token: TOKEN, dataDir: dir, redialWait: fast, log: line => said.push(line) });
     try {
       const links: string[] = [];
       talker.onLink(link => links.push(link.state));
@@ -132,6 +133,7 @@ describe("RelayHost", () => {
       mock.timers.tick(LIVENESS_MS);
       await until(async () => links.length, length => length > 1);
       assert.deepEqual(links.slice(0, 2), ["up", "away"]);
+      assert.ok(said.some(line => /^relay busy: no byte and no pong in 15 s \(last byte \d+\.\d s ago\), dropping the link$/.test(line)), said.join(" | "));
     } finally {
       mock.timers.reset();
       await talker.close();

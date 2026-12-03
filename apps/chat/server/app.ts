@@ -1416,14 +1416,18 @@ export class App {
     const target = found[0]!;
     if (this.testAgentThread(from) && !this.testAgentThread(target.id)) throw new ReactionError(400, sendRefusal(where(target)));
     const box = target.box ?? this.config.box;
+    // One line per try, so a count can group a send's tries by its requestId: pi-host answers a repeated one with the first submission.
+    const said = `agent-message: ${typeof input.requestId === "string" && input.requestId ? input.requestId : "(no requestId)"} from ${from} to ${target.id} on ${box}`;
     try {
       const { submission } = await this.host.submit(target.id, {
         text: input.text, whenBusy: input.whenBusy === "followUp" ? "followUp" : "steer", ...(typeof input.requestId === "string" && input.requestId ? { requestId: input.requestId } : {}),
         entry: { kind: "agent.message", data: { from, via: "agent_message" } },
       });
+      this.log(`${said}: submission ${submission}`);
       return { thread: target.id, name: target.name, box, submission };
     } catch (error) {
       if (isHostAway(error)) error.message = `${where(target)} is away now, so the message was not sent; send it again once ${box} is back.`;
+      this.log(`${said}: failed: ${error instanceof Error ? error.message : String(error)}`);
       throw error;
     }
   }

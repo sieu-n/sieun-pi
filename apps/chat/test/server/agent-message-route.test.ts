@@ -24,6 +24,7 @@ let relay: FakeRelay;
 let app: App;
 let server: ReturnType<typeof serve>;
 let base: string;
+const lines: string[] = [];
 
 before(async () => {
   dataDir = mkdtempSync(join(tmpdir(), "apps-chat-agent-message-"));
@@ -35,7 +36,7 @@ before(async () => {
   const remote = new RelayHost({ box: "mac", url: relay.url, token: TOKEN, dataDir, redialWait: () => 20 });
   const host = new MultiHost("test-box", [{ box: "test-box", label: "metal", host: local }, { box: "mac", label: "Mac", host: remote }], dataDir,
     { box: "test-box", platform: "linux", home: config.home, projects: config.projects, agentsDir: config.agentsDir });
-  app = new App(config, host, () => {});
+  app = new App(config, host, line => lines.push(line));
   await app.start();
   server = serve(app);
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -82,4 +83,9 @@ test("a sibling send reaches a Mac thread by id or name through its relay; an un
   relay.drop(true);
   const away = await until(() => send(sender.id, { to: designer.id, text: "x" }), answer => answer.status === 503);
   assert.match(String(away.body.error), new RegExp(`5180 designer \\(${designer.id}\\) on mac is away now, so the message was not sent`));
+
+  // One line per try, which a count of 12-03 groups by requestId (~/work/mac-link-drops).
+  const tries = lines.filter(line => line.startsWith("agent-message: "));
+  assert.match(tries[0]!, new RegExp(`^agent-message: agentmsg:m1 from ${sender.id} to ${designer.id} on mac: submission \\d+$`));
+  assert.match(tries.at(-1)!, new RegExp(`^agent-message: \\(no requestId\\) from ${sender.id} to ${designer.id} on mac: failed: 5180 designer .* is away now`));
 });

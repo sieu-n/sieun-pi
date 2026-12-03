@@ -365,13 +365,17 @@ export class RelayHost implements Host {
     // The listener goes on once ws reads the socket itself: one added at "upgrade" sets it flowing first and takes the relay's hello away.
     let raw: NodeJS.ReadableStream | undefined;
     socket.once("upgrade", response => (raw = response.socket));
-    socket.once("open", () => raw?.on("data", () => (alive = true)));
+    let lastByteAt = Date.now();
+    socket.once("open", () => raw?.on("data", () => {
+      alive = true;
+      lastByteAt = Date.now();
+    }));
     socket.once("open", () => {
       clearInterval(this.livenessTimer);
       this.livenessTimer = setInterval(() => {
         if (socket !== this.socket) return;
         if (!alive) {
-          this.log(`relay ${this.name}: no byte and no pong in ${LIVENESS_MS / 1000} s, dropping the link`);
+          this.log(`relay ${this.name}: no byte and no pong in ${LIVENESS_MS / 1000} s (last byte ${((Date.now() - lastByteAt) / 1000).toFixed(1)} s ago), dropping the link`);
           socket.terminate();
           return;
         }
