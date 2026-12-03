@@ -28,8 +28,8 @@ import { MultiHost } from "../../server/host/multi-host.ts";
 import { RelayHost } from "../../server/host/relay-host.ts";
 import type { LinkState } from "../../server/host/relay-host.ts";
 import { serve } from "../../server/http.ts";
-import { untimed } from "../../web/src/lib/api/shared/hello-buckets.ts";
-import { linksOnto } from "../../web/src/lib/api/shared/host-links.ts";
+import { digests, threadTimes, timed, untimed } from "../../web/src/lib/api/shared/hello-buckets.ts";
+import { linksOnto, withoutLinks } from "../../web/src/lib/api/shared/host-links.ts";
 import type { AgentSummary, AwayBox, LiveEvent } from "../../web/src/lib/api/types.ts";
 import { FakeRelay } from "./fake-relay.ts";
 import { until } from "./helpers.ts";
@@ -265,4 +265,48 @@ test("a box that goes away and comes back ROUNDS times sends a page that asked o
   assert.equal(hosts?.n, 2 * ROUNDS, "one hosts event per change of the link");
   assert.ok(mine.chars <= 2 * ROUNDS * EVENT_TIMES * (hosts!.chars / hosts!.n), `${mine.chars} characters for ${2 * ROUNDS} changes: rows went whole (${shown(mine)})`);
   assert.equal(mine.kinds.get("job")?.n ?? 0, 0, "no job row whose link alone changed");
+});
+
+/** A hello's jobs joined from its parts, with the box links the hello names put on them, as stores.svelte.ts `takeLists` holds them. */
+async function helloJobs(query: string): Promise<{ hello: Extract<LiveEvent, { type: "hello" }>; jobs: AgentSummary[] }> {
+  const socket = await live(query);
+  await until(async () => {
+    const hello = socket.events.find(e => e.event.type === "hello")!.event as Extract<LiveEvent, { type: "hello" }>;
+    return socket.events.filter(e => e.event.type === "list_part").length === (hello.parts ?? 0);
+  }, Boolean);
+  const hello = socket.events.find(e => e.event.type === "hello")!.event as Extract<LiveEvent, { type: "hello" }>;
+  const items = [...hello.jobs, ...socket.events.filter(e => e.event.type === "list_part").flatMap(e => (e.event as Extract<LiveEvent, { type: "list_part" }>).jobs)];
+  sockets.at(-1)!.close();
+  const jobs = untimed("jobs", items, hello.times);
+  return { hello, jobs: hello.hosts ? linksOnto(jobs, hello.hosts, "job").list : jobs };
+}
+
+/** The digests a page names for the jobs it holds (hello-keep.ts `heldNow`): their timed form without the box links. */
+const named = (jobs: AgentSummary[]): string => digests(timed("jobs", jobs.map(withoutLinks), threadTimes(jobs)));
+
+test("a page that held the lists before the Mac went away, or before it came back, gets no jobs bucket again", async () => {
+  const query = "?sidebar=rows&times=ids&hosts=boxes";
+  let held = await helloJobs(query);
+  for (const state of ["away", "up"] as const) {
+    if (state === "away") relay.drop(true);
+    else relay.down = false;
+    await until(async () => remote.state().state, now => now === state);
+    await settled();
+    const next = await helloJobs(`${query}&jobs=${named(held.jobs)}`);
+    assert.deepEqual(next.hello.partial?.jobs, [], `with the Mac ${state}, the hello sent jobs buckets again`);
+    // The page's rows, the held ones with the hello's links on them, equal the server's, link fields included.
+    const rows = linksOnto(held.jobs, next.hello.hosts!, "job").list;
+    const now = await answered();
+    for (const [id, row] of Object.entries(now.jobs)) assert.deepEqual(rows.find(job => job.id === id), row, `with the Mac ${state}: ${id}`);
+    held = { ...next, jobs: rows };
+  }
+  // A page that did not ask for the links gets each row with its link, as before.
+  relay.drop(true);
+  await until(async () => remote.state().state, now => now === "away");
+  await settled();
+  const old = await helloJobs("?sidebar=rows&times=ids");
+  assert.ok(old.jobs.filter(job => job.agent?.id === agent.id).every(job => job.hostState === "away"), "the rows say the Mac is away");
+  relay.down = false;
+  await until(async () => remote.state().state, now => now === "up");
+  await settled();
 });

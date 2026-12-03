@@ -143,6 +143,52 @@ export function changedBuckets(held: string, now: string): Set<number> | null {
   return changed;
 }
 
+/**
+ * A page's mark of the row events it took: the server's boot (`EventsSent.boot`) and the `n` of the last `job`, `job_removed`,
+ * `conversation`, `status`, `times` or `hosts` event its socket brought after its hello, or the hello's own `n`. A socket open names it
+ * as `?n=<boot>.<n>`, and the hello then carries, in each bucket whose digest differs, only the rows an event changed after it
+ * (server/row-marks.ts), where it carried every row of the bucket. On 12-02 a node page that dropped its socket for 120 s on live got
+ * 31 jobs and 38 conversations buckets, 1.13 MB, for about 70 rows that changed (~/work/d2-return-hello/gap120.jsonl).
+ */
+export const markParam = (boot: string, n: number): string => `${boot}.${n}`;
+
+/** The `n` of a page's `?n=` when it names this server's `boot` and no event this server has not sent, else undefined. */
+export function parseMark(value: string | null, boot: string, latest: number): number | undefined {
+  if (!value) return undefined;
+  const dot = value.lastIndexOf(".");
+  if (value.slice(0, dot) !== boot) return undefined;
+  const n = Number(value.slice(dot + 1));
+  return Number.isInteger(n) && n >= 0 && n <= latest ? n : undefined;
+}
+
+/**
+ * The held timed list after a hello: the items of the `whole` buckets swapped for the hello's, and in each `rows` bucket the hello's
+ * items in place of the held ones with their ids, the `gone` ids dropped and every other held item put in its `Timed` form under the
+ * hello's `times`, so the bucket's digest is the server's when the page held what the server held. Held items are timed under
+ * `heldTimes`; new items go at the end.
+ */
+export function mergeHello<T extends Keyed>(
+  list: PartialList, held: readonly Timed<T>[], heldTimes: ThreadTimes, items: readonly Timed<T>[], times: ThreadTimes,
+  whole: readonly number[], rows: readonly number[], gone: readonly string[],
+): Timed<T>[] {
+  const swapped = new Set(whole);
+  const patched = new Set(rows);
+  const dropped = new Set(gone);
+  const fresh = new Map(items.map(item => [item.id, item]));
+  const out: Timed<T>[] = [];
+  for (const item of held) {
+    const bucket = bucketOf(item.id);
+    const next = fresh.get(item.id);
+    if (next !== undefined) {
+      out.push(next);
+      fresh.delete(item.id);
+    } else if (patched.has(bucket)) {
+      if (!dropped.has(item.id)) out.push(timed(list, untimed(list, [item], heldTimes), times)[0]!);
+    } else if (!swapped.has(bucket)) out.push(item);
+  }
+  return [...out, ...fresh.values()];
+}
+
 /** The held list with the items of `buckets` swapped for `items`: replaced ones keep their place, new ones go at the end. */
 export function mergeBuckets<T extends Keyed>(held: readonly T[], buckets: readonly number[], items: readonly T[]): T[] {
   const swapped = new Set(buckets);

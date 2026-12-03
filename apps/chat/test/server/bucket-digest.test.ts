@@ -18,7 +18,7 @@ import type { AgentSummary, ConversationSummary } from "../../web/src/lib/api/ty
 import { AwayJobs } from "../../web/src/lib/api/away-threads.ts";
 import { Burst } from "../../web/src/lib/api/list-burst.ts";
 import { RowGroups } from "../../web/src/lib/api/row-groups.ts";
-import { linksOnto } from "../../web/src/lib/api/shared/host-links.ts";
+import { linksOnto, withoutLinks } from "../../web/src/lib/api/shared/host-links.ts";
 import { timeOnto, withTime } from "../../web/src/lib/api/shared/row-times.ts";
 
 type Row = { id: string; [key: string]: unknown };
@@ -294,7 +294,8 @@ test("the page's list code writes to no row: a round of events over frozen rows 
   const differ = { jobs: bucketsDiffering(first.jobs, kept.jobs, []), conversations: bucketsDiffering(first.conversations, kept.conversations, []) };
   assert.ok(differ.jobs.length > 0 && differ.conversations.length > 0);
   const times = threadTimes(jobs);
-  assert.equal(kept.jobs.held(), digests(timed("jobs", jobs, times)), "the kept digests are the lists' as they are now");
+  // A hello's jobs and the digests carry no box link (shared/host-links.ts `withoutLinks`), so a box that went away changes none.
+  assert.equal(kept.jobs.held(), digests(timed("jobs", jobs.map(withoutLinks), times)), "the kept digests are the lists' as they are now, without the links");
   assert.equal(kept.conversations.held(), digests(timed("conversations", conversations, times)));
   // A hello swaps some buckets for its rows and the page puts each thread's time back.
   const hello = deepFreeze(timed("jobs", jobs.slice(0, 200).map(job => ({ ...job, preview: "from the hello" })), times));

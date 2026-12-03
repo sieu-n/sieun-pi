@@ -24,8 +24,8 @@ import { Burst } from "./list-burst.ts";
 import { IndexedList } from "./indexed-list.svelte.ts";
 import { RowGroups } from "./row-groups.ts";
 import { timeOnto, withTime } from "./shared/row-times.ts";
-import { linksOnto } from "./shared/host-links.ts";
-import { mergeBuckets, untimed, type Timed } from "./shared/hello-buckets.ts";
+import { linksOnto, type BoxLinks } from "./shared/host-links.ts";
+import { bucketOf, markParam, mergeBuckets, mergeHello, untimed, type PartialList, type ThreadTimes, type Timed } from "./shared/hello-buckets.ts";
 import { boardAfterDelta, boardKey, boardsParam } from "./shared/board-delta.ts";
 import { sidebarAfter } from "./shared/sidebar-rows.ts";
 import { AwayJobs } from "./away-threads.ts";
@@ -453,7 +453,14 @@ class Global {
    * ~/work/d2-reload-open/handover). A try now names the lists the page holds, built from the events, so the hello sends what the events
    * missed.
    */
-  private offered: HeldLists | undefined;
+  private offered: (HeldLists & { times?: ThreadTimes }) | undefined;
+  /**
+   * The server's boot and the `n` of the last row event the page took after a hello, or the hello's own, which a socket open names as
+   * `?n=` so the hello carries only the rows changed since in each bucket that differs (shared/hello-buckets.ts `markParam`).
+   */
+  private heard: { boot: string; n: number } | undefined;
+  /** Each box's link as the last hello or `hosts` event gave it, which the page puts on the rows a hello or `buckets` brings without it. */
+  private links: BoxLinks | undefined;
   /** The last hello's lists with its thread times, and the ids an event named since, from which `heldNow` digests only what changed. */
   private sinceHello: { held: HelloHeld<AgentSummary, ConversationSummary>; touched: Set<string> } | undefined;
   /** The lists `heldNow` last made and the lists it made them from, so tries without a list change in between digest nothing again. */
@@ -549,6 +556,7 @@ class Global {
   /** Takes the hello's whole lists, from one message or joined from its parts. */
   private takeHello(event: Extract<LiveEvent, { type: "hello" }>): void {
     this.takeLists(event, !event.rest);
+    this.heard = event.n === undefined ? undefined : { boot: event.events.boot, n: event.n };
     this.ready = true;
     liveJobsAhead(this.jobs);
     this.restDue = !!event.rest;
@@ -569,31 +577,68 @@ class Global {
 
   /**
    * Merges the hello's buckets into the held lists. Only the buckets it changed lose their digests, and those buckets go to IndexedDB later,
-   * in idle time (hello-keep.ts), so this task digests and copies nothing.
+   * in idle time (hello-keep.ts), so this task digests and copies nothing. A bucket the hello sent as `rows` takes the rows changed since
+   * the page's `?n=`, and when its digest then still differs from the server's the page asks for it whole (`buckets`).
    */
-  private takeLists(event: Pick<Extract<LiveEvent, { type: "hello" }>, "jobs" | "conversations" | "times" | "partial">, keep: boolean): void {
+  private takeLists(event: Pick<Extract<LiveEvent, { type: "hello" }>, "jobs" | "conversations" | "times" | "partial" | "rows" | "gone" | "hosts">, keep: boolean): void {
     // The hello's lists are newer than any row an event before it brought.
     this.jobBurst.clear();
     this.conversationBurst.clear();
     const last = this.offered;
     const stored = this.lastHello;
-    const jobsChanged = last ? event.partial?.jobs : undefined;
-    const conversationsChanged = last ? event.partial?.conversations : undefined;
-    const jobs = last && jobsChanged ? last.jobs.next(mergeBuckets(last.jobs.items, jobsChanged, event.jobs), jobsChanged) : new HeldList(event.jobs);
-    const conversations = last && conversationsChanged
-      ? last.conversations.next(mergeBuckets(last.conversations.items, conversationsChanged, event.conversations), conversationsChanged)
-      : new HeldList(event.conversations);
-    this.lastHello = { jobs, conversations };
+    const merged = <T extends { id: string }>(name: PartialList, held: HeldList<Timed<T>> | undefined, items: Timed<T>[]): { list: HeldList<Timed<T>>; changed?: number[]; differ: number[] } => {
+      const whole = event.partial?.[name];
+      const rows = event.rows?.[name] ?? {};
+      const patched = Object.keys(rows).map(Number);
+      if (!held || (!whole && !patched.length)) return { list: new HeldList(items), differ: [] };
+      const changed = [...(whole ?? []), ...patched];
+      const next = patched.length && last?.times
+        ? mergeHello(name, held.items, last.times, items, event.times, whole ?? [], patched, event.gone?.[name] ?? [])
+        : mergeBuckets(held.items, changed, items);
+      const list = held.next(next, changed);
+      return { list, changed, differ: patched.filter(bucket => list.digestOf(bucket) !== rows[bucket]) };
+    };
+    const jobs = merged<AgentSummary>("jobs", last?.jobs, event.jobs);
+    const conversations = merged<ConversationSummary>("conversations", last?.conversations, event.conversations);
+    if (jobs.differ.length || conversations.differ.length) live.askBuckets({ jobs: jobs.differ, conversations: conversations.differ });
+    this.lastHello = { jobs: jobs.list, conversations: conversations.list };
     this.offered = undefined;
-    this.sinceHello = { held: { jobs, conversations, times: event.times }, touched: new Set() };
+    this.sinceHello = { held: { jobs: jobs.list, conversations: conversations.list, times: event.times }, touched: new Set() };
     // IndexedDB holds the buckets of the hello before, so a bucket the events changed since goes there too.
     // A first cut stays out of IndexedDB, so a load before its rest came opens with a first cut again.
     if (keep) {
-      keepBuckets("jobs", jobs, jobsChanged && stored ? bucketsDiffering(stored.jobs, jobs, jobsChanged) : undefined);
-      keepBuckets("conversations", conversations, conversationsChanged && stored ? bucketsDiffering(stored.conversations, conversations, conversationsChanged) : undefined);
+      keepBuckets("jobs", jobs.list, jobs.changed && stored ? bucketsDiffering(stored.jobs, jobs.list, jobs.changed) : undefined);
+      keepBuckets("conversations", conversations.list, conversations.changed && stored ? bucketsDiffering(stored.conversations, conversations.list, conversations.changed) : undefined);
     }
-    this.jobs = untimed("jobs", jobs.items, event.times).sort(newestFirst);
-    this.conversations = untimed("conversations", conversations.items, event.times);
+    if (event.hosts) this.links = event.hosts;
+    this.jobs = this.linked(untimed("jobs", jobs.list.items, event.times)).sort(newestFirst);
+    this.conversations = untimed("conversations", conversations.list.items, event.times);
+  }
+
+  /** The job rows with each box's link on them, as the server's rows carry it; a hello's and a `buckets` answer's items come without it. */
+  private linked(jobs: AgentSummary[]): AgentSummary[] {
+    return this.links ? linksOnto(jobs, this.links, "job").list : jobs;
+  }
+
+  /**
+   * Swaps the rows of the buckets a `buckets` answer carries for its items, over the lists the events since the hello left. The answer
+   * follows those events, so its rows are newer.
+   */
+  private takeBuckets(event: Extract<LiveEvent, { type: "buckets" }>): void {
+    this.settle();
+    const swap = <T extends { id: string }>(name: PartialList, held: T[], items: Timed<T>[]): T[] => {
+      const want = new Set(event.buckets[name] ?? []);
+      if (!want.size) return held;
+      const fresh = untimed(name, items, event.times);
+      for (const row of held) if (want.has(bucketOf(row.id))) this.sinceHello?.touched.add(row.id);
+      for (const row of fresh) this.sinceHello?.touched.add(row.id);
+      return [...held.filter(row => !want.has(bucketOf(row.id))), ...fresh];
+    };
+    this.jobs = this.linked(swap<AgentSummary>("jobs", this.jobs, event.jobs)).sort(newestFirst);
+    this.conversations = swap<ConversationSummary>("conversations", this.conversations, event.conversations);
+    liveJobsAhead(this.jobs);
+    for (const listener of this.settled) listener();
+    this.keepSoon();
   }
 
   /**
@@ -650,9 +695,14 @@ class Global {
     live.holding(() => {
       // A page that holds no lists, or only a first cut, asks for the first screen's rows first, with the threads its address opens.
       const lists = (this.offered = this.restDue ? undefined : this.heldNow());
-      return { ...(lists ? { jobs: lists.jobs.held(), conversations: lists.conversations.held() } : { first: "1", open: openedThreads() }), boards: boardsParam(heldBoards()) };
+      // Lists the events keep current hold every row event up to the last one the page took.
+      const mark: Record<string, string> = this.ready && lists && this.heard ? { n: markParam(this.heard.boot, this.heard.n) } : {};
+      return { ...(lists ? { jobs: lists.jobs.held(), conversations: lists.conversations.held(), ...mark } : { first: "1", open: openedThreads() }), boards: boardsParam(heldBoards()) };
     });
     live.on(event => {
+      // A row event before this socket's hello may follow a gap in which events went to no socket of this page.
+      if (live.greeted && this.heard && (event.type === "job" || event.type === "job_removed" || event.type === "conversation" || event.type === "status"
+        || event.type === "times" || event.type === "hosts") && event.n !== undefined) this.heard = { boot: this.heard.boot, n: event.n };
       switch (event.type) {
         case "hello":
           this.me = event.me;
@@ -677,6 +727,9 @@ class Global {
           else this.takeHello({ ...parts.hello, jobs: parts.jobs, conversations: parts.conversations });
           break;
         }
+        case "buckets":
+          this.takeBuckets(event);
+          break;
         case "lists":
           this.parts = event.parts ? { hello: event, left: event.parts, jobs: [...event.jobs], conversations: [...event.conversations] } : undefined;
           if (!this.parts) this.takeRest(event);
@@ -739,6 +792,7 @@ class Global {
           break;
         }
         case "hosts": {
+          this.links = event.boxes;
           // A box's link changed (shared/host-links.ts): each row of the box takes it as if it had come whole, so `awayBox`, the box badge
           // and a paused run's status read it. Before the first whole hello the page holds no list, and that hello's rows carry the links.
           if (!this.ready) break;

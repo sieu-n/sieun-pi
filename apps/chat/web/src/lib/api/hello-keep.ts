@@ -10,6 +10,7 @@
  */
 import { pageDb, type KeptPage } from "./page-db.ts";
 import { holdReload, releaseReload } from "./reload.ts";
+import { withoutLinks } from "./shared/host-links.ts";
 import {
   bucketDigest, bucketOf, byBucket, HELLO_BUCKETS, PARTIAL_LISTS, threadOf, threadTimes, timed, type PartialList, type ThreadTimes, type Timed,
 } from "./shared/hello-buckets.ts";
@@ -79,7 +80,8 @@ export function heldNow<J extends Keyed & { thread: string; updatedAt: number },
   const carried = (list: HeldList<Keyed> | undefined) =>
     last && list ? Array.from({ length: HELLO_BUCKETS }, (_, bucket) => (dirty.has(bucket) ? undefined : list.digestOf(bucket))) : undefined;
   return {
-    jobs: new HeldList(timed("jobs", jobs, times), carried(last?.jobs)),
+    // A hello's items carry no box link (shared/host-links.ts `withoutLinks`), so neither do the items the page names.
+    jobs: new HeldList(timed("jobs", jobs.map(withoutLinks), times), carried(last?.jobs)),
     conversations: new HeldList(timed("conversations", conversations, times), carried(last?.conversations)),
     times,
   };

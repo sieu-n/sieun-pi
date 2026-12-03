@@ -1163,6 +1163,19 @@ export type LiveEvent =
     type: "hello"; me: Me; sidebar: Sidebar; agents: AgentSummary[]; jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[]; times: ThreadTimes;
     partial?: Partial<Record<"jobs" | "conversations", number[]>>; parts?: number; events: EventsSent;
     /**
+     * The number of the last row event as the hello was built, which the page names as `?n=` on its next socket open, and for a page that
+     * named one, each bucket whose digest differed with its digest (`rows`), its items changed since, and the ids removed since (`gone`):
+     * the page keeps its other rows of those buckets (shared/hello-buckets.ts `mergeHello`, server/row-marks.ts).
+     */
+    n?: number;
+    /**
+     * Each box's link, to a page that asked with `hosts=boxes`: `jobs` and `conversations` carry no link (shared/host-links.ts
+     * `withoutLinks`), so a box that went away or came back changes no bucket, and the page puts the links on its rows (`linksOnto`).
+     */
+    hosts?: BoxLinks;
+    rows?: Partial<Record<"jobs" | "conversations", Record<number, string>>>;
+    gone?: Partial<Record<"jobs" | "conversations", string[]>>;
+    /**
      * The lists are a first cut, for a page that held none (`/api/live?first=1`): rooms, runs not at rest and the opened thread's rows. The
      * page asks for the whole lists with a `lists` command once his calls are done (server/hello-lists.ts `firstCut`).
      */
@@ -1170,6 +1183,8 @@ export type LiveEvent =
   }
   /** The whole lists a `lists` command asked for, with `parts` more `list_part` messages, as a hello carries them. */
   | { type: "lists"; jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[]; times: ThreadTimes; parts?: number }
+  /** The whole items of the buckets a `buckets` command named, whose digest still differed after the hello's rows went in. */
+  | { type: "buckets"; jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[]; times: ThreadTimes; buckets: Partial<Record<"jobs" | "conversations", number[]>> }
   /** More items of the hello's or the `lists` lists, in their order; the page takes the lists once the last part came. */
   | { type: "list_part"; jobs: Timed<AgentSummary>[]; conversations: Timed<ConversationSummary>[] }
   /**
@@ -1188,19 +1203,20 @@ export type LiveEvent =
    * `ids`, and nothing else of those rows changed (shared/row-times.ts). A socket that did not ask gets each row whole, as an `agent`,
    * `job` or `conversation` event. On 12-01 such rows were 890 of the 1,174 KB those three types sent a page in 120 s.
    */
-  | ({ type: "times" } & RowTimes)
+  | ({ type: "times"; n?: number } & RowTimes)
   /**
    * Each box's link, when one changed, to a socket that asked with `hosts=boxes` (shared/host-links.ts): the page puts it on the rows of
    * each box, and the rows whose link alone changed do not come whole. Until 12-01 a pi-host restart sent every job row of its box again.
    */
-  | { type: "hosts"; boxes: BoxLinks }
+  | { type: "hosts"; boxes: BoxLinks; n?: number }
   /** The owner's status, notification setting or recent searches changed in some browser (server/owner-settings.ts). */
   | { type: "owner_settings"; settings: SavedSettings }
   | { type: "agent"; agent: AgentSummary }
   | { type: "agent_removed"; id: AgentId }
-  | { type: "job"; job: AgentSummary }
-  | { type: "job_removed"; id: AgentId }
-  | { type: "conversation"; conversation: ConversationSummary }
+  /** `n` on a row event is its number among row events, to a page that the hello marks with one (`hello.n`). */
+  | { type: "job"; job: AgentSummary; n?: number }
+  | { type: "job_removed"; id: AgentId; n?: number }
+  | { type: "conversation"; conversation: ConversationSummary; n?: number }
   /** Only for a conversation the page watches. */
   | {
       type: "items"; conversation: ConversationId; items: Item[]; /** Ids to drop, such as a pending send that landed or was discarded. */ removed?: string[];
@@ -1219,7 +1235,7 @@ export type LiveEvent =
    * gets each change as a whole `items` event.
    */
   | ({ type: "items_delta"; conversation: ConversationId } & ItemsDelta)
-  | { type: "status"; conversation: ConversationId; status: RunStatus }
+  | { type: "status"; conversation: ConversationId; status: RunStatus; n?: number }
   /** Only to tabs that watch it: the run's place in pi-pool's turn queue while it waits, then null once it works or ends. */
   | { type: "queue"; conversation: ConversationId; place: TurnPlace | null }
   /** Only to tabs that watch it: the agents whose turn for the room waits for a model account, at the watch's start and at each change. */
@@ -1272,6 +1288,8 @@ export type LiveCommand =
   | { type: "ping" }
   /** The whole jobs and conversations lists after a hello with `rest`, answered as a `lists` event and its `list_part` messages. */
   | { type: "lists" }
+  /** The whole items of these buckets, answered as a `buckets` event, after a hello whose `rows` left their digest differing. */
+  | { type: "buckets"; buckets: Partial<Record<"jobs" | "conversations", number[]>> }
   /**
    * Reads a GET route over the socket; the server answers with `answer` and the same `id` (live.svelte.ts `read`). `tag` is the answer the
    * page keeps (shared/answer-tag.ts), which the server answers with `same` when its body has it.

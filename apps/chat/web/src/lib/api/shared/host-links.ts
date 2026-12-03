@@ -61,3 +61,15 @@ export function linksOnto<T extends AgentSummary>(list: T[], links: BoxLinks, ki
   });
   return ids.length ? { list: next, ids } : { list, ids };
 }
+
+/**
+ * The row without its box's link. A hello's lists and their bucket digests carry rows so (server/hello-lists.ts), and the page puts the
+ * links back from the hello's `hosts` with `linksOnto`, so a box that went away or came back changes no bucket. On 12-02 the Mac's link
+ * dropped 6 times for 1.5 to 1.9 s in 3 minutes, and each change moved the digests of the 50 buckets that held its 54 jobs: his page's
+ * returns then got 37 to 88 jobs buckets, 1.27 to 2.27 MB (~/work/d2-return-hello/summary.md).
+ */
+export function withoutLinks<T extends object>(row: T): T {
+  if (!Object.hasOwn(row, "hostState") && !Object.hasOwn(row, "hostSeenAt")) return row;
+  const { hostState: _state, hostSeenAt: _seen, ...rest } = row as Record<string, unknown>;
+  return rest as T;
+}

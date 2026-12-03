@@ -62,9 +62,10 @@ import type { BoxLinks } from "../web/src/lib/api/shared/host-links.ts";
 import { parseLayout } from "../web/src/lib/api/shared/sidebar-layout.ts";
 import { answerTag } from "../web/src/lib/api/shared/answer-tag.ts";
 import { eventMark, type EventsSent } from "../web/src/lib/api/shared/event-marks.ts";
-import { PARTIAL_LISTS, type PartialList } from "../web/src/lib/api/shared/hello-buckets.ts";
+import { parseMark, PARTIAL_LISTS, type PartialList } from "../web/src/lib/api/shared/hello-buckets.ts";
 import type { HeapSampler } from "./heap-report.ts";
-import { firstCut, helloLists, type HelloBase, type HelloLists } from "./hello-lists.ts";
+import { bucketItems, firstCut, helloLists, type HelloBase, type HelloLists } from "./hello-lists.ts";
+import { RowMarks } from "./row-marks.ts";
 import { type ClientVia, viaOf } from "./request-log.ts";
 import { PageEvents } from "./page-events.ts";
 import { boardDelta, boardKey, boardStep, parseBoardsParam } from "../web/src/lib/api/shared/board-delta.ts";
@@ -848,7 +849,11 @@ export class App {
       ...moved.agents.map(agent => ({ type: "agent" as const, agent })), ...moved.jobs.map(job => ({ type: "job" as const, job })),
       ...moved.conversations.map(conversation => ({ type: "conversation" as const, conversation })),
     ].filter(event => !this.aboutTest(event));
-    const times = rowTimes(whole).map(event => JSON.stringify({ type: "times", ...event } satisfies LiveEvent));
+    const times = rowTimes(whole).map(event => {
+      const n = this.marks.next();
+      this.marks.mark(PARTIAL_LISTS, event.ids, n);
+      return JSON.stringify({ type: "times", ...event, n } satisfies LiveEvent);
+    });
     for (const event of whole) this.counted(event.type);
     let wholeJson: string[] | undefined;
     for (const client of this.clients) {
@@ -870,7 +875,8 @@ export class App {
    * 11:39:46Z pi-host restart the 7,361 job rows of us-metal02 went whole to every page about 7 times, 32 MB.
    */
   private hostsMoved(boxes: BoxLinks): void {
-    const json = JSON.stringify({ type: "hosts", boxes } satisfies LiveEvent);
+    this.hostsN = this.marks.next();
+    const json = JSON.stringify({ type: "hosts", boxes, n: this.hostsN } satisfies LiveEvent);
     this.counted("hosts");
     this.toEveryPage.sent("hosts", json.length);
     for (const client of this.clients) if (client.hosts && client.socket.readyState === WebSocket.OPEN) client.socket.send(json);
@@ -881,6 +887,8 @@ export class App {
     // No page gets a row about a walk's test agent (`broadcast`).
     const whole = [...moved.agents.map(agent => ({ type: "agent" as const, agent })), ...moved.jobs.map(job => ({ type: "job" as const, job }))].filter(event => !this.aboutTest(event));
     for (const event of whole) this.counted(event.type);
+    // A page that took the `hosts` event before these rows holds them so; one that missed it gets them at its next hello.
+    this.marks.mark(["jobs"], moved.jobs.map(job => job.id), this.hostsN || this.marks.next());
     let json: string[] | undefined;
     for (const client of this.clients) {
       if (client.hosts || client.socket.readyState !== WebSocket.OPEN) continue;
@@ -2209,6 +2217,10 @@ export class App {
   private readonly sent: EventsSent & { count: number } = { boot: randomUUID().slice(0, 8), count: 0, last: {} };
   /** The events that went to every page, a page that watches no room too, and their JSON text (`GET /api/debug/events`). */
   readonly toEveryPage = new PageEvents();
+  /** The row event each job and conversation row last changed at, which a page's `?n=` reads against (row-marks.ts). */
+  private readonly marks = new RowMarks(this.sent.boot);
+  /** The number of the last `hosts` event, which the rows whose link alone moved carry as their mark (`hostRowsMoved`). */
+  private hostsN = 0;
 
   /** The count of sent events now, which an /api answer begun now names: it holds every event sent so far. */
   eventMark(): string {
@@ -2233,11 +2245,16 @@ export class App {
       // The hello's sidebar is the one every page holds from here on, so the rows of the next change follow it on this page too.
       const sidebar = this.sidebarNow(built, ask);
       client.greeted = true;
-      const whole = helloLists(held, { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello);
+      const since = parseMark(held.get("n"), this.marks.boot, this.marks.n);
+      const whole = helloLists(held, { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello, since === undefined ? undefined : { n: since, marks: this.marks }, !client.hosts);
       // A page that holds no lists yet gets the first screen's rows now and asks for the rest once his calls are done (`lists`).
       const first = held.get("first") === "1" && !whole.partial;
       const lists = first ? firstCut(whole, this.hello.base!, held.getAll("open")) : whole;
-      const messages = helloMessages({ type: "hello", me: this.me(), sidebar, agents: this.threads.agents(), events, ...(first ? { rest: true as const } : {}) }, lists, this.helloPartChars);
+      const head = {
+        type: "hello" as const, me: this.me(), sidebar, agents: this.threads.agents(), events, n: this.marks.n,
+        ...(client.hosts ? { hosts: this.threads.boxLinksNow() } : {}), ...(first ? { rest: true as const } : {}),
+      };
+      const messages = helloMessages(head, lists, this.helloPartChars);
       for (const message of messages) if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);
       this.log(helloNote(messages, lists, first, helloPage(held, req)));
     });
@@ -2260,8 +2277,19 @@ export class App {
     if (command.type === "ping") return this.send1(client, { type: "pong" });
     if (command.type === "lists") {
       // The whole lists after a first cut (`firstCut`), in order with the events, so they are newer than every event before them.
-      const lists = helloLists(new URLSearchParams(), { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello);
+      const lists = helloLists(new URLSearchParams(), { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello, undefined, !client.hosts);
       for (const message of helloMessages({ type: "lists" }, lists, this.helloPartChars)) if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);
+      return;
+    }
+    if (command.type === "buckets") {
+      // In order with the events, so the items are newer than every event before them, as a `lists` answer is.
+      helloLists(new URLSearchParams(), { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello);
+      const base = this.hello.base!;
+      const items = bucketItems(base, command.buckets);
+      const head = JSON.stringify({ type: "buckets", times: base.times, buckets: command.buckets });
+      const json = `${head.slice(0, -1)},"jobs":[${items.jobs.join(",")}],"conversations":[${items.conversations.join(",")}]}`;
+      if (client.socket.readyState === WebSocket.OPEN) client.socket.send(json);
+      this.log(`hello buckets ${JSON.stringify({ chars: json.length, buckets: Object.fromEntries(PARTIAL_LISTS.map(name => [name, command.buckets[name]?.length ?? 0])), ...helloPage(new URL(client.req?.url ?? "/", "http://x").searchParams, client.req) })}`);
       return;
     }
     if (command.type === "boards") {
@@ -2358,7 +2386,7 @@ export class App {
   broadcast(event: LiveEvent): void {
     this.counted(event.type);
     if (this.aboutTest(event)) return;
-    const json = JSON.stringify(event);
+    const json = JSON.stringify(this.numbered(event));
     this.toEveryPage.sent(event.type, json.length);
     for (const client of this.clients) if (client.socket.readyState === WebSocket.OPEN) client.socket.send(json);
   }
@@ -2385,6 +2413,17 @@ export class App {
     }
     // What a page that held the board got: the change, or the whole board when the change has no short form. No page open counts no text.
     this.toEveryPage.sent(whole.type, (deltaJson ?? wholeJson)?.length ?? 0);
+  }
+
+  /** A row event with its number among row events, its rows marked with it (row-marks.ts); any other event as it is. */
+  private numbered(event: LiveEvent): LiveEvent {
+    if (event.type !== "job" && event.type !== "job_removed" && event.type !== "conversation" && event.type !== "status") return event;
+    const n = this.marks.next();
+    if (event.type === "job") this.marks.mark(["jobs"], [event.job.id], n);
+    else if (event.type === "job_removed") this.marks.remove("jobs", event.id, n);
+    else if (event.type === "conversation") this.marks.mark(["conversations"], [event.conversation.id], n);
+    else this.marks.mark(PARTIAL_LISTS, [event.conversation], n);
+    return { ...event, n };
   }
 
   private aboutTest(event: LiveEvent): boolean {
@@ -2469,6 +2508,7 @@ export function helloNote(messages: readonly string[], lists: HelloLists, first:
   return `hello ${JSON.stringify({
     chars, parts: messages.length - 1, kind: first ? "first" : partial ? "partial" : "whole",
     ...(partial ? { buckets: Object.fromEntries(PARTIAL_LISTS.map(name => [name, partial[name]?.length ?? 0])) } : {}),
+    ...(lists.rows ? { rowBuckets: Object.fromEntries(PARTIAL_LISTS.map(name => [name, Object.keys(lists.rows?.[name] ?? {}).length])) } : {}),
     ...known,
   })}`;
 }
@@ -2479,7 +2519,7 @@ export function helloNote(messages: readonly string[], lists: HelloLists, first:
  * before it takes the lists (stores.svelte.ts). The item JSON comes from `helloLists` (hello-lists.ts), so no item is stringified again here.
  */
 export function helloMessages(
-  head: Pick<Extract<LiveEvent, { type: "hello" }>, "type" | "me" | "sidebar" | "agents" | "events" | "rest"> | { type: "lists" }, lists: HelloLists, budget: number,
+  head: Pick<Extract<LiveEvent, { type: "hello" }>, "type" | "me" | "sidebar" | "agents" | "events" | "rest" | "n" | "hosts"> | { type: "lists" }, lists: HelloLists, budget: number,
 ): string[] {
   const empty = (): Record<PartialList, string[]> => ({ jobs: [], conversations: [] });
   const parts = [empty()];
@@ -2496,6 +2536,9 @@ export function helloMessages(
   }
   const body = (part: Record<PartialList, string[]>): string => `"jobs":[${part.jobs.join(",")}],"conversations":[${part.conversations.join(",")}]`;
   const [first, ...rest] = parts;
-  const hello = JSON.stringify({ ...head, times: lists.times, ...(lists.partial ? { partial: lists.partial } : {}), ...(rest.length ? { parts: rest.length } : {}) });
+  const hello = JSON.stringify({
+    ...head, times: lists.times, ...(lists.partial ? { partial: lists.partial } : {}), ...(lists.rows ? { rows: lists.rows } : {}), ...(lists.gone ? { gone: lists.gone } : {}),
+    ...(rest.length ? { parts: rest.length } : {}),
+  });
   return [`${hello.slice(0, -1)},${body(first!)}}`, ...rest.map(part => `{"type":"list_part",${body(part)}}`)];
 }

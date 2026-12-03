@@ -967,6 +967,11 @@ export class Threads {
     return JSON.stringify(boxes);
   }
 
+  /** Each box's link as the rows built now carry it, which a hello sends as `hosts` for the page to put on its rows (shared/host-links.ts). */
+  boxLinksNow(): BoxLinks {
+    return JSON.parse(this.boxLinks()) as BoxLinks;
+  }
+
   /**
    * The boxes whose link changed since the summaries were built under them (`keyLinks`), or "all" before the first build. `away` holds each
    * box that went away or came back, which changes the status and fields of each thread it holds (`away`) and of every agent, whose jobs and

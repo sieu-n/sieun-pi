@@ -331,6 +331,11 @@ class Live {
     this.send({ type: "lists" });
   }
 
+  /** Asks for the whole items of these buckets, whose digest still differed after a hello's rows went in (stores.svelte.ts `takeLists`). */
+  askBuckets(buckets: Partial<Record<"jobs" | "conversations", number[]>>): void {
+    this.send({ type: "buckets", buckets });
+  }
+
   /**
    * Names a board the page read, in the `boards=` form, so the server sends its next change as a delta; a socket that opens later names
    * every kept board in its URL instead.
