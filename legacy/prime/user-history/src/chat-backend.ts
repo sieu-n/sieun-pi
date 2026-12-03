@@ -401,7 +401,7 @@ export async function createChatBackend(options: { socketPath?: string; dataDir?
     log: dutyLog,
     tell: (session, root, text) => agentOutbox.deliver(session, text, root) });
   const startWatch = () => startMacUsableWatch({ dataDir, rows: () => catalog.daemonRows(), chats: () => chats.ids(), title: id => catalog.title(id),
-    idleClock: id => threads.idleClock(id),
+    idleClock: id => threads.idleClock(id), holds: id => threads.jobsHold(id),
     queue: queueReading, log: dutyLog, calls, ...scratch ? {} : { stop }, host: catalog.selfHostName() ?? hostname().split(".")[0]!.toLowerCase(),
     remotes: () => catalog.remoteHosts().map(({ host, rows }) => ({ name: host.name, rows, read: pids => relayWatch(host, pids), reach: () => reach.reach(host.name) })) });
   const stopWatch = ownChatsOnly && !replay ? async () => {} : options.watchFrom ? startLater(options.watchFrom, startWatch) : startWatch();

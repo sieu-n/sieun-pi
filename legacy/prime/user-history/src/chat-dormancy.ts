@@ -61,6 +61,13 @@ export const unsilent = (children: readonly ChildAgent[], now: number): ChildAge
 export const holding = (children: readonly ChildAgent[], now: number, listed: ReadonlyMap<string, boolean> = new Map()): ChildAgent[] =>
   children.filter(child => child.lastActivityAt !== undefined && listed.get(child.id) !== false && silentSince(child, children, now) === null);
 
+/**
+ * Whether a running or queued job in the chat's roster holds it attached (`holding`): the rule `ThreadHub.resting` detaches by, and the one
+ * d7's lingering count reads (src/mac-usable-watch.ts `JobsHold`).
+ */
+export const jobsHold = (children: readonly ChildAgent[], now: number, listed: ReadonlyMap<string, boolean> = new Map()): boolean =>
+  holding(children, now, listed).some(child => child.status === "running" || child.status === "queued");
+
 /** The one line a chat gets for a silent child when it detaches; the id and the time it went silent make the line its own key. */
 export function silentNotice(child: ChildAgent, since: number, now: number): string {
   return `${JOB_NOTICE_PREFIX}${childName(child)} (${child.id}) is silent since ${clockTime(since)}, ${Math.floor((now - since) / 60_000)} min, so it no longer holds this ` +

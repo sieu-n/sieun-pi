@@ -7,7 +7,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { type Catalog, parseSummaries } from "./chat-catalog.ts";
 import { waitedOnHost } from "./chat-latency.ts";
 import type { SubagentDelete } from "./chat-sources.ts";
-import { Dormancy, holding, type IdleDetach, showsWork } from "./chat-dormancy.ts";
+import { Dormancy, type IdleDetach, jobsHold, showsWork } from "./chat-dormancy.ts";
 import "./daemon-snapshot-count.ts";
 import { CHAT_FLAG, OWNER_THREAD_FLAG, ownerStopSinceActive } from "./chat-guard.ts";
 import { QUIET_MINUTES } from "./quiet-minutes.ts";
@@ -425,9 +425,15 @@ export class ThreadHub {
    */
   private resting(thread: Thread): boolean {
     const { queue } = thread.state;
-    return !isThreadBusy({ ...thread.state, children: holding(thread.state.children, this.dormant.now(), this.listedChildren(thread.id)) }) &&
+    return !isThreadBusy({ ...thread.state, children: [] }) && !jobsHold(thread.state.children, this.dormant.now(), this.listedChildren(thread.id)) &&
       queue.steering.length === 0 && queue.followUp.length === 0 &&
       !this.resuming.has(thread.id) && !this.opening.has(thread.id) && !this.using.has(thread.id);
+  }
+
+  /** Whether the hub holds the chat attached for a running job in its roster (`jobsHold`), which d7's lingering count leaves out. */
+  jobsHold(id: string): boolean {
+    const thread = this.threads.get(id);
+    return this.pinned.has(id) && thread?.live != null && jobsHold(thread.state.children, this.dormant.now(), this.listedChildren(id));
   }
 
   /** The rlm children the daemon lists below the chat, by rlm child id, with whether each row is loaded (`holding`). */

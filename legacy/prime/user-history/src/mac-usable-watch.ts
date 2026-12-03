@@ -198,11 +198,20 @@ export const LINGER_MS = (QUIET_MINUTES + 2) * MINUTE;
  */
 export type IdleClock = (id: string) => number | undefined;
 
+/**
+ * Whether the chat service holds a chat attached for a loaded job in its roster that runs (src/chat-dormancy.ts `jobsHold`, the rule
+ * `ThreadHub.resting` uses), false for any other session. The idle unload never stops a chat the hub holds attached. A duty job is a root session
+ * in a worker of its own, with no parent the daemon lists, so `busyAncestors` misses it: at 00:55:30Z on 12-03 d7 named slack green guy as
+ * lingering 100 min while its check-in job (01a23962) worked in worker 3899493, and that job's report woke the chat at 00:56Z.
+ */
+export type JobsHold = (id: string) => boolean;
+
 /** Every loaded idle session past LINGER_MS (`LingerLine`) by the later of its last activity and its `idleClock`, the longest idle first. */
-export function lingerLines(rows: readonly unknown[], now: number, chats: ReadonlySet<string>, tree: (id: string) => string, idleClock: IdleClock = () => undefined): LingerLine[] {
+export function lingerLines(rows: readonly unknown[], now: number, chats: ReadonlySet<string>, tree: (id: string) => string, idleClock: IdleClock = () => undefined,
+  holds: JobsHold = () => false): LingerLine[] {
   const busy = busyAncestors(rows.filter((raw): raw is UnloadRow => isRecord(raw) && typeof raw.sessionId === "string"));
   return rows.flatMap((raw): LingerLine[] => {
-    if (agentState(raw) !== "idle" || !isRecord(raw) || typeof raw.sessionId !== "string" || typeof raw.workerPid !== "number" || busy.has(raw.sessionId)) return [];
+    if (agentState(raw) !== "idle" || !isRecord(raw) || typeof raw.sessionId !== "string" || typeof raw.workerPid !== "number" || busy.has(raw.sessionId) || holds(raw.sessionId)) return [];
     const times = [typeof raw.lastActivityAt === "string" ? Date.parse(raw.lastActivityAt) : NaN, idleClock(raw.sessionId) ?? NaN].filter(Number.isFinite);
     const idleMs = now - Math.max(...times);
     const clients = typeof raw.attachedClients === "number" ? raw.attachedClients : 0;
@@ -506,7 +515,9 @@ export function watchLine(input: { now: number; rows: readonly unknown[]; footpr
   /** The hung calls' sessions, which `agents` counts as hung. */
   hung?: ReadonlySet<string>;
   /** The chat service's idle clocks, for `lingering`; absent, each session's lastActivityAt alone. */
-  idleClock?: IdleClock }): WatchLine {
+  idleClock?: IdleClock;
+  /** The chats the service holds attached for a running job (`JobsHold`), left out of `lingering`; absent, none. */
+  holds?: JobsHold }): WatchLine {
   const rows = input.rows.map(parseRow).filter((row): row is Row => row !== null);
   const byId = new Map(rows.map(row => [row.id, row]));
   const tree = treeOf(byId, input.title);
@@ -544,7 +555,7 @@ export function watchLine(input: { now: number; rows: readonly unknown[]; footpr
   const lingering = lingerLines(input.rows, input.now, input.chats, id => {
     const row = byId.get(id);
     return row ? tree(row).tree : id.slice(0, 8);
-  }, input.idleClock);
+  }, input.idleClock, input.holds);
   const idlePm2 = strayPm2(input.footprints.pm2_daemons ?? []).map((daemon): IdlePm2Line => ({ pid: daemon.pid, started: daemon.started, home: daemon.home,
     apps: daemon.apps, mb: Math.round(daemon.bytes / 2 ** 20), ...daemon.root || daemon.session ? owner(daemon.session, daemon.root) : { root: "", tree: "" }, session: daemon.session }));
   const rigs = kernelRigs(input.footprints, byId, owner);
@@ -743,6 +754,8 @@ export interface WatchSource {
   title: (id: string) => string | null;
   /** The chat service's idle clock of each chat it holds attached (`ThreadHub.idleClock`), for `lingering`; absent, lastActivityAt alone. */
   idleClock?: IdleClock;
+  /** The chats the service holds attached for a running job (`ThreadHub.jobsHold`), for `lingering`; absent, none. */
+  holds?: JobsHold;
   /** The Mac-wide turn queue, from the service's shared pi-pool read. */
   queue: () => Promise<QueueReading>;
   log: (line: string) => void;
@@ -779,7 +792,7 @@ const workerPids = (rows: readonly unknown[]): number[] => [...new Set(rows.map(
  * reading and no footprints keeps the reading, and its worker numbers are unknown. Its `agents` come from the Mac pressure feed's groups, the
  * reading its Hosts card draws (host-stats.ts `memoryGroups`); a Linux box's relay sends no groups, so its `gb` is null.
  */
-export async function hostWatchLine(remote: RemoteWatch, input: { now: number; chats: ReadonlySet<string>; title: (id: string) => string | null; idleClock?: IdleClock }): Promise<HostWatchLine> {
+export async function hostWatchLine(remote: RemoteWatch, input: { now: number; chats: ReadonlySet<string>; title: (id: string) => string | null; idleClock?: IdleClock; holds?: JobsHold }): Promise<HostWatchLine> {
   try {
     const reach = await remote.reach?.().catch(() => null);
     if (reach && !reach.online)
@@ -790,7 +803,7 @@ export async function hostWatchLine(remote: RemoteWatch, input: { now: number; c
       ...usable.groups.services !== undefined ? [{ id: "services" as const, label: "", bytes: usable.groups.services * GB, top: [] }] : []] } : null, remote.rows), usable, remote.rows);
     if (answer.footprints === null) return { name: remote.name, usable, workers: 0, workerGb: 0, top: [], live: 0, working: 0, agents, swapGb: null, error: answer.error.slice(0, 200) };
     const line = watchLine({ now: input.now, rows: remote.rows, footprints: answer.footprints, queue: null, chats: input.chats, title: input.title, cpuMs: 0, usable,
-      ...input.idleClock ? { idleClock: input.idleClock } : {} });
+      ...input.idleClock ? { idleClock: input.idleClock } : {}, ...input.holds ? { holds: input.holds } : {} });
     const asideTabs = parseAsideTabs(answer.footprints.aside_tabs);
     const jobRigs = parseJobRigs(answer.footprints.job_rigs);
     return { name: remote.name, usable, workers: line.workers, workerGb: line.workerGb, top: line.top, ...line.byWorker ? { byWorker: line.byWorker } : {}, live: line.live,
@@ -840,7 +853,7 @@ export async function sample(source: WatchSource, stopping?: Promise<void>): Pro
     read("queue", () => source.queue().catch(() => null)), chatIds,
     (source.feed ?? readUsable)(at, cut, unread), read("memory", () => (source.memory ?? memoryByGroup)().catch(() => null)),
     chatIds.then(ids => Promise.all((source.remotes?.() ?? []).map(remote => {
-      const read = hostWatchLine(remote, { now: at, chats: ids, title: source.title, ...source.idleClock ? { idleClock: source.idleClock } : {} });
+      const read = hostWatchLine(remote, { now: at, chats: ids, title: source.title, ...source.idleClock ? { idleClock: source.idleClock } : {}, ...source.holds ? { holds: source.holds } : {} });
       return stopping ? Promise.race([read, stopping.then(() => unreadHost(remote.name))]) : read;
     }))), read("services", () => (source.services ?? listOrphanServices)().catch(() => [])),
     read("uplink", () => (source.uplink ?? readUplinkDark)(at).catch(() => false))]);
@@ -857,7 +870,7 @@ export async function sample(source: WatchSource, stopping?: Promise<void>): Pro
   })) ?? { stopped: [], left: judged } : { stopped: [], left: judged };
   clearTimeout(minuteEnd);
   const line = { ...source.host ? { host: source.host } : {}, ...watchLine({ now: at, rows, footprints, queue: queue ?? null, chats, title: source.title, cpuMs: 0, usable, memory: memory ?? null,
-    hung: new Set(hung.map(call => call.session)), ...source.idleClock ? { idleClock: source.idleClock } : {} }),
+    hung: new Set(hung.map(call => call.session)), ...source.idleClock ? { idleClock: source.idleClock } : {}, ...source.holds ? { holds: source.holds } : {} }),
     ...hosts.length ? { hosts } : {}, serviceGb: round(process.memoryUsage().rss / GB), ...latency ? { chat: latency } : {},
     ...marks.length ? { calls: marks } : {}, ...hung.length ? { hung } : {}, ...stopped.length ? { stopped } : {}, ...handed ? { services: handed } : {},
     ...unread.length ? { unread } : {}, ...dark ? { uplinkDark: true as const } : {} };
