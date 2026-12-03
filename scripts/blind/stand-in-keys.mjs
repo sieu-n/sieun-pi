@@ -12,7 +12,11 @@
  *    file is encrypted, under a fresh keypair per folder and key name made with the copy's dotenvx (or the real checkout's kept one);
  * 2. each folder's .env.keys holds those private keys under the names the real .env.keys has;
  * 3. the values follow `standIn`: our Convex admin keys get `<deployment>|` and random hex, other CONVEX_ values random ones of the
- *    same shape, a Convex URL stays as it is, and every other variable is empty, so no vendor gets a call with a key from here.
+ *    same shape, a Convex URL and a PUBLIC_, VITE_ or NEXT_PUBLIC_ value, which browsers get anyway, stay as they are, and every other
+ *    variable is empty, so no vendor gets a call with a key from here. Our Vent's VENT_URL stays too, VENT_KEY gets random characters of
+ *    its shape, CLERK_JWT_KEY a fresh RSA public key PEM, and CLERK_SECRET_KEY stays empty.
+ *
+ * A set run without refuseHosts sends the stand-in VENT_KEY to our Vent; vent.virev.ai and staging-vent are in the prompt job's refuse list.
  * A folder of the real checkout's files that the copy lacks is skipped. A file that already holds such values under the copy's own
  * keys is left as it is, so a second run changes nothing.
  *
@@ -23,7 +27,7 @@
  * It prints each file's path and what it did, never a value.
  */
 import { execFileSync } from "node:child_process";
-import { randomBytes, randomInt } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, randomBytes, randomInt } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -42,20 +46,32 @@ const isSecret = name => SECRET_FILE.test(name) && !EXAMPLE.test(name) && name !
 const CONVEX_URLS = new Set(["CONVEX_URL", "CONVEX_SITE_URL", "CONVEX_SELF_HOSTED_URL", "PUBLIC_CONVEX_URL", "PUBLIC_CONVEX_SITE_URL", "VITE_CONVEX_URL"]);
 /** The admin key of a self-hosted Convex backend, which call.mjs checks starts with `<deployment>|`. */
 const ADMIN_KEY = /^CONVEX_SELF_HOSTED_ADMIN_KEY(_STAGING)?$/;
+/** Our Vent: its URL stays, and its caller key gets random characters, so a call reaches Vent and Vent refuses the key. */
+const VENT_URL = "VENT_URL";
+const VENT_KEY = "VENT_KEY";
+/** Clerk's JWT verification key, a public key PEM, which gets a fresh one so a session token check runs and fails. */
+const PEM_KEY = "CLERK_JWT_KEY";
 /** Folders whose every variable is a vendor's: Vent holds the vendor keys our apps call through. */
 const VENDOR_FOLDERS = ["apps/vent"];
+/**
+ * Variables a framework ships to every browser, which keep their real value: with them empty, PUBLIC_PORTAL_REDESIGN was unset and the
+ * portal's dev server sent / to the legacy landing, and Clerk had no publishable key.
+ */
+const BROWSER = /^(PUBLIC_|VITE_|NEXT_PUBLIC_)/;
 const DEFAULT_RANDOM = 32;
 const DEFAULT_ADMIN_TAIL = 80;
 
 /**
- * The stand-in kind of one variable of the file at `rel`: `admin` and `random` get random values, `url` keeps a plain URL, and
- * `empty` is everything else.
+ * The stand-in kind of one variable of the file at `rel`: `admin` and `random` get random values, `url` keeps a plain URL, `public`
+ * keeps the real value, and `empty` is everything else.
  */
 export function kindOf(rel, name) {
   if (VENDOR_FOLDERS.some(folder => rel === folder || rel.startsWith(`${folder}/`))) return "empty";
   if (ADMIN_KEY.test(name)) return "admin";
-  if (CONVEX_URLS.has(name)) return "url";
-  if (name.startsWith("CONVEX_")) return "random";
+  if (CONVEX_URLS.has(name) || name === VENT_URL) return "url";
+  if (name === PEM_KEY) return "pem";
+  if (BROWSER.test(name)) return "public";
+  if (name.startsWith("CONVEX_") || name === VENT_KEY) return "random";
   return "empty";
 }
 
@@ -82,10 +98,27 @@ const adminPrefix = (name, real) => {
   return /^[a-z0-9-]+$/.test(head) ? head : name.endsWith("_STAGING") ? "convex-staging" : "convex-prod";
 };
 
+/** Whether `value` is an RSA public key PEM, with line breaks, \n escapes or none between its parts. */
+export function isPem(value) {
+  try {
+    const lines = value.replace(/\\n/g, "\n").replace(/(-----BEGIN [A-Z ]+-----)(?!\n)/, "$1\n").replace(/([^\n])(-----END )/, "$1\n$2");
+    return createPublicKey(lines).asymmetricKeyType === "rsa";
+  } catch {
+    return false;
+  }
+}
+
 /** A new stand-in for one variable, given the real value when the real checkout's keys read it. */
 export function standIn(rel, name, real) {
   const kind = kindOf(rel, name);
   if (kind === "url") return plainUrl(real ?? "");
+  if (kind === "public") return real ?? "";
+  if (kind === "pem") {
+    const pem = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ type: "spki", format: "pem" }).toString().trimEnd();
+    // As the real value holds it: with line breaks, one line with \n escapes, or one line with none, as the app's files hold it.
+    if (real?.includes("\n")) return pem;
+    return pem.replace(/\n/g, real === undefined || real.includes("\\n") ? "\\n" : "");
+  }
   if (kind === "admin") {
     const tail = real?.includes("|") ? real.slice(real.indexOf("|") + 1) : "0".repeat(DEFAULT_ADMIN_TAIL);
     return `${adminPrefix(name, real)}|${shaped(tail || "0".repeat(DEFAULT_ADMIN_TAIL))}`;
@@ -99,6 +132,8 @@ function fits(rel, name, value, real) {
   const kind = kindOf(rel, name);
   if (kind === "empty") return value === "";
   if (kind === "url") return value === plainUrl(real ?? "");
+  if (kind === "public") return value === (real ?? "");
+  if (kind === "pem") return value !== real && isPem(value);
   if (value === real || !value) return false;
   if (kind === "admin") return new RegExp(`^${adminPrefix(name, real)}\\|`).test(value);
   return value.length === (real || "0".repeat(DEFAULT_RANDOM)).length;
