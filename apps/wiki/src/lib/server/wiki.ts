@@ -5,7 +5,7 @@ import { CODE_PREFIX, getMirrorFiles, inspectWikiFile, readWikiFile, type Mirror
 import { metaDescription, type WikiMeta } from './wiki-frontmatter';
 import { ARTIFACT_HEAD_BYTES, artifactHead, artifactStub, isSessionArtifact, isSessionPath, listSessionLogs } from './session-artifact-index';
 import { diskPath, mounts, wikiPathOf } from './wiki-mounts';
-import { maskDiskTokens } from './disk-tokens';
+import { maskDiskTokens, maskRead } from './disk-tokens';
 import { wikiConfig } from '../wiki-config.mjs';
 import { PAGE_READ_CAP } from '../../../scripts/read-cap.mjs';
 import { FolderIndex } from './wiki-folders';
@@ -261,11 +261,13 @@ export async function readRawContent(rawPath: string): Promise<string | null> {
 /**
  * An indexed page, or a session artifact the background scan has not listed yet, so a page written or
  * linked a moment after start still opens. Null when the path is not a page or the file is gone.
+ * Its strong tokens come back masked (disk-tokens.ts), also in the moment before the file on disk is masked.
  */
 async function readServable(wikiPath: string, index: WikiIndex) {
 	if (!index.byPath.has(wikiPath) && (!isSessionArtifact(wikiPath) || shouldSkip(wikiPath))) return null;
 	try {
-		return await readWikiFile({ wikiPath, contentRoot: CONTENT_ROOT });
+		const file = await readWikiFile({ wikiPath, contentRoot: CONTENT_ROOT });
+		return { ...file, bytes: maskRead(file.bytes) };
 	} catch (error) {
 		if (isMissing(error)) return null;
 		throw error;
@@ -520,8 +522,10 @@ function watchContent(): boolean {
 	if (process.platform !== 'darwin' && process.platform !== 'win32') return false;
 	try {
 		contentWatcher = watch(CONTENT_ROOT, { recursive: true, persistent: false }, (_event, filename) => {
-			if (filename) changedPaths.add(String(filename));
-			else needsFullScan = true;
+			if (filename) {
+				changedPaths.add(String(filename));
+				maskSoon(diskPath(String(filename).split(path.sep).join('/')));
+			} else needsFullScan = true;
 		});
 	} catch (error) {
 		console.error('[llm-wiki] cannot watch content/, rescanning on a timer', error);
@@ -548,8 +552,10 @@ function watchFolder(fullPath: string): void {
 	if (!folderWatchers || folderWatchers.has(fullPath)) return;
 	try {
 		const watcher = watch(fullPath, { persistent: false }, (_event, filename) => {
-			if (filename) changedPaths.add(path.join(folder, String(filename)));
-			else needsFullScan = true;
+			if (filename) {
+				changedPaths.add(path.join(folder, String(filename)));
+				maskSoon(path.join(fullPath, String(filename)));
+			} else needsFullScan = true;
 		});
 		watcher.on('error', (error) => {
 			console.error('[llm-wiki] content folder watcher failed, rescanning', error);
@@ -564,6 +570,37 @@ function watchFolder(fullPath: string): void {
 		folderWatchFailed = true;
 		needsFullScan = true;
 	}
+}
+
+/**
+ * The token check of a path a watcher reported, run MASK_DELAY_MS after its first event. The index re-reads the path only when a
+ * read asks for the index, and on 2026-12-03 a fake key written straight to a live session folder stayed on disk 8 s and 64 s
+ * that way. The timer is not reset by later events, so a file still being appended to is checked every MASK_DELAY_MS.
+ * A new folder is watched and its entries checked, because the files written into it before its watch report no event.
+ */
+const MASK_DELAY_MS = 200;
+const maskTimers = new Set<string>();
+function maskSoon(fullPath: string): void {
+	if (retired || maskTimers.has(fullPath)) return;
+	maskTimers.add(fullPath);
+	setTimeout(() => {
+		maskTimers.delete(fullPath);
+		void maskPath(fullPath).catch((error) => console.error('[llm-wiki] token check failed', error));
+	}, MASK_DELAY_MS).unref();
+}
+
+async function maskPath(fullPath: string): Promise<void> {
+	const info = await lstat(fullPath).catch(() => null);
+	const wikiPath = toContentPath(fullPath);
+	if (info?.isFile()) {
+		await maskDiskTokens(fullPath, wikiPath, info);
+		return;
+	}
+	if (!info?.isDirectory() || shouldSkip(wikiPath, true)) return;
+	watchFolder(fullPath);
+	const entries = await readdir(fullPath, { withFileTypes: true }).catch(() => []);
+	if (isRepoCopy(entries)) return unwatchDisk(fullPath);
+	for (const entry of entries) if (entry.isFile() || entry.isDirectory()) maskSoon(path.join(fullPath, entry.name));
 }
 
 /** Close the watch on a removed or moved content folder and on every folder under it, in the content root and in a mount. */
@@ -723,8 +760,6 @@ async function readContentChange(filename: string, changes: PageChanges): Promis
 	} catch (error) {
 		if (!isMissing(error)) throw error;
 	}
-	// Every file a watched folder reports, data files too: a page's extension rules leave out .json and .log, which hold dumps.
-	if (info?.isFile()) void maskDiskTokens(fullPath, wikiPath, info);
 	if (info?.isFile() && !shouldSkip(wikiPath)) {
 		if (folders.has(wikiPath)) removeUnder(wikiPath, changes); // a folder replaced by a file
 		const page = (await readSummaries([{ fullPath, wikiPath }])).get(wikiPath);
@@ -735,7 +770,6 @@ async function readContentChange(filename: string, changes: PageChanges): Promis
 		// A folder created or moved in: its files may arrive as one event for the folder. The walk is diffed
 		// against the pages stored under it, and an unchanged file keeps its memoized summary.
 		const files = await walkContent(fullPath);
-		for (const file of files) void lstat(file).then((stat) => maskDiskTokens(file, toContentPath(file), stat), () => {});
 		const pages = await readSummaries(asContentFiles(files));
 		const prefix = `${wikiPath}/`;
 		for (const pagePath of [...folders.pagesUnder(wikiPath), ...changes.keys()]) {
@@ -839,13 +873,13 @@ async function readSummary(wikiPath: string): Promise<WikiPageSummary> {
 		if (stored?.size === fileStat.size && stored.updated === fileStat.mtime.toISOString()) return stored;
 		if (!/\.html?$/i.test(wikiPath)) return artifactStub(wikiPath, fileStat);
 		const { bytes } = await readWikiFile({ wikiPath, contentRoot: CONTENT_ROOT, maxBytes: ARTIFACT_HEAD_BYTES });
-		return artifactStub(wikiPath, fileStat, artifactHead(bytes.toString('utf8')));
+		return artifactStub(wikiPath, fileStat, artifactHead(maskRead(bytes).toString('utf8')));
 	}
 	const cached = summaryCache.get(wikiPath);
 	if (cached && cached.mtimeMs === fileStat.mtimeMs && cached.size === fileStat.size) return cached.summary;
 
 	const summary = summarize(
-		(await readWikiFile({ wikiPath, contentRoot: CONTENT_ROOT })).bytes.toString('utf8'),
+		maskRead((await readWikiFile({ wikiPath, contentRoot: CONTENT_ROOT })).bytes).toString('utf8'),
 		wikiPath,
 		fileStat,
 	);

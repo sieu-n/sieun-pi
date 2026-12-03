@@ -1,4 +1,4 @@
-import { open, type FileHandle } from 'node:fs/promises';
+import { lstat, open, type FileHandle } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import { maskStrongTokens } from '../strong-tokens.mjs';
 
@@ -6,8 +6,8 @@ import { maskStrongTokens } from '../strong-tokens.mjs';
  * The token check for files written straight to disk in a wiki folder. The page API refuses a token at its 422, but an agent's
  * `open(f"{ws}/run.log", "w")` or a shell redirect skips the API. On 2026-10-14 a job wrote `ps -E` output to
  * sessions/2026/10/14/1815-mac-stays-usable/idle-sessions/kernel-env.txt with a live Linear key in it about 160 times.
- * wiki.ts calls this for each file fs.watch reports, and it overwrites each strong token's value in place with a mask of the
- * same length, so a writer still appending to the file keeps its offsets.
+ * wiki.ts calls this within MASK_DELAY_MS of each file event fs.watch reports, and it overwrites each strong token's value in
+ * place with a mask of the same length, so a writer still appending to the file keeps its offsets.
  */
 
 const CHUNK = 1 << 20;
@@ -19,11 +19,17 @@ export type DiskTokenFinding = { line: number; rule: string };
 
 const scanned = new Map<string, Scanned>();
 const running = new Set<string>();
+/** Files written to again while their check ran: the check runs once more when it ends, so those bytes wait no later event. */
+const again = new Set<string>();
 
 /** Mask the strong tokens in the part of `fullPath` written since its last check, and log the rule and line of each. */
 export async function maskDiskTokens(fullPath: string, wikiPath: string, info: Stats): Promise<DiskTokenFinding[]> {
+	if (running.has(fullPath)) {
+		again.add(fullPath);
+		return [];
+	}
 	const last = scanned.get(fullPath);
-	if (running.has(fullPath) || (last && last.ino === info.ino && last.size === info.size && last.mtimeMs === info.mtimeMs)) return [];
+	if (last && last.ino === info.ino && last.size === info.size && last.mtimeMs === info.mtimeMs) return [];
 	const fresh = !last || last.ino !== info.ino || info.size < last.size;
 	running.add(fullPath);
 	let file: FileHandle | null = null;
@@ -42,7 +48,22 @@ export async function maskDiskTokens(fullPath: string, wikiPath: string, info: S
 	} finally {
 		await file?.close();
 		running.delete(fullPath);
+		if (again.delete(fullPath))
+			void lstat(fullPath).then(
+				(next) => (next.isFile() ? maskDiskTokens(fullPath, wikiPath, next) : []),
+				() => [],
+			);
 	}
+}
+
+/**
+ * The bytes a read through the server answers with, masked the same way, so a read in the moment before the check above has
+ * rewritten the file never shows the value. A NUL in the first 4 KiB marks a binary file, which is returned as it is.
+ */
+export function maskRead(bytes: Buffer): Buffer {
+	if (bytes.subarray(0, 4096).includes(0)) return bytes;
+	const masked = maskStrongTokens(bytes.toString('latin1'));
+	return masked.findings.length ? Buffer.from(masked.text, 'latin1') : bytes;
 }
 
 async function maskFrom(file: FileHandle, start: number, linesBefore: number, fullPath: string, info: Stats): Promise<DiskTokenFinding[]> {

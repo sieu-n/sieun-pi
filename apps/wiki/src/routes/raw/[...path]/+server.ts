@@ -2,6 +2,7 @@ import { error } from '@sveltejs/kit';
 import path from 'node:path';
 import { getContentRoot, normalizeRequestedPath } from '$lib/server/wiki';
 import { readWikiFile } from '$lib/server/wiki-mirror';
+import { maskRead } from '$lib/server/disk-tokens';
 
 const CONTENT_TYPES: Record<string, string> = {
 	'.png': 'image/png',
@@ -34,7 +35,7 @@ export async function GET({ params }) {
 		data = copy.bytes;
 	}
 	const type = CONTENT_TYPES[path.extname(relativePath).toLowerCase()] ?? 'application/octet-stream';
-	return new Response(new Uint8Array(data), {
+	return new Response(new Uint8Array(maskRead(data)), {
 		headers: { 'content-type': type, 'cache-control': 'public, max-age=300' },
 	});
 }
