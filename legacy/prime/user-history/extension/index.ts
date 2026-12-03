@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "prime-agent";
 import { getAgentDir } from "../src/prime-values.ts";
 import { agentLines } from "../src/chat-agents.ts";
 import { agentOpsViaService, applyAgentOps } from "../src/agent-board.ts";
-import { BRIEF_CORRECTIONS, CHAT_BRIEF, CHAT_BRIEF_ENTRY, type ChatJobOf, createdRootChat, JOB_REPLY_TOOL, jobOf, jobReplyGuideline, PERSONA_TOOL, personaGuideline, pinnedBrief, skillBody, WRITING_SKILL, writingGuideline } from "../src/chat-brief.ts";
+import { BRIEF_CORRECTIONS, CHAT_BRIEF, CHAT_BRIEF_ENTRY, type ChatJobOf, createdRootChat, JOB_REPLY_TOOL, jobOf, jobReplyGuideline, PERSONA_TOOL, personaGuideline, pinnedBrief, pinnedToolLines, skillBody, TOOL_LINES_ENTRY, WRITING_SKILL, writingGuideline } from "../src/chat-brief.ts";
 import { CHAT_BOARD_TOOL, CHAT_FLAG, CHAT_JOB_ENTRY, CHAT_MODE_ENTRY, DUTY_JOB_ENTRY, OWNER_THREAD_FLAG, chatModeAt, chatShellNote, createSessionNames, hasChatMarker, TELL_OWNER_DESCRIPTION, TELL_OWNER_PARAMETERS,
   askedTodos, type TellInput, type TellTurn, topSession, storedJobChat, withChatTool, withMessageIds, withWakeNotes } from "../src/chat-guard.ts";
 import { historyMessages } from "../src/session-tail.ts";
@@ -354,34 +354,52 @@ export default function historyExtension(pi: ExtensionAPI): void {
     if (dutyJob && !dutyMarked) pi.appendEntry(DUTY_JOB_ENTRY, { v: 1 });
     fiveMinuteCache = shortCache({ depth, dutyJob: dutyJob || dutyMarked, top: top === null ? null : top.chat ? "chat" : topDuty ? "duty" : "other" });
     if (!job) return;
-    const guideline = jobReplyGuideline(job, ctx.sessionManager.getSessionId());
-    pi.registerTool({
-      name: JOB_REPLY_TOOL,
-      label: "Report to the chat",
-      description: "Shows how this job reports to its chat.",
-      promptGuidelines: guideline,
-      parameters: { type: "object", properties: {} },
-      async execute() { return { content: [{ type: "text", text: guideline.join("\n") }], details: undefined }; },
-    });
+    const ofJob = job;
+    const session = ctx.sessionManager.getSessionId();
+    jobLines = () => jobReplyGuideline(ofJob, session);
+    registerJobReply(pinnedLines(ctx.sessionManager.getBranch(), JOB_REPLY_TOOL, jobLines));
   };
+  // job_reply and poteto_mode register with the lines their session pinned since its last compaction (TOOL_LINES_ENTRY), else with the lines
+  // this load builds, which it pins. A later load then sends the same system prompt even when the code or the skill files changed.
+  const pinnedLines = (branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>, tool: string, fresh: () => string[]): string[] => {
+    const pinned = pinnedToolLines(branch, tool);
+    if (pinned) return pinned;
+    const lines = fresh();
+    if (lines.length) pi.appendEntry(TOOL_LINES_ENTRY, { tool, lines });
+    return lines;
+  };
+  let jobLines: (() => string[]) | null = null;
+  const registerJobReply = (guideline: string[]): void => pi.registerTool({
+    name: JOB_REPLY_TOOL,
+    label: "Report to the chat",
+    description: "Shows how this job reports to its chat.",
+    promptGuidelines: guideline,
+    parameters: { type: "object", properties: {} },
+    async execute() { return { content: [{ type: "text", text: guideline.join("\n") }], details: undefined }; },
+  });
   // A chat, each job of it and every subagent under them work in poteto-mode and write to the unslop skill: one tool whose guidelines are the
   // poteto-mode line and the skill's full text, the last of the base prompt's Additional Guidance. Any error fails open.
   let persona = false;
-  const registerPersona = (): void => {
-    if (persona) return;
-    persona = true;
+  const personaLines = (): string[] => {
     const line = personaGuideline(join(getAgentDir(), "skills", "poteto-mode", "SKILL.md"));
     const skill = join(getAgentDir(), "skills", WRITING_SKILL, "SKILL.md");
     const body = skillBody(skill);
-    const lines = [line, body && writingGuideline(skill, body)].filter((text): text is string => !!text);
+    return [line, body && writingGuideline(skill, body)].filter((text): text is string => !!text);
+  };
+  const personaTool = (lines: string[]): void => {
     if (lines.length) pi.registerTool({
       name: PERSONA_TOOL,
       label: "poteto-mode",
       description: "Shows the skill this session works in.",
       promptGuidelines: lines,
       parameters: { type: "object", properties: {} },
-      async execute() { return { content: [{ type: "text", text: line ?? lines[0]! }], details: undefined }; },
+      async execute() { return { content: [{ type: "text", text: lines[0]! }], details: undefined }; },
     });
+  };
+  const registerPersona = (ctx: ExtensionContext): void => {
+    if (persona) return;
+    persona = true;
+    personaTool(pinnedLines(ctx.sessionManager.getBranch(), PERSONA_TOOL, personaLines));
   };
   let moved: string | null = null;
   pi.on("session_start", async (_event, ctx) => {
@@ -404,11 +422,13 @@ export default function historyExtension(pi: ExtensionAPI): void {
       } catch { /* the loaded brief */ }
     }
     await findJob(ctx).catch(() => {});
-    if (marked || job || underChat) try { registerPersona(); } catch { /* no line */ }
+    if (marked || job || underChat) try { registerPersona(ctx); } catch { /* no line */ }
   });
+  // A compaction rewrites the prompt anyway, so the brief and the tool lines are pinned again from this load's code and files.
   pi.on("session_compact", () => {
-    if (!marked) return;
-    try { pinBrief(); boardTool(CHAT_BRIEF); } catch { /* the pinned brief until the next start */ }
+    if (marked) try { pinBrief(); boardTool(CHAT_BRIEF); } catch { /* the pinned brief until the next start */ }
+    if (jobLines) try { const lines = jobLines(); pi.appendEntry(TOOL_LINES_ENTRY, { tool: JOB_REPLY_TOOL, lines }); registerJobReply(lines); } catch { /* the pinned lines */ }
+    if (persona) try { const lines = personaLines(); if (lines.length) pi.appendEntry(TOOL_LINES_ENTRY, { tool: PERSONA_TOOL, lines }); personaTool(lines); } catch { /* the pinned lines */ }
   });
   // A root whose name lands after session_start registers job_reply and poteto_mode here. Prime rebuilds the base prompt with their guidelines
   // when they register and sends that base, so this hook returns nothing: on 10-23 an appended copy of the two lines made each such job's
@@ -417,7 +437,7 @@ export default function historyExtension(pi: ExtensionAPI): void {
     if (job || rootLooked || marked || depthOf(ctx.sessionManager.getHeader()) !== 0) return undefined;
     rootLooked = true;
     await findJob(ctx).catch(() => {});
-    if (job) try { registerPersona(); } catch { /* no line */ }
+    if (job) try { registerPersona(ctx); } catch { /* no line */ }
     return undefined;
   });
   // A session of a clean-room trial chat (the chat, a job filed under it, or a subagent below either) keeps its global harness writes in the

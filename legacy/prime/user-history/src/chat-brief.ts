@@ -267,12 +267,29 @@ export function chatBrief(lines: readonly string[] = CHAT_BRIEF): Brief {
 
 /** The session entry that pins the brief a chat's system prompt carries: `{ lines }`, written at its first start and after each compaction. */
 export const CHAT_BRIEF_ENTRY = "chat_brief";
-/** The brief the chat's system prompt carries since its last compaction, or null when none is pinned since then. */
-export function pinnedBrief(branch: readonly { type: string; customType?: string; data?: unknown }[]): string[] | null {
+type BranchEntry = { type: string; customType?: string; data?: unknown };
+/** The lines of the newest entry since the last compaction that `pins` accepts, or null when none is pinned since then. */
+function pinnedSinceCompaction(branch: readonly BranchEntry[], pins: (entry: BranchEntry) => boolean): string[] | null {
   const compact = branch.findLastIndex(entry => entry.type === "compaction");
-  const pin = branch.slice(compact + 1).findLast(entry => entry.type === "custom" && entry.customType === CHAT_BRIEF_ENTRY);
+  const pin = branch.slice(compact + 1).findLast(pins);
   const lines = (pin?.data as { lines?: unknown } | undefined)?.lines;
   return Array.isArray(lines) && lines.every(line => typeof line === "string") ? lines : null;
+}
+/** The brief the chat's system prompt carries since its last compaction, or null when none is pinned since then. */
+export function pinnedBrief(branch: readonly BranchEntry[]): string[] | null {
+  return pinnedSinceCompaction(branch, entry => entry.type === "custom" && entry.customType === CHAT_BRIEF_ENTRY);
+}
+
+/**
+ * The session entry that pins the guideline lines of job_reply or poteto_mode: `{ tool, lines }`, written at the first load and after each
+ * compaction. A reload registers the tool with the pinned lines, so an edit to `jobWorkLines` or to the poteto-mode or unslop SKILL.md leaves
+ * a running session's system prompt as it was. On 12-03 an edit to `jobWorkLines` changed the prompt of two jobs at their next reload
+ * (01a2396b, 01a23982), and each wrote its whole cached prompt again (logs/prompt-breaks.jsonl).
+ */
+export const TOOL_LINES_ENTRY = "sieun-tool-lines";
+/** The lines a tool's guidelines carry since the last compaction, or null when none are pinned since then. */
+export function pinnedToolLines(branch: readonly BranchEntry[], tool: string): string[] | null {
+  return pinnedSinceCompaction(branch, entry => entry.type === "custom" && entry.customType === TOOL_LINES_ENTRY && (entry.data as { tool?: unknown } | undefined)?.tool === tool);
 }
 
 /**
